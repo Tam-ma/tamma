@@ -48,8 +48,25 @@ public class CheckLintingActivity : CodeActivity<LintCheckResult>
         var skillLevel = Math.Clamp(SkillLevel.Get(context), 1, 5);
 
         var thresholds = QualityThresholds.ForSkillLevel(skillLevel);
-        var warningsPassed = ciResults.LintWarnings <= thresholds.MaxLintWarnings;
-        var errorsPassed = ciResults.LintErrors <= thresholds.MaxLintErrors;
+
+        // Not reported is not 0: the check neither passes nor fails the gate.
+        if (ciResults.LintWarnings is null && ciResults.LintErrors is null)
+        {
+            _logger?.LogInformation("Lint check: not reported by CI");
+            context.SetResult(new LintCheckResult
+            {
+                Passed = true,
+                Reported = false,
+                MaxWarnings = thresholds.MaxLintWarnings,
+                MaxErrors = thresholds.MaxLintErrors,
+                Message = "Lint not reported by CI",
+            });
+            return ValueTask.CompletedTask;
+        }
+
+        // Each count is judged only when CI reported it.
+        var warningsPassed = ciResults.LintWarnings is not { } w || w <= thresholds.MaxLintWarnings;
+        var errorsPassed = ciResults.LintErrors is not { } e || e <= thresholds.MaxLintErrors;
         var passed = warningsPassed && errorsPassed;
 
         _logger?.LogInformation(
@@ -84,18 +101,20 @@ public class CheckLintingActivity : CodeActivity<LintCheckResult>
         var result = new LintCheckResult
         {
             Passed = passed,
-            WarningCount = ciResults.LintWarnings,
-            ErrorCount = ciResults.LintErrors,
+            WarningCount = ciResults.LintWarnings ?? 0,
+            ErrorCount = ciResults.LintErrors ?? 0,
             MaxWarnings = thresholds.MaxLintWarnings,
             MaxErrors = thresholds.MaxLintErrors,
             Issues = issues,
             Message = passed
-                ? $"Linting passed: {ciResults.LintWarnings} warning(s), {ciResults.LintErrors} error(s)"
-                : $"Linting failed: {ciResults.LintWarnings} warning(s) (max {thresholds.MaxLintWarnings}), " +
-                  $"{ciResults.LintErrors} error(s) (max {thresholds.MaxLintErrors})"
+                ? $"Linting passed: {Count(ciResults.LintWarnings)} warning(s), {Count(ciResults.LintErrors)} error(s)"
+                : $"Linting failed: {Count(ciResults.LintWarnings)} warning(s) (max {thresholds.MaxLintWarnings}), " +
+                  $"{Count(ciResults.LintErrors)} error(s) (max {thresholds.MaxLintErrors})"
         };
 
         context.SetResult(result);
         return ValueTask.CompletedTask;
     }
+
+    private static string Count(int? n) => n?.ToString() ?? "not reported";
 }

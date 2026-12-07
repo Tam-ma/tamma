@@ -25,4 +25,10 @@ public static class AgentRunEventTypes
     /// <summary>A managed run failed (terminal); additionally tags
     /// <c>failureCode</c>.</summary>
     public const string Failed = "AGENT.RUN.FAILED";
+
+    /// <summary>Port of tamma-desktop #598 — a failed run whose tool loop ran a tool that may
+    /// change something is held: the engine does not run the call again on any provider.
+    /// <c>data</c>: <c>failureCode</c>, <c>changedTools</c>, <c>reason</c>. Same tags as
+    /// <see cref="Failed"/>; emitted just before it.</summary>
+    public const string FailoverHeld = "AGENT.FAILOVER.HELD";
 }

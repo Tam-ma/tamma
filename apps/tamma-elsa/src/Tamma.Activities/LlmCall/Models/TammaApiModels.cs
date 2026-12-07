@@ -184,6 +184,17 @@ public sealed record LlmCallApiRequest
     /// <summary>Story 39-9 (D10) — the issue id, additive/optional, for the
     /// <c>LLM.*</c> event tags (AC6).</summary>
     [JsonPropertyName("issueId")] public string? IssueId { get; init; }
+
+    /// <summary>Run timing (Desktop #552) — the stage of the run this turn belongs to (the outer
+    /// run's stage activity id). Stamped by <c>TammaApiClient.CallLlmAsync</c> from
+    /// <c>RunStage.Current</c> when the caller set none.</summary>
+    [JsonPropertyName("stageId")] public string? StageId { get; init; }
+
+    /// <summary>Run timing — the activity that made this call (its step).</summary>
+    [JsonPropertyName("stepId")] public string? StepId { get; init; }
+
+    /// <summary>Run timing — the workflow definition the calling activity runs in.</summary>
+    [JsonPropertyName("workflow")] public string? Workflow { get; init; }
 }
 
 /// <summary>
@@ -210,6 +221,9 @@ public sealed record LlmCallApiResponse
     [JsonPropertyName("credentialSource")] public string? CredentialSource { get; init; }
     [JsonPropertyName("providerUsed")] public string? ProviderUsed { get; init; }
     [JsonPropertyName("modelUsed")] public string? ModelUsed { get; init; }
+    [JsonPropertyName("modelRequested")] public string? ModelRequested { get; init; }
+    [JsonPropertyName("modelResolved")] public string? ModelResolved { get; init; }
+    [JsonPropertyName("modelReported")] public string? ModelReported { get; init; }
     [JsonPropertyName("cost")] public LlmCallCostDto Cost { get; init; } = new();
     [JsonPropertyName("toolCalls")] public IReadOnlyList<LlmCallToolCallDto> ToolCalls { get; init; }
         = Array.Empty<LlmCallToolCallDto>();
@@ -221,6 +235,13 @@ public sealed record LlmCallApiResponse
     [JsonPropertyName("failureCode")] public string? FailureCode { get; init; }
     [JsonPropertyName("failureReason")] public string? FailureReason { get; init; }
     [JsonPropertyName("httpStatusCode")] public int? HttpStatusCode { get; init; }
+
+    /// <summary>Port of tamma-desktop #598 — the call failed after its tool loop ran a tool
+    /// that may change something: it is run again on no provider.</summary>
+    [JsonPropertyName("noFailover")] public bool NoFailover { get; init; }
+
+    /// <summary>The tools that may have changed something before the failure.</summary>
+    [JsonPropertyName("changedTools")] public IReadOnlyList<string>? ChangedTools { get; init; }
 
     /// <summary>Story 39-9 (AC3) — the KEY-FREE content-validation block. Mirrors
     /// <c>Tamma.Api.Services.Agents.ContentValidationDto</c>. Null when no validator
@@ -379,6 +400,7 @@ public sealed record GitMergePrRequest
     [JsonPropertyName("branchName")] public string? BranchName { get; init; }
     [JsonPropertyName("autoDeleteBranch")] public bool AutoDeleteBranch { get; init; } = true;
     [JsonPropertyName("closeAssociatedIssue")] public bool CloseAssociatedIssue { get; init; } = true;
+    [JsonPropertyName("expectedHeadSha")] public string? ExpectedHeadSha { get; init; }
     [JsonPropertyName("correlationId")] public string CorrelationId { get; init; } = string.Empty;
 }
 
@@ -478,6 +500,17 @@ public sealed record GitPrDraftRequest
     [JsonPropertyName("correlationId")] public string CorrelationId { get; init; } = string.Empty;
 }
 
+/// <summary>Mirrors <c>Tamma.Api.Services.Git.SyncBranchRequest</c>
+/// (<c>POST .../pull-requests/{n}/sync</c>).</summary>
+public sealed record GitSyncBranchRequest
+{
+    [JsonPropertyName("baseBranch")] public string? BaseBranch { get; init; }
+    [JsonPropertyName("branchName")] public string? BranchName { get; init; }
+
+    [JsonPropertyName("conflictsOnly")] public bool ConflictsOnly { get; init; }
+    [JsonPropertyName("correlationId")] public string CorrelationId { get; init; } = string.Empty;
+}
+
 /// <summary>
 /// Engine→API wire response for the git-mediation endpoints. Mirrors
 /// <c>Tamma.Api.Services.Git.GitMediationResult</c>. KEY-FREE: only the
@@ -515,6 +548,9 @@ public sealed record GitCallResponse
     [JsonPropertyName("reviewCommentDowngraded")] public bool? ReviewCommentDowngraded { get; init; }
     [JsonPropertyName("appliedMergeStrategy")] public string? AppliedMergeStrategy { get; init; }
 
+    // branch-sync — the platform mergeable state the sync decided on.
+    [JsonPropertyName("mergeableState")] public string? MergeableState { get; init; }
+
     [JsonPropertyName("issueStatus")] public string? IssueStatus { get; init; }
 
     [JsonPropertyName("comments")] public IReadOnlyList<GitCommentDto>? Comments { get; init; }
@@ -523,15 +559,55 @@ public sealed record GitCallResponse
     [JsonPropertyName("commits")] public IReadOnlyList<GitCommitSummaryDto>? Commits { get; init; }
     [JsonPropertyName("fileChanges")] public IReadOnlyList<GitFileChangeDto>? FileChanges { get; init; }
 
+    // branch-cleanup scan.
+    [JsonPropertyName("cleanupBranches")] public IReadOnlyList<GitCleanupBranchDto>? CleanupBranches { get; init; }
+
     // Epic 38 follow-up #21 — release create.
     [JsonPropertyName("releaseId")] public long? ReleaseId { get; init; }
     [JsonPropertyName("releaseUrl")] public string? ReleaseUrl { get; init; }
     [JsonPropertyName("releaseTag")] public string? ReleaseTag { get; init; }
 
+    // release flow — the starting read.
+    [JsonPropertyName("lastReleaseTag")] public string? LastReleaseTag { get; init; }
+    [JsonPropertyName("releaseBlockers")] public IReadOnlyList<string>? ReleaseBlockers { get; init; }
+
+    // pr-review-feedback — review threads that need an answer, people to re-request.
+    [JsonPropertyName("reviewThreads")] public IReadOnlyList<ReviewThreadDto>? ReviewThreads { get; init; }
+    [JsonPropertyName("changesRequestedBy")] public IReadOnlyList<string>? ChangesRequestedBy { get; init; }
+    [JsonPropertyName("threadResolved")] public bool? ThreadResolved { get; init; }
+
     [JsonPropertyName("failureCode")] public string? FailureCode { get; init; }
     [JsonPropertyName("failureReason")] public string? FailureReason { get; init; }
     [JsonPropertyName("platformStatusCode")] public int? PlatformStatusCode { get; init; }
     [JsonPropertyName("correlationId")] public string? CorrelationId { get; init; }
+}
+
+/// <summary>A pull request review thread that needs an answer from Tamma. <see cref="IsBot"/>
+/// is true when the thread was started by a bot. Comments are oldest first.</summary>
+public sealed record ReviewThreadDto
+{
+    [JsonPropertyName("id")] public string Id { get; init; } = string.Empty;
+    [JsonPropertyName("path")] public string? Path { get; init; }
+    [JsonPropertyName("line")] public int? Line { get; init; }
+    [JsonPropertyName("isBot")] public bool IsBot { get; init; }
+    [JsonPropertyName("comments")] public IReadOnlyList<ReviewThreadCommentDto> Comments { get; init; } = Array.Empty<ReviewThreadCommentDto>();
+}
+
+/// <summary>One comment in a <see cref="ReviewThreadDto"/>.</summary>
+public sealed record ReviewThreadCommentDto
+{
+    [JsonPropertyName("author")] public string Author { get; init; } = string.Empty;
+    [JsonPropertyName("isBot")] public bool IsBot { get; init; }
+    [JsonPropertyName("body")] public string Body { get; init; } = string.Empty;
+}
+
+/// <summary>Engine→API body for <c>POST .../pull-requests/{n}/review-threads/reply</c>.</summary>
+public sealed record GitReviewThreadReplyRequest
+{
+    [JsonPropertyName("threadId")] public string ThreadId { get; init; } = string.Empty;
+    [JsonPropertyName("body")] public string Body { get; init; } = string.Empty;
+    [JsonPropertyName("resolve")] public bool Resolve { get; init; }
+    [JsonPropertyName("correlationId")] public string CorrelationId { get; init; } = string.Empty;
 }
 
 /// <summary>
@@ -547,6 +623,26 @@ public sealed record GitCapabilitiesResponse
     [JsonPropertyName("credentialSource")] public string? CredentialSource { get; init; }
     [JsonPropertyName("failureCode")] public string? FailureCode { get; init; }
     [JsonPropertyName("failureReason")] public string? FailureReason { get; init; }
+}
+
+/// <summary>One Tamma branch from the branch-cleanup scan. Mirrors
+/// <c>Tamma.Api.Services.Git.GitCleanupBranchDto</c>.</summary>
+public sealed record GitCleanupBranchDto
+{
+    [JsonPropertyName("name")] public string Name { get; init; } = string.Empty;
+    [JsonPropertyName("protected")] public bool Protected { get; init; }
+    [JsonPropertyName("isDefault")] public bool IsDefault { get; init; }
+    [JsonPropertyName("factsComplete")] public bool FactsComplete { get; init; }
+    [JsonPropertyName("commitAuthors")] public IReadOnlyList<string>? CommitAuthors { get; init; }
+    [JsonPropertyName("pullRequests")] public IReadOnlyList<GitCleanupPrDto>? PullRequests { get; init; }
+    [JsonPropertyName("lastCommitAt")] public DateTime? LastCommitAt { get; init; }
+}
+
+/// <summary>A PR from the branch-cleanup scan. Mirrors <c>Tamma.Api.Services.Git.GitCleanupPrDto</c>.</summary>
+public sealed record GitCleanupPrDto
+{
+    [JsonPropertyName("state")] public string State { get; init; } = string.Empty;
+    [JsonPropertyName("closedAt")] public DateTime? ClosedAt { get; init; }
 }
 
 /// <summary>A key-free PR review comment. Mirrors <c>Tamma.Api.Services.Git.PrCommentDto</c>.</summary>
@@ -579,6 +675,8 @@ public sealed record GitFileChangeDto
     [JsonPropertyName("changeType")] public string ChangeType { get; init; } = string.Empty;
     [JsonPropertyName("additions")] public int Additions { get; init; }
     [JsonPropertyName("deletions")] public int Deletions { get; init; }
+    /// <summary>The file's unified diff hunks when the platform returns them; null otherwise.</summary>
+    [JsonPropertyName("patch")] public string? Patch { get; init; }
 }
 
 // ============================================================
@@ -614,6 +712,17 @@ public sealed record AgentDispatchRunApiRequest
     /// <summary>Story 40-3 — the raw tenant segment the engine folded into
     /// <see cref="BookmarkName"/> (empty ⇒ the <c>none</c> segment).</summary>
     [JsonPropertyName("bookmarkTenantId")] public string? BookmarkTenantId { get; init; }
+
+    /// <summary>The agent role wire (e.g. <c>developer</c>). With <see cref="Action"/> the API
+    /// validates the pair and puts the tenant's resolved prompt in the run's plan. Both null ⇒
+    /// today's runner instructions (developer / implement-feature).</summary>
+    [JsonPropertyName("role")] public string? Role { get; init; }
+
+    /// <summary>The agent action wire (e.g. <c>implement-feature</c>).</summary>
+    [JsonPropertyName("action")] public string? Action { get; init; }
+
+    /// <summary>The work item text the role prompt is rendered with (only read when a role is set).</summary>
+    [JsonPropertyName("workItemJson")] public string? WorkItemJson { get; init; }
 }
 
 /// <summary>Engine-side collect parameters for <c>GET .../runs/{id}/results</c>
@@ -685,6 +794,14 @@ public sealed record AgentRunResultsApiResponse
     [JsonPropertyName("reviewDecision")] public string? ReviewDecision { get; init; }
     [JsonPropertyName("reviewSummary")] public string? ReviewSummary { get; init; }
     [JsonPropertyName("reviewComments")] public IReadOnlyList<Tamma.Activities.AgentDispatch.Models.ReviewVerdictComment>? ReviewComments { get; init; }
+    [JsonPropertyName("securityScanJson")] public string? SecurityScanJson { get; init; }
+    [JsonPropertyName("reportJson")] public string? ReportJson { get; init; }
+    [JsonPropertyName("failureKind")] public string? FailureKind { get; init; }
+    [JsonPropertyName("phases")] public IReadOnlyList<Tamma.Activities.AgentDispatch.Models.AgentRunPhase>? Phases { get; init; }
+    [JsonPropertyName("agentModel")] public string? AgentModel { get; init; }
+    [JsonPropertyName("tests")] public IReadOnlyList<Tamma.Activities.AgentDispatch.Models.AgentTestMeasurement>? Tests { get; init; }
+    [JsonPropertyName("testCheck")] public Tamma.Activities.AgentDispatch.Models.AgentTestCheck? TestCheck { get; init; }
+    [JsonPropertyName("exactCheck")] public IReadOnlyList<Tamma.Activities.AgentDispatch.Models.AgentExactCheck>? ExactCheck { get; init; }
     [JsonPropertyName("failureCode")] public string? FailureCode { get; init; }
     [JsonPropertyName("failureReason")] public string? FailureReason { get; init; }
     [JsonPropertyName("platformStatusCode")] public int? PlatformStatusCode { get; init; }

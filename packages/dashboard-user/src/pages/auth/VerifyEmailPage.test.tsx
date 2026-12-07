@@ -89,4 +89,24 @@ describe('VerifyEmailPage', () => {
       expect(screen.getByRole('alert')).toBeInTheDocument();
     });
   });
+
+  it('tells the user to set a password when the API discarded the registration one', async () => {
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url.includes('/auth/verify-email')) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ passwordResetRequired: true }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          }),
+        );
+      }
+      return Promise.resolve(new Response('', { status: 401 }));
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    renderAt('/verify-email?token=abc123');
+
+    expect(await screen.findByText(/set a password before signing in/i)).toBeInTheDocument();
+    expect(screen.queryByText(/ready to use/i)).not.toBeInTheDocument();
+  });
 });

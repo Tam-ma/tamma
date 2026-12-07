@@ -89,12 +89,12 @@ public class CallLlmInlineActivitySanitizationTests
     [Test]
     public void ContentSanitizer_SanitizesSystemPromptContent()
     {
-        // Verify that ContentSanitizer strips HTML from system prompt content
+        // The input path keeps markup intact (a model does not render HTML, and
+        // prompts carry code); it only removes null bytes.
         var sanitizer = new ContentSanitizer();
         var input = "<script>malicious</script>You are a helpful assistant";
         var result = sanitizer.SanitizeInput(input);
-        result.Result.Should().NotContain("<script>");
-        result.Result.Should().Contain("You are a helpful assistant");
+        result.Result.Should().Be(input);
     }
 
     [Test]
@@ -118,12 +118,13 @@ public class CallLlmInlineActivitySanitizationTests
     }
 
     [Test]
-    public void ContentSanitizer_RemovesZeroWidthCharsFromPrompt()
+    public void ContentSanitizer_ReportsZeroWidthCharsInPrompt_AndKeepsThem()
     {
         var sanitizer = new ContentSanitizer();
         var input = "Hello\u200BWorld";
         var result = sanitizer.SanitizeInput(input);
-        result.Result.Should().Be("HelloWorld");
+        result.Result.Should().Be(input);
+        result.Warnings.Should().Contain(w => w.StartsWith("Hidden characters"));
     }
 
     // =====================================================================

@@ -82,13 +82,31 @@ public class WorkflowSeeder : BackgroundService
     {
         new DesktopIssueCycleWorkflow(),
         new DesktopSubtaskWorkflow(),
+        new DesktopTriageWorkflow(),
+        // A child of desktop-issue-cycle in any pool; a root only in the Desktop pool (the bridge checks).
+        new DesktopCodingWorkflow(),
     };
+
+    /// <summary>Code-first workflows seeded only into Desktop-pool cells (no other host registers them).</summary>
+    public static IReadOnlyList<IWorkflow> DesktopOnlySeededWorkflows() => new IWorkflow[]
+    {
+        new DesktopRequirementsWorkflow(),
+        new DesktopDebugWorkflow(),
+    };
+
+    /// <summary>The code-first workflows a host seeds: Desktop cells also get the Desktop-only ones.</summary>
+    public static IReadOnlyList<IWorkflow> SeededWorkflowsFor(bool desktopCell)
+        => desktopCell ? CodeSeededWorkflows().Concat(DesktopOnlySeededWorkflows()).ToList() : CodeSeededWorkflows();
 
     /// <summary>Workflow types owned by <see cref="WorkflowSeeder"/> (excluded from read-only CLR registration).</summary>
     public static IReadOnlySet<Type> CodeSeededWorkflowTypes { get; } = new HashSet<Type>
     {
         typeof(DesktopIssueCycleWorkflow),
         typeof(DesktopSubtaskWorkflow),
+        typeof(DesktopTriageWorkflow),
+        typeof(DesktopRequirementsWorkflow),
+        typeof(DesktopCodingWorkflow),
+        typeof(DesktopDebugWorkflow),
     };
 
     protected override Task ExecuteAsync(CancellationToken ct)
@@ -152,15 +170,14 @@ public class WorkflowSeeder : BackgroundService
             var importer = scope.ServiceProvider.GetService<IWorkflowDefinitionImporter>();
             var apiSerializer = scope.ServiceProvider.GetService<IApiSerializer>();
 
-            foreach (var codeWorkflow in CodeSeededWorkflows())
+            // Desktop cells host Desktop workflows only; SaaS/standalone also seed JSON files from disk.
+            var isDesktopCell = _brainCell is { Enabled: true, Pool: CellPool.Desktop };
+            foreach (var codeWorkflow in SeededWorkflowsFor(isDesktopCell))
             {
                 await SeedCodeWorkflowAsync(
                     codeWorkflow, builderFactory, activitySerializer, definitionStore, publisher, force, ct)
                     .ConfigureAwait(false);
             }
-
-            // Desktop cells host Desktop workflows only; SaaS/standalone also seed JSON files from disk.
-            var isDesktopCell = _brainCell is { Enabled: true, Pool: CellPool.Desktop };
             if (!isDesktopCell && importer is not null && apiSerializer is not null)
             {
                 await SeedJsonDirectoryAsync(definitionStore, importer, apiSerializer, force, ct)

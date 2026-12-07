@@ -26,8 +26,18 @@ public sealed record AgentRunResult
     /// <summary>Provider that served (or was attempted for) this run.</summary>
     public string Provider { get; init; } = string.Empty;
 
-    /// <summary>Model actually used.</summary>
+    /// <summary>The RESOLVED model: what Tamma asked the provider for (prices and groups the
+    /// run). Not "the model that ran": that is <see cref="ModelReported"/>.</summary>
     public string Model { get; init; } = string.Empty;
+
+    /// <summary>The REQUESTED model: the caller's override, or null when none was given
+    /// (port of tamma-desktop #573: requested, resolved and reported are never filled from
+    /// each other).</summary>
+    public string? ModelRequested { get; init; }
+
+    /// <summary>The REPORTED model: what the provider said ran, or null when it did not
+    /// say. Only this is the model that ran.</summary>
+    public string? ModelReported { get; init; }
 
     /// <summary>The role the run served.</summary>
     public string Role { get; init; } = string.Empty;
@@ -91,6 +101,15 @@ public sealed record AgentRunResult
     /// circuit breaker keep working. <c>null</c> on success or when no HTTP call
     /// was made.</summary>
     public int? HttpStatusCode { get; init; }
+
+    /// <summary>Port of tamma-desktop #598 — the run failed after its tool loop ran a tool
+    /// that may change something (<see cref="ChangedTools"/>), so the engine must not run
+    /// the call again, on this provider or another.</summary>
+    public bool NoFailover { get; init; }
+
+    /// <summary>The tools that may have changed something before the failure (empty
+    /// otherwise).</summary>
+    public IReadOnlyList<string> ChangedTools { get; init; } = Array.Empty<string>();
 
     // --- Story 39-9 — deterministic repair-ring outcome (additive) -----------
 

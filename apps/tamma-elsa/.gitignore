@@ -54,5 +54,8 @@ coverage/
 
 # Secrets
 secrets/
+# ...but not the secret-store source folders (case-insensitive file systems match them).
+!src/**/Secrets/
+!tests/**/Secrets/
 *.pem
 *.key

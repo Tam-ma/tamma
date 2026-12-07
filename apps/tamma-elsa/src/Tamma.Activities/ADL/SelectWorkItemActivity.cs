@@ -49,11 +49,20 @@ public class SelectWorkItemActivity : TammaOutcomeActivity
     [Input(Description = "Repository (owner/repo)")]
     public Input<string> Repository { get; set; } = default!;
 
+    [Input(Description = "Tenant id for the engine callback")]
+    public Input<string?> TenantId { get; set; } = new((string?)null);
+
     [Input(Description = "Labels that mark issues for Tamma")]
-    public Input<string[]> AutoLabels { get; set; } = new(new[] { "tamma-auto" });
+    public Input<string[]> AutoLabels { get; set; } = new(new[] { "tamma:auto" });
 
     [Input(Description = "Labels to exclude")]
-    public Input<string[]> ExcludeLabels { get; set; } = new(new[] { "blocked", "wontfix", "needs-human" });
+    public Input<string[]> ExcludeLabels { get; set; } = new(new[]
+    {
+        "blocked", "wontfix", "needs-human",
+        // Triage-owned stops. A split parent (tamma:split) is not excluded: intake holds it
+        // until its children are closed, then hands it to split-parent-acceptance.
+        "tamma:triaging", "tamma:needs-human", "tamma:error",
+    });
 
     [Input(Description = "Bot username for assignment")]
     public Input<string> BotAssignee { get; set; } = new("tamma-bot");
@@ -142,7 +151,8 @@ public class SelectWorkItemActivity : TammaOutcomeActivity
             }
             else
             {
-                var query = new WorkIntakeQuery(repo, autoLabels, excludeLabels, bot);
+                var query = new WorkIntakeQuery(repo, autoLabels, excludeLabels, bot,
+                    TenantId: CreateBranchActivity.NormalizeTenant(TenantId.GetOrDefault(context)));
                 foreach (var source in sources)
                 {
                     var res = await source.FetchAsync(query, context.CancellationToken);

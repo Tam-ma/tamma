@@ -173,6 +173,12 @@ public static class EventPersistenceMiddleware
     public const string FailureStreakKey = "tamma:events:failureStreak";
 
     /// <summary>
+    /// The workflow property a brain cell keeps its run's tenant in (set by the cell bridge at
+    /// start). Brain-cell flows have no <c>TenantId</c> variable, so the drain reads it here.
+    /// </summary>
+    public const string BrainCellTenantProperty = "Tamma:BrainCell:TenantId";
+
+    /// <summary>
     /// Resolve the API client + tenant from the activity execution scope and
     /// flush the new tamma:events. Public for the round-trip middleware test.
     /// </summary>
@@ -338,10 +344,17 @@ public static class EventPersistenceMiddleware
     /// </summary>
     private static Guid? ResolveTenantId(ActivityExecutionContext context)
     {
-        var raw = context.GetVariable<object?>("TenantId")
-                  ?? context.GetVariable<object?>("AccountId");
-        return CoerceTenantId(raw);
+        // A cell run's tenant comes from the signed caller the bridge verified: it wins.
+        return CellTenant(context.WorkflowExecutionContext.Properties)
+               ?? CoerceTenantId(context.GetVariable<object?>("TenantId") ?? context.GetVariable<object?>("AccountId"));
     }
+
+    /// <summary>The tenant this activity's events are saved under (for a tenant tag on an event built outside an activity).</summary>
+    internal static Guid? ResolveTenantIdFor(ActivityExecutionContext context) => ResolveTenantId(context);
+
+    /// <summary>The brain cell's tenant (<see cref="BrainCellTenantProperty"/>), when the run is a cell run.</summary>
+    internal static Guid? CellTenant(IDictionary<string, object> properties)
+        => properties.TryGetValue(BrainCellTenantProperty, out var raw) ? CoerceTenantId(raw) : null;
 
     /// <summary>
     /// Tenant resolution from the WORKFLOW scope (I2 backstop). Reads the same
@@ -350,15 +363,17 @@ public static class EventPersistenceMiddleware
     /// </summary>
     private static Guid? ResolveTenantId(WorkflowExecutionContext context)
     {
-        var raw = context.ExpressionExecutionContext.GetVariableInScope("TenantId")
-                  ?? context.ExpressionExecutionContext.GetVariableInScope("AccountId");
-        return CoerceTenantId(raw);
+        return CellTenant(context.Properties)
+               ?? CoerceTenantId(context.ExpressionExecutionContext.GetVariableInScope("TenantId")
+                                 ?? context.ExpressionExecutionContext.GetVariableInScope("AccountId"));
     }
 
     private static Guid? CoerceTenantId(object? raw) => raw switch
     {
         Guid g when g != Guid.Empty => g,
         string s when Guid.TryParse(s, out var p) && p != Guid.Empty => p,
+        // A property read back from the persisted workflow state after a resume.
+        JsonElement { ValueKind: JsonValueKind.String } e when Guid.TryParse(e.GetString(), out var p) && p != Guid.Empty => p,
         _ => null,
     };
 
@@ -441,14 +456,21 @@ public static class EventPersistencePipelineExtensions
     public static WorkflowsFeature UseTammaEventPersistence(this WorkflowsFeature workflows)
     {
         workflows.WithDefaultActivityExecutionPipeline(pipeline =>
-            pipeline.Use(EventPersistenceMiddleware.Create()));
+        {
+            // Run timing (Desktop #552) — outermost, so the stage ambient covers the whole
+            // execution (a sub-workflow dispatch inside it carries the stage along).
+            pipeline.Insert(0, StageTimingMiddleware.Create());
+            pipeline.Use(EventPersistenceMiddleware.Create());
+        });
         workflows.WithDefaultWorkflowExecutionPipeline(pipeline =>
-            // Story 43-14 (D5) — seed the ambient RunCorrelation FIRST (outermost),
-            // so it is set for the whole execution including the event drain and any
-            // sub-workflow dispatched from within this run.
-            pipeline
-                .UseMiddleware<RunCorrelationWorkflowMiddleware>()
-                .UseMiddleware<EventPersistenceWorkflowMiddleware>());
+        {
+            // Story 43-14 (D5) — the ambient RunCorrelation (and the run stage) are set for the whole
+            // execution, so a sub-workflow dispatched from within this run carries them along.
+            // The run ambients go in FRONT of Elsa's activity scheduler, which runs every activity
+            // before calling the next component (appended, they were set only after the activities ran).
+            pipeline.Insert(0, RunAmbientsWorkflowMiddleware.Create());
+            pipeline.UseMiddleware<EventPersistenceWorkflowMiddleware>();
+        });
         // Story 40-4 — record CYCLE.ENDED when a single-issue-cycle instance finishes normally
         // (the task-loop re-entry attempt boundary). An Elsa notification handler, because the
         // instance is marked finished only after the pipeline above returns.

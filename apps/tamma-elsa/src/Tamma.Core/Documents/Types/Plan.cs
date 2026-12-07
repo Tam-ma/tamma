@@ -58,6 +58,10 @@ public sealed record PlanTask
     [JsonPropertyName("dependsOn")] public IReadOnlyList<string> DependsOn { get; init; } = [];
     [JsonPropertyName("testing")] public string Testing { get; init; } = "";
     [JsonPropertyName("kind")] public string? Kind { get; init; }
+
+    /// <summary>For a <c>docs</c> task: user, api or runbook (absent ⇒ user). Picks the
+    /// tech_writer action that writes it.</summary>
+    [JsonPropertyName("docType")] public string? DocType { get; init; }
 }
 
 /// <summary>
@@ -115,6 +119,9 @@ public sealed class PlanDocumentType : IDocumentType
     /// <summary>Story 41-29 (AC1) — a task's present <c>kind</c> is outside the closed <see cref="TaskKind"/> vocabulary.</summary>
     public const string TaskKindOutOfVocabulary = "TASK_KIND_OUT_OF_VOCABULARY";
 
+    /// <summary>Port of tamma-desktop #509 — the plan is over <see cref="DocumentSizeBound.MaxPromptDocumentBytes"/>.</summary>
+    public const string PlanTooLarge = "PLAN_TOO_LARGE";
+
     private static readonly DependencyGraphCodes GraphCodes = new(
         DuplicateId: DuplicateTaskId,
         DanglingDependency: DanglingDependsOn,
@@ -147,6 +154,8 @@ public sealed class PlanDocumentType : IDocumentType
                 MalformedPayload, "The payload deserialized to null."));
 
         var violations = new List<DocumentViolation>();
+        if (DocumentSizeBound.Check(payload, PlanTooLarge, "plan") is { } tooLarge)
+            violations.Add(tooLarge);
 
         var tasks = doc.Tasks ?? [];
         if (tasks.Count == 0)

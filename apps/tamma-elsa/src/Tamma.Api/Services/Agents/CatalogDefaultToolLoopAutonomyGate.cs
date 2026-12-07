@@ -24,10 +24,12 @@ namespace Tamma.Api.Services.Agents;
 /// the same <see cref="IToolLoopAutonomyGate"/> contract; the internal seams
 /// here are its rehearsal hooks and the tests' red path.</para>
 ///
-/// <para>Resolution tolerance (epic decision D2): a tool name with no catalog
-/// member is <c>Allowed</c> at runtime — unclassified is unmergeable in CI (the
-/// 43-4 startup validator + sweeps), never a production stall. A descriptor
-/// with <c>Enforceable = false</c> is likewise never denied.
+/// <para>A tool name with no catalog member is <c>Denied</c> at every dial with
+/// <see cref="ReasonUnknownTool"/> and level 101 (owner rule, 2026-12-06: every
+/// command maps to an action, no fallback). It was <c>Allowed</c> at runtime under
+/// epic decision D2 until then. Registered executors are kept in the catalog by the
+/// 43-4 startup validator, so only a name nothing registered reaches this. A
+/// descriptor with <c>Enforceable = false</c> is never denied.
 /// <b>The one named exception is the <c>mcp__*</c> family</b>, which is no longer
 /// uncatalogued: <c>ToolNameAliases</c> resolves it to
 /// <c>effect:mcp.tool.invoke</c>, which ships
@@ -77,10 +79,13 @@ public sealed class CatalogDefaultToolLoopAutonomyGate : IToolLoopAutonomyGate
     /// 43-4 catalog-default behaviour, pinned by
     /// <c>ResolverBackedToolLoopGateTests</c>.
     ///
-    /// <para>The DIAL stays <see cref="AcceptanceDefaults.DefaultAutonomyLevel"/>
-    /// on this seam, exactly as 43-4 shipped it: the per-principal base-row dial
-    /// is an async tenant-DB read that has no place on a sync per-tool-call
-    /// path — it rides <c>IAutonomyGate</c> (43-9's seams). The legacy
+    /// <para>The two-argument <c>Evaluate</c> keeps the DIAL at
+    /// <see cref="AcceptanceDefaults.DefaultAutonomyLevel"/>: the per-principal
+    /// base-row dial is an async tenant-DB read that has no place on a sync
+    /// per-tool-call path. Async callers read it once through
+    /// <see cref="IToolLoopDialSource"/> and pass it to the three-argument
+    /// <c>Evaluate</c> (port of Tamma Desktop #595: <see cref="InlineToolLoopRunner"/>
+    /// once per loop, the runner channel once per ask). The legacy
     /// always-escalate floor is structurally irrelevant here (it exists only on
     /// the agent-action/document-type planes; this seam gates <c>tool:*</c>).</para>
     /// </summary>
@@ -122,33 +127,68 @@ public sealed class CatalogDefaultToolLoopAutonomyGate : IToolLoopAutonomyGate
         _enforceableOverride = enforceableOverride;
     }
 
+    /// <summary>
+    /// A tool name with no catalog action (owner rule, 2026-12-06: every command maps to an
+    /// action, with no fallback). Denied to a person at every dial, like Tamma Desktop's
+    /// unknown tool (always-ask).
+    /// </summary>
+    public const string ReasonUnknownTool = "unknown-tool";
+
+    /// <summary>
+    /// A denial nothing can turn into an allow: an unknown tool, an action the policy turned
+    /// off, or one limited to roles. No grant covers it, no remembered answer answers it and
+    /// no person is asked.
+    /// </summary>
+    public static bool IsRefusedOutright(string? reason) =>
+        reason is ReasonUnknownTool or AutonomyGateEvaluator.ReasonDisabled or AutonomyGateEvaluator.ReasonRoleNotAllowed;
+
     /// <inheritdoc />
     public ToolLoopGateDecision Evaluate(string toolName, string? argumentsJson)
+        => Evaluate(toolName, argumentsJson, _dial);
+
+    /// <inheritdoc />
+    public ToolLoopGateDecision Evaluate(string toolName, string? argumentsJson, int dial)
     {
-        if (!TryResolveKey(toolName, argumentsJson, out var key))
+        // Owner rule (2026-12-06): every command maps to an action, with no fallback.
+        // A name with no catalog action is never allowed silently (it was, under epic
+        // D2): it is denied to a person at every dial, as Tamma Desktop's unknown tool
+        // is always-ask. The boot validator keeps every registered executor in the
+        // catalog, so only a name nothing registered reaches this.
+        if (!TryResolveKey(toolName, argumentsJson, out var key)
+            || !ActionCatalog.TryGet(key, out var descriptor) || descriptor is null)
         {
-            // Epic D2 — unclassified is allowed at RUNTIME (and unmergeable in
-            // CI via the startup validator + sweeps). Not a silent pass: logged.
+            var name = string.IsNullOrWhiteSpace(toolName) ? "unknown" : toolName.Trim();
             _logger?.LogWarning(
-                "Autonomy gate: tool name '{ToolName}' resolves to no catalog member; allowing (epic 43 D2 runtime tolerance)",
-                toolName);
+                "Autonomy gate DENIED tool '{ToolName}': it maps to no catalog action, so a person decides",
+                name);
             return new ToolLoopGateDecision(
-                ToolLoopGateOutcome.Allowed, null, null, _dial, "uncatalogued");
+                ToolLoopGateOutcome.Denied, new ActionKey(ActionNamespace.Tool, name),
+                AutonomyDial.AlwaysHuman, dial, ReasonUnknownTool);
         }
 
+        return EvaluateResolved(key, descriptor, dial);
+    }
+
+    /// <inheritdoc />
+    public ToolLoopGateDecision EvaluateAction(ActionKey key, int dial)
+    {
         if (!ActionCatalog.TryGet(key, out var descriptor) || descriptor is null)
         {
-            return new ToolLoopGateDecision(
-                ToolLoopGateOutcome.Allowed, key, null, _dial, "uncatalogued");
+            _logger?.LogWarning("Autonomy gate DENIED action '{ActionKey}': it is not in the catalog, so a person decides", key.ToWire());
+            return new ToolLoopGateDecision(ToolLoopGateOutcome.Denied, key, AutonomyDial.AlwaysHuman, dial, ReasonUnknownTool);
         }
+        return EvaluateResolved(key, descriptor, dial);
+    }
 
+    private ToolLoopGateDecision EvaluateResolved(ActionKey key, ActionDescriptor descriptor, int dial)
+    {
         if (!(_enforceableOverride?.Invoke(descriptor) ?? descriptor.Enforceable))
         {
             return new ToolLoopGateDecision(
-                ToolLoopGateOutcome.Allowed, key, null, _dial, "not-enforceable");
+                ToolLoopGateOutcome.Allowed, key, null, dial, "not-enforceable");
         }
 
-        var (minAutonomy, source) = ResolveMinAutonomy(descriptor, out var breakGlass);
+        var (minAutonomy, source) = ResolveMinAutonomy(descriptor, out var breakGlass, out var snapshot);
         if (source == ActionAssignmentSource.BreakGlass)
         {
             // 43-5 F11 — the operator's break-glass override suspended the F6
@@ -164,16 +204,17 @@ public sealed class CatalogDefaultToolLoopAutonomyGate : IToolLoopAutonomyGate
                 + "reason: {Reason}) let this call resolve on shipped defaults instead of failing "
                 + "closed: Action={ActionKey}, MinAutonomy={MinAutonomy}, Dial={Dial}",
                 breakGlass?.ExpiresAtUtc, breakGlass?.ReasonOrUnspecified,
-                key.ToWire(), minAutonomy, _dial);
+                key.ToWire(), minAutonomy, dial);
 
             return new ToolLoopGateDecision(
-                IsAutomated(minAutonomy, _dial)
+                IsAutomated(minAutonomy, dial)
                     ? ToolLoopGateOutcome.Allowed
                     : ToolLoopGateOutcome.Denied,
-                key, minAutonomy, _dial,
-                IsAutomated(minAutonomy, _dial)
+                key, minAutonomy, dial,
+                IsAutomated(minAutonomy, dial)
                     ? AutonomyGateEvaluator.ReasonBreakGlassBypass
-                    : minAutonomy == AutonomyDial.AlwaysHuman ? "always-human" : "below-min-autonomy",
+                    : minAutonomy == AutonomyDial.AlwaysHuman
+                        ? AutonomyGateEvaluator.ReasonAlwaysHuman : AutonomyGateEvaluator.ReasonBelowMinAutonomy,
                 breakGlass);
         }
 
@@ -185,16 +226,26 @@ public sealed class CatalogDefaultToolLoopAutonomyGate : IToolLoopAutonomyGate
             _logger?.LogError(
                 "Autonomy gate DENIED tool call because the governance policy snapshot has "
                 + "never loaded (fail-closed, 43-5 F6): Action={ActionKey}, Dial={Dial}",
-                key.ToWire(), _dial);
+                key.ToWire(), dial);
             return new ToolLoopGateDecision(
-                ToolLoopGateOutcome.Denied, key, minAutonomy, _dial,
+                ToolLoopGateOutcome.Denied, key, minAutonomy, dial,
                 AutonomyGateEvaluator.ReasonPolicySnapshotUnavailable);
         }
 
-        if (IsAutomated(minAutonomy, _dial))
+        // A tenant or platform row that turns the action off, or limits it to roles, holds
+        // here too (the HTTP seam always honoured it). This seam carries no role, so any role
+        // restriction refuses. Neither is a dial setting: no grant, memory or person allows it.
+        if (snapshot is not null && AutonomyGateEvaluator.ResolveDenyControl(descriptor, snapshot) is { } control)
+        {
+            _logger?.LogWarning(
+                "Autonomy gate DENIED tool call: Action={ActionKey} is {Control} by policy", key.ToWire(), control);
+            return new ToolLoopGateDecision(ToolLoopGateOutcome.Denied, key, minAutonomy, dial, control);
+        }
+
+        if (IsAutomated(minAutonomy, dial))
         {
             return new ToolLoopGateDecision(
-                ToolLoopGateOutcome.Allowed, key, minAutonomy, _dial, "at-or-above-min-autonomy");
+                ToolLoopGateOutcome.Allowed, key, minAutonomy, dial, AutonomyGateEvaluator.ReasonAutomated);
         }
 
         // A denial under enforcement is never swallowed silently (epic audit
@@ -202,10 +253,11 @@ public sealed class CatalogDefaultToolLoopAutonomyGate : IToolLoopAutonomyGate
         // until then the structured warning is the trail.
         _logger?.LogWarning(
             "Autonomy gate DENIED tool call: Action={ActionKey}, MinAutonomy={MinAutonomy}, Dial={Dial}",
-            key.ToWire(), minAutonomy, _dial);
+            key.ToWire(), minAutonomy, dial);
         return new ToolLoopGateDecision(
-            ToolLoopGateOutcome.Denied, key, minAutonomy, _dial,
-            minAutonomy == AutonomyDial.AlwaysHuman ? "always-human" : "below-min-autonomy");
+            ToolLoopGateOutcome.Denied, key, minAutonomy, dial,
+            minAutonomy == AutonomyDial.AlwaysHuman
+                        ? AutonomyGateEvaluator.ReasonAlwaysHuman : AutonomyGateEvaluator.ReasonBelowMinAutonomy);
     }
 
     /// <summary>
@@ -216,16 +268,17 @@ public sealed class CatalogDefaultToolLoopAutonomyGate : IToolLoopAutonomyGate
     /// when the snapshot has never loaded (43-5 F6).
     /// </summary>
     private (int MinAutonomy, ActionAssignmentSource Source) ResolveMinAutonomy(
-        ActionDescriptor descriptor, out BreakGlassState? breakGlass)
+        ActionDescriptor descriptor, out BreakGlassState? breakGlass, out GovernancePolicySnapshot? snapshot)
     {
         breakGlass = null;
+        snapshot = null;
         if (_minAutonomyOverride is not null)
         {
             return (_minAutonomyOverride(descriptor), ActionAssignmentSource.SystemDefault);
         }
         if (_snapshots is not null)
         {
-            var snapshot = _snapshots.GetSnapshotForAmbient(_tenantContext?.TenantId);
+            snapshot = _snapshots.GetSnapshotForAmbient(_tenantContext?.TenantId);
             var state = _breakGlass?.Current();
             var resolved = AutonomyGateEvaluator.ResolveEffectiveMinAutonomy(
                 descriptor, snapshot, state, _snapshots as IShippedLevelResolver);
@@ -286,6 +339,21 @@ public sealed class CatalogDefaultToolLoopAutonomyGate : IToolLoopAutonomyGate
             key = new ActionKey(ActionNamespace.Effect, ExternalEffect.SecretRead.ToWire());
         }
 
+        // Graded by the path, as Tamma Desktop: a file read or search of secret material is
+        // effect:secret.read, and a file write to an agent's permissions or config (hooks,
+        // subagents, skills, the test command) is effect:fs.write.agent-permissions.
+        if (key.Ns == ActionNamespace.Tool
+            && (key.Key == ToolAction.FileRead.ToWire() || key.Key == ToolAction.SearchCode.ToWire())
+            && Actions.FilePathScreen.ReadsSecret(argumentsJson))
+        {
+            key = new ActionKey(ActionNamespace.Effect, ExternalEffect.SecretRead.ToWire());
+        }
+        else if (key.Ns == ActionNamespace.Tool && key.Key == ToolAction.FileWrite.ToWire()
+            && Actions.FilePathScreen.WritesAgentPermissions(argumentsJson))
+        {
+            key = new ActionKey(ActionNamespace.Effect, ExternalEffect.AgentPermissionsWrite.ToWire());
+        }
+
         return true;
     }
 
@@ -308,7 +376,7 @@ public sealed class CatalogDefaultToolLoopAutonomyGate : IToolLoopAutonomyGate
         }
     }
 
-    private static string? TryReadSubcommand(string? argumentsJson)
+    internal static string? TryReadSubcommand(string? argumentsJson)
     {
         if (string.IsNullOrWhiteSpace(argumentsJson)) return null;
         try

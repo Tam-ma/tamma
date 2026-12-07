@@ -50,13 +50,26 @@ public interface IGitMediationService
     /// <paramref name="since"/>). Read op — guard→token→platform→one event.</summary>
     Task<GitMediationResult> GetCommitsAsync(Guid? tenantId, string repo, string branch, DateTime? since, string correlationId, CancellationToken ct = default);
 
-    /// <summary>Read the file changes on <paramref name="branch"/> relative to the
-    /// repo default. Read op — guard→token→platform→one event.</summary>
-    Task<GitMediationResult> GetFileChangesAsync(Guid? tenantId, string repo, string branch, string correlationId, CancellationToken ct = default);
+    /// <summary>Read the file changes on <paramref name="branch"/> relative to
+    /// <paramref name="baseBranch"/>, else the repo default. Read op — guard→token→platform→one event.</summary>
+    Task<GitMediationResult> GetFileChangesAsync(Guid? tenantId, string repo, string branch, string correlationId, CancellationToken ct = default, string? baseBranch = null);
 
     /// <summary>Delete <paramref name="branchName"/> (the standalone delete the
     /// composite exposes, distinct from the verified post-merge delete). Write op.</summary>
     Task<GitMediationResult> DeleteBranchAsync(Guid? tenantId, string repo, string branchName, string correlationId, CancellationToken ct = default);
+
+    /// <summary>branch-cleanup — list the repo's Tamma branches (<c>tamma/</c>, <c>adl/</c>) with
+    /// what the cleanup rules need: protection, PRs, the authors of the branch's own commits and
+    /// its newest commit time. A failed read for one branch marks that branch incomplete (the
+    /// caller keeps it). Read op — guard→token→platform→one event (counts only).</summary>
+    Task<GitMediationResult> ScanBranchesForCleanupAsync(Guid? tenantId, string repo, string correlationId, CancellationToken ct = default);
+
+    /// <summary>
+    /// The release flow's starting read: the latest published release, the commits on
+    /// <paramref name="baseBranch"/> since it, and what blocks a release now (open
+    /// <c>tamma:release-blocker</c> issues, a red main). Read op.
+    /// </summary>
+    Task<GitMediationResult> GetReleaseChangesAsync(Guid? tenantId, string repo, string baseBranch, string correlationId, CancellationToken ct = default);
 
     /// <summary>
     /// Epic 38 follow-up #21 — create a GitHub release/tag for the shipped version
@@ -88,8 +101,29 @@ public interface IGitMediationService
     /// <summary>Add and/or remove PR labels in ONE op (D2 — first failure is a loud typed failure). Write op.</summary>
     Task<GitMediationResult> UpdatePullRequestLabelsAsync(Guid? tenantId, string repo, int prNumber, PrLabelsRequest body, CancellationToken ct = default);
 
+    /// <summary>
+    /// The PR's open review threads that need an answer from Tamma (pr-review-feedback):
+    /// unresolved, not outdated, and the latest comment is from someone with write access or
+    /// a known review bot, not from Tamma. Also returns the people whose latest review
+    /// requested changes. Read op.
+    /// </summary>
+    Task<GitMediationResult> ListReviewThreadsAsync(Guid? tenantId, string repo, int prNumber, string correlationId, CancellationToken ct = default);
+
+    /// <summary>Reply inside a review thread and, when asked, resolve it. A resolve the
+    /// platform refuses is reported as a failure. Write op.</summary>
+    Task<GitMediationResult> ReplyToReviewThreadAsync(Guid? tenantId, string repo, int prNumber, ReviewThreadReplyRequest body, CancellationToken ct = default);
+
     /// <summary>Toggle the PR's draft state (GraphQL-backed on GitHub). Write op.</summary>
     Task<GitMediationResult> SetPullRequestDraftAsync(Guid? tenantId, string repo, int prNumber, PrDraftRequest body, CancellationToken ct = default);
+
+    /// <summary>branch-sync — update a PR branch from its base when needed. Outcomes:
+    /// <c>UpToDate</c>, <c>Updated</c>, <c>Conflict</c> (all success), or an error.</summary>
+    Task<GitMediationResult> SyncPullRequestBranchAsync(Guid? tenantId, string repo, int prNumber, SyncBranchRequest body, CancellationToken ct = default);
+
+    /// <summary>branch-sync (base pushed) — confirmed conflicts on open Tamma pull requests that target
+    /// <paramref name="baseBranch"/>, or null when the tenant may not use the repo or the
+    /// platform cannot list them. Read only; no audit event.</summary>
+    Task<IReadOnlyList<Tamma.Platforms.Abstractions.Models.PullRequest>?> ListConflictingTammaPullRequestsAsync(Guid? tenantId, string repo, string baseBranch, CancellationToken ct = default);
 }
 
 /// <summary>The answer to "may this commenter answer Tamma's clarifying questions?".</summary>

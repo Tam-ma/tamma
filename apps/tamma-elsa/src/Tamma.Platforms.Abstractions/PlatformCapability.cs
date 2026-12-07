@@ -157,4 +157,10 @@ public enum PlatformCapability
     /// (Git Data API); the other drivers answer capability_unsupported.
     /// </summary>
     FileWrites = 17,
+
+    /// <summary>
+    /// The driver can merge a pull request's base branch into its branch on the platform
+    /// (<see cref="IGitPlatformClient.UpdateBranchFromBaseAsync"/>). Used by branch-sync.
+    /// </summary>
+    UpdateBranch = 18,
 }

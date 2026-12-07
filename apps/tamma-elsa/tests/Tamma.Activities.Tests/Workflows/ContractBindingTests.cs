@@ -203,7 +203,7 @@ public class ContractBindingTests
             // was rewritten from the P0-P3 / ownerRole vocabulary to the 26-1 TriageDecision wire (D7).
             [("product_owner", "triage-intake")] = new("TriageDecisionDocumentType.Validate",
             [
-                One("\"priority\""), One("\"type\""), One("\"complexity\""),
+                One("\"kind\""), One("\"priority\""), One("\"complexity\""),
                 One("\"automation\""), One("\"reasoning\""),
             ]),
 
@@ -391,11 +391,15 @@ public class ContractBindingTests
         {
             // ---- free-text consumers -------------------------------------------------
             [("senior_developer", "mentor-feedback")] =
-                "free-text mentoring guidance: MentorshipWorkflow's dispatch discards the result; " +
-                "CodeReviewWorkflow/BlockerDiagnosisWorkflow post the raw llmResponse text verbatim",
+                "free-text mentoring guidance: CodeReviewWorkflow uses the raw llmResponse text verbatim; " +
+                "BlockerDiagnosisWorkflow's dispatches discard the result",
             [("senior_developer", "code-review")] =
                 "CodeReviewWorkflow.StoreAnalysis keeps the raw response text (analysisText) and feeds it " +
                 "into the mentor-feedback call — no structured slice",
+            [("product_owner", "review-acceptance")] =
+                "lenient-degrade: FinalAcceptanceWorkflow reads the last JSON object with " +
+                "FinalAcceptance.ReadDecision (decision / gaps / summary); anything unreadable becomes " +
+                "needs_human, and the tester's per-criterion results gate acceptance on their own",
             [("tech_writer", "summarize-changes")] =
                 "PR description prose: PullRequestWorkflow.CaptureDescription takes the raw text and the " +
                 "create-PR activity falls back deterministically when it is empty",
@@ -403,16 +407,17 @@ public class ContractBindingTests
                 "ContextGatheringWorkflow.ExtractPO opportunistically lifts summary/links from JSON but " +
                 "falls back to the raw text as the summary — lenient, never fails closed",
 
-            // ---- code/file-format output, consumed only via the success flag ---------
-            [("developer", "implement-fix")] =
-                "file-format code output; TestingWorkflow/BlockerDiagnosisWorkflow read only the llm-call " +
-                "success flag, never the reply shape",
-            [("developer", "debug")] =
-                "DebuggingWorkflow.applyFix reads only the llm-call success flag (fix files come from the " +
-                "selected hypothesis, not the reply)",
-            [("developer", "address-review-comments")] =
-                "ReviewFixWorkflow.ExtractGenerateSuccess reads only the llm-call success flag; " +
-                "ApplyReviewFixesActivity consumes the response as patch text",
+            // ---- per-thread sort with a conservative default ------------------------
+            [("senior_developer", "triage-pr")] =
+                "PrReviewFeedbackWorkflow: ReviewFeedbackPlan.ParseTriage reads a cell-local per-thread " +
+                "shape and degrades every missing or unknown thread to the default needs-human",
+
+            // ---- release: a small plan object and free-text notes ---------------------
+            [("project_manager", "coordinate-release")] =
+                "ReleaseWorkflow: ReleasePlan.ParsePlan reads a cell-local {bump, blockers, summary} object and " +
+                "fails the run on an unreadable reply; blockers and summary are optional and the bump never drops below the commit rule",
+            [("tech_writer", "write-release-notes")] =
+                "ReleaseWorkflow uses the markdown reply verbatim as the release notes; only a non-empty reply is checked",
 
             // ---- context scans: free-text findings stored verbatim -------------------
             // Story 39-15 (D5) — the SPLIT: (developer, context-scan) now serves ONLY
@@ -435,19 +440,12 @@ public class ContractBindingTests
             // produce cell of the TriageDecision lifecycle binding (TriageDecisionDocumentType.Validate),
             // no longer a lenient fail-safe parse.
 
-            // ---- review panels: missing fields degrade to a conservative verdict -----
-            // These 4 plan-review-family pairs are STILL emitted by a compiled site —
-            // TaskReviewWorkflow's 4-role panel (Architect/SeniorDeveloper → plan-review,
-            // Developer → review-feasibility, Tester → review-testability). PlanReviewWorkflow
-            // (their other former emitter) became a zero-dispatch shim in Story 39-14, but
-            // TaskReviewWorkflow keeps them live here. The other 3 plan-review-family pairs
-            // (security plan-review-security, devops review-operability, product_owner
-            // review-scope) had NO other compiled emitter, so they moved to
-            // ReviewProducerDispatchablePairs (policy-only).
-            [("architect", "plan-review")] = "panel review (TaskReviewWorkflow): lenient verdict parse, missing fields default to 'concerns'",
-            [("senior_developer", "plan-review")] = "panel review (TaskReviewWorkflow): lenient verdict parse, missing fields default to 'concerns'",
-            [("developer", "review-feasibility")] = "panel review (TaskReviewWorkflow): lenient verdict parse, missing fields default to 'concerns'",
-            [("tester", "review-testability")] = "panel review (TaskReviewWorkflow): lenient verdict parse, missing fields default to 'concerns'",
+            // ---- review panels ---------------------------------------------------------
+            // The 4 plan-review-family pairs TaskReviewWorkflow used to dispatch through llm-call
+            // (architect/senior_developer plan-review, developer review-feasibility, tester
+            // review-testability) now go through review-single-reviewer, which validates the
+            // reply as a Review document (prompt audit 2026-12). They moved to
+            // ReviewProducerDispatchablePairs with the other plan-review-family pairs.
 
             // Story 39-15 (D5) — the 4 triage-panel pairs MOVED to ReviewProducerDispatchablePairs:
             // TriagePanelReviewWorkflow was DELETED (the panel is now the lifecycle REVIEW stage over
@@ -551,6 +549,12 @@ public class ContractBindingTests
             // from workflow variables (ReviewerRole/ReviewerAction), resolved fail-loud at
             // Init via ReviewerSelectionHelper.Resolve. Its reviewer cell contracts are
             // classified in ReviewProducerDispatchablePairs / IntentionallyUnbound.
+            // ci-health — the broken-main diagnosis is a role-only passthrough (devops role,
+            // ci-health's own prompt and output shape, no action). The store's
+            // devops/diagnose-incident cell is the triage panel's lens, so it is not reused.
+            [("CiHealthWorkflow", "DiagnoseIncident")] =
+                "role-only passthrough (devops, no action): ci-health builds its own prompt and parses " +
+                "{cause, culpritSha, summary} with CiHealthPlan.ParseDiagnosis; there is no store cell to bind.",
             [("SingleReviewerWorkflow", "DispatchReviewerCall")] =
                 "input-driven reviewer (role, action) resolved from policy at Init (39-7 D3); the reviewer " +
                 "cell's contract is classified via AllDispatchablePairs (ReviewProducerDispatchablePairs).",
@@ -600,8 +604,8 @@ public class ContractBindingTests
     /// plan-review-family pairs (security plan-review-security, devops review-operability,
     /// product_owner review-scope) live HERE — PlanReviewWorkflow became a zero-dispatch shim and
     /// they have no OTHER compiled emitter, so they would go stale in
-    /// <see cref="IntentionallyUnbound"/>. (The other 4 plan-review-family pairs stay in
-    /// <see cref="IntentionallyUnbound"/> — TaskReviewWorkflow's compiled panel still emits them.)
+    /// <see cref="IntentionallyUnbound"/>. The other 4 plan-review-family pairs joined them when
+    /// TaskReviewWorkflow moved to review-single-reviewer (prompt audit 2026-12).
     /// <c>(senior_developer, code-review)</c> also stays in <see cref="IntentionallyUnbound"/>
     /// (emitted by CodeReviewWorkflow); the code-review specialisations live here too.
     /// </summary>
@@ -618,6 +622,18 @@ public class ContractBindingTests
             [("product_owner", "review-scope")] =
                 "document-review producer pair: product_owner reviews a plan via review-scope; policy-only after " +
                 "39-14 (the bespoke PO-decision phase was deleted, D2).",
+            [("architect", "plan-review")] =
+                "document-review producer pair: architect reviews a plan via plan-review; TaskReviewWorkflow " +
+                "dispatches it through review-single-reviewer (role-selected, validated Review document).",
+            [("senior_developer", "plan-review")] =
+                "document-review producer pair: senior_developer reviews a plan via plan-review; TaskReviewWorkflow " +
+                "dispatches it through review-single-reviewer.",
+            [("developer", "review-feasibility")] =
+                "document-review producer pair: developer reviews a plan via review-feasibility; TaskReviewWorkflow " +
+                "dispatches it through review-single-reviewer.",
+            [("tester", "review-testability")] =
+                "document-review producer pair: tester reviews a plan via review-testability; TaskReviewWorkflow " +
+                "dispatches it through review-single-reviewer.",
 
             [("developer", "code-review")] =
                 "diff-review producer pair (D3 diff map): developer reviews a diff via code-review; reachable " +
@@ -649,9 +665,9 @@ public class ContractBindingTests
             // compiled emitter exists for either (41-24/41-25/41-26 build the
             // tech_writer callers; 41-28 the ux_designer one), so they are
             // policy-only, reachable via the 39-7 producers' data-driven dispatch.
-            [("tech_writer", "review-docs")] =
-                "document-review producer pair: tech_writer reviews a document via review-docs (the 41-1a D1 " +
-                "selector arm); policy-only, no compiled emitter until 41-24/41-25/41-26.",
+            [("tech_writer", "review-prose")] =
+                "document-review producer pair: tech_writer reviews a document via review-prose (the 41-1a D1 " +
+                "selector arm; review-docs stays the runner PR docs review, prompt audit 2026-12); policy-only.",
             [("ux_designer", "review-design")] =
                 "document-review producer pair: ux_designer reviews a design/UxSpec document via review-design " +
                 "(41-1a D2); policy-only, no compiled emitter until 41-28.",
@@ -709,7 +725,7 @@ public class ContractBindingTests
         // Story 39-15 added the 4 triage-panel pairs (doc-type-aware GetPanelActionForRole) when
         // TriagePanelReviewWorkflow's semantics moved to the 39-7 panel over a triage-decision draft.
         // Story 41-1a (D1/D2) added (tech_writer, review-docs) and (ux_designer, review-design)
-        // to the document roster: 16 → 18.
+        // to the document roster: 16 → 18. The tech_writer arm is review-prose (prompt audit 2026-12).
         var pairs = ReviewerSelectionHelper.AllDispatchablePairs;
         pairs.Should().HaveCount(18, "9 document-review pairs + 5 diff-review pairs + 4 triage-panel pairs");
         pairs.Should().OnlyContain(p => Tamma.Api.Services.Agents.RolePhaseMap.IsRoleEligibleForPhase(p.Action, p.Role),

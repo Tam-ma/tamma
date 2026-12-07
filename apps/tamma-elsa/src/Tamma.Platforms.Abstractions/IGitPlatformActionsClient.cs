@@ -89,4 +89,28 @@ public interface IGitPlatformActionsClient
     Task<PlatformResult<bool>> CancelRunAsync(
         string owner, string repoName, string runId,
         CancellationToken ct = default);
+
+    /// <summary>
+    /// ci-health — rerun only the failed jobs of a finished run. The rerun is a new
+    /// attempt of the same run id, so its result arrives as another run-completed event.
+    /// Drivers without this verb return <see cref="PlatformError.InvalidRequest"/> with
+    /// code <c>"capability_unsupported"</c> (the default here); the caller treats that as
+    /// "failed again".
+    /// </summary>
+    Task<PlatformResult<bool>> RerunFailedJobsAsync(
+        string owner, string repoName, string runId,
+        CancellationToken ct = default)
+        => Task.FromResult(PlatformResult<bool>.FromError(
+            new PlatformError.InvalidRequest("capability_unsupported", "this platform cannot rerun failed jobs")));
+
+    /// <summary>
+    /// ci-health — the last <paramref name="maxChars"/> characters of each failed job's
+    /// log in a finished run, joined with a header per job. Only the tail is returned, so
+    /// a huge log never reaches the caller. Default: <c>"capability_unsupported"</c>.
+    /// </summary>
+    Task<PlatformResult<string>> GetRunLogTailAsync(
+        string owner, string repoName, string runId, int maxChars,
+        CancellationToken ct = default)
+        => Task.FromResult(PlatformResult<string>.FromError(
+            new PlatformError.InvalidRequest("capability_unsupported", "this platform cannot read run logs")));
 }

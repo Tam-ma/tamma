@@ -13,7 +13,10 @@ namespace Tamma.Activities.Testing;
 /// <summary>
 /// ELSA activity that evaluates CI results against skill-level-aware quality thresholds.
 /// Routes to one of four outcomes: AllPass, MinorIssues, MajorIssues, Critical.
-/// Scoring weights: Coverage 40%, Lint 25%, Security 25%, Build 10%.
+/// Scoring weights: Coverage 40%, Lint 25%, Security 25%, Build 10%, over the parts CI
+/// reported. CI's own conclusion (<c>BuildPassed</c>) is the baseline; coverage, lint and
+/// security are judged only when CI reported them, and a missing number is "not reported",
+/// never 0.
 /// </summary>
 [Activity(
     "Tamma.Testing",
@@ -92,8 +95,9 @@ public class EvaluateResultsActivity : Activity
         // Evaluate security
         var securityScore = EvaluateSecurity(ciResults, thresholds, issues);
 
-        // Calculate overall score: Coverage 40%, Lint 25%, Security 25%, Build 10%
-        var overallScore = (coverageScore * 0.40) + (lintScore * 0.25) + (securityScore * 0.25) + (buildScore * 0.10);
+        // Weighted over the parts CI reported (QualityScore): a missing number is left out, not 0.
+        var overallScore = QualityScore.Weighted(coverageScore, lintScore, securityScore, buildScore);
+        var notReported = QualityScore.NotReported(ciResults);
 
         // Determine outcome
         var outcome = DetermineOutcome(issues, ciResults, thresholds);
@@ -102,12 +106,13 @@ public class EvaluateResultsActivity : Activity
         {
             Outcome = outcome,
             OverallScore = Math.Round(overallScore, 2),
-            CoverageScore = Math.Round(coverageScore, 2),
-            LintScore = Math.Round(lintScore, 2),
-            SecurityScore = Math.Round(securityScore, 2),
+            CoverageScore = Math.Round(coverageScore ?? -1, 2),
+            LintScore = Math.Round(lintScore ?? -1, 2),
+            SecurityScore = Math.Round(securityScore ?? -1, 2),
             BuildScore = Math.Round(buildScore, 2),
             Issues = issues,
-            Summary = GenerateSummary(outcome, overallScore, issues),
+            Summary = GenerateSummary(outcome, overallScore, issues, notReported),
+            NotReported = notReported.ToList(),
             AutoFixable = issues.Any(i => i.AutoFixable),
             SkillLevel = skillLevel,
             AppliedThresholds = thresholds
@@ -116,8 +121,8 @@ public class EvaluateResultsActivity : Activity
         EvaluationResult.Set(context, result);
 
         _logger?.LogInformation(
-            "Evaluation complete: Outcome={Outcome}, Score={Score}, Issues={IssueCount}",
-            outcome, overallScore, issues.Count);
+            "Evaluation complete: Outcome={Outcome}, Score={Score}, Issues={IssueCount}, NotReported={NotReported}",
+            outcome, overallScore, issues.Count, notReported.Count == 0 ? "none" : string.Join(",", notReported));
 
         // Route to the appropriate outcome
         var outcomeName = outcome.ToString();
@@ -169,9 +174,10 @@ public class EvaluateResultsActivity : Activity
         }
     }
 
-    private static double EvaluateCoverage(CIResultsPayload ciResults, QualityThresholds thresholds, List<QualityIssue> issues)
+    /// <summary>The coverage score, or null when CI did not report coverage (no issue is raised).</summary>
+    private static double? EvaluateCoverage(CIResultsPayload ciResults, QualityThresholds thresholds, List<QualityIssue> issues)
     {
-        var coverage = ciResults.CoveragePercentage;
+        if (ciResults.CoveragePercentage is not { } coverage) return null;
 
         if (coverage < thresholds.MinCoveragePercent)
         {
@@ -197,8 +203,11 @@ public class EvaluateResultsActivity : Activity
             : Math.Max(0, (coverage / thresholds.MinCoveragePercent) * 100);
     }
 
-    private static double EvaluateLinting(CIResultsPayload ciResults, QualityThresholds thresholds, List<QualityIssue> issues)
+    /// <summary>The lint score, or null when CI reported no lint counts. Each count is judged only when reported.</summary>
+    private static double? EvaluateLinting(CIResultsPayload ciResults, QualityThresholds thresholds, List<QualityIssue> issues)
     {
+        if (ciResults.LintErrors is null && ciResults.LintWarnings is null) return null;
+
         if (ciResults.LintErrors > thresholds.MaxLintErrors)
         {
             issues.Add(new QualityIssue
@@ -221,22 +230,16 @@ public class EvaluateResultsActivity : Activity
             });
         }
 
-        // Score based on total lint issues vs threshold
-        var totalLintIssues = ciResults.LintErrors + ciResults.LintWarnings;
-        var maxAllowed = thresholds.MaxLintErrors + thresholds.MaxLintWarnings;
-
-        if (totalLintIssues == 0) return 100;
-        if (maxAllowed == 0) return totalLintIssues == 0 ? 100 : Math.Max(0, 100 - totalLintIssues * 10);
-
-        return totalLintIssues <= maxAllowed
-            ? 100
-            : Math.Max(0, 100 - ((totalLintIssues - maxAllowed) * 10));
+        return QualityScore.Lint(ciResults.LintErrors, ciResults.LintWarnings,
+            thresholds.MaxLintErrors, thresholds.MaxLintWarnings);
     }
 
-    private static double EvaluateSecurity(CIResultsPayload ciResults, QualityThresholds thresholds, List<QualityIssue> issues)
+    /// <summary>The security score, or null when CI reported no security scan (no issue is raised).</summary>
+    private static double? EvaluateSecurity(CIResultsPayload ciResults, QualityThresholds thresholds, List<QualityIssue> issues)
     {
-        var criticalCount = ciResults.SecurityIssues.Count(s => s.Severity == SecuritySeverity.Critical);
-        var highCount = ciResults.SecurityIssues.Count(s => s.Severity == SecuritySeverity.High);
+        if (ciResults.SecurityIssues is not { } findings) return null;
+        var criticalCount = findings.Count(s => s.Severity == SecuritySeverity.Critical);
+        var highCount = findings.Count(s => s.Severity == SecuritySeverity.High);
 
         if (criticalCount > thresholds.MaxSecurityCritical)
         {
@@ -263,7 +266,7 @@ public class EvaluateResultsActivity : Activity
         // Each high finding is listed. Within the level's MaxSecurityHigh allowance it is a
         // warning — otherwise the allowance would never change the routing.
         var highOverAllowance = highCount > thresholds.MaxSecurityHigh;
-        foreach (var vuln in ciResults.SecurityIssues.Where(s =>
+        foreach (var vuln in findings.Where(s =>
             s.Severity is SecuritySeverity.Critical or SecuritySeverity.High))
         {
             issues.Add(new QualityIssue
@@ -282,7 +285,7 @@ public class EvaluateResultsActivity : Activity
         var score = 100.0;
         score -= criticalCount * 30;
         score -= highCount * 15;
-        score -= ciResults.SecurityIssues.Count(s => s.Severity == SecuritySeverity.Medium) * 5;
+        score -= findings.Count(s => s.Severity == SecuritySeverity.Medium) * 5;
 
         return Math.Max(0, score);
     }
@@ -306,7 +309,8 @@ public class EvaluateResultsActivity : Activity
         return EvaluationOutcome.AllPass;
     }
 
-    private static string GenerateSummary(EvaluationOutcome outcome, double score, List<QualityIssue> issues)
+    private static string GenerateSummary(EvaluationOutcome outcome, double score, List<QualityIssue> issues,
+        IReadOnlyList<string> notReported)
     {
         var issueBreakdown = issues
             .GroupBy(i => i.Category)
@@ -316,6 +320,8 @@ public class EvaluateResultsActivity : Activity
         var breakdown = issueBreakdown.Count > 0
             ? string.Join(", ", issueBreakdown)
             : "No issues found";
+        if (notReported.Count > 0)
+            breakdown += $". Not reported by CI: {string.Join(", ", notReported)}";
 
         return outcome switch
         {

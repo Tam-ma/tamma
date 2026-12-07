@@ -6,19 +6,33 @@ using Microsoft.Extensions.Logging;
 namespace Tamma.Activities.Security;
 
 /// <summary>
-/// Content sanitizer implementing defense-in-depth against prompt injection,
-/// HTML injection, invisible Unicode character attacks (including CVE-2021-42574
-/// bidi overrides), and null byte injection.
+/// Content sanitizer for text going to an LLM (input) and text coming back from it (output).
 ///
 /// Ported from TypeScript: packages/shared/src/security/content-sanitizer.ts
 ///
-/// Pipeline for <see cref="SanitizeInput"/>:
-///   1. Null byte removal (always, even when disabled)
-///   2. If enabled: stripHtml -> removeZeroWidthChars -> detectPromptInjection (NFKD-normalized)
+/// <para><b>Input</b> (<see cref="SanitizeInput"/>) runs on everything an LLM call sends:
+/// the rendered system and user prompts, tool results fed back to the model, and the
+/// string arguments of the model's tool calls (file contents it writes). Much of that is
+/// source code, diffs and logs, so the input path keeps the text intact:</para>
+/// <list type="number">
+///   <item>Null bytes are removed (always, even when disabled). Providers reject them.</item>
+///   <item>Nothing else is changed. A model does not render HTML, so removing tags
+///     protected nothing and cut text out of code (<c>List&lt;string&gt;</c> lost its type
+///     argument; <c>a &lt; b ... c &gt; d</c> lost everything between the signs).</item>
+///   <item>Prompt-injection markers are reported as warnings: instruction override, role
+///     hijacking, system-prompt extraction, chat-template delimiters
+///     (<c>&lt;|im_start|&gt;</c>, <c>[INST]</c>, <c>&lt;&lt;SYS&gt;&gt;</c>), and encoding evasion.
+///     Matching runs on copies with invisible characters (and, separately, markup tags)
+///     removed and NFKD applied, so <c>ig&#x200B;nore previous instructions</c>,
+///     <c>ignore &lt;b&gt;previous&lt;/b&gt; instructions</c> and fullwidth letters are still caught.</item>
+///   <item>Invisible and bidirectional control characters (zero-width, bidi overrides as in
+///     CVE-2021-42574, Unicode tag characters) are reported as a warning and kept, so a
+///     reviewing model sees the same bytes as the file and can flag them.</item>
+/// </list>
+/// <para>Warnings are logged by the caller with a count only; they never block a call.</para>
 ///
-/// Pipeline for <see cref="SanitizeOutput"/>:
-///   1. Null byte removal (always, even when disabled)
-///   2. If enabled: removeZeroWidthChars -> stripHtmlPreserveCode
+/// <para><b>Output</b> (<see cref="SanitizeOutput"/>) is for text shown to people: null bytes
+/// and invisible characters are removed and HTML is stripped outside <c>```</c> code fences.</para>
 ///
 /// All methods are thread-safe (no mutable instance state, compiled regexes are thread-safe).
 /// </summary>
@@ -54,6 +68,21 @@ public sealed class ContentSanitizer : IContentSanitizer
     private static readonly Regex ZeroWidthCharsRe = new(
         "[\u0000\u00AD\u034F\u200B-\u200F\u202A-\u202E\u2028\u2029\u2060-\u2064\u2066-\u2069\uFEFF\uFFFC]",
         RegexOptions.Compiled);
+
+    /// <summary>
+    /// Characters that hide or reorder text for a human reader on the input path:
+    /// zero-width characters, bidi embeddings/overrides/isolates (CVE-2021-42574) and
+    /// Unicode tag characters (U+E0000-U+E007F, written as the surrogate pair
+    /// U+DB40 U+DC00-U+DC7F), which can carry invisible ASCII. Reported, not removed.
+    /// A leading byte-order mark is ordinary in files and is not reported.
+    /// </summary>
+    private static readonly Regex HiddenCharsRe = new(
+        "[\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069]|(?<!^)\uFEFF|\uDB40[\uDC00-\uDC7F]",
+        RegexOptions.Compiled);
+
+    /// <summary>Warning text for <see cref="HiddenCharsRe"/> matches.</summary>
+    internal const string HiddenCharsWarning =
+        "Hidden characters: invisible or bidirectional control characters are present (kept as-is)";
 
     /// <summary>
     /// Built-in prompt injection detection patterns organized by category.
@@ -165,20 +194,27 @@ public sealed class ContentSanitizer : IContentSanitizer
                 return new SanitizationResult { Result = result, Warnings = warnings };
             }
 
-            // Strip HTML tags (quote-aware state machine)
-            var preHtml = result;
-            result = StripHtml(result);
-            if (result != preHtml)
+            // The text is not changed further: code, diffs and logs must reach the
+            // model byte-exact. Everything below only reports.
+            if (HiddenCharsRe.IsMatch(result))
             {
-                warnings.Add("HTML content was stripped from input");
+                warnings.Add(HiddenCharsWarning);
             }
 
-            // Remove zero-width and invisible characters
-            result = ZeroWidthCharsRe.Replace(result, "");
-
-            // Detect prompt injection patterns (NFKD normalization applied internally)
-            var injectionWarnings = DetectPromptInjection(result);
-            warnings.AddRange(injectionWarnings);
+            // Detect prompt injection patterns on copies: one without invisible
+            // characters, and one with markup tags also removed so a phrase split by
+            // tags ("ignore <b>previous</b> instructions") is still caught. NFKD
+            // normalization is applied inside DetectPromptInjection.
+            var detectionCopy = ZeroWidthCharsRe.Replace(result, "");
+            warnings.AddRange(DetectPromptInjection(detectionCopy));
+            var tagFreeCopy = StripHtml(detectionCopy);
+            if (tagFreeCopy != detectionCopy)
+            {
+                foreach (var w in DetectPromptInjection(tagFreeCopy))
+                {
+                    if (!warnings.Contains(w)) warnings.Add(w);
+                }
+            }
 
             sw.Stop();
 

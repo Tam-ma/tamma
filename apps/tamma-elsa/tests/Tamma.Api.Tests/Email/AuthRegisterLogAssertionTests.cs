@@ -49,8 +49,8 @@ public class AuthRegisterLogAssertionTests
             .ReturnsAsync((User?)null);
 
         var createdUserId = Guid.NewGuid();
-        userRepo.Setup(r => r.CreateAsync(It.IsAny<User>()))
-            .ReturnsAsync((User u) =>
+        userRepo.Setup(r => r.CreateAsync(It.IsAny<User>(), It.IsAny<Func<Guid, PlatformEvent>>()))
+            .ReturnsAsync((User u, Func<Guid, PlatformEvent> _) =>
             {
                 u.Id = createdUserId;
                 return u;
@@ -82,13 +82,18 @@ public class AuthRegisterLogAssertionTests
         var req = new RegisterRequest(
             Email: "user-under-test@example.com",
             Password: "Sup3rSecure!",
-            DisplayName: "Test User");
+            DisplayName: "Test User",
+            AcceptTerms: true);
 
         // ── Act ──
         await AuthEndpoints.Register(
             req, userRepo.Object, passwordSvc.Object,
-            bootstrapRepo.Object,
-            emailSvc.Object, config, _loggerFactory);
+            emailSvc.Object, config, _loggerFactory,
+            new Microsoft.AspNetCore.Http.DefaultHttpContext());
+
+        // The first-user platform-admin claim belongs to VerifyEmail now.
+        bootstrapRepo.Verify(
+            r => r.TryClaimAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never);
         userRepo.Verify(r => r.UpdateActiveTenantAsync(It.IsAny<Guid>(), It.IsAny<Guid>()), Times.Never);
 
         // ── Assert ──

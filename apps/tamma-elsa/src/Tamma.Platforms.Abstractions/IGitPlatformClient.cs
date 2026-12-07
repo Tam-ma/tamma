@@ -61,6 +61,27 @@ public interface IGitPlatformClient
         CommitFilesRequest request, CancellationToken ct = default);
 
     /// <summary>
+    /// Bring a pull request's branch up to date by merging its base branch into it
+    /// (GitHub <c>PUT /pulls/{n}/update-branch</c>). The update is accepted, not finished:
+    /// the platform writes the merge commit shortly after. When the base and the branch
+    /// conflict the result is <see cref="PlatformError.InvalidRequest"/> with code
+    /// <c>"merge_conflict"</c>. <paramref name="expectedHeadSha"/> (optional) refuses the
+    /// update when the branch has moved. <paramref name="rebase"/> replays the branch's
+    /// commits on the base instead of merging (the caller decides when that is safe).
+    /// Capability:
+    /// <see cref="PlatformCapability.UpdateBranch"/>; a driver without it MUST return
+    /// <see cref="PlatformError.InvalidRequest"/> with code <c>"capability_unsupported"</c>.
+    /// </summary>
+    Task<PlatformResult<bool>> UpdateBranchFromBaseAsync(
+        string owner, string repoName, string prNumber, string? expectedHeadSha = null,
+        bool rebase = false, CancellationToken ct = default);
+
+    /// <summary>Verify the authors and signatures of every commit between the given base and head.</summary>
+    Task<bool> AllBranchCommitsVerifiedAsync(
+        string owner, string repoName, string baseSha, string headSha,
+        Func<string?, bool> isTrustedAuthor, CancellationToken ct = default) => Task.FromResult(false);
+
+    /// <summary>
     /// Create a new branch from an existing SHA.
     /// </summary>
     Task<PlatformResult<Branch>> CreateBranchAsync(
@@ -100,6 +121,19 @@ public interface IGitPlatformClient
     Task<PlatformResult<IReadOnlyList<PullRequest>>> ListOpenPullRequestsForBranchAsync(
         string owner, string repoName, string sourceBranch, string targetBranch,
         CancellationToken ct = default);
+
+    /// <summary>
+    /// List the OPEN pull requests that target <paramref name="targetBranch"/> (first page,
+    /// up to 100). branch-sync uses it when the base branch moves. Capability:
+    /// <see cref="PlatformCapability.UpdateBranch"/>; a driver without it answers
+    /// <see cref="PlatformError.InvalidRequest"/> with code <c>"capability_unsupported"</c>
+    /// (the default here).
+    /// </summary>
+    Task<PlatformResult<IReadOnlyList<PullRequest>>> ListOpenPullRequestsAsync(
+        string owner, string repoName, string targetBranch, CancellationToken ct = default)
+        => Task.FromResult(PlatformResult<IReadOnlyList<PullRequest>>.FromError(
+            new PlatformError.InvalidRequest("capability_unsupported",
+                "this git platform driver does not list pull requests by base branch")));
 
     /// <summary>
     /// Update an existing PR's title and/or body (null = leave as-is).
@@ -217,6 +251,14 @@ public interface IGitPlatformClient
         CreateReleaseRequest request, CancellationToken ct = default);
 
     /// <summary>
+    /// The repo's latest published release (the <c>release</c> flow's starting point).
+    /// A repo with no release returns <see cref="PlatformError.NotFound"/>. Capability:
+    /// <see cref="PlatformCapability.Releases"/>.
+    /// </summary>
+    Task<PlatformResult<Release>> GetLatestReleaseAsync(
+        string owner, string repoName, CancellationToken ct = default);
+
+    /// <summary>
     /// List the file/line-anchored review comments on a PR (the read
     /// side of <see cref="CreatePullRequestReviewCommentAsync"/>).
     /// Capability: <see cref="PlatformCapability.PrReviewCommentRead"/>.
@@ -323,11 +365,63 @@ public interface IGitPlatformClient
         string owner, string repoName, string userLogin, CancellationToken ct = default)
         => Task.FromResult(PlatformResult<RepoPermission>.FromError(Unsupported("repo permission lookup")));
 
+    /// <summary>List every pull request (open, closed or merged) whose source branch is
+    /// <paramref name="sourceBranch"/>, newest first. Used by branch-cleanup to decide whether a
+    /// Tamma branch is still needed. Drivers without it answer <c>capability_unsupported</c>;
+    /// the caller then keeps the branch.</summary>
+    Task<PlatformResult<IReadOnlyList<PullRequest>>> ListPullRequestsForBranchAsync(
+        string owner, string repoName, string sourceBranch, CancellationToken ct = default)
+        => Task.FromResult(PlatformResult<IReadOnlyList<PullRequest>>.FromError(Unsupported("pull request listing by branch")));
+
+    /// <summary>List the commits on <paramref name="branch"/> that are not on
+    /// <paramref name="baseRef"/> (the branch's own work). Used by branch-cleanup to spot a
+    /// human's commit. Drivers without it answer <c>capability_unsupported</c>; the caller then
+    /// keeps the branch.</summary>
+    Task<PlatformResult<IReadOnlyList<Commit>>> ListBranchOnlyCommitsAsync(
+        string owner, string repoName, string branch, string baseRef, CancellationToken ct = default)
+        => Task.FromResult(PlatformResult<IReadOnlyList<Commit>>.FromError(Unsupported("branch-only commit listing")));
+
     /// <summary>The login of the account the driver's credential acts as (Tamma's own
     /// identity on this platform). Used to ignore Tamma's own comments when the platform does
     /// not flag them as a bot. Drivers without it answer <c>capability_unsupported</c>.</summary>
     Task<PlatformResult<string>> GetAuthenticatedLoginAsync(CancellationToken ct = default)
         => Task.FromResult(PlatformResult<string>.FromError(Unsupported("authenticated user lookup")));
+
+    // ── Pull request review threads (pr-review-feedback). Drivers without them
+    //    answer capability_unsupported; callers skip the step with an event. ──
+
+    /// <summary>
+    /// List the review threads on a pull request, with their comments (oldest first) and
+    /// whether each thread is resolved or outdated. Drivers without it answer
+    /// <c>capability_unsupported</c>.
+    /// </summary>
+    Task<PlatformResult<IReadOnlyList<ReviewThread>>> ListReviewThreadsAsync(
+        string owner, string repoName, string prNumber, CancellationToken ct = default)
+        => Task.FromResult(PlatformResult<IReadOnlyList<ReviewThread>>.FromError(Unsupported("review thread listing")));
+
+    /// <summary>Post a reply inside a review thread. Drivers without it answer
+    /// <c>capability_unsupported</c>.</summary>
+    Task<PlatformResult<IssueComment>> ReplyToReviewThreadAsync(
+        string owner, string repoName, string prNumber, string threadId, string body, CancellationToken ct = default)
+        => Task.FromResult(PlatformResult<IssueComment>.FromError(Unsupported("review thread replies")));
+
+    /// <summary>Mark a review thread resolved. Drivers without it answer
+    /// <c>capability_unsupported</c>.</summary>
+    Task<PlatformResult<bool>> ResolveReviewThreadAsync(
+        string owner, string repoName, string prNumber, string threadId, CancellationToken ct = default)
+        => Task.FromResult(PlatformResult<bool>.FromError(Unsupported("review thread resolving")));
+
+    /// <summary>List the submitted reviews on a pull request, oldest first. Drivers without it
+    /// answer <c>capability_unsupported</c>.</summary>
+    Task<PlatformResult<IReadOnlyList<PullRequestReview>>> ListPullRequestReviewsAsync(
+        string owner, string repoName, string prNumber, CancellationToken ct = default)
+        => Task.FromResult(PlatformResult<IReadOnlyList<PullRequestReview>>.FromError(Unsupported("review listing")));
+
+    /// <summary>List the names in one directory of a repository at a ref (project-setup's stack
+    /// suggestion reads the root). Drivers without it answer <c>capability_unsupported</c>.</summary>
+    Task<PlatformResult<IReadOnlyList<RepoEntry>>> ListDirectoryAsync(
+        string owner, string repoName, string path, string @ref, CancellationToken ct = default)
+        => Task.FromResult(PlatformResult<IReadOnlyList<RepoEntry>>.FromError(Unsupported("directory listing")));
 
     /// <summary>Upper bound on comment pages a paging driver reads for one issue (100 per page
     /// on GitHub and GitLab). A thread longer than that fails loudly rather than being read

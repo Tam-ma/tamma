@@ -27,7 +27,7 @@ public class ReservedKeysAndEngineCommandTests
     /// LLM route (see MachineryInventoryTests).</summary>
     private static readonly string[] ReservedWires =
     [
-        "deploy.dev", "deploy.staging", "git.checks.bypass",
+        "deploy.qa", "git.checks.bypass", "security.scan.override",
     ];
 
     [Test]

@@ -20,7 +20,7 @@ public class LoginLockoutService : ILoginLockoutService
 
     public bool RecordFailedAttempt(string email)
     {
-        var key = email.ToLowerInvariant();
+        var key = Tamma.Core.Identity.EmailNormalizer.Normalize(email);
         var entry = _entries.GetOrAdd(key, _ => new LockoutEntry());
 
         lock (entry)
@@ -58,7 +58,7 @@ public class LoginLockoutService : ILoginLockoutService
 
     public bool IsLocked(string email)
     {
-        var key = email.ToLowerInvariant();
+        var key = Tamma.Core.Identity.EmailNormalizer.Normalize(email);
         if (!_entries.TryGetValue(key, out var entry))
             return false;
 
@@ -79,13 +79,13 @@ public class LoginLockoutService : ILoginLockoutService
 
     public void ResetAttempts(string email)
     {
-        var key = email.ToLowerInvariant();
+        var key = Tamma.Core.Identity.EmailNormalizer.Normalize(email);
         _entries.TryRemove(key, out _);
     }
 
     public int GetRemainingLockoutSeconds(string email)
     {
-        var key = email.ToLowerInvariant();
+        var key = Tamma.Core.Identity.EmailNormalizer.Normalize(email);
         if (!_entries.TryGetValue(key, out var entry))
             return 0;
 

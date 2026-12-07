@@ -138,6 +138,32 @@ public sealed class GitHubPlatformClient : IGitPlatformClient
     }
 
     /// <inheritdoc />
+    public async Task<PlatformResult<IReadOnlyList<RepoEntry>>> ListDirectoryAsync(
+        string owner, string repoName, string path, string @ref, CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(owner);
+        ArgumentException.ThrowIfNullOrWhiteSpace(repoName);
+
+        // A directory path answers a JSON array (a file path answers an object, which the
+        // shape-mismatch guard maps to a typed failure). GitHub lists up to 1000 entries.
+        var dir = EncodePath(path ?? "");
+        var url = $"/repos/{Encode(owner)}/{Encode(repoName)}/contents" +
+                  (dir.Length == 0 ? "" : "/" + dir) + $"?ref={Encode(@ref)}";
+        var result = await _http.GetJsonAsync<List<GitHubDirEntryDto>>(url, ct).ConfigureAwait(false);
+        return result switch
+        {
+            PlatformResult<List<GitHubDirEntryDto>>.Ok ok => PlatformResult<IReadOnlyList<RepoEntry>>.FromOk(
+                ok.Value
+                    .Where(e => !string.IsNullOrEmpty(e.Name))
+                    .Select(e => new RepoEntry(e.Name!, e.Path ?? e.Name!, e.Type ?? "file"))
+                    .ToList()),
+            PlatformResult<List<GitHubDirEntryDto>>.Failed failed =>
+                PlatformResult<IReadOnlyList<RepoEntry>>.FromError(failed.Error),
+            _ => PlatformResult<IReadOnlyList<RepoEntry>>.FromServiceUnavailable(),
+        };
+    }
+
+    /// <inheritdoc />
     public async Task<PlatformResult<Branch>> CreateBranchAsync(
         CreateBranchRequest request, CancellationToken ct = default)
     {
@@ -293,6 +319,26 @@ public sealed class GitHubPlatformClient : IGitPlatformClient
     // ================================================================
     // Pull requests
     // ================================================================
+
+    /// <inheritdoc />
+    public async Task<PlatformResult<IReadOnlyList<PullRequest>>> ListOpenPullRequestsAsync(
+        string owner, string repoName, string targetBranch, CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(owner);
+        ArgumentException.ThrowIfNullOrWhiteSpace(repoName);
+        ArgumentException.ThrowIfNullOrWhiteSpace(targetBranch);
+
+        var path = $"/repos/{Encode(owner)}/{Encode(repoName)}/pulls" +
+                   $"?state=open&base={Encode(targetBranch)}&per_page=100";
+        var result = await _http
+            .GetJsonAsync<List<GitHubPullRequestDto>>(path, ct)
+            .ConfigureAwait(false);
+        return result.Map(list =>
+        {
+            IReadOnlyList<PullRequest> prs = list.Select(MapPullRequest).ToList();
+            return prs;
+        });
+    }
 
     /// <inheritdoc />
     public async Task<PlatformResult<IReadOnlyList<PullRequest>>> ListOpenPullRequestsForBranchAsync(
@@ -465,6 +511,11 @@ public sealed class GitHubPlatformClient : IGitPlatformClient
         if (!string.IsNullOrWhiteSpace(request.CommitMessage))
         {
             body["commit_message"] = request.CommitMessage;
+        }
+        if (!string.IsNullOrWhiteSpace(request.ExpectedHeadSha))
+        {
+            // GitHub refuses the merge (409) unless the PR head is still this commit.
+            body["sha"] = request.ExpectedHeadSha.Trim();
         }
 
         var mergeResult = await _http
@@ -758,6 +809,26 @@ public sealed class GitHubPlatformClient : IGitPlatformClient
     }
 
     /// <inheritdoc />
+    public async Task<PlatformResult<Release>> GetLatestReleaseAsync(
+        string owner, string repoName, CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(owner);
+        ArgumentException.ThrowIfNullOrWhiteSpace(repoName);
+
+        // GitHub's "latest" skips drafts and pre-releases; 404 when the repo has none.
+        var path = $"/repos/{Encode(owner)}/{Encode(repoName)}/releases/latest";
+        var result = await _http.GetJsonAsync<GitHubReleaseDto>(path, ct).ConfigureAwait(false);
+        return result.Map(dto => new Release(
+            Id: dto.Id.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            TagName: dto.TagName ?? string.Empty,
+            Name: dto.Name ?? dto.TagName ?? string.Empty,
+            HtmlUrl: dto.HtmlUrl ?? string.Empty,
+            Draft: dto.Draft,
+            Prerelease: dto.Prerelease,
+            PublishedAt: dto.PublishedAt));
+    }
+
+    /// <inheritdoc />
     public async Task<PlatformResult<IReadOnlyList<PullRequestReviewComment>>> ListPullRequestReviewCommentsAsync(
         string owner, string repoName, string prNumber, CancellationToken ct = default)
     {
@@ -866,6 +937,61 @@ public sealed class GitHubPlatformClient : IGitPlatformClient
         });
     }
 
+    /// <inheritdoc />
+    public async Task<PlatformResult<IReadOnlyList<PullRequest>>> ListPullRequestsForBranchAsync(
+        string owner, string repoName, string sourceBranch, CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(owner);
+        ArgumentException.ThrowIfNullOrWhiteSpace(repoName);
+        ArgumentException.ThrowIfNullOrWhiteSpace(sourceBranch);
+
+        // One page is enough: a Tamma branch carries one PR, rarely a few.
+        var headFilter = $"{owner}:{sourceBranch}";
+        var path = $"/repos/{Encode(owner)}/{Encode(repoName)}/pulls" +
+                   $"?state=all&head={Encode(headFilter)}&sort=updated&direction=desc&per_page=100";
+        var result = await _http
+            .GetJsonAsync<List<GitHubPullRequestDto>>(path, ct)
+            .ConfigureAwait(false);
+        return result.Map(list =>
+        {
+            IReadOnlyList<PullRequest> prs = list.Select(MapPullRequest).ToList();
+            return prs;
+        });
+    }
+
+    /// <inheritdoc />
+    public async Task<PlatformResult<IReadOnlyList<Commit>>> ListBranchOnlyCommitsAsync(
+        string owner, string repoName, string branch, string baseRef, CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(owner);
+        ArgumentException.ThrowIfNullOrWhiteSpace(repoName);
+        ArgumentException.ThrowIfNullOrWhiteSpace(branch);
+        ArgumentException.ThrowIfNullOrWhiteSpace(baseRef);
+
+        var path = $"/repos/{Encode(owner)}/{Encode(repoName)}" +
+                   $"/compare/{Encode(baseRef)}...{Encode(branch)}";
+        var result = await _http.GetJsonAsync<GitHubCompareDto>(path, ct).ConfigureAwait(false);
+        // The compare response lists at most 250 commits. A cut or missing list is not the whole
+        // branch, so it is reported as an error and the caller keeps the branch.
+        if (result is PlatformResult<GitHubCompareDto>.Ok cmp
+            && (cmp.Value.Commits is null || cmp.Value.TotalCommits is not { } total || total != cmp.Value.Commits.Count))
+        {
+            return PlatformResult<IReadOnlyList<Commit>>.FromError(new PlatformError.InvalidRequest(
+                "commit_list_incomplete", "the compare response did not list every commit on the branch"));
+        }
+        return result.Map(dto =>
+        {
+            IReadOnlyList<Commit> commits = (dto.Commits ?? [])
+                .Select(c => new Commit(
+                    Sha: c.Sha ?? string.Empty,
+                    Message: c.Commit?.Message ?? string.Empty,
+                    AuthorName: c.Commit?.Author?.Name ?? string.Empty,
+                    Timestamp: c.Commit?.Author?.Date ?? default))
+                .ToList();
+            return commits;
+        });
+    }
+
     // ================================================================
     // Epic 31 P3 (seam 5) — the engine-callback verbs: issue listing,
     // issue creation, security-alert reads. Absorbed from
@@ -918,7 +1044,7 @@ public sealed class GitHubPlatformClient : IGitPlatformClient
         var body = new
         {
             title = request.Title,
-            body = request.Body,
+            body = Tamma.Platforms.Abstractions.Models.IssueLinks.BodyFor(request),
             labels = request.Labels ?? (IReadOnlyList<string>)[],
             assignees = request.Assignees ?? (IReadOnlyList<string>)[],
         };
@@ -927,6 +1053,83 @@ public sealed class GitHubPlatformClient : IGitPlatformClient
                 $"/repos/{Encode(request.Owner)}/{Encode(request.RepoName)}/issues", body, ct)
             .ConfigureAwait(false);
         return result.Map(MapIssue);
+    }
+
+    /// <inheritdoc />
+    public async Task<bool> AllBranchCommitsVerifiedAsync(
+        string owner, string repoName, string baseSha, string headSha,
+        Func<string?, bool> isTrustedAuthor, CancellationToken ct = default)
+    {
+        var path = $"/repos/{Encode(owner)}/{Encode(repoName)}/compare/{Encode(baseSha)}...{Encode(headSha)}?per_page=100";
+        var result = await _http.GetJsonAsync<GitHubCompareDto>(path, ct).ConfigureAwait(false);
+        // If the complete comparison does not fit in this response, use the merge fallback.
+        return result is PlatformResult<GitHubCompareDto>.Ok { Value: var comparison }
+            && comparison.Commits is { Count: > 0 } commits
+            && commits.Count == comparison.TotalCommits
+            && commits.Any(c => string.Equals(c.Sha, headSha, StringComparison.OrdinalIgnoreCase))
+            && commits.All(c => c.Commit?.Verification?.Verified == true
+                && isTrustedAuthor(c.Author?.Login)
+                && isTrustedAuthor(c.Committer?.Login));
+    }
+
+    /// <inheritdoc />
+    /// <remarks>Merge: REST <c>PUT /pulls/{n}/update-branch</c>, answered 202; GitHub writes
+    /// the merge commit shortly after. Rebase: the GraphQL <c>updatePullRequestBranch</c>
+    /// mutation with <c>updateMethod: REBASE</c> (REST has no rebase). A conflict is mapped
+    /// to the <c>merge_conflict</c> code so callers do not have to read GitHub's wording.</remarks>
+    public async Task<PlatformResult<bool>> UpdateBranchFromBaseAsync(
+        string owner, string repoName, string prNumber, string? expectedHeadSha = null,
+        bool rebase = false, CancellationToken ct = default)
+    {
+        PlatformResult<bool> result;
+        if (!rebase)
+        {
+            var body = new Dictionary<string, object?>();
+            if (!string.IsNullOrWhiteSpace(expectedHeadSha))
+            {
+                body["expected_head_sha"] = expectedHeadSha.Trim();
+            }
+            result = await _http
+                .SendNoContentAsync(HttpMethod.Put, $"{PullPath(owner, repoName, prNumber)}/update-branch", body, ct)
+                .ConfigureAwait(false);
+        }
+        else
+        {
+            var pr = await _http
+                .GetJsonAsync<GitHubPullRequestDto>(PullPath(owner, repoName, prNumber), ct)
+                .ConfigureAwait(false);
+            if (pr is not PlatformResult<GitHubPullRequestDto>.Ok prOk)
+            {
+                return pr.Map(_ => false);
+            }
+            if (string.IsNullOrWhiteSpace(expectedHeadSha)
+                || !string.Equals(prOk.Value.Head?.Sha, expectedHeadSha, StringComparison.OrdinalIgnoreCase))
+            {
+                return PlatformResult<bool>.FromError(new PlatformError.InvalidRequest(
+                    "head_moved", $"PR #{prNumber} is not at the verified head"));
+            }
+            if (string.IsNullOrWhiteSpace(prOk.Value.NodeId))
+            {
+                return PlatformResult<bool>.FromError(new PlatformError.InvalidRequest(
+                    "invalid_request", $"could not resolve node_id for PR #{prNumber}"));
+            }
+            const string mutation =
+                "mutation($pullRequestId: ID!, $expectedHeadOid: GitObjectID) { updatePullRequestBranch(input: { pullRequestId: $pullRequestId, expectedHeadOid: $expectedHeadOid, updateMethod: REBASE }) { pullRequest { number } } }";
+            var gql = await _http
+                .PostGraphQlAsync(mutation, new
+                {
+                    pullRequestId = prOk.Value.NodeId,
+                    expectedHeadOid = string.IsNullOrWhiteSpace(expectedHeadSha) ? null : expectedHeadSha.Trim(),
+                }, ct)
+                .ConfigureAwait(false);
+            result = gql.Map(_ => true);
+        }
+
+        return result is PlatformResult<bool>.Failed { Error: PlatformError.InvalidRequest invalid }
+            && invalid.Code is "validation_failed" or "graphql_errors"
+            && (invalid.Hint ?? "").Contains("conflict", StringComparison.OrdinalIgnoreCase)
+            ? PlatformResult<bool>.FromError(new PlatformError.InvalidRequest("merge_conflict", invalid.Hint))
+            : result;
     }
 
     /// <inheritdoc />
@@ -1050,6 +1253,168 @@ public sealed class GitHubPlatformClient : IGitPlatformClient
             .ConfigureAwait(false);
         return result.Map(p => MapPermission(p.Permission));
     }
+
+    // ================================================================
+    // Review threads (pr-review-feedback). GitHub exposes threads, their
+    // resolved/outdated flags, in-thread replies and resolve only on GraphQL.
+    // ================================================================
+
+    private const string ReviewThreadsQuery =
+        "query($owner: String!, $name: String!, $number: Int!, $after: String) { "
+        + "repository(owner: $owner, name: $name) { pullRequest(number: $number) { "
+        + "reviewThreads(first: 100, after: $after) { pageInfo { hasNextPage endCursor } "
+        + "nodes { id isResolved isOutdated path line "
+        + "comments(first: 100) { nodes { databaseId body createdAt authorAssociation author { __typename login } } } } } } } }";
+
+    /// <summary>Upper bound on review-thread pages (100 threads each).</summary>
+    internal const int MaxReviewThreadPages = 10;
+
+    /// <inheritdoc />
+    public async Task<PlatformResult<IReadOnlyList<ReviewThread>>> ListReviewThreadsAsync(
+        string owner, string repoName, string prNumber, CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(owner);
+        ArgumentException.ThrowIfNullOrWhiteSpace(repoName);
+        if (!int.TryParse(prNumber, out var number) || number <= 0)
+            throw new ArgumentException("prNumber must be a positive integer", nameof(prNumber));
+
+        var threads = new List<ReviewThread>();
+        string? after = null;
+        for (var page = 0; page < MaxReviewThreadPages; page++)
+        {
+            var gql = await _http
+                .PostGraphQlAsync(ReviewThreadsQuery, new { owner, name = repoName, number, after }, ct)
+                .ConfigureAwait(false);
+            if (gql is not PlatformResult<System.Text.Json.JsonElement>.Ok ok)
+                return gql.Map(_ => (IReadOnlyList<ReviewThread>)threads);
+
+            if (!ok.Value.TryGetProperty("repository", out var repoEl) || repoEl.ValueKind != System.Text.Json.JsonValueKind.Object
+                || !repoEl.TryGetProperty("pullRequest", out var prEl) || prEl.ValueKind != System.Text.Json.JsonValueKind.Object)
+                return PlatformResult<IReadOnlyList<ReviewThread>>.FromError(
+                    new PlatformError.NotFound());
+
+            var conn = prEl.GetProperty("reviewThreads");
+            foreach (var node in conn.GetProperty("nodes").EnumerateArray())
+                threads.Add(MapReviewThread(node));
+
+            var pageInfo = conn.GetProperty("pageInfo");
+            if (!pageInfo.GetProperty("hasNextPage").GetBoolean())
+                return PlatformResult<IReadOnlyList<ReviewThread>>.FromOk(threads);
+            after = pageInfo.GetProperty("endCursor").GetString();
+        }
+        return PlatformResult<IReadOnlyList<ReviewThread>>.FromError(new PlatformError.InvalidRequest(
+            "too_many_threads", $"the pull request has more than {MaxReviewThreadPages * 100} review threads"));
+    }
+
+    internal static ReviewThread MapReviewThread(System.Text.Json.JsonElement node)
+    {
+        static string? Str(System.Text.Json.JsonElement el, string name) =>
+            el.TryGetProperty(name, out var p) && p.ValueKind == System.Text.Json.JsonValueKind.String ? p.GetString() : null;
+
+        var comments = new List<ReviewThreadComment>();
+        if (node.TryGetProperty("comments", out var c) && c.TryGetProperty("nodes", out var cn))
+        {
+            foreach (var comment in cn.EnumerateArray())
+            {
+                var author = comment.TryGetProperty("author", out var a) && a.ValueKind == System.Text.Json.JsonValueKind.Object ? a : default;
+                var isBot = author.ValueKind == System.Text.Json.JsonValueKind.Object
+                    && string.Equals(Str(author, "__typename"), "Bot", StringComparison.Ordinal);
+                var login = author.ValueKind == System.Text.Json.JsonValueKind.Object ? Str(author, "login") ?? "ghost" : "ghost";
+                // GraphQL reports bot logins without the REST "[bot]" suffix; add it so every
+                // caller's "[bot]" rule sees the same login on both APIs.
+                if (isBot && !login.EndsWith("[bot]", StringComparison.OrdinalIgnoreCase)) login += "[bot]";
+                var id = comment.TryGetProperty("databaseId", out var dbId) && dbId.ValueKind == System.Text.Json.JsonValueKind.Number
+                    ? dbId.GetInt64().ToString(System.Globalization.CultureInfo.InvariantCulture)
+                    : string.Empty;
+                comments.Add(new ReviewThreadComment(
+                    Id: id,
+                    Body: Str(comment, "body") ?? string.Empty,
+                    AuthorLogin: login,
+                    AuthorIsBot: isBot,
+                    AuthorAssociation: Str(comment, "authorAssociation"),
+                    CreatedAt: DateTimeOffset.TryParse(Str(comment, "createdAt"), System.Globalization.CultureInfo.InvariantCulture,
+                        System.Globalization.DateTimeStyles.AssumeUniversal, out var at) ? at : DateTimeOffset.MinValue));
+            }
+        }
+
+        return new ReviewThread(
+            Id: Str(node, "id") ?? string.Empty,
+            IsResolved: node.TryGetProperty("isResolved", out var r) && r.ValueKind == System.Text.Json.JsonValueKind.True,
+            IsOutdated: node.TryGetProperty("isOutdated", out var o) && o.ValueKind == System.Text.Json.JsonValueKind.True,
+            Path: Str(node, "path"),
+            Line: node.TryGetProperty("line", out var l) && l.ValueKind == System.Text.Json.JsonValueKind.Number ? l.GetInt32() : null,
+            Comments: comments);
+    }
+
+    /// <inheritdoc />
+    public async Task<PlatformResult<IssueComment>> ReplyToReviewThreadAsync(
+        string owner, string repoName, string prNumber, string threadId, string body, CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(threadId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(body);
+        const string mutation =
+            "mutation($threadId: ID!, $body: String!) { addPullRequestReviewThreadReply(input: { pullRequestReviewThreadId: $threadId, body: $body }) "
+            + "{ comment { databaseId body createdAt author { login } } } }";
+        var gql = await _http.PostGraphQlAsync(mutation, new { threadId, body }, ct).ConfigureAwait(false);
+        return gql.Map(data =>
+        {
+            var comment = data.GetProperty("addPullRequestReviewThreadReply").GetProperty("comment");
+            var id = comment.TryGetProperty("databaseId", out var dbId) && dbId.ValueKind == System.Text.Json.JsonValueKind.Number
+                ? dbId.GetInt64().ToString(System.Globalization.CultureInfo.InvariantCulture)
+                : string.Empty;
+            var login = comment.TryGetProperty("author", out var a) && a.ValueKind == System.Text.Json.JsonValueKind.Object
+                && a.TryGetProperty("login", out var lg) ? lg.GetString() ?? "unknown" : "unknown";
+            return new IssueComment(id, body, login, DateTimeOffset.UtcNow);
+        });
+    }
+
+    /// <inheritdoc />
+    public async Task<PlatformResult<bool>> ResolveReviewThreadAsync(
+        string owner, string repoName, string prNumber, string threadId, CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(threadId);
+        const string mutation =
+            "mutation($threadId: ID!) { resolveReviewThread(input: { threadId: $threadId }) { thread { id isResolved } } }";
+        var gql = await _http.PostGraphQlAsync(mutation, new { threadId }, ct).ConfigureAwait(false);
+        return gql.Map(data =>
+            data.GetProperty("resolveReviewThread").GetProperty("thread").GetProperty("isResolved").GetBoolean());
+    }
+
+    /// <inheritdoc />
+    public async Task<PlatformResult<IReadOnlyList<PullRequestReview>>> ListPullRequestReviewsAsync(
+        string owner, string repoName, string prNumber, CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(owner);
+        ArgumentException.ThrowIfNullOrWhiteSpace(repoName);
+        ArgumentException.ThrowIfNullOrWhiteSpace(prNumber);
+        var all = new List<PullRequestReview>();
+        for (var page = 1; page <= MaxReviewThreadPages; page++)
+        {
+            var result = await _http
+                .GetJsonAsync<List<GitHubReviewDto>>(
+                    $"{PullPath(owner, repoName, prNumber)}/reviews?per_page={PageSize}&page={page}", ct)
+                .ConfigureAwait(false);
+            if (result is not PlatformResult<List<GitHubReviewDto>>.Ok ok)
+                return result.Map(_ => (IReadOnlyList<PullRequestReview>)all);
+            all.AddRange(ok.Value.Select(r => new PullRequestReview(
+                AuthorLogin: r.User?.Login ?? "ghost",
+                AuthorIsBot: string.Equals(r.User?.Type, "Bot", StringComparison.OrdinalIgnoreCase)
+                    || (r.User?.Login?.EndsWith("[bot]", StringComparison.OrdinalIgnoreCase) ?? false),
+                State: MapReviewState(r.State),
+                SubmittedAt: r.SubmittedAt)));
+            if (ok.Value.Count < PageSize) return PlatformResult<IReadOnlyList<PullRequestReview>>.FromOk(all);
+        }
+        return PlatformResult<IReadOnlyList<PullRequestReview>>.FromOk(all);
+    }
+
+    internal static string MapReviewState(string? wire) => wire?.ToUpperInvariant() switch
+    {
+        "APPROVED" => PullRequestReviewStates.Approved,
+        "CHANGES_REQUESTED" => PullRequestReviewStates.ChangesRequested,
+        "DISMISSED" => PullRequestReviewStates.Dismissed,
+        "PENDING" => PullRequestReviewStates.Pending,
+        _ => PullRequestReviewStates.Commented,
+    };
 
     /// <inheritdoc />
     /// <remarks>GitHub issues and PRs share one number space and one
@@ -1269,6 +1634,10 @@ public sealed class GitHubPlatformClient : IGitPlatformClient
             MergeCommitSha = dto.MergeCommitSha,
             Mergeable = dto.Mergeable,
             MergeableState = dto.MergeableState,
+            HeadSha = dto.Head?.Sha,
+            BaseSha = dto.Base?.Sha,
+            SourceRepository = dto.Head?.Repo?.FullName,
+            ClosedAt = dto.ClosedAt ?? dto.MergedAt,
         };
     }
 
@@ -1287,7 +1656,8 @@ public sealed class GitHubPlatformClient : IGitPlatformClient
             Path: dto.Filename ?? string.Empty,
             Status: status,
             Additions: dto.Additions,
-            Deletions: dto.Deletions);
+            Deletions: dto.Deletions,
+            Patch: dto.Patch);
     }
 
     internal static IssueComment MapIssueComment(GitHubCommentDto dto) => new(

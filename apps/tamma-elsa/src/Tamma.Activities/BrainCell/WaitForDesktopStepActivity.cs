@@ -53,6 +53,7 @@ public class WaitForDesktopStepActivity : Activity
     public const string FanInBookmarkName = "tamma-brain-fan-in";
 
     private const string ChildIdsProperty = "Tamma:BrainCell:ChildIds";
+    private const string StepWaitStartedAtMsProperty = "Tamma:BrainCell:StepWaitStartedAtMs";
 
     private readonly ILogger<WaitForDesktopStepActivity>? _logger;
 
@@ -104,6 +105,7 @@ public class WaitForDesktopStepActivity : Activity
                 ChildRequests = children,
                 AwaitAll = AwaitAll.GetOrDefault(context),
             });
+            StartWait(context, stage, "fan_out", children.Count);
             _logger?.LogInformation("Brain step {Stage}: fan-out of {Count} children requested", stage, children.Count);
             return;
         }
@@ -124,6 +126,7 @@ public class WaitForDesktopStepActivity : Activity
             BookmarkId = bookmark.Id,
             StepJson = stepJson,
         });
+        StartWait(context, stage, "step", null);
         _logger?.LogInformation("Brain step {Stage}: suspended awaiting the client receipt", stage);
         await ValueTask.CompletedTask;
     }
@@ -145,7 +148,9 @@ public class WaitForDesktopStepActivity : Activity
                 context,
                 DesktopRunEventKinds.HumanWaitExpired,
                 stageId: stage,
-                reasonCode: "suspension_expired");
+                reasonCode: "suspension_expired",
+                waitedMs: DesktopEventLedger.WaitedMs(context, context.GetProperty<long>(StepWaitStartedAtMsProperty)));
+            EndWait(context, stage, OutcomeExpired);
 
             _logger?.LogInformation("Brain step {Stage}: client suspension window expired; terminating workflow", stage);
             await context.CompleteActivityWithOutcomesAsync(OutcomeExpired);
@@ -158,6 +163,7 @@ public class WaitForDesktopStepActivity : Activity
         ReceiptJson.Set(context, receipt);
         ChildResultsJson.Set(context, (string?)null);
 
+        EndWait(context, stage, outcome);
         var (actionKey, actionOutcome) = ExtractActionFields(receipt, outcome);
         if (actionKey is not null || actionOutcome is not null)
         {
@@ -173,6 +179,30 @@ public class WaitForDesktopStepActivity : Activity
         await context.CompleteActivityWithOutcomesAsync(outcome);
     }
 
+    /// <summary>The cell starts waiting on the Desktop client: record it (DCB) and when.</summary>
+    private static void StartWait(ActivityExecutionContext context, string stage, string mode, int? children)
+    {
+        var time = context.GetService<TimeProvider>() ?? TimeProvider.System;
+        context.SetProperty(StepWaitStartedAtMsProperty, time.GetUtcNow().ToUnixTimeMilliseconds());
+        var data = new Dictionary<string, object?> { ["stageId"] = stage, ["mode"] = mode };
+        if (children is not null) data["children"] = children;
+        DesktopEventLedger.EmitToEventStream(context, BrainWaitEvents.StepWaiting, stage, data);
+    }
+
+    /// <summary>
+    /// The wait ended (receipt, fan-in or expiry): record the outcome and how long it took. Each
+    /// bookmark resumes once (the bridge claims it, and Elsa burns it), so this runs once per wait.
+    /// A run cancelled mid-wait is closed by <c>BRAIN.RUN.CANCELLED</c>, written by the bridge.
+    /// </summary>
+    private static void EndWait(ActivityExecutionContext context, string stage, string outcome)
+    {
+        var data = new Dictionary<string, object?> { ["stageId"] = stage, ["outcome"] = outcome };
+        if (DesktopEventLedger.WaitedMs(context, context.GetProperty<long>(StepWaitStartedAtMsProperty)) is long waited)
+            data["waitedMs"] = waited;
+        DesktopEventLedger.EmitToEventStream(context, BrainWaitEvents.StepReceived, stage, data,
+            outcome is OutcomeSucceeded or OutcomeNeedsRevision or OutcomeNeedsApproval ? "info" : "warning");
+    }
+
     /// <summary>The bridge started the children; now wait at fan-in.</summary>
     private async ValueTask OnChildrenSpawnedAsync(ActivityExecutionContext context)
     {
@@ -184,6 +214,7 @@ public class WaitForDesktopStepActivity : Activity
             Outcome.Set(context, OutcomeFailed);
             ReceiptJson.Set(context, (string?)null);
             ChildResultsJson.Set(context, "[]");
+            EndWait(context, stage, OutcomeFailed);
             await context.CompleteActivityWithOutcomesAsync(OutcomeFailed);
             return;
         }
@@ -218,7 +249,9 @@ public class WaitForDesktopStepActivity : Activity
                 context,
                 DesktopRunEventKinds.HumanWaitExpired,
                 stageId: stage,
-                reasonCode: "suspension_expired");
+                reasonCode: "suspension_expired",
+                waitedMs: DesktopEventLedger.WaitedMs(context, context.GetProperty<long>(StepWaitStartedAtMsProperty)));
+            EndWait(context, stage, OutcomeExpired);
 
             _logger?.LogInformation("Brain fan-in step {Stage}: client suspension window expired; terminating workflow", stage);
             await context.CompleteActivityWithOutcomesAsync(OutcomeExpired);
@@ -233,6 +266,7 @@ public class WaitForDesktopStepActivity : Activity
         Outcome.Set(context, outcome);
         ReceiptJson.Set(context, receipt);
         ChildResultsJson.Set(context, childrenJson);
+        EndWait(context, stage, outcome);
         await context.CompleteActivityWithOutcomesAsync(outcome);
     }
 
@@ -297,7 +331,10 @@ public class WaitForDesktopStepActivity : Activity
         if (children.Any(c => c.Outcome != "completed")) return OutcomeFailed;
 
         // The parent receipt at fan-in is optional context; only an explicit non-success counts.
-        return string.IsNullOrWhiteSpace(receiptJson) ? OutcomeSucceeded : OutcomeForReceipt(receiptJson);
+        // Blocked at fan-in means only "a child was halted": a blocked parent receipt is a failed fan-in.
+        if (string.IsNullOrWhiteSpace(receiptJson)) return OutcomeSucceeded;
+        var own = OutcomeForReceipt(receiptJson);
+        return own == OutcomeBlocked ? OutcomeFailed : own;
     }
 
     // ── Helpers ─────────────────────────────────────────────────────────

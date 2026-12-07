@@ -102,6 +102,9 @@ public static class LifecycleBookmarks
         => $"{IssueReplyGate}-{EscapeSegment(tenantId)}-{EscapeSegment(repository)}-"
            + issueNumber.ToString(System.Globalization.CultureInfo.InvariantCulture);
 
+    public static string ForIssueAcceptance(string? tenantId, string? repository, int issueNumber)
+        => "accept-" + ForIssueReply(tenantId, repository, issueNumber);
+
     /// <summary>
     /// Collision-free segment escape: lower-cased <c>[a-z0-9]</c> stay as they are; every other
     /// character becomes <c>_</c> plus the lower-case hex of each of its UTF-8 bytes. <c>_</c>
@@ -142,6 +145,19 @@ public static class LifecycleBookmarks
 
     /// <summary>Story 40-2 — the gate prefix of <see cref="ForAgentRun"/>.</summary>
     public const string AgentRunGate = "agent-run";
+
+    /// <summary>
+    /// The person's re-run of an agent run held after a <c>model_unavailable</c> stop (no
+    /// other provider could take it). Same four inputs as <see cref="ForAgentRun"/>, so a
+    /// caller stating tenant A only ever reaches tenant A's held run. Its own gate, never a
+    /// prefix match of <see cref="AgentRunGate"/>, so the buffered-completion reconcile
+    /// (which matches <c>agent-run-</c>) never sees it.
+    /// </summary>
+    public static string ForAgentRunRerun(string? tenantId, string repository, string branchName, string sessionId)
+        => Compose(AgentRunRerunGate, tenantId, repository, branchName, sessionId);
+
+    /// <summary>The gate prefix of <see cref="ForAgentRunRerun"/>.</summary>
+    public const string AgentRunRerunGate = "agent-rerun";
 
     /// <summary>
     /// Story 39-10 (D4) — the CANONICAL-gate registry as production data: each

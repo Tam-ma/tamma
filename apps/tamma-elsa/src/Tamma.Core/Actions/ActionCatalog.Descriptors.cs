@@ -167,6 +167,17 @@ public static partial class ActionCatalog
         Agent(AgentAction.Refactor, ActionGroup.Authoring, ActionRisk.Mutating, "Refactor", "Restructure code without changing behaviour.", min: 25),
         Agent(AgentAction.Debug, ActionGroup.Authoring, ActionRisk.Mutating, "Debug", "Instrument, reproduce and fix through code changes.", min: 30),
         Agent(AgentAction.AddressReviewComments, ActionGroup.Authoring, ActionRisk.Mutating, "Address review comments", "Apply code changes answering review feedback.", min: 25),
+        // add-logging — writes logging code and a test on a Tamma branch (authoring zone);
+        // the data check and the human merge come before anything reaches production.
+        Agent(AgentAction.AddObservability, ActionGroup.Authoring, ActionRisk.Mutating, "Add observability", "Add structured logging, a trace span or a metric where debugging found a gap.", min: 25),
+        Agent(AgentAction.ResolveConflicts, ActionGroup.Authoring, ActionRisk.Mutating, "Resolve merge conflicts", "Resolve conflicts after merging the base branch into a Tamma branch.", min: 25),
+        // user-data-access — real user data in staging/prod, after a person approves (effect:user-data.access). Level 90: top zone; the flow waits for a person whatever the dial.
+        Agent(AgentAction.AccessUserData, ActionGroup.CommandExecution, ActionRisk.Mutating, "Access user data", "Use approved, scoped, short-lived access to real user data through the project's own access path; reports counts only.", reversible: false, min: 90),
+        // db flow — the agent work of a database step. The environment gate is on the
+        // effect:db.* keys; these cells say who does the work.
+        Agent(AgentAction.QueryData, ActionGroup.CommandExecution, ActionRisk.Command, "Run a database step", "Read, dry-run, run a checked write or apply migrations on a project's database from its runner (the environment gate is effect:db.*).", min: 40),
+        Agent(AgentAction.WriteMigration, ActionGroup.Authoring, ActionRisk.Mutating, "Write a migration", "Write a migration with its down step in the project's migration tool and test it on a throwaway database.", min: 25),
+        Agent(AgentAction.ReviewMigration, ActionGroup.ReviewAndAcceptance, ActionRisk.Mutating, "Migration data-loss review", "Verdict on whether a migration can lose data or break a running app.", min: 40),
         Agent(AgentAction.SelfReview, ActionGroup.ReviewAndAcceptance, ActionRisk.Mutating, "Self review", "The author's own pre-submission review verdict.", min: 40),
         Agent(AgentAction.ReviewFeasibility, ActionGroup.ReviewAndAcceptance, ActionRisk.Mutating, "Feasibility review", "Verdict on whether a plan is feasible as written.", min: 40),
         Agent(AgentAction.TriageContextScan, ActionGroup.PlanningAndAnalysis, ActionRisk.ReadOnly, "Triage context scan", "The Findings-producing triage context scan (document contract; Story 39-15 D5).", min: 5),
@@ -174,7 +185,11 @@ public static partial class ActionCatalog
         Agent(AgentAction.PlanTestStrategy, ActionGroup.PlanningAndAnalysis, ActionRisk.ReadOnly, "Test strategy", "Decide the testing approach; ordering/analysis, not a binding artifact (43-3 D5.3).", min: 5),
         Agent(AgentAction.WriteTestCases, ActionGroup.Authoring, ActionRisk.Mutating, "Write test cases", "Author test-case code/specs (authoring — 43-3 D5.2).", min: 25),
         Agent(AgentAction.WriteRegressionTest, ActionGroup.Authoring, ActionRisk.Mutating, "Write regression test", "Author a regression test pinning a fixed defect (authoring — 43-3 D5.2).", min: 25),
+        // debug-without-data — commits fake fixtures built from a data shape (never prod values). Level 25: write code on a branch.
+        Agent(AgentAction.GenerateTestData, ActionGroup.Authoring, ActionRisk.Mutating, "Generate test data", "Build fake fixtures from a data shape and replay a failure locally; never copies prod values.", min: 25),
         Agent(AgentAction.ExploratoryTest, ActionGroup.CiAndTest, ActionRisk.Command, "Exploratory test", "Execute exploratory testing against the system (executing, not writing tests).", min: 30),
+        // desktop-coding verify — runs the project's own commands and the change itself; reads logs, traces and data.
+        Agent(AgentAction.VerifyChange, ActionGroup.CiAndTest, ActionRisk.Command, "Verify change", "Run the change and check its real output, logs, traces and data, not only the tests.", min: 30),
         Agent(AgentAction.VerifyAcceptance, ActionGroup.ReviewAndAcceptance, ActionRisk.Mutating, "Verify acceptance", "Verify delivered work against its acceptance criteria.", min: 40),
         Agent(AgentAction.CodeReviewCoverage, ActionGroup.ReviewAndAcceptance, ActionRisk.Mutating, "Coverage review", "Coverage-focused review verdict on a change.", min: 40),
         Agent(AgentAction.TriageDefect, ActionGroup.PlanningAndAnalysis, ActionRisk.ReadOnly, "Triage defect", "Classify and route a reported defect.", min: 5),
@@ -211,10 +226,15 @@ public static partial class ActionCatalog
         // RolePhaseMap prompt-taxonomy cells, not effect seams; retiring them would
         // break the role/action taxonomy for no governance gain). Pinned at 90 / 95
         // (= the worst per-env targets). Enforcement keys on the per-environment
-        // effect:deploy.* keys (dev 70 / qa 75 / uat 80 / staging 85 / prod 90) and
+        // effect:deploy.* keys (dev 70 / qa 75 / staging 85 / prod 90) and
         // effect:deploy.rollback — not on these agent-action cells.
         Agent(AgentAction.Deploy, ActionGroup.DeployControl, ActionRisk.Destructive, "Deploy", "Deploy to an environment (the work phase; enforcement is on the per-environment effect:deploy.* keys — prod is effect:deploy.prod).", reversible: false, min: 90),
         Agent(AgentAction.Rollback, ActionGroup.DeployControl, ActionRisk.Destructive, "Rollback", "Roll an environment back (the work phase; the prod branch is effect:deploy.rollback).", reversible: false, min: 95),
+        // prod-logging-setup — writes a plan document only; implementing and deploying it are
+        // gated separately (implement-infrastructure, effect:observability.setup, deploy.prod).
+        Agent(AgentAction.PlanObservability, ActionGroup.PlanningAndAnalysis, ActionRisk.ReadOnly, "Observability plan", "Plan production logs, traces, metrics, redaction, retention, alerts and dashboards.", min: 5),
+        // hosting — read-only: secret names in the project's store, then DNS, TLS and health.
+        Agent(AgentAction.CheckHosting, ActionGroup.PlanningAndAnalysis, ActionRisk.ReadOnly, "Check hosting", "Check a project's hosting: secrets by name, then DNS, TLS and health. Changes nothing.", min: 5),
         Agent(AgentAction.MonitorHealth, ActionGroup.PlanningAndAnalysis, ActionRisk.ReadOnly, "Monitor health", "Observe system health signals.", min: 5),
         Agent(AgentAction.DiagnoseIncident, ActionGroup.PlanningAndAnalysis, ActionRisk.ReadOnly, "Diagnose incident", "Diagnose a production incident; produces understanding.", min: 5),
         Agent(AgentAction.PlanIncidentResponse, ActionGroup.PlanningAndAnalysis, ActionRisk.ReadOnly, "Incident response plan", "Order the incident response; analysis, not a binding artifact (43-3 D5.3).", min: 5),
@@ -223,6 +243,11 @@ public static partial class ActionCatalog
         Agent(AgentAction.ReviewOperability, ActionGroup.ReviewAndAcceptance, ActionRisk.Mutating, "Operability review", "Verdict on operational readiness.", min: 40),
         // Story 41-1a — 41-22: root-cause an incident to a Diagnosis; produces understanding, like debug-rootcause.
         Agent(AgentAction.IncidentRootcause, ActionGroup.PlanningAndAnalysis, ActionRisk.ReadOnly, "Incident root cause", "Analyze an operational incident to its root cause (produces a Diagnosis; diagnose-incident stays the triage-panel lens).", min: 5),
+        // debug-by-environment — reads logs, metrics and traces (redacted in prod); a read-only runner task. Level 5: read-only analysis.
+        Agent(AgentAction.CollectTelemetry, ActionGroup.PlanningAndAnalysis, ActionRisk.ReadOnly, "Collect telemetry", "Read an environment's logs, metrics and traces around a symptom (redacted in prod); changes nothing.", min: 5),
+        Agent(AgentAction.CheckProjectSetup, ActionGroup.PlanningAndAnalysis, ActionRisk.ReadOnly, "Check project setup", "Report whether the project runs CI on pull requests and whether its .gitignore covers its stack; changes nothing.", min: 5),
+        // server-access — a shell session on a server through the project's own access path (gate: effect:shell.open). Level 80: unbounded execution zone, like tool:shell_execute unsandboxed.
+        Agent(AgentAction.AccessServer, ActionGroup.CommandExecution, ActionRisk.Command, "Access a server", "Use a short shell session on a server through the project's own access path; read-only on staging and prod.", reversible: false, min: 80),
 
         Agent(AgentAction.SummarizeChanges, ActionGroup.Docs, ActionRisk.Mutating, "Summarize changes", "Write a change summary for an audience.", min: 15),
         Agent(AgentAction.WriteUserDocs, ActionGroup.Docs, ActionRisk.Mutating, "Write user docs", "Write end-user documentation.", min: 15),
@@ -231,6 +256,7 @@ public static partial class ActionCatalog
         Agent(AgentAction.WriteRunbook, ActionGroup.Docs, ActionRisk.Mutating, "Write runbook", "Write an operational runbook.", min: 15),
         Agent(AgentAction.UpdateChangelog, ActionGroup.Docs, ActionRisk.Mutating, "Update changelog", "Update the changelog.", min: 15),
         Agent(AgentAction.ReviewDocs, ActionGroup.ReviewAndAcceptance, ActionRisk.Mutating, "Docs review", "Review verdict on documentation.", min: 40),
+        Agent(AgentAction.ReviewProse, ActionGroup.ReviewAndAcceptance, ActionRisk.Mutating, "Prose review", "Review of a prose document (decision record, report, runbook, release notes).", min: 40),
 
         // scrum_master (Story 41-1a)
         // plan-sprint → authoring: the SprintPlan is the commitment the team executes
@@ -407,6 +433,13 @@ public static partial class ActionCatalog
         // that rode the bypass cannot be un-ridden).
         Effect(ExternalEffect.GitChecksBypass, ActionGroup.SourceControlWrite, ActionRisk.Mutating, "Bypass required checks", "Bypass the required-status-checks gate on a merge. RESERVED (Story 43-12): zone level 50, no action in the tree performs it — the key is reserved before anything does so the first caller cannot ship ungoverned.",
             "RESERVED (Story 43-12) — no performer in the tree: nothing bypasses required checks yet", reversible: false, min: 50),
+        // security.scan.override → SourceControlWrite, Destructive, reversible:false (a
+        // merge that rode the override cannot be un-ridden). RESERVED: the issue cycle
+        // (SingleIssueCycleWorkflow, SecurityScanRoute "Blocked") never continues past a
+        // blocked scan — it posts the findings and hands the issue to a person. Level
+        // 100 is the top of the dial; no code path performs the override at any dial.
+        Effect(ExternalEffect.SecurityScanOverride, ActionGroup.SourceControlWrite, ActionRisk.Destructive, "Override a security scan block", "Take a pull request past a security scan that found a high or critical finding. RESERVED: zone level 100, no action in the tree performs it — a blocked scan always goes to a person, and the key is reserved so the first automated override cannot ship ungoverned.",
+            "RESERVED — no performer in the tree: SingleIssueCycleWorkflow stops at a blocked security scan (needs-human)", reversible: false, min: 100),
         // git.webhook.register → SourceControlWrite, Mutating, reversible:true (a
         // webhook can be deleted). LIVE as of Epic 31 P4 M3 (2026-08-08): the first
         // production caller landed and it is PROVISIONING PLUMBING — the
@@ -443,12 +476,22 @@ public static partial class ActionCatalog
             "PUT /api/v1/git/{owner}/{repo}/pull-requests/{n:int}/labels — GitEndpoints.SetPullRequestLabels", min: 35),
         Effect(ExternalEffect.GitPullRequestSetDraft, ActionGroup.SourceControlWrite, ActionRisk.Mutating, "Set pull request draft state", "Toggle a pull request between draft and ready-for-review.",
             "PUT /api/v1/git/{owner}/{repo}/pull-requests/{n:int}/draft — GitEndpoints.SetPullRequestDraft", min: 35),
+        // branch-sync — writes a merge commit to the PR branch, never to the base. Level 35
+        // (the create branch / PR zone): reversible by reverting the merge commit.
+        Effect(ExternalEffect.GitPullRequestSyncBranch, ActionGroup.SourceControlWrite, ActionRisk.Mutating, "Sync pull request branch", "Merge (or rebase) the base branch into a Tamma pull request branch.",
+            "POST /api/v1/git/{owner}/{repo}/pull-requests/{n:int}/sync — GitEndpoints.SyncPullRequestBranch", min: 35),
+        Effect(ExternalEffect.GitPullRequestReviewReply, ActionGroup.SourceControlWrite, ActionRisk.Mutating, "Reply in PR review thread", "Reply inside a pull request review thread, and resolve it when asked.",
+            "POST /api/v1/git/{owner}/{repo}/pull-requests/{n:int}/review-threads/reply — GitEndpoints.ReplyToReviewThread", min: 35),
         // Story 40-1 AC7 — runner scaffold. Level 35 (create branch / PR zone): the
         // install creates a branch + commit and OPENS A PR; nothing lands on the
         // default branch until a person merges it. Reversible (close the PR /
         // delete the branch).
         Effect(ExternalEffect.GitRunnerInstall, ActionGroup.SourceControlWrite, ActionRisk.Mutating, "Install agent runner", "Commit the canonical Tamma agent runner set (workflow + scripts) to a branch of the repo and open a pull request for it.",
             "POST /api/v1/repos/{owner}/{repo}/runner/install — RunnerScaffoldEndpoints.Install", min: 35),
+        // project-setup flow — the bootstrap pull request (config + runner set) at the runner
+        // install's level: a reviewable PR a person merges, never the default branch.
+        Effect(ExternalEffect.GitProjectSetupBootstrap, ActionGroup.SourceControlWrite, ActionRisk.Mutating, "Open the project setup pull request", "Commit .tamma/config.json and the Tamma agent runner set to tamma/project-setup and open a pull request for it.",
+            "POST /api/v1/git/{owner}/{repo}/project-setup/bootstrap — ProjectSetupEndpoints.Bootstrap", min: 35),
         // SiteKey carries `{n:int}` (corrected 2026-07-30, 43-8 AC1 step 3) — the
         // live pattern is MapPatch("/api/v1/git/{owner}/{repo}/issues/{n:int}").
         Effect(ExternalEffect.GitIssuePatch, ActionGroup.IssueTracking, ActionRisk.Mutating, "Update issue", "Update an issue on the git platform.",
@@ -543,36 +586,74 @@ public static partial class ActionCatalog
         // profile-dependent shipped level (80 unsandboxed / 40 sandboxed).
         Effect(ExternalEffect.ProcessSpawn, ActionGroup.CommandExecution, ActionRisk.Command, "Spawn process", "Spawn an OS process inside the tool loop.",
             "Tamma.Activities.LlmCall.Tools.ShellExecuteTool → ProcessStartInfo", reversible: false, min: shellShippedLevel),
+        // server-access — opening a shell session on a server. The environment access table
+        // decides first (local/dev auto, qa ask, staging/prod human); this key automates only
+        // where the table says auto. Level 80: unbounded execution zone.
+        Effect(ExternalEffect.ShellOpen, ActionGroup.CommandExecution, ActionRisk.Command, "Open a server shell", "Open a shell session on a server through the project's own access path (local/dev may run alone; qa, staging and prod wait for a person).",
+            "Tamma.ElsaServer.Workflows.ServerAccessWorkflow — session gate", reversible: false, min: 80),
+        // user-data-access — real user data (staging/prod only). Always a person: the flow
+        // waits for an approval whatever this key resolves to; the key can only refuse.
+        // Level 100: the top of the dial.
+        Effect(ExternalEffect.UserDataAccess, ActionGroup.CommandExecution, ActionRisk.Destructive, "Access real user data", "Use real user data in staging or prod. A person always approves; prod needs someone other than the requester when the org has more than one person.",
+            "Tamma.ElsaServer.Workflows.UserDataAccessWorkflow — access gate", reversible: false, min: 100),
         // Story 43-12 — the coarse effect:deploy.promote-prod is RETIRED; deploy
-        // splits by target environment into the zone-ladder quintet
-        // (dev 70 / qa 75 / uat 80 / staging 85 / prod 90). CORRECTION to Amendment
-        // 3: the shipped pipeline is QA -> UAT -> Prod ONLY
-        // (DeploymentPipelineWorkflow.cs:113) — no dev or staging stage exists — so
-        // effect:deploy.dev and effect:deploy.staging are RESERVED rows (real
-        // catalog rows at their zone levels, no performer) until a pipeline stage
-        // exists. deploy.prod is gated at the prod-approval decision, where —
-        // since the 2026-08-18 owner directive — the autonomy gate's answer for
-        // this key DECIDES the routing (automated → orchestrator deploys; below
-        // the dial → human wait; denied → refusal; 43-9's original additive-OR
-        // wiring, with mode as the backstop, is superseded). Grading:
-        // deploy.prod → Destructive/irreversible (promote-prod's grading, carried);
-        // the non-prod environments → Command/reversible:true (a non-prod
+        // splits by target environment (dev 70 / qa 75 / staging 85 / prod 90; the
+        // environments are local / dev / qa / staging / prod and local never
+        // deploys). The shipped pipeline is dev -> staging -> prod, so
+        // effect:deploy.qa is a RESERVED row (real catalog row at its zone level,
+        // no performer) until a project adds a qa stage. deploy.prod is gated at the
+        // prod-approval decision, where — since the 2026-08-18 owner directive — the
+        // autonomy gate's answer for this key DECIDES the routing (automated →
+        // orchestrator deploys; below the dial → human wait; denied → refusal).
+        // Grading: deploy.prod → Destructive/irreversible (promote-prod's grading,
+        // carried); the non-prod environments → Command/reversible:true (a non-prod
         // environment is redeployable — a judgement call).
-        Effect(ExternalEffect.DeployDev, ActionGroup.DeployControl, ActionRisk.Command, "Deploy to dev", "Deploy to the dev environment. RESERVED (Story 43-12): zone level 70, no dev stage exists in DeploymentPipelineWorkflow (QA->UAT->Prod only) — nothing performs it.",
-            "RESERVED (Story 43-12) — no performer in the tree: the dev stage does not exist in DeploymentPipelineWorkflow", min: 70),
-        Effect(ExternalEffect.DeployQa, ActionGroup.DeployControl, ActionRisk.Command, "Deploy to qa", "QA stage transition (the deploy itself runs inside the LLM tool loop — see the deploy-control group description). A non-prod environment is redeployable, so reversible.",
-            "Tamma.ElsaServer.Workflows.DeploymentPipelineWorkflow — QA stage transition", min: 75),
-        Effect(ExternalEffect.DeployUat, ActionGroup.DeployControl, ActionRisk.Command, "Deploy to uat", "UAT stage transition (the deploy itself runs inside the LLM tool loop — see the deploy-control group description). A non-prod environment is redeployable, so reversible.",
-            "Tamma.ElsaServer.Workflows.DeploymentPipelineWorkflow — UAT stage transition", min: 80),
-        Effect(ExternalEffect.DeployStaging, ActionGroup.DeployControl, ActionRisk.Command, "Deploy to staging", "Deploy to the staging environment. RESERVED (Story 43-12): zone level 85, no staging stage exists in DeploymentPipelineWorkflow (QA->UAT->Prod only) — nothing performs it.",
-            "RESERVED (Story 43-12) — no performer in the tree: the staging stage does not exist in DeploymentPipelineWorkflow", min: 85),
+        Effect(ExternalEffect.DeployDev, ActionGroup.DeployControl, ActionRisk.Command, "Deploy to dev", "Dev stage transition (the deploy itself runs inside the LLM tool loop — see the deploy-control group description). A non-prod environment is redeployable, so reversible.",
+            "Tamma.ElsaServer.Workflows.DeploymentPipelineWorkflow — dev stage transition", min: 70),
+        Effect(ExternalEffect.DeployQa, ActionGroup.DeployControl, ActionRisk.Command, "Deploy to qa", "Deploy to the qa environment. RESERVED: zone level 75, no qa stage exists in DeploymentPipelineWorkflow (dev -> staging -> prod) — nothing performs it.",
+            "RESERVED — no performer in the tree: the qa stage does not exist in DeploymentPipelineWorkflow", min: 75),
+        Effect(ExternalEffect.DeployStaging, ActionGroup.DeployControl, ActionRisk.Command, "Deploy to staging", "Staging stage transition (the deploy itself runs inside the LLM tool loop — see the deploy-control group description). A non-prod environment is redeployable, so reversible.",
+            "Tamma.ElsaServer.Workflows.DeploymentPipelineWorkflow — staging stage transition", min: 85),
         // deploy.prod carries promote-prod's grading verbatim. Its level IS the
         // production gate since 2026-08-18: dial >= 90 deploys under the
         // orchestrator, below waits for a human (mode no longer forces the wait).
         Effect(ExternalEffect.DeployProd, ActionGroup.DeployControl, ActionRisk.Destructive, "Promote to production", "Production promotion stage transition (the deploy itself runs inside the LLM tool loop — see the deploy-control group description).",
             "Tamma.ElsaServer.Workflows.DeploymentPipelineWorkflow — production stage transition", reversible: false, min: 90),
+        // prod-logging-setup — deploying a new production logging setup changes production
+        // hosting and cost, so it sits at the production zone level (90). Seam E gates it
+        // after a person has merged the setup pull request.
+        Effect(ExternalEffect.ObservabilitySetup, ActionGroup.DeployControl, ActionRisk.Destructive, "Set up production logging", "Deploy a new production logging setup (backend, retention, alerts, dashboards); it changes production hosting and cost.",
+            "Tamma.ElsaServer.Workflows.ProdLoggingSetupWorkflow — setup deploy gate", reversible: false, min: 90),
         Effect(ExternalEffect.DeployRollback, ActionGroup.DeployControl, ActionRisk.Destructive, "Roll back production", "Production rollback branch (same LLM-tool-loop limitation as promote).",
             "Tamma.ElsaServer.Workflows.DeploymentPipelineWorkflow — RollbackProduction branch", reversible: false, min: 95),
+        // db flow — per-environment database keys, the db twins of deploy.*. Access table:
+        // read is automatic everywhere (prod reads use a read-only role and no user-data
+        // columns); writes and migrations are automatic in dev / qa, "ask" in staging (85, the
+        // dial decides), and a person in prod (95). local is never gated; an unlabelled
+        // environment counts as prod. A missing recent backup stops staging / prod work.
+        Effect(ExternalEffect.DbRead, ActionGroup.DeployControl, ActionRisk.ReadOnly, "Read a database", "Read a project's database from its runner (prod: read-only role, no user-data columns).",
+            "Tamma.ElsaServer.Workflows.DbWorkflow — read", min: 10),
+        Effect(ExternalEffect.DbWriteDev, ActionGroup.DeployControl, ActionRisk.Command, "Change rows in dev", "Checked update / delete in the dev database (dry run, then a count-checked write).",
+            "Tamma.ElsaServer.Workflows.DbWorkflow — write, dev", min: 60),
+        Effect(ExternalEffect.DbWriteQa, ActionGroup.DeployControl, ActionRisk.Command, "Change rows in qa", "Checked update / delete in the qa database.",
+            "Tamma.ElsaServer.Workflows.DbWorkflow — write, qa", min: 65),
+        Effect(ExternalEffect.DbWriteStaging, ActionGroup.DeployControl, ActionRisk.Destructive, "Change rows in staging", "Checked update / delete in the staging database; needs a recent backup.",
+            "Tamma.ElsaServer.Workflows.DbWorkflow — write, staging", reversible: false, min: 85),
+        Effect(ExternalEffect.DbWriteProd, ActionGroup.DeployControl, ActionRisk.Destructive, "Change rows in prod", "Checked update / delete in the prod database; needs a recent backup and normally a person.",
+            "Tamma.ElsaServer.Workflows.DbWorkflow — write, prod", reversible: false, min: 95),
+        Effect(ExternalEffect.DbMigrateDev, ActionGroup.DeployControl, ActionRisk.Command, "Migrate dev", "Apply merged migrations to the dev database and check the schema.",
+            "Tamma.ElsaServer.Workflows.DbWorkflow — migrate, dev", min: 60),
+        Effect(ExternalEffect.DbMigrateQa, ActionGroup.DeployControl, ActionRisk.Command, "Migrate qa", "Apply merged migrations to the qa database and check the schema.",
+            "Tamma.ElsaServer.Workflows.DbWorkflow — migrate, qa", min: 65),
+        Effect(ExternalEffect.DbMigrateStaging, ActionGroup.DeployControl, ActionRisk.Destructive, "Migrate staging", "Apply merged migrations to the staging database; needs a recent backup.",
+            "Tamma.ElsaServer.Workflows.DbWorkflow — migrate, staging", reversible: false, min: 85),
+        Effect(ExternalEffect.DbMigrateProd, ActionGroup.DeployControl, ActionRisk.Destructive, "Migrate prod", "Apply merged migrations to the prod database; needs a recent backup and normally a person.",
+            "Tamma.ElsaServer.Workflows.DbWorkflow — migrate, prod", reversible: false, min: 95),
+        // hosting — plan, write and apply a project's hosting and config. A person always
+        // approves (the hosting PR merge, then the pipeline's stage waits from the access
+        // table), so this key can only refuse. Level 90, like deploy.prod.
+        Effect(ExternalEffect.HostingChange, ActionGroup.DeployControl, ActionRisk.Command, "Change hosting", "Plan and apply a project's hosting or config change. A person always approves; this key can only turn the flow off.",
+            "Tamma.ElsaServer.Workflows.HostingWorkflow — start gate", reversible: false, min: 90),
         // Story 41-30 (D8) — the scheduled-trigger admin mutations. Grouped
         // platform-automation (43-3's grouping for the seam): the consequence
         // at completion is arming/changing/stopping platform automation, not a
@@ -766,6 +847,44 @@ public static partial class ActionCatalog
         Effect(ExternalEffect.PricingBackfillRun, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Run pricing backfill", "Run the idempotent pricing catalog and tenant-plan-assignment backfill (Story 34-10).",
             "POST /api/admin/pricing/backfill — AdminPricingBackfillEndpoint.Run", machinery: true),
 
+        // release — a tenant member starts the release workflow. Machinery: a person's command;
+        // publishing the release is gated separately by git.release.create.
+        Effect(ExternalEffect.ReleaseRunStart, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Start a release", "Start the release workflow for one repository.",
+            "POST /api/releases/start — ReleaseEndpoints.Start", machinery: true),
+
+        // access flows — a tenant owner/admin answers an access request. Machinery: the
+        // person IS the gate here; the access itself is gated by shell.open / user-data.access.
+        Effect(ExternalEffect.AccessRequestDecide, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Answer an access request", "Approve or reject a server or user-data access request.",
+            "POST /api/access/requests/{requestId}/decision — AccessEndpoints.Decide", machinery: true),
+        // db flow — a tenant owner/admin approves or rejects a database step. Machinery: a
+        // person's answer; the database work itself is gated by the effect:db.* keys.
+        Effect(ExternalEffect.DbApprovalResume, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Answer a database approval", "Approve or reject a database step that the access table sent to a person.",
+            "POST /api/adl/db-approval/resume — AdlEndpoints.ResumeDbApproval", machinery: true),
+        // agent-run re-run — a tenant owner/admin re-runs an agent run held because the model
+        // was not available to the key. Machinery: a person's own command; the agent work
+        // itself is gated where the run was first dispatched.
+        Effect(ExternalEffect.AgentRunRerun, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Re-run a held agent run", "Dispatch again an agent run held because the model was not available to the key.",
+            "POST /api/adl/agent-run/rerun — AdlEndpoints.RerunAgentRun", machinery: true),
+
+        // project-setup flow — a tenant owner/admin starts setup and answers its conventions
+        // wait. Machinery: a person's own command; the repository write is gated on
+        // effect:git.project-setup.bootstrap.
+        Effect(ExternalEffect.ProjectSetupStart, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Start project setup", "Start the project-setup workflow for one repository.",
+            "POST /api/project-setup/start — ProjectSetupEndpoints.Start", machinery: true),
+        Effect(ExternalEffect.ProjectSetupConventions, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Pick project conventions", "Answer project setup's conventions wait: template, edited text and environments, or cancel.",
+            "POST /api/project-setup/conventions — ProjectSetupEndpoints.AnswerConventions", machinery: true),
+
+        // The runner in a tenant's GitHub Actions job proves who it is with the job's GitHub OIDC
+        // token and opens its live channel to the tenant's Orchestrator. Machinery: the runner's own
+        // plumbing; what it asks over the channel is decided per action.
+        Effect(ExternalEffect.RunnerChannelOpen, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Open runner channel", "Open the live channel between a run's runner and the tenant's Orchestrator.",
+            "POST /api/runner/channel/session — RunnerChannelEndpoints.OpenSession", machinery: true),
+
+        // GDPR audit B3 — a signed-in person erases their own account. Machinery: a person's
+        // own data-subject right, never dial-governed.
+        Effect(ExternalEffect.AccountSelfErase, ActionGroup.PlatformAutomation, ActionRisk.Destructive, "Delete own account", "Erase the caller's own account and personal data (GDPR right to erasure).",
+            "DELETE /api/auth/me — AccountEndpoints.DeleteMe", reversible: false, machinery: true),
+
         Effect(ExternalEffect.BillingWebhookReceive, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Receive Stripe webhook", "Process a Stripe-signed billing event.",
             "POST /api/v1/billing/stripe/webhook — Receive", machinery: true),
         Effect(ExternalEffect.BillingWebhookReplay, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Replay billing event", "Replay a stored billing event as a platform operator.",
@@ -778,6 +897,53 @@ public static partial class ActionCatalog
             "POST /api/v1/orgs/{tenantId:guid}/billing/subscription/cancel — Cancel", machinery: true),
         Effect(ExternalEffect.BillingSubscriptionChangeSeats, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Update the subscription seat count", "Update the subscription seat count for the member tenant.",
             "POST /api/v1/orgs/{tenantId:guid}/billing/subscription/seats — ChangeSeats", machinery: true),
+        Effect(ExternalEffect.WorkflowTenantStart, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Start a tenant workflow", "Start an allowlisted workflow for the caller's tenant.",
+            "POST /api/workflows/definitions/{definitionId}/start — Start", machinery: true),
+        Effect(ExternalEffect.GovernanceApprovalMemoryRemove, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Remove a remembered approval answer", "Stop a remembered answer to a tool approval from answering (policy administration — machinery, never dial-governed).",
+            "DELETE /api/actions/approval-memory/{id:guid} — ActionAuthorizationEndpoints.RemoveApprovalMemory", machinery: true),
+
+        // The runner agent's other Claude Code tools (runner 1.21.0+), graded like Tamma
+        // Desktop's action matrix, with two SaaS rules on top: no shipped descriptor is
+        // AlwaysHuman (43-11 M6), so Desktop's 101 for a mode switch and a skill is 100; and
+        // nothing runs on its own at dial 1, so Desktop's level 1 for agent.analyze is 5, as
+        // for a file read. The site is the runner's PreToolUse hook, asked over the run's
+        // channel and decided by RunnerToolApprovalHandler under the tenant's dial.
+        Effect(ExternalEffect.WebFetch, ActionGroup.CodeRead, ActionRisk.ReadOnly, "Read a web page", "The agent reads a public web page (Claude Code's WebFetch).",
+            "RunnerToolApprovalHandler — the runner agent's WebFetch, asked over the run's channel", min: 30),
+        Effect(ExternalEffect.WebSearch, ActionGroup.CodeRead, ActionRisk.ReadOnly, "Search the web", "The agent searches the web (Claude Code's WebSearch).",
+            "RunnerToolApprovalHandler — the runner agent's WebSearch, asked over the run's channel", min: 15),
+        Effect(ExternalEffect.AgentDelegate, ActionGroup.ModelInvocation, ActionRisk.Mutating, "Start a subagent", "The agent starts a subagent (Claude Code's Agent or Task). The subagent's own tool calls are each asked about.",
+            "RunnerToolApprovalHandler — the runner agent's Agent/Task, asked over the run's channel", min: 35),
+        Effect(ExternalEffect.AgentAnalyze, ActionGroup.PlanningAndAnalysis, ActionRisk.ReadOnly, "Update the agent's plan", "The agent updates its own to-do or task list, or loads a tool's definition (TodoWrite, the Task list tools, ToolSearch).",
+            "RunnerToolApprovalHandler — the runner agent's TodoWrite/Task list/ToolSearch, asked over the run's channel", min: 5),
+        Effect(ExternalEffect.AgentModeSwitch, ActionGroup.PlanningAndAnalysis, ActionRisk.Mutating, "Switch the agent's mode", "The agent enters or leaves plan mode (EnterPlanMode, ExitPlanMode). A person decides below the top of the dial.",
+            "RunnerToolApprovalHandler — the runner agent's EnterPlanMode/ExitPlanMode, asked over the run's channel", min: 100),
+        Effect(ExternalEffect.ShellOpaque, ActionGroup.CommandExecution, ActionRisk.Command, "Run a command Tamma cannot read", "The agent runs a skill or slash command; what the skill's file runs is never seen. A person decides below the top of the dial.",
+            "RunnerToolApprovalHandler — the runner agent's Skill/SlashCommand, asked over the run's channel", reversible: false, min: 100),
+        // The dial never answers an agent's question (an approval carries no answer): the
+        // Orchestrator routes it to a person by rule, so the level is the top of the dial.
+        Effect(ExternalEffect.AgentAskPerson, ActionGroup.PlanningAndAnalysis, ActionRisk.ReadOnly, "Ask the person a question", "The agent asks the person a question (Claude Code's AskUserQuestion). The Orchestrator sends it to a person; the task waits for the answer.",
+            "RunnerAgentQuestionHandler — the runner agent's AskUserQuestion, sent to the Orchestrator over the run's channel", min: 100),
+        // In command-execution, not code-write as on Desktop (my call): a group threshold
+        // sets every member, and code-write's members are file writes at 25, while these
+        // files run commands Tamma never sees, like a shell call.
+        Effect(ExternalEffect.AgentPermissionsWrite, ActionGroup.CommandExecution, ActionRisk.Mutating, "Change an agent's permissions", "The agent writes the files that decide what agents run unasked: hooks, permissions, subagents, skills, MCP server lists, Tamma's test command. A person decides below the top of the dial.",
+            "CatalogDefaultToolLoopAutonomyGate — a file write graded by its path (FilePathScreen), for the server's tool loop and the runner agent", min: 100),
+
+        // The shell reader's readings (Desktop's tamma-shell-reader, the same reader in both
+        // products). A reading only raises a shell call: when its level is above the shell's
+        // own, the call is graded as one of these at the reading's level, and the catalog
+        // level is a floor. Desktop's 101 is applied at run time (always a person); no shipped
+        // descriptor is AlwaysHuman (43-11 M6), so the floor is 100. shell.run's floor is 5: its
+        // level is the reader's, so a floor of the shell's own (80) would grade a reading at 60 as 80.
+        Effect(ExternalEffect.ShellRun, ActionGroup.CommandExecution, ActionRisk.Command, "Run a command the reader graded", "A shell command the shell reader graded above the shell's own level; its level is the reader's.",
+            "ShellReadingGate — the runner agent's Bash, read by the shell reader as shell.run", reversible: false, min: 5),
+        Effect(ExternalEffect.ShellInvalid, ActionGroup.CommandExecution, ActionRisk.Command, "Run a command no shell accepts", "A shell command no shell accepts (an unclosed quote, a missing command). A person decides at every dial.",
+            "ShellReadingGate — the runner agent's Bash, read by the shell reader as shell.invalid", reversible: false, min: 100),
+        Effect(ExternalEffect.ShellOversize, ActionGroup.CommandExecution, ActionRisk.Command, "Run a command too large to read", "A shell command past what the reader reads in one decision. A person decides at every dial.",
+            "ShellReadingGate — the runner agent's Bash, read by the shell reader as shell.oversize", reversible: false, min: 100),
+        Effect(ExternalEffect.FsReadOutside, ActionGroup.CodeRead, ActionRisk.ReadOnly, "Read a file outside the run", "A shell command reads a file outside the run's folders.",
+            "ShellReadingGate — the runner agent's Bash, read by the shell reader as fs.read.outside", min: 90),
 
         // ── automation (27) — EscalatableToHuman=false for the whole plane ────
 
@@ -885,6 +1051,14 @@ public static partial class ActionCatalog
         // Story 39-17 — Orchestrator Agent host (Enabled=false by default until explicitly turned on).
         Automation(BackgroundActor.OrchestratorAgentHost, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Orchestrator agent host", "Manages long-running per-tenant orchestrator agent instances (start-on-demand, idle eviction, graceful shutdown; ships Enabled=false by default — Story 39-17).",
             "Tamma.Api.Services.Orchestrator.OrchestratorAgentHost"),
+        // Destructive + irreversible: it DELETES workflow instances. Only Desktop-pool runs
+        // idle past the privacy retention window (default 48h); deletion is the point.
+        Automation(BackgroundActor.DesktopCellRetentionService, ActionGroup.PlatformAutomation, ActionRisk.Destructive, "Desktop run retention", "Deletes Desktop-pool workflow instances, bookmarks and execution logs once a run has been idle past the retention window (default 48 hours).",
+            "Tamma.ElsaServer.BrainCell.DesktopCellRetentionService", reversible: false),
+        // Mutating: it ends live connections and writes an audit event. The client can
+        // reconnect, and the reconnect is checked like any other request.
+        Automation(BackgroundActor.LiveConnectionGuard, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Live connection guard", "Closes the open live connections of accounts that have been deactivated or deleted.",
+            "Tamma.Api.Auth.LiveConnectionGuard"),
 
         // ── platform-task (8) — all platform-automation ──────────────────────
 

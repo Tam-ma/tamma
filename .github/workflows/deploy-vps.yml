@@ -1,0 +1,592 @@
+# =============================================================================
+# Deploy to the SaaS VPS (reusable)
+#
+# The ONE implementation of the production rollout. Called by:
+#   - docker-publish.yml on a qa-* tag push (image_tag defaults to sha-<commit>)
+#   - deploy.yml (manual re-deploy of an existing image tag)
+# Keep rollout changes here so the two entry points can never drift again.
+# =============================================================================
+name: Deploy to VPS
+
+on:
+  workflow_call:
+    inputs:
+      image_tag:
+        description: 'Image tag to deploy. Empty = sha-<first 7 of github.sha>.'
+        required: false
+        type: string
+        default: ''
+      environment:
+        description: 'GitHub environment holding the deploy secrets.'
+        required: false
+        type: string
+        default: 'production'
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  deploy:
+    name: Deploy to VPS
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: ${{ inputs.environment }}
+    concurrency:
+      group: vps-deploy-${{ inputs.environment }}
+      cancel-in-progress: false
+
+    steps:
+      - name: Validate required secrets
+        env:
+          TAMMA_ELSA_SIGNING_KEY: ${{ secrets.TAMMA_ELSA_SIGNING_KEY }}
+          TAMMA_ELSA_ADMIN_PASSWORD: ${{ secrets.TAMMA_ELSA_ADMIN_PASSWORD }}
+          TAMMA_ELSA_ADMIN_API_KEY: ${{ secrets.TAMMA_ELSA_ADMIN_API_KEY }}
+        run: |
+          missing=()
+          [ -z "${{ secrets.VPS_HOST }}" ] && missing+=("VPS_HOST")
+          [ -z "${{ secrets.VPS_USER }}" ] && missing+=("VPS_USER")
+          [ -z "${{ secrets.VPS_SSH_KEY }}" ] && missing+=("VPS_SSH_KEY")
+          [ -z "${{ secrets.VPS_DEPLOY_PATH }}" ] && missing+=("VPS_DEPLOY_PATH")
+          [ -z "${{ secrets.TAMMA_APP_PRIVATE_KEY }}" ] && missing+=("TAMMA_APP_PRIVATE_KEY")
+          [ -z "${{ secrets.TAMMA_APP_ID }}" ] && missing+=("TAMMA_APP_ID")
+          [ -z "${{ secrets.TAMMA_WEBHOOK_SECRET }}" ] && missing+=("TAMMA_WEBHOOK_SECRET")
+          [ -z "${{ secrets.TAMMA_POSTGRES_PASSWORD }}" ] && missing+=("TAMMA_POSTGRES_PASSWORD")
+          [ -z "${{ secrets.TAMMA_JWT_SECRET }}" ] && missing+=("TAMMA_JWT_SECRET")
+          [ -z "$TAMMA_ELSA_SIGNING_KEY" ] && missing+=("TAMMA_ELSA_SIGNING_KEY")
+          [ -z "$TAMMA_ELSA_ADMIN_PASSWORD" ] && missing+=("TAMMA_ELSA_ADMIN_PASSWORD")
+          [ -z "$TAMMA_ELSA_ADMIN_API_KEY" ] && missing+=("TAMMA_ELSA_ADMIN_API_KEY")
+          if [ ${#missing[@]} -gt 0 ]; then
+            echo "::error::Missing required secrets: ${missing[*]}"
+            exit 1
+          fi
+          if [ "${#TAMMA_ELSA_SIGNING_KEY}" -lt 32 ]; then
+            echo "::error::TAMMA_ELSA_SIGNING_KEY must be at least 32 characters."
+            exit 1
+          fi
+          if [ "$TAMMA_ELSA_ADMIN_PASSWORD" = "password" ] || [ "${#TAMMA_ELSA_ADMIN_PASSWORD}" -lt 12 ]; then
+            echo "::error::TAMMA_ELSA_ADMIN_PASSWORD must be at least 12 characters and not 'password'."
+            exit 1
+          fi
+          if [ "$TAMMA_ELSA_ADMIN_API_KEY" = "00000000-0000-0000-0000-000000000000" ] || [ "${#TAMMA_ELSA_ADMIN_API_KEY}" -lt 24 ]; then
+            echo "::error::TAMMA_ELSA_ADMIN_API_KEY must be at least 24 characters and not the all-zero GUID."
+            exit 1
+          fi
+
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Determine image tag
+        id: tag
+        env:
+          INPUT_TAG: ${{ inputs.image_tag }}
+        run: |
+          OWNER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          # Default: the image built for this commit (qa-* tag pushes).
+          TAG="${INPUT_TAG:-sha-${GITHUB_SHA::7}}"
+          if ! [[ "$TAG" =~ ^[A-Za-z0-9._-]{1,128}$ ]]; then
+            echo "::error::Invalid image tag '$TAG'"; exit 1
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "owner=${OWNER}" >> "$GITHUB_OUTPUT"
+          echo "Deploying ${TAG}"
+
+      - name: Configure SSH
+        run: |
+          mkdir -p ~/.ssh
+          echo "${{ secrets.VPS_SSH_KEY }}" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -p ${{ secrets.VPS_SSH_PORT || 22 }} ${{ secrets.VPS_HOST }} >> ~/.ssh/known_hosts 2>/dev/null
+
+      - name: Setup VPS (idempotent)
+        run: |
+          ssh -i ~/.ssh/deploy_key \
+            -p ${{ secrets.VPS_SSH_PORT || 22 }} \
+            ${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }} \
+            'if ! command -v docker &>/dev/null; then
+               echo "Installing Docker..."
+               curl -fsSL https://get.docker.com | sh
+             fi
+             mkdir -p ${{ secrets.VPS_DEPLOY_PATH }}/{secrets,database/migrations}'
+
+      - name: Render production .env (validates before touching the server)
+        env:
+          POSTGRES_PASSWORD: ${{ secrets.TAMMA_POSTGRES_PASSWORD }}
+          GITHUB_APP_ID: ${{ secrets.TAMMA_APP_ID }}
+          GITHUB_WEBHOOK_SECRET: ${{ secrets.TAMMA_WEBHOOK_SECRET }}
+          GITHUB_OAUTH_CLIENT_ID: ${{ secrets.TAMMA_OAUTH_CLIENT_ID }}
+          GITHUB_OAUTH_CLIENT_SECRET: ${{ secrets.TAMMA_OAUTH_CLIENT_SECRET }}
+          JWT_SECRET: ${{ secrets.TAMMA_JWT_SECRET }}
+          OAUTH2_PROXY_COOKIE_SECRET: ${{ secrets.TAMMA_OAUTH2_PROXY_COOKIE_SECRET }}
+          ELSA_SIGNING_KEY: ${{ secrets.TAMMA_ELSA_SIGNING_KEY }}
+          ELSA_ADMIN_PASSWORD: ${{ secrets.TAMMA_ELSA_ADMIN_PASSWORD }}
+          ELSA_ADMIN_API_KEY: ${{ secrets.TAMMA_ELSA_ADMIN_API_KEY }}
+          TAMMA_CONTROL_PLANE_CONNECTION_STRING: ${{ secrets.TAMMA_CONTROL_PLANE_CONNECTION_STRING }}
+          CRANL_ENCRYPTION_KEY: ${{ secrets.TAMMA_CRANL_ENCRYPTION_KEY }}
+          TAMMA_SECRET_STORE_KEK_PRIMARY: ${{ secrets.TAMMA_SECRET_STORE_KEK_PRIMARY }}
+          TAMMA_APP_DB_PASSWORD: ${{ secrets.TAMMA_APP_DB_PASSWORD }}
+          TAMMA_GITHUB_INSTALLATION_ID: ${{ vars.TAMMA_GITHUB_INSTALLATION_ID }}
+          TAMMA_GITHUB_OWNER: ${{ vars.TAMMA_GITHUB_OWNER }}
+          TAMMA_GITHUB_REPO: ${{ vars.TAMMA_GITHUB_REPO }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          TAMMA_SERVICE_API_KEY: ${{ secrets.TAMMA_SERVICE_API_KEY }}
+        run: bash scripts/deploy/render-prod-env.sh "$RUNNER_TEMP/prod.env"
+
+      - name: Write secrets to VPS
+        run: |
+          echo '${{ secrets.TAMMA_APP_PRIVATE_KEY }}' | \
+            ssh -i ~/.ssh/deploy_key \
+              -p ${{ secrets.VPS_SSH_PORT || 22 }} \
+              ${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }} \
+              "cat > ${{ secrets.VPS_DEPLOY_PATH }}/secrets/private-key.pem && chmod 644 ${{ secrets.VPS_DEPLOY_PATH }}/secrets/private-key.pem"
+
+          echo '${{ secrets.TAMMA_ORIGIN_CERT }}' | \
+            ssh -i ~/.ssh/deploy_key \
+              -p ${{ secrets.VPS_SSH_PORT || 22 }} \
+              ${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }} \
+              "cat > ${{ secrets.VPS_DEPLOY_PATH }}/secrets/origin-cert.pem && chmod 644 ${{ secrets.VPS_DEPLOY_PATH }}/secrets/origin-cert.pem"
+
+          echo '${{ secrets.TAMMA_ORIGIN_KEY }}' | \
+            ssh -i ~/.ssh/deploy_key \
+              -p ${{ secrets.VPS_SSH_PORT || 22 }} \
+              ${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }} \
+              "cat > ${{ secrets.VPS_DEPLOY_PATH }}/secrets/origin-key.pem && chmod 600 ${{ secrets.VPS_DEPLOY_PATH }}/secrets/origin-key.pem"
+
+          # Upload to a temp file, then rename, so a dropped connection never
+          # leaves a half-written .env behind.
+          ssh -i ~/.ssh/deploy_key \
+            -p ${{ secrets.VPS_SSH_PORT || 22 }} \
+            ${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }} \
+            "umask 077 && cat > ${{ secrets.VPS_DEPLOY_PATH }}/.env.new && mv ${{ secrets.VPS_DEPLOY_PATH }}/.env.new ${{ secrets.VPS_DEPLOY_PATH }}/.env" \
+            < "$RUNNER_TEMP/prod.env"
+          rm -f "$RUNNER_TEMP/prod.env"
+
+      - name: Sync docker + database files
+        run: |
+          rsync -az --delete \
+            -e "ssh -i ~/.ssh/deploy_key -p ${{ secrets.VPS_SSH_PORT || 22 }}" \
+            docker/ \
+            ${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }}:${{ secrets.VPS_DEPLOY_PATH }}/docker/
+          rsync -az --delete \
+            -e "ssh -i ~/.ssh/deploy_key -p ${{ secrets.VPS_SSH_PORT || 22 }}" \
+            database/ \
+            ${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }}:${{ secrets.VPS_DEPLOY_PATH }}/database/
+
+      # docker/cleanup-cron.sh prunes on-server DB dumps (7 days) and keeps
+      # service logs within the 30-day retention limit. It needs root for journald
+      # and docker, so it goes in root's crontab. Idempotent: replaces any
+      # existing cleanup-cron.sh line instead of adding a second one.
+      - name: Install daily cleanup cron (root)
+        run: |
+          ssh -i ~/.ssh/deploy_key \
+            -p ${{ secrets.VPS_SSH_PORT || 22 }} \
+            ${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }} "
+              set -e
+              SUDO=''
+              [ \"\$(id -u)\" = 0 ] || SUDO='sudo -n'
+              SCRIPT=${{ secrets.VPS_DEPLOY_PATH }}/docker/cleanup-cron.sh
+              \$SUDO chmod 755 \"\$SCRIPT\"
+              LINE=\"0 3 * * * \$SCRIPT >> /var/log/tamma-cleanup.log 2>&1\"
+              { \$SUDO crontab -l 2>/dev/null | grep -v 'cleanup-cron.sh' || true; echo \"\$LINE\"; } | \$SUDO crontab -
+              echo 'root crontab:' && \$SUDO crontab -l | grep -F cleanup-cron.sh
+            "
+
+      - name: Create docker-compose override for GHCR images
+        run: |
+          IMAGE_TAG="${{ steps.tag.outputs.tag }}"
+          OWNER="${{ steps.tag.outputs.owner }}"
+
+          cat > /tmp/docker-compose.images.yml << YAML
+          services:
+            tamma-api:
+              image: ghcr.io/${OWNER}/tamma-api:${IMAGE_TAG}
+              build: !reset null
+            tamma-engine:
+              image: ghcr.io/${OWNER}/tamma-engine:${IMAGE_TAG}
+              build: !reset null
+            tamma-dashboard:
+              image: ghcr.io/${OWNER}/tamma-dashboard:${IMAGE_TAG}
+              build: !reset null
+            tamma-dashboard-user:
+              image: ghcr.io/${OWNER}/tamma-dashboard-user:${IMAGE_TAG}
+              build: !reset null
+            elsa-server:
+              image: ghcr.io/${OWNER}/tamma-elsa:${IMAGE_TAG}
+              build: !reset null
+            elsa-studio:
+              image: ghcr.io/${OWNER}/tamma-studio:${IMAGE_TAG}
+              build: !reset null
+            intelligence-server:
+              image: ghcr.io/${OWNER}/intelligence-server:${IMAGE_TAG}
+              build: !reset null
+          YAML
+
+          rsync -az \
+            -e "ssh -i ~/.ssh/deploy_key -p ${{ secrets.VPS_SSH_PORT || 22 }}" \
+            /tmp/docker-compose.images.yml \
+            ${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }}:${{ secrets.VPS_DEPLOY_PATH }}/docker/docker-compose.images.yml
+
+      - name: "Pre-deploy: check disk space and clean up"
+        run: |
+          ssh -i ~/.ssh/deploy_key \
+            -p ${{ secrets.VPS_SSH_PORT || 22 }} \
+            ${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }} "
+              USAGE=\$(df / --output=pcent | tail -1 | tr -d ' %')
+              echo \"Disk usage: \${USAGE}%\"
+              if [ \"\$USAGE\" -gt 85 ]; then
+                echo 'Disk usage above 85%, running aggressive cleanup...'
+                docker image prune -a --filter 'until=4h' -f 2>/dev/null || true
+                docker builder prune -a -f 2>/dev/null || true
+                docker volume prune -f 2>/dev/null || true
+                journalctl --vacuum-size=200M 2>/dev/null || true
+                apt-get clean 2>/dev/null || true
+                USAGE_AFTER=\$(df / --output=pcent | tail -1 | tr -d ' %')
+                echo \"Disk usage after cleanup: \${USAGE_AFTER}%\"
+                if [ \"\$USAGE_AFTER\" -gt 95 ]; then
+                  echo '::error::Disk still above 95% after cleanup. Manual intervention needed.'
+                  df -h /
+                  exit 1
+                fi
+              fi
+            "
+
+      - name: Pull images and stop old containers
+        run: |
+          ssh -i ~/.ssh/deploy_key \
+            -p ${{ secrets.VPS_SSH_PORT || 22 }} \
+            ${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }} "
+              cd ${{ secrets.VPS_DEPLOY_PATH }}/docker && \
+              docker login ghcr.io -u ${{ github.actor }} --password-stdin <<< '${{ secrets.GITHUB_TOKEN }}' && \
+              docker compose \
+                -f docker-compose.yml \
+                -f docker-compose.prod.yml \
+                -f docker-compose.images.yml \
+                --env-file ../.env \
+                pull && \
+              docker compose \
+                -f docker-compose.yml \
+                -f docker-compose.prod.yml \
+                -f docker-compose.images.yml \
+                --env-file ../.env \
+                down --remove-orphans 2>/dev/null || true && \
+              docker container prune -f 2>/dev/null || true && \
+              docker image prune -a --filter 'until=10m' -f 2>/dev/null || true && \
+              docker builder prune -a -f 2>/dev/null || true && \
+              docker volume prune -f 2>/dev/null || true && \
+              journalctl --vacuum-size=500M 2>/dev/null || true && \
+              echo 'Disk usage after cleanup:' && df -h / | tail -1
+            "
+
+      - name: "Start layer 1: postgres + rabbitmq"
+        run: |
+          ssh -i ~/.ssh/deploy_key \
+            -p ${{ secrets.VPS_SSH_PORT || 22 }} \
+            ${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }} "
+              cd ${{ secrets.VPS_DEPLOY_PATH }}/docker && \
+              COMPOSE='docker compose -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.images.yml --env-file ../.env' && \
+              \$COMPOSE up -d postgres rabbitmq chromadb && \
+              sleep 5 && \
+              RMQ_HEALTH=\$(docker inspect --format='{{.State.Health.Status}}' \$(\$COMPOSE ps -q rabbitmq 2>/dev/null) 2>/dev/null || echo 'none') && \
+              if [ \"\$RMQ_HEALTH\" != 'healthy' ]; then
+                echo 'RabbitMQ unhealthy, resetting volume...' && \
+                \$COMPOSE stop rabbitmq && \
+                \$COMPOSE rm -f rabbitmq && \
+                docker volume rm -f \$(docker volume ls -q | grep rmq-data) 2>/dev/null || true && \
+                \$COMPOSE up -d rabbitmq
+              fi
+            "
+
+      # Layer-1 health check is detect-only — never auto-destroys data.
+      # If postgres/chromadb fail to become healthy (e.g. major-version
+      # data-dir incompatibility after an image bump), this step fails
+      # the deploy with a precise diagnosis and tells you to run the
+      # `volume-reset.yml` workflow (which backs up first + requires
+      # reviewer approval before wiping).
+      - name: "Verify layer 1: postgres + rabbitmq + chromadb healthy"
+        run: |
+          ssh -i ~/.ssh/deploy_key \
+            -p ${{ secrets.VPS_SSH_PORT || 22 }} \
+            ${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }} "
+              cd ${{ secrets.VPS_DEPLOY_PATH }}/docker && \
+              COMPOSE='docker compose -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.images.yml --env-file ../.env' && \
+              for i in \$(seq 1 30); do
+                PG=\$(\$COMPOSE ps postgres --format '{{.Health}}' 2>/dev/null) && \
+                RMQ=\$(\$COMPOSE ps rabbitmq --format '{{.Health}}' 2>/dev/null) && \
+                CHROMA=\$(\$COMPOSE ps chromadb --format '{{.Health}}' 2>/dev/null) && \
+                echo \"Check \$i/30: postgres=\$PG rabbitmq=\$RMQ chromadb=\$CHROMA\" && \
+                if [ \"\$PG\" = 'healthy' ] && [ \"\$RMQ\" = 'healthy' ] && [ \"\$CHROMA\" = 'healthy' ]; then
+                  echo 'Layer 1 healthy' && exit 0
+                fi && \
+                sleep 2
+              done
+
+              echo '::error::Layer 1 (postgres / rabbitmq / chromadb) failed to become healthy' && \
+              echo '' && \
+              echo 'Diagnosis (last 30 log lines per service):' && \
+              \$COMPOSE logs --tail=30 postgres rabbitmq chromadb && \
+              echo '' && \
+              if \$COMPOSE logs --tail=50 postgres 2>&1 | grep -q 'database files are incompatible with server'; then
+                echo '::error::Postgres data-dir is incompatible with the new server image (major-version bump).' && \
+                echo 'To recover: run the volume-reset workflow with target=postgres.' && \
+                echo 'GitHub UI: Actions → \"Volume Reset (DESTRUCTIVE)\" → Run workflow → target=postgres' && \
+                echo 'That workflow backs up the data dir to an artifact first, then waits for reviewer approval before wiping.'
+              fi && \
+              CHROMA_FINAL=\$(\$COMPOSE ps chromadb --format '{{.Health}}' 2>/dev/null) && \
+              if [ \"\$CHROMA_FINAL\" != 'healthy' ]; then
+                echo '::error::ChromaDB is not healthy. Possible causes (most → least common):' && \
+                echo '  1. Major-version data-dir incompatibility (e.g. 0.6.x → 1.x server)' && \
+                echo '  2. Healthcheck script is broken (e.g. curl missing in image)' && \
+                echo '  3. Resource pressure / disk full / network issue' && \
+                echo 'Inspect the chromadb logs above to disambiguate.' && \
+                echo 'To recover from data-dir issue: run volume-reset workflow with target=chromadb.'
+              fi && \
+              exit 1
+            "
+
+      # NOTE: SQL migrations removed — EF Core migrations run at C# API startup
+      # (Tamma.Api/Program.cs: dbContext.Database.Migrate())
+
+      - name: "Start layer 2: elsa-server"
+        run: |
+          ssh -i ~/.ssh/deploy_key \
+            -p ${{ secrets.VPS_SSH_PORT || 22 }} \
+            ${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }} "
+              cd ${{ secrets.VPS_DEPLOY_PATH }}/docker && \
+              docker compose \
+                -f docker-compose.yml \
+                -f docker-compose.prod.yml \
+                -f docker-compose.images.yml \
+                --env-file ../.env \
+                up -d --force-recreate elsa-server
+            "
+
+      - name: "Verify layer 2: elsa-server healthy"
+        run: |
+          ssh -i ~/.ssh/deploy_key \
+            -p ${{ secrets.VPS_SSH_PORT || 22 }} \
+            ${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }} "
+              cd ${{ secrets.VPS_DEPLOY_PATH }}/docker && \
+              COMPOSE='docker compose -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.images.yml --env-file ../.env' && \
+              CONTAINER=\$(\$COMPOSE ps -q elsa-server | head -1) && \
+              if [ -z \"\$CONTAINER\" ]; then
+                echo '::error::elsa-server container not found' && exit 1
+              fi && \
+              for i in \$(seq 1 30); do
+                STATE=\$(docker inspect --format '{{.State.Status}}' \$CONTAINER 2>/dev/null || echo 'unknown') && \
+                HEALTH=\$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}no-healthcheck{{end}}' \$CONTAINER 2>/dev/null || echo 'unknown') && \
+                echo \"Check \$i/30: state=\$STATE health=\$HEALTH\" && \
+                if [ \"\$STATE\" = 'exited' ] || [ \"\$STATE\" = 'dead' ]; then
+                  echo '::error::elsa-server crashed (state='\$STATE')' && \
+                  \$COMPOSE logs --tail=50 elsa-server && \
+                  exit 1
+                fi && \
+                if [ \"\$HEALTH\" = 'healthy' ]; then
+                  echo 'Layer 2 healthy' && exit 0
+                fi && \
+                sleep 3
+              done && \
+              echo '::error::elsa-server failed to become healthy within 90s' && \
+              \$COMPOSE logs --tail=50 elsa-server && \
+              exit 1
+            "
+
+      - name: "Start layer 3: tamma-api"
+        run: |
+          ssh -i ~/.ssh/deploy_key \
+            -p ${{ secrets.VPS_SSH_PORT || 22 }} \
+            ${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }} "
+              cd ${{ secrets.VPS_DEPLOY_PATH }}/docker && \
+              docker compose \
+                -f docker-compose.yml \
+                -f docker-compose.prod.yml \
+                -f docker-compose.images.yml \
+                --env-file ../.env \
+                up -d --force-recreate tamma-api
+            "
+
+      - name: "Verify layer 3: tamma-api healthy"
+        run: |
+          ssh -i ~/.ssh/deploy_key \
+            -p ${{ secrets.VPS_SSH_PORT || 22 }} \
+            ${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }} "
+              cd ${{ secrets.VPS_DEPLOY_PATH }}/docker && \
+              COMPOSE='docker compose -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.images.yml --env-file ../.env' && \
+              for i in \$(seq 1 30); do
+                API_OK=\$(docker exec \$(\$COMPOSE ps -q tamma-api | head -1) curl -4sf -o /dev/null http://127.0.0.1:3100/api/health 2>/dev/null && echo 'ok' || echo 'fail') && \
+                echo \"Check \$i/30: tamma-api=\$API_OK\" && \
+                if [ \"\$API_OK\" = 'ok' ]; then
+                  echo 'Layer 3 healthy' && exit 0
+                fi && \
+                sleep 3
+              done && \
+              echo '::error::Layer 3 (tamma-api) failed to become healthy' && \
+              \$COMPOSE logs --tail=30 tamma-api && \
+              exit 1
+            "
+
+      - name: "Start layer 4: remaining services + nginx-proxy"
+        run: |
+          ssh -i ~/.ssh/deploy_key \
+            -p ${{ secrets.VPS_SSH_PORT || 22 }} \
+            ${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }} "
+              cd ${{ secrets.VPS_DEPLOY_PATH }}/docker && \
+              COMPOSE='docker compose -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.images.yml --env-file ../.env' && \
+              \$COMPOSE up -d --force-recreate tamma-engine tamma-dashboard tamma-dashboard-user elsa-studio && \
+              echo 'Starting oauth2-proxy + nginx-proxy...' && \
+              \$COMPOSE up -d --force-recreate oauth2-proxy nginx-proxy && \
+              echo 'Running OpenSearch bootstrap (if observability stack is up)...' && \
+              \$COMPOSE --profile observability run --rm opensearch-setup 2>/dev/null || echo 'OpenSearch setup skipped (observability not running)'
+            "
+
+      - name: "Verify: all core services running"
+        run: |
+          ssh -i ~/.ssh/deploy_key \
+            -p ${{ secrets.VPS_SSH_PORT || 22 }} \
+            ${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }} "
+              cd ${{ secrets.VPS_DEPLOY_PATH }}/docker && \
+              sleep 5 && \
+              docker compose \
+                -f docker-compose.yml \
+                -f docker-compose.prod.yml \
+                -f docker-compose.images.yml \
+                --env-file ../.env \
+                ps
+            "
+
+      # Layer-4 services (tamma-dashboard, tamma-engine, elsa-studio) are
+      # started by "Start layer 4" but never previously verified. A
+      # restart-looping container would silently survive the deploy and
+      # surface as a user-visible 500 only after merge. This step probes
+      # `docker ps` state for each layer-4 service and fails the deploy if
+      # any are restart-looping or exited. References user's "with tests
+      # checking all apps healths, if they are public" instruction —
+      # tamma-engine is included because even though it isn't customer-
+      # facing, a crash-loop signals broken config we want to know about.
+      - name: "Verify layer 4: dashboard + engine + studio not restart-looping"
+        run: |
+          ssh -i ~/.ssh/deploy_key \
+            -p ${{ secrets.VPS_SSH_PORT || 22 }} \
+            ${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }} "
+              cd ${{ secrets.VPS_DEPLOY_PATH }}/docker && \
+              COMPOSE='docker compose -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.images.yml --env-file ../.env' && \
+              FAIL=0 && \
+              for svc in tamma-dashboard tamma-dashboard-user tamma-engine elsa-studio; do
+                CONTAINER=\$(\$COMPOSE ps -q \$svc | head -1)
+                if [ -z \"\$CONTAINER\" ]; then
+                  echo \"::error::\$svc container not found\"
+                  FAIL=1
+                  continue
+                fi
+                # 3 polls × 10s — enough headroom for normal start, fast
+                # enough to fail a restart-loop (which cycles ~every 1m).
+                for i in 1 2 3; do
+                  STATE=\$(docker inspect --format '{{.State.Status}}' \$CONTAINER)
+                  RESTARTS=\$(docker inspect --format '{{.RestartCount}}' \$CONTAINER)
+                  echo \"\$svc check \$i/3: state=\$STATE restarts=\$RESTARTS\"
+                  if [ \"\$STATE\" = 'restarting' ] || [ \"\$STATE\" = 'exited' ]; then
+                    echo \"::error::\$svc is \$STATE (restart count: \$RESTARTS)\"
+                    \$COMPOSE logs --tail=40 \$svc
+                    FAIL=1
+                    break
+                  fi
+                  sleep 10
+                done
+              done
+              exit \$FAIL
+            "
+
+      - name: "Health check: public surfaces (api + admin + app + dash + elsa via proxy)"
+        run: |
+          ssh -i ~/.ssh/deploy_key \
+            -p ${{ secrets.VPS_SSH_PORT || 22 }} \
+            ${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }} "
+              # Probes each public *.tamma.dev surface from inside the VPS
+              # against the local nginx-proxy. --resolve sends the right SNI;
+              # nginx refuses TLS for an unknown SNI (no bare-IP serving).
+              # Allows 2xx and 3xx — auth-gated paths legitimately 302 to
+              # the OAuth start endpoint, that still proves the upstream
+              # is reachable. 5xx / connection failure fail the deploy.
+              probe () {
+                local host=\$1
+                local path=\$2
+                local label=\$3
+                for i in \$(seq 1 15); do
+                  CODE=\$(curl -sk --resolve \"\$host:443:127.0.0.1\" -o /dev/null -w '%{http_code}' \"https://\$host\$path\" 2>/dev/null || echo '000')
+                  case \"\$CODE\" in
+                    2*|3*) echo \" \$label OK (\$CODE)\"; return 0 ;;
+                  esac
+                  echo \"\$label attempt \$i/15: code=\$CODE, retry in 5s\"
+                  sleep 5
+                done
+                echo \"::error::\$label health check failed after 15 attempts (final code: \$CODE)\"
+                return 1
+              }
+              FAIL=0
+              probe api.tamma.dev /api/health 'api.tamma.dev'  || FAIL=1
+              probe admin.tamma.dev /        'admin.tamma.dev' || FAIL=1
+              probe app.tamma.dev /          'app.tamma.dev'   || FAIL=1
+              probe dash.tamma.dev /         'dash.tamma.dev'  || FAIL=1
+              probe elsa.tamma.dev /health   'elsa.tamma.dev'  || FAIL=1
+              exit \$FAIL
+            "
+
+      # User-OAuth lives in oauth2-proxy now. The proxy's /oauth2/start
+      # endpoint must 302 to github.com/login/oauth/authorize when its
+      # OAUTH2_PROXY_CLIENT_ID/SECRET are bound; if env mapping breaks
+      # (PR #343 shipped that failure mode for the old endpoint), users
+      # see a broken Sign-in button instead of a clear deploy failure.
+      # Probing admin.tamma.dev because that's the host that fronts
+      # oauth2-proxy via nginx (the admin console — hostname re-layout
+      # 2026-07-28; app.tamma.dev now serves the un-walled customer app).
+      - name: "Health check: GitHub OAuth start endpoint"
+        run: |
+          ssh -i ~/.ssh/deploy_key \
+            -p ${{ secrets.VPS_SSH_PORT || 22 }} \
+            ${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }} "
+              for i in \$(seq 1 10); do
+                CODE=\$(curl -sk --resolve 'admin.tamma.dev:443:127.0.0.1' -o /tmp/oauth-probe.body -w '%{http_code}' 'https://admin.tamma.dev/oauth2/start?rd=%2F' 2>/dev/null || echo '000')
+                LOC=\$(curl -sk --resolve 'admin.tamma.dev:443:127.0.0.1' -D - -o /dev/null 'https://admin.tamma.dev/oauth2/start?rd=%2F' 2>/dev/null | tr -d '\r' | awk -F': ' 'tolower(\$1)==\"location\"{print \$2; exit}')
+                if [ \"\$CODE\" = '302' ] && echo \"\$LOC\" | grep -q 'github.com/login/oauth/authorize'; then
+                  echo ' /oauth2/start OK (302 → github.com/login/oauth/authorize)'
+                  exit 0
+                fi
+                BODY=\$(head -c 200 /tmp/oauth-probe.body 2>/dev/null || echo '')
+                echo \"OAuth probe attempt \$i/10: code=\$CODE loc=\$LOC body=\$BODY\"
+                sleep 5
+              done
+              echo '::error::/oauth2/start did not redirect to GitHub (final code: '\$CODE'). Check OAUTH2_PROXY_CLIENT_ID/SECRET binding in docker-compose.yml and that the OAuth App callback URL matches https://admin.tamma.dev/oauth2/callback.'
+              exit 1
+            "
+
+      - name: "Post-deploy integration tests"
+        run: |
+          scp -i ~/.ssh/deploy_key \
+            -P ${{ secrets.VPS_SSH_PORT || 22 }} \
+            docker/post-deploy-tests.sh \
+            ${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }}:${{ secrets.VPS_DEPLOY_PATH }}/post-deploy-tests.sh
+
+          ssh -i ~/.ssh/deploy_key \
+            -p ${{ secrets.VPS_SSH_PORT || 22 }} \
+            ${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }} \
+            "chmod +x ${{ secrets.VPS_DEPLOY_PATH }}/post-deploy-tests.sh && bash ${{ secrets.VPS_DEPLOY_PATH }}/post-deploy-tests.sh"
+
+      - name: Dump container logs on failure
+        if: failure()
+        run: |
+          ssh -i ~/.ssh/deploy_key \
+            -p ${{ secrets.VPS_SSH_PORT || 22 }} \
+            ${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }} "
+              cd ${{ secrets.VPS_DEPLOY_PATH }}/docker && \
+              echo '=== Container Status ===' && \
+              docker compose -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.images.yml --env-file ../.env ps -a 2>/dev/null && \
+              echo '' && \
+              for svc in postgres rabbitmq chromadb elsa-server elsa-studio tamma-api tamma-engine tamma-dashboard tamma-dashboard-user nginx-proxy; do
+                echo \"=== Logs: \$svc (last 50 lines) ===\" && \
+                docker compose -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.images.yml --env-file ../.env logs --tail=50 \$svc 2>/dev/null || echo '(no logs)' && \
+                echo ''
+              done
+            "
+
+      - name: Cleanup SSH
+        if: always()
+        run: rm -f ~/.ssh/deploy_key

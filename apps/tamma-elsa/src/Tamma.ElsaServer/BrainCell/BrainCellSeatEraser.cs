@@ -1,0 +1,158 @@
+using Elsa.Common.Entities;
+using Elsa.Common.Models;
+using Elsa.Workflows.Management;
+using Elsa.Workflows.Management.Entities;
+using Elsa.Workflows.Management.Filters;
+using Elsa.Workflows.Management.Models;
+using Medallion.Threading;
+
+namespace Tamma.ElsaServer.BrainCell;
+
+/// <summary>
+/// Erases one seat's run data from this cell when its Tamma AI account is deleted
+/// (<c>POST /internal/brain/v1/seats/erase</c>, called by the gateway's seat erase).
+///
+/// <para>Deletes every workflow instance, of any definition and status, whose
+/// <c>Tamma:BrainCell:TenantId</c>, <c>SeatId</c> and <c>Pool</c> properties match the caller,
+/// grouped into runs (a root and its fan-out children). A child whose root is already gone is
+/// deleted too. Each run is deleted under the bridge's per-instance locks (root first, then
+/// children), re-checked under the lock, and removed through
+/// <see cref="IWorkflowInstanceManager.BulkDeleteAsync"/> so bookmarks, activity records and
+/// execution logs go too.</para>
+///
+/// <para>The scan pages instance ids and loads state in batches, so it does not hold every
+/// instance in memory. The lock wait is short because this is an HTTP call: when a run is busy
+/// the other runs are still deleted and the call answers 503 <c>seat_busy</c>; the gateway
+/// retries. A repeat call finds nothing and returns 0.</para>
+/// </summary>
+public sealed class BrainCellSeatEraser(
+    IServiceScopeFactory scopeFactory,
+    BrainCellOptions options,
+    ILogger<BrainCellSeatEraser> logger)
+{
+    public const string BusyError = "seat_busy";
+    public const int PageSize = 100;
+
+    /// <summary>How long to wait for one run instance's lock before answering busy.</summary>
+    public TimeSpan LockTimeout { get; init; } = TimeSpan.FromSeconds(2);
+
+    public async Task<BrainCellResult<EraseSeatResponse>> EraseAsync(InternalCaller caller, CancellationToken ct)
+    {
+        if (string.IsNullOrEmpty(caller.TenantId) || string.IsNullOrEmpty(caller.SeatId))
+            return BrainCellResult<EraseSeatResponse>.Fail(400, "invalid_caller");
+
+        var runs = await OwnedRunIdsAsync(caller, ct).ConfigureAwait(false);
+        long deleted = 0;
+        var busy = 0;
+        foreach (var rootId in runs)
+        {
+            var result = await DeleteRunAsync(rootId, caller, ct).ConfigureAwait(false);
+            if (result is null) busy++;
+            else deleted += result.Value;
+        }
+
+        logger.LogInformation("Seat erase deleted {Count} workflow instance(s); {Busy} run(s) were busy.", deleted, busy);
+        return busy > 0
+            ? BrainCellResult<EraseSeatResponse>.Fail(503, BusyError)
+            : BrainCellResult<EraseSeatResponse>.Success(new EraseSeatResponse { Deleted = deleted });
+    }
+
+    private bool Owns(WorkflowInstance instance, InternalCaller caller)
+    {
+        var state = instance.WorkflowState;
+        return string.Equals(ElsaBrainCellBridgeService.PropString(state, ElsaBrainCellBridgeService.PropTenant), caller.TenantId, StringComparison.Ordinal)
+            && string.Equals(ElsaBrainCellBridgeService.PropString(state, ElsaBrainCellBridgeService.PropSeat), caller.SeatId, StringComparison.Ordinal)
+            && string.Equals(ElsaBrainCellBridgeService.PropString(state, ElsaBrainCellBridgeService.PropPool), options.Pool.ToWire(), StringComparison.Ordinal);
+    }
+
+    private static string RootOf(WorkflowInstance i)
+        => string.IsNullOrEmpty(i.ParentWorkflowInstanceId) ? i.Id : i.ParentWorkflowInstanceId;
+
+    /// <summary>The root ids of every run that has at least one instance owned by the caller.</summary>
+    private async Task<List<string>> OwnedRunIdsAsync(InternalCaller caller, CancellationToken ct)
+    {
+        await using var scope = scopeFactory.CreateAsyncScope();
+        var store = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
+        var roots = new SortedSet<string>(StringComparer.Ordinal);
+        var unreadable = 0;
+        for (var offset = 0; ; offset += PageSize)
+        {
+            var page = await store.SummarizeManyAsync(new WorkflowInstanceFilter(), PageArgs.FromRange(offset, PageSize),
+                new WorkflowInstanceOrder<string>(x => x.Id, OrderDirection.Ascending), ct).ConfigureAwait(false);
+            if (page.Items.Count == 0) break;
+
+            var ids = page.Items.Select(s => s.Id).ToList();
+            try
+            {
+                foreach (var i in await store.FindManyAsync(new WorkflowInstanceFilter { Ids = ids }, ct).ConfigureAwait(false))
+                    if (Owns(i, caller)) roots.Add(RootOf(i));
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                // One bad row must not block every seat's erase: read this page one by one.
+                foreach (var id in ids)
+                {
+                    try
+                    {
+                        var i = await store.FindAsync(new WorkflowInstanceFilter { Id = id }, ct).ConfigureAwait(false);
+                        if (i is not null && Owns(i, caller)) roots.Add(RootOf(i));
+                    }
+                    catch (Exception one) when (one is not OperationCanceledException)
+                    {
+                        unreadable++;
+                    }
+                }
+            }
+            if (page.Items.Count < PageSize) break;
+        }
+        if (unreadable > 0)
+            logger.LogWarning("Seat erase could not read {Count} workflow instance(s); they were skipped.", unreadable);
+        return roots.ToList();
+    }
+
+    /// <summary>
+    /// Deletes the caller's instances in one run under its locks. Returns the number deleted, or
+    /// <c>null</c> when a lock was busy.
+    /// </summary>
+    private async Task<long?> DeleteRunAsync(string rootId, InternalCaller caller, CancellationToken ct)
+    {
+        await using var scope = scopeFactory.CreateAsyncScope();
+        var sp = scope.ServiceProvider;
+        var store = sp.GetRequiredService<IWorkflowInstanceStore>();
+        var distributed = sp.GetService<IDistributedLockProvider>();
+        var local = sp.GetService<BrainCellInstanceLocks>();
+
+        var held = new Stack<IAsyncDisposable>();
+        try
+        {
+            // Root first (it may already be gone; its lock still guards spawning), then children.
+            held.Push(await DesktopCellRetentionService.AcquireAsync(distributed, local, rootId, ct, LockTimeout).ConfigureAwait(false));
+            foreach (var child in await ChildrenAsync(store, rootId, ct).ConfigureAwait(false))
+                held.Push(await DesktopCellRetentionService.AcquireAsync(distributed, local, child.Id, ct, LockTimeout).ConfigureAwait(false));
+
+            // Re-read under every lock: the run cannot change now.
+            var root = await store.FindAsync(new WorkflowInstanceFilter { Id = rootId }, ct).ConfigureAwait(false);
+            var children = await ChildrenAsync(store, rootId, ct).ConfigureAwait(false);
+            var ids = children.Where(c => Owns(c, caller)).Select(c => c.Id).ToList();
+            if (root is not null && Owns(root, caller)) ids.Add(root.Id);
+            if (ids.Count == 0) return 0;
+
+            var manager = sp.GetRequiredService<IWorkflowInstanceManager>();
+            return await manager.BulkDeleteAsync(new WorkflowInstanceFilter { Ids = ids }, ct).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            return null;
+        }
+        finally
+        {
+            while (held.Count > 0)
+                await held.Pop().DisposeAsync().ConfigureAwait(false);
+        }
+    }
+
+    private static async Task<List<WorkflowInstance>> ChildrenAsync(IWorkflowInstanceStore store, string rootId, CancellationToken ct)
+        => (await store.FindManyAsync(new WorkflowInstanceFilter { ParentWorkflowInstanceIds = new[] { rootId } }, ct).ConfigureAwait(false))
+            .OrderBy(i => i.Id, StringComparer.Ordinal)
+            .ToList();
+}

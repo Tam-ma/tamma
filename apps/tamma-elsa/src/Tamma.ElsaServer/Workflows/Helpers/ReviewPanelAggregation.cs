@@ -136,6 +136,12 @@ public static class ReviewPanelAggregation
             return Undecidable(PanelUndecidableReason.SplitDecision, allMemberIds, usableReviews.Count, failedRoles);
 
         var decision = ComputeDecision(usableReviews, rules.DecisionRule);
+        // Triage requires a majority of the configured roster even when some
+        // reviewers fail and the remaining votes still meet quorum.
+        if (subject.DocumentType == "triage-decision"
+            && rules.DecisionRule == PanelDecisionRule.Majority && decision == ReviewDecision.Approve
+            && usableReviews.Count(r => r.Decision == ReviewDecision.Approve) <= members.Count / 2)
+            return Undecidable(PanelUndecidableReason.SplitDecision, allMemberIds, usableReviews.Count, failedRoles);
         var aggregatedFrom = usable
             .Where(m => m.ReviewDocumentId.HasValue)
             .Select(m => m.ReviewDocumentId!.Value)

@@ -100,6 +100,9 @@ public class BackgroundActorRegistrationSweepTests
             // same blind spot applies: this harness cannot boot that host.
             BackgroundActor.AdlLoopWatchdogService,
             BackgroundActor.OrphanedCycleRecoveryService,
+            // 2026-12-01 — Desktop-pool run retention, registered in Tamma.ElsaServer/Program.cs
+            // only when the cell's pool is Desktop.
+            BackgroundActor.DesktopCellRetentionService,
         };
 
     /// <summary>
@@ -322,8 +325,9 @@ public class BackgroundActorRegistrationSweepTests
         // service fails here even though this harness cannot boot that host.
         // 6 → 8 (2026-08-18): + AdlLoopWatchdogService and OrphanedCycleRecoveryService,
         // the autonomous-loop liveness pair, registered next to the analytics scheduler.
-        ActorsRegisteredInTheElsaServerHostOnly.Should().HaveCount(8,
-            "Tamma.ElsaServer/Program.cs has exactly eight AddHostedService lines. A change means "
+        // 8 → 9 (2026-12-01): + DesktopCellRetentionService (Desktop pool only).
+        ActorsRegisteredInTheElsaServerHostOnly.Should().HaveCount(9,
+            "Tamma.ElsaServer/Program.cs has exactly nine AddHostedService lines. A change means "
             + "the un-swept blind spot grew or shrank — say so explicitly rather than letting it "
             + "drift.");
     }

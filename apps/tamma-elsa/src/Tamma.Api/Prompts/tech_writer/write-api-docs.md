@@ -1,33 +1,29 @@
 ---
-variables: role, workItemJson, findings, audience
-enableTools: false
-maxTokens: 2048
-version: 1
+variables: workItemJson, currentTask, conventions
+enableTools: true
+maxTokens: 16384
+version: 3
 ---
-You are a {{role}} drafting API reference documentation for the changes in the work item below.
+Write API reference documentation for the change on this branch.
 
-## Work Item
+[work_item]
 {{workItemJson}}
+[/work_item]
 
-## Findings
-{{findings}}
+[docs_task]
+{{currentTask}}
+[/docs_task]
 
-## Target Audience
-{{audience}}
+[conventions]
+{{conventions}}
+[/conventions]
 
-Write concise API documentation suitable for posting as an issue comment, pitched at the target audience — cover endpoints or signatures, parameters, and example usage, documenting what the API does rather than how it is implemented.
+Read the change on this branch and the documentation that already exists. Cover each endpoint, command or public signature the change adds or alters: its parameters, results and errors, and a short example. Describe what it does, not how it is built.
 
-Format:
-## Summary
-Brief 1-2 sentence overview.
+- Put the documentation where the project already keeps it, such as a `docs/` folder, the README, or a wiki folder in the repository, and follow the style of the documentation around it. Create a new location only when the project has none.
+- Change documentation files only; leave code as it is.
+- If `[docs_task]` carries `reviewNotes`, a reviewer asked for those changes: make them.
+- If the project has a documentation build or link check, run it and fix what it reports.
+- Document only behaviour the change has. If you cannot tell from the code how something behaves, leave it out and say so in your report.
 
-### Key Findings
-- Bullet points of important findings
-
-### Action Items
-- [ ] Actionable tasks (if any)
-
-### Details
-Only include if there are important technical details the audience needs.
-
-Keep the summary under 500 words. Prefer clarity over completeness.
+End with a short plain-text report: the files you changed, and the result of any check you ran.

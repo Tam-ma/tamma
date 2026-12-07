@@ -51,6 +51,7 @@ public class TriageContextGatheringWorkflow : WorkflowBase
 
         // ── Inputs ─────────────────────────────────────────────────────
         var repository = builder.WithVariable<string>("Repository", "").Persisted();
+        var parentFindings = builder.WithVariable<string>("ParentFindings", "{}").Persisted();
         var itemJson = builder.WithVariable<string>("ItemJson", "").Persisted();
         var tenantId = builder.WithVariable<string>("TenantId", "").Persisted();
         var issueId = builder.WithVariable<string>("IssueId", "").Persisted();
@@ -86,6 +87,7 @@ public class TriageContextGatheringWorkflow : WorkflowBase
                 var repo = ctx.GetInput<string>("repository") ?? "";
                 var item = ctx.GetInput<string>("itemJson") ?? "";
                 itemJson.Set(ctx, item);
+                parentFindings.Set(ctx, ctx.GetInput<string>("parentFindings") ?? "{}");
                 tenantId.Set(ctx, ctx.GetInput<string>("tenantId") ?? "");
                 acceptanceRulesJson.Set(ctx, ctx.GetInput<string>("acceptanceRulesJson") ?? "");
                 itemType.Set(ctx, TriageContextHelper.DetectItemType(item));
@@ -176,7 +178,7 @@ public class TriageContextGatheringWorkflow : WorkflowBase
                     {
                         ["workItemJson"] = itemJson.Get(ctx) ?? "",
                         ["workItemType"] = itemType.Get(ctx) ?? "",
-                        ["previousFindings"] = "{}",
+                        ["previousFindings"] = parentFindings.Get(ctx),
                         ["repository"] = repository.Get(ctx) ?? "",
                     }),
                     ["feedbackVariableName"] = "previousFindings",

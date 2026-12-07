@@ -38,6 +38,16 @@ public class DiagnosticFailureCodeTests
     }
 
     [Test]
+    public void AModelTammaRefused_IsNotAProviderFailureForTheBreaker()
+    {
+        // Port of Desktop #540 (review of #675): the provider was never called.
+        DiagnosticFailureCodes.CountsAsProviderFailure(new ProviderAttemptDiagnostic
+        {
+            ProviderName = "ollama", Succeeded = false, FailureCode = DiagnosticFailureCodes.ModelRefused,
+        }).Should().BeFalse();
+    }
+
+    [Test]
     public void FailureCode_RoundTrips()
     {
         var original = new ProviderAttemptDiagnostic
@@ -63,6 +73,8 @@ public class DiagnosticFailureCodeTests
     [TestCase("PROVIDER_ERROR", 503, "transport")]
     [TestCase("PROVIDER_ERROR", 0, "transport")]
     [TestCase("AGENT_UNRESOLVED", 422, null)]
+    [TestCase("WEAKER_MODEL_ONLY", 422, "model_refused")]
+    [TestCase("CONTEXT_TOO_SMALL", 422, "model_refused")]
     public void MapResponseToVariables_ClassifiesFailureCode(
         string wireFailureCode, int httpStatus, string? expected)
     {

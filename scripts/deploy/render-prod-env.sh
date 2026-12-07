@@ -14,6 +14,7 @@
 #   render-prod-env.sh <output-file>   # validate + write
 #   render-prod-env.sh --keys          # print every key it writes (for CI)
 #   render-prod-env.sh --inputs        # print the env vars it reads (for CI)
+#   render-prod-env.sh --fixed         # print the fixed KEY=value lines it writes (for CI)
 set -euo pipefail
 
 # Must be non-empty.
@@ -49,11 +50,22 @@ FIXED=(
   "DASHBOARD_URL=https://admin.tamma.dev"
   "CUSTOMER_DASHBOARD_URL=https://dash.tamma.dev"
   "DASHBOARD_ADDITIONAL_ORIGINS=https://app.tamma.dev"
+  # The runner channel: each dispatched run's agent asks the tenant's Orchestrator
+  # over it before every tool call, instead of running with bypassPermissions.
+  # nginx routes /api/runner/channel on api.tamma.dev with the WebSocket upgrade.
+  "TAMMA_RUNNER_CHANNEL_URL=https://api.tamma.dev"
+)
+
+# Derived from the secrets above, so no extra GitHub secret is needed.
+#   INTELLIGENCE_SERVICE_TOKEN: the shared secret the API sends to the
+#   intelligence sidecar (HMAC-SHA256 of a fixed label under JWT_SECRET).
+DERIVED=(
+  INTELLIGENCE_SERVICE_TOKEN
 )
 
 case "${1:-}" in
   --keys)
-    printf '%s\n' "${REQUIRED[@]}" "${OPTIONAL[@]}"
+    printf '%s\n' "${REQUIRED[@]}" "${OPTIONAL[@]}" "${DERIVED[@]}"
     for kv in "${FIXED[@]}"; do printf '%s\n' "${kv%%=*}"; done
     exit 0
     ;;
@@ -61,8 +73,12 @@ case "${1:-}" in
     printf '%s\n' "${REQUIRED[@]}" "${OPTIONAL[@]}"
     exit 0
     ;;
+  --fixed)
+    printf '%s\n' "${FIXED[@]}"
+    exit 0
+    ;;
   ''|-*)
-    echo "usage: $0 <output-file> | --keys | --inputs" >&2
+    echo "usage: $0 <output-file> | --keys | --inputs | --fixed" >&2
     exit 2
     ;;
 esac
@@ -117,9 +133,16 @@ if [ "${#errors[@]}" -gt 0 ]; then
   exit 1
 fi
 
+INTELLIGENCE_SERVICE_TOKEN=$(printf '%s' 'tamma-intelligence-server-v1' \
+  | openssl dgst -sha256 -hmac "$JWT_SECRET" -r | cut -d' ' -f1)
+if ! [[ "$INTELLIGENCE_SERVICE_TOKEN" =~ ^[0-9a-f]{64}$ ]]; then
+  echo "::error::could not derive INTELLIGENCE_SERVICE_TOKEN" >&2
+  exit 1
+fi
+
 umask 077
 {
-  for k in "${REQUIRED[@]}" "${OPTIONAL[@]}"; do
+  for k in "${REQUIRED[@]}" "${OPTIONAL[@]}" "${DERIVED[@]}"; do
     printf '%s=%s\n' "$k" "${!k:-}"
   done
   printf '%s\n' "${FIXED[@]}"

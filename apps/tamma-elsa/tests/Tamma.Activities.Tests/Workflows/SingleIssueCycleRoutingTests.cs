@@ -434,8 +434,15 @@ public class SingleIssueCycleRoutingTests
             .Should().BeFalse(
                 "a failed TDD task must NOT advance the loop silently (the false-success hole)");
 
+        // A failure that is not a missing-program stop (port of tamma-desktop #538, which
+        // already asked the person) goes to the bounded tdd-with-debug-retry sub-workflow.
         _flowchart.Connections.Any(c =>
             c.Source.Activity.Id == "TddResultOk" &&
+            c.Source.Port == "False" &&
+            WorkflowTestHelper.ResolvedTargetId(_flowchart, c) == "TddStoppedOnMissingTool")
+            .Should().BeTrue();
+        _flowchart.Connections.Any(c =>
+            c.Source.Activity.Id == "TddStoppedOnMissingTool" &&
             c.Source.Port == "False" &&
             WorkflowTestHelper.ResolvedTargetId(_flowchart, c) == "DispatchTddRetry")
             .Should().BeTrue(
@@ -516,11 +523,22 @@ public class SingleIssueCycleRoutingTests
         // completion enters the check step; Supported runs the CI gate; ONLY a
         // CI pass proceeds to the merge-approval gate (an Unsupported platform
         // takes the DG-7 alternative step onto the HUMAN merge gate).
+        // branch-sync sits first: the TDD loop completion syncs the branch with its
+        // base, and only a synced branch enters the CI check step.
         _flowchart.Connections.Any(c =>
             c.Source.Activity.Id == "HasMoreTasks" &&
             c.Source.Port == "False" &&
+            WorkflowTestHelper.ResolvedTargetId(_flowchart, c) == "DocsImpactCheck")
+            .Should().BeTrue("the docs impact check runs when the TDD loop is done");
+        _flowchart.Connections.Any(c =>
+            c.Source.Activity.Id == "DocsImpactCheck" &&
+            WorkflowTestHelper.ResolvedTargetId(_flowchart, c) == "BranchSync")
+            .Should().BeTrue("the branch is synced with its base after the docs check, whatever it reported");
+        _flowchart.Connections.Any(c =>
+            c.Source.Activity.Id == "BranchSyncRoute" &&
+            c.Source.Port == "Synced" &&
             WorkflowTestHelper.ResolvedTargetId(_flowchart, c) == "CheckCiSupported")
-            .Should().BeTrue("the CI check step must be entered when the TDD loop is done");
+            .Should().BeTrue("the CI check step must be entered once the branch is synced");
         _flowchart.Connections.Any(c =>
             c.Source.Activity.Id == "CheckCiSupported" &&
             c.Source.Port == "Supported" &&
@@ -535,10 +553,10 @@ public class SingleIssueCycleRoutingTests
         ReachableFromPort("CiOk", "True").Should().Contain("MergeApprovalGate",
             "only a CI pass may proceed to the merge-approval gate");
         _flowchart.Connections.Any(c =>
-            c.Source.Activity.Id == "ReviewApproved" &&
-            c.Source.Port == "True" &&
+            c.Source.Activity.Id == "AcceptanceRoute" &&
+            c.Source.Port == "Accept" &&
             WorkflowTestHelper.ResolvedTargetId(_flowchart, c) == "CheckUndraftSupported")
-            .Should().BeTrue("after CI passes and the review approves, the §4 is-supported check runs first");
+            .Should().BeTrue("after CI passes, the review approves and final acceptance accepts, the §4 is-supported check runs first");
         _flowchart.Connections.Any(c =>
             c.Source.Activity.Id == "CheckUndraftSupported" &&
             c.Source.Port == "Supported" &&

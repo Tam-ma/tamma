@@ -228,6 +228,41 @@ public class AssessmentFamilyLifecycleExecutionTests
         Status(result).Should().NotBe("approved");
     }
 
+    // The Orchestrator's rule-only answer can reach the engine before the gate's bookmark is
+    // stored. It must still land: a 404 there reads as "already answered" and the decision is lost.
+    [Test]
+    public async Task Design_AnAnswerSentTheMomentTheRequestIsPublished_StillResumesTheGate()
+    {
+        Llm.Enqueue(ValidDesign());
+        Reviews.Enqueue(ApproveReview());
+
+        var capture = new CapturingHandler();
+        await using var provider = BuildProvider(capture);
+        var publisher = provider.GetRequiredService<CapturingPublisher>();
+        publisher.OnPublish = request => DocumentDecisionResumeEndpoint.Resume(
+            new DocumentDecisionResumeEndpoint.ResumeRequest(
+                SessionId: request.DecisionSessionId, TenantId: Tenant.ToString(), DecisionJson: Accept(),
+                Feedback: null, DeciderId: "orchestrator", DeciderDisplay: null,
+                Channel: "orchestrator", RulesReference: "system-default@1"),
+            provider.GetRequiredService<IBookmarkStore>(),
+            provider.GetRequiredService<IWorkflowRuntime>(),
+            provider.GetRequiredService<Microsoft.Extensions.Logging.ILoggerFactory>(),
+            CancellationToken.None);
+
+        var runtime = provider.GetRequiredService<IWorkflowRuntime>();
+        var client = await runtime.CreateClientAsync();
+        var run = await client.CreateAndRunInstanceAsync(new CreateAndRunWorkflowInstanceRequest
+        {
+            WorkflowDefinitionHandle = WorkflowDefinitionHandle.ByDefinitionId("design-proposal"),
+            Input = DesignInput(),
+        });
+        await ElsaRuntimeHarness.UntilAsync(() => publisher.Answering is not null, "the Orchestrator's answer");
+
+        StatusCode(await publisher.Answering!).Should().Be(200, "the gate was about to wait; the answer must not be dropped");
+        var result = await ReadParentAsync(provider, run.WorkflowInstanceId);
+        Status(result).Should().Be("approved");
+    }
+
     [Test]
     public async Task Design_Reject_ViaLegacyEndpoint_Rejects()
     {
@@ -267,7 +302,12 @@ public class AssessmentFamilyLifecycleExecutionTests
         });
         await ElsaRuntimeHarness.WaitAsync(
             client, st => publisher.Last is not null || ElsaRuntimeHarness.IsFinished(st), "accept gate");
-        return (response.WorkflowInstanceId, publisher.Last);
+        // The request is published before the gate's bookmark is stored: wait for the gate
+        // itself, so a caller that resumes it at once finds it waiting.
+        var request = publisher.Last;
+        if (request is not null)
+            await ElsaRuntimeHarness.WaitForDecisionBookmarkAsync(provider, request.DecisionSessionId);
+        return (response.WorkflowInstanceId, request);
     }
 
     private static async Task<IDictionary<string, object>> RunParentToCompletionAsync(
@@ -491,11 +531,21 @@ public class AssessmentFamilyLifecycleExecutionTests
         private readonly ConcurrentQueue<AcceptanceRequest> _requests = new();
         public AcceptanceRequest? Last => _requests.LastOrDefault();
         public int Count => _requests.Count;
-        public Task PublishAsync(AcceptanceRequest request, CancellationToken ct)
+        // The request reaches its reader before the gate's bookmark is stored. Holding the
+        // workflow here for a moment makes that gap certain, so a test that resumes the gate
+        // as soon as the request shows up fails every time instead of now and then.
+        public async Task PublishAsync(AcceptanceRequest request, CancellationToken ct)
         {
             _requests.Enqueue(request);
-            return Task.CompletedTask;
+            // The Orchestrator is woken while the engine's publish is still in flight.
+            if (OnPublish is { } answer) Answering = Task.Run(() => answer(request));
+            await Task.Delay(TimeSpan.FromMilliseconds(100), ct);
         }
+
+        /// <summary>Answers the gate the moment the request is published, as the Orchestrator's
+        /// rule-only paths (pre-gate escalation, spend cap) do.</summary>
+        public Func<AcceptanceRequest, Task<IResult>>? OnPublish { get; set; }
+        public Task<IResult>? Answering { get; private set; }
     }
 
     private sealed class CapturingHandler : HttpMessageHandler

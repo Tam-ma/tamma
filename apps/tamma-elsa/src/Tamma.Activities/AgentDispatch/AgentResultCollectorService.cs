@@ -1,5 +1,6 @@
 using Microsoft.Extensions.Logging;
 using Tamma.Activities.AgentDispatch.Models;
+using Tamma.Core.CodeReview;
 using Tamma.Activities.LlmCall;
 using Tamma.Activities.LlmCall.Models;
 
@@ -118,7 +119,15 @@ public sealed class AgentResultCollectorService : IAgentResultCollectorService
             ReviewSummary: response.ReviewSummary,
             ReviewCommentsJson: response.ReviewComments is null
                 ? null
-                : System.Text.Json.JsonSerializer.Serialize(response.ReviewComments));
+                : System.Text.Json.JsonSerializer.Serialize(response.ReviewComments),
+            SecurityScanJson: response.SecurityScanJson,
+            ReportJson: response.ReportJson,
+            FailureKind: response.AgentSuccess ? null : AgentFailureKinds.Normalize(response.FailureKind),
+            Phases: response.Phases,
+            AgentModel: ModelIds.IsModelId(response.AgentModel) ? response.AgentModel : null,
+            Tests: response.Tests,
+            TestCheck: response.TestCheck,
+            ExactCheck: response.ExactCheck);
     }
 
     private static bool TryParseRepository(string? repository)

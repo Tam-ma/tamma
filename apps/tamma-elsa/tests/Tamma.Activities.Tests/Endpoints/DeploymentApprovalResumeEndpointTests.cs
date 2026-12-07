@@ -138,30 +138,71 @@ public class DeploymentApprovalResumeEndpointTests
     }
 
     [Test]
-    public async Task Resume_QaStage_OnlyMatchesQaBookmark_NeverResumesUat()
+    public async Task Resume_DevStage_OnlyMatchesDevBookmark_NeverResumesStaging()
     {
         var tenant = Guid.NewGuid().ToString();
-        var qaBookmark = WaitForDeploymentApprovalActivity.BookmarkName(tenant, "octo/repo", 42, "sha1", "qa");
-        var uatBookmark = WaitForDeploymentApprovalActivity.BookmarkName(tenant, "octo/repo", 42, "sha1", "uat");
-        SetupFind(qaBookmark, Bookmark(qaBookmark, "wf-qa"));
-        SetupFind(uatBookmark /* none */);
+        var devBookmark = WaitForDeploymentApprovalActivity.BookmarkName(tenant, "octo/repo", 42, "sha1", "dev");
+        var stagingBookmark = WaitForDeploymentApprovalActivity.BookmarkName(tenant, "octo/repo", 42, "sha1", "staging");
+        SetupFind(devBookmark, Bookmark(devBookmark, "wf-dev"));
+        SetupFind(stagingBookmark /* none */);
 
-        // UAT resume must 404 when only QA is waiting.
-        var uatResult = await DeploymentApprovalResumeEndpoint.Resume(
-            Req(42, "approve", tenant, "octo/repo", "sha1", stage: "uat"),
+        // Staging resume must 404 when only Dev is waiting.
+        var stagingResult = await DeploymentApprovalResumeEndpoint.Resume(
+            Req(42, "approve", tenant, "octo/repo", "sha1", stage: "staging"),
             _bookmarks.Object, _runtime.Object, NullLoggerFactory.Instance, CancellationToken.None);
-        StatusCodeOf(uatResult).Should().Be(StatusCodes.Status404NotFound);
+        StatusCodeOf(stagingResult).Should().Be(StatusCodes.Status404NotFound);
 
-        // QA resume hits the QA bookmark.
-        var qaResult = await DeploymentApprovalResumeEndpoint.Resume(
-            Req(42, "approve", tenant, "octo/repo", "sha1", stage: "qa"),
+        // Dev resume hits the Dev bookmark.
+        var devResult = await DeploymentApprovalResumeEndpoint.Resume(
+            Req(42, "approve", tenant, "octo/repo", "sha1", stage: "dev"),
             _bookmarks.Object, _runtime.Object, NullLoggerFactory.Instance, CancellationToken.None);
-        StatusCodeOf(qaResult).Should().Be(StatusCodes.Status200OK);
+        StatusCodeOf(devResult).Should().Be(StatusCodes.Status200OK);
         _client.Verify(c => c.RunInstanceAsync(It.IsAny<RunWorkflowInstanceRequest>(), It.IsAny<CancellationToken>()), Times.Once);
     }
 
-    [TestCase("dev")]
-    [TestCase("staging")]
+    [Test]
+    public async Task ResumeAndLocate_ReleaseTag_UseTheReleaseKey_NotTheIssueKey()
+    {
+        var tenant = Guid.NewGuid().ToString();
+        var expected = WaitForDeploymentApprovalActivity.ReleaseBookmarkName(tenant, "octo/repo", "v1.4.0", "production");
+        expected.Should().Contain("-octo_repo-release-v1.4.0-");
+        SetupFind(expected, Bookmark(expected, "wf-release"));
+        var req = new DeploymentApprovalResumeEndpoint.ResumeRequest(
+            0, "approve", Feedback: null, Approver: "a@b.test", TenantId: tenant, Repository: "octo/repo",
+            MergeSha: null, Stage: null, ReleaseTag: "v1.4.0");
+
+        var locate = await DeploymentApprovalResumeEndpoint.Locate(
+            req, _bookmarks.Object, NullLoggerFactory.Instance, CancellationToken.None);
+        StatusCodeOf(locate).Should().Be(StatusCodes.Status200OK);
+
+        var resume = await DeploymentApprovalResumeEndpoint.Resume(
+            req, _bookmarks.Object, _runtime.Object, NullLoggerFactory.Instance, CancellationToken.None);
+        StatusCodeOf(resume).Should().Be(StatusCodes.Status200OK);
+        _client.Verify(c => c.RunInstanceAsync(It.IsAny<RunWorkflowInstanceRequest>(), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Test]
+    public async Task Resume_ReleaseTag_ForARepoThatOnlyLooksAlike_Returns404()
+    {
+        // acme/pay_api is waiting; an approval for acme/pay-api (same normalized segment) must miss it.
+        var tenant = Guid.NewGuid().ToString();
+        var waiting = WaitForDeploymentApprovalActivity.ReleaseBookmarkName(tenant, "acme/pay_api", "v0.1.0", "production");
+        SetupFind(waiting, Bookmark(waiting, "wf-other-repo"));
+        _bookmarks
+            .Setup(b => b.FindManyAsync(It.Is<BookmarkFilter>(f => f.Name != waiting), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Enumerable.Empty<StoredBookmark>());
+
+        var result = await DeploymentApprovalResumeEndpoint.Resume(
+            new DeploymentApprovalResumeEndpoint.ResumeRequest(
+                0, "approve", null, "a@b.test", tenant, "acme/pay-api", null, null, ReleaseTag: "v0.1.0"),
+            _bookmarks.Object, _runtime.Object, NullLoggerFactory.Instance, CancellationToken.None);
+
+        StatusCodeOf(result).Should().Be(StatusCodes.Status404NotFound);
+        _client.Verify(c => c.RunInstanceAsync(It.IsAny<RunWorkflowInstanceRequest>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [TestCase("qa")]
+    [TestCase("uat")]
     [TestCase("bogus")]
     public async Task ResumeAndLocate_ReservedOrInvalidStage_Returns400(string badStage)
     {

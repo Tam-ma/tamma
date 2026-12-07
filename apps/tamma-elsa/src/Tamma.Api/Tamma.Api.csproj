@@ -64,6 +64,8 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- Desktop's shell reader pin (apps/tamma-elsa/shell-reader.lock); the API checks the reader's SHA-256 against it. -->
+    <EmbeddedResource Include="../../shell-reader.lock" LogicalName="shell-reader.lock" />
     <!-- Top-1000 common passwords (audit finding auth/013). Sourced from
          SecLists (MIT-licensed, Daniel Miessler 2018):
          Passwords/Common-Credentials/xato-net-10-million-passwords-1000.txt.
@@ -87,7 +89,8 @@
        context is therefore apps/tamma-elsa (not src/) — see Dockerfile. Loaded by
        Services/Runner/EmbeddedRunnerTemplate.cs, which maps
        TammaRunner/workflows/* → .github/workflows/* and
-       TammaRunner/scripts/* → .github/tamma/scripts/* (executable). -->
+       TammaRunner/scripts/* → .github/tamma/scripts/* (*.sh executable; the
+       vendored secret-paths.v1.json is data). -->
   <PropertyGroup>
     <TammaRunnerDir>$(MSBuildThisFileDirectory)..\..\runner\github-actions\</TammaRunnerDir>
   </PropertyGroup>
@@ -95,7 +98,7 @@
     <EmbeddedResource Include="$(TammaRunnerDir)*.yml">
       <LogicalName>TammaRunner/workflows/%(Filename)%(Extension)</LogicalName>
     </EmbeddedResource>
-    <EmbeddedResource Include="$(TammaRunnerDir)scripts\*.sh">
+    <EmbeddedResource Include="$(TammaRunnerDir)scripts\*.sh;$(TammaRunnerDir)scripts\*.json">
       <LogicalName>TammaRunner/scripts/%(Filename)%(Extension)</LogicalName>
     </EmbeddedResource>
   </ItemGroup>

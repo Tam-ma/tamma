@@ -81,11 +81,11 @@ public sealed class TaskFlowRouterTests
         HasEdge("DesignTaskOk", "True", "IncrementTask").Should().BeTrue();
         ReachableFromPort("DesignTaskOk", "False").Should().Contain("EmitStepFailed");
 
-        // Docs → human-assigned deferral (no non-existent DefinitionId, never TddForTask)
-        HasEdge("FlowSwitchByKind", "Docs", "EmitTaskDeferredDocs").Should().BeTrue();
-        HasEdge("EmitTaskDeferredDocs", null, "NotifyDocsDeferred").Should().BeTrue();
-        HasEdge("EmitTaskDeferredDocs", null, "RecordDeferredDocs").Should().BeTrue();
-        HasEdge("RecordDeferredDocs", null, "IncrementTask").Should().BeTrue();
+        // Docs → docs-task (awaited); its result never blocks the loop
+        HasEdge("FlowSwitchByKind", "Docs", "EmitTaskDispatchedDocs").Should().BeTrue();
+        HasEdge("EmitTaskDispatchedDocs", null, "DispatchDocsTask").Should().BeTrue();
+        ReadDefinitionId("DispatchDocsTask").Should().Be("docs-task");
+        HasEdge("DispatchDocsTask", null, "IncrementTask").Should().BeTrue();
         ReachableWithinLoopFromPort("FlowSwitchByKind", "Docs").Should().NotContain("TddForTask");
 
         // Unknown → loud escalation through shared sink (never TddForTask, never IncrementTask)
@@ -163,7 +163,8 @@ public sealed class TaskFlowRouterTests
 
         HasEdge("IssuePreRoute", "Plan", "EmitCycleStarted").Should().BeTrue();
         // Planning starts only after the clarity check (ask for requirements before planning).
-        HasEdge("EmitCycleStarted", null, "ScoreAmbiguity").Should().BeTrue();
+        HasEdge("EmitCycleStarted", null, "TriagedAlready").Should().BeTrue();
+        HasEdge("TriagedAlready", "False", "ScoreAmbiguity").Should().BeTrue();
     }
 
     // ── AC5 & AC7: RouteEvents replay + ResumeBehavior preservation ───────
@@ -266,7 +267,7 @@ public sealed class TaskFlowRouterTests
     }
 
     [Test]
-    public async Task Runtime_Mixed_kind_plan_routes_test_investigation_design_and_defers_docs_without_TDD()
+    public async Task Runtime_Mixed_kind_plan_routes_test_investigation_design_and_docs_without_TDD()
     {
         RouterStubs.Reset();
         RouterStubs.TasksJson = JsonSerializer.Serialize(new object[]
@@ -280,14 +281,17 @@ public sealed class TaskFlowRouterTests
         await using var host = await BuildRuntimeHostAsync();
         await RunCycleAsync(host, """{"number":78,"type":"docs","title":"Docs and research","labels":["docs"]}""");
 
-        // The loop ends at the PR review, which gates the merge approval.
-        await WaitUntilAsync(() => !RouterStubs.ReviewDispatches.IsEmpty, "mixed-kind loop completed and reached the PR review");
+        // The loop ends at the security scan and the review panel, which gate the merge approval.
+        await WaitUntilAsync(() => RouterStubs.Invoked.Contains("code-review-panel"), "mixed-kind loop completed and reached the review panel");
+        RouterStubs.Invoked.Should().Contain("security-scan", "the scan runs before the panel");
 
         // AC4: docs issue took the plan path!
         RouterStubs.Invoked.Should().Contain("plan-generation");
         RouterStubs.Invoked.Should().Contain("test-case-creation");
         RouterStubs.Invoked.Should().Contain("research");
         RouterStubs.Invoked.Should().Contain("design-proposal");
+        // The docs task and the impact check both ran docs-task; its failure did not block.
+        RouterStubs.Invoked.Count(i => i == "docs-task").Should().Be(2);
         // None of these four tasks should have invoked the coding agent!
         RouterStubs.CodingDispatches.Should().BeEmpty();
     }
@@ -401,7 +405,12 @@ public sealed class TaskFlowRouterTests
             elsa.AddWorkflow<RouterStubs.DesignProposal>();
             elsa.AddWorkflow<RouterStubs.TddRetry>();
             elsa.AddWorkflow<RouterStubs.CiGate>();
+            elsa.AddWorkflow<RouterStubs.BranchSync>();
+            elsa.AddWorkflow<RouterStubs.DocsTask>();
             elsa.AddWorkflow<RouterStubs.CodeReview>();
+            elsa.AddWorkflow<RouterStubs.SecurityScan>();
+            elsa.AddWorkflow<RouterStubs.CodeReviewPanel>();
+            elsa.AddWorkflow<RouterStubs.FinalAcceptance>();
             elsa.AddWorkflow<RouterStubs.MergeApproval>();
             elsa.AddWorkflow<RouterStubs.CreateIssues>();
             elsa.AddWorkflow<RouterStubs.Deployment>();
@@ -577,7 +586,13 @@ public sealed class TaskFlowRouterTests
         public sealed class DesignProposal : WorkflowBase { protected override void Build(IWorkflowBuilder b) => Stub(b, "design-proposal", () => new() { ["status"] = "accepted", ["approved"] = true }); }
         public sealed class TddRetry : WorkflowBase { protected override void Build(IWorkflowBuilder b) => Stub(b, "tdd-with-debug-retry", () => new() { ["success"] = true }); }
         public sealed class CiGate : WorkflowBase { protected override void Build(IWorkflowBuilder b) => Stub(b, "ci-with-debug-retry", () => new() { ["passed"] = true }); }
+        // Docs never block: a failed docs-task still lets the cycle reach the review gates.
+        public sealed class DocsTask : WorkflowBase { protected override void Build(IWorkflowBuilder b) => Stub(b, "docs-task", () => new() { ["success"] = false, ["status"] = "failed" }); }
+        public sealed class BranchSync : WorkflowBase { protected override void Build(IWorkflowBuilder b) => Stub(b, "branch-sync", () => new() { ["outcome"] = "up_to_date", ["changed"] = false }); }
         public sealed class CodeReview : WorkflowBase { protected override void Build(IWorkflowBuilder b) => Stub(b, "code-review", () => new()); }
+        public sealed class SecurityScan : WorkflowBase { protected override void Build(IWorkflowBuilder b) => Stub(b, "security-scan", () => new() { ["status"] = "passed", ["reported"] = true }); }
+        public sealed class FinalAcceptance : WorkflowBase { protected override void Build(IWorkflowBuilder b) => Stub(b, "final-acceptance", () => new() { ["decision"] = "accept", ["recorded"] = true }); }
+        public sealed class CodeReviewPanel : WorkflowBase { protected override void Build(IWorkflowBuilder b) => Stub(b, "code-review-panel", () => new() { ["decision"] = "approve", ["findingsPosted"] = true }); }
         public sealed class MergeApproval : WorkflowBase { protected override void Build(IWorkflowBuilder b) => Stub(b, "merge-approval", () => new() { ["outcome"] = "reject" }); }
         public sealed class CreateIssues : WorkflowBase { protected override void Build(IWorkflowBuilder b) => Stub(b, "create-issues", () => new()); }
         public sealed class Deployment : WorkflowBase { protected override void Build(IWorkflowBuilder b) => Stub(b, "deployment-pipeline", () => new() { ["deploymentStatus"] = "success" }); }

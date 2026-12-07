@@ -24,19 +24,19 @@ using Tamma.ElsaServer.Workflows;
 namespace Tamma.Activities.Tests.Workflows;
 
 /// <summary>
-/// Story 43-19 — full-runtime execution proof of staged deploy gates (QA → UAT → Production).
+/// Story 43-19 — full-runtime execution proof of staged deploy gates (Dev → Staging → Production).
 /// Runs the REAL <see cref="DeploymentPipelineWorkflow"/> on Elsa's runtime with:
 /// <list type="bullet">
 ///   <item>real <see cref="CheckActionGateActivity"/> calling a fake <see cref="TammaApiClient"/>
 ///     governance-evaluate endpoint driven by a per-test dial / policy table;</item>
 ///   <item>real stage-scoped <see cref="WaitForDeploymentApprovalActivity"/> suspending on
-///     <c>adl-deploy-{qa|uat|prod}-approval-…</c> bookmarks;</item>
+///     <c>adl-deploy-{dev|staging|prod}-approval-…</c> bookmarks;</item>
 ///   <item>real <see cref="DeploymentApprovalResumeEndpoint.Resume"/> driving each bookmark; and</item>
 ///   <item>a stub <c>llm-call</c> workflow recording which stages were actually dispatched.</item>
 /// </list>
 ///
-/// <para>Proves AC1 (QA 75 / UAT 80 dial gating), AC2 (two-stage suspend/resume where approving QA
-/// does NOT release UAT), and denied hard-stop behavior end to end.</para>
+/// <para>Proves AC1 (Dev 70 / Staging 85 dial gating), AC2 (two-stage suspend/resume where approving Dev
+/// does NOT release Staging), and denied hard-stop behavior end to end.</para>
 /// </summary>
 [TestFixture]
 [NonParallelizable]
@@ -58,13 +58,13 @@ public class DeploymentPipelineStagedGateExecutionTests
     }
 
     // ====================================================================
-    // AC2: Two-stage suspend/resume — approving QA MUST NOT release UAT
+    // AC2: Two-stage suspend/resume — approving Dev MUST NOT release Staging
     // ====================================================================
 
     [Test]
-    public async Task BelowQaAndUatDial_SuspendsAtEachStageSeparately_ApprovingQaDoesNotReleaseUat()
+    public async Task BelowDevAndStagingDial_SuspendsAtEachStageSeparately_ApprovingDevDoesNotReleaseStaging()
     {
-        // Dial 70 (< 75 QA, < 80 UAT, < 90 Prod): all three gates require human approval.
+        // Dial 65 (< 70 Dev, < 85 Staging, < 90 Prod): all three gates require human approval.
         var evaluatedKeys = new ConcurrentQueue<string>();
         await using var provider = await BuildHostAsync(actionKey =>
         {
@@ -73,66 +73,66 @@ public class DeploymentPipelineStagedGateExecutionTests
                 Outcome: GovernanceEvaluateResponse.OutcomeRequiresHuman,
                 Action: actionKey,
                 Enforced: true,
-                Reason: $"dial 70 below {actionKey}");
+                Reason: $"dial 65 below {actionKey}");
         });
 
         var instanceId = await StartPipelineAsync(provider);
 
-        // 1. Suspends on QA bookmark — NOT UAT, NOT Prod.
-        var qaBookmark = WaitForDeploymentApprovalActivity.BookmarkName(Tenant, Repo, Issue, MergeSha, "qa");
-        await WaitForBookmarkAsync(provider, qaBookmark);
+        // 1. Suspends on Dev bookmark — NOT Staging, NOT Prod.
+        var devBookmark = WaitForDeploymentApprovalActivity.BookmarkName(Tenant, Repo, Issue, MergeSha, "dev");
+        await WaitForBookmarkAsync(provider, devBookmark);
 
-        // Wrong-stage resumes MUST 404 and leave QA suspended.
-        (await ResumeAsync(provider, "uat", "approve")).Should().Be(StatusCodes.Status404NotFound);
+        // Wrong-stage resumes MUST 404 and leave Dev suspended.
+        (await ResumeAsync(provider, "staging", "approve")).Should().Be(StatusCodes.Status404NotFound);
         (await ResumeAsync(provider, "production", "approve")).Should().Be(StatusCodes.Status404NotFound);
-        DispatchedStages.Should().BeEmpty("QA has not been approved yet");
+        DispatchedStages.Should().BeEmpty("Dev has not been approved yet");
 
-        // 2. Approve QA → QA deploys → pipeline suspends on UAT (proving QA approval did NOT release UAT).
-        (await ResumeAsync(provider, "qa", "approve")).Should().Be(StatusCodes.Status200OK);
+        // 2. Approve Dev → Dev deploys → pipeline suspends on Staging (proving Dev approval did NOT release Staging).
+        (await ResumeAsync(provider, "dev", "approve")).Should().Be(StatusCodes.Status200OK);
 
-        var uatBookmark = WaitForDeploymentApprovalActivity.BookmarkName(Tenant, Repo, Issue, MergeSha, "uat");
-        await WaitForBookmarkAsync(provider, uatBookmark);
+        var stagingBookmark = WaitForDeploymentApprovalActivity.BookmarkName(Tenant, Repo, Issue, MergeSha, "staging");
+        await WaitForBookmarkAsync(provider, stagingBookmark);
 
-        DispatchedStages.ToArray().Should().Equal(new[] { "qa" },
-            "approving QA must deploy QA and stop at UAT's own gate — never releasing UAT");
+        DispatchedStages.ToArray().Should().Equal(new[] { "dev" },
+            "approving Dev must deploy Dev and stop at Staging's own gate — never releasing Staging");
 
-        // QA bookmark is burned (404), and Prod is not waiting yet (404).
-        (await ResumeAsync(provider, "qa", "approve")).Should().Be(StatusCodes.Status404NotFound);
+        // Dev bookmark is burned (404), and Prod is not waiting yet (404).
+        (await ResumeAsync(provider, "dev", "approve")).Should().Be(StatusCodes.Status404NotFound);
         (await ResumeAsync(provider, "production", "approve")).Should().Be(StatusCodes.Status404NotFound);
 
-        // 3. Approve UAT → UAT deploys → pipeline suspends on Prod.
-        (await ResumeAsync(provider, "uat", "approve")).Should().Be(StatusCodes.Status200OK);
+        // 3. Approve Staging → Staging deploys → pipeline suspends on Prod.
+        (await ResumeAsync(provider, "staging", "approve")).Should().Be(StatusCodes.Status200OK);
 
         var prodBookmark = WaitForDeploymentApprovalActivity.BookmarkName(Tenant, Repo, Issue, MergeSha, "production");
         await WaitForBookmarkAsync(provider, prodBookmark);
 
-        DispatchedStages.ToArray().Should().Equal(new[] { "qa", "uat" },
-            "approving UAT must deploy UAT and stop at Production's gate");
+        DispatchedStages.ToArray().Should().Equal(new[] { "dev", "staging" },
+            "approving Staging must deploy Staging and stop at Production's gate");
 
         // 4. Approve Prod (omitting stage to also pin backward-compatible default) → completes.
         (await ResumeAsync(provider, stage: null, "approve")).Should().Be(StatusCodes.Status200OK);
 
         var finalState = await ElsaRuntimeHarness.WaitForFinishedAsync(provider, instanceId);
         finalState.Output["deploymentStatus"].Should().Be("success");
-        finalState.Output["completedStages"].Should().Be("[\"qa\",\"uat\",\"production\"]");
-        DispatchedStages.ToArray().Should().Equal(new[] { "qa", "uat", "production" });
+        finalState.Output["completedStages"].Should().Be("[\"dev\",\"staging\",\"production\"]");
+        DispatchedStages.ToArray().Should().Equal(new[] { "dev", "staging", "production" });
         evaluatedKeys.ToArray().Should().Equal(
-            new[] { "effect:deploy.qa", "effect:deploy.uat", "effect:deploy.prod" });
+            new[] { "effect:deploy.dev", "effect:deploy.staging", "effect:deploy.prod" });
     }
 
     // ====================================================================
-    // AC1: Dial 78 → QA (75) auto-runs; UAT (80) waits — and rejecting UAT stops cleanly
+    // AC1: Dial 78 → Dev (70) auto-runs; Staging (85) waits — and rejecting Staging stops cleanly
     // ====================================================================
 
     [Test]
-    public async Task DialAt78_QaAutoRuns_UatSuspends_RejectingUatFailsPipelineWithoutDeployingUat()
+    public async Task DialAt78_DevAutoRuns_StagingSuspends_RejectingStagingFailsPipelineWithoutDeployingStaging()
     {
         var evaluatedKeys = new ConcurrentQueue<string>();
         await using var provider = await BuildHostAsync(actionKey =>
         {
             evaluatedKeys.Enqueue(actionKey);
-            // Simulate dial = 78 against catalog levels: deploy.qa = 75 (automates), deploy.uat = 80 (waits).
-            var outcome = actionKey == "effect:deploy.qa"
+            // Simulate dial = 78 against catalog levels: deploy.dev = 70 (automates), deploy.staging = 85 (waits).
+            var outcome = actionKey == "effect:deploy.dev"
                 ? GovernanceEvaluateResponse.OutcomeAutomated
                 : GovernanceEvaluateResponse.OutcomeRequiresHuman;
             return new GovernanceEvaluateResponse(
@@ -144,26 +144,26 @@ public class DeploymentPipelineStagedGateExecutionTests
 
         var instanceId = await StartPipelineAsync(provider);
 
-        // QA must auto-deploy without creating a QA bookmark, then suspend at UAT.
-        var uatBookmark = WaitForDeploymentApprovalActivity.BookmarkName(Tenant, Repo, Issue, MergeSha, "uat");
-        await WaitForBookmarkAsync(provider, uatBookmark);
+        // Dev must auto-deploy without creating a Dev bookmark, then suspend at Staging.
+        var stagingBookmark = WaitForDeploymentApprovalActivity.BookmarkName(Tenant, Repo, Issue, MergeSha, "staging");
+        await WaitForBookmarkAsync(provider, stagingBookmark);
 
-        DispatchedStages.ToArray().Should().Equal(new[] { "qa" },
-            "dial 78 >= deploy.qa (75) must automate QA without a human wait");
+        DispatchedStages.ToArray().Should().Equal(new[] { "dev" },
+            "dial 78 >= deploy.dev (70) must automate Dev without a human wait");
 
-        // Reject UAT → pipeline fails at uat, never deploys UAT or Prod.
-        (await ResumeAsync(provider, "uat", "reject")).Should().Be(StatusCodes.Status200OK);
+        // Reject Staging → pipeline fails at staging, never deploys Staging or Prod.
+        (await ResumeAsync(provider, "staging", "reject")).Should().Be(StatusCodes.Status200OK);
 
         var finalState = await ElsaRuntimeHarness.WaitForFinishedAsync(provider, instanceId);
-        finalState.Output["deploymentStatus"].Should().Be("failed:uat");
-        finalState.Output["completedStages"].Should().Be("[\"qa\"]");
-        DispatchedStages.ToArray().Should().Equal(new[] { "qa" },
-            "a rejected UAT gate must never deploy UAT or Production");
-        evaluatedKeys.ToArray().Should().Equal(new[] { "effect:deploy.qa", "effect:deploy.uat" });
+        finalState.Output["deploymentStatus"].Should().Be("failed:staging");
+        finalState.Output["completedStages"].Should().Be("[\"dev\"]");
+        DispatchedStages.ToArray().Should().Equal(new[] { "dev" },
+            "a rejected Staging gate must never deploy Staging or Production");
+        evaluatedKeys.ToArray().Should().Equal(new[] { "effect:deploy.dev", "effect:deploy.staging" });
     }
 
     // ====================================================================
-    // Denial hard-stop on QA: zero bookmarks, zero deploys, failed:qa
+    // Denial hard-stop on Dev: zero bookmarks, zero deploys, failed:dev
     // ====================================================================
 
     private static GovernanceEvaluateResponse RequiresHuman(string actionKey) => new(
@@ -174,55 +174,120 @@ public class DeploymentPipelineStagedGateExecutionTests
     {
         await using var provider = await BuildHostAsync(RequiresHuman);
         var instanceId = await StartPipelineAsync(provider);
-        var qa = WaitForDeploymentApprovalActivity.BookmarkName(Tenant, Repo, Issue, MergeSha, "qa");
-        await WaitForBookmarkAsync(provider, qa);
+        var dev = WaitForDeploymentApprovalActivity.BookmarkName(Tenant, Repo, Issue, MergeSha, "dev");
+        await WaitForBookmarkAsync(provider, dev);
 
         // The escalation window is a durable timer; fire it instead of waiting 24h.
         await ElsaRuntimeHarness.FireTimerAsync(provider, instanceId);
         await ElsaRuntimeHarness.UntilAsync(async () =>
-            (await ElsaRuntimeHarness.BookmarksAsync(provider, instanceId)).Any(b => b.Name != qa), "the next reminder is armed");
+            (await ElsaRuntimeHarness.BookmarksAsync(provider, instanceId)).Any(b => b.Name != dev), "the next reminder is armed");
 
         var client = await provider.GetRequiredService<IWorkflowRuntime>().CreateClientAsync(instanceId);
         (await client.ExportStateAsync()).Status.Should().NotBe(WorkflowStatus.Finished,
             "an undecided approval escalates; it does not fail work that is already merged");
-        (await ElsaRuntimeHarness.BookmarksAsync(provider, instanceId, qa)).Should().ContainSingle("the gate is still resumable");
+        (await ElsaRuntimeHarness.BookmarksAsync(provider, instanceId, dev)).Should().ContainSingle("the gate is still resumable");
 
-        (await ResumeAsync(provider, "qa", WaitForDeploymentApprovalActivity.DecisionCancel)).Should().Be(StatusCodes.Status200OK);
+        (await ResumeAsync(provider, "dev", WaitForDeploymentApprovalActivity.DecisionCancel)).Should().Be(StatusCodes.Status200OK);
         var finalState = await ElsaRuntimeHarness.WaitForFinishedAsync(provider, instanceId);
-        finalState.Output["deploymentStatus"].Should().Be("failed:qa");
+        finalState.Output["deploymentStatus"].Should().Be("failed:dev");
         DispatchedStages.Should().BeEmpty("a cancelled approval never deploys");
     }
 
     [Test]
     public async Task A_late_approval_after_the_escalation_still_deploys()
     {
-        await using var provider = await BuildHostAsync(actionKey => actionKey == "effect:deploy.qa"
+        await using var provider = await BuildHostAsync(actionKey => actionKey == "effect:deploy.dev"
             ? RequiresHuman(actionKey)
-            : new GovernanceEvaluateResponse(Outcome: GovernanceEvaluateResponse.OutcomeDenied, Action: actionKey, Enforced: true, Reason: "stop after qa"));
+            : new GovernanceEvaluateResponse(Outcome: GovernanceEvaluateResponse.OutcomeDenied, Action: actionKey, Enforced: true, Reason: "stop after dev"));
         var instanceId = await StartPipelineAsync(provider);
-        await WaitForBookmarkAsync(provider, WaitForDeploymentApprovalActivity.BookmarkName(Tenant, Repo, Issue, MergeSha, "qa"));
+        await WaitForBookmarkAsync(provider, WaitForDeploymentApprovalActivity.BookmarkName(Tenant, Repo, Issue, MergeSha, "dev"));
         await ElsaRuntimeHarness.FireTimerAsync(provider, instanceId);
 
-        (await ResumeAsync(provider, "qa", "approve")).Should().Be(StatusCodes.Status200OK);
-        await ElsaRuntimeHarness.UntilAsync(() => DispatchedStages.Contains("qa"), "QA deployed after the late approval");
+        (await ResumeAsync(provider, "dev", "approve")).Should().Be(StatusCodes.Status200OK);
+        await ElsaRuntimeHarness.UntilAsync(() => DispatchedStages.Contains("dev"), "Dev deployed after the late approval");
+    }
+
+    // ====================================================================
+    // Release deployment (no issue): the production gate is keyed on the release tag
+    // ====================================================================
+
+    private static GovernanceEvaluateResponse OnlyProdNeedsAPerson(string actionKey) => new(
+        Outcome: actionKey == "effect:deploy.prod"
+            ? GovernanceEvaluateResponse.OutcomeRequiresHuman
+            : GovernanceEvaluateResponse.OutcomeAutomated,
+        Action: actionKey, Enforced: true, Reason: "release run");
+
+    [Test]
+    public async Task ReleaseDeployment_ProdNeedsAPerson_SuspendsOnTheReleaseKey_AndApprovingByTagDeploys()
+    {
+        await using var provider = await BuildHostAsync(OnlyProdNeedsAPerson);
+        var instanceId = await StartPipelineAsync(provider, releaseTag: "v2.1.0");
+
+        var prod = WaitForDeploymentApprovalActivity.ReleaseBookmarkName(Tenant, Repo, "v2.1.0", "production");
+        await WaitForBookmarkAsync(provider, prod);
+        DispatchedStages.ToArray().Should().Equal(new[] { "dev", "staging" });
+
+        // The issue-shaped key cannot reach a release gate, and another tag misses too.
+        (await ResumeAsync(provider, "production", "approve")).Should().Be(StatusCodes.Status404NotFound);
+        (await ResumeAsync(provider, "production", "approve", releaseTag: "v2.0.0")).Should().Be(StatusCodes.Status404NotFound);
+
+        (await ResumeAsync(provider, "production", "approve", releaseTag: "v2.1.0")).Should().Be(StatusCodes.Status200OK);
+
+        var finalState = await ElsaRuntimeHarness.WaitForFinishedAsync(provider, instanceId);
+        finalState.Output["deploymentStatus"].Should().Be("success");
+        finalState.Output["releaseTag"].Should().Be("v2.1.0", "the release flow already cut it; no second release");
+        DispatchedStages.ToArray().Should().Equal(new[] { "dev", "staging", "production" });
     }
 
     [Test]
-    public async Task QaGateDenied_HardStopsImmediately_NeverSuspendsOrDeploys()
+    public async Task ReleaseDeployment_RejectingByTag_FailsProdWithoutDeploying()
+    {
+        await using var provider = await BuildHostAsync(OnlyProdNeedsAPerson);
+        var instanceId = await StartPipelineAsync(provider, releaseTag: "v2.1.0");
+        await WaitForBookmarkAsync(provider,
+            WaitForDeploymentApprovalActivity.ReleaseBookmarkName(Tenant, Repo, "v2.1.0", "production"));
+
+        (await ResumeAsync(provider, "production", "reject", releaseTag: "v2.1.0")).Should().Be(StatusCodes.Status200OK);
+
+        var finalState = await ElsaRuntimeHarness.WaitForFinishedAsync(provider, instanceId);
+        finalState.Output["deploymentStatus"].Should().Be("failed:production");
+        DispatchedStages.ToArray().Should().Equal(new[] { "dev", "staging" }, "a rejected release never reaches production");
+    }
+
+    [Test]
+    public async Task ReleaseDeployment_NobodyDecides_EscalatesAsNeedsHuman_AndKeepsTheReleaseGate()
+    {
+        await using var provider = await BuildHostAsync(OnlyProdNeedsAPerson);
+        var instanceId = await StartPipelineAsync(provider, releaseTag: "v2.1.0");
+        var prod = WaitForDeploymentApprovalActivity.ReleaseBookmarkName(Tenant, Repo, "v2.1.0", "production");
+        await WaitForBookmarkAsync(provider, prod);
+
+        await ElsaRuntimeHarness.FireTimerAsync(provider, instanceId);
+        await ElsaRuntimeHarness.UntilAsync(async () =>
+            (await ElsaRuntimeHarness.BookmarksAsync(provider, instanceId)).Any(b => b.Name != prod), "the next reminder is armed");
+
+        (await ElsaRuntimeHarness.BookmarksAsync(provider, instanceId, prod)).Should().ContainSingle("the release gate is still answerable");
+        (await ResumeAsync(provider, "production", WaitForDeploymentApprovalActivity.DecisionCancel, releaseTag: "v2.1.0"))
+            .Should().Be(StatusCodes.Status200OK);
+        (await ElsaRuntimeHarness.WaitForFinishedAsync(provider, instanceId)).Output["deploymentStatus"].Should().Be("failed:production");
+    }
+
+    [Test]
+    public async Task DevGateDenied_HardStopsImmediately_NeverSuspendsOrDeploys()
     {
         await using var provider = await BuildHostAsync(actionKey =>
             new GovernanceEvaluateResponse(
                 Outcome: GovernanceEvaluateResponse.OutcomeDenied,
                 Action: actionKey,
                 Enforced: true,
-                Reason: "deploy.qa disabled by admin"));
+                Reason: "deploy.dev disabled by admin"));
 
         var instanceId = await StartPipelineAsync(provider);
         var finalState = await ElsaRuntimeHarness.WaitForFinishedAsync(provider, instanceId);
 
-        finalState.Output["deploymentStatus"].Should().Be("failed:qa");
+        finalState.Output["deploymentStatus"].Should().Be("failed:dev");
         finalState.Output["completedStages"].Should().Be("[]");
-        DispatchedStages.Should().BeEmpty("a denied QA gate must never deploy anything");
+        DispatchedStages.Should().BeEmpty("a denied Dev gate must never deploy anything");
 
         var bookmarks = await provider.GetRequiredService<IBookmarkStore>()
             .FindManyAsync(new BookmarkFilter(), CancellationToken.None);
@@ -262,11 +327,11 @@ public class DeploymentPipelineStagedGateExecutionTests
         return provider;
     }
 
-    private static async Task<string> StartPipelineAsync(IServiceProvider provider)
+    private static async Task<string> StartPipelineAsync(IServiceProvider provider, string? releaseTag = null)
     {
         var runtime = provider.GetRequiredService<IWorkflowRuntime>();
         var client = await runtime.CreateClientAsync();
-        await client.CreateAndRunInstanceAsync(new CreateAndRunWorkflowInstanceRequest
+        var request = new CreateAndRunWorkflowInstanceRequest
         {
             WorkflowDefinitionHandle = WorkflowDefinitionHandle.ByDefinitionId("deployment-pipeline"),
             Input = new Dictionary<string, object>
@@ -279,7 +344,14 @@ public class DeploymentPipelineStagedGateExecutionTests
                 ["tenantId"] = Tenant,
                 ["requireProdApproval"] = false,
             },
-        });
+        };
+        if (releaseTag is not null)
+        {
+            // The release flow's shape: no issue, the tag it already cut.
+            request.Input!["issueNumber"] = 0;
+            request.Input!["releaseTag"] = releaseTag;
+        }
+        await client.CreateAndRunInstanceAsync(request);
         return client.WorkflowInstanceId;
     }
 
@@ -293,17 +365,19 @@ public class DeploymentPipelineStagedGateExecutionTests
         }, $"bookmark '{bookmarkName}'");
     }
 
-    private static async Task<int> ResumeAsync(IServiceProvider provider, string? stage, string decision)
+    private static async Task<int> ResumeAsync(
+        IServiceProvider provider, string? stage, string decision, string? releaseTag = null)
     {
         var req = new DeploymentApprovalResumeEndpoint.ResumeRequest(
-            IssueNumber: Issue,
+            IssueNumber: releaseTag is null ? Issue : 0,
             Decision: decision,
             Feedback: $"test {decision} {stage ?? "default"}",
             Approver: "test-operator@acme.test",
             TenantId: Tenant,
             Repository: Repo,
-            MergeSha: MergeSha,
-            Stage: stage);
+            MergeSha: releaseTag is null ? MergeSha : null,
+            Stage: stage,
+            ReleaseTag: releaseTag);
 
         var result = await DeploymentApprovalResumeEndpoint.Resume(
             req,

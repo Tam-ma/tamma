@@ -276,6 +276,18 @@ public class GitEndpointsTests
         public GitMediationResult? NextBranch { get; set; }
         public GitMediationResult? NextComments { get; set; }
 
+        public Task<GitMediationResult> ListReviewThreadsAsync(Guid? tenantId, string repo, int prNumber, string correlationId, CancellationToken ct = default)
+        {
+            LastTenantId = tenantId; LastRepo = repo;
+            return Task.FromResult(new GitMediationResult { Success = true, Outcome = "Done" });
+        }
+
+        public Task<GitMediationResult> ReplyToReviewThreadAsync(Guid? tenantId, string repo, int prNumber, ReviewThreadReplyRequest body, CancellationToken ct = default)
+        {
+            LastTenantId = tenantId; LastRepo = repo;
+            return Task.FromResult(new GitMediationResult { Success = true, Outcome = "Replied", ThreadResolved = body.Resolve });
+        }
+
         public Task<GitMediationResult> CreateBranchAsync(Guid? tenantId, string repo, CreateBranchRequest body, CancellationToken ct = default)
         {
             LastTenantId = tenantId; LastRepo = repo;
@@ -328,10 +340,24 @@ public class GitEndpointsTests
             return Task.FromResult(new GitMediationResult { Success = true, Outcome = "Done", Commits = new List<GitCommitDto>() });
         }
 
-        public Task<GitMediationResult> GetFileChangesAsync(Guid? tenantId, string repo, string branch, string correlationId, CancellationToken ct = default)
+        public Task<GitMediationResult> GetFileChangesAsync(Guid? tenantId, string repo, string branch, string correlationId, CancellationToken ct = default, string? baseBranch = null)
         {
             LastTenantId = tenantId; LastRepo = repo;
             return Task.FromResult(new GitMediationResult { Success = true, Outcome = "Done", FileChanges = new List<GitFileChangeDto>() });
+        }
+
+        public string? LastBaseBranch { get; private set; }
+
+        public Task<GitMediationResult> GetReleaseChangesAsync(Guid? tenantId, string repo, string baseBranch, string correlationId, CancellationToken ct = default)
+        {
+            LastTenantId = tenantId; LastRepo = repo; LastBaseBranch = baseBranch;
+            return Task.FromResult(new GitMediationResult { Success = true, Outcome = "Done", LastReleaseTag = "v1.0.0" });
+        }
+
+        public Task<GitMediationResult> ScanBranchesForCleanupAsync(Guid? tenantId, string repo, string correlationId, CancellationToken ct = default)
+        {
+            LastTenantId = tenantId; LastRepo = repo;
+            return Task.FromResult(new GitMediationResult { Success = true, Outcome = "Done", CleanupBranches = [] });
         }
 
         public Task<GitMediationResult> DeleteBranchAsync(Guid? tenantId, string repo, string branchName, string correlationId, CancellationToken ct = default)
@@ -393,6 +419,15 @@ public class GitEndpointsTests
             LastTenantId = tenantId; LastRepo = repo;
             return Task.FromResult(new GitMediationResult { Success = true, Outcome = "DraftSet", PrNumber = prNumber, IsDraft = body.Draft });
         }
+
+        public Task<GitMediationResult> SyncPullRequestBranchAsync(Guid? tenantId, string repo, int prNumber, SyncBranchRequest body, CancellationToken ct = default)
+        {
+            LastTenantId = tenantId; LastRepo = repo;
+            return Task.FromResult(new GitMediationResult { Success = true, Outcome = "UpToDate", PrNumber = prNumber });
+        }
+
+        public Task<IReadOnlyList<Tamma.Platforms.Abstractions.Models.PullRequest>?> ListConflictingTammaPullRequestsAsync(Guid? tenantId, string repo, string baseBranch, CancellationToken ct = default)
+            => Task.FromResult<IReadOnlyList<Tamma.Platforms.Abstractions.Models.PullRequest>?>(Array.Empty<Tamma.Platforms.Abstractions.Models.PullRequest>());
     }
 
     private sealed class TestEngineAuthHandler : AuthenticationHandler<AuthenticationSchemeOptions>

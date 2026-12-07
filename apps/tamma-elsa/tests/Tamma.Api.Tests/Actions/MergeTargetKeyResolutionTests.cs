@@ -139,8 +139,10 @@ public class MergeTargetKeyResolutionTests
         public Task<GitMediationResult> ListClarificationAnswersAsync(Guid? tenantId, string repo, int issueNumber, string correlationId, CancellationToken ct = default) => throw new NotImplementedException();
         public Task<AnswererCheck> CheckAnswererAsync(Guid? tenantId, string repo, string commenterLogin, string? authorAssociation, bool authoredIssue, CancellationToken ct = default) => throw new NotImplementedException();
         public Task<GitMediationResult> GetCommitsAsync(Guid? tenantId, string repo, string branch, DateTime? since, string correlationId, CancellationToken ct = default) => throw new NotImplementedException();
-        public Task<GitMediationResult> GetFileChangesAsync(Guid? tenantId, string repo, string branch, string correlationId, CancellationToken ct = default) => throw new NotImplementedException();
+        public Task<GitMediationResult> GetFileChangesAsync(Guid? tenantId, string repo, string branch, string correlationId, CancellationToken ct = default, string? baseBranch = null) => throw new NotImplementedException();
         public Task<GitMediationResult> DeleteBranchAsync(Guid? tenantId, string repo, string branchName, string correlationId, CancellationToken ct = default) => throw new NotImplementedException();
+        public Task<GitMediationResult> ScanBranchesForCleanupAsync(Guid? tenantId, string repo, string correlationId, CancellationToken ct = default) => throw new NotImplementedException();
+        public Task<GitMediationResult> GetReleaseChangesAsync(Guid? tenantId, string repo, string baseBranch, string correlationId, CancellationToken ct = default) => throw new NotImplementedException();
         public Task<GitMediationResult> CreateReleaseAsync(Guid? tenantId, string repo, CreateReleaseRequest body, CancellationToken ct = default) => throw new NotImplementedException();
         public Task<GitMediationResult> ClosePullRequestAsync(Guid? tenantId, string repo, int prNumber, ClosePrRequest body, CancellationToken ct = default) => throw new NotImplementedException();
         public Task<GitMediationResult> ReopenPullRequestAsync(Guid? tenantId, string repo, int prNumber, ReopenPrRequest body, CancellationToken ct = default) => throw new NotImplementedException();
@@ -149,5 +151,9 @@ public class MergeTargetKeyResolutionTests
         public Task<GitMediationResult> RequestPullRequestReviewersAsync(Guid? tenantId, string repo, int prNumber, PrReviewersRequest body, CancellationToken ct = default) => throw new NotImplementedException();
         public Task<GitMediationResult> UpdatePullRequestLabelsAsync(Guid? tenantId, string repo, int prNumber, PrLabelsRequest body, CancellationToken ct = default) => throw new NotImplementedException();
         public Task<GitMediationResult> SetPullRequestDraftAsync(Guid? tenantId, string repo, int prNumber, PrDraftRequest body, CancellationToken ct = default) => throw new NotImplementedException();
+        public Task<GitMediationResult> SyncPullRequestBranchAsync(Guid? tenantId, string repo, int prNumber, SyncBranchRequest body, CancellationToken ct = default) => throw new NotImplementedException();
+        public Task<IReadOnlyList<Tamma.Platforms.Abstractions.Models.PullRequest>?> ListConflictingTammaPullRequestsAsync(Guid? tenantId, string repo, string baseBranch, CancellationToken ct = default) => throw new NotImplementedException();
+        public Task<GitMediationResult> ListReviewThreadsAsync(Guid? tenantId, string repo, int prNumber, string correlationId, CancellationToken ct = default) => throw new NotImplementedException();
+        public Task<GitMediationResult> ReplyToReviewThreadAsync(Guid? tenantId, string repo, int prNumber, ReviewThreadReplyRequest body, CancellationToken ct = default) => throw new NotImplementedException();
     }
 }

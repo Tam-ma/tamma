@@ -52,18 +52,6 @@ public class ReviewVerdictContractTests
     }
 
     [Test]
-    public void ReviewFix_AnalysesTheVerdictComments_AsChangeRequests()
-    {
-        var analysis = AnalyzeReviewActivity.AnalyzeSuppliedComments(
-            """[{"File":"a.cs","Line":3,"Comment":"Consider renaming this","Severity":"major"}]""")!;
-        analysis.HasActionableComments.Should().BeTrue("a reviewer comment in a request_changes verdict is a change request");
-        Tamma.Activities.ADL.Models.ReviewCommentCategory.IsActionable(analysis.FixItems.Single().Category).Should().BeTrue();
-        AnalyzeReviewActivity.AnalyzeSuppliedComments("""[{"File":"a.cs","Comment":"why?","Severity":"major"}]""")!
-            .FixItems.Single().Category.Should().Be("bug", "a question-shaped major comment is still a change request");
-        AnalyzeReviewActivity.AnalyzeSuppliedComments("not json").Should().BeNull();
-    }
-
-    [Test]
     public void ReviewPlan_CarriesThePromptBaseBranchAndPr()
     {
         var json = ResolveReviewPromptActivity.BuildReviewPlanJson("Review it.", "You are a senior dev.", "develop", 3, "u", "{}");
@@ -72,5 +60,27 @@ public class ReviewVerdictContractTests
         doc.RootElement.GetProperty("baseBranch").GetString().Should().Be("develop");
         doc.RootElement.TryGetProperty("plan", out _).Should().BeFalse(
             "the runner does not read the plan, and a large one breaks the 65,535-character dispatch input");
+    }
+
+    [Test]
+    public void ReviewPlan_NamesTheReviewersModel_OnlyWhenItIsAModelId()
+    {
+        using (var doc = System.Text.Json.JsonDocument.Parse(
+            ResolveReviewPromptActivity.BuildReviewPlanJson("Review it.", null, "main", 3, "u", "{}", "claude-sonnet-5-5")))
+            doc.RootElement.GetProperty("model").GetString().Should().Be("claude-sonnet-5-5");
+        foreach (var model in new[] { null, "", "--model=x" })
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(
+                ResolveReviewPromptActivity.BuildReviewPlanJson("Review it.", null, "main", 3, "u", "{}", model));
+            doc.RootElement.TryGetProperty("model", out _).Should().BeFalse($"'{model}' is not a model id");
+        }
+    }
+
+    [Test]
+    public void TheChoice_IsRecordedWithTheAuthorsModel()
+    {
+        var json = ResolveReviewPromptActivity.ChoiceJson("claude-opus-5-5",
+            Tamma.Core.CodeReview.ReviewerModels.Choose("claude-opus-5-5", Tamma.Core.CodeReview.ReviewerModels.Defaults));
+        json.Should().Be("""{"authorModel":"claude-opus-5-5","reviewerModel":"claude-sonnet-5-5","reviewerModelListed":true,"reviewerIndependent":true,"sameProviderFallback":true}""");
     }
 }

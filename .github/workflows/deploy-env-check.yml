@@ -20,9 +20,17 @@ jobs:
       - uses: actions/checkout@v4
       - name: Check deploy writes every required compose variable
         run: bash ci/check-deploy-env.sh
+      # The production nginx config must serve nothing to the bare IP or an
+      # unknown host (no plain-HTTP dashboard or /api/), while named hosts work.
+      - name: Bare IP and unknown hosts get no app content
+        run: bash docker/tests/nginx-bare-ip-test.sh
       - name: Render script rejects missing secrets
         run: |
           if env -i PATH="$PATH" bash scripts/deploy/render-prod-env.sh "$RUNNER_TEMP/should-not-exist.env"; then
             echo "::error::render-prod-env.sh accepted an empty environment"; exit 1
           fi
           test ! -e "$RUNNER_TEMP/should-not-exist.env"
+      - name: Shell reader lock (the pinned Desktop reader, when one is pinned)
+        run: |
+          bash ci/test-shell-reader-lock.sh
+          sh apps/tamma-elsa/scripts/fetch-shell-reader.sh apps/tamma-elsa/shell-reader.lock "$RUNNER_TEMP/shell-reader" linux-x64

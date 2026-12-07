@@ -195,8 +195,9 @@ export function InviteAcceptPage(): JSX.Element {
           <div role="alert">
             <p className="text-gray-900 font-medium">This invite link is not valid</p>
             <p className="text-sm text-gray-500 mt-2">
-              The invite may have been revoked or the link is damaged. Ask the person who invited
-              you to resend it.
+              The invite may have been revoked, the link may be damaged, or it was sent to a
+              different email address than the one you are signed in with. Sign in with the
+              invited address, or ask the person who invited you to resend it.
             </p>
           </div>
           <HomeLink />

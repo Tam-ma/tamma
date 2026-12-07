@@ -29,7 +29,7 @@ namespace Tamma.Activities.ADL;
 [Activity(
     "Tamma.ADL",
     "Emit Branch Event",
-    "Emit a BRANCH.CREATED.SUCCESS / BRANCH.CREATED.FAILED DCB event for the audit trail",
+    "Emit a BRANCH.* DCB event (branch creation and branch-sync) for the audit trail",
     Kind = ActivityKind.Task
 )]
 public class EmitBranchEventActivity : Activity
@@ -102,7 +102,7 @@ public class EmitBranchEventActivity : Activity
         return new TammaEvent
         {
             EventType = type,
-            Status = type == BranchEvents.CreatedFailed ? "error" : "success",
+            Status = BranchEvents.IsFailure(type) ? "error" : "success",
             Tags = tags,
             Data = data is null
                 ? new Dictionary<string, object?>()

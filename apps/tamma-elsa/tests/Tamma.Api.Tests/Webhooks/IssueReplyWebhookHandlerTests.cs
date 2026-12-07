@@ -89,6 +89,21 @@ public class IssueReplyWebhookHandlerTests
     }
 
     [Test]
+    public async Task AcceptanceCommandIsForwardedOnlyForTheIssueAuthor()
+    {
+        var handler = Build(PlatformKind.GitHub, "issue_comment.created");
+        await handler.HandleAsync(Event(PlatformKind.GitHub, "issue_comment", "created",
+            GitHubComment("/tamma accept", association: "OWNER"), Tenant, "acme/widgets"));
+        _engine.Posts.Should().BeEmpty();
+
+        await handler.HandleAsync(Event(PlatformKind.GitHub, "issue_comment", "created",
+            GitHubComment("/tamma accept", issueAuthor: "alice", association: "NONE"), Tenant, "acme/widgets"));
+
+        using var json = JsonDocument.Parse(_engine.Posts.Should().ContainSingle().Subject.Body);
+        json.RootElement.GetProperty("authoredIssue").GetBoolean().Should().BeTrue();
+    }
+
+    [Test]
     public async Task A_commenter_who_may_not_answer_is_ignored()
     {
         _git.Setup(g => g.CheckAnswererAsync(It.IsAny<Guid?>(), It.IsAny<string>(), It.IsAny<string>(),

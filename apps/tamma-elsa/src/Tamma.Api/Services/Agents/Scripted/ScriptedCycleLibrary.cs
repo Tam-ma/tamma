@@ -90,11 +90,11 @@ public static class ScriptedCycleLibrary
     public const string DebugHypotheses =
         """{"analysis_summary":"Scripted diagnosis: the failure is the not-yet-implemented scripted feature.","hypotheses":[{"rank":1,"description":"Implementation missing for the scripted feature","confidence":0.9,"suggested_fix":"Implement scriptedFeature() to satisfy the failing tests","affected_files":["src/scripted/scripted-feature.js"]}]}""";
 
-    /// <summary>tester/write-regression-test — WriteRegressionTestActivity.ParseTestResponse.</summary>
+    /// <summary>tester/write-regression-test — a scripted regression-test response.</summary>
     public const string DebugRegressionTest =
         """{"test_file_path":"src/scripted/scripted-regression.test.js","test_name":"scripted regression: feature contract holds","fails_as_expected":true}""";
 
-    /// <summary>developer/implement-fix — ApplyReviewFixesActivity.ParseFixResponse.</summary>
+    /// <summary>developer/implement-fix — a scripted fix response (fixedCode / filesFixed).</summary>
     public const string ReviewFixGeneration =
         """{"fixedCode":"// scripted fix: address the review comment with the minimum change","filesFixed":["src/scripted/scripted-feature.js"],"fixDescriptions":[]}""";
 
@@ -136,6 +136,7 @@ public static class ScriptedCycleLibrary
             ["devops/review-operability@review"] = CanonicalReviewApprove,
             ["product_owner/review-scope@review"] = CanonicalReviewApprove,
             ["tech_writer/review-docs@review"] = CanonicalReviewApprove,
+            ["tech_writer/review-prose@review"] = CanonicalReviewApprove,
             ["ux_designer/review-design@review"] = CanonicalReviewApprove,
 
             ["architect/plan-review"] = ApproveReviewVerdict,
@@ -146,6 +147,7 @@ public static class ScriptedCycleLibrary
             ["devops/review-operability"] = ApproveReviewVerdict,
             ["product_owner/review-scope"] = ApproveReviewVerdict,
             ["tech_writer/review-docs"] = ApproveReviewVerdict,
+            ["tech_writer/review-prose"] = ApproveReviewVerdict,
             ["ux_designer/review-design"] = ApproveReviewVerdict,
 
             // ── TDD single-shot cells (MediatedLlmText, action threaded) ──

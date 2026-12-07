@@ -16,6 +16,7 @@ using Microsoft.Extensions.Logging;
 using Moq;
 using NUnit.Framework;
 using Tamma.Activities.Context;
+using Tamma.Activities.Core;
 using Tamma.Activities.LlmCall;
 using Tamma.Activities.LlmCall.Models;
 using Tamma.Activities.Security;
@@ -52,6 +53,7 @@ public class LlmCallWorkflowExecutionTests
         output["tokensUsed"].Should().Be(15);
         api.CallsTo("anthropic").Should().Be(1);
         api.CallsTo("openai").Should().Be(0);
+        api.Event(ReviewerProviderEvents.Recorded).Should().BeNull("only a reviewer call, which names the author's provider, is recorded");
     }
 
     [TestCase(429)]
@@ -135,6 +137,73 @@ public class LlmCallWorkflowExecutionTests
     }
 
     [Test]
+    public async Task EveryProviderFails_AndOneRefusedItsModel_TheFailureSaysWhyAndHowToUseIt()
+    {
+        // Port of Desktop #540 (review of #675): callers that read only the top-level message
+        // still see the refusal and how to name the model.
+        var api = new FakeLlmApi()
+            .Script("ollama", Fail(422, failureCode: "WEAKER_MODEL_ONLY", reason: "name it in the provider settings"))
+            .Script("openai", Fail(400));
+
+        var output = await RunAsync(api, chain: ["ollama", "openai"]);
+
+        var workflowOutput = JsonSerializer.Deserialize<LlmCallWorkflowOutput>((string)output["workflowOutput"])!;
+        workflowOutput.ErrorMessage.Should().StartWith("All providers in the chain failed. ")
+            .And.Contain("name it in the provider settings");
+        workflowOutput.Diagnostics.Should().Contain(d => d.FailureCode == DiagnosticFailureCodes.ModelRefused);
+        api.CallsTo("ollama").Should().Be(1, "a refusal is not retried");
+    }
+
+    // Port of tamma-desktop #598 (rounds 2-3): a call whose tool loop ran a tool that may
+    // change something, then failed, is not retried and not run on another provider.
+    [Test]
+    public async Task AFailureAfterAChange_IsNotRetried_AndNoOtherProviderRuns()
+    {
+        var api = new FakeLlmApi()
+            .Script("anthropic", Fail(503, noFailover: true, changedTools: ["file_write"]), Ok("must not be reached"))
+            .Script("openai", Ok("must not be reached"));
+
+        var output = await RunAsync(api, chain: ["anthropic", "openai"]);
+
+        output["success"].Should().Be(false);
+        api.CallsTo("anthropic").Should().Be(1, "a retry would run the changes again");
+        api.CallsTo("openai").Should().Be(0, "another provider would start the work over on a changed workspace");
+        var workflowOutput = JsonSerializer.Deserialize<LlmCallWorkflowOutput>((string)output["workflowOutput"])!;
+        workflowOutput.ErrorMessage.Should().Contain("file_write").And.Contain("not run again");
+        workflowOutput.Diagnostics.Should().ContainSingle(d => d.NoFailover && d.ChangedTools!.SequenceEqual(new[] { "file_write" }));
+    }
+
+    [Test]
+    public async Task ARefusalThenAFailureAfterAChange_SaysCheckTheResult_AndKeepsBothAttempts()
+    {
+        var api = new FakeLlmApi()
+            .Script("ollama", Fail(422, failureCode: "WEAKER_MODEL_ONLY", reason: "name it in the provider settings"))
+            .Script("anthropic", Fail(503, noFailover: true, changedTools: ["shell_execute"]))
+            .Script("openai", Ok("must not be reached"));
+
+        var output = await RunAsync(api, chain: ["ollama", "anthropic", "openai"]);
+
+        output["success"].Should().Be(false);
+        api.CallsTo("openai").Should().Be(0);
+        var workflowOutput = JsonSerializer.Deserialize<LlmCallWorkflowOutput>((string)output["workflowOutput"])!;
+        workflowOutput.ErrorMessage.Should().Contain("shell_execute").And.Contain("check its result");
+        workflowOutput.Diagnostics.Select(d => d.ProviderName).Should().Equal("ollama", "anthropic");
+    }
+
+    [Test]
+    public async Task AFailureAfterOnlyReads_IsRetried_AndMovesToTheNextProvider()
+    {
+        var api = new FakeLlmApi()
+            .Script("anthropic", Fail(503), Fail(503), Fail(503))
+            .Script("openai", Ok("ok"));
+
+        var output = await RunAsync(api, chain: ["anthropic", "openai"]);
+
+        output["providerUsed"].Should().Be("openai");
+        api.CallsTo("anthropic").Should().Be(3);
+    }
+
+    [Test]
     public async Task SuccessAfterFailover_KeepsTheFailedAttemptsInTheDiagnostics()
     {
         var api = new FakeLlmApi()
@@ -192,7 +261,96 @@ public class LlmCallWorkflowExecutionTests
         output["providerUsed"].Should().Be("openai");
     }
 
+    [Test]
+    public async Task AReviewer_TriesAnotherProvider_BeforeTheAuthors()
+    {
+        // Desktop #503: "a review never goes back to the provider that produced the work".
+        var api = new FakeLlmApi().Script("anthropic", Ok("from the author's provider")).Script("openai", Ok("reviewed"));
+
+        var output = await RunAsync(api, chain: ["anthropic", "openai"], avoidProvider: "anthropic");
+
+        output["providerUsed"].Should().Be("openai");
+        api.CallsTo("anthropic").Should().Be(0);
+        var recorded = api.Event(ReviewerProviderEvents.Recorded)!["data"]!;
+        recorded["authorProvider"]!.GetValue<string>().Should().Be("anthropic");
+        recorded["reviewerProvider"]!.GetValue<string>().Should().Be("openai");
+        recorded["independent"]!.GetValue<bool>().Should().BeTrue();
+    }
+
+    [Test]
+    public async Task AReviewer_FallsBackToTheAuthorsProvider_WhenNoOtherOneWorks()
+    {
+        var api = new FakeLlmApi().Script("anthropic", Ok("reviewed")).Script("openai", Fail(400));
+
+        var output = await RunAsync(api, chain: ["anthropic", "openai"], avoidProvider: "anthropic");
+
+        output["success"].Should().Be(true);
+        output["providerUsed"].Should().Be("anthropic", "a review on the same provider beats no review");
+        api.CallsTo("openai").Should().Be(1);
+        api.Event(ReviewerProviderEvents.Recorded)!["data"]!["sameProviderFallback"]!.GetValue<bool>().Should().BeTrue();
+    }
+
+    [Test]
+    public async Task AReviewer_PicksAnotherProviderTheTenantSetUp_WhenTheRolesChainHasOnlyTheAuthors()
+    {
+        // Desktop #503: the reviewer picks from the tenant's set-up providers, not only the role's chain.
+        var api = new FakeLlmApi().Script("anthropic", Ok("from the author's provider")).Script("openai", Ok("reviewed"));
+        api.Usable = ["anthropic", "openai"];
+
+        var output = await RunAsync(api, chain: ["anthropic"], avoidProvider: "anthropic", tenantId: Tenant);
+
+        output["providerUsed"].Should().Be("openai");
+        api.CallsTo("anthropic").Should().Be(0);
+        api.UsableTenant.Should().Be(Tenant, "the list is read for the acting tenant");
+        api.Event(ReviewerProviderEvents.Recorded)!["data"]!["independent"]!.GetValue<bool>().Should().BeTrue();
+    }
+
+    [Test]
+    public async Task AReviewer_KeepsTheRolesChain_WhenTheTenantsProvidersCannotBeRead()
+    {
+        var api = new FakeLlmApi().Script("anthropic", Ok("reviewed"));
+        api.Usable = null; // the API answers 500
+
+        var output = await RunAsync(api, chain: ["anthropic"], avoidProvider: "anthropic", tenantId: Tenant);
+
+        output["providerUsed"].Should().Be("anthropic");
+    }
+
+    [Test]
+    public async Task AReviewer_KeepsTheRolesChain_WhenTheListComesBackAsAPageNotJson()
+    {
+        // A gateway that answers an unknown route with an HTML page must not fail the review.
+        var api = new FakeLlmApi().Script("anthropic", Ok("reviewed"));
+        api.UsableHtml = true;
+
+        var output = await RunAsync(api, chain: ["anthropic"], avoidProvider: "anthropic", tenantId: Tenant);
+
+        output["success"].Should().Be(true);
+        output["providerUsed"].Should().Be("anthropic");
+    }
+
+    [Test]
+    public async Task ACallThatIsNotAReview_NeverAsksForTheTenantsProviders()
+    {
+        var api = new FakeLlmApi().Script("anthropic", Ok("hi"));
+        api.Usable = ["openai"];
+
+        await RunAsync(api, chain: ["anthropic"], tenantId: Tenant);
+
+        api.UsableTenant.Should().BeNull();
+    }
+
+    private const string Tenant = "5a7c1e92-3d4b-4f60-8e21-9b0c7d6a5f43";
+
     // ── Harness ─────────────────────────────────────────────────────────────
+
+    private static Dictionary<string, object> Inputs(string inputJson, string? avoidProvider, string? tenantId)
+    {
+        var input = new Dictionary<string, object> { ["InputJson"] = inputJson };
+        if (avoidProvider is not null) input["avoidProvider"] = avoidProvider;
+        if (tenantId is not null) input["tenantId"] = tenantId;
+        return input;
+    }
 
     private static object Ok(string text) => new
     {
@@ -200,21 +358,24 @@ public class LlmCallWorkflowExecutionTests
         text,
         httpStatusCode = 200,
         usage = new { promptTokens = 10, completionTokens = 5, totalTokens = 15 },
-        modelUsed = "test-model",
+        modelReported = "test-model",
     };
 
-    private static object Fail(int status, int promptTokens = 0) => new
+    private static object Fail(int status, int promptTokens = 0, string failureCode = "UPSTREAM", string? reason = null,
+        bool noFailover = false, string[]? changedTools = null) => new
     {
         success = false,
         httpStatusCode = status,
         usage = new { promptTokens, completionTokens = 0, totalTokens = promptTokens },
-        failureCode = "UPSTREAM",
-        failureReason = $"upstream said {status}",
+        failureCode,
+        failureReason = reason ?? $"upstream said {status}",
+        noFailover,
+        changedTools = changedTools ?? Array.Empty<string>(),
     };
 
     private static object Raw(HttpStatusCode status) => status;
 
-    private static async Task<IDictionary<string, object>> RunAsync(FakeLlmApi api, string[] chain, decimal budgetCapUsd = 0m)
+    private static async Task<IDictionary<string, object>> RunAsync(FakeLlmApi api, string[] chain, decimal budgetCapUsd = 0m, string? avoidProvider = null, string? tenantId = null)
     {
         var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
@@ -237,7 +398,8 @@ public class LlmCallWorkflowExecutionTests
             new HttpClient(api), sp.GetRequiredService<ILogger<TammaApiClient>>(), config));
         services.AddElsa(elsa => elsa
             .AddActivitiesFrom<CallLlmInlineActivity>()
-            .AddWorkflow<LlmCallWorkflow>());
+            .AddWorkflow<LlmCallWorkflow>()
+            .UseWorkflows(w => w.UseTammaEventPersistence()));
 
         await using var provider = services.BuildServiceProvider();
         using var scope = provider.CreateScope();
@@ -254,7 +416,10 @@ public class LlmCallWorkflowExecutionTests
 
         var run = await runner.RunAsync(
             new LlmCallWorkflow(),
-            new RunWorkflowOptions { Input = new Dictionary<string, object> { ["InputJson"] = inputJson } },
+            new RunWorkflowOptions
+            {
+                Input = Inputs(inputJson, avoidProvider, tenantId),
+            },
             CancellationToken.None);
 
         run.WorkflowState.Status.Should().Be(WorkflowStatus.Finished,
@@ -280,8 +445,35 @@ public class LlmCallWorkflowExecutionTests
 
         public int CallsTo(string provider) => _calls.GetValueOrDefault(provider);
 
+        /// <summary>The engine events the workflow saved.</summary>
+        public List<JsonNode> Events { get; } = new();
+
+        public JsonNode? Event(string type) { lock (Events) return Events.LastOrDefault(e => e["eventType"]?.GetValue<string>() == type); }
+
+        /// <summary>The tenant's usable providers the API answers with; null answers 500.</summary>
+        public string[]? Usable { get; set; } = [];
+
+        /// <summary>Answer the usable-providers read with a 200 HTML page.</summary>
+        public bool UsableHtml { get; set; }
+
+        /// <summary>The tenant the usable providers were asked for; null when never asked.</summary>
+        public string? UsableTenant { get; private set; }
+
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
+            if (request.Method == HttpMethod.Get && request.RequestUri?.AbsolutePath == "/api/engine/llm/usable-providers")
+            {
+                UsableTenant = request.Headers.TryGetValues("X-Tenant-Id", out var t) ? t.FirstOrDefault() : "";
+                if (UsableHtml)
+                    return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("<html>not here</html>", Encoding.UTF8, "text/html") };
+                return Usable is null ? new HttpResponseMessage(HttpStatusCode.InternalServerError) : Json(new { providers = Usable });
+            }
+            if (request.Method == HttpMethod.Post && request.RequestUri?.AbsolutePath == "/api/engine/events")
+            {
+                var events = JsonNode.Parse(await request.Content!.ReadAsStringAsync(ct))!["events"]!.AsArray();
+                lock (Events) Events.AddRange(events.Select(e => e!.DeepClone()));
+                return new HttpResponseMessage(HttpStatusCode.Created) { Content = new StringContent("{\"ok\":true}") };
+            }
             if (request.Method != HttpMethod.Post || request.RequestUri?.AbsolutePath != "/api/v1/llm/call")
                 return new HttpResponseMessage(HttpStatusCode.NotFound);
 

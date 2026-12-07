@@ -109,6 +109,26 @@ public class GitExtraOpsMediationTests
     }
 
     [Test]
+    public async Task GetFileChanges_PassesTheBaseBranch_AndThePatch()
+    {
+        // Prompt audit 2026-12: the code review diff is the PR's change (against its base), byte-exact.
+        Allow();
+        ResolveDriver();
+        _client.Setup(c => c.ListBranchFileChangesAsync(
+                It.Is<ListBranchFileChangesRequest>(r => r.Branch == "feature" && r.BaseRef == "release/2.x"),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(PlatformResult<IReadOnlyList<PrFile>>.FromOk(new List<PrFile>
+            {
+                new("a.cs", PrFileStatus.Modified, 1, 1, "@@ -1 +1 @@\n-List<int> x;\n+List<string> x;"),
+            }));
+
+        var result = await _sut.GetFileChangesAsync(_tenant, Repo, "feature", "corr-f", default, "release/2.x");
+
+        result.Success.Should().BeTrue();
+        result.FileChanges![0].Patch.Should().Be("@@ -1 +1 @@\n-List<int> x;\n+List<string> x;");
+    }
+
+    [Test]
     public async Task GetFileChanges_Success_MapsChanges_OneEvent()
     {
         Allow();

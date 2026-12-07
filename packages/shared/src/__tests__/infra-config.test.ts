@@ -10,7 +10,7 @@
  *  - nginx template has ELSA API key injection
  *  - oauth2-proxy.cfg has correct settings
  *  - docker-compose.yml has oauth2-proxy service and template mount
- *  - deploy workflows include OAUTH2_PROXY_COOKIE_SECRET and ELSA_ADMIN_API_KEY
+ *  - deploy-vps.yml + render-prod-env.sh write OAUTH2_PROXY_COOKIE_SECRET and ELSA_ADMIN_API_KEY
  */
 
 import { readFile } from 'fs/promises';
@@ -359,31 +359,26 @@ describe('.env.example', () => {
 // Deploy workflows
 // ---------------------------------------------------------------------------
 describe('deploy workflows', () => {
-  let deployYml: string;
-  let dockerPublishYml: string;
+  // Both entry points (deploy.yml, docker-publish.yml) run the rollout in
+  // deploy-vps.yml, which renders .env via scripts/deploy/render-prod-env.sh.
+  let deployVpsYml: string;
+  let renderEnv: string;
 
   beforeAll(async () => {
-    deployYml = await readProjectFile('.github/workflows/deploy.yml');
-    dockerPublishYml = await readProjectFile('.github/workflows/docker-publish.yml');
+    deployVpsYml = await readProjectFile('.github/workflows/deploy-vps.yml');
+    renderEnv = await readProjectFile('scripts/deploy/render-prod-env.sh');
   });
 
-  describe('deploy.yml', () => {
-    it('writes OAUTH2_PROXY_COOKIE_SECRET to .env', () => {
-      expect(deployYml).toContain('OAUTH2_PROXY_COOKIE_SECRET');
-    });
-
-    it('writes ELSA_ADMIN_API_KEY to .env', () => {
-      expect(deployYml).toContain('ELSA_ADMIN_API_KEY');
-    });
+  it.each(['deploy.yml', 'docker-publish.yml'])('%s deploys through deploy-vps.yml', async (name) => {
+    const yml = await readProjectFile(`.github/workflows/${name}`);
+    expect(yml).toContain('uses: ./.github/workflows/deploy-vps.yml');
   });
 
-  describe('docker-publish.yml', () => {
-    it('writes OAUTH2_PROXY_COOKIE_SECRET to .env', () => {
-      expect(dockerPublishYml).toContain('OAUTH2_PROXY_COOKIE_SECRET');
-    });
+  it.each(['OAUTH2_PROXY_COOKIE_SECRET', 'ELSA_ADMIN_API_KEY'])('passes %s to the .env render step', (key) => {
+    expect(deployVpsYml).toMatch(new RegExp(`^\\s+${key}: \\$\\{\\{ secrets\\.`, 'm'));
+  });
 
-    it('writes ELSA_ADMIN_API_KEY to .env', () => {
-      expect(dockerPublishYml).toContain('ELSA_ADMIN_API_KEY');
-    });
+  it.each(['OAUTH2_PROXY_COOKIE_SECRET', 'ELSA_ADMIN_API_KEY'])('writes %s to .env', (key) => {
+    expect(renderEnv).toMatch(new RegExp(`^\\s+${key}$`, 'm'));
   });
 });

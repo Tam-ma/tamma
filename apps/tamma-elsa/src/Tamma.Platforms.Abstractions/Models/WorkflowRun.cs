@@ -26,6 +26,7 @@ namespace Tamma.Platforms.Abstractions.Models;
 /// </param>
 /// <param name="WorkflowPath">The run's workflow file path, when the platform reports one.</param>
 /// <param name="Event">What started the run (e.g. <c>workflow_dispatch</c>), when reported.</param>
+/// <param name="HeadSha">The commit the run ran on, when reported.</param>
 public sealed record WorkflowRun(
     string RunId,
     string Status,
@@ -35,4 +36,11 @@ public sealed record WorkflowRun(
     DateTimeOffset? CompletedAt,
     string? RawMetadata,
     string? WorkflowPath = null,
-    string? Event = null);
+    string? Event = null,
+    // The run's display title (GitHub: `display_title`, the workflow's run-name). The Tamma
+    // runner puts its session id in it, which tells runs on a shared ref apart. Null when
+    // the platform reports none.
+    string? DisplayTitle = null,
+    // The commit the run ran on (GitHub/Gitea `head_sha`, GitLab `sha`). Null when the
+    // platform reports none. The debugging workflow checks it is the fix commit.
+    string? HeadSha = null);

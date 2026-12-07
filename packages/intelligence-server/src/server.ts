@@ -9,6 +9,7 @@
  * directly, starts the server on the configured port.
  */
 
+import { createHash, timingSafeEqual } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import Fastify, { type FastifyInstance } from 'fastify';
 
@@ -18,7 +19,7 @@ import { RagManagementService } from './services/RagManagementService.js';
 import { McpManagementService } from './services/McpManagementService.js';
 import { ContextTestingService } from './services/ContextTestingService.js';
 import { AnalyticsService } from './services/AnalyticsService.js';
-import { buildIntelligenceBundleFromEnv } from './env-composition.js';
+import { buildIntelligenceBundleFromEnv, hasVectorStoreEnv } from './env-composition.js';
 import type { IntelligenceServicesBundle } from './types.js';
 
 export interface BuildServerOptions {
@@ -28,6 +29,55 @@ export interface BuildServerOptions {
    */
   logger?: boolean | Record<string, unknown>;
   services?: IntelligenceServicesBundle;
+  /**
+   * Shared secret the C# API sends as `Authorization: Bearer <token>`. When
+   * set, every route except `/health` rejects requests without it (401).
+   * `startServer` always sets it and refuses to boot without one.
+   */
+  serviceToken?: string;
+  /**
+   * True when a vector store is configured in env. Then a collection delete
+   * with no live store answers 503 (the store failed to start), so a tenant
+   * purge fails instead of reporting success while the data stays.
+   */
+  vectorStoreExpected?: boolean;
+}
+
+/** Minimum length of INTELLIGENCE_SERVICE_TOKEN; shorter values refuse to boot. */
+export const MIN_SERVICE_TOKEN_LENGTH = 16;
+
+function digest(value: string): Buffer {
+  return createHash('sha256').update(value, 'utf8').digest();
+}
+
+/**
+ * Require the service token on every route except `/health`. The sidecar
+ * holds every tenant's embeddings, so only the C# API (which scopes each
+ * call to the caller's tenant) may talk to it.
+ */
+export function registerServiceAuth(app: FastifyInstance, serviceToken: string): void {
+  const expected = digest(serviceToken);
+  app.addHook('onRequest', async (req, reply) => {
+    if (req.method === 'GET' && req.routeOptions.url === '/health') return;
+    const header = req.headers.authorization ?? '';
+    const presented = header.startsWith('Bearer ') ? header.slice('Bearer '.length).trim() : '';
+    if (presented.length === 0 || !timingSafeEqual(digest(presented), expected)) {
+      return reply.status(401).send({ error: 'unauthorized' });
+    }
+    return undefined;
+  });
+}
+
+/** Reads INTELLIGENCE_SERVICE_TOKEN; throws when it is missing or too short. */
+export function requireServiceTokenFromEnv(env: NodeJS.ProcessEnv = process.env): string {
+  const token = env['INTELLIGENCE_SERVICE_TOKEN']?.trim() ?? '';
+  if (token.length < MIN_SERVICE_TOKEN_LENGTH) {
+    throw new Error(
+      `INTELLIGENCE_SERVICE_TOKEN must be set (at least ${MIN_SERVICE_TOKEN_LENGTH} characters); ` +
+        'the sidecar refuses to serve the knowledge base without service auth.',
+    );
+  }
+  return token;
 }
 
 interface RegisteredServices {
@@ -54,7 +104,11 @@ function buildServices(bundle?: IntelligenceServicesBundle): RegisteredServices 
  * Register the 30 KB HTTP routes on a Fastify instance.
  * Exported so tests can build a server with custom mocks.
  */
-export function registerKbRoutes(app: FastifyInstance, services: RegisteredServices): void {
+export function registerKbRoutes(
+  app: FastifyInstance,
+  services: RegisteredServices,
+  opts: { vectorStoreExpected?: boolean } = {},
+): void {
   // ── Health ──
   app.get('/health', async () => ({ status: 'ok' }));
 
@@ -103,6 +157,13 @@ export function registerKbRoutes(app: FastifyInstance, services: RegisteredServi
     return services.vectorDb.delete(body);
   });
   app.get('/kb/vector-db/collections', async () => services.vectorDb.listCollections());
+  app.delete('/kb/vector-db/collections/:name', async (req, reply) => {
+    const { name } = req.params as { name: string };
+    if (opts.vectorStoreExpected && !services.vectorDb.hasStore()) {
+      return reply.status(503).send({ error: 'vector_store_unavailable' });
+    }
+    return services.vectorDb.deleteCollection(name);
+  });
   app.get('/kb/vector-db/stats', async () => services.vectorDb.getStats());
 
   // ── RAG (4) ──
@@ -191,7 +252,10 @@ export async function buildServer(opts: BuildServerOptions = {}): Promise<Fastif
     };
   const app = Fastify({ logger: loggerOpt });
   const services = buildServices(opts.services);
-  registerKbRoutes(app, services);
+  if (opts.serviceToken !== undefined) {
+    registerServiceAuth(app, opts.serviceToken);
+  }
+  registerKbRoutes(app, services, { vectorStoreExpected: opts.vectorStoreExpected ?? false });
   return app;
 }
 
@@ -200,6 +264,8 @@ export async function startServer(opts: {
   host?: string;
   services?: IntelligenceServicesBundle;
 } = {}): Promise<FastifyInstance> {
+  // Fail closed: no token, no server.
+  const serviceToken = requireServiceTokenFromEnv();
   // Compose the real service bundle from env (ChromaDB/pgvector + embedder +
   // RAG). When no vector-store env is configured this returns an empty bundle
   // and every endpoint keeps its `not_configured` stub behaviour. When a store
@@ -218,7 +284,7 @@ export async function startServer(opts: {
       services = {};
     }
   }
-  const app = await buildServer({ services });
+  const app = await buildServer({ services, serviceToken, vectorStoreExpected: hasVectorStoreEnv() });
   const port = opts.port ?? Number.parseInt(process.env['INTELLIGENCE_PORT'] ?? '4100', 10);
   const host = opts.host ?? process.env['INTELLIGENCE_HOST'] ?? '0.0.0.0';
   await app.listen({ port, host });

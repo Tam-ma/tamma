@@ -220,6 +220,8 @@ public class CallLlmInlineActivityThinClientTests
             Success = true,
             Text = "the answer",
             ModelUsed = "claude-sonnet-4",
+            ModelReported = "claude-sonnet-4",
+            ModelResolved = "claude-sonnet-4",
             CredentialSource = "byok",
             Usage = new LlmCallUsageDto
             {
@@ -396,6 +398,30 @@ public class CallLlmInlineActivityThinClientTests
 
         RetryCheckPredicate(successJson).Should().BeFalse("200 is not in the transient set");
         SuccessCheckPredicate(successJson).Should().BeTrue("a successful run stops the loop");
+    }
+
+    // Port of tamma-desktop #561/#573: the requested override is never written as the
+    // model that ran; an unreported model stays unknown.
+    [Test]
+    public void MapResponseToVariables_NoReportedModel_LeavesTheModelUnknown()
+    {
+        var mapped = CallLlmInlineActivity.MapResponseToVariables(
+            new LlmCallApiResponse { Success = true, Text = "ok", ModelResolved = "claude-sonnet-4" },
+            "anthropic", model: "claude-opus-4", 1, 50, StartedAt);
+
+        mapped.Diagnostic.Model.Should().BeNull();
+        mapped.Diagnostic.ModelRequested.Should().Be("claude-opus-4");
+        mapped.Diagnostic.ModelResolved.Should().Be("claude-sonnet-4");
+        mapped.Response.Model.Should().BeNull();
+        mapped.Response.ModelResolved.Should().Be("claude-sonnet-4");
+    }
+
+    [Test]
+    public void BuildTransportFailure_RecordsTheRequestedModel_NotAsTheModelThatRan()
+    {
+        var failure = CallLlmInlineActivity.BuildTransportFailure("anthropic", "claude-opus-4", 1, 10, StartedAt);
+        failure.Diagnostic.Model.Should().BeNull();
+        failure.Diagnostic.ModelRequested.Should().Be("claude-opus-4");
     }
 
     [Test]

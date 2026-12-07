@@ -60,11 +60,15 @@ public class ResumableStandardStructuralTests
             // idempotency SUBSTANCE ships regardless (platform-side title dedupe — a crash
             // re-run never double-creates; pinned by CreateIssuesActivityTests).
             ["CreateIssuesWorkflow"] = "issue-create side-effect leaf; idempotent re-run via platform dedupe (40-8 D3); declares LatestStateReEntry the moment 40-4's clause-(c) registry seam lands.",
+            ["TriageAmbiguityWorkflow"] = "thin triage composite over ambiguity-scoring + clarifying-questions; the children own their suspend/re-entry, and triage-item-cycle re-enters from accepted documents (burn-down: with 40-4's registry seam).",
+            ["SplitParentAcceptanceWorkflow"] = "thin composite over final-acceptance (which declares its own suspend) + update-issue-status; a crashed run is re-selected by intake while tamma:split stays and no tamma:needs-human/error is set (burn-down: with 40-4's registry seam).",
+            ["TriageSplitWorkflow"] = "thin triage composite over issue-decomposition + create-issues; re-run is idempotent via create-issues title dedupe (burn-down: with 40-4's registry seam).",
             ["CreateTenantWorkflow"] = "platform provisioning saga, no document lifecycle (burn-down: n/a — platform).",
             // DebuggingWorkflow burned down in Story 39-15 — it now declares
             // [ResumeBehavior(LatestStateReEntry)] with the ComputeReEntryPositionActivity gate
             // (its diagnosis step is a debug-diagnosis document-lifecycle binding; the child lifecycle
             // owns the accept-gate bookmark this workflow awaits).
+            ["BranchCleanupWorkflow"] = "scheduled branch cleanup, fixed rules, runs to completion, no document lifecycle (burn-down: n/a — platform).",
             ["DeleteTenantWorkflow"] = "platform deprovisioning saga, no document lifecycle (burn-down: n/a — platform).",
             ["DeploymentPipelineWorkflow"] = "deploy pipeline, no document-decision suspend (burn-down: 39-15+).",
             ["DesignDeliveryWorkflow"] = "39-13 pre-ACCEPT delivery leaf (emit GENERATED/DELIVERED + deliver), runs to completion, no suspend/re-entry (burn-down: n/a — delivery leaf).",
@@ -79,7 +83,6 @@ public class ResumableStandardStructuralTests
             // PlanGenerationWorkflow + PlanReviewWorkflow burned down in Story 39-14 — both now
             // declare [ResumeBehavior(LatestStateReEntry)] with the ComputeReEntryPositionActivity gate.
             ["PullRequestWorkflow"] = "PR side-effect workflow, no suspend gate (burn-down: 39-15+).",
-            ["ReviewFixWorkflow"] = "review-fix loop, no human suspend gate (burn-down: 39-14+).",
             ["RotateSecretWorkflow"] = "platform secret-rotation saga, no document lifecycle (burn-down: n/a — platform).",
             // SingleIssueCycleWorkflow burned down in Story 40-2 (BookmarkSuspend) and declares Both
             // since Story 40-5 — WaitForAgentRunActivity suspend + ComputeTaskResumeIndexActivity re-entry.
@@ -93,7 +96,8 @@ public class ResumableStandardStructuralTests
             // TestCaseCreationWorkflow burned down in Story 39-15 — it now declares
             // [ResumeBehavior(LatestStateReEntry)] with the ComputeReEntryPositionActivity gate
             // (rebuilt as a document-lifecycle binding producing a typed TestSpec that consumes the Plan).
-            ["TestingWorkflow"] = "testing composite, delegates to sub-workflows (burn-down: 39-15+).",
+            // TestingWorkflow declares BookmarkSuspend since its auto-fix became a runner run
+            // (WaitForAgentRunActivity) that commits to the PR branch.
             // TriageContextGatheringWorkflow + TriagePODecisionWorkflow + TriageItemCycleWorkflow
             // burned down in Story 39-15 — all now declare [ResumeBehavior(LatestStateReEntry)] with
             // the ComputeReEntryPositionActivity gate (the context + PO stages are document-lifecycle

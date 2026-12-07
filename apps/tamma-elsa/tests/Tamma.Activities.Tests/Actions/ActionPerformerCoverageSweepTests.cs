@@ -91,16 +91,16 @@ public class ActionPerformerCoverageSweepTests
     internal static readonly IReadOnlyDictionary<string, ReservedAction> ReservedActions =
         new Dictionary<string, ReservedAction>(StringComparer.Ordinal)
         {
-            // ── Effects reserved with no live pipeline/performer yet (4) ────
-            ["effect:deploy.dev"] = new(
-                "No dev stage exists in DeploymentPipelineWorkflow (shipped pipeline is QA -> UAT -> Prod only).",
-                "43-12"),
-            ["effect:deploy.staging"] = new(
-                "No staging stage exists in DeploymentPipelineWorkflow (shipped pipeline is QA -> UAT -> Prod only).",
+            // ── Effects reserved with no live pipeline/performer yet (3) ────
+            ["effect:deploy.qa"] = new(
+                "No qa stage exists in DeploymentPipelineWorkflow (shipped pipeline is dev -> staging -> prod).",
                 "43-12"),
             ["effect:git.checks.bypass"] = new(
                 "No code path in the tree bypasses required PR checks yet.",
                 "43-12"),
+            ["effect:security.scan.override"] = new(
+                "No code path overrides a security scan block: SingleIssueCycleWorkflow stops at a blocked scan and hands the issue to a person.",
+                "security-scan-gate"),
             ["effect:mcp.tool.invoke"] = new(
                 "Story 42-6 Part A retired the ungoverned POST /api/kb/mcp/tools/invoke proxy; governed MCP tool invocation awaits Story 42-6 Part B.",
                 "42-6"),
@@ -119,19 +119,17 @@ public class ActionPerformerCoverageSweepTests
                 "No workflow dispatches its producer cell (designer, author-ui-spec) yet.",
                 "41-27"),
 
-            // ── Agent actions owned by drafted Epic 41 stories (36) ─────────
+            // ── Agent actions owned by drafted Epic 41 stories (34; audit-secrets and monitor-health are now performed by the logging flows) ──
             // Note: 41-2 (define-acceptance-criteria), 41-3 (prioritize-backlog),
             // 41-9 (write-adr) already shipped; write-regression-test, plan-refactor,
             // refactor, and implement-feature are live via MediatedLlmText.CompleteAsync.
+            ["agent-action:address-review-comments"] = new("No dispatch site: pr-review-feedback fixes review threads through the coding-agent run (task review-fix).", "pr-review-feedback"),
             ["agent-action:analyze-security-incident"] = new("Awaiting security incident response workflow.", "41-21"),
             ["agent-action:assess-capacity"] = new("Awaiting capacity/SLO monitoring workflow.", "41-23"),
             ["agent-action:assess-technical-risk"] = new("Awaiting tech-debt/risk triage workflow.", "41-11"),
             ["agent-action:assess-vulnerability"] = new("Awaiting security audit workflow.", "41-20"),
             ["agent-action:audit-accessibility"] = new("Awaiting design/accessibility review workflow.", "41-28"),
-            ["agent-action:audit-dependencies"] = new("Awaiting dependency audit workflow.", "41-20"),
-            ["agent-action:audit-secrets"] = new("Awaiting security audit workflow (metadata-only pin owned by 42-10 AC7).", "41-20"),
             ["agent-action:author-ui-spec"] = new("Awaiting UX/UI spec authoring workflow.", "41-27"),
-            ["agent-action:coordinate-release"] = new("Awaiting release coordination workflow.", "41-24"),
             ["agent-action:design-system"] = new("Awaiting system design workflow.", "41-10"),
             ["agent-action:diagnose-incident"] = new("Awaiting incident diagnosis workflow.", "41-22"),
             ["agent-action:draft-user-flow"] = new("Awaiting UX user-flow workflow.", "41-27"),
@@ -139,7 +137,6 @@ public class ActionPerformerCoverageSweepTests
             ["agent-action:facilitate-retro"] = new("Awaiting retrospective facilitation workflow (Phase A).", "41-8"),
             ["agent-action:incident-rootcause"] = new("Awaiting incident root-cause workflow.", "41-22"),
             ["agent-action:manage-regression"] = new("Awaiting regression management workflow.", "41-16"),
-            ["agent-action:monitor-health"] = new("Awaiting health monitoring workflow.", "41-23"),
             ["agent-action:plan-incident-response"] = new("Awaiting incident response planning workflow.", "41-22"),
             ["agent-action:plan-migration-strategy"] = new("Awaiting migration strategy workflow.", "41-12"),
             ["agent-action:plan-roadmap"] = new("Awaiting roadmap planning workflow.", "41-4"),
@@ -148,40 +145,43 @@ public class ActionPerformerCoverageSweepTests
             ["agent-action:report-status"] = new("Awaiting status reporting workflow.", "41-5"),
             ["agent-action:review-design"] = new("Awaiting design review workflow.", "41-28"),
             ["agent-action:review-docs"] = new("Awaiting docs review workflow (tech_writer reviewer arm).", "41-24/41-25"),
+            ["agent-action:review-prose"] = new("Document-review arm: performed through review-single-reviewer / review-panel, which pick the action from the role; the dispatch plane sees no literal token.", "document-review"),
+            ["agent-action:plan-review"] = new("Performed through review-single-reviewer (TaskReviewWorkflow, document review); the action is picked from the role, so the dispatch plane sees no literal token.", "task-review"),
+            ["agent-action:review-feasibility"] = new("Performed through review-single-reviewer (TaskReviewWorkflow developer review); role-selected action.", "task-review"),
+            ["agent-action:review-testability"] = new("Performed through review-single-reviewer (TaskReviewWorkflow tester review); role-selected action.", "task-review"),
             ["agent-action:review-operability"] = new("Awaiting runbook/operability review workflow.", "41-26"),
             ["agent-action:synthesize-standup"] = new("Awaiting standup synthesis workflow.", "41-7"),
             ["agent-action:threat-model"] = new("Awaiting threat modeling workflow.", "41-19"),
             ["agent-action:track-impediments"] = new("Awaiting sprint impediment tracking workflow.", "41-6"),
-            ["agent-action:triage-pr"] = new("Awaiting standalone PR triage workflow.", "41-17"),
             ["agent-action:triage-tech-debt"] = new("Awaiting tech-debt triage workflow.", "41-11"),
-            ["agent-action:update-changelog"] = new("Awaiting release changelog workflow.", "41-24"),
             ["agent-action:verify-acceptance"] = new("Awaiting acceptance verification workflow.", "41-15"),
             ["agent-action:write-api-docs"] = new("Awaiting API docs authoring workflow.", "41-25"),
             ["agent-action:write-postmortem"] = new("Awaiting postmortem authoring workflow.", "41-22"),
-            ["agent-action:write-release-notes"] = new("Awaiting release notes authoring workflow.", "41-24"),
             ["agent-action:write-retro-narrative"] = new("Awaiting retrospective narrative workflow (Phase B).", "41-8"),
             ["agent-action:write-runbook"] = new("Awaiting runbook authoring workflow.", "41-26"),
             ["agent-action:write-user-docs"] = new("Awaiting user docs authoring workflow.", "41-25"),
+
+            // ── Agent actions performed on the Desktop device (no cell-side dispatch site) ──
+            ["agent-action:verify-change"] = new("Run on the device: desktop-coding's verify step names the cell (tester, verify-change) in its brief; the cell dispatches no LLM call for it.", "desktop-coding"),
 
             // ── Unowned reserved agent actions (AC8 — owner: "none") ────────
             // Surfaced explicitly for product-owner decision: assign an owning
             // story or retire from ActionCatalog via a 43-11 amendment.
             // (Re-derived from the live tree: agent-action:refactor is performed
             // by ApplyRefactoringActivity.cs:95; review-feasibility and
-            // review-testability are performed by TaskReviewWorkflow.DevReview
-            // and TaskReviewWorkflow.TesterReview — leaving 19 unowned rows.)
+            // review-testability are performed through review-single-reviewer by
+            // TaskReviewWorkflow (reserved above, owner task-review); review-acceptance by
+            // FinalAcceptanceWorkflow.ReviewAcceptance; plan-debugging by DebugWithoutDataWorkflow — leaving 17 unowned rows;
+            // implement-infrastructure is now performed by prod-logging-setup — 16; plan-deployment by HostingWorkflow — 15.)
             ["agent-action:configure-cicd"] = new("No dispatcher and no owning story.", "none"),
+            ["agent-action:debug"] = new("No dispatcher: DebuggingWorkflow applies fixes with implement-fix and diagnoses through debug-diagnosis (prompt audit 2026-12).", "none"),
             ["agent-action:design-api-contract"] = new("No dispatcher and no owning story.", "none"),
             ["agent-action:design-data-model"] = new("No dispatcher and no owning story.", "none"),
             ["agent-action:design-integration"] = new("No dispatcher and no owning story.", "none"),
-            ["agent-action:implement-infrastructure"] = new("No dispatcher; 41-29 routes infra tasks to the coding path rather than this cell.", "none"),
-            ["agent-action:plan-debugging"] = new("No dispatcher and no owning story.", "none"),
-            ["agent-action:plan-deployment"] = new("No dispatcher and no owning story.", "none"),
             ["agent-action:plan-fix"] = new("No dispatcher and no owning story.", "none"),
             ["agent-action:plan-implementation"] = new("No dispatcher and no owning story.", "none"),
             ["agent-action:plan-review-security"] = new("No dispatcher and no owning story.", "none"),
             ["agent-action:plan-scope"] = new("No dispatcher and no owning story.", "none"),
-            ["agent-action:review-acceptance"] = new("No dispatcher and no owning story.", "none"),
             ["agent-action:review-compliance"] = new("No dispatcher and no owning story.", "none"),
             ["agent-action:review-scope"] = new("No dispatcher and no owning story.", "none"),
             ["agent-action:self-review"] = new("No dispatcher and no owning story.", "none"),
@@ -402,7 +402,7 @@ public class ActionPerformerCoverageSweepTests
 
         // 4b. Direct MediatedLlmText.CompleteAsync(..., action: "<wire>") call sites
         //     in Tamma.Activities (captures WriteImplementationActivity → implement-feature,
-        //     WriteRegressionTestActivity, AnalyzeCodeActivity, ApplyRefactoringActivity, etc.).
+        //     AnalyzeCodeActivity, ApplyRefactoringActivity, etc.).
         var activitiesDir = Path.Combine(root, "src", "Tamma.Activities");
         var mediatedRegex = new Regex(
             @"MediatedLlmText\.CompleteAsync\s*\([^;]*?action\s*:\s*""([^""]+)""",
@@ -421,6 +421,19 @@ public class ActionPerformerCoverageSweepTests
                     $"agent-action:{normalized}",
                     $"MediatedLlmText.CompleteAsync in {rel}"));
             }
+        }
+
+        // 4b-i. Runner runs (WaitForAgentRunActivity with a literal role and action): the
+        //       customer's runner performs the action, e.g. debugging's and testing-pipeline's
+        //       developer/implement-fix and debugging's tester/write-regression-test.
+        foreach (var pair in TaxonomyDriftBuildTests.ScanRunnerRunActions())
+        {
+            var normalized = RolePhaseMap.NormalizePhase(pair.Action);
+            dispatchedActionWires.Add(normalized);
+            performers.Add(new DerivedPerformer(
+                PlaneDispatch,
+                $"agent-action:{normalized}",
+                $"runner run {pair.Workflow}.{pair.DispatchId} (role={pair.Role})"));
         }
 
         // 4b-ii. Diff-review panel lens dispatches resolved at runtime by
@@ -477,6 +490,155 @@ public class ActionPerformerCoverageSweepTests
                 "DocumentLifecycleWorkflow / SingleReviewerWorkflow (DocumentTypeKey.Review)"));
         }
 
+        // 4c-ii. Runner tasks whose prompt is rendered by an activity, then run by an
+        //        agent on the repo's runner (WaitForAgentRunActivity).
+        //        - agent-action:resolve-conflicts -> ResolveConflictsPromptActivity (branch-sync)
+        var resolveConflictsCs = File.ReadAllText(
+            Path.Combine(root, "src", "Tamma.Activities", "ADL", "ResolveConflictsPromptActivity.cs"));
+        if (resolveConflictsCs.Contains("AgentAction.ResolveConflicts.ToWire()", StringComparison.Ordinal))
+        {
+            var wire = AgentAction.ResolveConflicts.ToWire();
+            dispatchedActionWires.Add(wire);
+            performers.Add(new DerivedPerformer(
+                PlaneDispatch,
+                $"agent-action:{wire}",
+                "ResolveConflictsPromptActivity -> runner task resolve-conflicts (branch-sync)"));
+        }
+
+        //        - agent-action:audit-dependencies -> dependency-updates scan run (task deps-scan)
+        var dependencyUpdatesCs = File.ReadAllText(
+            Path.Combine(root, "src", "Tamma.ElsaServer", "Workflows", "DependencyUpdatesWorkflow.cs"));
+        if (dependencyUpdatesCs.Contains("AgentAction.AuditDependencies.ToWire()", StringComparison.Ordinal))
+        {
+            var wire = AgentAction.AuditDependencies.ToWire();
+            dispatchedActionWires.Add(wire);
+            performers.Add(new DerivedPerformer(
+                PlaneDispatch,
+                $"agent-action:{wire}",
+                "DependencyUpdatesWorkflow -> runner task deps-scan (dependency-updates)"));
+        }
+
+        //        - the debug flows' runner runs (debug-by-environment / debug-without-data):
+        //          devops collect-telemetry (task investigate), developer plan-debugging
+        //          (task investigate), tester generate-test-data (task implement).
+        var debugFlowSources =
+            File.ReadAllText(Path.Combine(root, "src", "Tamma.ElsaServer", "Workflows", "DebugByEnvironmentWorkflow.cs"))
+            + File.ReadAllText(Path.Combine(root, "src", "Tamma.ElsaServer", "Workflows", "DebugWithoutDataWorkflow.cs"));
+        foreach (var action in new[] { AgentAction.CollectTelemetry, AgentAction.PlanDebugging, AgentAction.GenerateTestData })
+        {
+            if (!debugFlowSources.Contains($"AgentAction.{action}.ToWire()", StringComparison.Ordinal)) continue;
+            var wire = action.ToWire();
+            dispatchedActionWires.Add(wire);
+            performers.Add(new DerivedPerformer(
+                PlaneDispatch,
+                $"agent-action:{wire}",
+                "Debug flow runner run (debug-by-environment / debug-without-data)"));
+        }
+
+        //        - agent-action:{query-data,write-migration,review-migration} -> db flow runs
+        var dbWorkflowCs = File.ReadAllText(
+            Path.Combine(root, "src", "Tamma.ElsaServer", "Workflows", "DbWorkflow.cs"));
+        foreach (var action in new[] { AgentAction.QueryData, AgentAction.WriteMigration, AgentAction.ReviewMigration })
+        {
+            if (!dbWorkflowCs.Contains($"AgentAction.{action}.ToWire()", StringComparison.Ordinal)) continue;
+            var wire = action.ToWire();
+            dispatchedActionWires.Add(wire);
+            performers.Add(new DerivedPerformer(
+                PlaneDispatch,
+                $"agent-action:{wire}",
+                $"DbWorkflow -> runner agent run ({wire})"));
+        }
+
+        //        - effect:db.* -> DbWorkflow's access gate (DbAccess.GateKey builds the key per environment)
+        if (dbWorkflowCs.Contains("DbAccess.GateKey", StringComparison.Ordinal)
+            && dbWorkflowCs.Contains("CheckActionGateActivity", StringComparison.Ordinal))
+        {
+            foreach (var env in new[] { "dev", "qa", "staging", "prod" })
+            {
+                foreach (var kind in new[] { Tamma.Core.Db.DbKinds.Read, Tamma.Core.Db.DbKinds.Update, Tamma.Core.Db.DbKinds.Apply })
+                {
+                    var key = Tamma.Core.Db.DbAccess.GateKey(kind, env)!;
+                    performers.Add(new DerivedPerformer(PlaneDispatch, key, $"in-process DbWorkflow access gate ({kind}, {env})"));
+                }
+            }
+        }
+
+        //        - the logging flows' agent runs (task implement / review) and their
+        //          read-only review runs (ResolveReviewPromptActivity role + action):
+        //          add-logging -> developer/add-observability, security/audit-secrets;
+        //          prod-logging-setup -> devops/plan-observability, devops/implement-infrastructure,
+        //          security/audit-secrets, devops/monitor-health.
+        var addLoggingCs = File.ReadAllText(
+            Path.Combine(root, "src", "Tamma.ElsaServer", "Workflows", "AddLoggingWorkflow.cs"));
+        var prodLoggingCs = File.ReadAllText(
+            Path.Combine(root, "src", "Tamma.ElsaServer", "Workflows", "ProdLoggingSetupWorkflow.cs"));
+        foreach (var (source, flow, action) in new[]
+        {
+            (addLoggingCs, "add-logging", AgentAction.AddObservability),
+            (addLoggingCs, "add-logging", AgentAction.AuditSecrets),
+            (prodLoggingCs, "prod-logging-setup", AgentAction.PlanObservability),
+            (prodLoggingCs, "prod-logging-setup", AgentAction.ImplementInfrastructure),
+            (prodLoggingCs, "prod-logging-setup", AgentAction.MonitorHealth),
+        })
+        {
+            if (!source.Contains($"AgentAction.{action}.ToWire()", StringComparison.Ordinal)) continue;
+            var wire = action.ToWire();
+            dispatchedActionWires.Add(wire);
+            performers.Add(new DerivedPerformer(
+                PlaneDispatch,
+                $"agent-action:{wire}",
+                $"{flow} agent run (WaitForAgentRunActivity / ResolveReviewPromptActivity)"));
+        }
+
+        //        - project-setup's read-only check run: devops/check-project-setup (task investigate).
+        var projectSetupCs = File.ReadAllText(
+            Path.Combine(root, "src", "Tamma.ElsaServer", "Workflows", "ProjectSetupWorkflow.cs"));
+        if (projectSetupCs.Contains($"AgentAction.{AgentAction.CheckProjectSetup}.ToWire()", StringComparison.Ordinal))
+        {
+            var wire = AgentAction.CheckProjectSetup.ToWire();
+            dispatchedActionWires.Add(wire);
+            performers.Add(new DerivedPerformer(PlaneDispatch, $"agent-action:{wire}", "project-setup check run (WaitForAgentRunActivity)"));
+        }
+
+        //        - the access flows' runner runs (server-access / user-data-access): devops
+        //          access-server and developer access-user-data (task investigate), each behind
+        //          its own in-process effect gate (effect:shell.open / effect:user-data.access).
+        var accessFlowCs = File.ReadAllText(
+            Path.Combine(root, "src", "Tamma.ElsaServer", "Workflows", "ServerAccessWorkflow.cs"));
+        foreach (var action in new[] { AgentAction.AccessServer, AgentAction.AccessUserData })
+        {
+            if (!accessFlowCs.Contains($"AgentAction.{action}.ToWire()", StringComparison.Ordinal)) continue;
+            var wire = action.ToWire();
+            dispatchedActionWires.Add(wire);
+            performers.Add(new DerivedPerformer(
+                PlaneDispatch,
+                $"agent-action:{wire}",
+                "Access flow runner run (server-access / user-data-access)"));
+        }
+        foreach (var effect in new[] { ExternalEffect.ShellOpen, ExternalEffect.UserDataAccess })
+        {
+            var key = new ActionKey(ActionNamespace.Effect, effect.ToWire()).ToWire();
+            if (!accessFlowCs.Contains($"ExternalEffect.{effect}.ToWire()", StringComparison.Ordinal)) continue;
+            performers.Add(new DerivedPerformer(
+                PlaneDispatch,
+                key,
+                $"in-process access flow gate ({key})"));
+        }
+
+        //        - the hosting flow's runner runs: devops plan-deployment and check-hosting
+        //          (task investigate), implement-infrastructure (task implement).
+        var hostingSource = File.ReadAllText(Path.Combine(root, "src", "Tamma.ElsaServer", "Workflows", "HostingWorkflow.cs"));
+        foreach (var action in new[] { AgentAction.PlanDeployment, AgentAction.ImplementInfrastructure, AgentAction.CheckHosting })
+        {
+            if (!hostingSource.Contains($"AgentAction.{action},", StringComparison.Ordinal)) continue;
+            var wire = action.ToWire();
+            dispatchedActionWires.Add(wire);
+            performers.Add(new DerivedPerformer(
+                PlaneDispatch,
+                $"agent-action:{wire}",
+                "Hosting flow runner run (hosting)"));
+        }
+
         // 4d. In-process non-HTTP effects verified directly against live code.
         //     - effect:process.spawn -> ShellExecuteTool
         var shellToolCs = File.ReadAllText(
@@ -489,13 +651,13 @@ public class ActionPerformerCoverageSweepTests
                 "in-process ShellExecuteTool (ProcessStartInfo)"));
         }
 
-        //     - effect:deploy.{qa,uat,prod,rollback} -> DeploymentPipelineWorkflow
+        //     - effect:deploy.{dev,staging,prod,rollback} -> DeploymentPipelineWorkflow
         var deployWorkflowCs = File.ReadAllText(
             Path.Combine(root, "src", "Tamma.ElsaServer", "Workflows", "DeploymentPipelineWorkflow.cs"));
         var deployEffects = new[]
         {
-            ExternalEffect.DeployQa,
-            ExternalEffect.DeployUat,
+            ExternalEffect.DeployDev,
+            ExternalEffect.DeployStaging,
             ExternalEffect.DeployProd,
             ExternalEffect.DeployRollback,
         };
@@ -510,6 +672,99 @@ public class ActionPerformerCoverageSweepTests
                     PlaneDispatch,
                     new ActionKey(ActionNamespace.Effect, de.ToWire()).ToWire(),
                     $"in-process DeploymentPipelineWorkflow ({expectedToken})"));
+            }
+        }
+
+        //     - effect:observability.setup -> ProdLoggingSetupWorkflow's Seam E gate
+        if (prodLoggingCs.Contains("ExternalEffect.ObservabilitySetup.ToWire()", StringComparison.Ordinal))
+        {
+            performers.Add(new DerivedPerformer(
+                PlaneDispatch,
+                new ActionKey(ActionNamespace.Effect, ExternalEffect.ObservabilitySetup.ToWire()).ToWire(),
+                "in-process ProdLoggingSetupWorkflow (setup deploy gate)"));
+        }
+
+        //     - effect:hosting.change -> HostingWorkflow's start gate (CheckActionGateActivity)
+        var hostingWorkflowCs = File.ReadAllText(
+            Path.Combine(root, "src", "Tamma.ElsaServer", "Workflows", "HostingWorkflow.cs"));
+        if (hostingWorkflowCs.Contains("ExternalEffect.HostingChange", StringComparison.Ordinal)
+            && hostingWorkflowCs.Contains("new CheckActionGateActivity", StringComparison.Ordinal))
+        {
+            performers.Add(new DerivedPerformer(
+                PlaneDispatch,
+                new ActionKey(ActionNamespace.Effect, ExternalEffect.HostingChange.ToWire()).ToWire(),
+                "in-process HostingWorkflow start gate (CheckActionGateActivity)"));
+        }
+
+        //     - the runner agent's other Claude Code tools (effect:web.fetch, agent.delegate, …):
+        //       the runner's PreToolUse hook sends every tool call over the run's channel and
+        //       RunnerToolApprovalHandler decides it; the call itself runs in the runner.
+        var runnerCs = File.ReadAllText(
+            Path.Combine(root, "src", "Tamma.Api", "Services", "RunnerChannel", "RunnerToolApprovalHandler.cs"));
+        var runnerScript = File.ReadAllText(
+            Path.Combine(root, "runner", "github-actions", "scripts", "run-claude-code.sh"));
+        var turnedOffMatch = System.Text.RegularExpressions.Regex.Match(runnerScript, @"NO_ACTION_TOOLS='([^']*)'");
+        turnedOffMatch.Success.Should().BeTrue(
+            "run-claude-code.sh names the tools it turns off in NO_ACTION_TOOLS='…'; without it this sweep cannot tell which tools run");
+        var turnedOff = turnedOffMatch.Groups[1].Value;
+        if (runnerCs.Contains("gate.Evaluate(tool", StringComparison.Ordinal)
+            && runnerScript.Contains("PreToolUse: [{matcher: \"*\"", StringComparison.Ordinal))
+        {
+            foreach (var (name, key) in ToolNameAliases.All)
+            {
+                // A tool the runner turns off is not performed; the agent's question has its own
+                // handler (below).
+                if (key.Ns != ActionNamespace.Effect || name == "AskUserQuestion"
+                    || turnedOff.Contains($"\"{name}\"", StringComparison.Ordinal)) continue;
+                performers.Add(new DerivedPerformer(
+                    PlaneDispatch,
+                    key.ToWire(),
+                    $"runner agent's {name} (PreToolUse hook → RunnerToolApprovalHandler)"));
+            }
+        }
+
+        //     - the runner agent's question (effect:agent.ask.person): the hook sends AskUserQuestion
+        //       to the Orchestrator as agent.question and RunnerAgentQuestionHandler routes it.
+        var channelScript = File.ReadAllText(
+            Path.Combine(root, "runner", "github-actions", "scripts", "tamma-channel.sh"));
+        if (File.Exists(Path.Combine(root, "src", "Tamma.Api", "Services", "RunnerChannel", "RunnerAgentQuestionHandler.cs"))
+            && channelScript.Contains("request agent.question", StringComparison.Ordinal)
+            && !turnedOff.Contains("\"AskUserQuestion\"", StringComparison.Ordinal))
+        {
+            performers.Add(new DerivedPerformer(
+                PlaneDispatch,
+                new ActionKey(ActionNamespace.Effect, ExternalEffect.AgentAskPerson.ToWire()).ToWire(),
+                "runner agent's AskUserQuestion (hook → agent.question → RunnerAgentQuestionHandler)"));
+        }
+
+        //     - a file write to an agent's permissions or config (effect:fs.write.agent-permissions):
+        //       the tool-loop gate grades a file write by its path (FilePathScreen), for both the
+        //       server's tool loop and the runner agent's calls.
+        var gateCs = File.ReadAllText(
+            Path.Combine(root, "src", "Tamma.Api", "Services", "Agents", "CatalogDefaultToolLoopAutonomyGate.cs"));
+        if (gateCs.Contains("FilePathScreen.WritesAgentPermissions(argumentsJson)", StringComparison.Ordinal)
+            && gateCs.Contains("ExternalEffect.AgentPermissionsWrite", StringComparison.Ordinal))
+        {
+            performers.Add(new DerivedPerformer(
+                PlaneDispatch,
+                new ActionKey(ActionNamespace.Effect, ExternalEffect.AgentPermissionsWrite.ToWire()).ToWire(),
+                "a file write graded by its path (CatalogDefaultToolLoopAutonomyGate → FilePathScreen)"));
+        }
+
+        //     - the shell reader's gradings (effect:shell.run, shell.invalid, shell.oversize,
+        //       fs.read.outside): the runner agent's Bash is read by the pinned shell reader and
+        //       RunnerToolApprovalHandler grades the call as the reading's action (ShellReadingGate).
+        var readingGateCs = File.ReadAllText(
+            Path.Combine(root, "src", "Tamma.Api", "Services", "Actions", "ShellReader", "ShellReadingGate.cs"));
+        if (runnerCs.Contains("ShellReadingGate.Apply(", StringComparison.Ordinal))
+        {
+            foreach (var effect in new[] { ExternalEffect.ShellRun, ExternalEffect.ShellInvalid, ExternalEffect.ShellOversize, ExternalEffect.FsReadOutside })
+            {
+                if (!readingGateCs.Contains($"ExternalEffect.{effect}", StringComparison.Ordinal)) continue;
+                performers.Add(new DerivedPerformer(
+                    PlaneDispatch,
+                    new ActionKey(ActionNamespace.Effect, effect.ToWire()).ToWire(),
+                    "runner agent's Bash read by the shell reader (RunnerToolApprovalHandler → ShellReadingGate)"));
             }
         }
 
@@ -785,22 +1040,21 @@ public class ActionPerformerCoverageSweepTests
         }
 
         // Exact pin of the unowned list so product-owner retirement or assignment is
-        // always a visible, reviewed diff (19 rows — refactor graduated via
+        // always a visible, reviewed diff (16 rows — debug lost its only dispatcher, 15 → 16; plan-deployment graduated via HostingWorkflow; plan-debugging graduated via DebugWithoutDataWorkflow; review-acceptance graduated via
+        // FinalAcceptanceWorkflow.ReviewAcceptance; refactor graduated via
         // ApplyRefactoringActivity.cs:95; review-feasibility and review-testability
-        // graduated via TaskReviewWorkflow.DevReview / TesterReview).
+        // graduated via TaskReviewWorkflow.DevReview / TesterReview; 17 → 16:
+        // implement-infrastructure graduated via ProdLoggingSetupWorkflow).
         unowned.Should().Equal(
             "agent-action:configure-cicd",
+            "agent-action:debug",
             "agent-action:design-api-contract",
             "agent-action:design-data-model",
             "agent-action:design-integration",
-            "agent-action:implement-infrastructure",
-            "agent-action:plan-debugging",
-            "agent-action:plan-deployment",
             "agent-action:plan-fix",
             "agent-action:plan-implementation",
             "agent-action:plan-review-security",
             "agent-action:plan-scope",
-            "agent-action:review-acceptance",
             "agent-action:review-compliance",
             "agent-action:review-scope",
             "agent-action:self-review",

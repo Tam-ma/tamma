@@ -78,6 +78,48 @@ public class PromptStoreServiceSaaSModeTests
     }
 
     [Test]
+    public async Task PromptStoreService_SaaSMode_ResolveRoleAction_TenantOverrideWithoutSystemPrompt_KeepsTheRoleSystemPrompt()
+    {
+        // The shared input and output rules live in the role's system prompt, so an
+        // override of the task text alone must not leave the call without them.
+        var tenantId = AmbientTenant;
+        await _service.UpsertRoleActionForTenantAsync(
+            tenantId, actingUserId: Guid.NewGuid(),
+            Role, Action,
+            new UpsertPromptInput(Template: "TENANT-OVERRIDDEN", SystemPrompt: null));
+
+        var resolved = await _service.ResolveRoleActionForTenantAsync(tenantId, Role, Action);
+
+        resolved.Template.Should().Be("TENANT-OVERRIDDEN");
+        resolved.SystemPrompt.Should().Be(Tamma.Api.Auth.SystemPrompts.RoleSystemPrompts[Role]);
+    }
+
+    [Test]
+    public async Task PromptStoreService_SaaSMode_ResolveRoleAction_BuiltInCell_UsesTheTenantRoleSystemOverride()
+    {
+        // Prompt audit 2026-12: the tenant's role system prompt applies to built-in
+        // actions too, not only to the tenant's own action overrides.
+        var tenantId = AmbientTenant;
+        await _service.UpsertRoleSystemForTenantAsync(
+            tenantId, actingUserId: Guid.NewGuid(), Role,
+            new UpsertPromptInput(Template: "TENANT ROLE PROMPT"));
+
+        var resolved = await _service.ResolveRoleActionForTenantAsync(tenantId, Role, Action);
+
+        resolved.Source.Should().Be(PromptSource.SystemRoleAction);
+        resolved.Template.Should().Be(Tamma.Api.Auth.SystemPrompts.GetRoleAction(Role, Action)!.Template);
+        resolved.SystemPrompt.Should().Be("TENANT ROLE PROMPT");
+    }
+
+    [Test]
+    public async Task PromptStoreService_SaaSMode_ResolveRoleAction_BuiltInCell_WithoutRoleSystemOverride_KeepsTheShippedSystemPrompt()
+    {
+        var resolved = await _service.ResolveRoleActionForTenantAsync(AmbientTenant, Role, Action);
+
+        resolved.SystemPrompt.Should().Be(Tamma.Api.Auth.SystemPrompts.GetRoleAction(Role, Action)!.SystemPrompt);
+    }
+
+    [Test]
     public async Task PromptStoreService_SaaSMode_ResolveRoleAction_FallsBackToSystemRoleAction()
     {
         var tenantId = AmbientTenant;

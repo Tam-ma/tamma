@@ -5,6 +5,21 @@
 # scaffold commits into tenant repos), so the context must reach it; the
 # csproj fails the build loudly if it cannot.
 
+# Desktop's shell command reader, pinned in shell-reader.lock (nothing while unpinned).
+# The build fails when the asset's or the binary's SHA-256 differs from the lock.
+# Production is linux/amd64. A local arm64 build gets no reader unless the lock pins
+# linux-arm64: the API then finds none and every shell call goes to a person.
+FROM mcr.microsoft.com/dotnet/sdk:8.0 AS shellreader
+ARG TARGETARCH
+COPY shell-reader.lock scripts/fetch-shell-reader.sh /reader/
+RUN case "${TARGETARCH:-amd64}" in \
+      amd64) sh /reader/fetch-shell-reader.sh /reader/shell-reader.lock /out linux-x64 ;; \
+      arm64) if grep -q '^linux-arm64\.url=' /reader/shell-reader.lock; \
+             then sh /reader/fetch-shell-reader.sh /reader/shell-reader.lock /out linux-arm64; \
+             else mkdir -p /out && echo "shell-reader: no linux-arm64 reader pinned; shell calls go to a person"; fi ;; \
+      *) echo "shell-reader: no asset for ${TARGETARCH}" >&2; exit 1 ;; \
+    esac
+
 # Build stage
 FROM mcr.microsoft.com/dotnet/sdk:8.0 AS build
 WORKDIR /src
@@ -21,6 +36,8 @@ RUN dotnet restore "Tamma.Api/Tamma.Api.csproj"
 # Copy source code (+ the runner template: /src/Tamma.Api/../../runner = /runner)
 COPY src/ .
 COPY runner/ /runner/
+# Embedded by Tamma.Api (/src/Tamma.Api/../../shell-reader.lock): the API checks the reader's SHA-256 against it.
+COPY shell-reader.lock /shell-reader.lock
 
 # Build the project
 WORKDIR "/src/Tamma.Api"
@@ -42,6 +59,7 @@ RUN groupadd -r tamma && useradd -r -g tamma tamma
 
 # Copy published files
 COPY --from=publish /app/publish .
+COPY --from=shellreader /out/ /opt/tamma/shell-reader/
 
 # Create logs directory
 RUN mkdir -p /app/logs && chown -R tamma:tamma /app

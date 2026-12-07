@@ -5,6 +5,7 @@ using Tamma.Api.Auth;
 using Tamma.Api.Dtos.Admin;
 using Tamma.Api.Dtos.Audit;
 using Tamma.Api.Services;
+using Tamma.Api.Services.Accounts;
 using Tamma.Api.Services.Audit;
 using Tamma.Core.Audit;
 using Tamma.Api.Services.PromptStore;
@@ -236,6 +237,8 @@ public static class AdminEndpoints
         IUserRepository userRepo,
         IApiKeyRepository apiKeyRepo,
         ITenantMembershipRepository membershipRepo,
+        IRefreshTokenRepository refreshTokenRepo,
+        IAccountErasureService erasure,
         ClaimsPrincipal principal,
         [FromServices] ILoggerFactory loggerFactory)
     {
@@ -299,11 +302,13 @@ public static class AdminEndpoints
                 statusCode: StatusCodes.Status409Conflict);
         }
 
-        await userRepo.SoftDeleteAsync(id);
-        await apiKeyRepo.RevokeAllByOwnerAsync(id.ToString());
-        // Cascade: remove all tenant memberships. Safe because the
-        // sole-owner guard above ruled out orphaning any tenant.
-        await membershipRepo.RemoveAllForUserAsync(id);
+        // GDPR audit B3: erase, not just soft-delete — the email, name,
+        // GitHub id and password hash are removed; sessions, API keys and
+        // memberships end. The sole-owner guard above means no
+        // organization is deleted from here.
+        var erased = await erasure.EraseAsync(id, Guid.TryParse(callerSub, out var actor) ? actor : Guid.Empty, "admin", CancellationToken.None);
+        if (!erased.Erased)
+            return AccountEndpoints.SoleOwnerConflict(erased);
 
         // Story 28-R2 / PF-S1 — structured audit log for the platform-
         // admin-scoped mutation.
@@ -332,6 +337,9 @@ public static class AdminEndpoints
         if (string.IsNullOrEmpty(userId) || !Guid.TryParse(userId, out var inviterId))
             return Results.BadRequest(new { error = "Authenticated user identity required" });
 
+        if (!Tamma.Core.Identity.EmailNormalizer.TryNormalize(req.Email, out var inviteEmail))
+            return Results.BadRequest(new { error = "A valid email address is required" });
+
         var token = Guid.NewGuid().ToString("N");
         var tokenHash = Convert.ToHexString(System.Security.Cryptography.SHA256
             .HashData(System.Text.Encoding.UTF8.GetBytes(token))).ToLowerInvariant();
@@ -339,7 +347,7 @@ public static class AdminEndpoints
         var invite = await inviteRepo.CreateAsync(new UserInvite
         {
             TenantId = tenantContext.TenantId.Value,
-            Email = req.Email,
+            Email = inviteEmail,
             Role = req.Role,
             InviteTokenHash = tokenHash,
             InvitedBy = inviterId,

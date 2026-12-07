@@ -69,7 +69,8 @@ public class TrackerPriorityTests
         TrackerPriority.TryParsePriority("medium", out var normal).Should().BeTrue();
         normal.Should().Be(TriagePriority.Normal);
 
-        TrackerPriority.TryParsePriority("P0", out _).Should().BeFalse("the prompt's P0..P3 vocabulary is not adopted");
+        TrackerPriority.TryParsePriority("P0", out var p0).Should().BeTrue("triage writes p0..p3 labels");
+        p0.Should().Be(TriagePriority.Urgent);
 
         TrackerPriority.TryParseType("bug", out var bug).Should().BeTrue();
         bug.Should().Be(TriageIssueType.Bug);

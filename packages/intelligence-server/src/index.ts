@@ -6,7 +6,14 @@
  * compose them without hitting HTTP.
  */
 
-export { buildServer, registerKbRoutes, startServer } from './server.js';
+export {
+  buildServer,
+  registerKbRoutes,
+  registerServiceAuth,
+  requireServiceTokenFromEnv,
+  startServer,
+  MIN_SERVICE_TOKEN_LENGTH,
+} from './server.js';
 export { adaptVectorStore, adaptRagPipeline } from './adapters.js';
 export {
   buildIntelligenceBundleFromEnv,

@@ -60,7 +60,7 @@ public sealed class ManagedAgent : IManagedAgent
     private readonly IEventRepository _events;
     // Finding I-3 — the SAME input sanitizer the legacy CallLlmInlineActivity ran
     // (Tamma.Activities.Security.IContentSanitizer.SanitizeInput): injection
-    // detection + HTML strip + null/zero-width removal on the rendered system
+    // detection + null-byte removal (text otherwise byte-exact) on the rendered system
     // prompt + the user prompt BEFORE the provider call. Optional (null ⇒ skip,
     // matching the legacy `if (_sanitizer == null) return raw;`).
     private readonly Tamma.Activities.Security.IContentSanitizer? _sanitizer;
@@ -104,7 +104,8 @@ public sealed class ManagedAgent : IManagedAgent
         IAgentTrailEmitter? trail = null,
         Tamma.Api.Services.Streaming.ILlmRunStreamBus? runStreamBus = null,
         IOptions<RepairRingOptions>? repairOptions = null,
-        Tamma.Activities.LlmCall.Tools.IToolExecutorRegistry? toolRegistry = null)
+        Tamma.Activities.LlmCall.Tools.IToolExecutorRegistry? toolRegistry = null,
+        Tamma.Api.Services.Providers.IProviderSettingsStore? providerSettings = null)
     {
         _gate = gate ?? throw new ArgumentNullException(nameof(gate));
         _budget = budget ?? throw new ArgumentNullException(nameof(budget));
@@ -136,7 +137,12 @@ public sealed class ManagedAgent : IManagedAgent
         // in the API host so production always resolves real schemas. See
         // ToResolvedTools for why the absence of this was a live defect.
         _toolRegistry = toolRegistry;
+        // Optional (port of Desktop #540): tells whether the tenant named the model for
+        // the provider. Absent ⇒ only a model the call asked for counts as named.
+        _providerSettings = providerSettings;
     }
+
+    private readonly Tamma.Api.Services.Providers.IProviderSettingsStore? _providerSettings;
 
     /// <inheritdoc />
     public async Task<AgentRunResult> RunAsync(ManagedAgentRequest request, CancellationToken ct = default)
@@ -170,6 +176,12 @@ public sealed class ManagedAgent : IManagedAgent
             Role = request.Role,
             CorrelationId = request.CorrelationId,
             IssueId = request.IssueId,
+            ModelRequested = string.IsNullOrWhiteSpace(request.Model) ? null : request.Model,
+            Action = request.Action,
+            Phase = request.Phase,
+            StageId = request.StageId,
+            StepId = request.StepId,
+            Workflow = request.Workflow,
         };
 
         try
@@ -221,6 +233,30 @@ public sealed class ManagedAgent : IManagedAgent
             ctx.Model = ResolveModel(request, resolved, ctx.Provider);
             ctx.AgentId = resolved.AgentId;
             ctx.Version = resolved.AgentVersion ?? 0;
+
+            // ── 1a. (port of Desktop #540) a model nobody named runs only when it is not
+            //     weak and the prompt fits it. Both refusals are non-transient, so the
+            //     workflow's chain moves on to its next provider, never to a weak model. ──
+            if (!IsNamedModel(request, resolved, ctx.Provider, ctx.Model))
+            {
+                // A provider with no model of its own (a local runner with no default) borrowed
+                // the role's model, which is another provider's: check it as having none.
+                var ownModel = IsBorrowedModel(request, resolved, ctx.Provider) ? null : ctx.Model;
+                if (Tamma.Core.Providers.ModelStanding.IsWeak(ctx.Provider, ownModel))
+                    return await FailAsync(ctx, sw, Tamma.Core.Providers.ModelStanding.WeakerModelOnly,
+                        Tamma.Core.Providers.ModelStanding.WeakMessage(ctx.Provider, ctx.Model ?? ""),
+                        httpStatus: Tamma.Core.Providers.ModelStanding.RefusalHttpStatus, ct).ConfigureAwait(false);
+
+                var needed = Tamma.Core.Providers.ModelStanding.Needed(
+                    Tamma.Activities.LlmCall.Tools.TokenEstimator.EstimateTokens(resolved.SystemPrompt)
+                    + Tamma.Activities.LlmCall.Tools.TokenEstimator.EstimateTokens(request.Prompt),
+                    request.Params.MaxTokens);
+                var window = Tamma.Core.Providers.ModelStanding.WindowOf(ctx.Provider, ctx.Model);
+                if (needed > window)
+                    return await FailAsync(ctx, sw, Tamma.Core.Providers.ModelStanding.ContextTooSmall,
+                        Tamma.Core.Providers.ModelStanding.ContextMessage(ctx.Provider, ctx.Model ?? "", needed, window),
+                        httpStatus: Tamma.Core.Providers.ModelStanding.RefusalHttpStatus, ct).ConfigureAwait(false);
+            }
 
             // ── 2. gate (32-4) — on the resolved provider name (fail-closed) ──
             ProviderGateDecision gate;
@@ -298,10 +334,9 @@ public sealed class ManagedAgent : IManagedAgent
 
             // ── 5b. (Finding I-3) sanitize the input prompts SERVER-SIDE before the
             //     provider call — the same defence-in-depth the legacy activity ran
-            //     (SanitizePrompts → injection detection + HTML strip + null/
-            //     zero-width removal). The runner sanitizes tool OUTPUTS; the INPUT
-            //     system+user prompts are sanitized HERE so a poisoned rendered
-            //     prompt never reaches the provider. ──
+            //     (injection detection + null-byte removal; code, diffs and logs
+            //     in the prompt stay byte-exact). The runner sanitizes tool OUTPUTS;
+            //     the INPUT system+user prompts are sanitized HERE. ──
             var systemPrompt = SanitizeInputPrompt(resolved.SystemPrompt, "SystemPrompt", ctx);
             var userPrompt = SanitizeInputPrompt(request.Prompt, "UserPrompt", ctx);
 
@@ -348,9 +383,11 @@ public sealed class ManagedAgent : IManagedAgent
                     trailContext: ToTrailContext(ctx, iteration: 0),
                     ct).ConfigureAwait(false);
             }
-            catch (OperationCanceledException) { throw; }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
             catch (Exception ex)
             {
+                // A timeout inside the runner (HttpClient's own) is a failed call, not a
+                // cancelled request: only the caller's cancellation is rethrown.
                 // An unexpected runner throw is still a typed run record (not lost).
                 // CREDENTIAL SAFETY (load-bearing): the request-scoped key is on the
                 // providerConfig handed to the runner, so a misbehaving runner COULD
@@ -364,7 +401,8 @@ public sealed class ManagedAgent : IManagedAgent
                     ctx.Provider, ctx.Role, ctx.CorrelationId, ctx.TenantId);
                 return await FailTerminalAsync(ctx, sw, AgentRunFailureCodes.ProviderError,
                     "provider call failed", httpStatus: 0,
-                    inTok: 0, outTok: 0, toolLoopTokens: 0, turns: 0, exhausted: false, ct)
+                    inTok: 0, outTok: 0, toolLoopTokens: 0, turns: 0, exhausted: false, ct,
+                    changedTools: (ex as ToolLoopFailedAfterChangeException)?.ChangedTools)
                     .ConfigureAwait(false);
             }
 
@@ -375,10 +413,26 @@ public sealed class ManagedAgent : IManagedAgent
             // ── provider error (preserve httpStatusCode) ──
             if (!loop.Response.Success)
             {
+                // Port of tamma-desktop #540: a used-up limit (credits, plan, a daily window)
+                // is not retried on the same provider; the engine moves to the next one.
+                // On a 400 or 403 only the strong rule counts (credits, a plan window): there,
+                // "quota" or "limit reached" can name a schema field or a context limit.
+                if (loop.Response.HttpStatusCode is 429 or 400 or 402 or 403
+                    && Tamma.Core.Text.ProviderLimit.Classify(
+                        loop.Response.ErrorMessage, strongOnly: loop.Response.HttpStatusCode is 400 or 403)
+                        == Tamma.Core.Text.ProviderLimitKind.UsedUp)
+                {
+                    return await FailTerminalAsync(ctx, sw, AgentRunFailureCodes.QuotaExhausted,
+                        loop.Response.ErrorMessage ?? "provider limit used up",
+                        httpStatus: AgentRunFailureCodes.QuotaExhaustedHttpStatus,
+                        inTok, outTok, toolLoopTokens, loop.Turns, loop.Exhausted, ct, changedTools: loop.ChangedTools)
+                        .ConfigureAwait(false);
+                }
+
                 return await FailTerminalAsync(ctx, sw, AgentRunFailureCodes.ProviderError,
                     loop.Response.ErrorMessage ?? "provider call failed",
                     httpStatus: loop.Response.HttpStatusCode,
-                    inTok, outTok, toolLoopTokens, loop.Turns, loop.Exhausted, ct)
+                    inTok, outTok, toolLoopTokens, loop.Turns, loop.Exhausted, ct, changedTools: loop.ChangedTools)
                     .ConfigureAwait(false);
             }
 
@@ -388,7 +442,27 @@ public sealed class ManagedAgent : IManagedAgent
                 return await FailTerminalAsync(ctx, sw, AgentRunFailureCodes.LoopExhausted,
                     "tool loop exhausted maxSteps with no usable response",
                     httpStatus: loop.Response.HttpStatusCode,
-                    inTok, outTok, toolLoopTokens, loop.Turns, loop.Exhausted, ct)
+                    inTok, outTok, toolLoopTokens, loop.Turns, loop.Exhausted, ct, changedTools: loop.ChangedTools)
+                    .ConfigureAwait(false);
+            }
+
+            // ── empty reply (port of tamma-desktop #540) ──
+            // A provider that finished with nothing to read, and made no tool call, did
+            // no work. Passing it as a success lets the stage advance on nothing. It fails
+            // with a non-transient status so the engine moves to the next provider. A
+            // loop continues past turn 1 only after the model called tools (run, or
+            // refused by the gate), so Turns > 1 means it acted through tools; that run
+            // completes even if it ends silently. A repair turn's empty reply is left to
+            // the content-validation path below (its events and its failure code).
+            if (loop.Turns <= 1
+                && loop.RepairTurns == 0
+                && (loop.Response.ToolCalls is null || loop.Response.ToolCalls.Count == 0)
+                && Tamma.Core.Text.EmptyReply.IsEmpty(loop.Response.ResponseText))
+            {
+                return await FailTerminalAsync(ctx, sw, AgentRunFailureCodes.EmptyReply,
+                    "provider completed with an empty reply",
+                    httpStatus: AgentRunFailureCodes.EmptyReplyHttpStatus,
+                    inTok, outTok, toolLoopTokens, loop.Turns, loop.Exhausted, ct, changedTools: loop.ChangedTools)
                     .ConfigureAwait(false);
             }
 
@@ -415,7 +489,7 @@ public sealed class ManagedAgent : IManagedAgent
                 return await FailTerminalAsync(ctx, sw, AgentRunFailureCodes.ContentValidationFailed,
                     "produced document failed deterministic validation after the repair ring was exhausted",
                     httpStatus: 422,
-                    inTok, outTok, toolLoopTokens, loop.Turns, loop.Exhausted, ct,
+                    inTok, outTok, toolLoopTokens, loop.Turns, loop.Exhausted, ct, changedTools: loop.ChangedTools,
                     contentValid: false, repairTurns: loop.RepairTurns,
                     repairHistory: loop.RepairHistory, contentViolations: finalViolations)
                     .ConfigureAwait(false);
@@ -431,6 +505,8 @@ public sealed class ManagedAgent : IManagedAgent
                 Version = ctx.Version,
                 Provider = ctx.Provider,
                 Model = ctx.Model,
+                ModelRequested = ctx.ModelRequested,
+                ModelReported = loop.Response.Model,
                 Role = request.Role,
                 InputTokens = inTok,
                 OutputTokens = outTok,
@@ -503,8 +579,10 @@ public sealed class ManagedAgent : IManagedAgent
         int inTok, int outTok, int toolLoopTokens, int turns, bool exhausted, CancellationToken ct,
         bool? contentValid = null, int repairTurns = 0,
         IReadOnlyList<RepairTurnRecord>? repairHistory = null,
-        IReadOnlyList<DocumentViolation>? contentViolations = null)
+        IReadOnlyList<DocumentViolation>? contentViolations = null,
+        IReadOnlyList<string>? changedTools = null)
     {
+        var held = changedTools is { Count: > 0 };
         _logger.LogWarning(
             "Managed run failed: failureCode={FailureCode}, httpStatus={HttpStatus}, "
             + "provider={Provider}, role={Role}, correlationId={CorrelationId}, tenantId={TenantId}",
@@ -516,6 +594,7 @@ public sealed class ManagedAgent : IManagedAgent
             Version = ctx.Version,
             Provider = ctx.Provider ?? string.Empty,
             Model = ctx.Model ?? string.Empty,
+            ModelRequested = ctx.ModelRequested,
             Role = ctx.Role,
             InputTokens = inTok,
             OutputTokens = outTok,
@@ -536,7 +615,22 @@ public sealed class ManagedAgent : IManagedAgent
             RepairTurns = repairTurns,
             RepairHistory = repairHistory,
             ContentViolations = contentViolations,
+            NoFailover = held,
+            ChangedTools = held ? changedTools!.ToArray() : Array.Empty<string>(),
         };
+
+        // Port of tamma-desktop #598: a failure after a tool that may change something is
+        // not run again anywhere; the event says why.
+        if (held)
+        {
+            await EmitAsync(AgentRunEventTypes.FailoverHeld, ctx, failureCode, ct, JsonSerializer.Serialize(new
+            {
+                failureCode,
+                changedTools = result.ChangedTools,
+                reason = "A tool that may change something ran before the call failed, so the call "
+                    + "is not run again on this or another provider; the result needs checking.",
+            })).ConfigureAwait(false);
+        }
 
         await EmitAsync(AgentRunEventTypes.Failed, ctx, failureCode, ct).ConfigureAwait(false);
 
@@ -638,34 +732,33 @@ public sealed class ManagedAgent : IManagedAgent
     // events / usage (best-effort — never converts a returned run into a loss)
     // -----------------------------------------------------------------------
 
-    private async Task EmitAsync(string type, RunContext ctx, string? failureCode, CancellationToken ct)
+    private async Task EmitAsync(string type, RunContext ctx, string? failureCode, CancellationToken ct, string? dataJson = null)
     {
         try
         {
-            object tagsObj = failureCode is null
-                ? new
-                {
-                    agentId = ctx.AgentId?.ToString(),
-                    version = ctx.Version,
-                    provider = ctx.Provider,
-                    model = ctx.Model,
-                    role = ctx.Role,
-                    correlationId = ctx.CorrelationId,
-                    credentialSource = ctx.CredentialSource,
-                    tenantId = ctx.TenantId?.ToString(),
-                }
-                : new
-                {
-                    agentId = ctx.AgentId?.ToString(),
-                    version = ctx.Version,
-                    provider = ctx.Provider,
-                    model = ctx.Model,
-                    role = ctx.Role,
-                    correlationId = ctx.CorrelationId,
-                    credentialSource = ctx.CredentialSource,
-                    tenantId = ctx.TenantId?.ToString(),
-                    failureCode,
-                };
+            var tagsObj = new Dictionary<string, object?>
+            {
+                ["agentId"] = ctx.AgentId?.ToString(),
+                ["version"] = ctx.Version,
+                ["provider"] = ctx.Provider,
+                ["model"] = ctx.Model,
+                ["role"] = ctx.Role,
+                ["correlationId"] = ctx.CorrelationId,
+                ["credentialSource"] = ctx.CredentialSource,
+                ["tenantId"] = ctx.TenantId?.ToString(),
+                // Run timing (Desktop #552): the step and role of every turn.
+                ["action"] = ctx.Action,
+                ["phase"] = ctx.Phase,
+                ["stageId"] = ctx.StageId,
+                ["stepId"] = ctx.StepId,
+                ["workflow"] = ctx.Workflow,
+            };
+            if (failureCode is not null) tagsObj["failureCode"] = failureCode;
+
+            // A finished turn records how long it took (the start event has no duration).
+            var data = dataJson ?? (type == AgentRunEventTypes.Started
+                ? "{}"
+                : JsonSerializer.Serialize(new { durationMs = ctx.Clock.ElapsedMilliseconds }));
 
             await _events.AppendAsync(new DomainEvent
             {
@@ -678,7 +771,7 @@ public sealed class ManagedAgent : IManagedAgent
                     workflowVersion = "1.0.0",
                     eventSource = "system",
                 }),
-                Data = "{}",
+                Data = data,
                 CreatedAt = DateTime.UtcNow,
             }).ConfigureAwait(false);
         }
@@ -770,6 +863,9 @@ public sealed class ManagedAgent : IManagedAgent
                 role = ctx.Role,
                 action = request.Action,
                 repairTurn,
+                stageId = ctx.StageId,
+                stepId = ctx.StepId,
+                workflow = ctx.Workflow,
                 correlationId = ctx.CorrelationId,
                 tenantId = ctx.TenantId?.ToString(),
             };
@@ -875,7 +971,8 @@ public sealed class ManagedAgent : IManagedAgent
     /// <summary>
     /// Finding I-3 — sanitize one INPUT prompt before the provider call (the same
     /// <c>SanitizeInput</c> the legacy <c>CallLlmInlineActivity.SanitizePrompts</c>
-    /// ran: injection detection + HTML strip + null/zero-width removal). When the
+    /// ran: injection detection + null-byte removal; the text is otherwise kept
+    /// byte-exact because prompts carry code, diffs and logs). When the
     /// sanitizer is absent (null) the raw text passes through, matching the
     /// legacy `if (_sanitizer == null) return raw;`. Detected injection patterns
     /// are logged at WARN with a COUNT only (never the prompt body — it may carry
@@ -938,6 +1035,39 @@ public sealed class ManagedAgent : IManagedAgent
         // descriptor defaults for this tenant's runs.
         var providerDefault = _runner.GetDefaultModel(chosenProvider, request.TenantId);
         return string.IsNullOrWhiteSpace(providerDefault) ? resolved.Model : providerDefault;
+    }
+
+    /// <summary>True when <see cref="ResolveModel"/> fell back to the role's model because the
+    /// chosen provider has no model of its own.</summary>
+    private bool IsBorrowedModel(ManagedAgentRequest request, ResolvedAgentConfig resolved, string chosenProvider)
+        => string.IsNullOrWhiteSpace(request.Model)
+           && !string.Equals(chosenProvider, resolved.Provider, StringComparison.OrdinalIgnoreCase)
+           && string.IsNullOrWhiteSpace(_runner.GetDefaultModel(chosenProvider, request.TenantId));
+
+    /// <summary>
+    /// Port of Desktop #540: the person's choice stands. A model the call asked for, the one
+    /// the tenant set for this provider, or the one the tenant's own agent config names (when
+    /// this call runs on that agent's provider), is never refused for being weak or too small.
+    /// </summary>
+    private bool IsNamedModel(ManagedAgentRequest request, ResolvedAgentConfig resolved, string provider, string? model)
+    {
+        if (!string.IsNullOrWhiteSpace(request.Model)) return true;
+        if (string.IsNullOrWhiteSpace(model)) return false;
+        if (resolved.Source.StartsWith("tenant-", StringComparison.OrdinalIgnoreCase)
+            && string.Equals(provider, resolved.Provider, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(model, resolved.Model, StringComparison.OrdinalIgnoreCase))
+            return true;
+        if (_providerSettings is null) return false;
+        try
+        {
+            return string.Equals(_providerSettings.TryGetModel(provider, request.TenantId), model,
+                StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Provider settings unreadable for {Provider}; the model counts as not named", provider);
+            return false;
+        }
     }
 
     /// <summary>
@@ -1030,6 +1160,14 @@ public sealed class ManagedAgent : IManagedAgent
         public required string Role { get; init; }
         public required string CorrelationId { get; init; }
         public string? IssueId { get; init; }
+        public string? ModelRequested { get; init; }
+        // Run timing (Desktop #552): where in the run this turn is, and how long it took.
+        public string? Action { get; init; }
+        public string? Phase { get; init; }
+        public string? StageId { get; init; }
+        public string? StepId { get; init; }
+        public string? Workflow { get; init; }
+        public Stopwatch Clock { get; } = Stopwatch.StartNew();
         public string? Provider { get; set; }
         public string? Model { get; set; }
         public Guid? AgentId { get; set; }

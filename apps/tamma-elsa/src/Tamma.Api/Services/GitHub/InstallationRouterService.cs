@@ -446,6 +446,7 @@ public sealed class InstallationRouterService : IInstallationRouterService
         // resume fails closed instead of treating the run as already identified.
         var workflowPath = TryGetString(runEl, "path") ?? string.Empty;
         var runEvent = TryGetString(runEl, "event") ?? string.Empty;
+        var displayTitle = TryGetString(runEl, "display_title");
         var createdAt = TryGetDateTime(runEl, "created_at") ?? DateTime.UtcNow;
         var updatedAt = TryGetDateTime(runEl, "updated_at") ?? DateTime.UtcNow;
 
@@ -506,7 +507,8 @@ public sealed class InstallationRouterService : IInstallationRouterService
                     UpdatedAt: updatedAt,
                     ArtifactsUrl: artifactsUrl,
                     WorkflowPath: workflowPath,
-                    Event: runEvent)).ConfigureAwait(false);
+                    Event: runEvent,
+                    Title: displayTitle)).ConfigureAwait(false);
             _logger.LogInformation(
                 "workflow_run.completed durable agent-run resume: repo={Repo} run={RunId} outcome={Outcome}",
                 LogSanitizer.Clean(repoFullName), runId, outcome);

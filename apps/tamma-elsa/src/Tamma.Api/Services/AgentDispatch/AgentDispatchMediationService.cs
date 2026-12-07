@@ -32,6 +32,7 @@ namespace Tamma.Api.Services.AgentDispatch;
 /// </summary>
 public sealed class AgentDispatchMediationService : IAgentDispatchMediationService
 {
+    private readonly Tamma.Api.Services.RunnerChannel.RunnerChannelOptions? _runnerChannel;
     private readonly IGitRepoAuthorizer _authorizer;
     private readonly IPlatformResolver _platformResolver;
     private readonly IInstallationRepository _installations;
@@ -39,6 +40,7 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
     private readonly IEventRepository _events;
     private readonly ILogger<AgentDispatchMediationService> _logger;
     private readonly IAgentRunWaitRecorder? _waitRecorder;
+    private readonly IAgentRunPromptRenderer? _promptRenderer;
 
     // Retry budget for rate-limited dispatch — aggregate wait ≤ 7s (1s, 2s, 4s),
     // ported verbatim from the former engine-side AgentDispatchService so the
@@ -67,8 +69,14 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
         IActionsResultAggregator aggregator,
         IEventRepository events,
         ILogger<AgentDispatchMediationService> logger,
-        IAgentRunWaitRecorder? waitRecorder = null)
+        IAgentRunWaitRecorder? waitRecorder = null,
+        IAgentRunPromptRenderer? promptRenderer = null,
+        Tamma.Api.Services.RunnerChannel.RunnerChannelOptions? runnerChannel = null)
     {
+        // Optional: without it (or with no public URL) runs are dispatched with no channel.
+        _runnerChannel = runnerChannel;
+        // Optional: without it, a dispatch that names a role and action fails closed.
+        _promptRenderer = promptRenderer;
         // Story 40-3 — optional so non-suspending deployments/tests compose unchanged;
         // when present, a successful dispatch writes the durable agent_run_waits row.
         _waitRecorder = waitRecorder;
@@ -170,6 +178,39 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
                 AgentDispatchFailureCodes.PlatformError, $"Invalid repository format '{repo}' (expected 'owner/repo')", null, ct)
                 .ConfigureAwait(false);
 
+        var hasRole = AgentRunRolePrompt.IsRequested(body.Role, body.Action);
+        if (hasRole && (RequiredRunnerVersion(body.Inputs) is not null || IsResolveConflictsTask(body.Inputs)))
+            return await DispatchFailAsync(tenantId, repo, body.CorrelationId, dispatchedAt,
+                AgentDispatchFailureCodes.DispatchRejected,
+                "Review, security scan and conflict resolution runs use their own runner instructions.", null, ct).ConfigureAwait(false);
+
+        if (body.Inputs?.TryGetValue("plan_json", out var suppliedPlan) == true
+            && AgentRunRolePrompt.HasRoleMetadata(suppliedPlan))
+            return await DispatchFailAsync(tenantId, repo, body.CorrelationId, dispatchedAt,
+                AgentDispatchFailureCodes.DispatchRejected,
+                "Role prompt fields in plan_json are reserved for the dispatch API.", null, ct).ConfigureAwait(false);
+
+        // Final acceptance's exact strings: each gets its last verdict on this issue, which the
+        // runner keeps while the files holding the string are unchanged (no mutation runs again).
+        if (IsReviewTask(body.Inputs) && body.Inputs is { } exactInputs && exactInputs.TryGetValue("plan_json", out var exactPlan)
+            && Tamma.Core.Acceptance.ExactStrings.HasExactStrings(exactPlan))
+            body = body with
+            {
+                Inputs = new Dictionary<string, string>(exactInputs, StringComparer.Ordinal)
+                {
+                    ["plan_json"] = await WithLastExactVerdictsAsync(tenantId, repo, exactInputs, exactPlan, ct).ConfigureAwait(false),
+                },
+            };
+
+        if (hasRole)
+        {
+            var (withPrompt, promptError) = await AddRolePromptAsync(tenantId, body, ct).ConfigureAwait(false);
+            if (withPrompt is null)
+                return await DispatchFailAsync(tenantId, repo, body.CorrelationId, dispatchedAt,
+                    AgentDispatchFailureCodes.DispatchRejected, promptError!, null, ct).ConfigureAwait(false);
+            body = withPrompt;
+        }
+
         var driver = await ResolveDriverAsync(tenantId, repo, ct).ConfigureAwait(false);
         if (driver?.Actions is null)
             return await DispatchFailAsync(tenantId, repo, body.CorrelationId, dispatchedAt,
@@ -178,6 +219,43 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
                 .ConfigureAwait(false);
 
         var workflowFile = string.IsNullOrWhiteSpace(body.WorkflowFileName) ? DefaultWorkflowFile : body.WorkflowFileName;
+
+        if (hasRole && driver.Kind == PlatformKind.GitLab)
+            return await DispatchFailAsync(tenantId, repo, body.CorrelationId, dispatchedAt,
+                AgentDispatchFailureCodes.CapabilityUnsupported,
+                "This platform's runner does not support role prompts.", null, ct).ConfigureAwait(false);
+
+        // A review or a security scan judges a branch, so that branch must not supply the
+        // workflow that does the judging. The run is dispatched on another ref (the PR's
+        // base branch) and gets the branch only as the `branch_name` input. The runner
+        // version below is then read from that trusted ref too. Fail closed otherwise.
+        // One exception: a review of the repository's default branch itself (final acceptance
+        // on a split parent, whose children are already merged). There the judged code IS the
+        // trusted ref. Only allowed when the platform confirms the ref is the default branch.
+        var inspectsDefaultBranch = false;
+        if (RequiredRunnerVersion(body.Inputs) is not null && IsDispatchedOnTheBranchItJudges(body))
+            inspectsDefaultBranch = IsReviewTask(body.Inputs)
+                && await IsDefaultBranchAsync(driver.Client, owner, name, body.Ref, ct).ConfigureAwait(false);
+        if (RequiredRunnerVersion(body.Inputs) is not null && IsDispatchedOnTheBranchItJudges(body) && !inspectsDefaultBranch)
+            return await DispatchFailAsync(tenantId, repo, body.CorrelationId, dispatchedAt,
+                AgentDispatchFailureCodes.DispatchRejected,
+                $"A {ReadOnlyTaskName(body.Inputs)} must run the base branch's copy of the Tamma runner, not the copy on " +
+                $"'{body.Ref}', the branch it judges. It was not dispatched.",
+                null, ct).ConfigureAwait(false);
+
+        // db flow: the database tasks and the migration review need the GitHub runner (its
+        // read-only job and the TAMMA_DB_CREDENTIAL hand-off). Fail closed elsewhere.
+        if (IsDbFlowTask(body.Inputs) && driver.Kind != PlatformKind.GitHub)
+            return await DispatchFailAsync(tenantId, repo, body.CorrelationId, dispatchedAt,
+                AgentDispatchFailureCodes.CapabilityUnsupported,
+                "Database tasks need the GitHub runner; this platform's runner has no database mode.",
+                null, ct).ConfigureAwait(false);
+
+        if (IsResolveConflictsTask(body.Inputs) && (driver.Kind != PlatformKind.GitHub || IsDispatchedOnTheBranchItJudges(body)))
+            return await DispatchFailAsync(tenantId, repo, body.CorrelationId, dispatchedAt,
+                AgentDispatchFailureCodes.DispatchRejected,
+                "Conflict resolution requires the GitHub runner on the pull request's base branch.",
+                null, ct).ConfigureAwait(false);
 
         // AC-8 — workflow-file pre-check, expressed through the abstraction:
         // for platforms that dispatch BY FILE (everything but GitLab's
@@ -200,43 +278,110 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
                     404, ct)
                     .ConfigureAwait(false);
 
-            // A runner older than ReviewRunnerVersion has no review mode: it treats every
-            // task as "implement the plan slice" with write access and pushes. A review
-            // dispatch to it must never run, so an old, unmarked or unreadable runner
-            // refuses here (fail closed — an unverifiable runner is not a review runner).
-            if (IsReviewTask(body.Inputs))
+            if (hasRole && (probe is not PlatformResult<byte[]>.Ok verified
+                || !RunnerSupports(Tamma.Api.Services.Runner.RunnerVersionMarker.Parse(verified.Value), RolePromptRunnerVersion)))
+                return await DispatchFailAsync(tenantId, repo, body.CorrelationId, dispatchedAt,
+                    AgentDispatchFailureCodes.RunnerOutdated,
+                    $"The dispatch ref '{body.Ref}' needs Tamma runner {RolePromptRunnerVersion} or later to use a role prompt. " +
+                    $"Upgrade to runner {ShippedRunnerVersion}: POST /api/v1/repos/{owner}/{name}/runner/install with upgrade=true, or install-runner.sh --upgrade.",
+                    null, ct).ConfigureAwait(false);
+
+            // A runner older than the version that added a read-only task treats that task
+            // as "implement the plan slice" with write access and pushes. A review or a
+            // security scan dispatched to it must never run, so an old, unmarked or
+            // unreadable runner refuses here (fail closed — an unverifiable runner is not
+            // a review runner).
+            if (RequiredRunnerVersion(body.Inputs) is { } readOnlyFloor)
+            {
+                // Only 1.7.0+ reviews a branch with no diff against its base (default-branch inspection).
+                var required = inspectsDefaultBranch ? DefaultBranchReviewRunnerVersion : readOnlyFloor;
+                var what = ReadOnlyTaskName(body.Inputs);
+                var installed = probe is PlatformResult<byte[]>.Ok read
+                    ? Tamma.Api.Services.Runner.RunnerVersionMarker.Parse(read.Value)
+                    : null;
+                if (!RunnerSupports(installed, required))
+                    return await DispatchFailAsync(tenantId, repo, body.CorrelationId, dispatchedAt,
+                        AgentDispatchFailureCodes.RunnerOutdated,
+                        probe is PlatformResult<byte[]>.Ok
+                            ? $"The Tamma runner in {owner}/{name} is version '{installed?.Trim() ?? "unmarked"}'; a {what} needs " +
+                              $"{required} or later. Older runners implement instead, so the {what} was not dispatched. " +
+                              $"Upgrade to runner {ShippedRunnerVersion}: POST /api/v1/repos/{owner}/{name}/runner/install with upgrade=true, or install-runner.sh --upgrade."
+                            : $"Could not read '{workflowFile}' on '{body.Ref}' to confirm the runner supports a {what} " +
+                              $"({required} or later), so the {what} was not dispatched.",
+                        null, ct)
+                        .ConfigureAwait(false);
+            }
+
+            // db flow: a runner older than 1.9.0 treats a db-* or review-migration task as
+            // "implement the plan" with write access and no database credential. Fail closed.
+            if (IsDbFlowTask(body.Inputs))
             {
                 var installed = probe is PlatformResult<byte[]>.Ok read
                     ? Tamma.Api.Services.Runner.RunnerVersionMarker.Parse(read.Value)
                     : null;
-                if (!SupportsReview(installed))
+                if (!RunnerSupports(installed, DbFlowRunnerVersion))
                     return await DispatchFailAsync(tenantId, repo, body.CorrelationId, dispatchedAt,
                         AgentDispatchFailureCodes.RunnerOutdated,
-                        probe is PlatformResult<byte[]>.Ok
-                            ? $"The Tamma runner in {owner}/{name} is version '{installed?.Trim() ?? "unmarked"}'; a review needs " +
-                              $"{ReviewRunnerVersion} or later. Older runners implement instead of reviewing, so the review was not dispatched. " +
-                              $"Upgrade it: POST /api/v1/repos/{owner}/{name}/runner/install, or install-runner.sh --upgrade."
-                            : $"Could not read '{workflowFile}' on '{body.Ref}' to confirm the runner supports review " +
-                              $"({ReviewRunnerVersion} or later), so the review was not dispatched.",
+                        $"The Tamma runner on '{body.Ref}' in {owner}/{name} is version '{installed?.Trim() ?? "unmarked or unreadable"}'; " +
+                        $"database tasks need {DbFlowRunnerVersion} or later, so it was not dispatched. " +
+                        $"Upgrade to runner {ShippedRunnerVersion}: POST /api/v1/repos/{owner}/{name}/runner/install with upgrade=true, or install-runner.sh --upgrade.",
+                        null, ct)
+                        .ConfigureAwait(false);
+            }
+
+            // branch-sync: a runner older than 1.4.0 does not start the merge or check the
+            // agent's unsure files, so it would push a half-done resolution. Fail closed.
+            if (IsResolveConflictsTask(body.Inputs))
+            {
+                var installed = probe is PlatformResult<byte[]>.Ok read
+                    ? Tamma.Api.Services.Runner.RunnerVersionMarker.Parse(read.Value)
+                    : null;
+                if (!RunnerSupports(installed, ResolveConflictsRunnerVersion))
+                    return await DispatchFailAsync(tenantId, repo, body.CorrelationId, dispatchedAt,
+                        AgentDispatchFailureCodes.RunnerOutdated,
+                        $"The Tamma runner on '{body.Ref}' in {owner}/{name} is version '{installed?.Trim() ?? "unmarked or unreadable"}'; " +
+                        $"resolving conflicts needs {ResolveConflictsRunnerVersion} or later, so it was not dispatched. " +
+                        $"Upgrade to runner {ShippedRunnerVersion}: POST /api/v1/repos/{owner}/{name}/runner/install with upgrade=true, or install-runner.sh --upgrade.",
+                        null, ct)
+                        .ConfigureAwait(false);
+            }
+
+            // debug flows: a runner older than 1.8.0 treats task=investigate as "implement the
+            // plan slice" with a stored git token and pushes. The task is read-only, so an old,
+            // unmarked or unreadable runner refuses here. Fail closed.
+            if (IsInvestigateTask(body.Inputs))
+            {
+                var installed = probe is PlatformResult<byte[]>.Ok read
+                    ? Tamma.Api.Services.Runner.RunnerVersionMarker.Parse(read.Value)
+                    : null;
+                if (!RunnerSupports(installed, InvestigateRunnerVersion))
+                    return await DispatchFailAsync(tenantId, repo, body.CorrelationId, dispatchedAt,
+                        AgentDispatchFailureCodes.RunnerOutdated,
+                        $"The Tamma runner on '{body.Ref}' in {owner}/{name} is version '{installed?.Trim() ?? "unmarked or unreadable"}'; " +
+                        $"a read-only investigation needs {InvestigateRunnerVersion} or later, so it was not dispatched. " +
+                        $"Upgrade to runner {ShippedRunnerVersion}: POST /api/v1/repos/{owner}/{name}/runner/install with upgrade=true, or install-runner.sh --upgrade.",
                         null, ct)
                         .ConfigureAwait(false);
             }
         }
-        else if (IsReviewTask(body.Inputs))
+        else if (RequiredRunnerVersion(body.Inputs) is not null || IsInvestigateTask(body.Inputs))
         {
+            // Not RUNNER_OUTDATED: there is no runner to upgrade on this platform, and the
+            // engine tells people to upgrade when it sees that code.
             return await DispatchFailAsync(tenantId, repo, body.CorrelationId, dispatchedAt,
-                AgentDispatchFailureCodes.RunnerOutdated,
-                "This platform's runner has no read-only review mode, so the review was not dispatched.",
+                AgentDispatchFailureCodes.CapabilityUnsupported,
+                $"This platform's runner has no read-only {ReadOnlyTaskName(body.Inputs)} mode, so the {ReadOnlyTaskName(body.Inputs)} was not dispatched.",
                 null, ct).ConfigureAwait(false);
         }
 
+        var dispatchInputs = WithRunnerChannel(body.Inputs, tenantId, _runnerChannel);
         for (var attempt = 0; attempt <= MaxRetries; attempt++)
         {
             ct.ThrowIfCancellationRequested();
 
             var api = await driver.Actions.DispatchWorkflowAsync(
                 owner, name,
-                new PModels.WorkflowDispatchRequest(body.Ref, workflowFile, body.Inputs),
+                new PModels.WorkflowDispatchRequest(body.Ref, workflowFile, dispatchInputs),
                 ct).ConfigureAwait(false);
 
             switch (api)
@@ -331,19 +476,239 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
             AgentDispatchFailureCodes.PlatformError, "Dispatch failed after retries (rate-limited)", 429, ct).ConfigureAwait(false);
     }
 
-    /// <summary>The first runner version with a read-only review mode (task=review).</summary>
-    internal const string ReviewRunnerVersion = "1.1.0";
+    /// <summary>Runs listed per discovery. Reviews and scans share the base branch with other
+    /// issues' runs, so the page is wider than the single run a work branch has.</summary>
+    internal const int DiscoverPageSize = 30;
+
+    /// <summary>
+    /// The run a wait is looking for, from a newest-first listing. A run that names this
+    /// session in its title wins. A run that names another session is never taken. A run
+    /// with no session in its title (an older runner) is taken by dispatch time, as before.
+    /// </summary>
+    internal static PModels.WorkflowRun? PickDiscoveredRun(
+        IReadOnlyList<PModels.WorkflowRun> newestFirst, DateTime floorUtc, string sessionId)
+    {
+        var inWindow = newestFirst.Where(r => r.StartedAt.UtcDateTime >= floorUtc).ToList();
+        var named = inWindow.FirstOrDefault(r =>
+            string.Equals(AgentRunTitle.SessionOf(r.DisplayTitle), sessionId, StringComparison.Ordinal));
+        return named ?? inWindow.FirstOrDefault(r => AgentRunTitle.SessionOf(r.DisplayTitle) is null);
+    }
+
+    /// <summary>
+    /// The runner version a review needs. 1.1.0 added the read-only review mode, but it runs
+    /// the scripts of the branch under review. 1.2.0 is the first that takes them from the
+    /// ref the run was dispatched on, so that is the floor.
+    /// </summary>
+    internal const string ReviewRunnerVersion = "1.2.0";
+
+    /// <summary>The first runner version with the security scan (task=security-scan).</summary>
+    internal const string SecurityScanRunnerVersion = "1.2.0";
+
+    internal const string ShippedRunnerVersion = "1.23.0";
+
+    /// <summary>The first runner version with the db flow tasks (db-*, write-migration, review-migration).</summary>
+    internal const string DbFlowRunnerVersion = "1.9.0";
+
+    /// <summary>The db flow's runner tasks.</summary>
+    internal static bool IsDbFlowTask(IReadOnlyDictionary<string, string>? inputs) =>
+        TaskOf(inputs) is { } task
+        && (task.StartsWith("db-", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(task, "write-migration", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(task, "review-migration", StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>The first runner version that reviews the default branch itself (no diff against its base).</summary>
+    internal const string DefaultBranchReviewRunnerVersion = "1.7.0";
+    internal const string RolePromptRunnerVersion = "1.5.0";
+
+    /// <summary>Most recent exact-string verdicts read for reuse.</summary>
+    internal const int MaxExactVerdictsRead = 200;
+
+    /// <summary>
+    /// The plan with each exact string's last verdict on this repository and issue
+    /// (<c>AGENT_RUN.EXACT_STRING.CHECKED</c>, this tenant only) added as <c>previous</c>. Any
+    /// <c>previous</c> already in the plan is dropped, so only a recorded verdict can be kept.
+    /// A failed read keeps nothing: the runner measures every string again. So does a plan that
+    /// would no longer fit GitHub's dispatch input limit with the verdicts in it.
+    /// </summary>
+    private async Task<string> WithLastExactVerdictsAsync(
+        Guid? tenantId, string repo, IReadOnlyDictionary<string, string> inputs, string plan, CancellationToken ct)
+    {
+        var none = Array.Empty<Tamma.Core.Acceptance.ExactVerdict>();
+        var bare = Tamma.Core.Acceptance.ExactStrings.WithPrevious(plan, none);
+        if (tenantId is not Guid tid || tid == Guid.Empty
+            || !inputs.TryGetValue("issue_number", out var issue)
+            || !int.TryParse(issue.Trim(), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var issueNumber))
+            return bare;
+        try
+        {
+            ct.ThrowIfCancellationRequested();
+            // This issue's verdicts only, so other issues' runs cannot push them out of the window.
+            var rows = await _events.QueryAsync(tid, Tamma.Activities.AgentDispatch.Models.AgentRunTestEventTypes.ExactStringChecked,
+                issueNumber, MaxExactVerdictsRead).ConfigureAwait(false);
+            var verdicts = rows
+                .Where(e => TagIs(e.Tags, "repository", repo) && TagIs(e.Tags, "issueNumber", issue.Trim()))
+                .OrderByDescending(e => e.SequenceNumber)
+                .Select(e => Tamma.Core.Acceptance.ExactStrings.ReadVerdict(e.Data))
+                .OfType<Tamma.Core.Acceptance.ExactVerdict>()
+                .ToList();
+            var withPrevious = Tamma.Core.Acceptance.ExactStrings.WithPrevious(plan, verdicts);
+            var sized = new Dictionary<string, string>(inputs, StringComparer.Ordinal) { ["plan_json"] = withPrevious };
+            if (JsonSerializer.SerializeToUtf8Bytes(sized).Length > AgentRunRolePrompt.MaxInputsPayloadLength)
+            {
+                _logger.LogWarning("The exact-string verdicts for {Repository} do not fit the dispatch inputs; every string is measured again", repo);
+                return bare;
+            }
+            return withPrevious;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning("Could not read the last exact-string verdicts for {Repository}; every string is measured again ({ErrorType})",
+                repo, ex.GetType().Name);
+            return bare;
+        }
+
+        static bool TagIs(string? tagsJson, string name, string value)
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(tagsJson) ? "{}" : tagsJson);
+                return doc.RootElement.ValueKind == JsonValueKind.Object
+                    && doc.RootElement.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String
+                    && string.Equals(v.GetString(), value, StringComparison.OrdinalIgnoreCase);
+            }
+            catch (JsonException)
+            {
+                return false;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Validates the request's role and action and returns a copy whose <c>plan_json</c>
+    /// carries them and the tenant's rendered prompt. Fails closed: an invalid pair, no
+    /// tenant, no prompt or an oversized plan returns the reason and nothing is dispatched.
+    /// </summary>
+    private async Task<(DispatchAgentRunRequest? Body, string? Error)> AddRolePromptAsync(
+        Guid? tenantId, DispatchAgentRunRequest body, CancellationToken ct)
+    {
+        if (AgentRunRolePrompt.Validate(body.Role, body.Action) is { } invalid)
+            return (null, invalid);
+        var role = body.Role!.Trim();
+        var action = body.Action!.Trim();
+        if (tenantId is not Guid tid || tid == Guid.Empty)
+            return (null, $"The {role}/{action} prompt needs a tenant; the agent run was not dispatched.");
+        if (_promptRenderer is null)
+            return (null, $"No prompt store is configured, so the {role}/{action} prompt cannot be resolved.");
+
+        if (body.WorkItemJson is { } workItem && AgentRunRolePrompt.ContextContainsSecret(workItem))
+            return (null, "The agent run's work item contains a possible credential.");
+
+        string prompt;
+        try
+        {
+            prompt = await _promptRenderer.RenderAsync(
+                tid, role, action, AgentRunRolePrompt.Variables(role, body.WorkItemJson, body.Inputs), ct)
+                .ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning("Could not resolve the {Role}/{Action} prompt for an agent run ({ErrorType})",
+                role, action, ex.GetType().Name);
+            return (null, $"The {role}/{action} prompt could not be resolved.");
+        }
+        if (string.IsNullOrWhiteSpace(prompt))
+            return (null, $"The {role}/{action} prompt is empty; the agent run was not dispatched.");
+
+        if (AgentRunRolePrompt.ContainsSecret(prompt))
+            return (null, $"The {role}/{action} prompt contains a possible credential.");
+
+        string? planJson = null;
+        body.Inputs?.TryGetValue("plan_json", out planJson);
+        var (plan, planError) = AgentRunRolePrompt.AddToPlan(planJson, role, action, prompt);
+        if (plan is null) return (null, planError);
+
+        var inputs = new Dictionary<string, string>(body.Inputs ?? new(), StringComparer.Ordinal) { ["plan_json"] = plan };
+        if (inputs.TryGetValue("agent_config_json", out var config) && AgentRunRolePrompt.ContextContainsSecret(config))
+            return (null, "The agent run's configuration contains a possible credential.");
+        var length = JsonSerializer.SerializeToUtf8Bytes(inputs).Length;
+        if (length > AgentRunRolePrompt.MaxInputsPayloadLength)
+            return (null, $"The serialized dispatch inputs are {length} bytes. The limit is {AgentRunRolePrompt.MaxInputsPayloadLength}.");
+        return (body with { Inputs = inputs }, null);
+    }
+
+    /// <summary>The first runner version with task=resolve-conflicts (branch-sync).</summary>
+    internal const string ResolveConflictsRunnerVersion = "1.4.0";
+
+    internal const string ResolveConflictsTask = "resolve-conflicts";
+
+    /// <summary>The first runner version with the read-only task=investigate (debug flows).</summary>
+    internal const string InvestigateRunnerVersion = "1.8.0";
+
+    internal const string InvestigateTask = "investigate";
+
+    internal static bool IsInvestigateTask(IReadOnlyDictionary<string, string>? inputs) =>
+        string.Equals(TaskOf(inputs), InvestigateTask, StringComparison.OrdinalIgnoreCase);
+
+    internal static bool IsResolveConflictsTask(IReadOnlyDictionary<string, string>? inputs) =>
+        string.Equals(TaskOf(inputs), ResolveConflictsTask, StringComparison.OrdinalIgnoreCase);
+
+    internal const string ReviewTask = "review";
+    internal const string SecurityScanTask = "security-scan";
+
+    private static string? TaskOf(IReadOnlyDictionary<string, string>? inputs) =>
+        inputs is not null && inputs.TryGetValue("task", out var task) ? task?.Trim() : null;
 
     internal static bool IsReviewTask(IReadOnlyDictionary<string, string>? inputs) =>
-        inputs is not null
-        && inputs.TryGetValue("task", out var task)
-        && string.Equals(task?.Trim(), "review", StringComparison.OrdinalIgnoreCase);
+        string.Equals(TaskOf(inputs), ReviewTask, StringComparison.OrdinalIgnoreCase);
+
+    internal static bool IsSecurityScanTask(IReadOnlyDictionary<string, string>? inputs) =>
+        string.Equals(TaskOf(inputs), SecurityScanTask, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>The runner version a read-only task needs, or null for a task every runner runs.</summary>
+    internal static string? RequiredRunnerVersion(IReadOnlyDictionary<string, string>? inputs) =>
+        IsReviewTask(inputs) ? ReviewRunnerVersion
+        : IsSecurityScanTask(inputs) ? SecurityScanRunnerVersion
+        : null;
+
+    /// <summary>True only when the platform confirms <paramref name="branch"/> is the repository's default branch.</summary>
+    private static async Task<bool> IsDefaultBranchAsync(
+        IGitPlatformClient client, string owner, string name, string? branch, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(branch)) return false;
+        try
+        {
+            var repo = await client.GetRepoAsync(owner, name, ct).ConfigureAwait(false);
+            return repo is PlatformResult<PModels.Repo>.Ok ok
+                && string.Equals(ok.Value.DefaultBranch, branch.Trim(), StringComparison.Ordinal);
+        }
+        catch (Exception)
+        {
+            return false; // fail closed
+        }
+    }
+
+    /// <summary>True when the dispatch ref is the work branch named in the inputs (or there is none to compare).</summary>
+    internal static bool IsDispatchedOnTheBranchItJudges(DispatchAgentRunRequest body)
+    {
+        var workBranch = body.Inputs is not null && body.Inputs.TryGetValue("branch_name", out var b) ? b?.Trim() : null;
+        return string.IsNullOrWhiteSpace(workBranch)
+            || string.IsNullOrWhiteSpace(body.Ref)
+            || string.Equals(workBranch, body.Ref.Trim(), StringComparison.Ordinal);
+    }
+
+    private static string ReadOnlyTaskName(IReadOnlyDictionary<string, string>? inputs) =>
+        IsSecurityScanTask(inputs) ? "security scan" : IsInvestigateTask(inputs) ? "investigation" : "review";
+
+    /// <summary>True only for a parseable marker at or above <paramref name="requiredVersion"/>.
+    /// A missing or malformed marker supports nothing.</summary>
+    internal static bool RunnerSupports(string? installedVersion, string requiredVersion) =>
+        Version.TryParse(installedVersion?.Trim(), out var installed)
+        && installed >= Version.Parse(requiredVersion);
 
     /// <summary>True only for a parseable marker at or above <see cref="ReviewRunnerVersion"/>.
     /// A missing or malformed marker is not a review runner.</summary>
     internal static bool SupportsReview(string? installedVersion) =>
-        Version.TryParse(installedVersion?.Trim(), out var installed)
-        && installed >= Version.Parse(ReviewRunnerVersion);
+        RunnerSupports(installedVersion, ReviewRunnerVersion);
 
     private async Task<AgentDispatchRunResult> DispatchFailAsync(
         Guid? tenantId, string repo, string correlationId, DateTime dispatchedAt,
@@ -410,7 +775,7 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
         // branch (e.g. triggered by the agent's push) is never a candidate.
         var runsRes = await driver.Actions.ListRunsAsync(
             owner, name,
-            new PModels.ListWorkflowRunsRequest(branch, PerPage: 5, WorkflowFileName: workflowFile, Event: WorkflowDispatchEvent),
+            new PModels.ListWorkflowRunsRequest(branch, PerPage: DiscoverPageSize, WorkflowFileName: workflowFile, Event: WorkflowDispatchEvent),
             ct).ConfigureAwait(false);
         if (runsRes is PlatformResult<IReadOnlyList<PModels.WorkflowRun>>.Failed { Error: var listError }
             && PlatformErrorText.IsCapabilityUnsupported(listError))
@@ -441,7 +806,7 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
         // window (60s clock-skew allowance, mirroring the driver's own
         // dispatch correlation).
         var floor = createdAfter.ToUniversalTime().AddSeconds(-60);
-        var run = runsOk.Value.FirstOrDefault(r => r.StartedAt.UtcDateTime >= floor);
+        var run = PickDiscoveredRun(runsOk.Value, floor, correlationId);
         return await PollResultAsync(tenantId, repo, op, correlationId, run, branch, ct).ConfigureAwait(false);
     }
 
@@ -517,6 +882,7 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
             ArtifactsUrl = null, // platform-neutral runs carry no artifacts URL; collect lists artifacts directly.
             WorkflowPath = run.WorkflowPath,
             Event = run.Event,
+            Title = run.DisplayTitle,
             CorrelationId = correlationId,
         };
 
@@ -737,6 +1103,41 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
     // ===================================================================
     // DCB audit (exactly one terminal AGENT_DISPATCH.* event per call)
     // ===================================================================
+
+    /// <summary>
+    /// Adds the runner channel to the run's <c>agent_config_json</c>: the API's public URL, the
+    /// tenant id and the OIDC audience. None of it is secret (public repositories show the
+    /// inputs); the runner proves its run with its job's own GitHub OIDC token. Unchanged when
+    /// the channel is off, the run has no tenant, or the existing config is not a JSON object.
+    /// </summary>
+    internal static Dictionary<string, string> WithRunnerChannel(
+        Dictionary<string, string>? inputs, Guid? tenantId, Tamma.Api.Services.RunnerChannel.RunnerChannelOptions? channel)
+    {
+        var result = new Dictionary<string, string>(inputs ?? new(), StringComparer.Ordinal);
+        if (channel is not { Enabled: true } || tenantId is not { } tenant || tenant == Guid.Empty) return result;
+
+        System.Text.Json.Nodes.JsonObject? config;
+        try
+        {
+            config = result.TryGetValue("agent_config_json", out var raw) && !string.IsNullOrWhiteSpace(raw)
+                ? System.Text.Json.Nodes.JsonNode.Parse(raw) as System.Text.Json.Nodes.JsonObject
+                : new System.Text.Json.Nodes.JsonObject();
+        }
+        catch (JsonException)
+        {
+            config = null;
+        }
+        if (config is null) return result;
+
+        config["channel"] = new System.Text.Json.Nodes.JsonObject
+        {
+            ["url"] = channel.PublicUrl!.TrimEnd('/'),
+            ["tenantId"] = tenant.ToString(),
+            ["audience"] = channel.Audience,
+        };
+        result["agent_config_json"] = config.ToJsonString();
+        return result;
+    }
 
     private async Task EmitAsync(
         string eventType, string operation, Guid? tenantId, string repo, string correlationId,

@@ -35,6 +35,7 @@ public class LlmCallResponseMapperTests
             Version = 4,
             Provider = "anthropic",
             Model = "claude-sonnet-4",
+            ModelReported = "claude-sonnet-4-20250514",
             Role = "developer",
             InputTokens = 120,
             OutputTokens = 80,
@@ -52,7 +53,8 @@ public class LlmCallResponseMapperTests
         resp.Success.Should().BeTrue();
         resp.Text.Should().Be("all done");
         resp.ProviderUsed.Should().Be("anthropic");
-        resp.ModelUsed.Should().Be("claude-sonnet-4");
+        resp.ModelUsed.Should().Be("claude-sonnet-4-20250514", "used means reported");
+        resp.ModelResolved.Should().Be("claude-sonnet-4");
         resp.Role.Should().Be("developer");
         resp.AgentId.Should().Be(agentId);
         resp.AgentVersion.Should().Be(4);

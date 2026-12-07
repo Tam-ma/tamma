@@ -346,6 +346,93 @@ public sealed class GitHubActionsPlatformClient : IGitPlatformActionsClient
         return result;
     }
 
+    /// <inheritdoc />
+    public async Task<PlatformResult<bool>> RerunFailedJobsAsync(
+        string owner, string repoName, string runId,
+        CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(owner);
+        ArgumentException.ThrowIfNullOrWhiteSpace(repoName);
+        ArgumentException.ThrowIfNullOrWhiteSpace(runId);
+
+        var path = $"/repos/{Encode(owner)}/{Encode(repoName)}" +
+                   $"/actions/runs/{Encode(runId)}/rerun-failed-jobs";
+        return await _http
+            .SendNoContentAsync(HttpMethod.Post, path, body: null, ct)
+            .ConfigureAwait(false);
+    }
+
+    /// <summary>Most bytes read from one job log; the tail is kept, the rest dropped.</summary>
+    internal const long MaxLogBytesRead = 32L * 1024 * 1024;
+
+    /// <inheritdoc />
+    public async Task<PlatformResult<string>> GetRunLogTailAsync(
+        string owner, string repoName, string runId, int maxChars,
+        CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(owner);
+        ArgumentException.ThrowIfNullOrWhiteSpace(repoName);
+        ArgumentException.ThrowIfNullOrWhiteSpace(runId);
+        if (maxChars <= 0) return PlatformResult<string>.FromOk(string.Empty);
+
+        var jobsResult = await ListRunJobsAsync(owner, repoName, runId, ct).ConfigureAwait(false);
+        if (jobsResult is not PlatformResult<IReadOnlyList<WorkflowJob>>.Ok jobsOk)
+        {
+            return jobsResult switch
+            {
+                PlatformResult<IReadOnlyList<WorkflowJob>>.Failed f => PlatformResult<string>.FromError(f.Error),
+                _ => PlatformResult<string>.FromServiceUnavailable(),
+            };
+        }
+
+        var failed = jobsOk.Value
+            .Where(j => string.Equals(j.Conclusion, "failure", StringComparison.OrdinalIgnoreCase)
+                     || string.Equals(j.Conclusion, "timed_out", StringComparison.OrdinalIgnoreCase)
+                     || string.Equals(j.Conclusion, "startup_failure", StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        if (failed.Count == 0) return PlatformResult<string>.FromOk(string.Empty);
+
+        var perJob = Math.Max(1, maxChars / failed.Count);
+        var sb = new System.Text.StringBuilder();
+        foreach (var job in failed)
+        {
+            // GitHub answers with a redirect to a signed plain-text URL; the client follows it.
+            var path = $"/repos/{Encode(owner)}/{Encode(repoName)}" +
+                       $"/actions/jobs/{Encode(job.JobId)}/logs";
+            var streamResult = await _http.GetStreamAsync(path, ct).ConfigureAwait(false);
+            sb.Append("=== job: ").Append(job.Name).Append(" ===\n");
+            if (streamResult is PlatformResult<Stream>.Ok ok)
+            {
+                await using var stream = ok.Value;
+                sb.Append(await ReadTailAsync(stream, perJob, MaxLogBytesRead, ct).ConfigureAwait(false));
+            }
+            else
+            {
+                sb.Append("(log not available)");
+            }
+            sb.Append('\n');
+        }
+        var text = sb.ToString();
+        return PlatformResult<string>.FromOk(text.Length > maxChars ? text[^maxChars..] : text);
+    }
+
+    /// <summary>Read a text stream and keep only its last <paramref name="maxChars"/> characters.</summary>
+    internal static async Task<string> ReadTailAsync(Stream stream, int maxChars, long maxBytes, CancellationToken ct)
+    {
+        using var reader = new StreamReader(stream);
+        var buffer = new char[8192];
+        var tail = new System.Text.StringBuilder();
+        long read = 0;
+        int n;
+        while (read < maxBytes && (n = await reader.ReadAsync(buffer.AsMemory(), ct).ConfigureAwait(false)) > 0)
+        {
+            read += n;
+            tail.Append(buffer, 0, n);
+            if (tail.Length > maxChars * 2) tail.Remove(0, tail.Length - maxChars);
+        }
+        return tail.Length > maxChars ? tail.ToString(tail.Length - maxChars, maxChars) : tail.ToString();
+    }
+
     // ─────────────────────────────────────────────────────────────────
 
     internal static WorkflowRun MapRun(GitHubWorkflowRunDto dto) => new(
@@ -357,7 +444,9 @@ public sealed class GitHubActionsPlatformClient : IGitPlatformActionsClient
         CompletedAt: string.IsNullOrEmpty(dto.Conclusion) ? null : dto.UpdatedAt,
         RawMetadata: null,
         WorkflowPath: string.IsNullOrEmpty(dto.Path) ? null : dto.Path,
-        Event: string.IsNullOrEmpty(dto.Event) ? null : dto.Event);
+        Event: string.IsNullOrEmpty(dto.Event) ? null : dto.Event,
+        DisplayTitle: string.IsNullOrEmpty(dto.DisplayTitle) ? null : dto.DisplayTitle,
+        HeadSha: string.IsNullOrEmpty(dto.HeadSha) ? null : dto.HeadSha);
 
     private static string Encode(string s) => Uri.EscapeDataString(s);
 

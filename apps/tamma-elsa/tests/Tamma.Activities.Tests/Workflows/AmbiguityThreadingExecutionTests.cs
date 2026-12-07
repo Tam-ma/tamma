@@ -226,6 +226,8 @@ public class AmbiguityThreadingExecutionTests
         // for the accept-gate publish to land.
         for (var i = 0; i < 100 && publisher.Count == before; i++)
             await Task.Delay(100);
+        if (publisher.Count > before && publisher.Last is { } published)
+            await ElsaRuntimeHarness.WaitForDecisionBookmarkAsync(provider, published.DecisionSessionId);
         return (response.WorkflowInstanceId, publisher.Last);
     }
 
@@ -260,33 +262,33 @@ public class AmbiguityThreadingExecutionTests
         return await AwaitParentOutputAsync(provider, parentInstanceId);
     }
 
-    /// <summary>Bounded wait for the parent binding's terminal ExposeOutput region — the
-    /// background dispatcher may still be draining the child lifecycle when the create/resume
-    /// call returns.</summary>
+    /// <summary>Bounded wait until the parent run has finished, then its output. The
+    /// background dispatcher may still be draining the child lifecycle when the
+    /// create/resume call returns, and a running instance's exported output can be half
+    /// written (ExposeOutput sets one key at a time; see PartialOutputTests), so the wait is
+    /// on Finished, never on the first output key.</summary>
     private static async Task<IDictionary<string, object>> AwaitParentOutputAsync(
         IServiceProvider provider, string parentInstanceId)
     {
         var runtime = provider.GetRequiredService<IWorkflowRuntime>();
-        IDictionary<string, object>? output = null;
+        Elsa.Workflows.State.WorkflowState? state = null;
         for (var i = 0; i < 150; i++)
         {
             var client = await runtime.CreateClientAsync(parentInstanceId);
-            var state = await client.ExportStateAsync();
-            output = state.Output;
-            if (output is { Count: > 0 }) return output;
+            state = await client.ExportStateAsync();
+            if (ElsaRuntimeHarness.IsFinished(state)) return state.Output;
             await Task.Delay(100);
         }
 
         // Bounded wait exhausted — surface the run's state so a hang/fault names itself.
-        var final = await (await runtime.CreateClientAsync(parentInstanceId)).ExportStateAsync();
         TestContext.Out.WriteLine(
-            $"AwaitParentOutput timed out: status={final.Status}/{final.SubStatus} " +
-            $"incidents=[{string.Join("; ", final.Incidents.Select(x => $"{x.ActivityId}:{x.Message}"))}]");
+            $"AwaitParentOutput timed out: status={state!.Status}/{state.SubStatus} " +
+            $"incidents=[{string.Join("; ", state.Incidents.Select(x => $"{x.ActivityId}:{x.Message}"))}]");
         var bookmarks = await provider.GetRequiredService<IBookmarkStore>()
             .FindManyAsync(new Elsa.Workflows.Runtime.Filters.BookmarkFilter(), CancellationToken.None);
         TestContext.Out.WriteLine("bookmarks: " + string.Join(" | ",
             bookmarks.Select(b => $"{b.ActivityTypeName}/{b.Name}@{b.WorkflowInstanceId}")));
-        return output ?? new Dictionary<string, object>();
+        return new Dictionary<string, object>();
     }
 
     /// <summary>Dial 100, threshold 0.7 (the AC1 posture) — explicit rules JSON so this suite is

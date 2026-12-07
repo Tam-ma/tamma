@@ -94,6 +94,11 @@ public sealed class ActionsResultAggregator : IActionsResultAggregator
                 "the resolved driver has no Actions surface", ct).ConfigureAwait(false);
         }
 
+        // 1b. A review's exact-string check: its own artifact (runner 1.16.0+).
+        AgentExactCheckReport? exact = null;
+        if (driver.Actions is not null && artifact?.Review is not null)
+            exact = await DownloadExactCheckAsync(driver.Actions, tenantId, owner, repo, runId, ct).ConfigureAwait(false);
+
         // 2. PR lookup by head branch (open PRs targeting the default base).
         var pr = await TryFindPullRequestAsync(driver.Client, tenantId, owner, repo, runId, branch, ct).ConfigureAwait(false);
 
@@ -101,8 +106,12 @@ public sealed class ActionsResultAggregator : IActionsResultAggregator
         var files = await TryListFileChangesAsync(driver.Client, tenantId, owner, repo, runId, branch, ct).ConfigureAwait(false);
 
         // 4. Newest commit on the branch — the head SHA fallback.
+        // A review verdict or a scan report is for the commit the run itself names. The
+        // branch's live head is never put in its place: that would pin the merge to a
+        // commit nobody judged.
+        var judgesACommit = artifact?.Review is not null || artifact?.SecurityScan is not null;
         var headCommitSha = artifact?.CommitSha
-            ?? await TryReadHeadShaAsync(driver.Client, owner, repo, branch, ct).ConfigureAwait(false);
+            ?? (judgesACommit ? null : await TryReadHeadShaAsync(driver.Client, owner, repo, branch, ct).ConfigureAwait(false));
 
         // 5. Merge sources into a unified result.
         var agentSuccess = DetermineSuccess(request.Conclusion, artifact);
@@ -126,6 +135,28 @@ public sealed class ActionsResultAggregator : IActionsResultAggregator
 
         var durationSeconds = artifact?.DurationSeconds ?? request.DurationSeconds;
 
+        // A verdict or a scan report is used only when it is provably this run's and, for a
+        // scan, for the commit the branch is at now. Anything else is dropped: the review
+        // then has no verdict and the scan is unavailable. Never a pass by default.
+        var review = artifact?.Review;
+        var scan = artifact?.SecurityScan;
+        var unusable = ResultSessionMismatch(artifact, request.CorrelationId);
+        if (unusable is null && scan is not null)
+        {
+            var branchHead = await TryReadHeadShaAsync(driver.Client, owner, repo, branch, ct).ConfigureAwait(false);
+            unusable = ScanCommitMismatch(scan.HeadSha, branchHead, branch);
+        }
+        if (unusable is null && review is not null && string.IsNullOrWhiteSpace(commitSha))
+            unusable = ReviewWithoutCommit;
+        if (unusable is not null)
+        {
+            review = null;
+            scan = null;
+            agentSuccess = false;
+            errorMessage = unusable;
+            _logger?.LogWarning("Result of run {RunId} for {Owner}/{Repo} is not used: {Reason}", runId, owner, repo, unusable);
+        }
+
         return new AgentRunResultsResult
         {
             Success = true, // mediation succeeded — the aggregation ran (agent success rides in AgentSuccess).
@@ -143,28 +174,121 @@ public sealed class ActionsResultAggregator : IActionsResultAggregator
             ChecksPassed = null,
             TokensUsed = artifact?.TokensUsed ?? 0,
             DurationSeconds = durationSeconds,
-            ErrorMessage = errorMessage,
-            AgentLogSummary = artifact?.AgentLogSummary,
+            // The runner removes its own secret values; credential shapes it could not know
+            // (a token the agent printed from a file, user:password in a URL) are removed here.
+            ErrorMessage = Tamma.Core.Redaction.CredentialRedactor.RedactKeepLines(errorMessage),
+            AgentLogSummary = Tamma.Core.Redaction.CredentialRedactor.RedactKeepLines(artifact?.AgentLogSummary),
             AgentProvider = artifact?.AgentProvider ?? request.AgentProvider,
             AgentVersion = artifact?.AgentVersion,
-            ReviewDecision = artifact?.Review?.Decision,
-            ReviewSummary = artifact?.Review?.Summary,
-            ReviewComments = artifact?.Review?.Comments,
+            ReviewDecision = review?.Decision,
+            // The verdict, the comments and the scan are free text the agent or the scanners
+            // wrote: the same credential shapes are removed from every string. The task report
+            // is NOT redacted: flows act on its exact values (the db flow re-runs the dry run's
+            // statement; the debug flows' leak check must see a credential to report it).
+            ReviewSummary = Tamma.Core.Redaction.CredentialRedactor.RedactKeepLines(review?.Summary),
+            ReviewComments = review?.Comments
+                .Select(c => c with
+                {
+                    File = Tamma.Core.Redaction.CredentialRedactor.RedactKeepLines(c.File) ?? "",
+                    Comment = Tamma.Core.Redaction.CredentialRedactor.RedactKeepLines(c.Comment) ?? "",
+                })
+                .ToList(),
+            SecurityScanJson = Tamma.Core.Redaction.CredentialRedactor.RedactJsonStrings(scan?.ToJson()),
+            ReportJson = unusable is null ? artifact?.Report : null,
+            FailureKind = agentSuccess ? null : artifact?.FailureKind,
+            // The exact-string check runs after the result is written, so its time comes last.
+            Phases = exact?.Ms is { } exactMs && artifact is not null
+                ? (artifact.Phases ?? Array.Empty<AgentRunPhase>()).Append(new AgentRunPhase(AgentRunPhase.Exact, exactMs)).ToList()
+                : artifact?.Phases,
+            AgentModel = artifact?.AgentModel,
+            // Another session's (or an unusable) result's measurements and checks are not this run's.
+            Tests = unusable is null ? artifact?.Tests : null,
+            TestCheck = unusable is null ? artifact?.TestCheck : null,
+            ExactCheck = unusable is null ? exact?.Strings : null,
             CorrelationId = request.CorrelationId,
         };
     }
 
+    /// <summary>
+    /// Why a result is not this run's: it names a different Tamma session. Runs dispatched on
+    /// a shared ref (reviews and scans run on the base branch) are told apart by session, so
+    /// another session's result must never be read as this one's. Null when it matches or
+    /// carries no session (an older runner).
+    /// </summary>
+    /// <summary>A verdict that names no commit cannot be tied to what is merged: unreadable.</summary>
+    internal const string ReviewWithoutCommit = "The review result names no commit, so its verdict is not used.";
+
+    internal static string? ResultSessionMismatch(AgentResultArtifact? artifact, string? expectedSession)
+    {
+        if (artifact is null || string.IsNullOrWhiteSpace(artifact.TammaSessionId) || string.IsNullOrWhiteSpace(expectedSession))
+            return null;
+        return string.Equals(artifact.TammaSessionId, expectedSession, StringComparison.Ordinal)
+            ? null
+            : $"The result belongs to session '{artifact.TammaSessionId}', not '{expectedSession}', so it is not used.";
+    }
+
+    /// <summary>
+    /// Why a scan report cannot be used for the branch as it is now: the report names no
+    /// commit, the branch head could not be read, or they differ. Null when they match.
+    /// </summary>
+    internal static string? ScanCommitMismatch(string? scannedSha, string? branchHeadSha, string branch)
+    {
+        if (string.IsNullOrWhiteSpace(scannedSha))
+            return "The security scan report does not say which commit it scanned, so it is not used.";
+        if (string.IsNullOrWhiteSpace(branchHeadSha))
+            return $"Could not read the head of '{branch}' to confirm the security scan is for it, so the report is not used.";
+        return string.Equals(scannedSha.Trim(), branchHeadSha.Trim(), StringComparison.OrdinalIgnoreCase)
+            ? null
+            : $"The security scan is for commit {Short(scannedSha)}, but '{branch}' is now at {Short(branchHeadSha)}, so the report is not used.";
+    }
+
+    private static string Short(string sha) => sha.Trim().Length > 12 ? sha.Trim()[..12] : sha.Trim();
+
     private async Task<AgentResultArtifact?> DownloadResultArtifactAsync(
         IGitPlatformActionsClient actions, Guid? tenantId, string owner, string repo, long runId, CancellationToken ct)
+    {
+        var json = await DownloadArtifactJsonAsync(
+            actions, tenantId, owner, repo, runId, ResultArtifactName, ResultArtifactFileName, "result_artifact", ct).ConfigureAwait(false);
+        return json is null ? null : AgentResultArtifactParser.ParseResultJson(json);
+    }
+
+    /// <summary>
+    /// The exact-string check of a review run (runner 1.16.0+): its own artifact, uploaded
+    /// after the result, because the check runs the branch's code. Null when the run has none.
+    /// </summary>
+    private async Task<AgentExactCheckReport?> DownloadExactCheckAsync(
+        IGitPlatformActionsClient actions, Guid? tenantId, string owner, string repo, long runId, CancellationToken ct)
+    {
+        try
+        {
+            var json = await DownloadArtifactJsonAsync(
+                actions, tenantId, owner, repo, runId, AgentResultArtifactParser.ExactCheckArtifactName,
+                AgentResultArtifactParser.ExactCheckFileName, source: null, ct).ConfigureAwait(false);
+            return json is null ? null : AgentResultArtifactParser.ParseExactCheckJson(json);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger?.LogWarning(ex, "Could not read the exact-string check of run {RunId}", runId);
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// One JSON file from a run's artifact, capped. <paramref name="source"/> names the
+    /// collect source for a capability-skipped event; null emits none.
+    /// </summary>
+    private async Task<string?> DownloadArtifactJsonAsync(
+        IGitPlatformActionsClient actions, Guid? tenantId, string owner, string repo, long runId,
+        string artifactName, string fileName, string? source, CancellationToken ct)
     {
         var runIdText = runId.ToString(System.Globalization.CultureInfo.InvariantCulture);
         var listRes = await actions.ListRunArtifactsAsync(owner, repo, runIdText, ct).ConfigureAwait(false);
         if (listRes is not PlatformResult<IReadOnlyList<PModels.Artifact>>.Ok listOk)
         {
-            if (listRes is PlatformResult<IReadOnlyList<PModels.Artifact>>.Failed f
+            if (source is not null && listRes is PlatformResult<IReadOnlyList<PModels.Artifact>>.Failed f
                 && PlatformErrorText.IsCapabilityUnsupported(f.Error))
             {
-                await EmitSkippedAsync(tenantId, $"{owner}/{repo}", runId, "result_artifact",
+                await EmitSkippedAsync(tenantId, $"{owner}/{repo}", runId, source,
                     "artifact listing is capability_unsupported on this platform", ct).ConfigureAwait(false);
             }
             else
@@ -175,23 +299,23 @@ public sealed class ActionsResultAggregator : IActionsResultAggregator
         }
 
         var result = listOk.Value.FirstOrDefault(a =>
-            string.Equals(a.Name, ResultArtifactName, StringComparison.OrdinalIgnoreCase));
+            string.Equals(a.Name, artifactName, StringComparison.OrdinalIgnoreCase));
         // SizeBytes 0 + empty URL encodes "expired" in the platform model.
         if (result is null || (result.SizeBytes == 0 && string.IsNullOrEmpty(result.DownloadUrl)))
         {
             _logger?.LogInformation(
-                "Result artifact not available for run {RunId} (count={Count})",
-                runId, listOk.Value.Count);
+                "Artifact {Artifact} not available for run {RunId} (count={Count})",
+                artifactName, runId, listOk.Value.Count);
             return null;
         }
 
         var downloadRes = await actions.DownloadArtifactAsync(owner, repo, result.Id, ct).ConfigureAwait(false);
         if (downloadRes is not PlatformResult<Stream>.Ok streamOk)
         {
-            if (downloadRes is PlatformResult<Stream>.Failed df
+            if (source is not null && downloadRes is PlatformResult<Stream>.Failed df
                 && PlatformErrorText.IsCapabilityUnsupported(df.Error))
             {
-                await EmitSkippedAsync(tenantId, $"{owner}/{repo}", runId, "result_artifact",
+                await EmitSkippedAsync(tenantId, $"{owner}/{repo}", runId, source,
                     "artifact download is capability_unsupported on this platform", ct).ConfigureAwait(false);
             }
             return null;
@@ -219,10 +343,10 @@ public sealed class ActionsResultAggregator : IActionsResultAggregator
         using var archive = new ZipArchive(ms, ZipArchiveMode.Read);
 
         var entry = archive.Entries.FirstOrDefault(e =>
-            e.FullName.EndsWith(ResultArtifactFileName, StringComparison.OrdinalIgnoreCase));
+            e.FullName.EndsWith(fileName, StringComparison.OrdinalIgnoreCase));
         if (entry is null)
         {
-            _logger?.LogWarning("Zip artifact for run {RunId} did not contain {FileName}", runId, ResultArtifactFileName);
+            _logger?.LogWarning("Zip artifact for run {RunId} did not contain {FileName}", runId, fileName);
             return null;
         }
 
@@ -249,7 +373,7 @@ public sealed class ActionsResultAggregator : IActionsResultAggregator
                 "result.json entry for run {RunId} exceeded decompressed cap {Limit}; rejecting", runId, ex.Limit);
             return null;
         }
-        return AgentResultArtifactParser.ParseResultJson(json);
+        return json;
     }
 
     private sealed record PrProjection(int Number, string Url);

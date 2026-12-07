@@ -142,6 +142,9 @@ services:
       EMBEDDING_MODEL: ${INTELLIGENCE_EMBEDDING_MODEL:-nomic-embed-text}
       EMBEDDING_BASE_URL: ${INTELLIGENCE_EMBEDDING_BASE_URL:-http://ollama:11434}
       LOG_LEVEL: ${INTELLIGENCE_LOG_LEVEL:-info}
+      # Service auth: only the API may call the sidecar (it holds every
+      # tenant's embeddings). Production requires a real value (prod overlay).
+      INTELLIGENCE_SERVICE_TOKEN: ${INTELLIGENCE_SERVICE_TOKEN:-dev-only-intelligence-token}
     depends_on:
       chromadb:
         condition: service_healthy
@@ -178,6 +181,9 @@ services:
       OpenSearch__Url: ${OPENSEARCH_URL:-http://opensearch:9200}
       OpenSearch__Enabled: ${OPENSEARCH_ENABLED:-true}
       OpenSearch__IndexPrefix: tamma-elsa
+      # Tenant delete removes the tenant's knowledge-base collection.
+      IntelligenceServer__Url: http://intelligence-server:4100
+      IntelligenceServer__ServiceToken: ${INTELLIGENCE_SERVICE_TOKEN:-dev-only-intelligence-token}
     depends_on:
       postgres:
         condition: service_healthy
@@ -191,6 +197,7 @@ services:
       retries: 3
     networks:
       - tamma-net
+      - tamma-logs
 
   # ---------------------------------------------------------------------------
   # ELSA Studio (Custom Tamma Blazor WASM UI via nginx)
@@ -243,9 +250,18 @@ services:
       # engine accepts (the same value nginx injects as ELSA_ADMIN_API_KEY).
       Elsa__ApiKey: ${ELSA_ADMIN_API_KEY:?ELSA_ADMIN_API_KEY is required}
       TAMMA_SERVICE_API_KEY: ${TAMMA_SERVICE_API_KEY:-}
+      # Terms/Privacy version ids recorded when a user signs up. Empty = placeholders.
+      Legal__TermsVersion: ${LEGAL_TERMS_VERSION:-}
+      Legal__PrivacyVersion: ${LEGAL_PRIVACY_VERSION:-}
       ConnectionStrings__ControlPlane: ${TAMMA_CONTROL_PLANE_CONNECTION_STRING:?TAMMA_CONTROL_PLANE_CONNECTION_STRING is required}
       Jwt__Secret: ${JWT_SECRET:?JWT_SECRET is required}
+      # Set to 1 to skip the startup wipe of Tamma tables (Program.cs) — needed
+      # after restoring a backup. Empty (the default) keeps today's behaviour.
+      TAMMA_PRESERVE_DB: ${TAMMA_PRESERVE_DB:-}
       Cranl__EncryptionKey: ${CRANL_ENCRYPTION_KEY:?CRANL_ENCRYPTION_KEY is required}
+      # The runner channel's public base URL (e.g. https://api.tamma.dev). Empty:
+      # the channel is off and dispatched runs carry no channel.
+      RunnerChannel__PublicUrl: ${TAMMA_RUNNER_CHANNEL_URL:-}
       TAMMA_SECRET_STORE_KEK_PRIMARY: ${TAMMA_SECRET_STORE_KEK_PRIMARY:?TAMMA_SECRET_STORE_KEK_PRIMARY is required}
       GitHub__AppId: ${GITHUB_APP_ID:?GITHUB_APP_ID is required}
       GitHub__PrivateKeyPath: /etc/tamma/private-key.pem
@@ -280,6 +296,7 @@ services:
       Dashboard__AdditionalOrigins: ${DASHBOARD_ADDITIONAL_ORIGINS:-}
       ChromaDb__Url: http://chromadb:8000
       IntelligenceServer__Url: http://intelligence-server:4100
+      IntelligenceServer__ServiceToken: ${INTELLIGENCE_SERVICE_TOKEN:-dev-only-intelligence-token}
       IntelligenceServer__TimeoutSeconds: "10"
       OpenSearch__Url: ${OPENSEARCH_URL:-http://opensearch:9200}
       OpenSearch__Enabled: ${OPENSEARCH_ENABLED:-true}
@@ -299,6 +316,7 @@ services:
       retries: 3
     networks:
       - tamma-net
+      - tamma-logs
 
   # ---------------------------------------------------------------------------
   # SaaS worker runner (GitHub App installation)
@@ -330,6 +348,7 @@ services:
         condition: service_started
     networks:
       - tamma-net
+      - tamma-logs
 
   # ---------------------------------------------------------------------------
   # Tamma Dashboard (React SPA via nginx)
@@ -394,7 +413,10 @@ services:
       start_period: 60s
       retries: 5
     networks:
-      - tamma-net
+      # Internal-only network: OpenSearch holds logs that can contain personal
+      # data and runs without its security plugin, so nothing outside the log
+      # shippers and Dashboards can reach it, and it has no route to the internet.
+      - tamma-logs
 
   # ---------------------------------------------------------------------------
   # Infrastructure: OpenSearch Dashboards (log visualization)
@@ -419,6 +441,7 @@ services:
       retries: 5
     networks:
       - tamma-net
+      - tamma-logs
 
   # ---------------------------------------------------------------------------
   # Init: OpenSearch bootstrap (index template, ISM policy, saved objects)
@@ -438,6 +461,7 @@ services:
     restart: "no"
     networks:
       - tamma-net
+      - tamma-logs
 
   # ---------------------------------------------------------------------------
   # OAuth2 Proxy (GitHub OAuth — unified auth for all subdomains)
@@ -518,3 +542,8 @@ volumes:
 networks:
   tamma-net:
     driver: bridge
+  # Log network for OpenSearch (see the opensearch service). `internal: true`
+  # means no published ports and no outbound internet from this network.
+  tamma-logs:
+    driver: bridge
+    internal: true

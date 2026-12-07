@@ -10,7 +10,7 @@ namespace Tamma.Activities.Core;
 /// mediated call in that run presents to Seam C.
 ///
 /// <para>Seeded once per workflow execution by
-/// <see cref="RunCorrelationWorkflowMiddleware"/> to
+/// <see cref="RunAmbientsWorkflowMiddleware"/> to
 /// <c>WorkflowExecutionContext.CorrelationId ?? WorkflowExecutionContext.Id</c>.
 /// <c>DispatchCycleActivity</c> sets the cycle's correlation to the cycle
 /// instance id, and <see cref="CorrelationPropagatingWorkflowDispatcher"/>
@@ -51,27 +51,5 @@ public static class RunCorrelation
         {
             _current.Value = previous;
         }
-    }
-}
-
-/// <summary>
-/// Workflow-execution-pipeline middleware that seeds <see cref="RunCorrelation.Current"/>
-/// for the duration of every workflow execution. Modelled on
-/// <see cref="EventPersistenceWorkflowMiddleware"/>; registered the
-/// <c>UseTammaEventPersistence</c> way (never via
-/// <c>ConfigureDefaultActivityExecutionPipeline</c> — see that class's doc for the
-/// silent-no-op trap).
-/// </summary>
-public class RunCorrelationWorkflowMiddleware(WorkflowMiddlewareDelegate next)
-    : WorkflowExecutionMiddleware(next)
-{
-    public override async ValueTask InvokeAsync(WorkflowExecutionContext context)
-    {
-        var correlation = string.IsNullOrWhiteSpace(context.CorrelationId)
-            ? context.Id
-            : context.CorrelationId;
-
-        await RunCorrelation.WithAsync(correlation, async () =>
-            await Next(context).ConfigureAwait(false)).ConfigureAwait(false);
     }
 }

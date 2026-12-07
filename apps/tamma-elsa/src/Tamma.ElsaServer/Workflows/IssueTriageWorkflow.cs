@@ -17,6 +17,12 @@ namespace Tamma.ElsaServer.Workflows;
 /// Issue Triage — fetches untriaged items and dispatches a
 /// triage-item-cycle for each one (fire & forget).
 ///
+/// Dependabot alerts are not triaged: they go to <c>dependency-updates</c> (mode
+/// <c>security</c>, fire &amp; forget). Each critical alert gets its own run and pull
+/// request; the other alerts go together into one run that adds to the open dependency
+/// pull request (<see cref="Tamma.Core.Dependencies.DependencyAlerts.SplitTriageItems"/>).
+/// CodeQL alerts stay in triage: they are code findings.
+///
 /// The per-item processing (context → panel → PO → labels) is handled by
 /// TriageItemCycleWorkflow. Each dispatch is independent (NOT a singleton — a
 /// SingletonStrategy would REJECT, not queue, concurrent dispatches and silently drop
@@ -25,7 +31,8 @@ namespace Tamma.ElsaServer.Workflows;
 /// tenant-scoped.
 ///
 /// Flow:
-///   Fetch Untriaged Items → Has Items? → Loop:
+///   Fetch Untriaged Items → Split Dependabot Alerts → Loop: Dispatch dependency-updates
+///   → Has Items? → Loop:
 ///     Extract Item → Dispatch Triage Item Cycle (fire & forget)
 ///     → Next Item → More Items? → loop / Report Complete → Finish
 ///
@@ -56,6 +63,9 @@ public class IssueTriageWorkflow : WorkflowBase
         var currentItemIndex = builder.WithVariable<int>("CurrentItemIndex", 0).Persisted();
         var totalItems = builder.WithVariable<int>("TotalItems", 0).Persisted();
         var currentItemJson = builder.WithVariable<string>("CurrentItemJson", "").Persisted();
+        var depsRunsJson = builder.WithVariable<string>("DepsRunsJson", "[]").Persisted();
+        var depsRunIndex = builder.WithVariable<int>("DepsRunIndex", 0).Persisted();
+        var depsRunCount = builder.WithVariable<int>("DepsRunCount", 0).Persisted();
 
         // ================================================================
         // 1. Fetch Untriaged Items
@@ -68,15 +78,70 @@ public class IssueTriageWorkflow : WorkflowBase
             {
                 var repo = ctx.GetInput<string>("repository") ?? "";
                 repository.Set(ctx, repo);
-                // Capture tenantId from this workflow's input so each cycle dispatch can
-                // forward it (tenant-scoped TRIAGE.ISSUE.* events).
-                tenantId.Set(ctx, ctx.GetInput<string>("tenantId") ?? "");
                 return repo;
+            }),
+            TenantId = new(ctx =>
+            {
+                var tenant = ctx.GetInput<string>("tenantId") ?? "";
+                tenantId.Set(ctx, tenant);
+                return tenant;
             }),
             ItemsJson = new Output<string>(itemsJson),
             TotalCount = new Output<int>(totalItems),
         };
         fetchItems.SetDisplayText("Fetch Untriaged Items");
+
+        // ================================================================
+        // 1b. Dependabot alerts leave triage and become dependency-updates runs
+        // ================================================================
+        var splitAlerts = new SetVariable
+        {
+            Id = "SplitDependabotAlerts",
+            Name = "Split Dependabot Alerts",
+            Variable = itemsJson,
+            Value = new Input<object?>(ctx =>
+            {
+                var (kept, count, runs) = Tamma.Core.Dependencies.DependencyAlerts.SplitTriageItems(itemsJson.Get(ctx));
+                totalItems.Set(ctx, count);
+                depsRunsJson.Set(ctx, System.Text.Json.JsonSerializer.Serialize(runs));
+                depsRunCount.Set(ctx, runs.Count);
+                depsRunIndex.Set(ctx, 0);
+                return (object)kept;
+            }),
+        };
+        splitAlerts.SetDisplayText("Split Dependabot Alerts");
+
+        var hasDepsRuns = new FlowDecision(ctx => depsRunCount.Get(ctx) > 0) { Id = "HasDepsRuns", Name = "Dependabot Alerts?" };
+        hasDepsRuns.SetDisplayText("Dependabot Alerts?");
+
+        var dispatchDeps = new DispatchWorkflow
+        {
+            Id = "DispatchDependencyUpdates",
+            Name = "Dispatch Dependency Updates",
+            WorkflowDefinitionId = new(DependencyUpdatesWorkflow.DefinitionId),
+            Input = new(ctx => new Dictionary<string, object>
+            {
+                ["repository"] = repository.Get(ctx),
+                ["tenantId"] = tenantId.Get(ctx),
+                ["mode"] = Tamma.Core.Dependencies.DependencyUpdateModes.Security,
+                ["alertsJson"] = ReadRun(depsRunsJson.Get(ctx), depsRunIndex.Get(ctx)),
+            }),
+            // Fire & forget: a dependency run waits on agent runs and a person.
+            WaitForCompletion = new(false),
+        };
+        dispatchDeps.SetDisplayText("Dispatch Dependency Updates");
+
+        var nextDepsRun = new SetVariable
+        {
+            Id = "NextDepsRun",
+            Name = "Next Dependency Run",
+            Variable = depsRunIndex,
+            Value = new Input<object?>(ctx => (object)(depsRunIndex.Get(ctx) + 1)),
+        };
+        nextDepsRun.SetDisplayText("Next Dependency Run");
+
+        var moreDepsRuns = new FlowDecision(ctx => depsRunIndex.Get(ctx) < depsRunCount.Get(ctx)) { Id = "MoreDepsRuns", Name = "More Dependency Runs?" };
+        moreDepsRuns.SetDisplayText("More Dependency Runs?");
 
         // ================================================================
         // 2. Has Items?
@@ -167,21 +232,28 @@ public class IssueTriageWorkflow : WorkflowBase
         // ================================================================
         // Flowchart
         // ================================================================
-        builder.Root = new Flowchart
+        var flowchart = new Flowchart
         {
             Id = "IssueTriageFlowchart",
             Start = fetchItems,
             Activities =
             {
-                fetchItems, hasItems,
+                fetchItems, splitAlerts, hasDepsRuns, dispatchDeps, nextDepsRun, moreDepsRuns, hasItems,
                 extractItem, dispatchCycle,
                 incrementIndex, hasMoreItems,
                 reportComplete, finish,
             },
             Connections =
             {
-                // Fetch → Has Items?
-                Connect(fetchItems, hasItems),
+                // Fetch → split Dependabot alerts → one dependency-updates run each (f&f)
+                Connect(fetchItems, splitAlerts),
+                Connect(splitAlerts, hasDepsRuns),
+                ConnectOutcome(hasDepsRuns, "True", dispatchDeps),
+                Connect(dispatchDeps, nextDepsRun),
+                Connect(nextDepsRun, moreDepsRuns),
+                ConnectOutcome(moreDepsRuns, "True", dispatchDeps),
+                ConnectOutcome(moreDepsRuns, "False", hasItems),
+                ConnectOutcome(hasDepsRuns, "False", hasItems),
 
                 // No items → report → finish
                 ConnectOutcome(hasItems, "False", reportComplete),
@@ -200,6 +272,22 @@ public class IssueTriageWorkflow : WorkflowBase
                 ConnectOutcome(hasMoreItems, "False", reportComplete),
             }
         };
+        FlowJoins.WaitAny(flowchart, hasItems);
+        builder.Root = flowchart;
+    }
+
+    /// <summary>The alerts JSON of dependency run <paramref name="index"/>; "[]" when out of range.</summary>
+    public static string ReadRun(string? runsJson, int index)
+    {
+        try
+        {
+            var runs = System.Text.Json.JsonSerializer.Deserialize<List<string>>(runsJson ?? "[]") ?? new();
+            return index >= 0 && index < runs.Count ? runs[index] : "[]";
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return "[]";
+        }
     }
 
     private static FlowConnection Connect(IActivity source, IActivity target)

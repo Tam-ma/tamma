@@ -5,6 +5,7 @@ using Elsa.Workflows.Models;
 using Elsa.Workflows.Runtime.Activities;
 using FluentAssertions;
 using NUnit.Framework;
+using Tamma.Activities.AgentDispatch.Models;
 using Tamma.ElsaServer.Workflows;
 
 namespace Tamma.Activities.Tests.Workflows;
@@ -126,12 +127,38 @@ public class SingleIssueCycleSafetyTests
         // Story 40-2: the agent-failure leg is TddResultOk=False (Received, success=false).
         HasEdge("TddResultOk", "IncrementTask", "False").Should().BeFalse(
             "a failed TDD task must NOT advance the loop silently (the false-success hole)");
-        HasEdge("TddResultOk", "DispatchTddRetry", "False").Should().BeTrue(
+        HasEdge("TddResultOk", "TddStoppedOnMissingTool", "False").Should().BeTrue();
+        HasEdge("TddStoppedOnMissingTool", "DispatchTddRetry", "False").Should().BeTrue(
             "a failed TDD task must route through tdd-with-debug-retry");
         HasEdge("TddForTask", "TddResultOk", "Received").Should().BeTrue();
 
         // Success still advances.
         HasEdge("TddResultOk", "IncrementTask", "True").Should().BeTrue();
+    }
+
+    [Test]
+    public void TddStoppedOnAMissingProgram_EndsTheTask_NotADebugRetry()
+    {
+        // Port of tamma-desktop #538: the person was already asked once (or chose stop, or
+        // never answered). A debug retry would run the agent again and ask again.
+        HasEdge("TddStoppedOnMissingTool", "TddWaitEscalate", "True").Should().BeTrue();
+        ReachableFromPort("TddStoppedOnMissingTool", "True").Should().NotContain("DispatchTddRetry")
+            .And.Contain("ReportError", "the cycle fails loud");
+    }
+
+    /// <summary>
+    /// A run the person already answered and ended (a missing program, Desktop #538, or the
+    /// agent's question, Desktop #578, answered "stop") ends the task: a debug retry would run
+    /// the agent again and ask again. Any other failure goes to the debug retry.
+    /// </summary>
+    [TestCase(AgentFailureKinds.MissingTool, true)]
+    [TestCase(AgentFailureKinds.WaitingOnPerson, true)]
+    [TestCase(AgentFailureKinds.AgentFailed, false)]
+    [TestCase(AgentFailureKinds.QuotaExhausted, false)]
+    [TestCase(null, false)]
+    public void ARunThePersonEnded_IsNotRetried(string? kind, bool ended)
+    {
+        SingleIssueCycleWorkflow.EndedByAPersonsAnswer(kind).Should().Be(ended);
     }
 
     [Test]
@@ -170,8 +197,14 @@ public class SingleIssueCycleSafetyTests
         // (CheckCiSupported), whose Supported edge runs the CI gate; the
         // Unsupported edge takes the DG-7 alternative step (skip-with-audit →
         // the HUMAN merge gate).
-        HasEdge("HasMoreTasks", "CheckCiSupported", "False").Should().BeTrue(
-            "the TDD loop completion must enter the CI check step");
+        // Branch sync now runs between the TDD loop and the CI check step.
+        // The docs impact check runs first and never blocks.
+        HasEdge("HasMoreTasks", "DocsImpactCheck", "False").Should().BeTrue(
+            "the TDD loop completion checks the docs first");
+        HasEdge("DocsImpactCheck", "BranchSync", null).Should().BeTrue(
+            "then syncs the branch with its base, whatever the docs check reported");
+        HasEdge("BranchSyncRoute", "CheckCiSupported", "Synced").Should().BeTrue(
+            "a synced branch enters the CI check step");
         HasEdge("CheckCiSupported", "CiGate", "Supported").Should().BeTrue(
             "a supported platform runs the CI gate exactly as before");
         HasEdge("CheckCiSupported", "MarkCiSkipped", "Unsupported").Should().BeTrue(
@@ -226,8 +259,8 @@ public class SingleIssueCycleSafetyTests
     }
 
     [TestCase("failed")]
-    [TestCase("failed:qa")]
-    [TestCase("failed:uat")]
+    [TestCase("failed:dev")]
+    [TestCase("failed:staging")]
     [TestCase("failed:production")]
     public void DeployOk_FailsClosed_ForEveryFailureStatus(string status)
     {
@@ -306,7 +339,7 @@ public class SingleIssueCycleSafetyTests
         // before the clarity check that precedes GatherContext).
         ReachableFromPort("ValidateWorkItem", "Valid").Should().Contain("EmitCycleStarted");
         HasEdge("IssuePreRoute", "EmitCycleStarted", "Plan").Should().BeTrue();
-        HasEdge("EmitCycleStarted", "ScoreAmbiguity").Should().BeTrue();
+        HasEdge("EmitCycleStarted", "TriagedAlready").Should().BeTrue();
     }
 
     // ── #386 mode/tenant threading into the deployment pipeline preserved ──

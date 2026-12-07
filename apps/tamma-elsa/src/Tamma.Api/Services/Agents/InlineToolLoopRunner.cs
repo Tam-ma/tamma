@@ -47,6 +47,14 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
     /// </summary>
     public const string RunnerHttpClientName = "llm-provider";
 
+    /// <summary>
+    /// The tool result for a call refused because the tenant's dial could not be read
+    /// (port of Tamma Desktop #595). Nothing about the call itself was judged.
+    /// </summary>
+    internal static string ComposeDialUnavailableMessage(string toolName) =>
+        $"Tool call refused: Tamma could not read this team's autonomy level just now, so '{toolName}' "
+        + "does not run on its own (fail closed). Continue without it.";
+
     private readonly IHttpClientFactory? _httpClientFactory;
     private readonly IConfiguration? _configuration;
     private readonly ILogger? _logger;
@@ -70,6 +78,8 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
     // TOOL.SUCCEEDED / TOOL.FAILED). Optional trailing collaborator so pre-42-5
     // unit compositions keep compiling; DI registers ToolAuditEmitter in production.
     private readonly IToolAuditEmitter? _toolAuditEmitter;
+    // Port of Tamma Desktop #595 — the tenant's own dial for this loop's tool calls.
+    private readonly IToolLoopDialSource? _dialSource;
 
     public InlineToolLoopRunner(
         ILogger<InlineToolLoopRunner>? logger,
@@ -116,7 +126,11 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
         IOptions<ProviderAllowlistOptions>? allowlistOptions = null,
         // Story 42-5 (D1) — durable DCB tool-use audit emitter. Optional trailing
         // arg so existing unit compositions stay untouched; DI wires ToolAuditEmitter.
-        IToolAuditEmitter? toolAuditEmitter = null)
+        IToolAuditEmitter? toolAuditEmitter = null,
+        // Port of Tamma Desktop #595 — the tenant's dial, read once per loop. Optional
+        // trailing arg: without it (unit compositions, a host with no acceptance rules) the
+        // gate keeps its shipped dial. DI supplies TenantToolLoopDialSource in the API.
+        IToolLoopDialSource? dialSource = null)
     {
         _logger = logger;
         _httpClientFactory = httpClientFactory;
@@ -138,6 +152,7 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
         _settingsStore = settingsStore;
         _actionGateEvents = actionGateEvents;
         _authorizationBroker = authorizationBroker;
+        _dialSource = dialSource;
         _scriptedResponder = scriptedResponder;
         _allowlistOptions = allowlistOptions;
         _toolAuditEmitter = toolAuditEmitter;
@@ -171,11 +186,25 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
             new() { Role = "user", Content = userPrompt }
         };
 
-        var (response, _, turns, exhausted, contentValid, repairTurns, repairHistory) =
-            await AgenticToolLoop(
+        var changedTools = new List<string>();
+        (NormalizedLlmResponse Response, int TotalTokens, int Turns, bool Exhausted,
+            bool? ContentValid, int RepairTurns, IReadOnlyList<RepairTurnRecord> RepairHistory) loopOut;
+        try
+        {
+            loopOut = await AgenticToolLoop(
                 provider, providerConfig, model, messages,
                 maxTokens, temperature, tools, loopConfig, registryOverride: null,
-                correlationId, repair, trailContext, ct);
+                correlationId, repair, trailContext, changedTools, ct);
+        }
+        catch (Exception ex) when (changedTools.Count > 0
+            && !(ex is OperationCanceledException && ct.IsCancellationRequested))
+        {
+            // Port of tamma-desktop #598: a throw after a tool that may change something ran
+            // (a network error, a timeout, a bad reply) must still say which tools ran, so the
+            // caller never runs the call again on this or another provider.
+            throw new ToolLoopFailedAfterChangeException(changedTools.ToArray(), ex);
+        }
+        var (response, _, turns, exhausted, contentValid, repairTurns, repairHistory) = loopOut;
 
         return new InlineToolLoopResult
         {
@@ -191,6 +220,7 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
             ContentValid = contentValid,
             RepairTurns = repairTurns,
             RepairHistory = repairHistory,
+            ChangedTools = changedTools,
         };
     }
 
@@ -211,11 +241,12 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
     {
         ArgumentNullException.ThrowIfNull(messages);
 
+        var changedTools = new List<string>();
         var (response, _, turns, exhausted, contentValid, repairTurns, repairHistory) =
             await AgenticToolLoop(
                 provider, providerConfig, model, messages,
                 maxTokens, temperature, tools, loopConfig, registryOverride,
-                correlationId, repair: null, trailContext, ct);
+                correlationId, repair: null, trailContext, changedTools, ct);
 
         // Append the final assistant text turn so the caller-owned persistent
         // session transcript retains the agent's answer across turns.
@@ -238,6 +269,7 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
             ContentValid = contentValid,
             RepairTurns = repairTurns,
             RepairHistory = repairHistory,
+            ChangedTools = changedTools,
         };
     }
 
@@ -319,6 +351,8 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
 
     /// <summary>
     /// Multi-turn agentic tool loop. Calls LLM, executes tools, feeds results back, repeats.
+    /// An answer's record that was started after the answer (see <c>deferredRecords</c>) is
+    /// always awaited: at the end of its turn, or here when the loop throws or is cancelled.
     /// </summary>
     private async Task<(NormalizedLlmResponse Response, int TotalTokens, int Turns, bool Exhausted,
             bool? ContentValid, int RepairTurns, IReadOnlyList<RepairTurnRecord> RepairHistory)>
@@ -335,9 +369,81 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
             string workflowInstanceId,
             RepairRingPlan? repair,
             AgentTrailContext? trailContext,
+            List<string> changedTools,
+            CancellationToken cancellationToken)
+    {
+        var deferredRecords = new List<Task>();
+        try
+        {
+            return await AgenticToolLoopCore(
+                providerName, providerConfig, model, messages, maxTokens, temperature, tools, loopConfig,
+                registryOverride, workflowInstanceId, repair, trailContext, deferredRecords, changedTools, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch
+        {
+            await DrainRecordsAsync(deferredRecords).ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    /// <summary>Record <paramref name="toolName"/> once when the call may change something
+    /// (<see cref="ToolChangeRisk"/>; port of tamma-desktop #598).</summary>
+    private static void NoteChange(List<string> changedTools, string toolName, string? argumentsJson)
+    {
+        var name = string.IsNullOrWhiteSpace(toolName) ? "unknown" : toolName.Trim();
+        if (ToolChangeRisk.MayChange(name, argumentsJson) && !changedTools.Contains(name, StringComparer.OrdinalIgnoreCase))
+        {
+            changedTools.Add(name);
+        }
+    }
+
+    /// <summary>Await every started record; log a failure instead of hiding the original error.</summary>
+    private async Task DrainRecordsAsync(List<Task> records)
+    {
+        foreach (var record in records)
+        {
+            try
+            {
+                await record.ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogError(ex, "An approval record could not be written while the tool loop was failing");
+            }
+        }
+        records.Clear();
+    }
+
+    private async Task<(NormalizedLlmResponse Response, int TotalTokens, int Turns, bool Exhausted,
+            bool? ContentValid, int RepairTurns, IReadOnlyList<RepairTurnRecord> RepairHistory)>
+        AgenticToolLoopCore(
+            string providerName,
+            LlmProviderConfig providerConfig,
+            string model,
+            List<ConversationMessage> messages,
+            int maxTokens,
+            double temperature,
+            IReadOnlyList<ResolvedTool>? tools,
+            ToolLoopConfig loopConfig,
+            IToolExecutorRegistry? registryOverride,
+            string workflowInstanceId,
+            RepairRingPlan? repair,
+            AgentTrailContext? trailContext,
+            List<Task> deferredRecords,
+            List<string> changedTools,
             CancellationToken cancellationToken)
     {
         var activeRegistry = registryOverride ?? _toolRegistry;
+
+        // Port of Tamma Desktop #595: this loop's tool calls are decided under the tenant's
+        // own dial, read once, at the loop's first tool call (the gate is sync and never
+        // reads a database; a loop with no tool call reads nothing). A dial that cannot be
+        // read refuses every call of the loop: no grant, no remembered answer and no ask
+        // (fail closed, as the runner channel does).
+        int? loopDial = null;
+        var dialRead = false;
+        var dialUnavailable = false;
 
         var httpClient = _httpClientFactory?.CreateClient(RunnerHttpClientName)
                        ?? new HttpClient();
@@ -356,6 +462,11 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
         NormalizedLlmResponse lastResponse = new() { Success = false, ErrorMessage = "No LLM call made" };
         var loopSw = System.Diagnostics.Stopwatch.StartNew();
         var completedTurns = 0;
+
+        // Pending authorizations whose ask is already recorded in this run: later denied
+        // calls join the same row (the ledger is idempotent per run), so the ask is
+        // recorded once, not once per call.
+        var recordedAsks = new HashSet<Guid>();
 
         for (var step = 0; step < loopConfig.MaxSteps; step++)
         {
@@ -427,12 +538,12 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
             else if (dialect == ProviderWireDialect.Anthropic)
             {
                 response = await CallAnthropicMultiTurn(
-                    httpClient, providerConfig, model, messages, maxTokens, temperature, tools);
+                    httpClient, providerConfig, model, messages, maxTokens, temperature, tools, cancellationToken);
             }
             else
             {
                 response = await CallOpenAiMultiTurn(
-                    httpClient, providerConfig, model, messages, maxTokens, temperature, tools);
+                    httpClient, providerConfig, model, messages, maxTokens, temperature, tools, cancellationToken);
             }
             llmSw.Stop();
 
@@ -519,6 +630,18 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
             // human wait on this path. The two fail-open allowlist checks
             // further down are untouched — the gate is additive and cannot be
             // defeated by a null allowlist.
+            // Owner rule (2026-12-06): a known action is answered at once — no model call and
+            // no waiting on a write. The answer comes first; its record is written after the
+            // tools ran (deferredRecords) and awaited before the turn ends, so it is never lost.
+            // How long each answer took, and who gave it, is recorded per turn (gateTimes).
+            var gateTimes = new List<Dictionary<string, object?>>();
+            void Timed(LlmToolCall call, string decidedBy, System.Diagnostics.Stopwatch watch) => gateTimes.Add(new()
+            {
+                ["toolCallId"] = call.Id,
+                ["tool"] = call.ToolName,
+                ["decidedBy"] = decidedBy,
+                ["decisionMs"] = Math.Round(watch.Elapsed.TotalMilliseconds, 3),
+            });
             foreach (var tc in response.ToolCalls)
             {
                 if (rejectedToolCalls.ContainsKey(tc.Id))
@@ -526,7 +649,42 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
                     continue; // already rejected by the validator — one result per call
                 }
 
-                var gateDecision = _autonomyGate.Evaluate(tc.ToolName, tc.ArgumentsJson);
+                var gateWatch = System.Diagnostics.Stopwatch.StartNew();
+                if (_dialSource is not null && !dialRead)
+                {
+                    dialRead = true;
+                    try
+                    {
+                        loopDial = await _dialSource.ResolveAsync(cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                    {
+                        throw;
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger?.LogError(ex,
+                            "The tenant's autonomy dial could not be read: WorkflowInstanceId={WorkflowInstanceId}; this loop's tool calls are refused",
+                            workflowInstanceId);
+                    }
+                    dialUnavailable = loopDial is null;
+                }
+                if (dialUnavailable)
+                {
+                    rejectedToolCalls[tc.Id] = ComposeDialUnavailableMessage(tc.ToolName);
+                    Timed(tc, "failed", gateWatch);
+                    _logger?.LogWarning(
+                        "Tool call refused: the tenant's dial could not be read: WorkflowInstanceId={WorkflowInstanceId}, TurnNumber={TurnNumber}, ToolCallId={ToolCallId}, ToolName={ToolName}",
+                        workflowInstanceId, step, tc.Id, tc.ToolName);
+                    continue;
+                }
+                var gateDecision = loopDial is int dial
+                    ? _autonomyGate.Evaluate(tc.ToolName, tc.ArgumentsJson, dial)
+                    : _autonomyGate.Evaluate(tc.ToolName, tc.ArgumentsJson);
+                if (!gateDecision.IsDenied)
+                {
+                    Timed(tc, gateDecision.BreakGlass is null ? "rules" : "break_glass", gateWatch);
+                }
 
                 // Epic 43 F11 — one durable row per decision the break-glass
                 // override let through a degraded policy read, on the
@@ -563,7 +721,11 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
                     // via the open-row index → exactly one pending row for a loop
                     // of N shell calls).
                     var actionKeyWire = gateDecision.ActionKey?.ToWire();
+                    // An unknown tool has no executor to run, so a grant can never let it
+                    // through: it is not looked up, and the ask only tells a person that a
+                    // tool is missing from the catalog.
                     var coveringGrant = _authorizationBroker is not null && actionKeyWire is not null
+                        && !CatalogDefaultToolLoopAutonomyGate.IsRefusedOutright(gateDecision.Reason)
                         ? await _authorizationBroker
                             .TryCoverAsync(actionKeyWire, workflowInstanceId, cancellationToken)
                             .ConfigureAwait(false)
@@ -576,12 +738,13 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
                         // transient log. EmitAuthorizedAsync is best-effort (the
                         // grant ROW is the primary record; the block-not-recorded
                         // rule protects denials, and this is an authorization).
+                        // Answer first: the row is written after the tools ran.
+                        Timed(tc, "grant", gateWatch);
                         if (_actionGateEvents is not null)
                         {
-                            await _actionGateEvents.EmitAuthorizedAsync(
+                            deferredRecords.Add(_actionGateEvents.EmitAuthorizedAsync(
                                 coveringGrant.TenantId, coveringGrant.UserId,
-                                actionKeyWire!, workflowInstanceId, coveringGrant.Id)
-                                .ConfigureAwait(false);
+                                actionKeyWire!, workflowInstanceId, coveringGrant.Id));
                         }
                         _logger?.LogInformation(
                             "Tool call {ToolName} denied by the sync gate but COVERED by grant "
@@ -590,15 +753,81 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
                         continue; // covered — do not reject; fall through to execution
                     }
 
+                    // A person's remembered answer for this request shape (port of
+                    // tamma-desktop #581). Only an above-the-dial ask has a shape;
+                    // always-ask actions, unknown tools and an unreadable policy never
+                    // do, so memory never answers them (managed rules win). Nor does a
+                    // break-glass decision: the tenant's policy was not read then, so
+                    // memory could override a rule nobody could see. Memory also answers
+                    // only when its answer can be recorded (events service present).
+                    var shape = actionKeyWire is null || gateDecision.BreakGlass is not null
+                        ? null
+                        : ApprovalShape.For(actionKeyWire, tc.ToolName, tc.ArgumentsJson, gateDecision.Reason);
+                    var remembered = _authorizationBroker is not null && _actionGateEvents is not null
+                        && shape?.Key is { } shapeKey
+                        ? await _authorizationBroker.RecallAsync(shapeKey, cancellationToken).ConfigureAwait(false)
+                        : null;
+                    if (remembered is not null)
+                    {
+                        var allow = remembered.Decision == "allow";
+                        // Answer first; the record is written after the tools ran and awaited
+                        // before the turn ends (an allow whose record fails still fails the run).
+                        Timed(tc, "memory", gateWatch);
+                        deferredRecords.Add(_actionGateEvents!.EmitAnsweredFromMemoryAsync(
+                            remembered, actionKeyWire!, workflowInstanceId, tc.ToolName,
+                            trailContext?.Role, step + 1));
+                        if (allow)
+                        {
+                            _logger?.LogInformation(
+                                "Tool call {ToolName} above the dial ALLOWED by remembered answer {EntryId} ({Shape}) for run {Correlation}.",
+                                tc.ToolName, remembered.Id, remembered.ShapeDisplay, workflowInstanceId);
+                            continue; // answered — fall through to execution
+                        }
+                        rejectedToolCalls[tc.Id] =
+                            $"Tool call refused: a person chose to always refuse '{remembered.ShapeDisplay}' "
+                            + "for this team. Continue without it.";
+                        continue;
+                    }
+
                     rejectedToolCalls[tc.Id] = ComposeDenialMessage(tc.ToolName, gateDecision);
 
                     // No cover — mint (idempotently) the pending ask a person
                     // decides on, so ONE approval covers the rest of the run.
-                    if (_authorizationBroker is not null && actionKeyWire is not null)
+                    // The ask carries what was asked and why (tamma-desktop #552): the
+                    // command with secrets hidden, the turn, the role, the dial and the
+                    // level the action needs, and the gate's own reason.
+                    // An action the policy turned off or limited to roles is not asked about:
+                    // a person's yes could not let it run.
+                    if (_authorizationBroker is not null && actionKeyWire is not null
+                        && gateDecision.Reason is not (AutonomyGateEvaluator.ReasonDisabled or AutonomyGateEvaluator.ReasonRoleNotAllowed))
                     {
-                        await _authorizationBroker
-                            .EnsurePendingAsync(actionKeyWire, workflowInstanceId, gateDecision.MinAutonomy, cancellationToken)
+                        var ask = new ToolApprovalAsk(
+                            actionKeyWire, workflowInstanceId, gateDecision.Dial, gateDecision.MinAutonomy,
+                            gateDecision.Reason, tc.ToolName,
+                            ToolApprovalAsk.ShownCommand(tc.ToolName, tc.ArgumentsJson),
+                            trailContext?.Role, step + 1)
+                        {
+                            ShapeKey = shape?.Key,
+                            ShapeDisplay = shape?.Display,
+                        };
+                        var pending = await _authorizationBroker
+                            .EnsurePendingAsync(ask, cancellationToken)
                             .ConfigureAwait(false);
+                        // Recorded even when the ledger is down (no authorization id then),
+                        // so the ask is never lost; once per pending row otherwise.
+                        if (_actionGateEvents is not null
+                            && (pending is null || recordedAsks.Add(pending.Id)))
+                        {
+                            await _actionGateEvents.EmitApprovalRequestedAsync(
+                                pending?.TenantId ?? trailContext?.TenantId, pending?.UserId,
+                                pending?.Id, ask)
+                                .ConfigureAwait(false);
+                        }
+                        Timed(tc, "asked", gateWatch);
+                    }
+                    else
+                    {
+                        Timed(tc, "refused", gateWatch);
                     }
 
                     // A denial under enforcement is never swallowed silently
@@ -725,6 +954,13 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
                             .ConfigureAwait(false);
                     }
 
+                    // Port of tamma-desktop #598: each tool that may change something is
+                    // recorded before it runs, so a failure after it is never run again.
+                    foreach (var tc in validForExecution)
+                    {
+                        NoteChange(changedTools, tc.ToolName, tc.ArgumentsJson);
+                    }
+
                     var parallelResults = await _parallelExecutor.ExecuteToolsInParallelAsync(
                         validForExecution.ToArray(), activeRegistry, loopConfig.ToolTimeoutMs,
                         workflowInstanceId, step,
@@ -833,6 +1069,7 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
                                     cancellationToken);
                                 toolCts.CancelAfter(loopConfig.ToolTimeoutMs);
 
+                                NoteChange(changedTools, toolCall.ToolName, toolCall.ArgumentsJson);
                                 result = await activeRegistry.ExecuteAsync(
                                     toolCall.Id, toolCall.ToolName, toolCall.ArgumentsJson, toolCts.Token);
                                 toolSw.Stop();
@@ -909,6 +1146,17 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
                 }
             }
 
+            // The answers' records, written after the tools ran (see deferredRecords), and how
+            // long each answer took. Awaited here so the turn never ends with a record unwritten.
+            // A timing row only for a known tenant: it names tools and must stay in the tenant's stream.
+            if (gateTimes.Count > 0 && _actionGateEvents is not null && trailContext?.TenantId is Guid timingTenant)
+            {
+                deferredRecords.Add(_actionGateEvents.EmitDecisionsTimedAsync(
+                    timingTenant, workflowInstanceId, trailContext.Role, step + 1, gateTimes));
+            }
+            await Task.WhenAll(deferredRecords).ConfigureAwait(false);
+            deferredRecords.Clear();
+
             turnSw.Stop();
             _logger?.LogInformation(
                 "Tool loop turn completed: WorkflowInstanceId={WorkflowInstanceId}, TurnNumber={TurnNumber}, ToolsExecuted={ToolsExecuted}, ToolsSucceeded={ToolsSucceeded}, ToolsFailed={ToolsFailed}, TurnDurationMs={TurnDurationMs}, CumulativeTokens={CumulativeTokens}",
@@ -980,9 +1228,9 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
                     TryScripted(providerName, providerConfig, model, repair, workflowInstanceId)
                     ?? (dialect == ProviderWireDialect.Anthropic
                         ? await CallAnthropicMultiTurn(
-                            httpClient, providerConfig, model, messages, maxTokens, temperature, tools)
+                            httpClient, providerConfig, model, messages, maxTokens, temperature, tools, cancellationToken)
                         : await CallOpenAiMultiTurn(
-                            httpClient, providerConfig, model, messages, maxTokens, temperature, tools));
+                            httpClient, providerConfig, model, messages, maxTokens, temperature, tools, cancellationToken));
 
                 repairTurns++;
 
@@ -1039,7 +1287,22 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
     /// </summary>
     internal static string ComposeDenialMessage(string toolName, ToolLoopGateDecision decision)
     {
-        var detail = decision.Reason == "always-human"
+        if (decision.Reason == CatalogDefaultToolLoopAutonomyGate.ReasonUnknownTool)
+        {
+            // Say the tool does not exist, so the model stops calling it.
+            return $"Tool call denied: '{toolName}' is not a known tool (it maps to no catalog "
+                + "action), so it cannot run. Use one of the tools you were given; continue without it.";
+        }
+        if (decision.Reason is AutonomyGateEvaluator.ReasonDisabled or AutonomyGateEvaluator.ReasonRoleNotAllowed)
+        {
+            return $"Tool call denied: '{toolName}'"
+                + (decision.ActionKey is { } a ? $" (action '{a.ToWire()}')" : string.Empty)
+                + (decision.Reason == AutonomyGateEvaluator.ReasonDisabled
+                    ? " is turned off by this team's action policy"
+                    : " is limited to other roles by this team's action policy")
+                + ", so it cannot run. Continue without it.";
+        }
+        var detail = decision.Reason == AutonomyGateEvaluator.ReasonAlwaysHuman
             ? "is configured to always require a person"
             : decision.MinAutonomy is { } minAutonomy
                 ? $"requires minimum autonomy {minAutonomy}, above the current autonomy level {decision.Dial}"
@@ -1086,7 +1349,7 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
     private async Task<NormalizedLlmResponse> CallAnthropicMultiTurn(
         HttpClient httpClient, LlmProviderConfig config, string model,
         List<ConversationMessage> messages, int maxTokens, double temperature,
-        IReadOnlyList<ResolvedTool>? tools)
+        IReadOnlyList<ResolvedTool>? tools, CancellationToken ct)
     {
         var baseUrl = !string.IsNullOrWhiteSpace(config.BaseUrl)
             ? config.BaseUrl.TrimEnd('/')
@@ -1108,12 +1371,12 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
         var path = ProviderCatalog.ChatPath(descriptor, ProviderWireDialect.Anthropic);
         // F1 — the single path-preserving join (identical bytes here since the
         // Anthropic base URLs carry no path, pinned by the golden tests).
-        var response = await httpClient.PostAsync(ProviderCatalog.CombineUrl(baseUrl, path), content);
+        var response = await httpClient.PostAsync(ProviderCatalog.CombineUrl(baseUrl, path), content, ct);
         var statusCode = (int)response.StatusCode;
 
         if (!response.IsSuccessStatusCode)
         {
-            var errorBody = await response.Content.ReadAsStringAsync();
+            var errorBody = await response.Content.ReadAsStringAsync(ct);
             return new NormalizedLlmResponse
             {
                 Success = false,
@@ -1122,8 +1385,8 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
             };
         }
 
-        var result = await response.Content.ReadFromJsonAsync<JsonElement>();
-        return ParseAnthropicResponse(result, statusCode, model);
+        var result = await response.Content.ReadFromJsonAsync<JsonElement>(cancellationToken: ct);
+        return ParseAnthropicResponse(result, statusCode);
     }
 
     /// <summary>
@@ -1132,7 +1395,7 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
     private async Task<NormalizedLlmResponse> CallOpenAiMultiTurn(
         HttpClient httpClient, LlmProviderConfig config, string model,
         List<ConversationMessage> messages, int maxTokens, double temperature,
-        IReadOnlyList<ResolvedTool>? tools)
+        IReadOnlyList<ResolvedTool>? tools, CancellationToken ct)
     {
         var descriptor = ProviderCatalog.Resolve(config.Name);
         var (baseUrl, effectiveDescriptor) = ResolveOpenAiCompatibleBase(config, descriptor);
@@ -1145,12 +1408,12 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
         var content = new StringContent(json, Encoding.UTF8, "application/json");
 
         var path = ProviderCatalog.ChatPath(effectiveDescriptor, ProviderWireDialect.OpenAiCompatible);
-        var response = await httpClient.PostAsync(ProviderCatalog.CombineUrl(baseUrl, path), content);
+        var response = await httpClient.PostAsync(ProviderCatalog.CombineUrl(baseUrl, path), content, ct);
         var statusCode = (int)response.StatusCode;
 
         if (!response.IsSuccessStatusCode)
         {
-            var errorBody = await response.Content.ReadAsStringAsync();
+            var errorBody = await response.Content.ReadAsStringAsync(ct);
             return new NormalizedLlmResponse
             {
                 Success = false,
@@ -1159,8 +1422,8 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
             };
         }
 
-        var result = await response.Content.ReadFromJsonAsync<JsonElement>();
-        return ParseOpenAiResponse(result, statusCode, model);
+        var result = await response.Content.ReadFromJsonAsync<JsonElement>(cancellationToken: ct);
+        return ParseOpenAiResponse(result, statusCode);
     }
 
     // =======================================================================
@@ -1280,10 +1543,22 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
     // =======================================================================
 
     /// <summary>
+    /// The model the provider said ran, or null (port of tamma-desktop #561/#573). It is never
+    /// filled from the requested or resolved model: only a reported model is "the model that
+    /// ran", and an unreported one stays unknown.
+    /// </summary>
+    internal static string? ReportedModel(JsonElement result)
+        => result.ValueKind == JsonValueKind.Object
+           && result.TryGetProperty("model", out var m)
+           && m.ValueKind == JsonValueKind.String
+           && !string.IsNullOrWhiteSpace(m.GetString())
+            ? m.GetString()
+            : null;
+
+    /// <summary>
     /// Parse an Anthropic Messages API response into a NormalizedLlmResponse.
     /// </summary>
-    internal static NormalizedLlmResponse ParseAnthropicResponse(
-        JsonElement result, int statusCode, string fallbackModel)
+    internal static NormalizedLlmResponse ParseAnthropicResponse(JsonElement result, int statusCode)
     {
         var responseText = new StringBuilder();
         var toolCalls = new List<LlmToolCall>();
@@ -1331,7 +1606,7 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
         {
             Success = true,
             ResponseText = responseText.ToString(),
-            Model = result.TryGetProperty("model", out var m) ? m.GetString() : fallbackModel,
+            Model = ReportedModel(result),
             PromptTokens = promptTokens,
             CompletionTokens = completionTokens,
             HttpStatusCode = statusCode,
@@ -1343,8 +1618,7 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
     /// <summary>
     /// Parse an OpenAI Chat Completions API response into a NormalizedLlmResponse.
     /// </summary>
-    internal static NormalizedLlmResponse ParseOpenAiResponse(
-        JsonElement result, int statusCode, string fallbackModel)
+    internal static NormalizedLlmResponse ParseOpenAiResponse(JsonElement result, int statusCode)
     {
         string? responseText = null;
         var toolCalls = new List<LlmToolCall>();
@@ -1400,7 +1674,7 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
         {
             Success = true,
             ResponseText = responseText,
-            Model = result.TryGetProperty("model", out var modEl) ? modEl.GetString() : fallbackModel,
+            Model = ReportedModel(result),
             PromptTokens = promptTokens,
             CompletionTokens = completionTokens,
             HttpStatusCode = statusCode,
@@ -1458,7 +1732,7 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
         }
 
         var result = await response.Content.ReadFromJsonAsync<JsonElement>();
-        return ParseAnthropicResponse(result, statusCode, model);
+        return ParseAnthropicResponse(result, statusCode);
     }
 
     internal async Task<NormalizedLlmResponse> CallOpenAiCompatible(
@@ -1499,7 +1773,7 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
         }
 
         var result = await response.Content.ReadFromJsonAsync<JsonElement>();
-        return ParseOpenAiResponse(result, statusCode, model);
+        return ParseOpenAiResponse(result, statusCode);
     }
 
     // =======================================================================
@@ -1816,7 +2090,9 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
         }
     }
 
-    private static string Truncate(string? s, int max = 500)
+    // 2,000: long enough that a provider's limit body keeps its retry hint and status
+    // (Gemini's 429 puts "Please retry in 36.5s" past 500), which ProviderLimit reads.
+    private static string Truncate(string? s, int max = 2000)
     {
         if (string.IsNullOrEmpty(s)) return "(empty)";
         return s.Length > max ? s[..max] + "..." : s;

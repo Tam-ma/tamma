@@ -122,6 +122,81 @@ public class AgentResultCollectorServiceTests
         result.ErrorMessage.Should().Contain("failure");
     }
 
+    [TestCase(false, "rate_limited", "rate_limited")]
+    [TestCase(false, "not_a_kind", null)]
+    [TestCase(true, "rate_limited", null)]
+    public void MapResponse_CarriesTheFailureKind_OnlyForAFailedAgent(bool agentSuccess, string wire, string? expected)
+    {
+        var result = AgentResultCollectorService.MapResponse(new AgentRunResultsApiResponse
+        {
+            Success = true,
+            AgentSuccess = agentSuccess,
+            FailureKind = wire,
+        }, "claude-code");
+
+        result.FailureKind.Should().Be(expected);
+    }
+
+    [Test]
+    public void Phases_TravelOnTheWire_AndReachTheResult()
+    {
+        var parsed = System.Text.Json.JsonSerializer.Deserialize<AgentRunResultsApiResponse>(
+            """{"success":true,"agentSuccess":true,"phases":[{"phase":"setup","ms":1200},{"phase":"agent","ms":90000}]}""");
+        var result = AgentResultCollectorService.MapResponse(parsed!, "claude-code");
+        result.Phases.Should().Equal(new AgentRunPhase("setup", 1200), new AgentRunPhase("agent", 90000));
+    }
+
+    [TestCase("claude-opus-5-5", "claude-opus-5-5")]
+    [TestCase("not a model", null)]
+    public void TheAgentModel_TravelsOnTheWire_AndOnlyAsAModelId(string wire, string? expected)
+    {
+        var parsed = System.Text.Json.JsonSerializer.Deserialize<AgentRunResultsApiResponse>(
+            $$"""{"success":true,"agentSuccess":true,"agentModel":"{{wire}}"}""");
+        AgentResultCollectorService.MapResponse(parsed!, "claude-code").AgentModel.Should().Be(expected);
+    }
+
+    [Test]
+    public void Tests_TravelOnTheWire_AndReachTheResult()
+    {
+        var parsed = System.Text.Json.JsonSerializer.Deserialize<AgentRunResultsApiResponse>(
+            """{"success":true,"agentSuccess":true,"tests":[{"phase":"red","source":"report","format":"jest-json","exitCode":1,"timedOut":false,"passedCount":0,"failedCount":1,"skippedCount":0,"passed":[],"failed":["a > b"],"skipped":[],"tail":"1 failed"}]}""");
+        var result = AgentResultCollectorService.MapResponse(parsed!, "claude-code");
+        result.Tests.Should().ContainSingle();
+        result.Tests![0].Should().BeEquivalentTo(new AgentTestMeasurement("red", "report", "jest-json", 1, false, 0, 1, 0,
+            Array.Empty<string>(), new[] { "a > b" }, Array.Empty<string>(), "1 failed"));
+    }
+
+    [Test]
+    public void TestCheck_TravelsOnTheWire_AndReachesTheResult()
+    {
+        var parsed = System.Text.Json.JsonSerializer.Deserialize<AgentRunResultsApiResponse>(
+            """{"success":true,"agentSuccess":false,"testCheck":{"red":{"outcome":"refused","attempts":2,"reasons":["no_failing_test"],"newFailing":[],"broken":[],"environment":["e"],"alreadyPassing":["p"],"guards":[]},"green":null}}""");
+        var result = AgentResultCollectorService.MapResponse(parsed!, "claude-code");
+        result.TestCheck!.Red!.Outcome.Should().Be("refused");
+        result.TestCheck.Red.Environment.Should().Equal("e");
+        result.TestCheck.Red.AlreadyPassing.Should().Equal("p");
+        result.TestCheck.Green.Should().BeNull();
+    }
+
+    [Test]
+    public void ExactCheck_TravelsOnTheWire_AndReachesTheResult()
+    {
+        var parsed = System.Text.Json.JsonSerializer.Deserialize<AgentRunResultsApiResponse>(
+            """{"success":true,"agentSuccess":true,"exactCheck":[{"id":"ASK-2.1","outcome":"not_proven","places":1,"capHit":false,"runs":[{"place":1,"point":"first","caught":true,"failingCount":1,"failing":["a > b"],"ms":40},{"place":1,"point":"last","caught":false,"failingCount":0,"failing":[],"ms":38}]}]}""");
+        var result = AgentResultCollectorService.MapResponse(parsed!, "claude-code");
+        result.ExactCheck!.Single().Outcome.Should().Be("not_proven");
+        result.ExactCheck![0].Runs.Select(r => r.Caught).Should().Equal(true, false);
+        result.ExactCheck![0].Runs[0].Failing.Should().Equal("a > b");
+    }
+
+    [Test]
+    public void FailureKind_TravelsOnTheWireUnderItsCamelCaseName()
+    {
+        var parsed = System.Text.Json.JsonSerializer.Deserialize<AgentRunResultsApiResponse>(
+            """{"success":true,"agentSuccess":false,"failureKind":"quota_exhausted"}""");
+        parsed!.FailureKind.Should().Be("quota_exhausted");
+    }
+
     // ================================================================
     // Outcome routing (review finding 2) — a MEDIATION/authorization failure
     // (collect never ran) is a hard Failed, checked BEFORE the Partial heuristic;

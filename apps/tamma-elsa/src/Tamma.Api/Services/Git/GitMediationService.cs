@@ -1,6 +1,8 @@
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
 using Tamma.Activities.ADL;
+using Tamma.Core.BranchSync;
+using Tamma.Core.Git;
 using Tamma.Core.Logging;
 using Tamma.Data.Entities;
 using Tamma.Data.Repositories;
@@ -41,13 +43,16 @@ public sealed class GitMediationService : IGitMediationService
     private readonly IPlatformResolver _platformResolver;
     private readonly IEventRepository _events;
     private readonly ILogger<GitMediationService> _logger;
+    private readonly Tamma.Api.Services.CiHealth.ICiMergeHold? _mergeHold;
 
     public GitMediationService(
         IGitRepoAuthorizer authorizer,
         IPlatformResolver platformResolver,
         IEventRepository events,
-        ILogger<GitMediationService> logger)
+        ILogger<GitMediationService> logger,
+        Tamma.Api.Services.CiHealth.ICiMergeHold? mergeHold = null)
     {
+        _mergeHold = mergeHold;
         _authorizer = authorizer ?? throw new ArgumentNullException(nameof(authorizer));
         _platformResolver = platformResolver ?? throw new ArgumentNullException(nameof(platformResolver));
         _events = events ?? throw new ArgumentNullException(nameof(events));
@@ -122,13 +127,21 @@ public sealed class GitMediationService : IGitMediationService
         => ExecuteGuardedAsync(tenantId, repo, GitEventTypes.CommitsReadOperation, GitEventTypes.CommitsReadFailed, correlationId, ct,
             () => GetCommitsCoreAsync(tenantId, repo, branch, since, correlationId, ct));
 
-    public Task<GitMediationResult> GetFileChangesAsync(Guid? tenantId, string repo, string branch, string correlationId, CancellationToken ct = default)
+    public Task<GitMediationResult> GetFileChangesAsync(Guid? tenantId, string repo, string branch, string correlationId, CancellationToken ct = default, string? baseBranch = null)
         => ExecuteGuardedAsync(tenantId, repo, GitEventTypes.FileChangesReadOperation, GitEventTypes.FileChangesReadFailed, correlationId, ct,
-            () => GetFileChangesCoreAsync(tenantId, repo, branch, correlationId, ct));
+            () => GetFileChangesCoreAsync(tenantId, repo, branch, baseBranch, correlationId, ct));
 
     public Task<GitMediationResult> DeleteBranchAsync(Guid? tenantId, string repo, string branchName, string correlationId, CancellationToken ct = default)
         => ExecuteGuardedAsync(tenantId, repo, GitEventTypes.BranchDeleteOperation, GitEventTypes.BranchDeletedFailed, correlationId, ct,
             () => DeleteBranchCoreAsync(tenantId, repo, branchName, correlationId, ct));
+
+    public Task<GitMediationResult> ScanBranchesForCleanupAsync(Guid? tenantId, string repo, string correlationId, CancellationToken ct = default)
+        => ExecuteGuardedAsync(tenantId, repo, GitEventTypes.BranchCleanupScanOperation, GitEventTypes.BranchCleanupScanFailed, correlationId, ct,
+            () => ScanBranchesForCleanupCoreAsync(tenantId, repo, correlationId, ct));
+
+    public Task<GitMediationResult> GetReleaseChangesAsync(Guid? tenantId, string repo, string baseBranch, string correlationId, CancellationToken ct = default)
+        => ExecuteGuardedAsync(tenantId, repo, GitEventTypes.ReleaseChangesReadOperation, GitEventTypes.ReleaseChangesReadFailed, correlationId, ct,
+            () => GetReleaseChangesCoreAsync(tenantId, repo, baseBranch, correlationId, ct));
 
     public Task<GitMediationResult> CreateReleaseAsync(Guid? tenantId, string repo, CreateReleaseRequest body, CancellationToken ct = default)
     {
@@ -188,6 +201,70 @@ public sealed class GitMediationService : IGitMediationService
         ArgumentNullException.ThrowIfNull(body);
         return ExecuteGuardedAsync(tenantId, repo, GitEventTypes.PrDraftSetOperation, GitEventTypes.PrDraftSetFailed, body.CorrelationId, ct,
             () => SetPullRequestDraftCoreAsync(tenantId, repo, prNumber, body, ct));
+    }
+
+    public Task<GitMediationResult> ListReviewThreadsAsync(Guid? tenantId, string repo, int prNumber, string correlationId, CancellationToken ct = default)
+        => ExecuteGuardedAsync(tenantId, repo, GitEventTypes.PrReviewThreadsReadOperation, GitEventTypes.PrReviewThreadsReadFailed, correlationId, ct,
+            () => ListReviewThreadsCoreAsync(tenantId, repo, prNumber, correlationId, ct));
+
+    public Task<GitMediationResult> ReplyToReviewThreadAsync(Guid? tenantId, string repo, int prNumber, ReviewThreadReplyRequest body, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(body);
+        return ExecuteGuardedAsync(tenantId, repo, GitEventTypes.PrReviewThreadReplyOperation, GitEventTypes.PrReviewThreadRepliedFailed, body.CorrelationId, ct,
+            () => ReplyToReviewThreadCoreAsync(tenantId, repo, prNumber, body, ct));
+    }
+
+    public async Task<IReadOnlyList<PModels.PullRequest>?> ListConflictingTammaPullRequestsAsync(Guid? tenantId, string repo, string baseBranch, CancellationToken ct = default)
+    {
+        try
+        {
+            if (!(await _authorizer.AuthorizeAsync(tenantId, repo, ct).ConfigureAwait(false)).Allowed) return null;
+            var cred = await ResolveClientAsync(tenantId, ct).ConfigureAwait(false);
+            if (cred is null) return null;
+            var (owner, repoName) = GitRepoName.Split(repo);
+            var res = await cred.Client.ListOpenPullRequestsAsync(owner, repoName, baseBranch, ct).ConfigureAwait(false);
+            if (res is not PlatformResult<IReadOnlyList<PModels.PullRequest>>.Ok ok) return null;
+
+            var conflicts = new List<PModels.PullRequest>();
+            foreach (var candidate in ok.Value.Where(pr => IsTammaSyncCandidate(pr, repo, baseBranch)))
+            {
+                // The list does not include mergeability. Only launch Elsa after a
+                // detail read confirms a conflict, allowing for lazy computation.
+                for (var read = 0; read < BranchSyncReads; read++)
+                {
+                    if (read > 0 && BranchSyncPollDelay > TimeSpan.Zero)
+                        await Task.Delay(BranchSyncPollDelay, ct).ConfigureAwait(false);
+                    var detail = await cred.Client.GetPullRequestAsync(owner, repoName, candidate.Number, ct).ConfigureAwait(false);
+                    if (detail is not PlatformResult<PModels.PullRequest>.Ok { Value: var pr }
+                        || !IsTammaSyncCandidate(pr, repo, baseBranch)) break;
+                    if (!BranchSyncDecision.IsKnown(pr.Mergeable, pr.MergeableState)) continue;
+                    if (BranchSyncDecision.Decide(pr.Mergeable, pr.MergeableState) == BranchSyncAction.Conflict)
+                        conflicts.Add(pr);
+                    break;
+                }
+            }
+            return conflicts;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex, "Listing open pull requests on {Base} in {Repo} failed", LogSanitizer.Clean(baseBranch), LogSanitizer.Clean(repo));
+            return null;
+        }
+    }
+
+    internal static bool IsTammaSyncCandidate(PModels.PullRequest pr, string repo, string? baseBranch)
+        => pr.State == PModels.PullRequestState.Open
+           && !pr.IsDraft
+           && (baseBranch is null || string.Equals(pr.TargetBranch, baseBranch, StringComparison.Ordinal))
+           && string.Equals(pr.SourceRepository, repo, StringComparison.OrdinalIgnoreCase)
+           && TammaBranchNames.IsTammaBranch(pr.SourceBranch)
+           && BranchSyncDecision.IsTammaAuthor(pr.AuthorLogin);
+
+    public Task<GitMediationResult> SyncPullRequestBranchAsync(Guid? tenantId, string repo, int prNumber, SyncBranchRequest body, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(body);
+        return ExecuteGuardedAsync(tenantId, repo, GitEventTypes.BranchSyncOperation, GitEventTypes.BranchSyncFailed, body.CorrelationId, ct,
+            () => SyncPullRequestBranchCoreAsync(tenantId, repo, prNumber, body, ct));
     }
 
     /// <summary>
@@ -430,11 +507,30 @@ public sealed class GitMediationService : IGitMediationService
         if (cred is null)
             return await TokenUnavailableAsync(tenantId, repo, op, GitEventTypes.PrMergeFailed, body.CorrelationId, ct).ConfigureAwait(false);
 
+        // ci-health: while main is red, Tamma does not merge into this repo (people still
+        // can, on the platform). The fix for Tamma's own ci-broken issue is not held.
+        if (_mergeHold is not null
+            && await _mergeHold.IsHeldAsync(tenantId, repo, body.IssueNumber, ct).ConfigureAwait(false))
+        {
+            await EmitAsync(GitEventTypes.PrMergeFailed, op, tenantId, repo, body.CorrelationId, cred.Source, GitFailureCodes.MainRed,
+                new { prNumber, issueNumber = body.IssueNumber }, ct).ConfigureAwait(false);
+            return new GitMediationResult
+            {
+                Success = false,
+                CredentialSource = cred.Source,
+                Outcome = "Error",
+                Merged = false,
+                FailureCode = GitFailureCodes.MainRed,
+                FailureReason = "CI on the default branch is red, so Tamma holds its merges into this repository until it is green",
+                CorrelationId = body.CorrelationId,
+            };
+        }
+
         var strategy = MergePullRequestActivity.NormalizeStrategy(body.MergeStrategy);
 
         var outcome = await MergePullRequestActivity.ExecuteCoreAsync(
             cred.Client, repo, prNumber, body.IssueNumber, body.BranchName ?? string.Empty, strategy,
-            body.AutoDeleteBranch, body.CloseAssociatedIssue, _logger).ConfigureAwait(false);
+            body.AutoDeleteBranch, body.CloseAssociatedIssue, _logger, body.ExpectedHeadSha).ConfigureAwait(false);
 
         if (outcome.MergeSucceeded)
         {
@@ -470,7 +566,7 @@ public sealed class GitMediationService : IGitMediationService
             }
 
             await EmitAsync(GitEventTypes.PrMergedSuccess, op, tenantId, repo, body.CorrelationId, cred.Source, null,
-                new { prNumber, issueNumber = body.IssueNumber, alreadyMerged = outcome.AlreadyMerged, outcome = outcome.Outcome, appliedStrategy = outcome.AppliedStrategy }, ct).ConfigureAwait(false);
+                new { prNumber, issueNumber = body.IssueNumber, alreadyMerged = outcome.AlreadyMerged, outcome = outcome.Outcome, appliedStrategy = outcome.AppliedStrategy, mergeSha = outcome.MergeSha }, ct).ConfigureAwait(false);
             return ok;
         }
 
@@ -915,7 +1011,7 @@ public sealed class GitMediationService : IGitMediationService
         return ok;
     }
 
-    private async Task<GitMediationResult> GetFileChangesCoreAsync(Guid? tenantId, string repo, string branch, string correlationId, CancellationToken ct)
+    private async Task<GitMediationResult> GetFileChangesCoreAsync(Guid? tenantId, string repo, string branch, string? baseBranch, string correlationId, CancellationToken ct)
     {
         var op = GitEventTypes.FileChangesReadOperation;
 
@@ -928,7 +1024,7 @@ public sealed class GitMediationService : IGitMediationService
 
         var (owner, repoName) = GitRepoName.Split(repo);
         var res = await cred.Client.ListBranchFileChangesAsync(
-            new PModels.ListBranchFileChangesRequest(owner, repoName, branch), ct).ConfigureAwait(false);
+            new PModels.ListBranchFileChangesRequest(owner, repoName, branch, string.IsNullOrWhiteSpace(baseBranch) ? null : baseBranch), ct).ConfigureAwait(false);
 
         if (res is not PlatformResult<IReadOnlyList<PModels.PrFile>>.Ok resOk)
             return await ReadFailAsync(tenantId, repo, op, GitEventTypes.FileChangesReadFailed, correlationId, cred.Source, Describe(res), new { branch }, ct).ConfigureAwait(false);
@@ -940,6 +1036,7 @@ public sealed class GitMediationService : IGitMediationService
                 ChangeType = FileStatusWire(f.Status),
                 Additions = f.Additions,
                 Deletions = f.Deletions,
+                Patch = f.Patch,
             })
             .ToList();
 
@@ -965,6 +1062,104 @@ public sealed class GitMediationService : IGitMediationService
         PModels.PrFileStatus.Copied => "copied",
         _ => "changed",
     };
+
+    private async Task<GitMediationResult> ScanBranchesForCleanupCoreAsync(Guid? tenantId, string repo, string correlationId, CancellationToken ct)
+    {
+        var op = GitEventTypes.BranchCleanupScanOperation;
+
+        var gate = await GuardOrDenyAsync(tenantId, repo, op, GitEventTypes.BranchCleanupScanFailed, correlationId, ct).ConfigureAwait(false);
+        if (gate is not null) return gate;
+
+        var cred = await ResolveClientAsync(tenantId, ct).ConfigureAwait(false);
+        if (cred is null)
+            return await TokenUnavailableAsync(tenantId, repo, op, GitEventTypes.BranchCleanupScanFailed, correlationId, ct).ConfigureAwait(false);
+
+        var (owner, repoName) = GitRepoName.Split(repo);
+        var repoRes = await cred.Client.GetRepoAsync(owner, repoName, ct).ConfigureAwait(false);
+        if (repoRes is not PlatformResult<PModels.Repo>.Ok repoOk || string.IsNullOrWhiteSpace(repoOk.Value.DefaultBranch))
+            return await ReadFailAsync(tenantId, repo, op, GitEventTypes.BranchCleanupScanFailed, correlationId, cred.Source,
+                Describe(repoRes), new { step = "repo" }, ct).ConfigureAwait(false);
+        var defaultBranch = repoOk.Value.DefaultBranch;
+
+        var branchesRes = await cred.Client.ListRepoBranchesAsync(owner, repoName, ct).ConfigureAwait(false);
+        if (branchesRes is not PlatformResult<IReadOnlyList<PModels.Branch>>.Ok branchesOk)
+            return await ReadFailAsync(tenantId, repo, op, GitEventTypes.BranchCleanupScanFailed, correlationId, cred.Source,
+                Describe(branchesRes), new { step = "branches" }, ct).ConfigureAwait(false);
+
+        var scanned = new List<GitCleanupBranchDto>();
+        foreach (var branch in branchesOk.Value.Where(b => Tamma.Core.Git.TammaBranchNames.IsTammaBranch(b.Name)))
+        {
+            var isDefault = string.Equals(branch.Name, defaultBranch, StringComparison.Ordinal);
+            if (branch.Protected || isDefault)
+            {
+                // Never deleted, so no further reads.
+                scanned.Add(new GitCleanupBranchDto { Name = branch.Name, Protected = branch.Protected, IsDefault = isDefault, FactsComplete = true });
+                continue;
+            }
+            scanned.Add(await ScanOneBranchAsync(cred.Client, owner, repoName, branch.Name, defaultBranch, ct).ConfigureAwait(false));
+        }
+
+        var ok = new GitMediationResult
+        {
+            Success = true,
+            CredentialSource = cred.Source,
+            Outcome = "Done",
+            CleanupBranches = scanned,
+            CorrelationId = correlationId,
+        };
+        await EmitAsync(GitEventTypes.BranchCleanupScanSuccess, op, tenantId, repo, correlationId, cred.Source, null,
+            new { branchCount = scanned.Count, incompleteCount = scanned.Count(b => !b.FactsComplete) }, ct).ConfigureAwait(false);
+        return ok;
+    }
+
+    private static async Task<GitCleanupBranchDto> ScanOneBranchAsync(
+        IGitPlatformClient client, string owner, string repoName, string branchName, string defaultBranch, CancellationToken ct)
+    {
+        var complete = true;
+
+        var prs = new List<GitCleanupPrDto>();
+        var prRes = await client.ListPullRequestsForBranchAsync(owner, repoName, branchName, ct).ConfigureAwait(false);
+        if (prRes is PlatformResult<IReadOnlyList<PModels.PullRequest>>.Ok prOk)
+        {
+            // The head filter matches on name; skip a fork PR that happens to share it.
+            prs.AddRange(prOk.Value
+                .Where(p => string.Equals(p.SourceBranch, branchName, StringComparison.Ordinal))
+                .Select(p => new GitCleanupPrDto
+                {
+                    State = PrStateWire(p.State),
+                    // The real close time; the last update (never earlier) when the platform
+                    // does not report it.
+                    ClosedAt = p.State == PModels.PullRequestState.Open ? null : (p.ClosedAt ?? p.UpdatedAt).UtcDateTime,
+                }));
+        }
+        else
+        {
+            complete = false;
+        }
+
+        var authors = new List<string>();
+        var ownRes = await client.ListBranchOnlyCommitsAsync(owner, repoName, branchName, defaultBranch, ct).ConfigureAwait(false);
+        if (ownRes is PlatformResult<IReadOnlyList<PModels.Commit>>.Ok ownOk)
+            authors.AddRange(ownOk.Value.Select(c => c.AuthorName).Distinct(StringComparer.Ordinal));
+        else
+            complete = false;
+
+        DateTime? lastCommitAt = null;
+        var tipRes = await client.ListCommitsAsync(new PModels.ListCommitsRequest(owner, repoName, branchName), ct).ConfigureAwait(false);
+        if (tipRes is PlatformResult<IReadOnlyList<PModels.Commit>>.Ok tipOk && tipOk.Value.Count > 0)
+            lastCommitAt = tipOk.Value.Max(c => c.Timestamp).UtcDateTime;
+        else
+            complete = false;
+
+        return new GitCleanupBranchDto
+        {
+            Name = branchName,
+            FactsComplete = complete,
+            CommitAuthors = authors,
+            PullRequests = prs,
+            LastCommitAt = lastCommitAt,
+        };
+    }
 
     private async Task<GitMediationResult> DeleteBranchCoreAsync(Guid? tenantId, string repo, string branchName, string correlationId, CancellationToken ct)
     {
@@ -1042,6 +1237,83 @@ public sealed class GitMediationService : IGitMediationService
         await EmitAsync(GitEventTypes.ReleaseCreatedSuccess, op, tenantId, repo, body.CorrelationId, cred.Source, null,
             new { tag = ok.ReleaseTag, releaseId }, ct).ConfigureAwait(false);
         return ok;
+    }
+
+    // ===================================================================
+    // release flow — the starting read
+    // ===================================================================
+
+    private async Task<GitMediationResult> GetReleaseChangesCoreAsync(Guid? tenantId, string repo, string baseBranch, string correlationId, CancellationToken ct)
+    {
+        var op = GitEventTypes.ReleaseChangesReadOperation;
+        var failed = GitEventTypes.ReleaseChangesReadFailed;
+
+        var gate = await GuardOrDenyAsync(tenantId, repo, op, failed, correlationId, ct).ConfigureAwait(false);
+        if (gate is not null) return gate;
+
+        var cred = await ResolveClientAsync(tenantId, ct).ConfigureAwait(false);
+        if (cred is null)
+            return await TokenUnavailableAsync(tenantId, repo, op, failed, correlationId, ct).ConfigureAwait(false);
+
+        var (owner, repoName) = GitRepoName.Split(repo);
+        var branch = string.IsNullOrWhiteSpace(baseBranch) ? "main" : baseBranch.Trim();
+
+        // No release yet is not a failure: every commit on the branch is new.
+        var lastTag = "";
+        DateTimeOffset? since = null;
+        var latest = await cred.Client.GetLatestReleaseAsync(owner, repoName, ct).ConfigureAwait(false);
+        switch (latest)
+        {
+            case PlatformResult<PModels.Release>.Ok ok:
+                lastTag = ok.Value.TagName;
+                since = ok.Value.PublishedAt;
+                break;
+            case PlatformResult<PModels.Release>.Failed { Error: PlatformError.NotFound }:
+                break;
+            default:
+                return await ReadFailAsync(tenantId, repo, op, failed, correlationId, cred.Source, Describe(latest), new { step = "latest_release" }, ct).ConfigureAwait(false);
+        }
+
+        var commits = await cred.Client.ListCommitsAsync(new PModels.ListCommitsRequest(owner, repoName, branch, since), ct).ConfigureAwait(false);
+        if (commits is not PlatformResult<IReadOnlyList<PModels.Commit>>.Ok commitsOk)
+            return await ReadFailAsync(tenantId, repo, op, failed, correlationId, cred.Source, Describe(commits), new { step = "commits", branch }, ct).ConfigureAwait(false);
+
+        var blockerIssues = await cred.Client.ListIssuesAsync(
+            new PModels.ListIssuesRequest(owner, repoName, "open", new[] { Tamma.Core.Release.ReleasePlan.BlockerLabel }, PerPage: 100), ct).ConfigureAwait(false);
+        if (blockerIssues is not PlatformResult<IReadOnlyList<PModels.Issue>>.Ok blockersOk)
+            return await ReadFailAsync(tenantId, repo, op, failed, correlationId, cred.Source, Describe(blockerIssues), new { step = "blocker_issues" }, ct).ConfigureAwait(false);
+
+        var blockers = blockersOk.Value
+            .Select(i => $"#{i.Number} {i.Title}".Trim())
+            .ToList();
+        if (_mergeHold is not null && await _mergeHold.IsHeldAsync(tenantId, repo, 0, ct).ConfigureAwait(false))
+            blockers.Add("CI on the main branch is red");
+
+        var list = commitsOk.Value
+            .Select(c => new GitCommitDto
+            {
+                Sha = c.Sha,
+                Message = c.Message,
+                Author = c.AuthorName,
+                Timestamp = c.Timestamp.UtcDateTime,
+                Additions = 0,
+                Deletions = 0,
+                Files = new List<string>(),
+            })
+            .ToList();
+
+        await EmitAsync(GitEventTypes.ReleaseChangesReadSuccess, op, tenantId, repo, correlationId, cred.Source, null,
+            new { branch, lastTag, commitCount = list.Count, blockerCount = blockers.Count }, ct).ConfigureAwait(false);
+        return new GitMediationResult
+        {
+            Success = true,
+            CredentialSource = cred.Source,
+            Outcome = "Done",
+            LastReleaseTag = lastTag,
+            Commits = list,
+            ReleaseBlockers = blockers,
+            CorrelationId = correlationId,
+        };
     }
 
     /// <summary>Shared typed-failure path for the read / delete / lifecycle ops —
@@ -1413,6 +1685,286 @@ public sealed class GitMediationService : IGitMediationService
         return ok;
     }
 
+    /// <summary>How long branch-sync waits between PR reads while the platform is still
+    /// computing mergeability. Tests set it to zero.</summary>
+    internal static TimeSpan BranchSyncPollDelay = TimeSpan.FromSeconds(2);
+
+    /// <summary>PR reads before an unknown mergeable state is taken as "nothing to do"
+    /// (the merge itself still refuses a real conflict).</summary>
+    internal const int BranchSyncReads = 3;
+
+    private async Task<GitMediationResult> SyncPullRequestBranchCoreAsync(Guid? tenantId, string repo, int prNumber, SyncBranchRequest body, CancellationToken ct)
+    {
+        var op = GitEventTypes.BranchSyncOperation;
+        var failed = GitEventTypes.BranchSyncFailed;
+
+        var gate = await GuardOrDenyAsync(tenantId, repo, op, failed, body.CorrelationId, ct).ConfigureAwait(false);
+        if (gate is not null) return gate;
+
+        var cred = await ResolveClientAsync(tenantId, ct).ConfigureAwait(false);
+        if (cred is null)
+            return await TokenUnavailableAsync(tenantId, repo, op, failed, body.CorrelationId, ct).ConfigureAwait(false);
+
+        var (owner, repoName) = GitRepoName.Split(repo);
+        var prText = prNumber.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+        // GitHub computes mergeability lazily: the first read can say "unknown".
+        PModels.PullRequest? pr = null;
+        for (var read = 0; read < BranchSyncReads; read++)
+        {
+            if (read > 0 && BranchSyncPollDelay > TimeSpan.Zero)
+                await Task.Delay(BranchSyncPollDelay, ct).ConfigureAwait(false);
+            var res = await cred.Client.GetPullRequestAsync(owner, repoName, prText, ct).ConfigureAwait(false);
+            if (res is not PlatformResult<PModels.PullRequest>.Ok ok)
+                return await ReadFailAsync(tenantId, repo, op, failed, body.CorrelationId, cred.Source, Describe(res), new { prNumber }, ct).ConfigureAwait(false);
+            pr = ok.Value;
+            if (BranchSyncDecision.IsKnown(pr.Mergeable, pr.MergeableState)) break;
+        }
+
+        if (pr!.State != PModels.PullRequestState.Open)
+        {
+            await EmitAsync(failed, op, tenantId, repo, body.CorrelationId, cred.Source, GitFailureCodes.NotMergeable, new { prNumber, state = pr.State.ToString() }, ct).ConfigureAwait(false);
+            return new GitMediationResult
+            {
+                Success = false,
+                CredentialSource = cred.Source,
+                Outcome = "Error",
+                FailureCode = GitFailureCodes.NotMergeable,
+                FailureReason = $"PR #{prNumber} is {pr.State.ToString().ToLowerInvariant()}, not open",
+                CorrelationId = body.CorrelationId,
+            };
+        }
+
+        var action = BranchSyncDecision.Decide(pr.Mergeable, pr.MergeableState);
+        if (body.ConflictsOnly && (action != BranchSyncAction.Conflict || !IsTammaSyncCandidate(pr, repo, body.BaseBranch)))
+            action = BranchSyncAction.None;
+
+        if (action != BranchSyncAction.None && (!string.IsNullOrWhiteSpace(body.BaseBranch)
+                && !string.Equals(pr.TargetBranch, body.BaseBranch, StringComparison.Ordinal)
+            || !string.IsNullOrWhiteSpace(body.BranchName)
+                && !string.Equals(pr.SourceBranch, body.BranchName, StringComparison.Ordinal)))
+            return await ReadFailAsync(tenantId, repo, op, failed, body.CorrelationId, cred.Source,
+                new PlatformFailure("The pull request branch or base changed before sync", false), new { prNumber }, ct).ConfigureAwait(false);
+        var outcome = action switch
+        {
+            BranchSyncAction.Conflict => BranchSyncDecision.Conflict,
+            BranchSyncAction.Update => BranchSyncDecision.Updated,
+            _ => BranchSyncDecision.UpToDate,
+        };
+        var rebased = false;
+
+        if (action == BranchSyncAction.Conflict && pr.SourceRepository is not null
+            && !string.Equals(pr.SourceRepository, repo, StringComparison.OrdinalIgnoreCase))
+            return await ReadFailAsync(tenantId, repo, op, failed, body.CorrelationId, cred.Source,
+                new PlatformFailure("Conflict resolution requires a branch in the pull request's repository", false),
+                new { prNumber }, ct).ConfigureAwait(false);
+
+        if (action == BranchSyncAction.Update)
+        {
+            if (string.IsNullOrWhiteSpace(pr.HeadSha))
+                return await ReadFailAsync(tenantId, repo, op, failed, body.CorrelationId, cred.Source,
+                    new PlatformFailure("Could not verify the pull request head before updating it", false), new { prNumber }, ct).ConfigureAwait(false);
+
+            rebased = !string.IsNullOrWhiteSpace(pr.BaseSha)
+                && string.Equals(pr.SourceRepository, repo, StringComparison.OrdinalIgnoreCase)
+                && await RepoWantsRebaseAsync(cred.Client, owner, repoName, pr.BaseSha, ct).ConfigureAwait(false)
+                && await cred.Client.AllBranchCommitsVerifiedAsync(owner, repoName, pr.BaseSha, pr.HeadSha,
+                    BranchSyncDecision.IsTammaAuthor, ct).ConfigureAwait(false);
+
+            var update = await cred.Client.UpdateBranchFromBaseAsync(owner, repoName, prText, pr.HeadSha, rebased, ct).ConfigureAwait(false);
+            if (update is PlatformResult<bool>.Failed { Error: PlatformError.InvalidRequest { Code: "merge_conflict" } })
+            {
+                outcome = BranchSyncDecision.Conflict;
+                rebased = false;
+            }
+            else if (update is not PlatformResult<bool>.Ok)
+            {
+                return await ReadFailAsync(tenantId, repo, op, failed, body.CorrelationId, cred.Source, Describe(update), new { prNumber }, ct).ConfigureAwait(false);
+            }
+            else
+            {
+                // The update endpoint accepts an asynchronous job. Wait for the head to
+                // move before allowing the caller to test or approve that branch.
+                bool updated = false;
+                for (var read = 0; read < 10; read++)
+                {
+                    if (BranchSyncPollDelay > TimeSpan.Zero)
+                        await Task.Delay(BranchSyncPollDelay, ct).ConfigureAwait(false);
+                    var result = await cred.Client.GetPullRequestAsync(owner, repoName, prText, ct).ConfigureAwait(false);
+                    if (result is PlatformResult<PModels.PullRequest>.Ok { Value: var current }
+                        && !string.IsNullOrWhiteSpace(current.HeadSha)
+                        && !string.Equals(pr.HeadSha, current.HeadSha, StringComparison.OrdinalIgnoreCase)
+                        && current.State == PModels.PullRequestState.Open
+                        && BranchSyncDecision.IsKnown(current.Mergeable, current.MergeableState)
+                        && BranchSyncDecision.Decide(current.Mergeable, current.MergeableState) == BranchSyncAction.None)
+                    {
+                        updated = true;
+                        break;
+                    }
+                }
+
+                if (!updated)
+                    return await ReadFailAsync(tenantId, repo, op, failed, body.CorrelationId, cred.Source,
+                        new PlatformFailure("The platform accepted the update but did not confirm an updated branch", false), new { prNumber }, ct).ConfigureAwait(false);
+            }
+        }
+
+        await EmitAsync(GitEventTypes.BranchSyncSuccess, op, tenantId, repo, body.CorrelationId, cred.Source, null,
+            new { prNumber, outcome, mergeableState = pr.MergeableState, rebased }, ct).ConfigureAwait(false);
+        return new GitMediationResult
+        {
+            Success = true,
+            CredentialSource = cred.Source,
+            Outcome = outcome,
+            PrNumber = prNumber,
+            MergeableState = pr.MergeableState,
+            AppliedMergeStrategy = action == BranchSyncAction.Update && outcome == BranchSyncDecision.Updated
+                ? (rebased ? "rebase" : "merge")
+                : null,
+            CorrelationId = body.CorrelationId,
+        };
+    }
+
+    // ===================================================================
+    private static async Task<bool> RepoWantsRebaseAsync(
+        IGitPlatformClient client, string owner, string repo, string baseSha, CancellationToken ct)
+    {
+        var result = await client.GetFileContentAsync(
+            new PModels.GetFileContentRequest(owner, repo, ".tamma/config.json", baseSha), ct).ConfigureAwait(false);
+        if (result is not PlatformResult<byte[]>.Ok { Value: var bytes }) return false;
+        try
+        {
+            using var config = JsonDocument.Parse(bytes);
+            return config.RootElement.ValueKind == JsonValueKind.Object
+                && config.RootElement.TryGetProperty("branchUpdate", out var setting)
+                && setting.ValueKind == JsonValueKind.String
+                && BranchSyncDecision.WantsRebase(setting.GetString());
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
+    // pr-review-feedback — review threads (read) and in-thread reply (+ resolve)
+    // ===================================================================
+
+    private async Task<GitMediationResult> ListReviewThreadsCoreAsync(Guid? tenantId, string repo, int prNumber, string correlationId, CancellationToken ct)
+    {
+        var op = GitEventTypes.PrReviewThreadsReadOperation;
+
+        var gate = await GuardOrDenyAsync(tenantId, repo, op, GitEventTypes.PrReviewThreadsReadFailed, correlationId, ct).ConfigureAwait(false);
+        if (gate is not null) return gate;
+
+        var cred = await ResolveClientAsync(tenantId, ct).ConfigureAwait(false);
+        if (cred is null)
+            return await TokenUnavailableAsync(tenantId, repo, op, GitEventTypes.PrReviewThreadsReadFailed, correlationId, ct).ConfigureAwait(false);
+
+        var (owner, repoName) = GitRepoName.Split(repo);
+        var prText = prNumber.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var res = await cred.Client.ListReviewThreadsAsync(owner, repoName, prText, ct).ConfigureAwait(false);
+        if (res is not PlatformResult<IReadOnlyList<PModels.ReviewThread>>.Ok resOk)
+            return await ReadFailAsync(tenantId, repo, op, GitEventTypes.PrReviewThreadsReadFailed, correlationId, cred.Source, Describe(res), new { prNumber }, ct).ConfigureAwait(false);
+
+        var screen = new AnswerScreen(cred.Client, owner, repoName);
+        var open = new List<Tamma.Activities.LlmCall.Models.ReviewThreadDto>();
+        foreach (var thread in resOk.Value)
+        {
+            if (!ReviewFeedbackPolicy.IsOpen(thread)) continue;
+            var latest = thread.Comments[^1];
+            if (!await CountsAsync(latest).ConfigureAwait(false)) continue;
+            var eligible = new List<PModels.ReviewThreadComment>();
+            foreach (var comment in thread.Comments)
+                if (await CountsAsync(comment).ConfigureAwait(false))
+                    eligible.Add(comment);
+            open.Add(ReviewFeedbackPolicy.ToDto(thread, eligible));
+        }
+
+        // Best effort: a failed review read only means no one is re-requested.
+        var changesRequestedBy = new List<string>();
+        var reviews = await cred.Client.ListPullRequestReviewsAsync(owner, repoName, prText, ct).ConfigureAwait(false);
+        if (reviews is PlatformResult<IReadOnlyList<PModels.PullRequestReview>>.Ok reviewsOk)
+            changesRequestedBy.AddRange(ReviewFeedbackPolicy.ChangesRequestedBy(reviewsOk.Value));
+
+        await EmitAsync(GitEventTypes.PrReviewThreadsReadSuccess, op, tenantId, repo, correlationId, cred.Source, null,
+            new { prNumber, threadCount = resOk.Value.Count, openCount = open.Count }, ct).ConfigureAwait(false);
+        return new GitMediationResult
+        {
+            Success = true,
+            CredentialSource = cred.Source,
+            Outcome = "Done",
+            PrNumber = prNumber,
+            ReviewThreads = open,
+            ChangesRequestedBy = changesRequestedBy,
+            CorrelationId = correlationId,
+        };
+
+        // Counts: a known review bot, or a person with write access. Never Tamma.
+        async Task<bool> CountsAsync(PModels.ReviewThreadComment c)
+        {
+            if (TammaCommentMarker.IsMarked(c.Body)) return false;
+            if (c.AuthorIsBot || c.AuthorLogin.EndsWith("[bot]", StringComparison.OrdinalIgnoreCase))
+                return ReviewFeedbackPolicy.IsKnownBot(c.AuthorLogin);
+            return await screen.CheckAsync(c.AuthorLogin, c.AuthorAssociation, authoredIssue: false, ct).ConfigureAwait(false)
+                == AnswererCheck.Allowed;
+        }
+    }
+
+    private async Task<GitMediationResult> ReplyToReviewThreadCoreAsync(Guid? tenantId, string repo, int prNumber, ReviewThreadReplyRequest body, CancellationToken ct)
+    {
+        var op = GitEventTypes.PrReviewThreadReplyOperation;
+
+        var gate = await GuardOrDenyAsync(tenantId, repo, op, GitEventTypes.PrReviewThreadRepliedFailed, body.CorrelationId, ct).ConfigureAwait(false);
+        if (gate is not null) return gate;
+
+        var cred = await ResolveClientAsync(tenantId, ct).ConfigureAwait(false);
+        if (cred is null)
+            return await TokenUnavailableAsync(tenantId, repo, op, GitEventTypes.PrReviewThreadRepliedFailed, body.CorrelationId, ct).ConfigureAwait(false);
+
+        var (owner, repoName) = GitRepoName.Split(repo);
+        var prText = prNumber.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        // GitHub's thread mutations take a global node ID. Verify it belongs to the
+        // authorized pull request before passing it to either mutation.
+        var threads = await cred.Client.ListReviewThreadsAsync(owner, repoName, prText, ct).ConfigureAwait(false);
+        if (threads is not PlatformResult<IReadOnlyList<PModels.ReviewThread>>.Ok threadList)
+            return await ReadFailAsync(tenantId, repo, op, GitEventTypes.PrReviewThreadRepliedFailed, body.CorrelationId,
+                cred.Source, Describe(threads), new { prNumber }, ct).ConfigureAwait(false);
+
+        var thread = threadList.Value.FirstOrDefault(t => t.Id == body.ThreadId);
+        if (thread is null || (body.Resolve && !ReviewFeedbackPolicy.ToDto(thread).IsBot))
+            return await ReadFailAsync(tenantId, repo, op, GitEventTypes.PrReviewThreadRepliedFailed, body.CorrelationId,
+                cred.Source, new PlatformFailure("The thread is outside the pull request or cannot be resolved by automation.", false),
+                new { prNumber }, ct).ConfigureAwait(false);
+
+        // Marked so the next read never counts Tamma's own reply as a new comment.
+        var reply = await cred.Client.ReplyToReviewThreadAsync(
+            owner, repoName, prText, body.ThreadId, TammaCommentMarker.Append(body.Body), ct).ConfigureAwait(false);
+        if (reply is not PlatformResult<PModels.IssueComment>.Ok)
+            return await ReadFailAsync(tenantId, repo, op, GitEventTypes.PrReviewThreadRepliedFailed, body.CorrelationId, cred.Source, Describe(reply), new { prNumber }, ct).ConfigureAwait(false);
+
+        bool? resolved = null;
+        if (body.Resolve)
+        {
+            var resolve = await cred.Client.ResolveReviewThreadAsync(owner, repoName, prText, body.ThreadId, ct).ConfigureAwait(false);
+            if (resolve is not PlatformResult<bool>.Ok { Value: true })
+                return await ReadFailAsync(tenantId, repo, op, GitEventTypes.PrReviewThreadRepliedFailed, body.CorrelationId,
+                    cred.Source, new PlatformFailure("The reply was posted but the review thread could not be resolved.", false), new { prNumber }, ct).ConfigureAwait(false);
+            resolved = true;
+        }
+
+        await EmitAsync(GitEventTypes.PrReviewThreadRepliedSuccess, op, tenantId, repo, body.CorrelationId, cred.Source, null,
+            new { prNumber, resolveRequested = body.Resolve, resolved }, ct).ConfigureAwait(false);
+        return new GitMediationResult
+        {
+            Success = true,
+            CredentialSource = cred.Source,
+            Outcome = "Replied",
+            PrNumber = prNumber,
+            ThreadResolved = resolved,
+            CorrelationId = body.CorrelationId,
+        };
+    }
+
     // ===================================================================
     // Guard / token-unavailable shared paths
     // ===================================================================
@@ -1513,6 +2065,7 @@ public sealed class GitMediationService : IGitMediationService
     {
         "merge_conflict" => GitFailureCodes.GitConflict,
         "not_mergeable" => GitFailureCodes.NotMergeable,
+        MergePullRequestActivity.HeadMovedFailure => GitFailureCodes.HeadMoved,
         _ => GitFailureCodes.PlatformError,
     };
 

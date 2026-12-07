@@ -330,9 +330,8 @@ public class BacklogBindingHelperTests
     [Test]
     public void TheEvidenceBudget_StaysStrictlyUnderTheRendererCap()
     {
-        // PromptStoreService.Render treats a value longer than MaxVariableValueLength as
-        // UNRESOLVED and leaves the literal {{evidence}} in the rendered prompt (:559-589) — an
-        // unbounded accumulator therefore ships a silently broken prompt. Tamma.ElsaServer cannot
+        // PromptStoreService.Render cuts a value longer than MaxVariableValueLength (with a
+        // truncation marker) — an unbounded accumulator would lose the end of the evidence. Tamma.ElsaServer cannot
         // reference Tamma.Api, so the relationship is pinned HERE, where both are visible.
         BacklogBindingHelper.MaxEvidenceLength.Should().BeLessThan(
             PromptStoreService.MaxVariableValueLength,

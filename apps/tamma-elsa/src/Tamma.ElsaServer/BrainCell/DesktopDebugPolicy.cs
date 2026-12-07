@@ -1,0 +1,1272 @@
+using System.Globalization;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
+using Tamma.Activities.BrainCell;
+using Tamma.Core.Debugging;
+
+namespace Tamma.ElsaServer.BrainCell;
+
+/// <summary>One hypothesis of the current round: its id, rank and experiment result (null = not tested yet).</summary>
+public sealed record DebugHypothesis(string Id, int Rank, string? Result = null);
+
+/// <summary>
+/// The state a <c>desktop-debug</c> run carries in one persisted variable. Immutable.
+/// Holds stage names, counters, closed values, hypothesis ids and document hashes. Never the
+/// symptom, the evidence, the hypotheses' text, the reproduction command or its output: those
+/// stay on the computer.
+/// </summary>
+public sealed record DesktopDebugState
+{
+    public required string Stage { get; init; }
+    public string ProtocolVersion { get; init; } = "v2";
+
+    public int Steps { get; init; }
+
+    /// <summary>Failed or unreadable receipts per stage (not "could not reproduce").</summary>
+    public IReadOnlyDictionary<string, int> Attempts { get; init; } = new Dictionary<string, int>();
+    public bool IsRevision { get; init; }
+
+    public int WaitTimeoutSeconds { get; init; } = DesktopDebugPolicy.DefaultWaitTimeoutSeconds;
+
+    // intake
+    /// <summary><c>local</c> | <c>target_runtime</c> | <c>staging</c> | <c>prod</c>, once intake reported it.</summary>
+    public string? Environment { get; init; }
+    public int IntakeRounds { get; init; }
+    public IReadOnlyList<DesktopWaitQuestion> OpenQuestions { get; init; } = Array.Empty<DesktopWaitQuestion>();
+    public IReadOnlyList<string> AskedKeys { get; init; } = Array.Empty<string>();
+
+    // gather ⇄ instrument
+    public int InstrumentRounds { get; init; }
+    public int MaxInstrumentRounds { get; init; } = DesktopDebugPolicy.DefaultMaxInstrumentRounds;
+
+    /// <summary>Temporary traces or log lines were added for the hunt; the fix must say whether they were removed or kept.</summary>
+    public bool InstrumentationAdded { get; init; }
+
+    /// <summary><c>removed</c> | <c>kept</c>, as the fix reported.</summary>
+    public string? InstrumentationDisposition { get; init; }
+
+    /// <summary>What the last receipt was missing (closed codes), shown in the revision brief.</summary>
+    public IReadOnlyList<string> Missing { get; init; } = Array.Empty<string>();
+
+    /// <summary>The last result that was not accepted, as closed codes (stage, why, what was
+    /// missing), never the reply's text: a reworded reply is still the same result.</summary>
+    public string? LastResultCode { get; init; }
+
+    /// <summary>The result the person answered "continue" to. If that result comes back before
+    /// its stage succeeds or another result comes in between, Tamma asks again at once instead of
+    /// spending a new round of attempts on it (port of tamma-desktop #538).</summary>
+    public string? AnsweredResultCode { get; init; }
+
+    // reproduce
+    public int ReproAttempts { get; init; }
+    public int MaxReproAttempts { get; init; } = DesktopDebugPolicy.DefaultMaxReproAttempts;
+
+    /// <summary>The user chose to go on without a reproduction.</summary>
+    public bool NoRepro { get; init; }
+
+    /// <summary>The regression test and its failing run (hash only).</summary>
+    public DesktopDocumentRef? Reproduction { get; init; }
+
+    // hypothesize ⇄ experiment
+    /// <summary>Hypothesis rounds started so far (shown as <c>round</c> by <c>/workflows/active</c>).</summary>
+    public int Rounds { get; init; }
+    public int MaxRounds { get; init; } = DesktopDebugPolicy.DefaultMaxRounds;
+    public IReadOnlyList<DebugHypothesis> Hypotheses { get; init; } = Array.Empty<DebugHypothesis>();
+
+    /// <summary>Hypotheses ruled out in earlier rounds (count only).</summary>
+    public int RuledOut { get; init; }
+
+    public string? ConfirmedId { get; init; }
+
+    /// <summary>The experiment log that confirmed the cause (hash only).</summary>
+    public DesktopDocumentRef? Evidence { get; init; }
+
+    /// <summary>The root-cause document (hash only).</summary>
+    public DesktopDocumentRef? RootCause { get; init; }
+
+    /// <summary>The independent reviewer sent the root cause back.</summary>
+    public bool RootCauseRejected { get; init; }
+
+    // fix ⇄ verify ⇄ review
+    /// <summary>Times the fix was sent back by verify or review.</summary>
+    public int FixRounds { get; init; }
+    public int MaxFixRounds { get; init; } = DesktopDebugPolicy.DefaultMaxFixRounds;
+    public DesktopDocumentRef? Fix { get; init; }
+
+    /// <summary>Why the last fix was sent back (closed codes, e.g. <c>masking:catch_all</c>).</summary>
+    public IReadOnlyList<string> Rejection { get; init; } = Array.Empty<string>();
+
+    /// <summary>
+    /// The fix kept being rejected and the flow went back to hypothesize. Cleared when the person answers.
+    /// While set, the fix running out of rounds again asks the person.
+    /// </summary>
+    public bool Rehypothesized { get; init; }
+
+    // settle (a capped review the reviewer still rejects)
+    /// <summary>The current or last settle; ids, counts and closed values only.</summary>
+    public ReviewSettle? Settle { get; init; }
+
+    /// <summary>Extra revision rounds granted by settle, per reviewed stage (at most <see cref="DesktopReviewSettle.ExtraRounds"/>).</summary>
+    public IReadOnlyDictionary<string, int> SettleExtraRounds { get; init; } = new Dictionary<string, int>();
+
+    public PendingHumanWait? PendingWait { get; init; }
+    public int WaitSeq { get; init; }
+
+    public string? LastStage { get; init; }
+    public string? ReasonCode { get; init; }
+    public string? Message { get; init; }
+
+    [JsonIgnore] public bool IsTerminal => DesktopDebugPolicy.IsTerminalStage(Stage);
+}
+
+/// <summary>
+/// The rules of the Desktop debugging flow: for a bug whose cause is not known (for example
+/// "works locally, broken on Cloudflare Workers"). Every step runs on the computer; the cell
+/// holds the graph, the counters, the hypothesis ids and the document hashes.
+///
+/// <code>
+/// intake (product_owner triage-intake)         → ready | clarify
+///   clarify → WAIT questions: answer → intake | proceed → gather | escalate
+/// gather (devops collect-telemetry): logs, data, config, changes, traces → enough | thin
+///   thin → instrument (developer add-observability) → gather; at most MaxInstrumentRounds (2)
+/// reproduce (tester write-regression-test)     → reproduced → hypothesize
+///   not reproduced → reproduce again; after MaxReproAttempts (2)
+///   → WAIT: more_info → reproduce | no_repro → hypothesize | escalate
+/// hypothesize (senior_developer debug-rootcause) → ranked hypotheses (ids)
+/// experiment (developer debug)                  → a result per hypothesis
+///   confirmed (with evidence) → root_cause
+///   none confirmed → hypothesize (new round); after MaxRounds (4)
+///   → WAIT: more_info → hypothesize (one more round) | escalate
+/// root_cause (senior_developer summarize-technical) → root_cause_review (independent reviewer)
+///   rejected → hypothesize (new round, same cap)
+/// fix (developer implement-fix) → verify → review → @complete
+///   verify rejects a fix that masks the symptom, misses the root cause, or fails the
+///   reproduction or the suite → fix; review asks for changes → fix. After MaxFixRounds (3): verify →
+///   hypothesize again (the cause may be wrong), and the second time → WAIT: the person; review → settle.
+/// root_cause_review or review hits its cap and still asks for changes → settle (<see cref="SettleBy"/>,
+///   <see cref="DesktopReviewSettle"/>): accept → fix / @complete with follow-ups | revise → one more
+///   round | person → WAIT.
+/// </code>
+/// Every investigation, fix and verify receipt carries an evidence document (the commands and
+/// their summarized output, kept on the computer) and the stage's checks (<see cref="RequiredChecks"/>);
+/// a receipt without them is sent back. Experiments change one variable at a time, each with a
+/// prediction written before it runs. The flow names the checks; the agent picks the project's
+/// own and the runtime's tools for them.
+/// The flow does not end unfinished on its own: a step that keeps failing (MaxRetries), a blocked
+/// step, and a fix that keeps being rejected all end in a question to the person (retry | abort),
+/// and the flow carries on from the answer with the counters starting over. No step cap.
+/// A question waits until answered (no timeout unless one was set). Ends: @complete, the person
+/// stopping it (escalate / abort at a question, or cancel → halt cancelled).
+/// </summary>
+public static partial class DesktopDebugPolicy
+{
+    public const string WorkflowId = "desktop-debug";
+
+    public const string Intake = "intake";
+    public const string Gather = "gather";
+    public const string Instrument = "instrument";
+    public const string Reproduce = "reproduce";
+    public const string Hypothesize = "hypothesize";
+    public const string Experiment = "experiment";
+    public const string RootCauseStage = "root_cause";
+    public const string RootCauseReview = "root_cause_review";
+    public const string Fix = "fix";
+    public const string Verify = "verify";
+    public const string Review = "review";
+    public const string Settle = DesktopReviewSettle.TeamStage;
+    public const string SettleOrchestrator = DesktopReviewSettle.OrchestratorStage;
+
+    /// <summary>The stages whose review has a round cap.</summary>
+    public static readonly IReadOnlySet<string> CappedReviewStages = new HashSet<string>(StringComparer.Ordinal) { RootCauseReview, Review };
+
+    /// <summary>Who settles each capped review (<c>team</c> | <c>orchestrator</c>). A test fails when a capped stage has none.</summary>
+    public static readonly IReadOnlyDictionary<string, string> SettleBy = new Dictionary<string, string>(StringComparer.Ordinal)
+    {
+        [RootCauseReview] = DesktopReviewSettle.Team,
+        [Review] = DesktopReviewSettle.Team,
+    };
+
+    public const string Complete = DesktopCyclePolicy.Complete;
+    public const string Escalate = DesktopCyclePolicy.Escalate;
+    public const string Halt = DesktopCyclePolicy.Halt;
+
+    public const int DefaultMaxReproAttempts = 2;
+    public const int DefaultMaxInstrumentRounds = 2;
+    public const int DefaultMaxRounds = 4;
+    public const int DefaultMaxFixRounds = 3;
+    public const int MaxIntakeRounds = 2;
+    public const int DefaultWaitTimeoutSeconds = WaitForHumanResponseActivity.NoTimeout;
+    public const byte MaxRetries = 2;
+    public const int MaxHypotheses = 5;
+
+    public const string VerdictReady = "ready";
+    public const string VerdictClarify = "clarify";
+
+    public const string EnvLocal = "local";
+    public const string EnvTargetRuntime = "target_runtime";
+    public const string EnvStaging = "staging";
+    public const string EnvProd = "prod";
+
+    public const string EvidenceEnough = "enough";
+    public const string EvidenceThin = "thin";
+
+    public const string Removed = "removed";
+    public const string Kept = "kept";
+
+    public const string CheckDone = DebugChecklist.Done;
+    public const string CheckFailed = DebugChecklist.Failed;
+    public const string CheckUnavailable = DebugChecklist.Unavailable;
+    public const string CheckNotApplicable = DebugChecklist.NotApplicable;
+
+    public const string Confirmed = "confirmed";
+    public const string RuledOutResult = "ruled_out";
+    public const string Inconclusive = "inconclusive";
+
+    /// <summary>Ways a fix hides the symptom instead of removing its cause. Any one rejects the fix.
+    /// Shared with the SaaS <c>debugging</c> fix run (<see cref="DebugChecklist"/>).</summary>
+    public static readonly IReadOnlySet<string> MaskingCodes = DebugChecklist.MaskingCodes;
+
+    /// <summary>
+    /// The checks each stage must report, and which of them must have run (<c>done</c> or
+    /// <c>failed</c>, with at least one command). The others may be <c>unavailable</c> or
+    /// <c>not_applicable</c> (a project with no traces, a static site with no stored data).
+    /// </summary>
+    public static readonly IReadOnlyDictionary<string, (string[] Report, string[] MustRun)> RequiredChecks =
+        new Dictionary<string, (string[], string[])>(StringComparer.Ordinal)
+        {
+            // the app and runtime logs; stored state, requests and responses; config, env and
+            // bindings; what changed between "works" and "broken"; existing traces and metrics
+            [Gather] = (new[] { "logs", "data", "config", "changes", "traces" }, new[] { "logs", "changes" }),
+            // temporary traces or log lines at the suspect boundaries; request ids to correlate
+            [Instrument] = (new[] { "instrumentation", "request_ids" }, new[] { "instrumentation" }),
+            [Reproduce] = (new[] { "repro" }, new[] { "repro" }),
+            // The fix and verify checklists are shared with the SaaS debugging fix run (DebugChecklist).
+            [Fix] = (DebugChecklist.FixReport.ToArray(), DebugChecklist.FixMustRun.ToArray()),
+            [Verify] = (DebugChecklist.VerifyReport.ToArray(), DebugChecklist.VerifyMustRun.ToArray()),
+        };
+
+    /// <summary>Every check code a receipt may name.</summary>
+    public static readonly IReadOnlySet<string> CheckCodes = RequiredChecks.Values
+        .SelectMany(c => c.Report).ToHashSet(StringComparer.Ordinal);
+
+    /// <summary>The sections the root-cause document must have.</summary>
+    public static readonly IReadOnlyList<string> RootCauseSections = new[]
+    {
+        "cause", "evidence", "ruled_out", "blast_radius", "instrumentation", "observability_followups",
+    };
+
+    /// <summary>Stages whose receipt must carry an evidence document.</summary>
+    public static readonly IReadOnlySet<string> EvidenceStages = new HashSet<string>(StringComparer.Ordinal)
+    {
+        Intake, Gather, Instrument, Reproduce, Hypothesize, Experiment, RootCauseStage, Fix, Verify,
+    };
+
+    public const string ChoiceAnswer = "answer";
+    public const string ChoiceProceed = "proceed";
+    public const string ChoiceEscalate = "escalate";
+    public const string ChoiceMoreInfo = "more_info";
+    public const string ChoiceNoRepro = "no_repro";
+    public const string ChoiceRetry = "retry";
+    public const string ChoiceStop = "abort";
+
+    /// <summary>The reason code of a question asked because the result right after the person's
+    /// answer was the same as the one they answered.</summary>
+    public const string SameResultAfterAnswer = "same_result_after_answer";
+
+    /// <summary>The prompt-store cell (role/action) each stage runs on the computer.</summary>
+    public static readonly IReadOnlyDictionary<string, (string Role, string Action)> StagePrompts =
+        new Dictionary<string, (string, string)>(StringComparer.Ordinal)
+        {
+            [Intake] = ("product_owner", "triage-intake"),
+            [Gather] = ("devops", "collect-telemetry"),
+            [Instrument] = ("developer", "add-observability"),
+            [Reproduce] = ("tester", "write-regression-test"),
+            [Hypothesize] = ("senior_developer", "debug-rootcause"),
+            [Experiment] = ("developer", "debug"),
+            [RootCauseStage] = ("senior_developer", "summarize-technical"),
+            [RootCauseReview] = ("senior_developer", "plan-review"),
+            [Fix] = ("developer", "implement-fix"),
+            [Verify] = ("tester", "verify-acceptance"),
+            [Review] = ("senior_developer", "code-review"),
+        };
+
+    public static readonly JsonSerializerOptions StateJson = new(JsonSerializerDefaults.Web);
+
+    public static bool IsTerminalStage(string stage) => stage is Complete or Escalate or Halt;
+
+    [GeneratedRegex("^[A-Za-z0-9_-]{1,32}$")]
+    private static partial Regex IdPattern();
+
+    /// <summary>Hypothesis ids are opaque (<c>h1</c> … <c>h99</c>) so no text can ride in them.</summary>
+    [GeneratedRegex("^h[0-9]{1,2}$")]
+    private static partial Regex HypothesisIdPattern();
+
+    // ── Routing (desktop-requirements and desktop-triage) ───────────────
+
+    /// <summary>A bug report whose cause is not known goes to <c>desktop-debug</c>; everything else to the issue cycle.</summary>
+    public static string RouteFor(bool causeUnknown)
+        => causeUnknown ? WorkflowId : DesktopCyclePolicy.RootWorkflowId;
+
+    // ── Start ───────────────────────────────────────────────────────────
+
+    public static DesktopDebugState Initial(
+        int maxReproAttempts = DefaultMaxReproAttempts,
+        int maxRounds = DefaultMaxRounds,
+        int maxFixRounds = DefaultMaxFixRounds,
+        int waitTimeoutSeconds = DefaultWaitTimeoutSeconds,
+        int maxInstrumentRounds = DefaultMaxInstrumentRounds)
+        => new()
+        {
+            Stage = Intake,
+            MaxInstrumentRounds = Math.Clamp(maxInstrumentRounds < 0 ? DefaultMaxInstrumentRounds : maxInstrumentRounds, 0, 5),
+            MaxReproAttempts = Math.Clamp(maxReproAttempts <= 0 ? DefaultMaxReproAttempts : maxReproAttempts, 1, 5),
+            MaxRounds = Math.Clamp(maxRounds <= 0 ? DefaultMaxRounds : maxRounds, 1, 10),
+            MaxFixRounds = Math.Clamp(maxFixRounds <= 0 ? DefaultMaxFixRounds : maxFixRounds, 1, 10),
+            WaitTimeoutSeconds = waitTimeoutSeconds is WaitForHumanResponseActivity.NoTimeout
+                ? WaitForHumanResponseActivity.NoTimeout
+                : waitTimeoutSeconds <= 0
+                    ? WaitForHumanResponseActivity.NoTimeout
+                    : Math.Clamp(waitTimeoutSeconds, 60, WaitForHumanResponseActivity.MaxTimeoutSeconds),
+        };
+
+    /// <summary>The cell keeps a fixed marker in place of the bug report; the computer has the report.</summary>
+    public static string SafeIssueJson() => BrainCellWire.Serialize(new IssueContext { Title = "Desktop bug report" });
+
+    /// <summary>
+    /// The receipt fields this flow reads, and nothing else (no notes, no document summaries).
+    /// Null when the receipt breaks the limits or uses an unknown value: the bridge refuses it (400).
+    /// </summary>
+    public static string? ReceiptJsonFor(StepReceipt receipt)
+    {
+        var d = receipt.Debug;
+        if (d is not null)
+        {
+            if (d.Verdict is { } v && v is not (VerdictReady or VerdictClarify)) return null;
+            if (d.Environment is { } e && e is not (EnvLocal or EnvTargetRuntime or EnvStaging or EnvProd)) return null;
+            if (d.Questions is { } qs && !AreValidQuestions(qs)) return null;
+            if (d.Hypotheses is { } hs)
+            {
+                if (hs.Count > MaxHypotheses) return null;
+                if (hs.Any(h => h is null || !HypothesisIdPattern().IsMatch(h.Id) || h.Rank is < 1 or > MaxHypotheses)) return null;
+                if (hs.Select(h => h.Id).Distinct(StringComparer.Ordinal).Count() != hs.Count) return null;
+                if (hs.Select(h => h.Rank).Distinct().Count() != hs.Count) return null;
+            }
+            if (d.Results is { } rs)
+            {
+                if (rs.Count > MaxHypotheses) return null;
+                if (rs.Any(r => r is null || !HypothesisIdPattern().IsMatch(r.Id) || r.Result is not (Confirmed or RuledOutResult or Inconclusive))) return null;
+            }
+            if (d.Masking is { } ms && (ms.Count > MaskingCodes.Count || ms.Any(m => m is null || !MaskingCodes.Contains(m)))) return null;
+            if (d.Checks is { } cs)
+            {
+                if (cs.Count > CheckCodes.Count) return null;
+                if (cs.Any(c => c is null || !CheckCodes.Contains(c.Check)
+                                || c.Status is not (CheckDone or CheckFailed or CheckUnavailable or CheckNotApplicable)
+                                || c.Commands is < 0 or > 1000))
+                    return null;
+            }
+            if (d.Evidence is { } ev && ev is not (EvidenceEnough or EvidenceThin)) return null;
+            if (d.Instrumentation is { } ins && ins is not (Removed or Kept)) return null;
+            if (d.Sections is { } ss && (ss.Count > RootCauseSections.Count || ss.Any(x => x is null || !RootCauseSections.Contains(x)))) return null;
+            if (d.Results is { } rr && rr.Any(r => r.Variables is < 0 or > 100)) return null;
+        }
+        if (receipt.Documents.Any(doc => !IsSha256(doc.Sha256))) return null;
+        if (!DesktopReviewSettle.IsValidWire(receipt)) return null;
+
+        return BrainCellWire.Serialize(new StepReceipt
+        {
+            Status = receipt.Status,
+            ReviewIssues = DesktopReviewSettle.FilterIssues(receipt.ReviewIssues),
+            Settle = DesktopReviewSettle.Filter(receipt.Settle),
+            TestsPassed = receipt.TestsPassed,
+            LintPassed = receipt.LintPassed,
+            ReviewApproved = receipt.ReviewApproved,
+            Documents = receipt.Documents
+                .Select(doc => new DocumentSummary { Kind = doc.Kind, Sha256 = doc.Sha256.ToLowerInvariant(), ByteLen = doc.ByteLen })
+                .ToList(),
+            Debug = d is null ? null : new DebugReceipt
+            {
+                Verdict = d.Verdict,
+                Environment = d.Environment,
+                Questions = d.Questions?.Select(q => new WaitQuestion
+                {
+                    Id = q.Id,
+                    Text = q.Text.Trim(),
+                    Options = (q.Options ?? new()).Select(o => o.Trim()).ToList(),
+                }).ToList(),
+                Reproduced = d.Reproduced,
+                Hypotheses = d.Hypotheses?.Select(h => new DebugHypothesisRef { Id = h.Id, Rank = h.Rank }).ToList(),
+                Results = d.Results?.Select(r => new DebugExperimentResult
+                {
+                    Id = r.Id, Result = r.Result, Predicted = r.Predicted, Variables = r.Variables,
+                }).ToList(),
+                ReproPassed = d.ReproPassed,
+                Masking = d.Masking?.Distinct(StringComparer.Ordinal).ToList(),
+                MatchesRootCause = d.MatchesRootCause,
+                Checks = d.Checks?.Select(c => new DebugCheck { Check = c.Check, Status = c.Status, Commands = c.Commands }).ToList(),
+                Evidence = d.Evidence,
+                InstrumentationAdded = d.InstrumentationAdded,
+                Instrumentation = d.Instrumentation,
+                Sections = d.Sections?.Distinct(StringComparer.Ordinal).ToList(),
+            },
+        });
+    }
+
+    private static bool AreValidQuestions(IReadOnlyList<WaitQuestion> qs)
+    {
+        if (qs.Count > DesktopRequirementsPolicy.MaxQuestions) return false;
+        foreach (var q in qs)
+        {
+            if (q is null || string.IsNullOrWhiteSpace(q.Text) || q.Text.Length > DesktopRequirementsPolicy.MaxQuestionChars) return false;
+            if (q.Id is not null && !IdPattern().IsMatch(q.Id)) return false;
+            if ((q.Options?.Count ?? 0) > DesktopRequirementsPolicy.MaxOptions) return false;
+            if ((q.Options ?? new()).Any(o => string.IsNullOrWhiteSpace(o) || o.Length > DesktopRequirementsPolicy.MaxOptionChars)) return false;
+        }
+        return true;
+    }
+
+    private static bool IsSha256(string? s) => s is { Length: 64 } && s.All(Uri.IsHexDigit);
+
+    // ── The evidence rule ───────────────────────────────────────────────
+
+    /// <summary>
+    /// What a successful receipt for this stage is missing, as closed codes; empty when complete.
+    /// A receipt that is missing anything is sent back (it counts as a failed attempt):
+    /// <list type="bullet">
+    ///   <item><c>evidence_document</c>: no evidence document (the commands and their summarized output).</item>
+    ///   <item><c>check:&lt;code&gt;</c>: a required check was not reported, or a must-run check did not run.</item>
+    ///   <item><c>commands:&lt;code&gt;</c>: a check reported as run with no command.</item>
+    ///   <item><c>prediction:&lt;id&gt;</c> / <c>one_variable:&lt;id&gt;</c>: an experiment without a prior prediction, or changing more than one variable.</item>
+    ///   <item><c>section:&lt;code&gt;</c>: a root-cause document section is missing.</item>
+    ///   <item><c>instrumentation_disposition</c>: the hunt added instrumentation and the fix did not say removed or kept.</item>
+    /// </list>
+    /// </summary>
+    public static IReadOnlyList<string> MissingEvidence(DesktopDebugState s, StepReceipt? receipt)
+    {
+        var missing = new List<string>();
+        if (receipt is null) return new[] { "receipt" };
+        var d = receipt.Debug;
+
+        if (EvidenceStages.Contains(s.Stage) && !receipt.Documents.Any(x => x.ByteLen > 0))
+            missing.Add("evidence_document");
+        if (receipt.Documents.Any(x => x.ByteLen == 0))
+            missing.Add("empty_document");
+
+        if (RequiredChecks.TryGetValue(s.Stage, out var required))
+        {
+            var reported = (d?.Checks ?? new()).GroupBy(c => c.Check, StringComparer.Ordinal)
+                .ToDictionary(g => g.Key, g => g.Last(), StringComparer.Ordinal);
+            foreach (var code in required.Report)
+            {
+                var mustRun = required.MustRun.Contains(code) && !(code == "repro" && s.NoRepro);
+                if (!reported.TryGetValue(code, out var c)) { missing.Add("check:" + code); continue; }
+                var ran = c.Status is CheckDone or CheckFailed;
+                if (mustRun && !ran) missing.Add("check:" + code);
+                else if (ran && c.Commands < 1) missing.Add("commands:" + code);
+                // The fix's own checks must pass; verify reports failures on purpose (they send the fix back).
+                if (s.Stage == Fix && c.Status == CheckFailed) missing.Add("failed:" + code);
+            }
+        }
+
+        switch (s.Stage)
+        {
+            case Reproduce:
+                if (d?.Reproduced == true && !receipt.Documents.Any(x => x.Kind == DocumentKind.TestReport && x.ByteLen > 0))
+                    missing.Add("test_report");
+                break;
+            case Experiment:
+                if (d?.InstrumentationAdded is null) missing.Add("instrumentation_added");
+                foreach (var r in d?.Results ?? new())
+                {
+                    if (!r.Predicted) missing.Add("prediction:" + r.Id);
+                    if (r.Variables != 1) missing.Add("one_variable:" + r.Id);
+                }
+                break;
+            case RootCauseStage:
+                foreach (var section in RootCauseSections)
+                    if (!(d?.Sections ?? new()).Contains(section)) missing.Add("section:" + section);
+                break;
+            case Fix:
+                if (s.InstrumentationAdded && d?.Instrumentation is not (Removed or Kept))
+                    missing.Add("instrumentation_disposition");
+                if (!receipt.Documents.Any(x => x.Kind == DocumentKind.Patch && x.ByteLen > 0)) missing.Add("patch");
+                if (!receipt.Documents.Any(x => x.Kind != DocumentKind.Patch && x.ByteLen > 0)) missing.Add("evidence_document");
+                if (receipt.TestsPassed == false) missing.Add("tests_passing");
+                if (!s.NoRepro && d?.ReproPassed == false) missing.Add("repro_passing");
+                break;
+        }
+        return missing;
+    }
+
+    // ── The masking rule ────────────────────────────────────────────────
+
+    /// <summary>
+    /// Why <c>verify</c> rejects the fix, as closed codes; empty when it passes. A fix that masks
+    /// the symptom (any <see cref="MaskingCodes"/>) or does not change what the root-cause
+    /// document names is rejected even when every check is green.
+    /// </summary>
+    public static IReadOnlyList<string> VerifyRejection(DesktopDebugState s, StepReceipt receipt)
+    {
+        var d = receipt.Debug;
+        var reasons = new List<string>();
+        foreach (var code in d?.Masking ?? new())
+            reasons.Add("masking:" + code);
+        if (d?.MatchesRootCause != true) reasons.Add("does_not_match_root_cause");
+        if (!s.NoRepro && d?.ReproPassed != true) reasons.Add("repro_failing");
+        if (receipt.TestsPassed != true) reasons.Add("tests_failing");
+        if (receipt.LintPassed == false) reasons.Add("lint_failing");
+        // logs still show the error, new noise or a secret; corrupted records left; the trace
+        // does not show the fixed path
+        foreach (var c in d?.Checks ?? new())
+            if (c.Status == CheckFailed && !(c.Check == "repro" && s.NoRepro)) reasons.Add("check_failed:" + c.Check);
+        return reasons;
+    }
+
+    // ── What the current stage hands out ────────────────────────────────
+
+    public static string? StepJsonFor(DesktopDebugState s)
+        => s.IsTerminal || s.PendingWait is not null ? null : BrainCellWire.Serialize(StepFor(s));
+
+    public static InternalStep StepFor(DesktopDebugState s)
+    {
+        if (DesktopReviewSettle.IsSettleStage(s.Stage) && s.Settle is { } settle)
+            return DesktopReviewSettle.StepFor("Debug", s.Stage, settle, ReviewLabel(settle.ReviewStage), MaxRetries);
+        var read = new[] { "read", "grep", "glob" };
+        var run = new[] { "read", "grep", "glob", "bash" };
+        var edit = new[] { "read", "grep", "glob", "edit", "write", "bash" };
+        var (role, tier, goal, checks, calls) = s.Stage switch
+        {
+            Intake => (BrainRole.Planner, ModelTier.Balanced,
+                "Write the bug report from the user's request: the symptom, where it happens (local, a named target runtime such as "
+                + "\"Cloudflare Workers via wrangler dev\", staging or prod), what changed, and the evidence the user gave (logs and screenshots, "
+                + "as document references). Report debug.environment (local | target_runtime | staging | prod) and debug.verdict: `ready`, "
+                + $"or `clarify` with 1 to {DesktopRequirementsPolicy.MaxQuestions} plain questions in debug.questions when the report is too thin "
+                + "to reproduce. Keep the report on this computer and report it as one document.",
+                new List<string> { "debug.verdict and debug.environment reported", "bug report document reported" },
+                new List<ExactCall> { new ExactCall.ProviderTurn(BrainRole.Planner, ModelTier.Balanced, read, 12) }),
+            Gather => (BrainRole.Tester, ModelTier.Balanced,
+                "Gather the evidence before any hypothesis, in the environment where the bug shows, using the project's own tools and the "
+                + "runtime's (for Cloudflare Workers, the `wrangler dev` / workerd output). Change no application code. Check, and report each "
+                + "as debug.checks ({\"check\", \"status\": done | failed | unavailable | not_applicable, \"commands\"}):\n"
+                + "- `logs`: the app logs and the runtime logs: errors, warnings and timing around the symptom;\n"
+                + "- `data`: the actual stored state, requests and responses: malformed or unexpected records;\n"
+                + "- `config`: config, env vars and bindings in that environment;\n"
+                + "- `changes`: the version and deploy differences between where it works and where it breaks;\n"
+                + "- `traces`: the existing traces and metrics, where the project has them.\n"
+                + "Copy no user data or secret: describe values by their shape and keep redaction markers. Write the commands you ran and a "
+                + "summary of their output to one evidence document. Report debug.evidence = `enough`, or `thin` when the logs and traces "
+                + "do not show the failing path.",
+                new List<string> { "logs and changes checked with commands", "every check reported", "evidence document reported", "debug.evidence reported" },
+                new List<ExactCall> { new ExactCall.ProviderTurn(BrainRole.Tester, ModelTier.Balanced, run, 32) }),
+            Instrument => (BrainRole.Implementer, ModelTier.Balanced,
+                "The evidence is thin. Add temporary instrumentation with the project's own logging and tracing: traces or log lines at the "
+                + "suspect boundaries, and request ids to correlate them. Log no user data or secret. Mark each addition as temporary for the "
+                + "hunt; the fix decides later whether it is removed or kept as permanent observability. Report debug.instrumentation_added, "
+                + "the checks `instrumentation` and `request_ids`, and the evidence document (what you added, where, and the commands).",
+                new List<string> { "instrumentation added at the suspect boundaries", "evidence document reported" },
+                new List<ExactCall> { new ExactCall.ProviderTurn(BrainRole.Implementer, ModelTier.Balanced, edit, 32) }),
+            Reproduce => (BrainRole.Tester, ModelTier.Balanced,
+                ReproduceGoal(s),
+                new List<string>
+                {
+                    "the reproduction ran in the stated runtime",
+                    "debug.reproduced and the `repro` check reported",
+                    "when reproduced: one test_report document with the reproduction command and its failing output summary",
+                },
+                new List<ExactCall> { new ExactCall.ProviderTurn(BrainRole.Tester, ModelTier.Balanced, edit, 40) }),
+            Hypothesize => (BrainRole.Planner, ModelTier.Frontier,
+                "From the bug report, the reproduction and every experiment so far, write ranked hypotheses for the root cause (most likely first, "
+                + $"at most {MaxHypotheses}). For each one give the evidence for it, the evidence against it, and one cheap experiment that would confirm "
+                + "or rule it out. Do not repeat a hypothesis already ruled out. Change no file. Keep the hypotheses on this computer and report "
+                + "their ids and ranks as debug.hypotheses ([{\"id\": \"h1\", \"rank\": 1}]).",
+                new List<string> { "debug.hypotheses reported with unique ids and ranks", "each hypothesis has a cheap experiment" },
+                new List<ExactCall> { new ExactCall.ProviderTurn(BrainRole.Planner, ModelTier.Frontier, read, 24) }),
+            Experiment => (BrainRole.Implementer, ModelTier.Balanced,
+                "Run the experiments, one hypothesis at a time in rank order: instrumentation, bisect or narrowing the input. "
+                + "Change one variable per experiment, and write down its prediction before you run it. Record each result as `confirmed`, "
+                + "`ruled_out` or `inconclusive` with the evidence (the commands and the summarized output), and stop at the first confirmed one. "
+                + "Do not fix the bug. Leave instrumentation you added in place for now and report debug.instrumentation_added. Hypotheses to test: "
+                + string.Join(", ", s.Hypotheses.Where(h => h.Result is null).OrderBy(h => h.Rank).Select(h => h.Id))
+                + ". Report debug.results ([{\"id\": \"h1\", \"result\": \"ruled_out\", \"predicted\": true, \"variables\": 1}]) "
+                + "and the experiment log as one document.",
+                new List<string>
+                {
+                    "one result per tested hypothesis",
+                    "each experiment changed one variable and had a prediction written first",
+                    "a confirmed result has its evidence in the experiment log",
+                },
+                new List<ExactCall> { new ExactCall.ProviderTurn(BrainRole.Implementer, ModelTier.Balanced, edit, 40) }),
+            RootCauseStage => (BrainRole.Planner, ModelTier.Frontier,
+                "Write the root-cause document, short, with these sections, and report their codes as debug.sections: "
+                + "`cause` (file and line), `evidence` (the log excerpts and data samples that confirm it, redacted), `ruled_out` (what was "
+                + "ruled out and why), `blast_radius` (what else the cause affects), `instrumentation` (what was added for the hunt) and "
+                + "`observability_followups` (the logs, traces or metrics that would have shown this bug sooner). Keep it on this computer "
+                + "and report it as one document.",
+                new List<string> { "root-cause document reported", "every section reported in debug.sections" },
+                new List<ExactCall> { new ExactCall.ProviderTurn(BrainRole.Planner, ModelTier.Frontier, read, 12) }),
+            RootCauseReview => (BrainRole.Reviewer, ModelTier.Frontier,
+                "Review the root-cause document independently. Approve it only when the evidence confirms the cause and rules out the "
+                + "alternatives; otherwise list what is not shown. Report review_approved.",
+                new List<string> { "review_approved reported" },
+                new List<ExactCall> { new ExactCall.ProviderTurn(BrainRole.Reviewer, ModelTier.Frontier, read, 16) }),
+            Fix => (BrainRole.Implementer, ModelTier.Balanced,
+                FixGoal(s),
+                new List<string>
+                {
+                    s.NoRepro ? "a regression test covers the root cause" : "the reproduction passes in the target runtime",
+                    "the failure at the root cause is loud and handled, not swallowed",
+                    "the logging that would have made this bug obvious is added",
+                    "the failure path has tests",
+                    "the full test suite passes",
+                    "no test was skipped, deleted or weakened",
+                },
+                new List<ExactCall>
+                {
+                    new ExactCall.ProviderTurn(BrainRole.Implementer, ModelTier.Balanced, edit, 60),
+                    new ExactCall.GitAction("commit"),
+                }),
+            Verify => (BrainRole.Tester, ModelTier.Balanced,
+                (s.NoRepro ? "Run the full test suite. " : "Run the reproduction in the target runtime and the full test suite. ")
+                + "Then check, and report each in debug.checks (`failed` when you find a problem): `repro` (it passes in the target runtime), "
+                + "`logs` (the error is gone, there is no new noise and no secret in the logs), `data` (no corrupted records are left; "
+                + "a repair or migration exists if one is needed) and `traces` (the trace shows the fixed path). Read the diff against "
+                + "the root-cause document. Report debug.masking with every way the fix hides the symptom instead of removing the cause ("
+                + string.Join(" | ", MaskingCodes) + "; empty when none), debug.matches_root_cause (the diff changes what the document "
+                + "names), debug.repro_passed, tests_passed, and the commands with their summarized output as one evidence document.",
+                new List<string>
+                {
+                    "repro and logs checked with commands",
+                    "debug.masking, debug.matches_root_cause, debug.repro_passed and tests_passed reported",
+                    "evidence document reported",
+                },
+                new List<ExactCall>
+                {
+                    new ExactCall.VerifyGate("verify", new[] { "build", "test", "lint" }),
+                    new ExactCall.ProviderTurn(BrainRole.Tester, ModelTier.Balanced, run, 24),
+                }),
+            Review => (BrainRole.Reviewer, ModelTier.Frontier,
+                "Review the fix against the root-cause document and the regression test. Approve it, or list the changes it needs.",
+                new List<string> { "the fix removes the documented cause", "review_approved reported" },
+                new List<ExactCall> { new ExactCall.ProviderTurn(BrainRole.Reviewer, ModelTier.Frontier, read, 24) }),
+            _ => throw new InvalidOperationException($"Stage '{s.Stage}' has no step."),
+        };
+
+        return new InternalStep
+        {
+            StageId = s.Stage,
+            Role = role,
+            RecommendedTier = tier,
+            Brief = Brief(s, goal),
+            AcceptanceChecks = checks,
+            ExactCalls = calls,
+            MaxRetries = MaxRetries,
+        };
+    }
+
+    private static string ReproduceGoal(DesktopDebugState s)
+    {
+        var where = s.Environment switch
+        {
+            EnvProd => "The bug was seen in prod: never run anything against prod. Rebuild the failure from the redacted evidence and "
+                       + "reproduce it in the closest runtime you can run here (the same runtime as prod, run locally). ",
+            EnvStaging => "The bug was seen in staging: reproduce it in the same runtime, run locally, unless the project already gives you a safe way to run against staging. ",
+            EnvTargetRuntime => "Reproduce it in the named target runtime (for example `wrangler dev` for Cloudflare Workers), not only in the default test runner. ",
+            _ => "Reproduce it where the user saw it. ",
+        };
+        var retry = s.ReproAttempts > 0
+            ? $"\n\nAttempt {(s.ReproAttempts + 1).ToString(CultureInfo.InvariantCulture)}: the previous attempt did not reproduce the bug. Try a different approach."
+            : string.Empty;
+        return "Reproduce the symptom and write a failing test or script that shows it. " + where
+               + "Do not fix the bug. Report debug.reproduced = true only when it ran and failed for the reported reason, and report the "
+               + "reproduction command and its failing output summary as one test_report document." + retry;
+    }
+
+    private static string FixGoal(DesktopDebugState s)
+    {
+        var sb = new StringBuilder("Fix the root cause in the reviewed root-cause document with the smallest change. ");
+        sb.Append(s.NoRepro
+            ? "There is no reproduction: add a regression test for the root cause. "
+            : "The regression test from the reproduce stage must now pass in the target runtime. ");
+        sb.Append("Run the full test suite too. Do not catch-all, disable the feature, or skip or weaken a test. ");
+        sb.Append("Report each of these in debug.checks: `error_handling` (at the root cause the failure is loud and handled, not swallowed), ");
+        sb.Append("`logging` (add the logging that would have made this bug obvious, with the project's own logger and no user data or secret), ");
+        sb.Append("`tracing` (add a trace or metric if the path needed one; not_applicable otherwise), `regression_test` and `failure_path_tests` ");
+        sb.Append("(tests for the failure path). ");
+        if (s.InstrumentationAdded)
+            sb.Append("The hunt added temporary instrumentation: remove it, or keep it as permanent observability, and report debug.instrumentation = removed | kept with the reason in the evidence document. ");
+        sb.Append("Report debug.repro_passed, tests_passed, the patch as one document, and the commands with their summarized output as one evidence document.");
+        if (s.Rejection.Count > 0)
+            sb.Append("\n\nThe last fix was sent back: ").Append(string.Join(", ", s.Rejection)).Append('.');
+        return sb.ToString();
+    }
+
+    // ── Where a receipt leads ───────────────────────────────────────────
+
+    public static DesktopDebugState Advance(DesktopDebugState s, string outcome, string? receiptJson)
+    {
+        if (s.IsTerminal) return s;
+        var next = s with { Steps = s.Steps + 1, PendingWait = null, IsRevision = false };
+
+        if (outcome == WaitForDesktopStepActivity.OutcomeExpired)
+            return Terminal(next, Halt, "wait_expired", "The step was not finished in time.");
+        if (outcome == WaitForDesktopStepActivity.OutcomeBlocked)
+            return AskPerson(next, s.Stage, "blocked", $"The {s.Stage} step is blocked. Fix what blocks it on this computer and continue, or stop?");
+
+        var receipt = Read(receiptJson);
+        // The step activity routes a succeeded receipt with review_approved / tests_passed /
+        // lint_passed = false as needs_revision. Here that is the step's answer (a rejected root
+        // cause, a rejected fix), so the stage rules below handle it.
+        var gateAnswer = outcome == WaitForDesktopStepActivity.OutcomeNeedsRevision && receipt?.Status == ReceiptStatus.Succeeded;
+        if (outcome != WaitForDesktopStepActivity.OutcomeSucceeded && !gateAnswer)
+            return Retry(next);
+
+        var d = receipt?.Debug;
+        var doc = receipt?.Documents.FirstOrDefault();
+        // Instrumentation stays on the computer even when this receipt is sent back.
+        if (d?.InstrumentationAdded == true) next = next with { InstrumentationAdded = true };
+        var missing = MissingEvidence(s, receipt);
+        if (missing.Count > 0) return Retry(next, missing);
+        next = next with { Missing = Array.Empty<string>() };
+
+        switch (s.Stage)
+        {
+            case Intake:
+            {
+                var withEnv = d?.Environment is { } env ? next with { Environment = env } : next;
+                if (withEnv.Environment is null) return Retry(next);
+                return d?.Verdict switch
+                {
+                    VerdictReady => Go(withEnv, Gather),
+                    VerdictClarify => AfterClarify(withEnv, d.Questions),
+                    _ => Retry(next),
+                };
+            }
+
+            case Gather:
+                return d?.Evidence switch
+                {
+                    EvidenceEnough => Go(next, Reproduce),
+                    EvidenceThin => next.InstrumentRounds < next.MaxInstrumentRounds
+                        ? Go(next with { InstrumentRounds = next.InstrumentRounds + 1 }, Instrument)
+                        : Go(next, Reproduce), // still thin after instrumenting: reproduce with what there is
+                    _ => Retry(next),
+                };
+
+            case Instrument:
+                return d?.InstrumentationAdded is null ? Retry(next) : Go(next, Gather);
+
+            case Reproduce:
+                if (d?.Reproduced is null) return Retry(next);
+                if (d.Reproduced == true)
+                    return Go(next with { Reproduction = Ref(receipt!.Documents.First(x => x.Kind == DocumentKind.TestReport && x.ByteLen > 0)) }, Hypothesize);
+                return NotReproduced(next);
+
+            case Hypothesize:
+                if (d?.Hypotheses is null) return Retry(next);
+                var hypotheses = d.Hypotheses.OrderBy(h => h.Rank).Select(h => new DebugHypothesis(h.Id, h.Rank)).ToList();
+                var started = next with { Rounds = next.Rounds + 1, Hypotheses = hypotheses, ConfirmedId = null, Evidence = null, RootCauseRejected = false };
+                return hypotheses.Count == 0 ? EndRound(started) : Go(started, Experiment);
+
+            case Experiment:
+                return AfterExperiment(next, d?.Results, doc);
+
+            case RootCauseStage:
+                return doc is null ? Retry(next) : Go(next with { RootCause = Ref(doc) }, RootCauseReview);
+
+            case RootCauseReview:
+                return receipt?.ReviewApproved switch
+                {
+                    true => Go(next, Fix),
+                    false when next.Rounds >= next.MaxRounds => BeginSettle(next, RootCauseReview, receipt!.ReviewIssues, next.RootCause?.Sha256),
+                    false => EndRound(next with { RootCauseRejected = true, RootCause = null, ConfirmedId = null }),
+                    _ => Retry(next),
+                };
+
+            case Fix:
+                if (receipt!.TestsPassed is null || (!next.NoRepro && d?.ReproPassed is null)) return Retry(next);
+                var patch = receipt.Documents.First(x => x.Kind == DocumentKind.Patch && x.ByteLen > 0);
+                return Go(next with { Fix = Ref(patch), InstrumentationDisposition = d?.Instrumentation }, Verify);
+
+            case Verify:
+                if (receipt?.TestsPassed is null || d?.MatchesRootCause is null || d.Masking is null
+                    || (!next.NoRepro && d.ReproPassed is null))
+                    return Retry(next);
+                var rejection = VerifyRejection(next, receipt);
+                return rejection.Count == 0
+                    ? Go(next with { Rejection = Array.Empty<string>() }, Review)
+                    : SendBackToFix(next, rejection);
+
+            case Review:
+                return receipt?.ReviewApproved switch
+                {
+                    true => Terminal(next with { Rejection = Array.Empty<string>() }, Complete, "fixed", "Root cause found and fixed."),
+                    false when next.FixRounds + 1 > next.MaxFixRounds
+                        => BeginSettle(next with { FixRounds = next.FixRounds + 1, Rejection = new[] { "review_changes" } },
+                            Review, receipt!.ReviewIssues, next.Fix?.Sha256),
+                    false => SendBackToFix(next, new[] { "review_changes" }),
+                    _ => Retry(next),
+                };
+
+            case Settle:
+                if (receipt?.Settle?.Votes is null || s.Settle is null) return Retry(next);
+                return AfterTally(next, DesktopReviewSettle.Tally(s.Settle, receipt.Settle.Votes));
+
+            case SettleOrchestrator:
+                if (s.Settle is null) return Retry(next);
+                return AfterTally(next, DesktopReviewSettle.DecideByOrchestrator(s.Settle, receipt?.Settle));
+
+            default:
+                return Terminal(next, Escalate, "unknown_stage", $"Unknown debugging stage '{s.Stage}'.");
+        }
+    }
+
+    /// <summary>
+    /// Applies an experiment round. The best-ranked confirmed hypothesis, with its evidence,
+    /// advances to the root-cause document. With none confirmed the round ends.
+    /// </summary>
+    public static DesktopDebugState AfterExperiment(DesktopDebugState s, IReadOnlyList<DebugExperimentResult>? results, DocumentSummary? evidence)
+    {
+        var byId = (results ?? Array.Empty<DebugExperimentResult>())
+            .GroupBy(r => r.Id, StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => g.Last().Result, StringComparer.Ordinal);
+        var tested = s.Hypotheses
+            .Select(h => h.Result is null && byId.TryGetValue(h.Id, out var r) ? h with { Result = r } : h)
+            .ToList();
+        if (tested.Count(h => h.Result is not null) == s.Hypotheses.Count(h => h.Result is not null))
+            return Retry(s); // no result for any hypothesis of this round
+
+        var confirmed = tested.Where(h => h.Result == Confirmed).OrderBy(h => h.Rank).FirstOrDefault();
+        if (confirmed is not null)
+            return evidence is null
+                ? Retry(s) // a confirmation needs its evidence
+                : Go(s with { Hypotheses = tested, ConfirmedId = confirmed.Id, Evidence = Ref(evidence) }, RootCauseStage);
+
+        var next = s with { Hypotheses = tested };
+        // Untested hypotheses left (the step stopped early): run the experiments again for them.
+        return tested.Any(h => h.Result is null) ? Go(next, Experiment) : EndRound(next);
+    }
+
+    /// <summary>A round ended without a confirmed cause: a new round, or the user decides at the cap.</summary>
+    public static DesktopDebugState EndRound(DesktopDebugState s)
+    {
+        var ruledOut = s.RuledOut + s.Hypotheses.Count(h => h.Result == RuledOutResult);
+        var next = s with { RuledOut = ruledOut, Hypotheses = Array.Empty<DebugHypothesis>() };
+        return next.Rounds >= next.MaxRounds ? PauseNoRootCause(next) : Go(next, Hypothesize);
+    }
+
+    /// <summary>The fix was sent back by verify or review. After <see cref="DesktopDebugState.MaxFixRounds"/> a person decides.</summary>
+    public static DesktopDebugState SendBackToFix(DesktopDebugState s, IReadOnlyList<string> reasons)
+    {
+        var rounds = s.FixRounds + 1;
+        var next = s with { FixRounds = rounds, Rejection = reasons.ToList() };
+        if (rounds <= s.MaxFixRounds) return Go(next, Fix);
+        if (!s.Rehypothesized)
+        {
+            // The fix keeps being rejected: the cause may be wrong. One more hypothesis round.
+            var ruledOut = next.RuledOut + next.Hypotheses.Count(h => h.Result == RuledOutResult);
+            return Go(next with
+            {
+                Rehypothesized = true, FixRounds = 0, Fix = null,
+                RootCauseRejected = true, RootCause = null, ConfirmedId = null, RuledOut = ruledOut,
+                Hypotheses = Array.Empty<DebugHypothesis>(), MaxRounds = next.Rounds + 1,
+            }, Hypothesize);
+        }
+        return AskPerson(next, Fix,
+            reasons.Any(r => r.StartsWith("masking:", StringComparison.Ordinal)) ? "fix_masks_symptom" : "fix_rejected",
+            $"The fix keeps being sent back ({string.Join(", ", reasons)}), also after looking for another cause. Add what you know on this computer and continue, or stop?");
+    }
+
+    private static DesktopDebugState NotReproduced(DesktopDebugState s)
+    {
+        var attempts = s.ReproAttempts + 1;
+        var next = s with { ReproAttempts = attempts };
+        return attempts >= s.MaxReproAttempts ? PauseNotReproduced(next) : Go(next, Reproduce);
+    }
+
+    private static DesktopDebugState AfterClarify(DesktopDebugState s, IReadOnlyList<WaitQuestion>? asked)
+    {
+        if (s.IntakeRounds >= MaxIntakeRounds) return Go(s, Gather);
+        var fresh = NewQuestionsOf(s, asked);
+        return fresh.Count == 0 ? Go(s, Gather) : PauseForAnswers(s, fresh);
+    }
+
+    /// <summary>The user's choice at a wait, or the wait's expiry.</summary>
+    public static DesktopDebugState ApplyHumanResponse(DesktopDebugState s, bool timedOut, string? choice)
+    {
+        if (s.IsTerminal) return s;
+        var cleared = s with { PendingWait = null };
+        if (timedOut)
+            return Terminal(cleared, Halt, "wait_expired", "Nobody answered in time.");
+        if (s.PendingWait is null)
+            return Terminal(cleared, Escalate, "unexpected_response", "The run was not waiting for an answer.");
+
+        var c = (choice ?? string.Empty).Trim().ToLowerInvariant();
+        if (c == ChoiceRetry)
+            // The person answered a "not done" question: the counters start over and the flow carries on.
+            // The answered result is kept, so the same result straight after it asks again at once.
+            return cleared with
+            {
+                IsRevision = true, Rehypothesized = false, FixRounds = 0,
+                Attempts = new Dictionary<string, int>(),
+                AnsweredResultCode = s.PendingWait.ReasonCode is "step_failed" or "evidence_missing" or SameResultAfterAnswer
+                    ? s.LastResultCode : null,
+            };
+        // A settle wait never offers retry, so this comes after the "not done" answer above.
+        if (DesktopReviewSettle.IsSettleStage(s.Stage) && s.Settle is { } settle)
+            return AfterSettleAnswer(cleared, settle, s.PendingWait!, choice);
+
+        return (s.Stage, c) switch
+        {
+            (Intake, ChoiceAnswer) => Go(cleared, Intake),
+            (Intake, ChoiceProceed) => Go(cleared, Gather),
+            (Reproduce, ChoiceMoreInfo) => Go(cleared with { ReproAttempts = 0 }, Reproduce),
+            (Reproduce, ChoiceNoRepro) => Go(cleared with { NoRepro = true }, Hypothesize),
+            (Hypothesize, ChoiceMoreInfo) => Go(cleared with { MaxRounds = s.Rounds + 1 }, Hypothesize),
+            _ => Terminal(cleared, Escalate, c == ChoiceStop ? s.PendingWait.OriginalReasonCode ?? "needs_person" : "needs_person",
+                "A person needs to look at this bug."),
+        };
+    }
+
+    // ── Terminal directive ──────────────────────────────────────────────
+
+    public static DesktopStepDirective TerminalDirective(DesktopDebugState s) => s.Stage switch
+    {
+        Complete => new DesktopStepDirective
+        {
+            Kind = DesktopDirectiveKinds.Complete,
+            StageId = "complete",
+            Document = s.RootCause,
+            Fix = s.Fix,
+            RegressionTest = s.Reproduction,
+        },
+        Halt => new DesktopStepDirective
+        {
+            Kind = DesktopDirectiveKinds.Halt, StageId = s.LastStage ?? "done",
+            ReasonCode = s.ReasonCode ?? "halted", Message = s.Message ?? "halted",
+        },
+        _ => new DesktopStepDirective
+        {
+            Kind = DesktopDirectiveKinds.Escalate, StageId = s.LastStage ?? "done",
+            ReasonCode = s.ReasonCode ?? "escalated", Message = s.Message ?? "escalated",
+        },
+    };
+
+    public static string RunOutcomeOf(DesktopDebugState s) => s.Stage switch
+    {
+        Complete => "completed",
+        Halt => "halted",
+        _ => "escalated",
+    };
+
+    /// <summary>A short label for the stage, for the client's thread view.</summary>
+    public static string StageLabel(string stageId, bool waitingForHuman) => stageId switch
+    {
+        Intake => waitingForHuman ? "Waiting for your answers" : "Reading the bug report",
+        Gather => "Checking logs, data and config",
+        Instrument => "Adding temporary tracing",
+        Reproduce => waitingForHuman ? "Could not reproduce: waiting for you" : "Reproducing the bug",
+        Hypothesize => waitingForHuman ? "No cause found yet: waiting for you" : "Listing possible causes",
+        Experiment => "Testing the causes",
+        RootCauseStage => "Writing the root cause",
+        RootCauseReview => "Reviewing the root cause",
+        Fix => "Fixing",
+        Verify => "Checking the fix",
+        Review => "Reviewing the fix",
+        Settle => waitingForHuman ? "Settling the review: waiting for you" : "Settling the review: team vote",
+        SettleOrchestrator => waitingForHuman ? "Settling the review: waiting for you" : "Settling the review",
+        _ => stageId,
+    };
+
+    // ── Helpers ─────────────────────────────────────────────────────────
+
+    public static string Serialize(DesktopDebugState s) => JsonSerializer.Serialize(s, StateJson);
+
+    public static DesktopDebugState Deserialize(string json)
+        => JsonSerializer.Deserialize<DesktopDebugState>(json, StateJson)
+           ?? throw new InvalidOperationException("Empty desktop debug state.");
+
+    /// <summary>Accepted progress: move to <paramref name="stage"/> and reset the retry count of both stages.</summary>
+    private static DesktopDebugState Go(DesktopDebugState s, string stage)
+    {
+        s = ClearAnswered(s);
+        if (!s.Attempts.ContainsKey(s.Stage) && !s.Attempts.ContainsKey(stage)) return s with { Stage = stage };
+        var attempts = new Dictionary<string, int>(s.Attempts);
+        attempts.Remove(s.Stage);
+        attempts.Remove(stage);
+        return s with { Stage = stage, Attempts = attempts };
+    }
+
+    /// <summary>A result as closed codes: a code carrying the agent's own hypothesis id
+    /// ("prediction:h1") keeps only its kind, and each kind counts once.</summary>
+    internal static string ResultOf(string stage, IReadOnlyList<string>? missing)
+        => missing is { Count: > 0 }
+            ? $"{stage}|evidence_missing|{string.Join(",", missing.Select(ResultKindOf).Distinct(StringComparer.Ordinal).OrderBy(m => m, StringComparer.Ordinal))}"
+            : $"{stage}|step_failed";
+
+    private static string ResultKindOf(string missing)
+        => missing.StartsWith("prediction:", StringComparison.Ordinal) ? "prediction"
+            : missing.StartsWith("one_variable:", StringComparison.Ordinal) ? "one_variable"
+            : missing;
+
+    /// <summary>The answered stage succeeded: its answered result is no longer remembered.</summary>
+    private static DesktopDebugState ClearAnswered(DesktopDebugState s)
+        => s.AnsweredResultCode is { } r && r.StartsWith(s.Stage + "|", StringComparison.Ordinal)
+            ? s with { AnsweredResultCode = null }
+            : s;
+
+    private static DesktopDebugState Retry(DesktopDebugState s, IReadOnlyList<string>? missing = null)
+    {
+        var used = (s.Attempts.TryGetValue(s.Stage, out var a) ? a : 0) + 1;
+        var result = ResultOf(s.Stage, missing);
+        var next = s with
+        {
+            Attempts = new Dictionary<string, int>(s.Attempts) { [s.Stage] = used },
+            IsRevision = true,
+            Missing = missing ?? Array.Empty<string>(),
+            LastResultCode = result,
+            AnsweredResultCode = s.AnsweredResultCode == result ? result : null,
+        };
+        if (s.AnsweredResultCode == result)
+            return AskPerson(next, s.Stage, SameResultAfterAnswer,
+                missing is { Count: > 0 }
+                    ? $"The {s.Stage} step came back the same right after your answer: it still does not report {string.Join(", ", missing)}. Add what you know on this computer and continue, or stop?"
+                    : $"The {s.Stage} step came back the same right after your answer: it still fails. Fix what stops it on this computer and continue, or stop?");
+        return used <= MaxRetries
+            ? next
+            : AskPerson(next, s.Stage, missing is { Count: > 0 } ? "evidence_missing" : "step_failed",
+                missing is { Count: > 0 }
+                    ? $"The {s.Stage} step keeps coming back without what it must report ({string.Join(", ", missing)}). Add what you know on this computer and continue, or stop?"
+                    : $"The {s.Stage} step keeps failing. Fix what stops it on this computer and continue, or stop?");
+    }
+
+    /// <summary>
+    /// Pause for the person: the work is not done and the flow cannot get further by itself.
+    /// <c>retry</c> carries on at <paramref name="resumeAt"/> with the counters starting over; only the person stops it.
+    /// </summary>
+    private static DesktopDebugState AskPerson(DesktopDebugState s, string resumeAt, string reason, string question)
+    {
+        var seq = s.WaitSeq + 1;
+        return s with
+        {
+            Stage = resumeAt,
+            WaitSeq = seq,
+            PendingWait = new PendingHumanWait
+            {
+                WaitId = $"wait-{resumeAt}-{seq}",
+                Kind = "escalation",
+                ReasonCode = reason,
+                Question = question,
+                Options = new[]
+                {
+                    new DesktopWaitOption(ChoiceRetry, "Continue: I added what is needed on this computer"),
+                    new DesktopWaitOption(ChoiceStop, "Stop this work"),
+                },
+                TimeoutSeconds = s.WaitTimeoutSeconds,
+                OriginalReasonCode = reason,
+            },
+        };
+    }
+
+
+    private static List<DesktopWaitQuestion> NewQuestionsOf(DesktopDebugState s, IReadOnlyList<WaitQuestion>? asked)
+    {
+        var seen = new HashSet<string>(s.AskedKeys, StringComparer.Ordinal);
+        var round = s.IntakeRounds + 1;
+        var list = new List<DesktopWaitQuestion>();
+        foreach (var q in asked ?? Array.Empty<WaitQuestion>())
+        {
+            if (string.IsNullOrWhiteSpace(q.Text)) continue;
+            var key = DesktopRequirementsPolicy.QuestionKey(q.Text);
+            if (key.Length == 0 || !seen.Add(key)) continue;
+            var id = string.IsNullOrWhiteSpace(q.Id) ? $"r{round}q{list.Count + 1}" : q.Id!;
+            list.Add(new DesktopWaitQuestion(id, q.Text.Trim(), (q.Options ?? new()).Take(DesktopRequirementsPolicy.MaxOptions).ToList()));
+            if (list.Count == DesktopRequirementsPolicy.MaxQuestions) break;
+        }
+        return list;
+    }
+
+    private static DesktopDebugState PauseForAnswers(DesktopDebugState s, IReadOnlyList<DesktopWaitQuestion> questions)
+    {
+        var seq = s.WaitSeq + 1;
+        return s with
+        {
+            Stage = Intake,
+            IntakeRounds = s.IntakeRounds + 1,
+            WaitSeq = seq,
+            OpenQuestions = questions,
+            AskedKeys = s.AskedKeys.Concat(questions.Select(q => DesktopRequirementsPolicy.QuestionKey(q.Text))).ToList(),
+            PendingWait = new PendingHumanWait
+            {
+                WaitId = $"wait-{Intake}-{seq}",
+                Kind = "question",
+                ReasonCode = "clarifying_questions",
+                Question = questions.Count == 1
+                    ? "Tamma has a question about this bug."
+                    : $"Tamma has {questions.Count.ToString(CultureInfo.InvariantCulture)} questions about this bug.",
+                Options = new[]
+                {
+                    new DesktopWaitOption(ChoiceAnswer, "Answer the questions"),
+                    new DesktopWaitOption(ChoiceProceed, "Skip: investigate with what is there"),
+                    new DesktopWaitOption(ChoiceEscalate, "Hand it to a person"),
+                },
+                Questions = questions,
+                TimeoutSeconds = s.WaitTimeoutSeconds,
+            },
+        };
+    }
+
+    private static DesktopDebugState PauseNotReproduced(DesktopDebugState s)
+    {
+        var seq = s.WaitSeq + 1;
+        return s with
+        {
+            Stage = Reproduce,
+            WaitSeq = seq,
+            PendingWait = new PendingHumanWait
+            {
+                WaitId = $"wait-{Reproduce}-{seq}",
+                Kind = "escalation",
+                ReasonCode = "not_reproduced",
+                Question = $"Tamma could not reproduce the bug in {s.ReproAttempts.ToString(CultureInfo.InvariantCulture)} tries.",
+                Options = new[]
+                {
+                    new DesktopWaitOption(ChoiceMoreInfo, "I added more information: try again"),
+                    new DesktopWaitOption(ChoiceNoRepro, "Go on without a reproduction"),
+                    new DesktopWaitOption(ChoiceEscalate, "Hand it to a person"),
+                },
+                TimeoutSeconds = s.WaitTimeoutSeconds,
+            },
+        };
+    }
+
+    private static DesktopDebugState PauseNoRootCause(DesktopDebugState s)
+    {
+        var seq = s.WaitSeq + 1;
+        return s with
+        {
+            Stage = Hypothesize,
+            WaitSeq = seq,
+            PendingWait = new PendingHumanWait
+            {
+                WaitId = $"wait-{Hypothesize}-{seq}",
+                Kind = "escalation",
+                ReasonCode = "no_root_cause",
+                Question = $"Tamma did not confirm a root cause in {s.Rounds.ToString(CultureInfo.InvariantCulture)} rounds.",
+                Options = new[]
+                {
+                    new DesktopWaitOption(ChoiceMoreInfo, "I added more information: try one more round"),
+                    new DesktopWaitOption(ChoiceEscalate, "Hand it to a person"),
+                },
+                TimeoutSeconds = s.WaitTimeoutSeconds,
+            },
+        };
+    }
+
+    // ── Settle ──────────────────────────────────────────────────────────
+
+    private static string ReviewLabel(string stage) => stage == RootCauseReview ? "root-cause review" : "fix review";
+
+    /// <summary>The review hit its cap and still asks for changes: the declared settler takes it.</summary>
+    private static DesktopDebugState BeginSettle(DesktopDebugState s, string reviewStage, IReadOnlyList<ReviewIssueRef>? issues, string? docSha)
+    {
+        var used = s.SettleExtraRounds.TryGetValue(reviewStage, out var u) ? u : 0;
+        var settle = DesktopReviewSettle.Begin(
+            (s.Settle?.Seq ?? 0) + 1, reviewStage, SettleBy[reviewStage], DesktopReviewSettle.ReadIssues(issues), reviewers: 1, used, docSha);
+        return Go(s with { Settle = settle }, DesktopReviewSettle.NextStage(settle));
+    }
+
+    private static DesktopDebugState AfterTally(DesktopDebugState s, ReviewSettle settle)
+    {
+        var next = s with { Settle = settle };
+        if (!settle.IsDecided) return Go(next, SettleOrchestrator);
+        var seq = s.WaitSeq + 1;
+        return next with
+        {
+            WaitSeq = seq,
+            PendingWait = DesktopReviewSettle.WaitFor(settle, s.Stage, seq, s.WaitTimeoutSeconds, ReviewLabel(settle.ReviewStage)),
+        };
+    }
+
+    private static DesktopDebugState AfterSettleAnswer(DesktopDebugState s, ReviewSettle settle, PendingHumanWait wait, string? choice)
+    {
+        var (outcome, updated) = DesktopReviewSettle.Respond(settle, wait, choice);
+        var next = s with { Settle = updated };
+        var review = settle.ReviewStage;
+        switch (outcome)
+        {
+            case SettleOutcome.AskAgain:
+                var seq = s.WaitSeq + 1;
+                return next with { WaitSeq = seq, PendingWait = DesktopReviewSettle.WaitFor(updated, s.Stage, seq, s.WaitTimeoutSeconds, ReviewLabel(review)) };
+
+            case SettleOutcome.Accept when review == RootCauseReview:
+                return Go(next, Fix);
+            case SettleOutcome.Accept:
+                return Terminal(next with { Rejection = Array.Empty<string>() }, Complete, "fixed_with_follow_ups",
+                    "Root cause found and fixed; the review's open issues are follow-ups.");
+
+            case SettleOutcome.Revise:
+            {
+                var extra = new Dictionary<string, int>(s.SettleExtraRounds) { [review] = (s.SettleExtraRounds.TryGetValue(review, out var u) ? u : 0) + 1 };
+                var granted = next with { SettleExtraRounds = extra };
+                if (review == RootCauseReview)
+                {
+                    var ruledOut = granted.RuledOut + granted.Hypotheses.Count(h => h.Result == RuledOutResult);
+                    return Go(granted with
+                    {
+                        RootCauseRejected = true, RootCause = null, ConfirmedId = null, RuledOut = ruledOut,
+                        Hypotheses = Array.Empty<DebugHypothesis>(), MaxRounds = granted.Rounds + 1,
+                    }, Hypothesize);
+                }
+                return Go(granted with { MaxFixRounds = granted.FixRounds }, Fix);
+            }
+
+            default:
+                return Terminal(next, Escalate, review == RootCauseReview ? "root_cause_rejected" : "fix_rejected",
+                    "The review ran out of rounds and was not settled; a person needs to look.");
+        }
+    }
+
+    private static DesktopDebugState Terminal(DesktopDebugState s, string stage, string reason, string message)
+        => s with { Stage = stage, ReasonCode = reason, Message = message, LastStage = s.Stage, PendingWait = null };
+
+    private static StepReceipt? Read(string? receiptJson)
+    {
+        if (string.IsNullOrWhiteSpace(receiptJson)) return null;
+        try { return BrainCellWire.Deserialize<StepReceipt>(receiptJson); }
+        catch (JsonException) { return null; }
+    }
+
+    private static DesktopDocumentRef Ref(DocumentSummary doc)
+        => new(JsonSerializer.Serialize(doc.Kind, BrainCellWire.Options).Trim('"'), doc.Sha256, doc.ByteLen);
+
+    /// <summary>The step brief: the prompt to use, the goal and the run's counters. No bug-report text.</summary>
+    private static string Brief(DesktopDebugState s, string goal)
+    {
+        var (role, action) = StagePrompts[s.Stage];
+        var sb = new StringBuilder();
+        sb.Append("# Debug: ").Append(s.Stage).Append("\n\n");
+        sb.Append("Use the ").Append(role).Append(" `").Append(action).Append("` prompt on the bug report this run was started for. ");
+        sb.Append(goal).Append('\n');
+        if (s.Environment is { } env) sb.Append("\nWhere the bug shows: ").Append(env).Append('.');
+        if (s.NoRepro) sb.Append("\nThere is no reproduction: the user chose to go on without one.");
+        if (s.Rounds > 0)
+            sb.Append("\nHypothesis round ").Append(s.Rounds.ToString(CultureInfo.InvariantCulture))
+              .Append(" of ").Append(s.MaxRounds.ToString(CultureInfo.InvariantCulture))
+              .Append("; ruled out so far: ").Append(s.RuledOut.ToString(CultureInfo.InvariantCulture)).Append('.');
+        if (s.RootCauseRejected && s.Stage == Hypothesize)
+            sb.Append(s.Rehypothesized && s.Rejection.Count > 0
+                ? $"\nThe fix for the last root cause kept being sent back ({string.Join(", ", s.Rejection)}). The cause may be wrong: look for another one."
+                : "\nThe independent reviewer did not accept the last root cause. Use the review on this computer.");
+        if (s.IsRevision)
+        {
+            var attempt = s.Attempts.TryGetValue(s.Stage, out var a) ? a : 0;
+            sb.Append("\n\n## Revision ").Append(attempt.ToString(CultureInfo.InvariantCulture))
+              .Append("\n\nThe previous attempt did not report what this step needs. Report it.\n");
+            if (s.Missing.Count > 0)
+                sb.Append("Missing: ").Append(string.Join(", ", s.Missing)).Append('\n');
+        }
+        return sb.ToString();
+    }
+}

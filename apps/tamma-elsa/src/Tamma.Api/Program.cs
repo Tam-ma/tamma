@@ -65,6 +65,7 @@ Tamma.Core.Actions.ActionCatalog.Validate();
 // ────────────────────────────────────────────────────────────────────────────
 var opensearchUrl = builder.Configuration["OpenSearch:Url"] ?? "http://opensearch:9200";
 var opensearchEnabled = builder.Configuration.GetValue<bool>("OpenSearch:Enabled", true);
+var opensearchAllowInvalidCerts = builder.Configuration.GetValue<bool>("OpenSearch:AllowInvalidCertificates", false);
 var logIndexPrefix = builder.Configuration["OpenSearch:IndexPrefix"] ?? "tamma-api-dotnet";
 
 var logConfig = new LoggerConfiguration()
@@ -74,7 +75,13 @@ var logConfig = new LoggerConfiguration()
     .Enrich.WithProperty("environment", builder.Environment.EnvironmentName)
     .Enrich.WithMachineName()
     .WriteTo.Console()
-    .WriteTo.File("logs/tamma-api-.log", rollingInterval: RollingInterval.Day);
+    // Daily files deleted after 30 days (privacy policy). The age limit also
+    // covers gaps in the daily files; the count limit is a backstop.
+    .WriteTo.File(
+        "logs/tamma-api-.log",
+        rollingInterval: RollingInterval.Day,
+        retainedFileCountLimit: 30,
+        retainedFileTimeLimit: TimeSpan.FromDays(30));
 
 if (opensearchEnabled)
 {
@@ -83,8 +90,12 @@ if (opensearchEnabled)
         AutoRegisterTemplate = false,
         IndexFormat = $"{logIndexPrefix}-{{0:yyyy.MM.dd}}",
         BatchAction = OpenOpType.Create,
-        ModifyConnectionSettings = conn =>
-            conn.ServerCertificateValidationCallback((_, _, _, _) => true),
+        // TLS certificates are verified. Skipping verification is an explicit,
+        // logged opt-in (OpenSearch:AllowInvalidCertificates) for a self-signed
+        // dev cluster only — these logs can contain personal data.
+        ModifyConnectionSettings = conn => opensearchAllowInvalidCerts
+            ? conn.ServerCertificateValidationCallback((_, _, _, _) => true)
+            : conn,
         EmitEventFailure = EmitEventFailureHandling.WriteToSelfLog,
         FailureCallback = e => Console.Error.WriteLine(
             $"[Serilog-OpenSearch] Failed to submit: {e.MessageTemplate}"),
@@ -94,6 +105,9 @@ if (opensearchEnabled)
         BatchPostingLimit = 500,
     });
     Serilog.Debugging.SelfLog.Enable(Console.Error);
+    if (opensearchAllowInvalidCerts)
+        Console.Error.WriteLine(
+            "[Serilog-OpenSearch] WARNING: OpenSearch:AllowInvalidCertificates=true — TLS certificate checks are OFF for the log sink.");
 }
 
 Log.Logger = logConfig.CreateLogger();
@@ -306,6 +320,9 @@ builder.Services.AddSingleton(sp =>
 
 // Keep existing mentorship repos/services for backward compat
 builder.Services.AddScoped<IMentorshipSessionRepository, MentorshipSessionRepository>();
+// GDPR audit B3/B4 — account erasure and data export.
+builder.Services.AddScoped<Tamma.Api.Services.Accounts.IAccountErasureService, Tamma.Api.Services.Accounts.AccountErasureService>();
+builder.Services.AddScoped<Tamma.Api.Services.Accounts.IAccountExportService, Tamma.Api.Services.Accounts.AccountExportService>();
 builder.Services.AddScoped<IMentorshipService, MentorshipService>();
 // Slack stays registered — OutboxSlackSender resolves ISlackIntegrationService.
 builder.Services.AddScoped<ISlackIntegrationService, SlackIntegrationService>();
@@ -373,11 +390,19 @@ builder.Services.AddHttpContextAccessor();
 builder.Services.AddMemoryCache();
 // Bridge from oauth2-proxy (browser auth gateway) to Tamma's tamma_session
 // JWT. The middleware is wired in the request pipeline below; the
-// HttpClient feeds it /oauth2/userinfo lookups.
+// "oauth2-proxy" client asks the proxy for the session's GitHub access
+// token (/oauth2/auth); the "github-identity" client then asks GitHub who
+// that token belongs to.
+// Neither client follows redirects: the session cookie and the access
+// token must only ever reach the configured host.
 builder.Services.AddHttpClient("oauth2-proxy", client =>
 {
     client.Timeout = TimeSpan.FromSeconds(5);
-});
+}).ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false });
+builder.Services.AddHttpClient("github-identity", client =>
+{
+    client.Timeout = TimeSpan.FromSeconds(5);
+}).ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false });
 builder.Services.AddScoped<Tamma.Api.Middleware.ProxyHeaderAuthMiddleware>();
 // Hardening workstreams — ported from the deleted TS API services.
 // Each extension method owns its own service registrations.
@@ -392,6 +417,10 @@ builder.Services.AddScoped<Tamma.Api.Services.AcceptanceRules.AcceptanceRulesSer
 builder.Services.AddScoped<Tamma.Core.Documents.Policy.IAcceptanceRulesResolver>(
     sp => sp.GetRequiredService<Tamma.Api.Services.AcceptanceRules.AcceptanceRulesService>());
 builder.Services.AddScoped<Tamma.Api.Services.AcceptanceRules.GetAcceptanceRulesToolFactory>();
+// Port of Tamma Desktop #595 — an agent's tool calls are decided under the tenant's own dial
+// (its base acceptance rules), not the shipped one.
+builder.Services.AddScoped<Tamma.Api.Services.Agents.IToolLoopDialSource,
+    Tamma.Api.Services.Agents.TenantToolLoopDialSource>();
 // Story 44-2 — the native tracker's application service + assignee picker.
 // The repositories (IProjectRepository / IWorkItemRepository /
 // IIterationRepository / ITrackerPreferenceRepository) were registered by
@@ -426,7 +455,7 @@ builder.Services.AddScoped<Tamma.Api.Services.Documents.DocumentDecisionSubmissi
 // millisecond timestamps) so ChannelEnvelope payloads round-trip exactly like the
 // engine→API hop; ChannelAudience / the polymorphic ChannelMessage carry their own
 // [JsonConverter]/[JsonPolymorphic] attributes.
-builder.Services.AddSignalR().AddJsonProtocol(o =>
+builder.Services.AddSignalR(o => Microsoft.AspNetCore.SignalR.HubOptionsExtensions.AddFilter<AccountStatusHubFilter>(o)).AddJsonProtocol(o =>
 {
     foreach (var converter in Tamma.Core.Documents.DocumentJson.Options.Converters)
         o.PayloadSerializerOptions.Converters.Add(converter);
@@ -462,6 +491,58 @@ builder.Services.AddScoped<Tamma.Api.Services.Orchestrator.IOrchestratorConfigSe
 // IOrchestratorInbox (agent host/instance) and IOrchestratorInboxNotifier
 // (ChannelOutboxService write-time wake) resolve the SAME singleton instance.
 builder.Services.AddSingleton<Tamma.Api.Services.Channels.PersistedOrchestratorInbox>();
+// Runner channel — the live socket between the runner in a tenant's Actions job and the tenant's
+// Orchestrator. On when RunnerChannel:PublicUrl is set; a separate job of the run proves the run
+// with its GitHub OIDC token (RunnerChannelSessionService) and gets a single-use ticket; the agent's
+// job spends it on the socket's auth and gets a run token back over the socket for reconnecting.
+{
+    var runnerChannel = new Tamma.Api.Services.RunnerChannel.RunnerChannelOptions();
+    builder.Configuration.GetSection(Tamma.Api.Services.RunnerChannel.RunnerChannelOptions.SectionName).Bind(runnerChannel);
+    builder.Services.AddSingleton(runnerChannel);
+}
+builder.Services.AddSingleton<Tamma.Api.Services.RunnerChannel.IRunnerIdentityValidator,
+    Tamma.Api.Services.RunnerChannel.GitHubActionsOidcValidator>();
+builder.Services.AddSingleton(sp =>
+{
+    var key = Tamma.Api.Services.RunnerChannel.RunnerChannelSessions.KeyFrom(builder.Configuration);
+    if (key is null)
+        sp.GetRequiredService<ILogger<Tamma.Api.Services.RunnerChannel.RunnerChannelSessions>>().LogWarning(
+            "No runner channel key (RunnerChannel:TokenKey or Cranl:EncryptionKey): runner channel tokens do not survive a restart.");
+    return new Tamma.Api.Services.RunnerChannel.RunnerChannelSessions(TimeProvider.System, key);
+});
+builder.Services.AddSingleton<Tamma.Api.Services.RunnerChannel.IRunnerRunLiveness, Tamma.Api.Services.RunnerChannel.AgentRunWaitLiveness>();
+builder.Services.AddSingleton<Tamma.Api.Services.RunnerChannel.RunnerChannelRegistry>();
+builder.Services.AddSingleton<Tamma.Api.Services.RunnerChannel.RunnerChannelEvents>();
+builder.Services.AddScoped<Tamma.Api.Services.RunnerChannel.RunnerChannelSessionService>();
+builder.Services.AddSingleton<Tamma.Api.Services.RunnerChannel.IRunnerMessageHandler, Tamma.Api.Services.RunnerChannel.RunnerPingHandler>();
+builder.Services.AddSingleton<Tamma.Api.Services.RunnerChannel.IRunnerMessageHandler, Tamma.Api.Services.RunnerChannel.RunnerProgressHandler>();
+builder.Services.AddSingleton<Tamma.Api.Services.RunnerChannel.IRunnerMessageHandler, Tamma.Api.Services.RunnerChannel.RunnerToolApprovalHandler>();
+// Desktop's shell command reader, pinned in shell-reader.lock (port of Desktop #584). Unpinned:
+// no reader, and a shell call is graded as one action, as before. Pinned: every failure of the
+// reader makes the call shell.opaque, a person's at every dial (fail closed). The first shell
+// call starts the reader.
+builder.Services.Configure<Tamma.Api.Services.Actions.ShellReader.ShellReaderOptions>(
+    builder.Configuration.GetSection(Tamma.Api.Services.Actions.ShellReader.ShellReaderOptions.Section));
+builder.Services.AddSingleton(_ => Tamma.Api.Services.Actions.ShellReader.ShellReaderLock.Embedded());
+builder.Services.AddSingleton<Tamma.Api.Services.Actions.ShellReader.IShellCommandReader>(sp =>
+    sp.GetRequiredService<Tamma.Api.Services.Actions.ShellReader.ShellReaderLock>().IsPinned
+        ? ActivatorUtilities.CreateInstance<Tamma.Api.Services.Actions.ShellReader.ProcessShellCommandReader>(sp)
+        : Tamma.Api.Services.Actions.ShellReader.NoShellCommandReader.Instance);
+// Desktop #587's judge: an unclear shell call goes to the Orchestrator's model, at most 4 at once,
+// 20 s each; the reader's engine decides by the levels of the actions the model names. The judge
+// has a reader process of its own, so a judge never makes an ordinary read wait, and its spend
+// counts against the tenant's daily Orchestrator limit.
+builder.Services.AddSingleton<Tamma.Api.Services.Actions.ShellReader.ShellJudge>(sp =>
+    new Tamma.Api.Services.Actions.ShellReader.ShellJudge(
+        sp.GetRequiredService<ILogger<Tamma.Api.Services.Actions.ShellReader.ShellJudge>>(),
+        sp.GetRequiredService<Tamma.Api.Services.Actions.ShellReader.ShellReaderLock>().IsPinned
+            ? ActivatorUtilities.CreateInstance<Tamma.Api.Services.Actions.ShellReader.ProcessShellCommandReader>(sp)
+            : Tamma.Api.Services.Actions.ShellReader.NoShellCommandReader.Instance));
+builder.Services.AddSingleton<Tamma.Api.Services.Actions.ShellReader.ShellJudgeSpend>();
+builder.Services.AddScoped<Tamma.Api.Services.Actions.ShellReader.IShellJudgeModel,
+    Tamma.Api.Services.Actions.ShellReader.OrchestratorShellJudgeModel>();
+builder.Services.AddSingleton<Tamma.Api.Services.RunnerChannel.IRunnerMessageHandler, Tamma.Api.Services.RunnerChannel.RunnerAgentQuestionHandler>();
+builder.Services.AddSingleton<Tamma.Api.Services.RunnerChannel.RunnerChannelSocketHost>();
 builder.Services.AddSingleton<Tamma.Api.Services.Orchestrator.IOrchestratorInbox>(sp =>
     sp.GetRequiredService<Tamma.Api.Services.Channels.PersistedOrchestratorInbox>());
 builder.Services.AddSingleton<Tamma.Api.Services.Channels.IOrchestratorInboxNotifier>(sp =>
@@ -514,6 +595,8 @@ builder.Services.AddTenantProvisioning(builder.Configuration);
 builder.Services.AddSingleton<Tamma.Api.Services.Secrets.Postgres.IKekProvider>(startup.CabinetKeys);
 var secretStoreConnection = ConnectionStringResolver.ResolveSecretStore(builder.Configuration);
 builder.Services.AddTammaPostgresSecrets(builder.Configuration, secretStoreConnection);
+// GDPR audit B8: every secret read/write/reveal/rotation is written to the event store.
+builder.Services.AddTammaSecretAccessAudit();
 
 // Story 29-9 / 29-10: runtime resolver + stopgap migrator. The
 // resolver is the read-path abstraction over the cabinet + the
@@ -695,6 +778,9 @@ builder.Services.AddSingleton<Tamma.Api.Services.Runner.IRunnerTemplate,
     Tamma.Api.Services.Runner.EmbeddedRunnerTemplate>();
 builder.Services.AddScoped<Tamma.Api.Services.Runner.IRunnerScaffoldService,
     Tamma.Api.Services.Runner.RunnerScaffoldService>();
+// project-setup flow — the scan and the bootstrap pull request behind the engine-only routes.
+builder.Services.AddScoped<Tamma.Api.Services.ProjectSetup.IProjectSetupService,
+    Tamma.Api.Services.ProjectSetup.ProjectSetupService>();
 
 // ── Story 38 (Phase 1) — CI / JIRA / email step mediation ──
 // CI (GitHub Actions) reuses the git guard + token resolver (CI runs on the same
@@ -1041,6 +1127,9 @@ builder.Services.AddScoped<Tamma.Api.Services.AgentDispatch.IActionsResultAggreg
     Tamma.Api.Services.AgentDispatch.ActionsResultAggregator>();
 builder.Services.AddScoped<Tamma.Api.Services.AgentDispatch.IAgentDispatchMediationService,
     Tamma.Api.Services.AgentDispatch.AgentDispatchMediationService>();
+// The role + action prompt an agent run carries in its plan (tenant override, then system default).
+builder.Services.AddScoped<Tamma.Api.Services.AgentDispatch.IAgentRunPromptRenderer,
+    Tamma.Api.Services.AgentDispatch.PromptStoreAgentRunPromptRenderer>();
 // Story 40-3 — the durable agent-run signal plane: the recorder writes the
 // agent_run_waits row on a successful suspending dispatch; the resumer (driven by the
 // workflow_run.completed webhook) resumes the engine bookmark from that row on any pod.
@@ -1204,6 +1293,24 @@ builder.Services.AddRateLimiter(options =>
         o.Window = TimeSpan.FromMinutes(1);
         o.QueueProcessingOrder = System.Threading.RateLimiting.QueueProcessingOrder.OldestFirst;
         o.QueueLimit = 0;
+    });
+    // The runner channel's anonymous routes (the OIDC session POST and the socket) get their
+    // own budget, apart from the GitHub/Stripe webhooks, so a flood of channel requests or a
+    // reconnect burst after a restart never answers a webhook with 429. Partitioned by the
+    // caller's address (the forwarded client address when Tamma:TrustedProxies:Cidrs trusts
+    // the proxy in front, otherwise the proxy's own).
+    options.AddPolicy("RunnerChannel", context =>
+    {
+        var ip = context.RequestServices.GetRequiredService<Tamma.Api.Services.Auth.TrustedProxyResolver>()
+            .ResolveActorIp(context) ?? "unknown";
+        return System.Threading.RateLimiting.RateLimitPartition.GetFixedWindowLimiter(ip, _ =>
+            new System.Threading.RateLimiting.FixedWindowRateLimiterOptions
+            {
+                PermitLimit = builder.Configuration.GetValue("RateLimits:RunnerChannel", 300),
+                Window = TimeSpan.FromMinutes(1),
+                QueueProcessingOrder = System.Threading.RateLimiting.QueueProcessingOrder.OldestFirst,
+                QueueLimit = 0,
+            });
     });
     options.AddFixedWindowLimiter("OAuthStart", o =>
     {
@@ -1539,6 +1646,11 @@ builder.Services
 var jwtSecret = startup.JwtSecret;
 {
     builder.Services.AddSingleton<IJwtService, JwtService>();
+    builder.Services.AddSingleton<IAccountStatusGate, AccountStatusGate>();
+    builder.Services.AddSingleton<LiveConnectionRegistry>();
+    builder.Services.AddSingleton<AccountStatusHubFilter>();
+    // Closes the open SignalR connections of a deactivated or deleted account.
+    builder.Services.AddHostedService<LiveConnectionGuard>();
 
     builder.Services.AddAuthentication(options =>
     {
@@ -1592,7 +1704,11 @@ var jwtSecret = startup.JwtSecret;
                     ctx.Token = cookieJwt;
                 }
                 return Task.CompletedTask;
-            }
+            },
+            // A valid signature is not enough: an access token outlives a
+            // deactivation by up to 15 minutes, so the account is re-checked
+            // (30s cache) on every request that presents one.
+            OnTokenValidated = AccountStatusJwtEvents.OnTokenValidated,
         };
     })
     .AddScheme<AuthenticationSchemeOptions, ApiKeyAuthHandler>("ApiKey", null);
@@ -1927,12 +2043,14 @@ app.UseCors("AllowDashboard");
 app.UseAuthentication();
 // After UseAuthentication and BEFORE UseAuthorization: if the request
 // arrived without a valid JWT but with a _oauth2_proxy cookie, mint a
-// tamma_session JWT from the proxy's /oauth2/userinfo response. CLI /
+// tamma_session JWT from the proxy session's GitHub identity. CLI /
 // API-key callers (no proxy cookie) pass through untouched. See
 // ProxyHeaderAuthMiddleware for the full rationale.
 app.UseMiddleware<Tamma.Api.Middleware.ProxyHeaderAuthMiddleware>();
 app.UseAuthorization();
 app.UseRateLimiter();
+// The runner channel's socket (/api/runner/channel). Keep-alive pings hold it open through proxies.
+app.UseWebSockets(new WebSocketOptions { KeepAliveInterval = TimeSpan.FromSeconds(20) });
 // Story 28-R2 follow-up B — verify the impersonation row backing any
 // `imp_id` JWT claim is still active. Runs AFTER auth (so HttpContext.User
 // is bound) and BEFORE TenantContextMiddleware (so a stale impersonation
@@ -1989,6 +2107,13 @@ auth.MapPost("/password-reset/confirm", AuthEndpoints.PasswordResetConfirm);
 auth.MapPost("/switch-org", AuthEndpoints.SwitchOrg).RequireAuthorization("MemberAccess");
 
 app.MapGet("/api/auth/me", AuthEndpoints.GetMe).RequireAuthorization("AuthenticatedAny");
+// GDPR audit B3/B4: self-service erasure (signed-in session only, no API
+// keys) and a JSON export of the caller's own data.
+var jwtOnly = new Microsoft.AspNetCore.Authorization.AuthorizationPolicyBuilder(JwtBearerDefaults.AuthenticationScheme)
+    .RequireAuthenticatedUser().Build();
+app.MapDelete("/api/auth/me", AccountEndpoints.DeleteMe).RequireAuthorization(jwtOnly)
+    .Governs(new ActionKey(ActionNamespace.Effect, ExternalEffect.AccountSelfErase.ToWire()));
+app.MapGet("/api/auth/me/export", AccountEndpoints.ExportMe).RequireAuthorization(jwtOnly);
 // /api/auth/role-check is the nginx auth_request gate — must accept either
 // the JWT cookie or the Authorization header and return 200/401/403 by
 // status alone (audit finding 010). AuthenticatedAny enforces auth; the
@@ -2524,6 +2649,9 @@ orgs.MapGet("/{tenantId:guid}/audit", OrgEndpoints.ListTenantAudit)
 orgs.MapGet("/{tenantId:guid}/audit/verify", OrgEndpoints.VerifyTenantAudit)
     .AddEndpointFilter<Tamma.Api.Authorization.RequireTenantMembershipFilter>();
 orgs.MapPost("/{tenantId:guid}/transfer-ownership", OrgEndpoints.TransferOwnership)
+    .AddEndpointFilter<Tamma.Api.Authorization.RequireTenantMembershipFilter>();
+// GDPR audit B4: organization data export (owner/admin).
+orgs.MapGet("/{tenantId:guid}/export", AccountEndpoints.ExportOrg)
     .AddEndpointFilter<Tamma.Api.Authorization.RequireTenantMembershipFilter>();
 orgs.MapDelete("/{tenantId:guid}", OrgEndpoints.DeleteOrg)
     .AddEndpointFilter<Tamma.Api.Authorization.RequireTenantMembershipFilter>();
@@ -3103,6 +3231,17 @@ actionsPolicy.MapDelete("/policy/actions/{ns}/{key}", ActionPolicyEndpoints.Dele
 actionsPolicy.MapGet("/authorizations", ActionAuthorizationEndpoints.ListAuthorizations);
 actionsPolicy.MapPost("/authorizations/{id:guid}/decide", ActionAuthorizationEndpoints.Decide)
     .RequireAuthorization("ActionsManage");
+// Remembered answers to tool approvals (port of tamma-desktop #581). The LIST rides the
+// group's AuthenticatedAny; REMOVE takes ActionsManage, like deciding, and is bound to a
+// machinery member so the shrink-only ungoverned-route ratchet stays unchanged.
+actionsPolicy.MapGet("/approval-memory", ActionAuthorizationEndpoints.ListApprovalMemory);
+// The shell commands Tamma could not read (port of tamma-desktop #584's watch query): names
+// only, per tenant. A read, so it rides the group's AuthenticatedAny.
+actionsPolicy.MapGet("/unread-shell", UnreadShellEndpoints.List)
+    .RequireRateLimiting("ConfigRead");
+actionsPolicy.MapDelete("/approval-memory/{id:guid}", ActionAuthorizationEndpoints.RemoveApprovalMemory)
+    .RequireAuthorization("ActionsManage")
+    .Governs(new ActionKey(ActionNamespace.Effect, ExternalEffect.GovernanceApprovalMemoryRemove.ToWire()));
 
 // The PLATFORM CEILING — platform-owner only (epic 43 README OQ4: the
 // ceiling is the load-bearing protection; a tenant admin can never lower a
@@ -3410,6 +3549,9 @@ engine.MapPost("/platform-events", EngineEndpoints.AppendPlatformEvents)
 // not a POST registration call. The previous wiring as POST silently drifted
 // from the TS contract.
 engine.MapGet("/agent-available", EngineEndpoints.AgentAvailable);
+// Port of Desktop #503 — the providers the acting tenant can call (names only), read by a
+// document reviewer's llm-call. Engine-only, like /events; tenant from X-Tenant-Id.
+engine.MapGet("/llm/usable-providers", EngineEndpoints.UsableProviders).RequireAuthorization("EngineServiceOnly");
 
 // ── Story 39-11: engine→API document store write seam (D6) ──
 // The lifecycle engine (Tamma.ElsaServer) registers no repository, so it persists
@@ -3491,6 +3633,12 @@ workflows.MapPost("/instances/{id}/cancel", WorkflowEndpoints.CancelInstance).Re
 // (workflows:delete -> ["owner"]). Cancel stays admin/owner via WorkflowsManage.
 workflows.MapDelete("/instances/{id}", WorkflowEndpoints.DeleteInstance).RequireAuthorization("WorkflowsDelete");
 workflows.MapGet("/instances/{id}/events", WorkflowEndpoints.GetInstanceEvents);
+// Tenant-scoped Elsa workflow start: closed allowlist, caller's tenant forced
+// into the input. Tenants start workflows here; the raw Elsa proxy
+// (elsa.tamma.dev) is platform-admin only.
+workflows.MapPost("/definitions/{definitionId}/start", TenantWorkflowStartEndpoints.Start)
+    .RequireAuthorization("WorkflowsManage")
+    .Governs(new ActionKey(ActionNamespace.Effect, ExternalEffect.WorkflowTenantStart.ToWire()));
 
 // ── ADL human gates (IMPORTANT-2) ──
 // Lets a human DRIVE the merge-approval gate of the autonomous loop. Resumes the
@@ -3505,6 +3653,10 @@ adl.MapPost("/merge-approval/resume", AdlEndpoints.ResumeMergeApproval);
 // tenant+repo+SHA-scoped adl-deploy-prod-approval-{tenant}-{repo}-{issue}-{sha}
 // bookmark; approver derived server-side (I2); tenant-scoped (cross-tenant → 404).
 adl.MapPost("/deploy-approval/resume", AdlEndpoints.ResumeDeploymentApproval);
+// db flow — approve or reject a database step the access table sent to a person. Resumes the
+// tenant+repo+issue-scoped db-approval-… bookmark; approver derived server-side (I2).
+adl.MapPost("/db-approval/resume", AdlEndpoints.ResumeDbApproval)
+    .Governs(new ActionKey(ActionNamespace.Effect, ExternalEffect.DbApprovalResume.ToWire()));
 // Blocker-diagnosis progressive-resolution ladder (follow-up #15). Resumes the
 // session-scoped blocker-progress-{session}-{level} / blocker-escalation-{session}
 // bookmark so a run can reach the Resolved terminal. WorkflowsManage = tenant
@@ -3518,6 +3670,12 @@ adl.MapPost("/blocker/resume", AdlEndpoints.ResumeBlocker);
 // resolver derived server-side (I2). IDOR guard: the engine folds the caller's ambient
 // tenant id into the bookmark name, so a cross-tenant/unknown session → 404.
 adl.MapPost("/clarify/resume", AdlEndpoints.ResumeClarify);
+// Agent-run re-run: a task held after its agent stopped because the model is not available
+// to the key (no other provider could take it) is dispatched again once the person has fixed
+// the key or the model. Resumes the tenant-folded agent-rerun-{tenant}-{repo}-{branch}-{session}
+// bookmark; WorkflowsManage = tenant owner/admin; the person who asked is derived server-side.
+adl.MapPost("/agent-run/rerun", AdlEndpoints.RerunAgentRun)
+    .Governs(new ActionKey(ActionNamespace.Effect, ExternalEffect.AgentRunRerun.ToWire()));
 // Design-proposal review gate (Story 3.7). Resumes the tenant+session-scoped
 // design-approval-{tenant}-{session} bookmark with the reviewer's approve/reject
 // decision so the workflow can finalise (approved → implementation, rejected →
@@ -3565,6 +3723,17 @@ github.MapPost("/webhooks", GitHubEndpoints.Webhooks)
 // idempotency, and dispatch via IWebhookEventDispatcher.
 app.MapPost("/api/webhooks/{platform}", WebhookEndpoints.Receive)
     .RequireRateLimiting("GitHubWebhook"); // reuse the 300/min budget
+
+// Runner channel — anonymous at the app-auth layer: the session route is gated by the job's
+// GitHub OIDC token, the socket by the ticket the session route returns (or the run token the
+// socket hands back). The socket is refused (503) while the channel is off.
+app.MapPost("/api/runner/channel/session", RunnerChannelEndpoints.OpenSession)
+    .Governs(new ActionKey(ActionNamespace.Effect, ExternalEffect.RunnerChannelOpen.ToWire()))
+    .RequireRateLimiting("RunnerChannel");
+// A WebSocket upgrade is a GET, so the socket is mapped as one: the governed step is the session
+// POST above, and the socket only accepts a ticket that POST issued or the run token it was traded for.
+app.MapGet("/api/runner/channel", RunnerChannelEndpoints.Connect)
+    .RequireRateLimiting("RunnerChannel");
 
 // ── Story 35-5 — Stripe billing webhook (signature-gated, no JWT) ──
 // The webhook route is anonymous at the app-auth layer (Stripe calls it) and gated
@@ -3718,6 +3887,51 @@ app.MapGet("/api/v1/git/{owner}/{repo}/commits", GitEndpoints.GetCommits)
 app.MapGet("/api/v1/git/{owner}/{repo}/file-changes", GitEndpoints.GetFileChanges)
     .RequireAuthorization("EngineServiceOnly")
     .WithName("GitGetFileChanges");
+// branch-cleanup — one read of every Tamma branch's facts (PRs, own-commit authors,
+// newest commit). A GET read on the same engine-only plane; the deletes go through the
+// governed DELETE /branches route below.
+app.MapGet("/api/v1/git/{owner}/{repo}/branch-cleanup-scan", GitEndpoints.ScanBranchesForCleanup)
+    .RequireAuthorization("EngineServiceOnly")
+    .WithName("GitScanBranchesForCleanup");
+// release flow — the starting read (last release, commits since, blockers). A GET read on
+// the same engine-only plane; the release itself goes through the governed POST /releases.
+app.MapGet("/api/v1/git/{owner}/{repo}/release-changes", GitEndpoints.GetReleaseChanges)
+    .RequireAuthorization("EngineServiceOnly")
+    .WithName("GitGetReleaseChanges");
+// Release on command: a tenant member starts the release flow; the API forwards to the
+// engine's internal start route (the public proxy does not expose /elsa/api/adl/).
+app.MapPost("/api/releases/start", ReleaseEndpoints.Start)
+    .RequireAuthorization("WorkflowsManage")
+    .Governs(new ActionKey(ActionNamespace.Effect, ExternalEffect.ReleaseRunStart.ToWire()))
+    .WithName("StartRelease");
+// access flows: a tenant owner/admin approves or rejects a server-access or user-data-access
+// request. The approver and the tenant come from the caller; the API forwards to the engine's
+// internal resume route.
+app.MapPost("/api/access/requests/{requestId}/decision", AccessEndpoints.Decide)
+    .RequireAuthorization("WorkflowsManage")
+    .Governs(new ActionKey(ActionNamespace.Effect, ExternalEffect.AccessRequestDecide.ToWire()))
+    .WithName("DecideAccessRequest");
+// project-setup flow — a tenant owner/admin starts setup for a repository, and answers the
+// flow's "pick conventions" wait. Both forward to the engine's internal routes (machinery: a
+// person's own command; the repository write is gated on effect:git.project-setup.bootstrap).
+app.MapPost("/api/project-setup/start", ProjectSetupEndpoints.Start)
+    .RequireAuthorization("PlatformsManage")
+    .Governs(new ActionKey(ActionNamespace.Effect, ExternalEffect.ProjectSetupStart.ToWire()))
+    .WithName("StartProjectSetup");
+app.MapPost("/api/project-setup/conventions", ProjectSetupEndpoints.AnswerConventions)
+    .RequireAuthorization("PlatformsManage")
+    .Governs(new ActionKey(ActionNamespace.Effect, ExternalEffect.ProjectSetupConventions.ToWire()))
+    .WithName("AnswerProjectSetupConventions");
+// project-setup flow — engine only. The scan is a read (no catalog member, like the other GET
+// reads); the bootstrap writes a branch + pull request and is BORN BOUND + ENFORCED.
+app.MapGet("/api/v1/git/{owner}/{repo}/project-setup/scan", ProjectSetupEndpoints.Scan)
+    .RequireAuthorization("EngineServiceOnly")
+    .WithName("ProjectSetupScan");
+app.MapPost("/api/v1/git/{owner}/{repo}/project-setup/bootstrap", ProjectSetupEndpoints.Bootstrap)
+    .RequireAuthorization("EngineServiceOnly")
+    .WithName("ProjectSetupBootstrap")
+    .Governs(new ActionKey(ActionNamespace.Effect, ExternalEffect.GitProjectSetupBootstrap.ToWire()))
+    .EnforcesGovernance();
 // Epic 31 P2 (plan §4) — the READ-ONLY capability probe consumed by the engine's
 // CheckPlatformCapabilityActivity before each capability-gated action step. A GET
 // (no mutation) on the same engine-only plane as the mediation reads above — it
@@ -3781,6 +3995,23 @@ app.MapPut("/api/v1/git/{owner}/{repo}/pull-requests/{n:int}/draft", GitEndpoint
     .RequireAuthorization("EngineServiceOnly")
     .WithName("GitSetPullRequestDraft")
     .Governs(new ActionKey(ActionNamespace.Effect, ExternalEffect.GitPullRequestSetDraft.ToWire()))
+    .EnforcesGovernance();
+// pr-review-feedback — read the PR's open review threads (and who requested changes), and
+// reply inside one (resolving it when asked). A reply is review output, so it is governed by
+// the same review-comment effect as a line-anchored review comment.
+app.MapGet("/api/v1/git/{owner}/{repo}/pull-requests/{n:int}/review-threads", GitEndpoints.GetReviewThreads)
+    .RequireAuthorization("EngineServiceOnly")
+    .WithName("GitGetReviewThreads");
+app.MapPost("/api/v1/git/{owner}/{repo}/pull-requests/{n:int}/review-threads/reply", GitEndpoints.ReplyToReviewThread)
+    .RequireAuthorization("EngineServiceOnly")
+    .WithName("GitReplyToReviewThread")
+    .Governs(new ActionKey(ActionNamespace.Effect, ExternalEffect.GitPullRequestReviewReply.ToWire()))
+    .EnforcesGovernance();
+
+app.MapPost("/api/v1/git/{owner}/{repo}/pull-requests/{n:int}/sync", GitEndpoints.SyncPullRequestBranch)
+    .RequireAuthorization("EngineServiceOnly")
+    .WithName("GitSyncPullRequestBranch")
+    .Governs(new ActionKey(ActionNamespace.Effect, ExternalEffect.GitPullRequestSyncBranch.ToWire()))
     .EnforcesGovernance();
 
 // ── Story 38 (Phase 1) — CI (GitHub Actions) step mediation ──
@@ -3865,45 +4096,49 @@ dashboard.MapGet("/summary", DashboardEndpoints.GetSummary);
 dashboard.MapGet("/engines", DashboardEndpoints.GetEngines);
 dashboard.MapGet("/workflows", DashboardEndpoints.GetWorkflows);
 
-// ── Knowledge Base (30 stub routes) ──
+// ── Knowledge Base ──
+// Tenant isolation (GDPR audit B7): vector search/upsert/delete are scoped to
+// the caller's tenant collection inside KbEndpoints. Every other route reads or
+// changes the sidecar's shared state (one index, RAG pipeline, MCP pool,
+// cross-collection stats, query history), so only platform admins may call it.
 var kb = app.MapGroup("/api/kb").RequireAuthorization("SettingsView");
 // Index (6)
-kb.MapGet("/index/status", KbEndpoints.GetIndexStatus);
-kb.MapPost("/index/trigger", KbEndpoints.TriggerIndex).RequireAuthorization("SettingsManage");
-kb.MapGet("/index/config", KbEndpoints.GetIndexConfig);
-kb.MapPut("/index/config", KbEndpoints.UpdateIndexConfig).RequireAuthorization("SettingsManage");
-kb.MapGet("/index/stats", KbEndpoints.GetIndexStats);
-kb.MapDelete("/index", KbEndpoints.ClearIndex).RequireAuthorization("SettingsManage");
+kb.MapGet("/index/status", KbEndpoints.GetIndexStatus).RequireAuthorization("PlatformOwnerAccess");
+kb.MapPost("/index/trigger", KbEndpoints.TriggerIndex).RequireAuthorization("SettingsManage").RequireAuthorization("PlatformOwnerAccess");
+kb.MapGet("/index/config", KbEndpoints.GetIndexConfig).RequireAuthorization("PlatformOwnerAccess");
+kb.MapPut("/index/config", KbEndpoints.UpdateIndexConfig).RequireAuthorization("SettingsManage").RequireAuthorization("PlatformOwnerAccess");
+kb.MapGet("/index/stats", KbEndpoints.GetIndexStats).RequireAuthorization("PlatformOwnerAccess");
+kb.MapDelete("/index", KbEndpoints.ClearIndex).RequireAuthorization("SettingsManage").RequireAuthorization("PlatformOwnerAccess");
 // Vector DB (6)
-kb.MapGet("/vector-db/status", KbEndpoints.GetVectorDbStatus);
+kb.MapGet("/vector-db/status", KbEndpoints.GetVectorDbStatus).RequireAuthorization("PlatformOwnerAccess");
 kb.MapPost("/vector-db/search", KbEndpoints.SearchVectors);
 kb.MapPost("/vector-db/upsert", KbEndpoints.UpsertVectors).RequireAuthorization("SettingsManage");
 kb.MapDelete("/vector-db/delete", KbEndpoints.DeleteVectors).RequireAuthorization("SettingsManage");
-kb.MapGet("/vector-db/collections", KbEndpoints.GetVectorCollections);
-kb.MapGet("/vector-db/stats", KbEndpoints.GetVectorStats);
+kb.MapGet("/vector-db/collections", KbEndpoints.GetVectorCollections).RequireAuthorization("PlatformOwnerAccess");
+kb.MapGet("/vector-db/stats", KbEndpoints.GetVectorStats).RequireAuthorization("PlatformOwnerAccess");
 // RAG (4)
-kb.MapGet("/rag/config", KbEndpoints.GetRagConfig);
-kb.MapPut("/rag/config", KbEndpoints.UpdateRagConfig).RequireAuthorization("SettingsManage");
-kb.MapPost("/rag/query", KbEndpoints.QueryRag);
-kb.MapGet("/rag/metrics", KbEndpoints.GetRagMetrics);
+kb.MapGet("/rag/config", KbEndpoints.GetRagConfig).RequireAuthorization("PlatformOwnerAccess");
+kb.MapPut("/rag/config", KbEndpoints.UpdateRagConfig).RequireAuthorization("SettingsManage").RequireAuthorization("PlatformOwnerAccess");
+kb.MapPost("/rag/query", KbEndpoints.QueryRag).RequireAuthorization("PlatformOwnerAccess");
+kb.MapGet("/rag/metrics", KbEndpoints.GetRagMetrics).RequireAuthorization("PlatformOwnerAccess");
 // MCP (6) — sidecar KB administration ONLY, NOT the governed tool catalog (Story 42-6 Part A D2).
 // GET /api/kb/mcp/tools and POST /api/kb/mcp/tools/invoke were retired by Story 42-6 Part A.
 // NOTE: This surface becomes AllowAnonymous in the dev-without-JWT branch, so it must NEVER grow
 // a tool-invoking route (enforced by McpRouteRetirementTests over EndpointDataSource).
-kb.MapGet("/mcp/servers", KbEndpoints.ListMcpServers);
-kb.MapGet("/mcp/servers/{id}", KbEndpoints.GetMcpServer);
-kb.MapPost("/mcp/servers/{id}/start", KbEndpoints.StartMcpServer).RequireAuthorization("SettingsManage");
-kb.MapPost("/mcp/servers/{id}/stop", KbEndpoints.StopMcpServer).RequireAuthorization("SettingsManage");
-kb.MapGet("/mcp/config", KbEndpoints.GetMcpConfig);
-kb.MapPut("/mcp/config", KbEndpoints.UpdateMcpConfig).RequireAuthorization("SettingsManage");
+kb.MapGet("/mcp/servers", KbEndpoints.ListMcpServers).RequireAuthorization("PlatformOwnerAccess");
+kb.MapGet("/mcp/servers/{id}", KbEndpoints.GetMcpServer).RequireAuthorization("PlatformOwnerAccess");
+kb.MapPost("/mcp/servers/{id}/start", KbEndpoints.StartMcpServer).RequireAuthorization("SettingsManage").RequireAuthorization("PlatformOwnerAccess");
+kb.MapPost("/mcp/servers/{id}/stop", KbEndpoints.StopMcpServer).RequireAuthorization("SettingsManage").RequireAuthorization("PlatformOwnerAccess");
+kb.MapGet("/mcp/config", KbEndpoints.GetMcpConfig).RequireAuthorization("PlatformOwnerAccess");
+kb.MapPut("/mcp/config", KbEndpoints.UpdateMcpConfig).RequireAuthorization("SettingsManage").RequireAuthorization("PlatformOwnerAccess");
 // Context (3)
-kb.MapGet("/context/history", KbEndpoints.GetContextHistory);
-kb.MapPost("/context/feedback", KbEndpoints.PostContextFeedback).RequireAuthorization("SettingsManage");
-kb.MapGet("/context/config", KbEndpoints.GetContextConfig);
+kb.MapGet("/context/history", KbEndpoints.GetContextHistory).RequireAuthorization("PlatformOwnerAccess");
+kb.MapPost("/context/feedback", KbEndpoints.PostContextFeedback).RequireAuthorization("SettingsManage").RequireAuthorization("PlatformOwnerAccess");
+kb.MapGet("/context/config", KbEndpoints.GetContextConfig).RequireAuthorization("PlatformOwnerAccess");
 // Analytics (3)
-kb.MapGet("/analytics", KbEndpoints.GetKbAnalytics);
-kb.MapGet("/analytics/usage", KbEndpoints.GetKbUsage);
-kb.MapGet("/analytics/costs", KbEndpoints.GetKbCosts);
+kb.MapGet("/analytics", KbEndpoints.GetKbAnalytics).RequireAuthorization("PlatformOwnerAccess");
+kb.MapGet("/analytics/usage", KbEndpoints.GetKbUsage).RequireAuthorization("PlatformOwnerAccess");
+kb.MapGet("/analytics/costs", KbEndpoints.GetKbCosts).RequireAuthorization("PlatformOwnerAccess");
 
 // ────────────────────────────────────────────────────────────────────────────
 // Database Migration
@@ -3961,6 +4196,9 @@ using (var scope = app.Services.CreateScope())
             //     platform-scope shipped-level overrides; sweeping them in would
             //     silently revert operator governance decisions on every deploy.
             //     Pinned by ActionGovernanceResidencyTests.
+            //   * approval_memory (port of tamma-desktop #581): the answers a person
+            //     chose to remember for later asks; the same governance posture as
+            //     action_authorizations. Pinned by ActionGovernanceResidencyTests.
             // Excluded tables carry NO FK to wiped tables (a cascade from
             // tenants would defeat the exclusion) and use IF NOT EXISTS
             // idempotent migrations (they persist while the migration history

@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Tamma.Api.Services.Agents;
 
 namespace Tamma.Core.Documents.Types;
 
@@ -52,8 +53,19 @@ public static class PlanRouting
 
     public const string ModeCoding = "coding";
     public const string ModeSubWorkflow = "subworkflow";
-    public const string ModeDeferToHuman = "defer-to-human";
     public const string ModeUnknown = "unknown";
+
+    /// <summary>
+    /// The role and action the coding agent runs as for a task of this kind (the classic
+    /// cycle's per-task agent run). code and chore → developer / implement-feature;
+    /// infra → devops / implement-infrastructure. Any other kind does not reach the coding
+    /// agent; it gets developer / implement-feature, the runner's default. Every pair is
+    /// eligible in <see cref="RolePhaseMap"/> (pinned by a test).
+    /// </summary>
+    public static (string Role, string Action) CodingAgentFor(string? kindWire) =>
+        string.Equals(kindWire?.Trim(), "infra", StringComparison.OrdinalIgnoreCase)
+            ? (AgentRole.Devops.ToWire(), AgentAction.ImplementInfrastructure.ToWire())
+            : (AgentRole.Developer.ToWire(), AgentAction.ImplementFeature.ToWire());
 
     /// <summary>
     /// Resolve one serialized <see cref="PlanTask"/> slice into its
@@ -111,8 +123,7 @@ public static class PlanRouting
     /// <summary>
     /// Map a <see cref="ResolvedTaskKind"/> to its target execution mode and workflow
     /// DefinitionId. <c>infra</c> maps to the coding path (NEVER <c>deployment-pipeline</c>,
-    /// which requires a post-merge <c>MergeSha</c>); unbuilt Epic 41 targets (<c>docs</c>)
-    /// defer to human with an explicit missing-target reason.
+    /// which requires a post-merge <c>MergeSha</c>); <c>docs</c> maps to <c>docs-task</c>.
     /// </summary>
     public static TaskRouteTarget TargetFor(ResolvedTaskKind kind) => kind switch
     {
@@ -122,7 +133,7 @@ public static class PlanRouting
         ResolvedTaskKind.Test => new(ModeSubWorkflow, "test-case-creation", null),
         ResolvedTaskKind.Investigation => new(ModeSubWorkflow, "research", null),
         ResolvedTaskKind.Design => new(ModeSubWorkflow, "design-proposal", null),
-        ResolvedTaskKind.Docs => new(ModeDeferToHuman, null, "epic-41-docs-workflow (41-24/41-25/41-26)"),
+        ResolvedTaskKind.Docs => new(ModeSubWorkflow, "docs-task", null),
         _ => new(ModeUnknown, null, null),
     };
 
@@ -190,6 +201,15 @@ public static class PlanRouting
                 issueType = parsedType.ToWire();
             }
 
+            // A decision with only a kind: the kind decides the type.
+            if (string.IsNullOrWhiteSpace(issueType) &&
+                TryGetPropertyIgnoreCase(doc.RootElement, "kind", out var kEl) &&
+                kEl.ValueKind == JsonValueKind.String &&
+                TriageVocabulary.TryParseKind(kEl.GetString(), out var parsedKind))
+            {
+                issueType = TriageVocabulary.TypeForKind(parsedKind).ToWire();
+            }
+
             if (string.IsNullOrWhiteSpace(automation) &&
                 TryGetPropertyIgnoreCase(doc.RootElement, "automation", out var aEl) &&
                 aEl.ValueKind == JsonValueKind.String &&
@@ -241,6 +261,17 @@ public static class PlanRouting
                     };
                     if (string.IsNullOrWhiteSpace(label)) continue;
                     var norm = label.Trim().ToLowerInvariant();
+
+                    // Triage's own labels (tamma:<kind>, tamma:<automation>) win over
+                    // human labels, which are only hints.
+                    if (TriageLabels.IsTammaLabel(norm))
+                    {
+                        if (TriageVocabulary.TryParseAutomation(norm, out var tammaAuto))
+                            automation = tammaAuto.ToWire();
+                        else if (TriageVocabulary.TryParseKind(norm, out var tammaKind))
+                            issueType = TriageVocabulary.TypeForKind(tammaKind).ToWire();
+                        continue;
+                    }
 
                     if (string.IsNullOrWhiteSpace(automation) &&
                         TriageVocabulary.TryParseAutomation(norm, out var labelAuto))

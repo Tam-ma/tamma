@@ -172,13 +172,17 @@ public sealed class RotationTriggerServiceTests
             Task.FromResult(new MergeApprovalResumeResult(false, false, null));
         public Task<ApprovalGateLocation> LocateMergeApprovalGateAsync(int i, int p, string? t, string? r) =>
             Task.FromResult(new ApprovalGateLocation(false, null, null));
-        public Task<ApprovalGateLocation> LocateDeploymentApprovalGateAsync(int i, string? t, string? r, string? sha, string? stage = null) =>
+        public Task<ApprovalGateLocation> LocateDeploymentApprovalGateAsync(int i, string? t, string? r, string? sha, string? stage = null, string? releaseTag = null) =>
             Task.FromResult(new ApprovalGateLocation(false, null, null));
-        public Task<MergeApprovalResumeResult> ResumeDeploymentApprovalAsync(int i, string? t, string? r, string? sha, string d, string? f, string? a, string? stage = null) =>
+        public Task<MergeApprovalResumeResult> ResumeDeploymentApprovalAsync(int i, string? t, string? r, string? sha, string d, string? f, string? a, string? stage = null, string? releaseTag = null) =>
+            Task.FromResult(new MergeApprovalResumeResult(false, false, null));
+        public Task<MergeApprovalResumeResult> ResumeDbApprovalAsync(int i, string? t, string r, string id, string d, string? f, string? a) =>
             Task.FromResult(new MergeApprovalResumeResult(false, false, null));
         public Task<MergeApprovalResumeResult> ResumeBlockerResolutionAsync(Guid sid, string k, string? l, bool res, string? pt, string? det, string? sr, string? resolver) =>
             Task.FromResult(new MergeApprovalResumeResult(false, false, null));
         public Task<MergeApprovalResumeResult> ResumeClarifyingQuestionsAsync(Guid sid, string? t, string answers, string? resolver) =>
+            Task.FromResult(new MergeApprovalResumeResult(false, false, null));
+        public Task<MergeApprovalResumeResult> RerunAgentRunAsync(string? t, string repository, string branchName, string sessionId, string? requestedBy, string? answer, string? note) =>
             Task.FromResult(new MergeApprovalResumeResult(false, false, null));
         public Task<MergeApprovalResumeResult> ResumeDesignApprovalAsync(Guid sid, string? t, bool approved, string? feedback, string? reviewer) =>
             Task.FromResult(new MergeApprovalResumeResult(false, false, null));

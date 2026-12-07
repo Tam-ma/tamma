@@ -133,10 +133,36 @@ internal static class ElsaRuntimeHarness
             return timers.Count > 0;
         }, $"a durable timer on instance {instanceId}");
 
-        var client = await provider.GetRequiredService<IWorkflowRuntime>().CreateClientAsync(instanceId);
-        await client.RunInstanceAsync(new RunWorkflowInstanceRequest { BookmarkId = timers[0].Id });
+        await ResumeBookmarkAsync(provider, instanceId, timers[0].Id);
         return timers.Count;
     }
+
+    /// <summary>
+    /// Resumes <paramref name="bookmarkId"/> once the instance's stored state can continue it.
+    /// Elsa stores the bookmark row a moment before the workflow state, and a resume in that
+    /// gap loads stale state and resumes nothing (the race <c>ResumeGuard</c> guards in the
+    /// endpoints).
+    /// </summary>
+    public static async Task ResumeBookmarkAsync(
+        IServiceProvider provider, string instanceId, string bookmarkId, IDictionary<string, object>? input = null)
+    {
+        var client = await provider.GetRequiredService<IWorkflowRuntime>().CreateClientAsync(instanceId);
+        await UntilResumableAsync(client, bookmarkId);
+        await client.RunInstanceAsync(new RunWorkflowInstanceRequest { BookmarkId = bookmarkId, Input = input });
+    }
+
+    private static Task UntilResumableAsync(IWorkflowClient client, string bookmarkId) =>
+        UntilAsync(async () =>
+        {
+            try
+            {
+                return Tamma.ElsaServer.Endpoints.ResumeGuard.IsResumable(await client.ExportStateAsync(), bookmarkId);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                return false; // instance not stored yet
+            }
+        }, $"a resumable state for bookmark {bookmarkId}");
 
     /// <summary>Bookmarks of <paramref name="instanceId"/> (optionally only those named <paramref name="name"/>).</summary>
     public static async Task<List<Elsa.Workflows.Runtime.Entities.StoredBookmark>> BookmarksAsync(
@@ -158,14 +184,21 @@ internal static class ElsaRuntimeHarness
     /// nothing to resume. Tenant-agnostic on purpose: a wrong-tenant resume must still
     /// reach the endpoint and get its 404.
     /// </summary>
-    public static Task WaitForDecisionBookmarkAsync(IServiceProvider provider, Guid session)
+    public static async Task WaitForDecisionBookmarkAsync(IServiceProvider provider, Guid session)
     {
         var store = provider.GetRequiredService<Elsa.Workflows.Runtime.IBookmarkStore>();
         var suffix = "-" + session;
-        return UntilAsync(async () =>
-            (await store.FindManyAsync(new Elsa.Workflows.Runtime.Filters.BookmarkFilter(), CancellationToken.None))
-                .Any(b => b.Name is { } n && n.StartsWith("document-decision-", StringComparison.Ordinal)
-                                         && n.EndsWith(suffix, StringComparison.Ordinal)),
-            $"the decision bookmark for session {session}");
+        Elsa.Workflows.Runtime.Entities.StoredBookmark? gate = null;
+        await UntilAsync(async () =>
+        {
+            gate = (await store.FindManyAsync(new Elsa.Workflows.Runtime.Filters.BookmarkFilter(), CancellationToken.None))
+                .FirstOrDefault(b => b.Name is { } n && n.StartsWith("document-decision-", StringComparison.Ordinal)
+                                                    && n.EndsWith(suffix, StringComparison.Ordinal));
+            return gate is not null;
+        }, $"the decision bookmark for session {session}");
+        // The bookmark row is stored before the workflow state: also wait for the state, so a
+        // caller that reads it (or resumes without the endpoint's guard) sees the gate waiting.
+        var client = await provider.GetRequiredService<IWorkflowRuntime>().CreateClientAsync(gate!.WorkflowInstanceId);
+        await UntilResumableAsync(client, gate.Id);
     }
 }

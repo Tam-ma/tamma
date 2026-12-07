@@ -49,8 +49,8 @@ namespace Tamma.ElsaServer.Workflows;
 /// the same type key, which is the collision <c>ScopeIssueId</c> exists to prevent. Each hit is
 /// appended to the DECLARED <c>evidence</c> carrier LABELLED WITH THE ANCHOR it came from, and
 /// the accumulator is bounded so the composed value can never exceed
-/// <c>PromptStoreService.MaxVariableValueLength</c> — over that, the renderer drops it as
-/// unresolved and ships a literal <c>{{evidence}}</c>. Absence is never fatal: an item with no
+/// <c>PromptStoreService.MaxVariableValueLength</c> — over that, the renderer cuts it and the
+/// end of the evidence is lost. Absence is never fatal: an item with no
 /// upstream document is ranked from its title and summary.</para>
 ///
 /// <para><b>The feedback carrier is a DECLARED variable (D4).</b>

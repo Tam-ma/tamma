@@ -13,7 +13,7 @@ namespace Tamma.Core.Tests.Documents.Channels;
 /// <summary>
 /// Story 39-18 (AC1) — the CLOSED channel message set is drift-tested: polymorphic
 /// round-trip per kind with pinned <c>kind</c> strings, the derived-set count pin
-/// (exactly 8), the <see cref="ChannelAudience"/> wire pins (exactly 2), envelope
+/// (exactly 9), the <see cref="ChannelAudience"/> wire pins (exactly 2), envelope
 /// round-trip fidelity, and the opaque lineage payload preserved through the wire.
 /// </summary>
 [TestFixture]
@@ -21,7 +21,7 @@ public class ChannelMessageContractTests
 {
     private static readonly JsonSerializerOptions Options = DocumentJson.Options;
 
-    // ── the eight pinned kinds ──────────────────────────────────────────────
+    // ── the nine pinned kinds ──────────────────────────────────────────────
 
     private static IEnumerable<TestCaseData> Kinds()
     {
@@ -33,6 +33,7 @@ public class ChannelMessageContractTests
         yield return new TestCaseData(new GuidanceQuery(Guid.NewGuid(), "corr-1", "what now?", null), "guidance-query");
         yield return new TestCaseData(new GuidanceReply(Guid.NewGuid(), "do this"), "guidance-reply");
         yield return new TestCaseData(new AgentConversationMessage(Guid.NewGuid(), Guid.NewGuid(), "user->agent", "hi"), "agent-conversation");
+        yield return new TestCaseData(new AgentQuestionAsked("acme/app", "tamma/issue-7", "adl-7-task-0", 7, "Redis or Postgres?"), "agent-question");
     }
 
     [TestCaseSource(nameof(Kinds))]
@@ -54,17 +55,17 @@ public class ChannelMessageContractTests
     }
 
     [Test]
-    public void DerivedSet_IsClosed_ExactlyEight()
+    public void DerivedSet_IsClosed_ExactlyNine()
     {
         var derived = typeof(ChannelMessage)
             .GetCustomAttributes<JsonDerivedTypeAttribute>()
             .ToList();
 
-        derived.Should().HaveCount(8, "the channel message set is closed at 8 kinds (AC1)");
+        derived.Should().HaveCount(9, "the channel message set is closed at 9 kinds (AC1; agent-question from the #578 port)");
         derived.Select(d => (string)d.TypeDiscriminator!).Should().BeEquivalentTo(new[]
         {
             "acceptance-request", "acceptance-decision", "task-assigned", "escalation-raised",
-            "escalation-disposition", "guidance-query", "guidance-reply", "agent-conversation",
+            "escalation-disposition", "guidance-query", "guidance-reply", "agent-conversation", "agent-question",
         });
     }
 
@@ -124,6 +125,8 @@ public class ChannelMessageContractTests
         ChannelMessageKinds.AudienceFor("acceptance-request").Should().Be(ChannelAudience.Orchestrator);
         ChannelMessageKinds.AudienceFor("task-assigned").Should().Be(ChannelAudience.User);
         ChannelMessageKinds.AudienceFor("guidance-query").Should().Be(ChannelAudience.Orchestrator);
+        // The agent's question goes to the Orchestrator, which alone decides who answers it.
+        ChannelMessageKinds.AudienceFor("agent-question").Should().Be(ChannelAudience.Orchestrator);
         // agent-conversation is not a direct-enqueue kind (D8) — no audience.
         ChannelMessageKinds.AudienceFor("agent-conversation").Should().BeNull();
     }

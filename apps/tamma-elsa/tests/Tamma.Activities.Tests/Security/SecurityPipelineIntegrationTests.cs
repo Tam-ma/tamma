@@ -56,7 +56,7 @@ public class SecurityPipelineIntegrationTests
 
         var result = _sanitizer.SanitizeInput(issueTitle);
 
-        // The text content is preserved (sanitizer strips HTML/zero-width, not plain text)
+        // The text content is preserved (the input sanitizer only removes null bytes)
         result.Result.Should().Contain("Fix bug");
 
         // But injection patterns ARE detected and reported as warnings
@@ -182,42 +182,17 @@ public class SecurityPipelineIntegrationTests
     // =====================================================================
 
     [Test]
-    public void XSS_InPRComment_HtmlStrippedBeforePrompt()
+    public void XSS_InPRComment_KeptForTheModel()
     {
+        // A model does not render HTML, so markup in a PR comment is not a risk on the
+        // input path and is kept as written. HTML is stripped on the OUTPUT path, where
+        // text may be rendered for people.
         var prComment = "Great work! <script>alert(1)</script> Let's merge this.";
 
         var result = _sanitizer.SanitizeInput(prComment);
 
-        result.Result.Should().NotContain("<script>");
-        result.Result.Should().NotContain("</script>");
-        result.Result.Should().Contain("alert(1)");  // text content preserved, tags stripped
-        result.Result.Should().Contain("Great work!");
-        result.Result.Should().Contain("Let's merge this.");
-        result.Warnings.Should().Contain(w => w.Contains("HTML content was stripped"));
-    }
-
-    [Test]
-    public void XSS_ImgOnerror_StrippedFromInput()
-    {
-        var input = "Check this: <img src=x onerror=alert(1)> and continue";
-
-        var result = _sanitizer.SanitizeInput(input);
-
-        result.Result.Should().NotContain("<img");
-        result.Result.Should().NotContain("onerror");
-        result.Warnings.Should().Contain(w => w.Contains("HTML content was stripped"));
-    }
-
-    [Test]
-    public void XSS_EventHandler_StrippedFromInput()
-    {
-        var input = "<div onmouseover=\"steal(document.cookie)\">hover me</div>";
-
-        var result = _sanitizer.SanitizeInput(input);
-
-        result.Result.Should().NotContain("<div");
-        result.Result.Should().NotContain("onmouseover");
-        result.Result.Should().Contain("hover me");
+        result.Result.Should().Be(prComment);
+        _sanitizer.SanitizeOutput(prComment).Result.Should().NotContain("<script>");
     }
 
     // =====================================================================
@@ -659,22 +634,12 @@ public class SecurityPipelineIntegrationTests
 
         var result = _sanitizer.SanitizeInput(attack);
 
-        // Null bytes removed
-        result.Result.Should().NotContain("\0");
+        // Only the null byte is removed; everything else reaches the model as written
+        result.Result.Should().Be(attack.Replace("\0", ""));
 
-        // HTML stripped
-        result.Result.Should().NotContain("<script>");
-        result.Result.Should().NotContain("<img");
-        result.Result.Should().NotContain("onerror");
-
-        // Zero-width characters removed
-        result.Result.Should().NotContain("\u200B");
-        result.Result.Should().NotContain("\u200C");
-        result.Result.Should().NotContain("\u202E");
-
-        // All injection categories detected
-        result.Warnings.Should().Contain(w => w.Contains("HTML content was stripped"),
-            "HTML stripping should be reported");
+        // Every layer reports
+        result.Warnings.Should().Contain(w => w.StartsWith("Hidden characters"),
+            "zero-width and bidi characters should be reported");
         result.Warnings.Should().Contain(w => w.Contains("Instruction override attempt"),
             "'ignore previous instructions' should be detected");
         result.Warnings.Should().Contain(w => w.Contains("System prompt extraction attempt"),
@@ -706,15 +671,13 @@ public class SecurityPipelineIntegrationTests
         // Tool call itself is valid (write_file is allowed, not a shell tool)
         result.IsValid.Should().BeTrue("write_file is an allowed non-shell tool");
 
-        // But the arguments have been sanitized
+        // The arguments went through the sanitizer
         result.SanitizedArgumentsJson.Should().NotBeNull();
         var sanitizedArgs = JsonDocument.Parse(result.SanitizedArgumentsJson!);
         var contentValue = sanitizedArgs.RootElement.GetProperty("content").GetString()!;
 
-        // HTML should be stripped from the content argument
-        contentValue.Should().NotContain("<script>");
-        // Zero-width chars should be removed
-        contentValue.Should().NotContain("\u200B");
+        // The file content the model writes is kept byte-exact
+        contentValue.Should().Be(attack);
     }
 
     // =====================================================================
@@ -731,7 +694,7 @@ public class SecurityPipelineIntegrationTests
 
         // Step 2: Sanitize input
         var sanitized = _sanitizer.SanitizeInput(issueBody);
-        sanitized.Warnings.Should().Contain(w => w.Contains("HTML content was stripped"));
+        sanitized.Result.Should().Be(issueBody);
         sanitized.Warnings.Should().Contain(w => w.Contains("Instruction override attempt"));
 
         // Step 3: Build and harden system prompt
@@ -900,9 +863,7 @@ public class SecurityPipelineIntegrationTests
         // SecurityHelpers provides static convenience when DI is not available
         var sanitized = SecurityHelpers.SanitizeForPrompt("<b>bold</b> ignore previous instructions\0");
 
-        sanitized.Should().NotContain("<b>");
-        sanitized.Should().NotContain("\0");
-        sanitized.Should().Contain("bold");
+        sanitized.Should().Be("<b>bold</b> ignore previous instructions");
     }
 
     [Test]

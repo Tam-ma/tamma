@@ -191,4 +191,72 @@ public class CredentialRedactorTests
         output.Should().NotContain(fakeKey);
         output.Should().Contain("[REDACTED]");
     }
+
+    [Test]
+    public void RedactKeepLines_RemovesCredentialShapes_AndKeepsTheLines()
+    {
+        // Synthetic values with real shapes.
+        const string fakeToken = "ghp_FAKE0123456789abcdefFAKE";
+        var input = "step 1 ok\n"
+            + $"git push https://x-access-token:{fakeToken}@github.com/acme/app\n"
+            + "curl -H 'Authorization: Bearer FAKEbearer0123456789'\n"
+            + "DB_PASSWORD=FAKEhunter2xyz\n"
+            + $"echo {fakeToken}\n"
+            + "done";
+
+        var output = CredentialRedactor.RedactKeepLines(input)!;
+
+        output.Should().NotContain(fakeToken).And.NotContain("FAKEbearer0123456789").And.NotContain("FAKEhunter2xyz");
+        output.Split('\n').Should().HaveCount(6, "a log tail keeps its lines");
+        output.Should().StartWith("step 1 ok\n").And.EndWith("\ndone");
+    }
+
+    [Test]
+    public void RedactKeepLines_KeepsLongText_AndNull()
+    {
+        var longLog = string.Join("\n", Enumerable.Repeat("compiling module ok", 2000));
+        CredentialRedactor.RedactKeepLines(longLog).Should().Be(longLog);
+        CredentialRedactor.RedactKeepLines(null).Should().BeNull();
+    }
+
+    [Test]
+    public void RedactKeepLines_ATextTooSlowToCheck_IsWithheld()
+    {
+        // Colon-heavy userinfo with no '@' is slow for the URL pattern; it must fail closed.
+        var slow = "x://" + string.Concat(Enumerable.Repeat("u:", 100_000));
+        CredentialRedactor.RedactKeepLines(slow).Should().Be(CredentialRedactor.Withheld);
+    }
+
+    [TestCase("regression-test-removed: src/token.test.ts, tests/secret_test.go")]
+    [TestCase("unsure: db/migrations/1.sql")]
+    [TestCase("Agent workflow completed with conclusion: failure; no result artifact found")]
+    [TestCase("max_tokens: 4096 reached")]
+    public void RedactKeepLines_LeavesTheRunnersOwnMessagesAlone(string message)
+        => CredentialRedactor.RedactKeepLines(message).Should().Be(message);
+
+    [Test]
+    public void RedactJsonStrings_RedactsEveryStringValue_AndKeepsTheShape()
+    {
+        const string fakeToken = "ghp_FAKE0123456789abcdefFAKE";
+        var json = $$"""{"count":3,"ok":true,"note":"saw {{fakeToken}}","items":[{"path":"a.ts","text":"Bearer FAKEbearer0123456789"}],"none":null}""";
+
+        var output = CredentialRedactor.RedactJsonStrings(json)!;
+
+        output.Should().NotContain(fakeToken).And.NotContain("FAKEbearer0123456789");
+        using var doc = System.Text.Json.JsonDocument.Parse(output);
+        doc.RootElement.GetProperty("count").GetInt32().Should().Be(3);
+        doc.RootElement.GetProperty("ok").GetBoolean().Should().BeTrue();
+        doc.RootElement.GetProperty("items")[0].GetProperty("path").GetString().Should().Be("a.ts");
+        doc.RootElement.GetProperty("none").ValueKind.Should().Be(System.Text.Json.JsonValueKind.Null);
+        CredentialRedactor.RedactJsonStrings(null).Should().BeNull();
+    }
+
+    [TestCase("""{"a":"x","a":"y"}""")]
+    [TestCase("not json")]
+    public void RedactJsonStrings_WhatCannotBeWalked_IsWithheld(string json)
+        => CredentialRedactor.RedactJsonStrings(json).Should().Be(System.Text.Json.JsonSerializer.Serialize(CredentialRedactor.Withheld));
+
+    [Test]
+    public void RedactJsonStrings_KeepsCharactersAsWritten()
+        => CredentialRedactor.RedactJsonStrings("""{"t":"café <b>&'"}""").Should().Be("""{"t":"café <b>&'"}""");
 }

@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router';
 import { WorkflowMap, type WorkflowDataset, type WorkflowMetadata } from '@tamma/workflow-viewer';
+import { wikiOf } from '../public-pages';
+import { workflowRoute } from './WorkflowDiagram';
 
 /**
  * Immersive, full-bleed route for the subway/transit MAP view of a workflow.
@@ -36,7 +38,7 @@ function resolveWorkflow(
     wfs.find(
       (w) =>
         w.wikiPage &&
-        w.wikiPage.replace(/^Workflow-/, '').toLowerCase() === slug,
+        w.wikiPage.replace(/^.*Workflow-/, '').toLowerCase() === slug,
     )
   );
 }
@@ -47,6 +49,7 @@ export default function WorkflowMapPage() {
   const [failed, setFailed] = useState(false);
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
+  const workflowsIndex = `/${wikiOf(useLocation().pathname) ?? 'saas'}/workflows`;
 
   useEffect(() => {
     let active = true;
@@ -63,9 +66,7 @@ export default function WorkflowMapPage() {
     [dataset, slug],
   );
 
-  const detailPath = workflow?.wikiPage
-    ? '/workflows/' + workflow.wikiPage.replace(/^Workflow-/, '').toLowerCase()
-    : '/workflows';
+  const detailPath = (workflow && workflowRoute(workflow)) ?? workflowsIndex;
   const workflowName = workflow ? workflow.name.replace(/^Workflow:\s*/, '') : slug;
 
   useEffect(() => {
@@ -95,14 +96,10 @@ export default function WorkflowMapPage() {
       const target = dataset.workflows.find(
         (w) => w.id === targetWorkflowId || w.inventoryId === targetWorkflowId,
       );
-      if (!target) return;
-      // Navigate by the target's UNIQUE id, not a wikiPage-derived slug: many
-      // sub-workflows share one wikiPage (e.g. several dispatch targets are all
-      // documented on "Workflow-Single-Issue-Cycle"), so a wikiPage slug would
-      // collapse them all back to the parent. The map route resolves by id first.
-      const targetSlug = target.id;
+      const route = target && workflowRoute(target);
+      if (!route) return;
       const search = targetStep ? `?step=${encodeURIComponent(targetStep)}` : '';
-      navigate(`/workflows/${targetSlug}/map${search}`);
+      navigate(`${route}/map${search}`);
     },
     [dataset, navigate],
   );
@@ -115,10 +112,8 @@ export default function WorkflowMapPage() {
       const target = dataset.workflows.find(
         (w) => w.id === targetWorkflowId || w.inventoryId === targetWorkflowId,
       );
-      if (!target) return undefined;
-      // Use the unique id (see handleNavigate): a wikiPage slug would collapse
-      // sub-workflows sharing one wiki page back onto the parent.
-      return `/workflows/${target.id}/map`;
+      const route = target && workflowRoute(target);
+      return route ? `${route}/map` : undefined;
     },
     [dataset],
   );
@@ -162,7 +157,7 @@ export default function WorkflowMapPage() {
         {failed || (dataset && !workflow) ? (
           <div className="h-full flex flex-col items-center justify-center gap-4 px-6 text-center">
             <div className="text-zinc-500">No diagram metadata for this workflow.</div>
-            <Link to="/workflows" className="text-sm text-blue-400 hover:text-blue-300">
+            <Link to={workflowsIndex} className="text-sm text-blue-400 hover:text-blue-300">
               Back to Workflows
             </Link>
           </div>

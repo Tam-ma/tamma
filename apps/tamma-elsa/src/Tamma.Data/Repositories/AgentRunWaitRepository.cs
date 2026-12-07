@@ -77,6 +77,16 @@ public sealed class AgentRunWaitRepository(
             .FirstOrDefaultAsync(w => w.Id == waitId && w.TenantId == tenantId && w.UserId == default(Guid?), ct);
     }
 
+    public async Task<AgentRunWait?> FindPendingBySessionByTenantAsync(Guid tenantId, string sessionId, CancellationToken ct = default)
+    {
+        await using var db = await tenantDbFactory.CreateAsync(RequireTenant(tenantId), ct);
+        return await db.AgentRunWaits.AsNoTracking().IgnoreQueryFilters()
+            .Where(w => w.TenantId == tenantId && w.UserId == default(Guid?)
+                && w.SessionId == sessionId && w.Status == AgentRunWaitStatus.Pending)
+            .OrderByDescending(w => w.DispatchedAt)
+            .FirstOrDefaultAsync(ct);
+    }
+
     public async Task<IReadOnlyList<AgentRunWait>> ListPendingForReconciliationAsync(CancellationToken ct = default)
     {
         var result = await cpDb.AgentRunWaits.AsNoTracking()

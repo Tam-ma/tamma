@@ -452,7 +452,8 @@ internal sealed class GitLabPlatformClient : IGitPlatformClient
                             Path: change.NewPath ?? change.OldPath ?? string.Empty,
                             Status: MrToPullRequestMapper.MapFileStatus(change),
                             Additions: add,
-                            Deletions: del));
+                            Deletions: del,
+                            Patch: change.Diff));
                     }
                 }
                 return PlatformResult<IReadOnlyList<PrFile>>.FromOk(list);
@@ -868,6 +869,10 @@ internal sealed class GitLabPlatformClient : IGitPlatformClient
         CreateReleaseRequest request, CancellationToken ct = default) =>
         LoopVerbUnsupported<Release>("release");
 
+    public Task<PlatformResult<Release>> GetLatestReleaseAsync(
+        string owner, string repoName, CancellationToken ct = default) =>
+        LoopVerbUnsupported<Release>("release");
+
     public Task<PlatformResult<IReadOnlyList<PullRequestReviewComment>>> ListPullRequestReviewCommentsAsync(
         string owner, string repoName, string prNumber, CancellationToken ct = default) =>
         LoopVerbUnsupported<IReadOnlyList<PullRequestReviewComment>>("review-comment listing");
@@ -899,6 +904,12 @@ internal sealed class GitLabPlatformClient : IGitPlatformClient
     public Task<PlatformResult<FileCommit>> CommitFilesAsync(
         CommitFilesRequest request, CancellationToken ct = default) =>
         LoopVerbUnsupported<FileCommit>("file commit");
+
+    // Not advertised (UpdateBranch): branch-sync on GitLab goes to a person.
+    public Task<PlatformResult<bool>> UpdateBranchFromBaseAsync(
+        string owner, string repoName, string prNumber, string? expectedHeadSha = null,
+        bool rebase = false, CancellationToken ct = default) =>
+        LoopVerbUnsupported<bool>("update branch");
 
     public Task<PlatformResult<SecurityAlerts>> ListSecurityAlertsAsync(
         string owner, string repoName, string alertType, CancellationToken ct = default) =>

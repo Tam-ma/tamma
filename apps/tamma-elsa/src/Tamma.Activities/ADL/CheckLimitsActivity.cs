@@ -298,7 +298,8 @@ public class CheckLimitsActivity : TammaOutcomeActivity
         {
             var filter = new WorkflowInstanceFilter
             {
-                DefinitionId = "single-issue-cycle",
+                // The issue cycle and the split-parent acceptance run are both loop work.
+                DefinitionIds = DispatchCycleActivity.CycleDefinitionIds.ToList(),
                 WorkflowStatus = WorkflowStatus.Running,
             };
 

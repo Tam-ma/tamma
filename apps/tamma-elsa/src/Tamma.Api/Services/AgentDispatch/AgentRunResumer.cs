@@ -29,7 +29,31 @@ public sealed record AgentRunCompletion(
     // The run's workflow file path and triggering event (webhook: workflow_run.path / .event;
     // reconciler: the discovered run's). Required: a missing value never matches.
     string? WorkflowPath = null,
-    string? Event = null);
+    string? Event = null,
+    // The run's display title. Runner 1.2.0+ ends it with "[<session id>]"; a run that
+    // names a session resumes only that session's wait.
+    string? Title = null);
+
+/// <summary>
+/// The session id a Tamma runner run names in its title. The runner's <c>run-name</c> ends
+/// with <c>[&lt;tamma_session_id&gt;]</c> (runner 1.2.0+). Reviews and security scans are
+/// dispatched on the PR's base branch, so several issues' runs share one ref; the title is
+/// what ties a finished run to the one wait it belongs to.
+/// </summary>
+public static class AgentRunTitle
+{
+    /// <summary>The session id in the trailing <c>[…]</c> of <paramref name="title"/>, or null.</summary>
+    public static string? SessionOf(string? title)
+    {
+        if (string.IsNullOrWhiteSpace(title)) return null;
+        var t = title.TrimEnd();
+        if (!t.EndsWith(']')) return null;
+        var open = t.LastIndexOf('[');
+        if (open < 0) return null;
+        var session = t[(open + 1)..^1].Trim();
+        return session.Length == 0 ? null : session;
+    }
+}
 
 /// <summary>Story 40-3 — what one resume attempt did.</summary>
 public enum AgentRunResumeOutcome
@@ -122,6 +146,13 @@ public sealed class AgentRunResumer : IAgentRunResumer
         // started by a dispatch, created no earlier than the dispatch. The repo's normal CI
         // (triggered by the agent's push to the same branch) never qualifies.
         var candidates = rows.Where(r => IsAgentRunFor(r, completion)).ToList();
+
+        // A run that names its session resumes only that session's wait. Without this, two
+        // reviews dispatched on the same base branch close together could each wake the
+        // other's wait. A run with no session in its title (an older runner) keeps the
+        // dispatch-time pick below.
+        if (AgentRunTitle.SessionOf(completion.Title) is { } namedSession)
+            candidates = candidates.Where(r => string.Equals(r.SessionId, namedSession, StringComparison.Ordinal)).ToList();
         if (candidates.Count == 0)
         {
             _logger.LogInformation(
@@ -156,6 +187,7 @@ public sealed class AgentRunResumer : IAgentRunResumer
         }
 
         HttpStatusCode status;
+        var stillWaiting = false;
         try
         {
             var engine = _httpClientFactory.CreateClient(ElsaClientName);
@@ -178,6 +210,8 @@ public sealed class AgentRunResumer : IAgentRunResumer
                 wakePath = AgentRunCompletionSignal.NormalizeWakePath(completion.WakePath),
             }, Json, ct).ConfigureAwait(false);
             status = response.StatusCode;
+            if (status == HttpStatusCode.OK)
+                stillWaiting = await ReadsStillWaitingAsync(response, ct).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException && !ct.IsCancellationRequested)
         {
@@ -187,6 +221,15 @@ public sealed class AgentRunResumer : IAgentRunResumer
 
         switch (status)
         {
+            case HttpStatusCode.OK when stillWaiting:
+                // The engine woke the wait, and the wait is armed again under the same name (a
+                // late copy of a stopped run was ignored, or the task was dispatched again). The
+                // row stays pending for the run the wait now expects.
+                _logger.LogInformation(
+                    "agent-run wait {WaitId} ({Bookmark}) woke on workflow_run {RunId} and waits again — row stays pending",
+                    row.Id, row.BookmarkName, completion.WorkflowRunId);
+                return AgentRunResumeOutcome.Resumed;
+
             case HttpStatusCode.OK:
             case HttpStatusCode.Accepted:
             case HttpStatusCode.NotFound:
@@ -214,6 +257,27 @@ public sealed class AgentRunResumer : IAgentRunResumer
                 _logger.LogWarning(
                     "agent-run resume for wait {WaitId} returned {Status} — row stays pending", row.Id, (int)status);
                 return AgentRunResumeOutcome.EngineError;
+        }
+    }
+
+    /// <summary>
+    /// True when the engine's 200 body says the instance waits again under the same name.
+    /// An unreadable body reads as false (the row is marked, as before).
+    /// </summary>
+    private static async Task<bool> ReadsStillWaitingAsync(HttpResponseMessage response, CancellationToken ct)
+    {
+        try
+        {
+            var body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            if (string.IsNullOrWhiteSpace(body)) return false;
+            using var doc = System.Text.Json.JsonDocument.Parse(body);
+            return doc.RootElement.ValueKind == System.Text.Json.JsonValueKind.Object
+                && doc.RootElement.TryGetProperty("waiting", out var w)
+                && w.ValueKind == System.Text.Json.JsonValueKind.True;
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return false;
         }
     }
 

@@ -103,6 +103,23 @@ public class IssueReplyResumeEndpointTests
     }
 
     [Test]
+    public async Task OnlyTheIssueAuthorCanClaimAnAcceptanceWait()
+    {
+        var tenant = Guid.NewGuid().ToString();
+        var name = LifecycleBookmarks.ForIssueAcceptance(tenant, Repo, 42);
+        var bookmark = Bookmark(name, "wf-acceptance");
+        SetupFind(name, bookmark);
+        var request = Req(tenant, body: "/tamma accept");
+
+        Status(await Invoke(request)).Should().Be(StatusCodes.Status403Forbidden);
+        _bookmarks.Verify(b => b.DeleteAsync(It.IsAny<BookmarkFilter>(), It.IsAny<CancellationToken>()), Times.Never);
+        Status(await Invoke(request with { AuthoredIssue = true })).Should().Be(StatusCodes.Status200OK);
+        _client.Verify(c => c.RunInstanceAsync(
+            It.Is<RunWorkflowInstanceRequest>(r => r.BookmarkId == bookmark.Id && (string)r.Input!["InputJson"] == "/tamma accept"),
+            It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Test]
     public async Task Another_tenants_reply_never_resolves_the_wait()
     {
         var victim = Guid.NewGuid().ToString();

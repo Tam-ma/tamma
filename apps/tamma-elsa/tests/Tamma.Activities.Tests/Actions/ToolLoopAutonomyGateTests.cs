@@ -168,26 +168,37 @@ public class ToolLoopAutonomyGateTests
 
     // ── Resolution behaviour ────────────────────────────────────────────────
 
-    [Test]
-    public void An_uncatalogued_tool_name_is_allowed_at_runtime_epic_D2()
+    [TestCase(AutonomyDial.Min)]
+    [TestCase(AutonomyDial.Max)]
+    public void An_uncatalogued_tool_name_is_denied_to_a_person_at_every_dial(int dial)
     {
-        // Unclassified is allowed at RUNTIME, unmergeable in CI (the startup
-        // validator + sweeps are the merge gate) — a catalog gap must never
-        // stall a live workflow.
-        //
-        // The exemplar was `mcp__some_server__some_tool` until 2026-07-30. It is
-        // now a genuinely unknown name, because MCP names are no longer
-        // uncatalogued — see
-        // An_mcp_tool_name_is_NOT_uncatalogued_it_resolves_to_the_mcp_effect below.
-        // Epic D2 itself is unchanged and still pinned here.
-        var gate = new CatalogDefaultToolLoopAutonomyGate(
-            dial: AutonomyDial.Min, minAutonomyOverride: _ => AutonomyDial.AlwaysHuman);
+        // Owner rule (2026-12-06): every command maps to an action, with no
+        // fallback; a missing action is a defect to fix. Until 2026-12-06 an
+        // unknown name was ALLOWED at runtime (epic D2). Tamma Desktop treats an
+        // unknown tool as always-ask (101), and so does this gate now: the call is
+        // refused and a person decides, at any dial. The boot validator still keeps
+        // every registered executor in the catalog, so this branch is reached only
+        // by a name nothing registered.
+        var gate = new CatalogDefaultToolLoopAutonomyGate(dial);
 
-        var decision = gate.Evaluate("frobnicate_the_widget", "{}");
+        var decision = gate.Evaluate(" frobnicate_the_widget", "{}");
 
-        decision.Outcome.Should().Be(ToolLoopGateOutcome.Allowed);
-        decision.Reason.Should().Be("uncatalogued");
-        decision.ActionKey.Should().BeNull();
+        decision.Outcome.Should().Be(ToolLoopGateOutcome.Denied);
+        decision.Reason.Should().Be(CatalogDefaultToolLoopAutonomyGate.ReasonUnknownTool);
+        decision.MinAutonomy.Should().Be(AutonomyDial.AlwaysHuman);
+        decision.ActionKey.Should().Be(new ActionKey(ActionNamespace.Tool, "frobnicate_the_widget"),
+            "the pending ask names the tool that was called");
+    }
+
+    [TestCase("")]
+    [TestCase("   ")]
+    public void A_blank_tool_name_is_denied_as_an_unknown_tool(string name)
+    {
+        var decision = new CatalogDefaultToolLoopAutonomyGate(AutonomyDial.Max).Evaluate(name, "{}");
+
+        decision.Outcome.Should().Be(ToolLoopGateOutcome.Denied);
+        decision.Reason.Should().Be(CatalogDefaultToolLoopAutonomyGate.ReasonUnknownTool);
+        decision.ActionKey.Should().Be(new ActionKey(ActionNamespace.Tool, "unknown"));
     }
 
     /// <summary>
@@ -206,8 +217,8 @@ public class ToolLoopAutonomyGateTests
     /// caught" would be false.</para>
     ///
     /// <para>Deliberately narrow: this changes the <c>mcp__*</c> family ONLY.
-    /// Making all uncatalogued names deny would be a far larger behaviour change
-    /// and is NOT what this decision does — the test above is its guard.</para>
+    /// Since 2026-12-06 every other unknown name is denied too (the
+    /// owner's every-command-maps-to-an-action rule; see the test above).</para>
     /// </summary>
     [TestCase("mcp__some_server__some_tool")]
     [TestCase("mcp__github__create_issue")]
@@ -221,7 +232,7 @@ public class ToolLoopAutonomyGateTests
         decision.ActionKey.Should().Be(
             new ActionKey(ActionNamespace.Effect, ExternalEffect.McpToolInvoke.ToWire()),
             "every mcp__server__tool name lands on the ONE coarse catalog member");
-        decision.Reason.Should().NotBe("uncatalogued");
+        decision.Reason.Should().NotBe(CatalogDefaultToolLoopAutonomyGate.ReasonUnknownTool);
         decision.Outcome.Should().Be(ToolLoopGateOutcome.Denied,
             "effect:mcp.tool.invoke ships level 80 (unbounded execution); at dial 1 the "
             + "shipped default denies until an admin opts in or the dial reaches 80");
@@ -242,6 +253,38 @@ public class ToolLoopAutonomyGateTests
 
         gate.Evaluate("mcp__some_server__some_tool", "{}")
             .Outcome.Should().Be(ToolLoopGateOutcome.Allowed);
+    }
+
+    // Claude Code's other built-in tools, graded like Tamma Desktop's. At the shipped dial (70)
+    // web reads, planning lists and subagents run on their own; a plan-mode switch and a skill
+    // (whose file's commands are never seen) go to a person below the top of the dial.
+    [TestCase("WebFetch", "web.fetch")]
+    [TestCase("WebSearch", "web.search")]
+    [TestCase("Agent", "agent.delegate")]
+    [TestCase("Task", "agent.delegate")]
+    [TestCase("TodoWrite", "agent.analyze")]
+    [TestCase("ToolSearch", "agent.analyze")]
+    public void The_runner_agents_reads_lists_and_subagents_run_at_the_shipped_dial(string toolName, string effect)
+    {
+        var decision = new CatalogDefaultToolLoopAutonomyGate().Evaluate(toolName, "{}");
+
+        decision.Outcome.Should().Be(ToolLoopGateOutcome.Allowed);
+        decision.ActionKey.Should().Be(new ActionKey(ActionNamespace.Effect, effect));
+    }
+
+    [TestCase("EnterPlanMode")]
+    [TestCase("ExitPlanMode")]
+    [TestCase("Skill")]
+    [TestCase("SlashCommand")]
+    public void A_plan_mode_switch_or_a_skill_goes_to_a_person_below_the_top_of_the_dial(string toolName)
+    {
+        var decision = new CatalogDefaultToolLoopAutonomyGate(99).Evaluate(toolName, "{}");
+
+        decision.Outcome.Should().Be(ToolLoopGateOutcome.Denied);
+        decision.MinAutonomy.Should().Be(100);
+        decision.Reason.Should().NotBe(CatalogDefaultToolLoopAutonomyGate.ReasonUnknownTool);
+        new CatalogDefaultToolLoopAutonomyGate(AutonomyDial.Max).Evaluate(toolName, "{}")
+            .Outcome.Should().Be(ToolLoopGateOutcome.Allowed, "at 100 everything is automated (43-11 M6)");
     }
 
     [Test]
@@ -328,5 +371,23 @@ public class ToolLoopAutonomyGateTests
                 "the resolved key is still reported for logging/audit");
             decision.Dial.Should().Be(dial);
         }
+    }
+
+    // ── Port of Tamma Desktop #595: the caller's dial, not the shipped one ──
+
+    [TestCase(85, ToolLoopGateOutcome.Allowed)]
+    [TestCase(80, ToolLoopGateOutcome.Allowed)]
+    [TestCase(79, ToolLoopGateOutcome.Denied)]
+    [TestCase(1, ToolLoopGateOutcome.Denied)]
+    public void The_given_dial_decides_a_shell_call_whatever_the_shipped_dial(int dial, ToolLoopGateOutcome expected)
+    {
+        var gate = new CatalogDefaultToolLoopAutonomyGate();
+
+        var decision = gate.Evaluate("Bash", """{"command":"npm test"}""", dial);
+
+        decision.Outcome.Should().Be(expected, "shell_execute is level 80");
+        decision.Dial.Should().Be(dial);
+        gate.Evaluate("Bash", """{"command":"npm test"}""").Dial.Should().Be(AcceptanceDefaults.DefaultAutonomyLevel,
+            "the two-argument form keeps the shipped dial");
     }
 }

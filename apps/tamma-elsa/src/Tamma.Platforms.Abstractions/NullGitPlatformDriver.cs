@@ -154,6 +154,10 @@ public sealed class NullGitPlatformDriver : IGitPlatformDriver
             CreateReleaseRequest request, CancellationToken ct = default) =>
             CapabilityUnsupported<Release>();
 
+        public Task<PlatformResult<Release>> GetLatestReleaseAsync(
+            string owner, string repoName, CancellationToken ct = default) =>
+            CapabilityUnsupported<Release>();
+
         public Task<PlatformResult<IReadOnlyList<PullRequestReviewComment>>> ListPullRequestReviewCommentsAsync(
             string owner, string repoName, string prNumber, CancellationToken ct = default) =>
             CapabilityUnsupported<IReadOnlyList<PullRequestReviewComment>>();
@@ -179,6 +183,11 @@ public sealed class NullGitPlatformDriver : IGitPlatformDriver
         public Task<PlatformResult<FileCommit>> CommitFilesAsync(
             CommitFilesRequest request, CancellationToken ct = default) =>
             CapabilityUnsupported<FileCommit>();
+
+        public Task<PlatformResult<bool>> UpdateBranchFromBaseAsync(
+            string owner, string repoName, string prNumber, string? expectedHeadSha = null,
+            bool rebase = false, CancellationToken ct = default) =>
+            CapabilityUnsupported<bool>();
 
         public Task<PlatformResult<SecurityAlerts>> ListSecurityAlertsAsync(
             string owner, string repoName, string alertType, CancellationToken ct = default) =>

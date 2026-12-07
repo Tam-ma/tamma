@@ -58,7 +58,7 @@ public enum DocumentKind { Plan, Patch, Review, TestReport, Summary, Other }
 public enum ChildOutcome { Completed, Escalated, Halted }
 
 [JsonConverter(typeof(SnakeCaseEnumConverter<HaltCode>))]
-public enum HaltCode { StepBudgetExhausted, RunExpired, PolicyViolation, WaitExpired }
+public enum HaltCode { StepBudgetExhausted, RunExpired, PolicyViolation, WaitExpired, Cancelled }
 
 [JsonConverter(typeof(SnakeCaseEnumConverter<EvaluateKind>))]
 public enum EvaluateKind { Ambiguity, PlanCritique, Gate }
@@ -71,6 +71,10 @@ public enum GateVerdict { Pass, Revise, Escalate }
 
 [JsonConverter(typeof(SnakeCaseEnumConverter<BudgetHint>))]
 public enum BudgetHint { Economy, Standard, Premium }
+
+/// <summary>Where a Desktop run's work request came from.</summary>
+[JsonConverter(typeof(SnakeCaseEnumConverter<RunOrigin>))]
+public enum RunOrigin { Chat, Issue, Connector }
 
 /// <summary>Wire spellings of <see cref="CellPool"/> (header + config values).</summary>
 public static class CellPoolNames
@@ -108,6 +112,32 @@ public sealed class InternalCaller
     [JsonPropertyName("seat_id")] public required string SeatId { get; init; }
     [JsonPropertyName("seat_tier")] public required SeatTier SeatTier { get; init; }
     [JsonPropertyName("pool")] public required CellPool Pool { get; init; }
+}
+
+/// <summary>
+/// Where a Desktop run lives on the user's side: the device, the thread and the request that
+/// started it. Ownership stays tenant + seat; these ids are for lookup and display only.
+/// Validated by <see cref="RunContextRules"/> (fail closed). <c>project_id</c> is opaque and
+/// never a local path.
+/// </summary>
+public sealed class RunContext
+{
+    /// <summary>The Desktop device's public id (from its device.json; never its key).</summary>
+    [JsonPropertyName("device_id")] public required string DeviceId { get; init; }
+
+    /// <summary>The Desktop thread the run belongs to.</summary>
+    [JsonPropertyName("thread_id")] public required string ThreadId { get; init; }
+
+    [JsonPropertyName("project_id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ProjectId { get; init; }
+
+    /// <summary>The chat message or issue that started the run.</summary>
+    [JsonPropertyName("request_id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? RequestId { get; init; }
+
+    [JsonPropertyName("origin")] public required RunOrigin Origin { get; init; }
 }
 
 public sealed class DocumentSummary
@@ -158,6 +188,348 @@ public sealed class StepReceipt
     [JsonPropertyName("action_key")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ActionKey { get; init; }
+
+    /// <summary>Sync stage: true when the branch got new commits from its base (verify runs again).</summary>
+    [JsonPropertyName("changed")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? Changed { get; init; }
+
+    /// <summary>Repo-hygiene contract v1: the step outcome (e.g. <c>staged</c>, <c>secret-staged</c>).</summary>
+    [JsonPropertyName("outcome")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Outcome { get; init; }
+
+    /// <summary>Repo-hygiene contract v1: counts by category (<c>secret</c>, <c>generated</c>, <c>local</c>). Never paths.</summary>
+    [JsonPropertyName("counts")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<string, int>? Counts { get; init; }
+
+    [JsonPropertyName("rules_added")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? RulesAdded { get; init; }
+
+    [JsonPropertyName("files_untracked")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? FilesUntracked { get; init; }
+
+    /// <summary>The <c>accept</c> stage's counts. Never criterion text.</summary>
+    [JsonPropertyName("acceptance")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public AcceptanceCounts? Acceptance { get; init; }
+
+    /// <summary>Triage stages only: the fixed label values the step decided (never issue text).</summary>
+    [JsonPropertyName("triage")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public TriageReceipt? Triage { get; init; }
+
+    /// <summary><c>desktop-requirements</c> stages only: the verdict, the questions, or the follow-up flag.</summary>
+    [JsonPropertyName("requirements")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public RequirementsReceipt? Requirements { get; init; }
+
+    /// <summary><c>desktop-coding</c> stages only: the checklist with evidence, and the red-test facts.</summary>
+    [JsonPropertyName("coding")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public CodingReceipt? Coding { get; init; }
+
+    /// <summary><c>desktop-debug</c> stages only: closed values and ids (never symptom, hypothesis or log text).</summary>
+    [JsonPropertyName("debug")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DebugReceipt? Debug { get; init; }
+
+    /// <summary>Review stages: the issues the review left open (ids and closed values, never text). Read when the review hits its cap.</summary>
+    [JsonPropertyName("review_issues")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<ReviewIssueRef>? ReviewIssues { get; init; }
+
+    /// <summary><c>settle</c> / <c>settle_orchestrator</c> stages: the team's votes or the Orchestrator's decision.</summary>
+    [JsonPropertyName("settle")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public SettleReceipt? Settle { get; init; }
+}
+
+/// <summary>
+/// What a <c>desktop-debug</c> step reports back. Each stage reads the fields it needs:
+/// <c>intake</c> → <c>verdict</c>, <c>environment</c>, <c>questions</c>; <c>reproduce</c> → <c>reproduced</c>;
+/// <c>hypothesize</c> → <c>hypotheses</c>; <c>experiment</c> → <c>results</c>;
+/// <c>fix</c> and <c>verify</c> → <c>repro_passed</c> (plus <c>tests_passed</c>);
+/// <c>verify</c> → <c>masking</c> and <c>matches_root_cause</c>. The text (the symptom, the
+/// hypotheses, the command and its output) stays on the computer in the reported documents.
+/// </summary>
+public sealed class DebugReceipt
+{
+    /// <summary><c>ready</c> | <c>clarify</c>.</summary>
+    [JsonPropertyName("verdict")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Verdict { get; init; }
+
+    /// <summary>Where the bug shows: <c>local</c> | <c>target_runtime</c> | <c>staging</c> | <c>prod</c>.</summary>
+    [JsonPropertyName("environment")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Environment { get; init; }
+
+    /// <summary>1 to 5 plain questions when the report is too thin (same shape as <c>desktop-requirements</c>).</summary>
+    [JsonPropertyName("questions")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<WaitQuestion>? Questions { get; init; }
+
+    /// <summary>True only when the reproduction ran in the stated runtime and failed for the reported reason.</summary>
+    [JsonPropertyName("reproduced")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? Reproduced { get; init; }
+
+    /// <summary>The ranked hypotheses of this round, by id (their text stays on the computer).</summary>
+    [JsonPropertyName("hypotheses")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<DebugHypothesisRef>? Hypotheses { get; init; }
+
+    /// <summary>One result per hypothesis tested this round.</summary>
+    [JsonPropertyName("results")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<DebugExperimentResult>? Results { get; init; }
+
+    /// <summary>The reproduction now passes in the target runtime.</summary>
+    [JsonPropertyName("repro_passed")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? ReproPassed { get; init; }
+
+    /// <summary>Ways the fix hides the symptom instead of removing the cause (closed codes). Empty when none.</summary>
+    [JsonPropertyName("masking")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? Masking { get; init; }
+
+    /// <summary>The diff changes what the root-cause document names.</summary>
+    [JsonPropertyName("matches_root_cause")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? MatchesRootCause { get; init; }
+
+    /// <summary>The checks this step ran (logs, data, config, …), each with its status and how many commands ran.
+    /// The commands and their summarized output are in the step's evidence document on the computer.</summary>
+    [JsonPropertyName("checks")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<DebugCheck>? Checks { get; init; }
+
+    /// <summary><c>gather</c>: <c>enough</c> | <c>thin</c> (thin → add instrumentation first).</summary>
+    [JsonPropertyName("evidence")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Evidence { get; init; }
+
+    /// <summary><c>instrument</c> / <c>experiment</c>: temporary traces or log lines were added for the hunt.</summary>
+    [JsonPropertyName("instrumentation_added")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? InstrumentationAdded { get; init; }
+
+    /// <summary><c>fix</c>: what happened to the hunt's instrumentation: <c>removed</c> | <c>kept</c> (the why is in the evidence document).</summary>
+    [JsonPropertyName("instrumentation")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Instrumentation { get; init; }
+
+    /// <summary><c>root_cause</c>: the sections the document has (closed codes).</summary>
+    [JsonPropertyName("sections")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? Sections { get; init; }
+}
+
+/// <summary>One check a <c>desktop-debug</c> step ran: a closed code, its status and the number of commands run.</summary>
+public sealed class DebugCheck
+{
+    /// <summary>e.g. <c>logs</c>, <c>data</c>, <c>config</c>, <c>changes</c>, <c>traces</c>, <c>repro</c>, <c>error_handling</c>.</summary>
+    [JsonPropertyName("check")] public required string Check { get; init; }
+
+    /// <summary><c>done</c> (ran, fine) | <c>failed</c> (ran, found a problem) | <c>unavailable</c> | <c>not_applicable</c>.</summary>
+    [JsonPropertyName("status")] public required string Status { get; init; }
+
+    /// <summary>Commands run for this check (at least 1 when it ran).</summary>
+    [JsonPropertyName("commands")] public int Commands { get; init; }
+}
+
+/// <summary>One hypothesis of a <c>desktop-debug</c> round: an id and its rank (1 = most likely).</summary>
+public sealed class DebugHypothesisRef
+{
+    [JsonPropertyName("id")] public required string Id { get; init; }
+    [JsonPropertyName("rank")] public required int Rank { get; init; }
+}
+
+/// <summary>An experiment's result for one hypothesis: <c>confirmed</c> | <c>ruled_out</c> | <c>inconclusive</c>.</summary>
+public sealed class DebugExperimentResult
+{
+    [JsonPropertyName("id")] public required string Id { get; init; }
+    [JsonPropertyName("result")] public required string Result { get; init; }
+
+    /// <summary>The prediction was written down before the experiment ran.</summary>
+    [JsonPropertyName("predicted")] public bool Predicted { get; init; }
+
+    /// <summary>How many variables the experiment changed (must be 1).</summary>
+    [JsonPropertyName("variables")] public int Variables { get; init; }
+}
+
+/// <summary>
+/// What a <c>desktop-coding</c> step reports back. Every stage reports <c>checks</c>: one entry
+/// per checklist item of the stage, each with its evidence (the commands run and a summary of
+/// their output). <c>red</c> also reports the counts from the real test run and the hash of the
+/// red tests; <c>green</c> and <c>refactor</c> report that hash again, so the cell can tell
+/// whether the red tests were edited.
+/// </summary>
+public sealed class CodingReceipt
+{
+    [JsonPropertyName("checks")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<CodingCheck>? Checks { get; init; }
+
+    /// <summary><c>red</c>: the new or changed test cases written for the task.</summary>
+    [JsonPropertyName("tests_written")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? TestsWritten { get; init; }
+
+    /// <summary><c>red</c>: how many of those tests failed, read from the test run's output (never the count written).</summary>
+    [JsonPropertyName("tests_failed")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? TestsFailed { get; init; }
+
+    /// <summary><c>red</c>: why the tests fail: <c>assertion</c> | <c>missing_code</c> (right) or <c>test_error</c> | <c>environment</c> (wrong).</summary>
+    [JsonPropertyName("fail_reason")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? FailReason { get; init; }
+
+    /// <summary>sha256 over the red test files as they are now (sorted by path, path + content).</summary>
+    [JsonPropertyName("red_tests_sha256")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? RedTestsSha256 { get; init; }
+
+    /// <summary><c>green</c>: why the red tests had to change. Without it a changed hash is rejected.</summary>
+    [JsonPropertyName("red_change_reason")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? RedChangeReason { get; init; }
+}
+
+/// <summary>One checklist item of a <c>desktop-coding</c> stage, with its evidence.</summary>
+public sealed class CodingCheck
+{
+    [JsonPropertyName("id")] public required string Id { get; init; }
+
+    /// <summary><c>done</c> | <c>n/a</c> | <c>failed</c>. <c>n/a</c> still needs evidence: the reason.</summary>
+    [JsonPropertyName("status")] public required string Status { get; init; }
+
+    /// <summary>The commands run and a short summary of their output.</summary>
+    [JsonPropertyName("evidence")] public string Evidence { get; init; } = string.Empty;
+}
+
+/// <summary>The result a finished <c>desktop-coding</c> run carries on its <c>complete</c> directive.</summary>
+public sealed class CodingResult
+{
+    [JsonPropertyName("tests_written")] public int TestsWritten { get; init; }
+    [JsonPropertyName("red_tests_failed")] public int RedTestsFailed { get; init; }
+
+    /// <summary>Times red was sent back because some new tests already passed or failed for the wrong reason.</summary>
+    [JsonPropertyName("red_rewrites")] public int RedRewrites { get; init; }
+
+    /// <summary>True when a reviewer accepted a stated change to the red tests.</summary>
+    [JsonPropertyName("red_tests_changed")] public bool RedTestsChanged { get; init; }
+
+    [JsonPropertyName("debug_rounds")] public int DebugRounds { get; init; }
+
+    /// <summary>Every checklist item of every stage, with its final status (the evidence stays in the run folder).</summary>
+    [JsonPropertyName("checks")] public List<CodingCheckResult> Checks { get; init; } = new();
+
+    /// <summary>The test report, the diff summary and the other documents the stages reported (hashes only).</summary>
+    [JsonPropertyName("documents")] public List<DocumentSummary> Documents { get; init; } = new();
+}
+
+public sealed class CodingCheckResult
+{
+    [JsonPropertyName("stage_id")] public required string StageId { get; init; }
+    [JsonPropertyName("id")] public required string Id { get; init; }
+    [JsonPropertyName("status")] public required string Status { get; init; }
+}
+
+/// <summary>
+/// What a <c>desktop-requirements</c> step reports back. Each stage reads the field it needs:
+/// <c>assess</c> → <c>verdict</c>; <c>ask</c> → <c>questions</c>; <c>incorporate</c> → <c>new_questions</c>.
+/// </summary>
+public sealed class RequirementsReceipt
+{
+    /// <summary><c>proceed</c> | <c>clarify</c> | <c>escalate</c>.</summary>
+    [JsonPropertyName("verdict")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Verdict { get; init; }
+
+    /// <summary>1 to 5 plain questions, each with suggested answers.</summary>
+    [JsonPropertyName("questions")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<WaitQuestion>? Questions { get; init; }
+
+    /// <summary>True only when the answers opened a real question that was not asked before.</summary>
+    [JsonPropertyName("new_questions")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? NewQuestions { get; init; }
+
+    /// <summary><c>assess</c>: the request is a bug report whose cause is not known (routes to <c>desktop-debug</c>).</summary>
+    [JsonPropertyName("cause_unknown")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? CauseUnknown { get; init; }
+}
+
+/// <summary>One question shown to the user, with suggested answers they can pick or ignore.</summary>
+public sealed class WaitQuestion
+{
+    /// <summary>Set by the cell on <c>await_human</c>; optional on a receipt.</summary>
+    [JsonPropertyName("id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Id { get; init; }
+
+    [JsonPropertyName("text")] public required string Text { get; init; }
+    [JsonPropertyName("options")] public List<string> Options { get; init; } = new();
+}
+
+/// <summary>Final acceptance counts on an <c>accept</c> receipt.</summary>
+public sealed class AcceptanceCounts
+{
+    [JsonPropertyName("criteria")] public required int Criteria { get; init; }
+    [JsonPropertyName("met")] public required int Met { get; init; }
+    [JsonPropertyName("unmet")] public required int Unmet { get; init; }
+    [JsonPropertyName("untested")] public required int Untested { get; init; }
+}
+
+/// <summary>
+/// What a <c>desktop-triage</c> step reports back. Closed values only — the cell sees
+/// labels, never the issue text. Every field is optional; each stage reads the ones it needs.
+/// </summary>
+public sealed class TriageReceipt
+{
+    /// <summary><c>ambiguity.score</c>: <c>clear</c> | <c>ambiguous</c>.</summary>
+    [JsonPropertyName("clarity")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Clarity { get; init; }
+
+    /// <summary><c>decision.draft</c>: a triage kind (<c>ui-bug</c> .. <c>question</c>).</summary>
+    [JsonPropertyName("kind")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Kind { get; init; }
+
+    /// <summary><c>decision.draft</c>: <c>p0</c> .. <c>p3</c>.</summary>
+    [JsonPropertyName("priority")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Priority { get; init; }
+
+    /// <summary><c>decision.draft</c>: <c>auto</c> | <c>assist</c> | <c>needs-human</c>.</summary>
+    [JsonPropertyName("automation")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Automation { get; init; }
+
+    /// <summary><c>decision.draft</c>: split the issue into child issues.</summary>
+    [JsonPropertyName("split")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? Split { get; init; }
+
+    /// <summary><c>split.decompose</c> / <c>split.create</c>: how many child issues.</summary>
+    [JsonPropertyName("child_count")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? ChildCount { get; init; }
+
+    /// <summary><c>decision.draft</c>: the issue is a bug whose cause is not known (work on it uses <c>desktop-debug</c>).</summary>
+    [JsonPropertyName("cause_unknown")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? CauseUnknown { get; init; }
 }
 
 public sealed class InternalCellStartRequest
@@ -170,6 +542,15 @@ public sealed class InternalCellStartRequest
     [JsonPropertyName("protocol_version")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ProtocolVersion { get; init; }
+
+    [JsonPropertyName("trigger")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Trigger { get; init; }
+
+    /// <summary>Required for <c>desktop-requirements</c>; optional for the other Desktop roots.</summary>
+    [JsonPropertyName("run_context")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public RunContext? RunContext { get; init; }
 }
 
 public sealed class InternalChildResult
@@ -234,6 +615,95 @@ public sealed class InternalCellEventsRequest
     [JsonPropertyName("after_seq")] public uint AfterSeq { get; init; }
 }
 
+/// <summary><c>POST /workflows/active</c>: the caller's unfinished root runs, optionally narrowed.</summary>
+public sealed class InternalCellActiveRequest
+{
+    [JsonPropertyName("caller")] public required InternalCaller Caller { get; init; }
+
+    [JsonPropertyName("device_id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? DeviceId { get; init; }
+
+    [JsonPropertyName("thread_id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ThreadId { get; init; }
+
+    [JsonPropertyName("project_id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ProjectId { get; init; }
+}
+
+/// <summary>One unfinished run, with what it is waiting for, so a restarted client can pick it up.</summary>
+public sealed class ActiveRunDto
+{
+    [JsonPropertyName("run_id")] public required string RunId { get; init; }
+    [JsonPropertyName("elsa_instance_id")] public required string ElsaInstanceId { get; init; }
+    [JsonPropertyName("workflow_id")] public required string WorkflowId { get; init; }
+    [JsonPropertyName("workflow_version")] public required string WorkflowVersion { get; init; }
+    [JsonPropertyName("stage_id")] public required string StageId { get; init; }
+    [JsonPropertyName("stage_label")] public required string StageLabel { get; init; }
+
+    /// <summary><c>human</c> (decision is <c>await_human</c>), <c>step</c> (decision is <c>execute</c>) or <c>children</c>.</summary>
+    [JsonPropertyName("waiting_for")] public required string WaitingFor { get; init; }
+
+    /// <summary>The pending <c>await_human</c> or <c>execute</c> decision; absent while waiting for children.</summary>
+    [JsonPropertyName("decision")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public InternalCellDecision? Decision { get; init; }
+
+    [JsonPropertyName("child_instance_ids")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? ChildInstanceIds { get; init; }
+
+    /// <summary>While waiting for children: each unfinished child with its own pending step and token.</summary>
+    [JsonPropertyName("children")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<ActiveRunDto>? Children { get; init; }
+
+    /// <summary>Clarifying rounds so far (<c>desktop-requirements</c>); 0 elsewhere.</summary>
+    [JsonPropertyName("round")] public uint Round { get; init; }
+
+    [JsonPropertyName("bookmark_token")] public required string BookmarkToken { get; init; }
+
+    [JsonPropertyName("run_context")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public RunContext? RunContext { get; init; }
+
+    [JsonPropertyName("started_at_ms")] public long StartedAtMs { get; init; }
+    [JsonPropertyName("updated_at_ms")] public long UpdatedAtMs { get; init; }
+}
+
+public sealed class ActiveRunsResponse
+{
+    [JsonPropertyName("protocol_version")] public string ProtocolVersion { get; init; } = BrainCellWire.ProtocolVersion;
+    [JsonPropertyName("runs")] public List<ActiveRunDto> Runs { get; init; } = new();
+}
+
+/// <summary>
+/// <c>POST /seats/erase</c>: the gateway erases a seat (account deletion). Deletes every run the
+/// caller's tenant + seat owns in this cell's pool, any status, roots and children.
+/// </summary>
+public sealed class InternalCellEraseSeatRequest
+{
+    [JsonPropertyName("caller")] public required InternalCaller Caller { get; init; }
+}
+
+/// <summary>Reply to <c>POST /seats/erase</c>: how many workflow instances were deleted.</summary>
+public sealed class EraseSeatResponse
+{
+    [JsonPropertyName("protocol_version")] public string ProtocolVersion { get; init; } = BrainCellWire.ProtocolVersion;
+    [JsonPropertyName("erased")] public bool Erased { get; init; } = true;
+    [JsonPropertyName("deleted")] public long Deleted { get; init; }
+}
+
+/// <summary><c>POST /workflows/cancel</c>: the owning seat ends a run, root or fan-out child.</summary>
+public sealed class InternalCellCancelRequest
+{
+    [JsonPropertyName("run_id")] public required string RunId { get; init; }
+    [JsonPropertyName("caller")] public required InternalCaller Caller { get; init; }
+    [JsonPropertyName("elsa_instance_id")] public required string ElsaInstanceId { get; init; }
+}
+
 public sealed class RunEventDto
 {
     [JsonPropertyName("seq")] public uint Seq { get; init; }
@@ -279,6 +749,11 @@ public sealed class RunEventDto
     [JsonPropertyName("reason_code")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ReasonCode { get; init; }
+
+    /// <summary><c>run.context_bound</c> only: <c>chat</c> | <c>issue</c> | <c>connector</c>.</summary>
+    [JsonPropertyName("origin")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Origin { get; init; }
 }
 
 public sealed class RunEventsResponse
@@ -287,6 +762,10 @@ public sealed class RunEventsResponse
     [JsonPropertyName("run_id")] public required string RunId { get; init; }
     [JsonPropertyName("workflow_version")] public required string WorkflowVersion { get; init; }
     [JsonPropertyName("events")] public List<RunEventDto> Events { get; init; } = new();
+
+    [JsonPropertyName("run_context")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public RunContext? RunContext { get; init; }
 }
 
 public sealed class InternalCellEvaluateRequest
@@ -539,6 +1018,50 @@ public sealed class InternalAwaitHuman
     public string? ActionKey { get; init; }
 
     [JsonPropertyName("expires_at_ms")] public required long ExpiresAtMs { get; init; }
+
+    /// <summary>The open questions, each with suggested answers (<c>desktop-requirements</c> <c>ask</c>).</summary>
+    [JsonPropertyName("questions")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<WaitQuestion>? Questions { get; init; }
+}
+
+/// <summary>
+/// The optional body of a <c>complete</c> decision. <c>desktop-requirements</c> sends the accepted
+/// requirements document; <c>desktop-debug</c> sends the root-cause document, the fix and the
+/// regression test (all kept on the computer; the cell holds their hashes). <c>desktop-triage</c>
+/// sends a body only to name <c>desktop-debug</c> as the workflow for the issue.
+/// Every other workflow still writes the unit form <c>{"kind":"complete"}</c>.
+/// </summary>
+public sealed class CompleteBody
+{
+    [JsonPropertyName("stage_id")] public required string StageId { get; init; }
+
+    [JsonPropertyName("document")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DocumentSummary? Document { get; init; }
+
+    /// <summary>True when the document went ahead on stated assumptions (questions skipped or the round cap hit).</summary>
+    [JsonPropertyName("assumed")] public bool Assumed { get; init; }
+
+    /// <summary>The workflow the client should start next with this document (<c>desktop-issue-cycle</c> or <c>desktop-debug</c>).</summary>
+    [JsonPropertyName("next_workflow_id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? NextWorkflowId { get; init; }
+
+    /// <summary><c>desktop-coding</c>: the tests, the checks and the documents of the finished change.</summary>
+    [JsonPropertyName("coding")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public CodingResult? Coding { get; init; }
+
+    /// <summary><c>desktop-debug</c>: the fix (a patch document).</summary>
+    [JsonPropertyName("fix")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DocumentSummary? Fix { get; init; }
+
+    /// <summary><c>desktop-debug</c>: the regression test and its command (absent when the user chose to go on without a reproduction).</summary>
+    [JsonPropertyName("regression_test")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DocumentSummary? RegressionTest { get; init; }
 }
 
 // ─── InternalCellDecision (adjacently tagged: kind + body) ──────────────────
@@ -561,7 +1084,7 @@ public abstract record InternalCellDecision
         public override string Kind => KindExecute;
     }
 
-    public sealed record Complete : InternalCellDecision
+    public sealed record Complete(CompleteBody? Body = null) : InternalCellDecision
     {
         public override string Kind => KindComplete;
     }
@@ -611,7 +1134,8 @@ public sealed class InternalCellDecisionConverter : JsonConverter<InternalCellDe
         return kind switch
         {
             InternalCellDecision.KindExecute => new InternalCellDecision.Execute(Body<InternalStep>()),
-            InternalCellDecision.KindComplete => new InternalCellDecision.Complete(),
+            InternalCellDecision.KindComplete => new InternalCellDecision.Complete(
+                body.ValueKind == JsonValueKind.Object ? body.Deserialize<CompleteBody>(options) : null),
             InternalCellDecision.KindNotDelivered => new InternalCellDecision.NotDelivered(),
             InternalCellDecision.KindEscalate => new InternalCellDecision.Escalate(Body<EscalationDirective>()),
             InternalCellDecision.KindHalt => new InternalCellDecision.Halt(Body<HaltReason>()),
@@ -647,6 +1171,10 @@ public sealed class InternalCellDecisionConverter : JsonConverter<InternalCellDe
                 writer.WritePropertyName("body");
                 JsonSerializer.Serialize(writer, w.Wait, options);
                 break;
+            case InternalCellDecision.Complete { Body: { } completeBody }:
+                writer.WritePropertyName("body");
+                JsonSerializer.Serialize(writer, completeBody, options);
+                break;
             case InternalCellDecision.Complete:
             case InternalCellDecision.NotDelivered:
                 break; // unit variants: {"kind":"complete"} / {"kind":"not_delivered"}
@@ -662,6 +1190,11 @@ public sealed class InternalCellDirectiveResponse
     [JsonPropertyName("workflow_version")] public required string WorkflowVersion { get; init; }
     [JsonPropertyName("pack_version")] public required string PackVersion { get; init; }
     [JsonPropertyName("decision")] public required InternalCellDecision Decision { get; init; }
+
+    /// <summary>The run's device, thread, project and request, when the start named them.</summary>
+    [JsonPropertyName("run_context")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public RunContext? RunContext { get; init; }
 }
 
 public sealed class Finding
@@ -713,6 +1246,9 @@ public static class BrainCellWire
     public const string PathRespond = "/internal/brain/v1/workflows/respond";
     public const string PathEvents = "/internal/brain/v1/workflows/events";
     public const string PathEvaluate = "/internal/brain/v1/workflows/evaluate";
+    public const string PathActive = "/internal/brain/v1/workflows/active";
+    public const string PathCancel = "/internal/brain/v1/workflows/cancel";
+    public const string PathEraseSeat = "/internal/brain/v1/seats/erase";
     public const string PathOrcDecide = "/internal/brain/v1/orc/decide";
     public const string PathHealth = "/internal/brain/v1/health";
 

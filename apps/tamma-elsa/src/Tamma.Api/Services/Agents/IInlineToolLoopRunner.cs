@@ -233,6 +233,11 @@ public sealed record InlineToolLoopResult
     /// validator was supplied. <c>ManagedAgent</c> replays this into the <c>LLM.*</c>
     /// DCB events.</summary>
     public IReadOnlyList<RepairTurnRecord> RepairHistory { get; init; } = Array.Empty<RepairTurnRecord>();
+
+    /// <summary>Port of tamma-desktop #598 — the tools the loop ran that may change something
+    /// (<see cref="ToolChangeRisk"/>), each once, in the order they first ran. A call that
+    /// failed after one is never run again on any provider.</summary>
+    public IReadOnlyList<string> ChangedTools { get; init; } = Array.Empty<string>();
 }
 
 /// <summary>

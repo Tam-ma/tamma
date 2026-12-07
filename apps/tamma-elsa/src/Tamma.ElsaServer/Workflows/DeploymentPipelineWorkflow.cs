@@ -19,7 +19,7 @@ using static Tamma.ElsaServer.Workflows.ActivityDisplayTextExtensions;
 namespace Tamma.ElsaServer.Workflows;
 
 /// <summary>
-/// Deployment Pipeline — post-merge promotion through QA → UAT → Production
+/// Deployment Pipeline — post-merge promotion through Dev → Staging → Production
 /// (step 15 of the autonomous loop, invoked by <c>SingleIssueCycleWorkflow</c>).
 ///
 /// <para><b>Build-out (completeness audit 2026-06-22):</b></para>
@@ -83,9 +83,9 @@ namespace Tamma.ElsaServer.Workflows;
 /// notifications) remain follow-ups.</para>
 ///
 /// Flow:
-///   Init (status=failed default) → QA STARTED → QA Deploy (llm-call) → Extract → QA OK?
-///     ├─ Yes → QA SUCCESS → UAT STARTED → UAT Deploy → Extract → UAT OK?
-///     │   ├─ Yes → UAT SUCCESS → CheckProdDeployGate (43-9 Seam E)
+///   Init (status=failed default) → Dev STARTED → Dev Deploy (llm-call) → Extract → Dev OK?
+///     ├─ Yes → Dev SUCCESS → Staging STARTED → Staging Deploy → Extract → Staging OK?
+///     │   ├─ Yes → Staging SUCCESS → CheckProdDeployGate (43-9 Seam E)
 ///     │   │   ├─ Denied → SetProdGateDenied → REJECTED → SetProdFailed (NO prod deploy,
 ///     │   │   │            and NOT the approval wait — see finding F1 at the gate node)
 ///     │   │   └─ Automated | RequiresHuman → ProdApprovalNeeded?
@@ -96,13 +96,18 @@ namespace Tamma.ElsaServer.Workflows;
 ///     │   │   └─ No → Prod STARTED → Prod Deploy → Extract → Prod OK?
 ///     │   │         ├─ Yes → Prod SUCCESS → Compute Tag → CreateRelease (mediated) → PIPELINE.SUCCESS (releaseStatus=created|failed) → Output
 ///     │   │         └─ No  → Prod FAILED → Rollback (ROLLBACK.*) → SetProdFailed
-///     │   └─ No → UAT FAILED → SetUATFailed
-///     └─ No → QA FAILED → SetQAFailed
+///     │   └─ No → Staging FAILED → SetStagingFailed
+///     └─ No → Dev FAILED → SetDevFailed
 ///   (each SetXxxFailed → PIPELINE.FAILED → Output → Finish)
 ///
-/// Inputs: repository, mergeSha, issueNumber, branchName, tenantId, requireProdApproval
+/// Inputs: repository, mergeSha, issueNumber, branchName, tenantId, requireProdApproval,
+///         requireDevApproval / requireStagingApproval (optional: force a person at that
+///         stage too; the hosting flow sets them from its access table),
+///         releaseTag (optional: the release flow already cut this release, so the pipeline
+///         does not cut one), skipRelease (optional: the repo uses the release flow, so a
+///         per-issue deploy cuts no release)
 /// Outputs: deploymentStatus (success/failed:&lt;stage&gt;), completedStages (JSON array),
-///          releaseTag, releaseStatus (created|failed), releaseUrl, rollbackStatus
+///          releaseTag, releaseStatus (created|failed|skipped), releaseUrl, rollbackStatus
 /// </summary>
 public class DeploymentPipelineWorkflow : WorkflowBase
 {
@@ -115,7 +120,7 @@ public class DeploymentPipelineWorkflow : WorkflowBase
         builder.Name = "Deployment Pipeline";
         builder.DefinitionId = "deployment-pipeline";
         builder.Version = WorkflowVersions.ComputedVersion;
-        builder.Description = "Deploy through QA -> UAT -> Prod with fail-closed action gates, rollback on prod failure, a full DCB audit trail, and a mediated git-platform release cut after a successful prod deploy.";
+        builder.Description = "Deploy through Dev -> Staging -> Prod with fail-closed action gates, rollback on prod failure, a full DCB audit trail, and a mediated git-platform release cut after a successful prod deploy.";
 
         // Fail-closed on internal fault — a faulted activity must not halt the
         // instance with no output. Continue-with-incidents keeps the flow alive;
@@ -133,6 +138,10 @@ public class DeploymentPipelineWorkflow : WorkflowBase
         var branchName = builder.WithVariable<string>("BranchName", "").Persisted();
         var tenantId = builder.WithVariable<string>("TenantId", "").Persisted();
         var requireProdApproval = builder.WithVariable<bool>("RequireProdApproval", false).Persisted();
+        // hosting — a caller whose access table sends dev or staging to a person forces those
+        // waits too. Like requireProdApproval, these can only ADD a wait, never remove one.
+        var requireDevApproval = builder.WithVariable<bool>("RequireDevApproval", false).Persisted();
+        var requireStagingApproval = builder.WithVariable<bool>("RequireStagingApproval", false).Persisted();
 
         // Fail-closed default — overwritten only by an explicit terminal.
         var deploymentStatus = builder.WithVariable<string>("DeploymentStatus", "failed").Persisted();
@@ -152,14 +161,18 @@ public class DeploymentPipelineWorkflow : WorkflowBase
         // releaseStatus="failed" + the loud RELEASE.CREATED.FAILED event, never as the
         // success event's reason (which stays reserved for genuine stage failures).
         var releaseError = builder.WithVariable<string>("ReleaseError", "").Persisted();
+        // release flow — a tag the release flow already cut, or "this repo uses the release
+        // flow": either way the pipeline cuts no release of its own.
+        var givenReleaseTag = builder.WithVariable<string>("GivenReleaseTag", "").Persisted();
+        var skipRelease = builder.WithVariable<bool>("SkipRelease", false).Persisted();
 
         var decisionVar = builder.WithVariable<string>("Decision", "").Persisted();
         var feedbackVar = builder.WithVariable<string>("Feedback", "").Persisted();
         var approverVar = builder.WithVariable<string>("Approver", "").Persisted();
 
         // Per-stage retry counters (FR-16 — bounded retry + escalation).
-        var qaRetries = builder.WithVariable<int>("QaRetries", 0).Persisted();
-        var uatRetries = builder.WithVariable<int>("UatRetries", 0).Persisted();
+        var devRetries = builder.WithVariable<int>("DevRetries", 0).Persisted();
+        var stagingRetries = builder.WithVariable<int>("StagingRetries", 0).Persisted();
         var prodRetries = builder.WithVariable<int>("ProdRetries", 0).Persisted();
 
         var llmResult = builder.WithVariable<IDictionary<string, object>?>().Persisted();
@@ -179,6 +192,10 @@ public class DeploymentPipelineWorkflow : WorkflowBase
                 branchName.Set(ctx, ctx.GetInput<string>("branchName") ?? "");
                 tenantId.Set(ctx, Tamma.Activities.Core.TenantRunScope.Require(ctx.GetInput<string>("tenantId")).ToString("D"));
                 requireProdApproval.Set(ctx, ctx.GetInput<bool>("requireProdApproval"));
+                requireDevApproval.Set(ctx, ctx.GetInput<bool>("requireDevApproval"));
+                requireStagingApproval.Set(ctx, ctx.GetInput<bool>("requireStagingApproval"));
+                givenReleaseTag.Set(ctx, (ctx.GetInput<string>("releaseTag") ?? "").Trim());
+                skipRelease.Set(ctx, ctx.GetInput<bool>("skipRelease"));
                 completedStages.Set(ctx, "[]");
                 // Fail-closed: status stays "failed" until a terminal explicitly sets it.
                 deploymentStatus.Set(ctx, "failed");
@@ -188,176 +205,180 @@ public class DeploymentPipelineWorkflow : WorkflowBase
         init.SetDisplayText("Initialize");
 
         // ================================================================
-        // 2. QA Stage (+ Story 43-19 stage-entry gate on effect:deploy.qa, level 75)
+        // 2. Dev Stage (+ Story 43-19 stage-entry gate on effect:deploy.dev, level 70)
         // ================================================================
-        var qaGateOutcome = builder.WithVariable<string>("QaGateOutcome", "").Persisted();
-        var qaGateReason = builder.WithVariable<string>("QaGateReason", "").Persisted();
-        var qaGateEnforced = builder.WithVariable<bool>("QaGateEnforced", true).Persisted();
-        var checkQaGate = new CheckActionGateActivity
+        var devGateOutcome = builder.WithVariable<string>("DevGateOutcome", "").Persisted();
+        var devGateReason = builder.WithVariable<string>("DevGateReason", "").Persisted();
+        var devGateEnforced = builder.WithVariable<bool>("DevGateEnforced", true).Persisted();
+        var checkDevGate = new CheckActionGateActivity
         {
-            Id = "CheckQaDeployGate", Name = "Check QA Deploy Gate",
-            ActionKey = new Input<string>("effect:deploy.qa"),
-            Operation = new Input<string?>("deployment-pipeline:qa-approval"),
+            Id = "CheckDevDeployGate", Name = "Check Dev Deploy Gate",
+            ActionKey = new Input<string>("effect:deploy.dev"),
+            Operation = new Input<string?>("deployment-pipeline:dev-approval"),
             Target = new Input<string?>(ctx => repository.Get(ctx)),
             TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
-            Outcome = new Output<string?>(qaGateOutcome),
-            Enforced = new Output<bool>(qaGateEnforced),
-            Reason = new Output<string?>(qaGateReason),
+            Outcome = new Output<string?>(devGateOutcome),
+            Enforced = new Output<bool>(devGateEnforced),
+            Reason = new Output<string?>(devGateReason),
         };
-        checkQaGate.SetDisplayText("Check QA Deploy Gate");
+        checkDevGate.SetDisplayText("Check Dev Deploy Gate");
 
-        var qaApprovalNeeded = new FlowDecision(ctx =>
-            !StageGateAutomates(qaGateEnforced.Get(ctx), qaGateOutcome.Get(ctx)))
-        { Id = "QaApprovalNeeded", Name = "QA Approval Needed?" };
-        qaApprovalNeeded.SetDisplayText("QA Approval Needed?");
+        var devApprovalNeeded = new FlowDecision(ctx =>
+            requireDevApproval.Get(ctx)
+            || !StageGateAutomates(devGateEnforced.Get(ctx), devGateOutcome.Get(ctx)))
+        { Id = "DevApprovalNeeded", Name = "Dev Approval Needed?" };
+        devApprovalNeeded.SetDisplayText("Dev Approval Needed?");
 
-        var setQaGateDenied = new SetVariable
+        var setDevGateDenied = new SetVariable
         {
-            Id = "SetQaGateDenied", Name = "QA Gate Denied",
+            Id = "SetDevGateDenied", Name = "Dev Gate Denied",
             Variable = stageError,
             Value = new Input<object?>(ctx =>
             {
-                var reason = qaGateReason.Get(ctx);
-                return (object)("qa promotion refused by the autonomy gate"
+                var reason = devGateReason.Get(ctx);
+                return (object)("dev promotion refused by the autonomy gate"
                     + (string.IsNullOrWhiteSpace(reason) ? "" : $": {reason.Trim()}"));
             })
         };
-        setQaGateDenied.SetDisplayText("QA Gate Denied");
+        setDevGateDenied.SetDisplayText("Dev Gate Denied");
 
-        var waitQaApproval = new WaitForDeploymentApprovalActivity
+        var waitDevApproval = new WaitForDeploymentApprovalActivity
         {
-            Id = "WaitQaApproval", Name = "Wait QA Approval",
-            Stage = new Input<string?>(WaitForDeploymentApprovalActivity.StageQa),
+            Id = "WaitDevApproval", Name = "Wait Dev Approval",
+            Stage = new Input<string?>(WaitForDeploymentApprovalActivity.StageDev),
             IssueNumber = new Input<int>(ctx => issueNumber.Get(ctx)),
             MergeSha = new Input<string?>(ctx => mergeSha.Get(ctx)),
             TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
             Repository = new Input<string?>(ctx => repository.Get(ctx)),
+            ReleaseTag = new Input<string?>(ctx => givenReleaseTag.Get(ctx)),
             Decision = new Output<string?>(decisionVar),
             Feedback = new Output<string?>(feedbackVar),
             Approver = new Output<string?>(approverVar),
         };
-        waitQaApproval.SetDisplayText("Wait QA Approval");
+        waitDevApproval.SetDisplayText("Wait Dev Approval");
 
-        var emitQaApproved = EmitDeployEvent("EmitQaApproved", "Emit QA APPROVED",
-            DeployEvents.StageApproved, WaitForDeploymentApprovalActivity.StageQa,
+        var emitDevApproved = EmitDeployEvent("EmitDevApproved", "Emit Dev APPROVED",
+            DeployEvents.StageApproved, WaitForDeploymentApprovalActivity.StageDev,
             repository, mergeSha, issueNumber, tenantId, stageResult, stageError, completedStages, rollbackStatus,
             approver: approverVar, feedback: feedbackVar);
 
-        var emitQaRejected = EmitDeployEvent("EmitQaRejected", "Emit QA REJECTED",
-            DeployEvents.StageRejected, WaitForDeploymentApprovalActivity.StageQa,
+        var emitDevRejected = EmitDeployEvent("EmitDevRejected", "Emit Dev REJECTED",
+            DeployEvents.StageRejected, WaitForDeploymentApprovalActivity.StageDev,
             repository, mergeSha, issueNumber, tenantId, stageResult, stageError, completedStages, rollbackStatus,
             approver: approverVar, feedback: feedbackVar);
 
 
-        var emitQaStarted = EmitDeployEvent("EmitQaStarted", "Emit QA STARTED",
-            DeployEvents.StageStarted, "qa",
+        var emitDevStarted = EmitDeployEvent("EmitDevStarted", "Emit Dev STARTED",
+            DeployEvents.StageStarted, "dev",
             repository, mergeSha, issueNumber, tenantId, stageResult, stageError, completedStages, rollbackStatus);
 
-        var qaDeployCall = StageDeployDispatch("QADeploy", "QA Deploy", "qa", deploy: true,
+        var devDeployCall = StageDeployDispatch("DevDeploy", "Dev Deploy", "dev", deploy: true,
             repository, mergeSha, issueNumber, branchName, tenantId, completedStages, llmResult);
 
-        var extractQaResult = ExtractStageResult("ExtractQA", "Extract QA Result",
-            stageResult, currentStage, stageError, "qa", llmResult, completedStages);
+        var extractDevResult = ExtractStageResult("ExtractDev", "Extract Dev Result",
+            stageResult, currentStage, stageError, "dev", llmResult, completedStages);
 
-        var qaOk = new FlowDecision(ctx => stageResult.Get(ctx) == "success")
-        { Id = "QAOk", Name = "QA OK?" };
-        qaOk.SetDisplayText("QA OK?");
+        var devOk = new FlowDecision(ctx => stageResult.Get(ctx) == "success")
+        { Id = "DevOk", Name = "Dev OK?" };
+        devOk.SetDisplayText("Dev OK?");
 
-        var emitQaSuccess = EmitDeployEvent("EmitQaSuccess", "Emit QA SUCCESS",
-            DeployEvents.StageSuccess, "qa",
+        var emitDevSuccess = EmitDeployEvent("EmitDevSuccess", "Emit Dev SUCCESS",
+            DeployEvents.StageSuccess, "dev",
             repository, mergeSha, issueNumber, tenantId, stageResult, stageError, completedStages, rollbackStatus);
 
-        // FR-16 — bounded QA retry. Under the cap → re-dispatch; at the cap → fail.
-        var qaRetryCheck = RetryCheck("QaRetryCheck", "QA Under Retry Cap?", qaRetries);
-        var qaIncrement = IncrementRetry("QaIncrement", "QA Retry++", qaRetries);
-        var emitQaFailed = EmitDeployEvent("EmitQaFailed", "Emit QA FAILED",
-            DeployEvents.StageFailed, "qa",
+        // FR-16 — bounded Dev retry. Under the cap → re-dispatch; at the cap → fail.
+        var devRetryCheck = RetryCheck("DevRetryCheck", "Dev Under Retry Cap?", devRetries);
+        var devIncrement = IncrementRetry("DevIncrement", "Dev Retry++", devRetries);
+        var emitDevFailed = EmitDeployEvent("EmitDevFailed", "Emit Dev FAILED",
+            DeployEvents.StageFailed, "dev",
             repository, mergeSha, issueNumber, tenantId, stageResult, stageError, completedStages, rollbackStatus);
 
         // ================================================================
-        // 3. UAT Stage (+ Story 43-19 stage-entry gate on effect:deploy.uat, level 80)
+        // 3. Staging Stage (+ Story 43-19 stage-entry gate on effect:deploy.staging, level 85)
         // ================================================================
-        var uatGateOutcome = builder.WithVariable<string>("UatGateOutcome", "").Persisted();
-        var uatGateReason = builder.WithVariable<string>("UatGateReason", "").Persisted();
-        var uatGateEnforced = builder.WithVariable<bool>("UatGateEnforced", true).Persisted();
-        var checkUatGate = new CheckActionGateActivity
+        var stagingGateOutcome = builder.WithVariable<string>("StagingGateOutcome", "").Persisted();
+        var stagingGateReason = builder.WithVariable<string>("StagingGateReason", "").Persisted();
+        var stagingGateEnforced = builder.WithVariable<bool>("StagingGateEnforced", true).Persisted();
+        var checkStagingGate = new CheckActionGateActivity
         {
-            Id = "CheckUatDeployGate", Name = "Check UAT Deploy Gate",
-            ActionKey = new Input<string>("effect:deploy.uat"),
-            Operation = new Input<string?>("deployment-pipeline:uat-approval"),
+            Id = "CheckStagingDeployGate", Name = "Check Staging Deploy Gate",
+            ActionKey = new Input<string>("effect:deploy.staging"),
+            Operation = new Input<string?>("deployment-pipeline:staging-approval"),
             Target = new Input<string?>(ctx => repository.Get(ctx)),
             TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
-            Outcome = new Output<string?>(uatGateOutcome),
-            Enforced = new Output<bool>(uatGateEnforced),
-            Reason = new Output<string?>(uatGateReason),
+            Outcome = new Output<string?>(stagingGateOutcome),
+            Enforced = new Output<bool>(stagingGateEnforced),
+            Reason = new Output<string?>(stagingGateReason),
         };
-        checkUatGate.SetDisplayText("Check UAT Deploy Gate");
+        checkStagingGate.SetDisplayText("Check Staging Deploy Gate");
 
-        var uatApprovalNeeded = new FlowDecision(ctx =>
-            !StageGateAutomates(uatGateEnforced.Get(ctx), uatGateOutcome.Get(ctx)))
-        { Id = "UatApprovalNeeded", Name = "UAT Approval Needed?" };
-        uatApprovalNeeded.SetDisplayText("UAT Approval Needed?");
+        var stagingApprovalNeeded = new FlowDecision(ctx =>
+            requireStagingApproval.Get(ctx)
+            || !StageGateAutomates(stagingGateEnforced.Get(ctx), stagingGateOutcome.Get(ctx)))
+        { Id = "StagingApprovalNeeded", Name = "Staging Approval Needed?" };
+        stagingApprovalNeeded.SetDisplayText("Staging Approval Needed?");
 
-        var setUatGateDenied = new SetVariable
+        var setStagingGateDenied = new SetVariable
         {
-            Id = "SetUatGateDenied", Name = "UAT Gate Denied",
+            Id = "SetStagingGateDenied", Name = "Staging Gate Denied",
             Variable = stageError,
             Value = new Input<object?>(ctx =>
             {
-                var reason = uatGateReason.Get(ctx);
-                return (object)("uat promotion refused by the autonomy gate"
+                var reason = stagingGateReason.Get(ctx);
+                return (object)("staging promotion refused by the autonomy gate"
                     + (string.IsNullOrWhiteSpace(reason) ? "" : $": {reason.Trim()}"));
             })
         };
-        setUatGateDenied.SetDisplayText("UAT Gate Denied");
+        setStagingGateDenied.SetDisplayText("Staging Gate Denied");
 
-        var waitUatApproval = new WaitForDeploymentApprovalActivity
+        var waitStagingApproval = new WaitForDeploymentApprovalActivity
         {
-            Id = "WaitUatApproval", Name = "Wait UAT Approval",
-            Stage = new Input<string?>(WaitForDeploymentApprovalActivity.StageUat),
+            Id = "WaitStagingApproval", Name = "Wait Staging Approval",
+            Stage = new Input<string?>(WaitForDeploymentApprovalActivity.StageStaging),
             IssueNumber = new Input<int>(ctx => issueNumber.Get(ctx)),
             MergeSha = new Input<string?>(ctx => mergeSha.Get(ctx)),
             TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
             Repository = new Input<string?>(ctx => repository.Get(ctx)),
+            ReleaseTag = new Input<string?>(ctx => givenReleaseTag.Get(ctx)),
             Decision = new Output<string?>(decisionVar),
             Feedback = new Output<string?>(feedbackVar),
             Approver = new Output<string?>(approverVar),
         };
-        waitUatApproval.SetDisplayText("Wait UAT Approval");
+        waitStagingApproval.SetDisplayText("Wait Staging Approval");
 
-        var emitUatApproved = EmitDeployEvent("EmitUatApproved", "Emit UAT APPROVED",
-            DeployEvents.StageApproved, WaitForDeploymentApprovalActivity.StageUat,
+        var emitStagingApproved = EmitDeployEvent("EmitStagingApproved", "Emit Staging APPROVED",
+            DeployEvents.StageApproved, WaitForDeploymentApprovalActivity.StageStaging,
             repository, mergeSha, issueNumber, tenantId, stageResult, stageError, completedStages, rollbackStatus,
             approver: approverVar, feedback: feedbackVar);
 
-        var emitUatRejected = EmitDeployEvent("EmitUatRejected", "Emit UAT REJECTED",
-            DeployEvents.StageRejected, WaitForDeploymentApprovalActivity.StageUat,
+        var emitStagingRejected = EmitDeployEvent("EmitStagingRejected", "Emit Staging REJECTED",
+            DeployEvents.StageRejected, WaitForDeploymentApprovalActivity.StageStaging,
             repository, mergeSha, issueNumber, tenantId, stageResult, stageError, completedStages, rollbackStatus,
             approver: approverVar, feedback: feedbackVar);
 
 
-        var emitUatStarted = EmitDeployEvent("EmitUatStarted", "Emit UAT STARTED",
-            DeployEvents.StageStarted, "uat",
+        var emitStagingStarted = EmitDeployEvent("EmitStagingStarted", "Emit Staging STARTED",
+            DeployEvents.StageStarted, "staging",
             repository, mergeSha, issueNumber, tenantId, stageResult, stageError, completedStages, rollbackStatus);
 
-        var uatDeployCall = StageDeployDispatch("UATDeploy", "UAT Deploy", "uat", deploy: true,
+        var stagingDeployCall = StageDeployDispatch("StagingDeploy", "Staging Deploy", "staging", deploy: true,
             repository, mergeSha, issueNumber, branchName, tenantId, completedStages, llmResult);
 
-        var extractUatResult = ExtractStageResult("ExtractUAT", "Extract UAT Result",
-            stageResult, currentStage, stageError, "uat", llmResult, completedStages);
+        var extractStagingResult = ExtractStageResult("ExtractStaging", "Extract Staging Result",
+            stageResult, currentStage, stageError, "staging", llmResult, completedStages);
 
-        var uatOk = new FlowDecision(ctx => stageResult.Get(ctx) == "success")
-        { Id = "UATOk", Name = "UAT OK?" };
-        uatOk.SetDisplayText("UAT OK?");
+        var stagingOk = new FlowDecision(ctx => stageResult.Get(ctx) == "success")
+        { Id = "StagingOk", Name = "Staging OK?" };
+        stagingOk.SetDisplayText("Staging OK?");
 
-        var emitUatSuccess = EmitDeployEvent("EmitUatSuccess", "Emit UAT SUCCESS",
-            DeployEvents.StageSuccess, "uat",
+        var emitStagingSuccess = EmitDeployEvent("EmitStagingSuccess", "Emit Staging SUCCESS",
+            DeployEvents.StageSuccess, "staging",
             repository, mergeSha, issueNumber, tenantId, stageResult, stageError, completedStages, rollbackStatus);
 
-        var uatRetryCheck = RetryCheck("UatRetryCheck", "UAT Under Retry Cap?", uatRetries);
-        var uatIncrement = IncrementRetry("UatIncrement", "UAT Retry++", uatRetries);
-        var emitUatFailed = EmitDeployEvent("EmitUatFailed", "Emit UAT FAILED",
-            DeployEvents.StageFailed, "uat",
+        var stagingRetryCheck = RetryCheck("StagingRetryCheck", "Staging Under Retry Cap?", stagingRetries);
+        var stagingIncrement = IncrementRetry("StagingIncrement", "Staging Retry++", stagingRetries);
+        var emitStagingFailed = EmitDeployEvent("EmitStagingFailed", "Emit Staging FAILED",
+            DeployEvents.StageFailed, "staging",
             repository, mergeSha, issueNumber, tenantId, stageResult, stageError, completedStages, rollbackStatus);
 
         // ================================================================
@@ -369,7 +390,7 @@ public class DeploymentPipelineWorkflow : WorkflowBase
         //    orchestrator or human."
         //
         //    ON THE EFFECT, NOT THE AGENT-ACTION. StageDeployDispatch (below) is
-        //    SHARED across qa / uat / production, so one `agent-action:deploy`
+        //    SHARED across dev / staging / production, so one `agent-action:deploy`
         //    member cannot tell a staging deploy from a production one. Gating
         //    `effect:deploy.prod` at the prod-approval DECISION can — and
         //    it is what the admin's deploy-control dial actually names. The shared
@@ -490,6 +511,7 @@ public class DeploymentPipelineWorkflow : WorkflowBase
             MergeSha = new Input<string?>(ctx => mergeSha.Get(ctx)),
             TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
             Repository = new Input<string?>(ctx => repository.Get(ctx)),
+            ReleaseTag = new Input<string?>(ctx => givenReleaseTag.Get(ctx)),
             Decision = new Output<string?>(decisionVar),
             Feedback = new Output<string?>(feedbackVar),
             Approver = new Output<string?>(approverVar),
@@ -579,12 +601,29 @@ public class DeploymentPipelineWorkflow : WorkflowBase
             // the real git-platform release from it via the mediated integration seam.
             Value = new Input<object?>(ctx =>
             {
+                var given = givenReleaseTag.Get(ctx) ?? "";
+                if (given.Length > 0) return (object)given;
                 var sha = mergeSha.Get(ctx) ?? "";
                 var shortSha = sha.Length >= 7 ? sha[..7] : sha;
                 return (object)(string.IsNullOrEmpty(shortSha) ? "" : $"deploy-{shortSha}");
             })
         };
         setReleaseTag.SetDisplayText("Compute Release Tag");
+
+        // release flow — the release flow cut the release (releaseTag given), or the repo uses
+        // the release flow (skipRelease): the pipeline does not cut one.
+        var releaseHandledElsewhere = new FlowDecision(ctx =>
+            skipRelease.Get(ctx) || !string.IsNullOrEmpty(givenReleaseTag.Get(ctx)))
+        { Id = "ReleaseHandledElsewhere", Name = "Release Cut Elsewhere?" };
+        releaseHandledElsewhere.SetDisplayText("Release Cut Elsewhere?");
+
+        var setReleaseSkipped = new SetVariable
+        {
+            Id = "SetReleaseSkipped", Name = "Release Not Cut Here",
+            Variable = releaseStatus,
+            Value = new Input<object?>(ctx => (object)(string.IsNullOrEmpty(givenReleaseTag.Get(ctx)) ? "skipped" : "created"))
+        };
+        setReleaseSkipped.SetDisplayText("Release Not Cut Here");
 
         // Epic 38 follow-up #21 — the real release step. Cuts a git-platform release
         // for the shipped version through the MEDIATED integration seam (the engine
@@ -658,8 +697,8 @@ public class DeploymentPipelineWorkflow : WorkflowBase
         // ================================================================
         // 8. Failure terminals (one per stage) → PIPELINE.FAILED → outputs
         // ================================================================
-        var setQaFailed = CreateFailureNode("SetQAFailed", "QA Failed", deploymentStatus, "qa");
-        var setUatFailed = CreateFailureNode("SetUATFailed", "UAT Failed", deploymentStatus, "uat");
+        var setDevFailed = CreateFailureNode("SetDevFailed", "Dev Failed", deploymentStatus, "dev");
+        var setStagingFailed = CreateFailureNode("SetStagingFailed", "Staging Failed", deploymentStatus, "staging");
         var setProdFailed = CreateFailureNode("SetProdFailed", "Prod Failed", deploymentStatus, "production");
 
         var emitPipelineFailed = EmitDeployEvent("EmitPipelineFailed", "Emit PIPELINE.FAILED",
@@ -705,18 +744,18 @@ public class DeploymentPipelineWorkflow : WorkflowBase
             Activities =
             {
                 init,
-                // QA approval gate (Story 43-19)
-                checkQaGate, setQaGateDenied,
-                qaApprovalNeeded, waitQaApproval, emitQaApproved, emitQaRejected,
-                // QA
-                emitQaStarted, qaDeployCall, extractQaResult, qaOk, emitQaSuccess,
-                qaRetryCheck, qaIncrement, emitQaFailed,
-                // UAT approval gate (Story 43-19)
-                checkUatGate, setUatGateDenied,
-                uatApprovalNeeded, waitUatApproval, emitUatApproved, emitUatRejected,
-                // UAT
-                emitUatStarted, uatDeployCall, extractUatResult, uatOk, emitUatSuccess,
-                uatRetryCheck, uatIncrement, emitUatFailed,
+                // Dev approval gate (Story 43-19)
+                checkDevGate, setDevGateDenied,
+                devApprovalNeeded, waitDevApproval, emitDevApproved, emitDevRejected,
+                // Dev
+                emitDevStarted, devDeployCall, extractDevResult, devOk, emitDevSuccess,
+                devRetryCheck, devIncrement, emitDevFailed,
+                // Staging approval gate (Story 43-19)
+                checkStagingGate, setStagingGateDenied,
+                stagingApprovalNeeded, waitStagingApproval, emitStagingApproved, emitStagingRejected,
+                // Staging
+                emitStagingStarted, stagingDeployCall, extractStagingResult, stagingOk, emitStagingSuccess,
+                stagingRetryCheck, stagingIncrement, emitStagingFailed,
                 // Prod approval gate (+ 43-9 Seam E's additive check)
                 checkProdGate, setProdGateDenied,
                 prodApprovalNeeded, waitProdApproval, emitProdApproved, emitProdRejected,
@@ -727,61 +766,61 @@ public class DeploymentPipelineWorkflow : WorkflowBase
                 emitRollbackStarted, rollbackCall, extractRollbackResult, rollbackOk,
                 emitRollbackSuccess, emitRollbackFailed,
                 // Success terminal (+ Epic 38 follow-up #21 release step)
-                setReleaseTag, createRelease, setReleaseCreated, setReleaseFailed,
+                setReleaseTag, releaseHandledElsewhere, setReleaseSkipped, createRelease, setReleaseCreated, setReleaseFailed,
                 setSuccess, emitPipelineSuccess,
                 // Failure terminals
-                setQaFailed, setUatFailed, setProdFailed, emitPipelineFailed,
+                setDevFailed, setStagingFailed, setProdFailed, emitPipelineFailed,
                 setOutputs, finish,
             },
             Connections =
             {
-                // ── Init → QA approval gate (Story 43-19) → QA ──
-                Connect(init, checkQaGate),
-                ConnectOutcome(checkQaGate, CheckActionGateActivity.EdgeAutomated, qaApprovalNeeded),
-                ConnectOutcome(checkQaGate, CheckActionGateActivity.EdgeRequiresHuman, qaApprovalNeeded),
-                ConnectOutcome(checkQaGate, CheckActionGateActivity.EdgeDenied, setQaGateDenied),
-                Connect(setQaGateDenied, emitQaRejected),
-                ConnectOutcome(qaApprovalNeeded, "True", waitQaApproval),
-                ConnectOutcome(qaApprovalNeeded, "False", emitQaStarted),
-                ConnectOutcome(waitQaApproval, "Approve", emitQaApproved),
-                Connect(emitQaApproved, emitQaStarted),
-                ConnectOutcome(waitQaApproval, "Reject", emitQaRejected),
-                ConnectOutcome(waitQaApproval, "Invalid", emitQaRejected),
-                Connect(emitQaRejected, setQaFailed),
+                // ── Init → Dev approval gate (Story 43-19) → Dev ──
+                Connect(init, checkDevGate),
+                ConnectOutcome(checkDevGate, CheckActionGateActivity.EdgeAutomated, devApprovalNeeded),
+                ConnectOutcome(checkDevGate, CheckActionGateActivity.EdgeRequiresHuman, devApprovalNeeded),
+                ConnectOutcome(checkDevGate, CheckActionGateActivity.EdgeDenied, setDevGateDenied),
+                Connect(setDevGateDenied, emitDevRejected),
+                ConnectOutcome(devApprovalNeeded, "True", waitDevApproval),
+                ConnectOutcome(devApprovalNeeded, "False", emitDevStarted),
+                ConnectOutcome(waitDevApproval, "Approve", emitDevApproved),
+                Connect(emitDevApproved, emitDevStarted),
+                ConnectOutcome(waitDevApproval, "Reject", emitDevRejected),
+                ConnectOutcome(waitDevApproval, "Invalid", emitDevRejected),
+                Connect(emitDevRejected, setDevFailed),
 
-                Connect(emitQaStarted, qaDeployCall),
-                Connect(qaDeployCall, extractQaResult),
-                Connect(extractQaResult, qaOk),
-                // QA OK → emit success → UAT approval gate (Story 43-19)
-                ConnectOutcome(qaOk, "True", emitQaSuccess),
-                Connect(emitQaSuccess, checkUatGate),
-                // QA not-OK → bounded retry: under cap → increment → re-dispatch;
+                Connect(emitDevStarted, devDeployCall),
+                Connect(devDeployCall, extractDevResult),
+                Connect(extractDevResult, devOk),
+                // Dev OK → emit success → Staging approval gate (Story 43-19)
+                ConnectOutcome(devOk, "True", emitDevSuccess),
+                Connect(emitDevSuccess, checkStagingGate),
+                // Dev not-OK → bounded retry: under cap → increment → re-dispatch;
                 //            at cap → loud FAILED → terminal
-                ConnectOutcome(qaOk, "False", qaRetryCheck),
-                ConnectOutcome(qaRetryCheck, "True", qaIncrement),
-                Connect(qaIncrement, emitQaStarted),         // re-run QA
-                ConnectOutcome(qaRetryCheck, "False", emitQaFailed),
-                Connect(emitQaFailed, setQaFailed),
-                Connect(setQaFailed, emitPipelineFailed),
+                ConnectOutcome(devOk, "False", devRetryCheck),
+                ConnectOutcome(devRetryCheck, "True", devIncrement),
+                Connect(devIncrement, emitDevStarted),         // re-run Dev
+                ConnectOutcome(devRetryCheck, "False", emitDevFailed),
+                Connect(emitDevFailed, setDevFailed),
+                Connect(setDevFailed, emitPipelineFailed),
 
-                // ── UAT approval gate (Story 43-19) → UAT ──
-                ConnectOutcome(checkUatGate, CheckActionGateActivity.EdgeAutomated, uatApprovalNeeded),
-                ConnectOutcome(checkUatGate, CheckActionGateActivity.EdgeRequiresHuman, uatApprovalNeeded),
-                ConnectOutcome(checkUatGate, CheckActionGateActivity.EdgeDenied, setUatGateDenied),
-                Connect(setUatGateDenied, emitUatRejected),
-                ConnectOutcome(uatApprovalNeeded, "True", waitUatApproval),
-                ConnectOutcome(uatApprovalNeeded, "False", emitUatStarted),
-                ConnectOutcome(waitUatApproval, "Approve", emitUatApproved),
-                Connect(emitUatApproved, emitUatStarted),
-                ConnectOutcome(waitUatApproval, "Reject", emitUatRejected),
-                ConnectOutcome(waitUatApproval, "Invalid", emitUatRejected),
-                Connect(emitUatRejected, setUatFailed),
+                // ── Staging approval gate (Story 43-19) → Staging ──
+                ConnectOutcome(checkStagingGate, CheckActionGateActivity.EdgeAutomated, stagingApprovalNeeded),
+                ConnectOutcome(checkStagingGate, CheckActionGateActivity.EdgeRequiresHuman, stagingApprovalNeeded),
+                ConnectOutcome(checkStagingGate, CheckActionGateActivity.EdgeDenied, setStagingGateDenied),
+                Connect(setStagingGateDenied, emitStagingRejected),
+                ConnectOutcome(stagingApprovalNeeded, "True", waitStagingApproval),
+                ConnectOutcome(stagingApprovalNeeded, "False", emitStagingStarted),
+                ConnectOutcome(waitStagingApproval, "Approve", emitStagingApproved),
+                Connect(emitStagingApproved, emitStagingStarted),
+                ConnectOutcome(waitStagingApproval, "Reject", emitStagingRejected),
+                ConnectOutcome(waitStagingApproval, "Invalid", emitStagingRejected),
+                Connect(emitStagingRejected, setStagingFailed),
 
-                Connect(emitUatStarted, uatDeployCall),
-                Connect(uatDeployCall, extractUatResult),
-                Connect(extractUatResult, uatOk),
-                ConnectOutcome(uatOk, "True", emitUatSuccess),
-                // 43-9 Seam E — the gate check sits BETWEEN the UAT success event
+                Connect(emitStagingStarted, stagingDeployCall),
+                Connect(stagingDeployCall, extractStagingResult),
+                Connect(extractStagingResult, stagingOk),
+                ConnectOutcome(stagingOk, "True", emitStagingSuccess),
+                // 43-9 Seam E — the gate check sits BETWEEN the Staging success event
                 // and the approval decision, so the decision reads a variable that
                 // has already been written. Automated and RequiresHuman converge on
                 // the SAME next node: for those two the activity's job is to SET
@@ -794,17 +833,17 @@ public class DeploymentPipelineWorkflow : WorkflowBase
                 // the case where no human on this graph may. It goes to a refusal
                 // terminal instead. All three edges are wired — pinned by
                 // DeploymentPipelineGateTests.EveryGateOutcome_isWired_noDanglingEdge.
-                Connect(emitUatSuccess, checkProdGate),
+                Connect(emitStagingSuccess, checkProdGate),
                 ConnectOutcome(checkProdGate, CheckActionGateActivity.EdgeAutomated, prodApprovalNeeded),
                 ConnectOutcome(checkProdGate, CheckActionGateActivity.EdgeRequiresHuman, prodApprovalNeeded),
                 ConnectOutcome(checkProdGate, CheckActionGateActivity.EdgeDenied, setProdGateDenied),
                 Connect(setProdGateDenied, emitProdRejected),
-                ConnectOutcome(uatOk, "False", uatRetryCheck),
-                ConnectOutcome(uatRetryCheck, "True", uatIncrement),
-                Connect(uatIncrement, emitUatStarted),       // re-run UAT
-                ConnectOutcome(uatRetryCheck, "False", emitUatFailed),
-                Connect(emitUatFailed, setUatFailed),
-                Connect(setUatFailed, emitPipelineFailed),
+                ConnectOutcome(stagingOk, "False", stagingRetryCheck),
+                ConnectOutcome(stagingRetryCheck, "True", stagingIncrement),
+                Connect(stagingIncrement, emitStagingStarted),       // re-run Staging
+                ConnectOutcome(stagingRetryCheck, "False", emitStagingFailed),
+                Connect(emitStagingFailed, setStagingFailed),
+                Connect(setStagingFailed, emitPipelineFailed),
 
                 // ── Production approval gate (P0 item 3) ──
                 // A blocking policy outcome (or requireProdApproval) → human gate; an automated outcome → straight to prod.
@@ -844,7 +883,10 @@ public class DeploymentPipelineWorkflow : WorkflowBase
                 // A release failure is surfaced (releaseStatus=failed + the loud
                 // RELEASE.CREATED.FAILED event) but does NOT undo the successful
                 // deploy — both outcomes proceed to the success terminal.
-                Connect(setReleaseTag, createRelease),
+                Connect(setReleaseTag, releaseHandledElsewhere),
+                ConnectOutcome(releaseHandledElsewhere, "True", setReleaseSkipped),
+                Connect(setReleaseSkipped, setSuccess),
+                ConnectOutcome(releaseHandledElsewhere, "False", createRelease),
                 ConnectOutcome(createRelease, "Created", setReleaseCreated),
                 ConnectOutcome(createRelease, "Error", setReleaseFailed),
                 Connect(setReleaseCreated, setSuccess),
@@ -865,8 +907,8 @@ public class DeploymentPipelineWorkflow : WorkflowBase
         // Elsa 3.5's implicit WaitAllActive never hangs or completes silently behind
         // a stage-approval suspend or retry loop (see FlowJoins / explicit-execution-suites).
         FlowJoins.WaitAny(flowchart,
-            qaApprovalNeeded, emitQaStarted, emitQaRejected, setQaFailed,
-            uatApprovalNeeded, emitUatStarted, emitUatRejected, setUatFailed,
+            devApprovalNeeded, emitDevStarted, emitDevRejected, setDevFailed,
+            stagingApprovalNeeded, emitStagingStarted, emitStagingRejected, setStagingFailed,
             prodApprovalNeeded, emitProdStarted, emitProdRejected, setProdFailed,
             setSuccess, emitPipelineFailed, setOutputs);
 
@@ -1107,7 +1149,7 @@ public class DeploymentPipelineWorkflow : WorkflowBase
     /// Public + pure so the test drives the same function the workflow does.
     /// </summary>
     /// <summary>
-    /// Shared pure predicate for all three stage-entry deploy gates (QA, UAT,
+    /// Shared pure predicate for all three stage-entry deploy gates (Dev, Staging,
     /// Production — Story 43-19). Identical semantics to
     /// <see cref="ProductionGateAutomates"/>: returns <c>true</c> only when
     /// automation is positively granted (or observe-only with a readable wire);

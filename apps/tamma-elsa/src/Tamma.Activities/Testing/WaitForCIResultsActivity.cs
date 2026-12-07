@@ -159,9 +159,12 @@ public class WaitForCIResultsActivity : Activity
                     TotalTests = input.TryGetValue("TotalTests", out var tt) && tt is int totalTests ? totalTests : 0,
                     PassedTests = input.TryGetValue("PassedTests", out var pt) && pt is int passedTests ? passedTests : 0,
                     FailedTests = input.TryGetValue("FailedTests", out var ft) && ft is int failedTests ? failedTests : 0,
-                    CoveragePercentage = input.TryGetValue("CoveragePercentage", out var cp) && cp is double coverage ? coverage : 0,
-                    LintWarnings = input.TryGetValue("LintWarnings", out var lw) && lw is int lintWarnings ? lintWarnings : 0,
-                    LintErrors = input.TryGetValue("LintErrors", out var le) && le is int lintErrors ? lintErrors : 0,
+                    // Not reported stays null ("not reported"), never 0: the gate judges only
+                    // the numbers CI actually reported. The poller sends only the conclusion.
+                    CoveragePercentage = ReadDouble(input, "CoveragePercentage"),
+                    LintWarnings = ReadInt(input, "LintWarnings"),
+                    LintErrors = ReadInt(input, "LintErrors"),
+                    HeadSha = input.GetValueOrDefault("HeadSha")?.ToString(),
                     CompletedAt = DateTime.UtcNow
                 };
             }
@@ -174,6 +177,12 @@ public class WaitForCIResultsActivity : Activity
             _logger?.LogWarning(ex, "Failed to parse CI results — failing closed with a build-failed sentinel");
             results = CreateDefaultResults(runId);
         }
+
+        var notReported = QualityScore.NotReported(results);
+        if (notReported.Count > 0)
+            _logger?.LogInformation(
+                "CI run {RunId} did not report {NotReported}; those checks are not judged",
+                runId, string.Join(", ", notReported));
 
         Results.Set(context, results);
         await context.CompleteActivityWithOutcomesAsync("Received");
@@ -218,6 +227,27 @@ public class WaitForCIResultsActivity : Activity
             _ => null,
         };
     }
+
+    private static double? ReadDouble(IDictionary<string, object> input, string key) =>
+        input.TryGetValue(key, out var v) ? v switch
+        {
+            double d => d,
+            float f => f,
+            int i => i,
+            long l => l,
+            decimal m => (double)m,
+            JsonElement { ValueKind: JsonValueKind.Number } e => e.GetDouble(),
+            _ => null,
+        } : null;
+
+    private static int? ReadInt(IDictionary<string, object> input, string key) =>
+        input.TryGetValue(key, out var v) ? v switch
+        {
+            int i => i,
+            long l and >= int.MinValue and <= int.MaxValue => (int)l,
+            JsonElement { ValueKind: JsonValueKind.Number } e when e.TryGetInt32(out var n) => n,
+            _ => null,
+        } : null;
 
     private static CIResultsPayload CreateDefaultResults(string runId)
     {

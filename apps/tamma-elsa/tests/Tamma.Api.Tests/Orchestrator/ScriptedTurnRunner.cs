@@ -27,6 +27,9 @@ public sealed class ScriptedTurnRunner : IOrchestratorTurnRunner
     private readonly Queue<Func<OrchestratorTurnRequest, ScriptedTurn>> _script = new();
 
     public List<OrchestratorTurnRequest> RecordedRequests { get; } = new();
+
+    /// <summary>The last user message's text as each turn was sent (the list itself may change after).</summary>
+    public List<string?> UserTextAtCall { get; } = new();
     public List<ToolExecutionResult> ExecutedToolResults { get; } = new();
     public int CallCount => RecordedRequests.Count;
 
@@ -47,6 +50,7 @@ public sealed class ScriptedTurnRunner : IOrchestratorTurnRunner
         CancellationToken ct = default)
     {
         RecordedRequests.Add(request);
+        UserTextAtCall.Add(request.Messages.LastOrDefault(m => m.Role == "user")?.Content);
 
         if (_script.Count == 0)
             throw new InvalidOperationException("ScriptedTurnRunner received an unexpected turn with no scripted response queued.");
