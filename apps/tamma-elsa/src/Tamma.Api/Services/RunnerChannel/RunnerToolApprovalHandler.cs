@@ -140,12 +140,15 @@ public sealed class RunnerToolApprovalHandler(IServiceScopeFactory scopes, ILogg
             decision = ShellReadingGate.Apply(gate, shell, reading, dial);
 
             // #587: a call the reader could not read clearly (routing kind "unclear") that the
-            // reading alone raised goes to the Orchestrator's model, which names its actions; the
-            // engine decides by their levels. An allow restores the shell's own decision, never more.
-            if (reading.RoutingKind == UnclearKind && decision.IsDenied && !shell.IsDenied
+            // reading alone raised, refused by the dial only, goes to the Orchestrator's model, which
+            // names its actions; the engine decides by their levels and the tenant's policy is
+            // applied to each named action. An allow restores the shell's own decision, never more.
+            if (reading.RoutingKind == UnclearKind && decision.IsDenied && !shell.IsDenied && IsJudgeable(decision)
                 && services.GetService<ShellJudge>() is { } judge && services.GetService<IShellJudgeModel>() is { } model)
             {
-                judgement = await judge.JudgeAsync(session.TenantId, command, context, dial, reader, model, ct).ConfigureAwait(false);
+                judgement = ShellJudge.UnderPolicy(
+                    await judge.JudgeAsync(session.TenantId, command, context, dial, model, ct).ConfigureAwait(false),
+                    gate, shell, dial);
                 if (judgement.Allowed)
                     return new Answer("allow", "llm_judged", shell.ActionKey?.ToWire(), null, null, dial) { Reading = reading, Judgement = judgement };
             }
@@ -155,6 +158,14 @@ public sealed class RunnerToolApprovalHandler(IServiceScopeFactory scopes, ILogg
     }
 
     private const string UnclearKind = "unclear";
+
+    /// <summary>
+    /// A refusal the judge may look at: one by the dial, on a policy that was read. A refusal by
+    /// policy (turned off, limited to roles, an unreadable policy) never reaches the model.
+    /// </summary>
+    private static bool IsJudgeable(ToolLoopGateDecision decision) =>
+        decision.BreakGlass is null
+        && decision.Reason is AutonomyGateEvaluator.ReasonBelowMinAutonomy or AutonomyGateEvaluator.ReasonAlwaysHuman;
 
     private async Task<Answer> AnswerAsync(
         RunnerChannelSession session, string tool, string input, string? role, int turn,
@@ -267,6 +278,9 @@ public sealed class RunnerToolApprovalHandler(IServiceScopeFactory scopes, ILogg
         actionId = j.ActionId,
         level = j.Level,
         delayMs = j.DelayMs,
+        inputTokens = j.InputTokens,
+        outputTokens = j.OutputTokens,
+        costUsd = j.CostUsd,
         actions = j.Actions.Select(a => new { part = a.Part, action = a.ActionId, level = a.Level }),
     };
 

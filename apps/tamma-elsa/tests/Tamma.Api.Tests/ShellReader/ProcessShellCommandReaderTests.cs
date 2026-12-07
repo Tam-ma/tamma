@@ -32,6 +32,7 @@ public sealed class ProcessShellCommandReaderTests
           id=$(printf '%s' "$line" | sed -E 's/.*"id":"([0-9]+)".*/\1/')
           case "$line" in
             *'"op":"judge_prompt"'*'"command":"unseeable"'*) echo "{\"id\":\"$id\",\"to_person\":\"unseeable_value\"}"; continue ;;
+            *'"op":"judge_prompt"'*'"command":"refuse"'*) echo "{\"id\":\"$id\",\"error\":\"bad_request\"}"; continue ;;
             *'"op":"judge_prompt"'*) echo "{\"id\":\"$id\",\"prompt\":\"Map the tool call.\"}"; continue ;;
             *'"op":"judge_reply"'*'"reply":"bad"'*) echo "{\"id\":\"$id\",\"outcome\":\"allowed\",\"level\":30,\"actions\":[]}"; continue ;;
             *'"op":"judge_reply"'*) echo "{\"id\":\"$id\",\"outcome\":\"allowed\",\"action_id\":\"fs.read\",\"level\":30,\"actions\":[{\"part\":1,\"action_id\":\"fs.read\",\"level\":30}]}"; continue ;;
@@ -225,6 +226,15 @@ public sealed class ProcessShellCommandReaderTests
 
         (await reader.ReadAsync("ls", ShellReadContext.None)).IsFailed.Should().BeFalse("a late answer must not answer the next request");
         Starts().Should().Be(2);
+    }
+
+    [Test]
+    public async Task AJudgeRequestTheReaderRefuses_IsReaderError_PrefixedOnce()
+    {
+        using var reader = Reader(Script(Answering));
+
+        (await reader.JudgePromptAsync("refuse", ShellReadContext.None, 70)).ToPerson.Should().Be("reader_error");
+        ProcessShellCommandReader.ReaderCode("timeout").Should().Be("reader_timeout");
     }
 
     [Test]

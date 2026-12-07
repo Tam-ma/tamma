@@ -111,7 +111,7 @@ public sealed class ProcessShellCommandReader : IShellCommandReader, IDisposable
             ["dial"] = dial,
         };
         return ExchangeAsync(request, _options.JudgeBudgetMs,
-            (line, id) => (ParseJudgePrompt(line, id, out var e), e), code => ShellJudgePrompt.ToAPerson("reader_" + code), ct);
+            (line, id) => (ParseJudgePrompt(line, id, out var e), e), code => ShellJudgePrompt.ToAPerson(ReaderCode(code)), ct);
     }
 
     /// <summary>
@@ -135,7 +135,7 @@ public sealed class ProcessShellCommandReader : IShellCommandReader, IDisposable
             ["reply"] = reply,
         };
         return ExchangeAsync(request, _options.JudgeBudgetMs,
-            (line, id) => (ParseJudgeReply(line, id, out var e), e), code => ShellJudgeVerdict.NotJudged("reader_" + code), ct);
+            (line, id) => (ParseJudgeReply(line, id, out var e), e), code => ShellJudgeVerdict.NotJudged(ReaderCode(code)), ct);
     }
 
     /// <summary>
@@ -225,6 +225,9 @@ public sealed class ProcessShellCommandReader : IShellCommandReader, IDisposable
             _turn.Release();
         }
     }
+
+    /// <summary>A judge failure's code: <c>reader_</c> and the exchange's code, prefixed once.</summary>
+    internal static string ReaderCode(string code) => code.StartsWith("reader_", StringComparison.Ordinal) ? code : "reader_" + code;
 
     private string LogFailure(string code)
     {

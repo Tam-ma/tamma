@@ -538,12 +538,12 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
             else if (dialect == ProviderWireDialect.Anthropic)
             {
                 response = await CallAnthropicMultiTurn(
-                    httpClient, providerConfig, model, messages, maxTokens, temperature, tools);
+                    httpClient, providerConfig, model, messages, maxTokens, temperature, tools, cancellationToken);
             }
             else
             {
                 response = await CallOpenAiMultiTurn(
-                    httpClient, providerConfig, model, messages, maxTokens, temperature, tools);
+                    httpClient, providerConfig, model, messages, maxTokens, temperature, tools, cancellationToken);
             }
             llmSw.Stop();
 
@@ -1228,9 +1228,9 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
                     TryScripted(providerName, providerConfig, model, repair, workflowInstanceId)
                     ?? (dialect == ProviderWireDialect.Anthropic
                         ? await CallAnthropicMultiTurn(
-                            httpClient, providerConfig, model, messages, maxTokens, temperature, tools)
+                            httpClient, providerConfig, model, messages, maxTokens, temperature, tools, cancellationToken)
                         : await CallOpenAiMultiTurn(
-                            httpClient, providerConfig, model, messages, maxTokens, temperature, tools));
+                            httpClient, providerConfig, model, messages, maxTokens, temperature, tools, cancellationToken));
 
                 repairTurns++;
 
@@ -1349,7 +1349,7 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
     private async Task<NormalizedLlmResponse> CallAnthropicMultiTurn(
         HttpClient httpClient, LlmProviderConfig config, string model,
         List<ConversationMessage> messages, int maxTokens, double temperature,
-        IReadOnlyList<ResolvedTool>? tools)
+        IReadOnlyList<ResolvedTool>? tools, CancellationToken ct)
     {
         var baseUrl = !string.IsNullOrWhiteSpace(config.BaseUrl)
             ? config.BaseUrl.TrimEnd('/')
@@ -1371,12 +1371,12 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
         var path = ProviderCatalog.ChatPath(descriptor, ProviderWireDialect.Anthropic);
         // F1 — the single path-preserving join (identical bytes here since the
         // Anthropic base URLs carry no path, pinned by the golden tests).
-        var response = await httpClient.PostAsync(ProviderCatalog.CombineUrl(baseUrl, path), content);
+        var response = await httpClient.PostAsync(ProviderCatalog.CombineUrl(baseUrl, path), content, ct);
         var statusCode = (int)response.StatusCode;
 
         if (!response.IsSuccessStatusCode)
         {
-            var errorBody = await response.Content.ReadAsStringAsync();
+            var errorBody = await response.Content.ReadAsStringAsync(ct);
             return new NormalizedLlmResponse
             {
                 Success = false,
@@ -1385,7 +1385,7 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
             };
         }
 
-        var result = await response.Content.ReadFromJsonAsync<JsonElement>();
+        var result = await response.Content.ReadFromJsonAsync<JsonElement>(cancellationToken: ct);
         return ParseAnthropicResponse(result, statusCode);
     }
 
@@ -1395,7 +1395,7 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
     private async Task<NormalizedLlmResponse> CallOpenAiMultiTurn(
         HttpClient httpClient, LlmProviderConfig config, string model,
         List<ConversationMessage> messages, int maxTokens, double temperature,
-        IReadOnlyList<ResolvedTool>? tools)
+        IReadOnlyList<ResolvedTool>? tools, CancellationToken ct)
     {
         var descriptor = ProviderCatalog.Resolve(config.Name);
         var (baseUrl, effectiveDescriptor) = ResolveOpenAiCompatibleBase(config, descriptor);
@@ -1408,12 +1408,12 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
         var content = new StringContent(json, Encoding.UTF8, "application/json");
 
         var path = ProviderCatalog.ChatPath(effectiveDescriptor, ProviderWireDialect.OpenAiCompatible);
-        var response = await httpClient.PostAsync(ProviderCatalog.CombineUrl(baseUrl, path), content);
+        var response = await httpClient.PostAsync(ProviderCatalog.CombineUrl(baseUrl, path), content, ct);
         var statusCode = (int)response.StatusCode;
 
         if (!response.IsSuccessStatusCode)
         {
-            var errorBody = await response.Content.ReadAsStringAsync();
+            var errorBody = await response.Content.ReadAsStringAsync(ct);
             return new NormalizedLlmResponse
             {
                 Success = false,
@@ -1422,7 +1422,7 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
             };
         }
 
-        var result = await response.Content.ReadFromJsonAsync<JsonElement>();
+        var result = await response.Content.ReadFromJsonAsync<JsonElement>(cancellationToken: ct);
         return ParseOpenAiResponse(result, statusCode);
     }
 

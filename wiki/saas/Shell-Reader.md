@@ -69,15 +69,18 @@ After a timeout or a bad answer the process is stopped, because its late answer 
 A shell call whose reading has routing kind `unclear` (`shell.opaque`, `unknown`, a write-then-run, an unread structural shape) goes to the Orchestrator's model. That happens only when the reading alone raised the call. If the shell itself is above the dial, a person decides as before. Known always-ask actions (`always_ask`) and values nobody can see (`unseeable_value`) never reach the model.
 
 1. The reader writes the prompt (`judge_prompt`), so both products ask the model the same thing.
-2. The tenant's Orchestrator model answers on a turn of its own: correlation `orc-judge-<id>`, no tools, one step, with the tenant's provider, credentials and budget. It never joins the Orchestrator's chat.
+2. The tenant's Orchestrator model answers on a turn of its own: correlation `orc-judge-<id>`, no tools, one step, with the tenant's provider, credentials and budget. It never joins the Orchestrator's chat. Judge turns count against the tenant's daily Orchestrator limit (`maxUsdPerDay`); once it is reached, unclear calls go to a person (`budget`) until the next UTC day. The model call stops when the judge's time runs out.
 3. The reader checks the reply (`judge_reply`) and grades each named action, path and host by its level. The model's word grants nothing.
-4. The API checks the level against the tenant's dial again. On `allowed` within the dial, the call is allowed as the shell's own decision, `decidedBy: llm_judged`. Anything else goes to a person as the reading's action.
+4. The API checks the level against the tenant's dial again, and grades each named action, and the deciding one, under the tenant's own policy, as a reading of that action would be. An action the tenant turned off or limited to roles makes it `policy_refused`; one above the tenant's level for it makes it `escalated`.
+5. On `allowed` after both checks, the call is allowed as the shell's own decision, `decidedBy: llm_judged`. Anything else goes to a person as the reading's action.
 
-At most 4 judges run at once; past that the call is a person's (`busy`). Each has 20 s (`timeout`). A judged allow is never remembered: the same call is judged again.
+Only a call refused by the dial reaches the judge. A call the tenant's policy refuses (turned off, limited to roles, or a policy that could not be read) never does.
+
+The judge has its own reader process, so a judge never makes an ordinary read wait. At most 4 judges run at once; past that the call is a person's (`busy`). Each has 20 s (`timeout`). A judged allow is never remembered: the same call is judged again.
 
 ## Recorded
 
-The runner channel's received event for each tool approval carries `reading`: the action, the level, the routing kind, the failure, and for each part the program, subcommand, action, level, what raised it and the opaque cause. It never carries the command. A judged call also carries `judge`: the outcome, whether the model was called, which model, the deciding action and level, each named action with its part and level, and the time taken. It never carries the prompt, the reply, or any path or host.
+The runner channel's received event for each tool approval carries `reading`: the action, the level, the routing kind, the failure, and for each part the program, subcommand, action, level, what raised it and the opaque cause. It never carries the command. A judged call also carries `judge`: the outcome, whether the model was called, which model, the deciding action and level, each named action with its part and level, the time taken, and the model call's tokens and cost. It never carries the prompt, the reply, or any path or host.
 
 ## What comes next
 

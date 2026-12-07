@@ -61,7 +61,7 @@ public class RunnerToolApprovalTests
             .AddScoped<ITenantContext>(_ => _tenant)
             .AddScoped<IToolLoopAutonomyGate>(_ => _gate)
             .AddSingleton<IShellCommandReader>(_ => _reader)
-            .AddSingleton(new ShellJudge(NullLogger<ShellJudge>.Instance))
+            .AddSingleton(new ShellJudge(NullLogger<ShellJudge>.Instance, _reader))
             .AddScoped<IShellJudgeModel>(_ => _model)
             .AddScoped<IToolLoopDialSource>(_ => new FixedDial(70))
             .AddScoped<IGovernancePrincipalResolver>(sp => new GovernancePrincipalResolver(sp.GetRequiredService<ITenantContext>()))
@@ -329,7 +329,7 @@ public class RunnerToolApprovalTests
         public Task<ShellJudgeModelAnswer> AskAsync(Guid tenantId, string prompt, CancellationToken ct)
         {
             Asked.Add((tenantId, prompt));
-            return Task.FromResult(new ShellJudgeModelAnswer(Reply, "anthropic/judge-model", Reply is null ? "PROVIDER_ERROR" : null));
+            return Task.FromResult(new ShellJudgeModelAnswer(Reply, "anthropic/judge-model", Reply is null ? "PROVIDER_ERROR" : null, 12, 3, 0.01m));
         }
     }
 
@@ -377,6 +377,68 @@ public class RunnerToolApprovalTests
         data["decision"]!.GetValue<string>().Should().Be("deny");
         data["decidedBy"]!.GetValue<string>().Should().Be("asked");
         record.Should().Contain("\"actionKey\":\"effect:shell.opaque\"").And.Contain("\"judge\":{\"outcome\":\"" + (outcome == "allowed" ? "escalated" : outcome) + "\"");
+    }
+
+    [Test]
+    public async Task APolicyRefusalOfTheReadingsAction_NeverReachesTheModel()
+    {
+        _gate.Next = new ToolLoopGateDecision(ToolLoopGateOutcome.Allowed, Shell, 10, 70, AutonomyGateEvaluator.ReasonAutomated);
+        _gate.Disabled.Add("effect:shell.opaque");
+        _reader.Next = Unclear;
+
+        var (data, record) = await DecideAsync(ShellAsk("eval x"));
+
+        data["decision"]!.GetValue<string>().Should().Be("deny");
+        data["decidedBy"]!.GetValue<string>().Should().Be("refused", "the tenant turned the action off: nothing a model or a person says runs it");
+        _model.Asked.Should().BeEmpty();
+        record.Should().Contain("\"judge\":null");
+    }
+
+    [Test]
+    public async Task AJudgedAllow_ThatTheTenantsPolicyRefusesForANamedAction_GoesToAPerson()
+    {
+        // The model named fs.read; graded as a reading, it is shell.run, which this tenant turned off.
+        _gate.Next = new ToolLoopGateDecision(ToolLoopGateOutcome.Allowed, Shell, 10, 70, AutonomyGateEvaluator.ReasonAutomated);
+        _gate.Disabled.Add("effect:shell.run");
+        _reader.Next = Unclear;
+        AnAskCanBeMinted();
+
+        var (data, record) = await DecideAsync(ShellAsk("eval x"));
+
+        data["decision"]!.GetValue<string>().Should().Be("deny");
+        data["decidedBy"]!.GetValue<string>().Should().Be("asked");
+        _model.Asked.Should().HaveCount(1);
+        record.Should().Contain("\"judge\":{\"outcome\":\"policy_refused\"");
+    }
+
+    [Test]
+    public async Task AJudgedAllow_BelowTheTenantsFloorForANamedAction_IsEscalated()
+    {
+        // The reader allowed fs.read at 30, but this tenant set its shell commands to 80.
+        _gate.Next = new ToolLoopGateDecision(ToolLoopGateOutcome.Allowed, Shell, 10, 70, AutonomyGateEvaluator.ReasonAutomated);
+        _gate.ActionLevel = 80;
+        _reader.Next = Unclear;
+        AnAskCanBeMinted();
+
+        var (data, record) = await DecideAsync(ShellAsk("eval x"));
+
+        data["decidedBy"]!.GetValue<string>().Should().Be("asked");
+        record.Should().Contain("\"judge\":{\"outcome\":\"escalated\"");
+    }
+
+    [Test]
+    public async Task AModelThatGivesNoReply_SendsTheCallToAPerson_AndItsCostIsRecorded()
+    {
+        _gate.Next = new ToolLoopGateDecision(ToolLoopGateOutcome.Allowed, Shell, 10, 70, AutonomyGateEvaluator.ReasonAutomated);
+        _reader.Next = Unclear;
+        _model.Reply = null;
+        AnAskCanBeMinted();
+
+        var (data, record) = await DecideAsync(ShellAsk("eval x"));
+
+        data["decidedBy"]!.GetValue<string>().Should().Be("asked");
+        record.Should().Contain("\"judge\":{\"outcome\":\"model_failed\",\"modelCalled\":true")
+            .And.Contain("\"inputTokens\":12").And.Contain("\"costUsd\":0.01");
     }
 
     [TestCase("always_ask")]
@@ -525,9 +587,14 @@ public class RunnerToolApprovalTests
         /// <summary>The level each named action has for the tenant (the reader's actions).</summary>
         public int ActionLevel { get; set; } = 30;
 
+        /// <summary>The actions the tenant's policy turned off.</summary>
+        public HashSet<string> Disabled { get; } = new();
+
         public ToolLoopGateDecision EvaluateAction(ActionKey key, int dial) =>
-            new(ActionLevel <= dial ? ToolLoopGateOutcome.Allowed : ToolLoopGateOutcome.Denied, key, ActionLevel, dial,
-                ActionLevel <= dial ? AutonomyGateEvaluator.ReasonAutomated : AutonomyGateEvaluator.ReasonBelowMinAutonomy);
+            Disabled.Contains(key.ToWire())
+                ? new(ToolLoopGateOutcome.Denied, key, ActionLevel, dial, AutonomyGateEvaluator.ReasonDisabled)
+                : new(ActionLevel <= dial ? ToolLoopGateOutcome.Allowed : ToolLoopGateOutcome.Denied, key, ActionLevel, dial,
+                    ActionLevel <= dial ? AutonomyGateEvaluator.ReasonAutomated : AutonomyGateEvaluator.ReasonBelowMinAutonomy);
         public bool Throw { get; set; }
         public List<(string, string?, int)> Seen { get; } = new();
 

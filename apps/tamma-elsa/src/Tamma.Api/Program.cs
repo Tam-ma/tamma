@@ -526,10 +526,16 @@ builder.Services.AddSingleton<Tamma.Api.Services.Actions.ShellReader.IShellComma
         ? ActivatorUtilities.CreateInstance<Tamma.Api.Services.Actions.ShellReader.ProcessShellCommandReader>(sp)
         : Tamma.Api.Services.Actions.ShellReader.NoShellCommandReader.Instance);
 // Desktop #587's judge: an unclear shell call goes to the Orchestrator's model, at most 4 at once,
-// 20 s each; the reader's engine decides by the levels of the actions the model names.
+// 20 s each; the reader's engine decides by the levels of the actions the model names. The judge
+// has a reader process of its own, so a judge never makes an ordinary read wait, and its spend
+// counts against the tenant's daily Orchestrator limit.
 builder.Services.AddSingleton<Tamma.Api.Services.Actions.ShellReader.ShellJudge>(sp =>
     new Tamma.Api.Services.Actions.ShellReader.ShellJudge(
-        sp.GetRequiredService<ILogger<Tamma.Api.Services.Actions.ShellReader.ShellJudge>>()));
+        sp.GetRequiredService<ILogger<Tamma.Api.Services.Actions.ShellReader.ShellJudge>>(),
+        sp.GetRequiredService<Tamma.Api.Services.Actions.ShellReader.ShellReaderLock>().IsPinned
+            ? ActivatorUtilities.CreateInstance<Tamma.Api.Services.Actions.ShellReader.ProcessShellCommandReader>(sp)
+            : Tamma.Api.Services.Actions.ShellReader.NoShellCommandReader.Instance));
+builder.Services.AddSingleton<Tamma.Api.Services.Actions.ShellReader.ShellJudgeSpend>();
 builder.Services.AddScoped<Tamma.Api.Services.Actions.ShellReader.IShellJudgeModel,
     Tamma.Api.Services.Actions.ShellReader.OrchestratorShellJudgeModel>();
 builder.Services.AddSingleton<Tamma.Api.Services.RunnerChannel.IRunnerMessageHandler, Tamma.Api.Services.RunnerChannel.RunnerAgentQuestionHandler>();
