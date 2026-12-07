@@ -120,6 +120,9 @@ public sealed record AgentRunResultsResult : IAgentDispatchResult
     /// <summary>The model that did the work (runner 1.12.0+); null when unknown.</summary>
     public string? AgentModel { get; init; }
 
+    /// <summary>The tests the runner measured after red and after green (runner 1.14.0+); null when not reported.</summary>
+    public IReadOnlyList<Tamma.Activities.AgentDispatch.Models.AgentTestMeasurement>? Tests { get; init; }
+
     public string? FailureCode { get; init; }
     public string? FailureReason { get; init; }
     public int? PlatformStatusCode { get; init; }

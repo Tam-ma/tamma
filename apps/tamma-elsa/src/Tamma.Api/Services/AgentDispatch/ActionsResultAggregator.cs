@@ -193,6 +193,7 @@ public sealed class ActionsResultAggregator : IActionsResultAggregator
             FailureKind = agentSuccess ? null : artifact?.FailureKind,
             Phases = artifact?.Phases,
             AgentModel = artifact?.AgentModel,
+            Tests = artifact?.Tests,
             CorrelationId = request.CorrelationId,
         };
     }

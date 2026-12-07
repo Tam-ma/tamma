@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tamma-runner-version: 1.13.0
+# tamma-runner-version: 1.14.0
 #
 # Tamma runner — result collection (story 40-1, AC3/AC5).
 #
@@ -29,7 +29,7 @@ mkdir -p "$TAMMA_DIR"
 
 # tamma-result-keys: the exact key set AgentResultArtifactParser reads. Keep in
 # lockstep with result.schema.json — RunnerContractTests asserts all three agree.
-TAMMA_RESULT_KEYS="success task issue_number branch_name tamma_session_id files_changed pr_number commit_sha error_message agent_log_summary tokens_used duration_seconds agent_provider agent_version review security_scan report hygiene failure_kind phases agent_model"
+TAMMA_RESULT_KEYS="success task issue_number branch_name tamma_session_id files_changed pr_number commit_sha error_message agent_log_summary tokens_used duration_seconds agent_provider agent_version review security_scan report hygiene failure_kind phases agent_model tests"
 
 # Parser caps (AgentResultArtifactParser). Exceeding them is not an error on the
 # C# side — it silently truncates — but truncating here keeps the artifact small
@@ -327,6 +327,36 @@ fi
 PHASES_JSON="$(phases_json "$(now_ms)" 2>/dev/null)" || PHASES_JSON=null
 case "$PHASES_JSON" in null|'['*']') ;; *) PHASES_JSON=null ;; esac
 
+# ── Measured tests (run-claude-code.sh, red/green runs) ───────────────────
+# One JSON line per phase in $RUNNER_TEMP/tamma-tests.jsonl. Only the known
+# shape gets through: known phase, source and format words, whole counts, at
+# most 100 names of at most 200 characters per list, and a 2000-character
+# output tail (redacted below with every other string). Anything unreadable is
+# null. Like the log, it is not sent when the workspace details are withheld.
+# The agent can write $RUNNER_TEMP, so the measurement is advisory.
+TESTS_FILE="${TAMMA_TESTS_FILE:-${RUNNER_TEMP:+${RUNNER_TEMP}/tamma-tests.jsonl}}"
+tests_json() {
+  [ "$REPORT_WORKSPACE_DETAILS" = true ] && [ -n "$TESTS_FILE" ] && [ -f "$TESTS_FILE" ] && [ ! -L "$TESTS_FILE" ] \
+    || { printf 'null'; return; }
+  # shellcheck disable=SC2016  # a jq program: its $vars must not expand in the shell
+  head -c 1048576 "$TESTS_FILE" | jq -cs '
+    def names: if type == "array" then [.[] | strings | .[0:200]][0:100] else [] end;
+    def count: if type == "number" and . >= 0 and . == floor then . else 0 end;
+    def word($allowed): . as $v | if type == "string" and any($allowed[]; . == $v) then . else null end;
+    [ .[] | select(type == "object" and (.phase | word(["baseline", "red", "green"])) != null)
+      | { phase,
+          source: ((.source | word(["report", "lines", "none"])) // "none"),
+          format: (.format | word(["jest-json", "junit-xml", "trx", "go-json", "libtest-json", "lines"])),
+          exit_code: (if (.exit_code | type) == "number" then (.exit_code | floor) else null end),
+          timed_out: (.timed_out == true),
+          counts: { passed: ((.counts // {}).passed | count), failed: ((.counts // {}).failed | count), skipped: ((.counts // {}).skipped | count) },
+          passed: (.passed | names), failed: (.failed | names), skipped: (.skipped | names),
+          tail: (if (.tail | type) == "string" then .tail[-2000:] else "" end) } ]
+    | .[0:3] | if length == 0 then null else . end'
+}
+TESTS_JSON="$(tests_json 2>/dev/null)" || TESTS_JSON=null
+case "$TESTS_JSON" in null|'['*']') ;; *) TESTS_JSON=null ;; esac
+
 # ── Emit ───────────────────────────────────────────────────────────────────
 if command -v jq >/dev/null 2>&1; then
   # jq owns all escaping: every text value is untrusted (agent output, branch
@@ -355,6 +385,7 @@ if command -v jq >/dev/null 2>&1; then
     --rawfile push_outcome "${INPUT_DIR}/push_outcome" \
     --rawfile failure_kind "${INPUT_DIR}/failure_kind" \
     --argjson phases "$PHASES_JSON" \
+    --argjson tests "$TESTS_JSON" \
     --rawfile agent_model "${INPUT_DIR}/agent_model" \
     '{
       success: $success,
@@ -387,7 +418,8 @@ if command -v jq >/dev/null 2>&1; then
       } end),
       failure_kind: (if $failure_kind == "" then null else $failure_kind end),
       phases: $phases,
-      agent_model: (if $agent_model == "" then null else $agent_model end)
+      agent_model: (if $agent_model == "" then null else $agent_model end),
+      tests: $tests
     }' > "${RESULT_PATH}.raw"
 
   # ── Redaction ────────────────────────────────────────────────────────────
@@ -474,7 +506,8 @@ else
   "hygiene": null,
   "failure_kind": ${failure_kind_json},
   "phases": ${PHASES_JSON},
-  "agent_model": ${agent_model_json}
+  "agent_model": ${agent_model_json},
+  "tests": null
 }
 EOF
 fi

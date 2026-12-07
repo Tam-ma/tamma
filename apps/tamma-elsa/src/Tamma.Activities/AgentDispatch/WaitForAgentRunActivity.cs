@@ -621,7 +621,8 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
 
     private void EmitReceived(
         ActivityExecutionContext context, AgentExecutionResult result, string wakePath, long? workflowRunId, string? conclusion)
-        => EmitWait(context, AgentRunWaitEventTypes.Received, new()
+    {
+        EmitWait(context, AgentRunWaitEventTypes.Received, new()
         {
             ["wakePath"] = wakePath,
             ["success"] = result.Success,
@@ -639,6 +640,26 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
             // A provider limit here may not end the task: AGENT_RUN.PROVIDER_LIMIT.* follows.
             ["failureKind"] = result.FailureKind,
         });
+        // Each phase of the tests the runner measured (after red, after green) is its own row,
+        // tagged like the run's wait events, so a refusal can be replayed from the stream.
+        foreach (var t in result.Tests ?? Array.Empty<AgentTestMeasurement>())
+            EmitWait(context, AgentRunTestEventTypes.Measured, new()
+            {
+                ["workflowRunId"] = workflowRunId,
+                ["phase"] = t.Phase,
+                ["source"] = t.Source,
+                ["format"] = t.Format,
+                ["exitCode"] = t.ExitCode,
+                ["timedOut"] = t.TimedOut,
+                ["passedCount"] = t.PassedCount,
+                ["failedCount"] = t.FailedCount,
+                ["skippedCount"] = t.SkippedCount,
+                ["passed"] = t.Passed,
+                ["failed"] = t.Failed,
+                ["skipped"] = t.Skipped,
+                ["tail"] = t.Tail,
+            });
+    }
 
     /// <summary>Story 40-6 — emit one <see cref="AgentRunWaitEventTypes"/> row for this wait.</summary>
     private void EmitWait(

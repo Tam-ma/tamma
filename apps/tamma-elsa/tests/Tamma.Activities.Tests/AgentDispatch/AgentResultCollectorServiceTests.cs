@@ -156,6 +156,17 @@ public class AgentResultCollectorServiceTests
     }
 
     [Test]
+    public void Tests_TravelOnTheWire_AndReachTheResult()
+    {
+        var parsed = System.Text.Json.JsonSerializer.Deserialize<AgentRunResultsApiResponse>(
+            """{"success":true,"agentSuccess":true,"tests":[{"phase":"red","source":"report","format":"jest-json","exitCode":1,"timedOut":false,"passedCount":0,"failedCount":1,"skippedCount":0,"passed":[],"failed":["a > b"],"skipped":[],"tail":"1 failed"}]}""");
+        var result = AgentResultCollectorService.MapResponse(parsed!, "claude-code");
+        result.Tests.Should().ContainSingle();
+        result.Tests![0].Should().BeEquivalentTo(new AgentTestMeasurement("red", "report", "jest-json", 1, false, 0, 1, 0,
+            Array.Empty<string>(), new[] { "a > b" }, Array.Empty<string>(), "1 failed"));
+    }
+
+    [Test]
     public void FailureKind_TravelsOnTheWireUnderItsCamelCaseName()
     {
         var parsed = System.Text.Json.JsonSerializer.Deserialize<AgentRunResultsApiResponse>(

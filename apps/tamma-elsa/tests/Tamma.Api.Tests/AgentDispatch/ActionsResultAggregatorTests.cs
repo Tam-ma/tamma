@@ -266,6 +266,19 @@ public class ActionsResultAggregatorTests
     }
 
     [Test]
+    public async Task Aggregate_CarriesTheMeasuredTests()
+    {
+        SeedResultArtifact(@"{ ""success"": false, ""task"": ""implement"", ""tamma_session_id"": ""sess_abc"",
+            ""commit_sha"": ""abc"", ""tests"": [{ ""phase"": ""red"", ""source"": ""report"", ""format"": ""trx"", ""exit_code"": 1,
+            ""timed_out"": false, ""counts"": { ""passed"": 3, ""failed"": 1, ""skipped"": 0 }, ""passed"": [], ""failed"": [""A.B""],
+            ""skipped"": [], ""tail"": ""1 failed"" }] }");
+        var result = await Sut().AggregateAsync(Driver(), _tenant, Owner, Name, RunId, Request());
+        result.Tests.Should().ContainSingle().Which.Failed.Should().Equal("A.B");
+        System.Text.Json.JsonSerializer.Serialize(result, new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web))
+            .Should().Contain("\"tests\":[{\"phase\":\"red\",\"source\":\"report\",\"format\":\"trx\",\"exitCode\":1");
+    }
+
+    [Test]
     public async Task Aggregate_RemovesCredentialShapes_FromTheReview_ButKeepsTheReportExact()
     {
         const string fakeToken = "ghp_FAKE0123456789abcdefFAKE";

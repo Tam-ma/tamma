@@ -118,6 +118,35 @@ chmod +x "${WORK}/bin-noawk/awk"
 [ "$("$REAL_JQ" -r '.success' "$RESULT")" = "true" ] || fail "a failing awk must not break the result"
 rm -f "$PHASES"
 
+# tests: run-claude-code.sh's measured phases pass through in a fixed shape;
+# unknown phases and extra keys are dropped, names are capped, and the output
+# tail is redacted with every other string. Unreadable input is null.
+TESTS="${WORK}/tamma-tests.jsonl"
+long_names="$("$REAL_JQ" -cn '[range(0; 150) | "t\(.)"]')"
+{
+  printf '{"phase":"red","source":"report","format":"jest-json","exit_code":1,"timed_out":false,"counts":{"passed":0,"failed":1,"skipped":0},"passed":[],"failed":["a > b"],"skipped":[],"tail":"key=sk-collect-secret-123 done","extra":"dropped"}\n'
+  printf '{"phase":"green","source":"made-up","format":"rm -rf","exit_code":0,"counts":{"passed":-3,"failed":1.5},"passed":%s,"failed":[1,"x"],"tail":7}\n' "$long_names"
+  printf '{"phase":"other","source":"report"}\n'
+} > "$TESTS"
+(cd "${WORK}/run" && env -u GH_TOKEN PATH="${WORK}/bin:${PATH}" TAMMA_DIR="$TAMMA_DIR" TAMMA_TESTS_FILE="$TESTS" \
+  ANTHROPIC_API_KEY=sk-collect-secret-123 TAMMA_AGENT_OUTCOME=success bash "$COLLECT" >/dev/null 2>&1) \
+  || fail "collect-results.sh exited non-zero (tests)"
+"$REAL_JQ" -e '.tests | length == 2 and .[0].phase == "red" and .[0].failed == ["a > b"] and (.[0] | has("extra") | not)
+    and .[0].tail == "key=[redacted] done"' "$RESULT" >/dev/null \
+  || fail "the red phase should pass through, redacted: $("$REAL_JQ" -c '.tests[0]' "$RESULT")"
+"$REAL_JQ" -e '.tests[1] | .source == "none" and .format == null and .counts == {"passed":0,"failed":0,"skipped":0}
+    and (.passed | length) == 100 and .failed == ["x"] and .skipped == [] and .tail == ""' "$RESULT" >/dev/null \
+  || fail "a malformed phase should be normalised: $("$REAL_JQ" -c '.tests[1]' "$RESULT")"
+printf 'not json\n' > "$TESTS"
+(cd "${WORK}/run" && env -u GH_TOKEN PATH="${WORK}/bin:${PATH}" TAMMA_DIR="$TAMMA_DIR" TAMMA_TESTS_FILE="$TESTS" \
+  TAMMA_AGENT_OUTCOME=success bash "$COLLECT" >/dev/null 2>&1) || fail "collect-results.sh exited non-zero (bad tests)"
+[ "$("$REAL_JQ" -r '.tests' "$RESULT")" = "null" ] || fail "unreadable tests must be null"
+[ "$("$REAL_JQ" -r '.success' "$RESULT")" = "true" ] || fail "unreadable tests must not break the result"
+rm -f "$TESTS"
+(cd "${WORK}/run" && env -u GH_TOKEN -u RUNNER_TEMP PATH="${WORK}/bin:${PATH}" TAMMA_DIR="$TAMMA_DIR" \
+  TAMMA_AGENT_OUTCOME=success bash "$COLLECT" >/dev/null 2>&1) || fail "collect-results.sh exited non-zero (no tests)"
+[ "$("$REAL_JQ" -r '.tests' "$RESULT")" = "null" ] || fail "no measured tests must be null"
+
 # agent_model: the model run-claude-code.sh recorded; null when absent or not a
 # model id, so the field can carry no other text.
 (cd "${WORK}/run" && env -u GH_TOKEN PATH="${WORK}/bin:${PATH}" TAMMA_DIR="$TAMMA_DIR" \

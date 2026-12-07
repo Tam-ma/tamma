@@ -1,4 +1,4 @@
-# tamma-runner-version: 1.13.0
+# tamma-runner-version: 1.14.0
 #
 # Tamma coding-agent runner — the CI side of Tamma's dispatch → monitor → collect
 # contract (story 40-1; contract originally specified by story 19-1).
@@ -73,17 +73,17 @@ concurrency:
 env:
   # Bumped whenever this template's contract changes. Tamma reads it back to
   # detect a stale copy in a user repo; the scripts carry the same marker.
-  TAMMA_RUNNER_VERSION: '1.13.0'
+  TAMMA_RUNNER_VERSION: '1.14.0'
   # Installed location of the runner scripts inside the consuming repo.
   TAMMA_SCRIPTS_DIR: .github/tamma/scripts
   # Scratch dir. Never committed (except the repo's own config.json) — the prepare step adds it to .git/info/exclude.
   TAMMA_DIR: .tamma
   # SHA-256 of the runner files from the dispatched commit. If you customize
   # a file, update its hash here in the same commit.
-  TAMMA_SHA256_RUN_CLAUDE_CODE: 'c4d934dad1ca14b1083e7a4fd8d7f1ea7630b9bc636bd026fefeca2f5f7d058e'
-  TAMMA_SHA256_RUN_SECURITY_SCAN: '21297f39121d8ca481a0b6175984e19b6f010e76776557349c64398e7c133039'
-  TAMMA_SHA256_COLLECT_RESULTS: 'd43f7009179430459c7e8d1668173d4b9284a3b85800eb366bc392a091017935'
-  TAMMA_SHA256_CHECK_SECRET_PATHS: '6b73a267b6c1f0de32f5919e8434b1b8a01faf23bbba09b56de4c36929c304d0'
+  TAMMA_SHA256_RUN_CLAUDE_CODE: 'c8d58403c20bfac155d99934731c6c8249fd5c32a8fec164beb081aaa5e20551'
+  TAMMA_SHA256_RUN_SECURITY_SCAN: 'b0b103ceaf2e2e52b5647447add54e620f9a8643312f69dec0bb7ca6d65f0ef6'
+  TAMMA_SHA256_COLLECT_RESULTS: 'f2b90944d4017c8ac290ad6604ad834f70b86fdce54e62347c65ee5885337b8b'
+  TAMMA_SHA256_CHECK_SECRET_PATHS: '029d74517d1bed94c8bece4c96fe5de0e8a9c1620faa863b1ab672f310eb2869'
   TAMMA_SHA256_SECRET_PATHS_SPEC: 'b22026bdcd9314fe343e23f017d43f00bda0e213680475abd05a1b8a916bf8e6'
 
 jobs:
@@ -113,7 +113,7 @@ jobs:
       # agent's commit never carries it. A skipped step writes no mark.
       - name: Start run clock
         run: |
-          rm -f "$RUNNER_TEMP/tamma-phases" || true
+          rm -f "$RUNNER_TEMP/tamma-phases" "$RUNNER_TEMP/tamma-tests.jsonl" || true
           { d="$(date +%s%3N)"; case "$d" in *[!0-9]*) d="$(date +%s)000" ;; esac; printf 'setup %s\n' "$d"; } > "$RUNNER_TEMP/tamma-phases" || true
 
       # ── 1. Check out the branch Tamma already created for this issue. ──
@@ -761,7 +761,7 @@ jobs:
                 error_message: "The Tamma runner on the dispatched ref could not be verified, so nothing ran. See the run log.",
                 agent_log_summary: null, tokens_used: 0, duration_seconds: 0, agent_provider: $provider,
                 agent_version: null, review: null, security_scan: null, report: null, hygiene: null,
-                failure_kind: null, phases: null, agent_model: null
+                failure_kind: null, phases: null, agent_model: null, tests: null
               }' > "$TAMMA_DIR/result.json"
             exit 0
           fi

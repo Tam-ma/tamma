@@ -26,7 +26,8 @@
     "hygiene",
     "failure_kind",
     "phases",
-    "agent_model"
+    "agent_model",
+    "tests"
   ],
   "properties": {
     "success": {
@@ -104,6 +105,37 @@
       "maxLength": 120,
       "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,99}(\\[[0-9A-Za-z]{1,16}\\])?$",
       "description": "The model that did the work (runner 1.12.0+): the one with the most output tokens in the agent CLI's model usage, else the model the review plan asked for. Null when unknown."
+    },
+    "tests": {
+      "type": ["array", "null"],
+      "maxItems": 3,
+      "description": "The project's tests as the runner measured them after red and after green in a coding run (runner 1.14.0+): read from the test runner's own report (source report), or from its output lines as a fallback (lines); none when nothing could be read. Counts are whole; at most 100 names of at most 200 characters per list; tail is the end of the test output, redacted. The agent's code runs inside the tests and it can write the runner temp folder, so this is evidence, not a trusted verdict. Null for other runs, when nothing was measured, or when the workspace details are withheld.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["phase", "source", "format", "exit_code", "timed_out", "counts", "passed", "failed", "skipped", "tail"],
+        "properties": {
+          "phase": { "type": "string", "enum": ["baseline", "red", "green"] },
+          "source": { "type": "string", "enum": ["report", "lines", "none"] },
+          "format": { "type": ["string", "null"], "enum": ["jest-json", "junit-xml", "trx", "go-json", "libtest-json", "lines", null] },
+          "exit_code": { "type": ["integer", "null"] },
+          "timed_out": { "type": "boolean" },
+          "counts": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["passed", "failed", "skipped"],
+            "properties": {
+              "passed": { "type": "integer", "minimum": 0 },
+              "failed": { "type": "integer", "minimum": 0 },
+              "skipped": { "type": "integer", "minimum": 0 }
+            }
+          },
+          "passed": { "type": "array", "maxItems": 100, "items": { "type": "string", "maxLength": 200 } },
+          "failed": { "type": "array", "maxItems": 100, "items": { "type": "string", "maxLength": 200 } },
+          "skipped": { "type": "array", "maxItems": 100, "items": { "type": "string", "maxLength": 200 } },
+          "tail": { "type": "string", "maxLength": 2000 }
+        }
+      }
     },
     "review": {
       "type": ["object", "null"],

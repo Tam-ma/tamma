@@ -262,7 +262,7 @@ scan is unavailable.
 
 **When the base branch's runner is older than 1.2.0** Tamma cannot scan or
 review. It does not treat that as a failed cycle: it comments "Upgrade the Tamma
-runner to 1.13.0 to enable code review and security scan" with the upgrade
+runner to 1.14.0 to enable code review and security scan" with the upgrade
 command on the issue and the pull request, records the outcome, and hands the
 issue to a person.
 
@@ -457,6 +457,49 @@ name holds a line break), the run fails before green.
 Not guarded: tests from earlier tasks (a later task may extend them in its own
 red step) and tests green adds. Fixes, infrastructure actions and reviews run
 once, as before.
+
+## Measured tests (runner 1.14.0+)
+
+In a red/green run the runner runs the project's tests itself after red and
+after green (port of tamma-desktop #553/#574). It reads which tests ran, passed,
+failed and were skipped from the test runner's own machine-readable report. It
+never reads test sources.
+
+| Project | Command | Report |
+|---|---|---|
+| `package.json` with vitest | `npx --no-install vitest run --reporter=json` | `jest-json` |
+| `package.json` with jest | `npx --no-install jest --ci --json` | `jest-json` |
+| `go.mod` | `go test -json ./...` | `go-json` |
+| `Cargo.toml` | `cargo nextest run --message-format libtest-json` when nextest is installed, else `cargo test` | `libtest-json` / `lines` |
+| `pytest.ini`, `conftest.py`, or pytest in `pyproject.toml` / `setup.cfg` / `tox.ini` | `python3 -m pytest --junitxml` | `junit-xml` |
+| `*.sln`, `*.slnx` or `*.csproj` at the root | `dotnet test --logger trx` | `trx` |
+
+A repository can name its own command in `.tamma/config.json`:
+
+```json
+{ "testCommand": "pnpm vitest run --reporter=json --outputFile=\"$TAMMA_TEST_REPORT\"", "testReport": "jest-json" }
+```
+
+The command writes its report to `$TAMMA_TEST_REPORT` (a folder for `trx`).
+`testReport` is one of the formats above; without it, the output lines are read.
+The config is read from the commit the run started from, so the agent cannot
+change which command measures it. Reading the output lines (`cargo test`,
+`go test -v`, `pytest -rA` shapes) is only a fallback, recorded as `source:
+"lines"`. A report that is missing or unreadable falls back to the lines, and
+nothing readable is `source: "none"`.
+
+The tests run without the agent keys: every environment variable whose name
+says it is a secret is removed first. A run is limited to
+`TAMMA_TEST_TIMEOUT_SECONDS` (default 900). Measuring never fails a run.
+
+Each phase becomes one entry of `result.json` `tests`: `phase`, `source`,
+`format`, `exit_code`, `timed_out`, `counts`, at most 100 names of at most 200
+characters per list, and the last 2000 characters of the output. The tail is
+redacted with the rest of the result, and `tests` is null when the workspace
+details are withheld. The engine records each entry as an
+`AGENT_RUN.TESTS.MEASURED` event. The agent's code runs inside the tests and the
+agent can write the runner temp folder, so this is evidence, not a trusted
+verdict.
 
 ## History
 

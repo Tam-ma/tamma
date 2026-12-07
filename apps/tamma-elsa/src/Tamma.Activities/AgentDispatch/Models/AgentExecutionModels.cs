@@ -102,7 +102,9 @@ public sealed record AgentExecutionResult(
     // How long each runner phase took, in order; null when the runner did not report it.
     IReadOnlyList<AgentRunPhase>? Phases = null,
     // The model that did the work (result.json agent_model); null when not reported.
-    string? AgentModel = null)
+    string? AgentModel = null,
+    // The tests the runner measured after red and after green; null when not reported.
+    IReadOnlyList<AgentTestMeasurement>? Tests = null)
 {
     /// <summary>
     /// Factory for a failed result with minimal context (used when dispatch
@@ -217,7 +219,55 @@ public sealed record AgentResultArtifact(
     // How long each runner phase took (result.json phases); null when absent or unreadable.
     IReadOnlyList<AgentRunPhase>? Phases = null,
     // The model that did the work (result.json agent_model, runner 1.12.0+); null when unknown.
-    string? AgentModel = null);
+    string? AgentModel = null,
+    // The tests the runner measured after red and after green (result.json tests, runner 1.14.0+).
+    IReadOnlyList<AgentTestMeasurement>? Tests = null);
+
+/// <summary>
+/// One phase of a coding run's tests as the runner measured them (result.json <c>tests</c>,
+/// runner 1.14.0+, port of tamma-desktop #553/#574). After red and after green the runner runs
+/// the project's tests and reads the results from the test runner's own report
+/// (<see cref="Source"/> <c>report</c>), or from its output lines as a recorded fallback
+/// (<c>lines</c>); <c>none</c> means nothing could be read. The agent's code runs inside the
+/// tests, so this is evidence, not a trusted verdict.
+/// </summary>
+public sealed record AgentTestMeasurement(
+    [property: System.Text.Json.Serialization.JsonPropertyName("phase")] string Phase,
+    [property: System.Text.Json.Serialization.JsonPropertyName("source")] string Source,
+    [property: System.Text.Json.Serialization.JsonPropertyName("format")] string? Format,
+    [property: System.Text.Json.Serialization.JsonPropertyName("exitCode")] int? ExitCode,
+    [property: System.Text.Json.Serialization.JsonPropertyName("timedOut")] bool TimedOut,
+    [property: System.Text.Json.Serialization.JsonPropertyName("passedCount")] int PassedCount,
+    [property: System.Text.Json.Serialization.JsonPropertyName("failedCount")] int FailedCount,
+    [property: System.Text.Json.Serialization.JsonPropertyName("skippedCount")] int SkippedCount,
+    [property: System.Text.Json.Serialization.JsonPropertyName("passed")] IReadOnlyList<string> Passed,
+    [property: System.Text.Json.Serialization.JsonPropertyName("failed")] IReadOnlyList<string> Failed,
+    [property: System.Text.Json.Serialization.JsonPropertyName("skipped")] IReadOnlyList<string> Skipped,
+    [property: System.Text.Json.Serialization.JsonPropertyName("tail")] string Tail)
+{
+    public static readonly IReadOnlyList<string> Phases = new[] { "baseline", "red", "green" };
+    public static readonly IReadOnlyList<string> Sources = new[] { "report", "lines", "none" };
+    public static readonly IReadOnlyList<string> Formats = new[] { "jest-json", "junit-xml", "trx", "go-json", "libtest-json", "lines" };
+
+    /// <summary>Most names kept per list; the counts are not capped.</summary>
+    public const int MaxNames = 100;
+
+    /// <summary>Longest name kept.</summary>
+    public const int MaxNameChars = 200;
+
+    /// <summary>Longest output tail kept (the end of the output).</summary>
+    public const int MaxTailChars = 2000;
+
+    /// <summary>Most phases kept per run.</summary>
+    public const int MaxPhases = 3;
+}
+
+/// <summary>The event a measured test phase is recorded as (one per phase, tagged like the run's wait events).</summary>
+public static class AgentRunTestEventTypes
+{
+    /// <summary>The runner measured the project's tests for one phase of a coding run (<c>data.phase</c>).</summary>
+    public const string Measured = "AGENT_RUN.TESTS.MEASURED";
+}
 
 /// <summary>
 /// One runner phase and how long it took (result.json <c>phases</c>, runner 1.11.0+). The
