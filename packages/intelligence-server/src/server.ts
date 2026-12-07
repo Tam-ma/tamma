@@ -52,12 +52,13 @@ function digest(value: string): Buffer {
 export function registerServiceAuth(app: FastifyInstance, serviceToken: string): void {
   const expected = digest(serviceToken);
   app.addHook('onRequest', async (req, reply) => {
-    if (req.url === '/health') return;
+    if (req.method === 'GET' && req.routeOptions.url === '/health') return;
     const header = req.headers.authorization ?? '';
-    const presented = header.startsWith('Bearer ') ? header.slice('Bearer '.length) : '';
+    const presented = header.startsWith('Bearer ') ? header.slice('Bearer '.length).trim() : '';
     if (presented.length === 0 || !timingSafeEqual(digest(presented), expected)) {
-      await reply.status(401).send({ error: 'unauthorized' });
+      return reply.status(401).send({ error: 'unauthorized' });
     }
+    return undefined;
   });
 }
 

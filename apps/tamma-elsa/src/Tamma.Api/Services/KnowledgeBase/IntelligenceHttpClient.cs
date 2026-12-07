@@ -202,6 +202,16 @@ public sealed class IntelligenceHttpClient : IIntelligenceHttpClient
 
     private async Task<object> ReadBodyAsync(HttpResponseMessage resp, string path, CancellationToken ct)
     {
+        if (resp.StatusCode is System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden)
+        {
+            // The sidecar requires the service token; a 401/403 means the API
+            // and the sidecar disagree on it. Never pass the error body through.
+            _logger.LogError(
+                "Intelligence sidecar rejected the API's service token ({Status}) for {Path}; "
+                + "check IntelligenceServer:ServiceToken matches INTELLIGENCE_SERVICE_TOKEN",
+                (int)resp.StatusCode, path);
+            return DegradedEnvelope();
+        }
         if ((int)resp.StatusCode >= 500)
         {
             _logger.LogWarning(
