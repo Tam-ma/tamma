@@ -7,7 +7,7 @@ namespace Tamma.Core.Documents.Channels;
 /// Story 39-18 (AC1, Design Decision D3) — the CLOSED, drift-tested channel
 /// message set carried over the two SignalR channels. Serialized polymorphically
 /// with a <c>kind</c> discriminator through <see cref="DocumentJson.Options"/>; the
-/// derived set is closed and count-pinned (exactly 8 kinds) by
+/// derived set is closed and count-pinned (exactly 9 kinds) by
 /// <c>ChannelMessageContractTests</c>. Every wire property carries an explicit
 /// <c>[JsonPropertyName]</c> (39-2's D8 discipline).
 ///
@@ -28,6 +28,7 @@ namespace Tamma.Core.Documents.Channels;
 [JsonDerivedType(typeof(GuidanceQuery), "guidance-query")]
 [JsonDerivedType(typeof(GuidanceReply), "guidance-reply")]
 [JsonDerivedType(typeof(AgentConversationMessage), "agent-conversation")]
+[JsonDerivedType(typeof(AgentQuestionAsked), "agent-question")]
 public abstract record ChannelMessage;
 
 /// <summary>
@@ -112,6 +113,21 @@ public sealed record AgentConversationMessage(
     [property: JsonPropertyName("text")] string Text) : ChannelMessage;
 
 /// <summary>
+/// The runner agent's question for a person (port of tamma-desktop #578). The engine's
+/// <c>WaitForAgentRun</c> parked the task on its re-run bookmark (no deadline) and sends this
+/// to the tenant's Orchestrator, which routes it to a person in the main chat by rule. The
+/// person's answer re-runs the step (<c>reply</c> with their words, or <c>stop</c>) through
+/// <c>workflow_control</c> or <c>POST /api/adl/agent-run/rerun</c>; nothing on this message
+/// answers it. <see cref="IssueNumber"/> is 0 when the run has none.
+/// </summary>
+public sealed record AgentQuestionAsked(
+    [property: JsonPropertyName("repository")] string Repository,
+    [property: JsonPropertyName("branchName")] string BranchName,
+    [property: JsonPropertyName("sessionId")] string SessionId,
+    [property: JsonPropertyName("issueNumber")] int IssueNumber,
+    [property: JsonPropertyName("question")] string Question) : ChannelMessage;
+
+/// <summary>
 /// The transport envelope. <see cref="MessageId"/> is a UUID v7 (time-ordered
 /// replay without a sequence column); <see cref="Message"/> is the polymorphic
 /// payload; <see cref="RecipientUserId"/> is <c>null</c> for the tenant's
@@ -141,6 +157,7 @@ public static class ChannelMessageKinds
     public const string GuidanceQuery = "guidance-query";
     public const string GuidanceReply = "guidance-reply";
     public const string AgentConversation = "agent-conversation";
+    public const string AgentQuestion = "agent-question";
 
     /// <summary>The discriminator <c>kind</c> for a concrete <see cref="ChannelMessage"/>.</summary>
     public static string KindOf(ChannelMessage message) => message switch
@@ -153,6 +170,7 @@ public static class ChannelMessageKinds
         Channels.GuidanceQuery => GuidanceQuery,
         Channels.GuidanceReply => GuidanceReply,
         Channels.AgentConversationMessage => AgentConversation,
+        Channels.AgentQuestionAsked => AgentQuestion,
         _ => throw new ArgumentOutOfRangeException(nameof(message), message.GetType().Name, "Unknown channel message kind."),
     };
 
@@ -169,6 +187,7 @@ public static class ChannelMessageKinds
         EscalationDisposition => ChannelAudience.Orchestrator,
         GuidanceQuery => ChannelAudience.Orchestrator,
         GuidanceReply => ChannelAudience.Orchestrator,
+        AgentQuestion => ChannelAudience.Orchestrator,
         TaskAssigned => ChannelAudience.User,
         // agent-conversation is NOT a direct-enqueue kind (D8).
         _ => null,

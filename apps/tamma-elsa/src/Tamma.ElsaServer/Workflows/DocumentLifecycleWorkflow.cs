@@ -109,6 +109,9 @@ public class DocumentLifecycleWorkflow : WorkflowBase
         var repairResult = builder.WithVariable<IDictionary<string, object>?>().Persisted();
         var reviseResult = builder.WithVariable<IDictionary<string, object>?>().Persisted();
         var reviewResult = builder.WithVariable<IDictionary<string, object>?>().Persisted();
+        // The provider that wrote the draft under review (Desktop #503): set by each produce, repair
+        // and revise call that returns a draft; "" for a draft loaded on re-entry (author unknown).
+        var draftProvider = builder.WithVariable<string>("DraftProvider", "").Persisted();
 
         // ── Routing flags ──────────────────────────────────────────────
         var producedOk = builder.WithVariable<bool>("ProducedOk", false).Persisted();
@@ -318,6 +321,7 @@ public class DocumentLifecycleWorkflow : WorkflowBase
                 var state = DocumentLifecycleHelper.Deserialize(stateJson.Get(ctx));
                 var (newState, ok, _) = IngestDraft(
                     produceResult.Get(ctx), state, DocumentLifecycleHelper.DraftOrigin.Produce);
+                if (ok) draftProvider.Set(ctx, DocumentLifecycleHelper.ReadProviderUsed(produceResult.Get(ctx)));
                 producedOk.Set(ctx, ok);
                 lastDispatchOk.Set(ctx, ok);
                 UpdateCurrent(ctx, newState, currentDocId, currentDocJson, currentRound);
@@ -440,6 +444,7 @@ public class DocumentLifecycleWorkflow : WorkflowBase
                 // never resets it (.dev/bugs/repair-after-revise-breaks-supersession-chain.md).
                 var (newState, ok, _) = IngestDraft(
                     repairResult.Get(ctx), state, DocumentLifecycleHelper.DraftOrigin.Repair);
+                if (ok) draftProvider.Set(ctx, DocumentLifecycleHelper.ReadProviderUsed(repairResult.Get(ctx)));
                 lastDispatchOk.Set(ctx, ok);
                 UpdateCurrent(ctx, newState, currentDocId, currentDocJson, currentRound);
                 return DocumentLifecycleHelper.Serialize(newState);
@@ -483,10 +488,15 @@ public class DocumentLifecycleWorkflow : WorkflowBase
             Input = new(ctx => new Dictionary<string, object>
             {
                 ["documentJson"] = currentDocJson.Get(ctx) ?? "",
+                // The work item the document answers, so the reviewers judge the document
+                // against it (prompt audit 2026-12). Read from the producer's variables.
+                ["workItemJson"] = DocumentLifecycleHelper.ReadWorkItem(producerVariablesJson.Get(ctx)),
                 ["documentType"] = documentType.Get(ctx) ?? "",
                 ["issueId"] = issueId.Get(ctx) ?? "",
                 ["correlationId"] = correlationId.Get(ctx) ?? "",
                 ["tenantId"] = tenantId.Get(ctx) ?? "",
+                // The reviewer avoids the provider that wrote this draft (Desktop #503).
+                ["avoidProvider"] = draftProvider.Get(ctx) ?? "",
                 ["acceptanceRulesJson"] = AcceptanceRulesJson.Serialize(
                     DocumentLifecycleHelper.Deserialize(stateJson.Get(ctx)).Rules.Rules),
             }),
@@ -588,6 +598,7 @@ public class DocumentLifecycleWorkflow : WorkflowBase
                 var state = DocumentLifecycleHelper.Deserialize(stateJson.Get(ctx));
                 var (newState, ok, _) = IngestDraft(
                     reviseResult.Get(ctx), state, DocumentLifecycleHelper.DraftOrigin.Revise);
+                if (ok) draftProvider.Set(ctx, DocumentLifecycleHelper.ReadProviderUsed(reviseResult.Get(ctx)));
                 lastDispatchOk.Set(ctx, ok);
                 UpdateCurrent(ctx, newState, currentDocId, currentDocJson, currentRound);
                 return DocumentLifecycleHelper.Serialize(newState);
@@ -818,7 +829,11 @@ public class DocumentLifecycleWorkflow : WorkflowBase
         // never returned a parseable payload → validation exhausted). Nothing to
         // persist there; gate the escalate persist on a present envelope so the
         // fail-loud "non-empty EnvelopeJson" guard is not tripped on empty state.
-        var escalateHasDocumentGate = new FlowDecision(ctx => !string.IsNullOrWhiteSpace(currentDocJson.Get(ctx)))
+        // A draft that never passed validation is not persisted either: the store validates
+        // every write and refuses it, which would fault the workflow instead of escalating
+        // (review of #677 — an oversized plan the repair loop could not shrink).
+        var escalateHasDocumentGate = new FlowDecision(ctx => !string.IsNullOrWhiteSpace(currentDocJson.Get(ctx))
+            && escalateOutcome.Get(ctx) != DocumentLifecycleOutcome.ValidationExhausted.ToWire())
         { Id = "EscalateHasDocumentGate", Name = "Escalated Document To Persist?" };
         escalateHasDocumentGate.SetDisplayText("Escalated Document To Persist?");
 

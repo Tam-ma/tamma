@@ -122,12 +122,18 @@ public class CiRetryCounterResetTests
     [Test]
     public void Debugging_LoopsBackToTestingPipeline()
     {
-        var debugToTesting = _flowchart.Connections.Any(c =>
+        // Only a resolved debugging session loops back; an escalated one stops the retry.
+        var debugToGate = _flowchart.Connections.Any(c =>
             c.Source.Activity.Id == "DispatchCiDebugging" &&
+            c.Target.Activity.Id == "CiDebuggerResolved");
+        var resolvedToTesting = _flowchart.Connections.Any(c =>
+            c.Source.Activity.Id == "CiDebuggerResolved" &&
+            c.Source.Port == "True" &&
             c.Target.Activity.Id == "DispatchTestingPipeline");
 
-        debugToTesting.Should().BeTrue(
-            "DispatchCiDebugging should loop back to DispatchTestingPipeline");
+        debugToGate.Should().BeTrue("DispatchCiDebugging should go to CiDebuggerResolved");
+        resolvedToTesting.Should().BeTrue(
+            "a resolved debugging session should loop back to DispatchTestingPipeline");
     }
 
     [Test]

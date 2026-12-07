@@ -1,0 +1,129 @@
+using System.Security.Claims;
+using System.Text.Json;
+using Microsoft.AspNetCore.Mvc;
+using Tamma.Api.Auth;
+using Tamma.Api.Services;
+using Tamma.Api.Services.Access;
+using Tamma.Data;
+
+namespace Tamma.Api.Endpoints;
+
+/// <summary>
+/// Workflows a tenant may start through
+/// <c>POST /api/workflows/definitions/{definitionId}/start</c>. Closed list:
+/// anything not named here (control-plane workflows such as
+/// <c>create-tenant</c>, <c>delete-tenant</c>, <c>clean-up-failed-tenant</c>,
+/// <c>rotate-secret</c>, <c>hourly-analytics-rollup</c>, internal child
+/// workflows, and unknown ids) is refused with 403. Platform admins start
+/// those through the platform-only Elsa proxy. Every workflow here takes its
+/// repository from the <c>repository</c> input, which the route authorizes.
+/// </summary>
+public static class TenantStartableWorkflows
+{
+    public static readonly IReadOnlySet<string> Allowed = new HashSet<string>(StringComparer.Ordinal)
+    {
+        "adl-orchestrator",
+        "single-issue-cycle",
+        "issue-triage",
+        "triage-item-cycle",
+        "issue-decomposition",
+        "plan-generation",
+        "research",
+        "design-proposal",
+        "adr-authoring",
+        "mentorship",
+        "backlog-prioritization",
+    };
+}
+
+public sealed record TenantWorkflowStartRequest(Dictionary<string, JsonElement>? Input);
+
+public sealed record TenantWorkflowStartResponse(string InstanceId);
+
+/// <summary>
+/// Tenant-scoped workflow start. Replaces tenant use of the raw Elsa proxy
+/// (elsa.tamma.dev), which forwards with the engine's admin API key and so
+/// cannot scope a start to the caller's tenant.
+/// <list type="bullet">
+///   <item>The tenant comes from the verified membership that
+///     <c>TenantContextMiddleware</c> binds; none bound ⇒ 403.</item>
+///   <item>Only <see cref="TenantStartableWorkflows.Allowed"/> may be started;
+///     anything else ⇒ 403.</item>
+///   <item>A <c>tenantId</c> in the input (any casing) that is not the
+///     caller's tenant ⇒ 403. The input always carries the caller's
+///     tenant as <c>tenantId</c>.</item>
+///   <item>A <c>repository</c> (<c>owner/name</c>) is required and must pass
+///     <see cref="IWorkflowInitiationAuthorizer"/> for the caller (the same
+///     check chat-started workflows use) ⇒ otherwise 403.
+///     <c>repositoryUrl</c> is refused so a second repository can't ride
+///     along.</item>
+/// </list>
+/// </summary>
+public static class TenantWorkflowStartEndpoints
+{
+    private const string TenantIdKey = "tenantId";
+    private const string RepositoryKey = "repository";
+    private const string RepositoryUrlKey = "repositoryUrl";
+
+    public static async Task<IResult> Start(
+        string definitionId,
+        [FromBody] TenantWorkflowStartRequest? body,
+        ITenantContext tenantContext,
+        ClaimsPrincipal user,
+        IWorkflowInitiationAuthorizer authorizer,
+        IElsaWorkflowService elsa,
+        CancellationToken ct)
+    {
+        if (tenantContext.TenantId is not Guid tenantId || tenantId == Guid.Empty)
+            return Forbidden("tenant_required");
+        if (user.GetUserId() is not Guid userId || userId == Guid.Empty)
+            return Forbidden("user_required");
+
+        if (string.IsNullOrEmpty(definitionId) || !TenantStartableWorkflows.Allowed.Contains(definitionId))
+            return Forbidden("workflow_not_startable");
+
+        var input = new Dictionary<string, object>(StringComparer.Ordinal);
+        string? repository = null;
+        foreach (var (key, value) in body?.Input ?? [])
+        {
+            if (string.Equals(key, TenantIdKey, StringComparison.OrdinalIgnoreCase))
+            {
+                if (!IsTenant(value, tenantId))
+                    return Forbidden("tenant_mismatch");
+                continue;
+            }
+            if (string.Equals(key, RepositoryUrlKey, StringComparison.OrdinalIgnoreCase))
+                return Forbidden("repository_url_not_allowed");
+            if (string.Equals(key, RepositoryKey, StringComparison.OrdinalIgnoreCase))
+            {
+                var repo = value.ValueKind == JsonValueKind.String ? value.GetString()?.Trim() : null;
+                if (string.IsNullOrEmpty(repo) || (repository is not null && repository != repo))
+                    return Forbidden("repository_invalid");
+                repository = repo;
+                continue;
+            }
+            input[key] = value;
+        }
+        if (repository is null)
+            return Forbidden("repository_required");
+
+        var decision = await authorizer.AuthorizeAsync(userId, tenantId, repository, definitionId, ct)
+            .ConfigureAwait(false);
+        if (!decision.Allowed)
+            return Forbidden("repository_not_authorized");
+
+        input[TenantIdKey] = tenantId.ToString("D");
+        input[RepositoryKey] = repository;
+
+        var instanceId = await elsa.StartWorkflowAsync(definitionId, input).ConfigureAwait(false);
+        return Results.Accepted(value: new TenantWorkflowStartResponse(instanceId));
+    }
+
+    private static bool IsTenant(JsonElement value, Guid tenantId) =>
+        value.ValueKind == JsonValueKind.String
+        && Guid.TryParse(value.GetString(), out var parsed)
+        && parsed == tenantId;
+
+    private static IResult Forbidden(string error) =>
+        Results.Json(new { error }, statusCode: StatusCodes.Status403Forbidden);
+}

@@ -181,6 +181,20 @@ public class EngineCallbackContractTests
     }
 
     [Test]
+    public async Task CreateLinkedIssue_PassesTheActorTenantAndTrackerLinks()
+    {
+        _service.Setup(s => s.CreateChildIssueAsync(
+                _tenant.TenantId, "acme", "widgets", "Child", null, null, 12,
+                It.Is<int[]>(ids => ids.SequenceEqual(new[] { 9 })), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(GitHubCallbackResult<CreatedIssueResult>.Ok(new CreatedIssueResult(13, "https://p/13", "Child")));
+        var (status, body, _) = await Exec(await EngineEndpoints.CreateIssue(
+            new Tamma.Api.Dtos.Engine.CreateIssueRequest("acme/widgets", "Child", null, null, null, 12, [9]),
+            _service.Object, _tenant));
+        status.Should().Be(201);
+        body.GetProperty("number").GetInt32().Should().Be(13);
+    }
+
+    [Test]
     public async Task CreateIssue_LocationIsThePlatformsRealUrl_NotAFabricatedGitHubOne()
     {
         _service

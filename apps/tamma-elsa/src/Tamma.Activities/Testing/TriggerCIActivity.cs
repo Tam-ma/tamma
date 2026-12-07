@@ -189,7 +189,7 @@ public class TriggerCIActivity : CodeActivity<CITriggerResult>
     /// browser URL like <c>https://github.com/owner/repo.git</c>) to the
     /// <c>owner/repo</c> shape the mediation endpoints take as two path segments.
     /// </summary>
-    internal static string NormalizeRepository(string repository)
+    public static string NormalizeRepository(string repository)
     {
         if (string.IsNullOrWhiteSpace(repository)) return string.Empty;
         var value = repository.Trim().TrimEnd('/');

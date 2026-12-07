@@ -30,10 +30,12 @@ public sealed record CreateReleaseRequest(
 /// <param name="HtmlUrl">Browser URL of the release page.</param>
 /// <param name="Draft">True when the release is an unpublished draft.</param>
 /// <param name="Prerelease">True when marked as a pre-release.</param>
+/// <param name="PublishedAt">When the release was published (null when unknown).</param>
 public sealed record Release(
     string Id,
     string TagName,
     string Name,
     string HtmlUrl,
     bool Draft,
-    bool Prerelease);
+    bool Prerelease,
+    DateTimeOffset? PublishedAt = null);

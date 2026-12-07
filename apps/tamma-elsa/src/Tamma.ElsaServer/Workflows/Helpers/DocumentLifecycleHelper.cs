@@ -86,6 +86,12 @@ public static class DocumentLifecycleHelper
     // Serialization
     // ====================================================================
 
+    /// <summary>The provider that wrote a draft, from the producing llm-call's result (<c>providerUsed</c>); "" when unknown.</summary>
+    public static string ReadProviderUsed(IDictionary<string, object>? callResult)
+        => callResult is not null && callResult.TryGetValue("providerUsed", out var v) && v is not null
+            ? (v is System.Text.Json.JsonElement { ValueKind: System.Text.Json.JsonValueKind.String } e ? e.GetString() ?? "" : v.ToString() ?? "")
+            : "";
+
     /// <summary>Serialize the state to the ONE workflow variable JSON.</summary>
     public static string Serialize(LifecycleState state) =>
         JsonSerializer.Serialize(state, DocumentJson.Options);
@@ -637,6 +643,30 @@ public static class DocumentLifecycleHelper
         JsonElement je => je.ValueKind == JsonValueKind.String ? je.GetString() : je.GetRawText(),
         _ => raw.ToString(),
     };
+
+    /// <summary>
+    /// The work item a document answers, read from its producer's variables: the
+    /// <c>workItemJson</c> variable, else <c>itemJson</c> (the triage decision). Empty when
+    /// the producer sent neither (the review templates then judge the document on its own
+    /// text). Pure.
+    /// </summary>
+    public static string ReadWorkItem(string? producerVariablesJson)
+    {
+        if (string.IsNullOrWhiteSpace(producerVariablesJson)) return "";
+        try
+        {
+            using var doc = JsonDocument.Parse(producerVariablesJson);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object) return "";
+            foreach (var key in new[] { "workItemJson", "itemJson" })
+            {
+                if (!doc.RootElement.TryGetProperty(key, out var v)) continue;
+                var text = v.ValueKind == JsonValueKind.String ? v.GetString() : v.GetRawText();
+                if (!string.IsNullOrWhiteSpace(text)) return text!;
+            }
+        }
+        catch (JsonException) { /* no work item */ }
+        return "";
+    }
 
     /// <summary>Re-entry skips the produce+validate stage for any non-Produce position.</summary>
     public static bool ShouldSkipProduce(LifecycleResumePosition? position)

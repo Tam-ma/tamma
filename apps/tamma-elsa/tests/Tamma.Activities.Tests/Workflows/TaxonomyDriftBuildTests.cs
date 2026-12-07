@@ -133,7 +133,8 @@ public class TaxonomyDriftBuildTests
         "ClarifyingQuestionsWorkflow",  // Story 3.5: dispatches clarify-requirements (generate questions) + incorporate-answers
         "ContextGatheringWorkflow",
         "DebugDiagnosisWorkflow",        // Story 39-15: the (senior_developer, debug-rootcause) pair is dispatched via its document-lifecycle binding, discovered by the lifecycle-binding walk (D4)
-        "DebuggingWorkflow",             // still dispatches (developer, debug) via applyFix; AIDiagnosis migrated to the debug-diagnosis binding
+        // DebuggingWorkflow left this set: its regression test and fix are runner runs
+        // (WaitForAgentRunActivity) that commit to the branch, not llm-call dispatches.
         "DeploymentPipelineWorkflow",
         "IssueDecompositionWorkflow",   // Story 39-12: the pair is now dispatched via its document-lifecycle binding (producerRole/producerAction inputs), discovered by the lifecycle-binding walk (D5)
         // MentorshipWorkflow left this set: its plan now goes through plan-generation (the
@@ -142,9 +143,10 @@ public class TaxonomyDriftBuildTests
         // PlanReviewWorkflow removed (Story 39-14): it became a zero-dispatch read-through shim over the store — it emits NO (role, action) dispatch pair, so it is no longer a contributor.
         "PullRequestWorkflow",
         "ResearchWorkflow",             // Story 3.4: dispatches the dedicated (product_owner, research) synthesis pair
-        "ReviewFixWorkflow",
+        "PrReviewFeedbackWorkflow",     // dispatches (senior_developer, triage-pr) to sort review threads
         "TaskCreationWorkflow",
-        "TaskReviewWorkflow",
+        // TaskReviewWorkflow removed (prompt audit 2026-12): its 4 reviews go through
+        // review-single-reviewer (role-selected action), so it emits no llm-call pair.
         "TestCaseCreationWorkflow",
         "TriageContextGatheringWorkflow", // Story 39-15: the (developer, triage-context-scan) pair is now dispatched via its document-lifecycle Findings binding, discovered by the lifecycle-binding walk (D5)
         // TriagePanelReviewWorkflow removed (Story 39-15): DELETED — the 4-role panel is now the lifecycle REVIEW stage over a triage-decision draft (39-7 config), so it emits NO (role, action) dispatch pair.
@@ -213,6 +215,12 @@ public class TaxonomyDriftBuildTests
             // ReviewerSelectionHelper.Resolve. The panel + router workflows dispatch only
             // the review-single-reviewer / review-panel sub-workflows (not llm-call), so
             // they contribute ZERO llm-call dispatch pairs and appear nowhere here.
+            // ci-health — the broken-main diagnosis is a role-only passthrough (devops role,
+            // ci-health's own prompt and output shape, no action). The store's
+            // devops/diagnose-incident cell is the triage panel's lens, so it is not reused.
+            [("CiHealthWorkflow", "DiagnoseIncident")] =
+                "role-only passthrough (devops, no action): ci-health builds its own prompt and parses " +
+                "{cause, culpritSha, summary} with CiHealthPlan.ParseDiagnosis; there is no store cell to bind.",
             [("SingleReviewerWorkflow", "DispatchReviewerCall")] =
                 "input-driven (ReviewerRole/ReviewerAction workflow variables default to \"\"); the pair is " +
                 "resolved + validated fail-loud at Init via ReviewerSelectionHelper.Resolve (39-7 D3/D9).",
@@ -615,7 +623,31 @@ public class TaxonomyDriftBuildTests
     /// members handles every container (Flowchart, Sequence, If, FlowDecision,
     /// labelled wrappers, …) without enumerating each type by hand.
     /// </summary>
-    private static IEnumerable<DispatchWorkflow> CollectDispatchWorkflows(IActivity root)
+    /// <summary>
+    /// Every runner run (<see cref="Tamma.Activities.AgentDispatch.WaitForAgentRunActivity"/>) whose
+    /// role and action are literals: the run performs that (role, action) in the customer's runner.
+    /// </summary>
+    internal static IReadOnlyList<DispatchPair> ScanRunnerRunActions()
+    {
+        var pairs = new List<DispatchPair>();
+        foreach (var workflow in DiscoverWorkflows())
+        {
+            var root = WorkflowTestHelper.BuildWorkflow(workflow).Object.Root;
+            if (root == null) continue;
+            foreach (var run in Collect<Tamma.Activities.AgentDispatch.WaitForAgentRunActivity>(root))
+            {
+                var role = run.Role?.Expression?.Value as string;
+                var action = run.Action?.Expression?.Value as string;
+                if (!string.IsNullOrEmpty(role) && !string.IsNullOrEmpty(action))
+                    pairs.Add(new DispatchPair(workflow.GetType().Name, run.Id ?? "<no-id>", role!, action!));
+            }
+        }
+        return pairs;
+    }
+
+    private static IEnumerable<DispatchWorkflow> CollectDispatchWorkflows(IActivity root) => Collect<DispatchWorkflow>(root);
+
+    private static IEnumerable<T> Collect<T>(IActivity root) where T : class, IActivity
     {
         var seen = new HashSet<object>(ReferenceEqualityComparer.Instance);
         var stack = new Stack<IActivity>();
@@ -627,8 +659,8 @@ public class TaxonomyDriftBuildTests
             if (activity == null || !seen.Add(activity))
                 continue;
 
-            if (activity is DispatchWorkflow dispatch)
-                yield return dispatch;
+            if (activity is T match)
+                yield return match;
 
             foreach (var child in ChildActivities(activity))
                 stack.Push(child);

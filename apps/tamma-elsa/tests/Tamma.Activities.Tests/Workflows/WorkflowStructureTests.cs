@@ -475,8 +475,13 @@ public class WorkflowStructureTests
         // 145 → 175: the real review (prompt resolution, verdict and fix-round gates,
         // review-fix, needs-human report) plus close-then-post-resolved and the explicit
         // WaitAny joins on the shared sinks, taking it to 146.
-        flowchart.Activities.Count.Should().BeLessThan(175,
-            "SingleIssueCycleWorkflow should not exceed 175 activities");
+        // 175 → 200: the requirements stage (ambiguity scoring, clarifying questions, the
+        // hand-off and the automation verdict, #591) and the two pull-request gates with
+        // the judged-commit check (#592) landed together, taking it to 179.
+        // 200 → 210: final acceptance (#607) and the merge-time branch sync recheck (#610)
+        // landed together, taking it to 203.
+        flowchart.Activities.Count.Should().BeLessThan(210,
+            "SingleIssueCycleWorkflow should not exceed 210 activities");
     }
 
     [Test]

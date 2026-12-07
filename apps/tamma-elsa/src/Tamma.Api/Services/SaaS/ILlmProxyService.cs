@@ -19,12 +19,15 @@ public sealed record ChatRequest(
 /// <summary>Result of a successful (or failed) LLM chat call.</summary>
 /// <param name="Success">True when the upstream returned a parseable response.</param>
 /// <param name="Text">Concatenated assistant text, or null on error.</param>
-/// <param name="Model">Model id echoed back by the provider.</param>
+/// <param name="Model">The model the provider said ran, or null when it did not say. Never
+/// filled from the resolved model.</param>
 /// <param name="PromptTokens">Input token count (diagnostic fidelity).</param>
 /// <param name="CompletionTokens">Output token count.</param>
 /// <param name="TotalTokens">Sum of the above.</param>
 /// <param name="CostUsd">Estimated USD cost from the pricing table.</param>
 /// <param name="ErrorReason">Short machine-readable reason when <see cref="Success"/> is false.</param>
+/// <param name="QuotaDenial">The quota decision when the tenant is over its token quota.</param>
+/// <param name="ModelResolved">The model Tamma asked the provider for.</param>
 public sealed record ChatResponse(
     bool Success,
     string? Text,
@@ -34,7 +37,8 @@ public sealed record ChatResponse(
     int TotalTokens,
     decimal CostUsd,
     string? ErrorReason,
-    Tamma.Api.Services.Billing.QuotaDecision? QuotaDenial = null);
+    Tamma.Api.Services.Billing.QuotaDecision? QuotaDenial = null,
+    string? ModelResolved = null);
 
 /// <summary>
 /// Proxies chat requests to the configured LLM provider and records per-call

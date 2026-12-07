@@ -61,27 +61,39 @@ public interface IElsaWorkflowService
     /// </summary>
     Task<ApprovalGateLocation> LocateDeploymentApprovalGateAsync(
         int issueNumber, string? tenantId, string? repository, string? mergeSha,
-        string? stage = null);
+        string? stage = null, string? releaseTag = null);
 
     /// <summary>
     /// Completeness audit P0 item 3 / Story 43-19 — resume the <c>deployment-pipeline</c>
     /// stage-scoped approval human gate suspended on
     /// <c>adl-deploy-{stage}-approval-{tenant}-{repo}-{issue}-{mergeSha}</c>
-    /// (<c>stage</c> ∈ {qa, uat, production}; defaults to <c>production</c>),
+    /// (<c>stage</c> ∈ {dev, staging, production}; defaults to <c>production</c>),
     /// injecting the <c>{decision, feedback, approver}</c> payload as workflow
     /// input. Forwards to the engine's in-process resume endpoint. Returns the
     /// resolved workflow instance id on success.
     ///
     /// <para>Tenant + stage scoping — <paramref name="tenantId"/> /
     /// <paramref name="repository"/> / <paramref name="mergeSha"/> /
-    /// <paramref name="stage"/> scope the bookmark lookup, so a QA approval can never
-    /// resume UAT or production and a cross-tenant attempt resolves no bookmark
+    /// <paramref name="stage"/> scope the bookmark lookup, so a dev approval can never
+    /// resume staging or production and a cross-tenant attempt resolves no bookmark
     /// (GateNotFound).</para>
+    ///
+    /// <para>A release deployment has no issue: pass <paramref name="releaseTag"/> and the
+    /// engine looks up <c>adl-deploy-{stage}-approval-{tenant}-{repo}-release-{tag}</c>
+    /// instead (issue number and SHA are then ignored).</para>
     /// </summary>
     Task<MergeApprovalResumeResult> ResumeDeploymentApprovalAsync(
         int issueNumber, string? tenantId, string? repository, string? mergeSha,
         string decision, string? feedback, string? approver,
-        string? stage = null);
+        string? stage = null, string? releaseTag = null);
+
+    /// <summary>
+    /// db flow — resume a database step waiting for a person. The engine looks up the
+    /// tenant + repository + issue bookmark (<c>db-approval-…</c>), so a caller only reaches a
+    /// wait in its own tenant. A 404 (nothing waiting) is <see cref="MergeApprovalResumeResult.GateNotFound"/>.
+    /// </summary>
+    Task<MergeApprovalResumeResult> ResumeDbApprovalAsync(
+        int issueNumber, string? tenantId, string repository, string approvalId, string decision, string? feedback, string? approver);
 
     /// <summary>
     /// Follow-up #15 — resume the <c>blocker-diagnosis</c> progressive resolution ladder
@@ -124,6 +136,20 @@ public interface IElsaWorkflowService
     /// </summary>
     Task<MergeApprovalResumeResult> ResumeClarifyingQuestionsAsync(
         Guid sessionId, string? tenantId, string answers, string? resolver);
+
+    /// <summary>
+    /// Re-run an agent run held after a <c>model_unavailable</c> stop. Forwards to the
+    /// engine's <c>/elsa/api/agent-runs/rerun</c>, which recomputes the
+    /// <c>agent-rerun-{tenant}-{repo}-{branch}-{session}</c> bookmark (the caller's own tenant
+    /// folded in, so another tenant's held run is not found) and dispatches the task again.
+    /// A 404 (nothing held) is <see cref="MergeApprovalResumeResult.GateNotFound"/>.
+    /// <paramref name="requestedBy"/> is the server-derived caller, recorded on the event. The
+    /// same hold answers a missing-program question: <paramref name="answer"/> is skip,
+    /// alternative or stop (null for a plain re-run), <paramref name="note"/> the person's words.
+    /// </summary>
+    Task<MergeApprovalResumeResult> RerunAgentRunAsync(
+        string? tenantId, string repository, string branchName, string sessionId, string? requestedBy,
+        string? answer, string? note);
 
     /// <summary>
     /// Story 3.7 — resume the design-proposal workflow's human review gate. Forwards to the

@@ -70,6 +70,49 @@ jobs:
           shellcheck apps/tamma-elsa/runner/github-actions/install-runner.sh
           shellcheck apps/tamma-elsa/runner/github-actions/scripts/*.sh
           shellcheck .github/scripts/dotnet-test-run.sh
+          shellcheck apps/tamma-elsa/runner/github-actions/tests/*.sh
+
+      - name: Test the runner secret-file check
+        # Temp git repos; TAMMA_CHECK_PIN=1 also compares the vendored
+        # secret-paths.v1.json with the pinned tamma-desktop commit.
+        env:
+          TAMMA_CHECK_PIN: '1'
+        run: bash apps/tamma-elsa/runner/github-actions/tests/check-secret-paths.test.sh
+
+      - name: Test the runner conflict resolution checks
+        run: bash apps/tamma-elsa/runner/github-actions/tests/resolve-conflicts.test.sh
+
+      - name: Test the runner result collector
+        run: bash apps/tamma-elsa/runner/github-actions/tests/collect-results.test.sh
+
+      - name: Test the runner partial push after a provider limit
+        run: bash apps/tamma-elsa/runner/github-actions/tests/partial-push.test.sh
+
+      - name: Test the runner red, then green
+        run: bash apps/tamma-elsa/runner/github-actions/tests/red-tests.test.sh
+
+      - name: Test the runner measured tests
+        run: bash apps/tamma-elsa/runner/github-actions/tests/test-reports.test.sh
+
+      - name: Test the runner red and green checks
+        run: bash apps/tamma-elsa/runner/github-actions/tests/red-check.test.sh
+
+      - name: Test the runner exact-string check
+        run: bash apps/tamma-elsa/runner/github-actions/tests/exact-check.test.sh
+
+      - name: Test the runner missing-program stop
+        run: bash apps/tamma-elsa/runner/github-actions/tests/missing-tool.test.sh
+
+      - name: Test the runner agent's question to a person
+        run: bash apps/tamma-elsa/runner/github-actions/tests/agent-question.test.sh
+
+      - name: Test the runner channel to Tamma
+        # A fake server (OIDC, session, WebSocket) in Node 22; no network.
+        run: bash apps/tamma-elsa/runner/github-actions/tests/channel.test.sh
+
+      - name: Test the agent's tool approvals over the channel
+        # The PreToolUse hook against a fake Tamma, and run-claude-code.sh's permission mode.
+        run: bash apps/tamma-elsa/runner/github-actions/tests/approvals.test.sh
 
       - name: Lint GitHub Actions workflows
         # actionlint also shellchecks the `run:` blocks embedded in the workflow
@@ -260,7 +303,8 @@ jobs:
   #
   # Now: Tamma.Api.Tests is split by test CLASS into API_SHARDS balanced shards
   # (.github/scripts/dotnet-test-shard.py, weights in dotnet-test-weights.json),
-  # and every other project runs in one more slice. Target: each slice's tests
+  # and every other project runs in one more slice (two Tamma.Activities.Tests
+  # suites have their own: workflow-exec and cycle-reentry). Target: each slice's tests
   # take under ~2 min, so a whole job (~2.5 min of setup + tests) stays under 5. When a slice grows
   # past that, raise API_SHARDS (and the matrix list) or regenerate the weights.
   # Coverage collection (COVERAGE=1) adds ~25-40% to test time on these 2-core
@@ -268,14 +312,15 @@ jobs:
   dotnet-tests-slice:
     name: .NET Tests (${{ matrix.slice }})
     runs-on: ubuntu-latest
-    # Hang guard, not the target: a healthy slice finishes in ~5 min.
-    timeout-minutes: 12
+    # Hang guard, not the target: a healthy slice finishes in ~5 min. cycle-reentry is
+    # one fixture that cannot be split (~6 min of tests, ~8 with coverage), so it gets more.
+    timeout-minutes: ${{ matrix.slice == 'cycle-reentry' && 20 || 12 }}
     permissions:
       contents: read
     strategy:
       fail-fast: false
       matrix:
-        slice: [other, workflow-exec, api-1, api-2, api-3, api-4, api-5, api-6, api-7, api-8, api-9, api-10, api-11, api-12, api-13, api-14, api-15, api-16]
+        slice: [other, workflow-exec, cycle-reentry, api-1, api-2, api-3, api-4, api-5, api-6, api-7, api-8, api-9, api-10, api-11, api-12, api-13, api-14, api-15, api-16]
     env:
       API_SHARDS: 16  # keep in sync with the matrix list above
     defaults:
@@ -307,13 +352,21 @@ jobs:
           sudo apt-get -o Acquire::Retries=5 install -y -qq postgresql-client-17
           pg_dump --version
 
+      # RealShellReaderTests run the API's reader client against the reader pinned in
+      # shell-reader.lock, fetched and checked by the same script as the image build.
+      - name: Fetch the pinned shell reader
+        if: startsWith(matrix.slice, 'api-')
+        run: |
+          sh scripts/fetch-shell-reader.sh shell-reader.lock "$RUNNER_TEMP/shell-reader" linux-x64
+          echo "TAMMA_SHELL_READER_PATH=$RUNNER_TEMP/shell-reader/tamma-shell-reader" >> "$GITHUB_ENV"
+
       # API slices build only what Tamma.Api.Tests needs; the "other" slice
       # builds the whole solution (it runs every other test project).
       - name: Restore
         run: |
           if [ "${{ matrix.slice }}" = "other" ]; then
             dotnet restore Tamma.sln
-          elif [ "${{ matrix.slice }}" = "workflow-exec" ]; then
+          elif [ "${{ matrix.slice }}" = "workflow-exec" ] || [ "${{ matrix.slice }}" = "cycle-reentry" ]; then
             dotnet restore tests/Tamma.Activities.Tests/Tamma.Activities.Tests.csproj
           else
             dotnet restore tests/Tamma.Api.Tests/Tamma.Api.Tests.csproj
@@ -323,7 +376,7 @@ jobs:
         run: |
           if [ "${{ matrix.slice }}" = "other" ]; then
             dotnet build Tamma.sln --no-restore -c Release
-          elif [ "${{ matrix.slice }}" = "workflow-exec" ]; then
+          elif [ "${{ matrix.slice }}" = "workflow-exec" ] || [ "${{ matrix.slice }}" = "cycle-reentry" ]; then
             dotnet build tests/Tamma.Activities.Tests/Tamma.Activities.Tests.csproj --no-restore -c Release
           else
             dotnet build tests/Tamma.Api.Tests/Tamma.Api.Tests.csproj --no-restore -c Release
@@ -334,7 +387,7 @@ jobs:
           COVERAGE: '1'
         run: |
           slice="${{ matrix.slice }}"
-          if [ "$slice" = "other" ] || [ "$slice" = "workflow-exec" ]; then
+          if [ "$slice" = "other" ] || [ "$slice" = "workflow-exec" ] || [ "$slice" = "cycle-reentry" ]; then
             ../../.github/scripts/dotnet-test-run.sh "$slice"
           else
             ../../.github/scripts/dotnet-test-run.sh api "${slice#api-}" "$API_SHARDS"
@@ -411,7 +464,7 @@ jobs:
         env:
           SLICES_RESULT: ${{ needs.dotnet-tests-slice.result }}
         run: |
-          expected=18  # one per dotnet-tests-slice matrix entry (other + workflow-exec + api-1..16) — keep in sync
+          expected=19  # one per dotnet-tests-slice matrix entry (other + workflow-exec + cycle-reentry + api-1..16) — keep in sync
           got=$(find coverage-in -mindepth 1 -maxdepth 1 -type d -name 'coverage-*' | wc -l)
           {
             python3 .github/scripts/coverage-summary.py coverage-report/Summary.json \

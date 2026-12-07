@@ -26,7 +26,9 @@
 #   dash.tamma.dev/api/   -> tamma-api (JWT auth, no oauth2-proxy)
 #   elsa.tamma.dev/       -> elsa-studio (oauth2-proxy protected)
 #   logs.tamma.dev/       -> opensearch-dashboards (oauth2-proxy protected)
-#   Bare IP               -> dashboard + /api/
+#   Bare IP / unknown Host -> nothing: port 80 closes the connection (444),
+#                            port 443 refuses the TLS handshake. Only the
+#                            named *.tamma.dev hosts serve app content.
 #
 # Auth: oauth2-proxy handles GitHub OAuth login for browser-facing routes
 #       (dashboard, ELSA Studio, Logs). API routes use JWT auth directly.
@@ -55,28 +57,24 @@ server {
     return 301 https://$host$request_uri;
 }
 
-# Bare IP on port 80 — dashboard + API (for testing without DNS)
+# Bare IP or unknown Host on port 80: no app content, close the connection.
+# (GDPR audit B9: the dashboard and /api/ used to answer here over plain HTTP,
+# so a login could travel unencrypted.)
 server {
     listen 80 default_server;
     server_name _;
+    return 444;
+}
 
-    location /api/ {
-        proxy_pass http://tamma-api:3100/api/;
-        proxy_http_version 1.1;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-    }
-
-    location / {
-        proxy_pass http://tamma-dashboard:3001;
-        proxy_http_version 1.1;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-    }
+# Bare IP or unknown SNI on port 443: refuse the TLS handshake, so nothing is
+# served without a named host. Probes must send the right SNI
+# (curl --resolve host:443:127.0.0.1 https://host/...).
+server {
+    listen 443 ssl default_server;
+    server_name _;
+    ssl_reject_handshake on;
+    # A known SNI with an unknown Host header still lands here: close it.
+    return 444;
 }
 
 # TLS settings (shared)
@@ -191,6 +189,23 @@ server {
     listen 443 ssl;
     server_name api.tamma.dev;
 
+    # The runner channel (runner 1.19.0+): a WebSocket from each customer's
+    # Actions job. The API pings every 20 s, so an idle socket stays open; the
+    # long read timeout covers a run's whole length.
+    location = /api/runner/channel {
+        proxy_pass http://tamma-api:3100;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_buffering off;
+        proxy_read_timeout 6h;
+        proxy_send_timeout 6h;
+    }
+
     location /api/github/webhooks {
         proxy_pass http://tamma-api:3100;
         proxy_http_version 1.1;
@@ -259,10 +274,12 @@ server {
 }
 
 # =============================================================================
-# elsa.tamma.dev — ELSA Studio + Server API (RBAC: admin/owner only)
+# elsa.tamma.dev — ELSA Studio + Server API (platform admins only)
 #
 # Auth: Role-check endpoint validates tamma_session JWT cookie and verifies
-# the user's role has 'elsa:access' permission (admin or owner).
+# the user is a platform admin (platformRole=platform_admin). The proxy
+# injects the engine's admin API key, so a tenant admin/owner must not reach
+# it; tenants start workflows via POST /api/workflows/definitions/{id}/start.
 # Users without a valid session are redirected to GitHub OAuth login.
 # Users with insufficient role see a 403 page.
 #
@@ -279,6 +296,13 @@ server {
     location = /403.html {
         root /etc/nginx/error-pages;
         internal;
+    }
+
+    # /oauth2/auth answers with the session's GitHub access token in a
+    # response header (tamma-api needs that, and calls oauth2-proxy
+    # directly). Nothing on this host uses it, so never serve it to a browser.
+    location = /oauth2/auth {
+        return 404;
     }
 
     # ----- OAuth2 Proxy endpoints (still needed for login redirect) -----
@@ -346,8 +370,7 @@ server {
     # Tamma.Api→engine hop (http://elsa-server:5000), which presents the Elsa
     # admin API key directly — it must NEVER be reachable from the public
     # internet. The general /elsa/api/ block below injects the admin API key for
-    # any dashboard admin/owner (of ANY tenant) who can pass /auth/role-check,
-    # which would let them bypass Tamma.Api's tenant scoping entirely. This more
+    # anyone who passes /auth/role-check (platform admins only). This more
     # specific prefix wins nginx's longest-match and hard-blocks the path.
     location /elsa/api/adl/ {
         return 404;
@@ -378,7 +401,7 @@ server {
         proxy_set_header Authorization "ApiKey $ELSA_ADMIN_API_KEY";
     }
 
-    # ----- ELSA Studio UI: RBAC-gated (admin/owner only) -----
+    # ----- ELSA Studio UI: platform admins only -----
     location / {
         auth_request /auth/role-check;
         error_page 401 = @oauth2_redirect;
@@ -426,6 +449,13 @@ server {
     location = /403.html {
         root /etc/nginx/error-pages;
         internal;
+    }
+
+    # /oauth2/auth answers with the session's GitHub access token in a
+    # response header (tamma-api needs that, and calls oauth2-proxy
+    # directly). Nothing on this host uses it, so never serve it to a browser.
+    location = /oauth2/auth {
+        return 404;
     }
 
     # ----- OAuth2 Proxy endpoints (still needed for login redirect) -----

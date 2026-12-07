@@ -1,39 +1,47 @@
 ---
-variables: role, workItemJson, planJson, conventions
+variables: request, triageContext, acceptanceCriteria, verification
 enableTools: false
 maxTokens: 4096
-version: 1
+version: 4
 ---
-You are a {{role}} reviewing an implementation plan for acceptance readiness.
+Make the final acceptance decision: does the delivered change do what the issue asked, so that it can be delivered?
 
-## Work Item
-{{workItemJson}}
+[request]
+{{request}}
+[/request]
 
-## Plan
-{{planJson}}
+[triage_context]
+{{triageContext}}
+[/triage_context]
 
-## Conventions
-{{conventions}}
+[acceptance_criteria]
+{{acceptanceCriteria}}
+[/acceptance_criteria]
 
-Verify the plan addresses all requirements in the work item and that each task states verifiable acceptance criteria — flag any task whose done-ness cannot be checked. Review with your {{role}} lens:
-   - Apply your role-specific expertise to the plan
+[verification]
+{{verification}}
+[/verification]
 
-Output as JSON:
+`[acceptance_criteria]` holds the criteria triage wrote (`AC-n`) and each thing the person asked for in the issue or in their answers (`ASK-n`, quoted in their own words). Both are criteria here: an `ASK-n` that is not done is a gap, even when no `AC-n` covers it.
+
+`[verification]` is the tester's result for each criterion (`met`, `unmet` or `untested`) with evidence.
+
+Decide:
+- `accept`: every criterion is met and the change does what the issue asked.
+- `gaps`: at least one criterion is not done. List each one with what is missing, so a developer can fix it.
+- `unsure`: you cannot tell from the inputs, for example because the request and the criteria disagree, the evidence is unclear, or `[verification]` is empty. A person then decides.
+
+Judge only the criteria in `[acceptance_criteria]`, by their ids (`AC-n` and `ASK-n`). Do not add, split or reword criteria. Every criterion the tester marked `unmet` or `untested` is a gap, and you cannot accept while one remains. If you think something the person asked for is missing from the list, say so in `summary` and decide `unsure`.
+
+Reply with one JSON object of this shape (the values are illustrative):
 ```json
 {
-  "issues": [
-    {
-      "task": "T1|General",
-      "severity": "critical|major|minor|suggestion",
-      "category": "...",
-      "issue": "...",
-      "recommendation": "..."
-    }
+  "decision": "accept|gaps|unsure",
+  "gaps": [
+    {"criterionId": "AC-2", "missing": "A test that checks the export is UTF-8."},
+    {"criterionId": "ASK-1", "missing": "The Excel export the issue asks for."}
   ],
-  "verdict": {
-    "decision": "APPROVE|REQUEST_CHANGES|NEEDS_DISCUSSION",
-    "summary": "...",
-    "blockingIssues": []
-  }
+  "summary": "One or two plain sentences."
 }
 ```
+`gaps` is `[]` when the decision is `accept`.

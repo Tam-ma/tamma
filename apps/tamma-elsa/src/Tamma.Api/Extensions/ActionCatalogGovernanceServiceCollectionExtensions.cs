@@ -28,9 +28,10 @@ namespace Tamma.Api.Extensions;
 public static class ActionCatalogGovernanceServiceCollectionExtensions
 {
     /// <summary>
-    /// Register the Seam B autonomy gate (behaviour-preserving v1 default:
-    /// catalog-shipped thresholds, shipped dial default) and the tool-vocabulary
-    /// startup validator.
+    /// Register the Seam B autonomy gate (catalog-shipped thresholds; its
+    /// two-argument <c>Evaluate</c> uses the shipped dial, and async callers pass the
+    /// tenant's own dial read through <see cref="IToolLoopDialSource"/>) and the
+    /// tool-vocabulary startup validator.
     /// </summary>
     public static IServiceCollection AddActionCatalogGovernance(this IServiceCollection services)
     {
@@ -44,6 +45,7 @@ public static class ActionCatalogGovernanceServiceCollectionExtensions
         {
             services.TryAddSingleton<IActionAssignmentRepository, EfActionAssignmentRepository>();
             services.TryAddSingleton<IActionAuthorizationLedger, EfActionAuthorizationLedger>();
+            services.TryAddSingleton<IApprovalMemoryStore, EfApprovalMemoryStore>();
             services.TryAddSingleton<IActionLevelOverrideRepository, EfActionLevelOverrideRepository>();
         }
 
@@ -126,7 +128,8 @@ public static class ActionCatalogGovernanceServiceCollectionExtensions
         // ── Seam B — the tool-loop gate ─────────────────────────────────────
         // Story 43-5 data-source seam: the 43-4 gate class, now fed by the
         // 43-5 assignment ladder (SCOPED — it reads the scoped ITenantContext;
-        // its only consumer, InlineToolLoopRunner, is scoped). With zero
+        // its consumers, InlineToolLoopRunner and the runner channel's per-message
+        // scope, are scoped; both pass the tenant's dial from IToolLoopDialSource). With zero
         // assignment rows the ladder returns the shipped catalog defaults, so
         // day-one behaviour is byte-identical to the 43-4 registration.
         services.TryAddScoped<IToolLoopAutonomyGate>(sp => new CatalogDefaultToolLoopAutonomyGate(

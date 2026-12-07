@@ -1,0 +1,20 @@
+# Desktop's shell command reader (tamma-shell-reader, github.com/Tam-ma/tamma-desktop),
+# pinned for the API image. One reader for both products: Desktop builds and publishes
+# it, SaaS pins a release here. Protocol: tamma-shell-reader/1 (see
+# wiki/saas/Shell-Reader.md).
+#
+# While version is empty nothing is fetched, and the API keeps grading a shell call as
+# one action (tool:shell_execute). Once pinned, the image build downloads the asset for
+# its platform and refuses one whose SHA-256 differs; the API checks the binary's SHA-256
+# again before every start and fails closed (shell.opaque, always a person) on a mismatch.
+#
+# Keys, per platform (linux-x64 is the production image's; linux-arm64 is optional):
+#   <platform>.url            the release asset (a .tar.gz holding tamma-shell-reader)
+#   <platform>.sha256         the asset's SHA-256
+#   <platform>.binary_sha256  the SHA-256 of tamma-shell-reader inside it
+protocol=1
+# tamma-desktop v0.1.55. Both SHA-256s are the release's own .sha256 files.
+version=0.1.55
+linux-x64.url=https://github.com/Tam-ma/tamma-desktop/releases/download/v0.1.55/tamma-shell-reader-0.1.55-linux-x64.tar.gz
+linux-x64.sha256=07ec32bc924c3a56d8050d74f2e8d7b6cb216e58812cdab13ee0fc06a9e3b4aa
+linux-x64.binary_sha256=c143f6134cd5f5266e65f8e2bfa4180a6a9cae6fe88c4bad7fffef35dfce8bc6

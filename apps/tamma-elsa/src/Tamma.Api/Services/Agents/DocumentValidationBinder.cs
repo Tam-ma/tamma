@@ -74,8 +74,7 @@ public static class DocumentValidationBinder
 
     /// <summary>
     /// Strip a leading/trailing markdown code fence (<c>```json … ```</c> or
-    /// <c>``` … ```</c>) so a fenced model response still parses. Precedent:
-    /// <c>ApplyReviewFixesActivity.ExtractJson</c>.
+    /// <c>``` … ```</c>) so a fenced model response still parses.
     /// </summary>
     private static string ExtractJson(string text)
     {

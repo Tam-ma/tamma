@@ -166,6 +166,19 @@ public sealed class EmitDeleteTerminalEventActivity : TammaAsyncActivity
                         }),
                     context.CancellationToken).ConfigureAwait(false);
 
+                // Every store is gone — only now record the purge.
+                await publisher.AppendAndPublishAsync(
+                    TenantLifecycleEvents.BuildEvent(
+                        TenantLifecycleEvents.PurgedSuccess,
+                        tenantId,
+                        data: new Dictionary<string, object?>
+                        {
+                            ["source"] = "delete-workflow",
+                            ["purgedAt"] = DateTime.UtcNow,
+                            ["succeededSteps"] = succeededSteps,
+                        }),
+                    context.CancellationToken).ConfigureAwait(false);
+
                 Logger?.LogInformation(
                     "tenant.delete.success tenantId={TenantId} succeededSteps={SucceededSteps}",
                     tenantId, string.Join(",", succeededSteps));

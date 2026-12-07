@@ -172,8 +172,7 @@ public class ProseLifecycleExecutionTests
             bookmarkStore, runtime, loggerFactory, CancellationToken.None);
 
         if (string.IsNullOrEmpty(instanceId)) return new Dictionary<string, object>();
-        var client = await runtime.CreateClientAsync(instanceId);
-        var state = await client.ExportStateAsync();
+        var state = await ElsaRuntimeHarness.WaitForFinishedAsync(provider, instanceId);
         return state.Output ?? new Dictionary<string, object>();
     }
 

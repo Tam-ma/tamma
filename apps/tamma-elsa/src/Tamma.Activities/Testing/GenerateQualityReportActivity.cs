@@ -80,17 +80,20 @@ public class GenerateQualityReportActivity : CodeActivity<QualityReport>
             thresholds = thresholds.Tighten();
         }
 
-        // Calculate individual scores (0-100)
-        var coverageScore = coverageResult.Passed
-            ? 100.0
-            : Math.Max(0, (coverageResult.ActualCoverage / coverageResult.RequiredCoverage) * 100);
+        // Individual scores (0-100); null for a part CI did not report.
+        double? coverageScore = !coverageResult.Reported
+            ? null
+            : coverageResult.Passed
+                ? 100.0
+                : Math.Max(0, ((coverageResult.ActualCoverage ?? 0) / coverageResult.RequiredCoverage) * 100);
 
-        var lintScore = CalculateLintScore(lintResult);
-        var securityScore = CalculateSecurityScore(securityResult);
+        double? lintScore = QualityScore.Lint(ciResults.LintErrors, ciResults.LintWarnings, lintResult.MaxErrors, lintResult.MaxWarnings);
+        double? securityScore = securityResult.Reported ? CalculateSecurityScore(securityResult) : null;
         var buildScore = ciResults.BuildPassed ? 100.0 : 0.0;
 
-        // Weighted overall score: Coverage 40%, Lint 25%, Security 25%, Build 10%
-        var overallScore = (coverageScore * 0.40) + (lintScore * 0.25) + (securityScore * 0.25) + (buildScore * 0.10);
+        // Weighted over the reported parts: Coverage 40%, Lint 25%, Security 25%, Build 10%.
+        var overallScore = QualityScore.Weighted(coverageScore, lintScore, securityScore, buildScore);
+        var notReported = QualityScore.NotReported(ciResults);
 
         // Aggregate all issues
         var allIssues = new List<QualityIssue>();
@@ -154,7 +157,8 @@ public class GenerateQualityReportActivity : CodeActivity<QualityReport>
             });
         }
 
-        // Determine pass/fail
+        // Pass/fail: CI's own conclusion is the baseline; coverage, lint and security fail the
+        // gate only on numbers CI reported (a not-reported check carries Passed=true).
         var passed = coverageResult.Passed && lintResult.Passed
                      && securityResult.Passed && ciResults.BuildPassed && allTestsPassed;
 
@@ -192,31 +196,16 @@ public class GenerateQualityReportActivity : CodeActivity<QualityReport>
             Recommendations = GenerateRecommendations(coverageResult, lintResult, securityResult, ciResults, skillLevel),
             TeachingFeedback = GenerateTeachingFeedback(passed, overallScore, skillLevel, allIssues),
             ConsecutivePassCount = newConsecutivePassCount,
-            ThresholdsTightened = thresholdsTightened
+            ThresholdsTightened = thresholdsTightened,
+            NotReported = notReported.ToList(),
         };
 
         _logger?.LogInformation(
-            "Quality report generated for session {SessionId}: Grade={Grade}, Score={Score}, Passed={Passed}",
-            sessionId, grade, overallScore, passed);
+            "Quality report generated for session {SessionId}: Grade={Grade}, Score={Score}, Passed={Passed}, NotReported={NotReported}",
+            sessionId, grade, overallScore, passed, notReported.Count == 0 ? "none" : string.Join(",", notReported));
 
         context.SetResult(report);
         return ValueTask.CompletedTask;
-    }
-
-    private static double CalculateLintScore(LintCheckResult lintResult)
-    {
-        if (lintResult.ErrorCount == 0 && lintResult.WarningCount == 0)
-            return 100;
-
-        var totalIssues = lintResult.ErrorCount + lintResult.WarningCount;
-        var maxAllowed = lintResult.MaxErrors + lintResult.MaxWarnings;
-
-        if (maxAllowed == 0)
-            return totalIssues == 0 ? 100 : Math.Max(0, 100 - totalIssues * 10);
-
-        return totalIssues <= maxAllowed
-            ? 100
-            : Math.Max(0, 100 - ((totalIssues - maxAllowed) * 10));
     }
 
     private static double CalculateSecurityScore(SecurityCheckResult securityResult)

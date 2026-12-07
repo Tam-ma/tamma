@@ -243,6 +243,7 @@ public class LlmCallEndpointsTests
             Version = 3,
             Provider = "anthropic",
             Model = "claude-sonnet-4",
+            ModelReported = "claude-sonnet-4-20250514",
             Role = "developer",
             InputTokens = 100,
             OutputTokens = 50,
@@ -263,7 +264,9 @@ public class LlmCallEndpointsTests
         body!.Success.Should().BeTrue();
         body.Text.Should().Be("the answer");
         body.ProviderUsed.Should().Be("anthropic");
-        body.ModelUsed.Should().Be("claude-sonnet-4");
+        body.ModelUsed.Should().Be("claude-sonnet-4-20250514", "the model the provider said ran");
+        body.ModelReported.Should().Be("claude-sonnet-4-20250514");
+        body.ModelResolved.Should().Be("claude-sonnet-4");
         body.Role.Should().Be("developer");
         body.CredentialSource.Should().Be("platform");
         body.AgentId.Should().Be(agentId);
@@ -453,6 +456,15 @@ public class LlmCallEndpointsTests
         ApiTestFixture.Factory.Services.Should().NotBeNull();
         AssertRegistered<IManagedAgent>();
         AssertRegistered<Tamma.Api.Services.Agents.IInlineToolLoopRunner>();
+        // Port of Desktop #595: the runner's dial source is an optional constructor
+        // argument, so a missing registration would quietly put every tool loop back
+        // on the shipped dial. Pin it, and that it is the tenant's own dial.
+        AssertRegistered<Tamma.Api.Services.Agents.IToolLoopDialSource>();
+        using (var dialScope = ApiTestFixture.Factory.Services.CreateScope())
+        {
+            dialScope.ServiceProvider.GetRequiredService<Tamma.Api.Services.Agents.IToolLoopDialSource>()
+                .Should().BeOfType<Tamma.Api.Services.Agents.TenantToolLoopDialSource>();
+        }
     }
 
     /// <summary>Assert a service is REGISTERED (a descriptor exists) without

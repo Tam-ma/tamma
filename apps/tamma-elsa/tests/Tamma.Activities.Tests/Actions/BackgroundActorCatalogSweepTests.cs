@@ -78,7 +78,7 @@ public class BackgroundActorCatalogSweepTests
     }
 
     [Test]
-    public void The_hosted_service_count_is_pinned_at_36()
+    public void The_hosted_service_count_is_pinned_at_38()
     {
         // 33 → 35 (autonomous-loop liveness, 2026-08-18): + AdlLoopWatchdogService and
         // + OrphanedCycleRecoveryService (Tamma.ElsaServer.Workflows) — the out-of-band
@@ -110,6 +110,8 @@ public class BackgroundActorCatalogSweepTests
         // PlatformTaskWorker = 29.
         // 35 → 36 (Story 40-3b, 2026-11-07: + AgentRunWaitReconciler (Tamma.Api), the agent-run wait reconciler — an IHostedService, so automation machinery like every hosted service.)
         // 36 → 37 (Story 39-17, 2026-11-26: + OrchestratorAgentHost (Tamma.Api), the per-tenant orchestrator agent host — an IHostedService, automation machinery like every hosted service.)
-        HostedServiceTypes().Should().HaveCount(36);
+        // 36 → 37 (2026-12-01: + DesktopCellRetentionService (Tamma.ElsaServer.BrainCell), Desktop-pool run retention — registered only in Desktop cells.)
+        // 37 → 38 (2026-12-04: + LiveConnectionGuard (Tamma.Api.Auth), closes the live connections of deactivated accounts.)
+        HostedServiceTypes().Should().HaveCount(38);
     }
 }

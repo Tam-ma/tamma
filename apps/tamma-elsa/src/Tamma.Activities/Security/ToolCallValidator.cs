@@ -190,6 +190,9 @@ public sealed class ToolCallValidator : IToolCallValidator
         };
     }
 
+    private static readonly System.Text.RegularExpressions.Regex BidiControlRe =
+        new("[\u202A-\u202E\u2066-\u2069]", System.Text.RegularExpressions.RegexOptions.Compiled);
+
     /// <summary>
     /// Recursively walk JSON and sanitize all string values via <see cref="IContentSanitizer.SanitizeInput"/>.
     /// </summary>
@@ -200,7 +203,10 @@ public sealed class ToolCallValidator : IToolCallValidator
             case JsonValueKind.String:
             {
                 var raw = element.GetString() ?? "";
-                var result = _sanitizer.SanitizeInput(raw);
+                // Tool arguments become file contents and commands, so bidirectional
+                // control characters (the "Trojan Source" trick) are removed here; the
+                // input sanitizer only reports them, to keep prompt text byte-exact.
+                var result = _sanitizer.SanitizeInput(BidiControlRe.Replace(raw, ""));
                 sanitizedCount++;
                 // Use JsonSerializer to properly encode the sanitized string
                 var bytes = JsonSerializer.SerializeToUtf8Bytes(result.Result);

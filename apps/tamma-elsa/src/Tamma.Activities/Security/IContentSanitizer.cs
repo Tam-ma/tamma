@@ -8,8 +8,10 @@ public interface IContentSanitizer
 {
     /// <summary>
     /// Sanitize input content before it reaches the LLM.
-    /// Strips HTML, removes zero-width characters, normalizes Unicode (NFKD),
-    /// and detects prompt injection patterns across 4+ categories.
+    /// Removes null bytes and otherwise keeps the text byte-exact (inputs are often
+    /// code, diffs and logs). Reports prompt injection patterns (matched on an
+    /// NFKD-normalized copy without invisible characters) and hidden invisible or
+    /// bidirectional control characters as warnings.
     /// Never throws -- returns warnings for anything suspicious.
     /// </summary>
     /// <param name="input">The raw input text to sanitize.</param>

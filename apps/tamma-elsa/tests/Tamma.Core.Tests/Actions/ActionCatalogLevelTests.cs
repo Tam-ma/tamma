@@ -36,6 +36,8 @@ public class ActionCatalogLevelTests
     private static readonly IReadOnlyDictionary<string, int> LevelTable = new Dictionary<string, int>
     {
         // ── Level 5 — read-only (42) ──
+        // The runner agent's to-do and task lists and tool search (Desktop: 1).
+        ["effect:agent.analyze"] = 5,
         ["agent-action:analyze-assessment-response"] = 5,
         ["agent-action:analyze-security-incident"] = 5,
         ["agent-action:assess-capacity"] = 5,
@@ -54,6 +56,12 @@ public class ActionCatalogLevelTests
         ["agent-action:facilitate-retro"] = 5,
         ["agent-action:generate-assessment-questions"] = 5,
         ["agent-action:incident-rootcause"] = 5,
+        ["agent-action:collect-telemetry"] = 5,
+        // project-setup — read-only CI and .gitignore check, same level as collect-telemetry.
+        ["agent-action:check-project-setup"] = 5,
+        // prod-logging-setup: the plan run writes a plan document only.
+        ["agent-action:plan-observability"] = 5,
+        ["agent-action:check-hosting"] = 5,
         ["agent-action:manage-regression"] = 5,
         ["agent-action:monitor-health"] = 5,
         ["agent-action:plan-debugging"] = 5,
@@ -90,6 +98,8 @@ public class ActionCatalogLevelTests
         // ── Level 10 — sensitive metadata reads (1) ──
         ["agent-action:audit-secrets"] = 10,
         // ── Level 15 — write documentation (13) ──
+        // The runner agent's web search (as Desktop).
+        ["effect:web.search"] = 15,
         ["agent-action:report-status"] = 15,
         ["agent-action:summarize-changes"] = 15,
         ["agent-action:summarize-stakeholder"] = 15,
@@ -133,6 +143,9 @@ public class ActionCatalogLevelTests
         ["effect:tracker.iteration.apply-plan"] = 20,
         // ── Level 25 — write code on a branch (24) ──
         ["agent-action:address-review-comments"] = 25,
+        ["agent-action:resolve-conflicts"] = 25,
+        // add-logging: logging code and a test on a Tamma branch (authoring zone).
+        ["agent-action:add-observability"] = 25,
         ["agent-action:author-ui-spec"] = 25,
         ["agent-action:design-api-contract"] = 25,
         ["agent-action:design-data-model"] = 25,
@@ -152,18 +165,25 @@ public class ActionCatalogLevelTests
         ["agent-action:propose-design"] = 25,
         ["agent-action:refactor"] = 25,
         ["agent-action:write-regression-test"] = 25,
+        ["agent-action:generate-test-data"] = 25,
         ["agent-action:write-test-cases"] = 25,
         ["agent-action:write-tests"] = 25,
         ["tool:file_write"] = 25,
         ["tool:git_operations.write"] = 25,
         // ── Level 30 — run tests (4) ──
+        // The runner agent reads a public web page (as Desktop).
+        ["effect:web.fetch"] = 30,
         ["agent-action:debug"] = 30,
         ["agent-action:exploratory-test"] = 30,
+        // desktop-coding verify — runs the project's commands and the change itself, like exploratory-test.
+        ["agent-action:verify-change"] = 30,
         ["effect:ci.tests.trigger"] = 30,
         // 43-17 follow-up — the engine-callback twin (POST /api/engine/trigger-ci).
         ["effect:ci.workflow.dispatch"] = 30,
         ["tool:run_tests"] = 30,
         // ── Level 35 — create branch / PR (16) ──
+        // The runner agent starts a subagent (as Desktop).
+        ["effect:agent.delegate"] = 35,
         ["effect:git.branch.create"] = 35,
         ["effect:git.issue.patch"] = 35,
         ["effect:git.pull-request.create"] = 35,
@@ -176,12 +196,17 @@ public class ActionCatalogLevelTests
         ["effect:git.pull-request.request-reviewers"] = 35,
         ["effect:git.pull-request.label"] = 35,
         ["effect:git.pull-request.set-draft"] = 35,
+        ["effect:git.pull-request.sync-branch"] = 35,
         ["effect:git.issue.create"] = 35,
         ["effect:git.issue.comment"] = 35,
         ["effect:git.issue.labels.set"] = 35,
         ["effect:git.issue.labels.remove"] = 35,
         // 40-1 AC7 — runner scaffold install (branch + commit + PR, never a direct push).
         ["effect:git.runner.install"] = 35,
+        // project-setup — the bootstrap PR (config + runner set), at the runner install's level.
+        ["effect:git.project-setup.bootstrap"] = 35,
+        // pr-review-feedback — reply in (and resolve) a review thread on Tamma's own PR.
+        ["effect:git.pull-request.review-reply"] = 35,
         // ── Level 40 — approve PRs / routine docs (28) ──
         // 31-13 — PR review output sits in the "Approve PRs" zone.
         ["effect:git.pull-request.review-comment"] = 40,
@@ -196,6 +221,7 @@ public class ActionCatalogLevelTests
         ["agent-action:review-compliance"] = 40,
         ["agent-action:review-design"] = 40,
         ["agent-action:review-docs"] = 40,
+        ["agent-action:review-prose"] = 40,
         ["agent-action:review-feasibility"] = 40,
         ["agent-action:review-operability"] = 40,
         ["agent-action:review-scope"] = 40,
@@ -231,21 +257,22 @@ public class ActionCatalogLevelTests
         ["effect:git.merge.qa"] = 60,
         // ── Level 65 — merge to main (1) — 43-12 (was the coarse git.pull-request.merge) ──
         ["effect:git.merge.main"] = 65,
-        // ── Level 70 — deploy dev (1) — 43-12; RESERVED (no dev pipeline stage) ──
+        // ── Level 70 — deploy dev (1) — 43-12; the dev pipeline stage ──
         ["effect:deploy.dev"] = 70,
-        // ── Level 75 — external messages (3) + deploy qa (1, 43-12) ──
+        // ── Level 75 — external messages (3) + deploy qa (1, 43-12; RESERVED: no qa pipeline stage) ──
         ["effect:engine.channel-outbox.enqueue"] = 75,
         ["effect:notify.email.send"] = 75,
         ["effect:notify.slack.queue"] = 75,
         ["effect:deploy.qa"] = 75,
-        // ── Level 80 — unbounded execution (4) + deploy uat (1, 43-12) ──
+        // ── Level 80 — unbounded execution (4) ──
         ["effect:agent-dispatch.run"] = 80,
         ["effect:mcp.tool.invoke"] = 80,
         ["effect:process.spawn"] = 80,
         ["tool:shell_execute"] = 80,
-        ["effect:deploy.uat"] = 80,
-        // ── Level 85 — deploy staging (1, 43-12) — RESERVED / create-infrastructure
-        //    zone (no pipeline stage exists). git.webhook.register (85) LEFT this
+        // server-access (2026-12-02): opening a server shell, and the agent run that uses it — 80.
+        ["effect:shell.open"] = 80,
+        ["agent-action:access-server"] = 80,
+        // ── Level 85 — deploy staging (1, 43-12) — the staging pipeline stage. git.webhook.register (85) LEFT this
         //    table on 2026-08-08 (Epic 31 P4 M3): it went live as provisioning
         //    MACHINERY (its first caller is the server-initiated
         //    WebhookRegistrationService, per the row's own 43-12 note), and
@@ -255,17 +282,58 @@ public class ActionCatalogLevelTests
         //    plus manage-secrets read (1) — 42-10 ──
         ["agent-action:deploy"] = 90,
         ["effect:deploy.prod"] = 90,
+        // hosting (2026-12-02): the hosting flow's start gate — 90, like deploy.prod. A person
+        // always approves the change; the key can only refuse.
+        ["effect:hosting.change"] = 90,
         // 42-10 — an LLM reading a secret VALUE into model context (43-11 Amendment 4:
         // "secret read is ONE action at 90", manage-secrets zone).
         ["effect:secret.read"] = 90,
+        // user-data-access (2026-12-02): the agent run that uses approved access to real user data — 90.
+        ["agent-action:access-user-data"] = 90,
         // ── Level 95 — delete / rollback / hard deletes (6) ──
         ["agent-action:rollback"] = 95,
         ["document-type:sprint-plan"] = 95,
         ["effect:deploy.rollback"] = 95,
+        // prod-logging-setup: deploying a new production logging setup changes hosting and cost (production zone).
+        ["effect:observability.setup"] = 90,
         ["effect:git.branch.delete"] = 95,
         ["effect:tracker.project.delete"] = 95,
         ["effect:tracker.work-item.delete"] = 95,
         ["effect:tracker.iteration.delete"] = 95,
+        // ── Level 100 — override a security scan block (1) ──
+        // Reserved (no performer in the tree): the issue cycle stops at a blocked scan.
+        ["effect:security.scan.override"] = 100,
+        // user-data-access (2026-12-02): real user data. The flow always waits for a person; the key can only refuse.
+        ["effect:user-data.access"] = 100,
+        // The runner agent switches plan mode, or runs a skill or slash command Tamma cannot
+        // read (Desktop: 101, always a person; no shipped SaaS action is, 43-11 M6).
+        ["effect:agent.mode.switch"] = 100,
+        ["effect:shell.opaque"] = 100,
+        // The runner agent asks the person a question (Desktop: 101); the dial never answers it.
+        ["effect:agent.ask.person"] = 100,
+        // A file write to an agent's permissions or config (Desktop: 101, locked).
+        ["effect:fs.write.agent-permissions"] = 100,
+        // The shell reader's gradings (Desktop's tamma-shell-reader). Floors only: a reading's own
+        // level decides, and Desktop's 101 is applied at run time. shell.run's level is the reader's.
+        ["effect:shell.run"] = 5,
+        ["effect:shell.invalid"] = 100,
+        ["effect:shell.oversize"] = 100,
+        ["effect:fs.read.outside"] = 90,
+        // ── db flow (12) — read is 10; writes and migrations rise with the environment
+        //    (dev 60, qa 65, staging 85, prod 95). The flow's agent actions sit with their
+        //    peers: query-data 40, write-migration 25, review-migration 40. ──
+        ["agent-action:query-data"] = 40,
+        ["agent-action:write-migration"] = 25,
+        ["agent-action:review-migration"] = 40,
+        ["effect:db.read"] = 10,
+        ["effect:db.write.dev"] = 60,
+        ["effect:db.migrate.dev"] = 60,
+        ["effect:db.write.qa"] = 65,
+        ["effect:db.migrate.qa"] = 65,
+        ["effect:db.write.staging"] = 85,
+        ["effect:db.migrate.staging"] = 85,
+        ["effect:db.write.prod"] = 95,
+        ["effect:db.migrate.prod"] = 95,
     };
 
     [TestCase(true, ShellExecutionProfile.SandboxedLevel)]
@@ -311,7 +379,7 @@ public class ActionCatalogLevelTests
         missing.Should().BeEmpty("keys in the table with no catalog dial row");
         extra.Should().BeEmpty("catalog dial rows absent from the table");
         mismatched.Should().BeEmpty("a level moved without updating BOTH the descriptor and this table");
-        actual.Should().HaveCount(195, "195 = 262 catalog rows − 67 machinery (Story 39-17: +9 orchestrator tools on the dial [8 read at level 5 + workflow_control at 50], +3 machinery rows [orchestrator.config.{set,delete} + orchestrator-agent-host]; Story 39-20: +11 access-admin machinery rows, dial count unchanged; was 186 = 250 − 64)");
+        actual.Should().HaveCount(237, "237 = 233 + the shell reader's shell.run (5), shell.invalid (100), shell.oversize (100), fs.read.outside (90); 233 = 232 + effect:agent.ask.person (100) (the runner agent's question); 232 = 231 + effect:fs.write.agent-permissions (100); 231 = 225 + the runner agent's six Claude Code tool actions (agent.analyze 5, web.search 15, web.fetch 30, agent.delegate 35, agent.mode.switch 100, shell.opaque 100); 225 = 224 + agent-action:review-prose (40) (prompt audit 2026-12); 224 = 223 + agent-action:verify-change (30) (desktop-coding); 223 = 221 + effect:git.project-setup.bootstrap (35) + agent-action:check-project-setup (5) (project-setup); 221 = 219 + effect:hosting.change (90) + agent-action:check-hosting (5) (hosting); 219 = 215 + effect:shell.open (80) + agent-action:access-server (80) + agent-action:access-user-data (90) + effect:user-data.access (100) (access flows); 215 = 212 + agent-action:add-observability + agent-action:plan-observability + effect:observability.setup (logging flows); 212 = 200 + the 12 db flow dial rows (3 agent actions + 9 db keys); 200 = 198 + agent-action:collect-telemetry (5) + agent-action:generate-test-data (25) (debug flows); 198 = 198 − effect:deploy.uat + effect:git.pull-request.review-reply; before these changes, 198 = 196 + agent-action:resolve-conflicts + effect:git.pull-request.sync-branch (branch-sync); 196 = 195 + effect:security.scan.override (reserved, level 100); 195 = 262 catalog rows − 67 machinery (Story 39-17: +9 orchestrator tools on the dial [8 read at level 5 + workflow_control at 50], +3 machinery rows [orchestrator.config.{set,delete} + orchestrator-agent-host]; Story 39-20: +11 access-admin machinery rows, dial count unchanged; was 186 = 250 − 64)");
     }
 
     [Test]
@@ -337,7 +405,17 @@ public class ActionCatalogLevelTests
         // 67 → 69 (Story 35-3: + platform-task:billing.{meter_flush,usage_reconcile} — machinery).
         // 69 → 70 (Story 35-8: + platform-task:billing.dunning.advance — machinery).
         // 70 → 71 (Story 34-10: + effect:pricing.backfill.run — machinery).
-        ActionCatalog.All.Count(d => d.IsMachinery).Should().Be(76);
+        // 76 → 77 (2026-12-01: + automation:desktop-cell-retention-service, Desktop-pool run retention — machinery).
+        // 77 → 78 (release: + effect:release.run.start — machinery).
+        // 78 → 79 (db flow: + effect:db.approval.resume — machinery).
+        // 79 → 80 (access flows: + effect:access.request.decide — machinery).
+        // 80 → 81 (+ effect:workflow.tenant.start — machinery).
+        // 81 → 83 (project-setup: + effect:project.setup.{start,conventions} — machinery).
+        // 83 → 84 (2026-12-04: + automation:live-connection-guard, closes the live connections of deactivated accounts — machinery).
+        // 84 → 85 (+ effect:governance.approval-memory.remove — machinery).
+        // 85 → 86 (+ effect:agent_run.rerun — machinery).
+        // 86 → 87 (+ effect:runner.channel.open — machinery).
+        ActionCatalog.All.Count(d => d.IsMachinery).Should().Be(88); // + effect:account.self.erase
         ActionCatalog.All.Where(d => d.IsMachinery).Select(d => d.Key.ToWire())
             .Should().OnlyContain(k => !LevelTable.ContainsKey(k));
     }
@@ -406,12 +484,24 @@ public class ActionCatalogLevelTests
             ["effect:agent-dispatch.run"] = (MoveDecision.Accept, "external agent run, unbounded reach — 80"),
             ["effect:mcp.tool.invoke"] = (MoveDecision.Accept, "unbounded reach + no CI drift signal (2026-07-30 MCP decision survives in substance) — 80"),
             ["agent-action:deploy"] = (MoveDecision.Accept, "production/tenant, irreversibly — 90"),
+            // access flows (2026-12-02).
+            ["effect:shell.open"] = (MoveDecision.Accept, "a shell on a server, unbounded reach — 80; the access table still sends qa, staging and prod to a person"),
+            ["agent-action:access-server"] = (MoveDecision.Accept, "the run that uses a server shell — same 80 as effect:shell.open"),
+            ["agent-action:access-user-data"] = (MoveDecision.Accept, "the run that uses real user data — 90; the flow always waits for a person first"),
+            ["effect:user-data.access"] = (MoveDecision.Accept, "real user data — top of the dial; the flow waits for a person whatever the dial"),
+            ["effect:agent.mode.switch"] = (MoveDecision.Accept, "the runner agent enters or leaves plan mode — top of the dial (Desktop: always a person)"),
+            ["effect:agent.ask.person"] = (MoveDecision.Accept, "the runner agent's question — a person answers it; the dial never does (Desktop: always a person)"),
+            ["effect:fs.write.agent-permissions"] = (MoveDecision.Accept, "a file write to the hooks, permissions, subagents, skills or test command agents run unasked — top of the dial (Desktop: always a person, locked)"),
+            ["effect:shell.invalid"] = (MoveDecision.Accept, "a shell command no shell accepts — top of the dial; a reading at Desktop's 101 is a person's at every dial"),
+            ["effect:shell.oversize"] = (MoveDecision.Accept, "a shell command too large to read — top of the dial; a reading at Desktop's 101 is a person's at every dial"),
+            ["effect:fs.read.outside"] = (MoveDecision.Accept, "a shell command reads outside the run — 90, as Desktop"),
+            ["effect:shell.opaque"] = (MoveDecision.Accept, "a skill or slash command whose file's commands Tamma never sees — top of the dial (Desktop: always a person)"),
+            ["effect:security.scan.override"] = (MoveDecision.Accept, "reserved, top of the dial — the issue cycle never performs it; a blocked security scan always goes to a person — 100"),
             // 43-12 — the coarse deploy.promote-prod split into per-env keys. Only the
-            // envs ABOVE the default dial (70) carry a decision here: qa 75, uat 80,
+            // envs ABOVE the default dial (70) carry a decision here: qa 75,
             // staging 85, prod 90 (dev 70 sits AT the default, not above it).
-            ["effect:deploy.qa"] = (MoveDecision.Accept, "qa stage transition — 75; a working autonomous run raises its dial"),
-            ["effect:deploy.uat"] = (MoveDecision.Accept, "uat stage transition — 80"),
-            ["effect:deploy.staging"] = (MoveDecision.Accept, "staging deploy — 85 (RESERVED: no staging pipeline stage exists yet)"),
+            ["effect:deploy.qa"] = (MoveDecision.Accept, "qa deploy — 75 (RESERVED: no qa pipeline stage exists yet)"),
+            ["effect:deploy.staging"] = (MoveDecision.Accept, "staging stage transition — 85"),
             ["effect:deploy.prod"] = (MoveDecision.Accept, "production promotion — 90; the business-mode gate is untouched and joins by OR"),
             // effect:git.webhook.register LEFT this table 2026-08-08 (Epic 31 P4
             // M3): live as provisioning MACHINERY (off the dial), so it no longer
@@ -420,10 +510,17 @@ public class ActionCatalogLevelTests
             ["effect:secret.read"] = (MoveDecision.Accept, "a secret value in a model transcript can leak, and cannot be un-read — 90"),
             ["agent-action:rollback"] = (MoveDecision.Accept, "production rollback — 95"),
             ["effect:deploy.rollback"] = (MoveDecision.Accept, "production rollback branch — 95"),
+            ["effect:observability.setup"] = (MoveDecision.Accept, "prod-logging-setup's deploy gate — 90, the production zone: it changes production hosting and cost"),
+            ["effect:hosting.change"] = (MoveDecision.Accept, "hosting and config changes — 90, like deploy.prod; the flow still waits for a person whatever the dial"),
             ["effect:git.branch.delete"] = (MoveDecision.Accept, "destroys something outside the deployment — 95"),
             ["effect:tracker.project.delete"] = (MoveDecision.Accept, "irreversible destroy of user work — 95"),
             ["effect:tracker.work-item.delete"] = (MoveDecision.Accept, "irreversible destroy of user work — 95"),
             ["effect:tracker.iteration.delete"] = (MoveDecision.Accept, "irreversible destroy of an iteration record and detachment of its sprint commitments — 95"),
+            // db flow: staging and prod database writes and migrations.
+            ["effect:db.write.staging"] = (MoveDecision.Accept, "a staging data change cannot be undone by Tamma — 85, like the staging deploy"),
+            ["effect:db.migrate.staging"] = (MoveDecision.Accept, "a staging schema change cannot be undone by Tamma — 85, like the staging deploy"),
+            ["effect:db.write.prod"] = (MoveDecision.Accept, "a production data change is irreversible — 95, like a production rollback"),
+            ["effect:db.migrate.prod"] = (MoveDecision.Accept, "a production schema change is irreversible — 95, like a production rollback"),
             ["document-type:sprint-plan"] = (MoveDecision.Rebase, "product owner 2026-08-03: sprint-plan acceptance is 95 — never orchestrator-approved below a near-max dial"),
         };
 

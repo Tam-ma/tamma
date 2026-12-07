@@ -24,12 +24,21 @@ public class ActionVocabularyCountTests
     }
 
     [Test]
-    public void AgentAction_plane_has_96_members()
+    public void AgentAction_plane_has_110_members()
     {
         // Derivation: grep -c '\[Wire(' src/Tamma.Core/Agents/AgentAction.cs → 96.
         // 80 → 96 (Story 41-1a): the 16 Epic 41 tokens (incl. the 41-8 Phase B
         // write-retro-narrative lockstep cell).
-        Enum.GetValues<AgentAction>().Should().HaveCount(96);
+        // 96 → 97 (branch-sync): + resolve-conflicts.
+        // 97 → 99 (debug flows): + devops collect-telemetry, + tester generate-test-data.
+        // 99 → 102 (db flow: + query-data, write-migration, review-migration).
+        // 102 → 104 (logging flows): + add-observability, + plan-observability.
+        // 104 → 106 (access flows): + devops access-server, + developer access-user-data.
+        // 106 → 107 (hosting): + check-hosting.
+        // 107 → 108 (project-setup): + devops check-project-setup.
+        // 108 → 109 (desktop-coding): + tester verify-change.
+        // 109 → 110 (prompt audit 2026-12): + tech_writer review-prose.
+        Enum.GetValues<AgentAction>().Should().HaveCount(110);
     }
 
     [Test]
@@ -51,7 +60,7 @@ public class ActionVocabularyCountTests
     }
 
     [Test]
-    public void ExternalEffect_has_63_members()
+    public void ExternalEffect_has_131_members()
     {
         // Derivation: grep 'RequireAuthorization("EngineServiceOnly")'
         // src/Tamma.Api/Program.cs → 26 routes, 17 MUTATING (5 engine-group
@@ -109,11 +118,27 @@ public class ActionVocabularyCountTests
         // 74 -> 85 (Story 39-20: + effect:access.{team,repo}.* — the eleven new tenant-admin team & repo-access routes, all born .Governs-bound as machinery).
         // 85 -> 87 (Story 39-17: + effect:orchestrator.config.{set,delete} — principal orchestrator config upsert/delete routes, born .Governs-bound as machinery).
         // 87 -> 88 (Story 34-10: + effect:pricing.backfill.run — admin pricing backfill re-run trigger, born .Governs-bound as machinery).
-        Enum.GetValues<ExternalEffect>().Should().HaveCount(94);
+        // 94 -> 95 (+ effect:security.scan.override — reserved, level 100: the issue cycle stops at a blocked security scan and nothing performs the override).
+        // 95 -> 96 (branch-sync: + effect:git.pull-request.sync-branch, born .Governs-bound).
+        // 96 -> 97 (pr-review-feedback, 2026-12-02: + effect:git.pull-request.review-reply, the review-thread reply route).
+        // 97 → 96: effect:deploy.uat retired.
+        // 96 → 97 (release: + effect:release.run.start, the release start route — machinery).
+        // 97 → 107 (db flow: + effect:db.read, db.write.{dev,qa,staging,prod}, db.migrate.{dev,qa,staging,prod}, db.approval.resume — the last is machinery).
+        // 107 → 108 (prod-logging-setup: + effect:observability.setup, the setup deploy gate).
+        // 108 → 111 (access flows: + effect:shell.open, + effect:user-data.access — the two flow gates; + effect:access.request.decide — the decision route, machinery).
+        // 111 → 112 (+ effect:workflow.tenant.start, the tenant workflow start route — machinery).
+        // 112 → 113 (hosting: + effect:hosting.change, the hosting flow's start gate).
+        // 113 → 116 (project-setup: + effect:git.project-setup.bootstrap, project.setup.{start,conventions} — the last two are machinery).
+        // 116 → 117 (+ effect:governance.approval-memory.remove — machinery).
+        // 117 → 118 (+ effect:agent_run.rerun, the held agent-run re-run route — machinery).
+        // 118 → 119 (+ effect:runner.channel.open, the runner channel's session and socket routes — machinery).
+        // 119 → 125 (runner 1.21.0: + web.fetch, web.search, agent.delegate, agent.analyze, agent.mode.switch, shell.opaque).
+        // 125 → 127: + fs.write.agent-permissions, agent.ask.person.
+        Enum.GetValues<ExternalEffect>().Should().HaveCount(132); // 131 → 132: account.self.erase (self-service account deletion). 127 → 131: the shell reader's shell.run, shell.invalid, shell.oversize, fs.read.outside
     }
 
     [Test]
-    public void BackgroundActor_has_36_members()
+    public void BackgroundActor_has_38_members()
     {
         // 31 → 32 (Epic 31 P3, 2026-08-08): + CiCompletionPollerService — the
         // DG-5 durable CI completion poller (an IHostedService in Tamma.Api)
@@ -141,7 +166,9 @@ public class ActionVocabularyCountTests
         // 33 → 35 (2026-08-18: + AdlLoopWatchdogService and OrphanedCycleRecoveryService, the autonomous-loop watchdog and the orphaned-cycle sweeper. Both are IHostedService classes in Tamma.ElsaServer, and every hosted service is catalogued.)
         // 35 → 36 (Story 40-3b, 2026-11-07: + AgentRunWaitReconciler (Tamma.Api), the agent-run wait reconciler — an IHostedService, so automation machinery like every hosted service.)
         // 36 → 37 (Story 39-17, 2026-11-26: + OrchestratorAgentHost (Tamma.Api), the per-tenant orchestrator agent host.)
-        Enum.GetValues<BackgroundActor>().Should().HaveCount(36);
+        // 36 → 37 (2026-12-01: + automation:desktop-cell-retention-service, Desktop-pool run retention — machinery).
+        // 37 → 38 (2026-12-04: + automation:live-connection-guard, closes the live connections of deactivated accounts — machinery).
+        Enum.GetValues<BackgroundActor>().Should().HaveCount(38);
     }
 
     [Test]
@@ -172,7 +199,7 @@ public class ActionVocabularyCountTests
     }
 
     [Test]
-    public void TotalCatalogMembers_is_271()
+    public void TotalCatalogMembers_is_324()
     {
         // 96 + 17 + 8 + 62 + 35 + 8 = 226 — was 225 (effect 61): Story 40-1 AC7
         // minted effect:git.runner.install (see ExternalEffect_has_62_members).
@@ -220,7 +247,30 @@ public class ActionVocabularyCountTests
         // 262 → 264 — platform-task 8 → 10 (+billing.meter_flush, +billing.usage_reconcile) (Story 35-3).
         // 264 → 265 — platform-task 10 → 11 (+billing.dunning.advance) (Story 35-8).
         // 265 → 266 — effect 87 → 88 (+pricing.backfill.run) (Story 34-10).
-        ActionCatalog.All.Should().HaveCount(271);
-        ActionCatalog.ByKey.Should().HaveCount(271);
+        // 271 → 272 — effect 94 → 95 (+security.scan.override, reserved).
+        // 272 → 273 (2026-12-01: + automation:desktop-cell-retention-service, Desktop-pool run retention — machinery).
+        // 273 → 275 (branch-sync: + agent-action:resolve-conflicts, + effect:git.pull-request.sync-branch).
+        // 275 → 276 — effect 96 → 97 (pr-review-feedback, 2026-12-02: + effect:git.pull-request.review-reply).
+        // 276 → 275: effect:deploy.uat retired.
+        // 275 → 276 — effect 96 → 97 (release: + effect:release.run.start).
+        // 276 → 278 — agent actions 97 → 99 (debug flows: + collect-telemetry, + generate-test-data).
+        // 278 → 291 — agent-action 99 → 102, effect 97 → 107 (db flow).
+        // 291 → 294 (logging flows: + agent-action:add-observability, + agent-action:plan-observability, + effect:observability.setup).
+        // 294 → 299 — agent actions 104 → 106, effect 108 → 111 (access flows).
+        // 299 → 300 (+ effect:workflow.tenant.start).
+        // 300 → 302 — effect 112 → 113, agent-action 106 → 107 (hosting: + effect:hosting.change, + agent-action:check-hosting).
+        // 302 → 306 — effect 113 → 116, agent-action 107 → 108 (project-setup).
+        // 306 → 307 — agent-action 108 → 109 (desktop-coding: verify-change).
+        // 307 → 308 (+ agent-action:review-prose).
+        // 308 → 309 (2026-12-04: + automation:live-connection-guard, closes the live connections of deactivated accounts — machinery).
+        // 309 → 310 (+ effect:governance.approval-memory.remove).
+        // 310 → 311 (+ effect:agent_run.rerun).
+        // 311 → 312 (+ effect:runner.channel.open).
+        // 312 → 318 (+ the runner agent's six Claude Code tool actions, runner 1.21.0).
+        // 318 → 320 (+ fs.write.agent-permissions, graded from a file write by its path; + agent.ask.person, the runner agent's question).
+        // 320 → 324 (+ the shell reader's shell.run, shell.invalid, shell.oversize, fs.read.outside).
+        // 324 → 325 (+ effect:account.self.erase, self-service account deletion).
+        ActionCatalog.All.Should().HaveCount(325);
+        ActionCatalog.ByKey.Should().HaveCount(325);
     }
 }

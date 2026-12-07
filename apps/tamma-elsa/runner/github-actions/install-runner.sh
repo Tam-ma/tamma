@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
-# tamma-runner-version: 1.1.0
+# tamma-runner-version: 1.23.0
 #
 # Tamma runner installer — the self-serve half of story 40-1 AC7.
 #
 # Copies the canonical runner into a repository:
 #   .github/workflows/tamma-agent.yml
 #   .github/tamma/scripts/run-claude-code.sh
+#   .github/tamma/scripts/run-security-scan.sh
 #   .github/tamma/scripts/collect-results.sh
+#   .github/tamma/scripts/check-secret-paths.sh
+#   .github/tamma/scripts/secret-paths.v1.json  (data; no version marker)
+#   .github/tamma/scripts/tamma-channel.sh
 #
 # It reports the same four states the App-driven scaffold path reports, and it
 # NEVER clobbers a customized copy without being told to (D5):
@@ -62,9 +66,12 @@ version_of() { sed -n 's/^# tamma-runner-version: //p' "$1" | head -n1; }
 SRC_WORKFLOW="${SOURCE_DIR}/tamma-agent.yml"
 DST_WORKFLOW="${TARGET_REPO}/.github/workflows/tamma-agent.yml"
 SHIPPED_VERSION="$(version_of "$SRC_WORKFLOW")"
+# Installed under .github/tamma/scripts/. The JSON is data with no version
+# marker, so an edited copy reads as "drifted".
+RUNNER_SCRIPTS="run-claude-code.sh run-security-scan.sh collect-results.sh check-secret-paths.sh secret-paths.v1.json tamma-channel.sh"
 
 # ── State ──────────────────────────────────────────────────────────────────
-# Evaluated across ALL THREE files, not the workflow alone. Two bugs came from
+# Evaluated across ALL runner files, not the workflow alone. Two bugs came from
 # reading only the workflow (both fixed 2026-08-18):
 #
 #   1. Workflow present and current, scripts missing => STATE was "current", the
@@ -114,7 +121,7 @@ note_state() {
 }
 
 note_state "$(file_state "$SRC_WORKFLOW" "$DST_WORKFLOW")" ".github/workflows/tamma-agent.yml"
-for script in run-claude-code.sh collect-results.sh; do
+for script in ${RUNNER_SCRIPTS}; do
   note_state \
     "$(file_state "${SOURCE_DIR}/scripts/${script}" "${TARGET_REPO}/.github/tamma/scripts/${script}")" \
     ".github/tamma/scripts/${script}"
@@ -153,23 +160,32 @@ case "$STATE" in
 esac
 
 # ── Install ────────────────────────────────────────────────────────────────
-# The three files move as a SET: the workflow refuses to run against scripts
+# The four files move as a SET: the workflow refuses to run against scripts
 # carrying a different version marker, so a half-install fails loud rather than
 # running a mismatched contract.
 mkdir -p "${TARGET_REPO}/.github/workflows" "${TARGET_REPO}/.github/tamma/scripts"
 cp "$SRC_WORKFLOW" "$DST_WORKFLOW"
-for script in run-claude-code.sh collect-results.sh; do
+for script in ${RUNNER_SCRIPTS}; do
   cp "${SOURCE_DIR}/scripts/${script}" "${TARGET_REPO}/.github/tamma/scripts/${script}"
-  chmod +x "${TARGET_REPO}/.github/tamma/scripts/${script}"
+  case "$script" in (*.sh) chmod +x "${TARGET_REPO}/.github/tamma/scripts/${script}" ;; esac
 done
 
 cat <<EOF
 Installed:
   .github/workflows/tamma-agent.yml
   .github/tamma/scripts/run-claude-code.sh
+  .github/tamma/scripts/run-security-scan.sh
   .github/tamma/scripts/collect-results.sh
+  .github/tamma/scripts/check-secret-paths.sh
+  .github/tamma/scripts/secret-paths.v1.json
+  .github/tamma/scripts/tamma-channel.sh
 
 Next: commit these files, then add the ANTHROPIC_API_KEY secret under
 Settings → Secrets and variables → Actions. Tamma dispatches the workflow;
 it never sees that key.
+
+Protect every branch that pull requests target (branch protection or a
+ruleset) so that github-actions[bot] cannot push to it. Reviews and security
+scans run the runner scripts from that branch, and only when they match the
+hashes pinned in tamma-agent.yml.
 EOF

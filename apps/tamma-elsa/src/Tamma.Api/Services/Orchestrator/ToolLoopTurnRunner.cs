@@ -1,8 +1,10 @@
 using Microsoft.Extensions.Logging;
 using Tamma.Activities.LlmCall.Credentials;
 using Tamma.Activities.LlmCall.Models;
+using Tamma.Activities.LlmCall.Tools;
 using Tamma.Api.Services.Agents;
 using Tamma.Api.Services.Providers;
+using Tamma.Core.Providers;
 using Tamma.Api.Services.Security;
 using Tamma.Core;
 
@@ -33,6 +35,7 @@ public sealed class ToolLoopTurnRunner : IOrchestratorTurnRunner
     private readonly IInlineToolLoopRunner _runner;
     private readonly IProviderPricingService _pricing;
     private readonly ILogger<ToolLoopTurnRunner> _logger;
+    private readonly IProviderSettingsStore? _providerSettings;
 
     public ToolLoopTurnRunner(
         ISaaSProviderGate gate,
@@ -40,14 +43,56 @@ public sealed class ToolLoopTurnRunner : IOrchestratorTurnRunner
         IProviderCredentialResolver credentials,
         IInlineToolLoopRunner runner,
         IProviderPricingService pricing,
-        ILogger<ToolLoopTurnRunner> logger)
+        ILogger<ToolLoopTurnRunner> logger,
+        IProviderSettingsStore? providerSettings = null)
     {
+        _providerSettings = providerSettings;
         _gate = gate ?? throw new ArgumentNullException(nameof(gate));
         _budget = budget ?? throw new ArgumentNullException(nameof(budget));
         _credentials = credentials ?? throw new ArgumentNullException(nameof(credentials));
         _runner = runner ?? throw new ArgumentNullException(nameof(runner));
         _pricing = pricing ?? throw new ArgumentNullException(nameof(pricing));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+    }
+
+    /// <summary>The refusal for a weak model, or a conversation too large for the model; null when it may run.</summary>
+    internal OrchestratorTurnResult? Refuse(OrchestratorTurnRequest request, string provider, string model)
+    {
+        var config = request.Config;
+        // Named: the tenant set this model for the Orchestrator (not the shipped default),
+        // or for the provider in its provider settings.
+        var named = !string.IsNullOrWhiteSpace(config.Model)
+                    && !string.Equals(config.Model, OrchestratorAgentDefaults.DefaultModel, StringComparison.OrdinalIgnoreCase);
+        if (!named && _providerSettings is not null)
+        {
+            try
+            {
+                named = string.Equals(_providerSettings.TryGetModel(provider, request.TenantId), model, StringComparison.OrdinalIgnoreCase);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Provider settings unreadable for {Provider}; the model counts as not named", provider);
+            }
+        }
+        if (named) return null;
+
+        if (ModelStanding.IsWeak(provider, model))
+        {
+            _logger.LogWarning("Orchestrator turn refused: {Model} on {Provider} is a weak model nobody named", model, provider);
+            return new OrchestratorTurnResult(false, string.Empty, 0, 0, 0m,
+                ErrorCode: ModelStanding.WeakerModelOnly, ErrorMessage: ModelStanding.WeakMessage(provider, model));
+        }
+
+        var needed = ModelStanding.Needed(TokenEstimator.EstimateTokens(request.Messages), config.MaxTokensPerDecision);
+        var window = ModelStanding.WindowOf(provider, model);
+        if (needed > window)
+        {
+            _logger.LogWarning("Orchestrator turn refused: {Needed} tokens do not fit {Model} on {Provider} ({Window})",
+                needed, model, provider, window);
+            return new OrchestratorTurnResult(false, string.Empty, 0, 0, 0m,
+                ErrorCode: ModelStanding.ContextTooSmall, ErrorMessage: ModelStanding.ContextMessage(provider, model, needed, window));
+        }
+        return null;
     }
 
     public async Task<OrchestratorTurnResult> RunTurnAsync(
@@ -61,6 +106,11 @@ public sealed class ToolLoopTurnRunner : IOrchestratorTurnRunner
         var model = string.IsNullOrWhiteSpace(config.Model)
             ? _runner.GetDefaultModel(provider, request.TenantId)
             : config.Model;
+
+        // 0. (port of Desktop #540, the Orchestrator hold) a model nobody named runs only when it
+        //    is not weak and the conversation fits it. A refused turn fails, and a failed turn
+        //    escalates to a person; it is never retried on the weak or small model by itself.
+        if (Refuse(request, provider, model) is { } refused) return refused;
 
         // 1. Provider gate (fail-closed in SaaS for disallowed providers / un-entitled tenants).
         var gateDecision = await _gate.InspectAsync(

@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using Microsoft.Extensions.Logging;
+using Tamma.Core.Logging;
 
 namespace Tamma.Api.Services;
 
@@ -92,60 +93,17 @@ public partial class ElsaWorkflowService : IElsaWorkflowService
     }
 
     /// <summary>
-    /// Keys whose VALUES must never be logged. Matched case-insensitively
-    /// against the substring patterns in <see cref="SensitiveKeyFragments"/>.
-    /// <c>RotationTriggerService</c> puts the operator's <c>newPlaintext</c>
-    /// into the dispatch dict; this is the only caller that places secret
-    /// material in <c>input</c>, but the match is defensive (covers any
-    /// future caller) so a fresh dispatch surface can't reintroduce the leak.
-    /// </summary>
-    private static readonly string[] SensitiveKeyFragments =
-    {
-        "plaintext", "secret", "password", "token", "apikey", "api_key", "credential",
-    };
-
-    private static bool IsSensitiveKey(string key)
-    {
-        foreach (var fragment in SensitiveKeyFragments)
-        {
-            if (key.Contains(fragment, StringComparison.OrdinalIgnoreCase)) return true;
-        }
-        return false;
-    }
-
-    /// <summary>
-    /// Render the dispatch input's KEY SET for safe logging — keys only,
-    /// never values, and a sensitive key is rendered as <c>name=[redacted]</c>
-    /// so its presence is auditable without leaking the value. The control
-    /// chars in each key are stripped to prevent log forging.
-    /// </summary>
-    private static string DescribeInputKeys(Dictionary<string, object>? input)
-    {
-        if (input is null || input.Count == 0) return "(none)";
-        var parts = new List<string>(input.Count);
-        foreach (var key in input.Keys)
-        {
-            var safeKey = SanitizeForLog(key);
-            parts.Add(IsSensitiveKey(key) ? $"{safeKey}=[redacted]" : safeKey);
-        }
-        return string.Join(", ", parts);
-    }
-
-    /// <summary>
     /// Start a new workflow instance by definition name.
     /// </summary>
     public async Task<string> StartWorkflowAsync(string workflowName, Dictionary<string, object> input)
     {
-        // SECURITY — do NOT destructure the dispatch input ({@Input}). The
-        // rotate-secret dispatch carries the operator's new secret plaintext
-        // under the `newPlaintext` key; destructuring logged it in cleartext
-        // at Information level. Log the workflow name + the input KEY SET only
-        // (keys never values; sensitive keys shown as name=[redacted]). This
-        // method is shared (MentorshipController is the other caller) so the
-        // key-only contract is safe for every caller.
+        // SECURITY — log the workflow name and the input key COUNT only. Input
+        // values can be secrets (rotate-secret carries the new plaintext) and
+        // keys can be caller-chosen text (the tenant start route), so neither
+        // is logged.
         _logger.LogInformation(
-            "Starting workflow {WorkflowName} with input keys: {InputKeys}",
-            SanitizeForLog(workflowName), DescribeInputKeys(input));
+            "Starting workflow {WorkflowName} with {InputKeyCount} input keys",
+            SanitizeForLog(workflowName), input?.Count ?? 0);
 
         await EnsureHealthyAsync();
 
@@ -393,10 +351,10 @@ public partial class ElsaWorkflowService : IElsaWorkflowService
     /// <inheritdoc />
     public async Task<ApprovalGateLocation> LocateDeploymentApprovalGateAsync(
         int issueNumber, string? tenantId, string? repository, string? mergeSha,
-        string? stage = null)
+        string? stage = null, string? releaseTag = null)
     {
         await EnsureHealthyAsync();
-        var payload = new { issueNumber, tenantId, repository, mergeSha, stage, decision = "locate" };
+        var payload = new { issueNumber, tenantId, repository, mergeSha, stage, releaseTag, decision = "locate" };
         var response = await _httpClient.PostAsJsonAsync(
             "/elsa/api/adl/deploy-approval/locate", payload, JsonOptions);
         if (response.StatusCode == System.Net.HttpStatusCode.NotFound)
@@ -411,6 +369,25 @@ public partial class ElsaWorkflowService : IElsaWorkflowService
             CorrelationId: located?.CorrelationId);
     }
 
+    /// <inheritdoc />
+    public async Task<MergeApprovalResumeResult> ResumeDbApprovalAsync(
+        int issueNumber, string? tenantId, string repository, string approvalId, string decision, string? feedback, string? approver)
+    {
+        _logger.LogInformation("Resuming db-approval wait for issue #{Issue} (decision={Decision})",
+            issueNumber, SanitizeForLog(decision));
+        await EnsureHealthyAsync();
+        var payload = new { tenantId, repository, issueNumber, approvalId, decision, feedback, approver };
+        var response = await _httpClient.PostAsJsonAsync("/elsa/api/adl/db-approval/resume", payload, JsonOptions);
+        if (response.StatusCode == System.Net.HttpStatusCode.NotFound)
+            return new MergeApprovalResumeResult(Resumed: false, GateNotFound: true, WorkflowInstanceId: null);
+        response.EnsureSuccessStatusCode();
+        var result = await response.Content.ReadFromJsonAsync<EngineResumeResponse>(JsonOptions);
+        return new MergeApprovalResumeResult(
+            Resumed: result?.Resumed ?? true,
+            GateNotFound: false,
+            WorkflowInstanceId: result?.WorkflowInstanceId);
+    }
+
     /// <summary>
     /// Completeness audit P0 item 3 / Story 43-19 — forward a deployment-pipeline
     /// stage-scoped approval gate resume to the engine's in-process resume endpoint,
@@ -423,11 +400,11 @@ public partial class ElsaWorkflowService : IElsaWorkflowService
     public async Task<MergeApprovalResumeResult> ResumeDeploymentApprovalAsync(
         int issueNumber, string? tenantId, string? repository, string? mergeSha,
         string decision, string? feedback, string? approver,
-        string? stage = null)
+        string? stage = null, string? releaseTag = null)
     {
         _logger.LogInformation(
-            "Resuming {Stage} deploy-approval gate for issue #{Issue} (decision={Decision})",
-            SanitizeForLog(stage ?? "production"), issueNumber, SanitizeForLog(decision));
+            "Resuming {Stage} deploy-approval gate for issue #{Issue} release {Release} (decision={Decision})",
+            SanitizeForLog(stage ?? "production"), issueNumber, SanitizeForLog(releaseTag ?? "none"), SanitizeForLog(decision));
 
         await EnsureHealthyAsync();
 
@@ -439,6 +416,8 @@ public partial class ElsaWorkflowService : IElsaWorkflowService
             repository,
             mergeSha,
             stage,
+            // Release deployments (no issue) are keyed on the tag instead.
+            releaseTag,
             decision,
             feedback,
             approver,
@@ -548,6 +527,47 @@ public partial class ElsaWorkflowService : IElsaWorkflowService
         {
             _logger.LogWarning(
                 "No clarify gate waiting for session {SessionId}", sessionId);
+            return new MergeApprovalResumeResult(Resumed: false, GateNotFound: true, WorkflowInstanceId: null);
+        }
+
+        response.EnsureSuccessStatusCode();
+
+        var result = await response.Content.ReadFromJsonAsync<EngineResumeResponse>(JsonOptions);
+        return new MergeApprovalResumeResult(
+            Resumed: result?.Resumed ?? true,
+            GateNotFound: false,
+            WorkflowInstanceId: result?.WorkflowInstanceId);
+    }
+
+    /// <inheritdoc />
+    public async Task<MergeApprovalResumeResult> RerunAgentRunAsync(
+        string? tenantId, string repository, string branchName, string sessionId, string? requestedBy,
+        string? answer, string? note)
+    {
+        _logger.LogInformation("Re-running held agent run for session {SessionId}", LogSanitizer.Clean(sessionId));
+
+        await EnsureHealthyAsync();
+
+        var payload = new
+        {
+            // Tenant scopes the engine's bookmark lookup (folded into the name).
+            tenantId,
+            repository,
+            branchName,
+            sessionId,
+            // Server-derived acting identity, recorded on AGENT_RUN.PROVIDER_LIMIT.REDISPATCHED
+            // and AGENT_RUN.MISSING_TOOL.ANSWERED.
+            requestedBy,
+            // The answer to a missing-program question, when the hold is one.
+            answer,
+            note,
+        };
+
+        var response = await _httpClient.PostAsJsonAsync("/elsa/api/agent-runs/rerun", payload, JsonOptions);
+
+        if (response.StatusCode == System.Net.HttpStatusCode.NotFound)
+        {
+            _logger.LogWarning("No held agent run for session {SessionId}", LogSanitizer.Clean(sessionId));
             return new MergeApprovalResumeResult(Resumed: false, GateNotFound: true, WorkflowInstanceId: null);
         }
 

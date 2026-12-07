@@ -89,11 +89,30 @@ public static class GitEndpoints
     }
 
     public static async Task<IResult> GetFileChanges(
-        string owner, string repo, string? branch, string? correlationId,
+        string owner, string repo, string? branch, string? baseBranch, string? correlationId,
         ITenantContext tenantContext, IGitMediationService git, CancellationToken ct)
     {
         var result = await git.GetFileChangesAsync(
-            tenantContext.TenantId, Repo(owner, repo), branch ?? string.Empty, correlationId ?? string.Empty, ct).ConfigureAwait(false);
+            tenantContext.TenantId, Repo(owner, repo), branch ?? string.Empty, correlationId ?? string.Empty, ct, baseBranch).ConfigureAwait(false);
+        return result.ToHttpResult();
+    }
+
+    public static async Task<IResult> ScanBranchesForCleanup(
+        string owner, string repo, string? correlationId,
+        ITenantContext tenantContext, IGitMediationService git, CancellationToken ct)
+    {
+        var result = await git.ScanBranchesForCleanupAsync(
+            tenantContext.TenantId, Repo(owner, repo), correlationId ?? string.Empty, ct).ConfigureAwait(false);
+        return result.ToHttpResult();
+    }
+
+    /// <summary>release flow — last release, commits since it, and release blockers.</summary>
+    public static async Task<IResult> GetReleaseChanges(
+        string owner, string repo, string? baseBranch, string? correlationId,
+        ITenantContext tenantContext, IGitMediationService git, CancellationToken ct)
+    {
+        var result = await git.GetReleaseChangesAsync(
+            tenantContext.TenantId, Repo(owner, repo), baseBranch ?? string.Empty, correlationId ?? string.Empty, ct).ConfigureAwait(false);
         return result.ToHttpResult();
     }
 
@@ -175,6 +194,32 @@ public static class GitEndpoints
         ITenantContext tenantContext, IGitMediationService git, CancellationToken ct)
     {
         var result = await git.SetPullRequestDraftAsync(tenantContext.TenantId, Repo(owner, repo), n, body, ct).ConfigureAwait(false);
+        return result.ToHttpResult();
+    }
+
+    public static async Task<IResult> GetReviewThreads(
+        string owner, string repo, int n, string? correlationId,
+        ITenantContext tenantContext, IGitMediationService git, CancellationToken ct)
+    {
+        var result = await git.ListReviewThreadsAsync(
+            tenantContext.TenantId, Repo(owner, repo), n, correlationId ?? string.Empty, ct).ConfigureAwait(false);
+        return result.ToHttpResult();
+    }
+
+    public static async Task<IResult> ReplyToReviewThread(
+        string owner, string repo, int n, ReviewThreadReplyRequest body,
+        ITenantContext tenantContext, IGitMediationService git, CancellationToken ct)
+    {
+        var result = await git.ReplyToReviewThreadAsync(tenantContext.TenantId, Repo(owner, repo), n, body, ct).ConfigureAwait(false);
+        return result.ToHttpResult();
+    }
+
+    /// <summary>branch-sync — update a PR branch from its base when needed, or report a conflict.</summary>
+    public static async Task<IResult> SyncPullRequestBranch(
+        string owner, string repo, int n, SyncBranchRequest body,
+        ITenantContext tenantContext, IGitMediationService git, CancellationToken ct)
+    {
+        var result = await git.SyncPullRequestBranchAsync(tenantContext.TenantId, Repo(owner, repo), n, body, ct).ConfigureAwait(false);
         return result.ToHttpResult();
     }
 

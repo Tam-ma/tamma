@@ -171,6 +171,8 @@ public class DesignProposalWorkflow : WorkflowBase
                         ["repository"]      = repository.Get(ctx) ?? "",
                         ["conventions"]     = conventions.Get(ctx) ?? "",
                     }),
+                    // Repair and revise notes go into a variable the template declares, so the model sees them.
+                    ["feedbackVariableName"] = "contextFindings",
                     ["issueId"]             = issueId.Get(ctx) ?? "",
                     ["correlationId"]       = issueId.Get(ctx) ?? "",
                     // Thread the binding's sessionId as the lifecycle decision-session id so the

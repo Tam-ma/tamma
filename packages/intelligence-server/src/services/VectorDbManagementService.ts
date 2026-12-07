@@ -105,6 +105,27 @@ export class VectorDbManagementService {
     return { message: 'Vectors deleted' };
   }
 
+  /**
+   * Delete a whole collection (tenant purge). A collection that does not
+   * exist counts as deleted, so a retried purge succeeds.
+   */
+  /** Whether a live vector store is attached (false in not_configured / degraded mode). */
+  hasStore(): boolean {
+    return this.store !== null && this.store !== undefined;
+  }
+
+  async deleteCollection(name: string): Promise<{ deleted: boolean }> {
+    if (!this.store) {
+      return { deleted: false };
+    }
+    const names = await this.store.listCollections();
+    if (!names.includes(name)) {
+      return { deleted: false };
+    }
+    await this.store.deleteCollection(name);
+    return { deleted: true };
+  }
+
   async listCollections(): Promise<CollectionInfo[]> {
     if (!this.store) {
       return [];

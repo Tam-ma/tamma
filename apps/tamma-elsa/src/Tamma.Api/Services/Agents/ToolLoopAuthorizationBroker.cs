@@ -33,17 +33,43 @@ public sealed class ToolLoopAuthorizationBroker
     private readonly IActionAuthorizationLedger _ledger;
     private readonly IGovernancePrincipalResolver _principals;
     private readonly ILogger<ToolLoopAuthorizationBroker>? _logger;
+    private readonly IApprovalMemoryStore? _memory;
 
     public ToolLoopAuthorizationBroker(
         IActionAuthorizationLedger ledger,
         IGovernancePrincipalResolver principals,
-        ILogger<ToolLoopAuthorizationBroker>? logger = null)
+        ILogger<ToolLoopAuthorizationBroker>? logger = null,
+        IApprovalMemoryStore? memory = null)
     {
         ArgumentNullException.ThrowIfNull(ledger);
         ArgumentNullException.ThrowIfNull(principals);
         _ledger = ledger;
         _principals = principals;
         _logger = logger;
+        _memory = memory;
+    }
+
+    /// <summary>
+    /// The person's remembered answer for this request shape, for this principal, or null
+    /// (port of tamma-desktop #581). A store failure answers null, so the ask goes to a
+    /// person as it would with no memory: memory can only skip an ask, never allow one
+    /// that would not otherwise have been asked.
+    /// </summary>
+    public async Task<ApprovalMemoryEntry?> RecallAsync(string shapeKey, CancellationToken ct = default)
+    {
+        if (_memory is null || string.IsNullOrWhiteSpace(shapeKey)) return null;
+        try
+        {
+            var principal = await _principals.ResolveAsync(caller: null, ct).ConfigureAwait(false);
+            return await _memory.RecallAsync(principal.TenantId, principal.UserId, shapeKey, ct)
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex)
+        {
+            _logger?.LogWarning(ex, "ToolLoopAuthorizationBroker: could not read approval memory; asking a person.");
+            return null;
+        }
     }
 
     /// <summary>
@@ -71,14 +97,45 @@ public sealed class ToolLoopAuthorizationBroker
 
     /// <summary>
     /// Idempotently mint the PENDING authorization row a person decides on. Returns
-    /// the row id (for the denial message), or null when the ledger is unavailable.
+    /// the row (its id goes in the denial message), or null when the ledger is unavailable.
     /// The open-row unique index makes N calls in one run converge on ONE row.
     /// </summary>
-    public async Task<Guid?> EnsurePendingAsync(
-        string actionKeyWire, string correlationId, int? autonomyLevelAtRequest,
-        CancellationToken ct = default)
+    public async Task<Data.Entities.ActionAuthorization?> EnsurePendingAsync(
+        ToolApprovalAsk ask, CancellationToken ct = default)
     {
-        if (string.IsNullOrWhiteSpace(actionKeyWire) || string.IsNullOrWhiteSpace(correlationId))
+        var row = await RequestPendingAsync(ask, ct).ConfigureAwait(false);
+        // The shape a person can remember an answer for: the FIRST ask's, kept on the row.
+        // An ask with no shape records an empty marker, so a later ask joining the same row
+        // can never put its own shape under the command the person is shown.
+        if (row is not null && _memory is not null)
+        {
+            try
+            {
+                await _memory.SetShapeIfUnsetAsync(
+                    row.Id, ask.ShapeKey ?? string.Empty, ask.ShapeDisplay ?? string.Empty, ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception ex)
+            {
+                // The ask still stands; it just cannot be remembered.
+                _logger?.LogWarning(ex, "ToolLoopAuthorizationBroker: could not record the shape of authorization {Id}.", row.Id);
+            }
+        }
+        return row;
+    }
+
+    /// <summary>
+    /// A tool-plane action (a file, search or shell call) gets a grant for the run; any
+    /// other action a grant for one call.
+    /// </summary>
+    internal static string StandingScopeFor(string actionKeyWire) =>
+        actionKeyWire.StartsWith("tool:", StringComparison.Ordinal) ? "correlation-standing" : "single-use";
+
+    private async Task<Data.Entities.ActionAuthorization?> RequestPendingAsync(
+        ToolApprovalAsk ask, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(ask);
+        if (string.IsNullOrWhiteSpace(ask.ActionKey) || string.IsNullOrWhiteSpace(ask.CorrelationId))
         {
             return null;
         }
@@ -86,20 +143,24 @@ public sealed class ToolLoopAuthorizationBroker
         try
         {
             var principal = await _principals.ResolveAsync(caller: null, ct).ConfigureAwait(false);
-            var row = await _ledger.RequestAsync(
-                principal.TenantId, principal.UserId, correlationId,
-                targetKind: "action", targetKey: actionKeyWire,
-                reason: "tool-loop autonomy-gate denial (Seam B)",
-                autonomyLevelAtRequest: autonomyLevelAtRequest, ttl: null,
+            // The row carries the real reason (what was asked, by whom, why the gate said no)
+            // and the dial at request time, which is what AutonomyLevelAtRequest means.
+            return await _ledger.RequestAsync(
+                principal.TenantId, principal.UserId, ask.CorrelationId,
+                targetKind: "action", targetKey: ask.ActionKey,
+                reason: ask.Reason,
+                autonomyLevelAtRequest: ask.Dial, ttl: null,
                 // Review 5c — the tool-loop ask is inherently "cover this run":
                 // shell fires tens of times per run, so a single-use grant would
                 // force one human ask per call. Minting the pending row STANDING
                 // means the human's one "yes" (via DecideAsync, which preserves
                 // scope) covers every subsequent call — the broker's whole reason
                 // to exist. Non-tool-loop asks (Seam C) keep the single-use default.
-                scope: "correlation-standing", ct: ct)
+                // The runner agent's effect actions (a web read, a subagent, a plan-mode
+                // switch, a skill) are single-use: each call has its own target, so a yes
+                // for one is not a yes for the next.
+                scope: StandingScopeFor(ask.ActionKey), ct: ct)
                 .ConfigureAwait(false);
-            return row.Id;
         }
         catch (OperationCanceledException) { throw; }
         catch (Exception ex)
@@ -108,7 +169,7 @@ public sealed class ToolLoopAuthorizationBroker
             // (the call was rejected), just without an actionable authorization id.
             _logger?.LogWarning(ex,
                 "ToolLoopAuthorizationBroker: could not mint the pending authorization for {Action}.",
-                actionKeyWire);
+                ask.ActionKey);
             return null;
         }
     }

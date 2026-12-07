@@ -16,5 +16,40 @@
   "duration_seconds": 412,
   "agent_provider": "claude-code",
   "agent_version": "1.0.0",
-  "review": null
+  "agent_model": "claude-opus-5-5",
+  "review": null,
+  "security_scan": null,
+  "report": null,
+  "hygiene": {
+    "workflow_id": "git-commit-push",
+    "step_id": "hygiene-check",
+    "outcome": "clean",
+    "workflow_outcome": "pushed",
+    "counts": { "secret": 0 }
+  },
+  "failure_kind": null,
+  "phases": [
+    { "phase": "setup", "ms": 21400 },
+    { "phase": "prepare", "ms": 1800 },
+    { "phase": "agent", "ms": 384100 },
+    { "phase": "push", "ms": 3900 },
+    { "phase": "collect", "ms": 1200 }
+  ],
+  "tests": [
+    { "phase": "red", "source": "report", "reason": null, "format": "jest-json", "exit_code": 1, "timed_out": false,
+      "counts": { "passed": 11, "failed": 1, "skipped": 0 },
+      "passed": ["src/auth/session.test.ts > session expires"],
+      "failed": ["src/auth/login.test.ts > login rejects a wrong password"],
+      "skipped": [], "tail": "Tests: 1 failed, 11 passed, 12 total" },
+    { "phase": "green", "source": "report", "reason": null, "format": "jest-json", "exit_code": 0, "timed_out": false,
+      "counts": { "passed": 12, "failed": 0, "skipped": 0 },
+      "passed": ["src/auth/login.test.ts > login rejects a wrong password", "src/auth/session.test.ts > session expires"],
+      "failed": [], "skipped": [], "tail": "Tests: 12 passed, 12 total" }
+  ],
+  "test_check": {
+    "red": { "outcome": "passed", "attempts": 1, "reasons": [],
+      "new_failing": ["src/auth/login.test.ts > login rejects a wrong password"], "broken": [], "environment": [],
+      "already_passing": [], "guards": [] },
+    "green": { "outcome": "passed", "failing": [] }
+  }
 }

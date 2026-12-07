@@ -63,7 +63,7 @@ public static class AutomationVerdict
 
     /// <summary>
     /// The delivery actions <c>single-issue-cycle</c> requests, as catalog key wires: progress
-    /// comments, branch, coding-agent run, PR, un-draft, merge to main and the three deploy
+    /// comments, branch, coding-agent run, PR, un-draft, branch sync, merge to main and the three deploy
     /// stages. Built from the enums so a renamed member is a compile error.
     /// </summary>
     public static IReadOnlyList<string> CycleDeliveryActions { get; } = new[]
@@ -73,9 +73,10 @@ public static class AutomationVerdict
         Effect(ExternalEffect.AgentDispatchRun),
         Effect(ExternalEffect.GitPullRequestCreate),
         Effect(ExternalEffect.GitPullRequestSetDraft),
+        Effect(ExternalEffect.GitPullRequestSyncBranch),
         Effect(ExternalEffect.GitMergeMain),
-        Effect(ExternalEffect.DeployQa),
-        Effect(ExternalEffect.DeployUat),
+        Effect(ExternalEffect.DeployDev),
+        Effect(ExternalEffect.DeployStaging),
         Effect(ExternalEffect.DeployProd),
     };
 

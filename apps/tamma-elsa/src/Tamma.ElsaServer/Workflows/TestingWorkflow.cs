@@ -9,10 +9,13 @@ using Elsa.Workflows.Management.Activities.SetOutput;
 using Elsa.Workflows.Memory;
 using Elsa.Workflows.Models;
 using Elsa.Workflows.Runtime.Activities;
+using Tamma.Activities.AgentDispatch;
 using Tamma.Activities.CodeIndex;
 using Tamma.Activities.Testing;
 using Tamma.Activities.Testing.Models;
 using Tamma.Api.Services.Agents;
+using Tamma.Core.Debugging;
+using Tamma.Core.Documents.Resume;
 
 namespace Tamma.ElsaServer.Workflows;
 
@@ -24,12 +27,19 @@ namespace Tamma.ElsaServer.Workflows;
 /// <para>Build-out (completeness audit 2026-06-22, <c>Testing.md</c> Phase 1 P0 + Phase 2
 /// P1):</para>
 /// <list type="bullet">
-///   <item><description><b>#1/#6 — auto-fix that actually fixes.</b> The MajorIssues path
-///     now dispatches <c>llm-call</c> (role=developer, action=implement-fix,
-///     enableTools=true) to GENERATE the fix BEFORE <c>CommitFix</c>. A zero-files-changed
-///     commit is treated as a NON-fix: it emits <c>GATE.AUTOFIX_NOOP</c> and routes to
-///     escalation instead of re-triggering CI and pretending progress. No step ever calls
-///     a provider directly — fix generation is mediated through <c>llm-call</c>.</description></item>
+///   <item><description><b>Auto-fix on the branch.</b> The MajorIssues path runs the fix in the
+///     customer's runner (<c>WaitForAgentRunActivity</c>, developer / implement-fix, task
+///     <c>fix</c>, plan kind <c>quality-fix</c>), which commits and pushes to the PR branch.
+///     <c>DebugFixRun.EvaluateQualityFix</c> (shared with the <c>debugging</c> workflow) accepts
+///     it only when the run committed changed files and its <c>.tamma/report.json</c> carries
+///     the quality checklist evidence; anything else emits <c>GATE.AUTOFIX_REJECTED</c> and
+///     escalates. CI is then re-run and its result counts only when it ran on exactly the fix
+///     commit. An auto-fix with no commit is a failure, never a pass.</description></item>
+///   <item><description><b>Reported numbers only.</b> The CI wait usually carries only the
+///     run's conclusion. Coverage, lint and security CI did not report are "not reported"
+///     (null), never 0: they neither pass nor fail the gate, and CI's own conclusion is the
+///     baseline. A number CI did report and that misses the bar fails the gate
+///     (<c>GATE.FAILED</c>, <c>passed=false</c>).</description></item>
 ///   <item><description><b>#2 — CI-wait timeout.</b> <c>WaitForCIResultsActivity</c> now
 ///     arms a durable scheduled timeout bookmark alongside the result bookmark and exposes
 ///     a <c>Timeout</c> outcome → the workflow takes a deterministic escalation edge if CI
@@ -40,9 +50,11 @@ namespace Tamma.ElsaServer.Workflows;
 ///     <c>GATE.FAILED</c> and <c>GATE.ESCALATED</c> via the durable engine drain.</description></item>
 ///   <item><description><b>#4 — fail fast on trigger failure.</b> A <c>FlowDecision</c> on
 ///     <c>CITriggerResult.Success</c> after each trigger routes a failed trigger to
-///     escalation instead of proceeding into a dead CI wait with <c>RunId="unknown"</c>.</description></item>
+///     escalation instead of proceeding into a dead CI wait with <c>RunId="unknown"</c>.
+///     <c>TEST.CI_TRIGGERED.SUCCESS</c> is emitted only after that decision says the trigger
+///     succeeded.</description></item>
 ///   <item><description><b>#5 — mandatory escalation terminal.</b> Critical, retry-exhausted,
-///     ci-timeout, ci-trigger-failed and autofix-noop all converge on a single escalation
+///     ci-timeout, ci-trigger-failed, a rejected auto-fix and a CI run on the wrong commit all converge on a single escalation
 ///     terminal that emits <c>GATE.ESCALATED</c> with a structured reason and sets
 ///     <c>escalated=true</c> + <c>escalationReason</c> outputs so the parent loop can route
 ///     to a human gate. No infinite waits; no silent give-up.</description></item>
@@ -62,9 +74,14 @@ namespace Tamma.ElsaServer.Workflows;
 /// (MajorIssues / Critical) are the ones that gained real fix-generation + escalation.</para>
 ///
 /// Inputs:  SessionId (Guid), Repository (string), Branch (string), SkillLevel (int),
-///          ConsecutivePassCount (int), tenantId (string, optional), maxRetries (int, optional)
-/// Outputs: qualityReport, passed, teachingFeedback, escalated, escalationReason
+///          ConsecutivePassCount (int), tenantId (string, optional), maxRetries (int, optional;
+///          1 turns the auto-fix off), issueNumber (int, optional), storyId (string, optional;
+///          the issue number is taken from its tail when issueNumber is not given)
+/// Outputs: qualityReport, passed, teachingFeedback, escalated, escalationReason, headSha, ciConclusion
+///          (the commit the last CI run ran on; empty when the platform did not report it),
+///          fixCommitSha (the accepted auto-fix commit, when a pass came after one)
 /// </summary>
+[ResumeBehavior(ResumeMode.BookmarkSuspend, SuspendActivities = new[] { typeof(WaitForAgentRunActivity) })]
 public class TestingWorkflow : WorkflowBase
 {
     protected override void Build(IWorkflowBuilder builder)
@@ -103,9 +120,17 @@ public class TestingWorkflow : WorkflowBase
         var lintResultVar = builder.WithVariable<LintCheckResult>("LintResult", default!).Persisted();
         var securityResultVar = builder.WithVariable<SecurityCheckResult>("SecurityResult", default!).Persisted();
         var qualityReportVar = builder.WithVariable<QualityReport>("QualityReport", default!).Persisted();
-        var commitFixResultVar = builder.WithVariable<CommitFixResult>("CommitFixResult", default!).Persisted();
         var ciResultsFromWaitVar = builder.WithVariable<CIResultsPayload>("CIResultsFromWait", default!).Persisted();
-        var fixDispatchResultVar = builder.WithVariable<IDictionary<string, object>?>().Persisted();
+        // The auto-fix runner run (developer / implement-fix, task fix) and what it left on the branch.
+        var issueNumberVar = builder.WithVariable<int>("IssueNumber", 0).Persisted();
+        var fixRunOkVar = builder.WithVariable<bool>("FixRunOk", false).Persisted();
+        var fixRunErrorVar = builder.WithVariable<string?>("FixRunError", null).Persisted();
+        var fixRunCommitVar = builder.WithVariable<string>("FixRunCommit", "").Persisted();
+        var fixRunFilesVar = builder.WithVariable<string>("FixRunFiles", "[]").Persisted();
+        var fixRunReportVar = builder.WithVariable<string?>("FixRunReport", null).Persisted();
+        var fixFilesCountVar = builder.WithVariable<int>("FixFilesCount", 0).Persisted();
+        // The accepted auto-fix commit: CI after the fix counts only when it ran on exactly this.
+        var fixCommitVar = builder.WithVariable<string>("FixCommit", "").Persisted();
 
         // ============================================
         // Step 0: Initialize — read optional maxRetries + tenantId input
@@ -138,6 +163,10 @@ public class TestingWorkflow : WorkflowBase
                 var tenant = ctx.GetInput<string>("tenantId");
                 if (!string.IsNullOrWhiteSpace(tenant)) tenantIdVar.Set(ctx, tenant);
 
+                // The issue the auto-fix run belongs to (the runner commits under it).
+                issueNumberVar.Set(ctx, DebugFixRun.IssueNumberFrom(
+                    ctx.GetInput<int?>("issueNumber") ?? 0, ctx.GetInput<string>("storyId")));
+
                 var inputMaxRetries = ctx.GetInput<int?>("maxRetries");
                 return (object)(inputMaxRetries ?? maxAttemptsVar.Get(ctx));
             })
@@ -164,7 +193,8 @@ public class TestingWorkflow : WorkflowBase
             attempt: ctx => attemptNumberVar.Get(ctx),
             maxAttempts: ctx => maxAttemptsVar.Get(ctx));
 
-        // #4 — fail fast on trigger failure: gate on CITriggerResult.Success.
+        // #4 — fail fast on trigger failure: gate on CITriggerResult.Success. CI_TRIGGERED.SUCCESS
+        // is emitted only on the True edge, after the trigger actually succeeded.
         var triggerSucceeded = new FlowDecision(ctx => ciTriggerResultVar.Get(ctx)?.Success == true)
         { Id = "TriggerSucceeded", Name = "CI Trigger Succeeded?" };
         triggerSucceeded.SetDisplayText("CI Trigger Succeeded?");
@@ -295,58 +325,80 @@ public class TestingWorkflow : WorkflowBase
         { Id = "MaxAttemptGuard", Name = "Fix Attempts Remaining?" };
         maxAttemptGuard.SetDisplayText("Fix Attempts Remaining?");
 
-        // #1 — GENERATE the fix via the mediated llm-call sub-workflow BEFORE committing.
-        // A step NEVER calls a provider directly; fix generation is routed through llm-call.
-        var generateFix = new DispatchWorkflow
-        {
-            Id = "GenerateFix",
-            Name = "Generate Fix (llm-call)",
-            WorkflowDefinitionId = new("llm-call"),
-            Input = new(ctx => new Dictionary<string, object>
-            {
-                ["role"] = AgentRole.Developer.ToWire(),
-                ["action"] = AgentAction.ImplementFix.ToWire(),
-                ["tenantId"] = tenantIdVar.Get(ctx),
-                ["variables"] = new Dictionary<string, object>
-                {
-                    ["repository"] = repositoryVar.Get(ctx),
-                    ["branch"] = branchVar.Get(ctx),
-                    ["attemptNumber"] = attemptNumberVar.Get(ctx),
-                    ["issuesJson"] = SerializeAutoFixableIssues(evaluationResultVar, ctx),
-                    ["evaluationSummary"] = evaluationResultVar.Get(ctx)?.Summary ?? "",
-                },
-                ["enableTools"] = true,
-            }),
-            WaitForCompletion = new(true),
-            Result = new(fixDispatchResultVar)
-        };
-        generateFix.SetDisplayText("Generate Fix (llm-call)");
+        // The auto-fix is committed to the PR branch by a runner run, so without a repository and
+        // a branch there is nothing to fix on: escalate.
+        var hasRepoBranch = new FlowDecision(ctx =>
+            !string.IsNullOrWhiteSpace(repositoryVar.Get(ctx)) && !string.IsNullOrWhiteSpace(branchVar.Get(ctx)))
+        { Id = "HasRepoBranch", Name = "Repository And Branch Given?" };
+        hasRepoBranch.SetDisplayText("Repository And Branch Given?");
 
-        var commitFix = new CommitFixActivity
-        {
-            Id = "CommitFix",
-            Name = "Commit Auto-Fix",
-            SessionId = new(ctx => sessionIdVar.Get(ctx)),
-            Repository = new(ctx => repositoryVar.Get(ctx)),
-            Branch = new(ctx => branchVar.Get(ctx)),
-            FixedIssues = new(ctx => evaluationResultVar.Get(ctx)?.Issues
-                .Where(i => i.AutoFixable).ToList() ?? new List<QualityIssue>()),
-            AttemptNumber = new(ctx => attemptNumberVar.Get(ctx)),
-            MaxAttempts = new(ctx => maxAttemptsVar.Get(ctx)),
-            FixDescription = new(ctx => GetFixSummary(fixDispatchResultVar.Get(ctx))),
-            Result = new(commitFixResultVar)
-        };
-        commitFix.SetDisplayText("Commit Auto-Fix");
+        // The fix run dispatches under the tenant; without one it cannot run: escalate.
+        var hasTenant = new FlowDecision(ctx => Guid.TryParse(tenantIdVar.Get(ctx), out var t) && t != Guid.Empty)
+        { Id = "HasTenant", Name = "Tenant Given?" };
+        hasTenant.SetDisplayText("Tenant Given?");
 
-        // #1/#6 — treat a zero-files-changed commit as a NON-fix: do not loop pretending
-        // progress. Only a commit that actually changed files continues the loop.
-        var commitMadeChanges = new FlowDecision(ctx =>
+        var setReasonNoTenant = SetReason("SetReasonNoTenant", "Set Reason: No Tenant",
+            escalationReasonVar, escalationDetailVar,
+            _ => TestingEvents.ReasonNoTenant, _ => "no tenant was given, so the auto-fix run could not be dispatched");
+
+        var setReasonNoBranch = SetReason("SetReasonNoBranch", "Set Reason: No Branch",
+            escalationReasonVar, escalationDetailVar,
+            _ => DebugFixRun.Reason.NoBranch, _ => DebugFixRun.DetailFor(DebugFixRun.Reason.NoBranch));
+
+        // The fix runs in the customer's runner on the PR branch (developer / implement-fix, task
+        // fix, plan kind quality-fix), which commits and pushes. Nothing is edited in the API.
+        var applyFix = new WaitForAgentRunActivity
         {
-            var r = commitFixResultVar.Get(ctx);
-            return r is { Success: true, FilesChanged: > 0 };
+            Id = "ApplyFix",
+            Name = "Apply Auto-Fix (agent run)",
+            // owner/repo, the shape the dispatcher takes (the CI trigger normalizes the same way).
+            Repository = new Input<string>(ctx => TriggerCIActivity.NormalizeRepository(repositoryVar.Get(ctx) ?? "")),
+            BranchName = new Input<string>(ctx => branchVar.Get(ctx) ?? ""),
+            IssueNumber = new Input<int>(ctx => issueNumberVar.Get(ctx)),
+            Task = new Input<string>(DebugFixRun.FixTask),
+            Role = new Input<string?>(AgentRole.Developer.ToWire()),
+            Action = new Input<string?>(AgentAction.ImplementFix.ToWire()),
+            PlanJson = new Input<string>(ctx => DebugFixRun.QualityFixPlanJson(
+                SerializeIssues(evaluationResultVar, ctx),
+                evaluationResultVar.Get(ctx)?.Summary,
+                attemptNumberVar.Get(ctx))),
+            SessionId = new Input<string>(ctx => $"tp-{sessionIdVar.Get(ctx):N}-fix{attemptNumberVar.Get(ctx)}"),
+            TimeoutMinutes = new Input<int>(30),
+            TenantId = new Input<string?>(ctx => tenantIdVar.Get(ctx)),
+            Success = new Output<bool>(fixRunOkVar),
+            ErrorMessage = new Output<string?>(fixRunErrorVar),
+            CommitSha = new Output<string>(fixRunCommitVar),
+            FilesChangedJson = new Output<string>(fixRunFilesVar),
+            ReportJson = new Output<string?>(fixRunReportVar),
+        };
+        applyFix.SetDisplayText("Apply Auto-Fix (agent run)");
+
+        // Judge the run (DebugFixRun.EvaluateQualityFix): accepted only when it committed changed
+        // files and its receipt carries the quality checklist evidence. The receipt is dropped
+        // from the persisted state once read.
+        var readFix = new SetVariable<string>(fixCommitVar, ctx =>
+        {
+            // The commit CI ran on before this fix: a run reporting it again pushed nothing new.
+            var v = DebugFixRun.EvaluateQualityFix(
+                fixRunOkVar.Get(ctx), fixRunCommitVar.Get(ctx), fixRunFilesVar.Get(ctx), fixRunReportVar.Get(ctx),
+                ciResultsVar.Get(ctx)?.HeadSha);
+            fixRunReportVar.Set(ctx, null);
+            fixFilesCountVar.Set(ctx, v.FilesChanged.Count);
+            if (v.Accepted) return v.CommitSha;
+            escalationReasonVar.Set(ctx, v.Reason);
+            var runError = fixRunErrorVar.Get(ctx);
+            escalationDetailVar.Set(ctx, string.IsNullOrWhiteSpace(runError) || v.Reason != DebugFixRun.Reason.FixRunFailed
+                ? v.Detail
+                : $"{v.Detail}: {Cap(runError, 500)}");
+            return "";
         })
-        { Id = "CommitMadeChanges", Name = "Fix Changed Files?" };
-        commitMadeChanges.SetDisplayText("Fix Changed Files?");
+        { Id = "ReadFix", Name = "Read Auto-Fix Run" };
+        readFix.SetDisplayText("Read Auto-Fix Run");
+
+        // An auto-fix with no accepted commit is a failure, never a pass: only a commit goes to CI.
+        var fixAccepted = new FlowDecision(ctx => !string.IsNullOrWhiteSpace(fixCommitVar.Get(ctx)))
+        { Id = "FixAccepted", Name = "Auto-Fix Committed?" };
+        fixAccepted.SetDisplayText("Auto-Fix Committed?");
 
         var emitAutofixCommitted = EmitEvent("EmitAutofixCommitted", TestingEvents.AutofixCommitted,
             sessionIdVar, repositoryVar, branchVar, tenantIdVar,
@@ -355,41 +407,28 @@ public class TestingWorkflow : WorkflowBase
             maxAttempts: ctx => maxAttemptsVar.Get(ctx),
             configure: (a, _) =>
             {
-                a.FilesChanged = new Input<int>(ctx => commitFixResultVar.Get(ctx)?.FilesChanged ?? 0);
+                a.FilesChanged = new Input<int>(ctx => fixFilesCountVar.Get(ctx));
+                a.CommitSha = new Input<string?>(ctx => fixCommitVar.Get(ctx));
             });
 
-        var emitAutofixNoop = EmitEvent("EmitAutofixNoop", TestingEvents.AutofixNoop,
+        var emitAutofixRejected = EmitEvent("EmitAutofixRejected", TestingEvents.AutofixRejected,
             sessionIdVar, repositoryVar, branchVar, tenantIdVar,
             runId: ctx => ciResultsVar.Get(ctx)?.RunId ?? "",
             attempt: ctx => attemptNumberVar.Get(ctx),
             maxAttempts: ctx => maxAttemptsVar.Get(ctx),
             configure: (a, _) =>
             {
-                a.FilesChanged = new Input<int>(ctx => commitFixResultVar.Get(ctx)?.FilesChanged ?? 0);
-                a.EscalationReason = new Input<string?>(_ => TestingEvents.ReasonAutofixNoop);
-                a.ErrorDetail = new Input<string?>(_ => "Auto-fix commit changed no files — the generated fix made no real change");
+                a.FilesChanged = new Input<int>(ctx => fixFilesCountVar.Get(ctx));
+                a.CommitSha = new Input<string?>(ctx => fixRunCommitVar.Get(ctx));
+                a.EscalationReason = new Input<string?>(ctx => escalationReasonVar.Get(ctx));
+                a.ErrorDetail = new Input<string?>(ctx => escalationDetailVar.Get(ctx));
             });
-
-        var setReasonNoop = new SetVariable
-        {
-            Id = "SetReasonNoop", Name = "Set Reason: Autofix No-op",
-            Variable = escalationReasonVar,
-            Value = new Input<object?>(_ => (object)TestingEvents.ReasonAutofixNoop)
-        };
-        setReasonNoop.SetDisplayText("Set Reason: Autofix No-op");
-        var setDetailNoop = new SetVariable
-        {
-            Id = "SetDetailNoop", Name = "Set Detail: Autofix No-op",
-            Variable = escalationDetailVar,
-            Value = new Input<object?>(_ => (object)"Auto-fix produced no file changes; cannot make progress")
-        };
-        setDetailNoop.SetDisplayText("Set Detail: Autofix No-op");
 
         var updateCodeIndex = new UpdateCodeIndexActivity
         {
             Id = "UpdateCodeIndex",
             Name = "Update Code Index",
-            ChangedFilesJson = new Input<string?>(ctx => (string?)null),
+            ChangedFilesJson = new Input<string?>(ctx => fixRunFilesVar.Get(ctx)),
             RepositoryPath = new Input<string?>(ctx => repositoryVar.Get(ctx))
         };
         updateCodeIndex.SetDisplayText("Update Code Index");
@@ -445,11 +484,42 @@ public class TestingWorkflow : WorkflowBase
         };
         storeRetryResults.SetDisplayText("Store Retry CI Results");
 
+        // The commit each CI run ran on, as the headSha output (empty when the platform did not
+        // report it). The debugging workflow checks it is the fix commit before it resolves.
+        var setOutputHeadSha = MakeOutput("SetOutputHeadSha", "headSha",
+            ctx => (object)(ciResultsVar.Get(ctx)?.HeadSha ?? ""));
+        var setOutputRetryHeadSha = MakeOutput("SetOutputRetryHeadSha", "headSha",
+            ctx => (object)(ciResultsVar.Get(ctx)?.HeadSha ?? ""));
+        // The platform's own verdict for the run (success, failure, cancelled, ...). Debugging
+        // judges a fix by it, not by the quality gate: the CI wait carries no coverage numbers.
+        var setOutputCiConclusion = MakeOutput("SetOutputCiConclusion", "ciConclusion",
+            ctx => (object)(ciResultsVar.Get(ctx)?.Status ?? ""));
+        var setOutputRetryCiConclusion = MakeOutput("SetOutputRetryCiConclusion", "ciConclusion",
+            ctx => (object)(ciResultsVar.Get(ctx)?.Status ?? ""));
+
         var emitRetryResultsReceived = EmitEvent("EmitRetryResultsReceived", TestingEvents.ResultsReceived,
             sessionIdVar, repositoryVar, branchVar, tenantIdVar,
             runId: ctx => ciResultsVar.Get(ctx)?.RunId ?? "",
             attempt: ctx => attemptNumberVar.Get(ctx),
             maxAttempts: ctx => maxAttemptsVar.Get(ctx));
+
+        // CI after the fix counts only when it ran on exactly the fix commit (DebugFixRun.CiRanOn):
+        // a pass on some other commit verifies nothing.
+        var retryRanOnFix = new FlowDecision(ctx =>
+            DebugFixRun.CiRanOn(ciResultsVar.Get(ctx)?.HeadSha, fixCommitVar.Get(ctx)))
+        { Id = "RetryRanOnFixCommit", Name = "CI Ran On The Fix Commit?" };
+        retryRanOnFix.SetDisplayText("CI Ran On The Fix Commit?");
+
+        var setReasonShaMismatch = SetReason("SetReasonShaMismatch", "Set Reason: CI On Another Commit",
+            escalationReasonVar, escalationDetailVar,
+            _ => DebugFixRun.Reason.CiShaMismatch,
+            ctx =>
+            {
+                var ran = ciResultsVar.Get(ctx)?.HeadSha;
+                return string.IsNullOrWhiteSpace(ran)
+                    ? $"CI did not report its commit, so it is not known to have run on the fix commit {Short(fixCommitVar.Get(ctx))}"
+                    : $"CI ran on {Short(ran)}, not on the fix commit {Short(fixCommitVar.Get(ctx))}";
+            });
 
         var evaluateRetryResults = new EvaluateResultsActivity
         {
@@ -571,6 +641,47 @@ public class TestingWorkflow : WorkflowBase
             });
 
         // ============================================
+        // GATE FAILED — CI passed, but a coverage, lint or security number it REPORTED is below
+        // the bar. Numbers CI did not report never get here (they are "not reported", not 0).
+        // ============================================
+        var reportPassed = new FlowDecision(ctx => qualityReportVar.Get(ctx)?.Passed == true)
+        { Id = "ReportPassed", Name = "Quality Report Passed?" };
+        reportPassed.SetDisplayText("Quality Report Passed?");
+        var retryReportPassed = new FlowDecision(ctx => qualityReportVar.Get(ctx)?.Passed == true)
+        { Id = "RetryReportPassed", Name = "Quality Report Passed (Retry)?" };
+        retryReportPassed.SetDisplayText("Quality Report Passed (Retry)?");
+
+        var setReasonGateFailed = SetReason("SetReasonGateFailed", "Set Reason: Quality Gate Failed",
+            escalationReasonVar, escalationDetailVar,
+            _ => TestingEvents.ReasonQualityGateFailed,
+            ctx => DescribeGateFailure(qualityReportVar.Get(ctx)));
+
+        var emitGateFailed = EmitEvent("EmitGateFailed", TestingEvents.GateFailed,
+            sessionIdVar, repositoryVar, branchVar, tenantIdVar,
+            runId: ctx => ciResultsVar.Get(ctx)?.RunId ?? "",
+            attempt: ctx => attemptNumberVar.Get(ctx),
+            maxAttempts: ctx => maxAttemptsVar.Get(ctx),
+            configure: (a, _) =>
+            {
+                a.Score = new Input<double>(ctx => qualityReportVar.Get(ctx)?.OverallScore ?? -1);
+                a.SkillLevel = new Input<int>(ctx => skillLevelVar.Get(ctx));
+                a.EscalationReason = new Input<string?>(ctx => escalationReasonVar.Get(ctx));
+                a.ErrorDetail = new Input<string?>(ctx => escalationDetailVar.Get(ctx));
+                a.NotReported = new Input<string?>(ctx => string.Join(",", qualityReportVar.Get(ctx)?.NotReported ?? new List<string>()));
+            });
+
+        var setOutputGateFailedReport = MakeOutput("SetOutputGateFailedReport", "qualityReport",
+            ctx => (object)JsonSerializer.Serialize(qualityReportVar.Get(ctx)));
+        var setOutputGateFailedPassed = MakeOutput("SetOutputGateFailedPassed", "passed", _ => (object)false);
+        var setOutputGateFailedFeedback = MakeOutput("SetOutputGateFailedFeedback", "teachingFeedback",
+            ctx => (object)(qualityReportVar.Get(ctx)?.TeachingFeedback ?? escalationDetailVar.Get(ctx) ?? ""));
+        var setOutputGateFailedEscalated = MakeOutput("SetOutputGateFailedEscalated", "escalated", _ => (object)false);
+        var setOutputGateFailedReason = MakeOutput("SetOutputGateFailedReason", "escalationReason",
+            ctx => (object)escalationReasonVar.Get(ctx));
+        var finishGateFailed = new Finish { Id = "FinishGateFailed", Name = "Complete: Quality Gate Failed" };
+        finishGateFailed.SetDisplayText("Complete: Quality Gate Failed");
+
+        // ============================================
         // ESCALATION TERMINAL — mandatory after the bounded retry budget / on any hard
         // failure. Emits GATE.ESCALATED + sets escalated/escalationReason outputs so the
         // parent loop can route to a human gate. LOUD, never a silent give-up.
@@ -612,6 +723,8 @@ public class TestingWorkflow : WorkflowBase
             ctx => (object)(qualityReportVar.Get(ctx)?.TeachingFeedback ?? ""));
         var setOutputRetryPassEscalated = MakeOutput("SetOutputRetryPassEscalated", "escalated", _ => (object)false);
         var setOutputRetryPassReason = MakeOutput("SetOutputRetryPassReason", "escalationReason", _ => (object)"");
+        var setOutputRetryPassFixCommit = MakeOutput("SetOutputRetryPassFixCommit", "fixCommitSha",
+            ctx => (object)(fixCommitVar.Get(ctx) ?? ""));
 
         // Escalation/fail outputs — passed is ALWAYS false here (no false success).
         var setOutputFailReport = MakeOutput("SetOutputFailReport", "qualityReport",
@@ -653,22 +766,28 @@ public class TestingWorkflow : WorkflowBase
         var allActivities = new IActivity[]
         {
             initInputs,
-            triggerCI, emitCiTriggered, triggerSucceeded,
-            waitForCI, storeCIResults, emitResultsReceived, evaluateResults, emitGateEvaluated, emitGateEvaluatedMajor,
+            triggerCI, triggerSucceeded, emitCiTriggered,
+            waitForCI, storeCIResults, setOutputHeadSha, setOutputCiConclusion, emitResultsReceived, evaluateResults, emitGateEvaluated, emitGateEvaluatedMajor,
             // AllPass/MinorIssues pass path
-            checkCoverage, checkLinting, checkSecurity, generateReport, emitGatePassed,
+            checkCoverage, checkLinting, checkSecurity, generateReport, reportPassed, emitGatePassed,
             setOutputPassReport, setOutputPassPassed, setOutputPassFeedback, setOutputPassEscalated, setOutputPassReason, finishPass,
             // Critical path
             checkCoverageCritical, checkLintCritical, checkSecurityCritical, generateReportCritical,
             setReasonCritical, setDetailCritical,
             // MajorIssues auto-fix loop
-            maxAttemptGuard, generateFix, commitFix, commitMadeChanges, emitAutofixCommitted, emitAutofixNoop,
-            setReasonNoop, setDetailNoop,
-            updateCodeIndex, incrementAttempt, reTriggerCI, emitReCiTriggered, reTriggerSucceeded,
-            waitForCIRetry, storeRetryResults, emitRetryResultsReceived, evaluateRetryResults, emitRetryGateEvaluated, emitRetryGateEvaluatedMajor,
+            maxAttemptGuard, hasRepoBranch, setReasonNoBranch, hasTenant, setReasonNoTenant, applyFix, readFix, fixAccepted,
+            emitAutofixCommitted, emitAutofixRejected,
+            updateCodeIndex, incrementAttempt, reTriggerCI, reTriggerSucceeded, emitReCiTriggered,
+            waitForCIRetry, storeRetryResults, setOutputRetryHeadSha, setOutputRetryCiConclusion, emitRetryResultsReceived,
+            retryRanOnFix, setReasonShaMismatch,
+            evaluateRetryResults, emitRetryGateEvaluated, emitRetryGateEvaluatedMajor,
             // Retry pass path
-            checkCoverageRetry, checkLintRetry, checkSecurityRetry, generateRetryReport, emitRetryGatePassed,
-            setOutputRetryPassReport, setOutputRetryPassPassed, setOutputRetryPassFeedback, setOutputRetryPassEscalated, setOutputRetryPassReason, finishRetryPass,
+            checkCoverageRetry, checkLintRetry, checkSecurityRetry, generateRetryReport, retryReportPassed, emitRetryGatePassed,
+            setOutputRetryPassReport, setOutputRetryPassPassed, setOutputRetryPassFeedback, setOutputRetryPassEscalated, setOutputRetryPassReason,
+            setOutputRetryPassFixCommit, finishRetryPass,
+            // Quality gate failed on reported numbers
+            setReasonGateFailed, emitGateFailed, setOutputGateFailedReport, setOutputGateFailedPassed,
+            setOutputGateFailedFeedback, setOutputGateFailedEscalated, setOutputGateFailedReason, finishGateFailed,
             // Escalation reason setters + terminal
             setReasonRetryCritical, setDetailRetryCritical, setReasonExhausted, setDetailExhausted,
             setReasonTimeout, setDetailTimeout, emitCiTimedOut,
@@ -686,10 +805,9 @@ public class TestingWorkflow : WorkflowBase
         // Wire connections
         // ============================================
 
-        // Init -> Trigger -> emit -> trigger gate
+        // Init -> Trigger -> trigger gate (the success event is emitted only on the True edge)
         Connect(flowchart, initInputs, triggerCI);
-        Connect(flowchart, triggerCI, emitCiTriggered);
-        Connect(flowchart, emitCiTriggered, triggerSucceeded);
+        Connect(flowchart, triggerCI, triggerSucceeded);
         // Trigger failed -> §4.3 typed-unsupported check FIRST (exact-code
         // match set by TriggerCIActivity), then the ordinary escalate chain.
         Connect(flowchart, triggerSucceeded, triggerUnsupported, "False");
@@ -702,12 +820,15 @@ public class TestingWorkflow : WorkflowBase
         Connect(flowchart, setReasonTriggerFailed, setDetailTriggerFailed);
         Connect(flowchart, setDetailTriggerFailed, emitCiTriggerFailed);
         Connect(flowchart, emitCiTriggerFailed, emitGateEscalated);
-        // Trigger ok -> wait
-        Connect(flowchart, triggerSucceeded, waitForCI, "True");
+        // Trigger ok -> emit CI_TRIGGERED.SUCCESS -> wait
+        Connect(flowchart, triggerSucceeded, emitCiTriggered, "True");
+        Connect(flowchart, emitCiTriggered, waitForCI);
 
         // Wait Received -> store -> emit -> evaluate -> emit gate
         Connect(flowchart, waitForCI, storeCIResults, "Received");
-        Connect(flowchart, storeCIResults, emitResultsReceived);
+        Connect(flowchart, storeCIResults, setOutputHeadSha);
+        Connect(flowchart, setOutputHeadSha, setOutputCiConclusion);
+        Connect(flowchart, setOutputCiConclusion, emitResultsReceived);
         Connect(flowchart, emitResultsReceived, evaluateResults);
         Connect(flowchart, evaluateResults, emitGateEvaluated, "AllPass");
         Connect(flowchart, evaluateResults, emitGateEvaluated, "MinorIssues");
@@ -722,7 +843,9 @@ public class TestingWorkflow : WorkflowBase
         Connect(flowchart, checkCoverage, checkLinting);
         Connect(flowchart, checkLinting, checkSecurity);
         Connect(flowchart, checkSecurity, generateReport);
-        Connect(flowchart, generateReport, emitGatePassed);
+        Connect(flowchart, generateReport, reportPassed);
+        Connect(flowchart, reportPassed, emitGatePassed, "True");
+        Connect(flowchart, reportPassed, setReasonGateFailed, "False");
         Connect(flowchart, emitGatePassed, setOutputPassReport);
         Connect(flowchart, setOutputPassReport, setOutputPassPassed);
         Connect(flowchart, setOutputPassPassed, setOutputPassFeedback);
@@ -748,25 +871,31 @@ public class TestingWorkflow : WorkflowBase
         Connect(flowchart, evaluateResults, emitGateEvaluatedMajor, "MajorIssues");
         Connect(flowchart, emitGateEvaluatedMajor, maxAttemptGuard);
 
-        // Guard True (budget left) -> GENERATE FIX (mediated) -> commit -> verify changes
-        Connect(flowchart, maxAttemptGuard, generateFix, "True");
-        Connect(flowchart, generateFix, commitFix);
-        Connect(flowchart, commitFix, commitMadeChanges);
-        // Commit made real changes -> emit committed -> index -> increment -> re-trigger
-        Connect(flowchart, commitMadeChanges, emitAutofixCommitted, "True");
+        // Guard True (budget left) -> repo+branch? -> fix run on the branch -> judge it
+        Connect(flowchart, maxAttemptGuard, hasRepoBranch, "True");
+        Connect(flowchart, hasRepoBranch, hasTenant, "True");
+        Connect(flowchart, hasTenant, applyFix, "True");
+        Connect(flowchart, hasTenant, setReasonNoTenant, "False");
+        Connect(flowchart, setReasonNoTenant, emitAutofixRejected);
+        Connect(flowchart, hasRepoBranch, setReasonNoBranch, "False");
+        Connect(flowchart, setReasonNoBranch, emitAutofixRejected);
+        Connect(flowchart, applyFix, readFix, WaitForAgentRunActivity.OutcomeReceived);
+        Connect(flowchart, applyFix, readFix, WaitForAgentRunActivity.OutcomeTimeout);
+        Connect(flowchart, applyFix, readFix, WaitForAgentRunActivity.OutcomeFailed);
+        Connect(flowchart, readFix, fixAccepted);
+        // Committed and accepted -> emit committed -> index -> increment -> re-trigger
+        Connect(flowchart, fixAccepted, emitAutofixCommitted, "True");
         Connect(flowchart, emitAutofixCommitted, updateCodeIndex);
         Connect(flowchart, updateCodeIndex, incrementAttempt);
         Connect(flowchart, incrementAttempt, reTriggerCI);
-        Connect(flowchart, reTriggerCI, emitReCiTriggered);
-        Connect(flowchart, emitReCiTriggered, reTriggerSucceeded);
-        // Re-trigger failed -> escalate (ci-trigger-failed)
+        Connect(flowchart, reTriggerCI, reTriggerSucceeded);
+        // Re-trigger failed -> escalate (ci-trigger-failed); ok -> emit -> wait
         Connect(flowchart, reTriggerSucceeded, setReasonTriggerFailed, "False");
-        Connect(flowchart, reTriggerSucceeded, waitForCIRetry, "True");
-        // Commit was a no-op -> emit no-op -> reason -> escalate
-        Connect(flowchart, commitMadeChanges, emitAutofixNoop, "False");
-        Connect(flowchart, emitAutofixNoop, setReasonNoop);
-        Connect(flowchart, setReasonNoop, setDetailNoop);
-        Connect(flowchart, setDetailNoop, emitGateEscalated);
+        Connect(flowchart, reTriggerSucceeded, emitReCiTriggered, "True");
+        Connect(flowchart, emitReCiTriggered, waitForCIRetry);
+        // No accepted commit (run failed, nothing committed, no evidence, masking) -> escalate
+        Connect(flowchart, fixAccepted, emitAutofixRejected, "False");
+        Connect(flowchart, emitAutofixRejected, emitGateEscalated);
         // Guard False (exhausted) -> reason -> escalate
         Connect(flowchart, maxAttemptGuard, setReasonExhausted, "False");
         Connect(flowchart, setReasonExhausted, setDetailExhausted);
@@ -774,8 +903,14 @@ public class TestingWorkflow : WorkflowBase
 
         // Retry wait Received -> store -> emit -> evaluate -> emit gate
         Connect(flowchart, waitForCIRetry, storeRetryResults, "Received");
-        Connect(flowchart, storeRetryResults, emitRetryResultsReceived);
-        Connect(flowchart, emitRetryResultsReceived, evaluateRetryResults);
+        Connect(flowchart, storeRetryResults, setOutputRetryHeadSha);
+        Connect(flowchart, setOutputRetryHeadSha, setOutputRetryCiConclusion);
+        Connect(flowchart, setOutputRetryCiConclusion, emitRetryResultsReceived);
+        // CI must have run on exactly the fix commit, else escalate (ci-sha-mismatch).
+        Connect(flowchart, emitRetryResultsReceived, retryRanOnFix);
+        Connect(flowchart, retryRanOnFix, evaluateRetryResults, "True");
+        Connect(flowchart, retryRanOnFix, setReasonShaMismatch, "False");
+        Connect(flowchart, setReasonShaMismatch, emitGateEscalated);
         Connect(flowchart, evaluateRetryResults, emitRetryGateEvaluated, "AllPass");
         Connect(flowchart, evaluateRetryResults, emitRetryGateEvaluated, "MinorIssues");
         // Retry wait Timeout -> escalate (ci-timeout)
@@ -786,13 +921,25 @@ public class TestingWorkflow : WorkflowBase
         Connect(flowchart, checkCoverageRetry, checkLintRetry);
         Connect(flowchart, checkLintRetry, checkSecurityRetry);
         Connect(flowchart, checkSecurityRetry, generateRetryReport);
-        Connect(flowchart, generateRetryReport, emitRetryGatePassed);
+        Connect(flowchart, generateRetryReport, retryReportPassed);
+        Connect(flowchart, retryReportPassed, emitRetryGatePassed, "True");
+        Connect(flowchart, retryReportPassed, setReasonGateFailed, "False");
         Connect(flowchart, emitRetryGatePassed, setOutputRetryPassReport);
         Connect(flowchart, setOutputRetryPassReport, setOutputRetryPassPassed);
         Connect(flowchart, setOutputRetryPassPassed, setOutputRetryPassFeedback);
         Connect(flowchart, setOutputRetryPassFeedback, setOutputRetryPassEscalated);
         Connect(flowchart, setOutputRetryPassEscalated, setOutputRetryPassReason);
-        Connect(flowchart, setOutputRetryPassReason, finishRetryPass);
+        Connect(flowchart, setOutputRetryPassReason, setOutputRetryPassFixCommit);
+        Connect(flowchart, setOutputRetryPassFixCommit, finishRetryPass);
+
+        // Quality gate failed on reported numbers -> GATE.FAILED -> outputs -> finish
+        Connect(flowchart, setReasonGateFailed, emitGateFailed);
+        Connect(flowchart, emitGateFailed, setOutputGateFailedReport);
+        Connect(flowchart, setOutputGateFailedReport, setOutputGateFailedPassed);
+        Connect(flowchart, setOutputGateFailedPassed, setOutputGateFailedFeedback);
+        Connect(flowchart, setOutputGateFailedFeedback, setOutputGateFailedEscalated);
+        Connect(flowchart, setOutputGateFailedEscalated, setOutputGateFailedReason);
+        Connect(flowchart, setOutputGateFailedReason, finishGateFailed);
 
         // Retry MajorIssues -> emit gate (major) -> guard (loop)
         Connect(flowchart, evaluateRetryResults, emitRetryGateEvaluatedMajor, "MajorIssues");
@@ -809,6 +956,15 @@ public class TestingWorkflow : WorkflowBase
         Connect(flowchart, setOutputFailFeedback, setOutputFailEscalated);
         Connect(flowchart, setOutputFailEscalated, setOutputFailReason);
         Connect(flowchart, setOutputFailReason, finishFail);
+
+        // Every convergence point joins mutually exclusive branches (escalation reasons, the two
+        // CI waits' timeouts, the two gate-failed paths), so each proceeds on the first branch.
+        // Without this Elsa's implicit WaitAll join would never run them (see FlowJoins).
+        // FlowGraph tells forward from backward edges from the start node, so it must be set first.
+        flowchart.Start = initInputs;
+        var graph = new FlowGraph(flowchart.Connections, flowchart.Start);
+        FlowJoins.WaitAny(flowchart, flowchart.Activities
+            .Where(a => graph.GetForwardInboundConnections(a).Count >= 2).ToArray());
 
         builder.Root = flowchart;
     }
@@ -951,32 +1107,63 @@ public class TestingWorkflow : WorkflowBase
             Outcome = new Input<string?>(ctx => eval.Get(ctx)?.Outcome.ToString()),
             Score = new Input<double>(ctx => eval.Get(ctx)?.OverallScore ?? -1),
             SkillLevel = new Input<int>(ctx => skill.Get(ctx)),
+            NotReported = new Input<string?>(ctx => string.Join(",", eval.Get(ctx)?.NotReported ?? new List<string>())),
         };
         a.SetDisplayText("Emit GATE.EVALUATED");
         return a;
     }
 
-    /// <summary>Serialize the auto-fixable issues to JSON for the llm-call fix prompt.</summary>
-    private static string SerializeAutoFixableIssues(Variable<QualityGateResult> eval, ExpressionExecutionContext ctx)
+    /// <summary>The issues the auto-fix run must address, as JSON for its plan.</summary>
+    private static string SerializeIssues(Variable<QualityGateResult> eval, ExpressionExecutionContext ctx)
     {
-        var issues = eval.Get(ctx)?.Issues.Where(i => i.AutoFixable).ToList() ?? new List<QualityIssue>();
-        return JsonSerializer.Serialize(issues);
+        var issues = eval.Get(ctx)?.Issues
+            .Where(i => i.Severity >= QualityIssueSeverity.Warning)
+            .Select(i => new
+            {
+                category = i.Category.ToString(),
+                severity = i.Severity.ToString(),
+                message = i.Message,
+                details = i.Details,
+                file = i.FilePath,
+                line = i.LineNumber,
+                autoFixable = i.AutoFixable,
+            })
+            .ToList();
+        return JsonSerializer.Serialize(issues ?? new());
     }
 
-    /// <summary>
-    /// Best-effort summary of the generated fix from the llm-call dispatch result, used as
-    /// the commit description. Never returns null (falls back to a stable default).
-    /// </summary>
-    private static string? GetFixSummary(IDictionary<string, object>? fixResult)
+    /// <summary>Which reported checks failed the gate, in one line.</summary>
+    internal static string DescribeGateFailure(QualityReport? report)
     {
-        if (fixResult == null) return "Auto-fix quality issues (LLM-mediated)";
-        if (fixResult.TryGetValue("llmResponse", out var r) && !string.IsNullOrWhiteSpace(r?.ToString()))
-        {
-            var s = r!.ToString()!;
-            return s.Length > 120 ? s[..120] : s;
-        }
-        return "Auto-fix quality issues (LLM-mediated)";
+        if (report is null) return "the quality report is missing";
+        var failed = new List<string>();
+        if (!report.BuildPassed) failed.Add("CI did not pass");
+        if (!report.AllTestsPassed) failed.Add($"{report.FailedTests} test(s) failed");
+        if (report.Coverage is { Reported: true, Passed: false }) failed.Add(report.Coverage.Message);
+        if (report.Linting is { Reported: true, Passed: false }) failed.Add(report.Linting.Message);
+        if (report.Security is { Reported: true, Passed: false }) failed.Add(report.Security.Message);
+        return failed.Count == 0 ? "the quality gate failed" : string.Join("; ", failed);
     }
+
+    /// <summary>Set the escalation reason and its plain-English detail.</summary>
+    private static SetVariable<string> SetReason(string id, string name,
+        Variable<string> reasonVar, Variable<string> detailVar,
+        Func<ExpressionExecutionContext, string> reason, Func<ExpressionExecutionContext, string> detail)
+    {
+        var a = new SetVariable<string>(reasonVar, ctx =>
+        {
+            detailVar.Set(ctx, detail(ctx));
+            return reason(ctx);
+        })
+        { Id = id, Name = name };
+        a.SetDisplayText(name);
+        return a;
+    }
+
+    private static string Short(string? sha)
+        => string.IsNullOrWhiteSpace(sha) ? "(none)" : sha.Trim().Length > 12 ? sha.Trim()[..12] : sha.Trim();
+
+    private static string Cap(string s, int max) => s.Length <= max ? s : s[..max];
 
     /// <summary>Helper to add a connection with default (unnamed) port.</summary>
     private static void Connect(Flowchart flowchart, IActivity source, IActivity target)

@@ -82,6 +82,24 @@ public class DocumentLifecycleExecutionTests
         CapturedTypes(capture).Should().Contain(DocumentEvents.Accepted);
     }
 
+    [Test]
+    public async Task EachReview_AvoidsTheProviderOfTheDraftItReviews_NotTheFirstDraftsProvider()
+    {
+        // Desktop #503: the draft under review was written by the last produce, repair or revise
+        // call — after a repair or a revise that fell back to another provider, that one is the author.
+        ScriptedResponder.Llm.AddRange(new[] { InvalidDecomposition(), ValidDecomposition(), ValidDecomposition() });
+        ScriptedResponder.Providers.AddRange(new[] { "anthropic", "openai", "gemini" });
+        ScriptedResponder.Reviews.AddRange(new[] { ConcernsReview(), ApproveReview() });
+
+        var capture = new CapturingHandler();
+        var publisher = new CapturingPublisher();
+        await using var provider = BuildProvider(capture, publisher);
+
+        (await RunToSuspendAsync(provider)).Should().NotBeNull();
+        lock (ScriptedResponder.AvoidSeen)
+            ScriptedResponder.AvoidSeen.Should().Equal("openai", "gemini");
+    }
+
     // ── pending decision: explicit, reminded, still decidable ──────────
 
     [Test]
@@ -167,6 +185,10 @@ public class DocumentLifecycleExecutionTests
         Status(result).Should().Be(DocumentLifecycleResult.StatusEscalated);
         Outcome(result).Should().Be(DocumentLifecycleOutcome.ValidationExhausted.ToWire());
         CapturedTypes(capture).Should().Contain(DocumentEvents.Escalated);
+        // Review of #677: a draft that never passed validation is not stored. The store
+        // validates every write and refuses it, which used to fault the workflow here
+        // (this fake accepts any write, so the test checks no write is sent).
+        capture.Paths.Should().NotContain(p => p.EndsWith("/api/engine/documents", StringComparison.Ordinal));
     }
 
     [Test]
@@ -245,6 +267,9 @@ public class DocumentLifecycleExecutionTests
         // the gate request is published (or the run ends without one).
         await ElsaRuntimeHarness.WaitAsync(
             client, s => publisher.Last is not null || ElsaRuntimeHarness.IsFinished(s), "document-lifecycle gate");
+        // The request is published before the gate's bookmark is stored: wait for the gate.
+        if (publisher.Last is { } published)
+            await ElsaRuntimeHarness.WaitForDecisionBookmarkAsync(provider, published.DecisionSessionId);
         return new SuspendedRun(response.WorkflowInstanceId, publisher.Last);
     }
 
@@ -383,10 +408,20 @@ public class DocumentLifecycleExecutionTests
     {
         public static readonly List<string> Llm = new();
         public static readonly List<string> Reviews = new();
+        public static readonly List<string> Providers = new();
+        public static readonly List<string> AvoidSeen = new();
         private static int s_llm;
         private static int s_review;
 
-        public static void Reset() { Llm.Clear(); Reviews.Clear(); s_llm = 0; s_review = 0; }
+        public static void Reset()
+        {
+            Llm.Clear(); Reviews.Clear(); Providers.Clear(); s_llm = 0; s_review = 0;
+            lock (AvoidSeen) AvoidSeen.Clear();
+        }
+
+        /// <summary>The provider of the call last answered by <see cref="NextLlm"/>; "" when none is scripted.</summary>
+        public static string CurrentProvider()
+            => Providers.Count == 0 ? "" : Providers[Math.Clamp(Volatile.Read(ref s_llm) - 1, 0, Providers.Count - 1)];
 
         public static string NextLlm() => Next(Llm, ref s_llm);
         public static string NextReview() => Next(Reviews, ref s_review);
@@ -411,6 +446,7 @@ public class DocumentLifecycleExecutionTests
                 {
                     new SetOutput { Id = "OutSuccess", OutputName = new("success"), OutputValue = new(_ => (object)true) },
                     new SetOutput { Id = "OutResponse", OutputName = new("llmResponse"), OutputValue = new(_ => (object)ScriptedResponder.NextLlm()) },
+                    new SetOutput { Id = "OutProvider", OutputName = new("providerUsed"), OutputValue = new(_ => (object)ScriptedResponder.CurrentProvider()) },
                 },
             };
         }
@@ -426,6 +462,11 @@ public class DocumentLifecycleExecutionTests
             {
                 Activities =
                 {
+                    new Inline(ctx =>
+                    {
+                        var avoid = ctx.WorkflowExecutionContext.Input.TryGetValue("avoidProvider", out var v) ? v?.ToString() ?? "" : "";
+                        lock (ScriptedResponder.AvoidSeen) ScriptedResponder.AvoidSeen.Add(avoid);
+                    }) { Id = "RecordAvoid" },
                     new SetOutput { Id = "OutSuccess", OutputName = new("success"), OutputValue = new(_ => (object)true) },
                     new SetOutput { Id = "OutReview", OutputName = new("reviewJson"), OutputValue = new(_ => (object)ScriptedResponder.NextReview()) },
                 },
@@ -449,10 +490,12 @@ public class DocumentLifecycleExecutionTests
     private sealed class CapturingHandler : HttpMessageHandler
     {
         public List<string> Bodies { get; } = new();
+        public List<string> Paths { get; } = new();
 
         protected override async Task<HttpResponseMessage> SendAsync(
             HttpRequestMessage request, CancellationToken cancellationToken)
         {
+            lock (Paths) Paths.Add(request.RequestUri?.AbsolutePath ?? "");
             if (request.Content is not null)
                 Bodies.Add(await request.Content.ReadAsStringAsync(cancellationToken));
             return new HttpResponseMessage(HttpStatusCode.Created)

@@ -580,6 +580,16 @@ public class ApiKeyAuthHandler(
                         "Auth failure: user not found (or soft-deleted) for key keyId={KeyId}", apiKey.Id);
                     return AuthenticateResult.Fail("Invalid API key scope");
                 }
+                if (!user.IsActive || user.DeletedAt is not null)
+                {
+                    // A key outlives nothing: a deactivated owner's key is
+                    // refused the same way a deleted owner's is.
+                    Logger.LogWarning(
+                        "Auth failure: owner account deactivated keyId={KeyId} userId={UserId}",
+                        apiKey.Id, userId);
+                    await EmitOwnerDeactivatedAsync(apiKey, userId, scope);
+                    return AuthenticateResult.Fail("Invalid API key scope");
+                }
                 effectiveTenantId ??= headerTenantId;
                 var role = "member";
                 if (effectiveTenantId is Guid tid)
@@ -736,6 +746,37 @@ public class ApiKeyAuthHandler(
         await EmitApiKeyUsedHeartbeatAsync(apiKey, effectiveTenantId, scope);
 
         return AuthenticateResult.Success(ticket);
+    }
+
+    /// <summary>
+    /// Audit a key refused because its owner is deactivated. At most one
+    /// event per key per five minutes, so a client retrying a dead key cannot
+    /// flood the trail; kept apart from the "key used" heartbeat so a recent
+    /// successful use never hides the refusal. Ids and outcome only. Never throws.
+    /// </summary>
+    private async Task EmitOwnerDeactivatedAsync(ApiKey apiKey, Guid userId, IServiceScope scope)
+    {
+        try
+        {
+            var cache = scope.ServiceProvider
+                .GetService<Microsoft.Extensions.Caching.Memory.IMemoryCache>();
+            var throttleKey = "api-key-owner-refused:" + apiKey.Id.ToString("N");
+            if (cache is not null)
+            {
+                if (cache.TryGetValue(throttleKey, out _)) return;
+                Microsoft.Extensions.Caching.Memory.CacheExtensions.Set(
+                    cache, throttleKey, true, TimeSpan.FromMinutes(5));
+            }
+
+            await AccountAudit.EmitBoundedAsync(
+                scope.ServiceProvider.GetService<Tamma.Api.Services.Audit.ISensitiveActionEmitter>(),
+                userId, "api_key", AccountStatusJwtEvents.Reason, Context.RequestAborted, apiKey.Id);
+        }
+        catch (Exception ex)
+        {
+            Logger.LogWarning(ex,
+                "AUTH.CREDENTIAL.REFUSED emission failed keyId={KeyId}; the refusal stands.", apiKey.Id);
+        }
     }
 
     /// <summary>

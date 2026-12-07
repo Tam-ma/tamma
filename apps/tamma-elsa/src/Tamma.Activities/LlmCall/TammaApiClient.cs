@@ -271,8 +271,17 @@ public class TammaApiClient
         CancellationToken ct = default)
     {
         var url = $"{_baseUrl}/api/v1/llm/call";
-        return PostAsync<LlmCallApiResponse>(url, request, tenantId, ct);
+        return PostAsync<LlmCallApiResponse>(url, WithRunStep(request, Tamma.Activities.Core.RunStage.Current), tenantId, ct);
     }
+
+    /// <summary>Run timing — fill the turn's stage, step and workflow from the ambient where the caller left them unset.</summary>
+    public static LlmCallApiRequest WithRunStep(LlmCallApiRequest request, Tamma.Activities.Core.RunStep? step)
+        => step is null ? request : request with
+        {
+            StageId = request.StageId ?? step.StageId,
+            StepId = request.StepId ?? step.StepId,
+            Workflow = request.Workflow ?? step.Workflow,
+        };
 
     // ----- Git mediation (Story 38-1 — the git step-mediation endpoints) --
 
@@ -386,6 +395,35 @@ public class TammaApiClient
         return SendJsonAsync<GitCallResponse>(HttpMethod.Put, url, request, tenantId, ct);
     }
 
+    /// <summary>pr-review-feedback — <c>GET /api/v1/git/{owner}/{repo}/pull-requests/{n}/review-threads</c>:
+    /// the open review threads that need an answer, and who requested changes.</summary>
+    public virtual Task<GitCallResponse?> GetReviewThreadsAsync(
+        string repo, int prNumber, string? correlationId = null, string? tenantId = null, CancellationToken ct = default)
+    {
+        var url = $"{_baseUrl}/api/v1/git/{RepoPath(repo)}/pull-requests/{prNumber}/review-threads";
+        if (!string.IsNullOrWhiteSpace(correlationId))
+            url += $"?correlationId={Uri.EscapeDataString(correlationId)}";
+        return GetAsync<GitCallResponse>(url, tenantId, ct);
+    }
+
+    /// <summary>pr-review-feedback — <c>POST /api/v1/git/{owner}/{repo}/pull-requests/{n}/review-threads/reply</c>.</summary>
+    [PerformsEffect(ExternalEffect.GitPullRequestReviewReply)]
+    public virtual Task<GitCallResponse?> ReplyToReviewThreadAsync(
+        string repo, int prNumber, GitReviewThreadReplyRequest request, string? tenantId = null, CancellationToken ct = default)
+    {
+        var url = $"{_baseUrl}/api/v1/git/{RepoPath(repo)}/pull-requests/{prNumber}/review-threads/reply";
+        return PostAsync<GitCallResponse>(url, request, tenantId, ct);
+    }
+
+    /// <summary>branch-sync — <c>POST /api/v1/git/{owner}/{repo}/pull-requests/{n:int}/sync</c>.</summary>
+    [PerformsEffect(ExternalEffect.GitPullRequestSyncBranch)]
+    public virtual Task<GitCallResponse?> SyncPullRequestBranchAsync(
+        string repo, int prNumber, GitSyncBranchRequest request, string? tenantId = null, CancellationToken ct = default)
+    {
+        var url = $"{_baseUrl}/api/v1/git/{RepoPath(repo)}/pull-requests/{prNumber}/sync";
+        return SendJsonAsync<GitCallResponse>(HttpMethod.Post, url, request, tenantId, ct);
+    }
+
     /// <summary>Story 38-1 (AC5) — <c>PATCH /api/v1/git/{owner}/{repo}/issues/{n}</c>.</summary>
     [PerformsEffect(ExternalEffect.GitIssuePatch)]
     public Task<GitCallResponse?> UpdateIssueStatusAsync(
@@ -450,6 +488,30 @@ public class TammaApiClient
 
     // ----- GitHub extra ops (Story 38 Phase 1 — commits / file-changes / delete) --
 
+    /// <summary>project-setup — <c>GET /api/v1/git/{owner}/{repo}/project-setup/scan</c>: the
+    /// default branch, root file names, existing config choices and runner state.</summary>
+    public virtual Task<ProjectScanApiResponse?> ScanProjectSetupAsync(
+        string repo, string? tenantId = null, CancellationToken ct = default)
+        => GetAsync<ProjectScanApiResponse>($"{_baseUrl}/api/v1/git/{RepoPath(repo)}/project-setup/scan", tenantId, ct);
+
+    /// <summary>project-setup — <c>POST /api/v1/git/{owner}/{repo}/project-setup/bootstrap</c>:
+    /// one pull request with <c>.tamma/config.json</c> and the agent runner set.</summary>
+    [PerformsEffect(ExternalEffect.GitProjectSetupBootstrap)]
+    public virtual Task<ProjectBootstrapApiResponse?> BootstrapProjectSetupAsync(
+        string repo, ProjectBootstrapApiRequest request, string? tenantId = null, CancellationToken ct = default)
+        => PostAsync<ProjectBootstrapApiResponse>($"{_baseUrl}/api/v1/git/{RepoPath(repo)}/project-setup/bootstrap", request, tenantId, ct);
+
+    /// <summary>release flow — <c>GET /api/v1/git/{owner}/{repo}/release-changes</c>: the latest
+    /// release, the commits on the base branch since it, and what blocks a release now.</summary>
+    public virtual Task<GitCallResponse?> GetReleaseChangesAsync(
+        string repo, string baseBranch, string? correlationId = null, string? tenantId = null, CancellationToken ct = default)
+    {
+        var url = $"{_baseUrl}/api/v1/git/{RepoPath(repo)}/release-changes?baseBranch={Uri.EscapeDataString(baseBranch ?? string.Empty)}";
+        if (!string.IsNullOrWhiteSpace(correlationId))
+            url += $"&correlationId={Uri.EscapeDataString(correlationId)}";
+        return GetAsync<GitCallResponse>(url, tenantId, ct);
+    }
+
     /// <summary>Story 38 (Phase 1) — read recent commits on a branch via
     /// <c>GET /api/v1/git/{owner}/{repo}/commits?branch=&amp;since=&amp;correlationId=</c>.
     /// The token is resolved + used server-side; it never travels here. Returns null on
@@ -469,11 +531,26 @@ public class TammaApiClient
     /// <summary>Story 38 (Phase 1) — read the file changes on a branch via
     /// <c>GET /api/v1/git/{owner}/{repo}/file-changes?branch=&amp;correlationId=</c>.</summary>
     public virtual Task<GitCallResponse?> GetFileChangesAsync(
-        string repo, string branch, string? correlationId = null, string? tenantId = null, CancellationToken ct = default)
+        string repo, string branch, string? correlationId = null, string? tenantId = null, CancellationToken ct = default,
+        string? baseBranch = null)
     {
         var url = $"{_baseUrl}/api/v1/git/{RepoPath(repo)}/file-changes?branch={Uri.EscapeDataString(branch ?? string.Empty)}";
+        if (!string.IsNullOrWhiteSpace(baseBranch))
+            url += $"&baseBranch={Uri.EscapeDataString(baseBranch)}";
         if (!string.IsNullOrWhiteSpace(correlationId))
             url += $"&correlationId={Uri.EscapeDataString(correlationId)}";
+        return GetAsync<GitCallResponse>(url, tenantId, ct);
+    }
+
+    /// <summary>branch-cleanup — read every Tamma branch's facts via
+    /// <c>GET /api/v1/git/{owner}/{repo}/branch-cleanup-scan</c>. Null on any non-2xx /
+    /// transport failure (the caller then deletes nothing).</summary>
+    public virtual Task<GitCallResponse?> ScanBranchesForCleanupAsync(
+        string repo, string? correlationId = null, string? tenantId = null, CancellationToken ct = default)
+    {
+        var url = $"{_baseUrl}/api/v1/git/{RepoPath(repo)}/branch-cleanup-scan";
+        if (!string.IsNullOrWhiteSpace(correlationId))
+            url += $"?correlationId={Uri.EscapeDataString(correlationId)}";
         return GetAsync<GitCallResponse>(url, tenantId, ct);
     }
 
@@ -842,6 +919,45 @@ public class TammaApiClient
     }
 
     // ----- DCB event append --------------------------------------------
+
+    /// <summary>
+    /// The providers the tenant can call (<c>GET /api/engine/llm/usable-providers</c>), or null
+    /// when the API cannot say (any failure) — the caller then keeps its own chain.
+    /// </summary>
+    public virtual async Task<IReadOnlyList<string>?> GetUsableProvidersAsync(string? tenantId, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(tenantId)) return null;
+        var url = $"{_baseUrl}/api/engine/llm/usable-providers";
+        BeginRequest();
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, url);
+            AddTenantHeader(request, tenantId);
+            AddCorrelationHeader(request);
+            // An optional read: its failures are not counted against the API's health (an engine
+            // deployed before the API gets 404 on every review until the API catches up).
+            using var response = await _httpClient.SendAsync(request, ct).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode)
+            {
+                _logger.LogWarning("Tamma API GET /api/engine/llm/usable-providers returned {Status}", (int)response.StatusCode);
+                return null;
+            }
+            var body = await response.Content.ReadFromJsonAsync<UsableProvidersResponse>(JsonOpts, ct).ConfigureAwait(false);
+            return body?.Providers;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            // Any other failure (transport, timeout, a non-JSON body) means "cannot say".
+            _logger.LogWarning(ex, "Tamma API GET /api/engine/llm/usable-providers failed");
+            return null;
+        }
+    }
+
+    private sealed record UsableProvidersResponse(List<string>? Providers);
 
     /// <summary>
     /// Persist a BATCH of DCB events to the caller's tenant

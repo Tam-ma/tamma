@@ -64,6 +64,8 @@ public enum AgentAction
     [Wire("decompose-issue")] DecomposeIssue,
     // Story 41-1a — 41-17's PR-triage cell (the PR queue half; code review is separate).
     [Wire("triage-pr")] TriagePr,
+    // db flow — the data-loss review of a migration.
+    [Wire("review-migration")] ReviewMigration,
 
     // developer
     [Wire("plan-fix")] PlanFix,
@@ -80,6 +82,16 @@ public enum AgentAction
     // free-text (developer, context-scan) so the Findings-producing triage-context
     // use is a document contract while ContextGatheringWorkflow keeps context-scan free-text.
     [Wire("triage-context-scan")] TriageContextScan,
+    // branch-sync — resolve merge conflicts after the base branch is merged into a Tamma branch.
+    [Wire("resolve-conflicts")] ResolveConflicts,
+    // user-data-access — scoped, short-lived, approved access to real user data (counts only back).
+    [Wire("access-user-data")] AccessUserData,
+    // db flow — run one database step (read, dry run, checked write, migration apply) on the
+    // project's runner, and write a migration with its down step.
+    [Wire("query-data")] QueryData,
+    [Wire("write-migration")] WriteMigration,
+    // add-logging — add structured logging, a trace span or a metric where debugging found a gap.
+    [Wire("add-observability")] AddObservability,
 
     // tester
     [Wire("plan-test-strategy")] PlanTestStrategy,
@@ -87,11 +99,15 @@ public enum AgentAction
     [Wire("write-regression-test")] WriteRegressionTest,
     [Wire("exploratory-test")] ExploratoryTest,
     [Wire("verify-acceptance")] VerifyAcceptance,
+    // desktop-coding verify — run the change and check its real output, logs, traces and data.
+    [Wire("verify-change")] VerifyChange,
     [Wire("code-review-coverage")] CodeReviewCoverage,
     [Wire("triage-defect")] TriageDefect,
     [Wire("review-testability")] ReviewTestability,
     // Story 41-1a — 41-16's regression/flaky-test management cell.
     [Wire("manage-regression")] ManageRegression,
+    // debug-without-data — fake data built from a data shape, never from prod values.
+    [Wire("generate-test-data")] GenerateTestData,
 
     // security
     [Wire("threat-model")] ThreatModel,
@@ -118,6 +134,19 @@ public enum AgentAction
     // Story 41-1a — 41-22's Diagnosis producer. Distinct from diagnose-incident,
     // which is the triage-panel review lens (RolePhaseMap.GetTriageActionForRole).
     [Wire("incident-rootcause")] IncidentRootcause,
+    // debug-by-environment — read an environment's logs, metrics and traces (redacted in prod).
+    [Wire("collect-telemetry")] CollectTelemetry,
+    // server-access — a short shell session on a server through the project's own access path.
+    [Wire("access-server")] AccessServer,
+    // prod-logging-setup — plan production logs, traces, metrics, redaction, retention,
+    // alerts and dashboards; the agent picks the backend.
+    [Wire("plan-observability")] PlanObservability,
+    // hosting — read-only checks of a project's hosting: secrets by name, then DNS, TLS
+    // and health after the first deploy.
+    [Wire("check-hosting")] CheckHosting,
+    // project-setup — read-only check: does the project run CI on pull requests, does its
+    // .gitignore cover its stack.
+    [Wire("check-project-setup")] CheckProjectSetup,
 
     // tech_writer
     [Wire("summarize-changes")] SummarizeChanges,
@@ -127,6 +156,10 @@ public enum AgentAction
     [Wire("write-runbook")] WriteRunbook,
     [Wire("update-changelog")] UpdateChangelog,
     [Wire("review-docs")] ReviewDocs,
+    // Prompt audit 2026-12: the tech writer's DOCUMENT review (a Review document over a
+    // prose document). review-docs stays the PR docs review on the runner verdict wire;
+    // one cell cannot answer both shapes.
+    [Wire("review-prose")] ReviewProse,
 
     // scrum_master (Story 41-1a)
     [Wire("plan-sprint")] PlanSprint,

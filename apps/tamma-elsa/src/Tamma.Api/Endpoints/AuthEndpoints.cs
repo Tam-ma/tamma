@@ -10,8 +10,10 @@ using Tamma.Api.Dtos.Auth;
 using Tamma.Api.Services.Audit;
 using Tamma.Api.Services.Auth;
 using Tamma.Api.Services.Email;
+using Tamma.Api.Services.Legal;
 using Tamma.Api.Services.RateLimit;
 using Tamma.Core.Audit;
+using Tamma.Core.Identity;
 using Tamma.Data;
 using Tamma.Data.Abstractions;
 using Tamma.Data.Entities;
@@ -175,9 +177,14 @@ public static class AuthEndpoints
     /// mint <c>platform_admin</c>. The race is now mathematically
     /// impossible: the DB rejects a second sentinel row.</para>
     ///
+    /// <para>Runs from <see cref="VerifyEmail"/>, never from
+    /// <see cref="Register"/>: only an account whose email has been
+    /// proven can take the claim, so nobody becomes platform admin by
+    /// typing an address they do not own.</para>
+    ///
     /// <para>Failures (DB unreachable, transient errors) are logged
-    /// but do NOT propagate — the user has already been created and
-    /// the registration response must succeed. If the bootstrap
+    /// but do NOT propagate — the email is already verified and
+    /// the verification response must succeed. If the bootstrap
     /// claim never lands, the deploy stays without a platform admin
     /// until an operator manually promotes one; that's the
     /// fail-secure posture.</para>
@@ -186,7 +193,9 @@ public static class AuthEndpoints
         IUserRepository userRepo,
         IPlatformBootstrapRepository bootstrapRepo,
         User user,
-        ILoggerFactory loggerFactory)
+        ILoggerFactory loggerFactory,
+        ISensitiveActionEmitter? emitter,
+        CancellationToken ct)
     {
         try
         {
@@ -195,9 +204,10 @@ public static class AuthEndpoints
             {
                 await userRepo.SetPlatformRoleAsync(user.Id, "platform_admin");
                 loggerFactory.CreateLogger(typeof(AuthEndpoints).FullName!)
-                    .LogInformation(
-                        "USER.BOOTSTRAP_ADMIN.SUCCESS userId={UserId} email={Email}",
-                        user.Id, user.Email);
+                    .LogInformation("USER.BOOTSTRAP_ADMIN.SUCCESS userId={UserId}", user.Id);
+                await EmitAccountEventAsync(
+                    emitter, SensitiveActionCatalog.BootstrapAdminClaimed, user.Id,
+                    "outcome", "platform_admin_granted", ct);
             }
         }
         catch (Exception ex)
@@ -213,17 +223,28 @@ public static class AuthEndpoints
 
     // ─── Endpoints ────────────────────────────────────────────────────────
 
+    private static readonly TimeSpan VerificationLifetime = TimeSpan.FromHours(24);
+    private static readonly TimeSpan ResetLifetime = TimeSpan.FromHours(1);
+
     public static async Task<IResult> Register(
         RegisterRequest req,
         IUserRepository userRepo,
         IPasswordService passwordService,
-        IPlatformBootstrapRepository bootstrapRepo,
         [FromServices] IEmailService emailService,
         [FromServices] IConfiguration config,
-        [FromServices] ILoggerFactory loggerFactory)
+        [FromServices] ILoggerFactory loggerFactory,
+        HttpContext httpContext)
     {
         if (string.IsNullOrWhiteSpace(req.Email) || string.IsNullOrWhiteSpace(req.Password))
             return Results.BadRequest(new { error = "Email and password are required" });
+        if (!req.AcceptTerms)
+            return Results.BadRequest(new
+            {
+                error = "terms_not_accepted",
+                message = "You must accept the Terms of Service and Privacy Policy to create an account",
+            });
+        if (!EmailNormalizer.TryNormalize(req.Email, out var email))
+            return Results.BadRequest(new { error = "A valid email address is required" });
 
         // Full strength validation per Story 18-1 AC 4 / audit finding 013.
         // Replaces the old length-only check.
@@ -231,7 +252,7 @@ public static class AuthEndpoints
         if (!strength.Valid)
             return Results.BadRequest(new { error = "Password too weak", details = strength.Errors });
 
-        var existing = await userRepo.GetByEmailAsync(req.Email.ToLowerInvariant());
+        var existing = await userRepo.GetByEmailAsync(email);
         if (existing is not null)
             return Results.Conflict(new { error = "Email already registered" });
 
@@ -243,18 +264,20 @@ public static class AuthEndpoints
         {
             user = await userRepo.CreateAsync(new User
             {
-                Email = req.Email.ToLowerInvariant(),
+                Email = email,
                 PasswordHash = passwordService.HashPassword(req.Password),
                 DisplayName = req.DisplayName,
                 Role = "member",
-                // Default to "user". Bootstrap superadmin promotion
-                // happens AFTER the user row commits (PF-S9) — we
-                // can't use the user id until insert.
+                // Always "user" here. The first-user platform-admin
+                // claim runs in VerifyEmail, once the address is proven.
                 PlatformRole = "user",
                 AuthMethod = "email",
                 EmailVerificationTokenHash = tokenHash,
-                EmailVerificationExpiresAt = DateTime.UtcNow.AddHours(24),
-            });
+                EmailVerificationExpiresAt = DateTime.UtcNow.Add(VerificationLifetime),
+            },
+            // GDPR audit: the Terms/Privacy versions accepted and when, saved in the
+            // same transaction as the account.
+            id => LegalAcceptance.BuildEvent(id, LegalAcceptance.MethodCheckbox, config, DateTime.UtcNow));
         }
         catch (Microsoft.EntityFrameworkCore.DbUpdateException)
         {
@@ -263,15 +286,17 @@ public static class AuthEndpoints
             return Results.Conflict(new { error = "Email already registered" });
         }
 
-        // PF-S9 — atomic bootstrap superadmin claim. The single-row
-        // platform_bootstrap table has a unique PK + CHECK (Id = 1)
-        // constraint, so concurrent first-user registrations race for
-        // exactly one row. The winner becomes platform_admin; everyone
-        // else stays "user". This replaces the previous TOCTOU race
-        // where two concurrent count-then-insert paths could both
-        // mint platform_admin.
-        await TryPromoteBootstrapAdminAsync(
-            userRepo, bootstrapRepo, user, loggerFactory);
+        // Remember, in this browser only, that it set this account's
+        // password. VerifyEmail keeps the password only when the link is
+        // opened where this cookie is present; anywhere else the password is
+        // discarded and the email owner sets their own.
+        var binding = RegistrationBinding.Compute(config, user.Id, user.PasswordHash);
+        if (binding is not null)
+        {
+            httpContext.Response.Cookies.Append(
+                RegistrationBinding.CookieName, binding,
+                RegistrationBinding.BuildCookieOptions(config, VerificationLifetime));
+        }
 
         var verifyUrl = BuildVerificationUrl(config, verificationToken);
         // Verification email uses the platform outbox before organization creation.
@@ -291,29 +316,102 @@ public static class AuthEndpoints
             new RegisterResponse(user.Id, "Registration successful. Please verify your email."));
     }
 
+    /// <summary>
+    /// Confirms an email address from the emailed link.
+    ///
+    /// <para>The link proves the caller can read the inbox. It does not prove
+    /// they chose the account's password: anyone can register someone else's
+    /// address. So the password survives only when the link is opened in the
+    /// browser that registered (it holds the <see cref="RegistrationBinding"/>
+    /// cookie). Opened anywhere else, the address is still verified, but the
+    /// registration password, display name and any sessions are discarded in
+    /// the same save, and a set-a-password link is sent to the address.</para>
+    /// </summary>
     public static async Task<IResult> VerifyEmail(
         VerifyEmailRequest req,
         IUserRepository userRepo,
+        IPlatformBootstrapRepository bootstrapRepo,
+        IPasswordResetRepository resetRepo,
+        [FromServices] IEmailService emailService,
+        [FromServices] IConfiguration config,
         [FromServices] ILoggerFactory loggerFactory,
         HttpContext httpContext)
     {
         if (string.IsNullOrWhiteSpace(req.Token))
             return Results.BadRequest(new { error = "token is required" });
 
+        var emitter = TryResolveEmitter(httpContext);
+        var ct = httpContext.RequestAborted;
         var tokenHash = HashToken(req.Token);
         var user = await userRepo.GetByEmailVerificationTokenHashAsync(tokenHash);
 
         if (user is null)
+        {
+            await EmitAccountEventAsync(
+                emitter, SensitiveActionCatalog.EmailVerificationRefused, null, "reason", "unknown_token", ct);
             return Results.BadRequest(new { error = "Invalid or expired verification token" });
+        }
         if (user.EmailVerificationExpiresAt is null || user.EmailVerificationExpiresAt < DateTime.UtcNow)
+        {
+            await EmitAccountEventAsync(
+                emitter, SensitiveActionCatalog.EmailVerificationRefused, user.Id, "reason", "expired_token", ct);
             return Results.BadRequest(new { error = "Verification token has expired" });
+        }
         if (user.EmailVerified)
+        {
+            await EmitAccountEventAsync(
+                emitter, SensitiveActionCatalog.EmailVerificationRefused, user.Id, "reason", "already_verified", ct);
             return Results.BadRequest(new { error = "Email already verified" });
+        }
+        if (!user.IsActive)
+        {
+            await EmitAccountEventAsync(
+                emitter, SensitiveActionCatalog.EmailVerificationRefused, user.Id, "reason", "account_deactivated", ct);
+            return Results.BadRequest(new { error = "Invalid or expired verification token" });
+        }
 
-        await userRepo.SetEmailVerifiedAsync(user.Id);
+        httpContext.Request.Cookies.TryGetValue(RegistrationBinding.CookieName, out var presentedBinding);
+        var keepPassword = RegistrationBinding.Matches(config, user.Id, user.PasswordHash, presentedBinding);
+
+        var outcome = await userRepo.VerifyEmailAsync(
+            user.Id, tokenHash, keepPassword ? user.PasswordHash : null);
+        if (outcome is null)
+        {
+            // The row changed between the lookup and the save.
+            await EmitAccountEventAsync(
+                emitter, SensitiveActionCatalog.EmailVerificationRefused, user.Id, "reason", "account_changed", ct);
+            return Results.BadRequest(new { error = "Invalid or expired verification token" });
+        }
+
+        // The binding is single-use.
+        httpContext.Response.Cookies.Delete(
+            RegistrationBinding.CookieName, RegistrationBinding.BuildDeleteOptions(config));
 
         var logger = loggerFactory.CreateLogger(typeof(AuthEndpoints).FullName!);
-        logger.LogInformation("USER.EMAIL_VERIFIED.SUCCESS userId={UserId}", user.Id);
+        logger.LogInformation(
+            "USER.EMAIL_VERIFIED.SUCCESS userId={UserId} passwordDiscarded={PasswordDiscarded}",
+            user.Id, outcome.PasswordDiscarded);
+        await EmitAccountEventAsync(
+            emitter, SensitiveActionCatalog.EmailVerified, user.Id,
+            "outcome", outcome.PasswordDiscarded ? "password_discarded" : "password_kept", ct);
+
+        // First verified account takes the one-time platform-admin claim.
+        await TryPromoteBootstrapAdminAsync(userRepo, bootstrapRepo, user, loggerFactory, emitter, ct);
+
+        if (outcome.PasswordDiscarded)
+        {
+            // Give the email owner a way to choose their own password. A send
+            // failure must not undo the verification; "forgot password" works
+            // for this account from now on.
+            try
+            {
+                await SendResetLinkAsync(user, resetRepo, emailService, config, logger);
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning(ex, "Set-password email failed after verification userId={UserId}", user.Id);
+            }
+        }
 
         // Story 28-5 AC1 follow-up (2026-05-30) — for every tenant the
         // user OWNS that is currently in pending_verification, flip Status
@@ -338,7 +436,85 @@ public static class AuthEndpoints
         await TryTriggerProvisioningForOwnedTenantsAsync(
             user.Id, httpContext, logger);
 
-        return Results.Ok(new { message = "Email verified successfully" });
+        return Results.Ok(new
+        {
+            message = outcome.PasswordDiscarded
+                ? "Email verified. We sent you a link to set your password."
+                : "Email verified successfully",
+            passwordResetRequired = outcome.PasswordDiscarded,
+        });
+    }
+
+    /// <summary>Creates a reset token and emails the link. The raw token goes
+    /// only into the email; it is never logged or put in an event.</summary>
+    private static async Task SendResetLinkAsync(
+        User user,
+        IPasswordResetRepository resetRepo,
+        IEmailService emailService,
+        IConfiguration config,
+        ILogger logger)
+    {
+        var rawToken = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
+        await resetRepo.CreateAsync(user.Id, HashToken(rawToken), DateTime.UtcNow.Add(ResetLifetime));
+
+        // Story 28-1 PR B — password reset is platform-scope. Reset is
+        // an account-recovery flow; pinning it to a single TenantId
+        // would mean the email vanishes if that tenant is later
+        // deleted. Routes through IPlatformEmailOutboxRepository.
+        var message = EmailTemplates.PasswordResetEmail(user.Email, BuildResetUrl(config, rawToken)) with
+        {
+            Template = "password-reset",
+            TenantId = null,
+            UserId = user.Id,
+        };
+        var txnId = await emailService.SendAsync(message);
+        logger.LogInformation(
+            "Email dispatch scheduled txn={TxnId} template={Template}", txnId, "password-reset");
+    }
+
+    /// <summary>Sends a fresh verification link, replacing any earlier one.</summary>
+    private static async Task SendVerificationLinkAsync(
+        User user,
+        IUserRepository userRepo,
+        IEmailService emailService,
+        IConfiguration config,
+        ILogger logger)
+    {
+        var verificationToken = Guid.NewGuid().ToString("N");
+        await userRepo.UpdateVerificationTokenAsync(
+            user.Id, HashToken(verificationToken), DateTime.UtcNow.Add(VerificationLifetime));
+
+        // Story 28-1 PR B — verification email is platform-scope (the
+        // user may not have a tenant yet, or the tenant DB may not be
+        // provisioned). Routes through IPlatformEmailOutboxRepository.
+        var message = EmailTemplates.VerificationEmail(
+            user.Email, BuildVerificationUrl(config, verificationToken)) with
+        {
+            Template = "verification",
+            TenantId = null,
+            UserId = user.Id,
+        };
+        var txnId = await emailService.SendAsync(message);
+        logger.LogInformation(
+            "Email dispatch scheduled txn={TxnId} template={Template}", txnId, "verification");
+    }
+
+    /// <summary>One shape for the account-lifecycle events added with the
+    /// verification hardening: the account id when known, one outcome/reason
+    /// pair, and nothing else. No address, no token.</summary>
+    private static async Task EmitAccountEventAsync(
+        ISensitiveActionEmitter? emitter, string type, Guid? userId,
+        string key, string value, CancellationToken ct)
+    {
+        if (emitter is null) return;
+        var tags = new Dictionary<string, string?> { [key] = value, ["source"] = "auth" };
+        var data = new Dictionary<string, object?> { [key] = value };
+        if (userId is { } id)
+        {
+            tags["userId"] = id.ToString("D");
+            data["userId"] = id.ToString("D");
+        }
+        await emitter.EmitAsync(SensitiveAction.ForPlatform(type, tenantId: null, userId, tags, data), ct);
     }
 
     /// <summary>
@@ -483,43 +659,28 @@ public static class AuthEndpoints
         if (string.IsNullOrWhiteSpace(req.Email))
             return Results.Ok(new { message = CannedResponseMessage });
 
-        var email = req.Email.ToLowerInvariant();
+        if (!EmailNormalizer.TryNormalize(req.Email, out var email))
+            return Results.Ok(new { message = CannedResponseMessage });
 
-        // Rate limit before any DB work — return 429 outright. Story 18-1
-        // AC 8: 3 per hour per email. Audit finding 014.
+        // Story 18-1 AC 8: 3 per hour per email. Audit finding 014. Quota is
+        // only consumed when a mail was really sent, so an over-limit answer
+        // would itself say "this address has an unverified account". Over
+        // the limit therefore sends nothing and answers exactly as usual.
         if (rateLimit.IsLimited("resend-verification", email))
-            return Results.Json(
-                new { error = "Too many requests. Please try again later." },
-                statusCode: 429);
+            return Results.Ok(new { message = CannedResponseMessage });
 
         var user = await userRepo.GetByEmailAsync(email);
 
-        if (user is not null && !user.EmailVerified)
+        if (user is not null && !user.EmailVerified && user.IsActive)
         {
-            var verificationToken = Guid.NewGuid().ToString("N");
-            await userRepo.UpdateVerificationTokenAsync(
-                user.Id, HashToken(verificationToken), DateTime.UtcNow.AddHours(24));
-
-            var verifyUrl = BuildVerificationUrl(config, verificationToken);
-            // Story 28-1 PR B — verification email is platform-scope (the
-            // user may not have a tenant yet, or the tenant DB may not be
-            // provisioned). Routes through IPlatformEmailOutboxRepository.
-            var message = EmailTemplates.VerificationEmail(user.Email, verifyUrl) with
-            {
-                Template = "verification",
-                TenantId = null,
-                UserId = user.Id,
-            };
-            var txnId = await emailService.SendAsync(message);
+            await SendVerificationLinkAsync(
+                user, userRepo, emailService, config,
+                loggerFactory.CreateLogger(typeof(AuthEndpoints).FullName!));
 
             // Only consume quota when we actually did work — prevents
             // attackers from rate-limiting a victim by spraying their
             // email at the endpoint.
             rateLimit.Record("resend-verification", email);
-
-            loggerFactory.CreateLogger(typeof(AuthEndpoints).FullName!)
-                .LogInformation("Email dispatch scheduled txn={TxnId} template={Template}",
-                    txnId, "verification");
         }
 
         return Results.Ok(new { message = CannedResponseMessage });
@@ -546,6 +707,10 @@ public static class AuthEndpoints
         // audit emission (never-throws / best-effort).
         var auditEmitter = TryResolveEmitter(httpContext);
 
+        // One spelling of the address for the lockout counter, the lookup and
+        // the audit trail, so padding or case cannot dodge the lockout.
+        req = req with { Email = EmailNormalizer.Normalize(req.Email) };
+
         if (lockout.IsLocked(req.Email))
         {
             var remaining = lockout.GetRemainingLockoutSeconds(req.Email);
@@ -553,7 +718,7 @@ public static class AuthEndpoints
             return Results.Json(new { error = $"Account locked. Try again in {remaining} seconds" }, statusCode: 429);
         }
 
-        var user = await userRepo.GetByEmailAsync(req.Email.ToLowerInvariant());
+        var user = await userRepo.GetByEmailAsync(req.Email);
 
         // Constant-time anti-enumeration: always pay the argon2id cost,
         // even when the user lookup misses. Audit finding 012.
@@ -737,9 +902,21 @@ public static class AuthEndpoints
         if (token.ExpiresAt < DateTime.UtcNow)
             return Results.Json(new { error = "Refresh token has expired" }, statusCode: 401);
 
+        // A deactivated or deleted account gets no new tokens, and the ones it
+        // still holds are revoked so the refusal does not depend on this
+        // check being reached again. A deleted account's row is hidden by the
+        // soft-delete filter, so it arrives here as null. Same response as an
+        // unknown token.
         var user = token.User;
-        if (user is null)
-            return Results.Json(new { error = "User not found" }, statusCode: 401);
+        if (user is null || !user.IsActive || user.DeletedAt is not null)
+        {
+            await refreshTokenRepo.RevokeAllForUserAsync(
+                token.UserId, RefreshTokenRevokedReasons.AdminForceLogout);
+            await AccountAudit.EmitCredentialRefusedAsync(
+                TryResolveEmitter(httpContext), token.UserId, "refresh",
+                AccountStatusJwtEvents.Reason, httpContext.RequestAborted);
+            return Results.Json(new { error = "Invalid refresh token" }, statusCode: 401);
+        }
 
         // Story 28-9 AC3 — the refresh token's DB-side TenantId is the
         // binding source of truth. A token minted for tenant A can NEVER
@@ -1261,6 +1438,19 @@ public static class AuthEndpoints
         };
     }
 
+    /// <summary>
+    /// Asks for a password-reset link. The response is the same whatever the
+    /// state of the address, so it never says whether an account exists:
+    /// <list type="bullet">
+    ///   <item>verified account with a password login: reset link sent;</item>
+    ///   <item>never-verified account: a fresh verification link is sent
+    ///         instead. Its password was never proven to belong to the email
+    ///         owner, and verifying (see <see cref="VerifyEmail"/>) is the only
+    ///         way that account moves forward;</item>
+    ///   <item>no account, a deactivated account, or a GitHub-only account:
+    ///         nothing is sent.</item>
+    /// </list>
+    /// </summary>
     public static async Task<IResult> PasswordResetRequest(
         PasswordResetRequestDto req,
         IPasswordResetRepository resetRepo,
@@ -1268,7 +1458,8 @@ public static class AuthEndpoints
         [FromServices] IEmailService emailService,
         [FromServices] IConfiguration config,
         [FromServices] IRateLimitService rateLimit,
-        [FromServices] ILoggerFactory loggerFactory)
+        [FromServices] ILoggerFactory loggerFactory,
+        HttpContext httpContext)
     {
         if (string.IsNullOrWhiteSpace(req.Email))
             return Results.BadRequest(new { error = "Email is required" });
@@ -1276,78 +1467,132 @@ public static class AuthEndpoints
         const string CannedResponseMessage =
             "If the email exists, a reset link has been sent";
 
-        var email = req.Email.ToLowerInvariant();
+        var emitter = TryResolveEmitter(httpContext);
+        var ct = httpContext.RequestAborted;
 
-        // Rate limit per Story 18-6. Audit finding 014.
+        if (!EmailNormalizer.TryNormalize(req.Email, out var email))
+        {
+            await EmitAccountEventAsync(
+                emitter, SensitiveActionCatalog.PasswordResetRequested, null, "outcome", "skipped_no_account", ct);
+            return Results.Ok(new { message = CannedResponseMessage });
+        }
+
+        // Rate limit per Story 18-6. Audit finding 014. Quota is only consumed
+        // when a mail was really sent, so a distinct over-limit answer would
+        // reveal that the address has an account. Over the limit sends
+        // nothing and answers exactly as usual.
         if (rateLimit.IsLimited("password-reset-request", email))
-            return Results.Json(
-                new { error = "Too many reset requests. Please try again later." },
-                statusCode: 429);
+        {
+            await EmitAccountEventAsync(
+                emitter, SensitiveActionCatalog.PasswordResetRequested, null, "outcome", "skipped_rate_limited", ct);
+            return Results.Ok(new { message = CannedResponseMessage });
+        }
 
         var user = await userRepo.GetByEmailAsync(email);
+        var logger = loggerFactory.CreateLogger(typeof(AuthEndpoints).FullName!);
 
-        // GitHub-only users have no password to reset. Sending them a reset
-        // email would let an inbox-owner silently set a password on a
-        // GitHub-OAuth account. Audit finding 015.
-        if (user is null || user.AuthMethod == "github" || user.PasswordHash is null)
-            return Results.Ok(new { message = CannedResponseMessage });
-
-        var rawToken = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
-        var tokenHash = HashToken(rawToken);
-        var expiresAt = DateTime.UtcNow.AddHours(1);
-
-        await resetRepo.CreateAsync(user.Id, tokenHash, expiresAt);
-
-        var resetUrl = BuildResetUrl(config, rawToken);
-        // Story 28-1 PR B — password reset is platform-scope. Reset is
-        // an account-recovery flow; pinning it to a single TenantId
-        // would mean the email vanishes if that tenant is later
-        // deleted. Routes through IPlatformEmailOutboxRepository.
-        var message = EmailTemplates.PasswordResetEmail(user.Email, resetUrl) with
+        string outcome;
+        if (user is null)
         {
-            Template = "password-reset",
-            TenantId = null,
-            UserId = user.Id,
-        };
-        var txnId = await emailService.SendAsync(message);
-        rateLimit.Record("password-reset-request", email);
+            outcome = "skipped_no_account";
+        }
+        else if (!user.IsActive)
+        {
+            outcome = "skipped_deactivated";
+        }
+        else if (user.AuthMethod == "github")
+        {
+            // GitHub-only users have no password to reset. Audit finding 015.
+            outcome = "skipped_github_only";
+        }
+        else if (!user.EmailVerified)
+        {
+            await SendVerificationLinkAsync(user, userRepo, emailService, config, logger);
+            rateLimit.Record("password-reset-request", email);
+            outcome = "verification_sent";
+        }
+        else
+        {
+            // Includes a verified account whose registration password was
+            // discarded at verification: this is how its owner sets one.
+            await SendResetLinkAsync(user, resetRepo, emailService, config, logger);
+            rateLimit.Record("password-reset-request", email);
+            outcome = "reset_sent";
+        }
 
-        loggerFactory.CreateLogger(typeof(AuthEndpoints).FullName!)
-            .LogInformation("Email dispatch scheduled txn={TxnId} template={Template}",
-                txnId, "password-reset");
+        await EmitAccountEventAsync(
+            emitter, SensitiveActionCatalog.PasswordResetRequested, user?.Id, "outcome", outcome, ct);
 
         return Results.Ok(new { message = CannedResponseMessage });
     }
 
+    /// <summary>
+    /// Sets a new password from a reset link. Refused, with one generic
+    /// message, when the link is unknown, used or expired, or when the account
+    /// is deactivated, never verified, or GitHub-only. A refused link that
+    /// exists is consumed so it cannot be tried again.
+    /// </summary>
     public static async Task<IResult> PasswordResetConfirm(
         PasswordResetConfirmDto req,
         IPasswordResetRepository resetRepo,
         IPasswordService passwordService,
         IUserRepository userRepo,
-        IRefreshTokenRepository refreshTokenRepo)
+        HttpContext httpContext)
     {
+        const string RefusedMessage = "Invalid or expired reset token";
+
+        if (string.IsNullOrWhiteSpace(req.Token) || string.IsNullOrEmpty(req.NewPassword))
+            return Results.BadRequest(new { error = RefusedMessage });
+
         // Strength check on the new password — story 18-6 implied.
         var strength = PasswordStrengthValidator.Validate(req.NewPassword);
         if (!strength.Valid)
             return Results.BadRequest(new { error = "Password too weak", details = strength.Errors });
 
+        var emitter = TryResolveEmitter(httpContext);
+        var ct = httpContext.RequestAborted;
+
         var tokenHash = HashToken(req.Token);
         var token = await resetRepo.GetByTokenHashAsync(tokenHash);
 
         if (token is null || token.ConsumedAt is not null || token.ExpiresAt < DateTime.UtcNow)
-            return Results.BadRequest(new { error = "Invalid or expired reset token" });
+        {
+            await EmitAccountEventAsync(
+                emitter, SensitiveActionCatalog.PasswordResetRefused, token?.UserId,
+                "reason", token is null ? "unknown_token" : "used_or_expired_token", ct);
+            return Results.BadRequest(new { error = RefusedMessage });
+        }
 
         var user = await userRepo.GetByIdAsync(token.UserId);
-        if (user is null)
-            return Results.BadRequest(new { error = "User not found" });
+        var reason = user switch
+        {
+            null => "account_not_found",
+            { IsActive: false } => "account_deactivated",
+            { EmailVerified: false } => "email_unverified",
+            { AuthMethod: "github" } => "github_only",
+            _ => null,
+        };
 
-        await userRepo.UpdatePasswordHashAsync(user.Id, passwordService.HashPassword(req.NewPassword));
-        await resetRepo.ConsumeAsync(token.Id);
-        // Story 28-9 AC3 — tag the bulk revoke with the explicit reason so
-        // an admin tracing "why did every session vanish" sees the
-        // password-reset breadcrumb without consulting platform_events.
-        await refreshTokenRepo.RevokeAllForUserAsync(
-            user.Id, RefreshTokenRevokedReasons.PasswordReset);
+        int? revoked = null;
+        if (reason is null)
+        {
+            // One save: password, this and every other pending reset link,
+            // and every session. Re-checks the token and the account there.
+            revoked = await userRepo.CompletePasswordResetAsync(
+                user!.Id, token.Id, passwordService.HashPassword(req.NewPassword));
+            if (revoked is null) reason = "account_changed";
+        }
+
+        if (reason is not null)
+        {
+            await resetRepo.ConsumeAsync(token.Id);
+            await EmitAccountEventAsync(
+                emitter, SensitiveActionCatalog.PasswordResetRefused, token.UserId, "reason", reason, ct);
+            return Results.BadRequest(new { error = RefusedMessage });
+        }
+
+        await EmitAccountEventAsync(
+            emitter, SensitiveActionCatalog.PasswordReset, user!.Id, "outcome", "password_changed", ct);
 
         return Results.Ok(new { message = "Password reset successfully" });
     }
@@ -1390,9 +1635,20 @@ public static class AuthEndpoints
                 new { error = "Not a member of the target organization" },
                 statusCode: 403);
 
+        // A deactivated or deleted account (a deleted row is hidden by the
+        // soft-delete filter and reads as null) cannot move its session to
+        // another tenant or get a fresh refresh token; what it still holds is
+        // revoked.
         var user = await userRepo.GetByIdAsync(userId);
-        if (user is null)
+        if (user is null || !user.IsActive || user.DeletedAt is not null)
+        {
+            await refreshTokenRepo.RevokeAllForUserAsync(
+                userId, RefreshTokenRevokedReasons.AdminForceLogout);
+            await AccountAudit.EmitCredentialRefusedAsync(
+                TryResolveEmitter(httpContext), userId, "switch_org",
+                AccountStatusJwtEvents.Reason, httpContext.RequestAborted);
             return Results.Json(new { error = "User not found" }, statusCode: 401);
+        }
 
         // Story 28-R2 / Finding H2 — capture the "previous active tenant" for
         // the audit event BEFORE the persist call rebinds it. The user's
@@ -1631,6 +1887,11 @@ public static class AuthEndpoints
         ["admin"] = "admin:access",
     };
 
+    private static readonly HashSet<string> PlatformOnlyServices = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "elsa",
+    };
+
     public static Task<IResult> RoleCheck(
         [FromQuery] string? service,
         ClaimsPrincipal principal)
@@ -1644,6 +1905,18 @@ public static class AuthEndpoints
         if (!ServicePermissionMap.TryGetValue(service, out var permission))
             return Task.FromResult(Results.BadRequest(
                 new { error = $"Unknown service: {service}" }));
+
+        // elsa.tamma.dev forwards to the engine with its admin API key, so it
+        // can start any workflow for any tenant. Only platform admins pass;
+        // tenants start workflows through POST
+        // /api/workflows/definitions/{definitionId}/start.
+        if (PlatformOnlyServices.Contains(service))
+        {
+            var platformRole = principal.FindFirst("platformRole")?.Value;
+            return Task.FromResult(string.Equals(platformRole, "platform_admin", StringComparison.Ordinal)
+                ? Results.Ok(new RoleCheckResponse(true, "platform_admin"))
+                : Results.Json(new { error = "Insufficient role" }, statusCode: 403));
+        }
 
         var role = principal.FindFirst("role")?.Value
             ?? principal.FindFirst(ClaimTypes.Role)?.Value

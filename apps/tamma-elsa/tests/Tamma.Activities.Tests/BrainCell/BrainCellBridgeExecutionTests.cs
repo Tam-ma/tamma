@@ -70,6 +70,40 @@ public class BrainCellBridgeExecutionTests
     [TearDown]
     public async Task TearDown() => await _provider.DisposeAsync();
 
+    [Test]
+    public async Task Desktop_triage_redacts_input_and_answers_and_can_finish_a_no_deadline_wait()
+    {
+        var start = await Bridge(b => b.StartAsync(StartRequest(
+            "private-triage-title", summary: "private-triage-description", labels: ["private-triage-label"],
+            workflowId: DesktopTriagePolicy.WorkflowId), default));
+        start.Ok.Should().BeTrue(start.Error);
+        var r = start.Value!;
+        var state = await StoredStateAsync(r.ElsaInstanceId);
+        state.Properties[ElsaBrainCellBridgeService.PropIssueJson].ToString().Should().NotContain("private-triage");
+
+        r = await NextAsync(r, DesktopTriagePolicy.Mark, Receipt(ReceiptStatus.Succeeded, notes: "private-triage-note"));
+        ExpectExecute(r, DesktopTriagePolicy.Context);
+        r = await NextAsync(r, DesktopTriagePolicy.Context, Receipt(ReceiptStatus.Succeeded));
+        r = await NextAsync(r, DesktopTriagePolicy.Score, new StepReceipt
+        {
+            Status = ReceiptStatus.Succeeded, Triage = new TriageReceipt { Clarity = "ambiguous" },
+        });
+        r = await NextAsync(r, DesktopTriagePolicy.Ask, Receipt(ReceiptStatus.Succeeded));
+        var wait = r.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        _clock.Advance(TimeSpan.FromDays(7));
+        r = await RespondAsync(r, wait.WaitId, "answer", answer: "private-triage-answer", answeredBy: AnsweredBy.User);
+        ExpectExecute(r, DesktopTriagePolicy.Fold).Brief.Should().NotContain("private-triage");
+    }
+
+    [Test]
+    public async Task Desktop_triage_start_of_split_child_returns_complete()
+    {
+        var start = await Bridge(b => b.StartAsync(StartRequest(
+            "Split child", labels: ["tamma:feature", "tamma:auto"], workflowId: DesktopTriagePolicy.WorkflowId), default));
+        start.Ok.Should().BeTrue(start.Error);
+        start.Value!.Decision.Should().BeOfType<InternalCellDecision.Complete>();
+    }
+
     // ── v1 backward compatibility ───────────────────────────────────────
 
     [Test]
@@ -83,8 +117,12 @@ public class BrainCellBridgeExecutionTests
         r = await NextAsync(r, "implement", Receipt(ReceiptStatus.Succeeded));
         ExpectExecute(r, "verify");
         r = await NextAsync(r, "verify", Receipt(ReceiptStatus.Succeeded, testsPassed: true));
+        ExpectExecute(r, "sync");
+        r = await NextAsync(r, "sync", Receipt(ReceiptStatus.Succeeded));
         ExpectExecute(r, "review");
         r = await NextAsync(r, "review", Receipt(ReceiptStatus.Succeeded, reviewApproved: true));
+        ExpectExecute(r, "accept");
+        r = await NextAsync(r, "accept", Accepted());
         r.Decision.Should().BeOfType<InternalCellDecision.Complete>();
 
         // Blocked on v1 escalates directly, never awaits human.
@@ -127,9 +165,18 @@ public class BrainCellBridgeExecutionTests
         r = await NextAsync(r, "repair", Receipt(ReceiptStatus.Succeeded));
         ExpectExecute(r, "verify");
         r = await NextAsync(r, "verify", Receipt(ReceiptStatus.Succeeded, testsPassed: true));
+        ExpectExecute(r, "sync");
+        // The base moved: sync merged it in, so verify runs again before review.
+        r = await NextAsync(r, "sync", Receipt(ReceiptStatus.Succeeded, changed: true));
+        ExpectExecute(r, "verify");
+        r = await NextAsync(r, "verify", Receipt(ReceiptStatus.Succeeded, testsPassed: true));
+        r = await NextAsync(r, "sync", Receipt(ReceiptStatus.Succeeded, changed: false));
         ExpectExecute(r, "review").Role.Should().Be(BrainRole.Reviewer);
 
         r = await NextAsync(r, "review", Receipt(ReceiptStatus.Succeeded, reviewApproved: true));
+        ExpectExecute(r, "accept").ExactCalls.OfType<ExactCall.ProviderTurn>().Select(c => c.Role)
+            .Should().Equal(BrainRole.Tester, BrainRole.Reviewer);
+        r = await NextAsync(r, "accept", Accepted());
         ExpectExecute(r, "push").ExactCalls.Should().ContainSingle().Which.Should().Be(new ExactCall.GitAction("push"));
 
         r = await NextAsync(r, "push", Receipt(ReceiptStatus.Succeeded, actionOutcome: ActionOutcome.Done, actionKey: "push"));
@@ -181,7 +228,7 @@ public class BrainCellBridgeExecutionTests
         pushDirective.ActionKey.Should().Be("push");
         pushDirective.Options.Select(o => o.Id).Should().Equal("approve", "skip", "deny");
         pushDirective.Options.Should().OnlyContain(o => !string.IsNullOrWhiteSpace(o.Label));
-        pushDirective.ExpiresAtMs.Should().BeGreaterThan(_clock.GetUtcNow().ToUnixTimeMilliseconds());
+        pushDirective.ExpiresAtMs.Should().Be(0, "a question waits until it is answered");
 
         // Calling next-step while paused on a human wait is rejected with 409.
         var wrongOp = await Bridge(b => b.NextStepAsync(NextRequest(waitPush, "push", Receipt(ReceiptStatus.Succeeded)), default));
@@ -583,11 +630,11 @@ public class BrainCellBridgeExecutionTests
         var retried = await RespondAsync(r, wait.WaitId, "retry", answer: "try smaller scope");
         ExpectExecute(retried, "plan").Brief.Should().Contain("try smaller scope");
 
-        // Exhausting again and choosing abort terminates with Escalate(retries_exhausted).
-        r = retried;
-        for (var i = 0; i <= DesktopCyclePolicy.MaxRetriesFor("plan"); i++)
-            r = await NextAsync(r, "plan", Receipt(ReceiptStatus.NeedsRevision));
+        // The same result straight after the answer asks again at once (port of tamma-desktop
+        // #538), and choosing abort terminates with Escalate(retries_exhausted).
+        r = await NextAsync(retried, "plan", Receipt(ReceiptStatus.NeedsRevision));
         var wait2 = r.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        wait2.ReasonCode.Should().Be(DesktopCyclePolicy.SameResultAfterAnswer);
         var aborted = await RespondAsync(r, wait2.WaitId, "abort");
         var escalate = aborted.Decision.Should().BeOfType<InternalCellDecision.Escalate>().Subject.Directive;
         escalate.StageId.Should().Be("plan");
@@ -657,7 +704,9 @@ public class BrainCellBridgeExecutionTests
             spawn.Children.Select(c => new InternalChildResult { ElsaInstanceId = c.ElsaInstanceId, Outcome = ChildOutcome.Completed }).ToList());
         ExpectExecute(r, "verify");
         r = await NextAsync(r, "verify", Receipt(ReceiptStatus.Succeeded));
+        r = await NextAsync(r, "sync", Receipt(ReceiptStatus.Succeeded));
         r = await NextAsync(r, "review", Receipt(ReceiptStatus.Succeeded));
+        r = await NextAsync(r, "accept", Accepted());
         r = await NextAsync(r, "push", Receipt(ReceiptStatus.Succeeded));
         r = await NextAsync(r, "open_pull_request", Receipt(ReceiptStatus.Succeeded));
         r = await NextAsync(r, "merge", Receipt(ReceiptStatus.Succeeded));
@@ -665,7 +714,7 @@ public class BrainCellBridgeExecutionTests
     }
 
     [Test]
-    public async Task FanIn_WithAnEscalatedChild_EscalatesTheParent()
+    public async Task FanIn_WithAnEscalatedChild_ImplementsAgainInTheParent()
     {
         var start = await StartAsync("Add dark mode to every screen", labels: new() { "fanout" });
         var spawnResponse = await NextAsync(start, "plan", Receipt(ReceiptStatus.Succeeded));
@@ -692,9 +741,9 @@ public class BrainCellBridgeExecutionTests
             }
         }
 
+        // A child that gave up does not end the parent: it implements again with what is there.
         var r = await NextAsync(spawnResponse, "implement", Receipt(ReceiptStatus.Succeeded), outcomes);
-        r.Decision.Should().BeOfType<InternalCellDecision.Escalate>()
-            .Which.Directive.ReasonCode.Should().Be("child_not_completed");
+        ExpectExecute(r, "implement").Brief.Should().Contain(DesktopCyclePolicy.ChildNotCompletedNote);
     }
 
     [Test]
@@ -1008,10 +1057,10 @@ public class BrainCellBridgeExecutionTests
     private async Task<InternalCellDirectiveResponse> DriveToAsync(string title, string stage, List<string>? labels = null)
     {
         var r = await StartAsync(title, labels);
-        foreach (var s in new[] { "plan", "implement", "verify", "review", "push", "open_pull_request", "merge" })
+        foreach (var s in new[] { "plan", "implement", "verify", "sync", "review", "accept", "push", "open_pull_request", "merge" })
         {
             if (s == stage) return r;
-            r = await NextAsync(r, s, Receipt(ReceiptStatus.Succeeded));
+            r = await NextAsync(r, s, s == "accept" ? Accepted() : Receipt(ReceiptStatus.Succeeded));
         }
         return r;
     }
@@ -1049,9 +1098,20 @@ public class BrainCellBridgeExecutionTests
         RunId = "run-" + Guid.NewGuid().ToString("N")[..8],
         Caller = Caller(),
         WorkflowId = workflowId,
-        Issue = new IssueContext { Title = title, Summary = summary ?? string.Empty, Labels = labels ?? new(), Language = "csharp" },
+        Issue = new IssueContext { Title = title, Summary = summary ?? string.Empty, Labels = ChoreUnlessKind(labels), Language = "csharp" },
         ProtocolVersion = protocolVersion,
     };
+
+    /// <summary>
+    /// These tests cover the general cycle with its single implement step, so the task is a chore
+    /// unless a test names a kind. Code tasks delegate to desktop-coding (DesktopCodingBridgeTests).
+    /// </summary>
+    private static List<string> ChoreUnlessKind(List<string>? labels)
+    {
+        var list = labels?.ToList() ?? new();
+        if (!list.Any(l => l.StartsWith("tamma:", StringComparison.Ordinal))) list.Add("tamma:chore");
+        return list;
+    }
 
     private static InternalCellNextStepRequest NextRequest(
         InternalCellDirectiveResponse current, string stage, StepReceipt receipt,
@@ -1085,7 +1145,7 @@ public class BrainCellBridgeExecutionTests
 
     private static StepReceipt Receipt(
         ReceiptStatus status, bool? testsPassed = null, bool? reviewApproved = null, string? notes = null,
-        ActionOutcome? actionOutcome = null, string? actionKey = null) => new()
+        ActionOutcome? actionOutcome = null, string? actionKey = null, AcceptanceCounts? acceptance = null, bool? changed = null) => new()
     {
         Status = status,
         Documents = new() { new DocumentSummary { Kind = DocumentKind.Summary, Sha256 = new string('a', 64), ByteLen = 10, Summary = "s" } },
@@ -1094,7 +1154,13 @@ public class BrainCellBridgeExecutionTests
         Notes = notes,
         ActionOutcome = actionOutcome,
         ActionKey = actionKey,
+        Acceptance = acceptance,
+        Changed = changed,
     };
+
+    /// <summary>An accept-stage receipt with every criterion met.</summary>
+    private static StepReceipt Accepted()
+        => Receipt(ReceiptStatus.Succeeded, acceptance: new AcceptanceCounts { Criteria = 2, Met = 2, Unmet = 0, Untested = 0 });
 
     private static ProviderOffer Offer(string provider, ModelTier tier)
         => new() { Provider = provider, Models = new() { new ModelOffer { ModelId = provider + "-" + tier, Tier = tier } } };

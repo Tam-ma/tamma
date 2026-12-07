@@ -5,6 +5,13 @@ namespace Tamma.Data.Repositories;
 public interface IUserRepository
 {
     Task<User> CreateAsync(User user);
+
+    /// <summary>
+    /// Creates the user and its first platform event (built from the new user id) in one
+    /// transaction, so the account never exists without that event (e.g. the Terms/Privacy
+    /// acceptance record).
+    /// </summary>
+    Task<User> CreateAsync(User user, Func<Guid, PlatformEvent> firstEvent);
     Task<User?> GetByIdAsync(Guid id);
     Task<User?> GetByEmailAsync(string email);
     Task<User?> GetByGitHubIdAsync(long githubId);
@@ -49,6 +56,33 @@ public interface IUserRepository
     Task SetEmailVerifiedAsync(Guid id);
 
     /// <summary>Updates the verification-token fields for a resend.</summary>
+    /// <summary>
+    /// Marks the email verified, in one save, if the row is still unverified,
+    /// active, and holds <paramref name="tokenHash"/> unexpired. The password
+    /// is kept only when <paramref name="keepPasswordHash"/> is non-null and
+    /// equals the hash the row holds at save time; otherwise the password, the
+    /// display name, every active refresh token and every pending
+    /// password-reset token are discarded in that same save. The row is
+    /// locked for the duration on Postgres. Returns <c>null</c> when nothing
+    /// was changed.
+    /// </summary>
+    Task<EmailVerificationOutcome?> VerifyEmailAsync(Guid id, string tokenHash, string? keepPasswordHash);
+
+    /// <summary>
+    /// Sets a new password from a reset link, in one save: the reset token
+    /// must still be unconsumed and unexpired and belong to the user; the user
+    /// must be active, verified and not GitHub-only. Consumes every pending
+    /// reset token for the user and revokes every active refresh token.
+    /// Returns the number of sessions revoked, or <c>null</c> when refused.
+    /// </summary>
+    Task<int?> CompletePasswordResetAsync(Guid userId, Guid resetTokenId, string passwordHash);
+
+    /// <summary>
+    /// True when the account exists and is deactivated or soft-deleted. An id
+    /// with no row at all is not refused here (there is no account to refuse).
+    /// </summary>
+    Task<bool> IsRefusedAsync(Guid id);
+
     Task UpdateVerificationTokenAsync(Guid id, string tokenHash, DateTime expiresAt);
 
     /// <summary>Stores a fresh argon2id password hash for the user.</summary>
@@ -62,6 +96,21 @@ public interface IUserRepository
 
     /// <summary>Sets the GitHub identity fields after OAuth account linking.</summary>
     Task SetGitHubIdAsync(Guid id, long githubId, string githubLogin);
+
+    /// <summary>
+    /// Hands an account whose email was never verified to the GitHub user
+    /// who has just proven they own that email. In one save: clears the
+    /// password and the pending verification token, marks the email
+    /// verified, stores the GitHub identity, switches <c>auth_method</c> to
+    /// <c>github</c>, resets the display name to the GitHub login, and
+    /// revokes every active refresh token. Does nothing and returns
+    /// <c>null</c> when the account, as the database holds it now, is
+    /// missing, already verified, already linked to GitHub or deactivated.
+    /// Returns the number of refresh tokens revoked otherwise.
+    /// </summary>
+    /// <para><paramref name="acceptance"/> (the new owner's Terms/Privacy acceptance) is saved in
+    /// the same transaction as the reclaim.</para>
+    Task<int?> ReclaimUnverifiedAccountForGitHubAsync(Guid id, long githubId, string githubLogin, PlatformEvent acceptance);
 
     /// <summary>Targeted update of the <c>last_active_at</c> timestamp.</summary>
     Task UpdateLastActiveAsync(Guid id);
@@ -87,3 +136,6 @@ public interface IUserRepository
     /// </summary>
     Task SetPlatformRoleAsync(Guid id, string platformRole);
 }
+
+/// <summary>What <see cref="IUserRepository.VerifyEmailAsync"/> did.</summary>
+public sealed record EmailVerificationOutcome(bool PasswordDiscarded, int RevokedSessions);

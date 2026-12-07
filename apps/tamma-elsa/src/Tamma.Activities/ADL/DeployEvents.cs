@@ -3,7 +3,7 @@ namespace Tamma.Activities.ADL;
 /// <summary>
 /// Central catalogue of the <c>DEPLOY.*</c> DCB event types emitted by the
 /// built-out <c>deployment-pipeline</c> workflow (step 15 of the autonomous loop
-/// — post-merge QA → UAT → Production promotion) via
+/// — post-merge dev → staging → production promotion) via
 /// <see cref="EmitDeploymentEventActivity"/>.
 ///
 /// <para>The deploy stage is issue-scoped, so deploy events land in the tenant
@@ -26,7 +26,7 @@ namespace Tamma.Activities.ADL;
 /// </summary>
 public static class DeployEvents
 {
-    /// <summary>A deploy stage (qa/uat/production) began dispatching.</summary>
+    /// <summary>A deploy stage (dev/staging/production) began dispatching.</summary>
     public const string StageStarted = "DEPLOY.STAGE.STARTED";
 
     /// <summary>A deploy stage reported success and was promoted.</summary>
@@ -57,19 +57,19 @@ public static class DeployEvents
     /// </summary>
     public const string ProductionRejected = "DEPLOY.PRODUCTION.REJECTED";
 
-    /// <summary>Story 43-19 — a non-prod stage (qa/uat) approval gate suspended on its stage-scoped bookmark.</summary>
+    /// <summary>Story 43-19 — a non-prod stage (dev/staging) approval gate suspended on its stage-scoped bookmark.</summary>
     public const string StageApprovalRequested = "DEPLOY.STAGE.APPROVAL_REQUESTED";
 
-    /// <summary>Story 43-19 — a human approved a non-prod stage (qa/uat) deploy at its gate.</summary>
+    /// <summary>Story 43-19 — a human approved a non-prod stage (dev/staging) deploy at its gate.</summary>
     public const string StageApproved = "DEPLOY.STAGE.APPROVED";
 
     /// <summary>
-    /// Story 43-19 — a non-prod stage (qa/uat) deploy was rejected by a human, received
+    /// Story 43-19 — a non-prod stage (dev/staging) deploy was rejected by a human, received
     /// an invalid decision, or was denied by the autonomy gate. Loud (error-status).
     /// </summary>
     public const string StageRejected = "DEPLOY.STAGE.REJECTED";
 
-    /// <summary>A non-prod stage (qa/uat) approval is still undecided past its window; a person is asked. The gate keeps waiting.</summary>
+    /// <summary>A non-prod stage (dev/staging) approval is still undecided past its window; a person is asked. The gate keeps waiting.</summary>
     public const string StageApprovalEscalated = "DEPLOY.STAGE.APPROVAL_ESCALATED";
 
     /// <summary>The production approval is still undecided past its window; a person is asked. The gate keeps waiting.</summary>

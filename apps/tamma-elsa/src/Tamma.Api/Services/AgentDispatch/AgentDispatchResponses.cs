@@ -68,6 +68,9 @@ public sealed record AgentRunStatusResult : IAgentDispatchResult
     /// <summary>What started the run (GitHub: <c>workflow_dispatch</c>, <c>push</c>, …).</summary>
     public string? Event { get; init; }
 
+    /// <summary>The run's display title (carries the Tamma session id on runner 1.2.0+).</summary>
+    public string? Title { get; init; }
+
     public string? FailureCode { get; init; }
     public string? FailureReason { get; init; }
     public int? PlatformStatusCode { get; init; }
@@ -101,6 +104,30 @@ public sealed record AgentRunResultsResult : IAgentDispatchResult
     public string? ReviewDecision { get; init; }
     public string? ReviewSummary { get; init; }
     public IReadOnlyList<Tamma.Activities.AgentDispatch.Models.ReviewVerdictComment>? ReviewComments { get; init; }
+
+    /// <summary>task=security-scan only: the scan report as JSON (null = the run produced none).</summary>
+    public string? SecurityScanJson { get; init; }
+
+    /// <summary>The structured report the plan asked the agent to write, as JSON (null = none).</summary>
+    public string? ReportJson { get; init; }
+
+    /// <summary>Why the agent stopped (AgentFailureKinds), for a failed run; null otherwise.</summary>
+    public string? FailureKind { get; init; }
+
+    /// <summary>How long each runner phase took, in order (runner 1.11.0+); null when not reported.</summary>
+    public IReadOnlyList<Tamma.Activities.AgentDispatch.Models.AgentRunPhase>? Phases { get; init; }
+
+    /// <summary>The model that did the work (runner 1.12.0+); null when unknown.</summary>
+    public string? AgentModel { get; init; }
+
+    /// <summary>The tests the runner measured after red and after green (runner 1.14.0+); null when not reported.</summary>
+    public IReadOnlyList<Tamma.Activities.AgentDispatch.Models.AgentTestMeasurement>? Tests { get; init; }
+
+    /// <summary>The runner's red and green checks (runner 1.15.0+); null when not reported.</summary>
+    public Tamma.Activities.AgentDispatch.Models.AgentTestCheck? TestCheck { get; init; }
+
+    /// <summary>Whether each exact string was shown at runtime (runner 1.16.0+); null when not reported.</summary>
+    public IReadOnlyList<Tamma.Activities.AgentDispatch.Models.AgentExactCheck>? ExactCheck { get; init; }
 
     public string? FailureCode { get; init; }
     public string? FailureReason { get; init; }

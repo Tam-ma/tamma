@@ -39,17 +39,20 @@ public sealed class AdminImpersonationService : IAdminImpersonationService
     private readonly IJwtService _jwt;
     private readonly IConfiguration _config;
     private readonly TimeProvider _timeProvider;
+    private readonly Tamma.Api.Services.Audit.ISensitiveActionEmitter? _emitter;
 
     public AdminImpersonationService(
         ControlPlaneDbContext db,
         IJwtService jwt,
         IConfiguration config,
-        TimeProvider timeProvider)
+        TimeProvider timeProvider,
+        Tamma.Api.Services.Audit.ISensitiveActionEmitter? emitter = null)
     {
         _db = db;
         _jwt = jwt;
         _config = config;
         _timeProvider = timeProvider;
+        _emitter = emitter;
     }
 
     /// <inheritdoc />
@@ -82,6 +85,23 @@ public sealed class AdminImpersonationService : IAdminImpersonationService
         {
             throw new InvalidOperationException(
                 "Impersonator principal missing sub/email — refuse to mint an audit row without identity.");
+        }
+
+        // 2b. The operator's own account must still be active. This path
+        // mints a new token, so it does not lean on the caller's token
+        // having been checked.
+        var operatorActive = await _db.Users
+            .AsNoTracking()
+            .IgnoreQueryFilters()
+            .AnyAsync(u => u.Id == userId.Value && u.IsActive && u.DeletedAt == null, ct)
+            .ConfigureAwait(false);
+        if (!operatorActive)
+        {
+            await Tamma.Api.Auth.AccountAudit.EmitCredentialRefusedAsync(
+                _emitter, userId.Value, "impersonation",
+                Tamma.Api.Auth.AccountStatusJwtEvents.Reason, ct).ConfigureAwait(false);
+            throw new UnauthorizedAccessException(
+                "Impersonator account is not active — refuse to mint an impersonation token.");
         }
 
         // 3. Target tenant existence — surface "tenant_not_found" as an

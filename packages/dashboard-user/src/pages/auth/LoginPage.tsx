@@ -8,6 +8,7 @@
 import { useState, type FormEvent, type JSX } from 'react';
 import { useNavigate, useSearchParams, Link } from 'react-router-dom';
 import { useAuth } from '../../hooks/useAuth';
+import { PRIVACY_URL, TERMS_URL } from './RegisterPage';
 
 export function LoginPage(): JSX.Element {
   const { login } = useAuth();
@@ -108,6 +109,17 @@ export function LoginPage(): JSX.Element {
         >
           Sign in with GitHub
         </a>
+        <p className="mt-2 text-xs text-center text-gray-500">
+          New here? Continuing with GitHub creates an account and means you agree to the{' '}
+          <a href={TERMS_URL} target="_blank" rel="noreferrer" className="underline">
+            Terms of Service
+          </a>{' '}
+          and{' '}
+          <a href={PRIVACY_URL} target="_blank" rel="noreferrer" className="underline">
+            Privacy Policy
+          </a>
+          .
+        </p>
 
         <p className="mt-6 text-sm text-center text-gray-500">
           New to Tamma?{' '}

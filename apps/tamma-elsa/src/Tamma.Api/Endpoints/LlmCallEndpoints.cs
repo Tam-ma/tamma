@@ -134,6 +134,7 @@ public static class LlmCallEndpoints
             {
                 Success = false,
                 Role = request.Role,
+                ModelRequested = string.IsNullOrWhiteSpace(request.Model) ? null : request.Model,
                 CorrelationId = request.CorrelationId,
                 FailureCode = AgentRunFailureCodes.AgentUnresolved,
                 FailureReason = "unknown or unregistered documentType",
@@ -186,6 +187,7 @@ public static class LlmCallEndpoints
             {
                 Success = false,
                 Role = managedRequest.Role,
+                ModelRequested = string.IsNullOrWhiteSpace(managedRequest.Model) ? null : managedRequest.Model,
                 CorrelationId = managedRequest.CorrelationId,
                 FailureCode = AgentRunFailureCodes.ProviderError,
                 FailureReason = "managed execution failed unexpectedly",

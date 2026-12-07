@@ -80,35 +80,35 @@ public class DeploymentPipelineWorkflowTests
         // the True edge of each *Ok decision goes to the stage SUCCESS emit, the
         // False edge goes to that stage's retry check (then failure). A non-success
         // can therefore never reach the next stage's deploy directly.
-        HasEdge("QAOk", "True", "EmitQaSuccess").Should().BeTrue();
-        HasEdge("QAOk", "False", "QaRetryCheck").Should().BeTrue();
-        HasEdge("UATOk", "True", "EmitUatSuccess").Should().BeTrue();
-        HasEdge("UATOk", "False", "UatRetryCheck").Should().BeTrue();
+        HasEdge("DevOk", "True", "EmitDevSuccess").Should().BeTrue();
+        HasEdge("DevOk", "False", "DevRetryCheck").Should().BeTrue();
+        HasEdge("StagingOk", "True", "EmitStagingSuccess").Should().BeTrue();
+        HasEdge("StagingOk", "False", "StagingRetryCheck").Should().BeTrue();
         HasEdge("ProdOk", "True", "EmitProdSuccess").Should().BeTrue();
         HasEdge("ProdOk", "False", "ProdRetryCheck").Should().BeTrue();
     }
 
     [Test]
-    public void QaFailure_NeverReachesUatOrSuccess()
+    public void DevFailure_NeverReachesStagingOrSuccess()
     {
-        // A QA failure (retry exhausted) must reach the QA failure terminal +
-        // PIPELINE.FAILED, and must NOT reach UAT deploy, prod deploy, or success.
-        var reach = ReachableFromPort("QaRetryCheck", "False");
-        reach.Should().Contain("SetQAFailed");
+        // A Dev failure (retry exhausted) must reach the Dev failure terminal +
+        // PIPELINE.FAILED, and must NOT reach Staging deploy, prod deploy, or success.
+        var reach = ReachableFromPort("DevRetryCheck", "False");
+        reach.Should().Contain("SetDevFailed");
         reach.Should().Contain("EmitPipelineFailed");
-        reach.Should().NotContain("UATDeploy", "a failed QA must never deploy UAT");
-        reach.Should().NotContain("ProdDeploy", "a failed QA must never deploy prod");
-        reach.Should().NotContain("SetSuccess", "a failed QA must never reach success");
+        reach.Should().NotContain("StagingDeploy", "a failed Dev must never deploy Staging");
+        reach.Should().NotContain("ProdDeploy", "a failed Dev must never deploy prod");
+        reach.Should().NotContain("SetSuccess", "a failed Dev must never reach success");
         reach.Should().NotContain("EmitPipelineSuccess");
     }
 
     [Test]
-    public void UatFailure_NeverReachesProdOrSuccess()
+    public void StagingFailure_NeverReachesProdOrSuccess()
     {
-        var reach = ReachableFromPort("UatRetryCheck", "False");
-        reach.Should().Contain("SetUATFailed");
+        var reach = ReachableFromPort("StagingRetryCheck", "False");
+        reach.Should().Contain("SetStagingFailed");
         reach.Should().Contain("EmitPipelineFailed");
-        reach.Should().NotContain("ProdDeploy", "a failed UAT must never deploy prod");
+        reach.Should().NotContain("ProdDeploy", "a failed Staging must never deploy prod");
         reach.Should().NotContain("SetSuccess");
     }
 
@@ -165,7 +165,7 @@ public class DeploymentPipelineWorkflowTests
             .Select(a => a.Id)
             .ToList();
 
-        foreach (var prefix in new[] { "Qa", "Uat", "Prod" })
+        foreach (var prefix in new[] { "Dev", "Staging", "Prod" })
         {
             emitIds.Should().Contain($"Emit{prefix}Started");
             emitIds.Should().Contain($"Emit{prefix}Success");
@@ -186,11 +186,11 @@ public class DeploymentPipelineWorkflowTests
     }
 
     [Test]
-    public void StartEdge_ChecksQaGate_AndEmitsStageStarted_BeforeDispatch()
+    public void StartEdge_ChecksDevGate_AndEmitsStageStarted_BeforeDispatch()
     {
-        HasEdge("Init", null, "CheckQaDeployGate").Should().BeTrue(
-            "Story 43-19: QA entry must consult the deploy.qa autonomy gate before starting QA");
-        HasEdge("EmitQaStarted", null, "QADeploy").Should().BeTrue();
+        HasEdge("Init", null, "CheckDevDeployGate").Should().BeTrue(
+            "Story 43-19: Dev entry must consult the deploy.dev autonomy gate before starting Dev");
+        HasEdge("EmitDevStarted", null, "DevDeploy").Should().BeTrue();
     }
 
     // ================================================================
@@ -217,13 +217,13 @@ public class DeploymentPipelineWorkflowTests
     [Test]
     public void ApprovalNeeded_GatesProd_OnTheAutonomyGateOutcome()
     {
-        // After UAT success the pipeline decides whether prod needs approval.
+        // After Staging success the pipeline decides whether prod needs approval.
         // 43-9 AC11 inserted the governance gate BETWEEN the two, so this is now a
         // two-hop path rather than a direct edge. Asserting the hops AND every one of
         // the gate's outcomes is strictly stronger than the single edge this replaced:
-        // it also pins that no outcome can dead-end the pipeline after UAT.
-        HasEdge("EmitUatSuccess", null, "CheckProdDeployGate").Should().BeTrue(
-            "UAT success consults the prod-deploy gate before the approval decision");
+        // it also pins that no outcome can dead-end the pipeline after Staging.
+        HasEdge("EmitStagingSuccess", null, "CheckProdDeployGate").Should().BeTrue(
+            "Staging success consults the prod-deploy gate before the approval decision");
         HasEdge("CheckProdDeployGate", "Automated", "ProdApprovalNeeded").Should().BeTrue(
             "an automated gate resolution still reaches the pre-existing approval decision");
         HasEdge("CheckProdDeployGate", "RequiresHuman", "ProdApprovalNeeded").Should().BeTrue(
@@ -369,10 +369,10 @@ public class DeploymentPipelineWorkflowTests
     public void EachStage_RetriesUnderCap_ThenFails()
     {
         // Under the cap → increment → re-dispatch the SAME stage's STARTED emit.
-        HasEdge("QaRetryCheck", "True", "QaIncrement").Should().BeTrue();
-        HasEdge("QaIncrement", null, "EmitQaStarted").Should().BeTrue("under the cap QA re-runs");
-        HasEdge("UatRetryCheck", "True", "UatIncrement").Should().BeTrue();
-        HasEdge("UatIncrement", null, "EmitUatStarted").Should().BeTrue();
+        HasEdge("DevRetryCheck", "True", "DevIncrement").Should().BeTrue();
+        HasEdge("DevIncrement", null, "EmitDevStarted").Should().BeTrue("under the cap Dev re-runs");
+        HasEdge("StagingRetryCheck", "True", "StagingIncrement").Should().BeTrue();
+        HasEdge("StagingIncrement", null, "EmitStagingStarted").Should().BeTrue();
         HasEdge("ProdRetryCheck", "True", "ProdIncrement").Should().BeTrue();
         HasEdge("ProdIncrement", null, "EmitProdStarted").Should().BeTrue();
     }
@@ -384,7 +384,7 @@ public class DeploymentPipelineWorkflowTests
     [Test]
     public void AllStageDeploys_DispatchLlmCall_NoDirectProvider()
     {
-        foreach (var id in new[] { "QADeploy", "UATDeploy", "ProdDeploy" })
+        foreach (var id in new[] { "DevDeploy", "StagingDeploy", "ProdDeploy" })
         {
             var dispatch = _flowchart.Activities.OfType<DispatchWorkflow>().FirstOrDefault(d => d.Id == id);
             dispatch.Should().NotBeNull($"{id} must exist as a DispatchWorkflow");
@@ -416,10 +416,11 @@ public class DeploymentPipelineWorkflowTests
     [Test]
     public void HappyPath_ReachesSuccess_ThroughPipelineSuccessEvent()
     {
-        // QA success → UAT success → (dev) prod start → prod success → release tag
+        // Dev success → Staging success → (dev) prod start → prod success → release tag
         // → CreateRelease → set success → PIPELINE.SUCCESS → outputs → finish.
         HasEdge("EmitProdSuccess", null, "SetReleaseTag").Should().BeTrue();
-        HasEdge("SetReleaseTag", null, "CreateRelease").Should().BeTrue();
+        HasEdge("SetReleaseTag", null, "ReleaseHandledElsewhere").Should().BeTrue();
+        HasEdge("ReleaseHandledElsewhere", "False", "CreateRelease").Should().BeTrue();
         HasEdge("CreateRelease", "Created", "SetReleaseCreated").Should().BeTrue();
         HasEdge("SetReleaseCreated", null, "SetSuccess").Should().BeTrue();
         HasEdge("SetSuccess", null, "EmitPipelineSuccess").Should().BeTrue();
@@ -443,7 +444,18 @@ public class DeploymentPipelineWorkflowTests
 
         // It sits on the prod-success path: prod success → compute tag → create release.
         HasEdge("EmitProdSuccess", null, "SetReleaseTag").Should().BeTrue();
-        HasEdge("SetReleaseTag", null, "CreateRelease").Should().BeTrue();
+        HasEdge("SetReleaseTag", null, "ReleaseHandledElsewhere").Should().BeTrue();
+        HasEdge("ReleaseHandledElsewhere", "False", "CreateRelease").Should().BeTrue();
+    }
+
+    [Test]
+    public void ReleaseStep_IsSkipped_WhenTheReleaseFlowCutTheRelease_OrTheRepoUsesIt()
+    {
+        // release flow: a given releaseTag (the release flow already tagged) or skipRelease
+        // (the repo uses the release flow) cuts no second release, and still reaches success.
+        HasEdge("ReleaseHandledElsewhere", "True", "SetReleaseSkipped").Should().BeTrue();
+        HasEdge("SetReleaseSkipped", null, "SetSuccess").Should().BeTrue();
+        HasEdge("ReleaseHandledElsewhere", "True", "CreateRelease").Should().BeFalse();
     }
 
     [Test]
@@ -513,7 +525,7 @@ public class DeploymentPipelineWorkflowTests
         // releaseStatus=failed, and its `reason` is ABSENT (reserved for stage failures).
         var data = DeploymentPipelineWorkflow.BuildDeployEventData(
             status: "success",
-            completedStages: "[\"qa\",\"uat\",\"production\"]",
+            completedStages: "[\"dev\",\"staging\",\"production\"]",
             reason: "",              // stageError is "" on the success path
             rollbackStatus: "",
             releaseStatus: "failed",
@@ -531,7 +543,7 @@ public class DeploymentPipelineWorkflowTests
         // A genuine stage failure still populates `reason` on PIPELINE.FAILED, as before.
         var data = DeploymentPipelineWorkflow.BuildDeployEventData(
             status: "failed",
-            completedStages: "[\"qa\"]",
+            completedStages: "[\"dev\"]",
             reason: "deploy reported status='failed'",
             rollbackStatus: "");
 

@@ -34,8 +34,12 @@ public class WaitForHumanResponseActivity : Activity
     public const int DefaultTimeoutSeconds = 3600;
     public const int MaxTimeoutSeconds = 86400;
 
+    /// <summary>Wait with no deadline (used by Desktop triage questions; the user answers when ready).</summary>
+    public const int NoTimeout = -1;
+
     private const string ExpiresAtMsProperty = "Tamma:BrainCell:WaitExpiresAtMs";
     private const string WaitIdProperty = "Tamma:BrainCell:WaitId";
+    private const string WaitStartedAtMsProperty = "Tamma:BrainCell:WaitStartedAtMs";
     private const string ResolvedWaitIdProperty = "Tamma:BrainCell:ResolvedWaitId";
 
     private readonly ILogger<WaitForHumanResponseActivity>? _logger;
@@ -57,6 +61,9 @@ public class WaitForHumanResponseActivity : Activity
 
     [Input(Description = "JSON array of allowed choice objects ([{\"id\":\"approve\",\"label\":\"Approve\"}])")]
     public Input<string?> OptionsJson { get; set; } = new((string?)null);
+
+    [Input(Description = "Optional JSON array of open questions ([{\"id\":\"q1\",\"text\":\"...\",\"options\":[\"...\"]}])")]
+    public Input<string?> QuestionsJson { get; set; } = new((string?)null);
 
     [Input(Description = "Optional action key when pausing for per-action approval")]
     public Input<string?> ActionKey { get; set; } = new((string?)null);
@@ -99,16 +106,19 @@ public class WaitForHumanResponseActivity : Activity
         var reasonCode = ReasonCode.GetOrDefault(context);
         var options = ParseOptions(OptionsJson.GetOrDefault(context));
         var actionKey = ActionKey.GetOrDefault(context);
+        var questions = ParseQuestions(QuestionsJson.GetOrDefault(context));
 
         var timeoutSeconds = TimeoutSeconds.GetOrDefault(context);
+        var noTimeout = timeoutSeconds == NoTimeout;
         if (timeoutSeconds <= 0) timeoutSeconds = DefaultTimeoutSeconds;
         timeoutSeconds = Math.Clamp(timeoutSeconds, 1, MaxTimeoutSeconds);
 
         var time = context.GetService<TimeProvider>() ?? TimeProvider.System;
-        var expiresAtMs = time.GetUtcNow().AddSeconds(timeoutSeconds).ToUnixTimeMilliseconds();
+        var expiresAtMs = noTimeout ? 0L : time.GetUtcNow().AddSeconds(timeoutSeconds).ToUnixTimeMilliseconds();
 
         context.SetProperty(ExpiresAtMsProperty, expiresAtMs);
         context.SetProperty(WaitIdProperty, waitId);
+        context.SetProperty(WaitStartedAtMsProperty, time.GetUtcNow().ToUnixTimeMilliseconds());
 
         var bookmark = context.CreateBookmark(new CreateBookmarkArgs
         {
@@ -119,7 +129,8 @@ public class WaitForHumanResponseActivity : Activity
 
         // Durable Elsa timeout bookmark; completes this activity with OutcomeExpired if
         // no human response arrives before the deadline.
-        context.DelayFor(TimeSpan.FromSeconds(timeoutSeconds), OnExpiredAsync);
+        if (!noTimeout)
+            context.DelayFor(TimeSpan.FromSeconds(timeoutSeconds), OnExpiredAsync);
 
         var directive = new DesktopStepDirective
         {
@@ -132,7 +143,8 @@ public class WaitForHumanResponseActivity : Activity
             Question = question,
             Options = options,
             ActionKey = string.IsNullOrWhiteSpace(actionKey) ? null : actionKey,
-            ExpiresAtMs = expiresAtMs,
+            ExpiresAtMs = noTimeout ? null : expiresAtMs,
+            Questions = questions.Count > 0 ? questions : null,
         };
         context.WorkflowExecutionContext.Properties[DesktopStepMailbox.DirectiveProperty] =
             DesktopStepMailbox.Serialize(directive);
@@ -146,7 +158,7 @@ public class WaitForHumanResponseActivity : Activity
 
         _logger?.LogInformation(
             "Brain human wait {WaitId} at stage {Stage} ({Kind}): suspended for up to {TimeoutSeconds}s",
-            waitId, stage, waitKind, timeoutSeconds);
+            waitId, stage, waitKind, noTimeout ? "unlimited" : timeoutSeconds);
         await ValueTask.CompletedTask;
     }
 
@@ -184,7 +196,8 @@ public class WaitForHumanResponseActivity : Activity
             stageId: stage,
             waitId: waitId,
             choice: choice,
-            answeredBy: string.IsNullOrWhiteSpace(answeredBy) ? "user" : answeredBy);
+            answeredBy: string.IsNullOrWhiteSpace(answeredBy) ? "user" : answeredBy,
+            waitedMs: DesktopEventLedger.WaitedMs(context, context.GetProperty<long>(WaitStartedAtMsProperty)));
 
         _logger?.LogInformation("Brain human wait {WaitId} at stage {Stage}: resumed with choice {Choice} (answered_by={AnsweredBy})",
             waitId, stage, choice, answeredBy ?? "user");
@@ -235,10 +248,27 @@ public class WaitForHumanResponseActivity : Activity
             DesktopRunEventKinds.HumanWaitExpired,
             stageId: stage,
             waitId: waitId,
-            reasonCode: "human_wait_expired");
+            reasonCode: "human_wait_expired",
+            waitedMs: DesktopEventLedger.WaitedMs(context, context.GetProperty<long>(WaitStartedAtMsProperty)));
 
         _logger?.LogInformation("Brain human wait {WaitId} at stage {Stage}: expired", waitId, stage);
         await context.CompleteActivityWithOutcomesAsync(OutcomeExpired);
+    }
+
+    private static List<DesktopWaitQuestion> ParseQuestions(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return new();
+        try
+        {
+            return JsonSerializer.Deserialize<List<DesktopWaitQuestion>>(json, DesktopStepMailbox.Json)?
+                .Where(q => q is not null && !string.IsNullOrWhiteSpace(q.Id) && !string.IsNullOrWhiteSpace(q.Text))
+                .Select(q => q with { Options = q.Options ?? Array.Empty<string>() })
+                .ToList() ?? new();
+        }
+        catch (JsonException)
+        {
+            return new();
+        }
     }
 
     private static List<DesktopWaitOption> ParseOptions(string? json)

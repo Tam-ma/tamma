@@ -441,6 +441,35 @@ public sealed class GitHubPlatformClientTests
     }
 
     [Test]
+    public async Task MergePullRequest_with_an_expected_head_sends_it_so_github_refuses_a_moved_branch()
+    {
+        var (client, handler) = Build();
+        handler.EnqueueJson(HttpMethod.Put, $"{Api}/repos/o/r/pulls/7/merge",
+            HttpStatusCode.OK, """{ "merged": true, "sha": "mergesha" }""");
+        handler.EnqueueJson(HttpMethod.Get, $"{Api}/repos/o/r/pulls/7",
+            HttpStatusCode.OK, PrJson(state: "closed", merged: true));
+
+        await client.MergePullRequestAsync(
+            new MergePullRequestRequest("o", "r", "7", MergeMethod.Squash, ExpectedHeadSha: " abc123 "));
+
+        handler.Requests.First().Body.Should().Contain("\"sha\":\"abc123\"");
+    }
+
+    [Test]
+    public async Task MergePullRequest_without_an_expected_head_sends_no_sha()
+    {
+        var (client, handler) = Build();
+        handler.EnqueueJson(HttpMethod.Put, $"{Api}/repos/o/r/pulls/7/merge",
+            HttpStatusCode.OK, """{ "merged": true, "sha": "mergesha" }""");
+        handler.EnqueueJson(HttpMethod.Get, $"{Api}/repos/o/r/pulls/7",
+            HttpStatusCode.OK, PrJson(state: "closed", merged: true));
+
+        await client.MergePullRequestAsync(new MergePullRequestRequest("o", "r", "7", MergeMethod.Squash));
+
+        handler.Requests.First().Body.Should().NotContain("\"sha\"");
+    }
+
+    [Test]
     public async Task MergePullRequest_puts_method_then_refetches_pr()
     {
         var (client, handler) = Build();
@@ -454,6 +483,85 @@ public sealed class GitHubPlatformClientTests
 
         result.GetValueOrDefault()!.State.Should().Be(PullRequestState.Merged);
         handler.Requests.First().Body.Should().Contain("\"merge_method\":\"squash\"");
+    }
+
+    [Test]
+    public async Task UpdateBranchFromBase_puts_update_branch_with_the_expected_head()
+    {
+        var (client, handler) = Build();
+        handler.EnqueueJson(HttpMethod.Put, $"{Api}/repos/o/r/pulls/7/update-branch",
+            HttpStatusCode.Accepted, """{ "message": "Updating pull request branch." }""");
+
+        var result = await client.UpdateBranchFromBaseAsync("o", "r", "7", " abc123 ");
+
+        result.Should().BeOfType<PlatformResult<bool>.Ok>();
+        handler.Requests.First().Body.Should().Contain("\"expected_head_sha\":\"abc123\"");
+    }
+
+    [Test]
+    public async Task UpdateBranchFromBase_conflict_maps_to_merge_conflict()
+    {
+        var (client, handler) = Build();
+        handler.EnqueueJson(HttpMethod.Put, $"{Api}/repos/o/r/pulls/7/update-branch",
+            HttpStatusCode.UnprocessableEntity, """{ "message": "merge conflict between base and head" }""");
+
+        var result = await client.UpdateBranchFromBaseAsync("o", "r", "7");
+
+        var err = result.Should().BeOfType<PlatformResult<bool>.Failed>().Subject.Error;
+        err.Should().BeOfType<PlatformError.InvalidRequest>()
+            .Which.Code.Should().Be("merge_conflict");
+    }
+
+    [Test]
+    public async Task UpdateBranchFromBase_rebase_runs_the_graphql_rebase_update()
+    {
+        var (client, handler) = Build();
+        handler.EnqueueJson(HttpMethod.Get, $"{Api}/repos/o/r/pulls/7", HttpStatusCode.OK, PrJson().Replace("headsha", "abc"));
+        handler.EnqueueJson(HttpMethod.Post, $"{Api}/graphql", HttpStatusCode.OK,
+            """{ "data": { "updatePullRequestBranch": { "pullRequest": { "number": 7 } } } }""");
+
+        var result = await client.UpdateBranchFromBaseAsync("o", "r", "7", "abc", rebase: true);
+
+        result.Should().BeOfType<PlatformResult<bool>.Ok>();
+        var gql = handler.Requests.Single(r => r.Url == $"{Api}/graphql");
+        gql.Body.Should().Contain("updateMethod: REBASE").And.Contain("PR_node1").And.Contain("abc");
+        handler.Requests.Should().NotContain(r => r.Url.EndsWith("/update-branch"));
+    }
+
+    [TestCase(2, "tamma[bot]", true, true)]
+    [TestCase(3, "tamma[bot]", true, false)]
+    [TestCase(2, "alice", true, false)]
+    [TestCase(2, "tamma[bot]", false, false)]
+    public async Task AllBranchCommitsVerified_RequiresTheCompleteVerifiedRange(
+        int total, string author, bool verified, bool expected)
+    {
+        var (client, handler) = Build();
+        handler.EnqueueJson(HttpMethod.Get, $"{Api}/repos/o/r/compare/base...head?per_page=100", HttpStatusCode.OK,
+            $$"""
+            {"total_commits": {{total}}, "commits": [
+                {"sha":"early", "author":{"login":"{{author}}"}, "committer":{"login":"tamma[bot]"},
+                 "commit":{"verification":{"verified":{{(verified ? "true" : "false")}} } } },
+                {"sha":"head", "author":{"login":"tamma[bot]"}, "committer":{"login":"tamma[bot]"},
+                 "commit":{"verification":{"verified":true } } }
+            ]}
+            """);
+
+        (await client.AllBranchCommitsVerifiedAsync("o", "r", "base", "head", author => author == "tamma[bot]"))
+            .Should().Be(expected);
+    }
+
+    [Test]
+    public async Task UpdateBranchFromBase_other_validation_errors_stay_validation_failed()
+    {
+        var (client, handler) = Build();
+        handler.EnqueueJson(HttpMethod.Put, $"{Api}/repos/o/r/pulls/7/update-branch",
+            HttpStatusCode.UnprocessableEntity, """{ "message": "expected head sha didn't match current head ref." }""");
+
+        var result = await client.UpdateBranchFromBaseAsync("o", "r", "7", "abc");
+
+        var err = result.Should().BeOfType<PlatformResult<bool>.Failed>().Subject.Error;
+        err.Should().BeOfType<PlatformError.InvalidRequest>()
+            .Which.Code.Should().Be("validation_failed");
     }
 
     [Test]
@@ -701,6 +809,33 @@ public sealed class GitHubPlatformClientTests
     }
 
     [Test]
+    public async Task GetLatestRelease_maps_tag_and_published_at()
+    {
+        var (client, handler) = Build();
+        handler.EnqueueJson(HttpMethod.Get, $"{Api}/repos/o/r/releases/latest",
+            HttpStatusCode.OK,
+            """{ "id": 9, "tag_name": "v1.2.0", "name": "v1.2.0", "html_url": "u", "draft": false, "prerelease": false, "published_at": "2026-11-20T10:00:00Z" }""");
+
+        var result = await client.GetLatestReleaseAsync("o", "r");
+
+        var release = result.Should().BeOfType<PlatformResult<Release>.Ok>().Subject.Value;
+        release.TagName.Should().Be("v1.2.0");
+        release.PublishedAt.Should().Be(new DateTimeOffset(2026, 11, 20, 10, 0, 0, TimeSpan.Zero));
+    }
+
+    [Test]
+    public async Task GetLatestRelease_none_is_not_found()
+    {
+        var (client, handler) = Build();
+        handler.EnqueueJson(HttpMethod.Get, $"{Api}/repos/o/r/releases/latest", HttpStatusCode.NotFound, """{ "message": "Not Found" }""");
+
+        var result = await client.GetLatestReleaseAsync("o", "r");
+
+        result.Should().BeOfType<PlatformResult<Release>.Failed>()
+            .Which.Error.Should().BeOfType<PlatformError.NotFound>();
+    }
+
+    [Test]
     public async Task CreateRelease_omits_target_commitish_when_unset()
     {
         var (client, handler) = Build();
@@ -782,6 +917,52 @@ public sealed class GitHubPlatformClientTests
 
         result.IsOk.Should().BeTrue();
         handler.Requests.Should().Contain(r => r.Url.Contains("/compare/trunk...feat"));
+    }
+
+    [Test]
+    public async Task ListPullRequestsForBranch_reads_every_state_for_the_head_branch()
+    {
+        var (client, handler) = Build();
+        handler.EnqueueJson(HttpMethod.Get,
+            $"{Api}/repos/o/r/pulls?state=all&head=o%3Atamma%2F1-a&sort=updated&direction=desc&per_page=100",
+            HttpStatusCode.OK,
+            """[ { "number": 5, "state": "closed", "merged_at": "2026-11-01T00:00:00Z", "head": { "ref": "tamma/1-a" }, "base": { "ref": "main" }, "created_at": "2026-10-01T00:00:00Z", "updated_at": "2026-11-20T00:00:00Z", "closed_at": "2026-11-01T00:00:00Z" } ]""");
+
+        var result = await client.ListPullRequestsForBranchAsync("o", "r", "tamma/1-a");
+
+        var prs = result.GetValueOrDefault()!;
+        prs.Should().ContainSingle();
+        prs[0].State.Should().Be(PullRequestState.Merged);
+        prs[0].SourceBranch.Should().Be("tamma/1-a");
+        prs[0].ClosedAt.Should().Be(new DateTimeOffset(2026, 11, 1, 0, 0, 0, TimeSpan.Zero));
+    }
+
+    [Test]
+    public async Task ListBranchOnlyCommits_reads_the_compare_commits()
+    {
+        var (client, handler) = Build();
+        handler.EnqueueJson(HttpMethod.Get, $"{Api}/repos/o/r/compare/main...feat",
+            HttpStatusCode.OK,
+            """{ "total_commits": 1, "files": [], "commits": [ { "sha": "c1", "commit": { "message": "m", "author": { "name": "tamma-agent[bot]", "date": "2026-11-01T00:00:00Z" } } } ] }""");
+
+        var result = await client.ListBranchOnlyCommitsAsync("o", "r", "feat", "main");
+
+        var commits = result.GetValueOrDefault()!;
+        commits.Should().ContainSingle();
+        commits[0].AuthorName.Should().Be("tamma-agent[bot]");
+    }
+
+    [Test]
+    public async Task ListBranchOnlyCommits_fails_when_the_compare_list_is_cut()
+    {
+        var (client, handler) = Build();
+        handler.EnqueueJson(HttpMethod.Get, $"{Api}/repos/o/r/compare/main...feat",
+            HttpStatusCode.OK,
+            """{ "total_commits": 300, "commits": [ { "sha": "c1", "commit": { "author": { "name": "tamma-agent[bot]" } } } ] }""");
+
+        var result = await client.ListBranchOnlyCommitsAsync("o", "r", "feat", "main");
+
+        result.IsOk.Should().BeFalse();
     }
 
     // ================================================================

@@ -74,12 +74,29 @@ public class MachineryInventoryTests
         "effect:orchestrator.config.delete",
         // Story 34-10: admin pricing backfill re-run trigger (machinery).
         "effect:pricing.backfill.run",
+        // release: start the release workflow on command (machinery).
+        "effect:release.run.start",
+        // access flows: answer an access request (machinery).
+        "effect:access.request.decide",
+        // db flow: resume a database step's human approval (machinery).
+        "effect:db.approval.resume",
+        // agent-run re-run: a person re-runs a run held after model_unavailable (machinery).
+        "effect:agent_run.rerun",
+        // project-setup: start setup, answer its conventions wait (machinery).
+        "effect:project.setup.start",
+        "effect:project.setup.conventions",
+        // runner channel: the runner opens its live channel (machinery).
+        "effect:runner.channel.open",
+        // account erasure: a person deletes their own account (machinery).
+        "effect:account.self.erase",
         "effect:billing.webhook.receive",
         "effect:billing.webhook.replay",
         "effect:billing.subscription.checkout",
         "effect:billing.subscription.change",
         "effect:billing.subscription.cancel",
         "effect:billing.subscription.seats",
+        "effect:workflow.tenant.start",
+        "effect:governance.approval-memory.remove",
 
         // ── Background services — all 32 automation:* ─────────────────────
         "automation:action-catalog-startup-validator",
@@ -124,6 +141,10 @@ public class MachineryInventoryTests
         "automation:agent-run-wait-reconciler",
         // Story 39-17: per-tenant orchestrator agent host — background service, machinery by class.
         "automation:orchestrator-agent-host",
+        // 2026-12-01: Desktop-pool run retention — deletes idle Desktop runs, no human in the loop.
+        "automation:desktop-cell-retention-service",
+        // 2026-12-04: closes the live connections of deactivated accounts, no human in the loop.
+        "automation:live-connection-guard",
 
         // ── Task handlers — all 10 platform-task:* ─────────────────────────
         "platform-task:RETIRE_SECRET_VERSION",
@@ -177,7 +198,7 @@ public class MachineryInventoryTests
             .ToHashSet(StringComparer.Ordinal);
         var fixture = MachineryInventory.ToHashSet(StringComparer.Ordinal);
 
-        MachineryInventory.Should().HaveCount(76, "23 + 42 + 11 = 76 after Story 47-8 removed the local-startup actor");
+        MachineryInventory.Should().HaveCount(88, "76 after Story 47-8 removed the local-startup actor, + the Desktop-cell retention service (2026-12-01) = 77, + effect:release.run.start (release) = 78, + effect:db.approval.resume (db flow) = 79, + effect:access.request.decide (access flows) = 80, + effect:workflow.tenant.start = 81, + effect:project.setup.{start,conventions} (project-setup) = 83, + the live connection guard (2026-12-04) = 84, + effect:governance.approval-memory.remove = 85, + effect:agent_run.rerun = 86, + effect:runner.channel.open = 87, + effect:account.self.erase = 88");
         MachineryInventory.Should().OnlyHaveUniqueItems();
 
         flagged.Except(fixture).Should().BeEmpty(

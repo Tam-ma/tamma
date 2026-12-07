@@ -27,4 +27,10 @@
     <PackageReference Include="System.Text.Json" Version="8.0.6" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- Shared secret-path list, same file as Tamma Desktop's docs/spec/secret-paths.v1.json. -->
+    <EmbeddedResource Include="Security/Spec/secret-paths.v1.json"
+                      LogicalName="Tamma.Core.Security.Spec.secret-paths.v1.json" />
+  </ItemGroup>
+
 </Project>

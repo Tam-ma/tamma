@@ -81,17 +81,18 @@ internal static class MediatedLlmText
         // persona default. Walk the remaining entries, then one final attempt
         // with no provider at all (persona default) — the pre-selection
         // behaviour, kept as the last resort rather than the first choice.
-        if (request.Provider is not null && !IsUsable(response))
+        // Port of tamma-desktop #598: a failure after a change is run again on no provider.
+        if (request.Provider is not null && !IsUsable(response) && response?.NoFailover != true)
         {
             foreach (var fallback in RemainingProviders(context, request.Provider))
             {
                 response = await apiClient
                     .CallLlmAsync(request with { Provider = fallback }, tenantId, ct)
                     .ConfigureAwait(false);
-                if (IsUsable(response)) break;
+                if (IsUsable(response) || response?.NoFailover == true) break;
             }
 
-            if (!IsUsable(response))
+            if (!IsUsable(response) && response?.NoFailover != true)
             {
                 response = await apiClient
                     .CallLlmAsync(request with { Provider = null }, tenantId, ct)
@@ -112,6 +113,13 @@ internal static class MediatedLlmText
             var reason = !string.IsNullOrEmpty(response.FailureReason)
                 ? response.FailureReason
                 : response.FailureCode ?? "LLM call failed";
+            if (response.NoFailover)
+            {
+                var tools = response.ChangedTools is { Count: > 0 } t ? string.Join(", ", t) : "a tool";
+                throw new InvalidOperationException(
+                    $"call-LLM failed after running {tools}, which may have changed something, so the call "
+                    + $"is not run again on this or another provider; check its result. {reason}");
+            }
             throw new InvalidOperationException($"call-LLM failed: {reason}");
         }
 

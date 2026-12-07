@@ -6,11 +6,15 @@ import type { ActionAuthorization } from '../../../../services/admin/actions-pol
 
 const mockListAuthorizations = vi.fn();
 const mockDecideAuthorization = vi.fn();
+const mockListApprovalMemory = vi.fn();
+const mockRemoveApprovalMemory = vi.fn();
 
 vi.mock('../../../../services/admin/actions-policy-api-client.js', () => ({
   actionsPolicyApi: {
     listAuthorizations: (...args: unknown[]) => mockListAuthorizations(...args),
     decideAuthorization: (...args: unknown[]) => mockDecideAuthorization(...args),
+    listApprovalMemory: (...args: unknown[]) => mockListApprovalMemory(...args),
+    removeApprovalMemory: (...args: unknown[]) => mockRemoveApprovalMemory(...args),
   },
 }));
 
@@ -50,7 +54,19 @@ function setup(rows: ActionAuthorization[]) {
     expiresAtUtc: null,
     reason: null,
   });
+  mockListApprovalMemory.mockResolvedValue({ count: 0, entries: [] });
+  mockRemoveApprovalMemory.mockResolvedValue({ id: 'm-1', removed: true });
 }
+
+const memoryEntry = {
+  id: 'm-1',
+  shape: 'npm test · tail -n <1 arg>',
+  actionKey: 'tool:shell_execute',
+  decision: 'allow' as const,
+  decidedByUserId: 'u-1',
+  fromAuthorizationId: 'aaaaaaaa-0000-0000-0000-000000000001',
+  createdAtUtc: '2026-08-21T10:00:00Z',
+};
 
 describe('AuthorizationsPanel', () => {
   beforeEach(() => {
@@ -59,6 +75,7 @@ describe('AuthorizationsPanel', () => {
 
   it('shows an error banner with retry when the list fails', async () => {
     mockListAuthorizations.mockRejectedValue(new Error('boom'));
+    mockListApprovalMemory.mockResolvedValue({ count: 0, entries: [] });
     render(<AuthorizationsPanel />);
     expect(
       await screen.findByText('Failed to load pending authorizations'),
@@ -141,5 +158,78 @@ describe('AuthorizationsPanel', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(
       'no pending, unexpired authorization',
     );
+  });
+  it('offers always-approve only on rows with a shape, and sends remember: true', async () => {
+    setup([makeRow({ shape: 'npm test · tail -n <1 arg>' })]);
+    render(<AuthorizationsPanel />);
+
+    await userEvent.click(await screen.findByLabelText('Always approve npm test · tail -n <1 arg>'));
+
+    await waitFor(() =>
+      expect(mockDecideAuthorization).toHaveBeenCalledWith(
+        'aaaaaaaa-0000-0000-0000-000000000001',
+        'granted',
+        undefined,
+        true,
+      ),
+    );
+    // Memory reloads after an always answer.
+    await waitFor(() => expect(mockListApprovalMemory).toHaveBeenCalledTimes(2));
+  });
+
+  it('shows no always buttons on a row that cannot be remembered', async () => {
+    setup([makeRow()]);
+    render(<AuthorizationsPanel />);
+
+    await screen.findByLabelText('Approve effect:deploy.production');
+    expect(screen.queryByText('Always approve')).not.toBeInTheDocument();
+  });
+
+  it('says when an always answer could not be remembered', async () => {
+    setup([makeRow({ shape: 'npm test' })]);
+    mockDecideAuthorization.mockResolvedValue({
+      id: 'aaaaaaaa-0000-0000-0000-000000000001',
+      state: 'denied',
+      rememberError: 'This request cannot be remembered, so only this one answer was recorded.',
+    });
+    render(<AuthorizationsPanel />);
+
+    await userEvent.click(await screen.findByLabelText('Always deny npm test'));
+
+    expect(await screen.findByRole('status')).toHaveTextContent('cannot be remembered');
+  });
+
+  it('lists remembered answers even when nothing is pending, and removes one', async () => {
+    setup([]);
+    mockListApprovalMemory.mockResolvedValue({ count: 1, entries: [memoryEntry] });
+    render(<AuthorizationsPanel />);
+
+    const row = await screen.findByTestId('approval-memory-row-m-1');
+    expect(row).toHaveTextContent('npm test · tail -n <1 arg>');
+    expect(row).toHaveTextContent('Always approve');
+
+    await userEvent.click(screen.getByLabelText('Remove remembered answer npm test · tail -n <1 arg>'));
+
+    await waitFor(() => expect(mockRemoveApprovalMemory).toHaveBeenCalledWith('m-1'));
+    await waitFor(() => expect(mockListApprovalMemory).toHaveBeenCalledTimes(2));
+  });
+
+  it('keeps pending rows visible when remembered answers fail to load', async () => {
+    setup([makeRow()]);
+    mockListApprovalMemory.mockRejectedValue(new Error('memory down'));
+    render(<AuthorizationsPanel />);
+
+    await screen.findByTestId('authorization-row-aaaaaaaa-0000-0000-0000-000000000001');
+    expect(await screen.findByText('memory down')).toBeInTheDocument();
+  });
+  it('shows a failed remove even when nothing is pending', async () => {
+    setup([]);
+    mockListApprovalMemory.mockResolvedValue({ count: 1, entries: [memoryEntry] });
+    mockRemoveApprovalMemory.mockRejectedValue(new Error('forbidden'));
+    render(<AuthorizationsPanel />);
+
+    await userEvent.click(await screen.findByLabelText('Remove remembered answer npm test · tail -n <1 arg>'));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('forbidden');
   });
 });

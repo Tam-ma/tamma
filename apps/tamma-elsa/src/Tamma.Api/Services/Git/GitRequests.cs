@@ -55,6 +55,10 @@ public sealed record MergePrRequest
     public string? BranchName { get; init; }
     public bool AutoDeleteBranch { get; init; } = true;
     public bool CloseAssociatedIssue { get; init; } = true;
+
+    /// <summary>The commit the scan and review judged. When set, the merge happens only if
+    /// the branch is still at it; otherwise it fails with <c>HEAD_MOVED</c>.</summary>
+    public string? ExpectedHeadSha { get; init; }
     public string CorrelationId { get; init; } = string.Empty;
 }
 
@@ -169,5 +173,35 @@ public sealed record PrLabelsRequest
 public sealed record PrDraftRequest
 {
     public bool Draft { get; init; }
+    public string CorrelationId { get; init; } = string.Empty;
+}
+
+/// <summary>
+/// <c>POST /api/v1/git/{owner}/{repo}/pull-requests/{n}/review-threads/reply</c> — reply inside
+/// a review thread, and resolve it when <see cref="Resolve"/> is set (pr-review-feedback).
+/// </summary>
+public sealed record ReviewThreadReplyRequest
+{
+    public string ThreadId { get; init; } = string.Empty;
+    public string Body { get; init; } = string.Empty;
+    public bool Resolve { get; init; }
+    public string CorrelationId { get; init; } = string.Empty;
+}
+
+/// <summary>
+/// branch-sync — <c>POST .../pull-requests/{n}/sync</c>: bring the PR branch up to date
+/// with its base when the platform says it must be (GitHub <c>behind</c>), or report a
+/// conflict (<c>dirty</c>). <see cref="Rebase"/> asks for a rebase; it is used only when
+/// every branch commit since the PR opened is Tamma's, otherwise the base is merged in.
+/// </summary>
+public sealed record SyncBranchRequest
+{
+    public string? BaseBranch { get; init; }
+    public string? BranchName { get; init; }
+
+
+    /// <summary>Only act on a conflict: a branch that is merely behind is left alone
+    /// (the base-push path; behind branches are updated at merge time).</summary>
+    public bool ConflictsOnly { get; init; }
     public string CorrelationId { get; init; } = string.Empty;
 }

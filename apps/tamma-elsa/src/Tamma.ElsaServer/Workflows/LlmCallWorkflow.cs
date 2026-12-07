@@ -68,6 +68,10 @@ public class LlmCallWorkflow : WorkflowBase
         var contextVar = builder.WithVariable<string>("Context", "").Persisted();
         var sessionIdVar = builder.WithVariable<string>("SessionId", "").Persisted();
         var tenantIdVar = builder.WithVariable<string>("TenantId", "").Persisted();
+        // Reviews on another provider than the author (Desktop #503): the provider to try last.
+        var avoidProviderVar = builder.WithVariable<string>("AvoidProvider", "").Persisted();
+        // The tenant's usable providers for a reviewer's call (a list of names), or null.
+        var usableProvidersVar = builder.WithVariable<object>("UsableProviders", null!).Persisted();
 
         // Story 39-9 (D10) — additive/optional repair-ring inputs. Default empty ⇒
         // zero behaviour change for the 30+ existing dispatchers. documentType is the
@@ -130,6 +134,7 @@ public class LlmCallWorkflow : WorkflowBase
                 // New: role + action + variables pattern (from prompt registry)
                 var action = context.GetInput<string>("action") ?? "";
                 actionVar.Set(context, action);
+                avoidProviderVar.Set(context, context.GetInput<string>("avoidProvider") ?? "");
 
                 // Capture the legacy `.tamma/config.json` conventions string so
                 // ResolveConventionsActivity can use it for the empty-action
@@ -339,6 +344,16 @@ public class LlmCallWorkflow : WorkflowBase
         //    config-tier chain) is how the opt-in "scripted" provider becomes
         //    selectable for the engine-driven E2E — and how any self-hosted
         //    custom provider becomes selectable at all.
+        // 4a. A reviewer reads the providers the tenant can call (Desktop #503).
+        var readUsableProviders = WithLabel(new Tamma.Activities.LlmCall.ReadUsableProvidersActivity
+        {
+            Id = "ReadUsableProviders",
+            Name = "Read Usable Providers",
+            AvoidProvider = new(context => avoidProviderVar.Get(context) ?? ""),
+            TenantId = new(context => tenantIdVar.Get(context) ?? ""),
+            Result = new(usableProvidersVar),
+        }, "Read Usable Providers");
+
         var resolveChain = new SetVariable
         {
             Id = "ResolveChain",
@@ -359,7 +374,11 @@ public class LlmCallWorkflow : WorkflowBase
                 var filtered = Helpers.LlmProviderChainHelper.Resolve(
                     input.ProviderChain, dbChain?.ToList(), configChain, allowlist);
 
-                return (object)filtered;
+                // A reviewer tries the role's other providers, then the tenant's other usable ones,
+                // before the author's.
+                return (object)Helpers.LlmProviderChainHelper.PreferOtherThan(
+                    filtered, Helpers.LlmProviderChainHelper.AsNames(usableProvidersVar.Get(context)),
+                    avoidProviderVar.Get(context), allowlist);
             })
         };
         resolveChain.SetDisplayText("Resolve Provider Chain");
@@ -403,7 +422,10 @@ public class LlmCallWorkflow : WorkflowBase
                     {
                         Id = "SkipIfSucceeded",
                         Name = "Already Succeeded?",
-                        Condition = new(context => successVar.Get(context)),
+                        // Port of tamma-desktop #598: after a failure that followed a change,
+                        // no other provider runs the call either.
+                        Condition = new(context => successVar.Get(context)
+                            || HeldAfterChange(diagnosticsListVar.Get(context)) is not null),
                         Then = WithLabel(new Sequence { Id = "SkipNoop", Name = "Skip (No-op)", Activities = { /* skip */ } }, "Skip (No-op)"),
                         Else = WithLabel(new Sequence
                         {
@@ -594,10 +616,18 @@ public class LlmCallWorkflow : WorkflowBase
             Variable = workflowOutputVar,
             Value = new(context => {
                 var diagnostics = DeserializeList<ProviderAttemptDiagnostic>(diagnosticsListVar.Get(context));
+                // Port of Desktop #540: a model Tamma refused says why and how to use it anyway.
+                var refused = diagnostics.FirstOrDefault(d => d.FailureCode == DiagnosticFailureCodes.ModelRefused
+                                                              && !string.IsNullOrWhiteSpace(d.ErrorMessage));
+                var held = diagnostics.FirstOrDefault(d => d.NoFailover);
                 var output = new LlmCallWorkflowOutput
                 {
                     Success = false,
-                    ErrorMessage = "All providers in the chain failed",
+                    ErrorMessage = held is not null
+                        ? HeldMessage(held)
+                        : refused is null
+                        ? "All providers in the chain failed"
+                        : $"All providers in the chain failed. {refused.ErrorMessage}",
                     TotalDurationMs = diagnostics.Sum(d => d.DurationMs),
                     Diagnostics = diagnostics
                 };
@@ -613,6 +643,20 @@ public class LlmCallWorkflow : WorkflowBase
             Name = "Set Outputs",
             Activities =
             {
+                // Reviews on another provider than the author: record which provider reviewed.
+                WithLabel(new Tamma.Activities.LlmCall.RecordReviewerProviderActivity
+                {
+                    Id = "RecordReviewerProvider",
+                    Name = "Record Reviewer Provider",
+                    AuthorProvider = new(context => avoidProviderVar.Get(context) ?? ""),
+                    ProviderUsed = new(context => SafeDeserialize<LlmCallWorkflowOutput>(workflowOutputVar.Get(context))?.SuccessfulProvider ?? ""),
+                    ModelUsed = new(context => SafeDeserialize<LlmCallWorkflowOutput>(workflowOutputVar.Get(context)) is { } o
+                        ? (!string.IsNullOrWhiteSpace(o.ModelUsed) ? o.ModelUsed : o.ModelResolved ?? "") : ""),
+                    ProviderChain = new(context => providerChainVar.Get(context) is ICollection<string> c ? c.ToList() : new List<string>()),
+                    TenantId = new(context => tenantIdVar.Get(context) ?? ""),
+                    IssueId = new(context => issueIdVar.Get(context) ?? ""),
+                    Role = new(context => agentRoleVar.Get(context) ?? ""),
+                }, "Record Reviewer Provider"),
                 WithLabel(new SetOutput
                 {
                     Id = "OutputSuccess",
@@ -734,7 +778,7 @@ public class LlmCallWorkflow : WorkflowBase
             Activities =
             {
                 initInputs, resolveConventions, mergeConventionsIntoVariables,
-                resolvePrompt, setupBudget, resolveAgentConfig, resolveChain,
+                resolvePrompt, setupBudget, resolveAgentConfig, readUsableProviders, resolveChain,
                 checkConcurrency, concurrencyDelay,
                 forEachProviders, failureCheck, buildFailureOutput, setOutputs
             },
@@ -750,7 +794,8 @@ public class LlmCallWorkflow : WorkflowBase
                 Connect(setupBudget, resolveAgentConfig),
 
                 // Resolve Agent Config → Resolve Provider Chain
-                Connect(resolveAgentConfig, resolveChain),
+                Connect(resolveAgentConfig, readUsableProviders),
+                Connect(readUsableProviders, resolveChain),
 
                 // Resolve Provider Chain → Check Concurrency
                 Connect(resolveChain, checkConcurrency),
@@ -825,6 +870,8 @@ public class LlmCallWorkflow : WorkflowBase
                 {
                     var diag = JsonSerializer.Deserialize<ProviderAttemptDiagnostic>(diagJson);
                     if (diag == null) return false;
+                    // Port of tamma-desktop #598: a retry would run the changes again.
+                    if (diag.NoFailover) return false;
                     var code = diag.HttpStatusCode;
                     return code == 429 || code == 502 || code == 503 || code == 504 || code == 0;
                 }
@@ -899,6 +946,7 @@ public class LlmCallWorkflow : WorkflowBase
                                 ResponseText = resp?.ResponseText,
                                 SuccessfulProvider = currentProviderVar.Get(context),
                                 ModelUsed = resp?.Model,
+                                ModelResolved = resp?.ModelResolved,
                                 PromptTokens = resp?.PromptTokens ?? 0,
                                 CompletionTokens = resp?.CompletionTokens ?? 0,
                                 TotalTokens = (resp?.PromptTokens ?? 0) + (resp?.CompletionTokens ?? 0),
@@ -989,6 +1037,18 @@ public class LlmCallWorkflow : WorkflowBase
     // ================================================================
     // Helper methods (static, used in expression lambdas)
     // ================================================================
+
+    /// <summary>The attempt that failed after a change (port of tamma-desktop #598), or null.</summary>
+    internal static ProviderAttemptDiagnostic? HeldAfterChange(string? diagnosticsJson)
+        => DeserializeList<ProviderAttemptDiagnostic>(diagnosticsJson).FirstOrDefault(d => d.NoFailover);
+
+    /// <summary>Why the chain stopped at <paramref name="held"/>, in plain words.</summary>
+    internal static string HeldMessage(ProviderAttemptDiagnostic held)
+    {
+        var tools = held.ChangedTools is { Count: > 0 } t ? string.Join(", ", t) : "a tool";
+        return $"{held.ProviderName} failed after running {tools}, which may have changed something, "
+            + $"so the call is not run again on this or another provider; check its result. {held.ErrorMessage}".TrimEnd();
+    }
 
     private static readonly JsonSerializerOptions SerializerOptions = new()
     {

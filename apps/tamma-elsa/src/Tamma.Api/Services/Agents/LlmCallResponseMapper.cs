@@ -30,7 +30,12 @@ public sealed class LlmCallResponseMapper : ILlmCallResponseMapper
             },
             CredentialSource = run.CredentialSource,
             ProviderUsed = string.IsNullOrEmpty(run.Provider) ? null : run.Provider,
-            ModelUsed = string.IsNullOrEmpty(run.Model) ? null : run.Model,
+            // Port of tamma-desktop #561/#573: requested, resolved and reported are separate,
+            // and "used" means reported. A run the provider did not report reads as unknown.
+            ModelUsed = run.ModelReported,
+            ModelRequested = run.ModelRequested,
+            ModelResolved = string.IsNullOrEmpty(run.Model) ? null : run.Model,
+            ModelReported = run.ModelReported,
             Cost = new CostDto
             {
                 ProviderCostUsd = run.CostUsd,
@@ -46,6 +51,8 @@ public sealed class LlmCallResponseMapper : ILlmCallResponseMapper
             FailureCode = run.FailureCode,
             FailureReason = run.FailureReason,
             HttpStatusCode = run.HttpStatusCode,
+            NoFailover = run.NoFailover,
+            ChangedTools = run.ChangedTools,
             ContentValidation = ToContentValidationDto(run),
         };
     }

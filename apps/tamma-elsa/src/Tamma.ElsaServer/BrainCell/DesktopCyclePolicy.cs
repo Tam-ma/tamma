@@ -25,6 +25,9 @@ public sealed record PendingHumanWait
     public string? ActionKey { get; init; }
     public int TimeoutSeconds { get; init; } = WaitForHumanResponseActivity.DefaultTimeoutSeconds;
 
+    /// <summary>The open questions shown with the wait (<c>desktop-requirements</c> only).</summary>
+    public IReadOnlyList<DesktopWaitQuestion>? Questions { get; init; }
+
     /// <summary>Reason code to use if the user chooses <c>abort</c>.</summary>
     public string? OriginalReasonCode { get; init; }
 }
@@ -43,6 +46,15 @@ public sealed record DesktopCycleState
     /// <summary>Revision attempts per retry budget key (verify and repair share "verify").</summary>
     public IReadOnlyDictionary<string, int> Attempts { get; init; } = new Dictionary<string, int>();
 
+    /// <summary>The last result that was not accepted, as closed codes (stage, why),
+    /// never the reply's text: a reworded reply is still the same result.</summary>
+    public string? LastResultCode { get; init; }
+
+    /// <summary>The result the person answered "continue" to. If that result comes back before
+    /// its stage succeeds or another result comes in between, Tamma asks again at once instead of
+    /// spending a new round of attempts on it (port of tamma-desktop #538).</summary>
+    public string? AnsweredResultCode { get; init; }
+
     /// <summary>Steps handed out so far (each receipt counts one).</summary>
     public int Steps { get; init; }
 
@@ -51,6 +63,13 @@ public sealed record DesktopCycleState
 
     /// <summary>The fan-out already ran once; a review revision re-implements in this instance.</summary>
     public bool FannedOut { get; init; }
+
+    /// <summary>
+    /// The task is code (root only): every implement pass runs <c>desktop-coding</c> as a child
+    /// (one per fan-out part on the first pass, one with the revision notes after that).
+    /// Docs, chore and other non-code tasks keep the single implement step.
+    /// </summary>
+    public bool DelegatesCoding { get; init; }
 
     /// <summary>Notes of the previous receipt or user answer, quoted into a revision brief.</summary>
     public string? LastNotes { get; init; }
@@ -67,11 +86,20 @@ public sealed record DesktopCycleState
     /// <summary>Monotonic wait sequence for generating unique wait ids within this run.</summary>
     public int WaitSeq { get; init; }
 
-    /// <summary>How many escalation waits have already been offered on this run (bounded to prevent infinite loops).</summary>
+    /// <summary>How many times the person answered a "not done" question on this work (a count, not a limit).</summary>
     public int HumanEscalations { get; init; }
 
-    /// <summary>Default wait timeout in seconds (configurable on the activity in Studio or via wait-timeout:N label).</summary>
-    public int HumanWaitTimeoutSeconds { get; init; } = WaitForHumanResponseActivity.DefaultTimeoutSeconds;
+    /// <summary>
+    /// A stage ran out of attempts and the cycle went back to plan. Cleared when the person answers.
+    /// While set, the next stage that runs out of attempts asks the person instead of planning again.
+    /// </summary>
+    public bool Replanned { get; init; }
+
+    /// <summary>
+    /// Wait timeout in seconds. Default: no timeout, a question waits until it is answered.
+    /// A number comes only from the activity in Studio or a <c>wait-timeout:N</c> label.
+    /// </summary>
+    public int HumanWaitTimeoutSeconds { get; init; } = WaitForHumanResponseActivity.NoTimeout;
 
     /// <summary>True once a plan decision wait has been approved.</summary>
     public bool PlanApproved { get; init; }
@@ -101,28 +129,51 @@ public sealed record DesktopCycleState
 /// Pure — the Elsa workflow is a serializable Flowchart of registered activities around it.
 ///
 /// <code>
-/// root (v1): plan → implement (or fan-out) → verify ⇄ repair → review → complete
-/// root (v2): plan → implement (or fan-out) → verify ⇄ repair → review → push → open_pull_request → merge → complete
+/// root (v1): plan → implement (or fan-out) → verify ⇄ repair → sync → review → accept → complete
+/// root (v2): plan → implement (or fan-out) → verify ⇄ repair → sync → review → accept → push → open_pull_request → merge → complete
+/// sync brings the branch up to date with its base; a receipt with "changed": true goes back to verify.
+/// accept: final acceptance on the computer. Gaps (needs_revision) → implement, on the review
+///   budget. The gap list stays in the run folder; the cell sees only outcomes and counts.
+///   A succeeded receipt counts only with criteria > 0 and 0 unmet and 0 untested.
 /// child    : implement → verify ⇄ repair → complete
 /// Per-action receipt outcomes (v2):
 ///   Done (Succeeded) → advance to next stage
 ///   NeedsApproval    → pause on durable Elsa bookmark (await_human) with {id, label} options
 ///   Denied           → stage fallback (push/open_pull_request → merge; merge → complete if PR opened, else not_delivered)
-/// Escalation / Blocked (v2 root):
-///   pause on durable Elsa bookmark (await_human) so Desktop can answer auto or via user;
-///   expiry → terminal Halt (wait_expired on v2, run_expired on v1); abort → terminal Escalate.
+/// Work does not end unfinished on its own (v2 root). The only ends are complete, the person
+/// stopping it (abort at a question, or cancel), and a delivery action the person's rules deny:
+///   step not done (needs_revision / failed) → the stage that can fix it, with what failed
+///   same stage out of attempts (<see cref="MaxRetriesFor"/>) → back to plan with the failure history
+///     (a plan step or a delivery action that keeps failing asks the person directly)
+///   out of attempts again after that re-plan → ask the person (await_human); the answer goes
+///     into the next brief, the counters start over, and the cycle carries on
+///   blocked → ask the person, carry on from the answer
+///   a fan-out child gave up (escalated) → implement again with what is there (same ladder);
+///     a halted child (the person cancelled it) still ends the parent with child_not_completed
+///   no step cap, and a question waits until answered (no timeout unless one was set)
+/// v1 clients cannot be asked: they keep the old ends (retries_exhausted, step_failed, blocked,
+///   child_not_completed, step_budget_exhausted). A desktop-subtask child also still ends when it
+///   is out of attempts or blocked; its parent carries on from there.
+/// The gateway closing a run whose client was away for the whole suspension window still ends it
+///   (wait_expired / run_expired).
 /// </code>
 /// </summary>
 public static class DesktopCyclePolicy
 {
     public const string RootWorkflowId = "desktop-issue-cycle";
+
+    /// <summary>The reason code of a question asked because the result right after the person's
+    /// answer was the same as the one they answered.</summary>
+    public const string SameResultAfterAnswer = "same_result_after_answer";
     public const string ChildWorkflowId = "desktop-subtask";
 
     public const string Plan = "plan";
     public const string Implement = "implement";
     public const string Verify = "verify";
     public const string Repair = "repair";
+    public const string Sync = "sync";
     public const string Review = "review";
+    public const string Accept = "accept";
     public const string Push = "push";
     public const string OpenPr = "open_pull_request";
     public const string Merge = "merge";
@@ -132,9 +183,8 @@ public static class DesktopCyclePolicy
     public const string Escalate = "@escalate";
     public const string Halt = "@halt";
 
-    /// <summary>Hard ceiling on receipts per instance (well under the gateway's own budget).</summary>
+    /// <summary>Ceiling on receipts per instance for v1 clients only. v2 work has no step cap.</summary>
     public const int MaxSteps = 40;
-    public const int MaxHumanEscalations = 2;
 
     public const int DefaultFanOutWidth = 2;
     public const int MaxFanOutWidth = 8; // tamma-brain MAX_PENDING_CHILDREN
@@ -148,13 +198,13 @@ public static class DesktopCyclePolicy
     public static DesktopCycleState Initial(
         string issueJson,
         bool isChild,
-        int defaultHumanWaitTimeoutSeconds = WaitForHumanResponseActivity.DefaultTimeoutSeconds,
+        int defaultHumanWaitTimeoutSeconds = WaitForHumanResponseActivity.NoTimeout,
         string? protocolVersion = null)
     {
         var issue = ParseIssue(issueJson);
         var defaultTimeout = defaultHumanWaitTimeoutSeconds > 0
             ? Math.Clamp(defaultHumanWaitTimeoutSeconds, 1, WaitForHumanResponseActivity.MaxTimeoutSeconds)
-            : WaitForHumanResponseActivity.DefaultTimeoutSeconds;
+            : WaitForHumanResponseActivity.NoTimeout;
         var labelTimeout = WaitTimeoutSecondsFor(issue.Labels);
         var normalizedProtocol = string.Equals(protocolVersion, "v2", StringComparison.OrdinalIgnoreCase)
             ? "v2"
@@ -166,6 +216,7 @@ public static class DesktopCyclePolicy
             IsChild = isChild,
             IssueJson = BrainCellWire.Serialize(issue),
             FanOutWidth = isChild ? 0 : FanOutWidthFor(issue.Labels),
+            DelegatesCoding = !isChild && DesktopCodingPolicy.IsCodeTask(issue.Labels),
             HumanWaitTimeoutSeconds = labelTimeout ?? defaultTimeout,
             ProtocolVersion = normalizedProtocol,
         };
@@ -222,15 +273,21 @@ public static class DesktopCyclePolicy
 
     // ── What the current stage hands out ────────────────────────────────
 
-    /// <summary>True when the current stage is the fan-out (root implement, first pass, opted in).</summary>
+    /// <summary>
+    /// True when the current stage is the fan-out: root implement of a code task (every pass), or
+    /// root implement, first pass, opted in to fan-out.
+    /// </summary>
     public static bool IsFanOutStage(DesktopCycleState s)
-        => !s.IsChild && s.Stage == Implement && s.FanOutWidth > 0 && !s.FannedOut && s.PendingWait is null;
+        => !s.IsChild && s.Stage == Implement && s.PendingWait is null
+           && (s.DelegatesCoding || (s.FanOutWidth > 0 && !s.FannedOut));
 
     /// <summary>The child requests of a fan-out stage, as the mailbox JSON (null otherwise).</summary>
     public static string? FanOutJsonFor(DesktopCycleState s)
     {
         if (!IsFanOutStage(s)) return null;
         var issue = ParseIssue(s.IssueJson);
+        if (s.DelegatesCoding)
+            return JsonSerializer.Serialize(CodingRequests(s, issue), DesktopStepMailbox.Json);
         var requests = Enumerable.Range(1, s.FanOutWidth).Select(k =>
         {
             var childIssue = new IssueContext
@@ -246,6 +303,41 @@ public static class DesktopCyclePolicy
             return new DesktopChildRequest(ChildWorkflowId, "implementer", BrainCellWire.Serialize(childIssue));
         }).ToList();
         return JsonSerializer.Serialize(requests, DesktopStepMailbox.Json);
+    }
+
+    /// <summary>
+    /// The <c>desktop-coding</c> children of a code task's implement stage: one per fan-out part on
+    /// the first pass (one when not fanned out), and one carrying the revision notes after a
+    /// review or acceptance sent the work back. The task's kind labels go along; fan-out labels do not.
+    /// </summary>
+    private static List<DesktopChildRequest> CodingRequests(DesktopCycleState s, IssueContext issue)
+    {
+        var labels = issue.Labels.Where(l => FanOutWidthFor(new[] { l }) == 0).ToList();
+        DesktopChildRequest Request(string title, string summary, bool revision = false)
+            => new(DesktopCodingPolicy.WorkflowId, "planner", BrainCellWire.Serialize(new IssueContext
+            {
+                Title = Truncate(title, 256),
+                Summary = Truncate(summary, 4_000),
+                Labels = revision ? labels.Append(DesktopCodingPolicy.RevisionLabel).ToList() : labels,
+                Language = issue.Language,
+            }));
+
+        if (s.FannedOut || s.IsRevision)
+        {
+            var notes = string.IsNullOrWhiteSpace(s.LastNotes) ? string.Empty : "\n\nFindings to address:\n\n> " + s.LastNotes.Replace("\n", "\n> ");
+            return new List<DesktopChildRequest>
+            {
+                Request($"Revise: {issue.Title}",
+                    "The previous change was not accepted. Fix every finding below, with tests where the finding changes behaviour, and change nothing else."
+                    + notes + "\n\n" + issue.Summary, revision: true),
+            };
+        }
+        if (s.FanOutWidth == 0)
+            return new List<DesktopChildRequest> { Request(issue.Title, issue.Summary) };
+        return Enumerable.Range(1, s.FanOutWidth).Select(k => Request(
+            $"Part {k}/{s.FanOutWidth}: {issue.Title}",
+            $"Implement part {k} of {s.FanOutWidth} of the accepted plan for this issue. "
+            + "Change only what this part needs and keep the other parts' work intact.\n\n" + issue.Summary)).ToList();
     }
 
     /// <summary>The wire <c>InternalStep</c> JSON for the current stage (null for fan-out / wait / terminal).</summary>
@@ -291,12 +383,37 @@ public static class DesktopCyclePolicy
                         new[] { "read", "grep", "glob", "edit", "write", "bash" }, 40),
                     new ExactCall.GitAction("commit"),
                 }),
+            Sync => (BrainRole.Implementer, ModelTier.Balanced, (byte)2,
+                "Bring the branch up to date with its base branch: fetch the base and merge it in. "
+                + "Resolve any conflicts keeping the intent of both sides, and commit the merge. "
+                + "If a conflict is in a migration or in CI or deploy config, or you are not sure how to resolve a file, "
+                + "stop and report blocked. Report \"changed\": true when the branch got new commits, false when it was already up to date.",
+                new List<string> { "the branch contains the latest base", "no conflict markers remain", "changed is reported" },
+                new List<ExactCall>
+                {
+                    new ExactCall.ProviderTurn(BrainRole.Implementer, ModelTier.Balanced,
+                        new[] { "read", "grep", "glob", "edit", "write", "bash" }, 40),
+                }),
             Review => (BrainRole.Reviewer, ModelTier.Frontier, (byte)2,
                 "Review the change against the issue and the plan. Approve it, or list the changes it needs.",
                 new List<string> { "every requirement of the issue is met", "review_approved is reported" },
                 new List<ExactCall>
                 {
                     new ExactCall.ProviderTurn(BrainRole.Reviewer, ModelTier.Frontier, new[] { "read", "grep", "glob" }, 24),
+                }),
+            Accept => (BrainRole.Reviewer, ModelTier.Frontier, (byte)2,
+                AcceptGoal,
+                new List<string>
+                {
+                    "only the issue's accepted acceptance criteria are judged; none are added or reworded",
+                    "each criterion is marked met, unmet or untested with evidence",
+                    "the gap list is written to the run folder's acceptance.json, never into the receipt",
+                    "the receipt reports acceptance counts (criteria, met, unmet, untested)",
+                },
+                new List<ExactCall>
+                {
+                    new ExactCall.ProviderTurn(BrainRole.Tester, ModelTier.Balanced, new[] { "read", "grep", "glob" }, 24),
+                    new ExactCall.ProviderTurn(BrainRole.Reviewer, ModelTier.Frontier, new[] { "read", "grep", "glob" }, 12),
                 }),
             Push => (BrainRole.Orchestrator, ModelTier.Fast, (byte)1,
                 "Push the branch according to the user's automation level, and report done, needs_approval, or denied.",
@@ -330,7 +447,8 @@ public static class DesktopCyclePolicy
         Plan => 2,
         Implement => 3,
         Verify or Repair => 3,
-        Review => 2,
+        Sync => 3,
+        Review or Accept => 2,
         Push or OpenPr or Merge => 1,
         _ => 0,
     };
@@ -345,17 +463,31 @@ public static class DesktopCyclePolicy
     {
         if (s.IsTerminal) return s;
         var wasFanOut = IsFanOutStage(s);
-        var notes = NotesOf(receiptJson);
+        if (s.Stage == Accept && outcome == WaitForDesktopStepActivity.OutcomeSucceeded)
+        {
+            // The guard: accept only with criteria, and 0 unmet and 0 untested.
+            var counts = AcceptanceCountsOf(receiptJson);
+            if (counts is null || counts.Criteria <= 0 || (long)counts.Met + counts.Unmet + counts.Untested != counts.Criteria)
+                return Advance(s, WaitForDesktopStepActivity.OutcomeBlocked, null);
+            if (counts.Unmet > 0 || counts.Untested > 0 || counts.Met < counts.Criteria)
+                return Advance(s, WaitForDesktopStepActivity.OutcomeNeedsRevision, receiptJson);
+        }
+        // The cell never holds acceptance gap text: the next brief points at the local file.
+        var notes = s.Stage == Accept ? AcceptGapNote : NotesOf(receiptJson);
         var next = s with
         {
             Steps = s.Steps + 1,
             LastNotes = notes,
+            // The answered stage succeeded: its answered result is no longer remembered.
+            AnsweredResultCode = outcome == WaitForDesktopStepActivity.OutcomeSucceeded
+                                 && s.AnsweredResultCode is { } r && r.StartsWith(s.Stage + "|", StringComparison.Ordinal)
+                ? null : s.AnsweredResultCode,
             FannedOut = s.FannedOut || wasFanOut,
             ApprovedActionKey = null,
             PendingWait = null,
         };
 
-        if (next.Steps > MaxSteps)
+        if (!s.IsV2 && next.Steps > MaxSteps)
             return Terminal(next, Halt, "step_budget_exhausted", $"More than {MaxSteps} steps without finishing.");
 
         if (outcome == WaitForDesktopStepActivity.OutcomeExpired)
@@ -363,10 +495,17 @@ public static class DesktopCyclePolicy
                 "Client suspension window expired before resume.");
 
         if (wasFanOut)
-            return outcome == WaitForDesktopStepActivity.OutcomeSucceeded
-                ? next with { Stage = Verify }
-                : Terminal(next, Escalate, "child_not_completed",
+        {
+            if (outcome == WaitForDesktopStepActivity.OutcomeSucceeded)
+                return next with { Stage = Verify };
+            // Blocked at fan-in means a child was halted: the person cancelled it (or its client went
+            // away). That stays an end, like the old v1 behaviour for any child that did not complete.
+            if (!s.IsV2 || outcome == WaitForDesktopStepActivity.OutcomeBlocked)
+                return Terminal(next, Escalate, "child_not_completed",
                     "At least one sub-workflow did not complete, so the parts cannot be merged.");
+            // A child that gave up: the parent carries on and implements again with what is there.
+            return NotDone(s, next with { LastNotes = ChildNotCompletedNote }, "child_not_completed");
+        }
 
         switch (outcome)
         {
@@ -388,6 +527,32 @@ public static class DesktopCyclePolicy
                             new DesktopWaitOption("abort", "Abort run"),
                         },
                         originalReason: "plan_rejected");
+                }
+
+                if (s.Stage == Sync && ChangedOf(receiptJson))
+                {
+                    // The base moved: not a success of sync, so the answered result is compared,
+                    // not cleared (next cleared a sync| result for a succeeded receipt).
+                    const string baseMoved = Sync + "|base_moved";
+                    var used = s.Attempts.GetValueOrDefault(Verify) + 1;
+                    var counted = next with
+                    {
+                        Attempts = new Dictionary<string, int>(s.Attempts) { [Verify] = used },
+                        LastResultCode = baseMoved,
+                        AnsweredResultCode = s.AnsweredResultCode == baseMoved ? baseMoved : null,
+                    };
+                    if (s.IsV2 && !s.IsChild && s.AnsweredResultCode == baseMoved)
+                        return PauseForDecision(
+                            counted,
+                            kind: "escalation",
+                            reasonCode: SameResultAfterAnswer,
+                            actionKey: ActionKeyForStage(Sync),
+                            question: "The base branch moved again right after your answer, so the change has to be verified again. What should Tamma do differently?",
+                            options: EscalationOptionsFor(Sync),
+                            originalReason: "retries_exhausted");
+                    return used > MaxRetriesFor(Verify)
+                        ? OutOfAttempts(s, counted, "retries_exhausted", used)
+                        : counted with { Stage = Verify };
                 }
 
                 return next with
@@ -438,7 +603,8 @@ public static class DesktopCyclePolicy
 
             case WaitForDesktopStepActivity.OutcomeBlocked:
             {
-                if (!s.IsV2 || s.IsChild || s.HumanEscalations >= MaxHumanEscalations)
+                // v1 cannot be asked; a child hands back to its parent, which carries on.
+                if (!s.IsV2 || s.IsChild)
                     return Terminal(next, Escalate, "blocked", $"The {s.Stage} step reported it is blocked.");
 
                 return PauseForDecision(
@@ -446,57 +612,110 @@ public static class DesktopCyclePolicy
                     kind: "escalation",
                     reasonCode: "blocked",
                     actionKey: ActionKeyForStage(s.Stage),
-                    question: $"Stage '{s.Stage}' reported it is blocked. Retry with guidance or abort?",
-                    options: new[]
-                    {
-                        new DesktopWaitOption("retry", "Retry stage with guidance"),
-                        new DesktopWaitOption("abort", "Abort run"),
-                    },
+                    question: s.Stage == Accept
+                        ? "Final acceptance needs a decision on how to proceed."
+                        : $"The {s.Stage} step is blocked.{LastResult(next.LastNotes)} What should Tamma do to get past it?",
+                    options: EscalationOptionsFor(s.Stage, AcceptanceCountsOf(receiptJson) is
+                        { Criteria: > 0, Met: var met, Unmet: 0, Untested: 0 } counts && met == counts.Criteria),
                     originalReason: "blocked");
             }
 
             default: // NeedsRevision, Failed (and anything unknown, fail-closed)
-            {
-                var key = BudgetKey(s.Stage);
-                var used = (s.Attempts.TryGetValue(key, out var a) ? a : 0) + 1;
-                var attempts = new Dictionary<string, int>(s.Attempts) { [key] = used };
-                next = next with { Attempts = attempts };
-                if (used > MaxRetriesFor(s.Stage))
-                {
-                    var failed = outcome == WaitForDesktopStepActivity.OutcomeFailed;
-                    var reason = failed ? "step_failed" : "retries_exhausted";
-                    if (!s.IsV2 || s.IsChild || s.HumanEscalations >= MaxHumanEscalations)
-                    {
-                        return Terminal(next, Escalate, reason,
-                            $"The {s.Stage} stage did not succeed after {used} attempts.");
-                    }
-
-                    return PauseForDecision(
-                        next,
-                        kind: "escalation",
-                        reasonCode: reason,
-                        actionKey: ActionKeyForStage(s.Stage),
-                        question: $"Stage '{s.Stage}' did not succeed after {used} attempts. Retry with guidance or abort?",
-                        options: new[]
-                        {
-                            new DesktopWaitOption("retry", "Retry stage with guidance"),
-                            new DesktopWaitOption("abort", "Abort run"),
-                        },
-                        originalReason: reason);
-                }
-                return next with
-                {
-                    IsRevision = true,
-                    Stage = s.Stage switch
-                    {
-                        Verify => Repair,
-                        Review => Implement,
-                        _ => s.Stage,
-                    },
-                };
-            }
+                return NotDone(s, next,
+                    outcome == WaitForDesktopStepActivity.OutcomeFailed ? "step_failed" : "retries_exhausted",
+                    acceptGaps: outcome == WaitForDesktopStepActivity.OutcomeNeedsRevision);
         }
     }
+
+    /// <summary>
+    /// The step is not done: count the attempt and send the work to the stage that can fix it,
+    /// with what failed in the next brief. Out of attempts → <see cref="OutOfAttempts"/>.
+    /// </summary>
+    private static DesktopCycleState NotDone(DesktopCycleState s, DesktopCycleState next, string reason, bool acceptGaps = true)
+    {
+        var key = BudgetKey(s.Stage);
+        var used = (s.Attempts.TryGetValue(key, out var a) ? a : 0) + 1;
+        var result = $"{s.Stage}|{reason}";
+        next = next with
+        {
+            Attempts = new Dictionary<string, int>(s.Attempts) { [key] = used },
+            LastResultCode = result,
+            AnsweredResultCode = s.AnsweredResultCode == result ? result : null,
+        };
+        if (s.IsV2 && !s.IsChild && s.AnsweredResultCode == result)
+            return PauseForDecision(
+                next,
+                kind: "escalation",
+                reasonCode: SameResultAfterAnswer,
+                actionKey: ActionKeyForStage(s.Stage),
+                question: $"The {s.Stage} stage came back the same right after your answer.{LastResult(next.LastNotes)} What should Tamma do differently?",
+                options: EscalationOptionsFor(s.Stage),
+                originalReason: reason);
+        if (used > MaxRetriesFor(s.Stage))
+            return OutOfAttempts(s, next, reason, used);
+        return next with
+        {
+            IsRevision = true,
+            Stage = s.Stage switch
+            {
+                Verify => Repair,
+                Review => Implement,
+                // Gaps go back to implement; a failed acceptance step runs again.
+                Accept when acceptGaps => Implement,
+                _ => s.Stage,
+            },
+        };
+    }
+
+    /// <summary>
+    /// The same stage kept failing (no progress). v2 root: back to plan with the failure history;
+    /// if a re-plan already happened since the person last answered, ask the person. Never an end.
+    /// v1 cannot be asked and a child hands back to its parent: both keep the old end.
+    /// </summary>
+    private static DesktopCycleState OutOfAttempts(DesktopCycleState s, DesktopCycleState next, string reason, int used)
+    {
+        if (!s.IsV2 || s.IsChild)
+            return Terminal(next, Escalate, reason, $"The {s.Stage} stage did not succeed after {used} attempts.");
+
+        // A new plan cannot fix a failing plan step or a failing delivery action: those ask directly.
+        var planCanHelp = s.Stage is not (Plan or Push or OpenPr or Merge);
+        if (!s.Replanned && planCanHelp)
+            return next with
+            {
+                Stage = Plan,
+                IsRevision = true,
+                Replanned = true,
+                PlanApproved = false,
+                Attempts = new Dictionary<string, int>(),
+                LastNotes = Truncate(
+                    $"The {s.Stage} stage did not succeed after {used} attempts, so the plan has to change. "
+                    + "Write a new plan that avoids this failure; keep the work that is already good."
+                    + (next.LastNotes == AcceptGapNote ? " The gaps are listed in the run folder's acceptance.json." : LastResult(next.LastNotes)),
+                    2_000),
+            };
+
+        return PauseForDecision(
+            next,
+            kind: "escalation",
+            reasonCode: reason,
+            actionKey: ActionKeyForStage(s.Stage),
+            question: s.Stage == Accept
+                ? $"Final acceptance still does not pass after {used} attempts and a new plan. Send it back with your guidance, or stop?"
+                : $"The {s.Stage} stage is still not done after {used} attempts"
+                  + (planCanHelp ? " and a new plan." : ".")
+                  + LastResult(next.LastNotes) + " What should Tamma do differently?",
+            options: EscalationOptionsFor(s.Stage),
+            originalReason: reason);
+    }
+
+    public const string ChildNotCompletedNote =
+        "At least one part of the work did not complete. Check what is there, finish the unfinished parts, and keep the parts that are done.";
+
+    /// <summary>The last receipt's notes, quoted into a re-plan brief or a question (empty when none).</summary>
+    private static string LastResult(string? notes)
+        => string.IsNullOrWhiteSpace(notes) || notes == AcceptGapNote
+            ? string.Empty
+            : $" Last result: \"{Truncate(notes.Trim(), 500)}\".";
 
     // ── Where a human/auto response (or expiry) leads ───────────────────
 
@@ -516,7 +735,7 @@ public static class DesktopCyclePolicy
         var cleared = s with
         {
             PendingWait = null,
-            LastNotes = string.IsNullOrWhiteSpace(answer) ? s.LastNotes : Truncate(answer, 4_000),
+            LastNotes = s.Stage == Accept || string.IsNullOrWhiteSpace(answer) ? s.LastNotes : Truncate(answer, 4_000),
         };
 
         if (timedOut || wait is null)
@@ -569,18 +788,32 @@ public static class DesktopCyclePolicy
                 };
 
             case "escalation":
-                if (normalized == "retry")
+                if (s.Stage == Accept && normalized == "accept" && wait.Options.Any(o => o.Id == normalized))
+                    return cleared with { IsRevision = false, AnsweredResultCode = null, Stage = NextStageAfterSuccess(Accept, s.IsChild, s.IsV2) };
+                // The person answered: the counters start over and the cycle carries on from the answer.
+                var answered = cleared with
                 {
-                    var key = BudgetKey(s.Stage);
-                    var attempts = new Dictionary<string, int>(s.Attempts) { [key] = 0 };
-                    return cleared with
+                    Attempts = new Dictionary<string, int>(),
+                    Replanned = false,
+                    HumanEscalations = s.HumanEscalations + 1,
+                    IsRevision = true,
+                    // The answered result is kept, so the same result straight after it asks again at once.
+                    AnsweredResultCode = wait.ReasonCode is "retries_exhausted" or "step_failed" or "child_not_completed" or SameResultAfterAnswer
+                        ? s.LastResultCode : null,
+                };
+                if (s.Stage == Accept && normalized == "revise")
+                    return answered with { Stage = Implement };
+                if (normalized == "retry")
+                    return answered with
                     {
-                        Attempts = attempts,
-                        HumanEscalations = s.HumanEscalations + 1,
-                        IsRevision = true,
-                        Stage = s.Stage == Verify ? Repair : s.Stage,
+                        Stage = s.Stage switch
+                        {
+                            Verify => Repair,
+                            // The base moved since the last verify: verify before sync and review.
+                            Sync => Verify,
+                            _ => s.Stage,
+                        },
                     };
-                }
                 return Terminal(cleared, Escalate, wait.OriginalReasonCode ?? "user_aborted",
                     $"Escalation at stage '{s.Stage}' ended with choice '{normalized}'.");
 
@@ -595,8 +828,10 @@ public static class DesktopCyclePolicy
         Plan => Implement,
         Implement => Verify,
         Repair => Verify,
-        Verify => isChild ? Complete : Review,
-        Review => isV2 ? Push : Complete,
+        Verify => isChild ? Complete : Sync,
+        Sync => Review,
+        Review => Accept,
+        Accept => isV2 ? Push : Complete,
         Push => OpenPr,
         OpenPr => Merge,
         Merge => Complete,
@@ -731,8 +966,68 @@ public static class DesktopCyclePolicy
 
     // ── Helpers ─────────────────────────────────────────────────────────
 
-    /// <summary>Verify and repair share one budget so a verify ⇄ repair loop cannot run forever.</summary>
-    public static string BudgetKey(string stage) => stage == Repair ? Verify : stage;
+    /// <summary>Verify and repair share one attempt count, so a verify ⇄ repair loop reaches the re-plan.</summary>
+    /// <summary>Acceptance gaps spend the review budget (one rework budget for both).</summary>
+    public static string BudgetKey(string stage) => stage switch
+    {
+        Repair or Sync => Verify,
+        Accept => Review,
+        _ => stage,
+    };
+
+    private const string AcceptGoal =
+        "Final acceptance. Check the change against the issue's accepted acceptance criteria, one by one. "
+        + "First, as tester, mark each criterion met, unmet or untested, with evidence from the diff (`git diff base...HEAD`) "
+        + "and the last verify results. Then decide: accept only when every criterion is met. Never add, split or reword criteria. "
+        + "Write the per-criterion results and the gap list to the run folder's acceptance.json and record the result on the issue's tracker "
+        + "(a comment and one label: tamma:accepted, tamma:acceptance-gaps or tamma:needs-human). "
+        + "Report succeeded when all are met, needs_revision when there are gaps, and blocked when the issue has no acceptance criteria "
+        + "or you are unsure. Put only the counts in the receipt (acceptance: criteria, met, unmet, untested), never criterion text.";
+
+    /// <summary>The note the cell keeps after an acceptance step: a pointer, never the gaps.</summary>
+    public const string AcceptGapNote =
+        "Final acceptance found gaps. Fix every gap listed in the run folder's acceptance.json, with tests, and change nothing else.";
+
+    private static IReadOnlyList<DesktopWaitOption> EscalationOptionsFor(string stage, bool canAccept = false)
+    {
+        if (stage != Accept)
+            return new[]
+            {
+                new DesktopWaitOption("retry", "Continue with my answer"),
+                new DesktopWaitOption("abort", "Stop this work"),
+            };
+
+        var options = new List<DesktopWaitOption>();
+        if (canAccept) options.Add(new DesktopWaitOption("accept", "Accept the change"));
+        options.Add(new DesktopWaitOption("revise", "Send it back to implement"));
+        options.Add(new DesktopWaitOption("abort", "Stop this work"));
+        return options;
+    }
+
+    internal static string AcceptanceReceiptJson(StepReceipt receipt)
+        => BrainCellWire.Serialize(new { status = receipt.Status, acceptance = receipt.Acceptance });
+
+    /// <summary>The <c>acceptance</c> counts of a receipt, or null when absent or unreadable.</summary>
+    public static AcceptanceCounts? AcceptanceCountsOf(string? receiptJson)
+    {
+        if (string.IsNullOrWhiteSpace(receiptJson)) return null;
+        try
+        {
+            using var doc = JsonDocument.Parse(receiptJson);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object
+                || !doc.RootElement.TryGetProperty("acceptance", out var a)
+                || a.ValueKind != JsonValueKind.Object)
+                return null;
+            static int N(JsonElement e, string name)
+                => e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out var n) ? n : -1;
+            var counts = new AcceptanceCounts
+            {
+                Criteria = N(a, "criteria"), Met = N(a, "met"), Unmet = N(a, "unmet"), Untested = N(a, "untested"),
+            };
+            return counts.Criteria < 0 || counts.Met < 0 || counts.Unmet < 0 || counts.Untested < 0 ? null : counts;
+        }
+        catch (JsonException) { return null; }
+    }
 
     public static string Serialize(DesktopCycleState s) => JsonSerializer.Serialize(s, StateJson);
 
@@ -764,6 +1059,20 @@ public static class DesktopCyclePolicy
                 : null;
         }
         catch (JsonException) { return null; }
+    }
+
+    /// <summary>The sync receipt's <c>changed</c> flag. Only an explicit <c>true</c> sends the cycle back to verify.</summary>
+    public static bool ChangedOf(string? receiptJson)
+    {
+        if (string.IsNullOrWhiteSpace(receiptJson)) return false;
+        try
+        {
+            using var doc = JsonDocument.Parse(receiptJson);
+            return doc.RootElement.ValueKind == JsonValueKind.Object
+                   && doc.RootElement.TryGetProperty("changed", out var c)
+                   && c.ValueKind == JsonValueKind.True;
+        }
+        catch (JsonException) { return false; }
     }
 
     private static string? ActionKeyOf(string? receiptJson)

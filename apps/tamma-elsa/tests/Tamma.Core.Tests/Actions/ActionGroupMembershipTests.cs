@@ -19,7 +19,7 @@ public class ActionGroupMembershipTests
         ActionCatalog.ByGroup[group].Select(k => k.ToWire()).OrderBy(w => w, StringComparer.Ordinal).ToArray();
 
     [Test]
-    public void PlanningAndAnalysis_has_the_37_expected_members()
+    public void PlanningAndAnalysis_has_the_44_expected_members()
     {
         // 29 → 37 (Story 41-1a): + triage-tech-debt, triage-pr, manage-regression,
         // incident-rootcause, facilitate-retro, track-impediments, coordinate-release,
@@ -40,11 +40,23 @@ public class ActionGroupMembershipTests
             "agent-action:triage-tech-debt", "agent-action:triage-pr", "agent-action:manage-regression",
             "agent-action:incident-rootcause", "agent-action:facilitate-retro", "agent-action:track-impediments",
             "agent-action:coordinate-release", "agent-action:audit-accessibility",
+            // 37 → 38 (debug-by-environment): + collect-telemetry (read-only telemetry pull).
+            "agent-action:collect-telemetry",
+            // 38 → 39 (prod-logging-setup): + plan-observability.
+            "agent-action:plan-observability",
+            // 39 → 40 (hosting): + check-hosting.
+            "agent-action:check-hosting",
+            // 40 → 41 (project-setup): + check-project-setup.
+            "agent-action:check-project-setup",
+            // 41 → 43 (runner 1.21.0): the runner agent's planning lists and plan-mode switch.
+            "effect:agent.analyze", "effect:agent.mode.switch",
+            // 43 → 44: the runner agent's question to the person.
+            "effect:agent.ask.person",
         });
     }
 
     [Test]
-    public void Authoring_has_the_23_expected_members()
+    public void Authoring_has_the_26_expected_members()
     {
         // Includes implement-infrastructure (43-3 D5.1 — the assignment most
         // likely to be overruled) and the write-tests family (D5.2).
@@ -59,6 +71,14 @@ public class ActionGroupMembershipTests
             "agent-action:plan-fix", "agent-action:implement-feature", "agent-action:implement-fix",
             "agent-action:write-tests", "agent-action:refactor", "agent-action:debug",
             "agent-action:address-review-comments", "agent-action:write-test-cases",
+            // 23 → 24 (branch-sync): + resolve-conflicts.
+            "agent-action:resolve-conflicts",
+            // 24 → 25 (debug-without-data): + generate-test-data.
+            "agent-action:generate-test-data",
+            // 25 → 26 (db flow): + write-migration.
+            "agent-action:write-migration",
+            // 26 → 27 (add-logging): + add-observability.
+            "agent-action:add-observability",
             "agent-action:write-regression-test", "agent-action:implement-infrastructure",
             "agent-action:design-system", "agent-action:plan-sprint",
             "agent-action:draft-user-flow", "agent-action:author-ui-spec",
@@ -66,7 +86,7 @@ public class ActionGroupMembershipTests
     }
 
     [Test]
-    public void ReviewAndAcceptance_has_the_17_agent_plus_17_document_members()
+    public void ReviewAndAcceptance_has_the_19_agent_plus_17_document_members()
     {
         // 16 → 17 agent members (Story 41-1a: + review-design); 10 → 16 document
         // members (Story 41-1b: + acceptance-criteria, backlog-ordering,
@@ -81,6 +101,10 @@ public class ActionGroupMembershipTests
             "agent-action:plan-review-security", "agent-action:code-review-security",
             "agent-action:review-compliance", "agent-action:review-operability", "agent-action:review-docs",
             "agent-action:review-design",
+            // 17 → 18 agent members (db flow): + review-migration.
+            "agent-action:review-migration",
+            // 18 → 19 (prompt audit 2026-12): + review-prose.
+            "agent-action:review-prose",
             "document-type:findings", "document-type:ambiguity-assessment", "document-type:clarification",
             "document-type:decomposition", "document-type:plan", "document-type:design",
             "document-type:review", "document-type:triage-decision", "document-type:diagnosis",
@@ -107,7 +131,7 @@ public class ActionGroupMembershipTests
     }
 
     [Test]
-    public void CodeRead_has_the_10_expected_members()
+    public void CodeRead_has_the_13_expected_members()
     {
         WiresIn(ActionGroup.CodeRead).Should().BeEquivalentTo(new[]
         {
@@ -115,6 +139,10 @@ public class ActionGroupMembershipTests
             // Story 39-17: orchestrator read-only context tools.
             "tool:event_store_query", "tool:log_search", "tool:document_get",
             "tool:document_lineage", "tool:kb_search", "tool:rag_query", "tool:issue_read",
+            // 10 → 12 (runner 1.21.0): the runner agent's web reads.
+            "effect:web.fetch", "effect:web.search",
+            // 12 → 13: the shell reader's read outside the run.
+            "effect:fs.read.outside",
         });
     }
 
@@ -125,21 +153,34 @@ public class ActionGroupMembershipTests
     }
 
     [Test]
-    public void CommandExecution_has_the_2_expected_members()
+    public void CommandExecution_has_the_12_expected_members()
     {
         WiresIn(ActionGroup.CommandExecution).Should().BeEquivalentTo(new[]
         {
             "tool:shell_execute", "effect:process.spawn",
+            // 2 → 3 (db flow): + query-data (the agent runs database statements).
+            "agent-action:query-data",
+            // 3 → 7 (access flows): the server shell gate and run, the user-data gate and run.
+            "effect:shell.open", "agent-action:access-server",
+            "effect:user-data.access", "agent-action:access-user-data",
+            // 7 → 8 (runner 1.21.0): a skill or slash command Tamma cannot read.
+            "effect:shell.opaque",
+            // 8 → 9: a file write to an agent's permissions or config.
+            "effect:fs.write.agent-permissions",
+            // 9 → 12: the shell reader's gradings of a shell command.
+            "effect:shell.run", "effect:shell.invalid", "effect:shell.oversize",
         });
     }
 
     [Test]
-    public void CiAndTest_has_the_4_expected_members()
+    public void CiAndTest_has_the_5_expected_members()
     {
         // Executing tests, not writing them (43-3 D5.2).
         WiresIn(ActionGroup.CiAndTest).Should().BeEquivalentTo(new[]
         {
             "agent-action:exploratory-test", "tool:run_tests", "effect:ci.tests.trigger",
+            // desktop-coding — run the change and check its output, logs, traces and data.
+            "agent-action:verify-change",
             // 43-17 follow-up — the ENGINE-CALLBACK CI dispatch. Distinct key from
             // effect:ci.tests.trigger (the /api/v1/ci mediation route) because an
             // effect binds at exactly one site; same class, same level (30).
@@ -159,7 +200,7 @@ public class ActionGroupMembershipTests
     }
 
     [Test]
-    public void SourceControlWrite_has_the_18_expected_members()
+    public void SourceControlWrite_has_the_22_expected_members()
     {
         // 6 -> 10 (Story 43-12): the coarse effect:git.pull-request.merge is RETIRED
         // and replaced by the per-target trio git.merge.{dev,qa,main} (+3 net +2);
@@ -180,8 +221,16 @@ public class ActionGroupMembershipTests
             "effect:git.pull-request.comment", "effect:git.pull-request.review-comment",
             "effect:git.pull-request.request-reviewers", "effect:git.pull-request.label",
             "effect:git.pull-request.set-draft",
+            // 19 -> 20 (branch-sync): the PR branch update.
+            "effect:git.pull-request.sync-branch",
+            // 20 -> 21 (pr-review-feedback): reply in a review thread.
+            "effect:git.pull-request.review-reply",
             // 17 -> 18 (Story 40-1 AC7): the runner scaffold install.
             "effect:git.runner.install",
+            // 21 -> 22 (project-setup): the bootstrap pull request.
+            "effect:git.project-setup.bootstrap",
+            // 18 -> 19: the reserved security-scan override (level 100, no performer).
+            "effect:security.scan.override",
         });
     }
 
@@ -220,19 +269,27 @@ public class ActionGroupMembershipTests
     }
 
     [Test]
-    public void DeployControl_has_the_10_expected_members()
+    public void DeployControl_has_the_20_expected_members()
     {
         // implement-infrastructure is deliberately NOT here (43-3 D5.1).
         // 6 -> 10 (Story 43-12): the coarse effect:deploy.promote-prod is RETIRED and
-        // replaced by the per-target quintet deploy.{dev,qa,uat,staging,prod}
-        // (dev+staging RESERVED — no pipeline stage exists). Net 6 -> 10.
+        // replaced by the per-target keys deploy.{dev,qa,staging,prod}
+        // (qa RESERVED — no pipeline stage exists). Net 6 -> 9 (uat retired: not an environment).
         WiresIn(ActionGroup.DeployControl).Should().BeEquivalentTo(new[]
         {
             "agent-action:plan-deployment", "agent-action:configure-cicd", "agent-action:deploy",
             "agent-action:rollback",
-            "effect:deploy.dev", "effect:deploy.qa", "effect:deploy.uat",
+            "effect:deploy.dev", "effect:deploy.qa",
             "effect:deploy.staging", "effect:deploy.prod",
             "effect:deploy.rollback",
+            // 9 → 18 (db flow): the per-environment database keys.
+            "effect:db.read",
+            "effect:db.write.dev", "effect:db.write.qa", "effect:db.write.staging", "effect:db.write.prod",
+            "effect:db.migrate.dev", "effect:db.migrate.qa", "effect:db.migrate.staging", "effect:db.migrate.prod",
+            // 18 → 19 (prod-logging-setup): + effect:observability.setup.
+            "effect:observability.setup",
+            // 19 → 20 (hosting): + the hosting flow's start gate.
+            "effect:hosting.change",
         });
     }
 
@@ -246,7 +303,7 @@ public class ActionGroupMembershipTests
     }
 
     [Test]
-    public void ModelInvocation_has_the_8_expected_members()
+    public void ModelInvocation_has_the_9_expected_members()
     {
         // 3 -> 7 (Story 43-8, 2026-07-30): the four mentorship-session lifecycle
         // effects. The 43-3 D1 partition rule is KIND OF CONSEQUENCE AT COMPLETION,
@@ -265,6 +322,8 @@ public class ActionGroupMembershipTests
             // ENABLE TOOLS, so it belongs on this plane beside effect:llm.call
             // rather than being treated as a bookkeeping callback.
             "effect:llm.task.execute",
+            // 8 → 9 (runner 1.21.0): the runner agent starts a subagent.
+            "effect:agent.delegate",
         });
     }
 
@@ -282,7 +341,7 @@ public class ActionGroupMembershipTests
     }
 
     [Test]
-    public void PlatformAutomation_has_the_51_expected_members()
+    public void PlatformAutomation_has_the_89_expected_members()
     {
         var expected = new List<string>
         {
@@ -314,12 +373,27 @@ public class ActionGroupMembershipTests
             "effect:orchestrator.config.set",
             "effect:orchestrator.config.delete",
             "effect:pricing.backfill.run",
+            "effect:release.run.start",
+            "effect:access.request.decide",
+            // db flow: resume a database step's human approval (machinery).
+            "effect:db.approval.resume",
+            // agent-run re-run: a person re-runs a run held after model_unavailable (machinery).
+            "effect:agent_run.rerun",
+            // project-setup: a person starts setup and answers its conventions wait (machinery).
+            "effect:project.setup.start",
+            "effect:project.setup.conventions",
+            // runner channel: the runner opens its live channel (machinery).
+            "effect:runner.channel.open",
+            // account erasure: a person deletes their own account (machinery).
+            "effect:account.self.erase",
             "effect:billing.webhook.receive",
             "effect:billing.webhook.replay",
             "effect:billing.subscription.checkout",
             "effect:billing.subscription.change",
             "effect:billing.subscription.cancel",
             "effect:billing.subscription.seats",
+            "effect:workflow.tenant.start",
+            "effect:governance.approval-memory.remove",
         };
         // The 29 automation members outside the secrets group (Epic 31 P2 added
         // the driver-cache invalidator + the installation-bridge backfill; 41-30 added
@@ -345,12 +419,17 @@ public class ActionGroupMembershipTests
         // 68 → 70 (Story 35-3: + platform-task:billing.{meter_flush,usage_reconcile}).
         // 70 → 71 (Story 35-8: + platform-task:billing.dunning.advance).
         // 71 → 72 (Story 34-10: + effect:pricing.backfill.run).
-        expected.Should().HaveCount(77, "1 tool + 5 engine effects + 3 schedule effects + 3 policy/level effects + 11 access-admin effects + 2 orchestrator-config effects + 1 pricing-backfill effect + 6 billing effects + 34 automation + 11 platform tasks");
+        // 77 → 78 (2026-12-01: + automation:desktop-cell-retention-service, Desktop-pool run retention — machinery).
+        // 78 → 79 (release: + effect:release.run.start).
+        // 79 → 80 (db flow: + effect:db.approval.resume).
+        // 82 → 84 (project-setup: + effect:project.setup.{start,conventions}).
+        // 84 → 85 (2026-12-04: + automation:live-connection-guard, closes the live connections of deactivated accounts — machinery).
+        expected.Should().HaveCount(89, "1 account-erase effect + 1 runner-channel effect + 1 agent-run re-run effect + 1 approval-memory-remove effect + 1 tenant-workflow-start effect + 1 tool + 5 engine effects + 3 schedule effects + 3 policy/level effects + 11 access-admin effects + 2 orchestrator-config effects + 1 pricing-backfill effect + 1 release-start effect + 1 db-approval effect + 1 access-decide effect + 2 project-setup effects + 6 billing effects + 36 automation + 11 platform tasks");
         WiresIn(ActionGroup.PlatformAutomation).Should().BeEquivalentTo(expected);
     }
 
     [Test]
-    public void The_per_group_counts_sum_to_271()
+    public void The_per_group_counts_sum_to_325()
     {
         // 225 → 226 (Story 40-1 AC7): source-control-write 17 → 18
         // (+effect:git.runner.install) — nothing else moves.
@@ -380,20 +459,28 @@ public class ActionGroupMembershipTests
         // above.
         var counts = new Dictionary<ActionGroup, int>
         {
-            [ActionGroup.PlanningAndAnalysis] = 37,
-            [ActionGroup.Authoring] = 23,
-            [ActionGroup.ReviewAndAcceptance] = 34,
+            // 37 → 38 (debug flows): + collect-telemetry; 38 → 39 (logging flows): + plan-observability.
+            // 39 → 40 (hosting): + check-hosting.
+            // 40 → 41 (project-setup): + check-project-setup.
+            // 41 → 43 (runner 1.21.0): + agent.analyze, agent.mode.switch.
+            [ActionGroup.PlanningAndAnalysis] = 44, // 43 → 44: + agent.ask.person
+            // 24 → 25 (debug flows); 25 → 26 (db flow: + write-migration); 26 → 27 (logging flows: + add-observability).
+            [ActionGroup.Authoring] = 27,
+            [ActionGroup.ReviewAndAcceptance] = 36, // 34 → 35 (db flow: + review-migration); 35 → 36 (+ review-prose)
             [ActionGroup.Docs] = 13,
-            [ActionGroup.CodeRead] = 10,
+            [ActionGroup.CodeRead] = 13, // 12 → 13 (+ fs.read.outside, the shell reader); 10 → 12 (runner 1.21.0: + web.fetch, web.search)
             [ActionGroup.CodeWrite] = 1,
-            [ActionGroup.CommandExecution] = 2,
-            [ActionGroup.CiAndTest] = 4,
+            [ActionGroup.CommandExecution] = 12, // 9 → 12 (+ shell.run, shell.invalid, shell.oversize, the shell reader); 8 → 9 (+ fs.write.agent-permissions); 7 → 8 (runner 1.21.0: + shell.opaque); 2 → 3 (db flow: + query-data); 3 → 7 (access flows: + shell.open, access-server, user-data.access, access-user-data)
+            [ActionGroup.CiAndTest] = 5, // 4 → 5 (desktop-coding: + verify-change)
             [ActionGroup.SourceControlRead] = 2,
-            [ActionGroup.SourceControlWrite] = 18,
+            // 20 → 21 (pr-review-feedback): + effect:git.pull-request.review-reply.
+            // 21 → 22 (project-setup): + effect:git.project-setup.bootstrap.
+            [ActionGroup.SourceControlWrite] = 22,
             [ActionGroup.IssueTracking] = 25,
-            [ActionGroup.DeployControl] = 10,
+            // 9 → 18 (db flow: + 9 db keys); 18 → 19 (prod-logging-setup: + effect:observability.setup); 19 → 20 (hosting: + effect:hosting.change).
+            [ActionGroup.DeployControl] = 20,
             [ActionGroup.ExternalComms] = 2,
-            [ActionGroup.ModelInvocation] = 8,
+            [ActionGroup.ModelInvocation] = 9, // 8 → 9 (runner 1.21.0: + agent.delegate)
             [ActionGroup.Secrets] = 5,
             // 47 → 49 (2026-08-18: + AdlLoopWatchdogService and OrphanedCycleRecoveryService, the autonomous-loop watchdog and the orphaned-cycle sweeper — both IHostedService classes in Tamma.ElsaServer, and every hosted service is catalogued.)
             // 49 → 50 (Story 40-3b, 2026-11-07: + AgentRunWaitReconciler (Tamma.Api), the agent-run wait reconciler — an IHostedService, so automation machinery like every hosted service.)
@@ -404,7 +491,16 @@ public class ActionGroupMembershipTests
             // 68 → 70 (Story 35-3: + platform-task:billing.{meter_flush,usage_reconcile}).
             // 70 → 71 (Story 35-8: + platform-task:billing.dunning.advance).
             // 71 → 72 (Story 34-10: + effect:pricing.backfill.run).
-            [ActionGroup.PlatformAutomation] = 77,
+            // 77 → 78 (2026-12-01: + automation:desktop-cell-retention-service, Desktop-pool run retention — machinery).
+            // 78 → 79 (release: + effect:release.run.start).
+            // 79 → 80 (db flow: + effect:db.approval.resume).
+            // 80 → 81 (access flows: + effect:access.request.decide).
+            // 81 → 82 (+ effect:workflow.tenant.start).
+            // 82 → 84 (project-setup: + effect:project.setup.{start,conventions}).
+            // 84 → 85 (2026-12-04: + automation:live-connection-guard, closes the live connections of deactivated accounts — machinery).
+            // 85 → 86 (+ effect:governance.approval-memory.remove).
+            // 86 → 87 (+ effect:agent_run.rerun).
+            [ActionGroup.PlatformAutomation] = 89,
         };
 
         // 223 → 225 (2026-08-18): platform-automation 47 → 49 (+AdlLoopWatchdogService
@@ -427,7 +523,29 @@ public class ActionGroupMembershipTests
         // 262 → 264 (Story 35-3): platform-automation 68 → 70 (+platform-task:billing.{meter_flush,usage_reconcile}).
         // 264 → 265 (Story 35-8): platform-automation 70 → 71 (+platform-task:billing.dunning.advance).
         // 265 → 266 (Story 34-10): platform-automation 71 → 72 (+effect:pricing.backfill.run).
-        counts.Values.Sum().Should().Be(271);
+        // 271 → 272: source-control-write 18 → 19 (+effect:security.scan.override, reserved).
+        // 272 → 273 (2026-12-01): + automation:desktop-cell-retention-service.
+        // 273 → 275 (branch-sync): authoring 23 → 24 (+resolve-conflicts), source-control-write 19 → 20 (+git.pull-request.sync-branch).
+        // 275 → 276 (pr-review-feedback): adds a source-control write.
+        // 276 → 275: deploy-control 10 → 9 (effect:deploy.uat retired).
+        // 275 → 276 (release): platform-automation 78 → 79 (+effect:release.run.start).
+        // 276 → 278 (debug flows): planning-and-analysis 37 → 38 (+collect-telemetry), authoring 24 → 25 (+generate-test-data).
+        // 278 → 291 (db flow): authoring +1, review-and-acceptance +1, command-execution +1,
+        // deploy-control +9, platform-automation +1.
+        // 291 → 294 (logging flows): authoring +1 (add-observability), planning-and-analysis +1 (plan-observability), deploy-control +1 (observability.setup).
+        // 294 → 299 (access flows): command-execution +4, platform-automation +1.
+        // 299 → 300: platform-automation +1 (workflow.tenant.start).
+        // 300 → 302 (hosting): deploy-control 19 → 20 (+effect:hosting.change), planning-and-analysis 39 → 40 (+check-hosting).
+        // 302 → 306 (project-setup): source-control-write +1, platform-automation +2, planning-and-analysis +1.
+        // 306 → 307 (desktop-coding): ci-and-test +1 (verify-change).
+        // 307 → 308: review-and-acceptance +1 (review-prose).
+        // 308 → 309 (2026-12-04: + automation:live-connection-guard, closes the live connections of deactivated accounts — machinery).
+        // 309 → 310: platform-automation +1 (governance.approval-memory.remove).
+        // 310 → 311: platform-automation +1 (agent_run.rerun).
+        // 311 → 312: platform-automation +1 (runner.channel.open).
+        // 312 → 318: the runner agent's six Claude Code tool actions (runner 1.21.0).
+        // 318 → 320: + fs.write.agent-permissions, agent.ask.person.
+        counts.Values.Sum().Should().Be(325); // 324 → 325: account.self.erase. 320 → 324: the shell reader's shell.run, shell.invalid, shell.oversize, fs.read.outside
         foreach (var (group, count) in counts)
             ActionCatalog.ByGroup[group].Should().HaveCount(count, $"group '{group.ToWire()}'");
     }

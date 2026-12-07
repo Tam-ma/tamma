@@ -52,14 +52,21 @@ public class ActionWirePinTests
             "git.release.create",
             // 43-12 — RESERVED source-control-write keys (no performer in the tree):
             // git.checks.bypass (50) and git.webhook.register (85, DUAL-dormant).
-            "git.checks.bypass", "git.webhook.register",
+            "git.checks.bypass",
+            // RESERVED — override a security scan block (100, no performer in the tree).
+            "security.scan.override",
+            "git.webhook.register",
             // 31-13 — the 7 PR operation verbs (source-control-write), declared
             // between git.webhook.register and git.issue.patch; enum-order-sensitive.
             "git.pull-request.close", "git.pull-request.reopen", "git.pull-request.comment",
             "git.pull-request.review-comment", "git.pull-request.request-reviewers",
-            "git.pull-request.label", "git.pull-request.set-draft",
+            "git.pull-request.label", "git.pull-request.set-draft", "git.pull-request.sync-branch",
+            // pr-review-feedback — reply in a review thread, declared right after set-draft.
+            "git.pull-request.review-reply",
             // 40-1 AC7 — the runner scaffold install, declared right after set-draft.
             "git.runner.install",
+            // project-setup: the bootstrap pull request (config + runner set).
+            "git.project-setup.bootstrap",
             "git.issue.patch", "jira.ticket.patch",
             // 31-13 — the 4 formerly-ungoverned issue callbacks (issue-tracking),
             // declared immediately after jira.ticket.patch.
@@ -68,11 +75,21 @@ public class ActionWirePinTests
             // 42-10 — secret.read (level 90) is declared adjacent to secret.reveal;
             // this list is enum-order-sensitive, so it sits between reveal and spawn.
             "mcp.tool.invoke", "secret.reveal", "secret.read", "process.spawn",
+            // access flows: the server-shell and user-data gates.
+            "shell.open", "user-data.access",
             // 43-12 — the coarse deploy.promote-prod is RETIRED; deploy splits by
-            // target env (dev 70 / qa 75 / uat 80 / staging 85 / prod 90). dev+staging
-            // are RESERVED (no pipeline stage exists — QA->UAT->Prod only).
-            "deploy.dev", "deploy.qa", "deploy.uat", "deploy.staging", "deploy.prod",
+            // target env (dev 70 / qa 75 / staging 85 / prod 90). qa is RESERVED
+            // (no pipeline stage exists — dev->staging->prod only).
+            "deploy.dev", "deploy.qa", "deploy.staging", "deploy.prod",
             "deploy.rollback",
+            // db flow — database work gated per environment, like deploy.*.
+            "db.read",
+            "db.write.dev", "db.write.qa", "db.write.staging", "db.write.prod",
+            "db.migrate.dev", "db.migrate.qa", "db.migrate.staging", "db.migrate.prod",
+            // prod-logging-setup: the setup deploy gate.
+            "observability.setup",
+            // hosting — the hosting flow's start gate, declared after observability.setup.
+            "hosting.change",
             // 41-30 — the scheduled-trigger admin surface (tree-truth reconcile).
             "schedule.create", "schedule.update", "schedule.delete",
             // 44-2 — the NATIVE tracker's ten mutating routes. `tracker.` prefixed
@@ -111,12 +128,43 @@ public class ActionWirePinTests
             "orchestrator.config.set", "orchestrator.config.delete",
             // Story 34-10: admin pricing backfill re-run trigger (machinery).
             "pricing.backfill.run",
+            // release: start the release workflow on command (machinery).
+            "release.run.start",
+            // access flows: answer an access request (machinery).
+            "access.request.decide",
+            // db flow: resume a database step's human approval (machinery).
+            "db.approval.resume",
+            // agent-run re-run: a person re-runs a run held after model_unavailable (machinery).
+            "agent_run.rerun",
+            // project-setup: start setup, answer its conventions wait (machinery).
+            "project.setup.start",
+            "project.setup.conventions",
+            // runner channel: the runner opens its live channel (machinery).
+            "runner.channel.open",
+            // account erasure: a person deletes their own account (machinery).
+            "account.self.erase",
             "billing.webhook.receive",
             "billing.webhook.replay",
             "billing.subscription.checkout",
             "billing.subscription.change",
             "billing.subscription.cancel",
-            "billing.subscription.seats");
+            "billing.subscription.seats",
+            "workflow.tenant.start",
+            "governance.approval-memory.remove",
+            // the runner agent's other Claude Code tools (runner 1.21.0).
+            "web.fetch",
+            "web.search",
+            "agent.delegate",
+            "agent.analyze",
+            "agent.mode.switch",
+            "shell.opaque",
+            "agent.ask.person",
+            "fs.write.agent-permissions",
+            // the shell reader's gradings of a shell command (Desktop's tamma-shell-reader).
+            "shell.run",
+            "shell.invalid",
+            "shell.oversize",
+            "fs.read.outside");
     }
 
     [Test]
@@ -157,7 +205,11 @@ public class ActionWirePinTests
             // Story 40-3b (2026-11-07) — the agent-run wait reconciler.
             "agent-run-wait-reconciler",
             // Story 39-17 — per-tenant orchestrator agent host.
-            "orchestrator-agent-host");
+            "orchestrator-agent-host",
+            // 2026-12-01 — Desktop-pool run retention (privacy: 48h).
+            "desktop-cell-retention-service",
+            // 2026-12-04 — closes the live connections of deactivated accounts.
+            "live-connection-guard");
     }
 
     [Test]

@@ -30,6 +30,7 @@ Tamma.Core.Actions.ActionCatalog.Validate();
 // Configure Serilog with Console + File + OpenSearch sinks
 var opensearchUrl = builder.Configuration["OpenSearch:Url"] ?? "http://opensearch:9200";
 var opensearchEnabled = builder.Configuration.GetValue<bool>("OpenSearch:Enabled", true);
+var opensearchAllowInvalidCerts = builder.Configuration.GetValue<bool>("OpenSearch:AllowInvalidCertificates", false);
 var logIndexPrefix = builder.Configuration["OpenSearch:IndexPrefix"] ?? "tamma-elsa";
 
 var logConfig = new LoggerConfiguration()
@@ -39,7 +40,13 @@ var logConfig = new LoggerConfiguration()
     .Enrich.WithProperty("environment", builder.Environment.EnvironmentName)
     .Enrich.WithMachineName()
     .WriteTo.Console()
-    .WriteTo.File("logs/tamma-elsa-.log", rollingInterval: RollingInterval.Day);
+    // Daily files deleted after 30 days (privacy policy). The age limit also
+    // covers gaps in the daily files; the count limit is a backstop.
+    .WriteTo.File(
+        "logs/tamma-elsa-.log",
+        rollingInterval: RollingInterval.Day,
+        retainedFileCountLimit: 30,
+        retainedFileTimeLimit: TimeSpan.FromDays(30));
 
 if (opensearchEnabled)
 {
@@ -48,8 +55,12 @@ if (opensearchEnabled)
         AutoRegisterTemplate = false, // We manage templates externally via setup.sh
         IndexFormat = $"{logIndexPrefix}-{{0:yyyy.MM.dd}}",
         BatchAction = OpenOpType.Create,
-        ModifyConnectionSettings = conn =>
-            conn.ServerCertificateValidationCallback((_, _, _, _) => true),
+        // TLS certificates are verified. Skipping verification is an explicit,
+        // logged opt-in (OpenSearch:AllowInvalidCertificates) for a self-signed
+        // dev cluster only — these logs can contain personal data.
+        ModifyConnectionSettings = conn => opensearchAllowInvalidCerts
+            ? conn.ServerCertificateValidationCallback((_, _, _, _) => true)
+            : conn,
         EmitEventFailure = EmitEventFailureHandling.WriteToSelfLog,
         FailureCallback = e => Console.Error.WriteLine(
             $"[Serilog-OpenSearch] Failed to submit: {e.MessageTemplate}"),
@@ -59,6 +70,9 @@ if (opensearchEnabled)
         BatchPostingLimit = 500,
     });
     Serilog.Debugging.SelfLog.Enable(Console.Error);
+    if (opensearchAllowInvalidCerts)
+        Console.Error.WriteLine(
+            "[Serilog-OpenSearch] WARNING: OpenSearch:AllowInvalidCertificates=true — TLS certificate checks are OFF for the log sink.");
 }
 
 Log.Logger = logConfig.CreateLogger();
@@ -276,6 +290,15 @@ builder.Services.AddElsa(elsa =>
 Microsoft.Extensions.DependencyInjection.Extensions.ServiceCollectionDescriptorExtensions
     .TryAddSingleton<TimeProvider>(builder.Services, _ => TimeProvider.System);
 
+// Desktop pool privacy: delete Tamma AI run data (Desktop workflow instances, their bookmarks
+// and execution logs) once a run has been idle for BrainCell:RunRetentionHours (default 46, so
+// with the 30-minute sweep within 47 h), or started more than BrainCell:RunMaxAgeHours (default 166) ago.
+if (Tamma.ElsaServer.BrainCell.DesktopCellRetentionService.AppliesTo(brainCell))
+{
+    builder.Services.AddSingleton<Tamma.ElsaServer.BrainCell.DesktopCellRetentionMetrics>();
+    builder.Services.AddHostedService<Tamma.ElsaServer.BrainCell.DesktopCellRetentionService>();
+}
+
 // SaaS-only autonomous schedulers and watchdogs — gated OFF in Desktop cells.
 if (cellCapabilities.AllowsAdlWatchdog)
 {
@@ -428,6 +451,10 @@ builder.Services.AddCors(options =>
 
 // HttpClientFactory — used by activities that call external APIs (e.g. UpdateCodeIndexActivity, CallLlmInlineActivity)
 builder.Services.AddHttpClient();
+// Tenant purge → intelligence sidecar collection delete: bounded wait.
+builder.Services.AddHttpClient(
+    Tamma.Activities.TenantLifecycle.DeleteTenantVectorCollectionActivity.HttpClientName,
+    c => c.Timeout = TimeSpan.FromSeconds(30));
 
 // Story 38-1 (Epic 38) — the ADL git activities (CreateBranch /
 // CreatePullRequest / MergePullRequest / UpdateIssueStatus / AnalyzeReview) NO
@@ -698,6 +725,13 @@ app.MapPost("/elsa/api/adl/deploy-approval/locate",
     Tamma.ElsaServer.Endpoints.DeploymentApprovalResumeEndpoint.Locate)
     .RequireAuthorization();
 
+// db flow — resume a database step waiting for a person (WaitForDbApprovalActivity).
+// Tamma.Api's owner/admin-only POST /api/adl/db-approval/resume forwards here with the
+// caller's tenant and the server-derived approver. Engine service only.
+app.MapPost("/elsa/api/adl/db-approval/resume",
+    Tamma.ElsaServer.Endpoints.DbApprovalResumeEndpoint.Resume)
+    .RequireAuthorization();
+
 // Follow-up #15 — in-process resume seam for the blocker-diagnosis progressive
 // resolution ladder. Tamma.Api's RBAC-gated, tenant-scoped POST /api/adl/blocker/resume
 // forwards here (after verifying the caller's tenant OWNS the mentorship session);
@@ -760,6 +794,36 @@ app.MapPost("/elsa/api/adl/issue-reply/resume",
     Tamma.ElsaServer.Endpoints.IssueReplyResumeEndpoint.Resume)
     .RequireAuthorization();
 
+// pr-review-feedback start: Tamma.Api's pull_request_review webhook handler (and later a
+// Desktop or dashboard trigger) starts one run per PR here. Same auth model and engine-internal
+// ungoverned-route accounting as the resume seams above.
+app.MapPost("/elsa/api/adl/review-feedback/start",
+    Tamma.ElsaServer.Endpoints.ReviewFeedbackStartEndpoint.Start)
+    .RequireAuthorization();
+
+// release start: a person's command (dashboard, CLI, or a service on their behalf) starts one
+// release run per repository here. A tenant schedule starts the same workflow through
+// scheduled_triggers. Same auth model and engine-internal ungoverned-route accounting as above.
+app.MapPost("/elsa/api/adl/release/start",
+    Tamma.ElsaServer.Endpoints.ReleaseStartEndpoint.Start)
+    .RequireAuthorization();
+
+// access flows — a tenant owner/admin answers a server-access or user-data-access request.
+// Tamma.Api's POST /api/access/requests/{requestId}/decision forwards here with the caller's
+// tenant, the server-derived approver and the org's member count. Same auth model as above.
+app.MapPost("/elsa/api/adl/access-approval/resume",
+    Tamma.ElsaServer.Endpoints.AccessApprovalResumeEndpoint.Resume)
+    .RequireAuthorization();
+// project-setup: a tenant owner/admin starts setup for a repository and answers its
+// conventions wait. Tamma.Api's POST /api/project-setup/{start,conventions} forward here with
+// the caller's tenant. Same auth model and engine-internal ungoverned-route accounting as above.
+app.MapPost("/elsa/api/adl/project-setup/start",
+    Tamma.ElsaServer.Endpoints.ProjectSetupEndpoints.Start)
+    .RequireAuthorization();
+app.MapPost("/elsa/api/adl/project-setup/conventions",
+    Tamma.ElsaServer.Endpoints.ProjectSetupEndpoints.AnswerConventions)
+    .RequireAuthorization();
+
 // Epic 31 P3 (DG-5) — the engine-side half of the CI completion poller.
 // Tamma.Api's CiCompletionPollerService enumerates suspended CI-result waits
 // here (the WaitForCIResultsActivity bookmark under the common
@@ -798,6 +862,12 @@ app.MapPost("/elsa/api/adl/pr-merged/resume",
 // ungoverned-route accounting as the pr-merged / CI-wait resume seams above.
 app.MapPost("/elsa/api/agent-runs/resume",
     Tamma.ElsaServer.Endpoints.AgentRunResumeEndpoint.Resume)
+    .RequireAuthorization();
+// A person's re-run of an agent run held after a model_unavailable stop. Tamma.Api's
+// RBAC-gated, tenant-scoped POST /api/adl/agent-run/rerun forwards here with the caller's
+// tenant folded into the recomputed bookmark name. Same auth model as the resume seam above.
+app.MapPost("/elsa/api/agent-runs/rerun",
+    Tamma.ElsaServer.Endpoints.AgentRunRerunEndpoint.Rerun)
     .RequireAuthorization();
 app.MapGet("/elsa/api/agent-runs/reconciliation-inventory",
     Tamma.ElsaServer.Endpoints.AgentRunReconciliationEndpoint.GetInventory)

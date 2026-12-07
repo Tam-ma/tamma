@@ -32,8 +32,18 @@
 #                           profile + ollama on a 16GB box without headroom care)
 # =============================================================================
 
+# Container logs (stdout/stderr, including nginx access logs with client IPs)
+# go to journald instead of Docker's unbounded json-file logs. The privacy
+# policy promises service logs are kept at most 30 days: docker/cleanup-cron.sh
+# runs `journalctl --vacuum-time=30d` daily. `docker logs` still works.
+x-logging: &journald-logging
+  driver: journald
+  options:
+    tag: "tamma/{{.Name}}"
+
 services:
   postgres:
+    logging: *journald-logging
     restart: unless-stopped
     deploy:
       resources:
@@ -42,6 +52,7 @@ services:
           memory: 2G
 
   rabbitmq:
+    logging: *journald-logging
     restart: unless-stopped
     deploy:
       resources:
@@ -50,6 +61,7 @@ services:
           memory: 512M
 
   chromadb:
+    logging: *journald-logging
     restart: unless-stopped
     deploy:
       resources:
@@ -58,6 +70,7 @@ services:
           memory: 1G
 
   ollama:
+    logging: *journald-logging
     restart: unless-stopped
     deploy:
       resources:
@@ -66,6 +79,9 @@ services:
           memory: 2G
 
   elsa-server:
+    logging: *journald-logging
+    environment:
+      IntelligenceServer__ServiceToken: ${INTELLIGENCE_SERVICE_TOKEN:?INTELLIGENCE_SERVICE_TOKEN is required (render-prod-env.sh derives it)}
     restart: unless-stopped
     deploy:
       resources:
@@ -74,15 +90,19 @@ services:
           memory: 1G
 
   tamma-api:
+    logging: *journald-logging
     restart: unless-stopped
     deploy:
       resources:
         limits:
           cpus: "1.0"
           memory: 768M
+    environment:
+      IntelligenceServer__ServiceToken: ${INTELLIGENCE_SERVICE_TOKEN:?INTELLIGENCE_SERVICE_TOKEN is required (render-prod-env.sh derives it)}
     # No exposed ports — reachable via nginx-proxy only
 
   tamma-engine:
+    logging: *journald-logging
     restart: unless-stopped
     deploy:
       resources:
@@ -91,6 +111,7 @@ services:
           memory: 1G
 
   tamma-dashboard:
+    logging: *journald-logging
     restart: unless-stopped
     deploy:
       resources:
@@ -100,6 +121,7 @@ services:
     # No exposed ports — reachable via nginx-proxy only
 
   tamma-dashboard-user:
+    logging: *journald-logging
     restart: unless-stopped
     deploy:
       resources:
@@ -109,6 +131,7 @@ services:
     # No exposed ports — reachable via nginx-proxy only
 
   elsa-studio:
+    logging: *journald-logging
     restart: unless-stopped
     deploy:
       resources:
@@ -118,6 +141,7 @@ services:
     # No exposed ports — reachable via nginx-proxy only
 
   opensearch:
+    logging: *journald-logging
     restart: unless-stopped
     environment:
       # Override heap to fit 16GB VPS (2G heap + ~1G overhead = ~3G total)
@@ -130,6 +154,7 @@ services:
     # In production, do not expose port 9200 — internal only
 
   opensearch-dashboards:
+    logging: *journald-logging
     restart: unless-stopped
     environment:
       NODE_OPTIONS: "--max-old-space-size=1024"
@@ -141,6 +166,7 @@ services:
     # In production, do not expose port 5601 — accessed via nginx
 
   opensearch-setup:
+    logging: *journald-logging
     deploy:
       resources:
         limits:
@@ -148,6 +174,7 @@ services:
           memory: 128M
 
   oauth2-proxy:
+    logging: *journald-logging
     restart: unless-stopped
     deploy:
       resources:
@@ -156,6 +183,7 @@ services:
           memory: 128M
 
   nginx-proxy:
+    logging: *journald-logging
     restart: unless-stopped
     deploy:
       resources:
@@ -165,3 +193,8 @@ services:
     ports:
       - "80:80"
       - "443:443"
+
+  intelligence-server:
+    logging: *journald-logging
+    environment:
+      INTELLIGENCE_SERVICE_TOKEN: ${INTELLIGENCE_SERVICE_TOKEN:?INTELLIGENCE_SERVICE_TOKEN is required (render-prod-env.sh derives it)}

@@ -1,33 +1,24 @@
 ---
-variables: role, workItemJson, findings, audience
-enableTools: false
-maxTokens: 2048
-version: 1
+variables: planJson, conventions
+enableTools: true
+maxTokens: 4096
+version: 3
 ---
-You are a {{role}} drafting a changelog entry for the work item below.
+Prepare a release in this repository, on the release branch: set the version and add the changelog entry.
 
-## Work Item
-{{workItemJson}}
+[plan]
+{{planJson}}
+[/plan]
 
-## Findings
-{{findings}}
+[conventions]
+{{conventions}}
+[/conventions]
 
-## Target Audience
-{{audience}}
+`[plan]` gives the new version (`version`), the release notes (`releaseNotes`) and, when the repository has them, its release settings (`releaseConfig`).
 
-Write a concise changelog entry suitable for posting as an issue comment, pitched at the target audience — phrase Key Findings as changelog lines (Added/Changed/Fixed/Removed), one user-visible change per line.
+1. Set the project's version to the new version wherever the project keeps it, such as a package manifest, a project file or a version constant. When `releaseConfig.versionFiles` lists files, change those. Use the project's own release tooling when it has some.
+2. Add an entry for the new version at the top of the project's changelog (`releaseConfig.changelog` when set), in the format the changelog already uses. If the project has no changelog, create `CHANGELOG.md` with an entry in the "Keep a Changelog" style, built from the release notes.
 
-Format:
-## Summary
-Brief 1-2 sentence overview.
+Change nothing else. Do not create the tag or the release; they are created after the release pull request merges. If `[plan]` has no `version`, change nothing and say so.
 
-### Key Findings
-- Bullet points of important findings
-
-### Action Items
-- [ ] Actionable tasks (if any)
-
-### Details
-Only include if there are important technical details the audience needs.
-
-Keep the summary under 500 words. Prefer clarity over completeness.
+End with a short plain-text report of the files you changed.

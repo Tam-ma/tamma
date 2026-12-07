@@ -95,7 +95,9 @@ public static class RolePhaseMap
                 AgentAction.MentorFeedback,
                 AgentAction.DecomposeIssue,
                 // Story 41-1a — 41-17's PR-triage queue cell.
-                AgentAction.TriagePr),
+                AgentAction.TriagePr,
+                // db flow — the data-loss review of a migration.
+                AgentAction.ReviewMigration),
 
             // developer — implementation
             [AgentRole.Developer] = FreezeSet(
@@ -114,7 +116,16 @@ public static class RolePhaseMap
                 AgentAction.ReviewFeasibility,
                 AgentAction.TriageDefect,
                 // Story 39-15 (D5) — the split Findings-producing triage-context cell.
-                AgentAction.TriageContextScan),
+                AgentAction.TriageContextScan,
+                // branch-sync — resolve merge conflicts with the base branch.
+                AgentAction.ResolveConflicts,
+                // user-data-access — approved, scoped access to real user data.
+                AgentAction.AccessUserData,
+                // db flow — database steps and migrations.
+                AgentAction.QueryData,
+                AgentAction.WriteMigration,
+                // add-logging — add the missing log, span or metric.
+                AgentAction.AddObservability),
 
             // tester — QA, test engineering
             [AgentRole.Tester] = FreezeSet(
@@ -125,11 +136,15 @@ public static class RolePhaseMap
                 AgentAction.WriteRegressionTest,
                 AgentAction.ExploratoryTest,
                 AgentAction.VerifyAcceptance,
+                // desktop-coding verify — run the change, check output, logs, traces and data.
+                AgentAction.VerifyChange,
                 AgentAction.CodeReviewCoverage,
                 AgentAction.TriageDefect,
                 AgentAction.ReviewTestability,
                 // Story 41-1a — 41-16's regression/flaky-test management cell.
-                AgentAction.ManageRegression),
+                AgentAction.ManageRegression,
+                // debug-without-data — fake data from a data shape.
+                AgentAction.GenerateTestData),
 
             // security — security review, threat modelling
             [AgentRole.Security] = FreezeSet(
@@ -159,7 +174,17 @@ public static class RolePhaseMap
                 AgentAction.ReviewOperability,
                 // Story 41-1a — 41-22's Diagnosis producer (diagnose-incident stays
                 // the triage-panel review lens).
-                AgentAction.IncidentRootcause),
+                AgentAction.IncidentRootcause,
+                // debug-by-environment — read logs, metrics and traces.
+                AgentAction.CollectTelemetry,
+                // server-access — a short shell session on a server.
+                AgentAction.AccessServer,
+                // prod-logging-setup — plan production observability.
+                AgentAction.PlanObservability,
+                // hosting — read-only secret-name and DNS/TLS/health checks.
+                AgentAction.CheckHosting,
+                // project-setup — read-only CI and .gitignore check.
+                AgentAction.CheckProjectSetup),
 
             // tech_writer — documentation
             [AgentRole.TechWriter] = FreezeSet(
@@ -170,7 +195,8 @@ public static class RolePhaseMap
                 AgentAction.WriteReleaseNotes,
                 AgentAction.WriteRunbook,
                 AgentAction.UpdateChangelog,
-                AgentAction.ReviewDocs),
+                AgentAction.ReviewDocs,
+                AgentAction.ReviewProse),
 
             // scrum_master — agile facilitation: sprint cadence, ceremonies,
             // impediment tracking (Story 41-1a). Carries context-scan like every
@@ -439,10 +465,10 @@ public static class RolePhaseMap
         AgentRole.Tester => AgentAction.ReviewTestability,
         AgentRole.Devops => AgentAction.ReviewOperability,
         AgentRole.ProductOwner => AgentAction.ReviewScope,
-        // Story 41-1a (D1): the (tech_writer, review-docs) cell shipped since
-        // 27-15 but the selector could not reach it — 41-24/41-25/41-26's review
-        // stage requires the arm.
-        AgentRole.TechWriter => AgentAction.ReviewDocs,
+        // Story 41-1a (D1) gave the tech writer a document-review arm. Prompt audit
+        // 2026-12: it is review-prose (replies with a Review document); review-docs
+        // is the PR docs review on the runner verdict wire and failed validation here.
+        AgentRole.TechWriter => AgentAction.ReviewProse,
         // Story 41-1a (D2): ux_designer joins the document-review panel for 41-28.
         AgentRole.UxDesigner => AgentAction.ReviewDesign,
         _ => throw new ArgumentOutOfRangeException(

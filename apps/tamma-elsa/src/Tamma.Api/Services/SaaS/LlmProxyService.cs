@@ -251,12 +251,13 @@ public sealed class LlmProxyService : ILlmProxyService
             return new ChatResponse(
                 Success: true,
                 Text: parsed.Text,
-                Model: parsed.Model ?? model,
+                Model: parsed.Model,
                 PromptTokens: parsed.PromptTokens,
                 CompletionTokens: parsed.CompletionTokens,
                 TotalTokens: parsed.TotalTokens,
                 CostUsd: cost,
-                ErrorReason: null);
+                ErrorReason: null,
+                ModelResolved: model);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

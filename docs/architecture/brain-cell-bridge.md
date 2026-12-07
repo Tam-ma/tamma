@@ -19,9 +19,14 @@ and the published schemas.
 | `TAMMA_BRAIN_CELL_ENABLED` | Default: on when a key is set, off otherwise. |
 | `TAMMA_BRAIN_CELL_MAX_SKEW_SECONDS` | Signature freshness window. Default 30. |
 | `TAMMA_BRAIN_PACK_VERSION` | Pack version stamped on new runs. Default `tamma-elsa@1.0.0`. |
+| `TAMMA_BRAIN_CELL_RUN_RETENTION_HOURS` | Desktop pool only. Delete a run's data once it has been idle this many hours. Default 46 (with the 30-minute sweep, data is gone within 47 hours, even if the run is busy at one sweep). Integer 1–8760. A value that makes the bound exceed 48 hours logs a warning at startup. |
+| `TAMMA_BRAIN_CELL_RUN_MAX_AGE_HOURS` | Desktop pool only. Delete a run this many hours after it started, even if it is still being updated. Default 166 (with the sweep, data is gone within 167 hours, under 7 days). Integer 1–8760. A value that makes the bound exceed 168 hours logs a warning at startup. |
+| `TAMMA_BRAIN_CELL_RETENTION_SWEEP_MINUTES` | Desktop pool only. Minutes between retention sweeps. Default 30. Integer 1–1440. |
 
 The same values can be set under the `BrainCell` config section (`Pool`, `CellId`, `Key`,
-`Enabled`, `MaxSkewSeconds`, `PackVersion`); env vars win. Without a key the routes are not
+`Enabled`, `MaxSkewSeconds`, `PackVersion`, `RunRetentionHours`, `RunMaxAgeHours`,
+`RetentionSweepMinutes`);
+env vars win. Without a key the routes are not
 mapped (404) and the server boots as before. Enabled with a bad pool, id or key fails at
 startup.
 
@@ -51,6 +56,11 @@ Replays inside the 30 s window are harmless: `start` is idempotent per (pool, te
 |---|---|
 | `POST /internal/brain/v1/workflows/start` | Starts a workflow instance and runs it to its first step. Answers `execute`. |
 | `POST /internal/brain/v1/workflows/next-step` | Resumes the instance's bookmark with the client's receipt (and verified child results at fan-in). |
+| `POST /internal/brain/v1/workflows/respond` | Answers an `await_human` wait (v2). |
+| `POST /internal/brain/v1/workflows/events` | The run's event ledger. Owning seat only. |
+| `POST /internal/brain/v1/workflows/active` | The caller's unfinished root runs and what each waits for. Used to resume after a client restart. |
+| `POST /internal/brain/v1/workflows/cancel` | The owning seat ends a run, root or fan-out child, and the children it started. |
+| `POST /internal/brain/v1/seats/erase` | Account deletion: deletes every run of the caller's tenant + seat in this pool, any status, with its children. |
 | `POST /internal/brain/v1/workflows/evaluate` | Deterministic ambiguity / plan critique / gate scoring. |
 | `POST /internal/brain/v1/orc/decide` | Deterministic role, tier and provider choice (cross-provider review). |
 | `GET /internal/brain/v1/health` | Pool, cell id, pack version. Unsigned. |
@@ -65,11 +75,345 @@ is also `404`), `409` stale bookmark / wrong stage / fan-in mismatch / duplicate
 |---|---|---|
 | `desktop-issue-cycle` | `DesktopIssueCycleWorkflow` | `plan → implement → verify ⇄ repair → review → complete` |
 | `desktop-subtask` | `DesktopSubtaskWorkflow` | Child only. `implement → verify ⇄ repair → complete` |
+| `desktop-triage` | `DesktopTriageWorkflow` | Labels or splits an issue. Never starts work. |
+| `desktop-requirements` | `DesktopRequirementsWorkflow` | Desktop pool only. `assess → ask ⇄ incorporate → write → approve → complete`. Needs v2 and a `run_context`. |
+| `desktop-coding` | `DesktopCodingWorkflow` | One task, one tested change: `design → red → green (→ red_review) → refactor → verify → self_review → complete`. A child of `desktop-issue-cycle` for each code task (any pool). As a root: Desktop pool only, needs v2 and a `run_context`. |
+| `desktop-debug` | `DesktopDebugWorkflow` | Desktop pool only. `intake → gather ⇄ instrument → reproduce → hypothesize ⇄ experiment → root_cause → root_cause_review → fix → verify → review → complete`. Needs v2 and a `run_context`. See [the `debug` receipt](#the-debug-receipt-desktop-debug). |
 
+A code task's implement stage (kind label `tamma:feature`, `tamma:*-bug`, or none) runs
+`desktop-coding` children: one, or one per part when fanned out. A non-code task (`docs`,
+`chore`, `design`, `investigation`, `question`, `test`) keeps the single implement step.
 Label an issue `fanout`, `epic` or `fanout:N` (2–8) to fan the implement stage out to N
-`desktop-subtask` children. Each stage retries while its budget lasts, then escalates.
+children (`desktop-coding` for code, `desktop-subtask` otherwise). Each stage retries while its budget lasts, then escalates.
 `Blocked` escalates at once; more than 40 steps halts. The rules live in
 `DesktopCyclePolicy`.
+
+## Run context, resume after restart, and cancel
+
+### `run_context` on `start`
+
+`POST /workflows/start` takes an optional `run_context`. It is **required** for
+`desktop-requirements`, `desktop-debug` and a root `desktop-coding`, and optional for every other root. The cell stores it on the instance,
+copies it to fan-out children, and returns it on every directive (`run_context` next to
+`decision`) and on `/workflows/events`.
+
+```json
+{
+  "run_id": "run-01",
+  "caller": { "tenant_id": "t1", "seat_id": "s1", "seat_tier": "pro", "pool": "desktop" },
+  "workflow_id": "desktop-requirements",
+  "issue": { "title": "Add CSV export" },
+  "protocol_version": "v2",
+  "run_context": {
+    "device_id": "dev_7f3a",
+    "thread_id": "thr_91c2",
+    "project_id": "prj_01HX",
+    "request_id": "msg_42",
+    "origin": "chat"
+  }
+}
+```
+
+| Field | Required | Rule |
+|---|---|---|
+| `device_id` | yes | The device's public id from `device.json` (never its key). `^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$` |
+| `thread_id` | yes | Same rule as `device_id`. |
+| `project_id` | no | Opaque. Same rule, and no `/`, `\`, `:`, `..`, leading `.` or `~`: anything path-like is refused. |
+| `request_id` | no | The chat message or issue. `^[A-Za-z0-9][A-Za-z0-9._:#/@+-]{0,255}$` |
+| `origin` | yes | `chat`, `issue` or `connector`. |
+
+A `start` that reuses another seat's `run_id` is `409 run_id_conflict`. A bad value is `400 invalid_run_context` (an unknown `origin` is `400 invalid_body`). Ownership
+stays tenant + seat; the context is for lookup and display only. The ledger records
+`run.context_bound` right after `run.started`, carrying only `origin`.
+
+### `POST /workflows/active`
+
+```json
+{
+  "caller": { "tenant_id": "t1", "seat_id": "s1", "seat_tier": "pro", "pool": "desktop" },
+  "device_id": "dev_7f3a",
+  "thread_id": "thr_91c2",
+  "project_id": "prj_01HX"
+}
+```
+
+The three filters are optional and only narrow the list. Response (newest first, at most 50):
+
+```json
+{
+  "protocol_version": "v1",
+  "runs": [
+    {
+      "run_id": "run-01",
+      "elsa_instance_id": "…",
+      "workflow_id": "desktop-requirements",
+      "workflow_version": "desktop-requirements@1",
+      "stage_id": "ask",
+      "stage_label": "Waiting for your answers",
+      "waiting_for": "human",
+      "decision": {
+        "kind": "await_human",
+        "body": {
+          "wait_id": "wait-ask-1", "stage_id": "ask", "kind": "question",
+          "reason_code": "clarifying_questions",
+          "question": "Tamma has a question about this request.",
+          "options": [
+            { "id": "answer", "label": "Answer the questions" },
+            { "id": "proceed", "label": "Skip: go ahead and state the assumptions" },
+            { "id": "escalate", "label": "Hand it to a person" }
+          ],
+          "expires_at_ms": 1767225600000,
+          "questions": [
+            { "id": "r1q1", "text": "Which users can export?", "options": ["Admins", "Everyone"] }
+          ]
+        }
+      },
+      "round": 1,
+      "bookmark_token": "…",
+      "run_context": { "device_id": "dev_7f3a", "thread_id": "thr_91c2", "project_id": "prj_01HX", "request_id": "msg_42", "origin": "chat" },
+      "started_at_ms": 1767139200000,
+      "updated_at_ms": 1767139260000
+    }
+  ]
+}
+```
+
+- `waiting_for` is `human` (`decision` is `await_human`), `step` (`decision` is `execute`, the
+  step to run) or `children` (no `decision`; `child_instance_ids` plus `children`, one entry
+  per unfinished child in the same shape, each with its own step and `bookmark_token`).
+- `round` is the number of question rounds (`desktop-requirements`) or hypothesis rounds
+  (`desktop-debug`); 0 for other workflows.
+- Only unfinished root runs of the caller's tenant **and** seat in this pool are listed. Anyone
+  else gets `{"runs": []}`, never an error. Nothing is resumed: the client answers with the
+  normal `respond` / `next-step` calls, using the `bookmark_token` from this list.
+
+### `POST /workflows/cancel`
+
+```json
+{ "run_id": "run-01", "caller": { "…": "…" }, "elsa_instance_id": "…" }
+```
+
+Answers the run's terminal directive:
+
+```json
+{
+  "elsa_instance_id": "…", "bookmark_token": "done:…",
+  "workflow_version": "desktop-requirements@1", "pack_version": "…",
+  "decision": { "kind": "halt", "body": { "code": "cancelled", "message": "Cancelled by the user." } },
+  "run_context": { "…": "…" }
+}
+```
+
+The owning seat can cancel a root or a fan-out child (for example a `desktop-coding` child of
+`desktop-issue-cycle`). The cell cancels the Elsa instance and every child it started, removes
+their bookmarks and timers, and records `run.cancelled` then `run.finished`
+(`outcome: "cancelled"`). On `run.cancelled`, `reason_code` is `cancelled` when the seat asked
+and `parent_cancelled` on a child its parent's cancel ended.
+
+- **Ownership:** the same as every other call: tenant, pool and seat. Anyone else gets
+  `404 unknown_instance` (runs started before seats were recorded included).
+- **Idempotent:** a second cancel answers the same halt, and finishes a cancel that stopped half
+  way. A run that already finished another way answers its own terminal directive (`complete`,
+  `escalate`, `halt`, `not_delivered`) with its `done:` token. There is no `409` for a finished run.
+  An instance Elsa faulted has no terminal directive and stays `500 instance_faulted`, as on every
+  other call.
+- **Seat:** a run with no recorded seat (started before seats were recorded) cannot be cancelled
+  through this route; it ends by expiry or retention.
+- **Interrupted cancel:** if a cancel stops after Elsa cancelled an instance but before the
+  bridge wrote its terminal, the next cancel (of it or of its parent) finishes it, and fan-in
+  counts it as `halted`. A storage error while cancelling a child fails the parent's cancel
+  before the parent is marked, so a retry walks the children again.
+- **Fan-in:** a cancelled child ends with outcome `halted`. Its parent stays at fan-in; the client
+  reports the child as `halted`, and the parent escalates `child_not_completed`. Claiming
+  another outcome for it is `409 child_outcome_mismatch`.
+- **Locks:** a child cancel takes only the child's lock. A parent cancel takes the parent's, then
+  each child's, so the order is always parent → child.
+
+### `complete` with a body
+
+`desktop-requirements` and `desktop-debug` finish with a body on `complete`. `desktop-triage`
+sends one only to name `desktop-debug`. Every other workflow still sends the unit form
+`{"kind":"complete"}`. Requirements:
+
+```json
+{
+  "kind": "complete",
+  "body": {
+    "stage_id": "complete",
+    "document": { "kind": "summary", "sha256": "…", "byte_len": 1830, "summary": "" },
+    "assumed": false,
+    "next_workflow_id": "desktop-issue-cycle"
+  }
+}
+```
+
+`next_workflow_id` is `desktop-debug` when the last `assess` receipt reported
+`requirements.cause_unknown: true` (a bug report whose cause is not known), otherwise
+`desktop-issue-cycle`. `desktop-triage` reports `triage.cause_unknown` on `decision.draft`; when it is
+true and the kind is a bug kind, its v2 `complete` is `{"kind":"complete","body":{"stage_id":"done","assumed":false,"next_workflow_id":"desktop-debug"}}`.
+
+The document stays on the computer; the cell keeps its hash. The client starts
+`next_workflow_id` itself with the same `run_context`.
+
+`desktop-debug`:
+
+```json
+{
+  "kind": "complete",
+  "body": {
+    "stage_id": "complete",
+    "document": { "kind": "summary", "sha256": "…", "byte_len": 2210, "summary": "" },
+    "assumed": false,
+    "fix": { "kind": "patch", "sha256": "…", "byte_len": 940, "summary": "" },
+    "regression_test": { "kind": "test_report", "sha256": "…", "byte_len": 610, "summary": "" }
+  }
+}
+```
+
+`document` is the reviewed root-cause document. `regression_test` is the reproduction's test
+report; it is absent when the user chose to go on without a reproduction.
+
+### The `debug` receipt (`desktop-debug`)
+
+Every `desktop-debug` step receipt may carry a `debug` object. The cell keeps only these closed
+values, ids, counts and the document hashes; `notes` and document summaries are dropped. An
+unknown value is `400 invalid_receipt`.
+
+```json
+{
+  "status": "succeeded",
+  "documents": [ { "kind": "other", "sha256": "…", "byte_len": 1200 } ],
+  "tests_passed": true,
+  "review_approved": true,
+  "debug": {
+    "verdict": "ready",
+    "environment": "target_runtime",
+    "questions": [ { "text": "…", "options": ["…"] } ],
+    "evidence": "enough",
+    "checks": [ { "check": "logs", "status": "done", "commands": 2 } ],
+    "instrumentation_added": true,
+    "reproduced": true,
+    "hypotheses": [ { "id": "h1", "rank": 1 } ],
+    "results": [ { "id": "h1", "result": "confirmed", "predicted": true, "variables": 1 } ],
+    "sections": ["cause", "evidence", "ruled_out", "blast_radius", "instrumentation", "observability_followups"],
+    "instrumentation": "removed",
+    "repro_passed": true,
+    "masking": [],
+    "matches_root_cause": true
+  }
+}
+```
+
+| Field | Stage | Values |
+|---|---|---|
+| `verdict`, `environment`, `questions` | `intake` | `ready` \| `clarify`; `local` \| `target_runtime` \| `staging` \| `prod`; 1–5 questions (same limits as requirements) |
+| `evidence` | `gather` | `enough` \| `thin` (thin → `instrument`) |
+| `checks` | `gather`, `instrument`, `reproduce`, `fix`, `verify` | `check`: `logs`, `data`, `config`, `changes`, `traces`, `instrumentation`, `request_ids`, `repro`, `error_handling`, `logging`, `tracing`, `regression_test`, `failure_path_tests`; `status`: `done` \| `failed` \| `unavailable` \| `not_applicable`; `commands` ≥ 1 when it ran |
+| `instrumentation_added` | `instrument`, `experiment` | bool |
+| `reproduced` | `reproduce` | bool |
+| `hypotheses` | `hypothesize` | up to 5, unique opaque `id` (`^h[0-9]{1,2}$`) and `rank` (1–5) |
+| `results` | `experiment` | `confirmed` \| `ruled_out` \| `inconclusive`; `predicted` must be true and `variables` 1 |
+| `sections` | `root_cause` | all six codes above |
+| `instrumentation` | `fix` | `removed` \| `kept` (required when the hunt added instrumentation) |
+| `repro_passed`, `masking`, `matches_root_cause` | `fix`, `verify` | `masking`: `catch_all`, `disabled_feature`, `skipped_test`, `weakened_test`, `symptom_suppressed` |
+
+The investigation, fix and verify stages must also carry at least one non-empty document (the
+commands and their summarized output); `reproduce` needs a `test_report`, `fix` a `patch` plus a
+separate evidence document. `tests_passed`, `lint_passed` and `review_approved` are kept. A
+`succeeded` receipt with one of them `false` is the step's answer (a rejected root cause or fix),
+not a failed step. Which checks each stage must report, and which must have run, is in
+`DesktopDebugPolicy.RequiredChecks`. A receipt missing any of it is sent back as a revision with
+the missing codes in the next brief; after 3 tries the run escalates with `evidence_missing`.
+Answers to `desktop-debug` waits stay on the computer, like requirements and triage.
+
+`desktop-coding` also finishes with a body: `body.coding` carries `tests_written`,
+`red_tests_failed`, `red_rewrites`, `red_tests_changed`, `debug_rounds`, every checklist item's
+final `{stage_id, id, status}`, and the reported documents (hashes only). The evidence text stays
+on the computer.
+
+### `desktop-coding` receipts
+
+Every `desktop-coding` receipt carries `coding.checks`, one entry per checklist item of the
+stage: `{"id", "status": "done" | "n/a" | "failed", "evidence"}`. Evidence is the commands that ran
+and a short summary of their output (8–1000 chars). A succeeded receipt that lacks evidence for any
+item is sent back (it spends the stage's retry budget). The cell refuses a receipt with `400
+invalid_receipt` when it has more than 16 checks, an id outside `[a-z][a-z_]{0,31}`, an unknown
+status, evidence over 1000 chars, an unknown `fail_reason`, or a malformed sha256.
+
+| Field | Stage | Meaning |
+|---|---|---|
+| `coding.tests_written` | `red` | New or changed test cases for the task |
+| `coding.tests_failed` | `red` | How many of them failed, from the run output (never the count written) |
+| `coding.fail_reason` | `red` | `assertion` or `missing_code` (accepted); `test_error` or `environment` (sent back) |
+| `coding.red_tests_sha256` | `red`, `green`, `refactor` | sha256 over the red test files, sorted by path, path then content |
+| `coding.red_change_reason` | `green` | Why the red tests had to change (≤ 500 chars). Without it, a changed hash is rejected; with it, a reviewer decides |
+
+`red` also needs a non-empty `test_report` document (the run output). Desktop should take the
+counts and the hash from the test process and the files on disk, not from the model's text. At
+`red` the cell drops the top-level `tests_passed`. A revision child (label `tamma:revision`) may
+report `tests_written: 0` when the findings change no behaviour. A `null` document entry is
+refused (`400`). The `action_outcome` of a commit is kept: `needs_approval` or `denied` escalates
+the run (`action_needs_approval`, `action_denied`). When green fails 3 times, a v2 root pauses with `await_human` reason
+`needs_debug` (`retry` with the root cause as `answer`, or `abort`; an empty answer is asked again); a child or v1 run escalates
+with `needs_debug`. `desktop-debug` runs only as a root today, so Desktop can start it for the
+failing task and answer `retry` with the root cause it documents. Once `desktop-debug` runs as a
+child (registered in `ChildWorkflows`), a coding root starts it directly instead.
+
+## Seat erase (account deletion)
+
+`POST /internal/brain/v1/seats/erase` (body `{"caller": {...}}`, signed like every other route)
+deletes every workflow instance whose tenant, seat and pool properties match the caller, of any
+definition and status, grouped into runs (a root and its fan-out children; a child whose root is
+already gone is deleted too). It works in every pool and pages through instances in batches of 100. Each run is deleted under the same
+per-instance locks and through the same `BulkDeleteAsync` as retention, so bookmarks, activity
+records and execution logs go too. The reply is `{"erased": true, "deleted": <instances>}`. If a
+run's lock stays busy for 2 seconds, the other runs are still deleted and the reply is
+`503 {"error": "seat_busy"}`; the gateway retries. A repeat call is safe and returns
+`deleted: 0`.
+
+## Data retention (Desktop pool)
+
+The privacy policy promises that Tamma AI run data is deleted automatically within 48 hours of
+the run's last activity. In a Desktop-pool cell, `DesktopCellRetentionService` enforces that:
+
+- A run is a root `desktop-issue-cycle` instance plus the `desktop-subtask` children whose
+  parent it is. Runs are keyed by the root's instance id, not by run id: run ids are scoped per
+  tenant, so two tenants can use the same one.
+- Every `RetentionSweepMinutes` (default 30) it deletes runs whose instances were all last
+  updated more than `RunRetentionHours` (default 46) ago. The worst case is the window plus two
+  sweeps (one to notice, one more if the run is busy then): 47 hours with the defaults. A run is deleted only when every instance in it is past
+  the window, so a parent waiting at fan-in is kept while a child is still moving. Running and
+  suspended runs are included. (The longest human wait is 24 hours, so a live wait is never cut
+  short.)
+- Hard cap: a run started more than `RunMaxAgeHours` (default 166) ago is deleted even if it
+  was just updated. Elsa's interrupted-workflow restarts and heartbeats can keep a stuck
+  instance looking fresh forever.
+- A run is deleted all or nothing. The sweep takes the bridge's per-instance lock on the root
+  (children are only spawned under it), then on each child, re-reads the run, checks it is
+  still expired, and deletes exactly the ids it read. If a lock stays busy for 30 seconds the
+  run waits for the next sweep. If a deletion fails part-way, the rest of the run is still
+  expired and the next sweep finishes it.
+- Deletion uses Elsa's `IWorkflowInstanceManager.BulkDeleteAsync`. Elsa then deletes each
+  instance's bookmarks, activity execution records and workflow execution log records. The
+  issue text, tenant and seat ids, step mailbox and event ledger are instance properties, so
+  they go with the instance.
+- Work is bounded: each sweep reads a fixed snapshot of up to 5000 candidates (oldest first,
+  ties broken by id) and works through it in batches of 100. Logs carry counts only. Meter
+  `Tamma.BrainCell.Retention` counts deleted instances, sweeps, failed sweeps and runs left
+  because they were busy.
+
+What the sweep does not cover:
+
+- **Elsa alteration jobs.** A Studio or API alteration stores an `AlterationJob` row per
+  instance it touched (the instance id plus a log of what was changed). Those rows are not
+  deleted with the run. `Program.cs` does not enable Elsa's Alterations module today; if it is
+  ever enabled for Desktop cells, the sweep must delete those rows too.
+- **Postgres storage.** Deleted rows stay in the table files as dead tuples, and in the WAL
+  and any backups, until vacuum and WAL/backup rotation clear them.
+- **Logs.** The bridge logs run ids and instance ids only at Debug level (start, replay, resume,
+  expiry). Keep Debug off in production, or apply the same 48-hour limit to log retention.
+
+SaaS-pool cells and servers without the bridge do not register the service.
 
 ## How a step waits
 

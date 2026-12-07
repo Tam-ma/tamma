@@ -69,4 +69,52 @@ public static class LlmProviderChainHelper
             .ToList();
         return cleaned.Count > 0 ? cleaned : null;
     }
+
+    /// <summary>
+    /// Reviews on another provider than the author (port of Desktop #503: "a review never goes back
+    /// to the provider that produced the work"). Moves <paramref name="avoid"/> to the end of the
+    /// chain, so every other enabled provider is tried first and the author's provider is only a
+    /// fallback. The chain is unchanged when <paramref name="avoid"/> is blank or not in it.
+    /// </summary>
+    public static List<string> PreferOtherThan(IReadOnlyList<string> chain, string? avoid)
+        => PreferOtherThan(chain, null, avoid, null);
+
+    /// <summary>
+    /// A reviewer's chain: the role's chain, then the tenant's other usable providers (allowed ones not
+    /// already in it), with the author's provider moved last. <paramref name="usable"/> only adds:
+    /// a provider is never dropped for missing from it (a configured platform key is not listed there).
+    /// </summary>
+    public static List<string> PreferOtherThan(
+        IReadOnlyList<string> chain, IReadOnlyList<string>? usable, string? avoid, ProviderAllowlist? allowlist)
+    {
+        if (string.IsNullOrWhiteSpace(avoid)) return chain.ToList();
+        var merged = chain.ToList();
+        if (usable is not null)
+        {
+            var extra = (allowlist?.FilterAllowed(usable) ?? usable.ToList())
+                .Where(p => !merged.Contains(p, StringComparer.OrdinalIgnoreCase))
+                .Distinct(StringComparer.OrdinalIgnoreCase);
+            merged.AddRange(extra);
+        }
+        return MoveLast(merged, avoid);
+    }
+
+    /// <summary>A stored list of provider names (in memory or read back as JSON), or null.</summary>
+    public static IReadOnlyList<string>? AsNames(object? value) => value switch
+    {
+        null => null,
+        string => null,
+        IEnumerable<string> names => names.ToList(),
+        System.Text.Json.JsonElement { ValueKind: System.Text.Json.JsonValueKind.Array } e =>
+            e.EnumerateArray().Where(x => x.ValueKind == System.Text.Json.JsonValueKind.String).Select(x => x.GetString()!).ToList(),
+        System.Collections.IEnumerable items => items.Cast<object?>().Select(x => x?.ToString()).Where(x => !string.IsNullOrEmpty(x)).Select(x => x!).ToList(),
+        _ => null,
+    };
+
+    private static List<string> MoveLast(IReadOnlyList<string> chain, string? avoid)
+    {
+        if (string.IsNullOrWhiteSpace(avoid)) return chain.ToList();
+        var others = chain.Where(p => !string.Equals(p, avoid, StringComparison.OrdinalIgnoreCase)).ToList();
+        return others.Concat(chain.Where(p => string.Equals(p, avoid, StringComparison.OrdinalIgnoreCase))).ToList();
+    }
 }

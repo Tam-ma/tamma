@@ -248,6 +248,12 @@ public class MediationClientEffectSweepTests
                 "engine-mediated git write"),
             [ExternalEffect.GitPullRequestSetDraft] = new(SiteKind.MediationClient, "SetPullRequestDraftAsync",
                 "engine-mediated git write"),
+            [ExternalEffect.GitPullRequestSyncBranch] = new(SiteKind.MediationClient, "SyncPullRequestBranchAsync",
+                "engine-mediated git write (branch-sync)"),
+            [ExternalEffect.GitPullRequestReviewReply] = new(SiteKind.MediationClient, "ReplyToReviewThreadAsync",
+                "engine-mediated git write (pr-review-feedback thread reply)"),
+            [ExternalEffect.GitProjectSetupBootstrap] = new(SiteKind.MediationClient, "BootstrapProjectSetupAsync",
+                "engine-mediated git write (project-setup bootstrap pull request)"),
 
             // ── Story 31-13 — the formerly-ungoverned issue callbacks. RouteOnly:
             // called by IssueCallbackClient / HttpTriageApplyClient, NOT the engine's
@@ -337,6 +343,33 @@ public class MediationClientEffectSweepTests
             [ExternalEffect.PricingBackfillRun] = new(SiteKind.RouteOnly, null,
                 "POST /api/admin/pricing/backfill — platform-owner pricing backfill re-run trigger (machinery member), no TammaApiClient method"),
 
+            // release: start the release workflow on command (machinery member).
+            // project-setup: a tenant owner/admin starts setup and answers its conventions wait (machinery).
+            [ExternalEffect.ProjectSetupStart] = new(SiteKind.RouteOnly, null,
+                "POST /api/project-setup/start — a tenant owner/admin starts the project-setup workflow (machinery member), no TammaApiClient method"),
+            [ExternalEffect.ProjectSetupConventions] = new(SiteKind.RouteOnly, null,
+                "POST /api/project-setup/conventions — a tenant owner/admin answers the conventions wait (machinery member), no TammaApiClient method"),
+            [ExternalEffect.ReleaseRunStart] = new(SiteKind.RouteOnly, null,
+                "POST /api/releases/start — a tenant member starts the release workflow (machinery member), no TammaApiClient method"),
+
+            // access flows: the session gates run in-process; the decision route is machinery.
+            [ExternalEffect.ShellOpen] = new(SiteKind.InProcess, null,
+                "ServerAccessWorkflow's session gate; the session itself runs in the customer's runner"),
+            [ExternalEffect.UserDataAccess] = new(SiteKind.InProcess, null,
+                "UserDataAccessWorkflow's access gate; the session itself runs in the customer's runner"),
+            [ExternalEffect.AccessRequestDecide] = new(SiteKind.RouteOnly, null,
+                "POST /api/access/requests/{requestId}/decision — a tenant owner or admin answers an access request (machinery member), no TammaApiClient method"),
+            // db flow: a person answers a database step's approval wait (machinery member).
+            [ExternalEffect.DbApprovalResume] = new(SiteKind.RouteOnly, null,
+                "POST /api/adl/db-approval/resume — a tenant owner/admin approves or rejects a database step (machinery member), no TammaApiClient method"),
+            // agent-run re-run: a person re-runs a run held after model_unavailable (machinery member).
+            [ExternalEffect.AgentRunRerun] = new(SiteKind.RouteOnly, null,
+                "POST /api/adl/agent-run/rerun — a tenant owner/admin re-runs a held agent run (machinery member), no TammaApiClient method"),
+
+            [ExternalEffect.RunnerChannelOpen] = new(SiteKind.RouteOnly, null,
+                "POST /api/runner/channel/session — the runner in a tenant's Actions job opens its live channel (machinery member), no TammaApiClient method"),
+            [ExternalEffect.AccountSelfErase] = new(SiteKind.RouteOnly, null,
+                "DELETE /api/auth/me — a signed-in person erases their own account (machinery member), no TammaApiClient method"),
             [ExternalEffect.BillingWebhookReceive] = new(SiteKind.RouteOnly, null,
                 "POST /api/v1/billing/stripe/webhook — Process a Stripe-signed billing event."),
             [ExternalEffect.BillingWebhookReplay] = new(SiteKind.RouteOnly, null,
@@ -349,32 +382,71 @@ public class MediationClientEffectSweepTests
                 "POST /api/v1/orgs/{tenantId:guid}/billing/subscription/cancel — Cancel the subscription for the member tenant."),
             [ExternalEffect.BillingSubscriptionChangeSeats] = new(SiteKind.RouteOnly, null,
                 "POST /api/v1/orgs/{tenantId:guid}/billing/subscription/seats — Update the subscription seat count for the member tenant."),
+            [ExternalEffect.GovernanceApprovalMemoryRemove] = new(SiteKind.RouteOnly, null,
+                "DELETE /api/actions/approval-memory/{id:guid} — stop a remembered tool-approval answer from answering."),
+            [ExternalEffect.WorkflowTenantStart] = new(SiteKind.RouteOnly, null,
+                "POST /api/workflows/definitions/{definitionId}/start — Start an allowlisted workflow for the caller's tenant."),
 
             // ── In-process: no HTTP hop, so no route sweep can ever see them ──
+            // The runner agent's other Claude Code tools: asked over the run's channel and
+            // decided in-process by RunnerToolApprovalHandler; the call runs in the runner.
+            [ExternalEffect.WebFetch] = new(SiteKind.InProcess, null, "RunnerToolApprovalHandler — the runner agent's WebFetch"),
+            [ExternalEffect.WebSearch] = new(SiteKind.InProcess, null, "RunnerToolApprovalHandler — the runner agent's WebSearch"),
+            [ExternalEffect.AgentDelegate] = new(SiteKind.InProcess, null, "RunnerToolApprovalHandler — the runner agent's Agent/Task"),
+            [ExternalEffect.AgentAnalyze] = new(SiteKind.InProcess, null, "RunnerToolApprovalHandler — the runner agent's TodoWrite/Task list/ToolSearch"),
+            [ExternalEffect.AgentModeSwitch] = new(SiteKind.InProcess, null, "RunnerToolApprovalHandler — the runner agent's EnterPlanMode/ExitPlanMode"),
+            [ExternalEffect.ShellOpaque] = new(SiteKind.InProcess, null, "RunnerToolApprovalHandler — the runner agent's Skill/SlashCommand"),
+            // The runner agent's Bash, read by the pinned shell reader and graded as the reading's action.
+            [ExternalEffect.ShellRun] = new(SiteKind.InProcess, null, "ShellReadingGate — the runner agent's Bash, read by the shell reader"),
+            [ExternalEffect.ShellInvalid] = new(SiteKind.InProcess, null, "ShellReadingGate — a Bash command no shell accepts"),
+            [ExternalEffect.ShellOversize] = new(SiteKind.InProcess, null, "ShellReadingGate — a Bash command too large to read"),
+            [ExternalEffect.FsReadOutside] = new(SiteKind.InProcess, null, "ShellReadingGate — a Bash command that reads outside the run"),
+            // The runner agent's question: routed in-process by RunnerAgentQuestionHandler.
+            [ExternalEffect.AgentAskPerson] = new(SiteKind.InProcess, null, "RunnerAgentQuestionHandler — the runner agent's AskUserQuestion"),
+            // A file write graded by its path at the tool-loop gate (FilePathScreen).
+            [ExternalEffect.AgentPermissionsWrite] = new(SiteKind.InProcess, null, "CatalogDefaultToolLoopAutonomyGate — a file write to an agent's permissions or config"),
             [ExternalEffect.ProcessSpawn] = new(SiteKind.InProcess, null,
                 "ShellExecuteTool's ProcessStartInfo, inside the tool loop — invisible to any route sweep"),
             // Story 43-12 — the coarse deploy.promote-prod is retired; the shipped
-            // pipeline is QA -> UAT -> Prod ONLY, so only these three env keys have a
+            // pipeline is dev -> staging -> prod, so only these three env keys have a
             // performing site (the stage transition). Seam E gates deploy.prod.
-            [ExternalEffect.DeployQa] = new(SiteKind.InProcess, null,
-                "DeploymentPipelineWorkflow's QA stage transition; the deploy itself runs inside the LLM tool loop"),
-            [ExternalEffect.DeployUat] = new(SiteKind.InProcess, null,
-                "DeploymentPipelineWorkflow's UAT stage transition; the deploy itself runs inside the LLM tool loop"),
+            [ExternalEffect.DeployDev] = new(SiteKind.InProcess, null,
+                "DeploymentPipelineWorkflow's dev stage transition; the deploy itself runs inside the LLM tool loop"),
+            [ExternalEffect.DeployStaging] = new(SiteKind.InProcess, null,
+                "DeploymentPipelineWorkflow's staging stage transition; the deploy itself runs inside the LLM tool loop"),
             [ExternalEffect.DeployProd] = new(SiteKind.InProcess, null,
                 "DeploymentPipelineWorkflow's production stage transition (Seam E gates it); the deploy "
                 + "itself runs inside the LLM tool loop, so this gates the TRANSITION only"),
             [ExternalEffect.DeployRollback] = new(SiteKind.InProcess, null,
                 "DeploymentPipelineWorkflow's RollbackProduction branch; same tool-loop limitation as promote"),
+            // db flow — DbWorkflow's access gate (CheckActionGateActivity); the database step itself
+            // runs in the project's runner (agent task db-*).
+            [ExternalEffect.DbRead] = new(SiteKind.InProcess, null, "DbWorkflow's access gate before a read (runner task db-read)"),
+            [ExternalEffect.DbWriteDev] = new(SiteKind.InProcess, null, "DbWorkflow's access gate before a dev write (runner task db-write)"),
+            [ExternalEffect.DbWriteQa] = new(SiteKind.InProcess, null, "DbWorkflow's access gate before a qa write (runner task db-write)"),
+            [ExternalEffect.DbWriteStaging] = new(SiteKind.InProcess, null, "DbWorkflow's access gate before a staging write (runner task db-write)"),
+            [ExternalEffect.DbWriteProd] = new(SiteKind.InProcess, null, "DbWorkflow's access gate before a prod write (runner task db-write)"),
+            [ExternalEffect.DbMigrateDev] = new(SiteKind.InProcess, null, "DbWorkflow's access gate before a dev migration apply (runner task db-apply)"),
+            [ExternalEffect.DbMigrateQa] = new(SiteKind.InProcess, null, "DbWorkflow's access gate before a qa migration apply (runner task db-apply)"),
+            [ExternalEffect.DbMigrateStaging] = new(SiteKind.InProcess, null, "DbWorkflow's access gate before a staging migration apply (runner task db-apply)"),
+            [ExternalEffect.DbMigrateProd] = new(SiteKind.InProcess, null, "DbWorkflow's access gate before a prod migration apply (runner task db-apply)"),
+            // prod-logging-setup — Seam E gates the setup's deploy after a person merges the
+            // setup pull request; the deploy itself is deployment-pipeline's (deploy.prod).
+            [ExternalEffect.ObservabilitySetup] = new(SiteKind.InProcess, null,
+                "ProdLoggingSetupWorkflow's setup deploy gate (Seam E, CheckActionGateActivity) before deployment-pipeline"),
+            // hosting: the start gate runs in-process; a person approves every change later.
+            [ExternalEffect.HostingChange] = new(SiteKind.InProcess, null,
+                "HostingWorkflow's start gate; the plan and checks run in the customer's runner and the apply goes through DeploymentPipelineWorkflow"),
             // Story 43-12 — RESERVED keys: real catalog rows at their zone levels with
-            // no performer in the tree yet. deploy.dev / deploy.staging have no pipeline
-            // stage (QA -> UAT -> Prod only); git.checks.bypass has nothing that bypasses
+            // no performer in the tree yet. deploy.qa has no pipeline stage
+            // (dev -> staging -> prod); git.checks.bypass has nothing that bypasses
             // checks.
-            [ExternalEffect.DeployDev] = new(SiteKind.Reserved, null,
-                "RESERVED (Story 43-12): no dev stage exists in DeploymentPipelineWorkflow (QA -> UAT -> Prod only)"),
-            [ExternalEffect.DeployStaging] = new(SiteKind.Reserved, null,
-                "RESERVED (Story 43-12): no staging stage exists in DeploymentPipelineWorkflow (QA -> UAT -> Prod only)"),
+            [ExternalEffect.DeployQa] = new(SiteKind.Reserved, null,
+                "RESERVED: no qa stage exists in DeploymentPipelineWorkflow (dev -> staging -> prod)"),
             [ExternalEffect.GitChecksBypass] = new(SiteKind.Reserved, null,
                 "RESERVED (Story 43-12): nothing in the tree bypasses required checks yet"),
+            [ExternalEffect.SecurityScanOverride] = new(SiteKind.Reserved, null,
+                "RESERVED: nothing in the tree overrides a security scan block — the issue cycle stops there and a person takes over"),
             // Epic 31 P4 M3 (2026-08-08) — RESERVED → LIVE, as machinery: the first
             // caller of IGitPlatformClient.RegisterWebhookAsync is the server-initiated
             // WebhookRegistrationService (platform connect + single-user startup
@@ -668,14 +740,68 @@ public class MediationClientEffectSweepTests
             + "comment's governance would require clearing the comment gate to learn whether a "
             + "comment is needed at all, so a denial would deadlock the clarification at its "
             + "re-entry instead of routing to the honest hand-off."),
+
+        new("ScanBranchesForCleanupAsync", "2026-12-02", "branch-cleanup workflow",
+            "read-only: the branch-cleanup CHECK STEP (GET /api/v1/git/{owner}/{repo}/"
+            + "branch-cleanup-scan). It ASKS which Tamma branches exist and what their PRs, commit "
+            + "authors and newest commit are, so the fixed rules can decide which branches to keep "
+            + "BEFORE any delete runs, and it changes nothing outside Tamma; the action it decides "
+            + "about (effect:git.branch.delete) is separately catalogued and bound at "
+            + "DeleteBranchAsync. Mapping the read to an ExternalEffect would be circular in the "
+            + "GetClarificationAnswersAsync direction: gating the scan on the delete's governance "
+            + "would require clearing the delete gate to learn whether any delete is needed, so a "
+            + "denial would stop the run before it could keep anything."),
+
+        new("GetReviewThreadsAsync", "2026-12-02", "pr-review-feedback",
+            "read-only: pr-review-feedback's CHECK STEP (GET /api/v1/git/{owner}/{repo}/pull-requests/"
+            + "{n}/review-threads). It ASKS which review threads on Tamma's own pull request are still "
+            + "open, so the workflow can decide whether there is anything to fix or answer BEFORE any "
+            + "write runs, and it changes nothing outside Tamma; the actions it decides about "
+            + "(effect:git.pull-request.review-reply, the label and comment writes) are separately "
+            + "catalogued and bound. Mapping the read to an ExternalEffect would be circular in the "
+            + "GetClarificationAnswersAsync direction: gating the check on the reply's governance would "
+            + "require clearing the reply gate to learn whether a reply is needed, so a denial would "
+            + "deadlock the run at its first step instead of ending it cleanly."),
+
+        new("GetReleaseChangesAsync", "2026-12-02", "release",
+            "read-only: the release flow's CHECK STEP (GET /api/v1/git/{owner}/{repo}/release-changes). "
+            + "It ASKS for the last release, the commits since it and the open release blockers, so the "
+            + "workflow can decide whether there is anything to release BEFORE any write runs, and it "
+            + "changes nothing outside Tamma; the actions it decides about (effect:git.release.create, the "
+            + "branch and pull-request writes) are separately catalogued and bound. Mapping the read to an "
+            + "ExternalEffect would be circular in the GetClarificationAnswersAsync direction: gating the "
+            + "check on the release's governance would require clearing the release gate to learn whether "
+            + "a release is needed, so a denial would stop the run before it could say nothing is new."),
+
+        new("ScanProjectSetupAsync", "2026-12-03", "project-setup",
+            "read-only: project-setup's CHECK STEP (GET /api/v1/git/{owner}/{repo}/project-setup/scan). "
+            + "It ASKS for the default branch, the root file names, the existing .tamma/config.json "
+            + "choices and the runner state, so the workflow can suggest a template and a person can "
+            + "decide BEFORE any write runs, and it changes nothing outside Tamma; the action it decides "
+            + "about (effect:git.project-setup.bootstrap) is separately catalogued and bound. Mapping the "
+            + "read to an ExternalEffect would be circular in the GetClarificationAnswersAsync direction: "
+            + "gating the scan on the bootstrap's governance would require clearing the bootstrap gate to "
+            + "learn whether anything needs writing."),
+
+        new("GetUsableProvidersAsync", "2026-12-06", "Desktop #503 port (PR #664)",
+            "read-only: a document reviewer's CHECK STEP (GET /api/engine/llm/usable-providers). It ASKS "
+            + "which model providers the tenant can call (names only, from secret metadata, never a key) "
+            + "so the reviewer's llm-call can pick one that did not write the document, BEFORE that call "
+            + "runs, and it changes nothing outside Tamma; the call it informs is the reviewer's own "
+            + "llm-call, which is metered and governed on its own path. Mapping the read to an "
+            + "ExternalEffect would be circular in the GetGitPlatformCapabilitiesAsync direction: gating "
+            + "the list on the reviewer call's governance would require clearing that call's gate to learn "
+            + "which provider the gated call may go to, so a denial would stop the review before it could "
+            + "fall back to the role's own chain."),
     ];
 
     /// <summary>The exception set's own count pin — RE-SEEDED 2026-11-26 (Story 35-6)
     /// at 3 when GetTokenQuotaAsync was admitted, and 2026-12-01 (PR #591) at 4 when
-    /// GetClarificationAnswersAsync was admitted; a re-seed is a two-file edit (this
+    /// GetClarificationAnswersAsync was admitted, and 2026-12-02 (branch-cleanup) at 5 when
+    /// ScanBranchesForCleanupAsync was admitted; GetReviewThreadsAsync was then admitted at 6, GetReleaseChangesAsync (release) at 7, and ScanProjectSetupAsync (project-setup) at 8, and GetUsableProvidersAsync (PR #664) at 9; a re-seed is a two-file edit (this
     /// seed + the RatchetDisciplineTests registry) made deliberately visible in the
     /// diff, per the D17 admission rule.</summary>
-    internal static readonly int[] NonEffectExceptionPinHistory = [4];
+    internal static readonly int[] NonEffectExceptionPinHistory = [9];
 
     /// <summary>
     /// The value <see cref="NonEffectExceptionPinHistory"/> was SEEDED at, and the
@@ -684,7 +810,7 @@ public class MediationClientEffectSweepTests
     /// named seed rather than an invisible edit to the array's first element
     /// (review F3).
     /// </summary>
-    internal const int NonEffectExceptionPinSeed = 4;
+    internal const int NonEffectExceptionPinSeed = 9;
 
     /// <summary>See <see cref="NonEffectExceptionPinSeed"/>.</summary>
     internal const int NonEffectPinSeed = 19;
@@ -893,9 +1019,21 @@ public class MediationClientEffectSweepTests
         // Accounted for by a third D17 reviewed exception.
         // 46 → 47 (PR #591, 2026-12-01): + GetClarificationAnswersAsync, the clarification
         // re-entry check step's read. Accounted for by a fourth D17 reviewed exception.
-        discovered.Should().HaveCount(47,
-            "the mediation surface is pinned exactly: 24 effect-performing + 19 baselined "
-            + "non-effect + 4 reviewed-exception methods. A change here is a new (or removed) "
+        // 47 → 48 (branch-cleanup, 2026-12-02): + ScanBranchesForCleanupAsync, the
+        // branch-cleanup check step's read. Accounted for by a fifth D17 reviewed exception.
+        // 48 → 49 (branch-sync): + SyncPullRequestBranchAsync, a governed effect
+        // (effect:git.pull-request.sync-branch).
+        // 49 → 51 (pr-review-feedback, 2026-12-02): + ReplyToReviewThreadAsync (governed effect
+        // git.pull-request.review-reply) and GetReviewThreadsAsync (a sixth D17 reviewed exception).
+        // 51 → 52 (release, 2026-12-02): + GetReleaseChangesAsync, the release flow's check
+        // step's read. Accounted for by a seventh D17 reviewed exception.
+        // 52 → 54 (project-setup, 2026-12-03): + BootstrapProjectSetupAsync (governed effect
+        // git.project-setup.bootstrap) and ScanProjectSetupAsync (an eighth D17 reviewed exception).
+        // 54 → 55 (PR #664, 2026-12-06): + GetUsableProvidersAsync, a reviewer's provider check
+        // step. Accounted for by a ninth D17 reviewed exception.
+        discovered.Should().HaveCount(55,
+            "the mediation surface is pinned exactly: 27 effect-performing + 19 baselined "
+            + "non-effect + 9 reviewed-exception methods. A change here is a new (or removed) "
             + "mediation method — decide whether it is a governed effect, then move this number "
             + "in the same commit.");
     }
@@ -950,9 +1088,9 @@ public class MediationClientEffectSweepTests
             .Where(m => m.GetCustomAttributes<PerformsEffectAttribute>(inherit: false).Any())
             .ToList();
 
-        attributed.Should().HaveCount(24,
-            "all 24 mutating TammaApiClient methods carry [PerformsEffect] (17 + Story 31-13's 7 "
-            + "PR-lifecycle verbs; the merge method carries three since Story 43-12's per-target "
+        attributed.Should().HaveCount(27,
+            "all 27 mutating TammaApiClient methods carry [PerformsEffect] (17 + Story 31-13's 7 "
+            + "PR-lifecycle verbs + branch-sync's sync-branch + pr-review-feedback's thread reply + project-setup's bootstrap; the merge method carries three since Story 43-12's per-target "
             + "split, but it is still ONE method). If this is 0 the attributes were stripped and the "
             + "agreement check below is vacuous; if it is higher, a method was attributed without a "
             + "corresponding EffectPerformingSites entry — decide which effect it performs, in the "
@@ -988,11 +1126,13 @@ public class MediationClientEffectSweepTests
     public void MediationClientSites_countIsPinned()
     {
         EffectPerformingSites.Values.Count(s => s.Kind == SiteKind.MediationClient)
-            .Should().Be(26,
+            .Should().Be(29,
                 "17 -> 19 (Story 43-12): the coarse git.pull-request.merge (1 MediationClient entry) is "
                 + "retired and replaced by the per-target trio git.merge.{dev,qa,main} (3 entries, all "
                 + "sharing MergePullRequestAsync). 19 -> 26 (Story 31-13, step 8): the 7 PR-lifecycle "
-                + "verbs flip from RouteOnly to MediationClient as their TammaApiClient methods land. A "
+                + "verbs flip from RouteOnly to MediationClient as their TammaApiClient methods land. 26 -> 28: "
+                + "git.pull-request.sync-branch and git.pull-request.review-reply. 28 -> 29 (project-setup): "
+                + "git.project-setup.bootstrap (BootstrapProjectSetupAsync). A "
                 + "change here means a mediation method became (or stopped being) a governed effect — "
                 + "that is a governance decision, not a refactor.");
     }
@@ -1082,12 +1222,12 @@ public class MediationClientEffectSweepTests
         // the MEMBERSHIP makes admitting a method a sentence a reviewer reads.
         ReviewedNonEffectExceptions.Select(e => e.Method)
             .Should().BeEquivalentTo(
-                new[] { "EvaluateGovernanceAsync", "GetGitPlatformCapabilitiesAsync", "GetTokenQuotaAsync", "GetClarificationAnswersAsync" },
+                new[] { "EvaluateGovernanceAsync", "GetGitPlatformCapabilitiesAsync", "GetTokenQuotaAsync", "GetClarificationAnswersAsync", "ScanBranchesForCleanupAsync", "GetReviewThreadsAsync", "GetReleaseChangesAsync", "ScanProjectSetupAsync", "GetUsableProvidersAsync" },
                 "these methods, and only these methods, are D17 reviewed exceptions "
                 + "(EvaluateGovernanceAsync: Story 43-9; GetGitPlatformCapabilitiesAsync: Epic 31 "
                 + "P2's §4 capability probe; GetTokenQuotaAsync: Story 35-6's pre-flight plan "
                 + "token-quota probe; GetClarificationAnswersAsync: PR #591's clarification re-entry "
-                + "check step). Admitting another is a governance decision: name it "
+                + "check step; ScanBranchesForCleanupAsync: the branch-cleanup check step; GetReviewThreadsAsync: pr-review-feedback's review-thread check step; GetReleaseChangesAsync: the release flow's check step; ScanProjectSetupAsync: project-setup's scan; GetUsableProvidersAsync: a document reviewer's provider check step). Admitting another is a governance decision: name it "
                 + "here, argue the circularity in its justification, and do NOT pay for it by "
                 + "dropping the baseline pin.");
     }

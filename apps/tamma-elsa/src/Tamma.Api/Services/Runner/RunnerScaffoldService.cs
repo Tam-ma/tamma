@@ -398,31 +398,8 @@ public sealed class RunnerScaffoldService : IRunnerScaffoldService
     /// <summary>Per-repo installation first, tenant-primary second — the same
     /// resolution <c>AgentDispatchMediationService</c> uses, so the install and
     /// the later dispatch speak to the repo through the same installation.</summary>
-    private async Task<IGitPlatformDriver?> ResolveDriverAsync(Guid? tenantId, string repo, CancellationToken ct)
-    {
-        if (tenantId is { } tid && tid != Guid.Empty)
-        {
-            try
-            {
-                var install = await _installations.GetByRepoFullNameAsync(repo).ConfigureAwait(false);
-                if (install?.TenantId == tid)
-                {
-                    var perRepo = await _platformResolver.ResolveForRepoInstallationAsync(
-                        tid, PlatformKind.GitHub,
-                        install.InstallationId.ToString(CultureInfo.InvariantCulture), ct).ConfigureAwait(false);
-                    if (perRepo is not null) return perRepo;
-                }
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                _logger.LogWarning(ex, "Per-repo installation resolution failed for {Repo}; falling back to tenant-primary",
-                    LogSanitizer.Clean(repo));
-            }
-        }
-
-        var resolution = await _platformResolver.ResolveForMediationAsync(tenantId, ct).ConfigureAwait(false);
-        return resolution?.Driver;
-    }
+    private Task<IGitPlatformDriver?> ResolveDriverAsync(Guid? tenantId, string repo, CancellationToken ct)
+        => RepoDriverResolver.ResolveAsync(_installations, _platformResolver, _logger, tenantId, repo, ct);
 
     // ===================================================================
     // DCB audit

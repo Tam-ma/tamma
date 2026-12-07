@@ -1,0 +1,42 @@
+# =============================================================================
+# Weekly proof that the off-box backups restore.
+#
+# Downloads the latest set from r2://tamma-backups/saas/, checks it against its
+# manifest, decrypts it with BACKUP_AGE_PRIVATE_KEY, restores the Postgres dump
+# into a THROWAWAY postgres:17 container on the runner and runs sanity queries.
+# This workflow has no SSH access and never touches production.
+# =============================================================================
+name: Backup restore test
+
+on:
+  schedule:
+    - cron: '43 4 * * 1'   # Mondays 04:43 UTC, after the nightly backup
+  workflow_dispatch:
+    inputs:
+      backup_date:
+        description: 'Backup set to test (yyyy-mm-dd). Empty = latest.'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  restore-test:
+    name: Restore latest backup into a throwaway Postgres
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install age
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq age
+
+      - name: Restore test
+        env:
+          BACKUP_AGE_PRIVATE_KEY: ${{ secrets.BACKUP_AGE_PRIVATE_KEY }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          BACKUP_DATE: ${{ github.event.inputs.backup_date }}
+        run: bash scripts/backup/restore-test.sh

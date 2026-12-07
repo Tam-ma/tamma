@@ -48,9 +48,9 @@ public static class CredentialRedactor
     // prefix so we can redact them even when the surrounding key name doesn't
     // match the credential heuristic. Covers Tamma/Stripe (tamma_sk_ / sk_live_ /
     // sk_test_), Anthropic (sk-ant-), OpenAI project keys (sk-proj-), GitHub
-    // (ghp_ / github_pat_), Slack (xoxb- / xoxp-) and AWS access keys (AKIA).
+    // (ghp_ / gho_ / ghu_ / ghs_ / ghr_ / github_pat_), Slack (xoxb- / xoxp-) and AWS access keys (AKIA).
     private static readonly Regex TammaSecretPrefix = new(
-        @"\b(?:tamma_sk_|sk_live_|sk_test_|sk-ant-|sk-proj-|ghp_|github_pat_|xoxb-|xoxp-|AKIA)[A-Za-z0-9_\-]{6,}",
+        @"\b(?:tamma_sk_|sk_live_|sk_test_|sk-ant-|sk-proj-|ghp_|gho_|ghu_|ghs_|ghr_|github_pat_|xoxb-|xoxp-|AKIA)[A-Za-z0-9_\-]{6,}",
         RegexOptions.Compiled, TimeSpan.FromMilliseconds(200));
 
     // Basic-auth userinfo inside URL: scheme://user:pass@host
@@ -70,6 +70,97 @@ public static class CredentialRedactor
     /// return the empty string.
     /// </summary>
     public static string Clean(string? value) => Clean(value, MaxLength);
+
+    /// <summary>What <see cref="RedactKeepLines"/> returns when it cannot finish checking the text.</summary>
+    public const string Withheld = "[withheld: this text could not be checked for credentials]";
+
+    /// <summary>
+    /// Redacts the same credential shapes as <see cref="Clean(string?, int)"/> but keeps the
+    /// text's lines and does not cut it: for multi-line text that people read, such as an agent
+    /// run's log tail. Null stays null. A regex timeout withholds the whole text (fail closed).
+    /// </summary>
+    public static string? RedactKeepLines(string? value)
+    {
+        if (string.IsNullOrEmpty(value)) return value;
+        try
+        {
+            var s = UrlBasicAuth.Replace(value, m => $"{m.Groups["scheme"].Value}{Placeholder}@");
+            s = BearerToken.Replace(s, m => $"{m.Groups["prefix"].Value}{Placeholder}");
+            s = KeyValuePairAssignment.Replace(s, m =>
+            {
+                var q = m.Groups["q"].Value;
+                return $"{m.Groups["key"].Value}{q}{Placeholder}{q}";
+            });
+            return TammaSecretPrefix.Replace(s, Placeholder);
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            return Withheld;
+        }
+    }
+
+    /// <summary>
+    /// <see cref="RedactKeepLines"/> on every string value of a JSON document; keys, numbers
+    /// and the shape stay as they are. Null stays null; anything that cannot be walked (not
+    /// JSON, duplicate keys, too deep) is withheld whole (fail closed).
+    /// </summary>
+    public static string? RedactJsonStrings(string? json)
+    {
+        if (string.IsNullOrEmpty(json)) return json;
+        try
+        {
+            var root = System.Text.Json.Nodes.JsonNode.Parse(json);
+            if (root is null) return json;
+            return RedactNode(root)?.ToJsonString(KeepCharacters) ?? "null";
+        }
+        catch (Exception ex) when (ex is System.Text.Json.JsonException or ArgumentException or InvalidOperationException)
+        {
+            return System.Text.Json.JsonSerializer.Serialize(Withheld);
+        }
+    }
+
+    // Keeps quotes, '<', '&' and non-ASCII as they were written, so the text does not grow.
+    private static readonly System.Text.Json.JsonSerializerOptions KeepCharacters = new()
+    {
+        Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+    };
+
+    private static System.Text.Json.Nodes.JsonNode? RedactNode(System.Text.Json.Nodes.JsonNode? node)
+    {
+        switch (node)
+        {
+            case System.Text.Json.Nodes.JsonObject obj:
+                foreach (var key in obj.Select(p => p.Key).ToList())
+                    obj[key] = RedactNode(obj[key]?.DeepClone());
+                return obj;
+            case System.Text.Json.Nodes.JsonArray arr:
+                for (var i = 0; i < arr.Count; i++)
+                    arr[i] = RedactNode(arr[i]?.DeepClone());
+                return arr;
+            case System.Text.Json.Nodes.JsonValue value when value.TryGetValue<string>(out var s):
+                return System.Text.Json.Nodes.JsonValue.Create(RedactKeepLines(s));
+            default:
+                return node;
+        }
+    }
+
+    /// <summary>
+    /// True when the text holds a credential-shaped substring: a bearer token, a known
+    /// provider key prefix, or user:password in a URL. Used by the debug flows' leak
+    /// check (<c>Tamma.Core.Debugging.RedactionCheck</c>). A regex timeout counts as a hit.
+    /// </summary>
+    public static bool ContainsCredential(string? value)
+    {
+        if (string.IsNullOrEmpty(value)) return false;
+        try
+        {
+            return BearerToken.IsMatch(value) || TammaSecretPrefix.IsMatch(value) || UrlBasicAuth.IsMatch(value);
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            return true;
+        }
+    }
 
     /// <summary>
     /// Redact credential-shaped substrings and return a JSON-safe string

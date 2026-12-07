@@ -67,12 +67,12 @@ public class ActionsResultAggregatorTests
         CorrelationId = "sess_abc",
     };
 
-    private static byte[] BuildArtifactZip(string resultJson)
+    private static byte[] BuildArtifactZip(string resultJson, string entryName = "result.json")
     {
         using var ms = new MemoryStream();
         using (var zip = new ZipArchive(ms, ZipArchiveMode.Create, leaveOpen: true))
         {
-            var entry = zip.CreateEntry("result.json");
+            var entry = zip.CreateEntry(entryName);
             using var writer = new StreamWriter(entry.Open(), Encoding.UTF8);
             writer.Write(resultJson);
         }
@@ -84,6 +84,20 @@ public class ActionsResultAggregatorTests
         _actions.OnListArtifacts = _ => PlatformResult<IReadOnlyList<Artifact>>.FromOk(
             new[] { new Artifact("500", "tamma-result", 100, "https://ci/artifact/500") });
         _actions.ArtifactBytes["500"] = BuildArtifactZip(resultJson);
+    }
+
+    // A review's result plus the exact-string check it uploads after it (runner 1.16.0+).
+    private void SeedReviewWithExactCheck(string session, string exactJson)
+    {
+        _actions.OnListArtifacts = _ => PlatformResult<IReadOnlyList<Artifact>>.FromOk(new[]
+        {
+            new Artifact("500", "tamma-result", 100, "https://ci/artifact/500"),
+            new Artifact("501", "tamma-exact-check", 100, "https://ci/artifact/501"),
+        });
+        _actions.ArtifactBytes["500"] = BuildArtifactZip($@"{{ ""success"": true, ""task"": ""review"", ""tamma_session_id"": ""{session}"",
+            ""commit_sha"": ""abc"", ""review"": {{ ""decision"": ""approve"", ""summary"": ""fine"", ""comments"": [] }},
+            ""phases"": [{{ ""phase"": ""setup"", ""ms"": 10 }}, {{ ""phase"": ""collect"", ""ms"": 5 }}] }}");
+        _actions.ArtifactBytes["501"] = BuildArtifactZip(exactJson, "tamma-exact-check.json");
     }
 
     private static PullRequest Pr(int number, string url) => new(
@@ -110,6 +124,282 @@ public class ActionsResultAggregatorTests
         result.FilesChanged.Should().ContainSingle().Which.Should().Be("a.ts");
         result.CredentialSource.Should().Be("installation");
         _events.Appended.Should().BeEmpty("nothing was skipped — no audit event");
+    }
+
+    private const string ScannedSha = "9f2c1a7d4b6e8c05f31a2b4d6e8f0a1c3d5e7f90";
+
+    private void BranchHeadIs(string? sha) => _client
+        .Setup(c => c.GetBranchAsync(Owner, Name, "tamma/issue-42", It.IsAny<CancellationToken>()))
+        .ReturnsAsync(sha is null
+            ? PlatformResult<Branch>.FromError(new PlatformError.Unknown("boom"))
+            : PlatformResult<Branch>.FromOk(new Branch("tamma/issue-42", sha, false)));
+
+    private static string ScanArtifact(string? headSha, string session = "sess_abc") => $@"{{
+            ""success"": true, ""task"": ""security-scan"", ""issue_number"": 42,
+            ""branch_name"": ""tamma/issue-42"", ""tamma_session_id"": ""{session}"",
+            ""files_changed"": [], ""pr_number"": 7, ""commit_sha"": ""{headSha}"",
+            ""tokens_used"": 0, ""duration_seconds"": 60, ""agent_provider"": ""tamma-scan"", ""review"": null,
+            ""security_scan"": {{ ""status"": ""passed"", ""truncated"": false{(headSha is null ? "" : $@", ""head_sha"": ""{headSha}""")},
+                ""scanners"": [{{""name"": ""gitleaks"", ""kind"": ""secrets"", ""status"": ""ran""}}], ""findings"": [] }}
+        }}";
+
+    [Test]
+    public async Task Aggregate_AScanForTheCommitTheBranchIsAt_IsUsed()
+    {
+        SeedResultArtifact(ScanArtifact(ScannedSha));
+        BranchHeadIs(ScannedSha);
+
+        var result = await Sut().AggregateAsync(Driver(), _tenant, Owner, Name, RunId, Request());
+
+        result.AgentSuccess.Should().BeTrue();
+        Tamma.Core.Security.SecurityScanReport.Parse(result.SecurityScanJson)!.HeadSha.Should().Be(ScannedSha);
+    }
+
+    [Test]
+    public async Task Aggregate_AScanForAnotherCommit_IsNotUsed()
+    {
+        SeedResultArtifact(ScanArtifact(ScannedSha));
+        BranchHeadIs("1111111111111111111111111111111111111111"); // the branch moved after the scan
+
+        var result = await Sut().AggregateAsync(Driver(), _tenant, Owner, Name, RunId, Request());
+
+        result.SecurityScanJson.Should().BeNull("a result for another commit says nothing about this one");
+        result.AgentSuccess.Should().BeFalse();
+        result.ErrorMessage.Should().Contain("is for commit").And.Contain("now at");
+    }
+
+    [Test]
+    public async Task Aggregate_AScanThatNamesNoCommit_OrABranchThatCannotBeRead_IsNotUsed()
+    {
+        SeedResultArtifact(ScanArtifact(null));
+        BranchHeadIs(ScannedSha);
+        var unnamed = await Sut().AggregateAsync(Driver(), _tenant, Owner, Name, RunId, Request());
+        unnamed.SecurityScanJson.Should().BeNull();
+        unnamed.ErrorMessage.Should().Contain("does not say which commit");
+
+        SeedResultArtifact(ScanArtifact(ScannedSha));
+        BranchHeadIs(null);
+        var unreadable = await Sut().AggregateAsync(Driver(), _tenant, Owner, Name, RunId, Request());
+        unreadable.SecurityScanJson.Should().BeNull("unverifiable is not used, never passed");
+        unreadable.AgentSuccess.Should().BeFalse();
+    }
+
+    [Test]
+    public async Task Aggregate_AResultFromAnotherSession_IsNotUsed()
+    {
+        // Reviews of several issues share the base branch. Another session's verdict must
+        // never be read as this one's, whatever woke the wait.
+        SeedResultArtifact(@"{
+            ""success"": true, ""task"": ""review"", ""tamma_session_id"": ""adl-9-review-security-0"",
+            ""files_changed"": [], ""commit_sha"": ""abc"",
+            ""review"": { ""decision"": ""approve"", ""summary"": ""fine"", ""comments"": [] }
+        }");
+
+        var result = await Sut().AggregateAsync(Driver(), _tenant, Owner, Name, RunId, Request());
+
+        result.ReviewDecision.Should().BeNull("an approve for another pull request is not an approve for this one");
+        result.AgentSuccess.Should().BeFalse();
+        result.ErrorMessage.Should().Contain("adl-9-review-security-0").And.Contain("not used");
+    }
+
+    [Test]
+    public async Task Aggregate_AReviewThatNamesNoCommit_IsNotUsed_AndTheLiveHeadNeverStandsIn()
+    {
+        // The branch head is readable, but it is not what the review says it reviewed.
+        BranchHeadIs(ScannedSha);
+        SeedResultArtifact(@"{
+            ""success"": true, ""task"": ""review"", ""tamma_session_id"": ""sess_abc"",
+            ""files_changed"": [],
+            ""review"": { ""decision"": ""approve"", ""summary"": ""fine"", ""comments"": [] }
+        }");
+
+        var result = await Sut().AggregateAsync(Driver(), _tenant, Owner, Name, RunId, Request());
+
+        result.ReviewDecision.Should().BeNull("a verdict with no commit cannot be tied to what is merged");
+        result.AgentSuccess.Should().BeFalse();
+        result.CommitSha.Should().BeEmpty("the live head is never reported as the reviewed commit");
+        result.ErrorMessage.Should().Be(ActionsResultAggregator.ReviewWithoutCommit);
+    }
+
+    [Test]
+    public async Task Aggregate_CarriesTheSecurityScanReport()
+    {
+        BranchHeadIs("abc");
+        SeedResultArtifact(@"{
+            ""success"": true, ""task"": ""security-scan"", ""issue_number"": 42,
+            ""branch_name"": ""tamma/issue-42"", ""tamma_session_id"": ""sess_abc"",
+            ""files_changed"": [], ""pr_number"": 7, ""commit_sha"": ""abc"",
+            ""tokens_used"": 0, ""duration_seconds"": 60, ""agent_provider"": ""tamma-scan"",
+            ""review"": null,
+            ""security_scan"": {
+                ""status"": ""passed"", ""truncated"": false, ""head_sha"": ""abc"",
+                ""scanners"": [{""name"": ""gitleaks"", ""kind"": ""secrets"", ""status"": ""ran"", ""reason"": null}],
+                ""findings"": [{""scanner"": ""gitleaks"", ""kind"": ""secrets"", ""severity"": ""critical"",
+                               ""rule"": ""aws-access-token"", ""title"": ""AWS access token"", ""file"": ""src/a.cs"", ""line"": 12}]
+            }
+        }");
+
+        var result = await Sut().AggregateAsync(Driver(), _tenant, Owner, Name, RunId, Request());
+
+        var report = Tamma.Core.Security.SecurityScanReport.Parse(result.SecurityScanJson);
+        report.Should().NotBeNull();
+        report!.Findings.Should().ContainSingle().Which.File.Should().Be("src/a.cs");
+        Tamma.Core.Security.SecurityScanGate.Evaluate(report).Status.Should().Be("blocked",
+            "the runner's own status is not trusted; the finding decides");
+    }
+
+    [Test]
+    public async Task Aggregate_WithoutAScanReport_CarriesNone()
+    {
+        SeedResultArtifact(@"{ ""success"": true, ""task"": ""implement"", ""security_scan"": null }");
+        var result = await Sut().AggregateAsync(Driver(), _tenant, Owner, Name, RunId, Request());
+        result.SecurityScanJson.Should().BeNull();
+    }
+
+    [Test]
+    public async Task Aggregate_CarriesTheAgentModel()
+    {
+        SeedResultArtifact(@"{ ""success"": true, ""task"": ""implement"", ""commit_sha"": ""abc"", ""agent_model"": ""claude-opus-5-5"" }");
+        var result = await Sut().AggregateAsync(Driver(), _tenant, Owner, Name, RunId, Request());
+        result.AgentModel.Should().Be("claude-opus-5-5");
+        System.Text.Json.JsonSerializer.Serialize(result, new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web))
+            .Should().Contain("\"agentModel\":\"claude-opus-5-5\"");
+    }
+
+    [Test]
+    public async Task Aggregate_CarriesThePhaseTiming()
+    {
+        SeedResultArtifact(@"{ ""success"": true, ""task"": ""implement"", ""tamma_session_id"": ""sess_abc"",
+            ""commit_sha"": ""abc"", ""phases"": [{ ""phase"": ""setup"", ""ms"": 1500 }, { ""phase"": ""agent"", ""ms"": 60000 }] }");
+        var result = await Sut().AggregateAsync(Driver(), _tenant, Owner, Name, RunId, Request());
+        result.Phases.Should().Equal(
+            new Tamma.Activities.AgentDispatch.Models.AgentRunPhase("setup", 1500),
+            new Tamma.Activities.AgentDispatch.Models.AgentRunPhase("agent", 60000));
+        System.Text.Json.JsonSerializer.Serialize(result, new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web))
+            .Should().Contain("\"phases\":[{\"phase\":\"setup\",\"ms\":1500}");
+    }
+
+    [Test]
+    public async Task Aggregate_CarriesTheMeasuredTests()
+    {
+        SeedResultArtifact(@"{ ""success"": false, ""task"": ""implement"", ""tamma_session_id"": ""sess_abc"",
+            ""commit_sha"": ""abc"", ""tests"": [{ ""phase"": ""red"", ""source"": ""report"", ""format"": ""trx"", ""exit_code"": 1,
+            ""timed_out"": false, ""counts"": { ""passed"": 3, ""failed"": 1, ""skipped"": 0 }, ""passed"": [], ""failed"": [""A.B""],
+            ""skipped"": [], ""tail"": ""1 failed"" }] }");
+        var result = await Sut().AggregateAsync(Driver(), _tenant, Owner, Name, RunId, Request());
+        result.Tests.Should().ContainSingle().Which.Failed.Should().Equal("A.B");
+        System.Text.Json.JsonSerializer.Serialize(result, new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web))
+            .Should().Contain("\"tests\":[{\"phase\":\"red\",\"source\":\"report\",\"format\":\"trx\",\"exitCode\":1");
+    }
+
+    [Test]
+    public async Task Aggregate_CarriesTheTestCheck()
+    {
+        SeedResultArtifact(@"{ ""success"": false, ""task"": ""implement"", ""tamma_session_id"": ""sess_abc"",
+            ""commit_sha"": ""abc"", ""test_check"": { ""red"": { ""outcome"": ""refused"", ""attempts"": 2, ""reasons"": [""broke_old_tests""],
+            ""new_failing"": [], ""broken"": [""Old.Test""], ""environment"": [], ""already_passing"": [], ""guards"": [] }, ""green"": null } }");
+        var result = await Sut().AggregateAsync(Driver(), _tenant, Owner, Name, RunId, Request());
+        result.TestCheck!.Red!.Broken.Should().Equal("Old.Test");
+        System.Text.Json.JsonSerializer.Serialize(result, new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web))
+            .Should().Contain("\"testCheck\":{\"red\":{\"outcome\":\"refused\",\"attempts\":2,\"reasons\":[\"broke_old_tests\"]");
+    }
+
+    [Test]
+    public async Task Aggregate_DropsTheMeasuredTestsAndCheck_OfAnotherSessionsResult()
+    {
+        SeedResultArtifact(@"{ ""success"": true, ""task"": ""implement"", ""tamma_session_id"": ""sess_other"",
+            ""commit_sha"": ""abc"", ""tests"": [{ ""phase"": ""green"", ""source"": ""report"", ""counts"": { ""passed"": 1 },
+            ""passed"": [""A.B""], ""tail"": """" }],
+            ""test_check"": { ""red"": { ""outcome"": ""passed"", ""attempts"": 1 }, ""green"": { ""outcome"": ""passed"", ""failing"": [] } } }");
+        var result = await Sut().AggregateAsync(Driver(), _tenant, Owner, Name, RunId, Request());
+        result.AgentSuccess.Should().BeFalse();
+        result.Tests.Should().BeNull("another session's measurements must not be recorded under this one");
+        result.TestCheck.Should().BeNull("another session's checks must not be recorded under this one");
+    }
+
+    private const string ProvenCheck = @"{ ""ms"": 4200, ""exact_check"": [{ ""id"": ""ASK-1.1"", ""outcome"": ""proven"", ""places"": 1, ""cap_hit"": false,
+        ""runs"": [{ ""place"": 1, ""point"": ""first"", ""caught"": true, ""failing_count"": 1, ""failing"": [""a > b""], ""ms"": 40 }] }] }";
+
+    [Test]
+    public async Task Aggregate_ReadsTheReviewsExactCheck_FromItsOwnArtifact_AndTimesItLast()
+    {
+        SeedReviewWithExactCheck("sess_abc", ProvenCheck);
+        var result = await Sut().AggregateAsync(Driver(), _tenant, Owner, Name, RunId, Request());
+        result.ExactCheck!.Single().Outcome.Should().Be("proven");
+        result.Phases!.Select(p => (p.Phase, p.Ms)).Should().Equal(("setup", 10L), ("collect", 5L), ("exact", 4200L));
+    }
+
+    [Test]
+    public async Task Aggregate_DropsTheExactCheck_OfAnotherSessionsReview()
+    {
+        SeedReviewWithExactCheck("sess_other", ProvenCheck);
+        var result = await Sut().AggregateAsync(Driver(), _tenant, Owner, Name, RunId, Request());
+        result.ExactCheck.Should().BeNull("another session's exact-string check must not prove this one's strings");
+    }
+
+    [Test]
+    public async Task Aggregate_WithoutAnExactCheckArtifact_ReportsNone()
+    {
+        SeedResultArtifact(@"{ ""success"": true, ""task"": ""review"", ""tamma_session_id"": ""sess_abc"", ""commit_sha"": ""abc"",
+            ""review"": { ""decision"": ""approve"", ""summary"": ""fine"", ""comments"": [] } }");
+        var result = await Sut().AggregateAsync(Driver(), _tenant, Owner, Name, RunId, Request());
+        result.ReviewDecision.Should().NotBeNull();
+        result.ExactCheck.Should().BeNull();
+    }
+
+    [Test]
+    public async Task Aggregate_RemovesCredentialShapes_FromTheReview_ButKeepsTheReportExact()
+    {
+        const string fakeToken = "ghp_FAKE0123456789abcdefFAKE";
+        SeedResultArtifact($@"{{ ""success"": true, ""task"": ""review"", ""tamma_session_id"": ""sess_abc"",
+            ""commit_sha"": ""abc"",
+            ""review"": {{ ""decision"": ""request_changes"", ""summary"": ""found {fakeToken} in config"",
+                ""comments"": [{{ ""file"": ""cfg.ts"", ""line"": 3, ""comment"": ""remove {fakeToken}"", ""severity"": ""major"" }}] }},
+            ""report"": {{ ""count"": 2, ""statement"": ""UPDATE users SET api_key = 'abc123' WHERE id = 5"" }} }}");
+
+        var result = await Sut().AggregateAsync(Driver(), _tenant, Owner, Name, RunId, Request());
+
+        result.ReviewDecision.Should().Be("request_changes");
+        result.ReviewSummary.Should().NotContain(fakeToken);
+        result.ReviewComments!.Single().Comment.Should().Be("remove [REDACTED]");
+        result.ReviewComments!.Single().File.Should().Be("cfg.ts");
+        // The report is not redacted: the db flow re-runs this statement exactly.
+        System.Text.Json.JsonDocument.Parse(result.ReportJson!).RootElement.GetProperty("statement").GetString()
+            .Should().Be("UPDATE users SET api_key = 'abc123' WHERE id = 5");
+    }
+
+    [Test]
+    public async Task Aggregate_RemovesCredentialShapes_FromTheLogTailAndTheError()
+    {
+        // Synthetic value with a real token shape; the runner only removes its own env values.
+        const string fakeToken = "ghp_FAKE0123456789abcdefFAKE";
+        SeedResultArtifact($@"{{ ""success"": false, ""task"": ""implement"", ""tamma_session_id"": ""sess_abc"",
+            ""commit_sha"": ""abc"", ""error_message"": ""push to https://u:{fakeToken}@github.com failed"",
+            ""agent_log_summary"": ""line one\nprinted {fakeToken}\nline three"" }}");
+
+        var result = await Sut().AggregateAsync(Driver(), _tenant, Owner, Name, RunId, Request("failure"));
+
+        result.AgentLogSummary.Should().NotContain(fakeToken).And.Be("line one\nprinted [REDACTED]\nline three");
+        result.ErrorMessage.Should().NotContain(fakeToken).And.Contain("https://[REDACTED]@github.com");
+    }
+
+    [Test]
+    public async Task Aggregate_AFailedRun_CarriesWhyTheAgentStopped()
+    {
+        SeedResultArtifact(@"{ ""success"": false, ""task"": ""implement"", ""tamma_session_id"": ""sess_abc"",
+            ""commit_sha"": ""abc"", ""failure_kind"": ""quota_exhausted"" }");
+        var result = await Sut().AggregateAsync(Driver(), _tenant, Owner, Name, RunId, Request());
+        result.AgentSuccess.Should().BeFalse();
+        result.FailureKind.Should().Be("quota_exhausted");
+    }
+
+    [Test]
+    public async Task Aggregate_ASucceededRun_CarriesNoFailureKind()
+    {
+        SeedResultArtifact(@"{ ""success"": true, ""task"": ""implement"", ""tamma_session_id"": ""sess_abc"",
+            ""commit_sha"": ""abc"", ""failure_kind"": ""quota_exhausted"" }");
+        var result = await Sut().AggregateAsync(Driver(), _tenant, Owner, Name, RunId, Request());
+        result.FailureKind.Should().BeNull();
     }
 
     [Test]

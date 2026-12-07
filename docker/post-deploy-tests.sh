@@ -197,15 +197,66 @@ test_endpoint_strict "app.tamma.dev / anonymous → 200 (NOT 302)" "app.tamma.de
 test_endpoint_strict "dash.tamma.dev deep link (SPA fallback)" "dash.tamma.dev" "/settings/billing" "200"
 test_endpoint_strict "app.tamma.dev deep link (SPA fallback)" "app.tamma.dev" "/settings/billing" "200"
 
-# /api prefix survival through the customer vhost. /api/v1/auth/me is
+# /api prefix survival through the customer vhost. /api/auth/me is
 # /api-ONLY (no unprefixed twin — /api/health has one at /health, so it
-# cannot detect a stripped prefix): correct proxying → 401 anonymous;
+# cannot detect a stripped prefix; /auth/me 404s on the API): correct proxying → 401 anonymous;
 # a prefix-stripping proxy_pass → 404 → strict FAIL.
-test_endpoint_strict "dash.tamma.dev /api prefix survives (auth/me → 401)" "dash.tamma.dev" "/api/v1/auth/me" "401"
-test_endpoint_strict "app.tamma.dev /api prefix survives (auth/me → 401)" "app.tamma.dev" "/api/v1/auth/me" "401"
+test_endpoint_strict "dash.tamma.dev /api prefix survives (auth/me → 401)" "dash.tamma.dev" "/api/auth/me" "401"
+test_endpoint_strict "app.tamma.dev /api prefix survives (auth/me → 401)" "app.tamma.dev" "/api/auth/me" "401"
 
 # Webhooks must not require auth (GitHub sends unsigned POSTs for pings)
 test_endpoint "api.tamma.dev /api/github/webhooks reachable" "api.tamma.dev" "/api/github/webhooks" "401" "POST" '{"action":"ping"}'
+
+# The runner channel is on and routed: a plain GET of the socket is refused as
+# "not a WebSocket" (400). 503 means the channel is off (TAMMA_RUNNER_CHANNEL_URL
+# not set), 404 means nginx or the API lost the route.
+test_endpoint_strict "api.tamma.dev /api/runner/channel on (plain GET → 400)" "api.tamma.dev" "/api/runner/channel" "400"
+
+# The socket accepts a WebSocket: the upgrade answers 101 Switching Protocols.
+# The first message authenticates a socket; this probe sends none, so the server
+# closes it unauthenticated. curl waits on the open socket until --max-time, so
+# the status line is read whatever curl's exit code.
+ws_status=$(curl -sk --http1.1 -o /dev/null -w '%{http_code}' --max-time 3 \
+  --resolve "api.tamma.dev:443:${TARGET_IP}" \
+  -H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' \
+  -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' \
+  "https://api.tamma.dev/api/runner/channel" 2>/dev/null)
+ws_status="${ws_status:-000}"
+if [ "${ws_status}" = "101" ]; then
+  PASS=$((PASS + 1))
+  printf "  ${GREEN}PASS${RESET}  %-55s  HTTP %s\n" "api.tamma.dev /api/runner/channel WebSocket upgrade" "${ws_status}"
+else
+  FAIL=$((FAIL + 1))
+  RESULTS+=("api.tamma.dev /api/runner/channel WebSocket upgrade — got ${ws_status}, expected 101")
+  printf "  ${RED}FAIL${RESET}  %-55s  HTTP %s (expected 101)\n" "api.tamma.dev /api/runner/channel WebSocket upgrade" "${ws_status}"
+fi
+
+# Desktop's shell reader starts in the running API container (local only): run
+# as the API runs it (serve, only PATH and LANG), with stdin closed, its first
+# line must be the ready line, protocol 1, with the reader's version.
+if [ "${TARGET}" = "localhost" ]; then
+  API_ID=$(docker ps -q --filter label=com.docker.compose.service=tamma-api 2>/dev/null | head -1)
+  READER=/opt/tamma/shell-reader/tamma-shell-reader
+  READY=""
+  if [ -n "${API_ID}" ]; then
+    READY=$(docker exec -i "${API_ID}" env -i PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8 \
+      timeout 5 "${READER}" serve </dev/null 2>/dev/null | head -1)
+    READER_SHA=$(docker exec "${API_ID}" sha256sum "${READER}" 2>/dev/null | cut -d' ' -f1)
+  fi
+  # Each field on its own, in any order and spacing, as the API's client reads it:
+  # ready true, protocol exactly 1, reader a semver (build metadata allowed).
+  if printf '%s' "${READY}" | grep -Eq '^\{.*\}$' \
+    && printf '%s' "${READY}" | grep -Eq '"ready"[[:space:]]*:[[:space:]]*true([,[:space:]]|\})' \
+    && printf '%s' "${READY}" | grep -Eq '"protocol"[[:space:]]*:[[:space:]]*1([,[:space:]]|\})' \
+    && printf '%s' "${READY}" | grep -Eq '"reader"[[:space:]]*:[[:space:]]*"[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.+-]*)?"'; then
+    PASS=$((PASS + 1))
+    printf "  ${GREEN}PASS${RESET}  %-55s  %s sha256=%s\n" "tamma-api shell reader starts (ready line)" "${READY}" "${READER_SHA:-?}"
+  else
+    FAIL=$((FAIL + 1))
+    RESULTS+=("tamma-api shell reader did not start: ready line '${READY}' (container ${API_ID:-none})")
+    printf "  ${RED}FAIL${RESET}  %-55s  ready line '%s'\n" "tamma-api shell reader starts (ready line)" "${READY}"
+  fi
+fi
 
 # ---------------------------------------------------------------------------
 header "Story 17-1: Tenant Model"

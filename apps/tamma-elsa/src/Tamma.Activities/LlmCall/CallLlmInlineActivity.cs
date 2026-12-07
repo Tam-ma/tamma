@@ -358,7 +358,10 @@ public class CallLlmInlineActivity : CodeActivity
         var diagnostic = new ProviderAttemptDiagnostic
         {
             ProviderName = providerName,
-            Model = response.ModelUsed ?? model,
+            // Port of tamma-desktop #561/#573: requested, resolved and reported stay apart.
+            Model = response.ModelReported,
+            ModelRequested = string.IsNullOrWhiteSpace(model) ? null : model,
+            ModelResolved = response.ModelResolved,
             AttemptNumber = attemptNumber,
             Succeeded = response.Success,
             HttpStatusCode = httpStatus,
@@ -373,13 +376,19 @@ public class CallLlmInlineActivity : CodeActivity
             // Story 39-9 (AC4, D6) — classify the failure for the diagnostic (and, for
             // content_validation, the breaker exclusion). Only classify what is certain.
             FailureCode = response.Success ? null : ClassifyFailureCode(response.FailureCode, httpStatus),
+            // Port of tamma-desktop #598: a failure after a change is run again nowhere.
+            NoFailover = !response.Success && response.NoFailover,
+            ChangedTools = !response.Success && response.NoFailover && response.ChangedTools is { Count: > 0 } changed
+                ? changed.ToList()
+                : null,
         };
 
         var normalized = new NormalizedLlmResponse
         {
             Success = response.Success,
             ResponseText = response.Text,
-            Model = response.ModelUsed ?? model,
+            Model = response.ModelReported,
+            ModelResolved = response.ModelResolved,
             PromptTokens = response.Usage.PromptTokens,
             CompletionTokens = response.Usage.CompletionTokens,
             HttpStatusCode = httpStatus,
@@ -420,6 +429,11 @@ public class CallLlmInlineActivity : CodeActivity
             return DiagnosticFailureCodes.ContentValidation;
         if (string.Equals(wireFailureCode, "BUDGET_EXCEEDED", StringComparison.Ordinal))
             return DiagnosticFailureCodes.Budget;
+        if (string.Equals(wireFailureCode, "QUOTA_EXHAUSTED", StringComparison.Ordinal))
+            return DiagnosticFailureCodes.Quota;
+        if (string.Equals(wireFailureCode, Tamma.Core.Providers.ModelStanding.WeakerModelOnly, StringComparison.Ordinal)
+            || string.Equals(wireFailureCode, Tamma.Core.Providers.ModelStanding.ContextTooSmall, StringComparison.Ordinal))
+            return DiagnosticFailureCodes.ModelRefused;
         if (httpStatus == 429)
             return DiagnosticFailureCodes.RateLimit;
         if (httpStatus == 0 || (httpStatus >= 500 && httpStatus <= 599))
@@ -443,7 +457,7 @@ public class CallLlmInlineActivity : CodeActivity
         var diagnostic = new ProviderAttemptDiagnostic
         {
             ProviderName = providerName,
-            Model = model,
+            ModelRequested = string.IsNullOrWhiteSpace(model) ? null : model,
             AttemptNumber = attemptNumber,
             Succeeded = false,
             HttpStatusCode = 0,

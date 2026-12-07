@@ -64,6 +64,14 @@ internal sealed class GitHubContentsDto
     [JsonPropertyName("size")] public long Size { get; set; }
 }
 
+/// <summary>One entry of a directory listing (<c>GET /repos/{o}/{r}/contents/{dir}</c>).</summary>
+internal sealed class GitHubDirEntryDto
+{
+    [JsonPropertyName("name")] public string? Name { get; set; }
+    [JsonPropertyName("path")] public string? Path { get; set; }
+    [JsonPropertyName("type")] public string? Type { get; set; }
+}
+
 internal sealed class GitHubRefObjectDto
 {
     [JsonPropertyName("sha")] public string? Sha { get; set; }
@@ -79,6 +87,7 @@ internal sealed class GitHubPrBranchDto
 {
     [JsonPropertyName("ref")] public string? Ref { get; set; }
     [JsonPropertyName("sha")] public string? Sha { get; set; }
+    [JsonPropertyName("repo")] public GitHubRepoDto? Repo { get; set; }
 }
 
 internal sealed class GitHubLabelDto
@@ -95,6 +104,7 @@ internal sealed class GitHubPullRequestDto
     [JsonPropertyName("state")] public string? State { get; set; }
     [JsonPropertyName("merged")] public bool Merged { get; set; }
     [JsonPropertyName("merged_at")] public DateTimeOffset? MergedAt { get; set; }
+    [JsonPropertyName("closed_at")] public DateTimeOffset? ClosedAt { get; set; }
     [JsonPropertyName("merge_commit_sha")] public string? MergeCommitSha { get; set; }
     [JsonPropertyName("mergeable")] public bool? Mergeable { get; set; }
     [JsonPropertyName("mergeable_state")] public string? MergeableState { get; set; }
@@ -114,12 +124,15 @@ internal sealed class GitHubPrFileDto
     [JsonPropertyName("status")] public string? Status { get; set; }
     [JsonPropertyName("additions")] public int Additions { get; set; }
     [JsonPropertyName("deletions")] public int Deletions { get; set; }
+    [JsonPropertyName("patch")] public string? Patch { get; set; }
 }
 
 /// <summary>Shape of <c>GET /repos/{o}/{r}/compare/{base}...{head}</c>.</summary>
 internal sealed class GitHubCompareDto
 {
     [JsonPropertyName("files")] public List<GitHubPrFileDto>? Files { get; set; }
+    [JsonPropertyName("commits")] public List<GitHubCommitDto>? Commits { get; set; }
+    [JsonPropertyName("total_commits")] public int? TotalCommits { get; set; }
 }
 
 internal sealed class GitHubCommentDto
@@ -158,6 +171,7 @@ internal sealed class GitHubReleaseDto
     [JsonPropertyName("html_url")] public string? HtmlUrl { get; set; }
     [JsonPropertyName("draft")] public bool Draft { get; set; }
     [JsonPropertyName("prerelease")] public bool Prerelease { get; set; }
+    [JsonPropertyName("published_at")] public DateTimeOffset? PublishedAt { get; set; }
 }
 
 internal sealed class GitHubCommitAuthorDto
@@ -170,12 +184,20 @@ internal sealed class GitHubCommitDetailDto
 {
     [JsonPropertyName("message")] public string? Message { get; set; }
     [JsonPropertyName("author")] public GitHubCommitAuthorDto? Author { get; set; }
+    [JsonPropertyName("verification")] public GitHubCommitVerificationDto? Verification { get; set; }
+}
+
+internal sealed class GitHubCommitVerificationDto
+{
+    [JsonPropertyName("verified")] public bool Verified { get; set; }
 }
 
 internal sealed class GitHubCommitDto
 {
     [JsonPropertyName("sha")] public string? Sha { get; set; }
     [JsonPropertyName("commit")] public GitHubCommitDetailDto? Commit { get; set; }
+    [JsonPropertyName("author")] public GitHubOwnerDto? Author { get; set; }
+    [JsonPropertyName("committer")] public GitHubOwnerDto? Committer { get; set; }
 }
 
 internal sealed class GitHubMergeResultDto
@@ -206,7 +228,9 @@ internal sealed class GitHubWorkflowRunDto
     [JsonPropertyName("html_url")] public string? HtmlUrl { get; set; }
     [JsonPropertyName("event")] public string? Event { get; set; }
     [JsonPropertyName("path")] public string? Path { get; set; }
+    [JsonPropertyName("display_title")] public string? DisplayTitle { get; set; }
     [JsonPropertyName("head_branch")] public string? HeadBranch { get; set; }
+    [JsonPropertyName("head_sha")] public string? HeadSha { get; set; }
     [JsonPropertyName("created_at")] public DateTimeOffset CreatedAt { get; set; }
     [JsonPropertyName("updated_at")] public DateTimeOffset UpdatedAt { get; set; }
     [JsonPropertyName("run_started_at")] public DateTimeOffset? RunStartedAt { get; set; }

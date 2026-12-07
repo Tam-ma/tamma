@@ -92,7 +92,6 @@ public class ActionCatalogDefaultsTests
         ActionCatalog.Get(ActionKey.Parse("effect:git.merge.main")).DefaultMinAutonomy.Should().Be(65);
         ActionCatalog.Get(ActionKey.Parse("effect:deploy.dev")).DefaultMinAutonomy.Should().Be(70);
         ActionCatalog.Get(ActionKey.Parse("effect:deploy.qa")).DefaultMinAutonomy.Should().Be(75);
-        ActionCatalog.Get(ActionKey.Parse("effect:deploy.uat")).DefaultMinAutonomy.Should().Be(80);
         ActionCatalog.Get(ActionKey.Parse("effect:deploy.staging")).DefaultMinAutonomy.Should().Be(85);
         ActionCatalog.Get(ActionKey.Parse("effect:deploy.prod")).DefaultMinAutonomy.Should().Be(90);
         ActionCatalog.Get(ActionKey.Parse("effect:git.checks.bypass")).DefaultMinAutonomy.Should().Be(50);

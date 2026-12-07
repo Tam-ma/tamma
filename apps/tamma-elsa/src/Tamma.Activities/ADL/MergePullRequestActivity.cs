@@ -68,6 +68,9 @@ public class MergePullRequestActivity : TammaOutcomeActivity
     /// <summary>Default merge strategy when none is supplied.</summary>
     public const string DefaultStrategy = "squash";
 
+    /// <summary>Core failure code: the branch is not at the commit that was scanned and reviewed.</summary>
+    public const string HeadMovedFailure = "head_moved";
+
     private readonly TammaApiClient? _apiClient;
 
     [Input(Description = "Repository in owner/repo format")]
@@ -93,6 +96,9 @@ public class MergePullRequestActivity : TammaOutcomeActivity
 
     [Input(Description = "Tenant id (GUID string) for BYOK token resolution; empty = single-user/platform")]
     public Input<string?> TenantId { get; set; } = new((string?)null);
+
+    [Input(Description = "The commit the scan and review judged. When set, the merge happens only if the branch is still at it")]
+    public Input<string?> ExpectedHeadSha { get; set; } = new((string?)null);
 
     [Output(Description = "Merge commit SHA")]
     public Output<string?> MergeSha { get; set; } = default!;
@@ -168,6 +174,7 @@ public class MergePullRequestActivity : TammaOutcomeActivity
             BranchName = branchName,
             AutoDeleteBranch = autoDeleteBranch,
             CloseAssociatedIssue = closeIssue,
+            ExpectedHeadSha = string.IsNullOrWhiteSpace(ExpectedHeadSha.GetOrDefault(context)) ? null : ExpectedHeadSha.GetOrDefault(context),
             CorrelationId = context.WorkflowExecutionContext.Id,
         };
 
@@ -245,7 +252,8 @@ public class MergePullRequestActivity : TammaOutcomeActivity
         string strategy,
         bool autoDeleteBranch,
         bool closeIssue,
-        ILogger? logger = null)
+        ILogger? logger = null,
+        string? expectedHeadSha = null)
     {
         try
         {
@@ -299,6 +307,30 @@ public class MergePullRequestActivity : TammaOutcomeActivity
                 return MergeOutcome.Failed("merge_conflict", reason);
             }
 
+            // ── 1b. The head must still be the commit the scan and review judged. ──
+            // Read right before the merge. A branch that moved, or a head that cannot
+            // be read, is never merged on the strength of an older result. The merge
+            // call below carries the same commit, so a platform that supports a
+            // conditional merge also closes the gap between this read and the merge.
+            if (!string.IsNullOrWhiteSpace(expectedHeadSha))
+            {
+                string? head = null;
+                if (!string.IsNullOrWhiteSpace(branchName))
+                {
+                    var branch = await client.GetBranchAsync(owner, repoName, branchName);
+                    if (branch is Tamma.Platforms.Abstractions.PlatformResult<Tamma.Platforms.Abstractions.Models.Branch>.Ok branchOk)
+                        head = branchOk.Value.Sha;
+                }
+                if (!Tamma.Core.CodeReview.JudgedHead.Same(expectedHeadSha, head))
+                {
+                    var why = string.IsNullOrWhiteSpace(head)
+                        ? $"PR #{prNumber} was not merged: the head of '{branchName}' could not be read to confirm it is still the commit that was scanned and reviewed"
+                        : $"PR #{prNumber} was not merged: '{branchName}' moved after it was scanned and reviewed, so nobody judged the commit it is at now";
+                    logger?.LogError("{Why}", why);
+                    return MergeOutcome.Failed(HeadMovedFailure, why);
+                }
+            }
+
             // ── 2. Merge (configurable strategy) — Epic 31 P5 M2 (DG-4):
             // when the platform refuses the requested method with the EXACT
             // typed merge_method_unsupported code (GitLab's rebase answers
@@ -314,7 +346,8 @@ public class MergePullRequestActivity : TammaOutcomeActivity
             {
                 var mergeResult = await client.MergePullRequestAsync(
                     new Tamma.Platforms.Abstractions.Models.MergePullRequestRequest(
-                        owner, repoName, prNumberText, ToMergeMethod(candidate)));
+                        owner, repoName, prNumberText, ToMergeMethod(candidate),
+                        ExpectedHeadSha: string.IsNullOrWhiteSpace(expectedHeadSha) ? null : expectedHeadSha.Trim()));
                 if (mergeResult is Tamma.Platforms.Abstractions.PlatformResult<Tamma.Platforms.Abstractions.Models.PullRequest>.Ok ok)
                 {
                     mergedOk = ok;

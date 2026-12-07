@@ -1,3 +1,4 @@
+using Elsa.Expressions.Models;
 using Elsa.Extensions;
 using Elsa.Workflows;
 using Elsa.Workflows.Activities;
@@ -8,12 +9,14 @@ using Elsa.Workflows.Memory;
 using Elsa.Workflows.Models;
 using Elsa.Workflows.Runtime.Activities;
 using System.Text.Json;
+using Tamma.Activities.AgentDispatch;
 using Tamma.Activities.CodeIndex;
 using Tamma.Activities.Debug;
 using Tamma.Activities.Documents;
 using Tamma.Activities.Security;
 using Tamma.Activities.Debug.Models;
 using Tamma.Api.Services.Agents;
+using Tamma.Core.Debugging;
 using Tamma.Core.Documents.Resume;
 using Tamma.ElsaServer.Workflows.Helpers;
 using Endpoint = Elsa.Workflows.Activities.Flowchart.Models.Endpoint;
@@ -39,19 +42,29 @@ namespace Tamma.ElsaServer.Workflows;
 ///   5. AIDiagnosis (mediated call-LLM) -> ranked hypotheses; DEBUG.DIAGNOSIS.SUCCESS/FAILED
 ///   6. Debug loop (max N iterations, graph-enforced bound):
 ///      a. Select highest-confidence untried hypothesis; DEBUG.HYPOTHESIS.SELECTED
-///      b. BugInvestigation: write regression test, run it, REQUIRE it to FAIL (AC7)
-///      c. Apply fix via mediated llm-call; capture result, branch on success (no false success)
-///      d. Run tests (testing-pipeline)
-///      e. Pass -> RecordResolution -> serialize DebugResult -> done (DEBUG.RESOLVED.SUCCESS)
+///      b. BugInvestigation: a runner run (tester / write-regression-test) commits a failing
+///         regression test to the branch (skipped when the caller already committed one); CI
+///         must FAIL on exactly that commit (AC7)
+///      c. Apply the fix: a runner run (developer / implement-fix, task <c>fix</c>) on the
+///         branch, which commits and pushes. The API workspace is never used. The run must
+///         commit changed files and write a receipt with the senior-engineer checklist
+///         (<see cref="DebugChecklist"/>); no commit, no files, no receipt, missing evidence,
+///         masking or no regression test escalates with that reason
+///      d. Run tests (testing-pipeline, no auto-fix) on the branch
+///      e. Pass on exactly the fix commit -> RecordResolution -> done (DEBUG.RESOLVED.SUCCESS);
+///         a pass on another commit escalates (ci-sha-mismatch)
 ///      f. Fail -> mark hypothesis outcome + FixAttempt -> RefineHypothesis -> loop
-///   7. No hypothesis / max iterations / invalid regression test -> CompileDebugReport ->
-///      serialize DebugResult -> escalate (DEBUG.ESCALATED)
+///   7. No repository/branch / no hypothesis / max iterations / invalid regression test / a
+///      rejected fix -> CompileDebugReport -> serialize DebugResult -> escalate (DEBUG.ESCALATED)
+///      with escalationReason and escalationDetail
 ///
 /// Invoked as child workflow via DispatchWorkflow or standalone via ELSA REST API.
-/// Callers (TddWithDebugRetry / CiWithDebugRetry) pass sessionId/storyId/debugContextMode/
-/// errorOutput/repositoryUrl/branchName/skillLevel and (optionally) tenantId.
+/// Callers (TddWithDebugRetry / CiWithDebugRetry / debug-by-environment / debug-without-data)
+/// pass sessionId/storyId/debugContextMode/errorOutput/repositoryUrl/branchName/skillLevel and
+/// (optionally) tenantId, issueNumber, conventions, and a regression test they already
+/// committed (regressionTestFilesJson + regressionCommitSha).
 /// </summary>
-[ResumeBehavior(ResumeMode.LatestStateReEntry)]
+[ResumeBehavior(ResumeMode.Both, SuspendActivities = new[] { typeof(WaitForAgentRunActivity) })]
 public class DebuggingWorkflow : WorkflowBase
 {
     protected override void Build(IWorkflowBuilder builder)
@@ -117,9 +130,30 @@ public class DebuggingWorkflow : WorkflowBase
         var debugStatus = builder.WithVariable<string>().Persisted();
         var escalationReason = builder.WithVariable<string>().Persisted();
         var runTestsOutput = builder.WithVariable<IDictionary<string, object>?>().Persisted();
-        var applyFixOutput = builder.WithVariable<IDictionary<string, object>?>().Persisted();
         var regressionRunOutput = builder.WithVariable<IDictionary<string, object>?>().Persisted();
-        var regressionTestResultVar = builder.WithVariable<TestGenerationResult>().Persisted();
+
+        // The runner runs (regression test, fix) and what they left on the branch.
+        var issueNumber = builder.WithVariable<int>("IssueNumber", 0).Persisted();
+        var issueTitle = builder.WithVariable<string>("IssueTitle", "").Persisted();
+        var conventions = builder.WithVariable<string>("Conventions", "").Persisted();
+        var runKey = builder.WithVariable<string>("RunKey", "").Persisted();
+        var regressionCommit = builder.WithVariable<string>("RegressionCommit", "").Persisted();
+        var regressionFilesJson = builder.WithVariable<string>("RegressionFilesJson", "[]").Persisted();
+        var regressionTestPath = builder.WithVariable<string>("RegressionTestPath", "").Persisted();
+        var regRunOk = builder.WithVariable<bool>("RegressionRunOk", false).Persisted();
+        var regRunCommit = builder.WithVariable<string>("RegressionRunCommit", "").Persisted();
+        var regRunFiles = builder.WithVariable<string>("RegressionRunFiles", "").Persisted();
+        var regRunReport = builder.WithVariable<string>("RegressionRunReport", "").Persisted();
+        var fixRunOk = builder.WithVariable<bool>("FixRunOk", false).Persisted();
+        var fixRunError = builder.WithVariable<string>("FixRunError", "").Persisted();
+        var fixRunCommit = builder.WithVariable<string>("FixRunCommit", "").Persisted();
+        var fixRunFiles = builder.WithVariable<string>("FixRunFiles", "").Persisted();
+        var fixRunReport = builder.WithVariable<string>("FixRunReport", "").Persisted();
+        var fixCommit = builder.WithVariable<string>("FixCommit", "").Persisted();
+        var fixSummary = builder.WithVariable<string>("FixSummary", "").Persisted();
+        var fixOutcome = builder.WithVariable<string>("FixOutcome", "").Persisted();
+        var verification = builder.WithVariable<string>("Verification", "").Persisted();
+        var escalationDetail = builder.WithVariable<string>("EscalationDetail", "").Persisted();
         var compileReportResultVar = builder.WithVariable<DebugReport>().Persisted();
 
         // ---- Activities ----
@@ -152,6 +186,21 @@ public class DebuggingWorkflow : WorkflowBase
                 // so attempt N's Diagnosis supersedes N-1's (the technical note's time-travel).
                 var prior = ctx.GetInput<string>("priorDiagnosisDocumentId");
                 if (!string.IsNullOrEmpty(prior)) priorDiagnosisId.Set(ctx, prior);
+
+                // The runner runs: the issue they belong to, the repo conventions, a key that
+                // keeps their session ids unique, and a regression test the caller committed.
+                issueNumber.Set(ctx, DebugFixRun.IssueNumberFrom(ctx.GetInput<int>("issueNumber"), story));
+                var title = ctx.GetInput<string>("issueTitle");
+                issueTitle.Set(ctx, string.IsNullOrWhiteSpace(title) ? story ?? "" : title);
+                conventions.Set(ctx, ctx.GetInput<string>("conventions") ?? "");
+                runKey.Set(ctx, sid != Guid.Empty ? sid.ToString("N") : ctx.GetWorkflowExecutionContext().Id);
+                var committedTests = DebugFixRun.ParseFiles(ctx.GetInput<string>("regressionTestFilesJson"));
+                var committedSha = ctx.GetInput<string>("regressionCommitSha");
+                if (committedTests.Count > 0 && !string.IsNullOrWhiteSpace(committedSha))
+                {
+                    regressionFilesJson.Set(ctx, JsonSerializer.Serialize(committedTests));
+                    regressionCommit.Set(ctx, committedSha.Trim());
+                }
 
                 return DateTime.UtcNow.ToString("o");
             })
@@ -542,34 +591,94 @@ public class DebuggingWorkflow : WorkflowBase
         };
         emitHypothesisSelected.SetDisplayText("Emit DEBUG.HYPOTHESIS.SELECTED");
 
-        // 10. BugInvestigation guard: write regression test if needed
+        // Escalation reasons: the code goes to escalationReason, the plain-English detail to
+        // escalationDetail; both reach the caller.
+        SetVariable<string> SetReason(string id, string name, Func<ExpressionExecutionContext, string> reason,
+            Func<ExpressionExecutionContext, string>? detail = null)
+        {
+            var a = new SetVariable<string>(escalationReason, ctx =>
+            {
+                var r = reason(ctx);
+                escalationDetail.Set(ctx, detail?.Invoke(ctx) ?? DebugFixRun.DetailFor(r));
+                return r;
+            })
+            { Id = id, Name = name };
+            a.SetDisplayText(name);
+            return a;
+        }
+
+        // 1a. A fix is committed to the branch by a runner run, so without a repository and a
+        // branch there is nothing to fix on: escalate at once.
+        var hasRepoBranch = new FlowDecision(ctx =>
+            !string.IsNullOrWhiteSpace(repositoryUrl.Get(ctx)) && !string.IsNullOrWhiteSpace(branchName.Get(ctx)))
+        { Id = "hasRepoBranch", Name = "Repository And Branch Given?" };
+        hasRepoBranch.SetDisplayText("Repository And Branch Given?");
+        var setNoBranchReason = SetReason("setNoBranchReason", "Set No-Branch Reason", _ => DebugFixRun.Reason.NoBranch);
+
+        // 10. BugInvestigation guard: a committed, failing regression test before any fix.
         var isBugMode = new FlowDecision(ctx =>
             debugContextMode.Get(ctx) == "BugInvestigation" && !regressionTestWritten.Get(ctx))
         { Id = "isBugMode", Name = "Is Bug Mode?" };
         isBugMode.SetDisplayText("Is Bug Mode?");
 
-        var writeRegressionTest = new WriteRegressionTestActivity
+        // The caller (debug-by-environment / debug-without-data) already committed one.
+        var hasCommittedRepro = new FlowDecision(ctx =>
+            !string.IsNullOrWhiteSpace(regressionCommit.Get(ctx))
+            && DebugFixRun.ParseFiles(regressionFilesJson.Get(ctx)).Count > 0)
+        { Id = "hasCommittedRepro", Name = "Regression Test Already Committed?" };
+        hasCommittedRepro.SetDisplayText("Regression Test Already Committed?");
+
+        // The regression test is written in the customer's runner on the branch, which commits it.
+        var writeRegressionTest = new WaitForAgentRunActivity
         {
             Id = "writeRegressionTest",
-            Name = "Write Regression Test",
-            SessionId = new Input<Guid>(ctx => sessionId.Get(ctx)),
-            StoryId = new Input<string>(ctx => storyId.Get(ctx) ?? ""),
-            BugDescription = new Input<string>(ctx => issueDescription.Get(ctx) ?? ""),
-            HypothesisJson = new Input<string>(ctx => selectedHypothesisJson.Get(ctx) ?? "{}"),
-            CodeContext = new Input<string>(ctx => relevantCode.Get(ctx) ?? ""),
-            RepositoryUrl = new Input<string>(ctx => repositoryUrl.Get(ctx) ?? ""),
+            Name = "Write Regression Test (agent run)",
+            Repository = new Input<string>(ctx => repositoryUrl.Get(ctx) ?? ""),
             BranchName = new Input<string>(ctx => branchName.Get(ctx) ?? ""),
-            Result = new Output<TestGenerationResult>(regressionTestResultVar)
+            IssueNumber = new Input<int>(ctx => issueNumber.Get(ctx)),
+            IssueTitle = new Input<string>(ctx => issueTitle.Get(ctx) ?? ""),
+            Task = new Input<string>(DebugFixRun.RegressionTask),
+            Role = new Input<string?>(AgentRole.Tester.ToWire()),
+            Action = new Input<string?>(AgentAction.WriteRegressionTest.ToWire()),
+            PlanJson = new Input<string>(ctx => DebugFixRun.RegressionPlanJson(
+                DefectText(issueDescription.Get(ctx), errorOutput.Get(ctx)),
+                DescribeHypothesis(selectedHypothesisVar.Get(ctx)),
+                errorMessages.Get(ctx), currentIteration.Get(ctx))),
+            SessionId = new Input<string>(ctx => $"dbg-{runKey.Get(ctx)}-regression"),
+            AgentConfigJson = new Input<string?>(ctx => conventions.Get(ctx)),
+            TimeoutMinutes = new Input<int>(30),
+            TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
+            Success = new Output<bool>(regRunOk),
+            CommitSha = new Output<string>(regRunCommit),
+            FilesChangedJson = new Output<string>(regRunFiles),
+            ReportJson = new Output<string?>(regRunReport),
         };
-        writeRegressionTest.SetDisplayText("Write Regression Test");
+        writeRegressionTest.SetDisplayText("Write Regression Test (agent run)");
 
-        // Track the regression test file into allFilesModified.
-        var captureRegressionFile = new SetVariable<string>(allFilesModified,
-            ctx => MergeFiles(allFilesModified.Get(ctx), regressionTestResultVar.Get(ctx)?.TestFilePath))
-        { Id = "captureRegressionFile", Name = "Capture Regression Test File" };
-        captureRegressionFile.SetDisplayText("Capture Regression Test File");
+        // Read what the run committed: only a reproduced, committed test counts.
+        var captureRegressionFile = new SetVariable<string>(regressionCommit, ctx =>
+        {
+            var v = DebugFixRun.EvaluateRegression(regRunOk.Get(ctx), regRunCommit.Get(ctx), regRunFiles.Get(ctx), regRunReport.Get(ctx));
+            if (v.Committed)
+            {
+                regressionFilesJson.Set(ctx, JsonSerializer.Serialize(v.TestFiles));
+                allFilesModified.Set(ctx, MergeFiles(allFilesModified.Get(ctx), v.TestFiles.ToList()));
+            }
+            regRunReport.Set(ctx, "");
+            return v.CommitSha;
+        })
+        { Id = "captureRegressionFile", Name = "Read Regression Test Run" };
+        captureRegressionFile.SetDisplayText("Read Regression Test Run");
 
-        // #4 AC7: run the regression test and REQUIRE it to FAIL before fixing.
+        var regressionCommitted = new FlowDecision(ctx => !string.IsNullOrWhiteSpace(regressionCommit.Get(ctx)))
+        { Id = "regressionCommitted", Name = "Regression Test Committed?" };
+        regressionCommitted.SetDisplayText("Regression Test Committed?");
+
+        var setRegressionNotCommittedReason = SetReason("setRegressionNotCommittedReason",
+            "Set Regression-Not-Committed Reason", _ => DebugFixRun.Reason.RegressionNotCommitted);
+
+        // #4 AC7: run CI on the regression commit and REQUIRE it to FAIL before fixing. No
+        // auto-fix inside the pipeline (maxRetries 1): the fix is this workflow's job.
         var runRegressionTest = new DispatchWorkflow
         {
             Id = "runRegressionTest",
@@ -581,6 +690,7 @@ public class DebuggingWorkflow : WorkflowBase
                 ["Repository"] = repositoryUrl.Get(ctx) ?? "",
                 ["Branch"] = branchName.Get(ctx) ?? "",
                 ["SkillLevel"] = skillLevel.Get(ctx),
+                ["maxRetries"] = 1,
                 ["tenantId"] = tenantId.Get(ctx) ?? "",
             }),
             WaitForCompletion = new(true),
@@ -588,8 +698,8 @@ public class DebuggingWorkflow : WorkflowBase
         };
         runRegressionTest.SetDisplayText("Run Regression Test");
 
-        // AC7 guard: the regression test must FAIL (reproduce the bug). honor
-        // Debugging:BugInvestigation:RequireRegressionTest (default true).
+        // AC7 guard: the regression test must FAIL (reproduce the bug) on the regression commit.
+        // honor Debugging:BugInvestigation:RequireRegressionTest (default true).
         var regressionFailsAsExpected = new FlowDecision(ctx =>
         {
             var cfg = ctx.GetRequiredService<Microsoft.Extensions.Configuration.IConfiguration>();
@@ -597,12 +707,7 @@ public class DebuggingWorkflow : WorkflowBase
             var require = !bool.TryParse(requireRaw, out var r) || r; // default true
             if (!require) return true; // guard disabled -> proceed to fix
 
-            // The regression test must reproduce the bug == the pipeline must NOT pass.
-            var output = regressionRunOutput.Get(ctx);
-            var passed = output != null
-                && output.TryGetValue("passed", out var p) && p is bool b && b;
-            // Fails-as-expected when the run did NOT pass.
-            return !passed;
+            return RegressionReproducedOn(regressionRunOutput.Get(ctx), regressionCommit.Get(ctx));
         })
         { Id = "regressionFailsAsExpected", Name = "Regression Fails As Expected?" };
         regressionFailsAsExpected.SetDisplayText("Regression Fails As Expected?");
@@ -612,10 +717,11 @@ public class DebuggingWorkflow : WorkflowBase
         markRegressionTestWritten.SetDisplayText("Mark Regression Test Written");
 
         // AC7: regression test PASSED (did not reproduce the bug) -> abort/escalate.
-        var setRegressionInvalidReason = new SetVariable<string>(escalationReason,
-            _ => DebugEvents.ReasonRegressionInvalid)
-        { Id = "setRegressionInvalidReason", Name = "Set Regression Invalid Reason" };
-        setRegressionInvalidReason.SetDisplayText("Set Regression Invalid Reason");
+        var setRegressionInvalidReason = SetReason("setRegressionInvalidReason", "Set Regression Invalid Reason",
+            _ => DebugEvents.ReasonRegressionInvalid,
+            ctx => DebugFixRun.CiRanOn(ReadOutput(regressionRunOutput.Get(ctx), "headSha"), regressionCommit.Get(ctx))
+                ? "CI passed on the regression test commit, so the test does not reproduce the bug"
+                : $"CI did not fail on the regression test commit {Short(regressionCommit.Get(ctx))}");
 
         var emitRegressionInvalid = new EmitDebugEventActivity
         {
@@ -627,47 +733,71 @@ public class DebuggingWorkflow : WorkflowBase
             TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
             Iteration = new Input<int>(ctx => currentIteration.Get(ctx)),
             MaxIterations = new Input<int>(ctx => maxIterations.Get(ctx)),
-            Reason = new Input<string?>(_ => DebugEvents.ReasonRegressionInvalid),
+            Reason = new Input<string?>(ctx => escalationReason.Get(ctx)),
         };
         emitRegressionInvalid.SetDisplayText("Emit DEBUG.REGRESSION_TEST.INVALID");
 
-        // 11. Apply fix via LLM call sub-workflow (mediated, tenant-scoped)
-        var applyFix = new DispatchWorkflow
+        // 11. Apply the fix: a runner run on the PR branch (developer / implement-fix, task fix),
+        // which commits and pushes. Nothing is edited in the API's workspace.
+        var applyFix = new WaitForAgentRunActivity
         {
             Id = "applyFix",
-            Name = "Apply Fix",
-            WorkflowDefinitionId = new("llm-call"),
-            Input = new(ctx => new Dictionary<string, object>
+            Name = "Apply Fix (agent run)",
+            Repository = new Input<string>(ctx => repositoryUrl.Get(ctx) ?? ""),
+            BranchName = new Input<string>(ctx => branchName.Get(ctx) ?? ""),
+            IssueNumber = new Input<int>(ctx => issueNumber.Get(ctx)),
+            IssueTitle = new Input<string>(ctx => issueTitle.Get(ctx) ?? ""),
+            Task = new Input<string>(DebugFixRun.FixTask),
+            Role = new Input<string?>(AgentRole.Developer.ToWire()),
+            Action = new Input<string?>(AgentAction.ImplementFix.ToWire()),
+            PlanJson = new Input<string>(ctx =>
             {
-                ["agentRole"] = AgentRole.Developer.ToWire(),
-                ["action"] = AgentAction.Debug.ToWire(),
-                ["taskPrompt"] = $"Apply fix for hypothesis: {SecurityHelpers.SanitizeForPrompt(selectedHypothesisJson.Get(ctx) ?? "unknown")} (mode: {debugContextMode.Get(ctx)}, iteration: {currentIteration.Get(ctx)})",
-                ["sessionId"] = sessionId.Get(ctx).ToString(),
-                ["tenantId"] = tenantId.Get(ctx) ?? ""
+                var h = selectedHypothesisVar.Get(ctx);
+                return DebugFixRun.FixPlanJson(
+                    DefectText(issueDescription.Get(ctx), errorOutput.Get(ctx)),
+                    h?.Description, h?.SuggestedFix, h?.AffectedFiles,
+                    Failures(errorMessages.Get(ctx), testResults.Get(ctx)),
+                    DebugFixRun.ParseFiles(regressionFilesJson.Get(ctx)),
+                    debugContextMode.Get(ctx), currentIteration.Get(ctx));
             }),
-            WaitForCompletion = new(true),
-            Result = new(applyFixOutput)
+            SessionId = new Input<string>(ctx => $"dbg-{runKey.Get(ctx)}-fix{currentIteration.Get(ctx)}"),
+            AgentConfigJson = new Input<string?>(ctx => conventions.Get(ctx)),
+            TimeoutMinutes = new Input<int>(30),
+            TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
+            Success = new Output<bool>(fixRunOk),
+            ErrorMessage = new Output<string?>(fixRunError),
+            CommitSha = new Output<string>(fixRunCommit),
+            FilesChangedJson = new Output<string>(fixRunFiles),
+            ReportJson = new Output<string?>(fixRunReport),
         };
-        applyFix.SetDisplayText("Apply Fix");
+        applyFix.SetDisplayText("Apply Fix (agent run)");
 
-        // #2: accumulate files from the selected hypothesis affected_files (the LLM call's
-        // structured file list is not surfaced by llm-call; hypothesis affected_files is the
-        // authoritative signal of what the fix touched).
-        var captureFixFiles = new SetVariable<string>(allFilesModified,
-            ctx => MergeFiles(allFilesModified.Get(ctx), selectedHypothesisVar.Get(ctx)?.AffectedFiles))
-        { Id = "captureFixFiles", Name = "Capture Fix Files" };
-        captureFixFiles.SetDisplayText("Capture Fix Files");
-
-        // #3 no-false-success: branch on the llm-call success flag.
-        var fixApplied = new FlowDecision(ctx =>
+        // Judge the run (DebugFixRun.EvaluateFix): Accepted, RunFailed (a failed attempt), or
+        // Rejected (no commit, no files, no receipt, missing evidence, masking, no regression test).
+        var readFix = new SetVariable<string>(fixOutcome, ctx =>
         {
-            var output = applyFixOutput.Get(ctx);
-            if (output != null && output.TryGetValue("success", out var s))
-                return s is true || s?.ToString() == "True";
-            return false;
+            var v = DebugFixRun.EvaluateFix(fixRunOk.Get(ctx), fixRunCommit.Get(ctx), fixRunFiles.Get(ctx),
+                fixRunReport.Get(ctx), DebugFixRun.ParseFiles(regressionFilesJson.Get(ctx)));
+            fixRunReport.Set(ctx, "");
+            fixCommit.Set(ctx, v.Accepted ? v.CommitSha : "");
+            fixSummary.Set(ctx, v.Summary);
+            if (!string.IsNullOrWhiteSpace(v.CommitSha))
+                allFilesModified.Set(ctx, MergeFiles(allFilesModified.Get(ctx), v.FilesChanged.ToList()));
+            if (v.RegressionTest.Length > 0)
+            {
+                regressionTestPath.Set(ctx, v.RegressionTest);
+                regressionFilesJson.Set(ctx, MergeFiles(regressionFilesJson.Get(ctx), v.RegressionTest));
+            }
+            if (v.Accepted) return FixAccepted;
+            escalationReason.Set(ctx, v.Reason);
+            var runError = fixRunError.Get(ctx);
+            escalationDetail.Set(ctx, string.IsNullOrWhiteSpace(runError) || v.Reason != DebugFixRun.Reason.FixRunFailed
+                ? v.Detail
+                : $"{v.Detail}: {runError}");
+            return v.Reason == DebugFixRun.Reason.FixRunFailed ? FixRunFailed : FixRejected;
         })
-        { Id = "fixApplied", Name = "Fix Applied?" };
-        fixApplied.SetDisplayText("Fix Applied?");
+        { Id = "readFix", Name = "Read Fix Run" };
+        readFix.SetDisplayText("Read Fix Run");
 
         // #8: DEBUG.FIX.ATTEMPTED (carries success flag in data)
         var emitFixAttempted = new EmitDebugEventActivity
@@ -681,16 +811,27 @@ public class DebuggingWorkflow : WorkflowBase
             Iteration = new Input<int>(ctx => currentIteration.Get(ctx)),
             MaxIterations = new Input<int>(ctx => maxIterations.Get(ctx)),
             Hypothesis = new Input<string?>(ctx => DescribeHypothesis(selectedHypothesisVar.Get(ctx))),
-            FixSucceeded = new Input<bool>(ctx =>
-            {
-                var output = applyFixOutput.Get(ctx);
-                return output != null && output.TryGetValue("success", out var s)
-                    && (s is true || s?.ToString() == "True");
-            }),
+            FixSucceeded = new Input<bool>(ctx => fixOutcome.Get(ctx) == FixAccepted),
+            Reason = new Input<string?>(ctx => fixOutcome.Get(ctx) == FixAccepted ? null : escalationReason.Get(ctx)),
         };
         emitFixAttempted.SetDisplayText("Emit DEBUG.FIX.ATTEMPTED");
 
-        // 12. Run tests via testing-pipeline sub-workflow (tenant-scoped)
+        // #3 no-false-success: only an accepted, committed fix goes on to CI.
+        var fixApplied = new FlowSwitch
+        {
+            Id = "fixApplied",
+            Name = "Fix Committed?",
+            Cases =
+            {
+                new FlowSwitchCase(FixAccepted, ctx => fixOutcome.Get(ctx) == FixAccepted),
+                new FlowSwitchCase(FixRunFailed, ctx => fixOutcome.Get(ctx) == FixRunFailed),
+                new FlowSwitchCase(FixRejected, _ => true),
+            },
+        };
+        fixApplied.SetDisplayText("Fix Committed?");
+
+        // 12. Run tests via testing-pipeline on the branch, now at the fix commit (tenant-scoped,
+        // no auto-fix inside the pipeline: CI must run on exactly the fix commit).
         var runTests = new DispatchWorkflow
         {
             Id = "runTests",
@@ -702,6 +843,7 @@ public class DebuggingWorkflow : WorkflowBase
                 ["Repository"] = repositoryUrl.Get(ctx) ?? "",
                 ["Branch"] = branchName.Get(ctx) ?? "",
                 ["SkillLevel"] = skillLevel.Get(ctx),
+                ["maxRetries"] = 1,
                 ["tenantId"] = tenantId.Get(ctx) ?? ""
             }),
             WaitForCompletion = new(true),
@@ -709,16 +851,41 @@ public class DebuggingWorkflow : WorkflowBase
         };
         runTests.SetDisplayText("Run Tests");
 
-        // 13. Check test results from DispatchWorkflow output
-        var testsPass = new FlowDecision(ctx =>
+        // 13. Verified only when CI passed on exactly the fix commit (DebugFixRun.Verify).
+        var verifyFix = new SetVariable<string>(verification, ctx =>
         {
-            var output = runTestsOutput.Get(ctx);
-            if (output != null && output.TryGetValue("passed", out var p) && p is bool passed)
-                return passed;
-            return false;
+            var v = DebugFixRun.Verify(runTestsOutput.Get(ctx), fixCommit.Get(ctx));
+            if (v == DebugFixRun.Verification.ShaMismatch)
+            {
+                var ran = ReadOutput(runTestsOutput.Get(ctx), "headSha");
+                escalationReason.Set(ctx, DebugFixRun.Reason.CiShaMismatch);
+                escalationDetail.Set(ctx, string.IsNullOrWhiteSpace(ran)
+                    ? $"CI passed but did not report its commit, so it is not known to have run on the fix commit {Short(fixCommit.Get(ctx))}"
+                    : $"CI passed on {Short(ran)}, not on the fix commit {Short(fixCommit.Get(ctx))}");
+            }
+            else if (v == DebugFixRun.Verification.Unsupported)
+            {
+                escalationReason.Set(ctx, DebugFixRun.Reason.CiUnsupported);
+                escalationDetail.Set(ctx, DebugFixRun.DetailFor(DebugFixRun.Reason.CiUnsupported));
+            }
+            return v;
         })
-        { Id = "testsPass", Name = "Tests Pass?" };
-        testsPass.SetDisplayText("Tests Pass?");
+        { Id = "verifyFix", Name = "Read CI On Fix Commit" };
+        verifyFix.SetDisplayText("Read CI On Fix Commit");
+
+        var testsPass = new FlowSwitch
+        {
+            Id = "testsPass",
+            Name = "Tests Pass On The Fix Commit?",
+            Cases =
+            {
+                new FlowSwitchCase(DebugFixRun.Verification.Verified, ctx => verification.Get(ctx) == DebugFixRun.Verification.Verified),
+                new FlowSwitchCase(DebugFixRun.Verification.ShaMismatch, ctx => verification.Get(ctx) == DebugFixRun.Verification.ShaMismatch),
+                new FlowSwitchCase(DebugFixRun.Verification.Unsupported, ctx => verification.Get(ctx) == DebugFixRun.Verification.Unsupported),
+                new FlowSwitchCase(DebugFixRun.Verification.TestsFailed, _ => true),
+            },
+        };
+        testsPass.SetDisplayText("Tests Pass On The Fix Commit?");
 
         var emitTestsPassed = new EmitDebugEventActivity
         {
@@ -755,7 +922,9 @@ public class DebuggingWorkflow : WorkflowBase
             StoryId = new Input<string>(ctx => storyId.Get(ctx) ?? ""),
             DebugContextMode = new Input<string>(ctx => debugContextMode.Get(ctx) ?? ""),
             RootCause = new Input<string>(ctx => DescribeHypothesis(selectedHypothesisVar.Get(ctx)) ?? "unknown"),
-            FixApproach = new Input<string>(ctx => selectedHypothesisVar.Get(ctx)?.SuggestedFix ?? "unknown"),
+            FixApproach = new Input<string>(ctx => string.IsNullOrWhiteSpace(fixSummary.Get(ctx))
+                ? selectedHypothesisVar.Get(ctx)?.SuggestedFix ?? "unknown"
+                : fixSummary.Get(ctx)),
             FilesChangedJson = new Input<string>(ctx => allFilesModified.Get(ctx) ?? "[]"),
             Attempts = new Input<int>(ctx => currentIteration.Get(ctx)),
             StartTime = new Input<string>(ctx => debugStartTime.Get(ctx) ?? DateTime.UtcNow.ToString("o"))
@@ -807,12 +976,15 @@ public class DebuggingWorkflow : WorkflowBase
             Name = "Set Resolved Outputs",
             Activities =
             {
-                WithLabel(new WriteLine("Debug resolved -- fix verified by tests") { Id = "setResolved", Name = "Log Resolved" }, "Log Resolved"),
+                WithLabel(new WriteLine("Debug resolved -- fix committed to the branch and verified by CI on that commit") { Id = "setResolved", Name = "Log Resolved" }, "Log Resolved"),
                 WithLabel(new SetOutput { Id = "outputResolvedSuccess", Name = "Output Resolved Success", OutputName = new("success"), OutputValue = new(ctx => (object)true) }, "Output Resolved Success"),
                 WithLabel(new SetOutput { Id = "outputResolvedStatus", Name = "Output Resolved Status", OutputName = new("status"), OutputValue = new(ctx => (object)(debugStatus.Get(ctx) ?? DebugStatus.Resolved.ToString())) }, "Output Resolved Status"),
                 WithLabel(new SetOutput { Id = "outputResolution", Name = "Output Resolution", OutputName = new("resolution"), OutputValue = new(ctx => (object)(debugResultJson.Get(ctx) ?? "{}")) }, "Output Resolution"),
                 WithLabel(new SetOutput { Id = "outputResolvedIterations", Name = "Output Resolved Iterations", OutputName = new("iterations"), OutputValue = new(ctx => (object)currentIteration.Get(ctx)) }, "Output Resolved Iterations"),
-                WithLabel(new SetOutput { Id = "outputResolvedDiagnosisDocId", Name = "Output Diagnosis Document Id", OutputName = new("diagnosisDocumentId"), OutputValue = new(ctx => (object)(diagnosisDocumentId.Get(ctx) ?? "")) }, "Output Diagnosis Document Id")
+                WithLabel(new SetOutput { Id = "outputResolvedDiagnosisDocId", Name = "Output Diagnosis Document Id", OutputName = new("diagnosisDocumentId"), OutputValue = new(ctx => (object)(diagnosisDocumentId.Get(ctx) ?? "")) }, "Output Diagnosis Document Id"),
+                WithLabel(new SetOutput { Id = "outputFixCommitSha", Name = "Output Fix Commit", OutputName = new("fixCommitSha"), OutputValue = new(ctx => (object)(fixCommit.Get(ctx) ?? "")) }, "Output Fix Commit"),
+                WithLabel(new SetOutput { Id = "outputRegressionTest", Name = "Output Regression Test", OutputName = new("regressionTest"), OutputValue = new(ctx => (object)(regressionTestPath.Get(ctx) ?? "")) }, "Output Regression Test"),
+                WithLabel(new SetOutput { Id = "outputFilesChanged", Name = "Output Files Changed", OutputName = new("filesChanged"), OutputValue = new(ctx => (object)(allFilesModified.Get(ctx) ?? "[]")) }, "Output Files Changed")
             }
         };
         setResolvedOutputs.SetDisplayText("Set Resolved Outputs");
@@ -894,15 +1066,13 @@ public class DebuggingWorkflow : WorkflowBase
         { Id = "iterationsExhausted", Name = "Iterations Exhausted?" };
         iterationsExhausted.SetDisplayText("Iterations Exhausted?");
 
-        var setMaxIterationsReason = new SetVariable<string>(escalationReason,
-            _ => DebugEvents.ReasonMaxIterations)
-        { Id = "setMaxIterationsReason", Name = "Set Max Iterations Reason" };
-        setMaxIterationsReason.SetDisplayText("Set Max Iterations Reason");
+        var setMaxIterationsReason = SetReason("setMaxIterationsReason", "Set Max Iterations Reason",
+            _ => DebugEvents.ReasonMaxIterations,
+            ctx => $"no hypothesis fixed the defect in {maxIterations.Get(ctx)} attempts");
 
-        var setNoHypothesisReason = new SetVariable<string>(escalationReason,
-            _ => DebugEvents.ReasonNoHypothesis)
-        { Id = "setNoHypothesisReason", Name = "Set No-Hypothesis Reason" };
-        setNoHypothesisReason.SetDisplayText("Set No-Hypothesis Reason");
+        var setNoHypothesisReason = SetReason("setNoHypothesisReason", "Set No-Hypothesis Reason",
+            _ => DebugEvents.ReasonNoHypothesis,
+            _ => "the diagnosis gave no hypothesis to try");
 
         // 17. Compile debug report (escalation)
         var compileReport = new CompileDebugReportActivity
@@ -964,7 +1134,8 @@ public class DebuggingWorkflow : WorkflowBase
                 WithLabel(new SetOutput { Id = "outputEscalatedSuccess", Name = "Output Escalated Success", OutputName = new("success"), OutputValue = new(ctx => (object)false) }, "Output Escalated Success"),
                 WithLabel(new SetOutput { Id = "outputEscalatedStatus", Name = "Output Escalated Status", OutputName = new("status"), OutputValue = new(ctx => (object)(debugStatus.Get(ctx) ?? DebugStatus.Escalated.ToString())) }, "Output Escalated Status"),
                 WithLabel(new SetOutput { Id = "outputDebugReport", Name = "Output Debug Report", OutputName = new("debugReport"), OutputValue = new(ctx => (object)(debugResultJson.Get(ctx) ?? "{}")) }, "Output Debug Report"),
-                WithLabel(new SetOutput { Id = "outputEscalatedReason", Name = "Output Escalated Reason", OutputName = new("escalationReason"), OutputValue = new(ctx => (object)(escalationReason.Get(ctx) ?? DebugEvents.ReasonMaxIterations)) }, "Output Escalated Reason"),
+                WithLabel(new SetOutput { Id = "outputEscalatedReason", Name = "Output Escalated Reason", OutputName = new("escalationReason"), OutputValue = new(ctx => (object)(string.IsNullOrEmpty(escalationReason.Get(ctx)) ? DebugEvents.ReasonMaxIterations : escalationReason.Get(ctx)!)) }, "Output Escalated Reason"),
+                WithLabel(new SetOutput { Id = "outputEscalatedDetail", Name = "Output Escalated Detail", OutputName = new("escalationDetail"), OutputValue = new(ctx => (object)(escalationDetail.Get(ctx) ?? "")) }, "Output Escalated Detail"),
                 WithLabel(new SetOutput { Id = "outputEscalatedIterations", Name = "Output Escalated Iterations", OutputName = new("iterations"), OutputValue = new(ctx => (object)currentIteration.Get(ctx)) }, "Output Escalated Iterations"),
                 WithLabel(new SetOutput { Id = "outputEscalatedDiagnosisDocId", Name = "Output Diagnosis Document Id", OutputName = new("diagnosisDocumentId"), OutputValue = new(ctx => (object)(diagnosisDocumentId.Get(ctx) ?? "")) }, "Output Diagnosis Document Id")
             }
@@ -976,14 +1147,16 @@ public class DebuggingWorkflow : WorkflowBase
         finish.SetDisplayText("Complete: Debugging Done");
 
         // ---- Build Flowchart ----
-        builder.Root = new Flowchart
+        var flowchart = new Flowchart
         {
             Id = "DebuggingFlowchart",
             Name = "Debugging Flowchart",
+            Start = readInputs,
             Activities =
             {
                 readInputs, computeReEntry, initIteration, initMaxIterations,
                 initFilesModified, initAttempts, initRegressionTest, initContextDone, initIterationContext,
+                hasRepoBranch, setNoBranchReason,
                 classify,
                 tddEmphasis, runtimeEmphasis, bugEmphasis,
                 emitSessionStarted,
@@ -993,11 +1166,12 @@ public class DebuggingWorkflow : WorkflowBase
                 serializeErrors, serializeCode, serializeGit, serializeTests, serializeRepro,
                 dispatchDiagnosis, readDiagnosisExit, diagnosisProduced, emitDiagnosisSuccess, emitDiagnosisFailed,
                 selectHypothesis, serializeSelectedHypothesis, hasHypothesis, emitHypothesisSelected,
-                isBugMode, writeRegressionTest, captureRegressionFile, runRegressionTest,
+                isBugMode, hasCommittedRepro, writeRegressionTest, captureRegressionFile, regressionCommitted,
+                setRegressionNotCommittedReason, runRegressionTest,
                 regressionFailsAsExpected, markRegressionTestWritten,
                 setRegressionInvalidReason, emitRegressionInvalid,
-                applyFix, captureFixFiles, fixApplied, emitFixAttempted,
-                runTests, testsPass, emitTestsPassed, emitTestsFailed,
+                applyFix, readFix, emitFixAttempted, fixApplied,
+                runTests, verifyFix, testsPass, emitTestsPassed, emitTestsFailed,
                 recordResolution, updateCodeIndex, serializeResolvedResult, setResolvedStatus, emitResolved, setResolvedOutputs,
                 recordFailedAttempt, persistOutcomeHypotheses,
                 refineHypothesis, serializeRefinedHypotheses, updateIterationContext,
@@ -1017,7 +1191,12 @@ public class DebuggingWorkflow : WorkflowBase
                 new(initAttempts, initRegressionTest),
                 new(initRegressionTest, initContextDone),
                 new(initContextDone, initIterationContext),
-                new(initIterationContext, classify),
+                new(initIterationContext, hasRepoBranch),
+
+                // No repository or branch: a fix cannot be committed -> escalate at once.
+                new(new Endpoint(hasRepoBranch, "True"), new Endpoint(classify)),
+                new(new Endpoint(hasRepoBranch, "False"), new Endpoint(setNoBranchReason)),
+                new(setNoBranchReason, compileReport),
 
                 // Classification branches (FlowNode outcomes)
                 new(new Endpoint(classify, "TddFailure"), new Endpoint(tddEmphasis)),
@@ -1085,13 +1264,20 @@ public class DebuggingWorkflow : WorkflowBase
                 new(new Endpoint(hasHypothesis, "False"), new Endpoint(setNoHypothesisReason)),
                 new(setNoHypothesisReason, compileReport),
 
-                // Bug mode? Yes -> write regression test -> capture file -> run it -> guard
-                new(new Endpoint(isBugMode, "True"), new Endpoint(writeRegressionTest)),
-                new(writeRegressionTest, captureRegressionFile),
-                new(captureRegressionFile, runRegressionTest),
+                // Bug mode? Yes -> a committed regression test (the caller's, or a runner run's)
+                new(new Endpoint(isBugMode, "True"), new Endpoint(hasCommittedRepro)),
+                new(new Endpoint(hasCommittedRepro, "True"), new Endpoint(runRegressionTest)),
+                new(new Endpoint(hasCommittedRepro, "False"), new Endpoint(writeRegressionTest)),
+                new(new Endpoint(writeRegressionTest, WaitForAgentRunActivity.OutcomeReceived), new Endpoint(captureRegressionFile)),
+                new(new Endpoint(writeRegressionTest, WaitForAgentRunActivity.OutcomeTimeout), new Endpoint(setRegressionNotCommittedReason)),
+                new(new Endpoint(writeRegressionTest, WaitForAgentRunActivity.OutcomeFailed), new Endpoint(setRegressionNotCommittedReason)),
+                new(captureRegressionFile, regressionCommitted),
+                new(new Endpoint(regressionCommitted, "True"), new Endpoint(runRegressionTest)),
+                new(new Endpoint(regressionCommitted, "False"), new Endpoint(setRegressionNotCommittedReason)),
+                new(setRegressionNotCommittedReason, emitRegressionInvalid),
                 new(runRegressionTest, regressionFailsAsExpected),
 
-                // Regression FAILS as expected -> mark written -> apply fix
+                // Regression FAILS on its commit as expected -> mark written -> apply fix
                 new(new Endpoint(regressionFailsAsExpected, "True"), new Endpoint(markRegressionTestWritten)),
                 new(markRegressionTestWritten, applyFix),
 
@@ -1103,20 +1289,25 @@ public class DebuggingWorkflow : WorkflowBase
                 // Bug mode? No -> apply fix directly
                 new(new Endpoint(isBugMode, "False"), new Endpoint(applyFix)),
 
-                // Apply fix -> capture files -> emit attempted -> check success
-                new(applyFix, captureFixFiles),
-                new(captureFixFiles, emitFixAttempted),
+                // Apply fix (runner run) -> read what it committed -> emit attempted -> route
+                new(new Endpoint(applyFix, WaitForAgentRunActivity.OutcomeReceived), new Endpoint(readFix)),
+                new(new Endpoint(applyFix, WaitForAgentRunActivity.OutcomeTimeout), new Endpoint(readFix)),
+                new(new Endpoint(applyFix, WaitForAgentRunActivity.OutcomeFailed), new Endpoint(readFix)),
+                new(readFix, emitFixAttempted),
                 new(emitFixAttempted, fixApplied),
 
-                // Fix applied? Yes -> run tests. No -> treat as failed attempt -> refine.
-                new(new Endpoint(fixApplied, "True"), new Endpoint(runTests)),
-                new(new Endpoint(fixApplied, "False"), new Endpoint(recordFailedAttempt)),
+                // Accepted -> CI on the fix commit. Run failed -> failed attempt -> refine.
+                // Rejected (no commit, no files, no receipt, missing evidence...) -> escalate.
+                new(new Endpoint(fixApplied, FixAccepted), new Endpoint(runTests)),
+                new(new Endpoint(fixApplied, FixRunFailed), new Endpoint(recordFailedAttempt)),
+                new(new Endpoint(fixApplied, FixRejected), new Endpoint(compileReport)),
 
-                // Run tests -> check results
-                new(runTests, testsPass),
+                // Run tests -> verified only on exactly the fix commit
+                new(runTests, verifyFix),
+                new(verifyFix, testsPass),
 
-                // Tests pass? Yes -> emit passed -> record resolution
-                new(new Endpoint(testsPass, "True"), new Endpoint(emitTestsPassed)),
+                // Verified -> emit passed -> record resolution
+                new(new Endpoint(testsPass, DebugFixRun.Verification.Verified), new Endpoint(emitTestsPassed)),
                 new(emitTestsPassed, recordResolution),
                 new(recordResolution, updateCodeIndex),
                 new(updateCodeIndex, serializeResolvedResult),
@@ -1125,8 +1316,12 @@ public class DebuggingWorkflow : WorkflowBase
                 new(emitResolved, setResolvedOutputs),
                 new(setResolvedOutputs, finish),
 
-                // Tests pass? No -> emit failed -> record attempt -> outcomes -> refine
-                new(new Endpoint(testsPass, "False"), new Endpoint(emitTestsFailed)),
+                // CI passed on another commit, or cannot run -> escalate (not resolved)
+                new(new Endpoint(testsPass, DebugFixRun.Verification.ShaMismatch), new Endpoint(compileReport)),
+                new(new Endpoint(testsPass, DebugFixRun.Verification.Unsupported), new Endpoint(compileReport)),
+
+                // Tests failed -> emit failed -> record attempt -> outcomes -> refine
+                new(new Endpoint(testsPass, DebugFixRun.Verification.TestsFailed), new Endpoint(emitTestsFailed)),
                 new(emitTestsFailed, recordFailedAttempt),
                 new(recordFailedAttempt, persistOutcomeHypotheses),
                 new(persistOutcomeHypotheses, refineHypothesis),
@@ -1149,11 +1344,85 @@ public class DebuggingWorkflow : WorkflowBase
                 new(setEscalatedOutputs, finish)
             }
         };
+        // Convergence points behind a suspend (agent runs, child workflows) proceed on the
+        // first branch that arrives; their inbound branches are mutually exclusive.
+        FlowJoins.WaitAny(flowchart, setRegressionNotCommittedReason, runRegressionTest, emitRegressionInvalid,
+            applyFix, readFix, recordFailedAttempt, compileReport);
+        builder.Root = flowchart;
     }
 
     // ====================================================================
     // Pure helpers (no Elsa context) — file/attempt/result building.
     // ====================================================================
+
+    // The fix run's outcomes (DebugFixRun.EvaluateFix): committed and accepted; the run did not
+    // finish (a failed attempt); or rejected (escalates with the verdict's reason).
+    private const string FixAccepted = "Accepted";
+    private const string FixRunFailed = "RunFailed";
+    private const string FixRejected = "Rejected";
+
+    /// <summary>
+    /// Whether a <c>debugging</c> result resolved the defect: <c>success=true</c>, which the
+    /// workflow sets only after CI passed on the fix commit. A missing result is not resolved. Pure.
+    /// </summary>
+    public static bool IsResolved(IDictionary<string, object>? debugResult)
+        => debugResult is not null && debugResult.TryGetValue("success", out var s)
+           && (s is true || string.Equals(s?.ToString(), "True", StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>
+    /// Why a <c>debugging</c> result was not resolved, for the caller's error message:
+    /// "reason: detail", or a fixed sentence when the result carries neither. Pure.
+    /// </summary>
+    public static string DescribeEscalation(IDictionary<string, object>? debugResult)
+    {
+        if (debugResult is null) return "the debugging workflow returned no result";
+        var reason = ReadOutput(debugResult, "escalationReason");
+        var detail = ReadOutput(debugResult, "escalationDetail");
+        if (reason.Length == 0 && detail.Length == 0) return "the debugging workflow escalated without a reason";
+        if (detail.Length == 0 || detail == reason) return reason;
+        return reason.Length == 0 ? detail : $"{reason}: {detail}";
+    }
+
+    /// <summary>The defect the runner runs are given: the issue, else the error output. Pure.</summary>
+    public static string DefectText(string? issueDescription, string? errorOutput)
+        => !string.IsNullOrWhiteSpace(issueDescription) ? issueDescription! : errorOutput ?? "";
+
+    /// <summary>The collected errors and test results the fix run is given. Pure.</summary>
+    public static string Failures(string? errorMessages, string? testResults)
+    {
+        var failures = new System.Text.StringBuilder();
+        if (!string.IsNullOrWhiteSpace(errorMessages)) failures.Append("Errors:\n").Append(errorMessages).Append('\n');
+        if (!string.IsNullOrWhiteSpace(testResults)) failures.Append("Test results:\n").Append(testResults).Append('\n');
+        return failures.ToString();
+    }
+
+    /// <summary>
+    /// Whether CI reproduced the bug on the regression commit: the pipeline ran and failed, and
+    /// it ran on exactly that commit. A failure on some other commit proves nothing. Pure.
+    /// </summary>
+    public static bool RegressionReproducedOn(IDictionary<string, object>? output, string? regressionCommit)
+        => DebugFixRun.CiFailed(output) && DebugFixRun.CiRanOn(ReadOutput(output, "headSha"), regressionCommit);
+
+    private static string ReadOutput(IDictionary<string, object>? output, string key)
+        => output is not null && output.TryGetValue(key, out var v) ? v?.ToString() ?? "" : "";
+
+    private static string Short(string? sha)
+        => string.IsNullOrWhiteSpace(sha) ? "(unknown)" : sha.Trim().Length > 12 ? sha.Trim()[..12] : sha.Trim();
+
+    /// <summary>
+    /// Whether the regression run reproduced the bug: the pipeline ran and did not pass.
+    /// No result, or a platform that cannot run CI, is not a reproduction (the run escalates
+    /// instead of applying a fix nothing was checked against). Pure.
+    /// </summary>
+    public static bool RegressionRunReproduced(IDictionary<string, object>? output)
+    {
+        if (output is null) return false;
+        if (output.TryGetValue("ciUnsupported", out var u) && IsTrue(u)) return false;
+        if (!output.TryGetValue("passed", out var p)) return false;
+        return !IsTrue(p);
+
+        static bool IsTrue(object? v) => v is true || (v is string s && bool.TryParse(s, out var b) && b);
+    }
 
     private static string? DescribeHypothesis(Hypothesis? h)
         => string.IsNullOrEmpty(h?.Description) ? null : h!.Description;

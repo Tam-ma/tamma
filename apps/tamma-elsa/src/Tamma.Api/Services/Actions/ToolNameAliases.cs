@@ -26,6 +26,7 @@ namespace Tamma.Api.Services.Actions;
 internal static class ToolNameAliases
 {
     private static ActionKey Key(ToolAction tool) => new(ActionNamespace.Tool, tool.ToWire());
+    private static ActionKey Effect(ExternalEffect effect) => new(ActionNamespace.Effect, effect.ToWire());
 
     // Matching is OrdinalIgnoreCase — the same comparer ToolExecutorRegistry
     // keys its executor dictionary with (ToolExecutorRegistry.cs), so a name
@@ -58,6 +59,38 @@ internal static class ToolNameAliases
             ["Bash"] = Key(ToolAction.ShellExecute),
             ["Grep"] = Key(ToolAction.SearchCode),
             ["Glob"] = Key(ToolAction.SearchCode),
+
+            // Claude Code's other built-in tools, as the runner's agent asks about them over
+            // the run's channel (runner 1.20.0+): the same effect as the names above.
+            ["MultiEdit"] = Key(ToolAction.FileWrite),
+            ["NotebookEdit"] = Key(ToolAction.FileWrite),
+            ["LS"] = Key(ToolAction.FileRead),
+            ["NotebookRead"] = Key(ToolAction.FileRead),
+            ["BashOutput"] = Key(ToolAction.ShellExecute),
+            ["KillShell"] = Key(ToolAction.ShellExecute),
+            ["KillBash"] = Key(ToolAction.ShellExecute),
+            ["TaskOutput"] = Key(ToolAction.ShellExecute),
+            ["TaskStop"] = Key(ToolAction.ShellExecute),
+
+            // Claude Code's tools that are not a file, search or shell call (runner 1.21.0+),
+            // graded like Tamma Desktop's (tool_actions.rs): every command maps to an action.
+            ["WebFetch"] = Effect(ExternalEffect.WebFetch),
+            ["WebSearch"] = Effect(ExternalEffect.WebSearch),
+            ["Agent"] = Effect(ExternalEffect.AgentDelegate),
+            ["Task"] = Effect(ExternalEffect.AgentDelegate),
+            ["TodoWrite"] = Effect(ExternalEffect.AgentAnalyze),
+            ["TaskCreate"] = Effect(ExternalEffect.AgentAnalyze),
+            ["TaskUpdate"] = Effect(ExternalEffect.AgentAnalyze),
+            ["TaskList"] = Effect(ExternalEffect.AgentAnalyze),
+            ["TaskGet"] = Effect(ExternalEffect.AgentAnalyze),
+            ["ToolSearch"] = Effect(ExternalEffect.AgentAnalyze),
+            ["EnterPlanMode"] = Effect(ExternalEffect.AgentModeSwitch),
+            ["ExitPlanMode"] = Effect(ExternalEffect.AgentModeSwitch),
+            ["Skill"] = Effect(ExternalEffect.ShellOpaque),
+            ["SlashCommand"] = Effect(ExternalEffect.ShellOpaque),
+            // The agent's question goes to the Orchestrator as agent.question, not as a tool
+            // approval (RunnerAgentQuestionHandler); this names its action.
+            ["AskUserQuestion"] = Effect(ExternalEffect.AgentAskPerson),
 
             // git_operations resolves PER SUBCOMMAND — see TryResolveGit. The
             // bare name (no parseable subcommand) resolves to the stricter
@@ -97,8 +130,9 @@ internal static class ToolNameAliases
     /// emitted name governable, and MCP is the one family for which the epic's
     /// D2 bargain ("unclassified is allowed at runtime because it is unmergeable
     /// in CI") has no CI half — no harness can enumerate a remote server's tools.
-    /// Left uncatalogued, an <c>mcp__*</c> name sails through the Seam B gate as
-    /// <c>uncatalogued</c> forever. Resolved here, it lands on a real catalog
+    /// Left uncatalogued, an <c>mcp__*</c> name would be refused as an unknown tool
+    /// (since 2026-12-06; it was allowed as <c>uncatalogued</c> before). Resolved
+    /// here, it lands on a real catalog
     /// member that ships <c>AutonomyDial.AlwaysHuman</c> and that an admin can
     /// re-open with one policy row.
     ///

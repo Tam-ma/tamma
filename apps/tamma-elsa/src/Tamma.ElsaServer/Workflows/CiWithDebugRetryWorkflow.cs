@@ -23,10 +23,13 @@ namespace Tamma.ElsaServer.Workflows;
 ///     YES -> finish(passed=true, ciRetryCount)
 ///     NO  -> ciRetryGuard (< max, default 3)?
 ///       NO  -> finish(passed=false, errorMessage, ciRetryCount)
-///       YES -> incrementCiRetry -> dispatchCiDebugging -> (loop to testingPipeline)
+///       YES -> incrementCiRetry -> dispatchCiDebugging -> debuggerResolved?
+///         YES -> (loop to testingPipeline)
+///         NO  -> finish(passed=false, debugEscalated=true, errorMessage=the debugger's reason)
 ///
 /// Inputs:  repository, branchName, issueNumber, skillLevel, tenantId (optional)
-/// Outputs: passed (bool), errorMessage (string), ciRetryCount (int)
+/// Outputs: passed (bool), errorMessage (string), ciRetryCount (int), debugEscalated (bool,
+///          only when the debugger escalated)
 ///
 /// ciRetryCount is always reset to 0 on entry so that each invocation
 /// (including re-entries from review-fix or merge re-test) gets the full
@@ -116,6 +119,8 @@ public class CiWithDebugRetryWorkflow : WorkflowBase
                 ["Repository"] = repository.Get(ctx),
                 ["Branch"] = branchName.Get(ctx),
                 ["SkillLevel"] = skillLevel.Get(ctx),
+                // The issue the pipeline's auto-fix run commits under.
+                ["issueNumber"] = issueNumber.Get(ctx),
                 // Epic 31 review (F-high) — TriggerCI/WaitForCIResults inside
                 // testing-pipeline resolve tenant ambiently; without this the
                 // CI trigger + the DG-5 poller run platform-scoped in SaaS.
@@ -209,6 +214,8 @@ public class CiWithDebugRetryWorkflow : WorkflowBase
                 // Epic 31 review (F-high) — the debugging workflow's mediated
                 // LLM/testing dispatches resolve tenant from this input.
                 ["tenantId"] = tenantIdVar.Get(ctx),
+                // The fix is an agent run on the branch, filed against this issue.
+                ["issueNumber"] = issueNumber.Get(ctx),
                 // Story 39-15 (D4) — capture the prior attempt's typed diagnosis id (additive
                 // debugging output) so a re-diagnosis supersedes the previous one.
                 ["priorDiagnosisDocumentId"] = ReadDiagnosisDocumentId(debugResult.Get(ctx)),
@@ -217,6 +224,29 @@ public class CiWithDebugRetryWorkflow : WorkflowBase
             Result = new(debugResult)
         };
         dispatchCiDebugging.SetDisplayText("Debug CI Failure");
+
+        // ================================================================
+        // Debugger result gate: CI runs again only when the debugger resolved it (a fix
+        // committed to the branch and CI green on that commit). An escalation stops here with
+        // the debugger's reason instead of re-running CI on a branch nothing changed.
+        // ================================================================
+        var debuggerResolved = new FlowDecision(ctx => DebuggingWorkflow.IsResolved(debugResult.Get(ctx)))
+        { Id = "CiDebuggerResolved", Name = "Debugger Resolved?" };
+        debuggerResolved.SetDisplayText("Debugger Resolved?");
+
+        var finishDebugEscalatedOutputs = new Sequence
+        {
+            Id = "CiRetryFinishDebugEscalated",
+            Name = "Finish Debugger Escalated",
+            Activities =
+            {
+                WithLabel(new SetOutput { Id = "SetCiRetryEscalatedFailed", Name = "Set Failed", OutputName = new("passed"), OutputValue = new(_ => (object)false) }, "Set Failed"),
+                WithLabel(new SetOutput { Id = "SetCiRetryEscalatedError", Name = "Set Error Message", OutputName = new("errorMessage"), OutputValue = new(ctx => (object)$"CI debugging escalated: {DebuggingWorkflow.DescribeEscalation(debugResult.Get(ctx))}") }, "Set Error Message"),
+                WithLabel(new SetOutput { Id = "SetCiRetryEscalatedFlag", Name = "Set Debugger Escalated", OutputName = new("debugEscalated"), OutputValue = new(_ => (object)true) }, "Set Debugger Escalated"),
+                WithLabel(new SetOutput { Id = "SetCiRetryCountEscalated", Name = "Set CI Retry Count", OutputName = new("ciRetryCount"), OutputValue = new(ctx => (object)ciRetryCount.Get(ctx)) }, "Set CI Retry Count")
+            }
+        };
+        finishDebugEscalatedOutputs.SetDisplayText("Finish Debugger Escalated");
 
         // ================================================================
         // Finish: Pass outputs
@@ -265,8 +295,8 @@ public class CiWithDebugRetryWorkflow : WorkflowBase
             {
                 initInputs,
                 testingPipeline, testsPassed, ciUnsupportedCheck, ciRetryGuard,
-                incrementCiRetry, dispatchCiDebugging,
-                finishPassOutputs, finishFailOutputs, finishUnsupportedOutputs, finish
+                incrementCiRetry, dispatchCiDebugging, debuggerResolved,
+                finishPassOutputs, finishFailOutputs, finishUnsupportedOutputs, finishDebugEscalatedOutputs, finish
             },
             Connections =
             {
@@ -288,14 +318,17 @@ public class CiWithDebugRetryWorkflow : WorkflowBase
                 ConnectOutcome(ciRetryGuard, "True", incrementCiRetry),
                 ConnectOutcome(ciRetryGuard, "False", finishFailOutputs),
 
-                // Increment -> dispatch debugging -> loop back to testing
+                // Increment -> dispatch debugging -> resolved? loop back to testing : stop
                 Connect(incrementCiRetry, dispatchCiDebugging),
-                Connect(dispatchCiDebugging, testingPipeline),
+                Connect(dispatchCiDebugging, debuggerResolved),
+                ConnectOutcome(debuggerResolved, "True", testingPipeline),
+                ConnectOutcome(debuggerResolved, "False", finishDebugEscalatedOutputs),
 
                 // All finish outputs -> terminal
                 Connect(finishPassOutputs, finish),
                 Connect(finishFailOutputs, finish),
-                Connect(finishUnsupportedOutputs, finish)
+                Connect(finishUnsupportedOutputs, finish),
+                Connect(finishDebugEscalatedOutputs, finish)
             }
         };
     }

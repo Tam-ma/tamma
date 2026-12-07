@@ -125,85 +125,115 @@ public class PlatformBootstrapRaceTests
             "every loser silently stays at the default user role");
     }
 
-    [Test]
-    public async Task Register_FirstUser_PromotedToPlatformAdmin()
+    /// <summary>
+    /// The verification link is only in the email, so tests stand in for the
+    /// inbox by writing a known token hash onto the row.
+    /// </summary>
+    private static async Task<string> IssueVerificationTokenAsync(string email)
     {
-        // End-to-end check via the HTTP register endpoint. The first
-        // call results in a user whose platform_role = 'platform_admin'.
-        using var client = CreateRegisteringClient();
-
-        var resp = await client.PostAsJsonAsync("/api/v1/auth/register", new
-        {
-            email = "first-admin@example.com",
-            password = "Sup3rSecure!",
-            displayName = "Bootstrap Admin",
-        });
-        resp.IsSuccessStatusCode.Should().BeTrue(await resp.Content.ReadAsStringAsync());
-
+        var raw = Guid.NewGuid().ToString("N");
         await using var scope = ApiTestFixture.Factory.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();
-        var user = await db.Users
-            .FirstOrDefaultAsync(u => u.Email == "first-admin@example.com");
-        user.Should().NotBeNull();
-        user!.PlatformRole.Should().Be("platform_admin",
-            "the first registered user wins the platform_bootstrap claim and is promoted");
+        var user = await db.Users.SingleAsync(u => u.Email == email);
+        user.EmailVerificationTokenHash = Convert.ToHexString(
+            System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(raw)))
+            .ToLowerInvariant();
+        user.EmailVerificationExpiresAt = DateTime.UtcNow.AddHours(1);
+        await db.SaveChangesAsync();
+        return raw;
+    }
+
+    private static async Task<HttpResponseMessage> RegisterAsync(HttpClient client, string email)
+        => await client.PostAsJsonAsync("/api/v1/auth/register", new
+        {
+            acceptTerms = true,
+            email,
+            password = "Sup3rSecure!",
+            displayName = "Someone",
+        });
+
+    private static async Task<HttpResponseMessage> VerifyAsync(HttpClient client, string email)
+        => await client.PostAsJsonAsync("/api/v1/auth/verify-email", new
+        {
+            token = await IssueVerificationTokenAsync(email),
+        });
+
+    private static async Task<string> PlatformRoleOfAsync(string email)
+    {
+        await using var scope = ApiTestFixture.Factory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();
+        return (await db.Users.SingleAsync(u => u.Email == email)).PlatformRole;
     }
 
     [Test]
-    public async Task Register_SecondUser_StaysAsRegularUser()
+    public async Task Register_FirstUser_IsNotPromotedBeforeVerifying()
     {
         using var client = CreateRegisteringClient();
 
-        var first = await client.PostAsJsonAsync("/api/v1/auth/register", new
-        {
-            email = "first@example.com",
-            password = "Sup3rSecure!",
-            displayName = "First",
-        });
-        first.IsSuccessStatusCode.Should().BeTrue();
+        var resp = await RegisterAsync(client, "first-admin@example.com");
+        resp.IsSuccessStatusCode.Should().BeTrue(await resp.Content.ReadAsStringAsync());
 
-        var second = await client.PostAsJsonAsync("/api/v1/auth/register", new
-        {
-            email = "second@example.com",
-            password = "Sup3rSecure!",
-            displayName = "Second",
-        });
-        second.IsSuccessStatusCode.Should().BeTrue();
+        (await PlatformRoleOfAsync("first-admin@example.com")).Should().Be("user",
+            "registering proves nothing about who owns the address");
 
         await using var scope = ApiTestFixture.Factory.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();
-        var firstUser = await db.Users
-            .FirstOrDefaultAsync(u => u.Email == "first@example.com");
-        var secondUser = await db.Users
-            .FirstOrDefaultAsync(u => u.Email == "second@example.com");
-        firstUser!.PlatformRole.Should().Be("platform_admin");
-        secondUser!.PlatformRole.Should().Be("user",
+        (await db.PlatformBootstraps.CountAsync()).Should().Be(0,
+            "the one-time claim must still be available to the first verified account");
+    }
+
+    [Test]
+    public async Task Verify_FirstVerifiedUser_PromotedToPlatformAdmin()
+    {
+        using var client = CreateRegisteringClient();
+
+        // Registered first, never verified: must not win the claim.
+        (await RegisterAsync(client, "squatter@example.com")).IsSuccessStatusCode.Should().BeTrue();
+        (await RegisterAsync(client, "first-admin@example.com")).IsSuccessStatusCode.Should().BeTrue();
+
+        var verify = await VerifyAsync(client, "first-admin@example.com");
+        verify.IsSuccessStatusCode.Should().BeTrue(await verify.Content.ReadAsStringAsync());
+
+        (await PlatformRoleOfAsync("first-admin@example.com")).Should().Be("platform_admin",
+            "the first account to verify its email wins the platform_bootstrap claim");
+        (await PlatformRoleOfAsync("squatter@example.com")).Should().Be("user");
+    }
+
+    [Test]
+    public async Task Verify_SecondUser_StaysAsRegularUser()
+    {
+        using var client = CreateRegisteringClient();
+
+        (await RegisterAsync(client, "first@example.com")).IsSuccessStatusCode.Should().BeTrue();
+        (await RegisterAsync(client, "second@example.com")).IsSuccessStatusCode.Should().BeTrue();
+        (await VerifyAsync(client, "first@example.com")).IsSuccessStatusCode.Should().BeTrue();
+        (await VerifyAsync(client, "second@example.com")).IsSuccessStatusCode.Should().BeTrue();
+
+        (await PlatformRoleOfAsync("first@example.com")).Should().Be("platform_admin");
+        (await PlatformRoleOfAsync("second@example.com")).Should().Be("user",
             "the bootstrap sentinel was already claimed; subsequent users default to 'user'");
     }
 
     [Test]
-    public async Task Register_ConcurrentFirstUsers_ExactlyOnePlatformAdmin()
+    public async Task Verify_ConcurrentFirstUsers_ExactlyOnePlatformAdmin()
     {
-        // The end-to-end PF-S9 regression case: hammer the registration
-        // endpoint with N concurrent first-user requests. Exactly one
-        // should land as platform_admin in the resulting users table.
+        // The end-to-end PF-S9 regression case, moved to where the claim now
+        // runs: N accounts verify at once, exactly one becomes platform_admin.
         const int Concurrency = 5;
         using var client = CreateRegisteringClient();
 
-        var registrationTasks = new List<Task<HttpResponseMessage>>();
+        var tokens = new List<string>();
         for (var i = 0; i < Concurrency; i++)
         {
-            var idx = i;
-            registrationTasks.Add(client.PostAsJsonAsync("/api/v1/auth/register", new
-            {
-                email = $"concurrent-{idx}@example.com",
-                password = "Sup3rSecure!",
-                displayName = $"Concurrent{idx}",
-            }));
+            var email = $"concurrent-{i}@example.com";
+            (await RegisterAsync(client, email)).IsSuccessStatusCode.Should().BeTrue();
+            tokens.Add(await IssueVerificationTokenAsync(email));
         }
-        var responses = await Task.WhenAll(registrationTasks);
+
+        var responses = await Task.WhenAll(tokens.Select(token =>
+            client.PostAsJsonAsync("/api/v1/auth/verify-email", new { token })));
         responses.All(r => r.IsSuccessStatusCode).Should().BeTrue(
-            "every registration is independent — no email collision");
+            "every verification is independent");
 
         await using var scope = ApiTestFixture.Factory.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();
@@ -211,7 +241,7 @@ public class PlatformBootstrapRaceTests
             .Where(u => u.PlatformRole == "platform_admin")
             .CountAsync();
         admins.Should().Be(1,
-            "PF-S9 — concurrent first-user registrations must produce EXACTLY one platform_admin, "
+            "PF-S9 — concurrent first-user verifications must produce EXACTLY one platform_admin, "
             + "regardless of how many race for the bootstrap sentinel");
 
         var bootstrap = await db.PlatformBootstraps.SingleAsync();

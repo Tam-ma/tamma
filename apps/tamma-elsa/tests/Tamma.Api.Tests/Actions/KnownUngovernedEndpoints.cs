@@ -311,7 +311,35 @@ internal static class KnownUngovernedEndpoints
     // Story 34-10 — 270 → 271: POST /api/admin/pricing/backfill, BORN .Governs-BOUND to machinery
     // member effect:pricing.backfill.run — PinnedCount (207) and PinHistory are unmodified.
     // New state: 207 baselined + 2 exceptions + 62 bound = 271.
-    internal const int PinnedInScopeCount = 277;
+    // branch-sync — 277 → 278: POST /api/v1/git/{owner}/{repo}/pull-requests/{n:int}/sync, BORN .Governs-BOUND
+    // to effect:git.pull-request.sync-branch.
+    // pr-review-feedback — 278 → 279: POST .../pull-requests/{n:int}/review-threads/reply, BORN
+    // .Governs-BOUND to effect:git.pull-request.review-reply — PinnedCount and PinHistory unmodified.
+    // release — 279 → 280: POST /api/releases/start, BORN .Governs-BOUND to machinery member
+    // effect:release.run.start — PinnedCount and PinHistory unmodified.
+    // db flow — 280 → 281: POST /api/adl/db-approval/resume, BORN .Governs-BOUND to machinery
+    // member effect:db.approval.resume — PinnedCount and PinHistory unmodified.
+    // access flows — 281 → 282: POST /api/access/requests/{requestId}/decision, BORN .Governs-BOUND
+    // to machinery member effect:access.request.decide — PinnedCount and PinHistory unmodified.
+    // Tenant workflow start — 282 → 283: POST /api/workflows/definitions/{definitionId}/start
+    // is a NEW in-scope mutating endpoint, BORN .Governs-BOUND to machinery member
+    // effect:workflow.tenant.start — PinnedCount and PinHistory are unmodified.
+    // project-setup — 283 → 286: POST /api/project-setup/{start,conventions} (machinery) and
+    // POST /api/v1/git/{owner}/{repo}/project-setup/bootstrap (enforced), all BORN .Governs-BOUND
+    // — PinnedCount and PinHistory unmodified.
+    // Approval memory — 286 → 287: DELETE /api/actions/approval-memory/{id:guid} is a NEW
+    // in-scope mutating endpoint, BORN .Governs-BOUND to machinery member
+    // effect:governance.approval-memory.remove — PinnedCount and PinHistory are unmodified.
+    // Agent-run re-run — 287 → 288: POST /api/adl/agent-run/rerun is a NEW in-scope mutating
+    // endpoint, BORN .Governs-BOUND to machinery member effect:agent_run.rerun — PinnedCount
+    // and PinHistory are unmodified.
+    // Runner channel — 288 → 289: POST /api/runner/channel/session is a NEW in-scope mutating
+    // endpoint, BORN .Governs-BOUND to machinery member effect:runner.channel.open — PinnedCount
+    // and PinHistory are unmodified. The socket itself is a GET (a WebSocket upgrade), out of scope.
+    // Account erasure — 289 → 290: DELETE /api/auth/me is a NEW in-scope mutating endpoint,
+    // BORN .Governs-BOUND to machinery member effect:account.self.erase — PinnedCount and
+    // PinHistory are unmodified.
+    internal const int PinnedInScopeCount = 290;
 
     // =======================================================================
     // Story 43-9 DECISION D17 — the NAMED, DATED, REVIEWED exception set

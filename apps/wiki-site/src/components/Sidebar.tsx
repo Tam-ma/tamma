@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { NavLink, useLocation } from 'react-router';
+import { wikiOf, wikis, wikiTitles } from '../public-pages';
 
 interface ManifestEntry {
   path: string;
   title: string;
   section: string;
+  wiki: string | null;
 }
 
 interface SidebarProps {
@@ -31,20 +33,22 @@ export default function Sidebar({ mobileOpen = false, onCloseMobile }: SidebarPr
   useEffect(() => {
     fetch('/content/manifest.json')
       .then(async (r) => r.json())
-      .then((data: ManifestEntry[]) => {
-        setManifest(data);
-        // Auto-expand current section
-        const current = data.find((e) => e.path === location.pathname);
-        if (current?.section) {
-          setExpanded((prev) => ({ ...prev, [current.section]: true }));
-        }
-      })
+      .then((data: ManifestEntry[]) => setManifest(data))
       .catch(() => {});
   }, []);
 
-  // Group by section
+  // Auto-expand the current page's section
+  useEffect(() => {
+    const current = manifest.find((e) => e.path === location.pathname);
+    if (current?.section) {
+      setExpanded((prev) => ({ ...prev, [current.section]: true }));
+    }
+  }, [manifest, location.pathname]);
+
+  // Each wiki has its own page list; shared pages show only the shared list.
+  const wiki = wikiOf(location.pathname);
   const visiblePages = manifest.filter((page) =>
-    page.title.toLowerCase().includes(search.toLowerCase())
+    page.wiki === wiki && page.title.toLowerCase().includes(search.toLowerCase())
   );
 
   const toggle = (s: string) => setExpanded((prev) => ({ ...prev, [s]: !prev[s] }));
@@ -128,12 +132,33 @@ export default function Sidebar({ mobileOpen = false, onCloseMobile }: SidebarPr
         />
       </div>
 
+      {/* Wiki switch */}
+      <div className="px-3 pb-3" role="group" aria-label="Choose a wiki">
+        <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-white/5 border border-sky-400/10">
+          {wikis.map((w) => (
+            <NavLink
+              key={w}
+              to={`/${w}`}
+              aria-current={wiki === w ? 'true' : undefined}
+              className={`text-center px-2 py-1.5 rounded-md text-[12px] font-medium transition-colors ${
+                wiki === w ? 'bg-sky-400/15 text-sky-200' : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              {wikiTitles[w]}
+            </NavLink>
+          ))}
+        </div>
+      </div>
+
       {/* Nav */}
       <nav className="flex-1 overflow-y-auto px-2 pb-4 flex flex-col gap-0.5">
-        <NavLink to="/" end className={navClass}>Home</NavLink>
+        <NavLink to={wiki ? `/${wiki}` : '/'} end className={navClass}>
+          {wiki ? `${wikiTitles[wiki]} home` : 'Home'}
+        </NavLink>
         {renderItems(visiblePages.filter((page) => page.section === 'Pages'))}
         {['Epics', 'Workflows'].map((section) => {
           const entries = visiblePages.filter((page) => page.section === section);
+          if (!entries.length) return null;
           return (
             <div key={section}>
               {sectionHeader(section === 'Epics' ? 'Development topics' : section, section, entries.length)}

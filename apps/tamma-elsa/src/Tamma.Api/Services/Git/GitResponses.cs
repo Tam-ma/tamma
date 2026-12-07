@@ -47,6 +47,17 @@ public sealed record GitMediationResult
     /// (the selector then fails closed to git.merge.main).</summary>
     public string? TargetBranch { get; init; }
 
+    // ── review threads (pr-review-feedback) ──
+    /// <summary>Open review threads that need an answer from Tamma (see
+    /// <see cref="IGitMediationService.ListReviewThreadsAsync"/>).</summary>
+    public IReadOnlyList<Tamma.Activities.LlmCall.Models.ReviewThreadDto>? ReviewThreads { get; init; }
+
+    /// <summary>People whose latest review requested changes (re-requested after a fix).</summary>
+    public IReadOnlyList<string>? ChangesRequestedBy { get; init; }
+
+    /// <summary>Whether a thread reply also resolved the thread (null = not asked).</summary>
+    public bool? ThreadResolved { get; init; }
+
     // ── merge ──
     public bool? Merged { get; init; }
     public string? MergeSha { get; init; }
@@ -70,6 +81,10 @@ public sealed record GitMediationResult
     /// fixed-order fallback (null when the requested method was used).</summary>
     public string? AppliedMergeStrategy { get; init; }
 
+    // ── branch-sync ──
+    /// <summary>The platform's mergeable state the sync decided on (GitHub clean/behind/dirty/…).</summary>
+    public string? MergeableState { get; init; }
+
     // ── issue ──
     public string? IssueStatus { get; init; }
 
@@ -80,10 +95,19 @@ public sealed record GitMediationResult
     public IReadOnlyList<GitCommitDto>? Commits { get; init; }
     public IReadOnlyList<GitFileChangeDto>? FileChanges { get; init; }
 
+    // ── branch-cleanup scan ──
+    public IReadOnlyList<GitCleanupBranchDto>? CleanupBranches { get; init; }
+
     // ── release (Epic 38 follow-up #21 — deployment-pipeline release step) ──
     public long? ReleaseId { get; init; }
     public string? ReleaseUrl { get; init; }
     public string? ReleaseTag { get; init; }
+
+    // ── release flow — release-changes read ──
+    /// <summary>Tag of the latest published release ("" when the repo has none).</summary>
+    public string? LastReleaseTag { get; init; }
+    /// <summary>Why a release cannot start now: open release-blocker issues, a red main.</summary>
+    public IReadOnlyList<string>? ReleaseBlockers { get; init; }
 
     // ── failure-only (key-free) ──
     public string? FailureCode { get; init; }   // REPO_NOT_AUTHORIZED | GIT_CONFLICT | NOT_MERGEABLE | NOT_FOUND | PLATFORM_ERROR | GIT_TOKEN_UNAVAILABLE
@@ -117,6 +141,30 @@ public sealed record GitCommitDto
     public IReadOnlyList<string> Files { get; init; } = Array.Empty<string>();
 }
 
+/// <summary>One Tamma branch as the branch-cleanup scan sees it. Mirrors the engine wire
+/// type <c>Tamma.Activities.LlmCall.Models.GitCleanupBranchDto</c>.</summary>
+public sealed record GitCleanupBranchDto
+{
+    public string Name { get; init; } = string.Empty;
+    public bool Protected { get; init; }
+    public bool IsDefault { get; init; }
+    /// <summary>False when any read for this branch failed.</summary>
+    public bool FactsComplete { get; init; }
+    /// <summary>Author names of the commits on this branch that are not on the default branch.</summary>
+    public IReadOnlyList<string> CommitAuthors { get; init; } = Array.Empty<string>();
+    public IReadOnlyList<GitCleanupPrDto> PullRequests { get; init; } = Array.Empty<GitCleanupPrDto>();
+    public DateTime? LastCommitAt { get; init; }
+}
+
+/// <summary>A PR seen by the branch-cleanup scan. <see cref="ClosedAt"/> is when it was closed or
+/// merged; the last update time (never earlier) when the platform does not report it.</summary>
+public sealed record GitCleanupPrDto
+{
+    /// <summary>open | closed | merged</summary>
+    public string State { get; init; } = string.Empty;
+    public DateTime? ClosedAt { get; init; }
+}
+
 /// <summary>A key-free file-change projection (Story 38 Phase 1). Mirrors the engine
 /// wire type <c>Tamma.Activities.LlmCall.Models.GitFileChangeDto</c>.</summary>
 public sealed record GitFileChangeDto
@@ -125,6 +173,8 @@ public sealed record GitFileChangeDto
     public string ChangeType { get; init; } = string.Empty;
     public int Additions { get; init; }
     public int Deletions { get; init; }
+    /// <summary>The file's unified diff hunks when the platform returns them; null otherwise.</summary>
+    public string? Patch { get; init; }
 }
 
 /// <summary>

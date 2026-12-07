@@ -13,7 +13,7 @@ namespace Tamma.Studio.Auth;
 /// so the ELSA Studio login page never appears.
 ///
 /// This is safe because nginx already gates access to elsa.tamma.dev — only
-/// authenticated admin/owner users with a valid tamma_session JWT can reach the Studio.
+/// platform admins with a valid tamma_session JWT can reach the Studio.
 /// </summary>
 public class AutoLoginAuthorizationService : IAuthorizationService
 {

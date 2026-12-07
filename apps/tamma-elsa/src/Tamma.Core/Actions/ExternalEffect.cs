@@ -23,7 +23,7 @@ namespace Tamma.Core.Actions;
 /// attribute-routed controller) = 39 — plus Story 43-12's per-target
 /// merge/deploy zone-ladder edit: retire the two coarse effects
 /// (git.pull-request.merge + deploy.promote-prod, -2) and mint
-/// git.merge.{dev,qa,main}, deploy.{dev,qa,uat,staging,prod}, git.checks.bypass,
+/// git.merge.{dev,qa,main}, deploy.{dev,qa,staging,prod}, git.checks.bypass,
 /// git.webhook.register (+10) = 47.
 ///
 /// <para>
@@ -98,6 +98,13 @@ public enum ExternalEffect
     /// before anything does, so the first caller cannot ship ungoverned.</summary>
     [Wire("git.checks.bypass")] GitChecksBypass,
 
+    /// <summary>RESERVED — override a security scan block on a pull request (zone
+    /// level 100, the top of the dial). NO action in the tree performs it: the issue
+    /// cycle stops at a blocked scan and hands the issue to a person, who overrides by
+    /// merging the pull request themselves. The key is in the matrix so the first
+    /// automated override cannot ship ungoverned.</summary>
+    [Wire("security.scan.override")] SecurityScanOverride,
+
     /// <summary>RESERVED (Story 43-12) — register a repo webhook, minting a durable
     /// ingress path (zone level 85, "create infrastructure"). Drivers implement
     /// <c>IGitPlatformClient.RegisterWebhookAsync</c> but NO caller exists;
@@ -130,6 +137,14 @@ public enum ExternalEffect
     /// <summary><c>PUT /api/v1/git/{owner}/{repo}/pull-requests/{n:int}/draft</c> — <c>GitEndpoints.SetPullRequestDraft</c>.</summary>
     [Wire("git.pull-request.set-draft")] GitPullRequestSetDraft,
 
+    /// <summary><c>POST /api/v1/git/{owner}/{repo}/pull-requests/{n:int}/sync</c> — <c>GitEndpoints.SyncPullRequestBranch</c>.
+    /// branch-sync: merge (or rebase) the base branch into a Tamma PR branch on the platform.</summary>
+    [Wire("git.pull-request.sync-branch")] GitPullRequestSyncBranch,
+    /// <summary><c>POST /api/v1/git/{owner}/{repo}/pull-requests/{n:int}/review-threads/reply</c> —
+    /// <c>GitEndpoints.ReplyToReviewThread</c>. Replies inside a review thread and, when asked,
+    /// resolves it (pr-review-feedback).</summary>
+    [Wire("git.pull-request.review-reply")] GitPullRequestReviewReply,
+
     // ── Story 40-1 AC7 — the runner scaffold (install/upgrade the agent runner workflow) ──
 
     /// <summary><c>POST /api/v1/repos/{owner}/{repo}/runner/install</c> —
@@ -137,6 +152,11 @@ public enum ExternalEffect
     /// a <c>tamma/runner-*</c> branch and opens a PR (never a direct push to the
     /// default branch).</summary>
     [Wire("git.runner.install")] GitRunnerInstall,
+
+    /// <summary><c>POST /api/v1/git/{owner}/{repo}/project-setup/bootstrap</c> —
+    /// <c>ProjectSetupEndpoints.Bootstrap</c>: the project-setup flow opens one pull request with
+    /// <c>.tamma/config.json</c> and the agent runner set (never the default branch).</summary>
+    [Wire("git.project-setup.bootstrap")] GitProjectSetupBootstrap,
 
     /// <summary><c>PATCH /api/v1/git/{owner}/{repo}/issues/{n}</c> — <c>GitEndpoints.UpdateIssue</c>.</summary>
     [Wire("git.issue.patch")] GitIssuePatch,
@@ -213,31 +233,32 @@ public enum ExternalEffect
     /// catalogued as tools).</summary>
     [Wire("process.spawn")] ProcessSpawn,
 
-    // ── Story 43-12 — the coarse effect:deploy.promote-prod is RETIRED and split
-    //    per target environment (43-11 Amendment 3's zone ladder: dev 70 / qa 75 /
-    //    uat 80 / staging 85 / prod 90). CORRECTION: the shipped pipeline is
-    //    QA -> UAT -> Prod ONLY (DeploymentPipelineWorkflow.cs:113) — there is no
-    //    dev or staging stage — so effect:deploy.dev and effect:deploy.staging are
-    //    RESERVED keys (real catalog rows at their zone levels, no performer) until
-    //    a pipeline stage exists. Seam E gates effect:deploy.prod where it gated
-    //    deploy.promote-prod. ──
+    // ── server-access / user-data-access — the access flows' gates ──
+    /// <summary>Open a shell session on a server (<c>ServerAccessWorkflow</c>'s gate). The
+    /// environment access table decides first; prod is never automatic.</summary>
+    [Wire("shell.open")] ShellOpen,
 
-    /// <summary>RESERVED (Story 43-12) — deploy to <c>dev</c> (zone level 70). No
-    /// dev stage exists in <c>DeploymentPipelineWorkflow</c> (QA->UAT->Prod only), so
-    /// no action performs it; reserved at its zone level.</summary>
+    /// <summary>Use real user data in staging or prod (<c>UserDataAccessWorkflow</c>'s gate).
+    /// A person always approves; the gate can only refuse.</summary>
+    [Wire("user-data.access")] UserDataAccess,
+
+    // ── Story 43-12 — the coarse effect:deploy.promote-prod is RETIRED and split
+    //    per target environment. The environments are local / dev / qa / staging /
+    //    prod (local never deploys). The shipped pipeline is dev -> staging -> prod,
+    //    so effect:deploy.qa is a RESERVED key (a real catalog row at its zone level,
+    //    no performer) until a project adds a qa stage. Seam E gates
+    //    effect:deploy.prod where it gated deploy.promote-prod. ──
+
+    /// <summary>Deploy to <c>dev</c> (zone level 70) — the dev stage transition in
+    /// <c>Tamma.ElsaServer/Workflows/DeploymentPipelineWorkflow</c>.</summary>
     [Wire("deploy.dev")] DeployDev,
 
-    /// <summary>Deploy to <c>qa</c> (zone level 75) — the QA stage transition in
-    /// <c>Tamma.ElsaServer/Workflows/DeploymentPipelineWorkflow</c>.</summary>
+    /// <summary>RESERVED — deploy to <c>qa</c> (zone level 75). The pipeline has no qa
+    /// stage (dev -> staging -> prod), so no action performs it yet.</summary>
     [Wire("deploy.qa")] DeployQa,
 
-    /// <summary>Deploy to <c>uat</c> (zone level 80) — the UAT stage transition in
+    /// <summary>Deploy to <c>staging</c> (zone level 85) — the staging stage transition in
     /// <c>Tamma.ElsaServer/Workflows/DeploymentPipelineWorkflow</c>.</summary>
-    [Wire("deploy.uat")] DeployUat,
-
-    /// <summary>RESERVED (Story 43-12) — deploy to <c>staging</c> (zone level 85). No
-    /// staging stage exists in <c>DeploymentPipelineWorkflow</c> (QA->UAT->Prod only),
-    /// so no action performs it; reserved at its zone level.</summary>
     [Wire("deploy.staging")] DeployStaging,
 
     /// <summary>Production promotion stage transition (zone level 90) in
@@ -253,6 +274,46 @@ public enum ExternalEffect
     /// <c>Tamma.ElsaServer/Workflows/DeploymentPipelineWorkflow</c>. Same
     /// LLM-tool-loop limitation as <see cref="DeployPromoteProd"/>.</summary>
     [Wire("deploy.rollback")] DeployRollback,
+
+    // ── db flow — work on a project's database, gated per target environment like
+    //    deploy.*. The work runs in the project's own runner (DbWorkflow); these keys
+    //    gate it. local is never gated; an unlabelled environment counts as prod. ──
+
+    /// <summary>Read a project's database (any environment) — <c>Tamma.ElsaServer/Workflows/DbWorkflow</c>.</summary>
+    [Wire("db.read")] DbRead,
+
+    /// <summary>Change rows (update / delete) in the <c>dev</c> database — DbWorkflow.</summary>
+    [Wire("db.write.dev")] DbWriteDev,
+
+    /// <summary>Change rows in the <c>qa</c> database — DbWorkflow.</summary>
+    [Wire("db.write.qa")] DbWriteQa,
+
+    /// <summary>Change rows in the <c>staging</c> database — DbWorkflow.</summary>
+    [Wire("db.write.staging")] DbWriteStaging,
+
+    /// <summary>Change rows in the <c>prod</c> database — DbWorkflow.</summary>
+    [Wire("db.write.prod")] DbWriteProd,
+
+    /// <summary>Apply migrations to the <c>dev</c> database — DbWorkflow.</summary>
+    [Wire("db.migrate.dev")] DbMigrateDev,
+
+    /// <summary>Apply migrations to the <c>qa</c> database — DbWorkflow.</summary>
+    [Wire("db.migrate.qa")] DbMigrateQa,
+
+    /// <summary>Apply migrations to the <c>staging</c> database — DbWorkflow.</summary>
+    [Wire("db.migrate.staging")] DbMigrateStaging,
+
+    /// <summary>Apply migrations to the <c>prod</c> database — DbWorkflow.</summary>
+    [Wire("db.migrate.prod")] DbMigrateProd,
+
+    /// <summary>prod-logging-setup — deploy a new production logging setup (zone level 90).
+    /// Seam E gates it in <c>Tamma.ElsaServer/Workflows/ProdLoggingSetupWorkflow</c> after a
+    /// person merges the setup pull request; the deploy itself is deployment-pipeline's.</summary>
+    [Wire("observability.setup")] ObservabilitySetup,
+    /// <summary>Change a project's hosting or config (<c>HostingWorkflow</c>'s gate). A person
+    /// always approves the change (the hosting PR merge and the pipeline's stage waits), so
+    /// this key can only refuse.</summary>
+    [Wire("hosting.change")] HostingChange,
 
     // ── Story 41-30 — scheduled-trigger admin mutations (the seam's
     //    effect:schedule.* trio; the background actor itself is
@@ -549,12 +610,118 @@ public enum ExternalEffect
     /// <summary><c>POST /api/admin/pricing/backfill</c> — <c>AdminPricingBackfillEndpoint.Run</c>.</summary>
     [Wire("pricing.backfill.run")] PricingBackfillRun,
 
+    // ── release — start the release workflow on command (machinery) ──
+    /// <summary><c>POST /api/releases/start</c> — <c>ReleaseEndpoints.Start</c>.</summary>
+    [Wire("release.run.start")] ReleaseRunStart,
+
+    // ── access flows — a person answers an access request (machinery) ──
+    /// <summary><c>POST /api/access/requests/{requestId}/decision</c> — <c>AccessEndpoints.Decide</c>.</summary>
+    [Wire("access.request.decide")] AccessRequestDecide,
+    // ── db flow — a person answers a database step's approval wait (machinery) ──
+    /// <summary><c>POST /api/adl/db-approval/resume</c> — <c>AdlEndpoints.ResumeDbApproval</c>.</summary>
+    [Wire("db.approval.resume")] DbApprovalResume,
+    // ── agent-run re-run — a person re-runs a run held after model_unavailable (machinery) ──
+    /// <summary><c>POST /api/adl/agent-run/rerun</c> — <c>AdlEndpoints.RerunAgentRun</c>.</summary>
+    [Wire("agent_run.rerun")] AgentRunRerun,
+
+    // ── project-setup flow — a person starts setup and answers its conventions wait (machinery) ──
+    /// <summary><c>POST /api/project-setup/start</c> — <c>ProjectSetupEndpoints.Start</c>.</summary>
+    [Wire("project.setup.start")] ProjectSetupStart,
+
+    /// <summary><c>POST /api/project-setup/conventions</c> — <c>ProjectSetupEndpoints.AnswerConventions</c>.</summary>
+    [Wire("project.setup.conventions")] ProjectSetupConventions,
+
+    // ── runner channel — the runner in a tenant's Actions job opens its live channel (machinery) ──
+    /// <summary><c>POST /api/runner/channel/session</c> and the <c>/api/runner/channel</c> socket — <c>RunnerChannelEndpoints</c>.</summary>
+    [Wire("runner.channel.open")] RunnerChannelOpen,
+
+    // ── account erasure — a person deletes their own account (machinery) ──
+    /// <summary><c>DELETE /api/auth/me</c> — <c>AccountEndpoints.DeleteMe</c>.</summary>
+    [Wire("account.self.erase")] AccountSelfErase,
+
     [Wire("billing.webhook.receive")] BillingWebhookReceive,
     [Wire("billing.webhook.replay")] BillingWebhookReplay,
     [Wire("billing.subscription.checkout")] BillingSubscriptionCheckout,
     [Wire("billing.subscription.change")] BillingSubscriptionChangePlan,
     [Wire("billing.subscription.cancel")] BillingSubscriptionCancel,
     [Wire("billing.subscription.seats")] BillingSubscriptionChangeSeats,
+
+    /// <summary><c>POST /api/workflows/definitions/{definitionId}/start</c> —
+    /// <c>TenantWorkflowStartEndpoints.Start</c>. Starts an allowlisted Elsa
+    /// workflow for the caller's tenant (machinery).</summary>
+    [Wire("workflow.tenant.start")] WorkflowTenantStart,
+
+    /// <summary><c>DELETE /api/actions/approval-memory/{id}</c> —
+    /// <c>ActionAuthorizationEndpoints.RemoveApprovalMemory</c>. Stops a person's remembered
+    /// answer to a tool approval from answering (port of tamma-desktop #581). MACHINERY, as
+    /// for the other policy writes: a person administering approvals is never dial-governed.</summary>
+    [Wire("governance.approval-memory.remove")] GovernanceApprovalMemoryRemove,
+
+    // ── the runner agent's other Claude Code tools, graded like Tamma Desktop's ──
+    // (crates/tamma-decide/src/matrix/action-matrix-v2.toml). The runner's agent asks about
+    // each call over the run's channel (RunnerToolApprovalHandler); ToolNameAliases maps the
+    // tool names here. Every command maps to an action, so none of these tools is turned off.
+
+    /// <summary>The agent reads a public web page (<c>WebFetch</c>). Level 30.</summary>
+    [Wire("web.fetch")] WebFetch,
+
+    /// <summary>The agent searches the web (<c>WebSearch</c>). Level 15.</summary>
+    [Wire("web.search")] WebSearch,
+
+    /// <summary>The agent starts a subagent (<c>Agent</c>, <c>Task</c>). Level 35. The
+    /// subagent's own tool calls are asked about one by one, like the agent's.</summary>
+    [Wire("agent.delegate")] AgentDelegate,
+
+    /// <summary>A planning step that only changes the agent's own notes: its to-do and task
+    /// lists (<c>TodoWrite</c>, <c>TaskCreate</c>, <c>TaskUpdate</c>, <c>TaskList</c>,
+    /// <c>TaskGet</c>) and loading a tool's definition (<c>ToolSearch</c>). Level 5, as for a
+    /// file read (Desktop: 1; nothing runs on its own at dial 1 in SaaS).</summary>
+    [Wire("agent.analyze")] AgentAnalyze,
+
+    /// <summary>The agent enters or leaves plan mode (<c>EnterPlanMode</c>,
+    /// <c>ExitPlanMode</c>). Level 100: a person decides below the top of the dial (Desktop:
+    /// always a person; no shipped SaaS action is, 43-11 M6).</summary>
+    [Wire("agent.mode.switch")] AgentModeSwitch,
+
+    /// <summary>A command Tamma cannot read: a skill or slash command, whose file's commands
+    /// are never seen (<c>Skill</c>, <c>SlashCommand</c>). Level 100, as for a mode switch.</summary>
+    [Wire("shell.opaque")] ShellOpaque,
+
+    /// <summary>The agent asks the person a question (<c>AskUserQuestion</c>). Level 100, as
+    /// Desktop's 101 (no shipped SaaS action is always a person, 43-11 M6). The dial never
+    /// answers it: an approval carries no answer, so the runner's hook sends the question to
+    /// the Orchestrator (RunnerAgentQuestionHandler), which routes it to a person by rule
+    /// (<c>agent_question</c>) and the task waits for the answer (Desktop #578).</summary>
+    [Wire("agent.ask.person")] AgentAskPerson,
+
+    /// <summary>A file write to the files that decide what an agent runs unasked: hooks,
+    /// permissions, subagents and skills (<c>.claude/</c> and the other agents' config
+    /// folders), MCP server lists (<c>.mcp.json</c>) and Tamma's own config
+    /// (<c>.tamma/config.json</c>, which holds the test command). Graded from a file write by its path at the tool-loop gate
+    /// (FilePathScreen). Level 100 (Desktop's <c>fs.write.agent_permissions</c>: 101, locked;
+    /// no shipped SaaS action is always a person, 43-11 M6).</summary>
+    [Wire("fs.write.agent-permissions")] AgentPermissionsWrite,
+
+    /// <summary>A shell command Desktop's shell reader (<c>tamma-shell-reader</c>) graded
+    /// above the shell's own level, as a program no more specific SaaS action names (Desktop's
+    /// action id is recorded beside it). Its level is the reader's level for the command; the
+    /// catalog level (5) is only a floor.</summary>
+    [Wire("shell.run")] ShellRun,
+
+    /// <summary>A shell command no shell accepts (an unclosed quote, a missing command around
+    /// an operator), as the shell reader reads it. Desktop's level 101: a person decides at
+    /// every dial.</summary>
+    [Wire("shell.invalid")] ShellInvalid,
+
+    /// <summary>A shell command past what the shell reader reads in one decision (over 256 KB,
+    /// nested too deep, too many commands). Desktop's level 101: a person decides at every
+    /// dial.</summary>
+    [Wire("shell.oversize")] ShellOversize,
+
+    /// <summary>A shell command that reads a file outside the run's folders, as the shell
+    /// reader reads it (an unknown value in a read's argument counts: it can name any file).
+    /// Level 90, as Desktop.</summary>
+    [Wire("fs.read.outside")] FsReadOutside,
 
 }
 

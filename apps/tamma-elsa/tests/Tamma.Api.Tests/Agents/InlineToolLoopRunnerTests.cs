@@ -131,7 +131,7 @@ public class InlineToolLoopRunnerTests
         var factory = FactoryFor(handler);
         var executor = ToolMock("file_read",
             (id, _) => Task.FromResult(new ToolExecutionResult(
-                id, "file_read", true, "<script>alert(1)</script>hello", 1)));
+                id, "file_read", true, "var xs = new List<string>();\0hello", 1)));
         var registry = new ToolExecutorRegistry(new[] { executor.Object }, NullLogger<ToolExecutorRegistry>.Instance);
 
         var runner = NewRunner(factory, registry, sanitizer: new ContentSanitizer());
@@ -142,8 +142,12 @@ public class InlineToolLoopRunnerTests
             tools, enableToolLoop: true, new ToolLoopConfig(), "corr-4", repair: null, trailContext: null, CancellationToken.None);
 
         handler.CapturedBodies.Should().HaveCount(2);
-        handler.CapturedBodies[1].Should().NotContain("<script>", "tool output is sanitized before feedback");
-        handler.CapturedBodies[1].Should().Contain("hello");
+        handler.CapturedBodies[1].Should().NotContain("\\u0000", "tool output is sanitized (null bytes removed) before feedback");
+        handler.CapturedBodies[1].Should().Contain(");hello");
+        // The file content itself reaches the model intact (JSON may escape the angle brackets).
+        (handler.CapturedBodies[1].Contains("List<string>")
+            || handler.CapturedBodies[1].Contains("List\\u003Cstring\\u003E"))
+            .Should().BeTrue("code read by a tool keeps its type arguments");
     }
 
     // =====================================================================
@@ -166,14 +170,112 @@ public class InlineToolLoopRunnerTests
         result.Exhausted.Should().BeFalse();
     }
 
+    // A provider's limit body keeps its retry hint and status even when they come late
+    // (Gemini puts them after the first 500 characters): ProviderLimit reads this text.
+    [Test]
+    public async Task RunAsync_ProviderHttpError_KeepsALongLimitBody()
+    {
+        var body = "{\"error\":{\"message\":\"You exceeded your current quota, please check your plan and billing details. "
+            + new string('x', 900) + " Please retry in 36.5s.\",\"status\":\"RESOURCE_EXHAUSTED\"}}";
+        var runner = NewRunner(FactoryFor(new StatusHandler(HttpStatusCode.TooManyRequests, body)), registry: null);
+
+        var result = await runner.RunAsync(
+            "anthropic", Config(), Model, "system", "user", 4096, 0.7,
+            tools: null, enableToolLoop: true, new ToolLoopConfig(), "corr-6", repair: null, trailContext: null, CancellationToken.None);
+
+        result.Response.ErrorMessage.Should().Contain("Please retry in 36.5s").And.Contain("RESOURCE_EXHAUSTED");
+        Tamma.Core.Text.ProviderLimit.Classify(result.Response.ErrorMessage)
+            .Should().Be(Tamma.Core.Text.ProviderLimitKind.RateLimited);
+    }
+
+    // Port of tamma-desktop #598 (rounds 2-3): the loop records each tool it ran that
+    // may change something (not read-only in the action catalog), so a call that fails
+    // after one is never run again on another provider.
+    [TestCase("file_write", "{\"path\":\"a.txt\",\"content\":\"x\"}", true)]
+    [TestCase("shell_execute", "{\"command\":\"ls\"}", true)]
+    [TestCase("git_operations", "{\"subcommand\":\"push\"}", true)]
+    [TestCase("git_operations", "{\"subcommand\":\"branch\",\"args\":\"-D old\"}", true)]
+    [TestCase("git_operations", "{\"subcommand\":\"status\"}", false)]
+    [TestCase("file_read", "{\"path\":\"a.txt\"}", false)]
+    public async Task RunAsync_AToolThatMayChangeSomething_IsRecordedBeforeAFailure(string tool, string args, bool changes)
+    {
+        // The dial is at its top so the gate lets every tool here run (shell_execute needs 80).
+        var turn1 = BuildAnthropicToolUseResponse(
+            "working", new() { ("tc-1", tool, System.Text.Json.JsonDocument.Parse(args).RootElement) }, 10, 5);
+        var handler = new ThenFailHandler(turn1, HttpStatusCode.ServiceUnavailable);
+        var executor = ToolMock(tool, (id, _) => Task.FromResult(new ToolExecutionResult(id, tool, true, "ok", 1)));
+        var registry = new ToolExecutorRegistry(new[] { executor.Object }, NullLogger<ToolExecutorRegistry>.Instance);
+        var runner = NewRunner(FactoryFor(handler), registry, gate: new CatalogDefaultToolLoopAutonomyGate(dial: 100));
+        var tools = new List<ResolvedTool> { new() { Name = tool, Description = tool } };
+
+        var result = await runner.RunAsync(
+            "anthropic", Config(), Model, "system", "user", 4096, 0.7,
+            tools, enableToolLoop: true, new ToolLoopConfig(), "corr-598", repair: null, trailContext: null, CancellationToken.None);
+
+        result.Response.Success.Should().BeFalse();
+        executor.Verify(e => e.ExecuteAsync("tc-1", It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Once);
+        if (changes) result.ChangedTools.Should().Equal(tool);
+        else result.ChangedTools.Should().BeEmpty("a read changes nothing, so another provider may run the call");
+    }
+
+    [Test]
+    public async Task RunAsync_AToolTheGateDenies_IsNotRun_AndNotRecorded()
+    {
+        // The default dial (70) is below shell_execute's 80, so the gate denies it.
+        var turn1 = BuildAnthropicToolUseResponse(
+            "working", new() { ("tc-1", "shell_execute", JsonDocument.Parse("{\"command\":\"ls\"}").RootElement) }, 10, 5);
+        var handler = new ThenFailHandler(turn1, HttpStatusCode.ServiceUnavailable);
+        var executor = ToolMock("shell_execute", (id, _) => Task.FromResult(new ToolExecutionResult(id, "shell_execute", true, "ok", 1)));
+        var registry = new ToolExecutorRegistry(new[] { executor.Object }, NullLogger<ToolExecutorRegistry>.Instance);
+        var runner = NewRunner(FactoryFor(handler), registry);
+        var tools = new List<ResolvedTool> { new() { Name = "shell_execute", Description = "shell" } };
+
+        var result = await runner.RunAsync(
+            "anthropic", Config(), Model, "system", "user", 4096, 0.7,
+            tools, enableToolLoop: true, new ToolLoopConfig(), "corr-598", repair: null, trailContext: null, CancellationToken.None);
+
+        executor.Verify(e => e.ExecuteAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+        result.ChangedTools.Should().BeEmpty("a tool that never ran changed nothing");
+    }
+
+    // A throw after a change (a network error, a timeout) still says which tools ran.
+    [TestCase("file_write", "{\"path\":\"a.txt\",\"content\":\"x\"}", true)]
+    [TestCase("file_read", "{\"path\":\"a.txt\"}", false)]
+    public async Task RunAsync_AThrowAfterAChange_CarriesTheTools(string tool, string args, bool changes)
+    {
+        var turn1 = BuildAnthropicToolUseResponse(
+            "working", new() { ("tc-1", tool, JsonDocument.Parse(args).RootElement) }, 10, 5);
+        var handler = new ThenThrowHandler(turn1, new HttpRequestException("connection reset"));
+        var executor = ToolMock(tool, (id, _) => Task.FromResult(new ToolExecutionResult(id, tool, true, "ok", 1)));
+        var registry = new ToolExecutorRegistry(new[] { executor.Object }, NullLogger<ToolExecutorRegistry>.Instance);
+        var runner = NewRunner(FactoryFor(handler), registry);
+        var tools = new List<ResolvedTool> { new() { Name = tool, Description = tool } };
+
+        var act = () => runner.RunAsync(
+            "anthropic", Config(), Model, "system", "user", 4096, 0.7,
+            tools, enableToolLoop: true, new ToolLoopConfig(), "corr-598", repair: null, trailContext: null, CancellationToken.None);
+
+        if (changes)
+        {
+            var thrown = await act.Should().ThrowAsync<ToolLoopFailedAfterChangeException>();
+            thrown.Which.ChangedTools.Should().Equal(tool);
+            thrown.Which.InnerException.Should().BeOfType<HttpRequestException>();
+        }
+        else
+        {
+            await act.Should().ThrowAsync<HttpRequestException>("a throw after only reads is passed on as it was");
+        }
+    }
+
     // ─────────────────────────────────────────────────────────────────────
     // Helpers
     // ─────────────────────────────────────────────────────────────────────
 
     private static InlineToolLoopRunner NewRunner(
-        IHttpClientFactory factory, IToolExecutorRegistry? registry, IContentSanitizer? sanitizer = null) =>
+        IHttpClientFactory factory, IToolExecutorRegistry? registry, IContentSanitizer? sanitizer = null,
+        IToolLoopAutonomyGate? gate = null) =>
         new(NullLogger<InlineToolLoopRunner>.Instance, factory, configuration: null,
-            sanitizer: sanitizer, autonomyGate: new CatalogDefaultToolLoopAutonomyGate(),
+            sanitizer: sanitizer, autonomyGate: gate ?? new CatalogDefaultToolLoopAutonomyGate(),
             toolRegistry: registry,
             toolCallValidator: null, contextCompactor: null,
             eventEmitter: null, parallelExecutor: null, credentialResolver: null);
@@ -257,6 +359,39 @@ public class InlineToolLoopRunnerTests
                 Content = new StringContent(body, System.Text.Encoding.UTF8, "application/json")
             };
         }
+    }
+
+    /// <summary>Returns <paramref name="first"/>, then the given non-success status.</summary>
+    private sealed class ThenFailHandler(string first, HttpStatusCode status) : HttpMessageHandler
+    {
+        private int _calls;
+
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(_calls++ == 0
+                ? new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(first, System.Text.Encoding.UTF8, "application/json")
+                }
+                : new HttpResponseMessage(status)
+                {
+                    Content = new StringContent("overloaded", System.Text.Encoding.UTF8, "application/json")
+                });
+    }
+
+    /// <summary>Answers the first request, then throws.</summary>
+    private sealed class ThenThrowHandler(string first, Exception error) : HttpMessageHandler
+    {
+        private int _calls;
+
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request, CancellationToken cancellationToken) =>
+            _calls++ == 0
+                ? Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(first, System.Text.Encoding.UTF8, "application/json")
+                })
+                : Task.FromException<HttpResponseMessage>(error);
     }
 
     /// <summary>Always returns the given non-success status.</summary>

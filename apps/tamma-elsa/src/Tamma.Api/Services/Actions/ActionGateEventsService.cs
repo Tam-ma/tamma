@@ -57,6 +57,38 @@ public sealed class ActionGateEventsService
     /// </summary>
     public const string BreakGlassBypassType = "ACTION.GATE.BREAK_GLASS_BYPASS";
 
+    /// <summary>
+    /// A denied tool call asked a person for approval (ported from Tamma Desktop's approval
+    /// record, tamma-desktop #552). Carries what was asked (the command with secrets hidden),
+    /// the step, the role, the dial, the level the action needs and the gate's reason, tagged
+    /// with the authorization id so the answer joins it.
+    /// </summary>
+    public const string ApprovalRequestedType = "ACTION.GATE.APPROVAL_REQUESTED";
+
+    /// <summary>
+    /// A person answered an approval request, granted or denied. Carries who answered and
+    /// how long the ask waited (request to answer, in milliseconds).
+    /// </summary>
+    public const string AuthorizationDecidedType = "ACTION.GATE.AUTHORIZATION_DECIDED";
+
+    /// <summary>An above-the-dial tool call was answered from a person's remembered answer, with no ask.</summary>
+    public const string AnsweredFromMemoryType = "ACTION.GATE.ANSWERED_FROM_MEMORY";
+
+    /// <summary>
+    /// How long each tool-call answer of one model turn took and who gave it: <c>rules</c>
+    /// (the dial allows it), <c>break_glass</c> (allowed on shipped defaults), <c>grant</c>,
+    /// <c>memory</c>, <c>asked</c> (refused to the model and a person was asked) or
+    /// <c>refused</c> (refused with no ask). One row per turn with at least one gated call and
+    /// a known tenant; written after the tools ran, so it can be later than the tool rows.
+    /// </summary>
+    public const string DecisionsTimedType = "ACTION.GATE.DECISIONS_TIMED";
+
+    /// <summary>A person's answer was remembered for a request shape.</summary>
+    public const string MemoryRememberedType = "APPROVAL.MEMORY.REMEMBERED";
+
+    /// <summary>A remembered answer was removed and stops answering.</summary>
+    public const string MemoryRemovedType = "APPROVAL.MEMORY.REMOVED";
+
     private readonly IEventRepository _events;
     private readonly ILogger<ActionGateEventsService>? _logger;
 
@@ -370,6 +402,171 @@ public sealed class ActionGateEventsService
         if (userId is Guid u) tags["userId"] = u.ToString();
         return AppendAsync(AuthorizationDeniedType, tenantId, tags,
             new Dictionary<string, object?>(), mustNotSwallow: false);
+    }
+
+    /// <summary>
+    /// Record one approval request from the tool loop against the pending authorization it
+    /// opened (<see cref="ApprovalRequestedType"/>), once per pending row in a run. Written
+    /// without an authorization id when the ledger could not open the row. Swallowing: the
+    /// denial itself is already rejected and logged.
+    /// </summary>
+    public Task EmitApprovalRequestedAsync(
+        Guid? tenantId, Guid? userId, Guid? authorizationId, Agents.ToolApprovalAsk ask,
+        string seam = "tool-loop")
+    {
+        ArgumentNullException.ThrowIfNull(ask);
+        var tags = new Dictionary<string, string?>
+        {
+            ["actionKey"] = ask.ActionKey,
+            ["correlationId"] = ask.CorrelationId,
+            ["seam"] = seam,
+        };
+        // No id when the ledger could not open the pending row: the ask is still recorded.
+        if (authorizationId is Guid id) tags["authorizationId"] = id.ToString();
+        if (!string.IsNullOrWhiteSpace(ask.Role)) tags["role"] = ask.Role;
+        tags["routedTo"] = ask.Routing.To;
+        tags["rule"] = ask.Routing.Rule;
+        if (tenantId is Guid t) tags["tenantId"] = t.ToString();
+        if (userId is Guid u) tags["userId"] = u.ToString();
+        return AppendAsync(ApprovalRequestedType, tenantId, tags,
+            new Dictionary<string, object?>
+            {
+                ["tool"] = ask.ToolName,
+                ["command"] = ask.Shown,
+                ["turn"] = ask.Turn,
+                ["dial"] = ask.Dial,
+                ["minAutonomy"] = ask.MinAutonomy,
+                ["gateReason"] = ask.GateReason,
+                ["reason"] = ask.Reason,
+                ["routing"] = new Dictionary<string, object?>
+                {
+                    ["to"] = ask.Routing.To,
+                    ["rule"] = ask.Routing.Rule,
+                    ["decidedBy"] = ask.Routing.DecidedBy,
+                },
+            },
+            mustNotSwallow: false);
+    }
+
+    /// <summary>
+    /// Record a person's answer to an authorization, joined to the ask by its id, with who
+    /// answered and the delay from request to answer (<see cref="AuthorizationDecidedType"/>).
+    /// </summary>
+    public Task EmitAuthorizationDecidedAsync(
+        Guid? tenantId, Guid? userId, ActionAuthorization row, Guid decidedByUserId,
+        string? decisionReason = null)
+    {
+        ArgumentNullException.ThrowIfNull(row);
+        var tags = new Dictionary<string, string?>
+        {
+            ["targetKey"] = row.TargetKey,
+            ["correlationId"] = row.CorrelationId,
+            ["authorizationId"] = row.Id.ToString(),
+            ["decidedByUserId"] = decidedByUserId.ToString(),
+            ["outcome"] = row.State,
+        };
+        if (tenantId is Guid t) tags["tenantId"] = t.ToString();
+        if (userId is Guid u) tags["userId"] = u.ToString();
+        long? delayMs = row.DecidedAtUtc is DateTime decidedAt
+            ? (long)Math.Max(0, (decidedAt - row.RequestedAtUtc).TotalMilliseconds)
+            : null;
+        return AppendAsync(AuthorizationDecidedType, tenantId, tags,
+            new Dictionary<string, object?>
+            {
+                ["outcome"] = row.State,
+                ["scope"] = row.Scope,
+                ["requestedAtUtc"] = row.RequestedAtUtc,
+                ["decidedAtUtc"] = row.DecidedAtUtc,
+                ["delayMs"] = delayMs,
+                ["autonomyLevelAtRequest"] = row.AutonomyLevelAtRequest,
+                // The person's own words. The ledger writes them over the row's reason
+                // (the ask), so the event is where both survive; the ask is on
+                // ACTION.GATE.APPROVAL_REQUESTED with the same authorization id.
+                ["decisionReason"] = string.IsNullOrWhiteSpace(decisionReason)
+                    ? null
+                    : Tamma.Core.Redaction.CredentialRedactor.Clean(decisionReason),
+            },
+            mustNotSwallow: false);
+    }
+
+    /// <summary>
+    /// A tool call above the dial was answered from memory instead of asking
+    /// (<see cref="AnsweredFromMemoryType"/>). Not swallowed when it allowed the call: an
+    /// above-the-dial run with no record of why it ran is indistinguishable from a bypass.
+    /// </summary>
+    public Task EmitAnsweredFromMemoryAsync(
+        ApprovalMemoryEntry entry, string actionKeyWire, string correlationId, string toolName,
+        string? role, int turn, string seam = "tool-loop")
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+        var tags = new Dictionary<string, string?>
+        {
+            ["actionKey"] = actionKeyWire,
+            ["correlationId"] = correlationId,
+            ["memoryEntryId"] = entry.Id.ToString(),
+            ["decision"] = entry.Decision,
+            ["seam"] = seam,
+        };
+        if (!string.IsNullOrWhiteSpace(role)) tags["role"] = role;
+        if (entry.TenantId is Guid t) tags["tenantId"] = t.ToString();
+        if (entry.UserId is Guid u) tags["userId"] = u.ToString();
+        return AppendAsync(AnsweredFromMemoryType, entry.TenantId, tags,
+            new Dictionary<string, object?>
+            {
+                ["tool"] = toolName,
+                ["turn"] = turn,
+                ["shape"] = entry.ShapeDisplay,
+                ["decision"] = entry.Decision,
+                ["decidedByUserId"] = entry.DecidedByUserId,
+                ["fromAuthorizationId"] = entry.FromAuthorizationId,
+            },
+            mustNotSwallow: entry.Decision == "allow");
+    }
+
+    /// <summary>One <see cref="DecisionsTimedType"/> row for a model turn. Swallowed on failure: timing only.</summary>
+    public Task EmitDecisionsTimedAsync(
+        Guid? tenantId, string correlationId, string? role, int turn, IReadOnlyList<Dictionary<string, object?>> decisions)
+    {
+        var tags = new Dictionary<string, string?>
+        {
+            ["correlationId"] = correlationId,
+            ["seam"] = "tool-loop",
+        };
+        if (!string.IsNullOrWhiteSpace(role)) tags["role"] = role;
+        if (tenantId is Guid t) tags["tenantId"] = t.ToString();
+        return AppendAsync(DecisionsTimedType, tenantId, tags,
+            new Dictionary<string, object?>
+            {
+                ["turn"] = turn,
+                ["decisions"] = decisions,
+                ["slowestMs"] = decisions.Select(d => d["decisionMs"] is double ms ? ms : 0).DefaultIfEmpty(0).Max(),
+            },
+            mustNotSwallow: false);
+    }
+
+    /// <summary>A person's answer was remembered, or a remembered answer was removed.</summary>
+    public Task EmitMemoryChangedAsync(ApprovalMemoryEntry entry, bool removed, Guid actorUserId,
+        Guid? replacedEntryId = null)
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+        var tags = new Dictionary<string, string?>
+        {
+            ["memoryEntryId"] = entry.Id.ToString(),
+            ["actionKey"] = entry.ActionKey,
+            ["decision"] = entry.Decision,
+            ["actorUserId"] = actorUserId.ToString(),
+        };
+        if (entry.TenantId is Guid t) tags["tenantId"] = t.ToString();
+        if (entry.UserId is Guid u) tags["userId"] = u.ToString();
+        return AppendAsync(removed ? MemoryRemovedType : MemoryRememberedType, entry.TenantId, tags,
+            new Dictionary<string, object?>
+            {
+                ["shape"] = entry.ShapeDisplay,
+                ["fromAuthorizationId"] = entry.FromAuthorizationId,
+                ["replacedEntryId"] = replacedEntryId,
+            },
+            // A remembered allow is a standing permission: it is never left without its record.
+            mustNotSwallow: !removed && entry.Decision == "allow");
     }
 
     private static string SourceWire(ActionAssignmentSource source) => source switch

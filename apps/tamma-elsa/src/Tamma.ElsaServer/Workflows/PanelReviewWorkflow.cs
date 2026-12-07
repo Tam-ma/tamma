@@ -66,6 +66,8 @@ public class PanelReviewWorkflow : WorkflowBase
         var issueId = builder.WithVariable<string>("IssueId", "").Persisted();
         var correlationId = builder.WithVariable<string>("CorrelationId", "").Persisted();
         var tenantId = builder.WithVariable<string>("TenantId", "").Persisted();
+        // Reviews on another provider than the author (Desktop #503): the author's provider, passed down to the reviewer's llm-call.
+        var avoidProvider = builder.WithVariable<string>("AvoidProvider", "").Persisted();
         var acceptanceRulesJson = builder.WithVariable<string>("AcceptanceRulesJson", "").Persisted();
 
         // ── Resolved panel config ──
@@ -125,6 +127,7 @@ public class PanelReviewWorkflow : WorkflowBase
                 var corr = ctx.GetInput<string>("correlationId") ?? "";
                 correlationId.Set(ctx, string.IsNullOrWhiteSpace(corr) ? issue : corr);
                 tenantId.Set(ctx, ctx.GetInput<string>("tenantId") ?? "");
+                avoidProvider.Set(ctx, ctx.GetInput<string>("avoidProvider") ?? "");
                 acceptanceRulesJson.Set(ctx, rulesInput);
 
                 subjectJson.Set(ctx, JsonSerializer.Serialize(subject, DocumentJson.Options));
@@ -170,6 +173,7 @@ public class PanelReviewWorkflow : WorkflowBase
                     ["issueId"] = issueId.Get(ctx) ?? "",
                     ["correlationId"] = correlationId.Get(ctx) ?? "",
                     ["tenantId"] = tenantId.Get(ctx) ?? "",
+                    ["avoidProvider"] = avoidProvider.Get(ctx) ?? "",
                     ["acceptanceRulesJson"] = acceptanceRulesJson.Get(ctx) ?? "",
                 }),
                 WaitForCompletion = new(true),

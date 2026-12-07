@@ -242,7 +242,36 @@ describe('actionsPolicyApi — URL/method/body matrix', () => {
     expect(JSON.parse(init?.body as string)).toEqual({
       decision: 'granted',
       reason: 'looks safe',
+      remember: false,
     });
+  });
+
+  it('decideAuthorization sends remember: true for an always answer', async () => {
+    const spy = vi.fn().mockResolvedValueOnce(
+      mockJson({ id: 'aaaaaaaa-0000-0000-0000-000000000001', state: 'granted', remembered: null }),
+    );
+    globalThis.fetch = spy as unknown as typeof fetch;
+
+    await actionsPolicyApi.decideAuthorization('aaaaaaaa-0000-0000-0000-000000000001', 'denied', undefined, true);
+
+    const [, init] = lastCall(spy);
+    expect(JSON.parse(init?.body as string)).toEqual({ decision: 'denied', reason: null, remember: true });
+  });
+
+  it('listApprovalMemory GETs /approval-memory and removeApprovalMemory DELETEs one entry', async () => {
+    const spy = vi
+      .fn()
+      .mockResolvedValueOnce(mockJson({ count: 0, entries: [] }))
+      .mockResolvedValueOnce(mockJson({ id: 'm-1', removed: true }));
+    globalThis.fetch = spy as unknown as typeof fetch;
+
+    await actionsPolicyApi.listApprovalMemory();
+    expect(lastCall(spy)[0]).toBe('/api/actions/approval-memory');
+
+    await actionsPolicyApi.removeApprovalMemory('m-1');
+    const [url, init] = spy.mock.calls[1] as [string, RequestInit | undefined];
+    expect(url).toBe('/api/actions/approval-memory/m-1');
+    expect(init?.method).toBe('DELETE');
   });
 
   it('surfaces the API error message and code on a non-2xx', async () => {

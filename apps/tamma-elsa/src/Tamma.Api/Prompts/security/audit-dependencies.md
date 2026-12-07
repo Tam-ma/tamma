@@ -1,44 +1,50 @@
 ---
-variables: role, prDescription, diff, conventions
-enableTools: false
-maxTokens: 8192
-version: 1
+variables: workItemJson, planJson, conventions
+enableTools: true
+maxTokens: 16384
+version: 3
 ---
-You are a {{role}} auditing the dependency changes in a pull request.
+Audit the repository's dependencies: find what can be updated and what is vulnerable. A later step applies the updates you approve, so change no file in the repository other than the report.
 
-## PR Description
-{{prDescription}}
+[work_item]
+{{workItemJson}}
+[/work_item]
 
-## Diff
-{{diff}}
+[plan]
+{{planJson}}
+[/plan]
 
-## Conventions
+[conventions]
 {{conventions}}
+[/conventions]
 
-Focus on added, upgraded, or removed packages: known vulnerabilities, unmaintained or suspicious packages, and drift between manifest and lockfile. Review with your {{role}} lens:
-   - Look for credential leaks, injection vulnerabilities, unsafe input handling
-   - Verify authentication and authorization checks
+Use the package tooling the project already uses: its package manager's commands for outdated packages and for security audits, its lock files and its advisories. For each available update, record the package, its ecosystem, the current and the newest version, and whether the change is a patch, minor or major version. When the update fixes a security advisory, record the advisory id and its severity.
 
-If no issues are found, explicitly state "No issues found" with a brief explanation of what you verified.
+A major version can break the project, so review each one before it is allowed in:
+- Read its release notes and changelog, and list the breaking changes.
+- Find where the project uses the package and what would break.
+- Check the new version for known vulnerabilities and for signs that it is unmaintained or suspicious.
+- Give a verdict: `include` (safe to take now), `skip` (not worth taking now) or `needs-work` (it needs code changes first), and explain it in `reason`.
 
-Output as JSON:
+Leave pull requests and branches opened by dependency-update bots alone. Record only versions and advisories your tools reported; if a tool could not run, say so in the `reason` of the entries it affects.
+
+Write the result to `.tamma/report.json` as JSON and nothing else:
 ```json
 {
-  "issues": [
+  "candidates": [
     {
-      "file": "...",
-      "line": "...",
-      "severity": "critical|major|minor|style",
-      "category": "bug|security|performance|convention|test-coverage",
-      "issue": "...",
-      "fix": "..."
+      "package": "package name",
+      "ecosystem": "npm|nuget|pip|maven|go|cargo|...",
+      "from": "1.2.3",
+      "to": "2.0.0",
+      "kind": "patch|minor|major",
+      "cve": "CVE-... or null",
+      "severity": "critical|high|medium|low or null",
+      "verdict": "include|skip|needs-work (major versions only)",
+      "reason": "why this verdict",
+      "breakingChanges": ["a breaking change from the release notes"]
     }
-  ],
-  "summary": {
-    "decision": "APPROVE|REQUEST_CHANGES|COMMENT",
-    "text": "...",
-    "filesReviewed": 0,
-    "issuesBySeverity": {"critical": 0, "major": 0, "minor": 0, "style": 0}
-  }
+  ]
 }
 ```
+An empty `candidates` list means every dependency is current.

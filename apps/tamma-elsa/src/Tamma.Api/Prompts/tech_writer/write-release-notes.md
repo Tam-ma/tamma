@@ -1,33 +1,28 @@
 ---
-variables: role, workItemJson, findings, audience
+variables: repository, version, lastTag, changes, conventions
 enableTools: false
 maxTokens: 2048
-version: 1
+version: 3
 ---
-You are a {{role}} drafting release notes for the work item below.
+Write the release notes for version {{version}} of {{repository}}. The previous release is {{lastTag}}.
 
-## Work Item
-{{workItemJson}}
+[changes]
+{{changes}}
+[/changes]
 
-## Findings
-{{findings}}
+[conventions]
+{{conventions}}
+[/conventions]
 
-## Target Audience
-{{audience}}
+`[changes]` lists the commits since the previous release, one per line.
 
-Write concise release notes suitable for posting as an issue comment, pitched at the target audience — lead with user-visible improvements and call out any breaking changes or upgrade steps.
+Write for the people who use the project. Start with what they will notice. Name every breaking change with the upgrade step it needs. Group the changes under these headings, leaving out a heading with nothing under it:
 
-Format:
-## Summary
-Brief 1-2 sentence overview.
+### Breaking changes
+### Added
+### Changed
+### Fixed
 
-### Key Findings
-- Bullet points of important findings
+Write one line per change, in plain words. Leave out changes that a user of the project would not notice (internal refactoring, CI, tests), unless there is nothing else to report. Include only changes that are in `[changes]`.
 
-### Action Items
-- [ ] Actionable tasks (if any)
-
-### Details
-Only include if there are important technical details the audience needs.
-
-Keep the summary under 500 words. Prefer clarity over completeness.
+Reply with the markdown notes only: no title line, no introduction, no code fence.

@@ -24,9 +24,9 @@ public class DesktopCycleInitActivity : CodeActivity
     [Input(Description = "True for desktop-subtask child workflows, false for root desktop-issue-cycle")]
     public Input<bool> IsChild { get; set; } = new(false);
 
-    [Input(Description = "Default timeout in seconds for paused decision/approval waits (editable in Studio)")]
+    [Input(Description = "Timeout in seconds for paused decision/approval waits; -1 (default) waits until answered (editable in Studio)")]
     public Input<int> DefaultHumanWaitTimeoutSeconds { get; set; } =
-        new(WaitForHumanResponseActivity.DefaultTimeoutSeconds);
+        new(WaitForHumanResponseActivity.NoTimeout);
 
     [Output(Description = "Serialized DesktopCycleState JSON")]
     public Output<string> CycleStateJson { get; set; } = default!;
@@ -46,10 +46,7 @@ public class DesktopCycleInitActivity : CodeActivity
         var initial = DesktopCyclePolicy.Initial(issueJson, isChild, timeoutSeconds, protocolVersion);
         CycleStateJson.Set(context, DesktopCyclePolicy.Serialize(initial));
 
-        DesktopEventLedger.Append(
-            context,
-            DesktopRunEventKinds.RunStarted,
-            stageId: initial.Stage);
+        RunContextRules.RecordStart(context, initial.Stage);
 
         DesktopEventLedger.Append(
             context,

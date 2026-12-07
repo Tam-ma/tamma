@@ -37,6 +37,21 @@ public interface IToolLoopAutonomyGate
     /// <param name="argumentsJson">The (sanitized) call arguments — consulted for
     /// the <c>git_operations</c> read/write subcommand split only.</param>
     ToolLoopGateDecision Evaluate(string toolName, string? argumentsJson);
+
+    /// <summary>
+    /// The same decision under a given <paramref name="dial"/>: the principal's own setting,
+    /// read by an async caller through <see cref="IToolLoopDialSource"/> (port of Tamma
+    /// Desktop #595: a tool call is decided under the dial that was set, never a fixed one).
+    /// </summary>
+    ToolLoopGateDecision Evaluate(string toolName, string? argumentsJson, int dial);
+
+    /// <summary>
+    /// The decision for an action already named (the shell reader's reading of a shell call),
+    /// under the tenant's policy and <paramref name="dial"/>, with no tool-name resolution. An
+    /// action the catalog does not have is denied to a person (unknown tool).
+    /// </summary>
+    ToolLoopGateDecision EvaluateAction(ActionKey key, int dial) =>
+        throw new NotSupportedException("This gate does not grade a named action.");
 }
 
 /// <summary>Gate outcome for one tool call. See <see cref="IToolLoopAutonomyGate"/>.</summary>
@@ -56,7 +71,7 @@ public enum ToolLoopGateOutcome
 /// <param name="ActionKey">The resolved catalog key, when the name resolved.</param>
 /// <param name="MinAutonomy">The effective minimum-autonomy threshold applied, when one was.</param>
 /// <param name="Dial">The dial position the decision was taken at.</param>
-/// <param name="Reason">Machine-readable reason tag (e.g. <c>below-min-autonomy</c>, <c>uncatalogued</c>).</param>
+/// <param name="Reason">Machine-readable reason tag (e.g. <c>below-min-autonomy</c>, <c>unknown-tool</c>).</param>
 /// <param name="BreakGlass">
 /// Non-null when this decision was let through by the operator's BREAK-GLASS
 /// override instead of failing closed on an unreadable policy input (43-5 F11).

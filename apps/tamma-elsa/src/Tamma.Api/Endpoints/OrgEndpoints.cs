@@ -9,6 +9,7 @@ using Tamma.Api.Dtos.Audit;
 using Tamma.Api.Dtos.Orgs;
 using Tamma.Api.Services.Audit;
 using Tamma.Core.Audit;
+using Tamma.Core.Identity;
 using Tamma.Api.Services.Email;
 using Tamma.Api.Services.PromptStore;
 using Tamma.Api.Services.RateLimit;
@@ -327,6 +328,8 @@ public static class OrgEndpoints
 
         if (string.IsNullOrWhiteSpace(req.Email))
             return Results.BadRequest(new { error = "email is required" });
+        if (!Tamma.Core.Identity.EmailNormalizer.TryNormalize(req.Email, out var emailNormalized))
+            return Results.BadRequest(new { error = "a valid email address is required" });
 
         if (!TenantRoleHierarchy.IsValid(req.Role))
             return Results.BadRequest(new { error = "role must be one of: owner, admin, member" });
@@ -356,7 +359,6 @@ public static class OrgEndpoints
             SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(rawToken)))
             .ToLowerInvariant();
 
-        var emailNormalized = req.Email.Trim().ToLowerInvariant();
         var invite = await inviteRepo.CreateAsync(new UserInvite
         {
             TenantId = tenantId,
@@ -647,37 +649,82 @@ public static class OrgEndpoints
         return Results.Ok(AuditChainVerifyResponse.From(scope, result));
     }
 
+    private const string InviteRefusedMessage = "Invalid or expired invite token";
+
+    /// <summary>
+    /// Accept an invite. Only the account the invite was sent to may accept
+    /// it: the caller's email, read from the account row (not from the token's
+    /// claims), must be verified and equal the invite's once both are
+    /// normalised. Everyone else gets the same answer as for a token that does
+    /// not exist, whatever state the invite is in, so the answer does not say
+    /// whether an invite exists. An invite with no address is refused for
+    /// everyone. Every branch emits one audit event carrying ids and an
+    /// outcome or reason — never the token or an address.
+    /// </summary>
     public static async Task<IResult> AcceptInvite(
         AcceptInviteRequest req,
         IInviteRepository inviteRepo,
         ITenantMembershipRepository membershipRepo,
         IUserRepository userRepo,
         IEventRepository events,
+        [FromServices] ISensitiveActionEmitter audit,
         ClaimsPrincipal principal)
     {
         var userId = ResolveUserId(principal);
         if (userId is null) return Results.Unauthorized();
 
-        if (string.IsNullOrWhiteSpace(req.Token))
-            return Results.BadRequest(new { error = "Invalid or expired invite token" });
+        var invite = string.IsNullOrWhiteSpace(req.Token)
+            ? null
+            : await inviteRepo.GetByTokenHashAsync(Convert.ToHexString(
+                    SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(req.Token)))
+                .ToLowerInvariant());
+        // Read the caller even when the token is unknown, so both refusals
+        // cost the same lookups.
+        var user = await userRepo.GetByIdAsync(userId.Value);
 
-        var tokenHash = Convert.ToHexString(
-            SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(req.Token)))
-            .ToLowerInvariant();
+        // Who is asking comes before what state the invite is in: a caller the
+        // invite was not sent to learns nothing about it.
+        var refusal = invite is null ? "unknown_token"
+            : user is null ? "account_not_found"
+            // Checked on the row just read: the access-token check may still
+            // be remembering this account as allowed.
+            : !user.IsActive || user.DeletedAt is not null ? "account_deactivated"
+            : !user.EmailVerified ? "email_unverified"
+            : !EmailNormalizer.TryNormalize(invite.Email, out var invitedEmail) ? "invite_without_email"
+            : !string.Equals(invitedEmail, EmailNormalizer.Normalize(user.Email), StringComparison.Ordinal)
+                ? "email_mismatch"
+            : null;
+        if (refusal is not null)
+        {
+            await EmitInviteAcceptAsync(
+                audit, SensitiveActionCatalog.TenantInviteAcceptRefused, userId.Value, invite, "reason", refusal);
+            return Results.BadRequest(new { error = InviteRefusedMessage });
+        }
 
-        var invite = await inviteRepo.GetByTokenHashAsync(tokenHash);
-        if (invite is null)
-            return Results.BadRequest(new { error = "Invalid or expired invite token" });
-        if (invite.AcceptedAt is not null)
+        // From here the caller is the invited account and may be told more.
+        if (invite!.AcceptedAt is not null)
+        {
+            await EmitInviteAcceptAsync(
+                audit, SensitiveActionCatalog.TenantInviteAcceptRefused, userId.Value, invite,
+                "reason", "already_accepted");
             return Results.BadRequest(new { error = "Invite has already been accepted" });
+        }
         if (invite.ExpiresAt < DateTime.UtcNow)
+        {
+            await EmitInviteAcceptAsync(
+                audit, SensitiveActionCatalog.TenantInviteAcceptRefused, userId.Value, invite,
+                "reason", "expired");
             return Results.BadRequest(new { error = "Invite has expired" });
+        }
 
         // Idempotent: already a member ⇒ mark accepted, return friendly message.
         var existingRole = await membershipRepo.GetRoleAsync(invite.TenantId, userId.Value);
         if (existingRole is not null)
         {
             await inviteRepo.AcceptAsync(invite.Id);
+            await EmitInviteAcceptAsync(
+                audit, SensitiveActionCatalog.TenantInviteAccepted, userId.Value, invite,
+                "outcome", "already_member");
             return Results.Ok(new
             {
                 tenantId = invite.TenantId,
@@ -690,8 +737,7 @@ public static class OrgEndpoints
         await inviteRepo.AcceptAsync(invite.Id);
 
         // Set as active tenant if user has none yet (finding 017).
-        var user = await userRepo.GetByIdAsync(userId.Value);
-        if (user is not null && (user.TenantId is null || user.TenantId.Value == Guid.Empty))
+        if (user!.TenantId is null || user.TenantId.Value == Guid.Empty)
         {
             await userRepo.UpdateActiveTenantAsync(userId.Value, invite.TenantId);
         }
@@ -701,6 +747,8 @@ public static class OrgEndpoints
             role = invite.Role,
             inviteId = invite.Id.ToString(),
         });
+        await EmitInviteAcceptAsync(
+            audit, SensitiveActionCatalog.TenantInviteAccepted, userId.Value, invite, "outcome", "joined");
 
         return Results.Ok(new
         {
@@ -708,6 +756,33 @@ public static class OrgEndpoints
             role = invite.Role,
             message = "You have joined the organization",
         });
+    }
+
+    /// <summary>One shape for both invite-acceptance events: the caller's id,
+    /// the invite and tenant ids when the token resolved, and one
+    /// outcome/reason pair. No token, no token hash, no address.</summary>
+    private static async Task EmitInviteAcceptAsync(
+        ISensitiveActionEmitter audit, string type, Guid userId, UserInvite? invite, string key, string value)
+    {
+        var tags = new Dictionary<string, string?>
+        {
+            ["userId"] = userId.ToString("D"),
+            [key] = value,
+            ["source"] = "orgs",
+        };
+        var data = new Dictionary<string, object?>
+        {
+            ["userId"] = userId.ToString("D"),
+            [key] = value,
+        };
+        if (invite is not null)
+        {
+            tags["inviteId"] = invite.Id.ToString("D");
+            tags["tenantId"] = invite.TenantId.ToString("D");
+            data["inviteId"] = invite.Id.ToString("D");
+            data["tenantId"] = invite.TenantId.ToString("D");
+        }
+        await audit.EmitAsync(SensitiveAction.ForPlatform(type, invite?.TenantId, userId, tags, data));
     }
 
     // Story 28-9: the original `OrgEndpoints.SwitchOrg` (Story 18-3) called
@@ -804,6 +879,20 @@ public static class OrgEndpoints
         });
     }
 
+    /// <summary>
+    /// <c>DELETE /api/v1/orgs/{tenantId}</c> — owner-only, two calls.
+    /// <list type="number">
+    ///   <item>Without <c>?confirm</c>: nothing changes; returns 202 with a
+    ///     short-lived confirmation token.</item>
+    ///   <item>With a valid <c>?confirm=&lt;token&gt;</c>: removes every
+    ///     membership and invite (nobody can reach the org any more), flips the
+    ///     tenant to <c>deleting</c> and emits <c>TENANT.DELETE.REQUESTED</c>.
+    ///     <c>DeleteTenantWorkflow</c> then drops the schema and role and purges
+    ///     the tenant's Elsa history, control-plane events and vector collection;
+    ///     its terminal step emits <c>TENANT.PURGED.SUCCESS</c> only when all of
+    ///     that succeeded (GDPR audit B4). Returns 202.</item>
+    /// </list>
+    /// </summary>
     public static async Task<IResult> DeleteOrg(
         Guid tenantId,
         ControlPlaneDbContext db,
@@ -813,6 +902,9 @@ public static class OrgEndpoints
         IUserRepository userRepo,
         IDeleteConfirmationService confirmation,
         IPlatformEventPublisher publisher,
+        ITenantStatusCache statusCache,
+        ITenantConnectionResolver connectionResolver,
+        ITenantStatusInvalidationBus invalidationBus,
         ClaimsPrincipal principal,
         HttpContext httpContext,
         string? confirm)
@@ -835,23 +927,53 @@ public static class OrgEndpoints
                 new { error = "last_tenant", message = "Cannot delete your only organization. Create a replacement first." },
                 statusCode: StatusCodes.Status409Conflict);
 
-        // Phase 2 (hard-delete) — caller passed ?confirm=<token>.
-        if (!string.IsNullOrEmpty(confirm))
+        if (string.IsNullOrEmpty(confirm))
         {
-            if (!confirmation.Verify(confirm, tenantId, callerId.Value))
-                return Results.BadRequest(new { error = "confirmation_expired", message = "Invalid or expired confirmation token" });
+            var token = confirmation.Generate(tenantId, callerId.Value);
+            return Results.Json(new
+            {
+                message = "Confirm to delete the organization and all its data",
+                confirmationToken = token.Token,
+                expiresAt = token.ExpiresAt,
+            }, statusCode: StatusCodes.Status202Accepted);
+        }
 
-            await using var tx = await db.Database.BeginTransactionAsync();
+        if (!confirmation.Verify(confirm, tenantId, callerId.Value))
+            return Results.BadRequest(new { error = "confirmation_expired", message = "Invalid or expired confirmation token" });
+
+        var now = DateTime.UtcNow;
+        await using (var tx = await db.Database.BeginTransactionAsync())
+        {
             try
             {
+                // Only an active (or failed) org can be deleted here; a second
+                // request while one is pending gets 409, not a new event.
+                var row = await db.Tenants.IgnoreQueryFilters().FirstAsync(t => t.Id == tenantId);
+                var current = (string?)db.Entry(row).Property("Status").CurrentValue;
+                if (!(string.IsNullOrWhiteSpace(current)
+                      || string.Equals(current, TenantStatusEvaluator.StatusActive, StringComparison.OrdinalIgnoreCase)
+                      || string.Equals(current, TenantStatusEvaluator.StatusFailed, StringComparison.OrdinalIgnoreCase)))
+                {
+                    await tx.RollbackAsync();
+                    return Results.Json(
+                        new { error = "tenant_not_deletable", message = $"Organization status '{current}' does not allow deletion" },
+                        statusCode: StatusCodes.Status409Conflict);
+                }
+
+                // Memberships and invites stay until DeleteTenantWorkflow's
+                // relationship cleanup, so an operator cancel during the
+                // cooling-off leaves a working org. 'deleting' already blocks
+                // every request to it; members are moved off it as active org.
                 var allMembers = await membershipRepo.ListAllByTenantAsync(tenantId);
                 foreach (var m in allMembers)
-                {
-                    await membershipRepo.RemoveAsync(tenantId, m.UserId);
                     await userRepo.SwitchActiveTenantAwayFromAsync(m.UserId, tenantId);
-                }
-                await inviteRepo.DeleteAllByTenantAsync(tenantId);
-                await tenantRepo.SoftDeleteAsync(tenantId);
+
+                // Same transition as the admin delete: the delete trigger picks
+                // up 'deleting' tenants after the cooling-off window.
+                db.Entry(row).Property("Status").CurrentValue = "deleting";
+                db.Entry(row).Property("DeleteRequestedAt").CurrentValue = (DateTime?)now;
+                row.UpdatedAt = now;
+                await db.SaveChangesAsync();
                 await tx.CommitAsync();
             }
             catch
@@ -859,44 +981,26 @@ public static class OrgEndpoints
                 await tx.RollbackAsync();
                 throw;
             }
-
-            // Tenancy residual (post-#343): terminal lifecycle events live
-            // in the CONTROL-PLANE store, not the tenant's own schema — the
-            // tenant store is unreachable after the delete (DeletedAt filter
-            // in the resolver), which used to force an emit-BEFORE-delete
-            // ordering that recorded "PURGED" for purges that could still
-            // roll back. The CP store survives tenant deletion, so we emit
-            // AFTER the transaction commits: the event now means the purge
-            // actually happened.
-            await publisher.AppendAndPublishAsync(
-                BuildLifecycleEvent("TENANT.PURGED.SUCCESS", tenantId, callerId.Value, new Dictionary<string, object?>
-                {
-                    ["phase"] = "hard-delete",
-                }));
-
-            return Results.NoContent();
         }
 
-        // Phase 1 (soft-delete) — mint the HMAC confirmation token and return 202.
-        await tenantRepo.SoftDeleteAsync(tenantId);
-        await userRepo.SwitchActiveTenantAwayFromAsync(callerId.Value, tenantId);
+        statusCache.Invalidate(tenantId);
+        await connectionResolver.EvictAsync(tenantId);
+        await invalidationBus.PublishAsync(tenantId);
 
-        // Tenancy residual (post-#343): terminal lifecycle event goes to the
-        // CONTROL-PLANE store (see the PURGED emission above for rationale) —
-        // emitted AFTER the soft-delete so the audit record reflects reality.
+        // Control-plane store: survives the tenant. This is a request, not a
+        // purge — TENANT.PURGED.SUCCESS comes from the workflow when it is done.
         await publisher.AppendAndPublishAsync(
-            BuildLifecycleEvent("TENANT.DELETED.SUCCESS", tenantId, callerId.Value, new Dictionary<string, object?>
+            BuildLifecycleEvent("TENANT.DELETE.REQUESTED", tenantId, callerId.Value, new Dictionary<string, object?>
             {
-                ["phase"] = "soft-delete",
+                ["requestedAt"] = now,
+                ["source"] = "org-delete",
             }));
-
-        var token = confirmation.Generate(tenantId, callerId.Value);
 
         return Results.Json(new
         {
-            message = "Organization has been soft-deleted",
-            confirmationToken = token.Token,
-            expiresAt = token.ExpiresAt,
+            tenantId,
+            status = "deleting",
+            message = "Organization deletion started. All of its data is purged after a short cooling-off period.",
         }, statusCode: StatusCodes.Status202Accepted);
     }
 

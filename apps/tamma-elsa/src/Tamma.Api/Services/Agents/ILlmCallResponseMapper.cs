@@ -70,6 +70,26 @@ public static class AgentRunFailureCodes
     /// <summary>The tool loop exhausted maxSteps with no usable response.</summary>
     public const string LoopExhausted = "LOOP_EXHAUSTED";
 
+    /// <summary>Port of tamma-desktop #540 — the provider said its credits, plan or a
+    /// daily-or-longer window is used up. Asking it again now only fails again, so the body
+    /// carries <see cref="QuotaExhaustedHttpStatus"/> (402), which is NOT in RetryCheck's
+    /// transient set: the engine moves straight to the next provider in the chain instead of
+    /// retrying this one. A short rate limit keeps its 429 and is retried.</summary>
+    public const string QuotaExhausted = "QUOTA_EXHAUSTED";
+
+    /// <summary>The non-transient body status of a <see cref="QuotaExhausted"/> failure.</summary>
+    public const int QuotaExhaustedHttpStatus = 402;
+    /// <summary>Port of tamma-desktop #540 — the provider finished with nothing to read
+    /// (blank, an empty JSON value, empty fences or think blocks) and no tool ran, so the
+    /// call did no work. It fails instead of passing as a success. The body carries
+    /// <see cref="EmptyReplyHttpStatus"/>, which is NOT in RetryCheck's transient set, so
+    /// the engine does not re-ask the same provider: it moves to the next one in the
+    /// chain. A reply after tool calls is never failed this way.</summary>
+    public const string EmptyReply = "EMPTY_REPLY";
+
+    /// <summary>The non-transient body status of an <see cref="EmptyReply"/> failure.</summary>
+    public const int EmptyReplyHttpStatus = 422;
+
     /// <summary>Story 39-9 (D5) — the produced document still failed its deterministic
     /// validator after the repair ring was exhausted. A CONTENT failure (the provider
     /// worked; the output is wrong — think 422 vs 503), NOT a transport/provider

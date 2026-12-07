@@ -55,10 +55,12 @@ public class PasswordResetEmailIntegrationTests
 
         var register = await client.PostAsJsonAsync("/api/v1/auth/register", new
         {
+            acceptTerms = true,
             email = "pwreset@example.com",
             password = "Sup3rSecure!",
         });
         register.StatusCode.Should().Be(HttpStatusCode.Created);
+        await MarkVerifiedAsync("pwreset@example.com");
         _inbox.Clear();
 
         var response = await client.PostAsJsonAsync("/api/v1/auth/password-reset/request", new
@@ -82,9 +84,11 @@ public class PasswordResetEmailIntegrationTests
 
         await client.PostAsJsonAsync("/api/v1/auth/register", new
         {
+            acceptTerms = true,
             email = "pwpersist@example.com",
             password = "Sup3rSecure!",
         });
+        await MarkVerifiedAsync("pwpersist@example.com");
         _inbox.Clear();
 
         var response = await client.PostAsJsonAsync("/api/v1/auth/password-reset/request", new
@@ -104,6 +108,46 @@ public class PasswordResetEmailIntegrationTests
             "we persist a SHA-256 hex hash, not the raw token");
         tokens[0].ExpiresAt.Should().BeAfter(DateTime.UtcNow);
         tokens[0].ConsumedAt.Should().BeNull();
+    }
+
+    private static async Task MarkVerifiedAsync(string email)
+    {
+        using var scope = ApiTestFixture.Factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();
+        var user = await db.Users.SingleAsync(u => u.Email == email);
+        user.EmailVerified = true;
+        await db.SaveChangesAsync();
+    }
+
+    [Test]
+    public async Task PasswordResetRequest_UnverifiedAccount_SendsVerificationLinkInstead()
+    {
+        using var client = CreateClient();
+
+        await client.PostAsJsonAsync("/api/v1/auth/register", new
+        {
+            acceptTerms = true,
+            email = "pwunverified@example.com",
+            password = "Sup3rSecure!",
+        });
+        _inbox.Clear();
+
+        // Padded and mixed-case on purpose: same account.
+        var response = await client.PostAsJsonAsync("/api/v1/auth/password-reset/request", new
+        {
+            email = "  PwUnverified@Example.com "
+        });
+
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        _inbox.SentMessages.Should().ContainSingle();
+        _inbox.SentMessages[0].To.Should().Be("pwunverified@example.com");
+        _inbox.SentMessages[0].Html.Should().Contain($"{DashboardUrl}/verify?token=");
+        _inbox.SentMessages[0].Html.Should().NotContain("reset-password");
+
+        using var scope = ApiTestFixture.Factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();
+        (await db.PasswordResetTokens.ToListAsync()).Should().BeEmpty(
+            "a never-verified account cannot get a reset link");
     }
 
     [Test]

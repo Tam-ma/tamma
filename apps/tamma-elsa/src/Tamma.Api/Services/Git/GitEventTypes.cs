@@ -32,10 +32,15 @@ public static class GitEventTypes
     public const string FileChangesReadOperation = "file_changes_read";
     public const string BranchDeleteOperation = "branch_delete";
 
+    // branch-cleanup — one read that gathers the facts for every Tamma branch in a repo.
+    public const string BranchCleanupScanOperation = "branch_cleanup_scan";
+
     // Epic 38 follow-up #21 — the deployment-pipeline release step (create a
     // GitHub release/tag for the shipped version). Same guard→token→platform→
     // one-event mediation plane as the git-platform ops above.
     public const string ReleaseCreateOperation = "release_create";
+    // release flow — the read that starts a release: last release, commits since, blockers.
+    public const string ReleaseChangesReadOperation = "release_changes_read";
 
     // Story 31-13 — the 7 PR-lifecycle verbs (close, reopen, comment,
     // review-comment, request-reviewers, labels, set-draft), each on the same
@@ -47,6 +52,11 @@ public static class GitEventTypes
     public const string PrReviewersRequestOperation = "pr_reviewers_request";
     public const string PrLabelsUpdateOperation = "pr_labels_update";
     public const string PrDraftSetOperation = "pr_draft_set";
+    public const string PrReviewThreadsReadOperation = "pr_review_threads_read";
+    public const string PrReviewThreadReplyOperation = "pr_review_thread_reply";
+
+    // branch-sync — bring a PR branch up to date with its base.
+    public const string BranchSyncOperation = "branch_sync";
 
     public const string BranchCreatedSuccess = "GIT.BRANCH_CREATED.SUCCESS";
     public const string BranchCreatedFailed = "GIT.BRANCH_CREATED.FAILED";
@@ -77,9 +87,13 @@ public static class GitEventTypes
 
     public const string BranchDeletedSuccess = "GIT.BRANCH_DELETED.SUCCESS";
     public const string BranchDeletedFailed = "GIT.BRANCH_DELETED.FAILED";
+    public const string BranchCleanupScanSuccess = "GIT.BRANCH_CLEANUP_SCAN.SUCCESS";
+    public const string BranchCleanupScanFailed = "GIT.BRANCH_CLEANUP_SCAN.FAILED";
 
     public const string ReleaseCreatedSuccess = "GIT.RELEASE_CREATED.SUCCESS";
     public const string ReleaseCreatedFailed = "GIT.RELEASE_CREATED.FAILED";
+    public const string ReleaseChangesReadSuccess = "GIT.RELEASE_CHANGES_READ.SUCCESS";
+    public const string ReleaseChangesReadFailed = "GIT.RELEASE_CHANGES_READ.FAILED";
 
     // Story 31-13 — PR-lifecycle terminal events (AGGREGATE.ACTION.STATUS, key-free).
     public const string PrClosedSuccess = "GIT.PR_CLOSED.SUCCESS";
@@ -102,6 +116,14 @@ public static class GitEventTypes
 
     public const string PrDraftSetSuccess = "GIT.PR_DRAFT_SET.SUCCESS";
     public const string PrDraftSetFailed = "GIT.PR_DRAFT_SET.FAILED";
+
+    public const string BranchSyncSuccess = "GIT.BRANCH_SYNC.SUCCESS";
+    public const string BranchSyncFailed = "GIT.BRANCH_SYNC.FAILED";
+    // pr-review-feedback — review-thread read and in-thread reply (+ optional resolve).
+    public const string PrReviewThreadsReadSuccess = "GIT.PR_REVIEW_THREADS_READ.SUCCESS";
+    public const string PrReviewThreadsReadFailed = "GIT.PR_REVIEW_THREADS_READ.FAILED";
+    public const string PrReviewThreadRepliedSuccess = "GIT.PR_REVIEW_THREAD_REPLIED.SUCCESS";
+    public const string PrReviewThreadRepliedFailed = "GIT.PR_REVIEW_THREAD_REPLIED.FAILED";
 
     // ── Epic 31 P5 M2 — §4 degradation audit events (silent skips are
     //    forbidden; every alternative-step trip is on the record). These are
@@ -142,11 +164,17 @@ public static class GitFailureCodes
     /// <summary>The PR is not in a mergeable state.</summary>
     public const string NotMergeable = "NOT_MERGEABLE";
 
+    /// <summary>The merge was refused: the branch is not at the commit that was scanned and reviewed.</summary>
+    public const string HeadMoved = Tamma.Core.CodeReview.JudgedHead.HeadMovedCode;
+
     /// <summary>The referenced branch / PR / issue was not found.</summary>
     public const string NotFound = "NOT_FOUND";
 
     /// <summary>Any other expected platform failure (permission, rate-limit, transient).</summary>
     public const string PlatformError = "PLATFORM_ERROR";
+
+    /// <summary>ci-health: CI on the default branch is red, so Tamma holds its merges into the repo.</summary>
+    public const string MainRed = "MAIN_RED";
 
     /// <summary>The per-tenant git token could not be resolved (fail-closed, AC3/AC6).</summary>
     public const string TokenUnavailable = "GIT_TOKEN_UNAVAILABLE";

@@ -65,6 +65,8 @@ public class SingleReviewerWorkflow : WorkflowBase
         var issueId = builder.WithVariable<string>("IssueId", "").Persisted();
         var correlationId = builder.WithVariable<string>("CorrelationId", "").Persisted();
         var tenantId = builder.WithVariable<string>("TenantId", "").Persisted();
+        // Reviews on another provider than the author (Desktop #503): the author's provider, passed down to the reviewer's llm-call.
+        var avoidProvider = builder.WithVariable<string>("AvoidProvider", "").Persisted();
         var maxRepairAttempts = builder.WithVariable<int>("MaxRepairAttempts", AcceptanceDefaults.DefaultMaxValidationRepairAttempts).Persisted();
         var attempts = builder.WithVariable<int>("Attempts", 0).Persisted();
 
@@ -97,6 +99,7 @@ public class SingleReviewerWorkflow : WorkflowBase
                 var issue = ctx.GetInput<string>("issueId") ?? "";
                 var corr = ctx.GetInput<string>("correlationId") ?? "";
                 var tenant = ctx.GetInput<string>("tenantId") ?? "";
+                avoidProvider.Set(ctx, ctx.GetInput<string>("avoidProvider") ?? "");
                 var docTypeKey = ctx.GetInput<string>("documentTypeKey") ?? "";
                 var rulesInput = ctx.GetInput<string>("acceptanceRulesJson") ?? "";
 
@@ -134,6 +137,7 @@ public class SingleReviewerWorkflow : WorkflowBase
                 ["agentRole"] = reviewerRole.Get(ctx) ?? "",
                 ["action"] = reviewerAction.Get(ctx) ?? "",
                 ["tenantId"] = tenantId.Get(ctx) ?? "",
+                ["avoidProvider"] = avoidProvider.Get(ctx) ?? "",
                 // 2026-08-13 (engine-driven E2E): the llm-call's documentType
                 // names the type of document THIS CALL PRODUCES — a reviewer
                 // call produces a REVIEW, not the subject's type. Passing the
@@ -144,7 +148,7 @@ public class SingleReviewerWorkflow : WorkflowBase
                 // CONTENT_VALIDATION_FAILED before MapAndValidate ever ran.
                 ["documentType"] = "review",
                 ["issueId"] = issueId.Get(ctx) ?? "",
-                ["variables"] = ParseVarsDict(variablesJson.Get(ctx)),
+                ["variables"] = BuildCallVariables(variablesJson.Get(ctx), subjectJson.Get(ctx)),
                 ["enableTools"] = false,
             }),
             WaitForCompletion = new(true),
@@ -408,6 +412,19 @@ public class SingleReviewerWorkflow : WorkflowBase
         {
             return Array.Empty<DocumentViolation>();
         }
+    }
+
+    /// <summary>
+    /// The reviewer call's variables: the caller's variables plus <c>subjectJson</c>, the
+    /// review subject the reviewer copies into its reply. A valid review names its
+    /// subject, and only this workflow knows it.
+    /// </summary>
+    public static Dictionary<string, object> BuildCallVariables(string? variablesJson, string? subjectJson)
+    {
+        var vars = ParseVarsDict(variablesJson);
+        if (!string.IsNullOrWhiteSpace(subjectJson))
+            vars["subjectJson"] = subjectJson!;
+        return vars;
     }
 
     private static Dictionary<string, object> ParseVarsDict(string? json)

@@ -61,18 +61,18 @@ public class BranchCreationActivityTests
     // ================================================================
 
     [Test]
-    public void GenerateBranchName_BuildsAdlPrefixedSlug()
+    public void GenerateBranchName_BuildsTammaPrefixedSlug()
     {
         CreateBranchActivity.GenerateBranchName(42, "Add OAuth login!")
-            .Should().Be("adl/42-add-oauth-login");
+            .Should().Be("tamma/42-add-oauth-login");
     }
 
     [Test]
     public void GenerateBranchName_TruncatesLongTitle()
     {
         var name = CreateBranchActivity.GenerateBranchName(7, new string('a', 200));
-        // adl/7- prefix + at most 40 title chars.
-        name.Should().StartWith("adl/7-");
+        // tamma/7- prefix + at most 40 title chars.
+        name.Should().StartWith("tamma/7-");
         name[(name.IndexOf('-') + 1)..].Length.Should().BeLessThanOrEqualTo(40);
     }
 
@@ -80,7 +80,7 @@ public class BranchCreationActivityTests
     public void GenerateBranchName_EmptyTitle_StillValid()
     {
         var name = CreateBranchActivity.GenerateBranchName(9, "");
-        name.Should().Be("adl/9");
+        name.Should().Be("tamma/9");
         CreateBranchActivity.IsValidRefName(name).Should().BeTrue();
     }
 
@@ -226,6 +226,22 @@ public class BranchCreationActivityTests
 
         outcome.Outcome.Should().Be("Error");
         outcome.ErrorCode.Should().Be("branch_exists");
+        client.Verify(c => c.CreateBranchAsync(
+            It.IsAny<Tamma.Platforms.Abstractions.Models.CreateBranchRequest>(),
+            It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Test]
+    public async Task ExecuteCore_ReuseStrategy_UsesTheExistingBranch_CreatesNothing()
+    {
+        var client = new Mock<IGitPlatformClient>();
+        SetupBranch(client, "tamma/42-dependency-updates", BranchOk("tamma/42-dependency-updates"));
+
+        var outcome = await CreateBranchActivity.ExecuteCoreAsync(
+            client.Object, "o/r", 42, "tamma/42-dependency-updates", "main", "reuse");
+
+        outcome.Outcome.Should().Be("Created");
+        outcome.BranchName.Should().Be("tamma/42-dependency-updates");
         client.Verify(c => c.CreateBranchAsync(
             It.IsAny<Tamma.Platforms.Abstractions.Models.CreateBranchRequest>(),
             It.IsAny<CancellationToken>()), Times.Never);

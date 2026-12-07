@@ -71,8 +71,12 @@ public class LlmCallWorkflowOutput
     /// <summary>Name of the provider that produced the successful response.</summary>
     public string? SuccessfulProvider { get; set; }
 
-    /// <summary>Model actually used.</summary>
+    /// <summary>The model the provider said ran, or null when it did not say (never filled
+    /// from the requested or resolved model).</summary>
     public string? ModelUsed { get; set; }
+
+    /// <summary>The model Tamma asked the provider for.</summary>
+    public string? ModelResolved { get; set; }
 
     /// <summary>Prompt tokens consumed.</summary>
     public int PromptTokens { get; set; }
@@ -120,8 +124,14 @@ public class ProviderAttemptDiagnostic
     /// <summary>Provider key (e.g. "anthropic").</summary>
     public string ProviderName { get; set; } = string.Empty;
 
-    /// <summary>Model used for this attempt.</summary>
+    /// <summary>The model the provider said ran for this attempt, or null when it did not say.</summary>
     public string? Model { get; set; }
+
+    /// <summary>The caller's requested model override for this attempt, or null.</summary>
+    public string? ModelRequested { get; set; }
+
+    /// <summary>The model Tamma asked the provider for.</summary>
+    public string? ModelResolved { get; set; }
 
     /// <summary>1-based attempt number within this provider.</summary>
     public int AttemptNumber { get; set; }
@@ -152,6 +162,14 @@ public class ProviderAttemptDiagnostic
 
     /// <summary>Whether this attempt was skipped due to budget exhaustion.</summary>
     public bool BudgetExhausted { get; set; }
+
+    /// <summary>Port of tamma-desktop #598 — this attempt failed after its tool loop ran a
+    /// tool that may change something (<see cref="ChangedTools"/>): the call is not retried
+    /// and no other provider runs it.</summary>
+    public bool NoFailover { get; set; }
+
+    /// <summary>The tools that may have changed something before the failure, or null.</summary>
+    public List<string>? ChangedTools { get; set; }
 
     /// <summary>
     /// Story 32-3 (AC4) — where the provider API key came from for this attempt:
@@ -198,6 +216,15 @@ public static class DiagnosticFailureCodes
     /// <summary>A budget-exhaustion failure.</summary>
     public const string Budget = "budget";
 
+    /// <summary>The provider's credits, plan or a daily-or-longer window is used up
+    /// (<c>QUOTA_EXHAUSTED</c>). Counts as a provider failure for the breaker.</summary>
+    public const string Quota = "quota";
+
+    /// <summary>Port of Desktop #540: Tamma refused the model before any provider call
+    /// (<c>WEAKER_MODEL_ONLY</c>, <c>CONTEXT_TOO_SMALL</c>). The provider was never called, so
+    /// like a content-validation failure it is not a provider failure for the breaker.</summary>
+    public const string ModelRefused = "model_refused";
+
     /// <summary>
     /// Story 39-9 (AC5, D6) — the SHARED pure predicate both diagnostic recorders use
     /// to decide whether a diagnostic counts as a PROVIDER failure for the circuit
@@ -207,7 +234,7 @@ public static class DiagnosticFailureCodes
     /// did not succeed is a real provider failure.
     /// </summary>
     public static bool CountsAsProviderFailure(ProviderAttemptDiagnostic d) =>
-        !d.Succeeded && d.FailureCode != ContentValidation;
+        !d.Succeeded && d.FailureCode != ContentValidation && d.FailureCode != ModelRefused;
 }
 
 // ============================================================
@@ -438,7 +465,14 @@ public class NormalizedLlmResponse
 {
     public bool Success { get; set; }
     public string? ResponseText { get; set; }
+
+    /// <summary>The model the provider said ran, or null when it did not say.</summary>
     public string? Model { get; set; }
+
+    /// <summary>The model Tamma asked the provider for (set by the engine from the API's
+    /// answer; parsers leave it null).</summary>
+    public string? ModelResolved { get; set; }
+
     public int PromptTokens { get; set; }
     public int CompletionTokens { get; set; }
     public int HttpStatusCode { get; set; }

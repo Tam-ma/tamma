@@ -35,6 +35,18 @@ public static class SchedulableDefinitions
         "security-audit",
         // 41-23 — capacity & health review
         "capacity-review",
+        // branch-cleanup — delete Tamma branches that are no longer needed
+        // (input_json carries {"repository":"owner/name"}).
+        "branch-cleanup",
+        // dependency-updates — update dependencies in one tested pull request (weekly
+        // by default; input_json carries {"repository":"owner/name"}).
+        "dependency-updates",
+        // release — cut a release on a schedule (input_json carries
+        // {"repository":"owner/name","baseBranch":"main"}).
+        "release",
+        // prod-logging-setup — check that production logging still works (daily by
+        // default; input_json carries {"repository":"owner/name","mode":"check"}).
+        "prod-logging-setup",
     };
 }
 

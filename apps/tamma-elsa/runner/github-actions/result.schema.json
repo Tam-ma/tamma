@@ -20,7 +20,15 @@
     "duration_seconds",
     "agent_provider",
     "agent_version",
-    "review"
+    "review",
+    "security_scan",
+    "report",
+    "hygiene",
+    "failure_kind",
+    "phases",
+    "agent_model",
+    "tests",
+    "test_check"
   ],
   "properties": {
     "success": {
@@ -30,7 +38,7 @@
     "task": {
       "type": "string",
       "maxLength": 2048,
-      "description": "Echo of the `task` input (implement, fix, debug, review, test)."
+      "description": "Echo of the `task` input (implement, fix, debug, review, test, security-scan)."
     },
     "issue_number": {
       "type": "integer",
@@ -93,6 +101,76 @@
       "maxLength": 2048,
       "description": "Version string of the agent CLI that ran. Null when unknown."
     },
+    "agent_model": {
+      "type": ["string", "null"],
+      "maxLength": 120,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,99}(\\[[0-9A-Za-z]{1,16}\\])?$",
+      "description": "The model that did the work (runner 1.12.0+): the one with the most output tokens in the agent CLI's model usage, else the model the review plan asked for. Null when unknown."
+    },
+    "tests": {
+      "type": ["array", "null"],
+      "maxItems": 4,
+      "description": "The project's tests as the runner measured them after red (and after a second red turn), at the baseline, and after green in a coding run (runner 1.14.0+): read from the test runner's own report (source report), or from its output lines as a fallback (lines); none when nothing could be read. Counts are whole; at most 100 names of at most 200 characters per list; tail is the end of the test output, redacted. The agent's code runs inside the tests and it can write the runner temp folder, so this is evidence, not a trusted verdict. Null for other runs, when nothing was measured, or when the workspace details are withheld.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["phase", "source", "reason", "format", "exit_code", "timed_out", "counts", "passed", "failed", "skipped", "tail"],
+        "properties": {
+          "phase": { "type": "string", "enum": ["baseline", "red", "green"] },
+          "source": { "type": "string", "enum": ["report", "lines", "none"] },
+          "reason": { "type": ["string", "null"], "enum": ["no_test_command", "parser_unavailable", "parser_failed", "nothing_readable", null], "description": "Why nothing was read, for source none (never a pass); null otherwise." },
+          "format": { "type": ["string", "null"], "enum": ["jest-json", "junit-xml", "trx", "go-json", "libtest-json", "lines", null] },
+          "exit_code": { "type": ["integer", "null"] },
+          "timed_out": { "type": "boolean" },
+          "counts": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["passed", "failed", "skipped"],
+            "properties": {
+              "passed": { "type": "integer", "minimum": 0 },
+              "failed": { "type": "integer", "minimum": 0 },
+              "skipped": { "type": "integer", "minimum": 0 }
+            }
+          },
+          "passed": { "type": "array", "maxItems": 100, "items": { "type": "string", "maxLength": 200 } },
+          "failed": { "type": "array", "maxItems": 100, "items": { "type": "string", "maxLength": 200 } },
+          "skipped": { "type": "array", "maxItems": 100, "items": { "type": "string", "maxLength": 200 } },
+          "tail": { "type": "string", "maxLength": 2000 }
+        }
+      }
+    },
+    "test_check": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["red", "green"],
+      "description": "The runner's red and green checks (runner 1.15.0+), from its own measurements compared with a baseline at the start commit. red: passed, refused (no new non-guard test fails, a test that passed before fails, or a new non-guard test already passes) or unverified (nothing measured; never a pass). green: every test red added must pass. Null for other runs or when the workspace details are withheld.",
+      "properties": {
+        "red": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "required": ["outcome", "attempts", "reasons", "new_failing", "broken", "environment", "already_passing", "guards"],
+          "properties": {
+            "outcome": { "type": "string", "enum": ["passed", "refused", "unverified"] },
+            "attempts": { "type": ["integer", "null"], "minimum": 1, "maximum": 2 },
+            "reasons": { "type": "array", "items": { "type": "string", "enum": ["not_measured", "no_failing_test", "broke_old_tests", "already_passing"] } },
+            "new_failing": { "type": "array", "maxItems": 100, "items": { "type": "string", "maxLength": 200 } },
+            "broken": { "type": "array", "maxItems": 100, "items": { "type": "string", "maxLength": 200 } },
+            "environment": { "type": "array", "maxItems": 100, "items": { "type": "string", "maxLength": 200 } },
+            "already_passing": { "type": "array", "maxItems": 100, "items": { "type": "string", "maxLength": 200 } },
+            "guards": { "type": "array", "maxItems": 100, "items": { "type": "string", "maxLength": 200 } }
+          }
+        },
+        "green": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "required": ["outcome", "failing"],
+          "properties": {
+            "outcome": { "type": "string", "enum": ["passed", "failed", "unverified"] },
+            "failing": { "type": "array", "maxItems": 100, "items": { "type": "string", "maxLength": 200 } }
+          }
+        }
+      }
+    },
     "review": {
       "type": ["object", "null"],
       "description": "task=review only: the reviewer's structured verdict, null for every other task. A review run without a valid verdict reports success:false.",
@@ -113,6 +191,92 @@
               "severity": { "type": "string", "maxLength": 32 }
             }
           }
+        }
+      }
+    },
+    "report": {
+      "type": ["object", "null"],
+      "description": "The structured report the plan asked the agent to write at .tamma/report.json (for example the dependency-updates scan and apply runs). Passed back only from a successful run and only when it is one JSON object of at most 64 KB; null otherwise. A flow that asked for a report treats null as a failed run."
+    },
+    "security_scan": {
+      "type": ["object", "null"],
+      "description": "task=security-scan only: what the deterministic scan ran and found, null for every other task. Tamma decides passed / blocked / unavailable from `scanners` and `findings`; `status` is the runner's own summary and is not trusted. A scan run without a report reports success:false. A finding never carries the secret itself.",
+      "additionalProperties": false,
+      "required": ["status", "head_sha", "scanners", "findings", "truncated"],
+      "properties": {
+        "status": { "type": "string", "enum": ["passed", "blocked", "unavailable"] },
+        "head_sha": { "type": "string", "maxLength": 1024, "description": "The commit that was scanned. Tamma uses the report only while the branch is still at this commit." },
+        "truncated": { "type": "boolean", "description": "True when more findings existed than are listed. A clean truncated report is not a pass." },
+        "scanners": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "type": "object",
+            "required": ["name", "kind", "status"],
+            "properties": {
+              "name": { "type": "string", "maxLength": 1024 },
+              "kind": { "type": "string", "enum": ["secrets", "dependencies", "sast"] },
+              "status": { "type": "string", "enum": ["ran", "unavailable", "not_applicable"] },
+              "reason": { "type": ["string", "null"], "maxLength": 1024 }
+            }
+          }
+        },
+        "findings": {
+          "type": "array",
+          "maxItems": 500,
+          "items": {
+            "type": "object",
+            "required": ["scanner", "kind", "severity", "title"],
+            "properties": {
+              "scanner": { "type": "string", "maxLength": 1024 },
+              "kind": { "type": "string", "maxLength": 1024 },
+              "severity": { "type": "string", "maxLength": 1024 },
+              "rule": { "type": ["string", "null"], "maxLength": 1024 },
+              "title": { "type": "string", "maxLength": 1024 },
+              "file": { "type": ["string", "null"], "maxLength": 1024 },
+              "line": { "type": ["integer", "null"] },
+              "package": { "type": ["string", "null"], "maxLength": 1024 },
+              "version": { "type": ["string", "null"], "maxLength": 1024 },
+              "url": { "type": ["string", "null"], "maxLength": 1024 },
+              "preexisting": { "type": "boolean", "description": "The base branch already had it; it does not block." }
+            }
+          }
+        }
+      }
+    },
+    "hygiene": {
+      "type": ["object", "null"],
+      "description": "Receipt of the secret-file check run before the commit (tamma-desktop docs/spec/REPO-HYGIENE-CONTRACT.md, workflow git-commit-push). Null when the check did not run (nothing to commit, a review or scan, or the agent failed first). Counts only, never paths.",
+      "additionalProperties": false,
+      "required": ["workflow_id", "step_id", "outcome", "workflow_outcome", "counts"],
+      "properties": {
+        "workflow_id": { "const": "git-commit-push" },
+        "step_id": { "const": "hygiene-check" },
+        "outcome": { "enum": ["clean", "secret-staged", "failed"] },
+        "workflow_outcome": { "enum": ["pushed", "blocked-secret", "failed"] },
+        "counts": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["secret"],
+          "properties": { "secret": { "type": "integer", "minimum": 0 } }
+        }
+      }
+    },
+    "failure_kind": {
+      "type": ["string", "null"],
+      "enum": ["quota_exhausted", "rate_limited", "model_unavailable", "missing_tool", "waiting_on_person", "agent_failed", null],
+      "description": "Why the agent stopped, for a run whose agent did not succeed; null otherwise. quota_exhausted (usage limit or credits), rate_limited and model_unavailable are provider limits: the runner then tries to commit the work so far as partial (trailer Tamma-Partial) and push it, so it may have been pushed; check commit_sha and hygiene. missing_tool: the agent needed a program it could not install (error_message is \"missing-tool: <program> — <why>\"); nothing is pushed. waiting_on_person (runner 1.22.0+): the agent asked the person a question (error_message is \"waiting-on-person: <question>\"); the work so far is committed as partial and pushed, and the task waits for the answer. agent_failed is any other agent failure; nothing is pushed."
+    },
+    "phases": {
+      "type": ["array", "null"],
+      "description": "How long each runner phase took, in order (runner 1.11.0+). setup is checkout and the install check; tests run inside agent. A skipped step has no entry; its time is in the phase before it. Null when the marks are missing or not readable.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["phase", "ms"],
+        "properties": {
+          "phase": { "type": "string", "enum": ["setup", "prepare", "agent", "scan", "push", "collect"] },
+          "ms": { "type": "integer", "minimum": 0 }
         }
       }
     }

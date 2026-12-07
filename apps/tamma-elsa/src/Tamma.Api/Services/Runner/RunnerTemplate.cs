@@ -51,7 +51,7 @@ public static class RunnerVersionMarker
 /// The runner set embedded into <c>Tamma.Api</c> at build time (see the csproj's
 /// <c>TammaRunner/*</c> resources). Resource → install path:
 /// <c>TammaRunner/workflows/{f}</c> → <c>.github/workflows/{f}</c>;
-/// <c>TammaRunner/scripts/{f}</c> → <c>.github/tamma/scripts/{f}</c> (executable).
+/// <c>TammaRunner/scripts/{f}</c> → <c>.github/tamma/scripts/{f}</c> (executable when <c>*.sh</c>; the vendored <c>secret-paths.v1.json</c> is data with no version marker).
 /// Fail-loud on construction: an empty set, no workflow, or a workflow with no
 /// version marker is a packaging bug, not a runtime condition.
 /// </summary>
@@ -82,7 +82,8 @@ public sealed class EmbeddedRunnerTemplate : IRunnerTemplate
             if (name.StartsWith(WorkflowPrefix, StringComparison.Ordinal))
                 workflows.Add(new RunnerTemplateFile(WorkflowInstallDir + name[WorkflowPrefix.Length..], Read(assembly, name), Executable: false));
             else if (name.StartsWith(ScriptPrefix, StringComparison.Ordinal))
-                scripts.Add(new RunnerTemplateFile(ScriptInstallDir + name[ScriptPrefix.Length..], Read(assembly, name), Executable: true));
+                scripts.Add(new RunnerTemplateFile(ScriptInstallDir + name[ScriptPrefix.Length..], Read(assembly, name),
+                    Executable: name.EndsWith(".sh", StringComparison.Ordinal)));
         }
 
         if (workflows.Count != 1)

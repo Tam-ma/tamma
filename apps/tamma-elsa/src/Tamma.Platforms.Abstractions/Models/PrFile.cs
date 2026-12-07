@@ -8,11 +8,14 @@ namespace Tamma.Platforms.Abstractions.Models;
 /// <param name="Status">Lifecycle status of this file in the PR.</param>
 /// <param name="Additions">Lines added.</param>
 /// <param name="Deletions">Lines removed.</param>
+/// <param name="Patch">The file's unified diff hunks when the platform returns them
+/// (GitHub and GitLab do; null otherwise, and for binary or very large files).</param>
 public sealed record PrFile(
     string Path,
     PrFileStatus Status,
     int Additions,
-    int Deletions);
+    int Deletions,
+    string? Patch = null);
 
 /// <summary>
 /// Normalized file-status shape. Drivers map their platform values
