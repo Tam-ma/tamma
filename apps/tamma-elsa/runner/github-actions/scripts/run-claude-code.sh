@@ -658,10 +658,26 @@ EXACT_SAVED=""
 EXACT_TEXT_SHA=""
 EXACT_HOLDERS='[]'
 
+# Milliseconds for timing a step: the time since boot when the system gives it
+# (Linux /proc/uptime does not move when the wall clock is set back), else the
+# wall clock.
 now_ms() {
-  local d
+  local d up
+  if IFS=' ' read -r up _ < /proc/uptime 2>/dev/null; then
+    case "$up" in
+      (*.[0-9][0-9]) printf '%s' "$(( 10#${up%.*} * 1000 + 10#${up#*.} * 10 ))"; return 0 ;;
+    esac
+  fi
   d="$(date +%s%3N)"
   case "$d" in *[!0-9]*) d="$(date +%s)000" ;; esac
+  printf '%s' "$d"
+}
+
+# Milliseconds since $1 (a now_ms value), never negative: a wall clock set back
+# between the two reads gives 0, not a negative time.
+ms_since() {
+  local d=$(( $(now_ms) - $1 ))
+  [ "$d" -ge 0 ] || d=0
   printf '%s' "$d"
 }
 
@@ -933,7 +949,7 @@ exact_check() {
         fi
         exact_put_back || { echo "Exact strings: the runner could not put ${file} back." >> "$LOG"; return 1; }
         caught="$(jq -cn --slurpfile b "${AGENT_HOME}/tests-exact-base.full.json" --slurpfile r "${AGENT_HOME}/tests-exact-run.full.json" \
-          --argjson place "$(( p + 1 ))" --arg point "$point" --argjson ms "$(( $(now_ms) - start ))" --argjson cap "$MAX_EXACT_NAMES" '
+          --argjson place "$(( p + 1 ))" --arg point "$point" --argjson ms "$(ms_since "$start")" --argjson cap "$MAX_EXACT_NAMES" '
           (($b[0].passed // []) | map({(.): true}) | add // {}) as $passed
           | ($r[0] // {}) as $run
           | [($run.failed // [])[] | select($passed[.] == true)] as $failing
@@ -953,7 +969,7 @@ exact_check() {
     echo "Exact strings: ${id} ${outcome}." >> "$LOG"
     exact_entry "$id" "$outcome" "$tried" "$cap" "$runs"
   done
-  jq -cs --argjson ms "$(( $(now_ms) - began ))" '{ms: $ms, exact_check: .}' "${AGENT_HOME}/exact-entries" > "$EXACT_CHECK_FILE"
+  jq -cs --argjson ms "$(ms_since "$began")" '{ms: $ms, exact_check: .}' "${AGENT_HOME}/exact-entries" > "$EXACT_CHECK_FILE"
 }
 
 # Run by tamma-agent.yml "Check exact strings", after a review's result is
