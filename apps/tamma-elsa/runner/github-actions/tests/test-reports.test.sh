@@ -90,6 +90,18 @@ EOF
 check "pytest xunit1 keeps the class" "$(parse junit-xml "$F/xunit1.xml" /dev/null)" \
   '.passed == ["tests.test_app.TestA::test_x"] and .failed == ["tests.test_app.TestB::test_x"]'
 
+# Node 22 names no file: "<describe> > ... > <title>". The same title in two
+# files is one name, and a failing one is never hidden by a passing one.
+cat > "$F/node22.xml" <<'EOF'
+<testsuites>
+  <testcase name="works" classname="test"><failure message="x"/></testcase>
+  <testcase name="works" classname="test"/>
+  <testsuite name="suite A"><testcase name="deep" classname="test"/></testsuite>
+</testsuites>
+EOF
+check "node 22 names, no file" "$(parse junit-xml "$F/node22.xml" /dev/null)" \
+  '.failed == ["works"] and .passed == ["suite A > deep"] and .counts.failed == 1'
+
 for d in a b; do
   cat > "$F/trx/$d/r.trx" <<EOF
 <TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results>

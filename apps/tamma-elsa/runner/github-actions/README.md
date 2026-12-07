@@ -506,8 +506,9 @@ that adds it) is read from the working tree. A `node --test` script is used only
 when the rest of it is paths and flags (letters, digits, spaces and
 `_./:@,=*?+-`) without its own `--test-reporter` or `--watch`; otherwise set
 `testCommand`. The runner names each node test `<file> > <describe> > <title>`
-from the JUnit report, so a title built in a loop is read as it ran (port of
-tamma-desktop #508). A TRX data-driven test counts its rows, and a test that could
+from the JUnit report (node 22 names no file: `<describe> > <title>`), so a
+title built in a loop is read as it ran (port of tamma-desktop #508). A name a
+JUnit report holds twice keeps its worse result. A TRX data-driven test counts its rows, and a test that could
 not run counts as failed.
 
 Each phase becomes one entry of `result.json` `tests`: `phase`, `source`,
