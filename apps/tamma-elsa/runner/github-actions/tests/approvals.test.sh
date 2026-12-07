@@ -67,7 +67,7 @@ server.on('upgrade', (req, sock) => {
       if (opcode !== 1) continue;
       const m = JSON.parse(Buffer.from(payload).toString());
       if (!authed) { authed = true; send({ type: 'welcome', replyTo: m.id, data: { token: 'run-token' } }); continue; }
-      record({ type: m.type, tool: m.data?.tool, input: m.data?.input, questions: m.data?.questions });
+      record({ type: m.type, tool: m.data?.tool, input: m.data?.input, questions: m.data?.questions, context: m.data?.context });
       if (m.type !== 'tool.approval') { send({ type: 'ack', replyTo: m.id }); continue; }
       if (m.data.tool === 'Read' || m.data.tool === 'Write') send({ type: 'decision', replyTo: m.id, data: { decision: 'allow', decidedBy: 'rules' } });
       else if (m.data.tool === 'Bash') send({ type: 'decision', replyTo: m.id, data: { decision: 'deny', decidedBy: 'asked', reason: 'A person has been asked.' } });
@@ -114,7 +114,14 @@ out="$(hook '{"tool_name":"Read","tool_input":{"file_path":"src/a.js"}}')"
 jq -se 'map(select(.type == "tool.approval" and .tool == "Read" and .input.file_path == "src/a.js")) | length == 1' "${WORK}/events.jsonl" >/dev/null \
   && pass "the hook sends the tool and its input" || fail "sent: $(cat "${WORK}/events.jsonl")"
 
-out="$(hook '{"tool_name":"Bash","tool_input":{"command":"rm -rf build"}}')"
+out="$(GITHUB_WORKSPACE=/home/runner/work/app/app RUNNER_TEMP=/home/runner/work/_temp HOME=/home/runner \
+  hook '{"tool_name":"Bash","cwd":"/home/runner/work/app/app/src","tool_input":{"command":"rm -rf build"}}')"
+# Runner 1.23.0: the shell reader on the server reads the command against the run's folders.
+jq -se 'map(select(.tool == "Bash"))[-1].context == {"cwd":"/home/runner/work/app/app/src","run_root":"/home/runner/work/app/app","scratch_root":"/home/runner/work/_temp","home_dir":"/home/runner"}' "${WORK}/events.jsonl" >/dev/null \
+  && pass "the hook sends where the call runs" || fail "context: $(tail -n 1 "${WORK}/events.jsonl")"
+out2="$(GITHUB_WORKSPACE=relative/path RUNNER_TEMP='' HOME=/home/runner hook '{"tool_name":"Bash","cwd":7,"tool_input":{"command":"ls"}}')"
+jq -se 'map(select(.tool == "Bash"))[-1].context == {"home_dir":"/home/runner"}' "${WORK}/events.jsonl" >/dev/null \
+  && pass "only absolute folders are sent" || fail "context filter: $(tail -n 1 "${WORK}/events.jsonl") ${out2}"
 [ "$(jq -r '.hookSpecificOutput.permissionDecision' <<< "$out")" = deny ] \
   && [ "$(jq -r '.hookSpecificOutput.permissionDecisionReason' <<< "$out")" = "A person has been asked." ] \
   && pass "Tamma's deny refuses the call with Tamma's reason" || fail "deny: ${out}"
@@ -172,7 +179,7 @@ long="$(head -c 70000 /dev/zero | tr '\0' 'a')"
 out="$(hook "$(jq -cn --arg c "echo ${long}" '{tool_name: "Bash", tool_input: {command: $c}}')")"
 [ "$(jq -r '.hookSpecificOutput.permissionDecision' <<< "$out")" = deny ] \
   && [[ "$(jq -r '.hookSpecificOutput.permissionDecisionReason' <<< "$out")" == *"too long for Tamma to check"* ]] \
-  && [ "$(jq -s 'map(select(.tool == "Bash")) | length' "${WORK}/events.jsonl")" = 1 ] \
+  && [ "$(jq -s 'map(select(.tool == "Bash")) | length' "${WORK}/events.jsonl")" = 2 ] \
   && pass "a command too long to check is refused on the runner and never sent" || fail "long command: ${out:0:300}"
 
 # The local channel closes without answering: refused at once, not at the timeout.

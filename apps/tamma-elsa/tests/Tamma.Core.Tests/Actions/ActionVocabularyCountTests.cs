@@ -60,7 +60,7 @@ public class ActionVocabularyCountTests
     }
 
     [Test]
-    public void ExternalEffect_has_127_members()
+    public void ExternalEffect_has_131_members()
     {
         // Derivation: grep 'RequireAuthorization("EngineServiceOnly")'
         // src/Tamma.Api/Program.cs → 26 routes, 17 MUTATING (5 engine-group
@@ -133,7 +133,8 @@ public class ActionVocabularyCountTests
         // 117 → 118 (+ effect:agent_run.rerun, the held agent-run re-run route — machinery).
         // 118 → 119 (+ effect:runner.channel.open, the runner channel's session and socket routes — machinery).
         // 119 → 125 (runner 1.21.0: + web.fetch, web.search, agent.delegate, agent.analyze, agent.mode.switch, shell.opaque).
-        Enum.GetValues<ExternalEffect>().Should().HaveCount(127); // 125 → 127: + fs.write.agent-permissions, agent.ask.person
+        // 125 → 127: + fs.write.agent-permissions, agent.ask.person.
+        Enum.GetValues<ExternalEffect>().Should().HaveCount(131); // 127 → 131: the shell reader's shell.run, shell.invalid, shell.oversize, fs.read.outside
     }
 
     [Test]
@@ -198,7 +199,7 @@ public class ActionVocabularyCountTests
     }
 
     [Test]
-    public void TotalCatalogMembers_is_320()
+    public void TotalCatalogMembers_is_324()
     {
         // 96 + 17 + 8 + 62 + 35 + 8 = 226 — was 225 (effect 61): Story 40-1 AC7
         // minted effect:git.runner.install (see ExternalEffect_has_62_members).
@@ -267,7 +268,8 @@ public class ActionVocabularyCountTests
         // 311 → 312 (+ effect:runner.channel.open).
         // 312 → 318 (+ the runner agent's six Claude Code tool actions, runner 1.21.0).
         // 318 → 320 (+ fs.write.agent-permissions, graded from a file write by its path; + agent.ask.person, the runner agent's question).
-        ActionCatalog.All.Should().HaveCount(320);
-        ActionCatalog.ByKey.Should().HaveCount(320);
+        // 320 → 324 (+ the shell reader's shell.run, shell.invalid, shell.oversize, fs.read.outside).
+        ActionCatalog.All.Should().HaveCount(324);
+        ActionCatalog.ByKey.Should().HaveCount(324);
     }
 }

@@ -5,6 +5,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using NUnit.Framework;
 using Tamma.Api.Services.Actions;
+using Tamma.Api.Services.Actions.ShellReader;
 using Tamma.Api.Services.Agents;
 using Tamma.Api.Services.RunnerChannel;
 using Tamma.Core.Actions;
@@ -34,6 +35,7 @@ public class RunnerToolApprovalTests
     private List<DomainEvent> _gateEvents = null!;
     private bool _appendFails;
     private RunnerToolApprovalHandler _handler = null!;
+    private FakeReader _reader = null!;
 
     [SetUp]
     public void SetUp()
@@ -44,6 +46,7 @@ public class RunnerToolApprovalTests
         _memory = new Mock<IApprovalMemoryStore>();
         _gateEvents = new List<DomainEvent>();
         _appendFails = false;
+        _reader = new FakeReader();
         var events = new Mock<IEventRepository>();
         events.Setup(e => e.AppendAsync(It.IsAny<DomainEvent>()))
             .ReturnsAsync((DomainEvent e) =>
@@ -55,6 +58,7 @@ public class RunnerToolApprovalTests
         var services = new ServiceCollection()
             .AddScoped<ITenantContext>(_ => _tenant)
             .AddScoped<IToolLoopAutonomyGate>(_ => _gate)
+            .AddSingleton<IShellCommandReader>(_ => _reader)
             .AddScoped<IToolLoopDialSource>(_ => new FixedDial(70))
             .AddScoped<IGovernancePrincipalResolver>(sp => new GovernancePrincipalResolver(sp.GetRequiredService<ITenantContext>()))
             .AddScoped(sp => new ToolLoopAuthorizationBroker(_ledger.Object, sp.GetRequiredService<IGovernancePrincipalResolver>(), null, _memory.Object))
@@ -283,9 +287,122 @@ public class RunnerToolApprovalTests
             .Contain(d => d.Contains("https://docs.example.com/api"), "the person sees which page the agent wants to read");
     }
 
+    private sealed class FakeReader : IShellCommandReader
+    {
+        public bool IsConfigured { get; set; } = true;
+        public ShellReading Next { get; set; } = new("fs.read", 5, Array.Empty<ShellReadPart>(), null, null);
+        public List<(string Command, ShellReadContext Context)> Seen { get; } = new();
+
+        public Task<ShellReading> ReadAsync(string command, ShellReadContext context, CancellationToken ct = default)
+        {
+            Seen.Add((command, context));
+            return Task.FromResult(Next);
+        }
+    }
+
+    private static RunnerMessage ShellAsk(string command, JsonObject? context = null) => new("m1", RunnerToolApprovalHandler.MessageType, null, new JsonObject
+    {
+        ["tool"] = "Bash",
+        ["input"] = new JsonObject { ["command"] = command },
+        ["turn"] = 1,
+        ["context"] = context,
+    });
+
+    [Test]
+    public async Task AShellCall_IsReadByTheShellReader_WithWhereItRuns()
+    {
+        _gate.Next = new ToolLoopGateDecision(ToolLoopGateOutcome.Allowed, Shell, 10, 70, AutonomyGateEvaluator.ReasonAutomated);
+
+        var (data, _) = await DecideAsync(ShellAsk("npm test", new JsonObject { ["cwd"] = "/w/app", ["run_root"] = "/w/app" }));
+
+        data["decision"]!.GetValue<string>().Should().Be("allow", "a reading below the shell's level changes nothing");
+        _reader.Seen.Should().Equal(("npm test", new ShellReadContext("/w/app", "/w/app", null, null)));
+    }
+
+    [Test]
+    public async Task AReadingAboveTheDial_IsAskedAsTheReadingsAction_AndRecordedByNamesOnly()
+    {
+        _gate.Next = new ToolLoopGateDecision(ToolLoopGateOutcome.Allowed, Shell, 10, 70, AutonomyGateEvaluator.ReasonAutomated);
+        _reader.Next = new ShellReading("fs.read.outside", 90,
+            new[] { new ShellReadPart("cat", null, "fs.read.outside", 90, "map", "outside", null) }, "always_ask", null);
+        _ledger.Setup(l => l.RequestAsync(Tenant, null, "sess-1", It.IsAny<string>(), "effect:fs.read.outside", It.IsAny<string?>(),
+                It.IsAny<int?>(), It.IsAny<TimeSpan?>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ActionAuthorization { Id = Guid.NewGuid(), TenantId = Tenant });
+
+        var (data, record) = await DecideAsync(ShellAsk("cat /etc/shadow-token-sk-secret"));
+
+        data["decision"]!.GetValue<string>().Should().Be("deny");
+        data["decidedBy"]!.GetValue<string>().Should().Be("asked");
+        record.Should().Contain("\"actionKey\":\"effect:fs.read.outside\"")
+            .And.Contain("\"reading\":{\"actionId\":\"fs.read.outside\",\"level\":90")
+            .And.Contain("\"command\":\"cat\"").And.Contain("\"raisedBy\":\"outside\"")
+            .And.NotContain("shadow").And.NotContain("sk-secret", "the command is never recorded");
+        _ledger.Verify(l => l.RequestAsync(Tenant, null, "sess-1", It.IsAny<string>(), "effect:fs.read.outside", It.IsAny<string?>(),
+            It.IsAny<int?>(), It.IsAny<TimeSpan?>(), "single-use", It.IsAny<CancellationToken>()), Times.Once,
+            "a person's yes covers this one call");
+    }
+
+    [Test]
+    public async Task AReaderThatFails_SendsTheCallToAPerson_AtEveryDial()
+    {
+        _gate.Next = new ToolLoopGateDecision(ToolLoopGateOutcome.Allowed, Shell, 10, 70, AutonomyGateEvaluator.ReasonAutomated);
+        _reader.Next = ShellReading.Failed("timeout");
+
+        var (data, record) = await DecideAsync(ShellAsk("ls"));
+
+        data["decision"]!.GetValue<string>().Should().Be("deny");
+        record.Should().Contain("\"actionKey\":\"effect:shell.opaque\"").And.Contain("\"failure\":\"timeout\"");
+    }
+
+    [Test]
+    public async Task AStandingShellGrant_NeverCoversAFailedReading_EvenAtTheTopOfTheDial()
+    {
+        // The tenant keeps the shell a person's (101); a person allowed it for this run, so a
+        // grant on tool:shell_execute stands. A reader that fails is shell.opaque, a single-use effect.
+        _gate.Next = new ToolLoopGateDecision(ToolLoopGateOutcome.Denied, Shell, AutonomyDial.AlwaysHuman, AutonomyDial.Max,
+            AutonomyGateEvaluator.ReasonAlwaysHuman);
+        _reader.Next = ShellReading.Failed("timeout");
+        _ledger.Setup(l => l.TryConsumeAsync(Tenant, null, "sess-1", Shell.ToWire(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ActionAuthorization { Id = Guid.NewGuid(), TenantId = Tenant });
+        _ledger.Setup(l => l.RequestAsync(Tenant, null, "sess-1", It.IsAny<string>(), "effect:shell.opaque", It.IsAny<string?>(),
+                It.IsAny<int?>(), It.IsAny<TimeSpan?>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ActionAuthorization { Id = Guid.NewGuid(), TenantId = Tenant });
+
+        var (data, record) = await DecideAsync(ShellAsk("ls"));
+
+        data["decision"]!.GetValue<string>().Should().Be("deny");
+        data["decidedBy"]!.GetValue<string>().Should().Be("asked");
+        record.Should().Contain("\"actionKey\":\"effect:shell.opaque\"");
+        _ledger.Verify(l => l.TryConsumeAsync(Tenant, null, "sess-1", Shell.ToWire(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Test]
+    public async Task WithNoReaderPinned_OrANonShellCall_NothingIsRead()
+    {
+        _gate.Next = new ToolLoopGateDecision(ToolLoopGateOutcome.Allowed, Shell, 10, 70, AutonomyGateEvaluator.ReasonAutomated);
+
+        await DecideAsync(new RunnerMessage("m1", RunnerToolApprovalHandler.MessageType, null, new JsonObject
+        {
+            ["tool"] = "BashOutput",
+            ["input"] = new JsonObject { ["bash_id"] = "1" },
+        }));
+        _reader.IsConfigured = false;
+        var (data, record) = await DecideAsync(ShellAsk("rm -rf /"));
+
+        _reader.Seen.Should().BeEmpty();
+        data["decision"]!.GetValue<string>().Should().Be("allow", "unpinned, the shell is graded as one action, as before");
+        record.Should().Contain("\"reading\":null");
+    }
+
     private sealed class FakeGate : IToolLoopAutonomyGate
     {
         public ToolLoopGateDecision? Next { get; set; }
+        /// <summary>The level each named action has for the tenant (the reader's actions).</summary>
+        public int ActionLevel { get; set; } = 30;
+
+        public ToolLoopGateDecision EvaluateAction(ActionKey key, int dial) =>
+            new(ActionLevel <= dial ? ToolLoopGateOutcome.Allowed : ToolLoopGateOutcome.Denied, key, ActionLevel, dial,
+                ActionLevel <= dial ? AutonomyGateEvaluator.ReasonAutomated : AutonomyGateEvaluator.ReasonBelowMinAutonomy);
         public bool Throw { get; set; }
         public List<(string, string?, int)> Seen { get; } = new();
 

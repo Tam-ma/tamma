@@ -394,6 +394,11 @@ public class MediationClientEffectSweepTests
             [ExternalEffect.AgentAnalyze] = new(SiteKind.InProcess, null, "RunnerToolApprovalHandler — the runner agent's TodoWrite/Task list/ToolSearch"),
             [ExternalEffect.AgentModeSwitch] = new(SiteKind.InProcess, null, "RunnerToolApprovalHandler — the runner agent's EnterPlanMode/ExitPlanMode"),
             [ExternalEffect.ShellOpaque] = new(SiteKind.InProcess, null, "RunnerToolApprovalHandler — the runner agent's Skill/SlashCommand"),
+            // The runner agent's Bash, read by the pinned shell reader and graded as the reading's action.
+            [ExternalEffect.ShellRun] = new(SiteKind.InProcess, null, "ShellReadingGate — the runner agent's Bash, read by the shell reader"),
+            [ExternalEffect.ShellInvalid] = new(SiteKind.InProcess, null, "ShellReadingGate — a Bash command no shell accepts"),
+            [ExternalEffect.ShellOversize] = new(SiteKind.InProcess, null, "ShellReadingGate — a Bash command too large to read"),
+            [ExternalEffect.FsReadOutside] = new(SiteKind.InProcess, null, "ShellReadingGate — a Bash command that reads outside the run"),
             // The runner agent's question: routed in-process by RunnerAgentQuestionHandler.
             [ExternalEffect.AgentAskPerson] = new(SiteKind.InProcess, null, "RunnerAgentQuestionHandler — the runner agent's AskUserQuestion"),
             // A file write graded by its path at the tool-loop gate (FilePathScreen).

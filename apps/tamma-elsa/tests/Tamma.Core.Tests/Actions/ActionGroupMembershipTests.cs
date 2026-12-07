@@ -131,7 +131,7 @@ public class ActionGroupMembershipTests
     }
 
     [Test]
-    public void CodeRead_has_the_12_expected_members()
+    public void CodeRead_has_the_13_expected_members()
     {
         WiresIn(ActionGroup.CodeRead).Should().BeEquivalentTo(new[]
         {
@@ -141,6 +141,8 @@ public class ActionGroupMembershipTests
             "tool:document_lineage", "tool:kb_search", "tool:rag_query", "tool:issue_read",
             // 10 → 12 (runner 1.21.0): the runner agent's web reads.
             "effect:web.fetch", "effect:web.search",
+            // 12 → 13: the shell reader's read outside the run.
+            "effect:fs.read.outside",
         });
     }
 
@@ -151,7 +153,7 @@ public class ActionGroupMembershipTests
     }
 
     [Test]
-    public void CommandExecution_has_the_9_expected_members()
+    public void CommandExecution_has_the_12_expected_members()
     {
         WiresIn(ActionGroup.CommandExecution).Should().BeEquivalentTo(new[]
         {
@@ -165,6 +167,8 @@ public class ActionGroupMembershipTests
             "effect:shell.opaque",
             // 8 → 9: a file write to an agent's permissions or config.
             "effect:fs.write.agent-permissions",
+            // 9 → 12: the shell reader's gradings of a shell command.
+            "effect:shell.run", "effect:shell.invalid", "effect:shell.oversize",
         });
     }
 
@@ -423,7 +427,7 @@ public class ActionGroupMembershipTests
     }
 
     [Test]
-    public void The_per_group_counts_sum_to_320()
+    public void The_per_group_counts_sum_to_324()
     {
         // 225 → 226 (Story 40-1 AC7): source-control-write 17 → 18
         // (+effect:git.runner.install) — nothing else moves.
@@ -462,9 +466,9 @@ public class ActionGroupMembershipTests
             [ActionGroup.Authoring] = 27,
             [ActionGroup.ReviewAndAcceptance] = 36, // 34 → 35 (db flow: + review-migration); 35 → 36 (+ review-prose)
             [ActionGroup.Docs] = 13,
-            [ActionGroup.CodeRead] = 12, // 10 → 12 (runner 1.21.0: + web.fetch, web.search)
+            [ActionGroup.CodeRead] = 13, // 12 → 13 (+ fs.read.outside, the shell reader); 10 → 12 (runner 1.21.0: + web.fetch, web.search)
             [ActionGroup.CodeWrite] = 1,
-            [ActionGroup.CommandExecution] = 9, // 8 → 9 (+ fs.write.agent-permissions); 7 → 8 (runner 1.21.0: + shell.opaque); 2 → 3 (db flow: + query-data); 3 → 7 (access flows: + shell.open, access-server, user-data.access, access-user-data)
+            [ActionGroup.CommandExecution] = 12, // 9 → 12 (+ shell.run, shell.invalid, shell.oversize, the shell reader); 8 → 9 (+ fs.write.agent-permissions); 7 → 8 (runner 1.21.0: + shell.opaque); 2 → 3 (db flow: + query-data); 3 → 7 (access flows: + shell.open, access-server, user-data.access, access-user-data)
             [ActionGroup.CiAndTest] = 5, // 4 → 5 (desktop-coding: + verify-change)
             [ActionGroup.SourceControlRead] = 2,
             // 20 → 21 (pr-review-feedback): + effect:git.pull-request.review-reply.
@@ -538,7 +542,8 @@ public class ActionGroupMembershipTests
         // 310 → 311: platform-automation +1 (agent_run.rerun).
         // 311 → 312: platform-automation +1 (runner.channel.open).
         // 312 → 318: the runner agent's six Claude Code tool actions (runner 1.21.0).
-        counts.Values.Sum().Should().Be(320); // 318 → 320: + fs.write.agent-permissions, agent.ask.person
+        // 318 → 320: + fs.write.agent-permissions, agent.ask.person.
+        counts.Values.Sum().Should().Be(324); // 320 → 324: the shell reader's shell.run, shell.invalid, shell.oversize, fs.read.outside
         foreach (var (group, count) in counts)
             ActionCatalog.ByGroup[group].Should().HaveCount(count, $"group '{group.ToWire()}'");
     }

@@ -26,3 +26,7 @@ jobs:
             echo "::error::render-prod-env.sh accepted an empty environment"; exit 1
           fi
           test ! -e "$RUNNER_TEMP/should-not-exist.env"
+      - name: Shell reader lock (the pinned Desktop reader, when one is pinned)
+        run: |
+          bash ci/test-shell-reader-lock.sh
+          sh apps/tamma-elsa/scripts/fetch-shell-reader.sh apps/tamma-elsa/shell-reader.lock "$RUNNER_TEMP/shell-reader" linux-x64

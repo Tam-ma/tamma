@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Tamma.Api.Services.Actions;
+using Tamma.Api.Services.Actions.ShellReader;
 using Tamma.Api.Services.Agents;
 using Tamma.Core.Actions;
 using Tamma.Data;
@@ -22,6 +23,11 @@ namespace Tamma.Api.Services.RunnerChannel;
 ///   <item><description>otherwise the call is refused and one pending ask is minted for the run
 ///   (idempotent), which reaches a person through the Orchestrator's approval flow.</description></item>
 /// </list>
+/// A shell call is read first by Desktop's shell reader when one is pinned
+/// (<see cref="IShellCommandReader"/>, port of Desktop #584): a reading above the shell's own
+/// level grades the call as the reading's action (<see cref="ShellReadingGate"/>), and a reader
+/// that fails makes it <c>shell.opaque</c>, a person's at every dial. The received event records
+/// the reading by names only (actions, levels, programs, causes), never the command.
 /// A tool with no catalog action is refused with no ask: nothing a person allows could let it
 /// run. A dial that cannot be read decides nothing automatically (the answer is <c>failed</c>).
 /// The answer is <c>{decision: allow|deny, decidedBy, reason?, authorizationId?}</c>. A
@@ -68,11 +74,12 @@ public sealed class RunnerToolApprovalHandler(IServiceScopeFactory scopes, ILogg
         var role = message.Data["role"] is JsonValue rv && rv.GetValueKind() == JsonValueKind.String ? rv.GetValue<string>().Trim() : null;
         if (role is { Length: > MaxRoleLength }) role = role[..MaxRoleLength];
         if (string.IsNullOrEmpty(role)) role = null;
+        var context = ShellReadContext.From(message.Data["context"]);
 
         Answer answer;
         try
         {
-            answer = await DecideAsync(session, tool, input, role, turn, ct).ConfigureAwait(false);
+            answer = await DecideAsync(session, tool, input, role, turn, context, ct).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -91,7 +98,11 @@ public sealed class RunnerToolApprovalHandler(IServiceScopeFactory scopes, ILogg
                 reason = answer.Reason,
                 authorizationId = answer.AuthorizationId,
             }),
-            new { tool, actionKey = answer.ActionKey, decision = answer.Decision, decidedBy = answer.DecidedBy, dial = answer.Dial, decisionMs = ms })
+            new
+            {
+                tool, actionKey = answer.ActionKey, decision = answer.Decision, decidedBy = answer.DecidedBy, dial = answer.Dial, decisionMs = ms,
+                reading = RecordOf(answer.Reading),
+            })
         {
             // Not kept: the runner's resend of this ask is decided again.
             Failed = answer.DecidedBy == "failed",
@@ -99,7 +110,7 @@ public sealed class RunnerToolApprovalHandler(IServiceScopeFactory scopes, ILogg
     }
 
     private async Task<Answer> DecideAsync(
-        RunnerChannelSession session, string tool, string input, string? role, int turn, CancellationToken ct)
+        RunnerChannelSession session, string tool, string input, string? role, int turn, ShellReadContext context, CancellationToken ct)
     {
         if (session.TenantId == Guid.Empty)
             throw new InvalidOperationException("A runner session without a tenant cannot be decided for.");
@@ -107,15 +118,31 @@ public sealed class RunnerToolApprovalHandler(IServiceScopeFactory scopes, ILogg
         var services = scope.ServiceProvider;
         services.GetRequiredService<ITenantContext>().SetTenantId(session.TenantId);
         var gate = services.GetRequiredService<IToolLoopAutonomyGate>();
-        var broker = services.GetService<ToolLoopAuthorizationBroker>();
-        var gateEvents = services.GetService<ActionGateEventsService>();
-        var correlation = session.SessionId;
 
         // The tenant's own dial (port of Desktop #595). Unreadable: nothing is decided
         // automatically, and the failed answer is not kept, so a resend is decided again.
         var dial = await services.GetRequiredService<IToolLoopDialSource>().ResolveAsync(ct).ConfigureAwait(false)
             ?? throw new InvalidOperationException("The tenant's dial could not be read.");
         var decision = gate.Evaluate(tool, input, dial);
+
+        // Desktop's shell reader (when pinned) reads the command; a reading only raises the call.
+        ShellReading? reading = null;
+        var reader = services.GetService<IShellCommandReader>();
+        if (reader is { IsConfigured: true } && ShellCommandOf(tool, input) is { } command)
+        {
+            reading = await reader.ReadAsync(command, context, ct).ConfigureAwait(false);
+            decision = ShellReadingGate.Apply(gate, decision, reading, dial);
+        }
+        return await AnswerAsync(session, tool, input, role, turn, decision, dial, services, ct).ConfigureAwait(false) with { Reading = reading };
+    }
+
+    private async Task<Answer> AnswerAsync(
+        RunnerChannelSession session, string tool, string input, string? role, int turn,
+        ToolLoopGateDecision decision, int dial, IServiceProvider services, CancellationToken ct)
+    {
+        var broker = services.GetService<ToolLoopAuthorizationBroker>();
+        var gateEvents = services.GetService<ActionGateEventsService>();
+        var correlation = session.SessionId;
         var actionKey = decision.ActionKey?.ToWire();
         if (decision.BreakGlass is { } breakGlass && gateEvents is not null)
         {
@@ -183,5 +210,39 @@ public sealed class RunnerToolApprovalHandler(IServiceScopeFactory scopes, ILogg
             pending?.Id, dial);
     }
 
-    private sealed record Answer(string Decision, string DecidedBy, string? ActionKey, string? Reason, Guid? AuthorizationId, int? Dial);
+    private sealed record Answer(string Decision, string DecidedBy, string? ActionKey, string? Reason, Guid? AuthorizationId, int? Dial)
+    {
+        public ShellReading? Reading { get; init; }
+    }
+
+    /// <summary>
+    /// The shell command of a call the reader reads: a tool graded as the shell
+    /// (<c>tool:shell_execute</c>) whose input has a <c>command</c> string. Null for any other call
+    /// (a background shell's output or stop has no command).
+    /// </summary>
+    internal static string? ShellCommandOf(string tool, string input)
+    {
+        if (!ToolNameAliases.TryResolve(tool.Trim(), out var key)
+            || key != new ActionKey(ActionNamespace.Tool, ToolAction.ShellExecute.ToWire()))
+            return null;
+        try
+        {
+            using var doc = JsonDocument.Parse(input);
+            return doc.RootElement.ValueKind == JsonValueKind.Object
+                   && doc.RootElement.TryGetProperty("command", out var c) && c.ValueKind == JsonValueKind.String
+                ? c.GetString()
+                : null;
+        }
+        catch (JsonException) { return null; }
+    }
+
+    /// <summary>The reading as recorded: names, levels and codes only, never the command.</summary>
+    private static object? RecordOf(ShellReading? r) => r is null ? null : new
+    {
+        actionId = r.ActionId,
+        level = r.Level,
+        routingKind = r.RoutingKind,
+        failure = r.Failure,
+        parts = r.Parts.Select(p => new { command = p.Command, subcommand = p.Subcommand, actionId = p.ActionId, level = p.Level, raisedBy = p.RaisedBy, opaqueCause = p.OpaqueCause }),
+    };
 }

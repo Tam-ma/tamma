@@ -166,6 +166,22 @@ public sealed class CatalogDefaultToolLoopAutonomyGate : IToolLoopAutonomyGate
                 AutonomyDial.AlwaysHuman, dial, ReasonUnknownTool);
         }
 
+        return EvaluateResolved(key, descriptor, dial);
+    }
+
+    /// <inheritdoc />
+    public ToolLoopGateDecision EvaluateAction(ActionKey key, int dial)
+    {
+        if (!ActionCatalog.TryGet(key, out var descriptor) || descriptor is null)
+        {
+            _logger?.LogWarning("Autonomy gate DENIED action '{ActionKey}': it is not in the catalog, so a person decides", key.ToWire());
+            return new ToolLoopGateDecision(ToolLoopGateOutcome.Denied, key, AutonomyDial.AlwaysHuman, dial, ReasonUnknownTool);
+        }
+        return EvaluateResolved(key, descriptor, dial);
+    }
+
+    private ToolLoopGateDecision EvaluateResolved(ActionKey key, ActionDescriptor descriptor, int dial)
+    {
         if (!(_enforceableOverride?.Invoke(descriptor) ?? descriptor.Enforceable))
         {
             return new ToolLoopGateDecision(
