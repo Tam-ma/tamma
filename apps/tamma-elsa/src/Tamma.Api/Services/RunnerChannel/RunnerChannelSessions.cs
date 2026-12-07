@@ -10,19 +10,39 @@ namespace Tamma.Api.Services.RunnerChannel;
 public sealed record RunnerChannelSession(
     Guid TenantId, string SessionId, string Repository, long RunId, DateTime ExpiresAt);
 
+/// <summary>The two kinds of signed token the channel uses.</summary>
+public enum RunnerTokenKind
+{
+    /// <summary>
+    /// What the session route returns: single use and short-lived. It travels from the
+    /// <c>tamma-channel</c> job to the agent's job as a job output, and GitHub shows a step's
+    /// inputs in the job log, so it is good for one socket <c>auth</c> only.
+    /// </summary>
+    Ticket,
+
+    /// <summary>What the socket hands back in <c>welcome</c>, over TLS: the runner keeps it in
+    /// memory to reconnect. It never appears in a log.</summary>
+    Run,
+}
+
 /// <summary>
-/// The run tokens. A token is the session (tenant, session id, repository, run id, expiry) signed
-/// with HMAC-SHA256 under a server key, so any API process validates it and it survives a restart
-/// without being stored anywhere. It holds no secret of its own and is never logged. Whether the
-/// run is still going is checked separately, each time a socket authenticates
-/// (<see cref="IRunnerRunLiveness"/>). A session id binds to the first Actions run that proves it.
+/// The channel's tokens. A token is the session (tenant, session id, repository, run id, expiry)
+/// and its kind, signed with HMAC-SHA256 under a server key, so any API process validates it and
+/// it survives a restart without being stored anywhere. It holds no secret of its own and is
+/// never logged. Whether the run is still going is checked separately, each time a socket
+/// authenticates (<see cref="IRunnerRunLiveness"/>). A ticket is redeemed once
+/// (<see cref="TryRedeem"/>). A dispatch binds to the first Actions run that proves it.
 /// </summary>
 public sealed class RunnerChannelSessions
 {
     private const int KeySize = 32;
     private static readonly byte[] DerivationInfo = Encoding.UTF8.GetBytes("tamma.runner-channel.token.v1");
 
-    private readonly ConcurrentDictionary<(Guid Tenant, string Session), long> _boundRuns = new();
+    /// <summary>A binding older than this is dropped: no run token outlives it.</summary>
+    private static readonly TimeSpan BindingKept = TimeSpan.FromHours(7);
+
+    private readonly ConcurrentDictionary<(Guid Tenant, string Session, long Dispatch), (long RunId, DateTime At)> _boundRuns = new();
+    private readonly ConcurrentDictionary<string, DateTime> _redeemed = new(StringComparer.Ordinal);
     private readonly TimeProvider _clock;
     private readonly byte[] _key;
 
@@ -39,7 +59,7 @@ public sealed class RunnerChannelSessions
     /// <summary>
     /// The signing key: <c>RunnerChannel:TokenKey</c> (base64, 32 bytes), else derived (HKDF) from
     /// <c>Cranl:EncryptionKey</c>, which every deployment that stores tenant connection strings
-    /// sets, else null (a random key; run tokens then do not survive a restart).
+    /// sets, else null (a random key; tokens then do not survive a restart).
     /// </summary>
     public static byte[]? KeyFrom(IConfiguration configuration)
     {
@@ -55,23 +75,32 @@ public sealed class RunnerChannelSessions
         return HKDF.DeriveKey(HashAlgorithmName.SHA256, Convert.FromBase64String(shared), KeySize, salt: null, info: DerivationInfo);
     }
 
-    /// <summary>Binds <paramref name="sessionId"/> to <paramref name="runId"/>. True when the
-    /// session was free or is already bound to the same run.</summary>
-    public bool TryBind(Guid tenantId, string sessionId, long runId)
-        => _boundRuns.GetOrAdd((tenantId, sessionId), runId) == runId;
+    /// <summary>
+    /// Binds one dispatch of <paramref name="sessionId"/> (its wait's <paramref name="dispatchedAt"/>,
+    /// so a re-dispatched session binds afresh) to <paramref name="runId"/>. True when the dispatch
+    /// was free or is already bound to the same run.
+    /// </summary>
+    public bool TryBind(Guid tenantId, string sessionId, DateTime dispatchedAt, long runId)
+    {
+        var now = Now;
+        foreach (var (key, bound) in _boundRuns)
+            if (now - bound.At > BindingKept) _boundRuns.TryRemove(key, out _);
+        return _boundRuns.GetOrAdd((tenantId, sessionId, dispatchedAt.Ticks), (runId, now)).RunId == runId;
+    }
 
-    /// <summary>A token for <paramref name="session"/>. The caller hands it to the runner and never logs it.</summary>
-    public string Issue(RunnerChannelSession session)
+    /// <summary>A <paramref name="kind"/> token for <paramref name="session"/>. The caller hands it to the runner and never logs it.</summary>
+    public string Issue(RunnerChannelSession session, RunnerTokenKind kind)
     {
         var payload = Base64Url(JsonSerializer.SerializeToUtf8Bytes(new Payload(
-            1, session.TenantId, session.SessionId, session.Repository, session.RunId,
+            1, kind == RunnerTokenKind.Ticket ? "ticket" : "run", Guid.NewGuid().ToString("N"),
+            session.TenantId, session.SessionId, session.Repository, session.RunId,
             new DateTimeOffset(DateTime.SpecifyKind(session.ExpiresAt, DateTimeKind.Utc)).ToUnixTimeSeconds())));
         return $"{payload}.{Base64Url(Sign(payload))}";
     }
 
-    /// <summary>The session <paramref name="token"/> was issued for, or null when it is not one of
-    /// this server's tokens or ran out.</summary>
-    public RunnerChannelSession? Validate(string? token)
+    /// <summary>The session a <paramref name="kind"/> <paramref name="token"/> was issued for, and
+    /// the token's own id; null when it is not one of this server's tokens of that kind or ran out.</summary>
+    public (RunnerChannelSession Session, string TokenId)? Validate(string? token, RunnerTokenKind kind)
     {
         if (string.IsNullOrWhiteSpace(token) || token.Length > 2048) return null;
         var dot = token.IndexOf('.');
@@ -83,10 +112,24 @@ public sealed class RunnerChannelSessions
         Payload? body;
         try { body = JsonSerializer.Deserialize<Payload>(FromBase64Url(payload) ?? []); }
         catch (JsonException) { return null; }
-        if (body is null || body.V != 1 || body.TenantId == Guid.Empty || string.IsNullOrEmpty(body.SessionId)) return null;
+        if (body is null || body.V != 1 || body.TenantId == Guid.Empty || string.IsNullOrEmpty(body.SessionId)
+            || string.IsNullOrEmpty(body.Id)
+            || body.Kind != (kind == RunnerTokenKind.Ticket ? "ticket" : "run")) return null;
         var expires = DateTimeOffset.FromUnixTimeSeconds(body.Exp).UtcDateTime;
         if (expires <= Now) return null;
-        return new RunnerChannelSession(body.TenantId, body.SessionId, body.Repository ?? "", body.RunId, expires);
+        return (new RunnerChannelSession(body.TenantId, body.SessionId, body.Repository ?? "", body.RunId, expires), body.Id);
+    }
+
+    /// <summary>
+    /// Spends a ticket: true the first time for <paramref name="ticketId"/>, false after. A spent
+    /// ticket is remembered until it would have run out anyway.
+    /// </summary>
+    public bool TryRedeem(string ticketId, DateTime expiresAt)
+    {
+        var now = Now;
+        foreach (var (id, until) in _redeemed)
+            if (until <= now) _redeemed.TryRemove(id, out _);
+        return _redeemed.TryAdd(ticketId, expiresAt);
     }
 
     public DateTime Now => _clock.GetUtcNow().UtcDateTime;
@@ -106,6 +149,8 @@ public sealed class RunnerChannelSessions
 
     private sealed record Payload(
         [property: JsonPropertyName("v")] int V,
+        [property: JsonPropertyName("k")] string? Kind,
+        [property: JsonPropertyName("n")] string? Id,
         [property: JsonPropertyName("t")] Guid TenantId,
         [property: JsonPropertyName("s")] string SessionId,
         [property: JsonPropertyName("repo")] string? Repository,

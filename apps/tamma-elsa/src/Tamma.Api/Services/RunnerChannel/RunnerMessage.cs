@@ -29,7 +29,7 @@ public sealed record RunnerMessage(string Id, string Type, string? ReplyTo, Json
         try { node = JsonNode.Parse(text); }
         catch (JsonException) { problem = "not JSON"; return null; }
         if (node is not JsonObject obj) { problem = "not a JSON object"; return null; }
-        if (obj["v"]?.GetValueKind() != JsonValueKind.Number || obj["v"]!.GetValue<int>() != Version)
+        if (obj["v"] is not JsonValue version || !version.TryGetValue<int>(out var v) || v != Version)
         { problem = $"v must be {Version}"; return null; }
         var id = Text(obj["id"]);
         var type = Text(obj["type"]);
@@ -73,7 +73,11 @@ public interface IRunnerMessageHandler
     Task<RunnerHandled> HandleAsync(RunnerChannelSession session, RunnerMessage message, CancellationToken ct);
 }
 
-public sealed record RunnerHandled(RunnerMessage Reply, object? Record = null);
+public sealed record RunnerHandled(RunnerMessage Reply, object? Record = null)
+{
+    /// <summary>The handler failed: the answer is not kept, so a resend tries again.</summary>
+    public bool Failed { get; init; }
+}
 
 /// <summary><c>ping</c> → <c>pong</c>: the runner checks the channel answers.</summary>
 public sealed class RunnerPingHandler : IRunnerMessageHandler

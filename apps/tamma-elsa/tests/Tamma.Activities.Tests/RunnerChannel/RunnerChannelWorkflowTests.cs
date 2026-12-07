@@ -6,7 +6,7 @@ namespace Tamma.Activities.Tests.RunnerChannel;
 
 /// <summary>
 /// Where the runner workflow lets the channel's credentials go: only the small tamma-channel job
-/// may request a GitHub OIDC token, the agent's jobs get the signed run token in one step, and
+/// may request a GitHub OIDC token, the agent's jobs get its single-use ticket in one step, and
 /// the channel is closed before the step that runs the branch's code with no secret.
 /// </summary>
 [TestFixture]
@@ -50,7 +50,7 @@ public class RunnerChannelWorkflowTests
         channel.Should().Contain("sparse-checkout: ${{ env.TAMMA_SCRIPTS_DIR }}/tamma-channel.sh", "it fetches only the channel script");
         channel.Should().Contain("persist-credentials: false");
         channel.Should().Contain("\"$actual\" != \"$TAMMA_SHA256_TAMMA_CHANNEL\"", "the script runs only when it is the pinned one");
-        channel.Should().Contain("token: ${{ steps.open.outputs.token }}");
+        channel.Should().Contain("ticket: ${{ steps.open.outputs.ticket }}");
 
         Job(yaml, "tamma-agent").Should().NotContain("id-token");
         Job(yaml, "tamma-review").Should().NotContain("id-token");
@@ -69,11 +69,11 @@ public class RunnerChannelWorkflowTests
     }
 
     [Test]
-    public void TheRunToken_ReachesOnlyTheStepThatOpensTheChannel()
+    public void TheTicket_ReachesOnlyTheStepThatOpensTheChannel()
     {
         var yaml = Workflow();
-        Regex.Matches(yaml, @"needs\.tamma-channel\.outputs\.token").Should().HaveCount(1);
-        Step(yaml, "Open Tamma channel").Should().Contain("TAMMA_CHANNEL_TOKEN: ${{ needs.tamma-channel.outputs.token }}");
+        Regex.Matches(yaml, @"needs\.tamma-channel\.outputs\.ticket").Should().HaveCount(1);
+        Step(yaml, "Open Tamma channel").Should().Contain("TAMMA_CHANNEL_TICKET: ${{ needs.tamma-channel.outputs.ticket }}");
     }
 
     [Test]

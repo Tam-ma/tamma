@@ -14,23 +14,23 @@ Settings (`RunnerChannel:*`): `PublicUrl`, `Audience` (default `tamma-runner-cha
 
 1. The runner workflow has a small first job, `tamma-channel`. It is the only job allowed to request a GitHub OIDC token (`id-token: write`). It runs no repository code: it fetches only `tamma-channel.sh` from the dispatched commit and checks its pinned hash.
 2. It requests the job's OIDC token for the channel's audience and sends it, with the tenant and session ids, to `POST /api/runner/channel/session` (`RunnerChannelEndpoints.OpenSession`, effect `runner.channel.open`, machinery).
-3. `RunnerChannelSessionService` checks the token against GitHub's signing keys (issuer `https://token.actions.githubusercontent.com`, the channel's audience, expiry), then that a run for that session is pending in that tenant (`agent_run_waits`), and that the token's repository, workflow file and event (`workflow_dispatch`) match it. The session binds to that Actions run. A refusal has a code: `channel_disabled`, `bad_request`, `invalid_identity`, `unknown_session` (retried: Tamma records the run just after dispatching it), `repository_mismatch`, `workflow_mismatch`, `event_mismatch`, `run_mismatch`.
-4. The answer is a run token: the session (tenant, session, repository, run, expiry) signed by the server (HMAC-SHA256). Any API process accepts it, and it survives a restart. It opens a socket only while the run is pending, and at most for `TokenLifetime`. The job writes it to its output and never prints it.
-5. The agent's job gets the run token in one step, `Open Tamma channel`, which starts the channel in the background. The agent and the branch's code never hold an OIDC token. `Close Tamma channel` closes it after the result is uploaded and before the exact-string check runs the branch's code.
+3. `RunnerChannelSessionService` checks the token against GitHub's signing keys (issuer `https://token.actions.githubusercontent.com`, the channel's audience, expiry; the keys are read again once when a token names a key Tamma has not seen, so GitHub rotating its keys does not refuse runners), then that a run for that session is pending in that tenant (`agent_run_waits`), and that the token's repository, workflow and event match it: `workflow_ref` must be exactly `<repo>/.github/workflows/<the dispatched file>@<the dispatched branch>` and `ref` the dispatched branch (a copy of the workflow edited on another branch is refused), and the event `workflow_dispatch`. That dispatch binds to that Actions run; a re-dispatched session binds afresh. A refusal has a code: `channel_disabled`, `bad_request`, `invalid_identity`, `unknown_session` (retried: Tamma records the run just after dispatching it), `repository_mismatch`, `workflow_mismatch`, `event_mismatch`, `run_mismatch`.
+4. The answer is a ticket: the session (tenant, session, repository, run) signed by the server (HMAC-SHA256), single use, good for `TicketLifetime` (15 min). Any API process accepts it, and it survives a restart. The job writes it to its output.
+5. The agent's job gets the ticket in one step, `Open Tamma channel`, which starts the channel in the background. GitHub shows that step's inputs in the job log, so the ticket opens one socket and is worthless after. The socket's `welcome` carries a run token (same signature, good while the run is pending and at most `TokenLifetime`); the channel keeps it in memory to reconnect and it is never in a log. The agent and the branch's code never hold an OIDC token. `Close Tamma channel` closes the channel after the result is uploaded and waits until it has ended (it is killed if it does not), before the exact-string check runs the branch's code.
 
 ## The socket
 
-`GET /api/runner/channel` (WebSocket). The first message must be `{"v":1,"id","type":"auth","data":{"token"}}` within 10 s; the token is never in the URL. Then every message, either way, is `{"v":1,"id","type","replyTo","data"}`.
+`GET /api/runner/channel` (WebSocket; 503 while the channel is off; rate limited like the session route). The first message must be `{"v":1,"id","type":"auth","data":{"ticket"}}` (or `{"token"}` with the run token, to reconnect) within 10 s; neither is ever in the URL. Then every message, either way, is `{"v":1,"id","type","replyTo","data"}`.
 
-- Each message type has one handler (`IRunnerMessageHandler`); its answer names the message in `replyTo`. An unknown type gets `error` `unknown_type`; a malformed message gets `bad_message`.
-- Tamma keeps each session's last 256 answers. A runner that lost its socket resends an unanswered message with the same id and gets the same answer: an ask is never decided twice.
-- A newer socket for the same session replaces the older one (close 4409). A token that is not valid, or a run whose result is in, gets close 4401; the runner tries three times, then stops. A message over the size limit closes the socket (1009).
-- The server can push a message to a connected run (`RunnerChannelRegistry.PushAsync`).
+- Each message type has one handler (`IRunnerMessageHandler`); its answer names the message in `replyTo`. An unknown type gets `error` `unknown_type`; a malformed message gets `bad_message`. Messages are handled side by side (up to 16 per socket), each within `HandlerTimeout` (2 min), and a handler keeps going if the socket drops.
+- Tamma keeps each session's last 256 answers. A runner that lost its socket resends an unanswered message with the same id and gets the same answer, or waits for it if it is still being decided: an ask is never decided twice. A failed answer (`handler_failed`) is not kept, so a resend tries again. A session's answers are dropped 7 h after its last message.
+- A newer socket for the same session replaces the older one (close 4409, sent in the background so the new socket is not held up). A spent ticket, a token that is not valid, or a run whose result is in gets close 4401; so does no auth in time. The runner tries three times, then stops. A message over the size limit closes the socket (1009), the auth message included.
+- The server can push a message to a connected run (`RunnerChannelSocketHost.PushAsync`); it is recorded like every other message.
 - The API pings every 20 s. Nginx routes `/api/runner/channel` on `api.tamma.dev` with the WebSocket upgrade and a 6 h read timeout.
 
 ## The runner side
 
-`tamma-channel.sh` (Node 22, embedded): `open`, `start`, `stop`, and `request TYPE JSON [TIMEOUT_MS]`, which prints one typed result: `ok` with the reply (exit 0), `unreachable` (exit 3: never reached the server, or the channel is off) or `timeout` (exit 4: sent, no answer). A caller that needs an answer fails closed on 3 and 4. The channel reconnects 1 s to 30 s apart and resends what is unanswered. Its folder (`$RUNNER_TEMP/tamma-channel`, mode 700) holds the local socket and a log of message types and ids only.
+`tamma-channel.sh` (Node 22, embedded): `open`, `start`, `stop`, and `request TYPE JSON [TIMEOUT_MS]`, which prints one typed result: `ok` with the reply (exit 0), `unreachable` (exit 3: never reached the server, or the channel is off) or `timeout` (exit 4: sent, no answer). A caller that needs an answer fails closed on 3 and 4. The channel reconnects 1 s to 30 s apart and resends what is unanswered; a socket with no `welcome` within 15 s is dropped and tried again. Its folder (`$RUNNER_TEMP/tamma-channel`, mode 700) holds the local socket and a log of message types and ids only.
 
 ## Events
 
@@ -38,7 +38,7 @@ Every message is a DCB event in the tenant's stream, tagged `tenantId`, `session
 
 | Event | When |
 |---|---|
-| `RUNNER.CHANNEL_SESSION.OPENED` | a run proved itself and got a run token |
+| `RUNNER.CHANNEL_SESSION.OPENED` | a run proved itself and got a ticket |
 | `RUNNER.CHANNEL_SESSION.REFUSED` | a session request was refused (platform scope: nobody trusts the caller yet, so it cannot write into a tenant's stream) |
 | `RUNNER.CHANNEL.CONNECTED` / `DISCONNECTED` | a socket authenticated / closed (with the reason) |
 | `RUNNER.MESSAGE.RECEIVED` / `SENT` | each message in and out |
@@ -46,7 +46,8 @@ Every message is a DCB event in the tenant's stream, tagged `tenantId`, `session
 ## Known limits
 
 - One API process holds a socket; a push reaches a run only through the process it is connected to. Production runs one API container.
-- The session-to-run binding is kept in memory. After a restart a second run of the same session could open a session; dispatching one needs write access to the repository.
-- An agent job re-run (attempt 2) reuses the first attempt's run token; it opens no socket once Tamma has the run's result.
+- The dispatch-to-run binding and the spent tickets are kept in memory. After a restart a second run of the same dispatch could open a session (dispatching one needs write access to the repository), and a ticket spent in the last 15 minutes could be spent again; whoever spends it takes the socket over (4409) and the run's own channel stops, so the run's asks are refused (fail closed).
+- Someone reading the job log live could spend the ticket in the moment before the channel does. The run's channel is then refused and its asks are refused (fail closed).
+- Re-running only the agent's job reuses the first attempt's spent ticket, so it has no channel; re-run all jobs instead.
 
 Source: `apps/tamma-elsa/src/Tamma.Api/Services/RunnerChannel/`, `Endpoints/RunnerChannelEndpoints.cs`, `runner/github-actions/scripts/tamma-channel.sh`. Tests: `tests/Tamma.Activities.Tests/RunnerChannel/`, `runner/github-actions/tests/channel.test.sh`. See also [Agent Dispatch](Agent-Dispatch) and the runner README, "The live channel to Tamma".
