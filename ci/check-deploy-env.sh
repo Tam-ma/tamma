@@ -79,6 +79,27 @@ if ! grep -qF "if: startsWith(github.ref, 'refs/tags/qa-')" .github/workflows/do
   fail=1
 fi
 
+# The render step derives INTELLIGENCE_SERVICE_TOKEN (the sidecar's service
+# auth) from JWT_SECRET; check a dry run with dummy values produces one.
+dry=$(mktemp -d)
+b64=$(head -c 32 /dev/zero | base64)
+if env -i PATH="$PATH" POSTGRES_PASSWORD=x GITHUB_APP_ID=1 GITHUB_WEBHOOK_SECRET=x \
+    GITHUB_OAUTH_CLIENT_ID=x GITHUB_OAUTH_CLIENT_SECRET=x JWT_SECRET=dummy-jwt-secret-0123456789abcdef0123 \
+    OAUTH2_PROXY_COOKIE_SECRET=x ELSA_SIGNING_KEY=dummy-signing-key-0123456789abcdef01 \
+    ELSA_ADMIN_PASSWORD=dummy-password-x ELSA_ADMIN_API_KEY=dummy-admin-api-key-0123456789 \
+    TAMMA_CONTROL_PLANE_CONNECTION_STRING=x CRANL_ENCRYPTION_KEY="$b64" \
+    TAMMA_SECRET_STORE_KEK_PRIMARY="1:$b64" TAMMA_APP_DB_PASSWORD=x \
+    bash "$RENDER" "$dry/prod.env" >/dev/null; then
+  if ! grep -qE '^INTELLIGENCE_SERVICE_TOKEN=[0-9a-f]{64}$' "$dry/prod.env"; then
+    echo "::error::$RENDER did not derive a 64-hex INTELLIGENCE_SERVICE_TOKEN"
+    fail=1
+  fi
+else
+  echo "::error::$RENDER failed a dry run with valid dummy values"
+  fail=1
+fi
+rm -rf "$dry"
+
 if [ "$fail" -eq 0 ]; then
   echo "OK: $(wc -w <<<"$required" | tr -d ' ') required compose variables are all written; deploy-vps.yml passes all $(wc -l <<<"$inputs" | tr -d ' ') inputs."
 fi
