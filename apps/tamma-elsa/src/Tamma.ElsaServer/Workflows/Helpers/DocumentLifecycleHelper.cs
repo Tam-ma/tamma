@@ -465,8 +465,7 @@ public static class DocumentLifecycleHelper
     private static string AppendToFeedbackVariables(string variablesJson, string feedbackVariable, string feedback)
     {
         var vars = ParseVariables(variablesJson);
-        var existing = vars.TryGetValue(feedbackVariable, out var e) ? e?.ToString() : string.Empty;
-        vars[feedbackVariable] = ValidationFeedbackHelper.AppendFeedback(existing, feedback);
+        ValidationFeedbackHelper.AppendFeedbackTo(vars, feedbackVariable, feedback);
         return JsonSerializer.Serialize(vars);
     }
 
