@@ -1,6 +1,7 @@
 using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text.Json;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Tamma.Api.Auth;
@@ -120,11 +121,19 @@ public static class OrgEndpoints
         Guid tenantId,
         UpdateOrgSettingsRequest req,
         ITenantRepository tenantRepo,
-        HttpContext httpContext)
+        HttpContext httpContext,
+        IAuthorizationService authorization)
     {
         // Path-tenant membership gate already ran; require admin+ for settings.
         if (!RoleAtLeast(httpContext, TenantRoleHierarchy.Admin))
             return Results.Json(new { error = "Requires admin role or higher" }, statusCode: 403);
+
+        // The plan is set by billing (SubscriptionMirrorUpdater,
+        // PlanAssignmentService), never self-service. Only a platform owner may
+        // change it through this route.
+        if (req.Plan is not null
+            && !(await authorization.AuthorizeAsync(httpContext.User, "PlatformOwnerAccess")).Succeeded)
+            return Results.BadRequest(new { error = "plan cannot be changed here" });
 
         var tenant = await tenantRepo.GetByIdAsync(tenantId);
         if (tenant is null) return Results.NotFound(new { error = "Organization not found" });
