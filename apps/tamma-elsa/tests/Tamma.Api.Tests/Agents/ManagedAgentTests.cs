@@ -565,7 +565,9 @@ public class ManagedAgentTests
             .And.Contain("- file_write(src/sort.js): ok — Wrote 42 bytes")
             .And.Contain("- run_tests: failed — 1 failing: sorts by formula text")
             .And.Contain("The task above is unchanged")
-            .And.NotContain("secret body", "a file's content is never in the record");
+            .And.NotContain("secret body", "a file's content is never in the record")
+            .And.NotContain("export function sort", "a read's output is file content")
+            .And.Contain("- file_read(src/sort.js): ok\n");
         _events.TypeCount(AgentRunEventTypes.FailoverHeld).Should().Be(0);
         var handed = _events.Appended.Single(e => e.Type == AgentRunEventTypes.FailoverHandedOver);
         var data = System.Text.Json.JsonDocument.Parse(handed.Data!).RootElement;

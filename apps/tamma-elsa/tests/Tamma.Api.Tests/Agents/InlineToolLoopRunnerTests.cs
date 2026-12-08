@@ -245,6 +245,31 @@ public class InlineToolLoopRunnerTests
         result.Attempt.Steps.Should().ContainSingle().Which.Should().StartWith(tool).And.EndWith(": ok — done");
     }
 
+    // Review of the #621 port: on the parallel path, a tool with no executor never runs, so it
+    // is not recorded (as on the sequential path).
+    [Test]
+    public async Task RunAsync_Parallel_AToolWithNoExecutor_IsNotRecorded()
+    {
+        var turn1 = BuildAnthropicToolUseResponse(
+            "working", new() { ("tc-1", "Write", JsonDocument.Parse("{\"path\":\"src/a.cs\",\"content\":\"x\"}").RootElement) }, 10, 5);
+        var handler = new ThenFailHandler(turn1, HttpStatusCode.ServiceUnavailable);
+        var executor = ToolMock("file_read", (id, _) => Task.FromResult(new ToolExecutionResult(id, "file_read", true, "ok", 1)));
+        var registry = new ToolExecutorRegistry(new[] { executor.Object }, NullLogger<ToolExecutorRegistry>.Instance);
+        var runner = new InlineToolLoopRunner(NullLogger<InlineToolLoopRunner>.Instance, FactoryFor(handler), configuration: null,
+            sanitizer: null, autonomyGate: new CatalogDefaultToolLoopAutonomyGate(dial: 100), toolRegistry: registry,
+            toolCallValidator: null, contextCompactor: null, eventEmitter: null,
+            parallelExecutor: new Tamma.Activities.ToolExecution.ParallelToolExecutor(NullLogger<Tamma.Activities.ToolExecution.ParallelToolExecutor>.Instance),
+            credentialResolver: null);
+        var tools = new List<ResolvedTool> { new() { Name = "Write", Description = "write" } };
+
+        var result = await runner.RunAsync(
+            "anthropic", Config(), Model, "system", "user", 4096, 0.7,
+            tools, enableToolLoop: true, new ToolLoopConfig { EnableParallelTools = true }, "corr-621", repair: null, trailContext: null, CancellationToken.None);
+
+        result.ChangedTools.Should().BeEmpty("a tool that never ran changed nothing");
+        result.Attempt!.ChangedFiles.Should().BeEmpty();
+    }
+
     [Test]
     public async Task RunAsync_AToolTheGateDenies_IsNotRun_AndNotRecorded()
     {

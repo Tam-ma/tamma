@@ -952,9 +952,11 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
 
                     // Port of tamma-desktop #598: each tool that may change something is
                     // recorded before it runs, so a failure after it is never run again.
+                    // A tool with no executor never runs (as on the sequential path).
                     foreach (var tc in validForExecution)
                     {
-                        NoteChange(changedTools, tc.ToolName, tc.ArgumentsJson);
+                        if (activeRegistry.GetExecutor(tc.ToolName) is not null)
+                            NoteChange(changedTools, tc.ToolName, tc.ArgumentsJson);
                     }
 
                     var parallelResults = await _parallelExecutor.ExecuteToolsInParallelAsync(

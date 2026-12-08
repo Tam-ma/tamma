@@ -9,7 +9,8 @@ namespace Tamma.Api.Services.Agents;
 /// call may have reached outside the workspace (sticky: it survives the step cap), the files it
 /// wrote, and each tool call with the first line of its result. A call is noted before it runs,
 /// so one that started and never finished still counts. Never holds a file's content or a raw
-/// argument: only the tool, a path or a git subcommand, and a redacted first result line.
+/// argument: only the tool, a path or a git subcommand, and, for a call that may change
+/// something, the redacted first line of its result (a read's output is never kept).
 /// </summary>
 public sealed class ToolAttempt
 {
@@ -55,7 +56,9 @@ public sealed class ToolAttempt
         if (_steps.Count >= MaxSteps) return;
         var name = string.IsNullOrWhiteSpace(toolName) ? "unknown" : toolName.Trim();
         var target = Read(argumentsJson, "path") ?? Read(argumentsJson, "subcommand");
-        var first = (output ?? string.Empty).Split('\n').Select(l => l.Trim()).FirstOrDefault(l => l.Length > 0) ?? string.Empty;
+        // Only a change's result line is kept (a write's byte count, a test summary, a commit):
+        // a read's output is file content.
+        var first = !ToolChangeRisk.MayChange(name, argumentsJson) ? string.Empty : (output ?? string.Empty).Split('\n').Select(l => l.Trim()).FirstOrDefault(l => l.Length > 0) ?? string.Empty;
         if (first.Length > MaxLineChars) first = first[..MaxLineChars] + "…";
         _steps.Add($"{name}{(target is null ? "" : $"({Clip(target)})")}: {(success ? "ok" : "failed")}{(first.Length == 0 ? "" : $" — {first}")}");
     }

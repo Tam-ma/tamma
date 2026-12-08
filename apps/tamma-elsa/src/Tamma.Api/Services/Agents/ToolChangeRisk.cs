@@ -58,8 +58,34 @@ public static class ToolChangeRisk
             return subcommand is null || OutsideGitSubcommands.Contains(subcommand)
                 || !Enum.GetValues<GitSubcommand>().Any(g => string.Equals(g.ToWire(), subcommand, StringComparison.OrdinalIgnoreCase));
         }
-        return !ToolNameAliases.TryResolve(name, out var key)
-            || (key != new ActionKey(ActionNamespace.Tool, ToolAction.FileWrite.ToWire())
-                && key != new ActionKey(ActionNamespace.Tool, ToolAction.RunTests.ToWire()));
+        if (!ToolNameAliases.TryResolve(name, out var key)) return true;
+        if (key == new ActionKey(ActionNamespace.Tool, ToolAction.FileWrite.ToWire())) return false;
+        // run_tests runs a shell line: it stays inside only with the project's own test command
+        // (no `command` of the model's) and a project or filter with nothing a shell acts on.
+        if (key == new ActionKey(ActionNamespace.Tool, ToolAction.RunTests.ToWire())) return !IsPlainTestRun(argumentsJson);
+        return true;
     }
+
+    private static bool IsPlainTestRun(string? argumentsJson)
+    {
+        if (string.IsNullOrWhiteSpace(argumentsJson)) return true;
+        try
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(argumentsJson);
+            if (doc.RootElement.ValueKind != System.Text.Json.JsonValueKind.Object) return false;
+            foreach (var p in doc.RootElement.EnumerateObject())
+            {
+                if (string.Equals(p.Name, "command", StringComparison.OrdinalIgnoreCase)) return false;
+                if (p.Value.ValueKind == System.Text.Json.JsonValueKind.String
+                    && p.Value.GetString()!.IndexOfAny(ShellChars) >= 0) return false;
+            }
+            return true;
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return false;
+        }
+    }
+
+    private static readonly char[] ShellChars = { ';', '&', '|', '`', '$', '>', '<', '\n', '\r', '(', ')', '\\', '"', '\'' };
 }
