@@ -389,7 +389,10 @@ public class LlmCallWorkflow : WorkflowBase
                 var allowlist = context.GetRequiredService<ProviderAllowlist>();
 
                 // Precedence: caller chain > API-ranked chain (#135) > Elsa agent chain > config.
-                var ranked = Helpers.LlmProviderChainHelper.AsNames(rankedProvidersVar.Get(context));
+                // An API chain the allowlist rejects entirely falls back to the agent/config chain
+                // rather than faulting the call; only an explicit caller chain fails loud.
+                var rankedRaw = Helpers.LlmProviderChainHelper.AsNames(rankedProvidersVar.Get(context));
+                IReadOnlyList<string>? ranked = rankedRaw is { Count: > 0 } ? allowlist.FilterAllowed(rankedRaw) : null;
                 var callerOrRanked = input.ProviderChain is { Count: > 0 } given && given.Any(p => !string.IsNullOrWhiteSpace(p))
                     ? input.ProviderChain
                     : ranked;

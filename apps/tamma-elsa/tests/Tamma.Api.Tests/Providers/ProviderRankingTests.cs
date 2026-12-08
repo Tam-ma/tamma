@@ -25,7 +25,7 @@ public class ProviderRankingTests
     {
         var ranked = ProviderRanking.Rank(["local", "anthropic", "openrouter", "openai"], ProviderFitTier.Frontier, AllHealthy);
 
-        ranked.Select(r => r.Provider).Should().Equal("openai", "anthropic", "openrouter", "local");
+        ranked.Select(r => r.Provider).Should().Equal("openai", "anthropic", "openrouter", "local-llm");
         ranked[0].Fits.Should().BeTrue();
         ranked[2].Fits.Should().BeFalse();
         ranked[2].Rationale.Should().StartWith("fallback: offers balanced, step needs frontier");
@@ -35,7 +35,7 @@ public class ProviderRankingTests
     public void A_simple_step_goes_to_the_cheapest_provider()
     {
         var ranked = ProviderRanking.Rank(["anthropic", "openai", "local", "openrouter"], ProviderFitTier.Fast, AllHealthy);
-        ranked.Select(r => r.Provider).Should().Equal("local", "openrouter", "openai", "anthropic");
+        ranked.Select(r => r.Provider).Should().Equal("local-llm", "openrouter", "openai", "anthropic");
         ranked[0].Rationale.Should().Contain("fits fast").And.Contain("$0.00/1M");
     }
 

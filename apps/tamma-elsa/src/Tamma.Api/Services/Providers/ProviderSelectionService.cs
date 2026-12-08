@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Tamma.Api.Services.Agents;
+using Tamma.Core;
 
 namespace Tamma.Api.Services.Providers;
 
@@ -39,8 +40,9 @@ public interface IProviderSelectionService
 ///     → <c>chains.default</c>) wins, in the tenant's order; circuit-open entries move last.</item>
 ///   <item>Otherwise, when the tenant's own agent for the role names a provider, that provider
 ///     goes first.</item>
-///   <item>Everything else — the tenant's usable providers, <c>Llm:DefaultProviderChain</c> and the
-///     platform defaults — is ranked by <see cref="ProviderRanking"/> (fit, then cost, then health).</item>
+///   <item>Everything else — the tenant's usable providers and <c>Llm:DefaultProviderChain</c>, or the
+///     platform defaults when neither names one — is ranked by <see cref="ProviderRanking"/>
+///     (fit, then cost, then health). Names are catalog keys (<c>zai</c> → <c>z-ai</c>).</item>
 /// </list>
 /// </summary>
 public sealed class ProviderSelectionService : IProviderSelectionService
@@ -73,8 +75,9 @@ public sealed class ProviderSelectionService : IProviderSelectionService
 
     public async Task<ProviderSelection> SelectAsync(Guid? tenantId, string role, string action, CancellationToken ct = default)
     {
-        role = string.IsNullOrWhiteSpace(role) ? "developer" : role.Trim();
-        action = string.IsNullOrWhiteSpace(action) ? "default" : action.Trim();
+        // Legacy aliases and casing resolve to the canonical role/action the tenant's config is keyed by.
+        role = string.IsNullOrWhiteSpace(role) ? "developer" : RolePhaseMap.NormalizeRole(role.Trim().ToLowerInvariant());
+        action = string.IsNullOrWhiteSpace(action) ? "default" : RolePhaseMap.NormalizePhase(action.Trim().ToLowerInvariant());
         var required = ProviderRanking.RequiredTier(role, action);
 
         // 1. Tenant-configured chain wins.
@@ -82,44 +85,53 @@ public sealed class ProviderSelectionService : IProviderSelectionService
         var configured = chain.Ordered.Concat(chain.Skipped).ToList();
         if (configured.Count > 0)
         {
-            var entries = configured
-                .Select(e => new ProviderSelectionEntry(
-                    e.Provider.Provider,
+            var entries = new List<(ProviderSelectionEntry Entry, bool Open)>();
+            foreach (var e in configured)
+            {
+                var provider = ProviderRanking.Canonical(e.Provider.Provider);
+                if (entries.Any(x => x.Entry.Provider == provider)) continue;
+                // The chain checked "provider:model"; the engine trips the bare provider. Take the stricter.
+                var bare = (await _breaker.GetStateAsync(provider, tenantId, ct).ConfigureAwait(false)).State;
+                var open = e.CircuitOpen || bare == CircuitBreakerState.Open;
+                var halfOpen = !open && (e.Reason == ChainReason.HalfOpenProbeCandidate || bare == CircuitBreakerState.HalfOpen);
+                entries.Add((new ProviderSelectionEntry(
+                    provider,
                     e.Provider.Model,
-                    e.CircuitOpen ? "circuit-open" : e.Reason == ChainReason.HalfOpenProbeCandidate ? "half-open" : "healthy",
-                    $"tenant chain position {e.Provider.Priority + 1}"))
-                .DistinctBy(e => e.Provider.ToLowerInvariant())
-                .ToList();
+                    open ? "circuit-open" : halfOpen ? "half-open" : "healthy",
+                    $"tenant chain position {e.Provider.Priority + 1}"), open));
+            }
+            var ordered = entries.Where(x => !x.Open).Concat(entries.Where(x => x.Open)).Select(x => x.Entry).ToList();
             return new ProviderSelection(role, action, ProviderSelectionSource.TenantChain,
-                ProviderRanking.Wire(required), entries.Select(e => e.Provider).ToList(), entries);
+                ProviderRanking.Wire(required), ordered.Select(e => e.Provider).ToList(), ordered);
         }
 
-        // 2. The tenant's own agent for the role.
+        // 2. The tenant's own agent for the role (the same lookup the model call itself uses).
         string? personaProvider = null;
         try
         {
-            var persona = await _agents.ResolveAsync(tenantId, role).ConfigureAwait(false);
-            if (persona.Source.StartsWith("tenant", StringComparison.OrdinalIgnoreCase)
-                && !string.IsNullOrWhiteSpace(persona.Provider))
-                personaProvider = persona.Provider.Trim().ToLowerInvariant();
+            var persona = await _agents.ResolveForRoleAsync(role, action == "default" ? null : action, ct).ConfigureAwait(false);
+            if (persona.Source is "tenant-private" or "tenant-public" && !string.IsNullOrWhiteSpace(persona.Provider))
+                personaProvider = ProviderRanking.Canonical(persona.Provider);
         }
-        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or TammaError)
         {
             _logger.LogDebug(ex, "No agent persona for role {Role}; ranking without one", role);
         }
 
-        // 3. Rank the rest.
+        // 3. Rank the rest: the tenant's usable providers and the configured default chain. The
+        //    platform defaults are added only when neither names any provider.
         var candidates = new List<string>();
         if (tenantId is Guid tid && tid != Guid.Empty)
             candidates.AddRange(await _availability.ListUsableAsync(tid, ct).ConfigureAwait(false));
         candidates.AddRange(_configuration.GetSection(DefaultChainConfigKey).Get<string[]>() ?? []);
-        candidates.AddRange(PlatformDefaults);
+        candidates = candidates.Where(c => !string.IsNullOrWhiteSpace(c)).Select(ProviderRanking.Canonical).Distinct().ToList();
+        if (candidates.Count == 0 && personaProvider is null)
+            candidates.AddRange(PlatformDefaults);
         if (personaProvider is not null)
-            candidates.RemoveAll(c => string.Equals(c?.Trim(), personaProvider, StringComparison.OrdinalIgnoreCase));
+            candidates.Remove(personaProvider);
 
         var health = new Dictionary<string, CircuitBreakerState>(StringComparer.OrdinalIgnoreCase);
-        foreach (var p in candidates.Append(personaProvider).Where(p => !string.IsNullOrWhiteSpace(p))
-                     .Select(p => p!.Trim().ToLowerInvariant()).Distinct())
+        foreach (var p in candidates.Append(personaProvider).OfType<string>().Distinct())
         {
             var status = await _breaker.GetStateAsync(p, tenantId, ct).ConfigureAwait(false);
             health[p] = status.State;

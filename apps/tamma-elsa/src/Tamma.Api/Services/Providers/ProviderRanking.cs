@@ -45,10 +45,16 @@ public static class ProviderRanking
             ["openai"] = new(ProviderFitTier.Frontier, 6.25m),      // gpt-4o: $2.50 / $10
             ["google"] = new(ProviderFitTier.Frontier, 5.63m),      // gemini pro: $1.25 / $10
             ["gemini"] = new(ProviderFitTier.Frontier, 5.63m),
+            ["azure-openai"] = new(ProviderFitTier.Frontier, 6.25m),
             ["openrouter"] = new(ProviderFitTier.Balanced, 3.00m),
-            ["zai"] = new(ProviderFitTier.Balanced, 1.40m),
-            ["local"] = new(ProviderFitTier.Fast, 0m),
+            ["z-ai"] = new(ProviderFitTier.Balanced, 1.40m),         // glm-4: $0.60 / $2.20
+            ["moonshot"] = new(ProviderFitTier.Balanced, 1.55m),     // kimi: $0.60 / $2.50
+            ["together"] = new(ProviderFitTier.Balanced, 0.88m),
+            ["deepseek"] = new(ProviderFitTier.Balanced, 0.69m),     // deepseek-chat: $0.27 / $1.10
+            ["groq"] = new(ProviderFitTier.Balanced, 0.69m),
+            ["local-llm"] = new(ProviderFitTier.Fast, 0m),
             ["ollama"] = new(ProviderFitTier.Fast, 0m),
+            ["lmstudio"] = new(ProviderFitTier.Fast, 0m),
             ["scripted"] = new(ProviderFitTier.Fast, 0m),
         };
 
@@ -70,7 +76,15 @@ public static class ProviderRanking
     ];
 
     public static ProviderProfile ProfileOf(string provider)
-        => Profiles.TryGetValue(provider.Trim(), out var p) ? p : UnknownProfile;
+        => Profiles.TryGetValue(Canonical(provider), out var p) ? p : UnknownProfile;
+
+    /// <summary>The catalog key for a provider name or alias (<c>zai</c> → <c>z-ai</c>,
+    /// <c>local</c> → <c>local-llm</c>), lower-cased. Unknown names are returned trimmed.</summary>
+    public static string Canonical(string provider)
+    {
+        var key = ProviderCatalog.Resolve(provider)?.Key ?? ProviderCatalog.ResolveNonHttp(provider)?.Key ?? provider;
+        return key.Trim().ToLowerInvariant();
+    }
 
     /// <summary>The tier an action needs. Role is accepted for future per-role rules; today the
     /// action alone decides, with the architect role always needing a frontier model.</summary>
@@ -96,7 +110,7 @@ public static class ProviderRanking
 
         var distinct = candidates
             .Where(c => !string.IsNullOrWhiteSpace(c))
-            .Select(c => c.Trim().ToLowerInvariant())
+            .Select(Canonical)
             .Distinct(StringComparer.Ordinal)
             .ToList();
 
