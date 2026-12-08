@@ -301,6 +301,8 @@ services:
       OpenSearch__Url: ${OPENSEARCH_URL:-http://opensearch:9200}
       OpenSearch__Enabled: ${OPENSEARCH_ENABLED:-true}
       OpenSearch__IndexPrefix: tamma-api
+      # #284 — /logs also reads the Elsa server lines written for a tenant run.
+      OpenSearch__ElsaIndexPrefix: tamma-elsa
     volumes:
       - ../secrets/private-key.pem:/etc/tamma/private-key.pem:ro
     depends_on:

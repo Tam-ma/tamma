@@ -65,7 +65,7 @@ public class LogSearchServiceTests
         var result = await sut.SearchAsync(Tenant, Q());
 
         handler.Body!["query"]!["bool"]!["filter"]![0]!["term"]!["fields.tenantId"]!.GetValue<string>().Should().Be(Tenant.ToString("D"));
-        handler.Path.Should().Be("/tamma-api-dotnet-*/_search");
+        handler.Path.Should().Be("/tamma-api-dotnet-*,tamma-elsa-*/_search");
         result!.Entries.Should().HaveCount(2);
         result.Entries[0].Message.Should().NotContain("sk-ant-api03");
         result.Entries[0].ExceptionMessage.Should().NotContain("ghp_");
