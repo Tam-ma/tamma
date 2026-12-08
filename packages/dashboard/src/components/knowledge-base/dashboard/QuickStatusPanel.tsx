@@ -57,7 +57,7 @@ export function QuickStatusPanel({
         <StatusCard
           title="RAG"
           status={ragMetrics ? 'healthy' : 'unknown'}
-          metric={ragMetrics ? `p95: ${ragMetrics.avgLatencyMs.toFixed(0)}ms` : 'N/A'}
+          metric={ragMetrics ? `avg: ${ragMetrics.avgLatencyMs.toFixed(0)}ms` : 'N/A'}
           metricLabel="latency"
           onClick={() => onNavigate?.('rag')}
         />
