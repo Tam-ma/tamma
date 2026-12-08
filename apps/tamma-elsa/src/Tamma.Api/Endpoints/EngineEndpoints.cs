@@ -711,6 +711,37 @@ public static class EngineEndpoints
         return ToHttpResult(result, r => Results.Ok(new { issues = r.Issues, total = r.Total }));
     }
 
+    /// <summary>
+    /// <c>GET /api/engine/issues/{issueNumber}?repo=owner/name</c> — one issue (title, body,
+    /// labels, state) through the tenant's platform. 404 <c>issue_not_found</c> when the
+    /// number is not an issue on that repo.
+    /// </summary>
+    public static async Task<IResult> GetIssue(
+        int issueNumber,
+        IEngineGitCallbackService platform,
+        ITenantContext tc,
+        [FromQuery] string? repo)
+    {
+        if (string.IsNullOrEmpty(repo))
+            return Results.BadRequest(new { error = "Missing required query parameter: repo" });
+        if (issueNumber <= 0)
+            return Results.BadRequest(new { error = "issueNumber must be a positive integer" });
+
+        var (owner, name) = ParseOwnerRepo(repo);
+        if (owner is null || name is null)
+            return Results.BadRequest(new { error = $"Invalid repo format: \"{repo}\"." });
+
+        var result = await platform.GetIssueAsync(tc.TenantId, owner, name, issueNumber);
+        if (!result.ServiceUnavailable && result.ErrorReason is { } reason)
+        {
+            // JsonElement is a struct, so ToHttpResult's null check cannot see a failure here.
+            return reason.StartsWith("404", StringComparison.Ordinal)
+                ? Results.NotFound(new { error = "issue_not_found" })
+                : Results.Json(new { error = reason }, statusCode: StatusCodes.Status502BadGateway);
+        }
+        return ToHttpResult(result, r => Results.Ok(r));
+    }
+
     public static async Task<IResult> GetSecurityAlerts(
         IEngineGitCallbackService platform,
         ITenantContext tc,

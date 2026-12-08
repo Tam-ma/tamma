@@ -424,4 +424,84 @@ public class EngineCallbackContractTests
             It.IsAny<Guid>(), It.IsAny<PlatformKind>(), It.IsAny<string>(), It.IsAny<CancellationToken>()),
             Times.Never);
     }
+
+    // ── One issue by number (single-issue run started with only a number) ──
+
+    [Test]
+    public async Task Issue_ProjectsTheLegacyRowShape()
+    {
+        var row = JsonDocument.Parse(
+            "{\"id\":7,\"number\":7,\"title\":\"t\",\"state\":\"open\",\"body\":\"b\",\"html_url\":\"https://p/7\",\"labels\":[{\"name\":\"bug\"}]}")
+            .RootElement.Clone();
+        _service
+            .Setup(s => s.GetIssueAsync(It.IsAny<Guid?>(), "acme", "widgets", 7, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(GitHubCallbackResult<JsonElement>.Ok(row));
+
+        var (status, body, _) = await Exec(await EngineEndpoints.GetIssue(7, _service.Object, _tenant, "acme/widgets"));
+
+        status.Should().Be(200);
+        body.GetProperty("title").GetString().Should().Be("t");
+        body.GetProperty("labels").EnumerateArray().Single().GetProperty("name").GetString().Should().Be("bug");
+    }
+
+    [Test]
+    public async Task Issue_PlatformNotFound_Returns404()
+    {
+        _service
+            .Setup(s => s.GetIssueAsync(It.IsAny<Guid?>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(GitHubCallbackResult<JsonElement>.Failed("404: not found"));
+
+        var (status, body, _) = await Exec(await EngineEndpoints.GetIssue(99, _service.Object, _tenant, "acme/widgets"));
+
+        status.Should().Be(404);
+        body.GetProperty("error").GetString().Should().Be("issue_not_found");
+    }
+
+    [Test]
+    public async Task Issue_OtherPlatformFailure_Returns502()
+    {
+        _service
+            .Setup(s => s.GetIssueAsync(It.IsAny<Guid?>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(GitHubCallbackResult<JsonElement>.Failed("503: platform unavailable"));
+
+        var (status, _, _) = await Exec(await EngineEndpoints.GetIssue(5, _service.Object, _tenant, "acme/widgets"));
+
+        status.Should().Be(502);
+    }
+
+    [TestCase(null, 5)]
+    [TestCase("not-a-repo", 5)]
+    [TestCase("acme/widgets", 0)]
+    public async Task Issue_BadInput_Returns400(string? repo, int number)
+    {
+        var (status, _, _) = await Exec(await EngineEndpoints.GetIssue(number, _service.Object, _tenant, repo));
+        status.Should().Be(400);
+    }
+
+    [Test]
+    public async Task Service_GetIssue_ProjectsThePlatformIssue_AndMapsNotFound()
+    {
+        var client = new Mock<IGitPlatformClient>(MockBehavior.Loose);
+        client
+            .Setup(c => c.GetIssueAsync("acme", "widgets", "4", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(PlatformResult<Issue>.FromOk(new Issue(
+                "4", "Title", "Body", IssueState.Open, "https://p/4", new[] { "bug" })));
+        client
+            .Setup(c => c.GetIssueAsync("acme", "widgets", "5", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(PlatformResult<Issue>.FromError(new PlatformError.NotFound()));
+        var resolver = new Mock<IPlatformResolver>();
+        resolver
+            .Setup(r => r.ResolveForMediationAsync(It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new MediationDriverResolution(
+                new FakeDriver(client.Object), MediationCredentialSource.TenantInstallation));
+        var service = new PlatformEngineCallbackService(
+            resolver.Object, new RecordingEventRepository(), NullLogger<PlatformEngineCallbackService>.Instance);
+
+        var found = await service.GetIssueAsync(null, "acme", "widgets", 4);
+        found.Result.GetProperty("number").GetInt64().Should().Be(4);
+        found.Result.GetProperty("body").GetString().Should().Be("Body");
+
+        var missing = await service.GetIssueAsync(null, "acme", "widgets", 5);
+        missing.ErrorReason.Should().Be("404: not found");
+    }
 }

@@ -353,6 +353,16 @@ public interface IGitPlatformClient
         string owner, string repoName, string issueNumber, CancellationToken ct = default)
         => Task.FromResult(PlatformResult<IReadOnlyList<IssueComment>>.FromError(Unsupported("issue comment listing")));
 
+    /// <summary>
+    /// Read one issue (title, body, labels, state) by number. A pull request number answers
+    /// <see cref="PlatformError.NotFound"/> on platforms that share the number space. Used
+    /// when a single-issue run starts with only an issue number. Drivers without it answer
+    /// <c>capability_unsupported</c>.
+    /// </summary>
+    Task<PlatformResult<Issue>> GetIssueAsync(
+        string owner, string repoName, string issueNumber, CancellationToken ct = default)
+        => Task.FromResult(PlatformResult<Issue>.FromError(Unsupported("issue read")));
+
     /// <summary>The login of the user who opened the issue. Drivers without it answer
     /// <c>capability_unsupported</c>.</summary>
     Task<PlatformResult<string>> GetIssueAuthorAsync(

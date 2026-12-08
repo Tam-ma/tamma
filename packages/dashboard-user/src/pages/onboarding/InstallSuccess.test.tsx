@@ -4,16 +4,20 @@
  * Marketplace-first orphan install carries ?orphan=1&installation_id=.
  */
 
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import { render, screen, cleanup } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { InstallSuccess } from './InstallSuccess';
+
+vi.mock('./FirstRunStep', () => ({
+  FirstRunStep: () => <div data-testid="first-run-step" />,
+}));
 
 function renderPage(url: string): void {
   render(
     <MemoryRouter initialEntries={[url]}>
       <InstallSuccess />
-    </MemoryRouter>,
+    </MemoryRouter>
   );
 }
 
@@ -27,8 +31,9 @@ describe('InstallSuccess', () => {
     expect(screen.getByText(/linked to your organization/i)).toBeInTheDocument();
     expect(screen.getByRole('link', { name: /view connected platforms/i })).toHaveAttribute(
       'href',
-      '/settings/platforms',
+      '/settings/platforms'
     );
+    expect(screen.getByTestId('first-run-step')).toBeInTheDocument();
   });
 
   it('explains the orphan (Marketplace-first) install variant', () => {
@@ -36,5 +41,6 @@ describe('InstallSuccess', () => {
 
     expect(screen.getByText(/not\s+yet linked/i)).toBeInTheDocument();
     expect(screen.getByText(/#12345/)).toBeInTheDocument();
+    expect(screen.queryByTestId('first-run-step')).not.toBeInTheDocument();
   });
 });

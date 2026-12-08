@@ -6,7 +6,7 @@
 
 ## Purpose
 
-The Single Issue Cycle takes one issue from plan to deployed change. It receives a pre-selected work item from the [ADL Orchestrator](Workflow-ADL-Orchestrator) and runs the phases in order: plan, tasks, branch and draft pull request, the coding tasks, CI, a security scan, a multi-role code review, a human merge gate, and deployment. Each phase is a sub-workflow the cycle waits for, and the cycle checks every result before it goes on.
+The Single Issue Cycle takes one issue from plan to deployed change. It usually receives a pre-selected work item from the [ADL Orchestrator](Workflow-ADL-Orchestrator). It can also start with only a repository and an issue number (the onboarding first run, a manual start); it then reads the issue itself. It runs the phases in order: plan, tasks, branch and draft pull request, the coding tasks, CI, a security scan, a multi-role code review, a human merge gate, and deployment. Each phase is a sub-workflow the cycle waits for, and the cycle checks every result before it goes on.
 
 Most steps also post a progress comment on the issue through [Update Issue Status](Workflow-Update-Issue-Status). Those comments are fire-and-forget; the comments that carry a delivery (an answer, the final "resolved" note) are awaited and checked.
 
@@ -16,6 +16,8 @@ The interactive diagram on this page at wiki.tamma.dev is generated from the wor
 
 ```
  0. Read repo conventions (.tamma/config.json)
+ 0c. Load work item: use the given one, or read the issue by number
+                                   ------- not found / closed / read failed -> error (no issue comment)
  1. Validate work item ------------------- invalid -> error
  1b. Pre-route from the accepted triage decision
        |-- question    -> research -> post the answer, close the issue -> success
@@ -66,7 +68,8 @@ The interactive diagram on this page at wiki.tamma.dev is generated from the wor
 | Step | Activity / Sub-Workflow | Description |
 |------|------------------------|-------------|
 | 0 | `ReadRepoConventionsActivity` | Reads the repository's conventions from `.tamma/config.json` |
-| 1 | `ValidateWorkItemActivity` | Validates the work item received from ADL (the cycle does not select its own issue) |
+| 0c | `LoadWorkItemActivity` | Uses the work item ADL passed, without a read. When none was passed but an issue number was, reads the issue (title, body, labels) through the tenant's Git platform (`GET /api/engine/issues/{n}?repo=`). A missing, closed or unreadable issue ends the cycle with `CYCLE.STEP_FAILED` (step `load-work-item`) and the reason, and posts nothing on the issue |
+| 1 | `ValidateWorkItemActivity` | Validates the work item (the cycle does not select its own issue) |
 | 1b | Pre-route | Reads the accepted triage decision. A question goes to [Research](Workflow-Research) and is answered on the issue; an item triage marked for a person is handed over; everything else continues to planning |
 | 1c | `ambiguity-scoring` (sub-workflow, wait) + `clarifying-questions` (sub-workflow, wait) | Asks for requirements before planning. See [Asking for requirements before planning](#asking-for-requirements-before-planning) |
 | 2 | `context-gathering` (sub-workflow, wait) | Gathers context for the issue, using the clarified work item when clarification ran. See [Context Gathering](Workflow-Context-Gathering) |
