@@ -1369,7 +1369,7 @@ exact_candidate() {
     *.md|*.markdown|*.rst|*.adoc|*.asciidoc) return 1 ;;
   esac
   [ -f "$1" ] && [ ! -L "$1" ] || return 1
-  if [ "${2:-}" = tests ]; then is_test_path "$1"; else ! is_test_path "$1"; fi
+  if [ "${2:-}" = tests ]; then is_test_path "$1"; elif is_test_path "$1"; then return 1; fi
 }
 
 # The change the strings are checked on: the SHA-256 of the test command (from
