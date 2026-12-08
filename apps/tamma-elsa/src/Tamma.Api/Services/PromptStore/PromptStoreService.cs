@@ -604,7 +604,7 @@ public sealed class PromptStoreService
     /// A block's closing line in any spacing or case (<c>[/work_item]</c>, <c>[ / WORK_ITEM ]</c>).
     /// </summary>
     private static readonly Regex BlockCloser = new(
-        @"\[[ \t]*/[ \t]*([A-Za-z_][\w-]*)[ \t]*\]",
+        @"\[\s*/\s*([A-Za-z_]+)\s*\]",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     /// <summary>
