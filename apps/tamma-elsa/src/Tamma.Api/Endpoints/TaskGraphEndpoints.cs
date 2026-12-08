@@ -1,4 +1,3 @@
-using System.Text.Json;
 using Tamma.Activities.AgentDispatch;
 using Tamma.Core.Tasks;
 using Tamma.Data;
@@ -12,8 +11,6 @@ namespace Tamma.Api.Endpoints;
 ///   <item><c>GET /api/v1/task-graph?repository=owner/repo&amp;issueNumber=N</c> — the graph of the
 ///     issue's accepted task list (the plan document <c>task-creation</c> produced), scoped to the
 ///     caller's tenant. 404 when the tenant has no accepted task list for that issue.</item>
-///   <item><c>POST /api/v1/task-graph/analyze</c> — analyse a task list sent in the body
-///     (an array or <c>{ "tasks": [...] }</c>) without storing anything.</item>
 /// </list>
 /// A graph that cannot be ordered (cycle, unknown or self dependency, duplicate id) is a
 /// <c>422 invalid_task_graph</c> whose <c>message</c> names the problem, e.g.
@@ -45,14 +42,7 @@ public static class TaskGraphEndpoints
         return ToResult(TaskDependencyGraph.BuildFromJson(plan.BodyJson), plan.Id);
     }
 
-    public static IResult Analyze(JsonElement body)
-    {
-        if (body.ValueKind is not (JsonValueKind.Array or JsonValueKind.Object))
-            return Results.BadRequest(new { error = "tasks_required" });
-        return ToResult(TaskDependencyGraph.BuildFromJson(body.GetRawText()), null);
-    }
-
-    private static IResult ToResult(TaskGraph graph, Guid? documentId)
+    private static IResult ToResult(TaskGraph graph, Guid documentId)
     {
         if (!graph.IsValid)
         {

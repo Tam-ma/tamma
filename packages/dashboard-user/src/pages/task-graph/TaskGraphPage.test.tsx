@@ -85,3 +85,21 @@ describe('TaskGraphPage', () => {
     await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('no accepted task list'));
   });
 });
+
+describe('TaskGraphPage retry', () => {
+  it('re-fetches when Show graph is pressed for the same issue', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(json({ error: 'task_list_not_found' }, 404))
+      .mockResolvedValueOnce(json(GRAPH));
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    renderAt('/task-graph?repository=acme%2Fweb&issue=7');
+    await waitFor(() => expect(screen.getByRole('alert')).toBeInTheDocument());
+    expect(screen.getByPlaceholderText('owner/repo')).toHaveValue('acme/web');
+
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Show graph' }));
+    await waitFor(() => expect(screen.getByTestId('critical-path')).toHaveTextContent('A → B'));
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+});

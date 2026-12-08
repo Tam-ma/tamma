@@ -1,4 +1,3 @@
-using System.Text.Json;
 using FluentAssertions;
 using Microsoft.AspNetCore.Http;
 using Moq;
@@ -87,16 +86,23 @@ public class TaskGraphEndpointsTests
     }
 
     [Test]
-    public void Analyze_accepts_an_array_and_rejects_a_cycle()
+    public async Task Only_non_plan_documents_is_a_404()
     {
-        using var ok = JsonDocument.Parse("""[{"id":"A"},{"id":"B","dependsOn":["A"]}]""");
-        StatusOf(TaskGraphEndpoints.Analyze(ok.RootElement)).Should().Be(200);
+        var row = Row(Plan("""[{"id":"A"}]"""), type: "test-spec");
+        var result = await TaskGraphEndpoints.GetForIssue(
+            " acme/web ", 7, Repo(row).Object, new DocumentTestData.FakeTenantContext(_tenant), CancellationToken.None);
 
-        using var cyc = JsonDocument.Parse("""{"tasks":[{"id":"A","dependsOn":["A"]}]}""");
-        StatusOf(TaskGraphEndpoints.Analyze(cyc.RootElement)).Should().Be(422);
+        StatusOf(result).Should().Be(404);
+    }
 
-        using var bad = JsonDocument.Parse("\"x\"");
-        StatusOf(TaskGraphEndpoints.Analyze(bad.RootElement)).Should().Be(400);
+    [TestCase(0)]
+    [TestCase(null)]
+    public async Task A_missing_or_bad_issue_number_is_a_400(int? issue)
+    {
+        var repo = new Mock<IDocumentInstanceRepository>(MockBehavior.Strict);
+        var result = await TaskGraphEndpoints.GetForIssue(
+            "acme/web", issue, repo.Object, new DocumentTestData.FakeTenantContext(_tenant), CancellationToken.None);
+        StatusOf(result).Should().Be(400);
     }
 
     private static int? StatusOf(IResult result) => (result as IStatusCodeHttpResult)?.StatusCode;

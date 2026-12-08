@@ -8,7 +8,7 @@
  * tenant-filtered document read). `?repository=owner/repo&issue=N` preloads.
  */
 
-import { useCallback, useEffect, useMemo, useState, type FormEvent, type JSX } from 'react';
+import { useEffect, useMemo, useState, type FormEvent, type JSX } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { ApiError } from '../../api/client';
 import { getTaskGraph, type TaskGraph } from '../../api/taskGraph';
@@ -37,35 +37,48 @@ export function TaskGraphPage(): JSX.Element {
   const [graph, setGraph] = useState<TaskGraph | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  // Bumped on submit so "Show graph" re-fetches even when the URL did not change (retry).
+  const [reloadTick, setReloadTick] = useState(0);
 
-  const load = useCallback(async (repo: string, issueNumber: number) => {
+  const paramRepo = params.get('repository') ?? '';
+  const paramIssue = params.get('issue') ?? '';
+
+  useEffect(() => {
+    // Keep the inputs in step with the URL (back/forward navigation).
+    setRepository(paramRepo);
+    setIssue(paramIssue);
+    const n = Number(paramIssue);
+    if (paramRepo === '' || !Number.isInteger(n) || n <= 0) return undefined;
+
+    let current = true; // a newer request makes this one stale
     setLoading(true);
     setError(null);
     setGraph(null);
-    try {
-      const res = await getTaskGraph(repo, issueNumber);
-      setGraph(res.graph);
-    } catch (err) {
-      setError(errorText(err));
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+    const run = async (): Promise<void> => {
+      try {
+        const res = await getTaskGraph(paramRepo, n);
+        if (current) setGraph(res.graph);
+      } catch (err) {
+        if (current) setError(errorText(err));
+      } finally {
+        if (current) setLoading(false);
+      }
+    };
+    void run();
+    return () => {
+      current = false;
+    };
+  }, [paramRepo, paramIssue, reloadTick]);
 
-  useEffect(() => {
-    const repo = params.get('repository');
-    const n = Number(params.get('issue'));
-    if (repo && Number.isInteger(n) && n > 0) void load(repo, n);
-  }, [params, load]);
-
-  const onSubmit = (e: FormEvent) => {
+  const onSubmit = (e: FormEvent): void => {
     e.preventDefault();
     const n = Number(issue);
-    if (!repository.trim() || !Number.isInteger(n) || n <= 0) {
+    if (repository.trim() === '' || !Number.isInteger(n) || n <= 0) {
       setError('Enter a repository (owner/repo) and an issue number.');
       return;
     }
     setParams({ repository: repository.trim(), issue: String(n) });
+    setReloadTick((t) => t + 1);
   };
 
   return (
