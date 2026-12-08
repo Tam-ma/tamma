@@ -407,7 +407,7 @@ public sealed class AuditProjectorBackgroundService : BackgroundService
     /// rows (TenantId set) go to the tenant schema via the factory; SaaS platform
     /// rows go to the CP store.
     /// </summary>
-    private static async Task<bool> InsertRoutedAsync(
+    private async Task<bool> InsertRoutedAsync(
         AuditRecord record,
         ITenantDbContextFactory? factory,
         IAuditRecordRepository repo,
@@ -415,6 +415,11 @@ public sealed class AuditProjectorBackgroundService : BackgroundService
         RawAuditEvent raw,
         CancellationToken ct)
     {
+        // Crypto-shredding: seal personal fields (actor's key) and the payload (tenant's key)
+        // BEFORE the chain hash is computed, so the chain covers the stored ciphertext.
+        if (_services.GetService<Tamma.Data.Crypto.IDataKeyRing>() is { } keys)
+            await Tamma.Data.Crypto.AuditRecordSealer.SealAsync(record, keys, ct).ConfigureAwait(false);
+
         if (record.TenantId is Guid tenantId && factory is not null)
         {
             await using var tenantCtx = await factory.CreateAsync(tenantId, ct).ConfigureAwait(false);

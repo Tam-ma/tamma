@@ -101,7 +101,8 @@ public static class DependencyInjection
         // string. There is no shared-connection fallback any more.
         services.AddSingleton<ITenantDbContextFactory>(sp =>
             new TenantDbContextFactory(
-                sp.GetRequiredService<ITenantConnectionResolver>()));
+                sp.GetRequiredService<ITenantConnectionResolver>(),
+                sp.GetService<Crypto.IDataKeyRing>()));
 
         // Unified-tenancy Phase 3 — the SYSTEM STORE seam. Platform-level
         // system-default rows (TenantId IS NULL) live in the CENTRAL database's

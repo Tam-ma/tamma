@@ -35,6 +35,18 @@ public class TenantDbContext : DbContext
     /// </summary>
     public Guid TenantId { get; }
 
+    /// <summary>
+    /// Whether this context encrypts <c>domain_events."Data"</c> (set by
+    /// <see cref="TenantDbContextFactory"/> when a data-key ring is wired).
+    /// </summary>
+    public bool EncryptsData { get; internal set; }
+
+    /// <summary>The tenant's data key; null when it was destroyed (the tenant's data is erased).</summary>
+    public byte[]? DataKey { get; internal set; }
+
+    /// <summary>Plaintext held while a save writes the encrypted value (see <see cref="Crypto.DomainEventCipherInterceptor"/>).</summary>
+    internal List<(Microsoft.EntityFrameworkCore.ChangeTracking.EntityEntry<Entities.DomainEvent> Entry, string Plain)> PendingPlainData { get; } = new();
+
     public TenantDbContext(DbContextOptions<TenantDbContext> options, Guid tenantId = default)
         : base(options)
     {

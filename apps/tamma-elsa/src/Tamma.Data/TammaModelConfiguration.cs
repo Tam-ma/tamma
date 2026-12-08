@@ -1517,6 +1517,21 @@ internal static class TammaModelConfiguration
                 .HasDatabaseName("IX_action_authorizations_Correlation_State");
         });
 
+        // Crypto-shredding data keys (one per tenant / user). FK-free and kept out of the
+        // startup DROP list, like approval_memory.
+        modelBuilder.Entity<Entities.DataKey>(entity =>
+        {
+            entity.ToTable("data_keys", t => t.HasCheckConstraint(
+                "ck_data_keys_scope_type", "\"ScopeType\" IN ('tenant','user')"));
+            entity.HasKey(e => e.Id);
+            entity.Property(e => e.Id).HasDefaultValueSql("gen_random_uuid()");
+            entity.Property(e => e.ScopeType).IsRequired().HasMaxLength(16);
+            entity.Property(e => e.CreatedAt).IsRequired();
+            entity.HasIndex(e => new { e.ScopeType, e.ScopeId })
+                .IsUnique()
+                .HasDatabaseName("ux_data_keys_scope");
+        });
+
         // Remembered answers to tool approvals (port of tamma-desktop #581).
         modelBuilder.Entity<Entities.ApprovalMemoryEntry>(entity =>
         {

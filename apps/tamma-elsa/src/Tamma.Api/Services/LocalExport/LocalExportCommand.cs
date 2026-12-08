@@ -67,6 +67,7 @@ internal static class LocalExportCommand
             services.AddSingleton<KekProvider>();
             services.AddSingleton<IConnectionStringDecryptor, AesGcmConnectionStringDecryptor>();
             var connection = ConnectionStringResolver.ResolveAdmin(configuration);
+            Tamma.Api.Services.Secrets.DataKeyWrapping.AddDataKeyRing(services);
             services.AddTammaData(connection, controlPlaneConnectionString: null);
             services.AddTenantConnectionPool(configuration, controlPlaneConnectionString: null);
             await using var provider = services.BuildServiceProvider();
