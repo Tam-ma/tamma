@@ -15,4 +15,8 @@ public sealed class ToolLoopFailedAfterChangeException : Exception
     }
 
     public IReadOnlyList<string> ChangedTools { get; }
+
+    /// <summary>Port of tamma-desktop #621 — what the attempt did, so a workspace-only attempt
+    /// can be handed over (null when not recorded).</summary>
+    public ToolAttempt? Attempt { get; init; }
 }

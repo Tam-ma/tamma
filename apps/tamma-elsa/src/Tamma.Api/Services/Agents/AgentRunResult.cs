@@ -111,6 +111,11 @@ public sealed record AgentRunResult
     /// otherwise).</summary>
     public IReadOnlyList<string> ChangedTools { get; init; } = Array.Empty<string>();
 
+    /// <summary>Port of tamma-desktop #621 — set when the failed run changed only the workspace
+    /// and stopped on a used-up limit or an unavailable model: the record the next provider is
+    /// given so it carries on. <see cref="NoFailover"/> is then false. Null otherwise.</summary>
+    public string? Handover { get; init; }
+
     // --- Story 39-9 — deterministic repair-ring outcome (additive) -----------
 
     /// <summary>Story 39-9 — the content-validation verdict: <c>true</c> when the

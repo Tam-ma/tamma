@@ -23,6 +23,16 @@ namespace Tamma.Activities.LlmCall;
 /// </summary>
 internal static class MediatedLlmText
 {
+    /// <summary>The request for the next provider: the prompt with every hand-over record so
+    /// far (port of tamma-desktop #621), adding the last response's record.</summary>
+    internal static LlmCallApiRequest Next(LlmCallApiRequest request, LlmCallApiResponse? last, List<string> handovers, string? provider)
+    {
+        if (last is { Success: false, NoFailover: false, Handover: { Length: > 0 } h }) handovers.Add(h.Trim());
+        return handovers.Count == 0
+            ? request with { Provider = provider }
+            : request with { Provider = provider, Prompt = CallLlmInlineActivity.WithHandover(request.Prompt, string.Join("\n\n", handovers)) };
+    }
+
     /// <summary>
     /// Send a single-shot (no tool loop) text completion through the call-LLM
     /// endpoint and return the response text. The <paramref name="role"/> drives
@@ -82,12 +92,15 @@ internal static class MediatedLlmText
         // with no provider at all (persona default) — the pre-selection
         // behaviour, kept as the last resort rather than the first choice.
         // Port of tamma-desktop #598: a failure after a change is run again on no provider.
+        // Port of tamma-desktop #621: an attempt that changed only the workspace and ran out is
+        // handed over; each later provider gets the prompt with the records so far.
         if (request.Provider is not null && !IsUsable(response) && response?.NoFailover != true)
         {
+            var handovers = new List<string>();
             foreach (var fallback in RemainingProviders(context, request.Provider))
             {
                 response = await apiClient
-                    .CallLlmAsync(request with { Provider = fallback }, tenantId, ct)
+                    .CallLlmAsync(Next(request, response, handovers, fallback), tenantId, ct)
                     .ConfigureAwait(false);
                 if (IsUsable(response) || response?.NoFailover == true) break;
             }
@@ -95,7 +108,7 @@ internal static class MediatedLlmText
             if (!IsUsable(response) && response?.NoFailover != true)
             {
                 response = await apiClient
-                    .CallLlmAsync(request with { Provider = null }, tenantId, ct)
+                    .CallLlmAsync(Next(request, response, handovers, provider: null), tenantId, ct)
                     .ConfigureAwait(false);
             }
         }

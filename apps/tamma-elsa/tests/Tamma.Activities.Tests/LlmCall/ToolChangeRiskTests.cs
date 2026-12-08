@@ -32,4 +32,31 @@ public class ToolChangeRiskTests
         ToolChangeRisk.MayChange("no_such_tool", "{}").Should().BeTrue("a tool the catalog cannot name may change anything");
         ToolChangeRisk.MayChange(" file_read ", null).Should().BeFalse();
     }
+
+    // Port of tamma-desktop #621: an attempt that only worked inside the workspace may be handed
+    // to another provider; one that reached outside never is.
+    [TestCase("file_read", "{}", false)]
+    [TestCase("file_write", "{\"path\":\"a.txt\"}", false)]
+    [TestCase("Write", "{\"path\":\"a.txt\"}", false)]
+    [TestCase("Edit", "{\"path\":\"a.txt\"}", false)]
+    [TestCase("run_tests", "{}", false)]
+    [TestCase("run_tests", "{\"project\":\"tests/App.Tests\",\"filter\":\"FullyQualifiedName~Sort\"}", false)]
+    [TestCase("run_tests", "{\"command\":\"git push origin main\"}", true)]
+    [TestCase("run_tests", "{\"project\":\"tests; git push origin HEAD\"}", true)]
+    [TestCase("run_tests", "{\"filter\":\"$(curl x)\"}", true)]
+    [TestCase("run_tests", "not json", true)]
+    [TestCase("git_operations", "{\"subcommand\":\"commit\"}", false)]
+    [TestCase("git_operations", "{\"subcommand\":\"branch\"}", false)]
+    [TestCase("git_operations", "{\"subcommand\":\"fetch\"}", false)]
+    [TestCase("git_operations", "{\"subcommand\":\"push\"}", true)]
+    [TestCase("git_operations", "{\"subcommand\":\"remote-add\"}", true)]
+    [TestCase("git_operations", "{}", true)]
+    [TestCase("git_operations", "not json", true)]
+    [TestCase("shell_execute", "{\"command\":\"ls\"}", true)]
+    [TestCase("Bash", "{\"command\":\"npm test\"}", true)]
+    [TestCase("workflow_control", "{}", true)]
+    [TestCase("no_such_tool", "{}", true)]
+    [TestCase(null, "{}", true)]
+    public void ToolChangeRisk_ReachesOutside_OnlyForWhatLeavesTheWorkspace(string? tool, string args, bool outside)
+        => ToolChangeRisk.ReachesOutside(tool, args).Should().Be(outside);
 }

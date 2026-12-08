@@ -171,6 +171,10 @@ public class ProviderAttemptDiagnostic
     /// <summary>The tools that may have changed something before the failure, or null.</summary>
     public List<string>? ChangedTools { get; set; }
 
+    /// <summary>Port of tamma-desktop #621 — this attempt changed only the workspace and ran
+    /// out (quota, or the model is gone): the record the next provider is given. Null otherwise.</summary>
+    public string? Handover { get; set; }
+
     /// <summary>
     /// Story 32-3 (AC4) — where the provider API key came from for this attempt:
     /// <c>"byok"</c> (the tenant's own key) or <c>"platform"</c> (the

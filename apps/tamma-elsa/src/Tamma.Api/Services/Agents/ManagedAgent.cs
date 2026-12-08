@@ -402,7 +402,8 @@ public sealed class ManagedAgent : IManagedAgent
                 return await FailTerminalAsync(ctx, sw, AgentRunFailureCodes.ProviderError,
                     "provider call failed", httpStatus: 0,
                     inTok: 0, outTok: 0, toolLoopTokens: 0, turns: 0, exhausted: false, ct,
-                    changedTools: (ex as ToolLoopFailedAfterChangeException)?.ChangedTools)
+                    changedTools: (ex as ToolLoopFailedAfterChangeException)?.ChangedTools,
+                    attempt: (ex as ToolLoopFailedAfterChangeException)?.Attempt)
                     .ConfigureAwait(false);
             }
 
@@ -425,14 +426,14 @@ public sealed class ManagedAgent : IManagedAgent
                     return await FailTerminalAsync(ctx, sw, AgentRunFailureCodes.QuotaExhausted,
                         loop.Response.ErrorMessage ?? "provider limit used up",
                         httpStatus: AgentRunFailureCodes.QuotaExhaustedHttpStatus,
-                        inTok, outTok, toolLoopTokens, loop.Turns, loop.Exhausted, ct, changedTools: loop.ChangedTools)
+                        inTok, outTok, toolLoopTokens, loop.Turns, loop.Exhausted, ct, changedTools: loop.ChangedTools, attempt: loop.Attempt)
                         .ConfigureAwait(false);
                 }
 
                 return await FailTerminalAsync(ctx, sw, AgentRunFailureCodes.ProviderError,
                     loop.Response.ErrorMessage ?? "provider call failed",
                     httpStatus: loop.Response.HttpStatusCode,
-                    inTok, outTok, toolLoopTokens, loop.Turns, loop.Exhausted, ct, changedTools: loop.ChangedTools)
+                    inTok, outTok, toolLoopTokens, loop.Turns, loop.Exhausted, ct, changedTools: loop.ChangedTools, attempt: loop.Attempt)
                     .ConfigureAwait(false);
             }
 
@@ -442,7 +443,7 @@ public sealed class ManagedAgent : IManagedAgent
                 return await FailTerminalAsync(ctx, sw, AgentRunFailureCodes.LoopExhausted,
                     "tool loop exhausted maxSteps with no usable response",
                     httpStatus: loop.Response.HttpStatusCode,
-                    inTok, outTok, toolLoopTokens, loop.Turns, loop.Exhausted, ct, changedTools: loop.ChangedTools)
+                    inTok, outTok, toolLoopTokens, loop.Turns, loop.Exhausted, ct, changedTools: loop.ChangedTools, attempt: loop.Attempt)
                     .ConfigureAwait(false);
             }
 
@@ -462,7 +463,7 @@ public sealed class ManagedAgent : IManagedAgent
                 return await FailTerminalAsync(ctx, sw, AgentRunFailureCodes.EmptyReply,
                     "provider completed with an empty reply",
                     httpStatus: AgentRunFailureCodes.EmptyReplyHttpStatus,
-                    inTok, outTok, toolLoopTokens, loop.Turns, loop.Exhausted, ct, changedTools: loop.ChangedTools)
+                    inTok, outTok, toolLoopTokens, loop.Turns, loop.Exhausted, ct, changedTools: loop.ChangedTools, attempt: loop.Attempt)
                     .ConfigureAwait(false);
             }
 
@@ -489,7 +490,7 @@ public sealed class ManagedAgent : IManagedAgent
                 return await FailTerminalAsync(ctx, sw, AgentRunFailureCodes.ContentValidationFailed,
                     "produced document failed deterministic validation after the repair ring was exhausted",
                     httpStatus: 422,
-                    inTok, outTok, toolLoopTokens, loop.Turns, loop.Exhausted, ct, changedTools: loop.ChangedTools,
+                    inTok, outTok, toolLoopTokens, loop.Turns, loop.Exhausted, ct, changedTools: loop.ChangedTools, attempt: loop.Attempt,
                     contentValid: false, repairTurns: loop.RepairTurns,
                     repairHistory: loop.RepairHistory, contentViolations: finalViolations)
                     .ConfigureAwait(false);
@@ -580,9 +581,21 @@ public sealed class ManagedAgent : IManagedAgent
         bool? contentValid = null, int repairTurns = 0,
         IReadOnlyList<RepairTurnRecord>? repairHistory = null,
         IReadOnlyList<DocumentViolation>? contentViolations = null,
-        IReadOnlyList<string>? changedTools = null)
+        IReadOnlyList<string>? changedTools = null,
+        ToolAttempt? attempt = null)
     {
-        var held = changedTools is { Count: > 0 };
+        var changed = changedTools is { Count: > 0 };
+        // Port of tamma-desktop #621: tools that changed only the workspace do not stop the
+        // call when the provider ran out (a used-up limit, or the model is gone): the next
+        // provider carries on from the record. Anything that may have reached outside, an
+        // unrecorded attempt, or any other failure stays held (#598).
+        var handover = changed && attempt is { ReachedOutside: false }
+            && (failureCode == AgentRunFailureCodes.QuotaExhausted || httpStatus == 404)
+            ? attempt.Record(failureCode == AgentRunFailureCodes.QuotaExhausted
+                ? "its provider's usage limit was used up"
+                : "its model was not available")
+            : null;
+        var held = changed && handover is null;
         _logger.LogWarning(
             "Managed run failed: failureCode={FailureCode}, httpStatus={HttpStatus}, "
             + "provider={Provider}, role={Role}, correlationId={CorrelationId}, tenantId={TenantId}",
@@ -616,8 +629,22 @@ public sealed class ManagedAgent : IManagedAgent
             RepairHistory = repairHistory,
             ContentViolations = contentViolations,
             NoFailover = held,
-            ChangedTools = held ? changedTools!.ToArray() : Array.Empty<string>(),
+            ChangedTools = changed ? changedTools!.ToArray() : Array.Empty<string>(),
+            Handover = handover,
         };
+
+        if (handover is not null)
+        {
+            await EmitAsync(AgentRunEventTypes.FailoverHandedOver, ctx, failureCode, ct, JsonSerializer.Serialize(new
+            {
+                failureCode,
+                changedTools = result.ChangedTools,
+                changedFiles = attempt!.ChangedFiles,
+                steps = attempt.Steps.Count,
+                reason = "Only the workspace was changed before the provider ran out, so the next "
+                    + "provider carries on from a record of the steps.",
+            })).ConfigureAwait(false);
+        }
 
         // Port of tamma-desktop #598: a failure after a tool that may change something is
         // not run again anywhere; the event says why.
