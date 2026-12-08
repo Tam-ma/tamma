@@ -299,8 +299,16 @@ public class TenantContextMiddleware(RequestDelegate next)
             activity.SetTag(TenantBaggageKey, tenantString);
         }
 
-        await next(context);
+        // #284: every log line written while serving this request carries the tenant, so the
+        // in-app log explorer can return only this tenant's lines.
+        using (Serilog.Context.LogContext.PushProperty(TenantLogProperty, tenantId.ToString("D")))
+        {
+            await next(context);
+        }
     }
+
+    /// <summary>The log property naming the request's tenant (#284). Written as <c>fields.tenantId</c> in OpenSearch.</summary>
+    public const string TenantLogProperty = "tenantId";
 
     /// <summary>
     /// Returns true iff <paramref name="path"/> matches the bypass list.
