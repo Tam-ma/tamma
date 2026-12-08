@@ -61,7 +61,7 @@ public sealed class CorrelationPropagatingWorkflowDispatcher : IWorkflowDispatch
             request.Properties.TryAdd(RunStage.PropertyKey, stage);
         }
         // #284 — the sub-workflow's log lines carry the outer run's tenant (when it has no tenantId of its own).
-        if (RunTenant.Current is Guid tenant)
+        if (RunTenant.Current is Guid tenant && RunTenant.FromInput(request.Input) is null)
         {
             request.Properties ??= new Dictionary<string, object>();
             request.Properties.TryAdd(RunTenant.PropertyKey, tenant.ToString("D"));
