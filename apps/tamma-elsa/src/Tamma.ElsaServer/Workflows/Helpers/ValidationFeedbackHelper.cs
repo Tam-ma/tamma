@@ -1,3 +1,5 @@
+using Tamma.Core.Text;
+
 namespace Tamma.ElsaServer.Workflows.Helpers;
 
 /// <summary>
@@ -27,7 +29,7 @@ namespace Tamma.ElsaServer.Workflows.Helpers;
 public static class ValidationFeedbackHelper
 {
     /// <summary>Heading that delimits the retry-feedback block in the prompt.</summary>
-    public const string FeedbackHeader = "## Previous attempt failed validation — fix these issues";
+    public const string FeedbackHeader = PromptFeedbackHeading.Heading;
 
     /// <summary>
     /// The separator the validate steps use when joining individual error
@@ -44,13 +46,16 @@ public static class ValidationFeedbackHelper
     /// rendered prompt is byte-identical to a call without feedback.
     ///
     /// With errors (a retry): appends a delimited block —
-    /// <c>{base}\n\n## Previous attempt failed validation — fix these issues\n- err1\n- err2</c>.
-    /// Individual error messages flow through verbatim; the "; " join separator
-    /// applied by the validate step is unpacked into one bullet per error.
+    /// <c>{base}\n\n## Previous attempt failed validation — fix these issues [feedback:{id}]\n- err1\n- err2</c>.
+    /// The id proves the heading came from the builder; the prompt store drops it at render
+    /// when <paramref name="feedbackId"/> is listed in
+    /// <see cref="PromptFeedbackHeading.TrustedIdsVariable"/> (use <see cref="AppendFeedbackTo"/>,
+    /// which does both). Individual error messages flow through verbatim; the "; " join
+    /// separator applied by the validate step is unpacked into one bullet per error.
     /// When <paramref name="baseValue"/> is empty the block is returned without
     /// leading blank lines.
     /// </summary>
-    public static string AppendFeedback(string? baseValue, string? validationErrors)
+    public static string AppendFeedback(string? baseValue, string? validationErrors, string feedbackId)
     {
         var baseText = baseValue ?? string.Empty;
         if (string.IsNullOrWhiteSpace(validationErrors))
@@ -60,7 +65,28 @@ public static class ValidationFeedbackHelper
             .Split(ErrorJoinSeparator, StringSplitOptions.RemoveEmptyEntries)
             .Select(e => "- " + e);
 
-        var block = FeedbackHeader + "\n" + string.Join("\n", bullets);
+        var block = PromptFeedbackHeading.MarkedHeading(feedbackId) + "\n" + string.Join("\n", bullets);
         return baseText.Length == 0 ? block : baseText + "\n\n" + block;
+    }
+
+    /// <summary>
+    /// Append the feedback block to <paramref name="vars"/>[<paramref name="variable"/>] under a
+    /// new id, and list that id in <see cref="PromptFeedbackHeading.TrustedIdsVariable"/> so the
+    /// prompt store shows the heading as genuine feedback. No errors: the variable keeps its
+    /// value (empty string when it was absent or null) and no id is added.
+    /// </summary>
+    public static void AppendFeedbackTo(IDictionary<string, object?> vars, string variable, string? validationErrors)
+    {
+        var existing = vars.TryGetValue(variable, out var e) ? e?.ToString() : null;
+        if (string.IsNullOrWhiteSpace(validationErrors))
+        {
+            vars[variable] = existing ?? string.Empty;
+            return;
+        }
+
+        var id = PromptFeedbackHeading.NewId();
+        vars[variable] = AppendFeedback(existing, validationErrors, id);
+        var trusted = vars.TryGetValue(PromptFeedbackHeading.TrustedIdsVariable, out var t) ? t?.ToString() : null;
+        vars[PromptFeedbackHeading.TrustedIdsVariable] = PromptFeedbackHeading.AddTrustedId(trusted, id);
     }
 }
