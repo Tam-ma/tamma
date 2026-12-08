@@ -47,10 +47,14 @@ public static class TaskSequencer
                      && idEl.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(idEl.GetString())
                 ? idEl.GetString()!.Trim()
                 : $"#{i}";
-            var deps = e.ValueKind == JsonValueKind.Object && e.TryGetProperty("dependsOn", out var d)
-                       && d.ValueKind == JsonValueKind.Array
-                ? d.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.String).Select(x => x.GetString()!).ToList()
-                : new List<string>();
+            var deps = new List<string>();
+            if (e.ValueKind == JsonValueKind.Object && e.TryGetProperty("dependsOn", out var d)
+                && d.ValueKind != JsonValueKind.Null)
+            {
+                if (d.ValueKind != JsonValueKind.Array || d.EnumerateArray().Any(x => x.ValueKind != JsonValueKind.String))
+                    return new TaskSequence(false, input, [], $"Task '{id}' has a dependsOn that is not a list of task ids.");
+                deps.AddRange(d.EnumerateArray().Select(x => x.GetString()!));
+            }
             nodes.Add(new TaskGraphInput(id, deps));
         }
 

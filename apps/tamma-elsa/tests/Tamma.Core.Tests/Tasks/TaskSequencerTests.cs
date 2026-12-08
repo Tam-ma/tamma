@@ -62,6 +62,7 @@ public class TaskSequencerTests
     {
         TaskSequencer.Sequence("""[{"id":"A","dependsOn":["Z"]}]""").IsValid.Should().BeFalse();
         TaskSequencer.Sequence("{x").IsValid.Should().BeFalse();
+        TaskSequencer.Sequence("""[{"id":"A"},{"id":"B","dependsOn":"A"}]""").IsValid.Should().BeFalse();
         TaskSequencer.Sequence("""{"tasks":[]}""").IsValid.Should().BeFalse();
     }
 
