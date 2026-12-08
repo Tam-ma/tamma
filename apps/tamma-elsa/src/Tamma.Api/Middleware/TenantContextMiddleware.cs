@@ -301,6 +301,9 @@ public class TenantContextMiddleware(RequestDelegate next)
 
         // #284: every log line written while serving this request carries the tenant, so the
         // in-app log explorer can return only this tenant's lines.
+        // The request-completion line is written by UseSerilogRequestLogging after this scope ends,
+        // so it gets the tenant through the diagnostic context.
+        context.RequestServices?.GetService<Serilog.IDiagnosticContext>()?.Set(TenantLogProperty, tenantId.ToString("D"));
         using (Serilog.Context.LogContext.PushProperty(TenantLogProperty, tenantId.ToString("D")))
         {
             await next(context);

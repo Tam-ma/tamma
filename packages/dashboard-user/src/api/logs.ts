@@ -1,6 +1,6 @@
 /**
  * Issue #284 — in-app log explorer client:
- *   GET /api/v1/logs?q=&level=&from=&to=&correlationId=&before=&size=
+ *   GET /api/v1/logs?q=&level=&from=&to=&correlationId=&after=&size=
  * The server returns only the caller's organization's log lines, secrets redacted.
  */
 
@@ -21,7 +21,7 @@ export interface LogEntry {
 
 export interface LogSearchResult {
   entries: LogEntry[];
-  nextBefore: number | null;
+  nextAfter: string | null;
 }
 
 export interface LogSearchParams {
@@ -30,7 +30,7 @@ export interface LogSearchParams {
   from?: string;
   to?: string;
   correlationId?: string | undefined;
-  before?: number | null;
+  after?: string | null;
   size?: number;
 }
 
@@ -41,7 +41,7 @@ export async function searchLogs(params: LogSearchParams, client: ApiClient = ap
   if (params.from) qs.set('from', params.from);
   if (params.to) qs.set('to', params.to);
   if (params.correlationId) qs.set('correlationId', params.correlationId);
-  if (params.before != null) qs.set('before', String(params.before));
+  if (params.after) qs.set('after', params.after);
   if (params.size) qs.set('size', String(params.size));
   const query = qs.toString();
   return client.get<LogSearchResult>(`/api/v1/logs${query ? `?${query}` : ''}`);

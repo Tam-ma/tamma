@@ -166,7 +166,14 @@ export function App(): JSX.Element {
             <Route path="/tasks" element={<TaskView />} />
             {/* Story 2-15 (#138) — task dependency graph (MemberAccess, tenant-scoped). */}
             <Route path="/task-graph" element={<TaskGraphPage />} />
-            <Route path="/logs" element={<LogsPage />} />
+            <Route
+              path="/logs"
+              element={
+                <TenantAdminGuard>
+                  <LogsPage />
+                </TenantAdminGuard>
+              }
+            />
             <Route path="/alerts" element={<TenantAlertFeed />} />
             {/* Story 34-9 — Plan & Pricing. Rendered for all members; the page
                 itself gates mutations (member = read-only) so members can VIEW. */}

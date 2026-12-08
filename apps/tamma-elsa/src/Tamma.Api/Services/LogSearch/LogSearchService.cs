@@ -2,7 +2,7 @@ using System.Globalization;
 using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using Tamma.Core.Redaction;
+using Tamma.Api.Services.Compliance;
 
 namespace Tamma.Api.Services.LogSearch;
 
@@ -14,8 +14,27 @@ public sealed record LogSearchQuery(
     DateTime To,
     string? Source,
     string? CorrelationId,
-    long? Before,
+    LogCursor? After,
     int Size);
+
+/// <summary>Where the previous page ended: its last line's timestamp (epoch ms) and index order.
+/// Wire form <c>"{ms}:{doc}"</c>.</summary>
+public sealed record LogCursor(long TimestampMs, long Doc)
+{
+    public override string ToString() => $"{TimestampMs}:{Doc}";
+
+    public static bool TryParse(string? text, out LogCursor? cursor)
+    {
+        cursor = null;
+        var parts = (text ?? "").Split(':');
+        if (parts.Length != 2
+            || !long.TryParse(parts[0], System.Globalization.NumberStyles.None, CultureInfo.InvariantCulture, out var ms)
+            || !long.TryParse(parts[1], System.Globalization.NumberStyles.None, CultureInfo.InvariantCulture, out var doc))
+            return false;
+        cursor = new LogCursor(ms, doc);
+        return true;
+    }
+}
 
 /// <summary>One log line as the explorer shows it. Text fields are redacted.</summary>
 public sealed record LogEntry(
@@ -30,8 +49,8 @@ public sealed record LogEntry(
     string? ExceptionType,
     string? ExceptionMessage);
 
-/// <param name="NextBefore">Pass as <c>before</c> for the next (older) page; null on the last page.</param>
-public sealed record LogSearchResult(IReadOnlyList<LogEntry> Entries, long? NextBefore);
+/// <param name="NextAfter">Pass as <c>after</c> for the next (older) page; null on the last page.</param>
+public sealed record LogSearchResult(IReadOnlyList<LogEntry> Entries, string? NextAfter);
 
 public interface ILogSearchService
 {
@@ -49,9 +68,10 @@ public interface ILogSearchService
 ///     <c>fields.tenantId</c> (stamped by <c>TenantContextMiddleware</c>) set from the caller's
 ///     resolved tenant, never from the request. Lines with no tenant are never returned.</item>
 ///   <item><b>No secrets shown</b>: only a fixed set of fields is read (<c>_source</c> allowlist),
-///     and every text field is passed through <see cref="CredentialRedactor"/>.</item>
+///     and every text field is masked by <see cref="TranscriptMasker"/> (the platform's fixed secret
+///     and personal-data rules, whole PEM keys, the credential redactor; fail-closed).</item>
 ///   <item>The text is a plain <c>match</c> on the message (no query syntax), newest first, paged
-///     with <c>before</c> (epoch milliseconds of the last line seen).</item>
+///     with <c>search_after</c> on (timestamp, index order) so lines in the same millisecond are not lost.</item>
 /// </list>
 /// </summary>
 public sealed class LogSearchService : ILogSearchService
@@ -125,8 +145,7 @@ public sealed class LogSearchService : ILogSearchService
                     ["@timestamp"] = new JsonObject
                     {
                         ["gte"] = new DateTimeOffset(query.From).ToUnixTimeMilliseconds(),
-                        [query.Before is null ? "lte" : "lt"] = query.Before
-                            ?? new DateTimeOffset(query.To).ToUnixTimeMilliseconds(),
+                        ["lte"] = new DateTimeOffset(query.To).ToUnixTimeMilliseconds(),
                         ["format"] = "epoch_millis",
                     },
                 },
@@ -147,7 +166,8 @@ public sealed class LogSearchService : ILogSearchService
                         new JsonObject { ["term"] = new JsonObject { ["fields.correlationId"] = id } },
                         new JsonObject { ["term"] = new JsonObject { ["fields.CorrelationId"] = id } },
                         new JsonObject { ["term"] = new JsonObject { ["fields.RequestId"] = id } },
-                        new JsonObject { ["term"] = new JsonObject { ["fields.workflowInstanceId"] = id } }),
+                        new JsonObject { ["term"] = new JsonObject { ["fields.workflowInstanceId"] = id } },
+                        new JsonObject { ["term"] = new JsonObject { ["fields.WorkflowInstanceId"] = id } }),
                     ["minimum_should_match"] = 1,
                 },
             });
@@ -157,21 +177,26 @@ public sealed class LogSearchService : ILogSearchService
         if (!string.IsNullOrWhiteSpace(query.Text))
             must.Add(new JsonObject { ["match"] = new JsonObject { ["message"] = new JsonObject { ["query"] = query.Text.Trim(), ["operator"] = "and" } } });
 
-        return new JsonObject
+        var body = new JsonObject
         {
             ["size"] = query.Size,
             ["track_total_hits"] = false,
-            ["sort"] = new JsonArray(new JsonObject { ["@timestamp"] = new JsonObject { ["order"] = "desc" } }),
+            ["sort"] = new JsonArray(
+                new JsonObject { ["@timestamp"] = new JsonObject { ["order"] = "desc" } },
+                new JsonObject { ["_doc"] = new JsonObject { ["order"] = "desc" } }),
             ["_source"] = new JsonArray(SourceFields.Select(f => (JsonNode)f).ToArray()),
             ["query"] = new JsonObject { ["bool"] = new JsonObject { ["filter"] = filters, ["must"] = must } },
         };
+        if (query.After is { } after)
+            body["search_after"] = new JsonArray(after.TimestampMs, after.Doc);
+        return body;
     }
 
     internal static LogSearchResult Parse(JsonObject? json, int size)
     {
         var hits = json?["hits"]?["hits"] as JsonArray ?? [];
         var entries = new List<LogEntry>(hits.Count);
-        long? last = null;
+        LogCursor? last = null;
         foreach (var hit in hits.OfType<JsonObject>())
         {
             var src = hit["_source"] as JsonObject;
@@ -181,8 +206,10 @@ public sealed class LogSearchService : ILogSearchService
             var ts = Str(src["@timestamp"]);
             var timestamp = DateTime.TryParse(ts, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out var t)
                 ? t : DateTime.MinValue;
-            if ((hit["sort"] as JsonArray)?.FirstOrDefault() is JsonValue v && v.TryGetValue<long>(out var sortMs)) last = sortMs;
-            else last = new DateTimeOffset(DateTime.SpecifyKind(timestamp, DateTimeKind.Utc)).ToUnixTimeMilliseconds();
+            if (hit["sort"] is JsonArray { Count: 2 } sort
+                && sort[0] is JsonValue a && a.TryGetValue<long>(out var sortMs)
+                && sort[1] is JsonValue b && b.TryGetValue<long>(out var doc))
+                last = new LogCursor(sortMs, doc);
 
             entries.Add(new LogEntry(
                 timestamp,
@@ -196,10 +223,10 @@ public sealed class LogSearchService : ILogSearchService
                 Str(exception?["ClassName"]),
                 Redact(Str(exception?["Message"]))));
         }
-        return new LogSearchResult(entries, entries.Count >= size ? last : null);
+        return new LogSearchResult(entries, entries.Count >= size ? last?.ToString() : null);
     }
 
-    private static string? Redact(string? text) => text is null ? null : CredentialRedactor.RedactKeepLines(text);
+    private static string? Redact(string? text) => TranscriptMasker.Mask(text);
 
     private static string? Str(JsonNode? node)
         => node is JsonValue v && v.TryGetValue<string>(out var s) ? s : node?.ToJsonString();

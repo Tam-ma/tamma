@@ -5,11 +5,11 @@
  * caller's organization and redacts secrets; this page only sends filters.
  */
 
-import { useState, type FormEvent, type JSX } from 'react';
+import { useRef, useState, type FormEvent, type JSX } from 'react';
 import { ApiError } from '../../api/client';
 import { searchLogs, type LogEntry, type LogSearchParams } from '../../api/logs';
 
-const LEVELS = ['Error', 'Warning', 'Information', 'Debug'] as const;
+const LEVELS = ['Fatal', 'Error', 'Warning', 'Information', 'Debug', 'Verbose'] as const;
 const RANGES: { label: string; hours: number }[] = [
   { label: 'Last hour', hours: 1 },
   { label: 'Last 24 hours', hours: 24 },
@@ -39,23 +39,29 @@ export function LogsPage(): JSX.Element {
   const [hours, setHours] = useState(24);
   const [correlationId, setCorrelationId] = useState('');
   const [entries, setEntries] = useState<LogEntry[] | null>(null);
-  const [nextBefore, setNextBefore] = useState<number | null>(null);
+  const [nextAfter, setNextAfter] = useState<string | null>(null);
+  // Only the newest request may update the page; an older, slower answer is dropped.
+  const latest = useRef(0);
   const [query, setQuery] = useState<LogSearchParams | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
   const run = async (params: LogSearchParams, append: boolean): Promise<void> => {
+    const id = ++latest.current;
     setLoading(true);
     setError(null);
+    if (!append) setNextAfter(null);
     try {
       const res = await searchLogs(params);
+      if (id !== latest.current) return;
       setEntries((prev) => (append && prev ? [...prev, ...res.entries] : res.entries));
-      setNextBefore(res.nextBefore);
+      setNextAfter(res.nextAfter);
     } catch (err) {
+      if (id !== latest.current) return;
       setError(errorText(err));
       if (!append) setEntries(null);
     } finally {
-      setLoading(false);
+      if (id === latest.current) setLoading(false);
     }
   };
 
@@ -76,7 +82,7 @@ export function LogsPage(): JSX.Element {
   };
 
   const loadOlder = (): void => {
-    if (query && nextBefore != null) void run({ ...query, before: nextBefore }, true);
+    if (query && nextAfter) void run({ ...query, after: nextAfter }, true);
   };
 
   const toggleLevel = (level: string): void =>
@@ -124,7 +130,7 @@ export function LogsPage(): JSX.Element {
             </label>
           ))}
         </fieldset>
-        <button type="submit" className="px-3 py-1.5 rounded bg-gray-900 text-white text-sm" disabled={loading}>
+        <button type="submit" className="px-3 py-1.5 rounded bg-gray-900 text-white text-sm">
           Search
         </button>
       </form>
@@ -155,9 +161,9 @@ export function LogsPage(): JSX.Element {
                   <td className={`px-2 py-1 ${levelClass[e.level] ?? 'text-gray-700'}`}>{e.level}</td>
                   <td className="px-2 py-1 break-words">
                     <div className="whitespace-pre-wrap">{e.message}</div>
-                    {e.exceptionType && (
+                    {(e.exceptionType || e.exceptionMessage) && (
                       <div className="text-xs text-red-700 mt-1">
-                        {e.exceptionType}: {e.exceptionMessage}
+                        {[e.exceptionType, e.exceptionMessage].filter(Boolean).join(': ')}
                       </div>
                     )}
                     {e.requestPath && <div className="text-xs text-gray-500">{e.requestPath}</div>}
@@ -172,7 +178,7 @@ export function LogsPage(): JSX.Element {
           </table>
         </div>
       )}
-      {nextBefore != null && (
+      {nextAfter && (
         <button type="button" className="px-3 py-1.5 rounded border text-sm" onClick={loadOlder} disabled={loading}>
           Load older
         </button>
