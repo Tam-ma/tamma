@@ -57,7 +57,7 @@ public class EmitRouteEventActivity : Activity
     [Input(Description = "Raw offending kind value (for ROUTE.TASK.UNKNOWN_KIND)")]
     public Input<string?> RawKind { get; set; } = new((string?)null);
 
-    [Input(Description = "ROUTE.TASK.SEQUENCED: comma-separated task ids in run order")]
+    [Input(Description = "ROUTE.TASK.SEQUENCED: JSON array of task ids in run order")]
     public Input<string?> TaskOrder { get; set; } = new((string?)null);
 
     [JsonConstructor]
@@ -98,6 +98,20 @@ public class EmitRouteEventActivity : Activity
             TargetWorkflow.GetOrDefault(context), ChosenFlow.GetOrDefault(context));
 
         await context.CompleteActivityAsync();
+    }
+
+    /// <summary>The task order travels as a JSON string array; anything else reads as empty.</summary>
+    private static IReadOnlyList<string> ParseOrder(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return [];
+        try
+        {
+            return System.Text.Json.JsonSerializer.Deserialize<List<string>>(json) ?? [];
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return [];
+        }
     }
 
     public static TammaEvent BuildTammaEvent(
@@ -141,8 +155,8 @@ public class EmitRouteEventActivity : Activity
         if (!string.IsNullOrWhiteSpace(targetWorkflow)) data["targetWorkflow"] = targetWorkflow;
         if (!string.IsNullOrWhiteSpace(missingTarget)) data["missingTarget"] = missingTarget;
         if (!string.IsNullOrWhiteSpace(rawKind)) data["rawKind"] = rawKind;
-        if (!string.IsNullOrWhiteSpace(taskOrder))
-            data["taskOrder"] = taskOrder.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (type == RouteEvents.TaskSequenced)
+            data["taskOrder"] = ParseOrder(taskOrder);
 
         return new TammaEvent
         {

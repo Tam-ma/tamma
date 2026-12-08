@@ -38,7 +38,9 @@ public static class TaskSequencer
         if (items.Count == 0)
             return new TaskSequence(true, input, [], null);
 
-        // Tasks without an id cannot be depended on; give them a stable placeholder id.
+        // Tasks without an id cannot be depended on. They get an internal key no JSON id can
+        // equal (it starts with a NUL), so a dependsOn can never reach them; Order shows "#i".
+        const char Internal = '\0';
         var nodes = new List<TaskGraphInput>(items.Count);
         for (var i = 0; i < items.Count; i++)
         {
@@ -46,13 +48,13 @@ public static class TaskSequencer
             var id = e.ValueKind == JsonValueKind.Object && e.TryGetProperty("id", out var idEl)
                      && idEl.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(idEl.GetString())
                 ? idEl.GetString()!.Trim()
-                : $"#{i}";
+                : $"{Internal}{i}";
             var deps = new List<string>();
             if (e.ValueKind == JsonValueKind.Object && e.TryGetProperty("dependsOn", out var d)
                 && d.ValueKind != JsonValueKind.Null)
             {
                 if (d.ValueKind != JsonValueKind.Array || d.EnumerateArray().Any(x => x.ValueKind != JsonValueKind.String))
-                    return new TaskSequence(false, input, [], $"Task '{id}' has a dependsOn that is not a list of task ids.");
+                    return new TaskSequence(false, input, [], $"Task '{id.Replace(Internal, '#')}' has a dependsOn that is not a list of task ids.");
                 deps.AddRange(d.EnumerateArray().Select(x => x.GetString()!));
             }
             nodes.Add(new TaskGraphInput(id, deps));
@@ -63,7 +65,7 @@ public static class TaskSequencer
         {
             var error = graph.Violations.FirstOrDefault(v => v.Code == TaskDependencyGraph.Cycle)?.Message
                         ?? TaskDependencyGraph.Describe(graph);
-            return new TaskSequence(false, input, [], error);
+            return new TaskSequence(false, input, [], error.Replace(Internal, '#'));
         }
 
         var position = new Dictionary<string, int>(StringComparer.Ordinal);
@@ -72,6 +74,7 @@ public static class TaskSequencer
 
         var unchanged = graph.Order.Select((id, i) => position[id] == i).All(x => x);
         var json = unchanged ? input : JsonSerializer.Serialize(ordered);
-        return new TaskSequence(true, json, graph.Order, null);
+        var order = graph.Order.Select(id => id[0] == Internal ? "#" + id[1..] : id).ToList();
+        return new TaskSequence(true, json, order, null);
     }
 }

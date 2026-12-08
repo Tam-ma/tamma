@@ -278,11 +278,12 @@ public class SingleIssueCycleRoutingTests
             .Should().BeOfType<ComputeTaskResumeIndexActivity>("40-5/40-6/40-7 reference this exact type");
 
         Edge("InitTaskLoop", null, "TaskSequenceOk").Should().BeTrue();
-        Edge("TaskSequenceOk", "True", "EmitTaskSequenced").Should().BeTrue();
-        Edge("EmitTaskSequenced", null, "ComputeTaskResumeIndex").Should().BeTrue();
+        Edge("TaskSequenceOk", "True", "ComputeTaskResumeIndex").Should().BeTrue();
         Edge("ComputeTaskResumeIndex", null, "TaskResumeOk").Should().BeTrue();
         Edge("TaskResumeOk", "True", "ApplyTaskResume").Should().BeTrue();
-        Edge("ApplyTaskResume", null, "HasMoreTasks").Should().BeTrue();
+        // #139: the order is recorded once re-entry settled, for the list the loop runs.
+        Edge("ApplyTaskResume", null, "EmitTaskSequenced").Should().BeTrue();
+        Edge("EmitTaskSequenced", null, "HasMoreTasks").Should().BeTrue();
         Edge("InitTaskLoop", null, "HasMoreTasks").Should().BeFalse("the loop may only start after the resume index is applied");
     }
 
@@ -291,8 +292,8 @@ public class SingleIssueCycleRoutingTests
     {
         // Story 2-16 (#139): a cycle or unknown dependency never reaches the loop.
         Edge("TaskSequenceOk", "False", "EmitStepFailed").Should().BeTrue();
-        Edge("TaskSequenceOk", "False", "NotifyTddFailed").Should().BeTrue();
-        Edge("TaskSequenceOk", "False", "EmitTaskSequenced").Should().BeFalse();
+        Edge("TaskSequenceOk", "False", "NotifyTddFailed").Should().BeFalse("no TDD ran; the generic error notice applies");
+        Edge("TaskSequenceOk", "False", "ComputeTaskResumeIndex").Should().BeFalse();
     }
 
     [Test]

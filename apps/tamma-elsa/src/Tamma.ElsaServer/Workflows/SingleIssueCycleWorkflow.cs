@@ -1028,7 +1028,8 @@ public class SingleIssueCycleWorkflow : WorkflowBase
         var currentTaskJson = builder.WithVariable<string>("CurrentTaskJson", "").Persisted();
 
         // Story 2-16 (#139) — run the tasks in dependency order: prerequisites first, ties in
-        // list order, one at a time. The loop only advances when a task succeeds, so every
+        // list order, one at a time. ROUTE.TASK.SEQUENCED is emitted after re-entry settles,
+        // with the order of the list the loop actually runs. The loop only advances when a task succeeds, so every
         // task lands before any task that depends on it starts. Crash re-entry sequences the
         // stored list the same way (TaskBreakdownDocument.TryRead), so indices line up.
         var taskSequenceError = builder.WithVariable<string>("TaskSequenceError", "").Persisted();
@@ -1044,7 +1045,7 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 return (object)0;
             }
             taskSequenceError.Set(ctx, "");
-            taskSequenceOrder.Set(ctx, string.Join(",", sequence.Order));
+            taskSequenceOrder.Set(ctx, System.Text.Json.JsonSerializer.Serialize(sequence.Order));
             tasksJson.Set(ctx, sequence.TasksJson);
             return (object)CountTasks(sequence.TasksJson);
         }, "InitTaskLoop", "Init Task Loop");
@@ -1101,6 +1102,8 @@ public class SingleIssueCycleWorkflow : WorkflowBase
             if (resume > 0 && !string.IsNullOrWhiteSpace(stored))
             {
                 tasksJson.Set(ctx, stored);
+                // #139: the stored list is already in dependency order; record THAT order.
+                taskSequenceOrder.Set(ctx, System.Text.Json.JsonSerializer.Serialize(TaskSequencer.Sequence(stored).Order));
                 totalTasks.Set(ctx, CountTasks(stored));
                 return (object)resume;
             }
@@ -2735,15 +2738,14 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 // Story 40-4 — re-entry: init → compute resume index → consistent? → apply → loop.
                 // Inconsistent (git vs events) → loud failure, never a guess.
                 Connect(initTaskLoop, taskSequenceOk),
-                ConnectOutcome(taskSequenceOk, "True", emitTaskSequenced),
-                ConnectOutcome(taskSequenceOk, "False", notifyTddFailed),
+                ConnectOutcome(taskSequenceOk, "True", computeTaskResumeIndex),
                 ConnectOutcome(taskSequenceOk, "False", emitStepFailed),
-                Connect(emitTaskSequenced, computeTaskResumeIndex),
                 Connect(computeTaskResumeIndex, taskResumeOk),
                 ConnectOutcome(taskResumeOk, "True", applyTaskResume),
                 ConnectOutcome(taskResumeOk, "False", notifyTddFailed),
                 ConnectOutcome(taskResumeOk, "False", emitStepFailed),
-                Connect(applyTaskResume, hasMoreTasks),
+                Connect(applyTaskResume, emitTaskSequenced),
+                Connect(emitTaskSequenced, hasMoreTasks),
 
                 // TDD Loop: more tasks? → extract task → TDD → (recover|advance) → loop
                 // Story 19-5 AC-6 (node now WaitForAgentRunActivity, Story 40-2).
