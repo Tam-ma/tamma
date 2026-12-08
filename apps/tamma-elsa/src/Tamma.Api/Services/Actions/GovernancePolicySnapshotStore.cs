@@ -237,11 +237,16 @@ public sealed class GovernancePolicySnapshotStore : IGovernancePolicySnapshotPro
                 > RefreshTtl.Ticks
             && Interlocked.CompareExchange(ref _refreshing, 1, 0) == 0)
         {
-            _ = Task.Run(async () =>
+            // A platform-wide refresh must not carry the triggering request's log context
+            // (its tenantId would tag control-plane log lines, #284).
+            using (ExecutionContext.SuppressFlow())
             {
-                try { await RefreshAsync(CancellationToken.None).ConfigureAwait(false); }
-                finally { Interlocked.Exchange(ref _refreshing, 0); }
-            });
+                _ = Task.Run(async () =>
+                {
+                    try { await RefreshAsync(CancellationToken.None).ConfigureAwait(false); }
+                    finally { Interlocked.Exchange(ref _refreshing, 0); }
+                });
+            }
         }
         return _snapshot;
     }

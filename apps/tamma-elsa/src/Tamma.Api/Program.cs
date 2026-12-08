@@ -332,6 +332,12 @@ builder.Services.AddScoped<IMentorshipSessionRepository, MentorshipSessionReposi
 // GDPR audit B3/B4 — account erasure and data export.
 builder.Services.AddScoped<Tamma.Api.Services.Accounts.IAccountErasureService, Tamma.Api.Services.Accounts.AccountErasureService>();
 builder.Services.AddScoped<Tamma.Api.Services.Accounts.IAccountExportService, Tamma.Api.Services.Accounts.AccountExportService>();
+// #284 — in-app log explorer over the OpenSearch log indexes (TLS checked unless the sink's opt-out is set).
+builder.Services.AddHttpClient(Tamma.Api.Services.LogSearch.LogSearchService.HttpClientName, c => c.Timeout = TimeSpan.FromSeconds(15))
+    .ConfigurePrimaryHttpMessageHandler(() => opensearchAllowInvalidCerts
+        ? new HttpClientHandler { ServerCertificateCustomValidationCallback = HttpClientHandler.DangerousAcceptAnyServerCertificateValidator }
+        : new HttpClientHandler());
+builder.Services.AddSingleton<Tamma.Api.Services.LogSearch.ILogSearchService, Tamma.Api.Services.LogSearch.LogSearchService>();
 builder.Services.AddScoped<Tamma.Api.Services.Compliance.ITranscriptStore, Tamma.Api.Services.Compliance.TranscriptStore>();
 builder.Services.AddScoped<IMentorshipService, MentorshipService>();
 // Slack stays registered — OutboxSlackSender resolves ISlackIntegrationService.
@@ -1789,6 +1795,11 @@ var jwtSecret = startup.JwtSecret;
         {
             p.AddAuthenticationSchemes(JwtBearerDefaults.AuthenticationScheme, "ApiKey");
             p.RequireAuthenticatedUser();
+        });
+        options.AddPolicy("LogsAccess", p =>
+        {
+            p.AddAuthenticationSchemes(JwtBearerDefaults.AuthenticationScheme, "ApiKey");
+            p.AddRequirements(new PermissionRequirement("logs:access"));
         });
         options.AddPolicy("SettingsView", p =>
         {
@@ -3651,6 +3662,7 @@ app.MapGet("/api/v1/runs/{runId:guid}", ReposRunsEndpoints.GetRunDetail).Require
 
 // ── Story 2-15 (#138): task dependency graph of an issue's accepted task list (tenant-scoped read) ──
 app.MapGet("/api/v1/task-graph", TaskGraphEndpoints.GetForIssue).RequireAuthorization("MemberAccess");
+app.MapGet("/api/v1/logs", LogEndpoints.Search).RequireAuthorization("LogsAccess");
 app.MapGet("/api/v1/compliance/transcripts/policy", TranscriptEndpoints.GetPolicy).RequireAuthorization("SettingsView");
 app.MapPut("/api/v1/compliance/transcripts/policy", TranscriptEndpoints.PutPolicy).RequireAuthorization("AdminAccess")
     .RequireRateLimiting("ConfigWrite")
