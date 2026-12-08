@@ -3247,8 +3247,13 @@ public class SingleIssueCycleWorkflow : WorkflowBase
         try
         {
             using var doc = JsonDocument.Parse(workItemJson);
-            if (doc.RootElement.ValueKind == JsonValueKind.Object
-                && doc.RootElement.TryGetProperty("labels", out var l) && l.ValueKind == JsonValueKind.Array)
+            // Case-insensitive: SelectWorkItemActivity and LoadWorkItemActivity serialize
+            // WorkItem with default options ("Labels"); platform rows use "labels".
+            var l = doc.RootElement.ValueKind == JsonValueKind.Object
+                ? doc.RootElement.EnumerateObject()
+                    .FirstOrDefault(p => string.Equals(p.Name, "labels", StringComparison.OrdinalIgnoreCase)).Value
+                : default;
+            if (l.ValueKind == JsonValueKind.Array)
                 foreach (var item in l.EnumerateArray())
                 {
                     var name = item.ValueKind switch

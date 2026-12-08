@@ -112,8 +112,20 @@ public static class OnboardingEndpoints
         // ── 4. First run ──────────────────────────────────────────────────
         // The guided first run records ONBOARDING.COMPLETED.SUCCESS once a run
         // starts; that event is the "first run done" record (no column).
-        var hasFirstRun = activeTenantId is { } tid
-            && await events.GetLastByTypeAsync(tid, OnboardingCompletedEventType) is not null;
+        var hasFirstRun = false;
+        if (activeTenantId is { } tid)
+        {
+            try
+            {
+                hasFirstRun = await events.GetLastByTypeAsync(tid, OnboardingCompletedEventType) is not null;
+            }
+            catch (Exception ex) when (ex is Tamma.Data.Abstractions.TenantNotProvisionedException
+                or Tamma.Data.Abstractions.TenantNotFoundException
+                or Tamma.Data.Abstractions.TenantConnectionStringMissingException)
+            {
+                // The tenant's schema is not ready yet: no run can have started.
+            }
+        }
 
         return Results.Ok(new OnboardingStatusResponse(
             EmailVerified: emailVerified,

@@ -284,6 +284,7 @@ public class OnboardingEndpointsTests
 
         payload.HasOrg.Should().BeTrue();
         payload.TenantId.Should().Be(tenant.Id);
+        payload.HasFirstRun.Should().BeFalse("an unprovisioned tenant has no events and must not 500");
     }
 
     // ─── InstallGitHub ─────────────────────────────────────────────────────
@@ -415,6 +416,7 @@ public class OnboardingEndpointsTests
             Type = "org",
             OwnerId = user.Id,
         });
+        await ApiTestFixture.ProvisionTenantAsync(tenant.Id);
         await _memberships.AddAsync(tenant.Id, user.Id, "owner");
         await _users.UpdateActiveTenantAsync(user.Id, tenant.Id);
         // Re-fetch so callers see the persisted active tenant id.

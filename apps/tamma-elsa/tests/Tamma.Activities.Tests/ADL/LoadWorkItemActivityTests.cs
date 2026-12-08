@@ -175,6 +175,38 @@ public class LoadWorkItemActivityTests
     }
 
     [Test]
+    public async Task HttpClient_OtherNotFound_IsAFailure_NotAMissingIssue()
+    {
+        var handler = new StubHandler(HttpStatusCode.NotFound, """{"error":"tenant_not_found"}""");
+        var result = await new HttpIssueReadClient(new HttpClient(handler), "http://api").GetIssueAsync("acme/app", 9);
+        result.NotFound.Should().BeFalse();
+        result.Error.Should().Be("issue read failed with HTTP 404");
+    }
+
+    [Test]
+    public async Task HttpClient_CallerCancellation_Propagates()
+    {
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        var client = new HttpIssueReadClient(new HttpClient(new StubHandler(HttpStatusCode.OK, "{}")), "http://api");
+
+        var act = async () => await client.GetIssueAsync("acme/app", 9, cts.Token);
+
+        await act.Should().ThrowAsync<OperationCanceledException>();
+    }
+
+    [Test]
+    public async Task LoadedWorkItem_LabelsAreReadByTheCycle()
+    {
+        var reader = new FakeReader(IssueReadResult.Ok(new WorkItem { Number = 2, Title = "t", Labels = ["tamma:triaged"] }));
+
+        var result = await LoadWorkItemActivity.LoadCoreAsync("", Repo, 2, reader, CancellationToken.None);
+
+        Tamma.ElsaServer.Workflows.SingleIssueCycleWorkflow.ReadWorkItemLabels(result.WorkItemJson)
+            .Should().Equal("tamma:triaged");
+    }
+
+    [Test]
     public async Task HttpClient_502_IsAFailureWithStatus()
     {
         var handler = new StubHandler(HttpStatusCode.BadGateway, """{"error":"503: platform unavailable"}""");

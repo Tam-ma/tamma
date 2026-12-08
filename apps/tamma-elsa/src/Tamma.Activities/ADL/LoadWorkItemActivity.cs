@@ -49,10 +49,13 @@ public sealed class HttpIssueReadClient : IIssueReadClient
             using var response = await _http.GetAsync(
                 $"{_baseUrl}/api/engine/issues/{issueNumber}?repo={Uri.EscapeDataString(repository)}", ct)
                 .ConfigureAwait(false);
-            if (response.StatusCode == HttpStatusCode.NotFound) return IssueReadResult.Missing();
+            var json = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            // Only the endpoint's own answer means "no such issue"; any other 404 (wrong
+            // base URL, unknown tenant, route not deployed) is a read failure.
+            if (response.StatusCode == HttpStatusCode.NotFound && IsIssueNotFound(json))
+                return IssueReadResult.Missing();
             if (!response.IsSuccessStatusCode)
                 return IssueReadResult.Fail($"issue read failed with HTTP {(int)response.StatusCode}");
-            var json = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
             var issue = JsonSerializer.Deserialize<WorkItem>(json, s_json);
             if (issue is null) return IssueReadResult.Fail("issue read returned an empty body");
             using var doc = JsonDocument.Parse(json);
@@ -61,9 +64,26 @@ public sealed class HttpIssueReadClient : IIssueReadClient
                 && string.Equals(state.GetString(), "closed", StringComparison.OrdinalIgnoreCase);
             return IssueReadResult.Ok(issue, closed);
         }
-        catch (Exception ex) when (ex is HttpRequestException or JsonException or TaskCanceledException)
+        catch (Exception ex) when (ex is HttpRequestException or JsonException
+            || (ex is TaskCanceledException && !ct.IsCancellationRequested))
         {
             return IssueReadResult.Fail($"issue read failed: {ex.GetType().Name}");
+        }
+    }
+
+    private static bool IsIssueNotFound(string body)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(body);
+            return doc.RootElement.ValueKind == JsonValueKind.Object
+                && doc.RootElement.TryGetProperty("error", out var e)
+                && e.ValueKind == JsonValueKind.String
+                && e.GetString() == "issue_not_found";
+        }
+        catch (JsonException)
+        {
+            return false;
         }
     }
 }
@@ -131,7 +151,7 @@ public class LoadWorkItemActivity : TammaOutcomeActivity
     protected override async Task RunAsync(ActivityExecutionContext context)
     {
         var json = WorkItemJson.GetOrDefault(context) ?? string.Empty;
-        var repo = Repository.Get(context) ?? string.Empty;
+        var repo = Repository.GetOrDefault(context) ?? string.Empty;
         var number = IssueNumber.GetOrDefault(context);
 
         IIssueReadClient? client = context.GetService<IIssueReadClient>();
@@ -139,7 +159,10 @@ public class LoadWorkItemActivity : TammaOutcomeActivity
         {
             var configuration = _configuration ?? context.GetService<IConfiguration>();
             var factory = _httpClientFactory ?? context.GetService<IHttpClientFactory>();
-            var callbackUrl = configuration?["Engine:CallbackUrl"];
+            // Same lookup as ReadRepoConventionsActivity, the step before this one.
+            var callbackUrl = configuration?["Engine:CallbackUrl"]
+                ?? configuration?["Tamma:ApiUrl"]
+                ?? Environment.GetEnvironmentVariable("TAMMA_API_URL");
             if (!string.IsNullOrWhiteSpace(callbackUrl) && factory is not null)
             {
                 var http = factory.CreateClient("tamma-engine");
@@ -178,7 +201,7 @@ public class LoadWorkItemActivity : TammaOutcomeActivity
 
         if (client is null)
             return new LoadWorkItemResult(null, false,
-                $"Issue #{issueNumber} was given without its text, and the engine callback (Engine:CallbackUrl) is not configured to read it.");
+                $"Issue #{issueNumber} was given without its text, and the engine callback (Engine:CallbackUrl or Tamma:ApiUrl) is not configured to read it.");
 
         var read = await client.GetIssueAsync(repository, issueNumber, ct).ConfigureAwait(false);
         if (read.NotFound)
