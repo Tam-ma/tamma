@@ -415,7 +415,7 @@ public class ActionCatalogLevelTests
         // 84 → 85 (+ effect:governance.approval-memory.remove — machinery).
         // 85 → 86 (+ effect:agent_run.rerun — machinery).
         // 86 → 87 (+ effect:runner.channel.open — machinery).
-        ActionCatalog.All.Count(d => d.IsMachinery).Should().Be(92); // + effect:onboarding.installation-settings.set, + effect:account.self.erase, + the three #438 account self-service effects
+        ActionCatalog.All.Count(d => d.IsMachinery).Should().Be(93); // + effect:onboarding.installation-settings.set, + effect:compliance.transcripts.policy.set (#440), + effect:account.self.erase, + the three #438 account self-service effects
         ActionCatalog.All.Where(d => d.IsMachinery).Select(d => d.Key.ToWire())
             .Should().OnlyContain(k => !LevelTable.ContainsKey(k));
     }

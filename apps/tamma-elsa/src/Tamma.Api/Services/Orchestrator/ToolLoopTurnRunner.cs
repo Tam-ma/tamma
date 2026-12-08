@@ -36,6 +36,7 @@ public sealed class ToolLoopTurnRunner : IOrchestratorTurnRunner
     private readonly IProviderPricingService _pricing;
     private readonly ILogger<ToolLoopTurnRunner> _logger;
     private readonly IProviderSettingsStore? _providerSettings;
+    private readonly Tamma.Api.Services.Compliance.ITranscriptStore? _transcripts;
 
     public ToolLoopTurnRunner(
         ISaaSProviderGate gate,
@@ -44,9 +45,11 @@ public sealed class ToolLoopTurnRunner : IOrchestratorTurnRunner
         IInlineToolLoopRunner runner,
         IProviderPricingService pricing,
         ILogger<ToolLoopTurnRunner> logger,
-        IProviderSettingsStore? providerSettings = null)
+        IProviderSettingsStore? providerSettings = null,
+        Tamma.Api.Services.Compliance.ITranscriptStore? transcripts = null)
     {
         _providerSettings = providerSettings;
+        _transcripts = transcripts;
         _gate = gate ?? throw new ArgumentNullException(nameof(gate));
         _budget = budget ?? throw new ArgumentNullException(nameof(budget));
         _credentials = credentials ?? throw new ArgumentNullException(nameof(credentials));
@@ -199,6 +202,17 @@ public sealed class ToolLoopTurnRunner : IOrchestratorTurnRunner
                 costUsd,
                 ErrorCode: "PROVIDER_ERROR",
                 ErrorMessage: loopResult.Response.ErrorMessage);
+        }
+
+        // Issue #440 — compliance transcript (tenant opt-in; masked; tenant-key encrypted).
+        if (_transcripts is not null && request.TenantId is Guid tenant && tenant != Guid.Empty)
+        {
+            await _transcripts.CaptureAsync(new Tamma.Api.Services.Compliance.TranscriptCapture(
+                tenant, request.CorrelationId, "orchestrator", "orchestrate", provider, model,
+                string.Join("\n\n", request.Messages.Where(m => m.Role == "system").Select(m => m.Content)),
+                string.Join("\n\n", request.Messages.Where(m => m.Role != "system")
+                    .Select(m => $"[{m.Role}{(m.ToolName is null ? "" : " " + m.ToolName)}] {m.Content}")),
+                loopResult.Response.ResponseText), CancellationToken.None).ConfigureAwait(false);
         }
 
         return new OrchestratorTurnResult(

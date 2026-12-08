@@ -114,7 +114,8 @@ public class TaskLoopReEntryServiceTests
     {
         await RecordAsync(0, "T1", success: true, "src/a.cs");
         await RecordAsync(1, "T2", success: true, "src/b.cs");
-        StoredPlan(PlanBody.Replace("\"id\":\"T1\"", "\"id\":\"TMP\"").Replace("\"id\":\"T2\"", "\"id\":\"T1\"").Replace("\"id\":\"TMP\"", "\"id\":\"T2\""));
+        // Swap T1 and T2 everywhere (ids and dependsOn) so the list still orders, but index 0 is now T2.
+        StoredPlan(PlanBody.Replace("\"T1\"", "\"TMP\"").Replace("\"T2\"", "\"T1\"").Replace("\"TMP\"", "\"T2\""));
 
         var p = await Service().ReconstructAsync(Tenant, Repo, Branch, Issue, CancellationToken.None);
 

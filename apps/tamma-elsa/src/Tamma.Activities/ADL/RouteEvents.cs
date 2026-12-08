@@ -12,6 +12,8 @@ public static class RouteEvents
     public const string TaskDispatched = "ROUTE.TASK.DISPATCHED";
     public const string TaskDeferredToHuman = "ROUTE.TASK.DEFERRED_TO_HUMAN";
     public const string TaskUnknownKind = "ROUTE.TASK.UNKNOWN_KIND";
+    /// <summary>Story 2-16 (#139) — the task list was put in dependency order; data.taskOrder lists the ids.</summary>
+    public const string TaskSequenced = "ROUTE.TASK.SEQUENCED";
 
     public static string StatusForEvent(string type) => type switch
     {

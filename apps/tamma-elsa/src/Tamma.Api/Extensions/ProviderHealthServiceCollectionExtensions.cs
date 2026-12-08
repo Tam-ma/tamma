@@ -27,6 +27,8 @@ public static class ProviderHealthServiceCollectionExtensions
             sp.GetRequiredService<Tamma.Data.Repositories.IAgentConfigRepository>(),
             sp.GetRequiredService<ICircuitBreakerService>(),
             sp.GetService<Tamma.Api.Services.Diagnostics.IDiagnosticsService>()));
+        // Story 2-12 (#135) — the engine's runtime provider chain (tenant chain > tenant persona > fit/cost ranking).
+        services.AddScoped<IProviderSelectionService, ProviderSelectionService>();
         return services;
     }
 

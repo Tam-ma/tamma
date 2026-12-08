@@ -16,6 +16,7 @@ using Tamma.Activities.Context;
 using Tamma.Activities.Documents;
 using Tamma.Core.Documents.Resume;
 using Tamma.Core.Documents.Types;
+using Tamma.Core.Tasks;
 using Tamma.Core.Requirements;
 using FlowEndpoint = Elsa.Workflows.Activities.Flowchart.Models.Endpoint;
 using FlowConnection = Elsa.Workflows.Activities.Flowchart.Models.Connection;
@@ -1026,18 +1027,45 @@ public class SingleIssueCycleWorkflow : WorkflowBase
         var totalTasks = builder.WithVariable<int>("TotalTasks", 0).Persisted();
         var currentTaskJson = builder.WithVariable<string>("CurrentTaskJson", "").Persisted();
 
+        // Story 2-16 (#139) — run the tasks in dependency order: prerequisites first, ties in
+        // list order, one at a time. ROUTE.TASK.SEQUENCED is emitted after re-entry settles,
+        // with the order of the list the loop actually runs. The loop only advances when a task succeeds, so every
+        // task lands before any task that depends on it starts. Crash re-entry sequences the
+        // stored list the same way (TaskBreakdownDocument.TryRead), so indices line up.
+        var taskSequenceError = builder.WithVariable<string>("TaskSequenceError", "").Persisted();
+        var taskSequenceOrder = builder.WithVariable<string>("TaskSequenceOrder", "").Persisted();
+
         var initTaskLoop = Assign(totalTasks, ctx =>
         {
-            // Parse tasks array to get count
-            try
+            currentTaskIndex.Set(ctx, 0);
+            var sequence = TaskSequencer.Sequence(tasksJson.Get(ctx));
+            if (!sequence.IsValid)
             {
-                var tasks = System.Text.Json.JsonSerializer.Deserialize<System.Text.Json.JsonElement>(tasksJson.Get(ctx));
-                var count = tasks.GetArrayLength();
-                currentTaskIndex.Set(ctx, 0);
-                return (object)count;
+                taskSequenceError.Set(ctx, $"The task list cannot be put in dependency order: {sequence.Error}");
+                return (object)0;
             }
-            catch { return (object)0; }
+            taskSequenceError.Set(ctx, "");
+            taskSequenceOrder.Set(ctx, System.Text.Json.JsonSerializer.Serialize(sequence.Order));
+            tasksJson.Set(ctx, sequence.TasksJson);
+            return (object)CountTasks(sequence.TasksJson);
         }, "InitTaskLoop", "Init Task Loop");
+
+        var taskSequenceOk = StepGate("TaskSequenceOk", "Task Order Valid?",
+            ctx => string.IsNullOrEmpty(taskSequenceError.Get(ctx)),
+            failedStepId, failedDetail, "task-sequencing",
+            ctx => taskSequenceError.Get(ctx));
+
+        var emitTaskSequenced = new EmitRouteEventActivity
+        {
+            Id = "EmitTaskSequenced",
+            Name = "Emit ROUTE.TASK.SEQUENCED",
+            EventType = new Input<string>(_ => RouteEvents.TaskSequenced),
+            IssueNumber = new Input<int>(ctx => issueNumber.Get(ctx)),
+            Repository = new Input<string?>(ctx => repository.Get(ctx)),
+            TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
+            TaskOrder = new Input<string?>(ctx => taskSequenceOrder.Get(ctx)),
+        };
+        emitTaskSequenced.SetDisplayText("Emit Task Order");
 
         // Story 40-4 — crash re-entry for the task loop. A restarted cycle starts at the first
         // task that has not landed (git + AGENT_RUN.* events) instead of task 0, and runs the
@@ -1074,6 +1102,8 @@ public class SingleIssueCycleWorkflow : WorkflowBase
             if (resume > 0 && !string.IsNullOrWhiteSpace(stored))
             {
                 tasksJson.Set(ctx, stored);
+                // #139: the stored list is already in dependency order; record THAT order.
+                taskSequenceOrder.Set(ctx, System.Text.Json.JsonSerializer.Serialize(TaskSequencer.Sequence(stored).Order));
                 totalTasks.Set(ctx, CountTasks(stored));
                 return (object)resume;
             }
@@ -2484,7 +2514,7 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 createBranch, extractBranch, branchOutcomeSwitch, notifyBranchFailed,
                 createPR, extractPR, prOk,
                 createTestCases,
-                initTaskLoop, computeTaskResumeIndex, taskResumeOk, applyTaskResume,
+                initTaskLoop, taskSequenceOk, emitTaskSequenced, computeTaskResumeIndex, taskResumeOk, applyTaskResume,
                 hasMoreTasks, extractCurrentTask,
                 // Story 41-29: Task-level flow router
                 extractCurrentTaskKind, flowSwitchByKind,
@@ -2707,12 +2737,15 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 Connect(createTestCases, initTaskLoop),
                 // Story 40-4 — re-entry: init → compute resume index → consistent? → apply → loop.
                 // Inconsistent (git vs events) → loud failure, never a guess.
-                Connect(initTaskLoop, computeTaskResumeIndex),
+                Connect(initTaskLoop, taskSequenceOk),
+                ConnectOutcome(taskSequenceOk, "True", computeTaskResumeIndex),
+                ConnectOutcome(taskSequenceOk, "False", emitStepFailed),
                 Connect(computeTaskResumeIndex, taskResumeOk),
                 ConnectOutcome(taskResumeOk, "True", applyTaskResume),
                 ConnectOutcome(taskResumeOk, "False", notifyTddFailed),
                 ConnectOutcome(taskResumeOk, "False", emitStepFailed),
-                Connect(applyTaskResume, hasMoreTasks),
+                Connect(applyTaskResume, emitTaskSequenced),
+                Connect(emitTaskSequenced, hasMoreTasks),
 
                 // TDD Loop: more tasks? → extract task → TDD → (recover|advance) → loop
                 // Story 19-5 AC-6 (node now WaitForAgentRunActivity, Story 40-2).

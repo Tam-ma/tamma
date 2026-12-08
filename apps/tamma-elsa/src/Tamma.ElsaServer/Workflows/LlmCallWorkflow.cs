@@ -72,6 +72,8 @@ public class LlmCallWorkflow : WorkflowBase
         var avoidProviderVar = builder.WithVariable<string>("AvoidProvider", "").Persisted();
         // The tenant's usable providers for a reviewer's call (a list of names), or null.
         var usableProvidersVar = builder.WithVariable<object>("UsableProviders", null!).Persisted();
+        // Story 2-12 (#135): the ranked provider order the API chose for this role/action.
+        var rankedProvidersVar = builder.WithVariable<object>("RankedProviders", null!).Persisted();
 
         // Story 39-9 (D10) — additive/optional repair-ring inputs. Default empty ⇒
         // zero behaviour change for the 30+ existing dispatchers. documentType is the
@@ -354,6 +356,21 @@ public class LlmCallWorkflow : WorkflowBase
             Result = new(usableProvidersVar),
         }, "Read Usable Providers");
 
+        // 4a'. Story 2-12 (#135) — the API is the runtime source of the provider order: the
+        //      tenant's chain for the role/action, else the tenant's agent for the role, else a
+        //      fit/cost ranking of the tenant's providers. A caller-supplied chain still wins.
+        var readProviderChain = WithLabel(new Tamma.Activities.LlmCall.ReadProviderChainActivity
+        {
+            Id = "ReadProviderChain",
+            Name = "Read Provider Chain",
+            Role = new(context => agentRoleVar.Get(context) ?? ""),
+            Action = new(context => actionVar.Get(context) ?? ""),
+            TenantId = new(context => tenantIdVar.Get(context) ?? ""),
+            CallerChainGiven = new(context => ParseInput(inputVar.Get(context)).ProviderChain is { Count: > 0 } c
+                && c.Any(p => !string.IsNullOrWhiteSpace(p))),
+            Result = new(rankedProvidersVar),
+        }, "Read Provider Chain");
+
         var resolveChain = new SetVariable
         {
             Id = "ResolveChain",
@@ -371,8 +388,17 @@ public class LlmCallWorkflow : WorkflowBase
 
                 var allowlist = context.GetRequiredService<ProviderAllowlist>();
 
+                // Precedence: caller chain > API-ranked chain (#135) > Elsa agent chain > config.
+                // An API chain the allowlist rejects entirely falls back to the agent/config chain
+                // rather than faulting the call; only an explicit caller chain fails loud.
+                var rankedRaw = Helpers.LlmProviderChainHelper.AsNames(rankedProvidersVar.Get(context));
+                IReadOnlyList<string>? ranked = rankedRaw is { Count: > 0 } ? allowlist.FilterAllowed(rankedRaw) : null;
+                var callerOrRanked = input.ProviderChain is { Count: > 0 } given && given.Any(p => !string.IsNullOrWhiteSpace(p))
+                    ? input.ProviderChain
+                    : ranked;
+
                 var filtered = Helpers.LlmProviderChainHelper.Resolve(
-                    input.ProviderChain, dbChain?.ToList(), configChain, allowlist);
+                    callerOrRanked, dbChain?.ToList(), configChain, allowlist);
 
                 // A reviewer tries the role's other providers, then the tenant's other usable ones,
                 // before the author's.
@@ -778,7 +804,7 @@ public class LlmCallWorkflow : WorkflowBase
             Activities =
             {
                 initInputs, resolveConventions, mergeConventionsIntoVariables,
-                resolvePrompt, setupBudget, resolveAgentConfig, readUsableProviders, resolveChain,
+                resolvePrompt, setupBudget, resolveAgentConfig, readUsableProviders, readProviderChain, resolveChain,
                 checkConcurrency, concurrencyDelay,
                 forEachProviders, failureCheck, buildFailureOutput, setOutputs
             },
@@ -795,7 +821,8 @@ public class LlmCallWorkflow : WorkflowBase
 
                 // Resolve Agent Config → Resolve Provider Chain
                 Connect(resolveAgentConfig, readUsableProviders),
-                Connect(readUsableProviders, resolveChain),
+                Connect(readUsableProviders, readProviderChain),
+                Connect(readProviderChain, resolveChain),
 
                 // Resolve Provider Chain → Check Concurrency
                 Connect(resolveChain, checkConcurrency),
