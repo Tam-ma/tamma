@@ -106,19 +106,30 @@ public sealed class PlatformIssueIntakeSource : IWorkIntakeSource
             var splitParents = new List<WorkItem>();
             var openChildParents = new HashSet<int>();
 
-            var response = await httpClient.GetAsync(
-                $"{baseUrl}/api/engine/issues?repo={Uri.EscapeDataString(query.Repository)}&labels={string.Join(",", autoLabels.Select(Uri.EscapeDataString))}",
-                ct);
-
-            if (!response.IsSuccessStatusCode)
+            // The platform's labels filter is an AND, but any one trigger label marks an
+            // issue for Tamma: read each label on its own and merge (Story 18-4 AC5).
+            var labelQueries = autoLabels.Length > 0 ? autoLabels.Select(l => new[] { l }).ToArray() : [autoLabels];
+            var seen = new HashSet<int>();
+            var labelled = new List<WorkItem>();
+            foreach (var labelSet in labelQueries)
             {
-                var err = $"Engine issues fetch failed with HTTP {(int)response.StatusCode}";
-                _logger?.LogError("{Error}", err);
-                return new WorkIntakeResult([], 0, Failed: true, Error: err);
-            }
+                var response = await httpClient.GetAsync(
+                    $"{baseUrl}/api/engine/issues?repo={Uri.EscapeDataString(query.Repository)}&labels={string.Join(",", labelSet.Select(Uri.EscapeDataString))}",
+                    ct);
 
-            var json = await response.Content.ReadAsStringAsync(ct);
-            var envelope = JsonSerializer.Deserialize<EngineIssuesResponse>(json, s_jsonOptions);
+                if (!response.IsSuccessStatusCode)
+                {
+                    var err = $"Engine issues fetch failed with HTTP {(int)response.StatusCode}";
+                    _logger?.LogError("{Error}", err);
+                    return new WorkIntakeResult([], 0, Failed: true, Error: err);
+                }
+
+                var json = await response.Content.ReadAsStringAsync(ct);
+                var page = JsonSerializer.Deserialize<EngineIssuesResponse>(json, s_jsonOptions);
+                foreach (var issue in page?.Issues ?? [])
+                    if (seen.Add(issue.Number)) labelled.Add(issue);
+            }
+            var envelope = new EngineIssuesResponse { Issues = labelled };
             if (envelope?.Issues is { Count: > 0 } issues)
             {
                 foreach (var issue in issues)

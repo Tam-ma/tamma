@@ -10,18 +10,6 @@ function jsonResponse(body: unknown, status = 200): Response {
   });
 }
 
-const STATUS = {
-  emailVerified: true,
-  hasOrg: true,
-  tenantId: 't1',
-  hasInstallation: true,
-  installationCount: 1,
-  hasFirstRun: true,
-  installations: [
-    { installationId: 42, accountLogin: 'acme', accountType: 'Organization', suspended: false, repoCount: 1, repos: [] },
-  ],
-};
-
 const SETTINGS = {
   installationId: 42,
   accountLogin: 'acme',
@@ -49,8 +37,7 @@ describe('InstallationSettingsSection', () => {
 
   it('shows each installation with its saved settings', async () => {
     stubFetch({
-      'GET /api/v1/onboarding/status': () => jsonResponse(STATUS),
-      'GET /api/v1/onboarding/installations/42/settings': () => jsonResponse(SETTINGS),
+      'GET /api/v1/onboarding/installations/settings': () => jsonResponse({ items: [SETTINGS] }),
     });
 
     render(<InstallationSettingsSection />);
@@ -63,8 +50,7 @@ describe('InstallationSettingsSection', () => {
 
   it('saves the edited settings', async () => {
     const calls = stubFetch({
-      'GET /api/v1/onboarding/status': () => jsonResponse(STATUS),
-      'GET /api/v1/onboarding/installations/42/settings': () => jsonResponse(SETTINGS),
+      'GET /api/v1/onboarding/installations/settings': () => jsonResponse({ items: [SETTINGS] }),
       'PUT /api/v1/onboarding/installations/42/settings': (init) => {
         const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
         return jsonResponse({ ...SETTINGS, ...body });
@@ -89,8 +75,7 @@ describe('InstallationSettingsSection', () => {
 
   it('sends a blank branch as null', async () => {
     const calls = stubFetch({
-      'GET /api/v1/onboarding/status': () => jsonResponse(STATUS),
-      'GET /api/v1/onboarding/installations/42/settings': () => jsonResponse(SETTINGS),
+      'GET /api/v1/onboarding/installations/settings': () => jsonResponse({ items: [SETTINGS] }),
       'PUT /api/v1/onboarding/installations/42/settings': () =>
         jsonResponse({ ...SETTINGS, defaultBranch: null }),
     });
@@ -107,8 +92,7 @@ describe('InstallationSettingsSection', () => {
 
   it('explains a rejected branch name', async () => {
     stubFetch({
-      'GET /api/v1/onboarding/status': () => jsonResponse(STATUS),
-      'GET /api/v1/onboarding/installations/42/settings': () => jsonResponse(SETTINGS),
+      'GET /api/v1/onboarding/installations/settings': () => jsonResponse({ items: [SETTINGS] }),
       'PUT /api/v1/onboarding/installations/42/settings': () =>
         jsonResponse({ error: 'invalid_default_branch' }, 400),
     });
@@ -122,8 +106,7 @@ describe('InstallationSettingsSection', () => {
 
   it('explains a 403 for members', async () => {
     stubFetch({
-      'GET /api/v1/onboarding/status': () => jsonResponse(STATUS),
-      'GET /api/v1/onboarding/installations/42/settings': () => jsonResponse(SETTINGS),
+      'GET /api/v1/onboarding/installations/settings': () => jsonResponse({ items: [SETTINGS] }),
       'PUT /api/v1/onboarding/installations/42/settings': () => jsonResponse({}, 403),
     });
 
@@ -135,7 +118,7 @@ describe('InstallationSettingsSection', () => {
 
   it('renders nothing without a GitHub App installation', async () => {
     const calls = stubFetch({
-      'GET /api/v1/onboarding/status': () => jsonResponse({ ...STATUS, installations: [] }),
+      'GET /api/v1/onboarding/installations/settings': () => jsonResponse({ items: [] }),
     });
 
     const { container } = render(<InstallationSettingsSection />);

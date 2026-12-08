@@ -142,12 +142,41 @@ public class InstallationSettingsEndpointsTests
     [TestCase("a..b")]
     [TestCase("feature/")]
     [TestCase("x.lock")]
+    [TestCase(".hidden")]
+    [TestCase("foo/.bar")]
+    [TestCase("foo.lock/bar")]
+    [TestCase("HEAD")]
+    [TestCase("@")]
     public async Task Put_InvalidBranch_Is400(string branch)
     {
         var result = await Put(new(branch, true, null));
 
         StatusOf(result).Should().Be(StatusCodes.Status400BadRequest);
         _events.Should().BeEmpty();
+    }
+
+    [TestCase("main")]
+    [TestCase("release/2026.12")]
+    [TestCase("feature/x-1_y")]
+    public async Task Put_ValidBranch_IsSaved(string branch)
+    {
+        var result = await Put(new(branch, true, null));
+        Body(result).DefaultBranch.Should().Be(branch);
+    }
+
+    [Test]
+    public async Task List_ReturnsTheActiveTenantsInstallations()
+    {
+        _install.Settings = """{"defaultBranch":"develop"}""";
+        _repo.Setup(r => r.ListByTenantAsync(Tenant)).ReturnsAsync(new List<GitHubInstallation> { _install });
+        _repo.Setup(r => r.ListByTenantAsync(OtherTenant)).ReturnsAsync(new List<GitHubInstallation>());
+
+        var mine = await InstallationSettingsEndpoints.List(_repo.Object, Ctx(Tenant));
+        var theirs = await InstallationSettingsEndpoints.List(_repo.Object, Ctx(OtherTenant));
+
+        JsonSerializer.Serialize(((IValueHttpResult)mine).Value).Should().Contain("develop");
+        JsonSerializer.Serialize(((IValueHttpResult)theirs).Value).Should().NotContain("develop");
+        StatusOf(await InstallationSettingsEndpoints.List(_repo.Object, Ctx(null))).Should().Be(404);
     }
 
     [Test]

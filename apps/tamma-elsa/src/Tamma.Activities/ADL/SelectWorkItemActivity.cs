@@ -165,7 +165,7 @@ public class SelectWorkItemActivity : TammaOutcomeActivity
                 var settingsClient = context.GetService<IRunSettingsClient>()
                     ?? BuildSettingsClient(httpClientFactory, configuration, tenant);
                 var settingsRead = settingsClient is null
-                    ? RunSettingsResult.Ok(RunSettings.Default)
+                    ? RunSettingsResult.Fail("no settings client (Engine:CallbackUrl / Tamma:ApiUrl and an HTTP client are required)")
                     : await settingsClient.GetAsync(repo, context.CancellationToken);
                 if (settingsRead.Settings is not { } settings)
                 {
@@ -291,6 +291,7 @@ public class SelectWorkItemActivity : TammaOutcomeActivity
         IHttpClientFactory? httpClientFactory, IConfiguration? configuration, string? tenant)
     {
         var callbackUrl = configuration?["Engine:CallbackUrl"];
+        if (string.IsNullOrWhiteSpace(callbackUrl)) callbackUrl = configuration?["Tamma:ApiUrl"];
         if (string.IsNullOrWhiteSpace(callbackUrl) || httpClientFactory is null) return null;
         var http = httpClientFactory.CreateClient("tamma-engine");
         if (tenant is not null)

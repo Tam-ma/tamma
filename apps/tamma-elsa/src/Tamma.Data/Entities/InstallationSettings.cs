@@ -54,6 +54,17 @@ public sealed record InstallationSettings
         }
     }
 
+    /// <summary>
+    /// The parts of <c>git check-ref-format --branch</c> a form can hit: the character
+    /// rules above, no segment that starts with "." or ends with ".lock", and not "@" or HEAD.
+    /// </summary>
+    public static bool IsValidBranch(string branch) =>
+        branch.Length <= MaxBranchLength
+        && BranchPattern.IsMatch(branch)
+        && branch != "@"
+        && !string.Equals(branch, "HEAD", StringComparison.Ordinal)
+        && branch.Split('/').All(seg => seg.Length > 0 && !seg.StartsWith('.') && !seg.EndsWith(".lock", StringComparison.Ordinal));
+
     public string ToJson() => JsonSerializer.Serialize(this, JsonOptions);
 
     /// <summary>
@@ -64,7 +75,7 @@ public sealed record InstallationSettings
         string? defaultBranch, bool autoRun, IEnumerable<string?>? triggerLabels)
     {
         var branch = string.IsNullOrWhiteSpace(defaultBranch) ? null : defaultBranch.Trim();
-        if (branch is not null && (branch.Length > MaxBranchLength || !BranchPattern.IsMatch(branch)))
+        if (branch is not null && !IsValidBranch(branch))
             return (null, "invalid_default_branch");
 
         var labels = new List<string>();

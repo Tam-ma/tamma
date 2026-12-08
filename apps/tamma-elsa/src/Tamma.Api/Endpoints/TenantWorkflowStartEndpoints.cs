@@ -122,6 +122,13 @@ public static class TenantWorkflowStartEndpoints
         // Story 18-4 AC5: a single-issue run started without a base branch (the onboarding
         // first run, a manual start) uses the installation's default branch. The ADL loop
         // reads the settings itself on every pass (SelectWorkItemActivity).
+        // A null or blank baseBranch counts as not given.
+        foreach (var key in input.Keys.Where(k => string.Equals(k, BaseBranchKey, StringComparison.OrdinalIgnoreCase)).ToList())
+        {
+            if (input[key] is JsonElement { ValueKind: JsonValueKind.Null or JsonValueKind.Undefined }
+                || (input[key] is JsonElement { ValueKind: JsonValueKind.String } e && string.IsNullOrWhiteSpace(e.GetString())))
+                input.Remove(key);
+        }
         if (definitionId == SingleIssueCycle && !input.Keys.Any(k => string.Equals(k, BaseBranchKey, StringComparison.OrdinalIgnoreCase)))
         {
             var settings = await InstallationSettingsEndpoints.ResolveForRepoAsync(installations, tenantId, repository)

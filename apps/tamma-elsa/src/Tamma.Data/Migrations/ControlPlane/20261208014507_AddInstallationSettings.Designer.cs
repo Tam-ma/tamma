@@ -12,7 +12,7 @@ using Tamma.Data;
 namespace Tamma.Data.Migrations.ControlPlane
 {
     [DbContext(typeof(ControlPlaneDbContext))]
-    [Migration("20261208003553_AddInstallationSettings")]
+    [Migration("20261208014507_AddInstallationSettings")]
     partial class AddInstallationSettings
     {
         /// <inheritdoc />
@@ -1879,6 +1879,42 @@ namespace Tamma.Data.Migrations.ControlPlane
                     b.ToTable("billing_webhook_events", null, t =>
                         {
                             t.HasCheckConstraint("ck_billing_webhook_events_status", "\"Status\" IN ('received','processing','projected','enqueued','failed','skipped')");
+                        });
+                });
+
+            modelBuilder.Entity("Tamma.Data.Entities.DataKey", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasDefaultValueSql("gen_random_uuid()");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("DestroyedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("ScopeId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("ScopeType")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<byte[]>("WrappedKey")
+                        .HasColumnType("bytea");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ScopeType", "ScopeId")
+                        .IsUnique()
+                        .HasDatabaseName("ux_data_keys_scope");
+
+                    b.ToTable("data_keys", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_data_keys_scope_type", "\"ScopeType\" IN ('tenant','user')");
                         });
                 });
 

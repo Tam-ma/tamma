@@ -12,8 +12,7 @@
 import { useEffect, useState, type FormEvent, type JSX } from 'react';
 import { ApiError } from '../../api/client';
 import {
-  getInstallationSettings,
-  getOnboardingStatus,
+  listInstallationSettings,
   parseLabels,
   saveInstallationSettings,
   type InstallationSettings,
@@ -42,10 +41,8 @@ export function InstallationSettingsSection(): JSX.Element | null {
     let cancelled = false;
     void (async () => {
       try {
-        const status = await getOnboardingStatus();
-        const settings = await Promise.all(
-          status.installations.map((i) => getInstallationSettings(i.installationId))
-        );
+        // The active org's installations (follows an org switch).
+        const settings = await listInstallationSettings();
         if (!cancelled) setInstalls(settings);
       } catch {
         if (!cancelled) setError('Could not load the GitHub App settings.');

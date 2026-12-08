@@ -256,6 +256,18 @@ public class TenantWorkflowStartEndpointsTests
     }
 
     [Test]
+    public async Task SingleIssueCycle_NullOrBlankBaseBranch_UsesInstallationDefaultBranch()
+    {
+        InstallationFor(CallerTenant, """{"defaultBranch":"develop"}""");
+
+        await Start("single-issue-cycle", Body(new { repository = AllowedRepo, baseBranch = (string?)null }));
+        _startedInput!["baseBranch"].Should().Be("develop");
+
+        await Start("single-issue-cycle", Body(new { repository = AllowedRepo, baseBranch = "  " }));
+        _startedInput!["baseBranch"].Should().Be("develop");
+    }
+
+    [Test]
     public async Task SingleIssueCycle_InstallationOfAnotherTenant_IsIgnored()
     {
         InstallationFor(OtherTenant, """{"defaultBranch":"develop"}""");

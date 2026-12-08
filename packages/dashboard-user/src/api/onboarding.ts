@@ -94,6 +94,16 @@ export interface InstallationSettingsInput {
   triggerLabels: string[];
 }
 
+/** GET /api/v1/onboarding/installations/settings — every installation of the active org. */
+export async function listInstallationSettings(
+  client: ApiClient = apiClient
+): Promise<InstallationSettings[]> {
+  const res = await client.get<{ items: InstallationSettings[] }>(
+    '/api/v1/onboarding/installations/settings'
+  );
+  return res.items;
+}
+
 export async function getInstallationSettings(
   installationId: number,
   client: ApiClient = apiClient

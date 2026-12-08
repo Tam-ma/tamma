@@ -363,6 +363,30 @@ public class SelectWorkItemActivityTests
     }
 
     [Test]
+    public async Task Any_one_trigger_label_marks_an_issue()
+    {
+        // The platform's labels filter is an AND; each label is read on its own and merged.
+        var requested = new List<string>();
+        var handler = new StubHttpMessageHandler(req =>
+        {
+            requested.Add(req.RequestUri!.PathAndQuery);
+            if (req.RequestUri.AbsolutePath == "/api/engine/installation-settings")
+                return JsonResponse("""{ "triggerLabels": ["a", "b"] }""");
+            if (req.RequestUri.Query.Contains("labels=b"))
+                return JsonResponse("""
+                    { "issues": [ { "number": 9, "title": "Only b", "labels": [{ "name": "b" }], "createdAt": "2026-07-01T00:00:00Z" } ], "total": 1 }
+                    """);
+            return JsonResponse("""{ "issues": [], "total": 0 }""");
+        });
+
+        var probe = await RunProbeAsync(handler);
+
+        probe.Outcome.Should().Be("Selected");
+        probe.IssueNumber.Should().Be(9);
+        requested.Should().Contain(u => u.EndsWith("labels=a")).And.Contain(u => u.EndsWith("labels=b"));
+    }
+
+    [Test]
     public async Task Default_settings_keep_the_loop_labels()
     {
         var requested = new List<string>();

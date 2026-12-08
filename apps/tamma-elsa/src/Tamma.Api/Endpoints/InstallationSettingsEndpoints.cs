@@ -44,6 +44,27 @@ public static class InstallationSettingsEndpoints
 {
     public const string UpdatedEventType = "INSTALLATION.SETTINGS_UPDATED.SUCCESS";
 
+    /// <summary>
+    /// <c>GET /api/v1/onboarding/installations/settings</c> — the settings of every GitHub App
+    /// installation of the ACTIVE tenant (<see cref="ITenantContext"/>, so it follows an org
+    /// switch). Suspended installations are included.
+    /// </summary>
+    public static async Task<IResult> List(
+        IInstallationRepository installations,
+        ITenantContext tenantContext)
+    {
+        if (tenantContext.TenantId is not Guid tenantId || tenantId == Guid.Empty)
+            return Results.NotFound(new { error = "no_active_tenant" });
+
+        var installs = await installations.ListByTenantAsync(tenantId);
+        return Results.Ok(new
+        {
+            items = installs
+                .Select(i => InstallationSettingsResponse.From(i, InstallationSettings.Parse(i.Settings)))
+                .ToList(),
+        });
+    }
+
     public static async Task<IResult> Get(
         long installationId,
         IInstallationRepository installations,

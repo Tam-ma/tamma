@@ -2912,6 +2912,8 @@ app.MapPost("/api/v1/onboarding/complete", OnboardingEndpoints.CompleteOnboardin
 
 // Story 18-4 AC5 — installation settings (default branch, auto-run, trigger labels).
 // Any member reads; tenant_owner/tenant_admin change (PlatformsManage → member 403).
+app.MapGet("/api/v1/onboarding/installations/settings", InstallationSettingsEndpoints.List)
+    .RequireAuthorization("MemberAccess");
 app.MapGet("/api/v1/onboarding/installations/{installationId:long}/settings", InstallationSettingsEndpoints.Get)
     .RequireAuthorization("MemberAccess");
 app.MapPut("/api/v1/onboarding/installations/{installationId:long}/settings", InstallationSettingsEndpoints.Put)
