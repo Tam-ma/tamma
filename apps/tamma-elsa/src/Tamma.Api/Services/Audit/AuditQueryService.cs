@@ -34,7 +34,8 @@ public sealed class AuditQueryService(
     IPlatformEventRepository platformEvents,
     ITenantContext tenantContext,
     TimeProvider timeProvider,
-    ILogger<AuditQueryService> logger)
+    ILogger<AuditQueryService> logger,
+    Tamma.Data.Crypto.IDataKeyRing? keys = null)
     : IAuditQueryService
 {
     private const string TenantScope = "tenant";
@@ -93,7 +94,7 @@ public sealed class AuditQueryService(
     /// The load-bearing query: scope predicate + structured filters + search +
     /// keyset seek, projected + paged, with a capped-estimate total.
     /// </summary>
-    private static async Task<AuditQueryResponse> RunAsync(
+    private async Task<AuditQueryResponse> RunAsync(
         DbContext db,
         AuditQueryFilter f,
         System.Linq.Expressions.Expression<Func<AuditRecord, bool>> scope,
@@ -158,6 +159,16 @@ public sealed class AuditQueryService(
 
         var hasMore = page.Count > f.Limit;
         var rows = hasMore ? page.Take(f.Limit).ToList() : page;
+        if (keys is not null)
+        {
+            // Crypto-shredding: open sealed personal fields and payloads (erased ones read empty).
+            for (var i = 0; i < rows.Count; i++)
+            {
+                var open = await Tamma.Data.Crypto.AuditRecordSealer.UnsealAsync(
+                    rows[i].ActorLabel, rows[i].IpAddress, null, rows[i].Payload, keys, ct).ConfigureAwait(false);
+                rows[i] = rows[i] with { ActorLabel = open.ActorEmail, IpAddress = open.IpAddress, Payload = open.PayloadJson };
+            }
+        }
         var nextCursor = hasMore
             ? AuditQueryFilter.EncodeCursor(rows[^1].SourceSequenceNumber, rows[^1].Id)
             : null;

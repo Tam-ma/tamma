@@ -294,7 +294,7 @@ public class AccountErasureAndExportTests
 
         await using (var tdb = await tenantDbs.CreateAsync(tenant.Id))
         {
-            var texts = await tdb.DomainEvents.Select(e => e.Tags + e.Data).ToListAsync();
+            var texts = (await tdb.DomainEvents.ToListAsync()).Select(e => e.Tags + e.Data).ToList();
             texts.Should().HaveCount(2);
             texts.Should().NotContain(t => t.Contains("member-x@example.com") || t.Contains("198.51.100.7"));
             texts.Should().Contain(t => t.Contains("\"issue\": 42") || t.Contains("\"issue\":42"));

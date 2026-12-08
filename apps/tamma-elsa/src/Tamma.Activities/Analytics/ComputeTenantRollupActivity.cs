@@ -152,7 +152,8 @@ public sealed class ComputeTenantRollupActivity : TammaAsyncActivity
             .ConfigureAwait(false);
 
         var (costUsd, tokensIn, tokensOut, platformTokensIn, platformTokensOut, byokTokensIn, byokTokensOut) =
-            AggregateLlmUsageByBillingMode(llmRows.Select(r => ((string?)r.Data, (string?)r.Tags)));
+            AggregateLlmUsageByBillingMode(llmRows.Select(r =>
+                ((string?)Tamma.Data.Crypto.DomainEventCipherInterceptor.Open(tenantDb, r.Data), (string?)r.Tags)));
 
         // ── Upsert into the CP fact table ──
         await using var cp = await cpFactory

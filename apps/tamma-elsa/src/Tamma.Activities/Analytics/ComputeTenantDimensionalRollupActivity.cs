@@ -133,7 +133,7 @@ public sealed class ComputeTenantDimensionalRollupActivity : TammaAsyncActivity
         // and it translates on both Npgsql and the InMemory provider. Only the
         // RUN_TRIGGERED terminal (one per dispatch) counts; RUN_POLLED /
         // RESULTS_COLLECTED are follow-up ops, not dispatches, and are excluded.
-        var events = await tenantDb.DomainEvents
+        var events = (await tenantDb.DomainEvents
             .AsNoTracking()
             .Where(e => e.CreatedAt >= hour && e.CreatedAt < hourEnd
                         && (e.Type == "LLM.CALL.SUCCESS"
@@ -141,7 +141,10 @@ public sealed class ComputeTenantDimensionalRollupActivity : TammaAsyncActivity
                             || e.Type.StartsWith("AGENT_DISPATCH.RUN_TRIGGERED.")))
             .Select(e => new { e.Type, e.Tags, e.Data, e.SequenceNumber })
             .ToListAsync(cancellationToken)
-            .ConfigureAwait(false);
+            .ConfigureAwait(false))
+            // Projections skip entity decryption (crypto-shredding): open Data here.
+            .Select(e => new { e.Type, e.Tags, Data = Tamma.Data.Crypto.DomainEventCipherInterceptor.Open(tenantDb, e.Data), e.SequenceNumber })
+            .ToList();
 
         var diagnostics = await tenantDb.ProviderDiagnostics
             .AsNoTracking()

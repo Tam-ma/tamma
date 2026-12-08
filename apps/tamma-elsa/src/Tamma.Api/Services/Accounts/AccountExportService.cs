@@ -23,9 +23,26 @@ public sealed class AccountExportService(
     ControlPlaneDbContext db,
     ITenantDbContextFactory tenantDbs,
     TimeProvider time,
-    ILogger<AccountExportService> logger) : IAccountExportService
+    ILogger<AccountExportService> logger,
+    Tamma.Data.Crypto.IDataKeyRing? keys = null) : IAccountExportService
 {
     public const int MaxRows = 10_000;
+
+    /// <summary>Opens crypto-shredding seals on loaded audit rows (erased content reads empty).</summary>
+    private async Task<List<AuditRecord>> OpenAsync(List<AuditRecord> rows, CancellationToken ct)
+    {
+        if (keys is null) return rows;
+        foreach (var r in rows)
+        {
+            var open = await Tamma.Data.Crypto.AuditRecordSealer.UnsealAsync(
+                r.ActorEmailSnapshot, r.IpAddress, r.UserAgent, r.PayloadJson, keys, ct);
+            r.ActorEmailSnapshot = open.ActorEmail;
+            r.IpAddress = open.IpAddress;
+            r.UserAgent = open.UserAgent;
+            r.PayloadJson = open.PayloadJson;
+        }
+        return rows;
+    }
 
     public async Task<JsonObject?> ExportUserAsync(Guid userId, CancellationToken ct = default)
     {
@@ -45,11 +62,11 @@ public sealed class AccountExportService(
             .ToListAsync(ct);
 
         var idText = userId.ToString("D");
-        var audit = await db.AuditRecords.AsNoTracking()
+        var audit = await OpenAsync(await db.AuditRecords.AsNoTracking()
             .Where(a => a.ActorUserId == userId || a.UserId == userId || a.TargetId == idText)
             .OrderBy(a => a.OccurredAt)
             .Take(MaxRows + 1)
-            .ToListAsync(ct);
+            .ToListAsync(ct), ct);
 
         var tenants = new JsonArray();
         foreach (var m in memberships)
@@ -72,11 +89,11 @@ public sealed class AccountExportService(
                     .OrderBy(e => e.SequenceNumber)
                     .Take(MaxRows + 1)
                     .ToListAsync(ct);
-                var tAudit = await tdb.AuditRecords.AsNoTracking()
+                var tAudit = await OpenAsync(await tdb.AuditRecords.AsNoTracking()
                     .Where(a => a.ActorUserId == userId || a.UserId == userId || a.TargetId == idText)
                     .OrderBy(a => a.OccurredAt)
                     .Take(MaxRows + 1)
-                    .ToListAsync(ct);
+                    .ToListAsync(ct), ct);
                 section["events"] = Events(events, $"tenants[{m.TenantId}].events", truncated);
                 section["auditRecords"] = Audit(tAudit, $"tenants[{m.TenantId}].auditRecords", truncated, userId);
             }
@@ -175,8 +192,8 @@ public sealed class AccountExportService(
             await using var tdb = await tenantDbs.CreateAsync(tenantId, ct);
             var events = await tdb.DomainEvents.AsNoTracking()
                 .OrderBy(e => e.SequenceNumber).Take(MaxRows + 1).ToListAsync(ct);
-            var audit = await tdb.AuditRecords.AsNoTracking()
-                .OrderBy(a => a.OccurredAt).Take(MaxRows + 1).ToListAsync(ct);
+            var audit = await OpenAsync(await tdb.AuditRecords.AsNoTracking()
+                .OrderBy(a => a.OccurredAt).Take(MaxRows + 1).ToListAsync(ct), ct);
             result["events"] = Events(events, "events", truncated);
             result["auditRecords"] = Audit(audit, "auditRecords", truncated);
         }

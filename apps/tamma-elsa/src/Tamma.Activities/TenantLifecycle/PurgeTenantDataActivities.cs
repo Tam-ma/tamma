@@ -189,8 +189,10 @@ public sealed class PurgeTenantElsaHistoryActivity : CleanupStepActivity
 /// Deletes the tenant's control-plane <c>platform_events</c> rows (auth and
 /// admin events that can carry emails and IPs). <c>TENANT.*</c> lifecycle
 /// events stay as the record of the deletion; they hold ids only.
-/// <c>audit_records</c> are append-only and are handled by per-tenant
-/// encryption keys.
+/// Then destroys the tenant's crypto-shredding data key, so the tenant's
+/// encrypted event payloads and sealed audit content are unreadable everywhere,
+/// backups included (<c>audit_records</c> are append-only, so this is how they
+/// are erased).
 /// </summary>
 [Activity(
     "Tamma.TenantLifecycle",
@@ -206,8 +208,30 @@ public sealed class PurgeTenantControlPlaneEventsActivity : CleanupStepActivity
         var factory = context.GetRequiredService<IDbContextFactory<ControlPlaneDbContext>>();
         await using var db = await factory.CreateDbContextAsync(context.CancellationToken).ConfigureAwait(false);
         var deleted = await PurgeAsync(db, tenantId, context.CancellationToken).ConfigureAwait(false);
+        await DestroyDataKeyAsync(db, tenantId, DateTime.UtcNow, context.CancellationToken).ConfigureAwait(false);
         Logger?.LogInformation(
-            "tenant.delete.purge_cp_events tenantId={TenantId} deleted={Deleted}", tenantId, deleted);
+            "tenant.delete.purge_cp_events tenantId={TenantId} deleted={Deleted} dataKeyDestroyed=true", tenantId, deleted);
+    }
+
+    /// <summary>
+    /// Destroys the tenant's data key (or records a destroyed marker when it never had one, so
+    /// none is created later). Same effect as <c>DataKeyRing.DestroyAsync</c>.
+    /// </summary>
+    public static async Task DestroyDataKeyAsync(ControlPlaneDbContext db, Guid tenantId, DateTime now, CancellationToken ct)
+    {
+        var scopeType = Tamma.Data.Crypto.DataKeyScope.TenantType;
+        var updated = await db.DataKeys
+            .Where(k => k.ScopeType == scopeType && k.ScopeId == tenantId)
+            .ExecuteUpdateAsync(u => u
+                .SetProperty(k => k.WrappedKey, (byte[]?)null)
+                .SetProperty(k => k.DestroyedAt, k => k.DestroyedAt ?? now), ct)
+            .ConfigureAwait(false);
+        if (updated > 0) return;
+        db.DataKeys.Add(new Tamma.Data.Entities.DataKey
+        {
+            Id = Guid.NewGuid(), ScopeType = scopeType, ScopeId = tenantId, CreatedAt = now, DestroyedAt = now,
+        });
+        await db.SaveChangesAsync(ct).ConfigureAwait(false);
     }
 
     public static Task<int> PurgeAsync(ControlPlaneDbContext db, Guid tenantId, CancellationToken ct)

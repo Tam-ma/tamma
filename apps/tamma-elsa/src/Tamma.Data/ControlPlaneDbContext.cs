@@ -828,6 +828,9 @@ public class ControlPlaneDbContext : DbContext
     /// <summary>Remembered answers to tool approvals (port of tamma-desktop #581).</summary>
     public DbSet<ApprovalMemoryEntry> ApprovalMemory => Set<ApprovalMemoryEntry>();
 
+    /// <summary>Per-tenant and per-user data keys for crypto-shredding (see <c>Crypto.DataKeyRing</c>).</summary>
+    public DbSet<DataKey> DataKeys => Set<DataKey>();
+
     /// <summary>
     /// Story 43-18 (AC1) — platform-scope overrides of the catalog's shipped
     /// zone levels (<c>ActionDescriptor.DefaultMinAutonomy</c>). CP-resident,
