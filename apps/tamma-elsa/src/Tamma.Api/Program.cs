@@ -332,6 +332,7 @@ builder.Services.AddScoped<IMentorshipSessionRepository, MentorshipSessionReposi
 // GDPR audit B3/B4 — account erasure and data export.
 builder.Services.AddScoped<Tamma.Api.Services.Accounts.IAccountErasureService, Tamma.Api.Services.Accounts.AccountErasureService>();
 builder.Services.AddScoped<Tamma.Api.Services.Accounts.IAccountExportService, Tamma.Api.Services.Accounts.AccountExportService>();
+builder.Services.AddScoped<Tamma.Api.Services.Compliance.ITranscriptStore, Tamma.Api.Services.Compliance.TranscriptStore>();
 builder.Services.AddScoped<IMentorshipService, MentorshipService>();
 // Slack stays registered — OutboxSlackSender resolves ISlackIntegrationService.
 builder.Services.AddScoped<ISlackIntegrationService, SlackIntegrationService>();
@@ -3636,6 +3637,9 @@ app.MapGet("/api/v1/runs/{runId:guid}", ReposRunsEndpoints.GetRunDetail).Require
 
 // ── Story 2-15 (#138): task dependency graph of an issue's accepted task list (tenant-scoped read) ──
 app.MapGet("/api/v1/task-graph", TaskGraphEndpoints.GetForIssue).RequireAuthorization("MemberAccess");
+app.MapGet("/api/v1/compliance/transcripts/policy", TranscriptEndpoints.GetPolicy).RequireAuthorization("SettingsView");
+app.MapPut("/api/v1/compliance/transcripts/policy", TranscriptEndpoints.PutPolicy).RequireAuthorization("SettingsManage")
+    .Governs(new ActionKey(ActionNamespace.Effect, ExternalEffect.ComplianceTranscriptPolicySet.ToWire()));
 
 // ── Story 39-11: Document store lineage reads ──
 // Tenant-facing document trail + latest-accepted-state reads + single-document

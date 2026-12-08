@@ -894,6 +894,11 @@ public static partial class ActionCatalog
         Effect(ExternalEffect.AccountSelfApiKeyRevoke, ActionGroup.PlatformAutomation, ActionRisk.Destructive, "Revoke own API key", "Revoke one of the caller's own personal API keys.",
             "DELETE /api/v1/me/keys/{keyId:guid} — AccountEndpoints.RevokeMyApiKey", reversible: false, machinery: true),
 
+        // Issue #440 — a tenant owner/admin sets whether model prompts and responses are kept
+        // (masked, sealed with the tenant key) and for how long. Machinery: an org setting.
+        Effect(ExternalEffect.ComplianceTranscriptPolicySet, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Set transcript storage", "Turn masked, encrypted storage of model prompts and responses on or off and set its retention.",
+            "PUT /api/v1/compliance/transcripts/policy — TranscriptEndpoints.PutPolicy", machinery: true),
+
         Effect(ExternalEffect.BillingWebhookReceive, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Receive Stripe webhook", "Process a Stripe-signed billing event.",
             "POST /api/v1/billing/stripe/webhook — Receive", machinery: true),
         Effect(ExternalEffect.BillingWebhookReplay, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Replay billing event", "Replay a stored billing event as a platform operator.",

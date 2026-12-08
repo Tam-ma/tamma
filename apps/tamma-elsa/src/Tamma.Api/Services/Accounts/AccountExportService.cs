@@ -24,7 +24,8 @@ public sealed class AccountExportService(
     ITenantDbContextFactory tenantDbs,
     TimeProvider time,
     ILogger<AccountExportService> logger,
-    Tamma.Data.Crypto.IDataKeyRing? keys = null) : IAccountExportService
+    Tamma.Data.Crypto.IDataKeyRing? keys = null,
+    Tamma.Api.Services.Compliance.ITranscriptStore? transcripts = null) : IAccountExportService
 {
     public const int MaxRows = 10_000;
 
@@ -196,6 +197,22 @@ public sealed class AccountExportService(
                 .OrderBy(a => a.OccurredAt).Take(MaxRows + 1).ToListAsync(ct), ct);
             result["events"] = Events(events, "events", truncated);
             result["auditRecords"] = Audit(audit, "auditRecords", truncated);
+            // #440: kept model prompts/responses, already masked; empty once the tenant key is gone.
+            if (transcripts is not null)
+                result["llmTranscripts"] = Capped(await transcripts.ExportAsync(tenantId, ct), "llmTranscripts", truncated, t => new JsonObject
+                {
+                    ["id"] = t.Id,
+                    ["correlationId"] = t.CorrelationId,
+                    ["role"] = t.Role,
+                    ["action"] = t.Action,
+                    ["provider"] = t.Provider,
+                    ["model"] = t.Model,
+                    ["systemPrompt"] = t.SystemPrompt,
+                    ["prompt"] = t.Prompt,
+                    ["response"] = t.Response,
+                    ["createdAt"] = t.CreatedAt,
+                    ["expiresAt"] = t.ExpiresAt,
+                });
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

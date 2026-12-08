@@ -647,6 +647,10 @@ public enum ExternalEffect
     /// <summary><c>DELETE /api/v1/me/keys/{keyId:guid}</c> — <c>AccountEndpoints.RevokeMyApiKey</c>.</summary>
     [Wire("account.self.apikey.revoke")] AccountSelfApiKeyRevoke,
 
+    // ── compliance — a tenant admin turns prompt/response storage on or off (machinery, #440) ──
+    /// <summary><c>PUT /api/v1/compliance/transcripts/policy</c> — <c>TranscriptEndpoints.PutPolicy</c>.</summary>
+    [Wire("compliance.transcripts.policy.set")] ComplianceTranscriptPolicySet,
+
     [Wire("billing.webhook.receive")] BillingWebhookReceive,
     [Wire("billing.webhook.replay")] BillingWebhookReplay,
     [Wire("billing.subscription.checkout")] BillingSubscriptionCheckout,

@@ -376,6 +376,8 @@ public class MediationClientEffectSweepTests
                 "POST /api/v1/me/keys — a signed-in person mints their own API key (machinery member), no TammaApiClient method"),
             [ExternalEffect.AccountSelfApiKeyRevoke] = new(SiteKind.RouteOnly, null,
                 "DELETE /api/v1/me/keys/{keyId:guid} — a signed-in person revokes their own API key (machinery member), no TammaApiClient method"),
+            [ExternalEffect.ComplianceTranscriptPolicySet] = new(SiteKind.RouteOnly, null,
+                "PUT /api/v1/compliance/transcripts/policy — a tenant admin sets transcript storage (machinery member, #440), no TammaApiClient method"),
             [ExternalEffect.BillingWebhookReceive] = new(SiteKind.RouteOnly, null,
                 "POST /api/v1/billing/stripe/webhook — Process a Stripe-signed billing event."),
             [ExternalEffect.BillingWebhookReplay] = new(SiteKind.RouteOnly, null,
