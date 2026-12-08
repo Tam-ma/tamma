@@ -1,4 +1,4 @@
-using Tamma.Api.Services.Logs;
+using Tamma.Api.Services.LogSearch;
 using Tamma.Data;
 
 namespace Tamma.Api.Endpoints;

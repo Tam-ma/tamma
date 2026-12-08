@@ -333,11 +333,11 @@ builder.Services.AddScoped<IMentorshipSessionRepository, MentorshipSessionReposi
 builder.Services.AddScoped<Tamma.Api.Services.Accounts.IAccountErasureService, Tamma.Api.Services.Accounts.AccountErasureService>();
 builder.Services.AddScoped<Tamma.Api.Services.Accounts.IAccountExportService, Tamma.Api.Services.Accounts.AccountExportService>();
 // #284 — in-app log explorer over the OpenSearch log indexes (TLS checked unless the sink's opt-out is set).
-builder.Services.AddHttpClient(Tamma.Api.Services.Logs.LogSearchService.HttpClientName, c => c.Timeout = TimeSpan.FromSeconds(15))
+builder.Services.AddHttpClient(Tamma.Api.Services.LogSearch.LogSearchService.HttpClientName, c => c.Timeout = TimeSpan.FromSeconds(15))
     .ConfigurePrimaryHttpMessageHandler(() => opensearchAllowInvalidCerts
         ? new HttpClientHandler { ServerCertificateCustomValidationCallback = HttpClientHandler.DangerousAcceptAnyServerCertificateValidator }
         : new HttpClientHandler());
-builder.Services.AddSingleton<Tamma.Api.Services.Logs.ILogSearchService, Tamma.Api.Services.Logs.LogSearchService>();
+builder.Services.AddSingleton<Tamma.Api.Services.LogSearch.ILogSearchService, Tamma.Api.Services.LogSearch.LogSearchService>();
 builder.Services.AddScoped<IMentorshipService, MentorshipService>();
 // Slack stays registered — OutboxSlackSender resolves ISlackIntegrationService.
 builder.Services.AddScoped<ISlackIntegrationService, SlackIntegrationService>();

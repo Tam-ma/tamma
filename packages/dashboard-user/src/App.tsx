@@ -55,7 +55,7 @@ import { InvitePendingPage } from './pages/invites/InvitePendingPage';
 import { DashboardHome } from './pages/DashboardHome';
 import { TenantAlertFeed } from './pages/alerts/TenantAlertFeed';
 import { TaskGraphPage } from './pages/task-graph/TaskGraphPage';
-import { LogsPage } from './pages/logs/LogsPage';
+import { LogsPage } from './pages/log-explorer/LogsPage';
 import { TenantAlertChannels } from './pages/alerts/TenantAlertChannels';
 import { PlatformPicker } from './pages/onboarding/PlatformPicker';
 import { PlatformInstallForm } from './pages/onboarding/PlatformInstallForm';
