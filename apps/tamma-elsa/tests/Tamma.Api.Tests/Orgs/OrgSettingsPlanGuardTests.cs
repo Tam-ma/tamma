@@ -1,6 +1,4 @@
-using System.Security.Claims;
 using FluentAssertions;
-using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Moq;
 using NUnit.Framework;
@@ -13,14 +11,14 @@ using Tamma.Data.Repositories;
 namespace Tamma.Api.Tests.Orgs;
 
 /// <summary>
-/// <c>PUT /api/v1/orgs/{tenantId}/settings</c> must not let a tenant admin or
-/// owner change the plan — billing sets it. Only a platform owner may.
+/// <c>PUT /api/v1/orgs/{tenantId}/settings</c> must never change the plan —
+/// billing and the platform-owner route <c>/api/admin/tenants/{id}/plan</c>
+/// set it (the latter also updates the plan assignment).
 /// </summary>
 [TestFixture]
 public class OrgSettingsPlanGuardTests
 {
     private Mock<ITenantRepository> _tenantRepo = null!;
-    private Mock<IAuthorizationService> _authorization = null!;
     private Tenant _tenant = null!;
 
     [SetUp]
@@ -30,43 +28,27 @@ public class OrgSettingsPlanGuardTests
         _tenantRepo = new Mock<ITenantRepository>();
         _tenantRepo.Setup(r => r.GetByIdAsync(_tenant.Id)).ReturnsAsync(_tenant);
         _tenantRepo.Setup(r => r.UpdateAsync(It.IsAny<Tenant>())).ReturnsAsync((Tenant t) => t);
-        _authorization = new Mock<IAuthorizationService>();
-        SetPlatformOwner(false);
     }
-
-    private void SetPlatformOwner(bool isPlatformOwner) =>
-        _authorization
-            .Setup(a => a.AuthorizeAsync(It.IsAny<ClaimsPrincipal>(), It.IsAny<object?>(), "PlatformOwnerAccess"))
-            .ReturnsAsync(isPlatformOwner ? AuthorizationResult.Success() : AuthorizationResult.Failed());
 
     private Task<IResult> Put(string role, UpdateOrgSettingsRequest req)
     {
         var ctx = new DefaultHttpContext();
         ctx.Items[RequireTenantMembershipFilter.TenantRoleItemKey] = role;
-        return OrgEndpoints.UpdateOrgSettings(_tenant.Id, req, _tenantRepo.Object, ctx, _authorization.Object);
+        return OrgEndpoints.UpdateOrgSettings(_tenant.Id, req, _tenantRepo.Object, ctx);
     }
 
-    [TestCase("admin")]
-    [TestCase("owner")]
-    public async Task PlanChange_ByTenantAdminOrOwner_Returns400_AndSavesNothing(string role)
+    [TestCase("admin", "enterprise")]
+    [TestCase("owner", "enterprise")]
+    [TestCase("owner", "free")]
+    [TestCase("owner", "")]
+    public async Task AnyPlanValue_Returns400_AndSavesNothing(string role, string plan)
     {
-        var result = await Put(role, new UpdateOrgSettingsRequest("New Name", "enterprise", null));
+        var result = await Put(role, new UpdateOrgSettingsRequest("New Name", plan, null));
 
         ((IStatusCodeHttpResult)result).StatusCode.Should().Be(StatusCodes.Status400BadRequest);
         _tenant.Plan.Should().Be("free");
         _tenant.Name.Should().Be("Acme");
         _tenantRepo.Verify(r => r.UpdateAsync(It.IsAny<Tenant>()), Times.Never);
-    }
-
-    [Test]
-    public async Task PlanChange_ByPlatformOwner_IsApplied()
-    {
-        SetPlatformOwner(true);
-
-        var result = await Put("owner", new UpdateOrgSettingsRequest(null, "pro", null));
-
-        ((IStatusCodeHttpResult)result).StatusCode.Should().Be(StatusCodes.Status200OK);
-        _tenant.Plan.Should().Be("pro");
     }
 
     [Test]

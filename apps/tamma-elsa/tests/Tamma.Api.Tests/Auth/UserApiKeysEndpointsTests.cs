@@ -41,13 +41,17 @@ public class UserApiKeysEndpointsTests
     private Mock<ITenantContext> _tenantContext = null!;
     private Mock<ITenantMembershipRepository> _membershipRepo = null!;
     private Mock<IAuthorizationService> _authorization = null!;
-    private readonly ClaimsPrincipal _principal = new(new ClaimsIdentity("Test"));
+    private ClaimsPrincipal _principal = null!;
+    private Guid _callerId;
     private Guid _tenantId;
 
     [SetUp]
     public void SetUp()
     {
         _tenantId = Guid.NewGuid();
+        _callerId = Guid.NewGuid();
+        _principal = new ClaimsPrincipal(new ClaimsIdentity(
+            new[] { new Claim(ClaimTypes.NameIdentifier, _callerId.ToString()) }, "Test"));
         _apiKeyRepo = new Mock<IApiKeyRepository>(MockBehavior.Strict);
         _tenantContext = new Mock<ITenantContext>(MockBehavior.Loose);
         _tenantContext.SetupGet(t => t.TenantId).Returns(_tenantId);
@@ -128,7 +132,7 @@ public class UserApiKeysEndpointsTests
     [Test]
     public async Task CreateUserApiKey_ReturnsCreatedResponse_WithRawKeyOnce()
     {
-        var userId = Guid.NewGuid();
+        var userId = _callerId;
         var assignedId = Guid.NewGuid();
         ApiKey? captured = null;
         _apiKeyRepo.Setup(r => r.CreateAsync(It.IsAny<ApiKey>()))
@@ -228,16 +232,19 @@ public class UserApiKeysEndpointsTests
     }
 
     [Test]
-    public async Task ListUserApiKeys_SameTenant_HidesKeysFromOtherTenants()
+    public async Task ListUserApiKeys_SameTenant_ShowsOnlyUserKeysUsableInThisTenant()
     {
         var userId = Guid.NewGuid();
         var mine = UserKey(userId, _tenantId);
+        var tenantless = UserKey(userId, null);
+        var nonUser = UserKey(userId, _tenantId);
+        nonUser.Scope = "tenant";
         _apiKeyRepo.Setup(r => r.ListByOwnerAsync(userId.ToString()))
-            .ReturnsAsync(new List<ApiKey> { mine, UserKey(userId, Guid.NewGuid()) });
+            .ReturnsAsync(new List<ApiKey> { mine, tenantless, nonUser, UserKey(userId, Guid.NewGuid()) });
 
         var body = Unwrap<UserApiKeyListResponse>(await List(userId));
 
-        body.ApiKeys.Select(k => k.Id).Should().Equal(mine.Id);
+        body.ApiKeys.Select(k => k.Id).Should().Equal(mine.Id, tenantless.Id);
     }
 
     [Test]
@@ -288,6 +295,30 @@ public class UserApiKeysEndpointsTests
         var result = await Create(userId);
 
         result.Should().BeOfType<Created<CreateUserApiKeyResponse>>();
+    }
+
+    [Test]
+    public async Task CreateUserApiKey_ForAnotherMemberOfSameTenant_Returns403_AndMintsNothing()
+    {
+        // A key acts as its owner, so an admin minting one for the tenant
+        // owner would become the owner.
+        var result = await Create(Guid.NewGuid());
+
+        ((IStatusCodeHttpResult)result).StatusCode.Should().Be(StatusCodes.Status403Forbidden);
+        _apiKeyRepo.Verify(r => r.CreateAsync(It.IsAny<ApiKey>()), Times.Never);
+    }
+
+    [Test]
+    public async Task DeleteUserApiKey_TenantlessKey_SameTenantMember_IsRevoked()
+    {
+        var userId = Guid.NewGuid();
+        var key = UserKey(userId, null);
+        _apiKeyRepo.Setup(r => r.GetByIdAsync(key.Id)).ReturnsAsync(key);
+        _apiKeyRepo.Setup(r => r.RevokeAsync(key.Id)).Returns(Task.CompletedTask);
+
+        await Delete(userId, key.Id);
+
+        _apiKeyRepo.Verify(r => r.RevokeAsync(key.Id), Times.Once);
     }
 
     [Test]

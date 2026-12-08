@@ -1,7 +1,6 @@
 using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text.Json;
-using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Tamma.Api.Auth;
@@ -121,28 +120,26 @@ public static class OrgEndpoints
         Guid tenantId,
         UpdateOrgSettingsRequest req,
         ITenantRepository tenantRepo,
-        HttpContext httpContext,
-        IAuthorizationService authorization)
+        HttpContext httpContext)
     {
         // Path-tenant membership gate already ran; require admin+ for settings.
         if (!RoleAtLeast(httpContext, TenantRoleHierarchy.Admin))
             return Results.Json(new { error = "Requires admin role or higher" }, statusCode: 403);
 
-        // The plan is set by billing (SubscriptionMirrorUpdater,
-        // PlanAssignmentService), never self-service. Only a platform owner may
-        // change it through this route.
-        if (req.Plan is not null
-            && !(await authorization.AuthorizeAsync(httpContext.User, "PlatformOwnerAccess")).Succeeded)
+        // The plan is set by billing (SubscriptionMirrorUpdater) and by platform
+        // owners through /api/admin/tenants/{id}/plan, which also updates the
+        // plan assignment. Never here: writing only tenants.plan would let a
+        // tenant upgrade itself and would drift from the assignment.
+        if (req.Plan is not null)
             return Results.BadRequest(new { error = "plan cannot be changed here" });
 
         var tenant = await tenantRepo.GetByIdAsync(tenantId);
         if (tenant is null) return Results.NotFound(new { error = "Organization not found" });
 
         var hasName = req.Name is not null;
-        var hasPlan = req.Plan is not null;
         var hasSettings = req.Settings is not null;
 
-        if (!hasName && !hasPlan && !hasSettings)
+        if (!hasName && !hasSettings)
             return Results.BadRequest(new { error = "No fields to update" });
 
         if (hasName)
@@ -150,14 +147,6 @@ public static class OrgEndpoints
             if (!SlugValidation.IsValidName(req.Name))
                 return Results.BadRequest(new { error = "Name must be between 2 and 100 characters" });
             tenant.Name = req.Name!.Trim();
-        }
-
-        if (hasPlan)
-        {
-            var plan = req.Plan!.ToLowerInvariant();
-            if (plan is not "free" and not "pro" and not "enterprise")
-                return Results.BadRequest(new { error = "Plan must be one of: free, pro, enterprise" });
-            tenant.Plan = plan;
         }
 
         if (hasSettings)

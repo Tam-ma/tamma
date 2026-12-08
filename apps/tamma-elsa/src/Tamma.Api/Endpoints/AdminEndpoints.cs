@@ -423,9 +423,18 @@ public static class AdminEndpoints
         ClaimsPrincipal principal,
         IAuthorizationService authorization)
     {
-        var (allowed, _) = await CanActOnUserKeysAsync(id, principal, authorization, tenantContext, membershipRepo);
+        var (allowed, platformOwner) = await CanActOnUserKeysAsync(id, principal, authorization, tenantContext, membershipRepo);
         if (!allowed)
             return Results.NotFound(new { error = "User not found" });
+
+        // A key acts AS its owner (their tenant role, not the key's listed
+        // permissions, gates most routes). Minting one for someone else would
+        // let a tenant admin act as the tenant owner, so only the user
+        // themselves or a platform owner may mint it.
+        if (!platformOwner && principal.GetUserId() != id)
+            return Results.Json(
+                new { error = "You can only create API keys for yourself" },
+                statusCode: StatusCodes.Status403Forbidden);
 
         // Centralized via ApiKeyHasher — same prefix / encoding / hash as
         // service keys. Audit findings 003 / 020.
@@ -469,11 +478,14 @@ public static class AdminEndpoints
         if (!allowed)
             return Results.NotFound(new { error = "User not found" });
 
-        var keys = await apiKeyRepo.ListByOwnerAsync(id.ToString());
-        // A tenant admin sees only the keys minted in their own tenant — a user
-        // who belongs to several tenants keeps the others' keys private.
+        var keys = (await apiKeyRepo.ListByOwnerAsync(id.ToString()))
+            .Where(k => string.Equals(k.Scope, "user", StringComparison.Ordinal))
+            .ToList();
+        // A tenant admin sees only keys that work in their tenant: keys minted
+        // there, plus tenant-less keys (usable in any of the user's tenants).
+        // Keys minted in the user's other tenants stay private.
         if (!platformOwner)
-            keys = keys.Where(k => k.TenantId == tenantContext.TenantId).ToList();
+            keys = keys.Where(k => k.TenantId is null || k.TenantId == tenantContext.TenantId).ToList();
         // Story 16.2 contract — { apiKeys: ApiKeyEntry[] }. The dashboard's
         // apiKeysApi.list does fetchJSON<{ apiKeys: ... }>(...).then(r => r.apiKeys)
         // and the per-item shape (ApiKeyEntry) is the seven fields below.
@@ -508,7 +520,7 @@ public static class AdminEndpoints
         if (key is null
             || !string.Equals(key.Scope, "user", StringComparison.Ordinal)
             || !string.Equals(key.OwnerId, id.ToString(), StringComparison.OrdinalIgnoreCase)
-            || (!platformOwner && key.TenantId != tenantContext.TenantId))
+            || (!platformOwner && key.TenantId is not null && key.TenantId != tenantContext.TenantId))
             return Results.NotFound(new { error = "API key not found" });
 
         await apiKeyRepo.RevokeAsync(keyId);
