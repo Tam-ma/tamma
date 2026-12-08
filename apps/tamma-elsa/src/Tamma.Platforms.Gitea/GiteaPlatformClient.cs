@@ -976,6 +976,19 @@ public sealed class GiteaPlatformClient : IGitPlatformClient
     }
 
     /// <inheritdoc />
+    public async Task<PlatformResult<Issue>> GetIssueAsync(
+        string owner, string repoName, string issueNumber, CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(issueNumber);
+        var path = $"/api/v1/repos/{Encode(owner)}/{Encode(repoName)}/issues/{Encode(issueNumber)}";
+        var result = await _http.GetJsonAsync<GiteaIssueDto>(path, ct).ConfigureAwait(false);
+        // Gitea's issue endpoint also answers for a pull request number; that is not an issue.
+        if (result is PlatformResult<GiteaIssueDto>.Ok { Value.PullRequest: not null })
+            return PlatformResult<Issue>.FromError(new PlatformError.NotFound());
+        return result.Map(MapIssue);
+    }
+
+    /// <inheritdoc />
     public async Task<PlatformResult<string>> GetIssueAuthorAsync(
         string owner, string repoName, string issueNumber, CancellationToken ct = default)
     {

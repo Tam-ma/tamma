@@ -2114,6 +2114,20 @@ var jwtOnly = new Microsoft.AspNetCore.Authorization.AuthorizationPolicyBuilder(
 app.MapDelete("/api/auth/me", AccountEndpoints.DeleteMe).RequireAuthorization(jwtOnly)
     .Governs(new ActionKey(ActionNamespace.Effect, ExternalEffect.AccountSelfErase.ToWire()));
 app.MapGet("/api/auth/me/export", AccountEndpoints.ExportMe).RequireAuthorization(jwtOnly);
+// Issue #438 — self-service profile edit and personal API keys for the
+// tenant-facing dashboard. Owner and tenant come from the session (never the
+// path), so any member can use them and none can reach another user's keys.
+// The admin-prefixed /api/admin/users/{id}/keys routes stay for the admin app.
+// The key routes live under /api/v1/me (NOT /api/auth/, which is on
+// TenantContextMiddleware's tenant-free list) so the middleware binds the
+// caller's active tenant and checks their membership before the handler runs.
+app.MapPatch("/api/auth/me", AccountEndpoints.UpdateMe).RequireAuthorization(jwtOnly)
+    .Governs(new ActionKey(ActionNamespace.Effect, ExternalEffect.AccountSelfProfileUpdate.ToWire()));
+app.MapGet("/api/v1/me/keys", AccountEndpoints.ListMyApiKeys).RequireAuthorization(jwtOnly);
+app.MapPost("/api/v1/me/keys", AccountEndpoints.CreateMyApiKey).RequireAuthorization(jwtOnly)
+    .Governs(new ActionKey(ActionNamespace.Effect, ExternalEffect.AccountSelfApiKeyCreate.ToWire()));
+app.MapDelete("/api/v1/me/keys/{keyId:guid}", AccountEndpoints.RevokeMyApiKey).RequireAuthorization(jwtOnly)
+    .Governs(new ActionKey(ActionNamespace.Effect, ExternalEffect.AccountSelfApiKeyRevoke.ToWire()));
 // /api/auth/role-check is the nginx auth_request gate — must accept either
 // the JWT cookie or the Authorization header and return 200/401/403 by
 // status alone (audit finding 010). AuthenticatedAny enforces auth; the
@@ -2644,6 +2658,9 @@ orgs.MapPost("/{tenantId:guid}/invites/{inviteId:guid}/resend", OrgEndpoints.Res
     .AddEndpointFilter<Tamma.Api.Authorization.RequireTenantMembershipFilter>();
 // Story 18-7: tenant-scoped audit log read for tenant admins.
 orgs.MapGet("/{tenantId:guid}/audit", OrgEndpoints.ListTenantAudit)
+    .AddEndpointFilter<Tamma.Api.Authorization.RequireTenantMembershipFilter>();
+// Issue #439: API-key rate-limit violation counts per key (tenant_admin+).
+orgs.MapGet("/{tenantId:guid}/audit/rate-limit-violations", RateLimitViolationEndpoints.GetTenantViolations)
     .AddEndpointFilter<Tamma.Api.Authorization.RequireTenantMembershipFilter>();
 // Story 37-2 (AC8): tenant-scoped audit hash-chain verification (tenant_admin+).
 orgs.MapGet("/{tenantId:guid}/audit/verify", OrgEndpoints.VerifyTenantAudit)
@@ -3480,6 +3497,8 @@ engine.MapGet("/context/{issueNumber}", EngineEndpoints.GetContext);
 engine.MapPost("/query-context", EngineEndpoints.QueryContext);
 engine.MapGet("/repo-config", EngineEndpoints.GetRepoConfig);
 engine.MapGet("/issues", EngineEndpoints.GetIssues);
+// One issue by number — a single-issue run started with only a number (onboarding first run).
+engine.MapGet("/issues/{issueNumber:int}", EngineEndpoints.GetIssue);
 engine.MapGet("/security-alerts", EngineEndpoints.GetSecurityAlerts);
 // Story 31-13 — the four formerly-ungoverned issue callbacks gain catalog keys
 // + enforcement (D9, D15). Auth is UNCHANGED (WorkflowsManage) — governance keys

@@ -55,6 +55,8 @@ export interface OnboardingStatus {
   installationCount: number;
   /** Installations linked to the active tenant. */
   installations: OnboardingInstallation[];
+  /** True once a first run has started (ONBOARDING.COMPLETED.SUCCESS recorded). */
+  hasFirstRun?: boolean;
 }
 
 export const onboardingApi = {
@@ -78,11 +80,11 @@ export const onboardingApi = {
  * no client-side step counter to drift out of sync.
  */
 export type OnboardingStep =
-  | 'verify-email'      // user must click verification link first
-  | 'create-org'        // unusual today — register flow auto-creates a personal tenant
-  | 'connect-github'    // dominant happy-path entry point
-  | 'review-repos'      // success page — installation arrived, show repos
-  | 'complete';         // wizard finished (transient — usually we redirect to dashboard)
+  | 'verify-email' // user must click verification link first
+  | 'create-org' // unusual today — register flow auto-creates a personal tenant
+  | 'connect-github' // dominant happy-path entry point
+  | 'review-repos' // success page — installation arrived, show repos
+  | 'complete'; // wizard finished (transient — usually we redirect to dashboard)
 
 export function deriveStep(status: OnboardingStatus): OnboardingStep {
   if (!status.emailVerified) return 'verify-email';

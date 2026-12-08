@@ -25,6 +25,7 @@ public static class AuditEmissionServiceCollectionExtensions
         services.TryAddSingleton(TimeProvider.System);
         services.TryAddScoped<ISensitiveActionEmitter, SensitiveActionEmitter>();
         services.TryAddSingleton<IApiKeyAuditHeartbeat, ApiKeyAuditHeartbeat>();
+        services.TryAddSingleton<IApiKeyRateLimitEventCoalescer, ApiKeyRateLimitEventCoalescer>();
 
         return services;
     }
