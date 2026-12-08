@@ -173,6 +173,28 @@ public class LlmCallWorkflowExecutionTests
         workflowOutput.Diagnostics.Should().ContainSingle(d => d.NoFailover && d.ChangedTools!.SequenceEqual(new[] { "file_write" }));
     }
 
+    // Port of tamma-desktop #621: an attempt that changed only the workspace and ran out of
+    // quota is handed over. The next provider gets the person's words unchanged, then the
+    // record of what was done, and carries on.
+    [Test]
+    public async Task AWorkspaceOnlyAttemptThatRanOut_IsHandedOver_WithItsRecord()
+    {
+        const string record = "## This continues an earlier attempt\n\nFiles it changed: `src/sort.js`";
+        var api = new FakeLlmApi()
+            .Script("anthropic", Fail(402, failureCode: "QUOTA_EXHAUSTED", changedTools: ["file_write"], handover: record), Ok("must not be reached"))
+            .Script("openai", Ok("carried on"));
+
+        var output = await RunAsync(api, chain: ["anthropic", "openai"]);
+
+        output["success"].Should().Be(true);
+        api.CallsTo("anthropic").Should().Be(1, "a used-up limit is not retried on the same provider");
+        api.CallsTo("openai").Should().Be(1);
+        api.Prompts["anthropic"].Should().NotContain("earlier attempt");
+        api.Prompts["openai"].Should().StartWith("say hi").And.Contain(record);
+        var workflowOutput = JsonSerializer.Deserialize<LlmCallWorkflowOutput>((string)output["workflowOutput"])!;
+        workflowOutput.Diagnostics.Should().Contain(d => d.ProviderName == "anthropic" && !d.NoFailover && d.Handover == record);
+    }
+
     [Test]
     public async Task ARefusalThenAFailureAfterAChange_SaysCheckTheResult_AndKeepsBothAttempts()
     {
@@ -362,7 +384,7 @@ public class LlmCallWorkflowExecutionTests
     };
 
     private static object Fail(int status, int promptTokens = 0, string failureCode = "UPSTREAM", string? reason = null,
-        bool noFailover = false, string[]? changedTools = null) => new
+        bool noFailover = false, string[]? changedTools = null, string? handover = null) => new
     {
         success = false,
         httpStatusCode = status,
@@ -371,6 +393,7 @@ public class LlmCallWorkflowExecutionTests
         failureReason = reason ?? $"upstream said {status}",
         noFailover,
         changedTools = changedTools ?? Array.Empty<string>(),
+        handover,
     };
 
     private static object Raw(HttpStatusCode status) => status;
@@ -445,6 +468,9 @@ public class LlmCallWorkflowExecutionTests
 
         public int CallsTo(string provider) => _calls.GetValueOrDefault(provider);
 
+        /// <summary>The prompt each provider was last sent.</summary>
+        public ConcurrentDictionary<string, string> Prompts { get; } = new();
+
         /// <summary>The engine events the workflow saved.</summary>
         public List<JsonNode> Events { get; } = new();
 
@@ -480,6 +506,7 @@ public class LlmCallWorkflowExecutionTests
             var body = JsonNode.Parse(await request.Content!.ReadAsStringAsync(ct))!;
             var provider = body["provider"]?.GetValue<string>() ?? "";
             _calls.AddOrUpdate(provider, 1, (_, n) => n + 1);
+            Prompts[provider] = body["prompt"]?.GetValue<string>() ?? "";
 
             if (!_scripts.TryGetValue(provider, out var queue) || queue.Count == 0)
                 return Json(Fail(400));

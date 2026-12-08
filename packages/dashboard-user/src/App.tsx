@@ -54,6 +54,7 @@ import { InviteAcceptPage } from './pages/invites/InviteAcceptPage';
 import { InvitePendingPage } from './pages/invites/InvitePendingPage';
 import { DashboardHome } from './pages/DashboardHome';
 import { TenantAlertFeed } from './pages/alerts/TenantAlertFeed';
+import { TaskGraphPage } from './pages/task-graph/TaskGraphPage';
 import { TenantAlertChannels } from './pages/alerts/TenantAlertChannels';
 import { PlatformPicker } from './pages/onboarding/PlatformPicker';
 import { PlatformInstallForm } from './pages/onboarding/PlatformInstallForm';
@@ -94,6 +95,7 @@ export const ROUTE_PATHS: string[] = [
   '/',
   '/chat',
   '/tasks',
+  '/task-graph',
   '/alerts',
   '/settings/billing',
   '/settings/models',
@@ -160,6 +162,8 @@ export function App(): JSX.Element {
             {/* Story 39-19 — Orchestrator Chat & Task View (MemberAccess, per-user scoped). */}
             <Route path="/chat" element={<OrchestratorChat />} />
             <Route path="/tasks" element={<TaskView />} />
+            {/* Story 2-15 (#138) — task dependency graph (MemberAccess, tenant-scoped). */}
+            <Route path="/task-graph" element={<TaskGraphPage />} />
             <Route path="/alerts" element={<TenantAlertFeed />} />
             {/* Story 34-9 — Plan & Pricing. Rendered for all members; the page
                 itself gates mutations (member = read-only) so members can VIEW. */}

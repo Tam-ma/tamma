@@ -94,6 +94,10 @@ public sealed record LlmCallResponse
     /// <summary>The tools that may have changed something before the failure.</summary>
     public IReadOnlyList<string> ChangedTools { get; init; } = Array.Empty<string>();
 
+    /// <summary>Port of tamma-desktop #621 — the record the next provider is given when a
+    /// workspace-only attempt ran out of quota or lost its model; null otherwise.</summary>
+    public string? Handover { get; init; }
+
     /// <summary>Story 39-9 (AC3) — the KEY-FREE content-validation block. Present when
     /// a document validator ran (the produce dispatch supplied a <c>documentType</c>);
     /// <c>null</c> otherwise (the default for the 30+ existing dispatchers). Story 39-6

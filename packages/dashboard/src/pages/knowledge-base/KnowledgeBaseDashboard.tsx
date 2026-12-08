@@ -59,6 +59,7 @@ export function KnowledgeBaseDashboard(): JSX.Element {
   useEffect(() => {
     void vectorDB.loadCollections();
     void mcp.loadServers();
+    void rag.loadMetrics();
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {

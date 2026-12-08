@@ -78,7 +78,7 @@ export function useIndexStatus(pollIntervalMs = 5000): UseIndexStatusReturn {
   const updateConfig = useCallback(async (newConfig: Partial<IndexConfig>) => {
     try {
       const updated = await indexApi.updateConfig(newConfig);
-      setConfig(updated);
+      if (updated) setConfig(updated);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to update config');
     }

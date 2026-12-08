@@ -94,6 +94,10 @@ public class CallLlmInlineActivity : CodeActivity
     [Input(Description = "Registry-rendered prompt (typed dispatch); empty = InputJson UserPrompt")]
     public Input<string?> RenderedPromptProp { get; set; } = new((string?)null);
 
+    /// <summary>Port of tamma-desktop #621 — the records of earlier attempts that changed the
+    /// workspace and were handed over, added after the prompt so this provider carries on.</summary>
+    public Input<string?> HandoverProp { get; set; } = new((string?)null);
+
     [Input(Description = "Merged template variables JSON (registry path only; requires a non-empty action)")]
     public Input<string?> VariablesJsonProp { get; set; } = new((string?)null);
 
@@ -200,6 +204,8 @@ public class CallLlmInlineActivity : CodeActivity
             enableToolLoop, toolLoopConfig, tenantIdRaw, correlationId,
             agentRole, action, renderedPrompt, variablesJson, registryMaxTokens,
             documentType, issueId);
+        if (HandoverProp.GetOrDefault(context) is { Length: > 0 } handover)
+            request = request with { Prompt = WithHandover(request.Prompt, handover) };
 
         var apiClient = _apiClient ?? context.GetRequiredService<TammaApiClient>();
         var tenantHeader = string.IsNullOrWhiteSpace(tenantIdRaw) ? null : tenantIdRaw!.Trim();
@@ -381,6 +387,10 @@ public class CallLlmInlineActivity : CodeActivity
             ChangedTools = !response.Success && response.NoFailover && response.ChangedTools is { Count: > 0 } changed
                 ? changed.ToList()
                 : null,
+            // Port of tamma-desktop #621: workspace-only changes go to the next provider.
+            Handover = !response.Success && !response.NoFailover && !string.IsNullOrWhiteSpace(response.Handover)
+                ? response.Handover
+                : null,
         };
 
         var normalized = new NormalizedLlmResponse
@@ -555,6 +565,12 @@ public class CallLlmInlineActivity : CodeActivity
         try { return JsonSerializer.Deserialize<List<ResolvedTool>>(json); }
         catch { return null; }
     }
+
+    /// <summary>Port of tamma-desktop #621 — the prompt with the records of earlier attempts
+    /// that were handed over, after the task (which is unchanged), so the person's words and
+    /// the work done so far both reach the next provider.</summary>
+    public static string WithHandover(string prompt, string handover)
+        => string.IsNullOrWhiteSpace(handover) ? prompt : $"{prompt.TrimEnd()}\n\n{handover.Trim()}\n";
 }
 
 /// <summary>

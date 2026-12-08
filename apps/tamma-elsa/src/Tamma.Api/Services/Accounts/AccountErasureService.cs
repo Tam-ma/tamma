@@ -4,6 +4,7 @@ using Microsoft.Extensions.Logging;
 using Tamma.Api.Auth;
 using Tamma.Api.Services.TenantStatus;
 using Tamma.Data;
+using Tamma.Data.Crypto;
 using Tamma.Data.Abstractions;
 using Tamma.Data.Entities;
 using Tamma.Data.Repositories;
@@ -66,10 +67,14 @@ public sealed class AccountErasureService(
     ITenantDbContextFactory tenantDbs,
     IAccountStatusGate statusGate,
     TimeProvider time,
-    ILogger<AccountErasureService> logger) : IAccountErasureService
+    ILogger<AccountErasureService> logger,
+    Tamma.Data.Crypto.IDataKeyRing? keys = null) : IAccountErasureService
 {
     public const string ErasedEmailDomain = "deleted.invalid";
     public const string RevokedReason = RefreshTokenRevokedReasons.LogoutAll;
+
+    /// <summary>Tenant events read per page while scrubbing an erased user's details.</summary>
+    public const int ScrubPageSize = 500;
     private const string Metadata = """{"workflowVersion":"1.0.0","eventSource":"system"}""";
 
     public static string ErasedEmail(Guid userId) => $"deleted-{userId:N}@{ErasedEmailDomain}";
@@ -170,6 +175,11 @@ public sealed class AccountErasureService(
         // The caller's token stops working now.
         statusGate.MarkRefused(userId);
 
+        // Crypto-shredding: destroy the user's data key, so their sealed audit fields
+        // (email, IP, user agent) are unreadable everywhere, backups included.
+        if (keys is not null)
+            await keys.DestroyAsync(Tamma.Data.Crypto.DataKeyScope.User(userId), ct);
+
         await ScrubPlatformEventsAsync(userId, oldEmail, oldLogin, ct);
         foreach (var tenantId in memberOf.Except(queued))
             await ScrubTenantAsync(tenantId, userId, oldEmail, ct);
@@ -234,20 +244,34 @@ public sealed class AccountErasureService(
         {
             await using var tdb = await tenantDbs.CreateAsync(tenantId, ct);
             var id = userId.ToString("D");
-            var byUser = JsonSerializer.Serialize(new Dictionary<string, string> { ["userId"] = id });
-            var byActor = JsonSerializer.Serialize(new Dictionary<string, string> { ["actorUserId"] = id });
-            var byEmail = JsonSerializer.Serialize(new Dictionary<string, string> { ["email"] = oldEmail });
-            var events = await tdb.DomainEvents
-                .Where(e => EF.Functions.JsonContains(e.Tags, byUser)
-                    || EF.Functions.JsonContains(e.Tags, byActor)
-                    || EF.Functions.JsonContains(e.Data, byEmail))
-                .ToListAsync(ct);
-            foreach (var e in events)
+            // The address as it appears inside JSON (e.g. a '+' or quote escaped).
+            var escapedEmail = JsonSerializer.Serialize(oldEmail)[1..^1];
+            // Data is encrypted per tenant (crypto-shredding), so events that name the user
+            // only in Data are found by paging through the tenant's events and matching the
+            // decrypted text.
+            long after = 0;
+            while (true)
             {
-                if (EventPiiScrubber.Scrub(e.Tags) is { } t) e.Tags = t;
-                if (EventPiiScrubber.Scrub(e.Data) is { } d) e.Data = d;
+                var page = await tdb.DomainEvents
+                    .Where(e => e.SequenceNumber > after)
+                    .OrderBy(e => e.SequenceNumber)
+                    .Take(ScrubPageSize)
+                    .ToListAsync(ct);
+                if (page.Count == 0) break;
+                foreach (var e in page)
+                {
+                    var named = e.Tags.Contains(id, StringComparison.OrdinalIgnoreCase)
+                        || e.Data.Contains(oldEmail, StringComparison.OrdinalIgnoreCase)
+                        || e.Data.Contains(escapedEmail, StringComparison.OrdinalIgnoreCase);
+                    if (!named) continue;
+                    if (EventPiiScrubber.Scrub(e.Tags) is { } t) e.Tags = t;
+                    if (EventPiiScrubber.Scrub(e.Data) is { } d) e.Data = d;
+                }
+                await tdb.SaveChangesAsync(ct);
+                tdb.ChangeTracker.Clear();
+                after = page[^1].SequenceNumber;
+                if (page.Count < ScrubPageSize) break;
             }
-            await tdb.SaveChangesAsync(ct);
 
             var lower = oldEmail.ToLowerInvariant();
             await tdb.EmailOutbox

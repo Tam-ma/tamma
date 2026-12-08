@@ -20,16 +20,20 @@ namespace Tamma.Data;
 public sealed class TenantDbContextFactory : ITenantDbContextFactory
 {
     private readonly ITenantConnectionResolver _resolver;
+    private readonly Crypto.IDataKeyRing? _keys;
 
     /// <summary>
     /// Construct with an injected <see cref="ITenantConnectionResolver"/>.
     /// The resolver hands back a per-tenant <c>NpgsqlDataSource</c>; pool
     /// lifetime is owned by the resolver.
     /// </summary>
-    public TenantDbContextFactory(ITenantConnectionResolver resolver)
+    /// <param name="keys">When set, every context encrypts <c>domain_events."Data"</c> with the
+    /// tenant's data key (crypto-shredding; see <see cref="Crypto.DomainEventCipherInterceptor"/>).</param>
+    public TenantDbContextFactory(ITenantConnectionResolver resolver, Crypto.IDataKeyRing? keys = null)
     {
         ArgumentNullException.ThrowIfNull(resolver);
         _resolver = resolver;
+        _keys = keys;
     }
 
     public async ValueTask<TenantDbContext> CreateAsync(
@@ -65,6 +69,12 @@ public sealed class TenantDbContextFactory : ITenantDbContextFactory
         builder.UseNpgsql(connection, contextOwnsConnection: true, npgsql =>
             npgsql.MigrationsHistoryTable("__TenantMigrationsHistory", schema));
 
-        return new TenantDbContext(builder.Options, tenantId);
+        if (_keys is null)
+            return new TenantDbContext(builder.Options, tenantId);
+
+        var key = await _keys.GetOrCreateAsync(Crypto.DataKeyScope.Tenant(tenantId), cancellationToken)
+            .ConfigureAwait(false);
+        builder.AddInterceptors(Crypto.DomainEventCipherInterceptor.Instance);
+        return new TenantDbContext(builder.Options, tenantId) { EncryptsData = true, DataKey = key };
     }
 }

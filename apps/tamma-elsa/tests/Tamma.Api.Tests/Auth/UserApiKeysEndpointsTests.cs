@@ -1,5 +1,7 @@
 using System.Reflection;
+using System.Security.Claims;
 using FluentAssertions;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Moq;
@@ -37,14 +39,46 @@ public class UserApiKeysEndpointsTests
 {
     private Mock<IApiKeyRepository> _apiKeyRepo = null!;
     private Mock<ITenantContext> _tenantContext = null!;
+    private Mock<ITenantMembershipRepository> _membershipRepo = null!;
+    private Mock<IAuthorizationService> _authorization = null!;
+    private ClaimsPrincipal _principal = null!;
+    private Guid _callerId;
+    private Guid _tenantId;
 
     [SetUp]
     public void SetUp()
     {
+        _tenantId = Guid.NewGuid();
+        _callerId = Guid.NewGuid();
+        _principal = new ClaimsPrincipal(new ClaimsIdentity(
+            new[] { new Claim(ClaimTypes.NameIdentifier, _callerId.ToString()) }, "Test"));
         _apiKeyRepo = new Mock<IApiKeyRepository>(MockBehavior.Strict);
         _tenantContext = new Mock<ITenantContext>(MockBehavior.Loose);
-        _tenantContext.SetupGet(t => t.TenantId).Returns((Guid?)null);
+        _tenantContext.SetupGet(t => t.TenantId).Returns(_tenantId);
+        // Default: every target user is a member of the caller's tenant.
+        _membershipRepo = new Mock<ITenantMembershipRepository>(MockBehavior.Loose);
+        _membershipRepo.Setup(m => m.GetRoleAsync(_tenantId, It.IsAny<Guid>())).ReturnsAsync("member");
+        _authorization = new Mock<IAuthorizationService>();
+        SetPlatformOwner(false);
     }
+
+    private void SetPlatformOwner(bool isPlatformOwner) =>
+        _authorization
+            .Setup(a => a.AuthorizeAsync(It.IsAny<ClaimsPrincipal>(), It.IsAny<object?>(), "PlatformOwnerAccess"))
+            .ReturnsAsync(isPlatformOwner ? AuthorizationResult.Success() : AuthorizationResult.Failed());
+
+    private void SetNotMember(Guid userId) =>
+        _membershipRepo.Setup(m => m.GetRoleAsync(_tenantId, userId)).ReturnsAsync((string?)null);
+
+    private Task<IResult> List(Guid id) => AdminEndpoints.ListUserApiKeys(
+        id, _apiKeyRepo.Object, _tenantContext.Object, _membershipRepo.Object, _principal, _authorization.Object);
+
+    private Task<IResult> Create(Guid id, string label = "dev box") => AdminEndpoints.CreateUserApiKey(
+        id, new CreateUserApiKeyRequest(label), _apiKeyRepo.Object, _tenantContext.Object,
+        _membershipRepo.Object, _principal, _authorization.Object);
+
+    private Task<IResult> Delete(Guid id, Guid keyId) => AdminEndpoints.DeleteUserApiKey(
+        id, keyId, _apiKeyRepo.Object, _tenantContext.Object, _membershipRepo.Object, _principal, _authorization.Object);
 
     private static T Unwrap<T>(IResult result) where T : class
     {
@@ -75,10 +109,11 @@ public class UserApiKeysEndpointsTests
                     CreatedAt = createdAt,
                     LastUsedAt = null,
                     RevokedAt = null,
+                    TenantId = _tenantId,
                 },
             });
 
-        var result = await AdminEndpoints.ListUserApiKeys(userId, _apiKeyRepo.Object);
+        var result = await List(userId);
 
         result.Should().BeOfType<Ok<UserApiKeyListResponse>>(
             "the dashboard apiKeysApi client unwraps r.apiKeys");
@@ -97,7 +132,7 @@ public class UserApiKeysEndpointsTests
     [Test]
     public async Task CreateUserApiKey_ReturnsCreatedResponse_WithRawKeyOnce()
     {
-        var userId = Guid.NewGuid();
+        var userId = _callerId;
         var assignedId = Guid.NewGuid();
         ApiKey? captured = null;
         _apiKeyRepo.Setup(r => r.CreateAsync(It.IsAny<ApiKey>()))
@@ -109,11 +144,7 @@ public class UserApiKeysEndpointsTests
                 return k;
             });
 
-        var result = await AdminEndpoints.CreateUserApiKey(
-            userId,
-            new CreateUserApiKeyRequest("dev box"),
-            _apiKeyRepo.Object,
-            _tenantContext.Object);
+        var result = await Create(userId);
 
         result.Should().BeOfType<Created<CreateUserApiKeyResponse>>();
         var body = Unwrap<CreateUserApiKeyResponse>(result);
@@ -134,10 +165,10 @@ public class UserApiKeysEndpointsTests
         var userId = Guid.NewGuid();
         var keyId = Guid.NewGuid();
         _apiKeyRepo.Setup(r => r.GetByIdAsync(keyId))
-            .ReturnsAsync(new ApiKey { Id = keyId, Scope = "user", OwnerId = userId.ToString(), KeyHash = "h", KeyPrefix = "p" });
+            .ReturnsAsync(new ApiKey { Id = keyId, Scope = "user", OwnerId = userId.ToString(), KeyHash = "h", KeyPrefix = "p", TenantId = _tenantId });
         _apiKeyRepo.Setup(r => r.RevokeAsync(keyId)).Returns(Task.CompletedTask);
 
-        var result = await AdminEndpoints.DeleteUserApiKey(userId, keyId, _apiKeyRepo.Object);
+        var result = await Delete(userId, keyId);
 
         // The handler returns Results.Ok(new { ok = true }) — an anonymous
         // type, so we introspect via reflection rather than assert a typed
@@ -158,9 +189,9 @@ public class UserApiKeysEndpointsTests
         var pathUserId = Guid.NewGuid();
         var keyId = Guid.NewGuid();
         _apiKeyRepo.Setup(r => r.GetByIdAsync(keyId))
-            .ReturnsAsync(new ApiKey { Id = keyId, Scope = "user", OwnerId = Guid.NewGuid().ToString(), KeyHash = "h", KeyPrefix = "p" });
+            .ReturnsAsync(new ApiKey { Id = keyId, Scope = "user", OwnerId = Guid.NewGuid().ToString(), KeyHash = "h", KeyPrefix = "p", TenantId = _tenantId });
 
-        var result = await AdminEndpoints.DeleteUserApiKey(pathUserId, keyId, _apiKeyRepo.Object);
+        var result = await Delete(pathUserId, keyId);
 
         ((IStatusCodeHttpResult)result).StatusCode.Should().Be(StatusCodes.Status404NotFound);
         _apiKeyRepo.Verify(r => r.RevokeAsync(It.IsAny<Guid>()), Times.Never);
@@ -172,11 +203,161 @@ public class UserApiKeysEndpointsTests
         var userId = Guid.NewGuid();
         var keyId = Guid.NewGuid();
         _apiKeyRepo.Setup(r => r.GetByIdAsync(keyId))
-            .ReturnsAsync(new ApiKey { Id = keyId, Scope = "service", OwnerId = userId.ToString(), KeyHash = "h", KeyPrefix = "p" });
+            .ReturnsAsync(new ApiKey { Id = keyId, Scope = "service", OwnerId = userId.ToString(), KeyHash = "h", KeyPrefix = "p", TenantId = _tenantId });
 
-        var result = await AdminEndpoints.DeleteUserApiKey(userId, keyId, _apiKeyRepo.Object);
+        var result = await Delete(userId, keyId);
 
         ((IStatusCodeHttpResult)result).StatusCode.Should().Be(StatusCodes.Status404NotFound);
         _apiKeyRepo.Verify(r => r.RevokeAsync(It.IsAny<Guid>()), Times.Never);
+    }
+
+    // ── Tenant scope: a tenant admin may only act on members of their tenant ──
+
+    private static ApiKey UserKey(Guid owner, Guid? tenantId) => new()
+    {
+        Id = Guid.NewGuid(), Scope = "user", OwnerId = owner.ToString(),
+        KeyHash = "h", KeyPrefix = "p", TenantId = tenantId,
+    };
+
+    [Test]
+    public async Task ListUserApiKeys_UserInAnotherTenant_Returns404()
+    {
+        var userId = Guid.NewGuid();
+        SetNotMember(userId);
+
+        var result = await List(userId);
+
+        ((IStatusCodeHttpResult)result).StatusCode.Should().Be(StatusCodes.Status404NotFound);
+        _apiKeyRepo.Verify(r => r.ListByOwnerAsync(It.IsAny<string>()), Times.Never);
+    }
+
+    [Test]
+    public async Task ListUserApiKeys_SameTenant_ShowsOnlyUserKeysUsableInThisTenant()
+    {
+        var userId = Guid.NewGuid();
+        var mine = UserKey(userId, _tenantId);
+        var tenantless = UserKey(userId, null);
+        var nonUser = UserKey(userId, _tenantId);
+        nonUser.Scope = "tenant";
+        _apiKeyRepo.Setup(r => r.ListByOwnerAsync(userId.ToString()))
+            .ReturnsAsync(new List<ApiKey> { mine, tenantless, nonUser, UserKey(userId, Guid.NewGuid()) });
+
+        var body = Unwrap<UserApiKeyListResponse>(await List(userId));
+
+        body.ApiKeys.Select(k => k.Id).Should().Equal(mine.Id, tenantless.Id);
+    }
+
+    [Test]
+    public async Task ListUserApiKeys_PlatformOwner_SeesAnyUsersKeys()
+    {
+        var userId = Guid.NewGuid();
+        SetNotMember(userId);
+        SetPlatformOwner(true);
+        _apiKeyRepo.Setup(r => r.ListByOwnerAsync(userId.ToString()))
+            .ReturnsAsync(new List<ApiKey> { UserKey(userId, Guid.NewGuid()), UserKey(userId, Guid.NewGuid()) });
+
+        var body = Unwrap<UserApiKeyListResponse>(await List(userId));
+
+        body.ApiKeys.Should().HaveCount(2);
+    }
+
+    [Test]
+    public async Task ListUserApiKeys_NoTenantContext_Returns404()
+    {
+        _tenantContext.SetupGet(t => t.TenantId).Returns((Guid?)null);
+
+        var result = await List(Guid.NewGuid());
+
+        ((IStatusCodeHttpResult)result).StatusCode.Should().Be(StatusCodes.Status404NotFound);
+    }
+
+    [Test]
+    public async Task CreateUserApiKey_UserInAnotherTenant_Returns404_AndMintsNothing()
+    {
+        var userId = Guid.NewGuid();
+        SetNotMember(userId);
+
+        var result = await Create(userId);
+
+        ((IStatusCodeHttpResult)result).StatusCode.Should().Be(StatusCodes.Status404NotFound);
+        _apiKeyRepo.Verify(r => r.CreateAsync(It.IsAny<ApiKey>()), Times.Never);
+    }
+
+    [Test]
+    public async Task CreateUserApiKey_PlatformOwner_CanMintForAnyUser()
+    {
+        var userId = Guid.NewGuid();
+        SetNotMember(userId);
+        SetPlatformOwner(true);
+        _apiKeyRepo.Setup(r => r.CreateAsync(It.IsAny<ApiKey>()))
+            .ReturnsAsync((ApiKey k) => { k.Id = Guid.NewGuid(); k.CreatedAt = DateTime.UtcNow; return k; });
+
+        var result = await Create(userId);
+
+        result.Should().BeOfType<Created<CreateUserApiKeyResponse>>();
+    }
+
+    [Test]
+    public async Task CreateUserApiKey_ForAnotherMemberOfSameTenant_Returns403_AndMintsNothing()
+    {
+        // A key acts as its owner, so an admin minting one for the tenant
+        // owner would become the owner.
+        var result = await Create(Guid.NewGuid());
+
+        ((IStatusCodeHttpResult)result).StatusCode.Should().Be(StatusCodes.Status403Forbidden);
+        _apiKeyRepo.Verify(r => r.CreateAsync(It.IsAny<ApiKey>()), Times.Never);
+    }
+
+    [Test]
+    public async Task DeleteUserApiKey_TenantlessKey_SameTenantMember_IsRevoked()
+    {
+        var userId = Guid.NewGuid();
+        var key = UserKey(userId, null);
+        _apiKeyRepo.Setup(r => r.GetByIdAsync(key.Id)).ReturnsAsync(key);
+        _apiKeyRepo.Setup(r => r.RevokeAsync(key.Id)).Returns(Task.CompletedTask);
+
+        await Delete(userId, key.Id);
+
+        _apiKeyRepo.Verify(r => r.RevokeAsync(key.Id), Times.Once);
+    }
+
+    [Test]
+    public async Task DeleteUserApiKey_UserInAnotherTenant_Returns404_AndDoesNotRevoke()
+    {
+        var userId = Guid.NewGuid();
+        SetNotMember(userId);
+
+        var result = await Delete(userId, Guid.NewGuid());
+
+        ((IStatusCodeHttpResult)result).StatusCode.Should().Be(StatusCodes.Status404NotFound);
+        _apiKeyRepo.Verify(r => r.RevokeAsync(It.IsAny<Guid>()), Times.Never);
+    }
+
+    [Test]
+    public async Task DeleteUserApiKey_KeyMintedInAnotherTenant_Returns404_AndDoesNotRevoke()
+    {
+        var userId = Guid.NewGuid();
+        var key = UserKey(userId, Guid.NewGuid());
+        _apiKeyRepo.Setup(r => r.GetByIdAsync(key.Id)).ReturnsAsync(key);
+
+        var result = await Delete(userId, key.Id);
+
+        ((IStatusCodeHttpResult)result).StatusCode.Should().Be(StatusCodes.Status404NotFound);
+        _apiKeyRepo.Verify(r => r.RevokeAsync(It.IsAny<Guid>()), Times.Never);
+    }
+
+    [Test]
+    public async Task DeleteUserApiKey_PlatformOwner_CanRevokeKeyInAnyTenant()
+    {
+        var userId = Guid.NewGuid();
+        SetNotMember(userId);
+        SetPlatformOwner(true);
+        var key = UserKey(userId, Guid.NewGuid());
+        _apiKeyRepo.Setup(r => r.GetByIdAsync(key.Id)).ReturnsAsync(key);
+        _apiKeyRepo.Setup(r => r.RevokeAsync(key.Id)).Returns(Task.CompletedTask);
+
+        await Delete(userId, key.Id);
+
+        _apiKeyRepo.Verify(r => r.RevokeAsync(key.Id), Times.Once);
     }
 }

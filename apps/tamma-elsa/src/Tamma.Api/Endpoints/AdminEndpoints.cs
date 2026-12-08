@@ -1,5 +1,6 @@
 using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Tamma.Api.Auth;
 using Tamma.Api.Dtos.Admin;
@@ -388,12 +389,53 @@ public static class AdminEndpoints
         return Results.Ok(new { message = "Invite deleted" });
     }
 
+    /// <summary>
+    /// Scope gate for the admin per-user key routes. The SelfOrApiKeysManage
+    /// policy checks the caller's role in their OWN tenant only, so without
+    /// this an admin of one tenant could list or mint keys for any user id.
+    /// A non-platform-owner caller may only act on users who are members of
+    /// the caller's current tenant. Returns true when the caller is a platform
+    /// owner (cross-tenant access kept for the admin app).
+    /// </summary>
+    private static async Task<(bool Allowed, bool PlatformOwner)> CanActOnUserKeysAsync(
+        Guid targetUserId,
+        ClaimsPrincipal principal,
+        IAuthorizationService authorization,
+        ITenantContext tenantContext,
+        ITenantMembershipRepository membershipRepo)
+    {
+        if ((await authorization.AuthorizeAsync(principal, "PlatformOwnerAccess")).Succeeded)
+            return (true, true);
+
+        if (tenantContext.TenantId is not Guid tenantId || tenantId == Guid.Empty)
+            return (false, false);
+
+        var role = await membershipRepo.GetRoleAsync(tenantId, targetUserId);
+        return (role is not null, false);
+    }
+
     public static async Task<IResult> CreateUserApiKey(
         Guid id,
         CreateUserApiKeyRequest req,
         IApiKeyRepository apiKeyRepo,
-        ITenantContext tenantContext)
+        ITenantContext tenantContext,
+        ITenantMembershipRepository membershipRepo,
+        ClaimsPrincipal principal,
+        IAuthorizationService authorization)
     {
+        var (allowed, platformOwner) = await CanActOnUserKeysAsync(id, principal, authorization, tenantContext, membershipRepo);
+        if (!allowed)
+            return Results.NotFound(new { error = "User not found" });
+
+        // A key acts AS its owner (their tenant role, not the key's listed
+        // permissions, gates most routes). Minting one for someone else would
+        // let a tenant admin act as the tenant owner, so only the user
+        // themselves or a platform owner may mint it.
+        if (!platformOwner && principal.GetUserId() != id)
+            return Results.Json(
+                new { error = "You can only create API keys for yourself" },
+                statusCode: StatusCodes.Status403Forbidden);
+
         // Centralized via ApiKeyHasher — same prefix / encoding / hash as
         // service keys. Audit findings 003 / 020.
         var rawKey = ApiKeyHasher.NewKey();
@@ -424,9 +466,26 @@ public static class AdminEndpoints
                 apiKey.CreatedAt));
     }
 
-    public static async Task<IResult> ListUserApiKeys(Guid id, IApiKeyRepository apiKeyRepo)
+    public static async Task<IResult> ListUserApiKeys(
+        Guid id,
+        IApiKeyRepository apiKeyRepo,
+        ITenantContext tenantContext,
+        ITenantMembershipRepository membershipRepo,
+        ClaimsPrincipal principal,
+        IAuthorizationService authorization)
     {
-        var keys = await apiKeyRepo.ListByOwnerAsync(id.ToString());
+        var (allowed, platformOwner) = await CanActOnUserKeysAsync(id, principal, authorization, tenantContext, membershipRepo);
+        if (!allowed)
+            return Results.NotFound(new { error = "User not found" });
+
+        var keys = (await apiKeyRepo.ListByOwnerAsync(id.ToString()))
+            .Where(k => string.Equals(k.Scope, "user", StringComparison.Ordinal))
+            .ToList();
+        // A tenant admin sees only keys that work in their tenant: keys minted
+        // there, plus tenant-less keys (usable in any of the user's tenants).
+        // Keys minted in the user's other tenants stay private.
+        if (!platformOwner)
+            keys = keys.Where(k => k.TenantId is null || k.TenantId == tenantContext.TenantId).ToList();
         // Story 16.2 contract — { apiKeys: ApiKeyEntry[] }. The dashboard's
         // apiKeysApi.list does fetchJSON<{ apiKeys: ... }>(...).then(r => r.apiKeys)
         // and the per-item shape (ApiKeyEntry) is the seven fields below.
@@ -441,15 +500,27 @@ public static class AdminEndpoints
                 k.RevokedAt)).ToList()));
     }
 
-    public static async Task<IResult> DeleteUserApiKey(Guid id, Guid keyId, IApiKeyRepository apiKeyRepo)
+    public static async Task<IResult> DeleteUserApiKey(
+        Guid id,
+        Guid keyId,
+        IApiKeyRepository apiKeyRepo,
+        ITenantContext tenantContext,
+        ITenantMembershipRepository membershipRepo,
+        ClaimsPrincipal principal,
+        IAuthorizationService authorization)
     {
+        var (allowed, platformOwner) = await CanActOnUserKeysAsync(id, principal, authorization, tenantContext, membershipRepo);
+        if (!allowed)
+            return Results.NotFound(new { error = "API key not found" });
+
         // The SelfOrApiKeysManage gate checks the PATH user id only, so the key
         // must belong to that user — otherwise a caller passing their own id
         // could revoke any key by guessing its id (#438).
         var key = await apiKeyRepo.GetByIdAsync(keyId);
         if (key is null
             || !string.Equals(key.Scope, "user", StringComparison.Ordinal)
-            || !string.Equals(key.OwnerId, id.ToString(), StringComparison.OrdinalIgnoreCase))
+            || !string.Equals(key.OwnerId, id.ToString(), StringComparison.OrdinalIgnoreCase)
+            || (!platformOwner && key.TenantId is not null && key.TenantId != tenantContext.TenantId))
             return Results.NotFound(new { error = "API key not found" });
 
         await apiKeyRepo.RevokeAsync(keyId);

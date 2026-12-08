@@ -223,6 +223,15 @@ builder.Services.AddSingleton<
     Tamma.Data.Abstractions.IConnectionStringDecryptor,
     Tamma.Api.Services.Secrets.AesGcmConnectionStringDecryptor>();
 
+// Crypto-shredding: per-tenant and per-user data keys, wrapped under a key derived from the
+// primary KEK. TenantDbContextFactory picks the ring up and encrypts domain_events."Data";
+// the audit projector seals audit PII with it. Destroying a key erases that data, backups
+// included. See Tamma.Data.Crypto.
+// Without a primary KEK (local dev) there is no ring and data is stored plain; production
+// requires the KEK at startup.
+builder.Services.TryAddSingleton(TimeProvider.System);
+Tamma.Api.Services.Secrets.DataKeyWrapping.AddDataKeyRing(builder.Services);
+
 builder.Services.AddTammaData(connectionString, appConnectionString, controlPlaneConnectionString);
 
 // Story 39-10 (D1/D7) — crash re-entry. 39-11 has landed, so the REAL
@@ -3636,6 +3645,9 @@ app.MapGet("/api/v1/runs", ReposRunsEndpoints.ListRuns).RequireAuthorization("Me
 app.MapGet("/api/v1/runs/summary", ReposRunsEndpoints.GetRunsSummary).RequireAuthorization("MemberAccess");
 app.MapGet("/api/v1/runs/{runId:guid}", ReposRunsEndpoints.GetRunDetail).RequireAuthorization("MemberAccess");
 
+// ── Story 2-15 (#138): task dependency graph of an issue's accepted task list (tenant-scoped read) ──
+app.MapGet("/api/v1/task-graph", TaskGraphEndpoints.GetForIssue).RequireAuthorization("MemberAccess");
+
 // ── Story 39-11: Document store lineage reads ──
 // Tenant-facing document trail + latest-accepted-state reads + single-document
 // fetch. Mapped PER-ROUTE with MemberAccess (D9 / AC5 — story wins for its own
@@ -4229,6 +4241,9 @@ using (var scope = app.Services.CreateScope())
             //   * approval_memory (port of tamma-desktop #581): the answers a person
             //     chose to remember for later asks; the same governance posture as
             //     action_authorizations. Pinned by ActionGovernanceResidencyTests.
+            //   * data_keys (crypto-shredding): the keys that decrypt tenant events
+            //     and audit PII. Tenant schemas are not dropped here, so wiping the
+            //     keys would make surviving rows unreadable. Pinned by DataKeyRingTests.
             // Excluded tables carry NO FK to wiped tables (a cascade from
             // tenants would defeat the exclusion) and use IF NOT EXISTS
             // idempotent migrations (they persist while the migration history

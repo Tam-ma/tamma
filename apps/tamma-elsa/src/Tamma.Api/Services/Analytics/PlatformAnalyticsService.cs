@@ -667,12 +667,13 @@ public sealed class PlatformAnalyticsService : IPlatformAnalyticsService
                 if (ct.IsCancellationRequested) break;
                 await using var tdb = await _tenantFactory.CreateAsync(tid, ct);
                 // Wave A.5 transitional shared-DB phase — explicit tenant predicate.
-                rows.AddRange(await tdb.DomainEvents.AsNoTracking()
+                rows.AddRange((await tdb.DomainEvents.AsNoTracking()
                     .Where(e => e.TenantId == tid &&
                                 e.Type == LlmCallSuccess && e.CreatedAt >= t30d)
                     .Select(e => new CostRow(e.CreatedAt, tid, e.Data))
                     .ToListAsync(ct)
-                    .ConfigureAwait(false));
+                    .ConfigureAwait(false))
+                    .Select(r => r with { Data = Tamma.Data.Crypto.DomainEventCipherInterceptor.Open(tdb, r.Data) }));
             }
         }
 
@@ -723,7 +724,7 @@ public sealed class PlatformAnalyticsService : IPlatformAnalyticsService
             decimal sum = 0m;
             foreach (var d in data)
             {
-                if (TryExtractCostUsd(d, out var cost)) sum += cost;
+                if (TryExtractCostUsd(Tamma.Data.Crypto.DomainEventCipherInterceptor.Open(tdb, d), out var cost)) sum += cost;
             }
             if (sum > 0) byTenant[tid] = Round4(sum);
         }

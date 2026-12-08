@@ -238,6 +238,10 @@ public sealed record InlineToolLoopResult
     /// (<see cref="ToolChangeRisk"/>), each once, in the order they first ran. A call that
     /// failed after one is never run again on any provider.</summary>
     public IReadOnlyList<string> ChangedTools { get; init; } = Array.Empty<string>();
+
+    /// <summary>Port of tamma-desktop #621 — what the loop did (null when not recorded, which
+    /// is treated as having reached outside: such a run is held, never handed over).</summary>
+    public ToolAttempt? Attempt { get; init; }
 }
 
 /// <summary>
