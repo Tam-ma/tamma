@@ -43,7 +43,7 @@ export function useRAGConfig(): UseRAGConfigReturn {
   const updateConfig = useCallback(async (newConfig: Partial<RAGConfigInfo>) => {
     try {
       const updated = await ragApi.updateConfig(newConfig);
-      setConfig(updated);
+      if (updated) setConfig(updated);
       setError(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to update config');
