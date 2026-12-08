@@ -65,7 +65,8 @@ public interface ILogSearchService
 /// Issue #284 — the in-app log explorer's read of the existing OpenSearch log indexes.
 /// <list type="bullet">
 ///   <item><b>Tenant-scoped on the server</b>: every query has a <c>term</c> filter on
-///     <c>fields.tenantId</c> (stamped by <c>TenantContextMiddleware</c>) set from the caller's
+///     <c>fields.tenantId</c> (stamped by <c>TenantContextMiddleware</c> on API lines and by
+///     <c>RunTenant</c> on Elsa server lines while a tenant's workflow runs) set from the caller's
 ///     resolved tenant, never from the request. Lines with no tenant are never returned.</item>
 ///   <item><b>No secrets shown</b>: only a fixed set of fields is read (<c>_source</c> allowlist),
 ///     and every text field is masked by <see cref="TranscriptMasker"/> (the platform's fixed secret
@@ -103,7 +104,9 @@ public sealed class LogSearchService : ILogSearchService
         _logger = logger;
         IsAvailable = configuration.GetValue("OpenSearch:Enabled", true);
         _baseUrl = (configuration["OpenSearch:Url"] ?? "http://opensearch:9200").TrimEnd('/');
-        _indexPattern = (configuration["OpenSearch:IndexPrefix"] ?? "tamma-api-dotnet") + "-*";
+        // The API's own lines and the Elsa server's (which carry the tenant while a tenant's workflow runs).
+        _indexPattern = (configuration["OpenSearch:IndexPrefix"] ?? "tamma-api-dotnet") + "-*,"
+                        + (configuration["OpenSearch:ElsaIndexPrefix"] ?? "tamma-elsa") + "-*";
     }
 
     public bool IsAvailable { get; }

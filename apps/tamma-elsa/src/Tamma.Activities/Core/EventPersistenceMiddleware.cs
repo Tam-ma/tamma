@@ -368,7 +368,7 @@ public static class EventPersistenceMiddleware
                                  ?? context.ExpressionExecutionContext.GetVariableInScope("AccountId"));
     }
 
-    private static Guid? CoerceTenantId(object? raw) => raw switch
+    internal static Guid? CoerceTenantId(object? raw) => raw switch
     {
         Guid g when g != Guid.Empty => g,
         string s when Guid.TryParse(s, out var p) && p != Guid.Empty => p,
@@ -460,6 +460,8 @@ public static class EventPersistencePipelineExtensions
             // Run timing (Desktop #552) — outermost, so the stage ambient covers the whole
             // execution (a sub-workflow dispatch inside it carries the stage along).
             pipeline.Insert(0, StageTimingMiddleware.Create());
+            // #284 — the run's tenant on every log line the activity writes. Outermost.
+            pipeline.Insert(0, RunTenantActivityMiddleware.Create());
             pipeline.Use(EventPersistenceMiddleware.Create());
         });
         workflows.WithDefaultWorkflowExecutionPipeline(pipeline =>
@@ -469,6 +471,8 @@ public static class EventPersistencePipelineExtensions
             // The run ambients go in FRONT of Elsa's activity scheduler, which runs every activity
             // before calling the next component (appended, they were set only after the activities ran).
             pipeline.Insert(0, RunAmbientsWorkflowMiddleware.Create());
+            // #284 — the run's tenant on every log line written while the workflow runs.
+            pipeline.Insert(0, RunTenantWorkflowMiddleware.Create());
             pipeline.UseMiddleware<EventPersistenceWorkflowMiddleware>();
         });
         // Story 40-4 — record CYCLE.ENDED when a single-issue-cycle instance finishes normally
