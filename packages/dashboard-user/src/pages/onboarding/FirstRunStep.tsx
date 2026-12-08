@@ -158,7 +158,7 @@ export function FirstRunStep({ client }: FirstRunStepProps = {}): JSX.Element {
                 className="mt-1 block w-full border border-gray-300 rounded-md px-2 py-1"
                 type="text"
                 inputMode="numeric"
-                  value={issue}
+                value={issue}
                 onChange={(e) => setIssue(e.target.value)}
               />
             </label>
