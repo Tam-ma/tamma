@@ -26,6 +26,9 @@
  *   /onboarding/success                   AuthGuard → AppLayout → InstallSuccess (GitHub install callback, 45-2 AC3)
  *   /onboarding/error                     AuthGuard → AppLayout → InstallError   (GitHub install callback, 45-2 AC3)
  *   /settings/platforms                   AuthGuard → TenantAdminGuard → AppLayout → ConnectedPlatforms      (Story 31-9)
+ *   /settings/profile                     AuthGuard → AppLayout → ProfilePage       (#438; own profile)
+ *   /settings/organization                AuthGuard → AppLayout → OrganizationPage  (#438; members read-only)
+ *   /settings/api-keys                    AuthGuard → AppLayout → ApiKeysPage       (#438; own keys)
  *   *                                     NotFoundPage — in the shell when signed in,
  *                                         standalone (NO login redirect) when anonymous
  *
@@ -59,6 +62,10 @@ import { InstallError } from './pages/onboarding/InstallError';
 import { ConnectedPlatforms } from './pages/settings/ConnectedPlatforms';
 // Story 34-9 — tenant Plan & Pricing page.
 import { PlanPricingPage } from './pages/settings/PlanPricingPage';
+// Issue #438 — account settings (profile, organization, personal API keys).
+import { ProfilePage } from './pages/settings/ProfilePage';
+import { OrganizationPage } from './pages/settings/OrganizationPage';
+import { ApiKeysPage } from './pages/settings/ApiKeysPage';
 // Story 46-3 — tenant model settings page.
 import { ModelSettingsPage } from './pages/models/ModelSettingsPage';
 // Story 39-19 — Orchestrator Chat & Task View.
@@ -97,6 +104,9 @@ export const ROUTE_PATHS: string[] = [
   '/onboarding/success',
   '/onboarding/error',
   '/settings/platforms',
+  '/settings/profile',
+  '/settings/organization',
+  '/settings/api-keys',
 ];
 
 /** Auth-aware catch-all — see the header comment. */
@@ -204,6 +214,12 @@ export function App(): JSX.Element {
                 </TenantAdminGuard>
               }
             />
+            {/* Issue #438 — account settings. No TenantAdminGuard: every member
+                manages their own profile and keys; OrganizationPage shows
+                members a read-only view and the server enforces admin+ on rename. */}
+            <Route path="/settings/profile" element={<ProfilePage />} />
+            <Route path="/settings/organization" element={<OrganizationPage />} />
+            <Route path="/settings/api-keys" element={<ApiKeysPage />} />
           </Route>
           {/* Catch-all — single, auth-aware (see header). */}
           <Route path="*" element={<NotFoundRoute />} />

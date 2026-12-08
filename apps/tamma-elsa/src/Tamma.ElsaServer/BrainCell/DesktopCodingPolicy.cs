@@ -379,18 +379,40 @@ public static partial class DesktopCodingPolicy
     /// <summary>
     /// Red counts only when the tests were run and every new test failed for the right reason.
     /// The failing count comes from the run's output (a test report document is required) and
-    /// must equal the count written — a generated-test count is never taken as failures.
+    /// must equal the count written — a generated-test count is never taken as failures. As in
+    /// Desktop's <c>red_verdict</c>: a run that cannot be read, then a reason other than a
+    /// failing assertion or missing code, then the counts.
     /// </summary>
     public static RedVerdict JudgeRed(StepReceipt? receipt)
     {
         var c = receipt?.Coding;
-        if (c?.TestsWritten is not { } written || c.TestsFailed is not { } failed
-            || written <= 0 || failed > written || c.RedTestsSha256 is null
-            || !receipt!.Documents.Any(d => d.Kind == DocumentKind.TestReport && d.ByteLen > 0))
+        if (c?.TestsWritten is null || c.TestsFailed is null) return RedVerdict.NoRunEvidence;
+        if (c.FailReason is not (FailAssertion or FailMissingCode)) return RedVerdict.WrongReason;
+        var (written, failed) = (c.TestsWritten.Value, c.TestsFailed.Value);
+        if (written <= 0 || failed > written || c.RedTestsSha256 is null || !HasTestReport(receipt))
             return RedVerdict.NoRunEvidence;
         if (failed < written) return RedVerdict.AlreadyPassing;
         return c.FailReason is FailAssertion or FailMissingCode ? RedVerdict.Accepted : RedVerdict.WrongReason;
     }
+
+    /// <summary>
+    /// The red receipt a revision run moves on with although a first run is sent back for it: no
+    /// new tests, or new tests that all already pass. Only on a real run (a test report, counts
+    /// that fit, a hash of the tests to keep) that failed for no wrong reason; null otherwise.
+    /// </summary>
+    public static CodingReceipt? RevisionMovesOn(StepReceipt? receipt)
+    {
+        var c = receipt?.Coding;
+        if (c?.TestsWritten is not { } written || c.TestsFailed is not { } failed
+            || written < 0 || failed < 0 || failed > written || c.RedTestsSha256 is null
+            || c.FailReason is not (FailAssertion or FailMissingCode)
+            || !HasTestReport(receipt))
+            return null;
+        return written == 0 || failed < written ? c : null;
+    }
+
+    private static bool HasTestReport(StepReceipt? receipt)
+        => receipt?.Documents?.Any(d => d.Kind == DocumentKind.TestReport && d.ByteLen > 0) == true;
 
     // ── What the current stage hands out ────────────────────────────────
 
@@ -585,8 +607,16 @@ public static partial class DesktopCodingPolicy
                 return s.RedTestsSha256 is null ? Go(next, Red) : Go(next, Green) with { IsRevision = true };
 
             case Red:
-                if (s.IsRevisionRun && receipt?.Coding?.TestsWritten == 0)
-                    return Go(next with { RedTestsSha256 = receipt.Coding.RedTestsSha256 }, Green);
+                // A revision may add no tests, or tests that already pass (a done check that asks
+                // for a test of what the code already shows), but only on a real run that failed
+                // for no wrong reason, with a hash of the tests it keeps (port of tamma-desktop #627).
+                if (s.IsRevisionRun && RevisionMovesOn(receipt) is { } kept)
+                    return Go(next with
+                    {
+                        RedTestsSha256 = kept.RedTestsSha256,
+                        TestsWritten = kept.TestsWritten!.Value,
+                        RedTestsFailed = kept.TestsFailed!.Value,
+                    }, Green);
                 switch (JudgeRed(receipt))
                 {
                     case RedVerdict.Accepted:
