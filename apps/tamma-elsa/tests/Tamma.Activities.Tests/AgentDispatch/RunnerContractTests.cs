@@ -524,6 +524,19 @@ public class RunnerContractTests
         check[1].Outcome.Should().Be("not_proven", "a new proof needs a run that caught the change");
     }
 
+    // Port of tamma-desktop #627 (runner 1.24.0): a string the code builds at run time is proven
+    // through the expected value in the change's added test lines, and the check says so.
+    [Test]
+    public void ExactCheck_ReadsWhetherTheStringWasProvenThroughTheTests()
+    {
+        var check = AgentResultArtifactParser.ParseExactCheckJson("""
+            {"exact_check":[{"id":"AC-28.1","outcome":"proven","places":1,"in_tests":true,"runs":[{"place":1,"point":"first","caught":true}]},
+             {"id":"AC-28.2","outcome":"proven","in_tests":"yes","runs":[{"place":1,"point":"first","caught":true}]},
+             {"id":"AC-28.3","outcome":"no_literal"}]}
+            """)!.Strings;
+        check.Select(c => c.InTests).Should().Equal(true, false, false);
+    }
+
     [TestCase("""{"id":"ASK-2.1","outcome":"proven","reused":true}""")]
     [TestCase("""{"id":"ASK-2.1","outcome":"proven","reused":true,"text_sha256":"{{sha}}","files":[]}""")]
     [TestCase("""{"id":"ASK-2.1","outcome":"proven","reused":true,"text_sha256":"{{sha}}","change_sha256":"{{sha}}","files":[{"path":"a.js","sha256":"{{sha}}"}],"runs":[{"caught":false}]}""")]

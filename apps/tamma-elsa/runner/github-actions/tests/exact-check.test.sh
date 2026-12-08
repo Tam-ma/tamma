@@ -71,6 +71,31 @@ for f in tests/*.test.js; do
     rows="${rows}${f}	${name}	${st}"$'\n'
   done < "$f"
 done
+# tests/*.spec.js (a string built at run time): src/app.js builds the value from
+# pieces (export const total = ["a", "b"].join("")). One test per file passes
+# when every assert.equal(got, "x") has x equal to the value, every
+# assert.equal("x", "y") has x equal to y, and every
+# assert.ok(got.includes("x")) finds x without its first character (loose).
+for f in tests/*.spec.js; do
+  [ -f "$f" ] || continue
+  st="$(python3 -I - "$f" <<'PYS'
+import re, sys
+src = open("src/app.js").read()
+m = re.search(r'\[((?:"[^"]*",?\s*)+)\]\.join', src)
+got = "".join(re.findall(r'"([^"]*)"', m.group(1))) if m else ""
+ok = True
+for line in open(sys.argv[1]):
+    a = re.search(r'assert\.equal\(got, "([^"]*)"\)', line)
+    b = re.search(r'assert\.equal\("([^"]*)", "([^"]*)"\)', line)
+    c = re.search(r'assert\.ok\(got\.includes\("([^"]*)"\)\)', line)
+    if a: ok = ok and a.group(1) == got
+    if b: ok = ok and b.group(1) == b.group(2)
+    if c: ok = ok and c.group(1)[1:] in got
+print("passed" if ok else "failed")
+PYS
+)"
+  rows="${rows}${f}	${f##*/}	${st}"$'\n'
+done
 printf '%s' "$rows" | jq -R -s 'split("\n") | map(select(length > 0) | split("\t"))
   | group_by(.[0]) | {testResults: map({name: .[0][0], assertionResults: map({fullName: .[1], status: .[2]})})}' > "$TAMMA_TEST_REPORT"
 case "$rows" in
@@ -369,6 +394,97 @@ run_review "$(plan_for "$STRING")"
 [ "$(cat "${WORK}/swap-count")" = 1 ] || fail "a folder linked inside the checkout: nothing is changed through it, got $(cat "${WORK}/swap-count") runs"
 grep -qF -- "$STRING" "${WORK}/p/other/app.js" || fail "the file behind a folder linked inside the checkout must not be changed"
 rm -rf "${WORK}/outside" "${WORK}/swap-count"
+
+# 20. A string the code builds at run time (port of tamma-desktop #627,
+#     gridcalc-sort v0.1.54: a row delete rewrites the formula, so no literal of
+#     "=SUM(A1:A4)" is in the code). The expected value in the change's added
+#     test lines is changed instead.
+FORMULA='=SUM(A1:A4)'
+BUILT='export const total = ["=SUM(A1:A", "4)"].join("");'
+spec_review() { # $1 = the code line, then pairs of <path> <body> added on the branch
+  local code="$1"; shift
+  new_review "$code" "keeps one|one"
+  (
+    cd "${WORK}/p" || exit 1
+    while [ "$#" -ge 2 ]; do
+      mkdir -p "$(dirname "$1")" && printf '%s\n' "$2" > "$1"
+      shift 2
+    done
+    git add -A && git -c user.name=Test -c user.email=test@example.invalid commit -qm spec
+    git rev-parse HEAD > .tamma/base-sha
+  )
+}
+SPEC_EXACT="it('shrinks the total', () => {
+  assert.equal(got, \"${FORMULA}\");
+});"
+spec_review "$BUILT" tests/sheet.spec.js "$SPEC_EXACT"
+run_review "$(plan_for "$FORMULA")"
+check "built at run time: proven through the test's expected value" '.[0].outcome == "proven" and .[0].in_tests == true
+  and all(.[0].runs[]; .caught and .failing == ["tests/sheet.spec.js > sheet.spec.js"])'
+[ -z "$(git -C "${WORK}/p" status --porcelain)" ] || fail "the test file should be put back after the runs"
+
+# A loose test lets a change through: not proven.
+spec_review "$BUILT" tests/sheet.spec.js "it('t', () => {
+  assert.ok(got.includes(\"${FORMULA}\"));
+});"
+run_review "$(plan_for "$FORMULA")"
+check "built at run time: a loose test" '.[0].outcome == "not_proven" and .[0].in_tests == true'
+
+# A line that compares the literal with itself is not a place.
+spec_review "$BUILT" tests/sheet.spec.js "it('t', () => {
+  assert.equal(\"${FORMULA}\", \"${FORMULA}\");
+});"
+run_review "$(plan_for "$FORMULA")"
+check "built at run time: a tautology" '.[0].outcome == "no_literal" and .[0].runs == []'
+
+# An input the test feeds in, or a fixture, is not an expected value.
+spec_review "$BUILT" tests/sheet.spec.js "it('t', () => {
+  sheet.set(\"A6\", \"${FORMULA}\");
+  assert.equal(got, \"${FORMULA}\");
+});"
+run_review "$(plan_for "$FORMULA")"
+check "built at run time: an input in the same test" '.[0].outcome == "no_literal"'
+spec_review "$BUILT" tests/fixtures/sheet.spec.js "$SPEC_EXACT"
+run_review "$(plan_for "$FORMULA")"
+check "built at run time: a fixture" '.[0].outcome == "no_literal"'
+
+# A prose document (SPEC.md) is never a place, and a comment in the code that
+# names the string is not its literal: the test's expected value proves it.
+spec_review "// rewrites \"=SUM(A1:A5)\" to \"${FORMULA}\"
+${BUILT}" SPEC.md "Delete row 5 and A6 reads \`${FORMULA}\`." tests/sheet.spec.js "$SPEC_EXACT"
+run_review "$(plan_for "$FORMULA")"
+check "built at run time: not SPEC.md, not a comment" '.[0].outcome == "proven" and .[0].in_tests == true
+  and all(.[0].runs[]; .caught)'
+
+# Code that holds the literal is always the place, even when a test holds it too.
+spec_review "export const total = [\"${FORMULA}\"].join(\"\");" tests/sheet.spec.js "$SPEC_EXACT"
+run_review "$(plan_for "$FORMULA")"
+check "the code's literal comes first" '.[0].outcome == "proven" and .[0].in_tests == false'
+
+# ── Review of the #627 port ──
+
+# A verdict proven through the tests keeps saying so when it is reused.
+spec_review "$BUILT" tests/sheet.spec.js "$SPEC_EXACT"
+run_review "$(plan_for "$FORMULA")"
+SPEC_FIRST="$(cat "${WORK}/tmp/tamma-exact-check.json" 2>/dev/null)"
+run_review "$(jq -cn --arg s "$FORMULA" --argjson e "$(printf '%s' "$SPEC_FIRST" | jq -c '.exact_check[0]')" \
+  '{baseBranch: "main", exactStrings: [{id: "ASK-1.1", item: "ASK-1", text: $s,
+    previous: {outcome: $e.outcome, places: $e.places, cap_hit: $e.cap_hit, change_sha256: $e.change_sha256, files: $e.files, in_tests: $e.in_tests}}]}')"
+check "a reused verdict keeps in_tests" '.[0].outcome == "proven" and .[0].reused == true and .[0].in_tests == true'
+
+# Top-level fixtures and test-helper folders are test data, not code: the
+# test's expected value proves the string.
+for helper in fixtures/sheet.json testutils/sheet.js test_helpers/expect.js test-support/sheet.js; do
+  spec_review "$BUILT" "$helper" "export const input = \"${FORMULA}\";" tests/sheet.spec.js "$SPEC_EXACT"
+  run_review "$(plan_for "$FORMULA")"
+  check "built at run time: ${helper} is test data" '.[0].outcome == "proven" and .[0].in_tests == true'
+done
+
+# Places do not overlap: "------" holds "---" twice, then the real literal.
+new_review 'export const bar = "------";
+export const out = "---";' "shows dashes|---"
+run_review "$(plan_for "---")"
+check "places do not overlap" '.[0].places == 3 and .[0].cap_hit == false'
 
 if [ "$failures" -ne 0 ]; then
   echo "${failures} exact-string check(s) failed"
