@@ -366,6 +366,41 @@ public class LlmCallWorkflowExecutionTests
 
     // ── Harness ─────────────────────────────────────────────────────────────
 
+    [Test]
+    public async Task Without_a_caller_chain_the_API_ranked_order_is_used()
+    {
+        var api = new FakeLlmApi { Ranked = ["openai", "anthropic"] }
+            .Script("openai", Ok("ranked")).Script("anthropic", Ok("wrong"));
+
+        var output = await RunAsync(api, chain: [], tenantId: Guid.NewGuid().ToString());
+
+        output["providerUsed"].Should().Be("openai");
+        api.CallsTo("anthropic").Should().Be(0);
+        api.Event("PROVIDER.SELECTION.RANKED").Should().NotBeNull();
+    }
+
+    [Test]
+    public async Task An_API_chain_the_allowlist_rejects_falls_back_instead_of_faulting()
+    {
+        var api = new FakeLlmApi { Ranked = ["claude-code"] }.Script("anthropic", Ok("fallback"));
+
+        var output = await RunAsync(api, chain: [], tenantId: Guid.NewGuid().ToString());
+
+        output["success"].Should().Be(true);
+        output["providerUsed"].Should().Be("anthropic");
+    }
+
+    [Test]
+    public async Task A_caller_chain_skips_the_API_ranking()
+    {
+        var api = new FakeLlmApi { Ranked = ["openai"] }.Script("anthropic", Ok("caller"));
+
+        var output = await RunAsync(api, chain: ["anthropic"], tenantId: Guid.NewGuid().ToString());
+
+        output["providerUsed"].Should().Be("anthropic");
+        api.RankedAsks.Should().Be(0);
+    }
+
     private static Dictionary<string, object> Inputs(string inputJson, string? avoidProvider, string? tenantId)
     {
         var input = new Dictionary<string, object> { ["InputJson"] = inputJson };
@@ -485,8 +520,21 @@ public class LlmCallWorkflowExecutionTests
         /// <summary>The tenant the usable providers were asked for; null when never asked.</summary>
         public string? UsableTenant { get; private set; }
 
+        /// <summary>The ranked chain the API answers with; null answers 404.</summary>
+        public string[]? Ranked { get; set; }
+
+        /// <summary>How many times the ranked chain was asked for.</summary>
+        public int RankedAsks { get; private set; }
+
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
+            if (request.Method == HttpMethod.Get && request.RequestUri?.AbsolutePath == "/api/engine/llm/provider-chain")
+            {
+                RankedAsks++;
+                return Ranked is null
+                    ? new HttpResponseMessage(HttpStatusCode.NotFound)
+                    : Json(new { role = "developer", action = "default", source = "ranked", requiredTier = "balanced", providers = Ranked, entries = Array.Empty<object>() });
+            }
             if (request.Method == HttpMethod.Get && request.RequestUri?.AbsolutePath == "/api/engine/llm/usable-providers")
             {
                 UsableTenant = request.Headers.TryGetValues("X-Tenant-Id", out var t) ? t.FirstOrDefault() : "";
