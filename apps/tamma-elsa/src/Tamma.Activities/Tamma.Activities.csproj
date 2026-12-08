@@ -34,6 +34,8 @@
          DelayFor extension at compile time. -->
     <PackageReference Include="Elsa.Scheduling" Version="3.5.3" />
     <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="9.0.11" />
+    <!-- #284: the run's tenant on every log line (Serilog LogContext); same version Serilog.AspNetCore 8 uses. -->
+    <PackageReference Include="Serilog" Version="3.1.1" />
   </ItemGroup>
 
   <ItemGroup>
