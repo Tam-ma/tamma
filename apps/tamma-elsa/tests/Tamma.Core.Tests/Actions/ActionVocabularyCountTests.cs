@@ -134,7 +134,7 @@ public class ActionVocabularyCountTests
         // 118 → 119 (+ effect:runner.channel.open, the runner channel's session and socket routes — machinery).
         // 119 → 125 (runner 1.21.0: + web.fetch, web.search, agent.delegate, agent.analyze, agent.mode.switch, shell.opaque).
         // 125 → 127: + fs.write.agent-permissions, agent.ask.person.
-        Enum.GetValues<ExternalEffect>().Should().HaveCount(136); // 135 → 136: compliance.transcripts.policy.set (#440). 132 → 135: account.self.{profile.update,apikey.create,apikey.revoke} (#438). 131 → 132: account.self.erase (self-service account deletion). 127 → 131: the shell reader's shell.run, shell.invalid, shell.oversize, fs.read.outside
+        Enum.GetValues<ExternalEffect>().Should().HaveCount(137); // 136 → 137: onboarding.installation-settings.set (Story 18-4 AC5). 135 → 136: compliance.transcripts.policy.set (#440). 132 → 135: account.self.{profile.update,apikey.create,apikey.revoke} (#438). 131 → 132: account.self.erase (self-service account deletion). 127 → 131: the shell reader's shell.run, shell.invalid, shell.oversize, fs.read.outside
     }
 
     [Test]
@@ -272,7 +272,8 @@ public class ActionVocabularyCountTests
         // 324 → 325 (+ effect:account.self.erase, self-service account deletion).
         // 325 → 328 (+ effect:account.self.{profile.update,apikey.create,apikey.revoke}, #438).
         // 328 → 329 (+ effect:compliance.transcripts.policy.set, #440).
-        ActionCatalog.All.Should().HaveCount(329);
-        ActionCatalog.ByKey.Should().HaveCount(329);
+        // 329 → 330 (+ effect:onboarding.installation-settings.set, Story 18-4 AC5).
+        ActionCatalog.All.Should().HaveCount(330);
+        ActionCatalog.ByKey.Should().HaveCount(330);
     }
 }

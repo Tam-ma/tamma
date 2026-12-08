@@ -411,6 +411,7 @@ public class OnboardingWriteEndpointsTests
             => Task.FromResult(Installs.Where(i => i.TenantId == tenantId).ToList());
 
         public Task<GitHubInstallation> UpsertAsync(GitHubInstallation installation) => throw new NotSupportedException();
+        public Task<bool> SetSettingsAsync(long installationId, string settingsJson) => throw new NotSupportedException();
         public Task<GitHubInstallation?> GetByEntityIdAsync(Guid entityId) => throw new NotSupportedException();
         public Task<List<GitHubInstallation>> ListAsync() => throw new NotSupportedException();
         public Task<List<GitHubInstallation>> ListActiveAsync() => throw new NotSupportedException();

@@ -514,6 +514,7 @@ internal static class TammaModelConfiguration
             entity.Property(e => e.AccountType).IsRequired().HasMaxLength(50);
             entity.Property(e => e.AppId).HasColumnType("bigint");
             entity.Property(e => e.Permissions).HasColumnType("jsonb").HasDefaultValueSql("'{}'::jsonb");
+            entity.Property(e => e.Settings).HasColumnType("jsonb").HasDefaultValueSql("'{}'::jsonb");
             entity.Property(e => e.CreatedAt).HasDefaultValueSql("now()");
             entity.Property(e => e.UpdatedAt).HasDefaultValueSql("now()");
 

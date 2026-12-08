@@ -18,6 +18,7 @@ import {
   listConnectedPlatforms,
   type PlatformConnection,
 } from '../../api/platforms';
+import { InstallationSettingsSection } from './InstallationSettingsSection';
 
 export function ConnectedPlatforms(): JSX.Element {
   const [items, setItems] = useState<PlatformConnection[]>([]);
@@ -122,6 +123,8 @@ export function ConnectedPlatforms(): JSX.Element {
           </tbody>
         </table>
       )}
+
+      <InstallationSettingsSection />
     </div>
   );
 }
