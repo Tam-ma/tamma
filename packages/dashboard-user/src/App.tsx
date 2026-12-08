@@ -55,6 +55,7 @@ import { InvitePendingPage } from './pages/invites/InvitePendingPage';
 import { DashboardHome } from './pages/DashboardHome';
 import { TenantAlertFeed } from './pages/alerts/TenantAlertFeed';
 import { TaskGraphPage } from './pages/task-graph/TaskGraphPage';
+import { LogsPage } from './pages/log-explorer/LogsPage';
 import { TenantAlertChannels } from './pages/alerts/TenantAlertChannels';
 import { PlatformPicker } from './pages/onboarding/PlatformPicker';
 import { PlatformInstallForm } from './pages/onboarding/PlatformInstallForm';
@@ -96,6 +97,7 @@ export const ROUTE_PATHS: string[] = [
   '/chat',
   '/tasks',
   '/task-graph',
+  '/logs',
   '/alerts',
   '/settings/billing',
   '/settings/models',
@@ -164,6 +166,14 @@ export function App(): JSX.Element {
             <Route path="/tasks" element={<TaskView />} />
             {/* Story 2-15 (#138) — task dependency graph (MemberAccess, tenant-scoped). */}
             <Route path="/task-graph" element={<TaskGraphPage />} />
+            <Route
+              path="/logs"
+              element={
+                <TenantAdminGuard>
+                  <LogsPage />
+                </TenantAdminGuard>
+              }
+            />
             <Route path="/alerts" element={<TenantAlertFeed />} />
             {/* Story 34-9 — Plan & Pricing. Rendered for all members; the page
                 itself gates mutations (member = read-only) so members can VIEW. */}

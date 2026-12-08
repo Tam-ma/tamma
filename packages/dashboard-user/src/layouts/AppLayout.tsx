@@ -44,6 +44,9 @@ export function AppLayout({ children }: { children?: ReactNode }): JSX.Element {
           <Link to="/alerts" className="px-2 py-1.5 rounded hover:bg-gray-100">
             Alerts
           </Link>
+          <Link to="/logs" className="px-2 py-1.5 rounded hover:bg-gray-100">
+            Logs
+          </Link>
           <Link to="/settings/platforms" className="px-2 py-1.5 rounded hover:bg-gray-100">
             Platforms
           </Link>
