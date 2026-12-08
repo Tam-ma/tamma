@@ -589,7 +589,7 @@ public sealed class PromptStoreService
                 unresolved.Add(key);
                 return match.Value;
             }
-            return TruncateValue(value);
+            return EscapeBlockClosers(TruncateValue(value));
         });
 
         if (replaced.Length > MaxTemplateLength)
@@ -599,6 +599,23 @@ public sealed class PromptStoreService
 
         return new RenderResult(replaced, unresolved.ToArray());
     }
+
+    /// <summary>
+    /// A block's closing line in any spacing or case (<c>[/work_item]</c>, <c>[ / WORK_ITEM ]</c>).
+    /// </summary>
+    private static readonly Regex BlockCloser = new(
+        @"\[\s*/\s*([A-Za-z_]+)\s*\]",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// Port of tamma-desktop #637: prompts put each input in a named block
+    /// (<c>[work_item]</c> … <c>[/work_item]</c>) whose contents the role prompts call data. A
+    /// value that carried a closing line ended its block early, and the text after it read as
+    /// the task's own words. Every closing line in a value becomes <c>[\/name]</c>, so the
+    /// template's own closing lines are the only ones; the value is otherwise kept. Pure.
+    /// </summary>
+    public static string EscapeBlockClosers(string value) =>
+        value.IndexOf('[') < 0 ? value : BlockCloser.Replace(value, m => $"[\\/{m.Groups[1].Value}]");
 
     /// <summary>
     /// A variable value as it goes into a prompt: unchanged up to
