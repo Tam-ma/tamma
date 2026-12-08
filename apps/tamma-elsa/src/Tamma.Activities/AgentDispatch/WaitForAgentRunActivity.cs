@@ -1182,6 +1182,7 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
                     ["changeSha256"] = x.ChangeSha256,
                     ["files"] = x.Files ?? Array.Empty<AgentExactFile>(),
                     ["reused"] = x.Reused,
+                    ["inTests"] = x.InTests,
                 });
             row.Status = AgentRunTestEventTypes.StatusFor(x);
             TammaEventEmitter.Emit(context, this, _logger, row);

@@ -186,7 +186,7 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
             new() { Role = "user", Content = userPrompt }
         };
 
-        var changedTools = new List<string>();
+        var attempt = new ToolAttempt();
         (NormalizedLlmResponse Response, int TotalTokens, int Turns, bool Exhausted,
             bool? ContentValid, int RepairTurns, IReadOnlyList<RepairTurnRecord> RepairHistory) loopOut;
         try
@@ -194,15 +194,15 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
             loopOut = await AgenticToolLoop(
                 provider, providerConfig, model, messages,
                 maxTokens, temperature, tools, loopConfig, registryOverride: null,
-                correlationId, repair, trailContext, changedTools, ct);
+                correlationId, repair, trailContext, attempt, ct);
         }
-        catch (Exception ex) when (changedTools.Count > 0
+        catch (Exception ex) when (attempt.ChangedTools.Count > 0
             && !(ex is OperationCanceledException && ct.IsCancellationRequested))
         {
             // Port of tamma-desktop #598: a throw after a tool that may change something ran
             // (a network error, a timeout, a bad reply) must still say which tools ran, so the
             // caller never runs the call again on this or another provider.
-            throw new ToolLoopFailedAfterChangeException(changedTools.ToArray(), ex);
+            throw new ToolLoopFailedAfterChangeException(attempt.ChangedTools.ToArray(), ex) { Attempt = attempt };
         }
         var (response, _, turns, exhausted, contentValid, repairTurns, repairHistory) = loopOut;
 
@@ -220,7 +220,8 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
             ContentValid = contentValid,
             RepairTurns = repairTurns,
             RepairHistory = repairHistory,
-            ChangedTools = changedTools,
+            ChangedTools = attempt.ChangedTools,
+            Attempt = attempt,
         };
     }
 
@@ -241,12 +242,12 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
     {
         ArgumentNullException.ThrowIfNull(messages);
 
-        var changedTools = new List<string>();
+        var attempt = new ToolAttempt();
         var (response, _, turns, exhausted, contentValid, repairTurns, repairHistory) =
             await AgenticToolLoop(
                 provider, providerConfig, model, messages,
                 maxTokens, temperature, tools, loopConfig, registryOverride,
-                correlationId, repair: null, trailContext, changedTools, ct);
+                correlationId, repair: null, trailContext, attempt, ct);
 
         // Append the final assistant text turn so the caller-owned persistent
         // session transcript retains the agent's answer across turns.
@@ -269,7 +270,8 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
             ContentValid = contentValid,
             RepairTurns = repairTurns,
             RepairHistory = repairHistory,
-            ChangedTools = changedTools,
+            ChangedTools = attempt.ChangedTools,
+            Attempt = attempt,
         };
     }
 
@@ -369,7 +371,7 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
             string workflowInstanceId,
             RepairRingPlan? repair,
             AgentTrailContext? trailContext,
-            List<string> changedTools,
+            ToolAttempt changedTools,
             CancellationToken cancellationToken)
     {
         var deferredRecords = new List<Task>();
@@ -387,16 +389,10 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
         }
     }
 
-    /// <summary>Record <paramref name="toolName"/> once when the call may change something
-    /// (<see cref="ToolChangeRisk"/>; port of tamma-desktop #598).</summary>
-    private static void NoteChange(List<string> changedTools, string toolName, string? argumentsJson)
-    {
-        var name = string.IsNullOrWhiteSpace(toolName) ? "unknown" : toolName.Trim();
-        if (ToolChangeRisk.MayChange(name, argumentsJson) && !changedTools.Contains(name, StringComparer.OrdinalIgnoreCase))
-        {
-            changedTools.Add(name);
-        }
-    }
+    /// <summary>Note a call before it runs (<see cref="ToolAttempt"/>; ports of tamma-desktop
+    /// #598 and #621).</summary>
+    private static void NoteChange(ToolAttempt attempt, string toolName, string? argumentsJson)
+        => attempt.Started(toolName, argumentsJson);
 
     /// <summary>Await every started record; log a failure instead of hiding the original error.</summary>
     private async Task DrainRecordsAsync(List<Task> records)
@@ -431,7 +427,7 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
             RepairRingPlan? repair,
             AgentTrailContext? trailContext,
             List<Task> deferredRecords,
-            List<string> changedTools,
+            ToolAttempt changedTools,
             CancellationToken cancellationToken)
     {
         var activeRegistry = registryOverride ?? _toolRegistry;
@@ -956,9 +952,11 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
 
                     // Port of tamma-desktop #598: each tool that may change something is
                     // recorded before it runs, so a failure after it is never run again.
+                    // A tool with no executor never runs (as on the sequential path).
                     foreach (var tc in validForExecution)
                     {
-                        NoteChange(changedTools, tc.ToolName, tc.ArgumentsJson);
+                        if (activeRegistry.GetExecutor(tc.ToolName) is not null)
+                            NoteChange(changedTools, tc.ToolName, tc.ArgumentsJson);
                     }
 
                     var parallelResults = await _parallelExecutor.ExecuteToolsInParallelAsync(
@@ -985,6 +983,9 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
                             toolOutput = sanitized.Result;
                         }
                         toolOutput = ToolOutputHelper.RedactSecrets(toolOutput ?? string.Empty);
+                        changedTools.Finished(result.ToolName,
+                            validForExecution.FirstOrDefault(tc => tc.Id == result.ToolCallId)?.ArgumentsJson,
+                            result.Success, toolOutput);
 
                         messages.Add(new ConversationMessage
                         {
@@ -1134,6 +1135,7 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
                         toolOutput = sanitized.Result;
                     }
                     toolOutput = ToolOutputHelper.RedactSecrets(toolOutput ?? string.Empty);
+                    changedTools.Finished(toolCall.ToolName, toolCall.ArgumentsJson, result.Success, toolOutput);
 
                     // Append tool result to conversation history
                     messages.Add(new ConversationMessage

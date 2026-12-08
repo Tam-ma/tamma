@@ -262,7 +262,7 @@ scan is unavailable.
 
 **When the base branch's runner is older than 1.2.0** Tamma cannot scan or
 review. It does not treat that as a failed cycle: it comments "Upgrade the Tamma
-runner to 1.23.0 to enable code review and security scan" with the upgrade
+runner to 1.24.0 to enable code review and security scan" with the upgrade
 command on the issue and the pull request, records the outcome, and hands the
 issue to a person.
 
@@ -610,8 +610,16 @@ review succeeded and the plan has strings (at most 50). It:
    with a frozen lockfile), or runs `.tamma/config.json` `installCommand`;
 2. finds each string in the lines the change added (from the merge base with
    `origin/<baseBranch>`), in regular files outside tests, snapshots and build or
-   dependency output (when the branch adds no commit of its own, every tracked
-   file of those counts);
+   dependency output and prose documents (`.md`, `.rst`, `.adoc`), outside
+   comments (when the branch adds no commit of its own, every tracked file of
+   those counts). When none holds it (a string the code builds at run time),
+   it finds the string as the expected value of an assertion in the test lines
+   the change added instead (runner 1.24.0+, port of tamma-desktop #627):
+   `assert.equal(got, "…")`, `expect(got).toBe("…")`, `assert_eq!`,
+   `self.assertEqual`, `assert got == "…"` and the like. Only an expected value
+   counts, and only when nothing else in the same test, or outside every test,
+   writes it (an input, an `expected` constant, a stub); fixture, mock, data and
+   helper files never count. The entry then has `in_tests: true`;
 3. runs the tests once unchanged (the baseline, with the test command from the
    base commit's config);
 4. changes one character of the string at the first, the last and an inner point
@@ -621,7 +629,7 @@ review succeeded and the plan has strings (at most 50). It:
 A string is `proven` when, at one place, a test that passed at the baseline
 fails at every point. Up to three places are tried (`cap_hit` when there were
 more). Otherwise it is `not_proven`, `no_literal` (not written in the added
-code), `baseline_failing` (no test passed at the baseline) or `not_measured`
+code, nor as an expected value in the added tests), `baseline_failing` (no test passed at the baseline) or `not_measured`
 (no test command, nothing readable, or a timeout). Only a test that passed at
 the baseline counts, so an old failure neither proves nor hides anything.
 
