@@ -9,7 +9,7 @@ namespace Tamma.Api.Tests.ShellReader;
 
 /// <summary>
 /// End to end: the API's reader client against the real <c>tamma-shell-reader</c> pinned in
-/// <c>shell-reader.lock</c> (tamma-desktop v0.1.56), checked by the embedded lock's hash as in
+/// <c>shell-reader.lock</c> (tamma-desktop v0.1.57), checked by the embedded lock's hash as in
 /// production. The commands are the roombook and gridcalc asks from Desktop's own test of the
 /// release (<c>crates/tamma-shell-reader/tests/serve.rs</c>, <c>roombook_and_gridcalc</c>), with
 /// the same context and dial 75, and must read as Desktop pins them.
@@ -35,7 +35,7 @@ public sealed class RealShellReaderTests
 
     private const string Local = "shell.run.local";
 
-    /// <summary>Desktop's <c>roombook_and_gridcalc()</c> at v0.1.56: name, command, and the reading at dial 75.</summary>
+    /// <summary>Desktop's <c>roombook_and_gridcalc()</c> at v0.1.57: name, command, and the reading at dial 75.</summary>
     public static IEnumerable<TestCaseData> RoombookAndGridcalc()
     {
         // On a pin bump, copy the cases again from the new release's serve.rs.
