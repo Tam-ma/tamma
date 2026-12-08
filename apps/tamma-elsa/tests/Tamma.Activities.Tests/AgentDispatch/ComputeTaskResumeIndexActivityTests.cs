@@ -232,6 +232,25 @@ public class ComputeTaskResumeIndexActivityTests
         tasks[0].Files.Should().Equal("a");
     }
 
+    [Test]
+    public void The_stored_task_list_reads_back_in_the_loops_dependency_order()
+    {
+        // Story 2-16 (#139): the loop runs T1 before T2; resume indices must refer to that order.
+        const string body = "{\"tasks\":[{\"id\":\"T2\",\"dependsOn\":[\"T1\"],\"files\":[\"b\"]},{\"id\":\"T1\",\"files\":[\"a\"]}]}";
+
+        TaskBreakdownDocument.TryRead(body, out var json, out var tasks).Should().BeTrue();
+
+        tasks.Select(t => t.Id).Should().Equal("T1", "T2");
+        tasks[0].Files.Should().Equal("a");
+        json.Should().Be(Tamma.Core.Tasks.TaskSequencer.Sequence(CreationBindingHelper.ProjectTasksArray(body)).TasksJson);
+    }
+
+    [Test]
+    public void A_stored_list_with_a_cycle_reads_as_none()
+        => TaskBreakdownDocument.TryRead(
+            "{\"tasks\":[{\"id\":\"A\",\"dependsOn\":[\"B\"]},{\"id\":\"B\",\"dependsOn\":[\"A\"]}]}",
+            out _, out _).Should().BeFalse();
+
     [TestCase("")]
     [TestCase("{}")]
     [TestCase("{\"tasks\":[]}")]
