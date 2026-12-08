@@ -37,17 +37,19 @@ public class ProviderProblemReporterTests
         var events = new Mock<IEventRepository>();
         long seq = 0;
         events.Setup(e => e.AppendAsync(It.IsAny<DomainEvent>()))
-            .ReturnsAsync((DomainEvent e) => { e.SequenceNumber = ++seq; e.CreatedAt = DateTime.UtcNow; _stream.Add(e); return e; });
+            .ReturnsAsync((DomainEvent e) => { lock (_stream) { e.SequenceNumber = ++seq; e.CreatedAt = DateTime.UtcNow; _stream.Add(e); } return e; });
         events.Setup(e => e.ListByTenantAsync(Tenant, ProviderProblemEventTypes.Prefix, It.IsAny<int>(), 0))
             .ReturnsAsync((Guid _, string? prefix, int limit, int _) =>
             {
-                var hits = _stream.Where(e => e.Type.StartsWith(prefix!, StringComparison.Ordinal))
-                    .OrderByDescending(e => e.SequenceNumber).Take(limit).ToList();
+                List<DomainEvent> hits;
+                lock (_stream)
+                    hits = _stream.Where(e => e.Type.StartsWith(prefix!, StringComparison.Ordinal))
+                        .OrderByDescending(e => e.SequenceNumber).Take(limit).ToList();
                 return ((IReadOnlyList<DomainEvent>)hits, hits.Count);
             });
         var publisher = new Mock<IProviderProblemPublisher>();
         publisher.Setup(p => p.PublishAsync(Tenant, It.IsAny<ProviderProblem>(), It.IsAny<CancellationToken>()))
-            .Callback((Guid _, ProviderProblem p, CancellationToken _) => _told.Add(p))
+            .Callback((Guid _, ProviderProblem p, CancellationToken _) => { lock (_told) _told.Add(p); })
             .Returns(Task.CompletedTask);
         _sut = new ProviderProblemReporter(events.Object, publisher.Object, NullLogger<ProviderProblemReporter>.Instance);
     }
@@ -122,6 +124,67 @@ public class ProviderProblemReporterTests
         var open = await _sut.OpenProblemsAsync(Tenant);
         open.Keys.Should().BeEquivalentTo("openai");
         open["openai"].Problem.Should().Be(ProviderProblems.NeedsKey);
+    }
+
+    [TestCase("TENANT_NOT_ENTITLED: the plan does not include anthropic", 403)]
+    [TestCase("SAAS_PROVIDER_NOT_ALLOWED: cli-token provider", 400)]
+    [TestCase("AGENT_UNRESOLVED: no default agent", 422)]
+    public async Task TammasOwnRefusal_IsNoProviderProblem_EvenWhenTheBreakerOpens(string error, int status)
+    {
+        await _sut.ReportFailureAsync(Tenant, "anthropic", new ProviderFailureReport(null, status, error, "openai"), Open());
+
+        _told.Should().BeEmpty("the provider was never called");
+    }
+
+    [Test]
+    public async Task TheProvidersOwn401_IsAKeyProblem()
+    {
+        await _sut.ReportFailureAsync(Tenant, "anthropic", new ProviderFailureReport(null, 401, "PROVIDER_ERROR: invalid x-api-key", null), Closed());
+
+        _told.Should().ContainSingle().Which.Problem.Should().Be(ProviderProblems.NeedsKey);
+    }
+
+    [Test]
+    public async Task AReset_EndsTheProblem_WithoutANotice()
+    {
+        await _sut.ReportFailureAsync(Tenant, "anthropic", new ProviderFailureReport("quota", 402, null, "openai"), Closed());
+        await _sut.ReportResetAsync(Tenant, "anthropic");
+
+        _told.Should().HaveCount(1, "the person reset it themselves");
+        (await _sut.OpenProblemsAsync(Tenant)).Should().BeEmpty();
+    }
+
+    [Test]
+    public async Task AProblemWhoseProviderWorkedSince_IsEndedWhenTheListIsRead()
+    {
+        // The success that should have ended it was lost (its report failed after the breaker reset).
+        await _sut.ReportFailureAsync(Tenant, "anthropic", new ProviderFailureReport("quota", 402, null, "openai"), Closed());
+        var worked = new CircuitBreakerStatus("anthropic", CircuitBreakerState.Closed, 0, DateTimeOffset.UtcNow.AddMinutes(1), null, null, false);
+
+        var open = await _sut.CurrentProblemsAsync(Tenant, new[] { worked });
+
+        open.Should().BeEmpty();
+        _told.Select(t => t.Problem).Should().Equal(ProviderProblems.OutOfUsage, ProviderProblems.Back);
+    }
+
+    [Test]
+    public async Task ManyFailuresAtOnce_TellTheProblemOnce()
+    {
+        var quota = new ProviderFailureReport("quota", 402, null, "openai");
+        await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => Task.Run(() => _sut.ReportFailureAsync(Tenant, "anthropic", quota, Closed()))));
+
+        _told.Should().ContainSingle();
+    }
+
+    [Test]
+    public async Task AnUnreadableStream_ListsNoProblems_AndNeverThrows()
+    {
+        var events = new Mock<IEventRepository>();
+        events.Setup(e => e.ListByTenantAsync(It.IsAny<Guid>(), It.IsAny<string?>(), It.IsAny<int>(), It.IsAny<int>()))
+            .ThrowsAsync(new InvalidOperationException("db down"));
+        var sut = new ProviderProblemReporter(events.Object, Mock.Of<IProviderProblemPublisher>(), NullLogger<ProviderProblemReporter>.Instance);
+
+        (await sut.CurrentProblemsAsync(Tenant, new[] { Closed() })).Should().BeEmpty();
     }
 
     [Test]

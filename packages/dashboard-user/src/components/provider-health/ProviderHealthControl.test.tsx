@@ -8,6 +8,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import { render, screen, waitFor, fireEvent, cleanup } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { ProviderHealthControl } from './ProviderHealthControl';
+import { ApiError } from '../../api/client';
 import type { ProviderHealthRow } from '../../api/providerHealth';
 
 const fetchProviderHealth = vi.fn<() => Promise<ProviderHealthRow[]>>();
@@ -54,7 +55,7 @@ describe('ProviderHealthControl', () => {
   it('counts the providers that cannot take work and lists each with its problem', async () => {
     fetchProviderHealth.mockResolvedValue([
       row('anthropic', { problem: { kind: 'out_of_usage', fallback: 'openai', until: null, since: '2026-12-07T10:00:00Z' } }),
-      row('google', { state: 'Open', circuitOpenUntil: '2026-12-07T10:05:00Z' }),
+      row('google', { state: 'Open', circuitOpenUntil: new Date(Date.now() + 300_000).toISOString() }),
       row('openai'),
       row('zai', { problem: { kind: 'needs_key', fallback: null, until: null, since: '2026-12-07T10:00:00Z' } }),
     ]);
@@ -82,8 +83,41 @@ describe('ProviderHealthControl', () => {
     expect(document.activeElement).toBe(button);
   });
 
-  it('is hidden when the list cannot be read', async () => {
-    fetchProviderHealth.mockRejectedValue(new Error('403'));
+  it('shows a breaker past its cooldown as trying again, not as an issue', async () => {
+    fetchProviderHealth.mockResolvedValue([
+      row('google', {
+        state: 'HalfOpen',
+        circuitOpenUntil: '2020-01-01T00:00:00Z',
+        problem: { kind: 'not_responding', fallback: 'openai', until: '2020-01-01T00:00:00Z', since: '2020-01-01T00:00:00Z' },
+      }),
+    ]);
+    renderControl();
+    const button = await screen.findByRole('button', { name: /every provider can take work/i });
+    fireEvent.click(button);
+    const text = screen.getByRole('dialog').textContent ?? '';
+    expect(text).toContain('Trying again');
+    expect(text).not.toContain('until');
+  });
+
+  it('a click elsewhere closes the list and leaves focus where it went', async () => {
+    fetchProviderHealth.mockResolvedValue([row('anthropic')]);
+    render(
+      <MemoryRouter>
+        <ProviderHealthControl />
+        <input aria-label="elsewhere" />
+      </MemoryRouter>,
+    );
+    const button = await screen.findByRole('button', { name: /provider health/i });
+    fireEvent.click(button);
+    const other = screen.getByLabelText('elsewhere');
+    other.focus();
+    fireEvent.mouseDown(other);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(document.activeElement).toBe(other);
+  });
+
+  it('is hidden when the caller may not read provider health', async () => {
+    fetchProviderHealth.mockRejectedValue(new ApiError(403, 'forbidden', null));
     renderControl();
     await waitFor(() => expect(fetchProviderHealth).toHaveBeenCalled());
     expect(screen.queryByRole('button', { name: /provider health/i })).toBeNull();

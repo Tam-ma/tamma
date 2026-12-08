@@ -11,6 +11,7 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { ApiError } from '../../api/client';
 import { Link } from 'react-router-dom';
 import {
   fetchProviderHealth,
@@ -40,7 +41,9 @@ function when(iso: string | null | undefined): string | null {
 }
 
 function detail(row: ProviderHealthRow, status: ProviderStatus): string {
-  const until = when(row.problem?.until ?? (status === 'not_responding' ? row.circuitOpenUntil : null));
+  const untilIso = status === 'recovering' ? null : row.problem?.until ?? (status === 'not_responding' ? row.circuitOpenUntil : null);
+  // A time already past says nothing.
+  const until = untilIso && new Date(untilIso).getTime() > Date.now() ? when(untilIso) : null;
   const parts = [LOOK[status].label + (until ? ` until ${until}` : '')];
   if (row.problem?.fallback) parts.push(`work moved to ${row.problem.fallback}`);
   return parts.join('; ');
@@ -54,35 +57,45 @@ export function ProviderHealthControl(): JSX.Element | null {
 
   useEffect(() => {
     let alive = true;
+    let timer: ReturnType<typeof setInterval> | undefined;
     const load = async (): Promise<void> => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       try {
         const next = await fetchProviderHealth();
         if (alive) setRows(Array.isArray(next) ? next : []);
-      } catch {
-        if (alive) setRows(null);
+      } catch (err) {
+        if (!alive) return;
+        // A caller who may not read provider health never will: stop asking.
+        if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+          clearInterval(timer);
+          setOpen(false);
+          setRows(null);
+        }
+        // Any other failure keeps the last list, so a blip neither hides nor reopens it.
       }
     };
     void load();
-    const timer = setInterval(() => void load(), PROVIDER_HEALTH_POLL_MS);
+    timer = setInterval(() => void load(), PROVIDER_HEALTH_POLL_MS);
     return () => {
       alive = false;
       clearInterval(timer);
     };
   }, []);
 
-  const close = useCallback(() => {
+  const close = useCallback((returnFocus: boolean) => {
     setOpen(false);
-    button.current?.focus();
+    if (returnFocus) button.current?.focus();
   }, []);
 
   useEffect(() => {
     if (!open) return undefined;
     const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') close();
+      if (e.key === 'Escape') close(true);
     };
     const onClick = (e: MouseEvent): void => {
       const t = e.target as Node;
-      if (!panel.current?.contains(t) && !button.current?.contains(t)) close();
+      // A click elsewhere leaves focus where the person put it.
+      if (!panel.current?.contains(t) && !button.current?.contains(t)) close(false);
     };
     document.addEventListener('keydown', onKey);
     document.addEventListener('mousedown', onClick);

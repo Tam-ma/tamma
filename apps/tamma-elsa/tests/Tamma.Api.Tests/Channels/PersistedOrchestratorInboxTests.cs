@@ -182,6 +182,42 @@ public class PersistedOrchestratorInboxTests
     }
 
     [Test]
+    public async Task AProviderProblem_FromTheReportersPublisher_ReachesTheOrchestratorsInbox()
+    {
+        // Port of tamma-desktop #630: the outbox row is worth nothing unless the Orchestrator
+        // consumes it; before the inbox knew the kind, the row sat pending and nobody was told.
+        var tenantId = await CreateAndProvisionTenantAsync("pbox-prov");
+        var inbox = ApiTestFixture.Factory.Services.GetRequiredService<IOrchestratorInbox>();
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var received = new TaskCompletionSource<OrchestratorInboxItem>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var subTask = Task.Run(async () =>
+        {
+            await foreach (var item in inbox.SubscribeAsync(tenantId, cts.Token))
+            {
+                received.TrySetResult(item);
+                break;
+            }
+        }, CancellationToken.None);
+        await Task.Delay(150);
+
+        using (var scope = ApiTestFixture.Factory.Services.CreateScope())
+        {
+            scope.ServiceProvider.GetRequiredService<ITenantContext>().SetTenantId(tenantId);
+            var publisher = scope.ServiceProvider.GetRequiredService<Tamma.Api.Services.Providers.IProviderProblemPublisher>();
+            await publisher.PublishAsync(tenantId, new ProviderProblem("anthropic", ProviderProblems.OutOfUsage, "openai", null));
+        }
+
+        var delivered = await received.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        delivered.Message.Should().Be(new ProviderProblem("anthropic", ProviderProblems.OutOfUsage, "openai", null));
+        PersistedOrchestratorInbox.IsInboundForOrchestrator(delivered.Message).Should().BeTrue();
+
+        await inbox.AckAsync(tenantId, delivered.ItemId);
+        cts.Cancel();
+        try { await subTask; } catch (OperationCanceledException) { }
+    }
+
+    [Test]
     public async Task Two_tenants_outbox_inboxes_are_strictly_isolated_on_postgres()
     {
         var tenantA = await CreateAndProvisionTenantAsync("pbox-isoA");

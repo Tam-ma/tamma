@@ -138,6 +138,44 @@ public class RecordDiagnosticsInlineActivity : CodeActivity
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, DateTime> LastSuccessReport = new();
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> FailedSinceReport = new();
 
+    /// <summary>
+    /// At most one success report per tenant and provider a minute, unless a failure was
+    /// reported since: that success is what ends a told problem.
+    /// </summary>
+    internal static bool ShouldReportSuccess(string key, DateTime now) =>
+        FailedSinceReport.ContainsKey(key)
+        || !LastSuccessReport.TryGetValue(key, out var last)
+        || now - last >= SuccessReportInterval;
+
+    /// <summary>Only a delivered report starts the quiet minute and ends the failure flag.</summary>
+    internal static void SuccessReported(string key, DateTime now, bool delivered)
+    {
+        if (!delivered) return;
+        LastSuccessReport[key] = now;
+        FailedSinceReport.TryRemove(key, out _);
+    }
+
+    internal static void FailureReported(string key) => FailedSinceReport[key] = 0;
+
+    /// <summary>
+    /// Wire codes for failures Tamma decided itself (entitlement, spend cap, config, loop limit,
+    /// empty or invalid output): the provider was fine, so they are neither reported nor told.
+    /// </summary>
+    private static readonly string[] TammaOwnCodes =
+    {
+        "TENANT_NOT_ENTITLED", "SAAS_PROVIDER_NOT_ALLOWED", "BUDGET_EXCEEDED", "AGENT_UNRESOLVED",
+        "LOOP_EXHAUSTED", "EMPTY_REPLY", "CONTENT_VALIDATION_FAILED",
+    };
+
+    /// <summary>A failure that is the provider's own (port of tamma-desktop #630).</summary>
+    internal static bool IsProvidersOwnFailure(ProviderAttemptDiagnostic d)
+    {
+        if (d.Succeeded || !DiagnosticFailureCodes.CountsAsProviderFailure(d)) return false;
+        if (d.FailureCode == DiagnosticFailureCodes.Budget) return false;
+        var message = d.ErrorMessage ?? "";
+        return !TammaOwnCodes.Any(c => message.StartsWith(c, StringComparison.Ordinal));
+    }
+
     private async Task ReportProviderHealthAsync(
         ActivityExecutionContext context, string providerName, ProviderAttemptDiagnostic diagnostic,
         Dictionary<string, CircuitBreakerState> cbStates)
@@ -145,7 +183,7 @@ public class RecordDiagnosticsInlineActivity : CodeActivity
         if (string.IsNullOrWhiteSpace(providerName)) return;
         var tenantId = TenantIdProp.GetOrDefault(context);
         if (string.IsNullOrWhiteSpace(tenantId) || !Guid.TryParse(tenantId, out _)) return;
-        if (!diagnostic.Succeeded && !DiagnosticFailureCodes.CountsAsProviderFailure(diagnostic)) return;
+        if (!diagnostic.Succeeded && !IsProvidersOwnFailure(diagnostic)) return;
         var api = context.GetService<TammaApiClient>();
         if (api is null) return;
         try
@@ -153,17 +191,13 @@ public class RecordDiagnosticsInlineActivity : CodeActivity
             var key = $"{tenantId.Trim().ToLowerInvariant()}|{providerName}";
             if (diagnostic.Succeeded)
             {
-                // At most one success report per tenant and provider a minute, unless this
-                // engine reported a failure since: the success is what ends a told problem.
                 var now = DateTime.UtcNow;
-                if (!FailedSinceReport.TryRemove(key, out _)
-                    && LastSuccessReport.TryGetValue(key, out var last) && now - last < SuccessReportInterval)
-                    return;
-                LastSuccessReport[key] = now;
-                await api.RecordProviderSuccessAsync(providerName, tenantId, context.CancellationToken).ConfigureAwait(false);
+                if (!ShouldReportSuccess(key, now)) return;
+                var sent = await api.RecordProviderSuccessAsync(providerName, tenantId, context.CancellationToken).ConfigureAwait(false);
+                SuccessReported(key, now, sent);
                 return;
             }
-            FailedSinceReport[key] = 0;
+            FailureReported(key);
             // A held failure (#598) runs on no other provider: the work waits.
             var fallback = diagnostic.NoFailover
                 ? null

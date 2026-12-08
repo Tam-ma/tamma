@@ -70,7 +70,7 @@ public sealed class PersistedOrchestratorInbox : IOrchestratorInbox, IOrchestrat
     /// or <see cref="DecisionProvided"/>).
     /// </summary>
     public static bool IsInboundForOrchestrator(ChannelMessage message) =>
-        message is AcceptanceRequested or EscalationRaised or GuidanceQuery or AgentQuestionAsked;
+        message is AcceptanceRequested or EscalationRaised or GuidanceQuery or AgentQuestionAsked or ProviderProblem;
 
     public async Task EnqueueAsync(OrchestratorInboxItem item, CancellationToken ct = default)
     {

@@ -57,7 +57,7 @@ public static class ProviderEndpoints
         // key, not responding) for the dashboard's provider-health list; null when none.
         IReadOnlyDictionary<string, ProviderProblemReporter.OpenProblem> open =
             problems is not null && tc.TenantId is { } tenantId
-                ? await problems.OpenProblemsAsync(tenantId)
+                ? await problems.CurrentProblemsAsync(tenantId, all)
                 : new Dictionary<string, ProviderProblemReporter.OpenProblem>();
         var keys = all.Select(s => s.ProviderKey).ToHashSet(StringComparer.Ordinal);
         var rows = all.ToList();
@@ -198,10 +198,14 @@ public static class ProviderEndpoints
     public static async Task<IResult> ResetProvider(
         string key,
         [FromServices] ICircuitBreakerService breaker,
-        [FromServices] ITenantContext tc)
+        [FromServices] ITenantContext tc,
+        [FromServices] ProviderProblemReporter? problems = null)
     {
         if (!IsValidProviderKey(key, out var err)) return Results.BadRequest(new { error = err });
         var s = await breaker.ResetAsync(key, tc.TenantId);
+        // The person reset it: its open problem ends without a chat notice (tamma-desktop #630).
+        if (problems is not null && tc.TenantId is { } resetTenant)
+            await problems.ReportResetAsync(resetTenant, key);
         return Results.Ok(new
         {
             message = "Provider health reset",

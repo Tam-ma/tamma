@@ -65,7 +65,7 @@ public sealed class ProviderProblemReporter(
     ILogger<ProviderProblemReporter> logger)
 {
     /// <summary>How many of the tenant's latest problem events are read.</summary>
-    internal const int Scan = 200;
+    internal const int Scan = 1000;
 
     /// <summary>The problem a failed call shows, or null when it is not news by itself.</summary>
     public static string? Classify(ProviderFailureReport report, CircuitBreakerStatus after)
@@ -73,13 +73,36 @@ public sealed class ProviderProblemReporter(
         if (string.Equals(report.FailureCode, "quota", StringComparison.Ordinal)
             || (report.Error?.StartsWith("QUOTA_EXHAUSTED", StringComparison.Ordinal) ?? false))
             return ProviderProblems.OutOfUsage;
-        if (report.HttpStatus is 401 or 403
-            || (report.Error?.StartsWith("PROVIDER_CREDENTIAL_UNAVAILABLE", StringComparison.Ordinal) ?? false))
+        if (report.Error?.StartsWith("PROVIDER_CREDENTIAL_UNAVAILABLE", StringComparison.Ordinal) ?? false)
             return ProviderProblems.NeedsKey;
+        // A 401/403 is the provider refusing the key only when no Tamma gate answered it
+        // (TENANT_NOT_ENTITLED is a 403 from Tamma itself, with no provider call).
+        if (report.HttpStatus is 401 or 403 && IsProviderWire(report.Error))
+            return ProviderProblems.NeedsKey;
+        if (!IsProviderWire(report.Error)) return null;
         if (after.State == CircuitBreakerState.Open)
             return ProviderProblems.NotResponding;
         return null;
     }
+
+    /// <summary>
+    /// True when the failure came from the provider: its message carries no code, or the
+    /// provider's own (<c>PROVIDER_ERROR</c>, <c>QUOTA_EXHAUSTED</c>,
+    /// <c>PROVIDER_CREDENTIAL_UNAVAILABLE</c>). Tamma's own refusals (entitlement, spend cap,
+    /// config) are never a provider problem.
+    /// </summary>
+    internal static bool IsProviderWire(string? error)
+    {
+        if (string.IsNullOrWhiteSpace(error)) return true;
+        var m = System.Text.RegularExpressions.Regex.Match(error, "^([A-Z][A-Z0-9_]{2,})(:|$)");
+        if (!m.Success) return true;
+        return m.Groups[1].Value is "PROVIDER_ERROR" or "QUOTA_EXHAUSTED" or "PROVIDER_CREDENTIAL_UNAVAILABLE";
+    }
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, SemaphoreSlim> Gates = new();
+
+    private static SemaphoreSlim GateFor(Guid tenantId, string provider) =>
+        Gates.GetOrAdd($"{tenantId:N}|{provider}", _ => new SemaphoreSlim(1, 1));
 
     /// <summary>Tell the Orchestrator about a failed call when it is news. Never throws.</summary>
     public async Task ReportFailureAsync(
@@ -88,6 +111,15 @@ public sealed class ProviderProblemReporter(
     {
         var problem = Classify(report, after);
         if (problem is null || tenantId == Guid.Empty) return;
+        var gate = GateFor(tenantId, provider);
+        try
+        {
+            await gate.WaitAsync(ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
         try
         {
             var open = await OpenProblemsAsync(tenantId).ConfigureAwait(false);
@@ -98,12 +130,17 @@ public sealed class ProviderProblemReporter(
                 ? null
                 : report.Fallback.Trim();
             var until = problem == ProviderProblems.NotResponding ? after.CircuitOpenUntil : null;
-            await AppendAsync(tenantId, ProviderProblemEventTypes.Reported, provider, problem, fallback, until).ConfigureAwait(false);
+            // Told first, recorded second: a lost record repeats a notice, never loses one.
             await publisher.PublishAsync(tenantId, new ProviderProblem(provider, problem, fallback, until), ct).ConfigureAwait(false);
+            await AppendAsync(tenantId, ProviderProblemEventTypes.Reported, provider, problem, fallback, until).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             logger.LogWarning(ex, "Provider problem for {Provider} in tenant {TenantId} was not told", provider, tenantId);
+        }
+        finally
+        {
+            gate.Release();
         }
     }
 
@@ -115,16 +152,69 @@ public sealed class ProviderProblemReporter(
     public async Task ReportSuccessAsync(Guid tenantId, string provider, bool failedSinceSuccess, CancellationToken ct = default)
     {
         if (!failedSinceSuccess || tenantId == Guid.Empty) return;
+        await EndProblemAsync(tenantId, provider, tell: true, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// An owner reset the provider's breaker: its open problem ends without a chat notice (the
+    /// person did it). Never throws.
+    /// </summary>
+    public Task ReportResetAsync(Guid tenantId, string provider, CancellationToken ct = default) =>
+        tenantId == Guid.Empty ? Task.CompletedTask : EndProblemAsync(tenantId, provider, tell: false, ct);
+
+    /// <summary>
+    /// The open problems, with any whose provider has worked since it was told ended first (a
+    /// success whose report was lost, so the list never shows a stale problem). Never throws:
+    /// an unreadable stream lists no problems.
+    /// </summary>
+    public async Task<IReadOnlyDictionary<string, OpenProblem>> CurrentProblemsAsync(
+        Guid tenantId, IEnumerable<CircuitBreakerStatus> health, CancellationToken ct = default)
+    {
+        try
+        {
+            var open = await OpenProblemsAsync(tenantId).ConfigureAwait(false);
+            var stale = health
+                .Where(h => open.TryGetValue(h.ProviderKey, out var p)
+                    && h.State == CircuitBreakerState.Closed && h.LastSuccess is { } s && s > p.Since)
+                .Select(h => h.ProviderKey).ToList();
+            if (stale.Count == 0) return open;
+            foreach (var provider in stale)
+                await EndProblemAsync(tenantId, provider, tell: true, ct).ConfigureAwait(false);
+            return open.Where(kv => !stale.Contains(kv.Key)).ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.Ordinal);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogWarning(ex, "Provider problems for tenant {TenantId} could not be read", tenantId);
+            return new Dictionary<string, OpenProblem>();
+        }
+    }
+
+    private async Task EndProblemAsync(Guid tenantId, string provider, bool tell, CancellationToken ct)
+    {
+        var gate = GateFor(tenantId, provider);
+        try
+        {
+            await gate.WaitAsync(ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
         try
         {
             var open = await OpenProblemsAsync(tenantId).ConfigureAwait(false);
             if (!open.ContainsKey(provider)) return;
+            if (tell)
+                await publisher.PublishAsync(tenantId, new ProviderProblem(provider, ProviderProblems.Back, null, null), ct).ConfigureAwait(false);
             await AppendAsync(tenantId, ProviderProblemEventTypes.Cleared, provider, ProviderProblems.Back, null, null).ConfigureAwait(false);
-            await publisher.PublishAsync(tenantId, new ProviderProblem(provider, ProviderProblems.Back, null, null), ct).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            logger.LogWarning(ex, "Provider {Provider} being back in tenant {TenantId} was not told", provider, tenantId);
+            logger.LogWarning(ex, "Provider {Provider} being back in tenant {TenantId} was not recorded", provider, tenantId);
+        }
+        finally
+        {
+            gate.Release();
         }
     }
 

@@ -43,4 +43,36 @@ public class ProviderHealthReportTests
         RecordDiagnosticsInlineActivity.NextProvider(null, "anthropic", NoneOpen).Should().BeNull();
         RecordDiagnosticsInlineActivity.NextProvider(new[] { "openai" }, "anthropic", NoneOpen).Should().BeNull("the failed provider is not in it");
     }
+
+    [TestCase("TENANT_NOT_ENTITLED: no plan", null, false)]
+    [TestCase("BUDGET_EXCEEDED: cap reached", "budget", false)]
+    [TestCase("LOOP_EXHAUSTED: 40 turns", null, false)]
+    [TestCase("CONTENT_VALIDATION_FAILED: bad doc", "content_validation", false)]
+    [TestCase("QUOTA_EXHAUSTED: credits used up", "quota", true)]
+    [TestCase("PROVIDER_ERROR: 503 upstream", "transport", true)]
+    [TestCase(null, "transport", true)]
+    public void OnlyTheProvidersOwnFailures_AreReported(string? error, string? code, bool reported)
+    {
+        RecordDiagnosticsInlineActivity.IsProvidersOwnFailure(new ProviderAttemptDiagnostic
+        {
+            ProviderName = "anthropic", Succeeded = false, ErrorMessage = error, FailureCode = code, HttpStatusCode = 403,
+        }).Should().Be(reported);
+    }
+
+    [Test]
+    public void ALostSuccessReport_IsSentAgainAtTheNextSuccess()
+    {
+        var key = $"{Guid.NewGuid():N}|anthropic";
+        var now = DateTime.UtcNow;
+        RecordDiagnosticsInlineActivity.ShouldReportSuccess(key, now).Should().BeTrue("nothing was reported yet");
+        RecordDiagnosticsInlineActivity.SuccessReported(key, now, delivered: true);
+        RecordDiagnosticsInlineActivity.ShouldReportSuccess(key, now.AddSeconds(10)).Should().BeFalse("quiet for a minute");
+
+        RecordDiagnosticsInlineActivity.FailureReported(key);
+        RecordDiagnosticsInlineActivity.ShouldReportSuccess(key, now.AddSeconds(20)).Should().BeTrue("a failure was reported since");
+        RecordDiagnosticsInlineActivity.SuccessReported(key, now.AddSeconds(20), delivered: false);
+        RecordDiagnosticsInlineActivity.ShouldReportSuccess(key, now.AddSeconds(21)).Should().BeTrue("the report that ends it was lost");
+        RecordDiagnosticsInlineActivity.SuccessReported(key, now.AddSeconds(21), delivered: true);
+        RecordDiagnosticsInlineActivity.ShouldReportSuccess(key, now.AddSeconds(22)).Should().BeFalse();
+    }
 }
