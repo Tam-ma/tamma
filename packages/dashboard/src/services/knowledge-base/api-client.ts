@@ -37,9 +37,12 @@ const API_BASE = import.meta.env.VITE_API_BASE_URL ?? '/api';
  * packages/intelligence-server/src/services/*Service.ts). The sidecar's field
  * names differ from the dashboard's view types, so every read goes through an
  * adapter below. When the sidecar is down the proxy answers 200 with
- * `{ degraded: true, results: [] }`, so every adapter treats a missing field as
- * zero / empty instead of trusting the shape.
+ * `{ degraded: true, results: [] }`; fetchJSON turns that into an error so a
+ * read never shows zeros as healthy and a write never looks saved. Adapters
+ * still treat a missing field as zero / empty instead of trusting the shape.
  */
+
+export const KB_UNAVAILABLE = 'The Knowledge Base service is unavailable';
 
 type Json = Record<string, unknown>;
 
@@ -55,7 +58,11 @@ async function fetchJSON<T>(url: string, options?: RequestInit): Promise<T> {
     throw new Error((error as Record<string, string>).error ?? `HTTP ${response.status}`);
   }
 
-  return response.json() as Promise<T>;
+  const body: unknown = await response.json();
+  if (body !== null && typeof body === 'object' && (body as Json)['degraded'] === true) {
+    throw new Error(KB_UNAVAILABLE);
+  }
+  return body as T;
 }
 
 function obj(value: unknown): Json {
@@ -165,24 +172,35 @@ export function toRagTestResult(body: unknown, startedAt: number): RAGTestResult
     score: num(c['score']),
     metadata: obj(c['metadata']) as RAGTestResult['chunks'][number]['metadata'],
   }));
-  const bySource = new Map<string, { count: number; total: number }>();
+  // The sidecar reports no token counts; estimate ~4 characters per token so the
+  // per-source bars have a real share (and never divide by zero).
+  const bySource = new Map<string, { count: number; total: number; tokens: number }>();
   for (const c of chunks) {
-    const agg = bySource.get(c.source) ?? { count: 0, total: 0 };
-    bySource.set(c.source, { count: agg.count + 1, total: agg.total + c.score });
+    const agg = bySource.get(c.source) ?? { count: 0, total: 0, tokens: 0 };
+    bySource.set(c.source, {
+      count: agg.count + 1,
+      total: agg.total + c.score,
+      tokens: agg.tokens + estimateTokens(c.content),
+    });
   }
+  const attributions = [...bySource].map(([source, agg]) => ({
+    source,
+    count: agg.count,
+    avgScore: agg.count > 0 ? agg.total / agg.count : 0,
+    tokensUsed: agg.tokens,
+  }));
   return {
     queryId: str(r['queryId']),
     chunks,
     assembledContext: str(r['answer']),
-    tokenCount: 0,
+    tokenCount: Math.max(1, attributions.reduce((sum, a) => sum + a.tokensUsed, 0)),
     latencyMs: num(r['latencyMs']) || Date.now() - startedAt,
-    sources: [...bySource].map(([source, agg]) => ({
-      source,
-      count: agg.count,
-      avgScore: agg.count > 0 ? agg.total / agg.count : 0,
-      tokensUsed: 0,
-    })),
+    sources: attributions,
   };
+}
+
+function estimateTokens(text: string): number {
+  return Math.max(1, Math.ceil(text.length / 4));
 }
 
 export function toMcpServers(body: unknown): MCPServerInfo[] {

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import { KnowledgeBaseDashboard } from '../KnowledgeBaseDashboard.js';
+import { KB_UNAVAILABLE, toRagTestResult } from '../../../services/knowledge-base/api-client.js';
 
 function json(body: unknown, status = 200): Response {
   return { ok: status < 400, status, statusText: 'x', json: async () => body } as unknown as Response;
@@ -122,13 +123,50 @@ describe('KnowledgeBaseDashboard against the intelligence-server response shapes
     }
   });
 
-  it('tolerates the degraded proxy body when the sidecar is down', async () => {
+  it('reports the degraded proxy body as unavailable instead of healthy zeros', async () => {
     const degraded = { degraded: true, results: [] };
     stubSidecar(Object.fromEntries(Object.keys(SIDECAR).map((k) => [k, degraded])));
     render(<KnowledgeBaseDashboard />);
+
+    expect(await screen.findByText(KB_UNAVAILABLE)).toBeInTheDocument();
+    expect(screen.queryByText('avg: 0ms')).not.toBeInTheDocument();
     fireEvent.click(screen.getByTestId('nav-rag'));
     expect(await screen.findByRole('heading', { name: 'RAG Pipeline' })).toBeInTheDocument();
     fireEvent.click(screen.getByTestId('nav-analytics'));
     expect(await screen.findByRole('heading', { name: 'Analytics & Reporting' })).toBeInTheDocument();
+  });
+
+  it('a config save during an outage shows the error instead of looking saved', async () => {
+    stubSidecar({ 'PUT /api/kb/rag/config': { degraded: true, results: [] } });
+    render(<KnowledgeBaseDashboard />);
+    fireEvent.click(screen.getByTestId('nav-rag'));
+    fireEvent.click(await screen.findByRole('button', { name: /save/i }));
+
+    expect(await screen.findByText(KB_UNAVAILABLE)).toBeInTheDocument();
+  });
+});
+
+describe('toRagTestResult', () => {
+  it('gives each source a token share so the bars are real numbers', () => {
+    const result = toRagTestResult(
+      {
+        answer: 'aaaa\n\nbbbbbbbb',
+        queryId: 'q1',
+        latencyMs: 5,
+        sources: [
+          { content: 'aaaa', source: 'vector_db', score: 0.9, metadata: {} },
+          { content: 'bbbbbbbb', source: 'docs', score: 0.5, metadata: {} },
+        ],
+      },
+      Date.now(),
+    );
+
+    expect(result.tokenCount).toBe(3);
+    expect(result.sources.map((s) => s.tokensUsed)).toEqual([1, 2]);
+    for (const s of result.sources) expect(Number.isFinite(s.tokensUsed / result.tokenCount)).toBe(true);
+  });
+
+  it('an empty answer still has a non-zero token count', () => {
+    expect(toRagTestResult({ answer: '', sources: [] }, Date.now()).tokenCount).toBe(1);
   });
 });
