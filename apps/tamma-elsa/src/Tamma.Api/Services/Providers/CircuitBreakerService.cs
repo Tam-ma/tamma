@@ -42,6 +42,9 @@ public sealed class CircuitBreakerService : ICircuitBreakerService
 
         var health = await _repo.GetOrCreateAsync(providerKey, tenantId);
         var now = _clock.UtcNow.UtcDateTime;
+        // A success zeroes the count and every failure adds to it, so a count above zero
+        // means the provider failed since its last success (tamma-desktop #630).
+        var failedSinceSuccess = health.FailureCount > 0;
 
         // Success resets everything: circuit closes, counters clear.
         health.Status = "healthy";
@@ -53,7 +56,7 @@ public sealed class CircuitBreakerService : ICircuitBreakerService
         health.UpdatedAt = now;
 
         await _repo.SaveChangesAsync();
-        return ToStatus(health, now);
+        return ToStatus(health, now) with { FailedSinceSuccess = failedSinceSuccess };
     }
 
     public async Task<CircuitBreakerStatus> RecordFailureAsync(

@@ -36,6 +36,18 @@ public class CircuitBreakerStateMachineTests
         _sut = new CircuitBreakerService(_repo, _clock, TestOptions);
     }
 
+    // ── tamma-desktop #630: a success after a failure may end a told problem ─
+
+    [Test]
+    public async Task ASuccess_SaysWhetherTheProviderFailedSinceItsLastSuccess()
+    {
+        (await _sut.RecordSuccessAsync("anthropic", null)).FailedSinceSuccess.Should().BeFalse("nothing failed yet");
+        (await _sut.RecordSuccessAsync("anthropic", null)).FailedSinceSuccess.Should().BeFalse();
+        await _sut.RecordFailureAsync("anthropic", null);
+        (await _sut.RecordSuccessAsync("anthropic", null)).FailedSinceSuccess.Should().BeTrue();
+        (await _sut.RecordSuccessAsync("anthropic", null)).FailedSinceSuccess.Should().BeFalse("only the first success after it");
+    }
+
     // ── Closed → Open ────────────────────────────────────────────────────────
 
     [Test]

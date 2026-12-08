@@ -1,6 +1,6 @@
 # Orchestrator Agent
 
-Each tenant has one Orchestrator Agent (`Tamma.Api/Services/Orchestrator/OrchestratorAgentInstance.cs`). It reads one inbox and answers five kinds of message: acceptance requests, escalations, guidance questions from workflows, runner agents' questions for a person, and chat from tenant users. Every answer and every tool call is an event on the tenant's stream.
+Each tenant has one Orchestrator Agent (`Tamma.Api/Services/Orchestrator/OrchestratorAgentInstance.cs`). It reads one inbox and answers six kinds of message: acceptance requests, escalations, guidance questions from workflows, runner agents' questions for a person, provider problems, and chat from tenant users. Every answer and every tool call is an event on the tenant's stream.
 
 ## The inbox
 
@@ -12,6 +12,16 @@ Each tenant has one Orchestrator Agent (`Tamma.Api/Services/Orchestrator/Orchest
 ## An agent's question for a person
 
 A runner agent's question (`agent-question`, sent when a task parks on it, see [Agent Dispatch](Agent-Dispatch)) is routed by rule, with no model call: it goes to the main chat of each admin or owner who can see the repository. Each chat turn of such a person then carries their open questions for that turn only (from the stream, at most 5, each as a JSON string in a marked block), so their answer re-runs the held step through `workflow_control` `resume` with `agentRun`, as that person. Only an admin or owner chatting answers (a member or viewer cannot); the Orchestrator never answers for a person. The routing runs under the turn lock, as every other turn.
+
+## Provider problems are told in the chat
+
+Port of tamma-desktop #630. The engine reports every provider call to `POST /api/providers/health/providers/{key}/failure` or `/success` (ordinary successes at most once a minute per tenant and provider), with the failure code, HTTP status and the next provider in the chain. `ProviderProblemReporter` (`Tamma.Api/Services/Providers`) decides what is news:
+
+- out of usage (`quota`) and a refused key (HTTP 401/403, or no usable key) at once;
+- any other failure only when it opens the provider's breaker (not responding);
+- the provider working again, only when its last told problem is still open.
+
+Each piece of news is one `PROVIDER.PROBLEM.REPORTED` or `PROVIDER.PROBLEM.CLEARED` event and one `provider-problem` message to the Orchestrator. The same problem is told once however many calls hit it. The Orchestrator tells it by rule, with no model call, in the main chat of each admin and owner (one provider-news conversation per person), and says what it does about it: "anthropic is out of usage; I'll use openai meanwhile.", "…, and no other provider in the chain is ready, so work waits until it's back.", "anthropic is back and ready again." It records `ORCHESTRATOR.DECISION.MADE` (kind `provider_problem`). There is no banner. `GET /api/providers/health/providers` carries each provider's open problem, for the dashboard's provider-health control in the top bar (a check when every provider can take work, otherwise a warning with the count, and a list of every provider).
 
 ## A weak or too-small model stops the turn
 

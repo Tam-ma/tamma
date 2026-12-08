@@ -13,7 +13,7 @@ namespace Tamma.Core.Tests.Documents.Channels;
 /// <summary>
 /// Story 39-18 (AC1) — the CLOSED channel message set is drift-tested: polymorphic
 /// round-trip per kind with pinned <c>kind</c> strings, the derived-set count pin
-/// (exactly 9), the <see cref="ChannelAudience"/> wire pins (exactly 2), envelope
+/// (exactly 10), the <see cref="ChannelAudience"/> wire pins (exactly 2), envelope
 /// round-trip fidelity, and the opaque lineage payload preserved through the wire.
 /// </summary>
 [TestFixture]
@@ -21,7 +21,7 @@ public class ChannelMessageContractTests
 {
     private static readonly JsonSerializerOptions Options = DocumentJson.Options;
 
-    // ── the nine pinned kinds ──────────────────────────────────────────────
+    // ── the ten pinned kinds ──────────────────────────────────────────────
 
     private static IEnumerable<TestCaseData> Kinds()
     {
@@ -34,6 +34,7 @@ public class ChannelMessageContractTests
         yield return new TestCaseData(new GuidanceReply(Guid.NewGuid(), "do this"), "guidance-reply");
         yield return new TestCaseData(new AgentConversationMessage(Guid.NewGuid(), Guid.NewGuid(), "user->agent", "hi"), "agent-conversation");
         yield return new TestCaseData(new AgentQuestionAsked("acme/app", "tamma/issue-7", "adl-7-task-0", 7, "Redis or Postgres?"), "agent-question");
+        yield return new TestCaseData(new ProviderProblem("anthropic", ProviderProblems.OutOfUsage, "openai", new DateTimeOffset(2026, 12, 18, 19, 0, 0, TimeSpan.Zero)), "provider-problem");
     }
 
     [TestCaseSource(nameof(Kinds))]
@@ -55,17 +56,18 @@ public class ChannelMessageContractTests
     }
 
     [Test]
-    public void DerivedSet_IsClosed_ExactlyNine()
+    public void DerivedSet_IsClosed_ExactlyTen()
     {
         var derived = typeof(ChannelMessage)
             .GetCustomAttributes<JsonDerivedTypeAttribute>()
             .ToList();
 
-        derived.Should().HaveCount(9, "the channel message set is closed at 9 kinds (AC1; agent-question from the #578 port)");
+        derived.Should().HaveCount(10, "the channel message set is closed at 10 kinds (AC1; agent-question from the #578 port, provider-problem from the #630 port)");
         derived.Select(d => (string)d.TypeDiscriminator!).Should().BeEquivalentTo(new[]
         {
             "acceptance-request", "acceptance-decision", "task-assigned", "escalation-raised",
             "escalation-disposition", "guidance-query", "guidance-reply", "agent-conversation", "agent-question",
+            "provider-problem",
         });
     }
 

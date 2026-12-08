@@ -611,7 +611,8 @@ public class LlmCallWorkflow : WorkflowBase
                                                             toolLoopConfigJsonVar,
                                                             tenantIdVar,
                                                             documentTypeVar,
-                                                            issueIdVar)
+                                                            issueIdVar,
+                                                            providerChainVar)
                                                     }
                                                 }, "Budget OK")
                                             }, "Budget Exhausted?")
@@ -874,7 +875,8 @@ public class LlmCallWorkflow : WorkflowBase
         Variable<string> toolLoopConfigJsonVar,
         Variable<string> tenantIdVar,
         Variable<string> documentTypeVar,
-        Variable<string> issueIdVar)
+        Variable<string> issueIdVar,
+        Variable<object> providerChainVar)
     {
         var whileLoop = new While((string?)null);
         whileLoop.Id = "RetryLoop";
@@ -1043,7 +1045,10 @@ public class LlmCallWorkflow : WorkflowBase
                     ProviderNameProp = new(context => currentProviderVar.Get(context)),
                     DiagnosticsListJsonProp = new(context => diagnosticsListVar.Get(context)),
                     CircuitBreakerStatesJsonProp = new(context => circuitBreakerStatesVar.Get(context)),
-                    BudgetStateJsonProp = new(context => budgetStateVar.Get(context))
+                    BudgetStateJsonProp = new(context => budgetStateVar.Get(context)),
+                    // Port of tamma-desktop #630: provider health goes to the tenant's Orchestrator.
+                    ProviderChainProp = new(context => providerChainVar.Get(context)),
+                    TenantIdProp = new(context => tenantIdVar.Get(context))
                 }, "Record Diagnostics"),
                 successCheckIf
             }

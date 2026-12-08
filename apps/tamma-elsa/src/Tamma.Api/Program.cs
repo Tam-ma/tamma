@@ -1284,6 +1284,17 @@ builder.Services.AddRateLimiter(options =>
         o.QueueProcessingOrder = System.Threading.RateLimiting.QueueProcessingOrder.OldestFirst;
         o.QueueLimit = 0;
     });
+    // Port of tamma-desktop #630: the engine reports every provider call's health. Partitioned
+    // by tenant, so one tenant's outage never drops another tenant's reports.
+    options.AddPolicy("ProviderHealthReport", http =>
+        System.Threading.RateLimiting.RateLimitPartition.GetFixedWindowLimiter(
+            http.Request.Headers["X-Tenant-Id"].ToString() is { Length: > 0 } t ? t : "no-tenant",
+            _ => new System.Threading.RateLimiting.FixedWindowRateLimiterOptions
+            {
+                PermitLimit = builder.Configuration.GetValue("RateLimits:ProviderHealthReport", 300),
+                Window = TimeSpan.FromMinutes(1),
+                QueueLimit = 0,
+            }));
     options.AddFixedWindowLimiter("ProviderIngest", o =>
     {
         o.PermitLimit = builder.Configuration.GetValue("RateLimits:ProviderIngest", 500);
@@ -3466,10 +3477,12 @@ var providers = app.MapGroup("/api/providers")
 providers.MapGet("/health", ProviderEndpoints.GetHealthSummary);
 providers.MapGet("/health/providers", ProviderEndpoints.ListProviderHealth);
 providers.MapGet("/health/providers/{key}", ProviderEndpoints.GetProviderHealth);
+// The engine reports every provider call here (tamma-desktop #630 port), so these ride a
+// per-tenant limiter, not the shared ConfigWrite one.
 providers.MapPost("/health/providers/{key}/failure", ProviderEndpoints.RecordFailure)
-    .RequireAuthorization("SettingsManage").RequireRateLimiting("ConfigWrite");
+    .RequireAuthorization("SettingsManage").RequireRateLimiting("ProviderHealthReport");
 providers.MapPost("/health/providers/{key}/success", ProviderEndpoints.RecordSuccess)
-    .RequireAuthorization("SettingsManage").RequireRateLimiting("ConfigWrite");
+    .RequireAuthorization("SettingsManage").RequireRateLimiting("ProviderHealthReport");
 providers.MapPost("/health/providers/{key}/reset", ProviderEndpoints.ResetProvider)
     .RequireAuthorization("SettingsManage").RequireRateLimiting("ConfigWrite");
 providers.MapPost("/chain/resolve", ProviderEndpoints.ResolveChain);

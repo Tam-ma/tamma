@@ -811,17 +811,25 @@ public class TammaApiClient
         return GetAsync<ProviderHealthStatus>(url, tenantId, ct);
     }
 
-    public Task<bool> RecordProviderFailureAsync(
+    /// <summary>
+    /// Report a failed provider call to the tenant's shared breaker. <paramref name="failureCode"/>,
+    /// <paramref name="httpStatus"/> and <paramref name="fallback"/> (the provider the work moves
+    /// to next) let the API tell a problem in the chat (port of tamma-desktop #630).
+    /// </summary>
+    public virtual Task<bool> RecordProviderFailureAsync(
         string providerKey,
         string? error = null,
         string? tenantId = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? failureCode = null,
+        int? httpStatus = null,
+        string? fallback = null)
     {
         var url = $"{_baseUrl}/api/providers/health/providers/{Uri.EscapeDataString(providerKey)}/failure";
-        return PostVoidAsync(url, new { error }, tenantId, ct);
+        return PostVoidAsync(url, new { error, failureCode, httpStatus, fallback }, tenantId, ct);
     }
 
-    public Task<bool> RecordProviderSuccessAsync(
+    public virtual Task<bool> RecordProviderSuccessAsync(
         string providerKey,
         string? tenantId = null,
         CancellationToken ct = default)

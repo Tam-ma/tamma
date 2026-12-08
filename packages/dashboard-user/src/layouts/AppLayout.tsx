@@ -17,6 +17,7 @@
 
 import { Link, Outlet } from 'react-router-dom';
 import { useAuth } from '../hooks/useAuth';
+import { ProviderHealthControl } from '../components/provider-health/ProviderHealthControl';
 
 import type { JSX, ReactNode } from 'react';
 
@@ -72,6 +73,8 @@ export function AppLayout({ children }: { children?: ReactNode }): JSX.Element {
 
       <main className="flex-1 flex flex-col">
         <header className="h-12 bg-white border-b border-gray-200 flex items-center justify-end px-4 text-sm">
+          {/* Port of tamma-desktop #630: one provider-health control. */}
+          <ProviderHealthControl />
           <span className="text-gray-600 mr-3">{user?.email}</span>
           <button
             type="button"

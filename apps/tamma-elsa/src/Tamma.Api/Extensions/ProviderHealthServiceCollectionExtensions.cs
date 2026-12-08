@@ -29,6 +29,9 @@ public static class ProviderHealthServiceCollectionExtensions
             sp.GetService<Tamma.Api.Services.Diagnostics.IDiagnosticsService>()));
         // Story 2-12 (#135) — the engine's runtime provider chain (tenant chain > tenant persona > fit/cost ranking).
         services.AddScoped<IProviderSelectionService, ProviderSelectionService>();
+        // Port of tamma-desktop #630: provider problems go to the tenant's Orchestrator.
+        services.TryAddScoped<IProviderProblemPublisher, OutboxProviderProblemPublisher>();
+        services.TryAddScoped<ProviderProblemReporter>();
         return services;
     }
 

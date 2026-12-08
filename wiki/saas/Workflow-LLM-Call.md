@@ -76,12 +76,12 @@ None. Each attempt is an HTTP call to the Tamma API.
 
 ## Events
 
-None of its own. The API records the call.
+None of its own. The API records the call. After each attempt, Record Diagnostics also reports the provider's health to the API (port of tamma-desktop #630): every failure, with its code, HTTP status and the next provider in the chain, and successes at most once a minute per tenant and provider. The API's shared breaker and the Orchestrator's provider news come from these reports (see [Orchestrator Agent](Orchestrator-Agent)).
 
 ## Known gaps
 
 - Retries happen at once, with no backoff delay (the retry loop has no delay step).
-- Circuit breaker state lives in this run's variables (line 84). It is not shared between runs, so it only helps within one call.
+- The chain skips a provider by this run's own breaker state only (line 84). The tenant's shared breaker, fed by the health reports, is shown and told to people but does not skip a provider here.
 - The spend cap is read only from `InputJson`. Typed callers cannot set one here.
 
 ---
