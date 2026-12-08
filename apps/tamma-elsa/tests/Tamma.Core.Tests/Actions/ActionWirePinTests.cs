@@ -147,6 +147,8 @@ public class ActionWirePinTests
             "account.self.profile.update",
             "account.self.apikey.create",
             "account.self.apikey.revoke",
+            // transcript storage setting (#440, machinery).
+            "compliance.transcripts.policy.set",
             "billing.webhook.receive",
             "billing.webhook.replay",
             "billing.subscription.checkout",

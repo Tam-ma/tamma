@@ -2385,6 +2385,40 @@ internal static class TammaModelConfiguration
             ApplyTenantFilter(entity, fixedTenantId, e => e.TenantId);
         });
 
+        // ── LlmTranscript / TranscriptPolicy (issue #440) ──
+        // Compliance storage of masked prompts/responses, off by default. Body is a
+        // FieldCipher envelope under the tenant's data key (crypto-shredded on erasure).
+        modelBuilder.Entity<LlmTranscript>(entity =>
+        {
+            entity.ToTable("llm_transcripts");
+            entity.HasKey(e => e.Id);
+            entity.Property(e => e.Id).HasDefaultValueSql("gen_random_uuid()");
+            entity.Property(e => e.CorrelationId).HasMaxLength(200);
+            entity.Property(e => e.Role).IsRequired().HasMaxLength(64);
+            entity.Property(e => e.Action).HasMaxLength(128);
+            entity.Property(e => e.Provider).IsRequired().HasMaxLength(64);
+            entity.Property(e => e.Model).IsRequired().HasMaxLength(128);
+            entity.Property(e => e.Body).IsRequired();
+            entity.Property(e => e.CreatedAt).HasDefaultValueSql("now()");
+            entity.HasIndex(e => new { e.TenantId, e.CreatedAt });
+            entity.HasIndex(e => e.ExpiresAt);
+            if (omitTenantIdColumn) entity.Ignore(e => e.TenantId);
+            ApplyTenantFilter(entity, fixedTenantId, e => e.TenantId);
+        });
+
+        modelBuilder.Entity<TranscriptPolicy>(entity =>
+        {
+            entity.ToTable("transcript_policies");
+            entity.HasKey(e => e.Id);
+            entity.Property(e => e.Id).HasDefaultValueSql("gen_random_uuid()");
+            entity.Property(e => e.Enabled).HasDefaultValue(false);
+            entity.Property(e => e.RetentionDays).HasDefaultValue(30);
+            entity.Property(e => e.UpdatedAt).HasDefaultValueSql("now()");
+            entity.HasIndex(e => e.TenantId).IsUnique();
+            if (omitTenantIdColumn) entity.Ignore(e => e.TenantId);
+            ApplyTenantFilter(entity, fixedTenantId, e => e.TenantId);
+        });
+
         // ── OrchestratorAgentConfigRow ──
         // Story 39-17 (AC6 / D8): dual-scoping, mirrors AcceptanceRulesOverride.
         // Single-user rows carry user_id (tenant_id IS NULL); SaaS rows carry

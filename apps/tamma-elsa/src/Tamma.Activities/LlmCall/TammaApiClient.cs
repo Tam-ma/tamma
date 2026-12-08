@@ -960,6 +960,40 @@ public class TammaApiClient
     private sealed record UsableProvidersResponse(List<string>? Providers);
 
     /// <summary>
+    /// Story 2-12 (#135) — the ordered providers for one step
+    /// (<c>GET /api/engine/llm/provider-chain</c>), or null when the API cannot say.
+    /// </summary>
+    public virtual async Task<ProviderChainSelection?> GetProviderChainAsync(
+        string? tenantId, string role, string action, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(tenantId)) return null;
+        var url = $"{_baseUrl}/api/engine/llm/provider-chain?role={Uri.EscapeDataString(role ?? "")}&action={Uri.EscapeDataString(action ?? "")}";
+        BeginRequest();
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, url);
+            AddTenantHeader(request, tenantId);
+            AddCorrelationHeader(request);
+            using var response = await _httpClient.SendAsync(request, ct).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode)
+            {
+                _logger.LogWarning("Tamma API GET /api/engine/llm/provider-chain returned {Status}", (int)response.StatusCode);
+                return null;
+            }
+            return await response.Content.ReadFromJsonAsync<ProviderChainSelection>(JsonOpts, ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Tamma API GET /api/engine/llm/provider-chain failed");
+            return null;
+        }
+    }
+
+    /// <summary>
     /// Persist a BATCH of DCB events to the caller's tenant
     /// <c>domain_events</c> via <c>POST /api/engine/events</c>. Used by the
     /// engine's activity-execution middleware to drain the in-process

@@ -105,8 +105,12 @@ public sealed class ManagedAgent : IManagedAgent
         Tamma.Api.Services.Streaming.ILlmRunStreamBus? runStreamBus = null,
         IOptions<RepairRingOptions>? repairOptions = null,
         Tamma.Activities.LlmCall.Tools.IToolExecutorRegistry? toolRegistry = null,
-        Tamma.Api.Services.Providers.IProviderSettingsStore? providerSettings = null)
+        Tamma.Api.Services.Providers.IProviderSettingsStore? providerSettings = null,
+        Tamma.Api.Services.Compliance.ITranscriptStore? transcripts = null)
     {
+        // Optional (issue #440): compliance storage of masked prompts/responses, off unless
+        // the tenant switched it on. Absent ⇒ nothing is stored.
+        _transcripts = transcripts;
         _gate = gate ?? throw new ArgumentNullException(nameof(gate));
         _budget = budget ?? throw new ArgumentNullException(nameof(budget));
         _resolver = resolver ?? throw new ArgumentNullException(nameof(resolver));
@@ -143,6 +147,7 @@ public sealed class ManagedAgent : IManagedAgent
     }
 
     private readonly Tamma.Api.Services.Providers.IProviderSettingsStore? _providerSettings;
+    private readonly Tamma.Api.Services.Compliance.ITranscriptStore? _transcripts;
 
     /// <inheritdoc />
     public async Task<AgentRunResult> RunAsync(ManagedAgentRequest request, CancellationToken ct = default)
@@ -536,6 +541,15 @@ public sealed class ManagedAgent : IManagedAgent
             };
 
             await EmitUsageAsync(result, request.TenantId, ct).ConfigureAwait(false);
+
+            // ── issue #440 — compliance transcript (tenant opt-in; masked; tenant-key encrypted) ──
+            if (_transcripts is not null && request.TenantId is Guid transcriptTenant && transcriptTenant != Guid.Empty)
+            {
+                await _transcripts.CaptureAsync(new Tamma.Api.Services.Compliance.TranscriptCapture(
+                    transcriptTenant, request.CorrelationId, request.Role, request.Action,
+                    ctx.Provider ?? "", ctx.Model ?? "", systemPrompt, userPrompt,
+                    loop.Response.ResponseText), CancellationToken.None).ConfigureAwait(false); // never cancels a finished, billed run
+            }
 
             // ── 8. terminal AGENT.RUN.SUCCESS ──
             await EmitAsync(AgentRunEventTypes.Success, ctx, failureCode: null, ct)

@@ -338,6 +338,7 @@ builder.Services.AddHttpClient(Tamma.Api.Services.LogSearch.LogSearchService.Htt
         ? new HttpClientHandler { ServerCertificateCustomValidationCallback = HttpClientHandler.DangerousAcceptAnyServerCertificateValidator }
         : new HttpClientHandler());
 builder.Services.AddSingleton<Tamma.Api.Services.LogSearch.ILogSearchService, Tamma.Api.Services.LogSearch.LogSearchService>();
+builder.Services.AddScoped<Tamma.Api.Services.Compliance.ITranscriptStore, Tamma.Api.Services.Compliance.TranscriptStore>();
 builder.Services.AddScoped<IMentorshipService, MentorshipService>();
 // Slack stays registered — OutboxSlackSender resolves ISlackIntegrationService.
 builder.Services.AddScoped<ISlackIntegrationService, SlackIntegrationService>();
@@ -3586,6 +3587,7 @@ engine.MapGet("/agent-available", EngineEndpoints.AgentAvailable);
 // Port of Desktop #503 — the providers the acting tenant can call (names only), read by a
 // document reviewer's llm-call. Engine-only, like /events; tenant from X-Tenant-Id.
 engine.MapGet("/llm/usable-providers", EngineEndpoints.UsableProviders).RequireAuthorization("EngineServiceOnly");
+engine.MapGet("/llm/provider-chain", EngineEndpoints.ProviderChain).RequireAuthorization("EngineServiceOnly");
 
 // ── Story 39-11: engine→API document store write seam (D6) ──
 // The lifecycle engine (Tamma.ElsaServer) registers no repository, so it persists
@@ -3643,6 +3645,10 @@ app.MapGet("/api/v1/runs/{runId:guid}", ReposRunsEndpoints.GetRunDetail).Require
 // ── Story 2-15 (#138): task dependency graph of an issue's accepted task list (tenant-scoped read) ──
 app.MapGet("/api/v1/task-graph", TaskGraphEndpoints.GetForIssue).RequireAuthorization("MemberAccess");
 app.MapGet("/api/v1/logs", LogEndpoints.Search).RequireAuthorization("SettingsView");
+app.MapGet("/api/v1/compliance/transcripts/policy", TranscriptEndpoints.GetPolicy).RequireAuthorization("SettingsView");
+app.MapPut("/api/v1/compliance/transcripts/policy", TranscriptEndpoints.PutPolicy).RequireAuthorization("AdminAccess")
+    .RequireRateLimiting("ConfigWrite")
+    .Governs(new ActionKey(ActionNamespace.Effect, ExternalEffect.ComplianceTranscriptPolicySet.ToWire()));
 
 // ── Story 39-11: Document store lineage reads ──
 // Tenant-facing document trail + latest-accepted-state reads + single-document
