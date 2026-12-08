@@ -171,6 +171,20 @@ public class LlmCallWorkflowTests
     }
 
     [Test]
+    public void ProviderOrder_IsReadFromTheApi_BeforeTheChainIsResolved()
+    {
+        // Story 2-12 (#135): the API's ranked chain is the runtime source of the provider order.
+        bool Edge(string from, string to) => _flowchart.Connections.Any(c =>
+            c.Source.Activity.Id == from && WorkflowTestHelper.ResolvedTargetId(_flowchart, c) == to);
+
+        _flowchart.Activities.Should().Contain(a => a.Id == "ReadProviderChain"
+            && a is Tamma.Activities.LlmCall.ReadProviderChainActivity);
+        Edge("ReadUsableProviders", "ReadProviderChain").Should().BeTrue();
+        Edge("ReadProviderChain", "ResolveChain").Should().BeTrue();
+        Edge("ReadUsableProviders", "ResolveChain").Should().BeFalse();
+    }
+
+    [Test]
     public void TopLevelActivitiesHaveDisplayText()
     {
         foreach (var activity in _flowchart.Activities)

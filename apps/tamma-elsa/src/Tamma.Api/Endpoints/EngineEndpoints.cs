@@ -1295,6 +1295,22 @@ public static class EngineEndpoints
         return Results.Ok(new { providers });
     }
 
+    /// <summary>
+    /// Story 2-12 (#135) — <c>GET /api/engine/llm/provider-chain?role=&amp;action=</c>: the ordered
+    /// providers <c>llm-call</c> tries for one step, from <see cref="IProviderSelectionService"/>
+    /// (tenant chain &gt; tenant persona &gt; fit/cost ranking), with a reason per provider.
+    /// No tenant in scope is a 400: the chain is always tenant-specific.
+    /// </summary>
+    public static async Task<IResult> ProviderChain(
+        string? role, string? action, ITenantContext tc,
+        Tamma.Api.Services.Providers.IProviderSelectionService selection, CancellationToken ct)
+    {
+        if (tc.TenantId is not Guid tenantId || tenantId == Guid.Empty)
+            return Results.BadRequest(new { error = "no_active_tenant" });
+        var result = await selection.SelectAsync(tenantId, role ?? "", action ?? "", ct).ConfigureAwait(false);
+        return Results.Ok(result);
+    }
+
     // ─── Helpers ──────────────────────────────────────────────────────────────
 
     private static (string? Owner, string? Repo) ParseOwnerRepo(string repo)

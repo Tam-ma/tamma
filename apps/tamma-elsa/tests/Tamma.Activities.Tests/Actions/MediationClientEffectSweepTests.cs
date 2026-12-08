@@ -799,15 +799,26 @@ public class MediationClientEffectSweepTests
             + "the list on the reviewer call's governance would require clearing that call's gate to learn "
             + "which provider the gated call may go to, so a denial would stop the review before it could "
             + "fall back to the role's own chain."),
+
+        new("GetProviderChainAsync", "2026-12-07", "Story 2-12 (#135)",
+            "read-only: llm-call's provider-order CHECK STEP (GET /api/engine/llm/provider-chain). It "
+            + "ASKS which providers, in which order, a role/action step should try (the tenant's chain, "
+            + "else the tenant's agent for the role, else a fit and cost ranking; provider names only, "
+            + "never a key) BEFORE the model call runs, and it changes nothing outside Tamma; the call it "
+            + "informs is llm-call's own model call, which is metered and governed on its own path. "
+            + "Mapping the read to an ExternalEffect would be circular in the GetUsableProvidersAsync "
+            + "direction: gating the order on the model call's governance would require clearing that "
+            + "call's gate to learn which provider the gated call may go to, so a denial would stop the "
+            + "step before it could fall back to the configured chain."),
     ];
 
     /// <summary>The exception set's own count pin — RE-SEEDED 2026-11-26 (Story 35-6)
     /// at 3 when GetTokenQuotaAsync was admitted, and 2026-12-01 (PR #591) at 4 when
     /// GetClarificationAnswersAsync was admitted, and 2026-12-02 (branch-cleanup) at 5 when
-    /// ScanBranchesForCleanupAsync was admitted; GetReviewThreadsAsync was then admitted at 6, GetReleaseChangesAsync (release) at 7, and ScanProjectSetupAsync (project-setup) at 8, and GetUsableProvidersAsync (PR #664) at 9; a re-seed is a two-file edit (this
+    /// ScanBranchesForCleanupAsync was admitted; GetReviewThreadsAsync was then admitted at 6, GetReleaseChangesAsync (release) at 7, and ScanProjectSetupAsync (project-setup) at 8, and GetUsableProvidersAsync (PR #664) at 9, and GetProviderChainAsync (#135) at 10; a re-seed is a two-file edit (this
     /// seed + the RatchetDisciplineTests registry) made deliberately visible in the
     /// diff, per the D17 admission rule.</summary>
-    internal static readonly int[] NonEffectExceptionPinHistory = [9];
+    internal static readonly int[] NonEffectExceptionPinHistory = [10];
 
     /// <summary>
     /// The value <see cref="NonEffectExceptionPinHistory"/> was SEEDED at, and the
@@ -816,7 +827,7 @@ public class MediationClientEffectSweepTests
     /// named seed rather than an invisible edit to the array's first element
     /// (review F3).
     /// </summary>
-    internal const int NonEffectExceptionPinSeed = 9;
+    internal const int NonEffectExceptionPinSeed = 10;
 
     /// <summary>See <see cref="NonEffectExceptionPinSeed"/>.</summary>
     internal const int NonEffectPinSeed = 19;
@@ -1037,9 +1048,11 @@ public class MediationClientEffectSweepTests
         // git.project-setup.bootstrap) and ScanProjectSetupAsync (an eighth D17 reviewed exception).
         // 54 → 55 (PR #664, 2026-12-06): + GetUsableProvidersAsync, a reviewer's provider check
         // step. Accounted for by a ninth D17 reviewed exception.
-        discovered.Should().HaveCount(55,
+        // 55 → 56 (#135, 2026-12-07): + GetProviderChainAsync, llm-call's provider-order check
+        // step. Accounted for by a tenth D17 reviewed exception.
+        discovered.Should().HaveCount(56,
             "the mediation surface is pinned exactly: 27 effect-performing + 19 baselined "
-            + "non-effect + 9 reviewed-exception methods. A change here is a new (or removed) "
+            + "non-effect + 10 reviewed-exception methods. A change here is a new (or removed) "
             + "mediation method — decide whether it is a governed effect, then move this number "
             + "in the same commit.");
     }
@@ -1228,12 +1241,12 @@ public class MediationClientEffectSweepTests
         // the MEMBERSHIP makes admitting a method a sentence a reviewer reads.
         ReviewedNonEffectExceptions.Select(e => e.Method)
             .Should().BeEquivalentTo(
-                new[] { "EvaluateGovernanceAsync", "GetGitPlatformCapabilitiesAsync", "GetTokenQuotaAsync", "GetClarificationAnswersAsync", "ScanBranchesForCleanupAsync", "GetReviewThreadsAsync", "GetReleaseChangesAsync", "ScanProjectSetupAsync", "GetUsableProvidersAsync" },
+                new[] { "EvaluateGovernanceAsync", "GetGitPlatformCapabilitiesAsync", "GetTokenQuotaAsync", "GetClarificationAnswersAsync", "ScanBranchesForCleanupAsync", "GetReviewThreadsAsync", "GetReleaseChangesAsync", "ScanProjectSetupAsync", "GetUsableProvidersAsync", "GetProviderChainAsync" },
                 "these methods, and only these methods, are D17 reviewed exceptions "
                 + "(EvaluateGovernanceAsync: Story 43-9; GetGitPlatformCapabilitiesAsync: Epic 31 "
                 + "P2's §4 capability probe; GetTokenQuotaAsync: Story 35-6's pre-flight plan "
                 + "token-quota probe; GetClarificationAnswersAsync: PR #591's clarification re-entry "
-                + "check step; ScanBranchesForCleanupAsync: the branch-cleanup check step; GetReviewThreadsAsync: pr-review-feedback's review-thread check step; GetReleaseChangesAsync: the release flow's check step; ScanProjectSetupAsync: project-setup's scan; GetUsableProvidersAsync: a document reviewer's provider check step). Admitting another is a governance decision: name it "
+                + "check step; ScanBranchesForCleanupAsync: the branch-cleanup check step; GetReviewThreadsAsync: pr-review-feedback's review-thread check step; GetReleaseChangesAsync: the release flow's check step; ScanProjectSetupAsync: project-setup's scan; GetUsableProvidersAsync: a document reviewer's provider check step; GetProviderChainAsync: llm-call's provider-order check step). Admitting another is a governance decision: name it "
                 + "here, argue the circularity in its justification, and do NOT pay for it by "
                 + "dropping the baseline pin.");
     }
