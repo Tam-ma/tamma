@@ -3634,9 +3634,8 @@ app.MapGet("/api/v1/runs", ReposRunsEndpoints.ListRuns).RequireAuthorization("Me
 app.MapGet("/api/v1/runs/summary", ReposRunsEndpoints.GetRunsSummary).RequireAuthorization("MemberAccess");
 app.MapGet("/api/v1/runs/{runId:guid}", ReposRunsEndpoints.GetRunDetail).RequireAuthorization("MemberAccess");
 
-// ── Story 2-15 (#138): task dependency graph (tenant-scoped read + stateless analyse) ──
+// ── Story 2-15 (#138): task dependency graph of an issue's accepted task list (tenant-scoped read) ──
 app.MapGet("/api/v1/task-graph", TaskGraphEndpoints.GetForIssue).RequireAuthorization("MemberAccess");
-app.MapPost("/api/v1/task-graph/analyze", TaskGraphEndpoints.Analyze).RequireAuthorization("MemberAccess");
 
 // ── Story 39-11: Document store lineage reads ──
 // Tenant-facing document trail + latest-accepted-state reads + single-document

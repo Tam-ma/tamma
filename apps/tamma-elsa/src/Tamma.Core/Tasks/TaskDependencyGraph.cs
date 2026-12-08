@@ -12,7 +12,7 @@ public sealed record TaskGraphInput(
     IReadOnlyList<string> DependsOn,
     string? Description = null,
     string? Kind = null,
-    double Weight = 1);
+    decimal Weight = 1);
 
 /// <summary>One task in a built graph, with its schedule numbers.</summary>
 public sealed record TaskGraphNode
@@ -20,7 +20,7 @@ public sealed record TaskGraphNode
     [JsonPropertyName("id")] public string Id { get; init; } = "";
     [JsonPropertyName("description")] public string? Description { get; init; }
     [JsonPropertyName("kind")] public string? Kind { get; init; }
-    [JsonPropertyName("weight")] public double Weight { get; init; }
+    [JsonPropertyName("weight")] public decimal Weight { get; init; }
     [JsonPropertyName("dependsOn")] public IReadOnlyList<string> DependsOn { get; init; } = [];
     [JsonPropertyName("dependents")] public IReadOnlyList<string> Dependents { get; init; } = [];
 
@@ -30,12 +30,15 @@ public sealed record TaskGraphNode
     /// <summary>0 for tasks with no prerequisites; tasks in the same level can run in parallel.</summary>
     [JsonPropertyName("level")] public int Level { get; init; }
 
-    [JsonPropertyName("earliestStart")] public double EarliestStart { get; init; }
-    [JsonPropertyName("earliestFinish")] public double EarliestFinish { get; init; }
+    [JsonPropertyName("earliestStart")] public decimal EarliestStart { get; init; }
+    [JsonPropertyName("earliestFinish")] public decimal EarliestFinish { get; init; }
 
-    /// <summary>How long this task can slip without delaying the whole set. 0 on the critical path.</summary>
-    [JsonPropertyName("slack")] public double Slack { get; init; }
+    /// <summary>How long this task can slip without delaying the whole set.</summary>
+    [JsonPropertyName("slack")] public decimal Slack { get; init; }
 
+    /// <summary>True when the task has no slack: any delay delays the whole set. With tied
+    /// longest chains this covers every tied chain, while <see cref="TaskGraph.CriticalPath"/>
+    /// names one of them.</summary>
     [JsonPropertyName("critical")] public bool Critical { get; init; }
 }
 
@@ -65,7 +68,7 @@ public sealed record TaskGraph
     [JsonPropertyName("criticalPath")] public IReadOnlyList<string> CriticalPath { get; init; } = [];
 
     /// <summary>Total weight of the critical path (task count when no estimates are given).</summary>
-    [JsonPropertyName("criticalPathLength")] public double CriticalPathLength { get; init; }
+    [JsonPropertyName("criticalPathLength")] public decimal CriticalPathLength { get; init; }
 }
 
 /// <summary>
@@ -84,6 +87,9 @@ public static class TaskDependencyGraph
     public const string NoOrder = "TASK_GRAPH_NO_ORDER";
     public const string MissingId = "TASK_GRAPH_MISSING_ID";
     public const string Unreadable = "TASK_GRAPH_UNREADABLE";
+
+    /// <summary>Estimates above this are capped so sums stay exact and bounded.</summary>
+    public const decimal MaxWeight = 10_000m;
 
     private static readonly DependencyGraphCodes Codes = new(
         DuplicateId: DuplicateId,
@@ -114,7 +120,7 @@ public static class TaskDependencyGraph
                     .Select(d => d.Trim())
                     .Distinct(StringComparer.Ordinal)
                     .ToList(),
-                Weight = double.IsFinite(t.Weight) && t.Weight > 0 ? t.Weight : 1,
+                Weight = t.Weight > 0 ? Math.Min(t.Weight, MaxWeight) : 1,
             })
             .ToList();
 
@@ -170,11 +176,23 @@ public static class TaskDependencyGraph
                     list.Add(new TaskGraphInput("", []));
                     continue;
                 }
-                var deps = t.TryGetProperty("dependsOn", out var d) && d.ValueKind == JsonValueKind.Array
-                    ? d.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.String).Select(x => x.GetString()!).ToList()
-                    : new List<string>();
-                var weight = t.TryGetProperty("estimate", out var e) && e.ValueKind == JsonValueKind.Number
-                    && e.TryGetDouble(out var w) ? w : 1;
+                var deps = new List<string>();
+                if (t.TryGetProperty("dependsOn", out var d) && d.ValueKind != JsonValueKind.Null)
+                {
+                    if (d.ValueKind != JsonValueKind.Array || d.EnumerateArray().Any(x => x.ValueKind != JsonValueKind.String))
+                    {
+                        error = $"Task '{Str(t, "id") ?? "(no id)"}' has a dependsOn that is not a list of task ids.";
+                        tasks = [];
+                        return false;
+                    }
+                    deps.AddRange(d.EnumerateArray().Select(x => x.GetString()!));
+                }
+                var weight = 1m;
+                if (t.TryGetProperty("estimate", out var e) && e.ValueKind == JsonValueKind.Number)
+                {
+                    if (e.TryGetDecimal(out var w)) weight = w;
+                    else if (e.TryGetDouble(out var big) && big > 0) weight = MaxWeight; // beyond decimal range
+                }
                 list.Add(new TaskGraphInput(
                     Str(t, "id") ?? "",
                     deps,
@@ -220,8 +238,8 @@ public static class TaskDependencyGraph
         }
 
         var level = new Dictionary<string, int>(StringComparer.Ordinal);
-        var es = new Dictionary<string, double>(StringComparer.Ordinal);
-        var ef = new Dictionary<string, double>(StringComparer.Ordinal);
+        var es = new Dictionary<string, decimal>(StringComparer.Ordinal);
+        var ef = new Dictionary<string, decimal>(StringComparer.Ordinal);
         foreach (var id in order)
         {
             var deps = byId[id].DependsOn;
@@ -232,7 +250,7 @@ public static class TaskDependencyGraph
 
         var total = order.Count == 0 ? 0 : order.Max(id => ef[id]);
 
-        var lf = new Dictionary<string, double>(StringComparer.Ordinal);
+        var lf = new Dictionary<string, decimal>(StringComparer.Ordinal);
         for (var i = order.Count - 1; i >= 0; i--)
         {
             var id = order[i];
@@ -255,8 +273,6 @@ public static class TaskDependencyGraph
             }
             path.Reverse();
         }
-        var onPath = new HashSet<string>(path, StringComparer.Ordinal);
-
         var nodes = tasks.Select(t => new TaskGraphNode
         {
             Id = t.Id,
@@ -270,7 +286,7 @@ public static class TaskDependencyGraph
             EarliestStart = es[t.Id],
             EarliestFinish = ef[t.Id],
             Slack = Math.Max(0, lf[t.Id] - ef[t.Id]),
-            Critical = onPath.Contains(t.Id),
+            Critical = lf[t.Id] - ef[t.Id] <= 0,
         }).ToList();
 
         var edges = tasks
@@ -299,12 +315,13 @@ public static class TaskDependencyGraph
         string id, IReadOnlyDictionary<string, List<string>> dependents, IReadOnlyDictionary<string, int> position)
     {
         var seen = new HashSet<string>(StringComparer.Ordinal);
-        var stack = new Stack<string>(dependents[id]);
+        var stack = new Stack<string>();
+        foreach (var c in dependents[id])
+            if (seen.Add(c)) stack.Push(c);
         while (stack.Count > 0)
         {
-            var next = stack.Pop();
-            if (!seen.Add(next)) continue;
-            foreach (var c in dependents[next]) stack.Push(c);
+            foreach (var c in dependents[stack.Pop()])
+                if (seen.Add(c)) stack.Push(c);
         }
         return seen.OrderBy(x => position[x]).ToList();
     }

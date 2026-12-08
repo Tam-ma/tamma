@@ -1,7 +1,6 @@
 /**
  * Story 2-15 (#138) — task dependency graph client:
  *   GET  /api/v1/task-graph?repository=&issueNumber=
- *   POST /api/v1/task-graph/analyze
  */
 
 import { apiClient, type ApiClient } from './client';
@@ -33,7 +32,7 @@ export interface TaskGraph {
 }
 
 export interface TaskGraphResponse {
-  documentId: string | null;
+  documentId: string;
   graph: TaskGraph;
 }
 
@@ -44,11 +43,4 @@ export async function getTaskGraph(
 ): Promise<TaskGraphResponse> {
   const qs = `?repository=${encodeURIComponent(repository)}&issueNumber=${issueNumber}`;
   return client.get<TaskGraphResponse>(`/api/v1/task-graph${qs}`);
-}
-
-export async function analyzeTaskGraph(
-  tasks: unknown,
-  client: ApiClient = apiClient,
-): Promise<TaskGraphResponse> {
-  return client.post<TaskGraphResponse>('/api/v1/task-graph/analyze', tasks);
 }

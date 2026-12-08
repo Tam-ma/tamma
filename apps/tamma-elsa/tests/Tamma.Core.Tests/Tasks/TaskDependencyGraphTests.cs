@@ -60,6 +60,42 @@ public class TaskDependencyGraphTests
         e.Critical.Should().BeFalse();
         e.Slack.Should().Be(2);
         g.Nodes.Single(n => n.Id == "A").Slack.Should().Be(0);
+        // C ties with B, so it has no slack and is critical too.
+        g.Nodes.Single(n => n.Id == "C").Should().Match<TaskGraphNode>(n => n.Slack == 0 && n.Critical);
+    }
+
+    [Test]
+    public void Fractional_estimates_add_up_exactly()
+    {
+        var g = TaskDependencyGraph.BuildFromJson("""
+            [{"id":"C","estimate":0.3},{"id":"A","estimate":0.1},{"id":"B","dependsOn":["A"],"estimate":0.2}]
+            """);
+
+        g.CriticalPathLength.Should().Be(0.3m);
+        g.CriticalPath.Should().Equal("C");
+        g.Nodes.Should().OnlyContain(n => n.Slack == 0 && n.Critical);
+    }
+
+    [Test]
+    public void Huge_or_non_positive_estimates_are_bounded()
+    {
+        var g = TaskDependencyGraph.BuildFromJson("""
+            [{"id":"A","estimate":1e300},{"id":"B","dependsOn":["A"],"estimate":-4}]
+            """);
+
+        g.IsValid.Should().BeTrue();
+        g.Nodes.Single(n => n.Id == "A").Weight.Should().Be(TaskDependencyGraph.MaxWeight);
+        g.Nodes.Single(n => n.Id == "B").Weight.Should().Be(1);
+        g.CriticalPathLength.Should().Be(TaskDependencyGraph.MaxWeight + 1);
+    }
+
+    [TestCase("""[{"id":"A"},{"id":"B","dependsOn":"A"}]""")]
+    [TestCase("""[{"id":"A"},{"id":"B","dependsOn":[1]}]""")]
+    public void A_malformed_dependsOn_is_rejected_not_dropped(string json)
+    {
+        var g = TaskDependencyGraph.BuildFromJson(json);
+        g.IsValid.Should().BeFalse();
+        g.Violations.Single().Code.Should().Be(TaskDependencyGraph.Unreadable);
     }
 
     [Test]
