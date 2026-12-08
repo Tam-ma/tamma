@@ -13,8 +13,8 @@
 #   <platform>.sha256         the asset's SHA-256
 #   <platform>.binary_sha256  the SHA-256 of tamma-shell-reader inside it
 protocol=1
-# tamma-desktop v0.1.56. Both SHA-256s are the release's own .sha256 files.
-version=0.1.56
-linux-x64.url=https://github.com/Tam-ma/tamma-desktop/releases/download/v0.1.56/tamma-shell-reader-0.1.56-linux-x64.tar.gz
-linux-x64.sha256=ba5630cc4f36172ad286abf6b8018c0698283e744e6015af1606e7cd6c9c2d02
-linux-x64.binary_sha256=d0feb8271960d86fdf272e067049b09f6d0b32bf68a4eef35a3d257d155a0542
+# tamma-desktop v0.1.57. Both SHA-256s are the release's own .sha256 files.
+version=0.1.57
+linux-x64.url=https://github.com/Tam-ma/tamma-desktop/releases/download/v0.1.57/tamma-shell-reader-0.1.57-linux-x64.tar.gz
+linux-x64.sha256=c85420ca1a600040fc9e0f8c39ef8212093b2fea05f550a8c7a1e5553f1282d5
+linux-x64.binary_sha256=2f6a02b43a3915288cc201de592bffcc04e7bb37c6a54e2c66e54af342e0d062
