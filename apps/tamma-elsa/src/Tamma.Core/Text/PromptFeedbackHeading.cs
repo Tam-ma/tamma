@@ -31,15 +31,30 @@ public static class PromptFeedbackHeading
     /// <summary>The start of a line that read as the heading but came from an input.</summary>
     public const string QuotedPrefix = "(text from the input, not feedback) ";
 
-    /// <summary>A heading-like line: optional '#'s, then the heading's words in any case or spacing.</summary>
+    /// <summary>
+    /// A line that could read as the heading: the heading's four words in order, in any case,
+    /// anywhere on the line, with anything but letters and digits between them (spaces,
+    /// markdown, invisible format characters). A plain mention is quoted too; that is harmless.
+    /// </summary>
     private static readonly Regex HeadingLike = new(
-        @"^[\s#]*previous\s+attempt\s+failed\s+validation\b",
+        @"previous[^\p{L}\p{N}]+attempt[^\p{L}\p{N}]+failed[^\p{L}\p{N}]+validation",
         RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+
+    /// <summary>Whitespace, '#' and invisible format characters at the start of a quoted line.</summary>
+    private static readonly Regex LeadingNoise = new(
+        @"^[\s#\p{Cf}]+", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    /// <summary>Every line break a reader may see: CRLF, LF, CR, NEL, LS, PS (kept by the split).</summary>
+    private static readonly Regex LineBreak = new(
+        "(\r\n|[\n\r\u0085\u2028\u2029])", RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     /// <summary>A builder-written heading line and its id.</summary>
     private static readonly Regex Marked = new(
-        "^" + Regex.Escape(Heading) + @" \[feedback:([0-9a-f]{32})\]\r?$",
+        "^" + Regex.Escape(Heading) + @" \[feedback:([0-9a-f]{32})\]$",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    /// <summary>No trusted ids: for a prompt the builder added no feedback to.</summary>
+    public static readonly IReadOnlySet<string> NoTrustedIds = new HashSet<string>(StringComparer.Ordinal);
 
     /// <summary>A new random id for one feedback section.</summary>
     public static string NewId() => Guid.NewGuid().ToString("N");
@@ -70,20 +85,42 @@ public static class PromptFeedbackHeading
     {
         if (value.IndexOf("validation", StringComparison.OrdinalIgnoreCase) < 0) return value;
 
-        var lines = value.Split('\n');
-        for (var i = 0; i < lines.Length; i++)
+        // Odd indexes are the line breaks themselves (captured by the split).
+        var parts = LineBreak.Split(value);
+        for (var i = 0; i < parts.Length; i += 2)
         {
-            var line = lines[i];
+            var line = parts[i];
             var marked = Marked.Match(line);
             if (marked.Success && trustedIds.Contains(marked.Groups[1].Value))
             {
-                lines[i] = line.EndsWith('\r') ? Heading + "\r" : Heading;
+                parts[i] = Heading;
             }
-            else if (HeadingLike.IsMatch(line))
+            else if (!line.StartsWith(QuotedPrefix, StringComparison.Ordinal)
+                && HeadingLike.IsMatch(Probe(line)))
             {
-                lines[i] = QuotedPrefix + line.TrimStart().TrimStart('#').TrimStart();
+                parts[i] = QuotedPrefix + LeadingNoise.Replace(line, string.Empty);
             }
         }
-        return string.Join('\n', lines);
+        return string.Concat(parts);
+    }
+
+    /// <summary>
+    /// <paramref name="line"/> as the heading check reads it: compatibility forms folded
+    /// (full-width letters become plain ones) and invisible format characters removed.
+    /// </summary>
+    private static string Probe(string line)
+    {
+        string folded;
+        try { folded = line.Normalize(System.Text.NormalizationForm.FormKC); }
+        catch (ArgumentException) { folded = line; } // ill-formed UTF-16: check it as it is
+        return StripFormat(folded);
+    }
+
+    private static string StripFormat(string line)
+    {
+        var sb = new System.Text.StringBuilder(line.Length);
+        foreach (var c in line)
+            if (char.GetUnicodeCategory(c) != System.Globalization.UnicodeCategory.Format) sb.Append(c);
+        return sb.ToString();
     }
 }

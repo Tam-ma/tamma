@@ -596,7 +596,7 @@ public sealed class PromptStoreService
                 unresolved.Add(key);
                 return match.Value;
             }
-            return EscapeBlockClosers(PromptFeedbackHeading.Neutralise(TruncateValue(value), trustedFeedbackIds));
+            return EscapeBlockClosers(TruncateValue(PromptFeedbackHeading.Neutralise(value, trustedFeedbackIds)));
         });
 
         if (replaced.Length > MaxTemplateLength)
