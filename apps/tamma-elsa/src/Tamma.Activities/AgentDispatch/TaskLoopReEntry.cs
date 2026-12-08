@@ -7,6 +7,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Tamma.Core;
 using Tamma.Core.AgentDispatch.Resume;
+using Tamma.Core.Tasks;
 
 namespace Tamma.Activities.AgentDispatch;
 
@@ -78,9 +79,9 @@ public static class TaskBreakdownDocument
         => $"{repository}#{issueNumber.ToString(System.Globalization.CultureInfo.InvariantCulture)}#{Producer}";
 
     /// <summary>
-    /// Read the stored plan body into the loop's task list: the raw <c>tasks</c> array (exactly
-    /// what <c>task-creation</c> hands the cycle as <c>tasksJson</c>) and each task's id/files.
-    /// False on an unreadable or task-less body.
+    /// Read the stored plan body into the loop's task list: the <c>tasks</c> array put in
+    /// dependency order exactly as the cycle's task loop orders it (<see cref="TaskSequencer"/>),
+    /// and each task's id/files in that order. False on an unreadable, task-less or unorderable body.
     /// </summary>
     public static bool TryRead(string? planBodyJson, out string tasksJson, out IReadOnlyList<TaskListEntry> tasks)
     {
@@ -96,8 +97,14 @@ public static class TaskBreakdownDocument
                 || arr.GetArrayLength() == 0)
                 return false;
 
+            // Story 2-16 (#139) — the task loop runs the list in dependency order, so the
+            // resume indices refer to that order. Sequence the stored list the same way.
+            var sequence = TaskSequencer.Sequence(arr.GetRawText());
+            if (!sequence.IsValid) return false;
+            using var ordered = JsonDocument.Parse(sequence.TasksJson);
+
             var list = new List<TaskListEntry>();
-            foreach (var t in arr.EnumerateArray())
+            foreach (var t in ordered.RootElement.EnumerateArray())
             {
                 string? id = null;
                 var files = new List<string>();
@@ -112,7 +119,7 @@ public static class TaskBreakdownDocument
                 }
                 list.Add(new TaskListEntry(id, files));
             }
-            tasksJson = arr.GetRawText();
+            tasksJson = sequence.TasksJson;
             tasks = list;
             return true;
         }

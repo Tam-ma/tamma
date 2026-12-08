@@ -57,6 +57,9 @@ public class EmitRouteEventActivity : Activity
     [Input(Description = "Raw offending kind value (for ROUTE.TASK.UNKNOWN_KIND)")]
     public Input<string?> RawKind { get; set; } = new((string?)null);
 
+    [Input(Description = "ROUTE.TASK.SEQUENCED: comma-separated task ids in run order")]
+    public Input<string?> TaskOrder { get; set; } = new((string?)null);
+
     [JsonConstructor]
     public EmitRouteEventActivity() { }
 
@@ -83,7 +86,8 @@ public class EmitRouteEventActivity : Activity
             kind: Kind.GetOrDefault(context),
             targetWorkflow: TargetWorkflow.GetOrDefault(context),
             missingTarget: MissingTarget.GetOrDefault(context),
-            rawKind: RawKind.GetOrDefault(context));
+            rawKind: RawKind.GetOrDefault(context),
+            taskOrder: TaskOrder.GetOrDefault(context));
 
         TammaEventEmitter.Emit(context, this, _logger, evt);
 
@@ -107,7 +111,8 @@ public class EmitRouteEventActivity : Activity
         string? kind = null,
         string? targetWorkflow = null,
         string? missingTarget = null,
-        string? rawKind = null)
+        string? rawKind = null,
+        string? taskOrder = null)
     {
         var tags = new Dictionary<string, object?>();
         if (issueNumber > 0)
@@ -136,6 +141,8 @@ public class EmitRouteEventActivity : Activity
         if (!string.IsNullOrWhiteSpace(targetWorkflow)) data["targetWorkflow"] = targetWorkflow;
         if (!string.IsNullOrWhiteSpace(missingTarget)) data["missingTarget"] = missingTarget;
         if (!string.IsNullOrWhiteSpace(rawKind)) data["rawKind"] = rawKind;
+        if (!string.IsNullOrWhiteSpace(taskOrder))
+            data["taskOrder"] = taskOrder.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
         return new TammaEvent
         {

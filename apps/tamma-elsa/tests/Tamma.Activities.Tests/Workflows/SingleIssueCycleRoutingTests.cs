@@ -277,11 +277,22 @@ public class SingleIssueCycleRoutingTests
         _flowchart.Activities.Single(a => a.Id == "ComputeTaskResumeIndex")
             .Should().BeOfType<ComputeTaskResumeIndexActivity>("40-5/40-6/40-7 reference this exact type");
 
-        Edge("InitTaskLoop", null, "ComputeTaskResumeIndex").Should().BeTrue();
+        Edge("InitTaskLoop", null, "TaskSequenceOk").Should().BeTrue();
+        Edge("TaskSequenceOk", "True", "EmitTaskSequenced").Should().BeTrue();
+        Edge("EmitTaskSequenced", null, "ComputeTaskResumeIndex").Should().BeTrue();
         Edge("ComputeTaskResumeIndex", null, "TaskResumeOk").Should().BeTrue();
         Edge("TaskResumeOk", "True", "ApplyTaskResume").Should().BeTrue();
         Edge("ApplyTaskResume", null, "HasMoreTasks").Should().BeTrue();
         Edge("InitTaskLoop", null, "HasMoreTasks").Should().BeFalse("the loop may only start after the resume index is applied");
+    }
+
+    [Test]
+    public void TaskSequencing_AnUnorderableList_FailsTheCycleLoud()
+    {
+        // Story 2-16 (#139): a cycle or unknown dependency never reaches the loop.
+        Edge("TaskSequenceOk", "False", "EmitStepFailed").Should().BeTrue();
+        Edge("TaskSequenceOk", "False", "NotifyTddFailed").Should().BeTrue();
+        Edge("TaskSequenceOk", "False", "EmitTaskSequenced").Should().BeFalse();
     }
 
     [Test]
