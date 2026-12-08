@@ -41,6 +41,38 @@ public class GiteaPlatformClientTests
     // ───────────── GetRepoAsync ─────────────
 
     [Test]
+    public async Task GetIssueAsync_MapsIssue()
+    {
+        var (client, _, handler, _) = GiteaTestFixtures.Build();
+        handler.EnqueueJson(HttpMethod.Get,
+            "https://gitea.example.com/api/v1/repos/octo/repo/issues/3",
+            HttpStatusCode.OK,
+            """{ "number": 3, "title": "t", "body": "b", "state": "open", "html_url": "u", "labels": [ { "name": "bug" } ] }""");
+
+        var result = await client.GetIssueAsync("octo", "repo", "3");
+
+        var issue = result.Should().BeOfType<PlatformResult<Issue>.Ok>().Subject.Value;
+        issue.Title.Should().Be("t");
+        issue.Body.Should().Be("b");
+        issue.Labels.Should().BeEquivalentTo("bug");
+    }
+
+    [Test]
+    public async Task GetIssueAsync_OnAPullRequestNumber_IsNotFound()
+    {
+        var (client, _, handler, _) = GiteaTestFixtures.Build();
+        handler.EnqueueJson(HttpMethod.Get,
+            "https://gitea.example.com/api/v1/repos/octo/repo/issues/4",
+            HttpStatusCode.OK,
+            """{ "number": 4, "title": "pr", "state": "open", "html_url": "u", "labels": [], "pull_request": { "merged": false } }""");
+
+        var result = await client.GetIssueAsync("octo", "repo", "4");
+
+        result.Should().BeOfType<PlatformResult<Issue>.Failed>()
+            .Which.Error.Should().BeOfType<PlatformError.NotFound>();
+    }
+
+    [Test]
     public async Task GetRepoAsync_ReturnsMappedRepo_OnSuccess()
     {
         var (client, _, handler, _) = GiteaTestFixtures.Build();

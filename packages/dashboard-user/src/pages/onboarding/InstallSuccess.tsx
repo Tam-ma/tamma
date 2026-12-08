@@ -9,10 +9,13 @@
  *     Tamma session (Marketplace-first install): the row was persisted
  *     unlinked so the user can sign in and claim it.
  * That is the complete redirect contract — nothing else is appended.
+ *
+ * A linked install continues to the guided first run (Story 18-4 AC6).
  */
 
 import type { JSX } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
+import { FirstRunStep } from './FirstRunStep';
 
 export function InstallSuccess(): JSX.Element {
   const [params] = useSearchParams();
@@ -43,6 +46,7 @@ export function InstallSuccess(): JSX.Element {
       >
         View connected platforms
       </Link>
+      {!orphan && <FirstRunStep />}
     </div>
   );
 }

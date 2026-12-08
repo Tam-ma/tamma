@@ -37,6 +37,7 @@ public class OnboardingEndpointsTests
     private ITenantRepository _tenants = null!;
     private ITenantMembershipRepository _memberships = null!;
     private IInstallationRepository _installations = null!;
+    private IEventRepository _events = null!;
     private IConfiguration _config = null!;
 
     [SetUp]
@@ -48,6 +49,7 @@ public class OnboardingEndpointsTests
         _tenants = _scope.ServiceProvider.GetRequiredService<ITenantRepository>();
         _memberships = _scope.ServiceProvider.GetRequiredService<ITenantMembershipRepository>();
         _installations = _scope.ServiceProvider.GetRequiredService<IInstallationRepository>();
+        _events = _scope.ServiceProvider.GetRequiredService<IEventRepository>();
         _config = new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
@@ -67,7 +69,7 @@ public class OnboardingEndpointsTests
     {
         var principal = new ClaimsPrincipal(new ClaimsIdentity()); // no claims
         var result = await OnboardingEndpoints.GetStatus(
-            principal, _users, _memberships, _installations);
+            principal, _users, _memberships, _installations, _events);
 
         (await ExecuteAndGetStatus(result)).Should().Be(StatusCodes.Status401Unauthorized);
     }
@@ -77,7 +79,7 @@ public class OnboardingEndpointsTests
     {
         var principal = Principal(Guid.NewGuid()); // unknown user id
         var result = await OnboardingEndpoints.GetStatus(
-            principal, _users, _memberships, _installations);
+            principal, _users, _memberships, _installations, _events);
 
         (await ExecuteAndGetStatus(result)).Should().Be(StatusCodes.Status401Unauthorized);
     }
@@ -131,6 +133,27 @@ public class OnboardingEndpointsTests
         payload.TenantId.Should().Be(tenantId);
         payload.HasInstallation.Should().BeFalse();
         payload.InstallationCount.Should().Be(0);
+    }
+
+    [Test]
+    public async Task GetStatus_HasFirstRun_FollowsTheOnboardingCompletedEvent()
+    {
+        var (user, tenantId) = await SeedVerifiedUserWithTenantAsync();
+
+        (await GetStatusPayload(user)).HasFirstRun.Should().BeFalse();
+
+        await _events.AppendAsync(new DomainEvent
+        {
+            Id = Guid.NewGuid(),
+            Type = OnboardingEndpoints.OnboardingCompletedEventType,
+            TenantId = tenantId,
+            Tags = "{}",
+            Metadata = "{}",
+            Data = "{}",
+            CreatedAt = DateTime.UtcNow,
+        });
+
+        (await GetStatusPayload(user)).HasFirstRun.Should().BeTrue();
     }
 
     [Test]
@@ -261,6 +284,7 @@ public class OnboardingEndpointsTests
 
         payload.HasOrg.Should().BeTrue();
         payload.TenantId.Should().Be(tenant.Id);
+        payload.HasFirstRun.Should().BeFalse("an unprovisioned tenant has no events and must not 500");
     }
 
     // ─── InstallGitHub ─────────────────────────────────────────────────────
@@ -370,7 +394,7 @@ public class OnboardingEndpointsTests
     {
         var principal = Principal(user.Id);
         var result = await OnboardingEndpoints.GetStatus(
-            principal, _users, _memberships, _installations);
+            principal, _users, _memberships, _installations, _events);
         // GetStatus returns Results.Ok which we can introspect via the
         // strongly-typed Ok<T> wrapper.
         result.Should().BeOfType<Ok<OnboardingStatusResponse>>();
@@ -392,6 +416,7 @@ public class OnboardingEndpointsTests
             Type = "org",
             OwnerId = user.Id,
         });
+        await ApiTestFixture.ProvisionTenantAsync(tenant.Id);
         await _memberships.AddAsync(tenant.Id, user.Id, "owner");
         await _users.UpdateActiveTenantAsync(user.Id, tenant.Id);
         // Re-fetch so callers see the persisted active tenant id.

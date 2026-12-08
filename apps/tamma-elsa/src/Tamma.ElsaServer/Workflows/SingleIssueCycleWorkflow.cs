@@ -185,6 +185,39 @@ public class SingleIssueCycleWorkflow : WorkflowBase
         readConventions.SetDisplayText("Read Repo Conventions");
 
         // ================================================================
+        // 0c. Load Work Item — the ADL orchestrator passes the issue's text; a run
+        // started with only repository + issueNumber (onboarding first run, manual
+        // start) reads the issue through the tenant's Git platform here. A failed read
+        // ends the cycle WITHOUT the "Cannot process this issue" / tamma-error comment
+        // (the issue may not exist): CYCLE.STEP_FAILED carries the reason.
+        // ================================================================
+        var loadError = builder.WithVariable<string>("LoadWorkItemError", "").Persisted();
+        var loadItem = new LoadWorkItemActivity
+        {
+            Id = "LoadWorkItem",
+            Name = "Load Work Item",
+            WorkItemJson = new Input<string>(ctx => workItemJson.Get(ctx)),
+            Repository = new Input<string>(ctx => repository.Get(ctx)),
+            IssueNumber = new Input<int>(ctx => issueNumber.Get(ctx)),
+            TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
+            LoadedWorkItemJson = new Output<string>(workItemJson),
+            ErrorMessage = new Output<string?>(loadError),
+        };
+        loadItem.SetDisplayText("Load Work Item");
+
+        var emitLoadFailed = new EmitCycleEventActivity
+        {
+            Id = "EmitLoadFailed", Name = "Emit CYCLE.STEP_FAILED (load work item)",
+            EventType = new Input<string>(_ => CycleEvents.StepFailed),
+            IssueNumber = new Input<int>(ctx => issueNumber.Get(ctx)),
+            Repository = new Input<string?>(ctx => repository.Get(ctx)),
+            TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
+            StepId = new Input<string?>(_ => "load-work-item"),
+            ErrorDetail = new Input<string?>(ctx => loadError.Get(ctx)),
+        };
+        emitLoadFailed.SetDisplayText("Emit CYCLE.STEP_FAILED (load work item)");
+
+        // ================================================================
         // 1. Validate Work Item
         // ================================================================
         var validateItem = new ValidateWorkItemActivity
@@ -2430,7 +2463,7 @@ public class SingleIssueCycleWorkflow : WorkflowBase
             Activities =
             {
                 // Main flow
-                initInputs, readConventions, validateItem,
+                initInputs, readConventions, loadItem, emitLoadFailed, validateItem,
                 // Story 41-29: Issue-level pre-route
                 readTriage, resolveIssuePreRoute, emitIssuePrerouted, issuePreRoute,
                 answerQuestion, extractQuestionAnswer, answerQuestionOk, notifyQuestionAnswered,
@@ -2500,9 +2533,12 @@ public class SingleIssueCycleWorkflow : WorkflowBase
             },
             Connections =
             {
-                // 0. Init Inputs → Read Conventions → Validate
+                // 0. Init Inputs → Read Conventions → Load Work Item → Validate
                 Connect(initInputs, readConventions),
-                Connect(readConventions, validateItem),
+                Connect(readConventions, loadItem),
+                ConnectOutcome(loadItem, "Ready", validateItem),
+                ConnectOutcome(loadItem, "Failed", emitLoadFailed),
+                Connect(emitLoadFailed, reportError),
 
                 // 1. Validate → 1b. Issue Pre-Route (Story 41-29)
                 ConnectOutcome(validateItem, "Valid", readTriage),
@@ -3211,8 +3247,13 @@ public class SingleIssueCycleWorkflow : WorkflowBase
         try
         {
             using var doc = JsonDocument.Parse(workItemJson);
-            if (doc.RootElement.ValueKind == JsonValueKind.Object
-                && doc.RootElement.TryGetProperty("labels", out var l) && l.ValueKind == JsonValueKind.Array)
+            // Case-insensitive: SelectWorkItemActivity and LoadWorkItemActivity serialize
+            // WorkItem with default options ("Labels"); platform rows use "labels".
+            var l = doc.RootElement.ValueKind == JsonValueKind.Object
+                ? doc.RootElement.EnumerateObject()
+                    .FirstOrDefault(p => string.Equals(p.Name, "labels", StringComparison.OrdinalIgnoreCase)).Value
+                : default;
+            if (l.ValueKind == JsonValueKind.Array)
                 foreach (var item in l.EnumerateArray())
                 {
                     var name = item.ValueKind switch

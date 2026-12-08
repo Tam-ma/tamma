@@ -159,3 +159,4 @@ The `github_installations` table already has a `tenant_id` column from Epic 17 S
 | Date | Version | Changes | Author |
 |------|---------|---------|--------|
 | 2026-03-28 | 1.0.0 | Initial story creation | Architecture Team |
+| 2026-12-07 | 1.1.0 | Guided first run (AC6) shipped in the user dashboard: `/onboarding/success` lists active repos from `GET /api/v1/onboarding/status`, starts `single-issue-cycle` on a chosen issue via the existing `POST /api/workflows/definitions/{id}/start`, then calls `POST /api/v1/onboarding/complete`. No dedicated first-run endpoint or test workflow — the first run is a real issue run; `single-issue-cycle` now reads the issue by number when started without its text (`LoadWorkItemActivity`, `GET /api/engine/issues/{n}`). `GET /api/v1/onboarding/status` returns `hasFirstRun` (true once `ONBOARDING.COMPLETED.SUCCESS` exists). Installation settings (AC5) are not built. | Claude Code |

@@ -1218,6 +1218,20 @@ public sealed class GitHubPlatformClient : IGitPlatformClient
     }
 
     /// <inheritdoc />
+    public async Task<PlatformResult<Issue>> GetIssueAsync(
+        string owner, string repoName, string issueNumber, CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(issueNumber);
+        var result = await _http
+            .GetJsonAsync<GitHubIssueDto>(IssuePath(owner, repoName, issueNumber), ct)
+            .ConfigureAwait(false);
+        // GitHub's issue endpoint also answers for a pull request number; that is not an issue.
+        if (result is PlatformResult<GitHubIssueDto>.Ok { Value.PullRequest: not null })
+            return PlatformResult<Issue>.FromError(new PlatformError.NotFound());
+        return result.Map(MapIssue);
+    }
+
+    /// <inheritdoc />
     public async Task<PlatformResult<string>> GetIssueAuthorAsync(
         string owner, string repoName, string issueNumber, CancellationToken ct = default)
     {
