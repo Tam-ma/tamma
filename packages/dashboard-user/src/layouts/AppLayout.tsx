@@ -38,6 +38,9 @@ export function AppLayout({ children }: { children?: ReactNode }): JSX.Element {
           <Link to="/tasks" className="px-2 py-1.5 rounded hover:bg-gray-100">
             Tasks
           </Link>
+          <Link to="/task-graph" className="px-2 py-1.5 rounded hover:bg-gray-100">
+            Task graph
+          </Link>
           <Link to="/alerts" className="px-2 py-1.5 rounded hover:bg-gray-100">
             Alerts
           </Link>
