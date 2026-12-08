@@ -21,4 +21,11 @@ public sealed record CircuitBreakerStatus(
     DateTimeOffset? LastSuccess,
     DateTimeOffset? LastFailure,
     DateTimeOffset? CircuitOpenUntil,
-    bool HalfOpenInProgress);
+    bool HalfOpenInProgress)
+{
+    /// <summary>
+    /// Set only by <see cref="ICircuitBreakerService.RecordSuccessAsync"/>: the provider had
+    /// failed since its last success, so a reported problem may have ended (tamma-desktop #630).
+    /// </summary>
+    public bool FailedSinceSuccess { get; init; }
+}

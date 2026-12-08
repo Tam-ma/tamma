@@ -35,6 +35,14 @@ public class RecordDiagnosticsInlineActivity : CodeActivity
     [Input(Description = "Budget state JSON")]
     public Input<string> BudgetStateJsonProp { get; set; } = default!;
 
+    /// <summary>The resolved provider chain, for the provider the work moves to next (tamma-desktop #630).</summary>
+    [Input(Description = "Resolved provider chain")]
+    public Input<object?> ProviderChainProp { get; set; } = new((object?)null);
+
+    /// <summary>The tenant the call ran for; its provider health is reported to the API.</summary>
+    [Input(Description = "Tenant id")]
+    public Input<string?> TenantIdProp { get; set; } = new((string?)null);
+
     private readonly IErrorRedactor? _errorRedactor;
 
     [JsonConstructor]
@@ -117,5 +125,115 @@ public class RecordDiagnosticsInlineActivity : CodeActivity
         context.SetVariable("DiagnosticsListJson", JsonSerializer.Serialize(list, opts));
         context.SetVariable("CircuitBreakerStatesJson", JsonSerializer.Serialize(cbStates, opts));
         context.SetVariable("BudgetStateJson", JsonSerializer.Serialize(budget, opts));
+
+        // Port of tamma-desktop #630: the tenant's provider health is told to the API, which
+        // has the Orchestrator say a problem (out of usage, key refused, not responding) and
+        // its end in the chat. Best effort: a lost report never fails the call.
+        await ReportProviderHealthAsync(context, providerName, diagnostic, cbStates).ConfigureAwait(false);
+    }
+
+    /// <summary>How often a provider's ordinary successes are reported, per tenant.</summary>
+    internal static readonly TimeSpan SuccessReportInterval = TimeSpan.FromMinutes(1);
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, DateTime> LastSuccessReport = new();
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> FailedSinceReport = new();
+
+    /// <summary>
+    /// At most one success report per tenant and provider a minute, unless a failure was
+    /// reported since: that success is what ends a told problem.
+    /// </summary>
+    internal static bool ShouldReportSuccess(string key, DateTime now) =>
+        FailedSinceReport.ContainsKey(key)
+        || !LastSuccessReport.TryGetValue(key, out var last)
+        || now - last >= SuccessReportInterval;
+
+    /// <summary>Only a delivered report starts the quiet minute and ends the failure flag.</summary>
+    internal static void SuccessReported(string key, DateTime now, bool delivered)
+    {
+        if (!delivered) return;
+        LastSuccessReport[key] = now;
+        FailedSinceReport.TryRemove(key, out _);
+    }
+
+    internal static void FailureReported(string key) => FailedSinceReport[key] = 0;
+
+    /// <summary>
+    /// Wire codes for failures Tamma decided itself (entitlement, spend cap, config, loop limit,
+    /// empty or invalid output): the provider was fine, so they are neither reported nor told.
+    /// </summary>
+    private static readonly string[] TammaOwnCodes =
+    {
+        "TENANT_NOT_ENTITLED", "SAAS_PROVIDER_NOT_ALLOWED", "BUDGET_EXCEEDED", "AGENT_UNRESOLVED",
+        "LOOP_EXHAUSTED", "EMPTY_REPLY", "CONTENT_VALIDATION_FAILED",
+    };
+
+    /// <summary>A failure that is the provider's own (port of tamma-desktop #630).</summary>
+    internal static bool IsProvidersOwnFailure(ProviderAttemptDiagnostic d)
+    {
+        if (d.Succeeded || !DiagnosticFailureCodes.CountsAsProviderFailure(d)) return false;
+        if (d.FailureCode == DiagnosticFailureCodes.Budget) return false;
+        var message = d.ErrorMessage ?? "";
+        return !TammaOwnCodes.Any(c => message.StartsWith(c, StringComparison.Ordinal));
+    }
+
+    private async Task ReportProviderHealthAsync(
+        ActivityExecutionContext context, string providerName, ProviderAttemptDiagnostic diagnostic,
+        Dictionary<string, CircuitBreakerState> cbStates)
+    {
+        if (string.IsNullOrWhiteSpace(providerName)) return;
+        var tenantId = TenantIdProp.GetOrDefault(context);
+        if (string.IsNullOrWhiteSpace(tenantId) || !Guid.TryParse(tenantId, out _)) return;
+        if (!diagnostic.Succeeded && !IsProvidersOwnFailure(diagnostic)) return;
+        var api = context.GetService<TammaApiClient>();
+        if (api is null) return;
+        try
+        {
+            var key = $"{tenantId.Trim().ToLowerInvariant()}|{providerName}";
+            if (diagnostic.Succeeded)
+            {
+                var now = DateTime.UtcNow;
+                if (!ShouldReportSuccess(key, now)) return;
+                var sent = await api.RecordProviderSuccessAsync(providerName, tenantId, context.CancellationToken).ConfigureAwait(false);
+                SuccessReported(key, now, sent);
+                return;
+            }
+            FailureReported(key);
+            // A held failure (#598) runs on no other provider: the work waits.
+            var fallback = diagnostic.NoFailover
+                ? null
+                : NextProvider(ProviderChainProp.GetOrDefault(context), providerName, cbStates);
+            await api.RecordProviderFailureAsync(
+                providerName, diagnostic.ErrorMessage, tenantId, context.CancellationToken,
+                diagnostic.FailureCode, diagnostic.HttpStatusCode, fallback).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            context.GetService<ILogger<RecordDiagnosticsInlineActivity>>()?.LogWarning(ex,
+                "Provider health for {Provider} was not reported", providerName);
+        }
+    }
+
+    /// <summary>
+    /// The provider after <paramref name="current"/> in the chain whose breaker is not open in
+    /// this run, or null when none is left.
+    /// </summary>
+    internal static string? NextProvider(object? chain, string current, IReadOnlyDictionary<string, CircuitBreakerState> cbStates)
+    {
+        var names = chain switch
+        {
+            null or string => null,
+            IEnumerable<string> list => list.ToList(),
+            JsonElement { ValueKind: JsonValueKind.Array } e =>
+                e.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.String).Select(x => x.GetString()!).ToList(),
+            System.Collections.IEnumerable items => items.Cast<object?>().Select(x => x?.ToString())
+                .Where(x => !string.IsNullOrEmpty(x)).Select(x => x!).ToList(),
+            _ => null,
+        };
+        if (names is null) return null;
+        var at = names.FindIndex(n => string.Equals(n, current, StringComparison.OrdinalIgnoreCase));
+        if (at < 0) return null;
+        return names.Skip(at + 1).FirstOrDefault(n =>
+            !string.Equals(n, current, StringComparison.OrdinalIgnoreCase)
+            && !(cbStates.TryGetValue(n, out var st) && st.Status == CircuitBreakerStatus.Open));
     }
 }

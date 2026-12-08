@@ -199,6 +199,9 @@ public sealed class OrchestratorAgentInstance
                     case AgentQuestionAsked question:
                         await HandleAgentQuestionAsync(question, ct).ConfigureAwait(false);
                         break;
+                    case ProviderProblem problem:
+                        await HandleProviderProblemAsync(problem, ct).ConfigureAwait(false);
+                        break;
                     case AgentConversationMessage conv when item.ActingUserId is { } uid:
                         await HandleConversationAsync(uid, conv, allowWriteVerbs: false, recorder: null, ct).ConfigureAwait(false);
                         break;
@@ -852,6 +855,80 @@ public sealed class OrchestratorAgentInstance
         await EmitDecisionMadeAsync("agent_question", "person", "agent_question",
             $"Asked {people.Count} person(s) in the main chat.", null, null, issueId,
             question.SessionId, assignedRole: Tamma.Api.Authorization.TenantRoleHierarchy.Admin, preGated: true, clamped: false).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// A provider problem or its end (port of tamma-desktop #630). Told by rule, with no model
+    /// call, in the main chat of each admin and owner of the tenant (the people who can change
+    /// providers), in one conversation per person for provider news. The text says what Tamma
+    /// does about it. Emits <see cref="OrchestratorEvents.DecisionMade"/> (kind
+    /// <c>provider_problem</c>, routing <c>person</c>, or <c>unrouted</c> when nobody can be told).
+    /// </summary>
+    public async Task HandleProviderProblemAsync(ProviderProblem problem, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(problem);
+        await _turnLock.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            TouchActivity();
+            IReadOnlyList<AudienceMember> people = Array.Empty<AudienceMember>();
+            if (_toolDeps.AudienceResolver is { } audience)
+                people = await audience.EligibleAudienceAsync(
+                    new TaskRef(_tenantId, InitiatorUserId: null, RepoKey: null, IssueId: null),
+                    Tamma.Api.Authorization.TenantRoleHierarchy.Admin).ConfigureAwait(false);
+
+            var text = ProviderProblemChatText(problem);
+            if (people.Count == 0 || _sendToUser is null)
+            {
+                _logger.LogWarning(
+                    "Provider news for {Provider} in tenant {TenantId} has nobody to go to ({Count} people, chat {Chat})",
+                    problem.Provider, _tenantId, people.Count, _sendToUser is null ? "not wired" : "wired");
+                await EmitDecisionMadeAsync("provider_problem", "unrouted", problem.Problem,
+                    text, null, null, null, $"provider:{problem.Provider}", null, preGated: true, clamped: false).ConfigureAwait(false);
+                return;
+            }
+
+            foreach (var person in people)
+            {
+                await _sendToUser(_tenantId, new AgentConversationMessage(
+                    ProviderNewsConversationId(_tenantId, person.UserId), person.UserId, "agent->user", text), ct)
+                    .ConfigureAwait(false);
+            }
+            await EmitDecisionMadeAsync("provider_problem", "person", problem.Problem,
+                text, null, null, null, $"provider:{problem.Provider}",
+                assignedRole: Tamma.Api.Authorization.TenantRoleHierarchy.Admin, preGated: true, clamped: false).ConfigureAwait(false);
+        }
+        finally
+        {
+            _turnLock.Release();
+        }
+    }
+
+    /// <summary>What the person reads in the main chat about a provider (tamma-desktop #630 wording).</summary>
+    internal static string ProviderProblemChatText(ProviderProblem p)
+    {
+        var until = p.Until is { } u ? $" until {u.UtcDateTime.ToString("ddd d MMM HH:mm", System.Globalization.CultureInfo.InvariantCulture)} UTC" : "";
+        var what = p.Problem switch
+        {
+            ProviderProblems.OutOfUsage => $"{p.Provider} is out of usage{until}",
+            ProviderProblems.NeedsKey => $"{p.Provider} refused its key",
+            ProviderProblems.NotResponding => $"{p.Provider} isn't responding",
+            ProviderProblems.Back => null,
+            _ => $"{p.Provider} has a problem",
+        };
+        if (what is null) return $"{p.Provider} is back and ready again.";
+        if (!string.IsNullOrWhiteSpace(p.Fallback)) return $"{what}; I'll use {p.Fallback} meanwhile.";
+        return p.Problem == ProviderProblems.NeedsKey
+            ? $"{what}, and no other provider in the chain is ready, so work waits until its key is renewed in Settings → Providers."
+            : $"{what}, and no other provider in the chain is ready, so work waits until it's back. You can add another provider in Settings → Providers.";
+    }
+
+    /// <summary>One conversation per person for provider news.</summary>
+    internal static Guid ProviderNewsConversationId(Guid tenantId, Guid userId)
+    {
+        var hash = System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(
+            $"provider-news:{tenantId:D}:{userId:D}"));
+        return new Guid(hash.AsSpan(0, 16));
     }
 
     /// <summary>What the person reads in the main chat.</summary>
