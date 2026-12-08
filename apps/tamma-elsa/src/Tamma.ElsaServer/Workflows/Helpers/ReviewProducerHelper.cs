@@ -189,7 +189,7 @@ public static class ReviewProducerHelper
     /// Build the repair-turn variables (D5): fold the domain-phrased violations +
     /// the review contract into the feedback variable the reviewer cell DECLARES
     /// (default <c>repairNotes</c>), via
-    /// <see cref="ValidationFeedbackHelper.AppendFeedback"/> — a supplied-but-
+    /// <see cref="ValidationFeedbackHelper.AppendFeedbackTo"/> — a supplied-but-
     /// undeclared variable is silently dropped at render, so we only ever write into
     /// a declared one. Byte-identical passthrough when there are no violations.
     /// </summary>
@@ -221,8 +221,7 @@ public static class ReviewProducerHelper
                     .Append("Required output contract:")
                     .Append(contract));
 
-        var baseValue = vars.TryGetValue(feedbackVariableName, out var existing) ? existing?.ToString() : null;
-        vars[feedbackVariableName] = ValidationFeedbackHelper.AppendFeedback(baseValue, feedback);
+        ValidationFeedbackHelper.AppendFeedbackTo(vars, feedbackVariableName, feedback);
 
         return JsonSerializer.Serialize(vars);
     }

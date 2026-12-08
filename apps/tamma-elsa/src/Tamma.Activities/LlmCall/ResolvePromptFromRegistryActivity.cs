@@ -10,6 +10,7 @@ using Microsoft.Extensions.Logging;
 using Tamma.Activities.Core;
 using Tamma.Api.Services.Agents;
 using Tamma.Core;
+using Tamma.Core.Text;
 
 namespace Tamma.Activities.LlmCall;
 
@@ -131,7 +132,8 @@ public class ResolvePromptFromRegistryActivity : TammaAsyncActivity
         // TODO(27-19): dispatch specialisation — every site should emit a specific action; remove this opt-out when no raw-prompt dispatch sites remain.
         if (string.IsNullOrEmpty(action))
         {
-            ResolvedPrompt.Set(context, fallback);
+            // A raw prompt carries no builder feedback: mark any heading-like line as input (#726).
+            ResolvedPrompt.Set(context, fallback is null ? null : PromptFeedbackHeading.Neutralise(fallback, PromptFeedbackHeading.NoTrustedIds));
             ResolvedSystemPrompt.Set(context, "");
             EnableTools.Set(context, false);
             MaxTokens.Set(context, 4096);

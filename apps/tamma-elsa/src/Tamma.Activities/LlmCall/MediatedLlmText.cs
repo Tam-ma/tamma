@@ -1,6 +1,7 @@
 using Elsa.Extensions;
 using Elsa.Workflows;
 using Tamma.Activities.LlmCall.Models;
+using Tamma.Core.Text;
 
 namespace Tamma.Activities.LlmCall;
 
@@ -63,7 +64,9 @@ internal static class MediatedLlmText
             // would fail every such call.
             Role = string.IsNullOrWhiteSpace(role) ? "developer" : role,
             Action = string.IsNullOrWhiteSpace(action) ? null : action,
-            Prompt = prompt,
+            // The text is built from untrusted inputs and carries no builder feedback, so any
+            // line that reads as the retry-feedback heading is marked as input (see #726).
+            Prompt = PromptFeedbackHeading.Neutralise(prompt, PromptFeedbackHeading.NoTrustedIds),
             EnableToolLoop = false,
             // 2026-08-13 (engine-driven E2E run 33): honour the SAME deployment-tier
             // provider selection the llm-call workflow applies (LlmCallWorkflow's

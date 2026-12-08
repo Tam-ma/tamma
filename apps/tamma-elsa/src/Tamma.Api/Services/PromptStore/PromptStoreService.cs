@@ -1,6 +1,7 @@
 using System.Text.RegularExpressions;
 using Tamma.Api.Auth;
 using Tamma.Core;
+using Tamma.Core.Text;
 using Tamma.Data;
 using Tamma.Data.Entities;
 using Tamma.Data.Repositories;
@@ -569,8 +570,10 @@ public sealed class PromptStoreService
     /// Render a single template by single-pass {{variable}} substitution.
     /// A value longer than <see cref="MaxVariableValueLength"/> is cut to that length
     /// and ends with a <see cref="TruncationMarker"/> line (see <see cref="TruncateValue"/>);
-    /// it is never left as a literal placeholder. The resulting text is truncated at
-    /// <see cref="MaxTemplateLength"/>.
+    /// it is never left as a literal placeholder. A line in a value that reads as the
+    /// retry-feedback heading is kept only when the builder wrote it (see
+    /// <see cref="PromptFeedbackHeading"/>); any other copy is marked as text from the input.
+    /// The resulting text is truncated at <see cref="MaxTemplateLength"/>.
     /// </summary>
     public static RenderResult Render(string template, IReadOnlyDictionary<string, string> variables)
     {
@@ -580,16 +583,20 @@ public sealed class PromptStoreService
         }
 
         var unresolved = new HashSet<string>(StringComparer.Ordinal);
+        var trustedFeedbackIds = PromptFeedbackHeading.ParseTrustedIds(
+            variables.TryGetValue(PromptFeedbackHeading.TrustedIdsVariable, out var ids) ? ids : null);
 
         var replaced = VariablePattern.Replace(template, match =>
         {
             var key = match.Groups[1].Value;
+            // The builder's feedback ids are proof, not text: they never reach the model.
+            if (key == PromptFeedbackHeading.TrustedIdsVariable) return string.Empty;
             if (!variables.TryGetValue(key, out var value))
             {
                 unresolved.Add(key);
                 return match.Value;
             }
-            return EscapeBlockClosers(TruncateValue(value));
+            return EscapeBlockClosers(TruncateValue(PromptFeedbackHeading.Neutralise(value, trustedFeedbackIds)));
         });
 
         if (replaced.Length > MaxTemplateLength)
