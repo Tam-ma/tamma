@@ -548,7 +548,7 @@ public sealed class ManagedAgent : IManagedAgent
                 await _transcripts.CaptureAsync(new Tamma.Api.Services.Compliance.TranscriptCapture(
                     transcriptTenant, request.CorrelationId, request.Role, request.Action,
                     ctx.Provider ?? "", ctx.Model ?? "", systemPrompt, userPrompt,
-                    loop.Response.ResponseText), ct).ConfigureAwait(false);
+                    loop.Response.ResponseText), CancellationToken.None).ConfigureAwait(false); // never cancels a finished, billed run
             }
 
             // ── 8. terminal AGENT.RUN.SUCCESS ──

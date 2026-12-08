@@ -9,7 +9,6 @@ using NUnit.Framework;
 using Tamma.Api.Endpoints;
 using Tamma.Api.Services.Accounts;
 using Tamma.Api.Services.Compliance;
-using Tamma.Api.Services.Sanitization;
 using Tamma.Data.Abstractions;
 using Tamma.Data.Crypto;
 using Tamma.Data.Entities;
@@ -40,9 +39,7 @@ public class TranscriptStoreTests
 
     private ITenantDbContextFactory TenantDbs => _scope.ServiceProvider.GetRequiredService<ITenantDbContextFactory>();
 
-    private TranscriptStore Store() => new(
-        TenantDbs, _scope.ServiceProvider.GetRequiredService<ISanitizationService>(),
-        NullLogger<TranscriptStore>.Instance, _clock);
+    private TranscriptStore Store() => new(TenantDbs, NullLogger<TranscriptStore>.Instance, _clock);
 
     private static TranscriptCapture Call(Guid tenant, string text = "hello") => new(
         tenant, "corr-1", "developer", "implement-feature", "anthropic", "claude-x",
@@ -77,7 +74,7 @@ public class TranscriptStoreTests
             row.ExpiresAt.Should().Be(_clock.GetUtcNow().UtcDateTime.AddDays(7));
         }
 
-        var exported = (await store.ExportAsync(tenant)).Single();
+        var exported = (await store.ExportAsync(tenant, 100)).Single();
         exported.Prompt.Should().Contain("hello").And.NotContain(Secret).And.NotContain(Email);
         exported.Response.Should().NotContain(Email);
         exported.SystemPrompt.Should().Be("You are a developer.");
@@ -92,7 +89,7 @@ public class TranscriptStoreTests
         await store.CaptureAsync(Call(tenant, "old"));
 
         _clock.Advance(TimeSpan.FromDays(2));
-        (await store.ExportAsync(tenant)).Should().BeEmpty();
+        (await store.ExportAsync(tenant, 100)).Should().BeEmpty();
 
         await store.CaptureAsync(Call(tenant, "new"));
         await using var db = await TenantDbs.CreateAsync(tenant);
@@ -109,10 +106,75 @@ public class TranscriptStoreTests
 
         await _scope.ServiceProvider.GetRequiredService<IDataKeyRing>().DestroyAsync(DataKeyScope.Tenant(tenant));
 
-        (await Store().ExportAsync(tenant)).Should().BeEmpty();
+        (await Store().ExportAsync(tenant, 100)).Should().BeEmpty();
         await Store().CaptureAsync(Call(tenant));
         await using var db = await TenantDbs.CreateAsync(tenant);
         (await db.LlmTranscripts.CountAsync()).Should().Be(1, "nothing new is stored without a key");
+    }
+
+    [Test]
+    public async Task Lowering_retention_shortens_what_is_already_stored()
+    {
+        var tenant = await NewProvisionedTenantAsync();
+        var store = Store();
+        await store.SetPolicyAsync(tenant, true, 365, null);
+        await store.CaptureAsync(Call(tenant));
+
+        _clock.Advance(TimeSpan.FromDays(10));
+        await store.SetPolicyAsync(tenant, true, 7, null);
+
+        await using var db = await TenantDbs.CreateAsync(tenant);
+        (await db.LlmTranscripts.CountAsync()).Should().Be(0, "the row is now past the 7-day retention");
+    }
+
+    [Test]
+    public async Task Expired_rows_go_on_the_next_call_even_with_storage_off()
+    {
+        var tenant = await NewProvisionedTenantAsync();
+        var store = Store();
+        await store.SetPolicyAsync(tenant, true, 1, null);
+        await store.CaptureAsync(Call(tenant));
+        await store.SetPolicyAsync(tenant, false, 1, null);
+
+        _clock.Advance(TimeSpan.FromDays(2));
+        await store.CaptureAsync(Call(tenant));
+
+        await using var db = await TenantDbs.CreateAsync(tenant);
+        (await db.LlmTranscripts.CountAsync()).Should().Be(0);
+    }
+
+    [Test]
+    public async Task One_tenants_setting_and_rows_never_reach_another()
+    {
+        var a = await NewProvisionedTenantAsync();
+        var b = await NewProvisionedTenantAsync();
+        var store = Store();
+        await store.SetPolicyAsync(a, true, 30, null);
+
+        await store.CaptureAsync(Call(a));
+        await store.CaptureAsync(Call(b));
+
+        (await store.ExportAsync(a, 100)).Should().HaveCount(1);
+        (await store.ExportAsync(b, 100)).Should().BeEmpty("B never turned storage on");
+    }
+
+    [Test]
+    public void Masking_keeps_code_and_hides_whole_private_keys_and_personal_data()
+    {
+        var masked = TranscriptStore.MaskAndCut(
+            "for (int i = 0; i < count; i++) { Task<IResult> r; }\n" +
+            "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEAsecretbody\n-----END RSA PRIVATE KEY-----\n" +
+            "ssn 123-45-6789 card 4111 1111 1111 1111 mail " + Email);
+
+        masked.Should().Contain("i < count").And.Contain("Task<IResult>");
+        masked.Should().NotContain("secretbody").And.NotContain("123-45-6789").And.NotContain("4111 1111").And.NotContain(Email);
+    }
+
+    [Test]
+    public void Long_text_is_masked_before_it_is_cut()
+    {
+        var text = new string('a', TranscriptStore.MaxFieldChars - 5) + " " + Email;
+        TranscriptStore.MaskAndCut(text).Should().NotContain("bob.jo");
     }
 
     [TestCase(0)]

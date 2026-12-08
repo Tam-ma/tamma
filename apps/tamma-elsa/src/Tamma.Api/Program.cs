@@ -3638,7 +3638,8 @@ app.MapGet("/api/v1/runs/{runId:guid}", ReposRunsEndpoints.GetRunDetail).Require
 // ── Story 2-15 (#138): task dependency graph of an issue's accepted task list (tenant-scoped read) ──
 app.MapGet("/api/v1/task-graph", TaskGraphEndpoints.GetForIssue).RequireAuthorization("MemberAccess");
 app.MapGet("/api/v1/compliance/transcripts/policy", TranscriptEndpoints.GetPolicy).RequireAuthorization("SettingsView");
-app.MapPut("/api/v1/compliance/transcripts/policy", TranscriptEndpoints.PutPolicy).RequireAuthorization("SettingsManage")
+app.MapPut("/api/v1/compliance/transcripts/policy", TranscriptEndpoints.PutPolicy).RequireAuthorization("AdminAccess")
+    .RequireRateLimiting("ConfigWrite")
     .Governs(new ActionKey(ActionNamespace.Effect, ExternalEffect.ComplianceTranscriptPolicySet.ToWire()));
 
 // ── Story 39-11: Document store lineage reads ──

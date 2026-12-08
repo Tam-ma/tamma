@@ -9,7 +9,7 @@ namespace Tamma.Api.Endpoints;
 /// <list type="bullet">
 ///   <item><c>GET /api/v1/compliance/transcripts/policy</c> (<c>SettingsView</c>) — the current setting;
 ///     off with 30-day retention when never set.</item>
-///   <item><c>PUT /api/v1/compliance/transcripts/policy</c> (<c>SettingsManage</c>: owner/admin) —
+///   <item><c>PUT /api/v1/compliance/transcripts/policy</c> (<c>AdminAccess</c>: owner/admin) —
 ///     <c>{ "enabled": bool, "retentionDays": 1–3650 }</c>.</item>
 /// </list>
 /// Stored transcripts are masked and sealed with the tenant's key; they are read only through

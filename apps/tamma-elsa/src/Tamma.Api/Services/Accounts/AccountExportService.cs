@@ -199,7 +199,7 @@ public sealed class AccountExportService(
             result["auditRecords"] = Audit(audit, "auditRecords", truncated);
             // #440: kept model prompts/responses, already masked; empty once the tenant key is gone.
             if (transcripts is not null)
-                result["llmTranscripts"] = Capped(await transcripts.ExportAsync(tenantId, ct), "llmTranscripts", truncated, t => new JsonObject
+                result["llmTranscripts"] = Capped(await transcripts.ExportAsync(tenantId, MaxRows + 1, ct), "llmTranscripts", truncated, t => new JsonObject
                 {
                     ["id"] = t.Id,
                     ["correlationId"] = t.CorrelationId,

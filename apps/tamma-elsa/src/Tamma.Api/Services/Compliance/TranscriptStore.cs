@@ -1,8 +1,8 @@
 using System.Security.Cryptography;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
-using Tamma.Api.Services.Sanitization;
 using Tamma.Core.Redaction;
+using Tamma.Data;
 using Tamma.Data.Abstractions;
 using Tamma.Data.Crypto;
 using Tamma.Data.Entities;
@@ -46,8 +46,9 @@ public interface ITranscriptStore
     /// <summary>Store one call when the tenant's policy is on. Best-effort: never throws.</summary>
     Task CaptureAsync(TranscriptCapture capture, CancellationToken ct = default);
 
-    /// <summary>Every unexpired transcript, decrypted. Empty when the tenant's key is gone.</summary>
-    Task<IReadOnlyList<TranscriptRecord>> ExportAsync(Guid tenantId, CancellationToken ct = default);
+    /// <summary>Up to <paramref name="maxRows"/> unexpired transcripts, oldest first, decrypted.
+    /// Empty when the tenant's key is gone.</summary>
+    Task<IReadOnlyList<TranscriptRecord>> ExportAsync(Guid tenantId, int maxRows, CancellationToken ct = default);
 
     /// <summary>Delete transcripts past their retention. Returns the number deleted.</summary>
     Task<int> PurgeExpiredAsync(Guid tenantId, CancellationToken ct = default);
@@ -57,14 +58,15 @@ public interface ITranscriptStore
 /// Issue #440 — optional per-tenant storage of model prompts and responses for compliance.
 /// <list type="bullet">
 ///   <item><b>Off by default</b>: no <see cref="TranscriptPolicy"/> row, or <c>Enabled=false</c>, stores nothing.</item>
-///   <item><b>Masked</b>: each text runs through the tenant's sanitization rules (secrets and personal
-///     data: keys, tokens, emails, card and social-security numbers) and the credential redactor
-///     before it is stored. A text that cannot be checked is withheld, never stored raw.</item>
+///   <item><b>Masked</b>: each text runs through <see cref="TranscriptMasker"/> (the platform's fixed
+///     secret and personal-data rules, whole PEM keys, the credential redactor) before it is stored.
+///     A text that cannot be checked is withheld, never stored raw.</item>
 ///   <item><b>Encrypted with the tenant's key</b>: the body is a <see cref="FieldCipher"/> envelope under
 ///     the tenant's data key. With no key (erased tenant) nothing is stored, and erasure, which
 ///     destroys the key, makes every stored row unreadable (crypto-shredding).</item>
-///   <item><b>Retention</b>: each row expires after the tenant's retention days; expired rows are deleted
-///     on the next capture and are never exported.</item>
+///   <item><b>Retention</b>: each row expires after the tenant's retention days. Expired rows are deleted
+///     on every model call (whether storage is on or off), on export and when the setting changes, and
+///     are never exported. Lowering the retention shortens the rows already stored.</item>
 /// </list>
 /// </summary>
 public sealed class TranscriptStore : ITranscriptStore
@@ -76,15 +78,13 @@ public sealed class TranscriptStore : ITranscriptStore
     public const int MaxFieldChars = 200_000;
 
     private readonly ITenantDbContextFactory _dbs;
-    private readonly ISanitizationService _sanitizer;
     private readonly ILogger<TranscriptStore> _logger;
     private readonly TimeProvider _clock;
 
     public TranscriptStore(
-        ITenantDbContextFactory dbs, ISanitizationService sanitizer, ILogger<TranscriptStore> logger, TimeProvider? clock = null)
+        ITenantDbContextFactory dbs, ILogger<TranscriptStore> logger, TimeProvider? clock = null)
     {
         _dbs = dbs;
-        _sanitizer = sanitizer;
         _logger = logger;
         _clock = clock ?? TimeProvider.System;
     }
@@ -115,8 +115,16 @@ public sealed class TranscriptStore : ITranscriptStore
         row.Enabled = enabled;
         row.RetentionDays = retentionDays;
         row.UpdatedBy = updatedBy;
-        row.UpdatedAt = _clock.GetUtcNow().UtcDateTime;
+        var now = _clock.GetUtcNow().UtcDateTime;
+        row.UpdatedAt = now;
         await db.SaveChangesAsync(ct).ConfigureAwait(false);
+
+        // A shorter retention applies to what is already stored.
+        await db.LlmTranscripts
+            .Where(t => t.TenantId == tenantId && t.ExpiresAt > t.CreatedAt.AddDays(retentionDays))
+            .ExecuteUpdateAsync(u => u.SetProperty(t => t.ExpiresAt, t => t.CreatedAt.AddDays(retentionDays)), ct)
+            .ConfigureAwait(false);
+        await DeleteExpiredAsync(db, tenantId, now, ct).ConfigureAwait(false);
         return new TranscriptPolicyView(row.Enabled, row.RetentionDays);
     }
 
@@ -125,6 +133,8 @@ public sealed class TranscriptStore : ITranscriptStore
         try
         {
             await using var db = await _dbs.CreateAsync(capture.TenantId, ct).ConfigureAwait(false);
+            var now = _clock.GetUtcNow().UtcDateTime;
+            await DeleteExpiredAsync(db, capture.TenantId, now, ct).ConfigureAwait(false);
             var policy = await db.TranscriptPolicies.AsNoTracking()
                 .FirstOrDefaultAsync(p => p.TenantId == capture.TenantId, ct).ConfigureAwait(false);
             if (policy is not { Enabled: true }) return;
@@ -137,12 +147,11 @@ public sealed class TranscriptStore : ITranscriptStore
 
             var body = JsonSerializer.Serialize(new Dictionary<string, string?>
             {
-                ["system"] = await MaskAsync(capture.SystemPrompt, capture.TenantId, SanitizeDirection.Input, ct).ConfigureAwait(false),
-                ["prompt"] = await MaskAsync(capture.Prompt, capture.TenantId, SanitizeDirection.Input, ct).ConfigureAwait(false),
-                ["response"] = await MaskAsync(capture.Response, capture.TenantId, SanitizeDirection.Output, ct).ConfigureAwait(false),
+                ["system"] = MaskAndCut(capture.SystemPrompt),
+                ["prompt"] = MaskAndCut(capture.Prompt),
+                ["response"] = MaskAndCut(capture.Response),
             });
 
-            var now = _clock.GetUtcNow().UtcDateTime;
             db.LlmTranscripts.Add(new LlmTranscript
             {
                 Id = Guid.NewGuid(),
@@ -157,10 +166,6 @@ public sealed class TranscriptStore : ITranscriptStore
                 ExpiresAt = now.AddDays(policy.RetentionDays),
             });
             await db.SaveChangesAsync(ct).ConfigureAwait(false);
-
-            await db.LlmTranscripts
-                .Where(t => t.TenantId == capture.TenantId && t.ExpiresAt <= now)
-                .ExecuteDeleteAsync(ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -173,14 +178,16 @@ public sealed class TranscriptStore : ITranscriptStore
         }
     }
 
-    public async Task<IReadOnlyList<TranscriptRecord>> ExportAsync(Guid tenantId, CancellationToken ct = default)
+    public async Task<IReadOnlyList<TranscriptRecord>> ExportAsync(Guid tenantId, int maxRows, CancellationToken ct = default)
     {
         await using var db = await _dbs.CreateAsync(tenantId, ct).ConfigureAwait(false);
-        if (db.DataKey is null) return [];
         var now = _clock.GetUtcNow().UtcDateTime;
+        await DeleteExpiredAsync(db, tenantId, now, ct).ConfigureAwait(false);
+        if (db.DataKey is null) return [];
         var rows = await db.LlmTranscripts.AsNoTracking()
             .Where(t => t.TenantId == tenantId && t.ExpiresAt > now)
             .OrderBy(t => t.CreatedAt)
+            .Take(Math.Max(0, maxRows))
             .ToListAsync(ct).ConfigureAwait(false);
 
         var result = new List<TranscriptRecord>(rows.Count);
@@ -206,27 +213,19 @@ public sealed class TranscriptStore : ITranscriptStore
     public async Task<int> PurgeExpiredAsync(Guid tenantId, CancellationToken ct = default)
     {
         await using var db = await _dbs.CreateAsync(tenantId, ct).ConfigureAwait(false);
-        var now = _clock.GetUtcNow().UtcDateTime;
-        return await db.LlmTranscripts
-            .Where(t => t.TenantId == tenantId && t.ExpiresAt <= now)
-            .ExecuteDeleteAsync(ct).ConfigureAwait(false);
+        return await DeleteExpiredAsync(db, tenantId, _clock.GetUtcNow().UtcDateTime, ct).ConfigureAwait(false);
     }
 
-    private async Task<string?> MaskAsync(string? text, Guid tenantId, SanitizeDirection direction, CancellationToken ct)
+    private static Task<int> DeleteExpiredAsync(TenantDbContext db, Guid tenantId, DateTime now, CancellationToken ct)
+        => db.LlmTranscripts.Where(t => t.TenantId == tenantId && t.ExpiresAt <= now).ExecuteDeleteAsync(ct);
+
+    /// <summary>Mask the whole text first, then cut, so a cut never splits a value before it is masked.</summary>
+    internal static string? MaskAndCut(string? text)
     {
-        if (string.IsNullOrEmpty(text)) return text;
-        if (text.Length > MaxFieldChars) text = text[..MaxFieldChars] + "\n[cut: longer than the stored limit]";
-        string masked;
-        try
-        {
-            masked = (await _sanitizer.SanitizeAsync(text, tenantId, direction, ct).ConfigureAwait(false)).SanitizedText;
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            _logger.LogWarning(ex, "Transcript text could not be masked; it is withheld");
-            return CredentialRedactor.Withheld;
-        }
-        return CredentialRedactor.RedactKeepLines(masked);
+        var masked = TranscriptMasker.Mask(text);
+        return masked is { Length: > MaxFieldChars }
+            ? masked[..MaxFieldChars] + "\n[cut: longer than the stored limit]"
+            : masked;
     }
 
     private static string? Cut(string? value, int max)
