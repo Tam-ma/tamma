@@ -911,6 +911,9 @@ public static partial class ActionCatalog
         Effect(ExternalEffect.GovernanceApprovalMemoryRemove, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Remove a remembered approval answer", "Stop a remembered answer to a tool approval from answering (policy administration — machinery, never dial-governed).",
             "DELETE /api/actions/approval-memory/{id:guid} — ActionAuthorizationEndpoints.RemoveApprovalMemory", machinery: true),
 
+        Effect(ExternalEffect.OnboardingInstallationSettingsSet, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Set installation settings", "Set a GitHub App installation's default branch, auto-run and trigger labels (tenant configuration by a person — machinery, never dial-governed).",
+            "PUT /api/v1/onboarding/installations/{installationId:long}/settings — InstallationSettingsEndpoints.Put", machinery: true),
+
         // The runner agent's other Claude Code tools (runner 1.21.0+), graded like Tamma
         // Desktop's action matrix, with two SaaS rules on top: no shipped descriptor is
         // AlwaysHuman (43-11 M6), so Desktop's 101 for a mode switch and a skill is 100; and

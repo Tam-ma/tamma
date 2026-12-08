@@ -107,7 +107,7 @@ public sealed class PlatformIssueIntakeSource : IWorkIntakeSource
             var openChildParents = new HashSet<int>();
 
             var response = await httpClient.GetAsync(
-                $"{baseUrl}/api/engine/issues?repo={Uri.EscapeDataString(query.Repository)}&labels={string.Join(",", autoLabels)}",
+                $"{baseUrl}/api/engine/issues?repo={Uri.EscapeDataString(query.Repository)}&labels={string.Join(",", autoLabels.Select(Uri.EscapeDataString))}",
                 ct);
 
             if (!response.IsSuccessStatusCode)

@@ -21,6 +21,12 @@ public class GitHubInstallation
 
     public string? AppSlug { get; set; }
     public string Permissions { get; set; } = "{}";
+
+    /// <summary>
+    /// Installation settings (Story 18-4 AC5) as jsonb: default branch, auto-run,
+    /// trigger labels. Read and written through <see cref="InstallationSettings"/>.
+    /// </summary>
+    public string Settings { get; set; } = "{}";
     public DateTime? SuspendedAt { get; set; }
     public Guid? TenantId { get; set; }
     public DateTime CreatedAt { get; set; }

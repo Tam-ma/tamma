@@ -665,6 +665,12 @@ public enum ExternalEffect
     /// for the other policy writes: a person administering approvals is never dial-governed.</summary>
     [Wire("governance.approval-memory.remove")] GovernanceApprovalMemoryRemove,
 
+    /// <summary><c>PUT /api/v1/onboarding/installations/{installationId}/settings</c> —
+    /// <c>InstallationSettingsEndpoints.Put</c> (Story 18-4 AC5). A tenant owner/admin sets the
+    /// GitHub App installation's default branch, auto-run and trigger labels in the dashboard.
+    /// MACHINERY: a person's configuration surface, never dial-governed.</summary>
+    [Wire("onboarding.installation-settings.set")] OnboardingInstallationSettingsSet,
+
     // ── the runner agent's other Claude Code tools, graded like Tamma Desktop's ──
     // (crates/tamma-decide/src/matrix/action-matrix-v2.toml). The runner's agent asks about
     // each call over the run's channel (RunnerToolApprovalHandler); ToolNameAliases maps the

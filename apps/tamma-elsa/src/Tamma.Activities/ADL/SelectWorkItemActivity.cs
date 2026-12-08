@@ -37,6 +37,7 @@ public class SelectWorkItemActivity : TammaOutcomeActivity
     private const string FetchErrorTransientKey = "select:fetchError";
     private const string SelectedSourceTransientKey = "select:source";
     private const string SelectedKeyTransientKey = "select:key";
+    private const string AutoRunOffTransientKey = "select:autoRunOff";
 
     public override string? EventType => "ADL.WORKITEM.SELECT";
 
@@ -92,6 +93,13 @@ public class SelectWorkItemActivity : TammaOutcomeActivity
 
     [Output(Description = "Intake source wire name (platform-issue | tracker)")]
     public Output<string?> WorkItemSource { get; set; } = default!;
+
+    /// <summary>
+    /// The installation's default branch (Story 18-4 AC5), or null when none is set. The ADL
+    /// loop dispatches the cycle against it instead of its own base branch.
+    /// </summary>
+    [Output(Description = "Base branch from the installation settings (null when not set)")]
+    public Output<string?> SettingsBaseBranch { get; set; } = default!;
 
     [JsonConstructor]
     public SelectWorkItemActivity() { }
@@ -151,8 +159,33 @@ public class SelectWorkItemActivity : TammaOutcomeActivity
             }
             else
             {
-                var query = new WorkIntakeQuery(repo, autoLabels, excludeLabels, bot,
-                    TenantId: CreateBranchActivity.NormalizeTenant(TenantId.GetOrDefault(context)));
+                // Story 18-4 AC5: the installation settings are read on every pass, so a
+                // change applies to the next selection without restarting the loop.
+                var tenant = CreateBranchActivity.NormalizeTenant(TenantId.GetOrDefault(context));
+                var settingsClient = context.GetService<IRunSettingsClient>()
+                    ?? BuildSettingsClient(httpClientFactory, configuration, tenant);
+                var settingsRead = settingsClient is null
+                    ? RunSettingsResult.Ok(RunSettings.Default)
+                    : await settingsClient.GetAsync(repo, context.CancellationToken);
+                if (settingsRead.Settings is not { } settings)
+                {
+                    // Fail closed: without the settings we cannot tell whether auto-run is on.
+                    fetchErrors.Add($"settings: {settingsRead.Error ?? "unknown failure"}");
+                    sources = [];
+                }
+                else if (!settings.AutoRun)
+                {
+                    context.WorkflowExecutionContext.TransientProperties[AutoRunOffTransientKey] = true;
+                    Logger?.LogInformation("Auto-run is off for {Repo}; selecting nothing", repo);
+                    sources = [];
+                }
+                else
+                {
+                    autoLabels = EffectiveLabels(settings, autoLabels);
+                    SettingsBaseBranch.Set(context, settings.DefaultBranch);
+                }
+
+                var query = new WorkIntakeQuery(repo, autoLabels, excludeLabels, bot, TenantId: tenant);
                 foreach (var source in sources)
                 {
                     var res = await source.FetchAsync(query, context.CancellationToken);
@@ -248,6 +281,24 @@ public class SelectWorkItemActivity : TammaOutcomeActivity
     }
 
     /// <summary>
+    /// The labels intake searches for: the installation's trigger labels when it has any,
+    /// else the loop's own. Pure; exposed for unit testing.
+    /// </summary>
+    internal static string[] EffectiveLabels(RunSettings settings, string[] loopLabels) =>
+        settings.TriggerLabels is { Length: > 0 } labels ? labels : loopLabels;
+
+    private static IRunSettingsClient? BuildSettingsClient(
+        IHttpClientFactory? httpClientFactory, IConfiguration? configuration, string? tenant)
+    {
+        var callbackUrl = configuration?["Engine:CallbackUrl"];
+        if (string.IsNullOrWhiteSpace(callbackUrl) || httpClientFactory is null) return null;
+        var http = httpClientFactory.CreateClient("tamma-engine");
+        if (tenant is not null)
+            http.DefaultRequestHeaders.Add("X-Tenant-Id", tenant);
+        return new HttpRunSettingsClient(http, callbackUrl);
+    }
+
+    /// <summary>
     /// Why intake cannot run (no API endpoint, or no HTTP client / registry to call it),
     /// or null when it can. Pure; exposed for unit testing.
     /// </summary>
@@ -316,6 +367,8 @@ public class SelectWorkItemActivity : TammaOutcomeActivity
         if (context.WorkflowExecutionContext.TransientProperties.TryGetValue(FetchErrorTransientKey, out var err)
             && err is string errStr)
             data["fetchError"] = errStr;
+        if (context.WorkflowExecutionContext.TransientProperties.ContainsKey(AutoRunOffTransientKey))
+            data["autoRun"] = false;
 
         return data;
     }

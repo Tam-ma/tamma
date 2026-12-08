@@ -398,6 +398,7 @@ public class ActionGroupMembershipTests
             "effect:billing.subscription.seats",
             "effect:workflow.tenant.start",
             "effect:governance.approval-memory.remove",
+            "effect:onboarding.installation-settings.set",
         };
         // The 29 automation members outside the secrets group (Epic 31 P2 added
         // the driver-cache invalidator + the installation-bridge backfill; 41-30 added
@@ -428,7 +429,7 @@ public class ActionGroupMembershipTests
         // 79 → 80 (db flow: + effect:db.approval.resume).
         // 82 → 84 (project-setup: + effect:project.setup.{start,conventions}).
         // 84 → 85 (2026-12-04: + automation:live-connection-guard, closes the live connections of deactivated accounts — machinery).
-        expected.Should().HaveCount(92, "3 account self-service effects + 1 account-erase effect + 1 runner-channel effect + 1 agent-run re-run effect + 1 approval-memory-remove effect + 1 tenant-workflow-start effect + 1 tool + 5 engine effects + 3 schedule effects + 3 policy/level effects + 11 access-admin effects + 2 orchestrator-config effects + 1 pricing-backfill effect + 1 release-start effect + 1 db-approval effect + 1 access-decide effect + 2 project-setup effects + 6 billing effects + 36 automation + 11 platform tasks");
+        expected.Should().HaveCount(93, "1 installation-settings effect + 3 account self-service effects + 1 account-erase effect + 1 runner-channel effect + 1 agent-run re-run effect + 1 approval-memory-remove effect + 1 tenant-workflow-start effect + 1 tool + 5 engine effects + 3 schedule effects + 3 policy/level effects + 11 access-admin effects + 2 orchestrator-config effects + 1 pricing-backfill effect + 1 release-start effect + 1 db-approval effect + 1 access-decide effect + 2 project-setup effects + 6 billing effects + 36 automation + 11 platform tasks");
         WiresIn(ActionGroup.PlatformAutomation).Should().BeEquivalentTo(expected);
     }
 
@@ -504,7 +505,7 @@ public class ActionGroupMembershipTests
             // 84 → 85 (2026-12-04: + automation:live-connection-guard, closes the live connections of deactivated accounts — machinery).
             // 85 → 86 (+ effect:governance.approval-memory.remove).
             // 86 → 87 (+ effect:agent_run.rerun).
-            [ActionGroup.PlatformAutomation] = 92,
+            [ActionGroup.PlatformAutomation] = 93,
         };
 
         // 223 → 225 (2026-08-18): platform-automation 47 → 49 (+AdlLoopWatchdogService
@@ -549,7 +550,7 @@ public class ActionGroupMembershipTests
         // 311 → 312: platform-automation +1 (runner.channel.open).
         // 312 → 318: the runner agent's six Claude Code tool actions (runner 1.21.0).
         // 318 → 320: + fs.write.agent-permissions, agent.ask.person.
-        counts.Values.Sum().Should().Be(328); // 325 → 328: account.self.{profile.update,apikey.create,apikey.revoke} (#438). 324 → 325: account.self.erase. 320 → 324: the shell reader's shell.run, shell.invalid, shell.oversize, fs.read.outside
+        counts.Values.Sum().Should().Be(329); // 328 → 329: onboarding.installation-settings.set. 325 → 328: account.self.{profile.update,apikey.create,apikey.revoke} (#438). 324 → 325: account.self.erase. 320 → 324: the shell reader's shell.run, shell.invalid, shell.oversize, fs.read.outside
         foreach (var (group, count) in counts)
             ActionCatalog.ByGroup[group].Should().HaveCount(count, $"group '{group.ToWire()}'");
     }

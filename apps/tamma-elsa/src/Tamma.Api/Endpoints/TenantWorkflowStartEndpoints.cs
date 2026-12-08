@@ -5,6 +5,7 @@ using Tamma.Api.Auth;
 using Tamma.Api.Services;
 using Tamma.Api.Services.Access;
 using Tamma.Data;
+using Tamma.Data.Repositories;
 
 namespace Tamma.Api.Endpoints;
 
@@ -64,6 +65,8 @@ public static class TenantWorkflowStartEndpoints
     private const string TenantIdKey = "tenantId";
     private const string RepositoryKey = "repository";
     private const string RepositoryUrlKey = "repositoryUrl";
+    private const string BaseBranchKey = "baseBranch";
+    private const string SingleIssueCycle = "single-issue-cycle";
 
     public static async Task<IResult> Start(
         string definitionId,
@@ -72,6 +75,7 @@ public static class TenantWorkflowStartEndpoints
         ClaimsPrincipal user,
         IWorkflowInitiationAuthorizer authorizer,
         IElsaWorkflowService elsa,
+        IInstallationRepository installations,
         CancellationToken ct)
     {
         if (tenantContext.TenantId is not Guid tenantId || tenantId == Guid.Empty)
@@ -114,6 +118,17 @@ public static class TenantWorkflowStartEndpoints
 
         input[TenantIdKey] = tenantId.ToString("D");
         input[RepositoryKey] = repository;
+
+        // Story 18-4 AC5: a single-issue run started without a base branch (the onboarding
+        // first run, a manual start) uses the installation's default branch. The ADL loop
+        // reads the settings itself on every pass (SelectWorkItemActivity).
+        if (definitionId == SingleIssueCycle && !input.Keys.Any(k => string.Equals(k, BaseBranchKey, StringComparison.OrdinalIgnoreCase)))
+        {
+            var settings = await InstallationSettingsEndpoints.ResolveForRepoAsync(installations, tenantId, repository)
+                .ConfigureAwait(false);
+            if (settings.DefaultBranch is { } branch)
+                input[BaseBranchKey] = branch;
+        }
 
         var instanceId = await elsa.StartWorkflowAsync(definitionId, input).ConfigureAwait(false);
         return Results.Accepted(value: new TenantWorkflowStartResponse(instanceId));

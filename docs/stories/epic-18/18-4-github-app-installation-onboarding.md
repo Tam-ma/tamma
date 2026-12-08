@@ -52,7 +52,7 @@ so that Tamma can receive webhooks and operate on my code.
   - [ ] Subtask 4.4: Active repos are the ones Tamma watches for issues and runs workflows on
   - [ ] Subtask 4.5: Write tests for repo listing, activation, deactivation
 
-- [ ] Task 5: Implement installation settings
+- [x] Task 5: Implement installation settings
   - [ ] Subtask 5.1: Define `InstallationSettings` model: `{ defaultBranch, autoRunOnIssueAssign, autoRunOnPR, triggerLabels, ignorePaths }`
   - [ ] Subtask 5.2: Implement `GET /api/v1/orgs/:tenantId/installation/:installationId` — return installation details + settings
   - [ ] Subtask 5.3: Implement `PUT /api/v1/orgs/:tenantId/installation/:installationId/settings` — update settings (admin+)
@@ -160,3 +160,4 @@ The `github_installations` table already has a `tenant_id` column from Epic 17 S
 |------|---------|---------|--------|
 | 2026-03-28 | 1.0.0 | Initial story creation | Architecture Team |
 | 2026-12-07 | 1.1.0 | Guided first run (AC6) shipped in the user dashboard: `/onboarding/success` lists active repos from `GET /api/v1/onboarding/status`, starts `single-issue-cycle` on a chosen issue via the existing `POST /api/workflows/definitions/{id}/start`, then calls `POST /api/v1/onboarding/complete`. No dedicated first-run endpoint or test workflow — the first run is a real issue run; `single-issue-cycle` now reads the issue by number when started without its text (`LoadWorkItemActivity`, `GET /api/engine/issues/{n}`). `GET /api/v1/onboarding/status` returns `hasFirstRun` (true once `ONBOARDING.COMPLETED.SUCCESS` exists). Installation settings (AC5) are not built. | Claude Code |
+| 2026-12-07 | 1.2.0 | Installation settings (AC5) shipped. `github_installations.settings` (jsonb) holds `{ defaultBranch, autoRun, triggerLabels }`. `GET/PUT /api/v1/onboarding/installations/{installationId}/settings`: any member reads, tenant owner/admin changes (`PlatformsManage`); a change emits `INSTALLATION.SETTINGS_UPDATED.SUCCESS`; the PUT is bound to machinery member `effect:onboarding.installation-settings.set`. The ADL loop reads the settings on every selection (`GET /api/engine/installation-settings?repo=`): auto-run off selects nothing, trigger labels replace the loop's labels, the default branch is the cycle's base branch. A single-issue run started without a `baseBranch` gets the default branch. The user dashboard's `/settings/platforms` has a GitHub App settings section. `autoRunOnPR` and `ignorePaths` from Subtask 5.1 are not built (nothing starts runs from pull requests). | Claude Code |

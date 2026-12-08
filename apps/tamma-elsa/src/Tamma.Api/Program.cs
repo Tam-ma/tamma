@@ -2901,6 +2901,14 @@ app.MapPatch("/api/v1/onboarding/repos/{installationId:long}/{repoId:long}", Onb
 app.MapPost("/api/v1/onboarding/complete", OnboardingEndpoints.CompleteOnboarding)
     .RequireAuthorization("MemberAccess");
 
+// Story 18-4 AC5 — installation settings (default branch, auto-run, trigger labels).
+// Any member reads; tenant_owner/tenant_admin change (PlatformsManage → member 403).
+app.MapGet("/api/v1/onboarding/installations/{installationId:long}/settings", InstallationSettingsEndpoints.Get)
+    .RequireAuthorization("MemberAccess");
+app.MapPut("/api/v1/onboarding/installations/{installationId:long}/settings", InstallationSettingsEndpoints.Put)
+    .RequireAuthorization("PlatformsManage")
+    .Governs(new ActionKey(ActionNamespace.Effect, ExternalEffect.OnboardingInstallationSettingsSet.ToWire()));
+
 // ── Story 31-9 — onboarding platform picker + installation API ──
 // GET /platforms returns the list of platforms the picker renders +
 // per-kind capability flags, marking deferred kinds (Bitbucket /
@@ -3499,6 +3507,9 @@ engine.MapGet("/repo-config", EngineEndpoints.GetRepoConfig);
 engine.MapGet("/issues", EngineEndpoints.GetIssues);
 // One issue by number — a single-issue run started with only a number (onboarding first run).
 engine.MapGet("/issues/{issueNumber:int}", EngineEndpoints.GetIssue);
+// Story 18-4 AC5 — the installation settings the ADL loop applies (auto-run, trigger labels,
+// default branch). Read-only; defaults when the repo has no installation of the tenant.
+engine.MapGet("/installation-settings", InstallationSettingsEndpoints.GetForEngine);
 engine.MapGet("/security-alerts", EngineEndpoints.GetSecurityAlerts);
 // Story 31-13 — the four formerly-ungoverned issue callbacks gain catalog keys
 // + enforcement (D9, D15). Auth is UNCHANGED (WorkflowsManage) — governance keys

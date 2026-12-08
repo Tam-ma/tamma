@@ -70,3 +70,54 @@ export async function startFirstRun(
 export async function completeOnboarding(client: ApiClient = apiClient): Promise<void> {
   await client.post<unknown>('/api/v1/onboarding/complete');
 }
+
+/**
+ * Story 18-4 AC5 — GitHub App installation settings.
+ *
+ *   GET /api/v1/onboarding/installations/{installationId}/settings — any member
+ *   PUT /api/v1/onboarding/installations/{installationId}/settings — owner/admin
+ */
+export interface InstallationSettings {
+  installationId: number;
+  accountLogin: string;
+  /** Branch runs start from and open pull requests against; null means `main`. */
+  defaultBranch: string | null;
+  /** Off: the loop picks up no issues on its own; only runs a person starts. */
+  autoRun: boolean;
+  /** Labels that mark an issue for Tamma; empty means `tamma:auto`. */
+  triggerLabels: string[];
+}
+
+export interface InstallationSettingsInput {
+  defaultBranch: string | null;
+  autoRun: boolean;
+  triggerLabels: string[];
+}
+
+export async function getInstallationSettings(
+  installationId: number,
+  client: ApiClient = apiClient
+): Promise<InstallationSettings> {
+  return client.get<InstallationSettings>(
+    `/api/v1/onboarding/installations/${installationId}/settings`
+  );
+}
+
+export async function saveInstallationSettings(
+  installationId: number,
+  input: InstallationSettingsInput,
+  client: ApiClient = apiClient
+): Promise<InstallationSettings> {
+  return client.put<InstallationSettings>(
+    `/api/v1/onboarding/installations/${installationId}/settings`,
+    input
+  );
+}
+
+/** "a, b ,,c" → ["a", "b", "c"] */
+export function parseLabels(text: string): string[] {
+  return text
+    .split(',')
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0);
+}

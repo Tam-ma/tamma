@@ -55,4 +55,10 @@ public interface IInstallationRepository
     /// can render a banner asking the user to re-enable the install on GitHub.
     /// </summary>
     Task<List<GitHubInstallation>> ListByTenantAsync(Guid tenantId);
+
+    /// <summary>
+    /// Story 18-4 AC5: replace an installation's settings jsonb. Returns false when no
+    /// installation has that id.
+    /// </summary>
+    Task<bool> SetSettingsAsync(long installationId, string settingsJson);
 }

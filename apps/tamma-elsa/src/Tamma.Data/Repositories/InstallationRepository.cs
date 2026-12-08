@@ -239,4 +239,15 @@ public class InstallationRepository(ControlPlaneDbContext db) : IInstallationRep
             .Include(i => i.Repos)
             .OrderByDescending(i => i.CreatedAt)
             .ToListAsync();
+
+    public async Task<bool> SetSettingsAsync(long installationId, string settingsJson)
+    {
+        var installation = await db.GitHubInstallations
+            .FirstOrDefaultAsync(i => i.InstallationId == installationId);
+        if (installation is null) return false;
+        installation.Settings = settingsJson;
+        installation.UpdatedAt = DateTime.UtcNow;
+        await db.SaveChangesAsync();
+        return true;
+    }
 }

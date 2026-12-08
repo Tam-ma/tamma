@@ -72,6 +72,8 @@ public class AdlOrchestratorWorkflow : WorkflowBase
         // Selected work item data
         var selectedItemJson = builder.WithVariable<string?>("SelectedItemJson", null).Persisted();
         var selectedIssueNumber = builder.WithVariable<int>("SelectedIssueNumber", 0).Persisted();
+        // Story 18-4 AC5: the installation's default branch, read on every selection.
+        var settingsBaseBranch = builder.WithVariable<string?>("SettingsBaseBranch", null).Persisted();
 
         // ================================================================
         // 1. Load Config
@@ -112,6 +114,7 @@ public class AdlOrchestratorWorkflow : WorkflowBase
             BotAssignee = new Input<string>(ctx => botAssignee.Get(ctx)),
             WorkItemJson = new Output<string?>(selectedItemJson),
             IssueNumber = new Output<int>(selectedIssueNumber),
+            SettingsBaseBranch = new Output<string?>(settingsBaseBranch),
         };
         selectWorkItem.SetDisplayText("Select Work Item");
 
@@ -156,7 +159,7 @@ public class AdlOrchestratorWorkflow : WorkflowBase
             WorkItemJson = new Input<string>(ctx => selectedItemJson.Get(ctx) ?? ""),
             IssueNumber = new Input<int>(ctx => selectedIssueNumber.Get(ctx)),
             BotAssignee = new Input<string>(ctx => botAssignee.Get(ctx)),
-            BaseBranch = new Input<string>(ctx => baseBranch.Get(ctx)),
+            BaseBranch = new Input<string>(ctx => settingsBaseBranch.Get(ctx) ?? baseBranch.Get(ctx)),
             TenantId = new Input<string>(ctx => tenantId.Get(ctx)),
         };
         dispatchCycle.SetDisplayText("Dispatch Issue Cycle");

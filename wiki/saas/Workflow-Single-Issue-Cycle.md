@@ -6,7 +6,7 @@
 
 ## Purpose
 
-The Single Issue Cycle takes one issue from plan to deployed change. It usually receives a pre-selected work item from the [ADL Orchestrator](Workflow-ADL-Orchestrator). It can also start with only a repository and an issue number (the onboarding first run, a manual start); it then reads the issue itself. It runs the phases in order: plan, tasks, branch and draft pull request, the coding tasks, CI, a security scan, a multi-role code review, a human merge gate, and deployment. Each phase is a sub-workflow the cycle waits for, and the cycle checks every result before it goes on.
+The Single Issue Cycle takes one issue from plan to deployed change. It usually receives a pre-selected work item from the [ADL Orchestrator](Workflow-ADL-Orchestrator). It can also start with only a repository and an issue number (the onboarding first run, a manual start); it then reads the issue itself. A run started that way through `POST /api/workflows/definitions/single-issue-cycle/start` without a `baseBranch` uses the default branch from the repository's GitHub App installation settings, when one is set. It runs the phases in order: plan, tasks, branch and draft pull request, the coding tasks, CI, a security scan, a multi-role code review, a human merge gate, and deployment. Each phase is a sub-workflow the cycle waits for, and the cycle checks every result before it goes on.
 
 Most steps also post a progress comment on the issue through [Update Issue Status](Workflow-Update-Issue-Status). Those comments are fire-and-forget; the comments that carry a delivery (an answer, the final "resolved" note) are awaited and checked.
 

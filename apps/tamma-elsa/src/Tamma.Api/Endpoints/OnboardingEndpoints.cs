@@ -33,10 +33,7 @@ namespace Tamma.Api.Endpoints;
 ///     onboarding-complete milestone by emitting the
 ///     <c>ONBOARDING.COMPLETED.SUCCESS</c> DCB event.</item>
 /// </list>
-/// The remaining wider surface in
-/// <c>docs/stories/epic-18/18-4-github-app-installation-onboarding-impl-plan.md</c>
-/// (installation settings persisted on a jsonb column, the live first-run
-/// test workflow) is the SEPARATE settings-column migration lane.
+/// Installation settings (AC5) live in <see cref="InstallationSettingsEndpoints"/>.
 /// </summary>
 public static class OnboardingEndpoints
 {
