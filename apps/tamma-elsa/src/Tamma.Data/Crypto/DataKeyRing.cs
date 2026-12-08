@@ -17,12 +17,17 @@ public sealed class DataKeyRing(IDbContextFactory<ControlPlaneDbContext> cpFacto
 
     private readonly ConcurrentDictionary<DataKeyScope, (byte[]? Key, DateTimeOffset At)> _cache = new();
 
+    // Scopes destroyed by this process. A destroy is final, so these never expire, and a read
+    // racing a destroy can never put the old key back in the cache.
+    private readonly ConcurrentDictionary<DataKeyScope, byte> _destroyed = new();
+
     public Task<byte[]?> GetOrCreateAsync(DataKeyScope scope, CancellationToken ct = default) => GetAsync(scope, create: true, ct);
 
     public Task<byte[]?> FindAsync(DataKeyScope scope, CancellationToken ct = default) => GetAsync(scope, create: false, ct);
 
     private async Task<byte[]?> GetAsync(DataKeyScope scope, bool create, CancellationToken ct)
     {
+        if (_destroyed.ContainsKey(scope)) return null;
         if (_cache.TryGetValue(scope, out var hit) && time.GetUtcNow() - hit.At < CacheTtl
             && (hit.Key is not null || !create))
             return hit.Key;
@@ -59,7 +64,7 @@ public sealed class DataKeyRing(IDbContextFactory<ControlPlaneDbContext> cpFacto
         if (row?.WrappedKey is null)
         {
             // Destroyed (or absent on a read-only lookup): nothing is readable.
-            if (row is not null) Remember(scope, null);
+            if (row is not null) _destroyed[scope] = 0;
             return null;
         }
         return Remember(scope, wrapper.Unwrap(row.WrappedKey, scope));
@@ -90,16 +95,18 @@ public sealed class DataKeyRing(IDbContextFactory<ControlPlaneDbContext> cpFacto
         catch (DbUpdateException ex) when (ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
         {
             // A key was created concurrently: destroy that one.
-            _cache.TryRemove(scope, out _);
             await DestroyAsync(scope, ct).ConfigureAwait(false);
             return;
         }
-        Remember(scope, null);
+        _destroyed[scope] = 0;
+        _cache.TryRemove(scope, out _);
     }
 
-    private byte[]? Remember(DataKeyScope scope, byte[]? key)
+    private byte[]? Remember(DataKeyScope scope, byte[] key)
     {
         _cache[scope] = (key, time.GetUtcNow());
-        return key;
+        if (!_destroyed.ContainsKey(scope)) return key;
+        _cache.TryRemove(scope, out _);
+        return null;
     }
 }

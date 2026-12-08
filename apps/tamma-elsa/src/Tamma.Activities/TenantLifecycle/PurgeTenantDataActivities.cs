@@ -219,19 +219,14 @@ public sealed class PurgeTenantControlPlaneEventsActivity : CleanupStepActivity
     /// </summary>
     public static async Task DestroyDataKeyAsync(ControlPlaneDbContext db, Guid tenantId, DateTime now, CancellationToken ct)
     {
+        // One statement, so a key created at the same moment is destroyed too.
         var scopeType = Tamma.Data.Crypto.DataKeyScope.TenantType;
-        var updated = await db.DataKeys
-            .Where(k => k.ScopeType == scopeType && k.ScopeId == tenantId)
-            .ExecuteUpdateAsync(u => u
-                .SetProperty(k => k.WrappedKey, (byte[]?)null)
-                .SetProperty(k => k.DestroyedAt, k => k.DestroyedAt ?? now), ct)
-            .ConfigureAwait(false);
-        if (updated > 0) return;
-        db.DataKeys.Add(new Tamma.Data.Entities.DataKey
-        {
-            Id = Guid.NewGuid(), ScopeType = scopeType, ScopeId = tenantId, CreatedAt = now, DestroyedAt = now,
-        });
-        await db.SaveChangesAsync(ct).ConfigureAwait(false);
+        await db.Database.ExecuteSqlInterpolatedAsync($$"""
+            INSERT INTO data_keys ("Id", "ScopeType", "ScopeId", "WrappedKey", "CreatedAt", "DestroyedAt")
+            VALUES ({{Guid.NewGuid()}}, {{scopeType}}, {{tenantId}}, NULL, {{now}}, {{now}})
+            ON CONFLICT ("ScopeType", "ScopeId") DO UPDATE
+            SET "WrappedKey" = NULL, "DestroyedAt" = COALESCE(data_keys."DestroyedAt", EXCLUDED."DestroyedAt")
+            """, ct).ConfigureAwait(false);
     }
 
     public static Task<int> PurgeAsync(ControlPlaneDbContext db, Guid tenantId, CancellationToken ct)

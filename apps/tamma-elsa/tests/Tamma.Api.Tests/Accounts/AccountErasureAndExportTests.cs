@@ -253,7 +253,7 @@ public class AccountErasureAndExportTests
     [Test]
     public async Task Erase_ScrubsTenantEventsAndOutbox_AndFailedSignIns()
     {
-        var user = await NewUser("member-x@example.com");
+        var user = await NewUser("member+x@example.com");
         var owner = await NewUser("owner-x@example.com");
         var tenant = await NewTenant(owner.Id);
         await ApiTestFixture.ProvisionTenantAsync(tenant.Id);
@@ -267,18 +267,25 @@ public class AccountErasureAndExportTests
                 new DomainEvent
                 {
                     Type = "ISSUE.COMMENTED.SUCCESS", TenantId = tenant.Id,
-                    Tags = $$"""{"userId":"{{user.Id}}","actorEmail":"member-x@example.com"}""",
+                    Tags = $$"""{"userId":"{{user.Id}}","actorEmail":"member+x@example.com"}""",
                     Data = """{"ip":"198.51.100.7","issue":42}""",
                 },
                 new DomainEvent
                 {
                     Type = "TENANT.MEMBER_INVITED.SUCCESS", TenantId = tenant.Id,
                     Tags = $$"""{"userId":"{{owner.Id}}"}""",
-                    Data = """{"email":"member-x@example.com","role":"member"}""",
+                    Data = """{"email":"member+x@example.com","role":"member"}""",
+                },
+                new DomainEvent
+                {
+                    // The same address as System.Text.Json writes it ('+' escaped).
+                    Type = "TENANT.MEMBER_INVITED.SUCCESS", TenantId = tenant.Id,
+                    Tags = $$"""{"userId":"{{owner.Id}}"}""",
+                    Data = """{"invitedEmail":"member\u002Bx@example.com","role":"member"}""",
                 });
             tdb.EmailOutbox.Add(new EmailOutboxMessage
             {
-                TenantId = tenant.Id, UserId = user.Id, Template = "welcome", ToAddress = "member-x@example.com",
+                TenantId = tenant.Id, UserId = user.Id, Template = "welcome", ToAddress = "member+x@example.com",
                 Subject = "Hi", HtmlBody = "<p>Hi</p>", TextBody = "Hi", FromAddress = "noreply@tamma.dev",
             });
             await tdb.SaveChangesAsync();
@@ -286,7 +293,7 @@ public class AccountErasureAndExportTests
         _db.PlatformEvents.Add(new PlatformEvent
         {
             Type = "AUTH.LOGIN.FAILURE", UserId = null,
-            Tags = """{"actorEmail":"member-x@example.com","ip":"198.51.100.7"}""",
+            Tags = """{"actorEmail":"member+x@example.com","ip":"198.51.100.7"}""",
         });
         await _db.SaveChangesAsync();
 
@@ -295,14 +302,14 @@ public class AccountErasureAndExportTests
         await using (var tdb = await tenantDbs.CreateAsync(tenant.Id))
         {
             var texts = (await tdb.DomainEvents.ToListAsync()).Select(e => e.Tags + e.Data).ToList();
-            texts.Should().HaveCount(2);
-            texts.Should().NotContain(t => t.Contains("member-x@example.com") || t.Contains("198.51.100.7"));
+            texts.Should().HaveCount(3);
+            texts.Should().NotContain(t => t.Contains("member+x@example.com") || t.Contains("member\\u002Bx") || t.Contains("198.51.100.7"));
             texts.Should().Contain(t => t.Contains("\"issue\": 42") || t.Contains("\"issue\":42"));
             (await tdb.EmailOutbox.AnyAsync()).Should().BeFalse();
         }
         _db.ChangeTracker.Clear();
         var failure = await _db.PlatformEvents.SingleAsync(e => e.Type == "AUTH.LOGIN.FAILURE");
-        failure.Tags.Should().NotContain("member-x@example.com").And.NotContain("198.51.100.7");
+        failure.Tags.Should().NotContain("member+x@example.com").And.NotContain("198.51.100.7");
     }
 
     [Test]
@@ -349,12 +356,12 @@ public class AccountErasureAndExportTests
     [Test]
     public void Scrubber_RemovesPersonalKeysAtAnyDepth_AndLeavesIds()
     {
-        var scrubbed = EventPiiScrubber.Scrub("""{"userId":"u1","list":[{"email":"a@b.c"}],"ip":"1.2.3.4"}""");
+        var scrubbed = Tamma.Data.Crypto.EventPiiScrubber.Scrub("""{"userId":"u1","list":[{"email":"a@b.c"}],"ip":"1.2.3.4"}""");
         var node = JsonNode.Parse(scrubbed!)!;
         node["userId"]!.GetValue<string>().Should().Be("u1");
         node["ip"].Should().BeNull();
         node["list"]![0]!.AsObject().Should().BeEmpty();
-        EventPiiScrubber.Scrub("""{"userId":"u1"}""").Should().BeNull("nothing to change");
+        Tamma.Data.Crypto.EventPiiScrubber.Scrub("""{"userId":"u1"}""").Should().BeNull("nothing to change");
     }
 
     private static ClaimsPrincipal PrincipalFor(Guid userId) => new(new ClaimsIdentity(new[]

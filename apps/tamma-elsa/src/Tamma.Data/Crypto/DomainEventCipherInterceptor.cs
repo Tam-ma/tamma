@@ -47,22 +47,22 @@ public sealed class DomainEventCipherInterceptor : SaveChangesInterceptor, IMate
 
     public override int SavedChanges(SaveChangesCompletedEventData eventData, int result)
     {
-        Restore(eventData.Context);
+        Restore(eventData.Context, saved: true);
         return result;
     }
 
     public override ValueTask<int> SavedChangesAsync(
         SaveChangesCompletedEventData eventData, int result, CancellationToken cancellationToken = default)
     {
-        Restore(eventData.Context);
+        Restore(eventData.Context, saved: true);
         return ValueTask.FromResult(result);
     }
 
-    public override void SaveChangesFailed(DbContextErrorEventData eventData) => Restore(eventData.Context);
+    public override void SaveChangesFailed(DbContextErrorEventData eventData) => Restore(eventData.Context, saved: false);
 
     public override Task SaveChangesFailedAsync(DbContextErrorEventData eventData, CancellationToken cancellationToken = default)
     {
-        Restore(eventData.Context);
+        Restore(eventData.Context, saved: false);
         return Task.CompletedTask;
     }
 
@@ -84,7 +84,9 @@ public sealed class DomainEventCipherInterceptor : SaveChangesInterceptor, IMate
         try
         {
             using var doc = JsonDocument.Parse(data);
+            // Only a value that is exactly {"tde1":"<envelope>"} is ours; anything else is user data.
             if (doc.RootElement.ValueKind == JsonValueKind.Object
+                && doc.RootElement.EnumerateObject().Count() == 1
                 && doc.RootElement.TryGetProperty(EnvelopeProperty, out var v)
                 && v.ValueKind == JsonValueKind.String
                 && FieldCipher.IsEnvelope(v.GetString()))
@@ -103,7 +105,7 @@ public sealed class DomainEventCipherInterceptor : SaveChangesInterceptor, IMate
     {
         if (key is null) return ErasedData;
         try { return FieldCipher.Decrypt(envelope, key); }
-        catch (CryptographicException) { return ErasedData; }
+        catch (Exception ex) when (ex is CryptographicException or FormatException) { return ErasedData; }
     }
 
     private static void Encrypt(DbContext? context)
@@ -111,26 +113,34 @@ public sealed class DomainEventCipherInterceptor : SaveChangesInterceptor, IMate
         if (context is not TenantDbContext t || !t.EncryptsData) return;
         foreach (var entry in t.ChangeTracker.Entries<DomainEvent>())
         {
-            if (entry.State is not (EntityState.Added or EntityState.Modified)) continue;
+            // Only a new row or a changed Data needs sealing; a Tags-only update leaves Data alone
+            // (and works after the key is destroyed).
+            var property = entry.Property(e => e.Data);
+            if (!(entry.State == EntityState.Added || (entry.State == EntityState.Modified && property.IsModified))) continue;
             var plain = entry.Entity.Data;
             if (plain is null || TryUnwrap(plain, out _)) continue;
             if (t.DataKey is null)
                 throw new InvalidOperationException("This tenant's data has been erased; its events cannot be written.");
 
-            var property = entry.Property(e => e.Data);
             property.CurrentValue = Wrap(FieldCipher.Encrypt(plain, t.DataKey, DataKeyScope.Tenant(t.TenantId)));
             t.PendingPlainData.Add((entry, plain));
         }
     }
 
-    private static void Restore(DbContext? context)
+    /// <summary>
+    /// Puts the plaintext back on the tracked entities. After a successful save the stored value
+    /// is the plaintext's ciphertext, so the property is marked unchanged. After a failed save the
+    /// change is still pending: only the value is restored, so a retry saves it again.
+    /// </summary>
+    private static void Restore(DbContext? context, bool saved)
     {
         if (context is not TenantDbContext t || t.PendingPlainData.Count == 0) return;
         foreach (var (entry, plain) in t.PendingPlainData)
         {
-            entry.Entity.Data = plain;
-            if (entry.State == EntityState.Detached) continue;
+            if (entry.State == EntityState.Detached) { entry.Entity.Data = plain; continue; }
             var property = entry.Property(e => e.Data);
+            property.CurrentValue = plain;
+            if (!saved) continue;
             property.OriginalValue = plain;
             if (entry.State != EntityState.Added) property.IsModified = false;
         }

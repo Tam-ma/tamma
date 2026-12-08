@@ -162,7 +162,7 @@ public class CryptoShreddingTests
         var afterUser = await AuditRecordSealer.UnsealAsync(null, null, null, stored, Keys);
         afterUser.ActorEmail.Should().BeNull();
         afterUser.IpAddress.Should().BeNull();
-        afterUser.PayloadJson.Should().Contain("acme/app", "the tenant's payload is not the person's data");
+        afterUser.PayloadJson.Should().Be(DomainEventCipherInterceptor.ErasedData, "the payload is sealed under the actor's key too");
 
         await Keys.DestroyAsync(DataKeyScope.Tenant(tenantId));
         (await AuditRecordSealer.UnsealAsync(null, null, null, stored, Keys)).PayloadJson
@@ -178,13 +178,72 @@ public class CryptoShreddingTests
         {
             ActionCode = "USER.ERASED.SUCCESS", Category = "account", Severity = "info",
             ActorUserId = actorId, ActorEmailSnapshot = "gone@example.com", IpAddress = "198.51.100.1",
-            PayloadJson = "{}",
+            PayloadJson = """{"data":{"email":"gone@example.com","reason":"self_service"}}""",
         };
 
         await AuditRecordSealer.SealAsync(record, Keys);
 
         record.ActorEmailSnapshot.Should().BeNull();
         record.PayloadJson.Should().NotContain("gone@example.com").And.NotContain("198.51.100.1");
+        var open = await AuditRecordSealer.UnsealAsync(null, null, null, record.PayloadJson, Keys);
+        open.PayloadJson.Should().Contain("self_service", "the rest of the payload stays readable")
+            .And.NotContain("gone@example.com");
+    }
+
+    [Test]
+    public async Task AuditSeal_WithoutActor_KeepsPayloadUnderTheTenantKey()
+    {
+        var tenantId = Guid.NewGuid();
+        var record = new AuditRecord
+        {
+            ActionCode = "TENANT.SETTINGS.UPDATED", Category = "tenant", Severity = "info",
+            TenantId = tenantId, PayloadJson = """{"data":{"plan":"pro"}}""",
+        };
+
+        await AuditRecordSealer.SealAsync(record, Keys);
+
+        record.PayloadJson.Should().NotContain("pro");
+        (await AuditRecordSealer.UnsealAsync(null, null, null, record.PayloadJson, Keys)).PayloadJson
+            .Should().Be("""{"data":{"plan":"pro"}}""");
+    }
+
+    [Test]
+    public async Task ErasedTenant_TagsOnlyUpdate_StillSaves()
+    {
+        var tenantId = await NewProvisionedTenantAsync();
+        var evt = new DomainEvent
+        {
+            Id = Guid.NewGuid(), Type = "X.Y.SUCCESS", TenantId = tenantId,
+            Tags = """{"userId":"u1","email":"a@b.c"}""", Data = """{"a":1}""", Metadata = "{}",
+        };
+        await using (var tdb = await TenantDbs.CreateAsync(tenantId))
+        {
+            tdb.DomainEvents.Add(evt);
+            await tdb.SaveChangesAsync();
+        }
+        await Keys.DestroyAsync(DataKeyScope.Tenant(tenantId));
+
+        await using (var tdb = await TenantDbs.CreateAsync(tenantId))
+        {
+            var e = await tdb.DomainEvents.SingleAsync(x => x.Id == evt.Id);
+            e.Tags = """{"userId":"u1"}""";
+            await tdb.SaveChangesAsync();
+        }
+        await using (var tdb = await TenantDbs.CreateAsync(tenantId))
+        {
+            var e = await tdb.DomainEvents.AsNoTracking().SingleAsync(x => x.Id == evt.Id);
+            e.Tags.Should().NotContain("a@b.c");
+            e.Data.Should().Be(DomainEventCipherInterceptor.ErasedData);
+        }
+    }
+
+    [Test]
+    public void Unwrap_OnlyAcceptsTheExactEnvelopeShape()
+    {
+        var env = FieldCipher.Encrypt("{}", RandomNumberGenerator.GetBytes(32), DataKeyScope.Tenant(Guid.NewGuid()));
+        DomainEventCipherInterceptor.TryUnwrap(DomainEventCipherInterceptor.Wrap(env), out _).Should().BeTrue();
+        DomainEventCipherInterceptor.TryUnwrap($$"""{"tde1":"{{env}}","other":1}""", out _)
+            .Should().BeFalse("user data that happens to have a tde1 field is not an envelope");
     }
 
     [Test]

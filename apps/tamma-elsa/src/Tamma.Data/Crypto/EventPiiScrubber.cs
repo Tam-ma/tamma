@@ -1,6 +1,6 @@
 using System.Text.Json.Nodes;
 
-namespace Tamma.Api.Services.Accounts;
+namespace Tamma.Data.Crypto;
 
 /// <summary>
 /// Removes personal fields (email, IP, user agent, name) from an event's

@@ -227,11 +227,10 @@ builder.Services.AddSingleton<
 // primary KEK. TenantDbContextFactory picks the ring up and encrypts domain_events."Data";
 // the audit projector seals audit PII with it. Destroying a key erases that data, backups
 // included. See Tamma.Data.Crypto.
+// Without a primary KEK (local dev) there is no ring and data is stored plain; production
+// requires the KEK at startup.
 builder.Services.TryAddSingleton(TimeProvider.System);
-builder.Services.AddSingleton<Tamma.Data.Crypto.IDataKeyWrapper>(sp =>
-    Tamma.Api.Services.Secrets.DataKeyWrapping.FromKekProvider(
-        sp.GetRequiredService<Tamma.Api.Services.Secrets.KekProvider>()));
-builder.Services.AddSingleton<Tamma.Data.Crypto.IDataKeyRing, Tamma.Data.Crypto.DataKeyRing>();
+Tamma.Api.Services.Secrets.DataKeyWrapping.AddDataKeyRing(builder.Services);
 
 builder.Services.AddTammaData(connectionString, appConnectionString, controlPlaneConnectionString);
 

@@ -4,6 +4,7 @@ using Microsoft.Extensions.Logging;
 using Tamma.Api.Auth;
 using Tamma.Api.Services.TenantStatus;
 using Tamma.Data;
+using Tamma.Data.Crypto;
 using Tamma.Data.Abstractions;
 using Tamma.Data.Entities;
 using Tamma.Data.Repositories;
@@ -243,6 +244,8 @@ public sealed class AccountErasureService(
         {
             await using var tdb = await tenantDbs.CreateAsync(tenantId, ct);
             var id = userId.ToString("D");
+            // The address as it appears inside JSON (e.g. a '+' or quote escaped).
+            var escapedEmail = JsonSerializer.Serialize(oldEmail)[1..^1];
             // Data is encrypted per tenant (crypto-shredding), so events that name the user
             // only in Data are found by paging through the tenant's events and matching the
             // decrypted text.
@@ -258,7 +261,8 @@ public sealed class AccountErasureService(
                 foreach (var e in page)
                 {
                     var named = e.Tags.Contains(id, StringComparison.OrdinalIgnoreCase)
-                        || e.Data.Contains(oldEmail, StringComparison.OrdinalIgnoreCase);
+                        || e.Data.Contains(oldEmail, StringComparison.OrdinalIgnoreCase)
+                        || e.Data.Contains(escapedEmail, StringComparison.OrdinalIgnoreCase);
                     if (!named) continue;
                     if (EventPiiScrubber.Scrub(e.Tags) is { } t) e.Tags = t;
                     if (EventPiiScrubber.Scrub(e.Data) is { } d) e.Data = d;
