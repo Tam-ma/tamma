@@ -7,7 +7,7 @@ namespace Tamma.Core.Documents.Channels;
 /// Story 39-18 (AC1, Design Decision D3) — the CLOSED, drift-tested channel
 /// message set carried over the two SignalR channels. Serialized polymorphically
 /// with a <c>kind</c> discriminator through <see cref="DocumentJson.Options"/>; the
-/// derived set is closed and count-pinned (exactly 9 kinds) by
+/// derived set is closed and count-pinned (exactly 10 kinds) by
 /// <c>ChannelMessageContractTests</c>. Every wire property carries an explicit
 /// <c>[JsonPropertyName]</c> (39-2's D8 discipline).
 ///
@@ -29,6 +29,7 @@ namespace Tamma.Core.Documents.Channels;
 [JsonDerivedType(typeof(GuidanceReply), "guidance-reply")]
 [JsonDerivedType(typeof(AgentConversationMessage), "agent-conversation")]
 [JsonDerivedType(typeof(AgentQuestionAsked), "agent-question")]
+[JsonDerivedType(typeof(ProviderProblem), "provider-problem")]
 public abstract record ChannelMessage;
 
 /// <summary>
@@ -128,6 +129,37 @@ public sealed record AgentQuestionAsked(
     [property: JsonPropertyName("question")] string Question) : ChannelMessage;
 
 /// <summary>
+/// A provider problem or its end, for the tenant's Orchestrator to tell people in the main chat
+/// (port of tamma-desktop #630). The API sends it when a provider runs out of usage, has its key
+/// refused, or stops responding (its breaker opens), and when it works again. The Orchestrator
+/// says what it does about it; nothing here changes which provider runs.
+/// <see cref="Problem"/> is one of <see cref="ProviderProblems"/>; <see cref="Fallback"/> is the
+/// provider the work moves to, or null when none is ready; <see cref="Until"/> is when the
+/// provider is expected back, when known.
+/// </summary>
+public sealed record ProviderProblem(
+    [property: JsonPropertyName("provider")] string Provider,
+    [property: JsonPropertyName("problem")] string Problem,
+    [property: JsonPropertyName("fallback")] string? Fallback,
+    [property: JsonPropertyName("until")] DateTimeOffset? Until) : ChannelMessage;
+
+/// <summary>The closed <see cref="ProviderProblem.Problem"/> vocabulary.</summary>
+public static class ProviderProblems
+{
+    /// <summary>The provider's credits, plan or usage window is used up.</summary>
+    public const string OutOfUsage = "out_of_usage";
+    /// <summary>The provider refused the tenant's key (HTTP 401/403, or no usable key).</summary>
+    public const string NeedsKey = "needs_key";
+    /// <summary>The provider failed often enough that its breaker opened.</summary>
+    public const string NotResponding = "not_responding";
+    /// <summary>The provider worked again after a reported problem.</summary>
+    public const string Back = "back";
+
+    public static bool IsKnown(string? problem) =>
+        problem is OutOfUsage or NeedsKey or NotResponding or Back;
+}
+
+/// <summary>
 /// The transport envelope. <see cref="MessageId"/> is a UUID v7 (time-ordered
 /// replay without a sequence column); <see cref="Message"/> is the polymorphic
 /// payload; <see cref="RecipientUserId"/> is <c>null</c> for the tenant's
@@ -158,6 +190,7 @@ public static class ChannelMessageKinds
     public const string GuidanceReply = "guidance-reply";
     public const string AgentConversation = "agent-conversation";
     public const string AgentQuestion = "agent-question";
+    public const string ProviderProblem = "provider-problem";
 
     /// <summary>The discriminator <c>kind</c> for a concrete <see cref="ChannelMessage"/>.</summary>
     public static string KindOf(ChannelMessage message) => message switch
@@ -171,6 +204,7 @@ public static class ChannelMessageKinds
         Channels.GuidanceReply => GuidanceReply,
         Channels.AgentConversationMessage => AgentConversation,
         Channels.AgentQuestionAsked => AgentQuestion,
+        Channels.ProviderProblem => ProviderProblem,
         _ => throw new ArgumentOutOfRangeException(nameof(message), message.GetType().Name, "Unknown channel message kind."),
     };
 
@@ -188,6 +222,7 @@ public static class ChannelMessageKinds
         GuidanceQuery => ChannelAudience.Orchestrator,
         GuidanceReply => ChannelAudience.Orchestrator,
         AgentQuestion => ChannelAudience.Orchestrator,
+        ProviderProblem => ChannelAudience.Orchestrator,
         TaskAssigned => ChannelAudience.User,
         // agent-conversation is NOT a direct-enqueue kind (D8).
         _ => null,

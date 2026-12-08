@@ -189,6 +189,32 @@ public class ProviderHealthEndpointsIntegrationTests
         state.RootElement.GetProperty("failureCount").GetInt32().Should().Be(0);
     }
 
+    // ── tamma-desktop #630: the provider-health list carries each open problem ─
+
+    [Test]
+    public async Task AQuotaFailure_ShowsInTheList_AndASuccessClearsIt()
+    {
+        var resp = await _client.PostAsJsonAsync("/api/providers/health/providers/anthropic/failure",
+            new { error = "QUOTA_EXHAUSTED: credits used up", failureCode = "quota", httpStatus = 402, fallback = "openai" });
+        resp.StatusCode.Should().Be(HttpStatusCode.OK);
+
+        var problem = (await ListAsync())["anthropic"].GetProperty("problem");
+        problem.GetProperty("kind").GetString().Should().Be("out_of_usage");
+        problem.GetProperty("fallback").GetString().Should().Be("openai");
+
+        (await _client.PostAsync("/api/providers/health/providers/anthropic/success", content: null))
+            .StatusCode.Should().Be(HttpStatusCode.OK);
+        (await ListAsync())["anthropic"].GetProperty("problem").ValueKind.Should().Be(JsonValueKind.Null);
+    }
+
+    private async Task<Dictionary<string, JsonElement>> ListAsync()
+    {
+        var resp = await _client.GetAsync("/api/providers/health/providers");
+        resp.EnsureSuccessStatusCode();
+        var body = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
+        return body.RootElement.EnumerateArray().ToDictionary(e => e.GetProperty("providerKey").GetString()!, e => e.Clone());
+    }
+
     [Test]
     public async Task GetProviderHealth_UnknownKey_ReturnsHealthyTwoHundred()
     {

@@ -3445,10 +3445,12 @@ var providers = app.MapGroup("/api/providers")
 providers.MapGet("/health", ProviderEndpoints.GetHealthSummary);
 providers.MapGet("/health/providers", ProviderEndpoints.ListProviderHealth);
 providers.MapGet("/health/providers/{key}", ProviderEndpoints.GetProviderHealth);
+// The engine reports every provider call here (tamma-desktop #630 port), so these ride the
+// high-volume ProviderIngest limiter, not ConfigWrite.
 providers.MapPost("/health/providers/{key}/failure", ProviderEndpoints.RecordFailure)
-    .RequireAuthorization("SettingsManage").RequireRateLimiting("ConfigWrite");
+    .RequireAuthorization("SettingsManage").RequireRateLimiting("ProviderIngest");
 providers.MapPost("/health/providers/{key}/success", ProviderEndpoints.RecordSuccess)
-    .RequireAuthorization("SettingsManage").RequireRateLimiting("ConfigWrite");
+    .RequireAuthorization("SettingsManage").RequireRateLimiting("ProviderIngest");
 providers.MapPost("/health/providers/{key}/reset", ProviderEndpoints.ResetProvider)
     .RequireAuthorization("SettingsManage").RequireRateLimiting("ConfigWrite");
 providers.MapPost("/chain/resolve", ProviderEndpoints.ResolveChain);

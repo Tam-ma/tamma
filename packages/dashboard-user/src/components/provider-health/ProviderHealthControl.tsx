@@ -1,0 +1,157 @@
+/**
+ * One provider-health control in the top bar (port of tamma-desktop #630).
+ * A green check (no number) when every provider can take work; otherwise a
+ * warning with the number that can't. Clicking it opens a list of every
+ * provider with its own icon and colour, and a link to the model settings.
+ * Provider problems themselves are told by the Orchestrator in the chat; this
+ * control never shows a banner.
+ *
+ * Hidden when the list can't be read (for example a member without
+ * settings:view).
+ */
+
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
+import {
+  fetchProviderHealth,
+  isIssue,
+  providerStatus,
+  type ProviderHealthRow,
+  type ProviderStatus,
+} from '../../api/providerHealth';
+
+import type { JSX } from 'react';
+
+export const PROVIDER_HEALTH_POLL_MS = 60_000;
+
+const LOOK: Record<ProviderStatus, { icon: string; colour: string; label: string }> = {
+  out_of_usage: { icon: '◷', colour: 'text-red-600', label: 'Out of usage' },
+  needs_key: { icon: '⚿', colour: 'text-amber-600', label: 'Key refused' },
+  not_responding: { icon: '⚡', colour: 'text-blue-600', label: 'Not responding' },
+  recovering: { icon: '↻', colour: 'text-amber-600', label: 'Trying again' },
+  ready: { icon: '✓', colour: 'text-green-600', label: 'Ready' },
+};
+
+function when(iso: string | null | undefined): string | null {
+  if (!iso) return null;
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return null;
+  return d.toLocaleString(undefined, { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+}
+
+function detail(row: ProviderHealthRow, status: ProviderStatus): string {
+  const until = when(row.problem?.until ?? (status === 'not_responding' ? row.circuitOpenUntil : null));
+  const parts = [LOOK[status].label + (until ? ` until ${until}` : '')];
+  if (row.problem?.fallback) parts.push(`work moved to ${row.problem.fallback}`);
+  return parts.join('; ');
+}
+
+export function ProviderHealthControl(): JSX.Element | null {
+  const [rows, setRows] = useState<ProviderHealthRow[] | null>(null);
+  const [open, setOpen] = useState(false);
+  const button = useRef<HTMLButtonElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    let alive = true;
+    const load = async (): Promise<void> => {
+      try {
+        const next = await fetchProviderHealth();
+        if (alive) setRows(Array.isArray(next) ? next : []);
+      } catch {
+        if (alive) setRows(null);
+      }
+    };
+    void load();
+    const timer = setInterval(() => void load(), PROVIDER_HEALTH_POLL_MS);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  }, []);
+
+  const close = useCallback(() => {
+    setOpen(false);
+    button.current?.focus();
+  }, []);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') close();
+    };
+    const onClick = (e: MouseEvent): void => {
+      const t = e.target as Node;
+      if (!panel.current?.contains(t) && !button.current?.contains(t)) close();
+    };
+    document.addEventListener('keydown', onKey);
+    document.addEventListener('mousedown', onClick);
+    return () => {
+      document.removeEventListener('keydown', onKey);
+      document.removeEventListener('mousedown', onClick);
+    };
+  }, [open, close]);
+
+  if (rows === null) return null;
+
+  const listed = rows
+    .map((row) => ({ row, status: providerStatus(row) }))
+    .sort((a, b) => a.row.providerKey.localeCompare(b.row.providerKey));
+  const issues = listed.filter((x) => isIssue(x.status)).length;
+  const summary =
+    issues === 0
+      ? 'Every provider can take work'
+      : `${issues} provider${issues === 1 ? '' : 's'} can't take work`;
+
+  return (
+    <div className="relative mr-4">
+      <button
+        ref={button}
+        type="button"
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        aria-label={`Provider health: ${summary}`}
+        title={summary}
+        onClick={() => setOpen((v) => !v)}
+        className={`flex items-center gap-1 px-2 py-1 rounded hover:bg-gray-100 ${
+          issues === 0 ? 'text-green-600' : 'text-amber-600'
+        }`}
+      >
+        <span aria-hidden="true">{issues === 0 ? '✓' : '⚠'}</span>
+        {issues > 0 && <span data-testid="provider-health-count">{issues}</span>}
+      </button>
+      {open && (
+        <div
+          ref={panel}
+          role="dialog"
+          aria-label="Provider health"
+          className="absolute right-0 mt-1 w-80 max-w-[calc(100vw-2rem)] bg-white border border-gray-200 rounded shadow-lg z-20 p-3 text-sm"
+        >
+          <div className="font-medium text-gray-900 mb-2">{summary}</div>
+          {listed.length === 0 ? (
+            <p className="text-gray-600">No provider has run yet.</p>
+          ) : (
+            <ul className="flex flex-col gap-1.5">
+              {listed.map(({ row, status }) => (
+                <li key={row.providerKey} className="flex items-start gap-2">
+                  <span aria-hidden="true" className={`w-4 text-center ${LOOK[status].colour}`}>
+                    {LOOK[status].icon}
+                  </span>
+                  <span className="flex-1 min-w-0">
+                    <span className="font-medium text-gray-900 break-all">{row.providerKey}</span>
+                    <span className="block text-gray-600">{detail(row, status)}</span>
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+          <div className="mt-3 pt-2 border-t border-gray-200">
+            <Link to="/settings/models" className="text-blue-700 hover:underline" onClick={() => setOpen(false)}>
+              Provider settings
+            </Link>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

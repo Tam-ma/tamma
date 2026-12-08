@@ -49,11 +49,25 @@ public static class ProviderEndpoints
 
     public static async Task<IResult> ListProviderHealth(
         [FromServices] ICircuitBreakerService breaker,
-        [FromServices] ITenantContext tc)
+        [FromServices] ITenantContext tc,
+        [FromServices] ProviderProblemReporter? problems = null)
     {
         var all = await breaker.ListAsync(tc.TenantId);
-        return Results.Ok(all.Select(s => new
+        // Port of tamma-desktop #630: each provider's open problem (out of usage, needs its
+        // key, not responding) for the dashboard's provider-health list; null when none.
+        IReadOnlyDictionary<string, ProviderProblemReporter.OpenProblem> open =
+            problems is not null && tc.TenantId is { } tenantId
+                ? await problems.OpenProblemsAsync(tenantId)
+                : new Dictionary<string, ProviderProblemReporter.OpenProblem>();
+        var keys = all.Select(s => s.ProviderKey).ToHashSet(StringComparer.Ordinal);
+        var rows = all.ToList();
+        foreach (var p in open.Values.Where(p => !keys.Contains(p.Provider)))
+            rows.Add(new CircuitBreakerStatus(p.Provider, CircuitBreakerState.Closed, 0, null, null, null, false));
+        return Results.Ok(rows.Select(s => new
         {
+            problem = open.TryGetValue(s.ProviderKey, out var p)
+                ? new { kind = p.Problem, fallback = p.Fallback, until = p.Until, since = p.Since }
+                : null,
             providerKey = s.ProviderKey,
             state = s.State.ToString(),
             status = MapLegacyStatus(s.State),
@@ -128,13 +142,32 @@ public static class ProviderEndpoints
         return true;
     }
 
+    /// <summary>
+    /// What the engine says about a failed call (all optional). <c>fallback</c> is the provider
+    /// the work moves to next, or absent when none is left (tamma-desktop #630).
+    /// </summary>
+    public sealed record ProviderFailureBody(
+        [property: System.Text.Json.Serialization.JsonPropertyName("error")] string? Error,
+        [property: System.Text.Json.Serialization.JsonPropertyName("failureCode")] string? FailureCode,
+        [property: System.Text.Json.Serialization.JsonPropertyName("httpStatus")] int? HttpStatus,
+        [property: System.Text.Json.Serialization.JsonPropertyName("fallback")] string? Fallback);
+
     public static async Task<IResult> RecordFailure(
         string key,
+        [FromBody] ProviderFailureBody? body,
         [FromServices] ICircuitBreakerService breaker,
-        [FromServices] ITenantContext tc)
+        [FromServices] ITenantContext tc,
+        [FromServices] ProviderProblemReporter? problems = null)
     {
         if (!IsValidProviderKey(key, out var err)) return Results.BadRequest(new { error = err });
         var s = await breaker.RecordFailureAsync(key, tc.TenantId);
+        // Port of tamma-desktop #630: a problem is told by the Orchestrator in the chat.
+        if (problems is not null && tc.TenantId is { } tenantId)
+        {
+            var fallback = body?.Fallback is { } f && IsValidProviderKey(f, out _) ? f : null;
+            await problems.ReportFailureAsync(tenantId, key,
+                new ProviderFailureReport(body?.FailureCode, body?.HttpStatus, body?.Error, fallback), s);
+        }
         return Results.Ok(new
         {
             message = "Failure recorded",
@@ -147,10 +180,13 @@ public static class ProviderEndpoints
     public static async Task<IResult> RecordSuccess(
         string key,
         [FromServices] ICircuitBreakerService breaker,
-        [FromServices] ITenantContext tc)
+        [FromServices] ITenantContext tc,
+        [FromServices] ProviderProblemReporter? problems = null)
     {
         if (!IsValidProviderKey(key, out var err)) return Results.BadRequest(new { error = err });
         var s = await breaker.RecordSuccessAsync(key, tc.TenantId);
+        if (problems is not null && tc.TenantId is { } tenantId)
+            await problems.ReportSuccessAsync(tenantId, key, s.FailedSinceSuccess);
         return Results.Ok(new
         {
             message = "Success recorded",
