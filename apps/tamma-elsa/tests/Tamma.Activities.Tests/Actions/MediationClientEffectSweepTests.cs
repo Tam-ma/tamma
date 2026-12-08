@@ -392,6 +392,8 @@ public class MediationClientEffectSweepTests
                 "POST /api/v1/orgs/{tenantId:guid}/billing/subscription/seats — Update the subscription seat count for the member tenant."),
             [ExternalEffect.GovernanceApprovalMemoryRemove] = new(SiteKind.RouteOnly, null,
                 "DELETE /api/actions/approval-memory/{id:guid} — stop a remembered tool-approval answer from answering."),
+            [ExternalEffect.OnboardingInstallationSettingsSet] = new(SiteKind.RouteOnly, null,
+                "PUT /api/v1/onboarding/installations/{installationId:long}/settings — set a GitHub App installation's default branch, auto-run and trigger labels."),
             [ExternalEffect.WorkflowTenantStart] = new(SiteKind.RouteOnly, null,
                 "POST /api/workflows/definitions/{definitionId}/start — Start an allowlisted workflow for the caller's tenant."),
 

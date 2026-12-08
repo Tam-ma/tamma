@@ -52,7 +52,8 @@ public class SelectWorkItemActivityTests
         string? Priority,
         string? WorkItemKey,
         string? WorkItemSource,
-        List<TammaEvent> Events);
+        List<TammaEvent> Events,
+        string? SettingsBaseBranch = null);
 
     private static async Task<ProbeResult> RunProbeAsync(
         HttpMessageHandler handler,
@@ -85,7 +86,8 @@ public class SelectWorkItemActivityTests
             Priority: outMap.TryGetValue("priority", out var p) ? p as string : null,
             WorkItemKey: outMap.TryGetValue("workItemKey", out var k) ? k as string : null,
             WorkItemSource: outMap.TryGetValue("workItemSource", out var s) ? s as string : null,
-            Events: capturedEvents);
+            Events: capturedEvents,
+            SettingsBaseBranch: outMap.TryGetValue("settingsBaseBranch", out var b) ? b as string : null);
     }
 
     private sealed class SelectProbeWorkflow(string repo, List<TammaEvent> capturedEvents) : WorkflowBase
@@ -98,6 +100,7 @@ public class SelectWorkItemActivityTests
             var keyVar = builder.WithVariable<string?>("WorkItemKey", null);
             var srcVar = builder.WithVariable<string?>("WorkItemSource", null);
             var outcomeVar = builder.WithVariable<string>("Outcome", "");
+            var branchVar = builder.WithVariable<string?>("SettingsBaseBranch", null);
 
             var select = new SelectWorkItemActivity
             {
@@ -108,6 +111,7 @@ public class SelectWorkItemActivityTests
                 Priority = new Output<string>(prioVar),
                 WorkItemKey = new Output<string?>(keyVar),
                 WorkItemSource = new Output<string?>(srcVar),
+                SettingsBaseBranch = new Output<string?>(branchVar),
             };
 
             IActivity MarkOutcome(string id, string label) => new CaptureOutcomeActivity(outcomeVar, label, capturedEvents)
@@ -130,6 +134,7 @@ public class SelectWorkItemActivityTests
                     new SetOutput { Id = "OutPrio", OutputName = new("priority"), OutputValue = new(ctx => (object)prioVar.Get(ctx)) },
                     new SetOutput { Id = "OutKey", OutputName = new("workItemKey"), OutputValue = new(ctx => (object?)keyVar.Get(ctx)) },
                     new SetOutput { Id = "OutSource", OutputName = new("workItemSource"), OutputValue = new(ctx => (object?)srcVar.Get(ctx)) },
+                    new SetOutput { Id = "OutBranch", OutputName = new("settingsBaseBranch"), OutputValue = new(ctx => (object?)branchVar.Get(ctx)) },
                 }
             };
 
@@ -312,6 +317,103 @@ public class SelectWorkItemActivityTests
             "blocked (#10) and human-assigned (#11) are excluded; #13 ties #12 on high priority and wins by older CreatedAt");
         probe.Priority.Should().Be("high");
         probe.WorkItemKey.Should().Be("Tam-ma/tamma#13");
+    }
+
+    // ── Story 18-4 AC5: installation settings ──
+
+    private const string OneIssue = """
+        { "issues": [ { "number": 7, "title": "Labelled", "labels": [{ "name": "go" }], "createdAt": "2026-07-01T00:00:00Z" } ], "total": 1 }
+        """;
+
+    private static StubHttpMessageHandler SettingsHandler(string settingsJson, List<string> requested) =>
+        new(req =>
+        {
+            requested.Add(req.RequestUri!.PathAndQuery);
+            if (req.RequestUri.AbsolutePath == "/api/engine/installation-settings")
+                return JsonResponse(settingsJson);
+            if (req.RequestUri.Query.Contains("labels="))
+                return JsonResponse(OneIssue);
+            return JsonResponse("""{ "issues": [], "total": 0 }""");
+        });
+
+    [Test]
+    public async Task AutoRun_off_selects_nothing_and_reads_no_issues()
+    {
+        var requested = new List<string>();
+        var probe = await RunProbeAsync(SettingsHandler("""{ "autoRun": false }""", requested));
+
+        probe.Outcome.Should().Be("NothingFound");
+        requested.Should().OnlyContain(u => u.StartsWith("/api/engine/installation-settings"));
+        var completed = probe.Events.Single(e => e.EventType == "ADL.WORKITEM.SELECT.COMPLETED");
+        completed.Data["autoRun"].Should().Be(false);
+    }
+
+    [Test]
+    public async Task Trigger_labels_replace_the_loop_labels_and_default_branch_is_output()
+    {
+        var requested = new List<string>();
+        var probe = await RunProbeAsync(SettingsHandler(
+            """{ "autoRun": true, "triggerLabels": ["go"], "defaultBranch": "develop" }""", requested));
+
+        probe.Outcome.Should().Be("Selected");
+        probe.IssueNumber.Should().Be(7);
+        probe.SettingsBaseBranch.Should().Be("develop");
+        requested.Should().Contain(u => u.Contains("labels=go"));
+        requested.Should().NotContain(u => u.Contains("tamma%3Aauto") || u.Contains("tamma:auto"));
+    }
+
+    [Test]
+    public async Task Any_one_trigger_label_marks_an_issue()
+    {
+        // The platform's labels filter is an AND; each label is read on its own and merged.
+        var requested = new List<string>();
+        var handler = new StubHttpMessageHandler(req =>
+        {
+            requested.Add(req.RequestUri!.PathAndQuery);
+            if (req.RequestUri.AbsolutePath == "/api/engine/installation-settings")
+                return JsonResponse("""{ "triggerLabels": ["a", "b"] }""");
+            if (req.RequestUri.Query.Contains("labels=b"))
+                return JsonResponse("""
+                    { "issues": [ { "number": 9, "title": "Only b", "labels": [{ "name": "b" }], "createdAt": "2026-07-01T00:00:00Z" } ], "total": 1 }
+                    """);
+            return JsonResponse("""{ "issues": [], "total": 0 }""");
+        });
+
+        var probe = await RunProbeAsync(handler);
+
+        probe.Outcome.Should().Be("Selected");
+        probe.IssueNumber.Should().Be(9);
+        requested.Should().Contain(u => u.EndsWith("labels=a")).And.Contain(u => u.EndsWith("labels=b"));
+    }
+
+    [Test]
+    public async Task Default_settings_keep_the_loop_labels()
+    {
+        var requested = new List<string>();
+        var probe = await RunProbeAsync(SettingsHandler("""{ "autoRun": true, "triggerLabels": [] }""", requested));
+
+        probe.SettingsBaseBranch.Should().BeNull();
+        requested.Should().Contain(u => u.Contains("labels=tamma"));
+    }
+
+    [Test]
+    public async Task Settings_read_failure_fails_closed()
+    {
+        var requested = new List<string>();
+        var handler = new StubHttpMessageHandler(req =>
+        {
+            requested.Add(req.RequestUri!.PathAndQuery);
+            return req.RequestUri.AbsolutePath == "/api/engine/installation-settings"
+                ? JsonResponse("""{ "error": "boom" }""", HttpStatusCode.InternalServerError)
+                : JsonResponse(OneIssue);
+        });
+
+        var probe = await RunProbeAsync(handler);
+
+        probe.Outcome.Should().Be("NothingFound");
+        requested.Should().ContainSingle();
+        probe.Events.Should().ContainSingle(e => e.EventType == "ADL.WORKITEM.SELECT.FAILED")
+            .Which.Error.Should().Contain("settings");
     }
 
     internal static HttpResponseMessage JsonResponse(string json, HttpStatusCode status = HttpStatusCode.OK) =>

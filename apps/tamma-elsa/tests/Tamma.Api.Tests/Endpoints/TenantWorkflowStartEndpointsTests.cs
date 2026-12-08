@@ -9,6 +9,8 @@ using Tamma.Api.Endpoints;
 using Tamma.Api.Services;
 using Tamma.Api.Services.Access;
 using Tamma.Data;
+using Tamma.Data.Entities;
+using Tamma.Data.Repositories;
 
 namespace Tamma.Api.Tests.Endpoints;
 
@@ -28,6 +30,7 @@ public class TenantWorkflowStartEndpointsTests
 
     private Mock<IElsaWorkflowService> _elsa = null!;
     private Mock<IWorkflowInitiationAuthorizer> _authorizer = null!;
+    private Mock<IInstallationRepository> _installations = null!;
     private Dictionary<string, object>? _startedInput;
     private string? _startedDefinition;
 
@@ -40,6 +43,10 @@ public class TenantWorkflowStartEndpointsTests
         _elsa.Setup(e => e.StartWorkflowAsync(It.IsAny<string>(), It.IsAny<Dictionary<string, object>>()))
             .Callback<string, Dictionary<string, object>>((d, i) => { _startedDefinition = d; _startedInput = i; })
             .ReturnsAsync("instance-1");
+
+        _installations = new Mock<IInstallationRepository>();
+        _installations.Setup(r => r.GetByRepoFullNameAsync(It.IsAny<string>()))
+            .ReturnsAsync((GitHubInstallation?)null);
 
         _authorizer = new Mock<IWorkflowInitiationAuthorizer>(MockBehavior.Strict);
         _authorizer.Setup(a => a.AuthorizeAsync(
@@ -68,7 +75,7 @@ public class TenantWorkflowStartEndpointsTests
     private Task<IResult> Start(string definitionId, TenantWorkflowStartRequest? body, Guid? tenant = null, ClaimsPrincipal? user = null) =>
         TenantWorkflowStartEndpoints.Start(
             definitionId, body, Tenant(tenant ?? CallerTenant), user ?? User(CallerUser),
-            _authorizer.Object, _elsa.Object, CancellationToken.None);
+            _authorizer.Object, _elsa.Object, _installations.Object, CancellationToken.None);
 
     private void ElsaNeverCalled() =>
         _elsa.Verify(e => e.StartWorkflowAsync(It.IsAny<string>(), It.IsAny<Dictionary<string, object>>()), Times.Never);
@@ -193,7 +200,7 @@ public class TenantWorkflowStartEndpointsTests
     {
         var result = await TenantWorkflowStartEndpoints.Start(
             "issue-triage", Body(new { repository = AllowedRepo }), Tenant(null), User(CallerUser),
-            _authorizer.Object, _elsa.Object, CancellationToken.None);
+            _authorizer.Object, _elsa.Object, _installations.Object, CancellationToken.None);
 
         StatusOf(result).Should().Be(StatusCodes.Status403Forbidden);
         ElsaNeverCalled();
@@ -215,5 +222,68 @@ public class TenantWorkflowStartEndpointsTests
         {
             "create-tenant", "delete-tenant", "clean-up-failed-tenant", "rotate-secret", "hourly-analytics-rollup",
         });
+    }
+
+    // ── Story 18-4 AC5: the installation's default branch ──
+
+    private void InstallationFor(Guid tenant, string settingsJson) =>
+        _installations.Setup(r => r.GetByRepoFullNameAsync(AllowedRepo))
+            .ReturnsAsync(new GitHubInstallation
+            {
+                InstallationId = 7, AccountLogin = "acme", AccountType = "Organization",
+                TenantId = tenant, Settings = settingsJson,
+            });
+
+    [Test]
+    public async Task SingleIssueCycle_WithoutBaseBranch_UsesInstallationDefaultBranch()
+    {
+        InstallationFor(CallerTenant, """{"defaultBranch":"develop"}""");
+
+        var result = await Start("single-issue-cycle", Body(new { repository = AllowedRepo, issueNumber = 5 }));
+
+        StatusOf(result).Should().Be(StatusCodes.Status202Accepted);
+        _startedInput!["baseBranch"].Should().Be("develop");
+    }
+
+    [Test]
+    public async Task SingleIssueCycle_GivenBaseBranch_KeepsIt()
+    {
+        InstallationFor(CallerTenant, """{"defaultBranch":"develop"}""");
+
+        await Start("single-issue-cycle", Body(new { repository = AllowedRepo, baseBranch = "release" }));
+
+        ((JsonElement)_startedInput!["baseBranch"]).GetString().Should().Be("release");
+    }
+
+    [Test]
+    public async Task SingleIssueCycle_NullOrBlankBaseBranch_UsesInstallationDefaultBranch()
+    {
+        InstallationFor(CallerTenant, """{"defaultBranch":"develop"}""");
+
+        await Start("single-issue-cycle", Body(new { repository = AllowedRepo, baseBranch = (string?)null }));
+        _startedInput!["baseBranch"].Should().Be("develop");
+
+        await Start("single-issue-cycle", Body(new { repository = AllowedRepo, baseBranch = "  " }));
+        _startedInput!["baseBranch"].Should().Be("develop");
+    }
+
+    [Test]
+    public async Task SingleIssueCycle_InstallationOfAnotherTenant_IsIgnored()
+    {
+        InstallationFor(OtherTenant, """{"defaultBranch":"develop"}""");
+
+        await Start("single-issue-cycle", Body(new { repository = AllowedRepo }));
+
+        _startedInput!.Should().NotContainKey("baseBranch");
+    }
+
+    [Test]
+    public async Task SingleIssueCycle_NoDefaultBranchSet_PassesNone()
+    {
+        InstallationFor(CallerTenant, "{}");
+
+        await Start("single-issue-cycle", Body(new { repository = AllowedRepo }));
+
+        _startedInput!.Should().NotContainKey("baseBranch");
     }
 }

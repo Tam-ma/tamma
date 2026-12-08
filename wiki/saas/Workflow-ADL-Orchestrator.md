@@ -21,7 +21,14 @@ Platform intake uses the active tenant for tracker reads. A split child is eligi
 ## Steps
 
 1. **Load Config** (line 79, `InitAdlConfigActivity`). Resolves repository, issue labels, bot assignee, base branch, cooldown, max issues per run, emergency stop, spend cap and tenant from the inputs and `configJson`.
-2. **Select Work Item** (line 105). Looks in order at platform issues labelled `tamma-auto`, then `ready` items in opted-in Tamma tracker projects, then untriaged issues (`apps/tamma-elsa/src/Tamma.Activities/ADL/SelectWorkItemActivity.cs:17`).
+2. **Select Work Item** (line 107). First reads the repository's GitHub App installation settings (`GET /api/engine/installation-settings?repo=`) on every run, so a change applies on the next pass:
+   - **Auto-run off** → selects nothing (`NothingFound`; `ADL.WORKITEM.SELECT.COMPLETED` carries `autoRun: false`). Only runs a person starts happen.
+   - **Trigger labels** set → they replace the loop's issue labels.
+   - **Default branch** set → the cycle is dispatched against it instead of the loop's `baseBranch`.
+   - The settings cannot be read → selects nothing and records `ADL.WORKITEM.SELECT.FAILED` (fail closed).
+   - A repository with no installation of the tenant gets the defaults (auto-run on, the loop's own labels and branch).
+
+   It then looks in order at platform issues with the labels, then `ready` items in opted-in Tamma tracker projects, then untriaged issues (`apps/tamma-elsa/src/Tamma.Activities/ADL/SelectWorkItemActivity.cs:17`).
    - `NothingFound` → **Exit (No Issues)** (line 193) → cooldown.
    - `NeedsTriage` → **Dispatch Triage** (line 120, [Issue Triage](Workflow-Issue-Triage)) → cooldown.
    - `Selected` → step 3.
@@ -38,9 +45,9 @@ Platform intake uses the active tenant for tracker reads. A split child is eligi
 | `repository` | string | `owner/repo` |
 | `configJson` | string | ADL config, including `limits.*` |
 | `tenantId` | string | Tenant scope; also the budget owner |
-| `issueLabels` | string[] | Labels that mark work for Tamma |
+| `issueLabels` | string[] | Labels that mark work for Tamma (the installation's trigger labels win when set) |
 | `botAssignee` | string | Assignee to use |
-| `baseBranch` | string | Base branch for cycles |
+| `baseBranch` | string | Base branch for cycles (the installation's default branch wins when set) |
 
 ## Outputs
 

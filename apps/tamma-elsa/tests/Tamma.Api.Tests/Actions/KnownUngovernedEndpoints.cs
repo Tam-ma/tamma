@@ -345,7 +345,10 @@ internal static class KnownUngovernedEndpoints
     // apikey.revoke} — PinnedCount and PinHistory are unmodified.
     // Transcript storage setting (#440) — 293 → 294: PUT /api/v1/compliance/transcripts/policy,
     // born .Governs-bound as machinery (counted in the bound pin).
-    internal const int PinnedInScopeCount = 294;
+    // Installation settings (Story 18-4 AC5) — 294 → 295: PUT
+    // /api/v1/onboarding/installations/{installationId:long}/settings, born .Governs-bound to
+    // machinery member effect:onboarding.installation-settings.set.
+    internal const int PinnedInScopeCount = 295;
 
     // =======================================================================
     // Story 43-9 DECISION D17 — the NAMED, DATED, REVIEWED exception set
