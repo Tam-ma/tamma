@@ -69,6 +69,8 @@ public class TenantDbContext : DbContext
     // Story 39-17 — tenant-resident per-principal orchestrator agent configs
     // (dual-scoped XOR: user_id in single-user mode, tenant_id in SaaS mode).
     public DbSet<OrchestratorAgentConfigRow> OrchestratorAgentConfigs => Set<OrchestratorAgentConfigRow>();
+    public DbSet<LlmTranscript> LlmTranscripts => Set<LlmTranscript>();
+    public DbSet<TranscriptPolicy> TranscriptPolicies => Set<TranscriptPolicy>();
     // Story 32-2 — SaaS tenant-keyed role→agent selections (the single-user
     // user-keyed rows live on the CP context). Same table shape, two homes.
     public DbSet<AgentRoleSelection> AgentRoleSelections => Set<AgentRoleSelection>();
