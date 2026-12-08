@@ -639,6 +639,14 @@ public enum ExternalEffect
     /// <summary><c>DELETE /api/auth/me</c> — <c>AccountEndpoints.DeleteMe</c>.</summary>
     [Wire("account.self.erase")] AccountSelfErase,
 
+    // ── account self-service — a person edits their own profile / personal API keys (machinery, #438) ──
+    /// <summary><c>PATCH /api/auth/me</c> — <c>AccountEndpoints.UpdateMe</c>.</summary>
+    [Wire("account.self.profile.update")] AccountSelfProfileUpdate,
+    /// <summary><c>POST /api/v1/me/keys</c> — <c>AccountEndpoints.CreateMyApiKey</c>.</summary>
+    [Wire("account.self.apikey.create")] AccountSelfApiKeyCreate,
+    /// <summary><c>DELETE /api/v1/me/keys/{keyId:guid}</c> — <c>AccountEndpoints.RevokeMyApiKey</c>.</summary>
+    [Wire("account.self.apikey.revoke")] AccountSelfApiKeyRevoke,
+
     [Wire("billing.webhook.receive")] BillingWebhookReceive,
     [Wire("billing.webhook.replay")] BillingWebhookReplay,
     [Wire("billing.subscription.checkout")] BillingSubscriptionCheckout,

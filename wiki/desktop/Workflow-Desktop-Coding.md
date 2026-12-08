@@ -43,7 +43,7 @@ The red receipt reports `coding.tests_written`, `coding.tests_failed` (counted f
 - Some new tests already pass: flagged, and red is sent back to rewrite them. The count goes into `red_rewrites`.
 - `fail_reason` is `test_error` or `environment`: sent back. Only `assertion` and `missing_code` count.
 - Red gets 3 tries. After that see [When a run is stuck](#when-a-run-is-stuck).
-- A revision child (labelled `tamma:revision` by the issue cycle) may report `tests_written: 0` when the review findings change no behaviour (naming, comments, structure). Its `acceptance` evidence names the existing tests that cover the change, and it goes straight to green.
+- A revision child (labelled `tamma:revision` by the issue cycle) may report `tests_written: 0` when the review findings change no behaviour (naming, comments, structure). Its `acceptance` evidence names the existing tests that cover the change, and it goes straight to green. Its new tests may also already pass (a done check that asks for a test of what the code already shows); it goes to green with them too, and no refusal is recorded. Either way only on a real run: a test report, a hash of the tests it keeps, and a fail reason of `assertion` or `missing_code`. A first run is still sent back for tests that already pass (port of tamma-desktop #627).
 
 At `red` the cell drops the top-level `tests_passed`, because failing red tests are not a failed step.
 

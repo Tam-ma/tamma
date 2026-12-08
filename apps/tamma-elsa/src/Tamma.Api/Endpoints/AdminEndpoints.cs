@@ -443,6 +443,15 @@ public static class AdminEndpoints
 
     public static async Task<IResult> DeleteUserApiKey(Guid id, Guid keyId, IApiKeyRepository apiKeyRepo)
     {
+        // The SelfOrApiKeysManage gate checks the PATH user id only, so the key
+        // must belong to that user — otherwise a caller passing their own id
+        // could revoke any key by guessing its id (#438).
+        var key = await apiKeyRepo.GetByIdAsync(keyId);
+        if (key is null
+            || !string.Equals(key.Scope, "user", StringComparison.Ordinal)
+            || !string.Equals(key.OwnerId, id.ToString(), StringComparison.OrdinalIgnoreCase))
+            return Results.NotFound(new { error = "API key not found" });
+
         await apiKeyRepo.RevokeAsync(keyId);
         // Story 16.2 contract — apiKeysApi.revoke reads { ok: true }.
         return Results.Ok(new { ok = true });

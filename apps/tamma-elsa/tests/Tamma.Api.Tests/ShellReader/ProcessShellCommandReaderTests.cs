@@ -443,10 +443,10 @@ public sealed class ProcessShellCommandReaderTests
         using var stream = typeof(ShellReaderLock).Assembly.GetManifestResourceStream(ShellReaderLock.ResourceName)!;
         var text = new StreamReader(stream).ReadToEnd();
 
-        // tamma-desktop v0.1.55, both hashes checked against the release's own .sha256 files.
-        ShellReaderLock.Parse(text, "linux-x64").Should().Be(new ShellReaderLock(1, "0.1.55", "c143f6134cd5f5266e65f8e2bfa4180a6a9cae6fe88c4bad7fffef35dfce8bc6"));
-        text.Should().Contain("linux-x64.url=https://github.com/Tam-ma/tamma-desktop/releases/download/v0.1.55/tamma-shell-reader-0.1.55-linux-x64.tar.gz\n")
-            .And.Contain("linux-x64.sha256=07ec32bc924c3a56d8050d74f2e8d7b6cb216e58812cdab13ee0fc06a9e3b4aa\n");
+        // tamma-desktop v0.1.56, both hashes checked against the release's own .sha256 files.
+        ShellReaderLock.Parse(text, "linux-x64").Should().Be(new ShellReaderLock(1, "0.1.56", "d0feb8271960d86fdf272e067049b09f6d0b32bf68a4eef35a3d257d155a0542"));
+        text.Should().Contain("linux-x64.url=https://github.com/Tam-ma/tamma-desktop/releases/download/v0.1.56/tamma-shell-reader-0.1.56-linux-x64.tar.gz\n")
+            .And.Contain("linux-x64.sha256=ba5630cc4f36172ad286abf6b8018c0698283e744e6015af1606e7cd6c9c2d02\n");
     }
 
     [Test]

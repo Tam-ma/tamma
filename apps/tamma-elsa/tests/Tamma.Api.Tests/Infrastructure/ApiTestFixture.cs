@@ -131,7 +131,12 @@ public class ApiTestFixture
         _respawner = await Respawner.CreateAsync(conn, new RespawnerOptions
         {
             DbAdapter = DbAdapter.Postgres,
-            TablesToIgnore = new[] { new Respawn.Graph.Table("__ControlPlaneMigrationsHistory") },
+            TablesToIgnore = new[]
+            {
+                new Respawn.Graph.Table("__ControlPlaneMigrationsHistory"),
+                new Respawn.Graph.Table("__SecretStoreMigrationsHistory"),
+                new Respawn.Graph.Table("__SecretRevealMigrationsHistory"),
+            },
             SchemasToInclude = new[] { "public" }
         });
 
