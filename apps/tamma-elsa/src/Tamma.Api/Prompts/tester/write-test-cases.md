@@ -2,7 +2,7 @@
 variables: testTarget, sourceCode, conventions
 enableTools: true
 maxTokens: 8192
-version: 2
+version: 3
 ---
 Write a suite of test cases for the test target below.
 
@@ -27,3 +27,5 @@ Write the tests with your file-editing tools and run them. If you have no file-e
 ```
 
 End with a short plain-text report: the test files, the command you ran, and its result. If you could not run the tests, say so instead of reporting a result. If `[test_target]` does not say what to test, write no tests and say what is missing.
+
+You are done when each behaviour of the target, across its happy paths, error paths and edge cases, has its own named test, and your report gives the command you ran and its result.

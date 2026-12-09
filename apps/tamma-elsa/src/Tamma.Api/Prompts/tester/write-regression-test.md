@@ -2,7 +2,7 @@
 variables: workItemJson, currentTask, testTarget, sourceCode, conventions
 enableTools: true
 maxTokens: 8192
-version: 2
+version: 3
 ---
 Write a regression test that reproduces the defect described below. Do not fix the defect.
 
@@ -42,3 +42,5 @@ Write the test with your file-editing tools and run it. When you work in a check
 `reproduced` is a boolean, and it is `true` only when you ran the test and it failed for the reason the defect describes. When it is `false`, say in `how` what you tried and what happened.
 
 If the inputs do not describe a defect, write no test and say what is missing.
+
+You are done when the new test fails against the current code for the reason the defect describes, and, in a checkout, `.tamma/report.json` records that in `reproduced` and `how`.

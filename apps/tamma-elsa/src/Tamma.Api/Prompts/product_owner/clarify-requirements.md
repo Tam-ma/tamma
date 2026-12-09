@@ -2,7 +2,7 @@
 variables: workItemJson, contextFindings, conventions
 enableTools: false
 maxTokens: 2048
-version: 4
+version: 5
 ---
 Write the clarifying questions a stakeholder has to answer before the requirement in the work item below can be implemented.
 
@@ -33,3 +33,5 @@ Reply with one JSON object of this shape (the questions are illustrative):
 Field rules, which the reply is validated against:
 - `phase` is `questions`.
 - `questions` is a JSON array of question strings with at least one non-empty question. Put no numbering or explanation in the strings.
+
+You are done when every ambiguity in `[context_findings]`, and every gap or contradiction you found in the requirement, has a question in `questions` whose answer would settle it.

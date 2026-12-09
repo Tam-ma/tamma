@@ -2,7 +2,7 @@
 variables: workItemJson, contextFindings, conventions
 enableTools: true
 maxTokens: 8192
-version: 2
+version: 3
 ---
 Plan the data or system migration in the work item as ordered phases, one task per phase.
 
@@ -43,3 +43,5 @@ Field rules:
 - Each `id` is unique. `dependencies` lists the ids of tasks that have to finish first, and tasks appear after the tasks they depend on.
 - `files` may be `[]` for a task that changes no file.
 - If the inputs are not enough to plan from, return a single task with `"id": "BLOCKED"` whose `description` says what is missing.
+
+You are done when each phase task names its rollback point and compatibility window, and the system stays operational between phases unless the work item requires a single cutover.

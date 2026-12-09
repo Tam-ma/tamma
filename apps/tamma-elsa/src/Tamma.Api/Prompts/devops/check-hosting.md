@@ -2,7 +2,7 @@
 variables: workItemJson, planJson, conventions
 enableTools: true
 maxTokens: 4096
-version: 2
+version: 3
 ---
 Check this project's hosting as `[plan]` asks. This is a read-only task: change no file, restart nothing, deploy nothing, and write to no system.
 
@@ -48,3 +48,5 @@ Field rules, which the report is read against:
 - No field carries a secret value, a token, a password, a connection string or personal data. A report that does is discarded.
 
 If there is no `hosting` record, write `{"environments": []}`.
+
+You are done when `.tamma/report.json` has one entry for every environment the `hosting` record or `[plan]` names, each with a result for every check the plan's kind asks for.

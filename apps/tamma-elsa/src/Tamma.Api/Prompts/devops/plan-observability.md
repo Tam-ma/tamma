@@ -2,7 +2,7 @@
 variables: workItemJson, planJson, conventions
 enableTools: true
 maxTokens: 16384
-version: 2
+version: 3
 ---
 Plan production logging, tracing and metrics for this project. This step plans only: change no application code, infrastructure or hosting.
 
@@ -41,3 +41,5 @@ Field rules, which the report is read against:
 - When you cannot estimate the cost, say in `cost` what is unknown instead of giving a number.
 
 If the repository does not show where or how the project runs, so that no backend can be chosen, write no report and say what is missing.
+
+You are done when the plan document covers everything `cover` in `[plan]` asks for, and `.tamma/report.json` points to it in `planPath`.

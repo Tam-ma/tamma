@@ -2,7 +2,7 @@
 variables: workItemJson, contextFindings, conventions
 enableTools: true
 maxTokens: 8192
-version: 3
+version: 4
 ---
 Break the work item below into ordered tasks that developers can pick up one at a time.
 
@@ -58,3 +58,5 @@ Field rules, which the reply is validated against:
 - Each task has a non-empty `testing`.
 - `dependsOn` lists only ids of other tasks in this plan, with no cycles.
 - The root `files` is the union of every task's `files`.
+
+You are done when every requirement in `[work_item]` is delivered by a task, each task's `description` is enough to implement without asking a question, and every path in `files` was checked with your tools.

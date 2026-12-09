@@ -2,7 +2,7 @@
 variables: workItemJson, devFindings, qaFindings, securityFindings, devopsFindings, architectFindings, contextIds
 enableTools: false
 maxTokens: 4096
-version: 2
+version: 3
 ---
 Summarise for stakeholders what the team's context scans found about the work item below.
 
@@ -44,3 +44,5 @@ Reply with one JSON object of this shape:
 }
 ```
 `summary` is a single string. `links` lists only ids that appear in `[context_ids]`, and is `[]` when there are none.
+
+You are done when `summary` covers every non-empty findings block, including its risks and any decision stakeholders need to make, and `links` names the ids it draws on.

@@ -2,7 +2,7 @@
 variables: prDescription, diff, conventions
 enableTools: false
 maxTokens: 8192
-version: 2
+version: 3
 ---
 Review the code changes below against the regulatory and audit requirements the project states.
 
@@ -49,3 +49,5 @@ Reply with one JSON object of this shape:
 }
 ```
 When you find nothing, return `"issues": []` and say in `summary.text` what you checked. `filesReviewed` and `issuesBySeverity` are counts that match the rest of the reply.
+
+You are done when each changed file in `[diff]` has been checked against the stated requirements, and `summary.text` names the requirements you applied or says that none were stated.

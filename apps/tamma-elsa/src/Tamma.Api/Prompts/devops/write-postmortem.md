@@ -2,7 +2,7 @@
 variables: workItemJson, findings, audience
 enableTools: false
 maxTokens: 2048
-version: 2
+version: 3
 ---
 Write a postmortem for the incident below, to be posted as an issue comment.
 
@@ -35,3 +35,5 @@ One or two sentences.
 Technical detail the audience needs to act.
 
 Leave out `### Action Items` or `### Details` when there is nothing to put under them. Keep it short enough to read in an issue comment.
+
+You are done when the summary gives the impact and timeline, and every root cause and follow-up in `[findings]` appears under Key Findings or Action Items.

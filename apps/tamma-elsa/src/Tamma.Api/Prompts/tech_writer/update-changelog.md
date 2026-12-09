@@ -2,7 +2,7 @@
 variables: planJson, conventions
 enableTools: true
 maxTokens: 4096
-version: 3
+version: 4
 ---
 Prepare a release in this repository, on the release branch: set the version and add the changelog entry.
 
@@ -22,3 +22,5 @@ Prepare a release in this repository, on the release branch: set the version and
 Change nothing else. Do not create the tag or the release; they are created after the release pull request merges. If `[plan]` has no `version`, change nothing and say so.
 
 End with a short plain-text report of the files you changed.
+
+You are done when the new version from `[plan]` is set everywhere the project keeps its version, the changelog has an entry for it at the top, and your report lists those files. When `[plan]` has no `version`, you are done when your report says nothing was changed.

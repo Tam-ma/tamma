@@ -2,7 +2,7 @@
 variables: subjectJson, planJson, workItemJson, conventions, repairNotes
 enableTools: false
 maxTokens: 4096
-version: 3
+version: 4
 ---
 Review the planning document below for scope.
 
@@ -59,3 +59,5 @@ Field rules, which the reply is validated against:
 - When you find nothing, return `"issues": []` with `approve`.
 
 `[validation_feedback]` is empty on a first attempt.
+
+You are done when every stated requirement has been matched against the tasks, and each gap and each piece of scope creep you found is in `issues`.

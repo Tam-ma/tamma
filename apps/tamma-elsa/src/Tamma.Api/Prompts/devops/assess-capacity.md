@@ -2,7 +2,7 @@
 variables: issueJson, repoContext
 enableTools: false
 maxTokens: 2048
-version: 2
+version: 3
 ---
 Classify the capacity or resource-utilisation concern below.
 
@@ -32,3 +32,5 @@ Reply with one JSON object of this shape:
 }
 ```
 `relatedIssues` lists only issues named in the inputs.
+
+You are done when every field is set and `reasoning` cites the saturation trend and the headroom shown in `[issue]`, or says which of them the inputs lack.

@@ -2,7 +2,7 @@
 variables: storyContext, questions, response, skillLevel
 enableTools: false
 maxTokens: 2048
-version: 2
+version: 3
 ---
 Evaluate a developer's answers to assessment questions, to decide whether the developer is ready to implement the story below.
 
@@ -31,3 +31,5 @@ Reply with one JSON object of this shape:
 - `Correct`: ready, confidence 0.7 or higher.
 - `Partial`: some understanding with gaps, confidence from 0.4 up to 0.7.
 - `Incorrect`: not ready, confidence below 0.4.
+
+You are done when every answer in `[response]` has been judged against its question, each gap that would cause a problem during implementation is in `gaps`, and `status` matches the band for `confidence`.

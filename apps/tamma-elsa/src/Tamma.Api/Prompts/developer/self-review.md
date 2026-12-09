@@ -2,7 +2,7 @@
 variables: prDescription, diff, conventions
 enableTools: false
 maxTokens: 8192
-version: 4
+version: 5
 ---
 Review the pull request below as its author, before other reviewers see it.
 
@@ -60,3 +60,5 @@ Reply with one JSON object of this shape:
 }
 ```
 When you find nothing, return `"issues": []`. In every case, say in `summary.text` what you checked for each checklist item. `filesReviewed` and `issuesBySeverity` are counts that match the rest of the reply.
+
+You are done when each changed file in `[diff]` has been read, `summary.text` gives a result for every checklist item, and every gap you found is in `issues`.

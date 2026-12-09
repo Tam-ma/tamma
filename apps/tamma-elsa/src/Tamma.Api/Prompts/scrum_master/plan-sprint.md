@@ -2,7 +2,7 @@
 variables: backlogJson, teamCapacity, carryOverJson, conventions
 enableTools: false
 maxTokens: 4096
-version: 3
+version: 4
 ---
 Plan a sprint: commit a set of prioritised backlog items that fits the team's capacity, each with an owner role and an estimate.
 
@@ -49,3 +49,5 @@ Field rules, which the reply is validated against:
 - `committed` has at least one item, and the sum of its `estimate` values does not exceed `capacity`.
 - Every committed item has an `issueId`, a positive `estimate`, and an `ownerRole` that is one of `architect`, `developer`, `devops`, `product_owner`, `project_manager`, `scrum_master`, `security`, `senior_developer`, `tech_writer`, `tester`, `ux_designer`.
 - Every `carryOver` entry has an `issueId` and a non-empty `reason`. Use `[]` when nothing carries over.
+
+You are done when every item in `[carry_over]` is in `carryOver` with its reason, and no further backlog item would fit in what is left of `capacity`.

@@ -2,7 +2,7 @@
 variables: request, triageContext, acceptanceCriteria, verification
 enableTools: false
 maxTokens: 4096
-version: 4
+version: 5
 ---
 Make the final acceptance decision: does the delivered change do what the issue asked, so that it can be delivered?
 
@@ -45,3 +45,5 @@ Reply with one JSON object of this shape (the values are illustrative):
 }
 ```
 `gaps` is `[]` when the decision is `accept`.
+
+You are done when every `AC-n` and `ASK-n` in `[acceptance_criteria]` has been judged, and each one that is not done is in `gaps` with what is missing.

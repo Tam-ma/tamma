@@ -2,7 +2,7 @@
 variables: workItemJson, designNotes, conventions
 enableTools: true
 maxTokens: 8192
-version: 1
+version: 2
 ---
 Verify the change for the work item below by running it, not only its tests. You check; you change no files.
 
@@ -36,3 +36,5 @@ Mark an item `n/a` only when it cannot apply (for example, the project has no li
 Do not print secrets or environment variables, and do not copy personal data into the report.
 
 End with a plain-text report: one line per item, `item: done | n/a | failed — evidence`, and then any problem found, with the file and line when you know them.
+
+You are done when each of the seven items has a line in your report marked done, n/a or failed, and each line carries its evidence.
