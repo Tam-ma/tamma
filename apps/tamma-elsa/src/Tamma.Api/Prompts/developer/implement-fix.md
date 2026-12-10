@@ -2,7 +2,7 @@
 variables: workItemJson, currentTask, issuesJson, evaluationSummary, repository, branch, attemptNumber, conventions
 enableTools: true
 maxTokens: 16384
-version: 3
+version: 4
 ---
 Fix the defect described below with the smallest change that resolves it. Leave unrelated code as it is.
 
@@ -51,3 +51,5 @@ Do not commit, push or open a pull request, and do not print secrets or environm
 Reply with a plain-text report. Its first line is one sentence, under 100 characters, that says what you fixed; it becomes the commit description. After it, list the files you changed, the commands you ran, and their results.
 
 When the task or the instructions after it ask for a report file such as `.tamma/report.json`, also write that file in exactly the shape they give. The caller reads that file, not your reply.
+
+You are done when the defect in `[current_task]` or each failure in `[failures]` is fixed at its cause, a regression test fails without the fix and passes with it, and the first line of your report says what you fixed.

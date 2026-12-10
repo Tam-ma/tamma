@@ -2,7 +2,7 @@
 variables: targetCode, refactoringGoal, conventions
 enableTools: true
 maxTokens: 8192
-version: 3
+version: 4
 ---
 Refactor the target code to reach the stated goal without changing its behaviour.
 
@@ -27,3 +27,5 @@ Do not commit, push or open a pull request, and do not print secrets or environm
 End with a short plain-text report: the files you changed, the commands you ran, and their results.
 
 When the task or the instructions after it ask for a report file such as `.tamma/report.json`, also write that file in exactly the shape they give. The caller reads that file, not your reply.
+
+You are done when the target code meets `[refactoring_goal]`, the existing tests pass unchanged, and your report lists the files you changed and the test command you ran.

@@ -2,7 +2,7 @@
 variables: repository, lastTag, ruleBump, changes, conventions
 enableTools: false
 maxTokens: 2048
-version: 3
+version: 4
 ---
 Plan the next release of the repository below: decide the version bump and whether anything has to hold the release. You do not deploy, and you do not write the release notes.
 
@@ -37,3 +37,5 @@ Reply with one JSON object of this shape:
 }
 ```
 `blockers` is `[]` when nothing holds the release.
+
+You are done when every commit in `[changes]` has been weighed for the bump, `bump` is the highest any of them calls for, and each entry in `blockers` cites its commit.

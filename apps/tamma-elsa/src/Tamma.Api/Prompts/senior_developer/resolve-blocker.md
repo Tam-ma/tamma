@@ -2,7 +2,7 @@
 variables: blockerContext
 enableTools: false
 maxTokens: 2048
-version: 2
+version: 3
 ---
 Diagnose why a developer is blocked on their work, from the signals below.
 
@@ -37,3 +37,5 @@ Field rules:
 - `confidence` is a decimal from 0 to 1. Use a value below 0.5 when the signals are thin or point in different directions.
 - `evidence` lists only signals that appear in `[blocker_context]`.
 - The reply is parsed as JSON as it stands, so any text or code fence around the object makes the diagnosis fall back to a default.
+
+You are done when `blocker_type` is the category the signals support best, every entry in `evidence` is a signal from `[blocker_context]`, and `confidence` reflects how strongly those signals agree.

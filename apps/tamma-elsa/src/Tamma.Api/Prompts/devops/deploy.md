@@ -2,7 +2,7 @@
 variables: stage, operation, repository, mergeSha, issueNumber, branchName, completedStages, conventions
 enableTools: true
 maxTokens: 16384
-version: 3
+version: 4
 ---
 Deploy the merged change below to the {{stage}} environment.
 
@@ -42,3 +42,5 @@ Field rules:
 - `status` is `success` or `failed`. The stage is promoted only on `success`. Any other value, or a missing one, is treated as failed.
 - Report `success` only when the deployment completed and your checks afterwards passed. If you could not verify it, report `failed` and say why in `reason`.
 - List every file you changed in `filesChanged`, and do not output file contents.
+
+You are done when `[change]` is live on this stage and your checks afterwards passed, or a step failed, and `status`, `reason` and `verification` say which.

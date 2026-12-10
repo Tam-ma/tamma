@@ -2,7 +2,7 @@
 variables: workItemJson, planJson, conventions
 enableTools: true
 maxTokens: 8192
-version: 2
+version: 3
 ---
 Do one task in a short shell session on a server, through the access path the project already uses.
 
@@ -56,3 +56,5 @@ Field rules, which the report is read against:
 - `summary` says what you found or did. It holds no user data and no secrets.
 
 When you did not open access, report `"session": "not-opened"`, `"closed": false`, zero counts, and the missing practices in `missing`.
+
+You are done when the session is closed and you saw it close, or was never opened, and `.tamma/report.json` says which, with any missing practice in `missing`.

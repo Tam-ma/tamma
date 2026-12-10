@@ -2,7 +2,7 @@
 variables: workItemJson, planJson, conventions
 enableTools: true
 maxTokens: 8192
-version: 2
+version: 3
 ---
 Reproduce a production failure locally with fake data. Do not fix the bug.
 
@@ -33,3 +33,5 @@ Write the result to `.tamma/report.json` as JSON and nothing else:
 }
 ```
 `reproduced` is a boolean, and it is `true` only when you ran the replay and saw the failure the plan describes. When it is `false`, say in `how` what you tried and what happened.
+
+You are done when you have replayed the request sequence in `[plan]` against the fake data and `.tamma/report.json` says whether the failure appeared, with the fixtures and replay command in `how`.

@@ -2,7 +2,7 @@
 variables: subjectJson, planJson, workItemJson, tasksJson, previousReviews, conventions, repairNotes
 enableTools: false
 maxTokens: 4096
-version: 3
+version: 4
 ---
 Review the planning document below for feasibility: can each task be built as written?
 
@@ -69,3 +69,5 @@ Field rules, which the reply is validated against:
 - When you find nothing, return `"issues": []` with `approve`.
 
 `[validation_feedback]` is empty on a first attempt.
+
+You are done when each task in `[document]` or `[tasks]` has been judged buildable or has an issue in `issues`, and `decision` follows from those issues.

@@ -2,7 +2,7 @@
 variables: workItemJson, planJson, conventions
 enableTools: true
 maxTokens: 8192
-version: 2
+version: 3
 ---
 Do one task that needs real user data, using approved, short-lived access.
 
@@ -57,3 +57,5 @@ Field rules, which the report is read against:
 - `summary` says what you found or did. It holds no user data and no secrets.
 
 When you did not open access, report `"session": "not-opened"`, `"closed": false`, zero counts, and the missing practices in `missing`.
+
+You are done when `.tamma/report.json` holds the report: for an opened session, `closed` is `true` because you saw the access closed; for `not-opened`, `missing` names every practice the project lacks.

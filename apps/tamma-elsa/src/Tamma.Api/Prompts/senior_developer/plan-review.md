@@ -2,7 +2,7 @@
 variables: subjectJson, planJson, workItemJson, tasksJson, previousReviews, conventions, repairNotes
 enableTools: false
 maxTokens: 4096
-version: 3
+version: 4
 ---
 Review the planning document below for technical soundness.
 
@@ -69,3 +69,5 @@ Field rules, which the reply is validated against:
 - When you find nothing, return `"issues": []` with `approve`.
 
 `[validation_feedback]` is empty on a first attempt.
+
+You are done when you have checked the order, coupling and complexity estimate of every task in `[document]`, and in `[tasks]` when it is given, every problem not already raised in `[previous_reviews]` is in `issues`, and `decision` follows from those issues.

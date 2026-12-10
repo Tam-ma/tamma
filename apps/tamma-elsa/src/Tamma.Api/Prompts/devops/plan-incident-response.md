@@ -2,7 +2,7 @@
 variables: workItemJson, contextFindings, conventions
 enableTools: true
 maxTokens: 8192
-version: 2
+version: 3
 ---
 Plan the response to the incident in the work item as ordered tasks.
 
@@ -43,3 +43,5 @@ Field rules:
 - Each `id` is unique. `dependencies` lists the ids of tasks that have to finish first, and tasks appear after the tasks they depend on.
 - `files` may be `[]` for a task that changes no file.
 - If the inputs are not enough to plan from, return a single task with `"id": "BLOCKED"` whose `description` says what is missing.
+
+You are done when the tasks stabilise the impact of the incident in `[work_item]` before any root-cause work, include verification and stakeholder communication, and each task comes after the tasks it depends on.

@@ -2,7 +2,7 @@
 variables: workItemJson, planJson, conventions
 enableTools: true
 maxTokens: 8192
-version: 2
+version: 3
 ---
 Do one database step from the plan below, in the project's own CI runner. Change no file in the repository.
 
@@ -42,3 +42,5 @@ Field rules, which the report is read against:
 - `statement` is not empty in a `dry-run` report.
 
 Write the report to `.tamma/report.json` as one JSON object and nothing else. If `step` is not one of these five, or you cannot do the step, change nothing, write no report, and say why in your reply.
+
+You are done when the one step that `step` names has run and `.tamma/report.json` holds that step's report with observed counts and no row values, or when you wrote no report and said why in your reply.

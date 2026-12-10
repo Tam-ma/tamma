@@ -2,7 +2,7 @@
 variables: prDescription, diff, conventions
 enableTools: false
 maxTokens: 8192
-version: 4
+version: 5
 ---
 Check that the project's production logging setup is still in place. You review only: change no file.
 
@@ -53,3 +53,5 @@ Reply with one JSON object of this shape:
 }
 ```
 When you find nothing, return `"issues": []` and say in `summary.text` what you checked. `filesReviewed` and `issuesBySeverity` are counts that match the rest of the reply.
+
+You are done when each of the four points (wiring, alerts, redaction test, retention) is either confirmed in `summary.text` or reported in `issues`.

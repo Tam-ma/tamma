@@ -2,7 +2,7 @@
 variables: workItemJson, planJson, conventions
 enableTools: false
 maxTokens: 8192
-version: 3
+version: 4
 ---
 Write the threat model for the implementation plan below: the assets the planned changes put at risk, the threats against each asset, the mitigation the plan contains, and the risk that remains.
 
@@ -55,3 +55,5 @@ Field rules, which the reply is validated against:
 - Every threat has a non-empty `description` and a non-empty `mitigation`.
 - `residualRisk` is one of `low`, `medium`, `high`, `critical`: the risk left after the stated mitigation.
 - If any `residualRisk` is `high` or `critical`, `escalation` is required and not empty. Leave `escalation` out when every remaining risk is `low` or `medium`.
+
+You are done when every asset the plan creates, exposes or moves is in `assets` with its threats, and every `high` or `critical` residual risk is named in `escalation`.

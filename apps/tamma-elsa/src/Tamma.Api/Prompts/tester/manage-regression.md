@@ -2,7 +2,7 @@
 variables: suspectTestJson, ciHistoryJson, repository
 enableTools: false
 maxTokens: 2048
-version: 2
+version: 3
 ---
 Draft a triage decision for the suspect test below, which repeated failures in the CI history brought up. Decide whether it shows a real regression, is a flaky test, or fails because of its environment. Reviewers check the draft before it is accepted.
 
@@ -37,3 +37,5 @@ Field rules, which the reply is validated against:
 - `reasoning` is not empty.
 - `labels` holds exactly one of `regression`, `flaky`, `environmental`.
 - `automation`: `auto` when the follow-up is safe to do end to end without a person; `assist` when a person should steer; `needs-human` when a person has to decide.
+
+You are done when `labels` holds one verdict and `reasoning` ties it to the failure pattern in `[ci_history]`, or when `automation` is `needs-human` because the history is too short to tell.

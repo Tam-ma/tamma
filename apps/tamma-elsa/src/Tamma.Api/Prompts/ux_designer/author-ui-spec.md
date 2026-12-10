@@ -2,7 +2,7 @@
 variables: workItemJson, userFlowJson, contextFindings, conventions
 enableTools: false
 maxTokens: 8192
-version: 3
+version: 4
 ---
 Write the UX specification that the implementation is built from: the user flows with their entry, success and error states, the screens each flow passes through, and the accessibility requirements of each screen.
 
@@ -52,3 +52,5 @@ Field rules, which the reply is validated against:
 - There is at least one flow. Every flow has an `entryState`, a `successState` and at least one entry in `errorStates`.
 - Every screen's `flowRef` is the `id` of a listed flow, and every screen has at least one entry in `a11yRequirements`.
 - `acceptanceCriteriaRefs` is empty only when the work item carries no acceptance criteria.
+
+You are done when every flow from `[user_flow]` or the work item is in `flows` with its entry, success and error states, and every screen it passes through is in `screens` with its accessibility requirements.

@@ -2,7 +2,7 @@
 variables: workItemJson, planJson, conventions
 enableTools: true
 maxTokens: 16384
-version: 2
+version: 3
 ---
 Write the database migration that the plan below asks for, with its down step, and test it on a throwaway database.
 
@@ -22,7 +22,7 @@ Write the database migration that the plan below asks for, with its down step, a
 
 1. Plan the change: what changes, in what order, and whether any step can lose data. The running application keeps working while the migration runs, so add before you remove, and backfill before you make a column required.
 2. Write the migration with the migration tool and folder the project already uses. Write both the up step and the down step. Do not write schema changes outside the migration tool.
-3. Test it on a throwaway database that you start yourself, for example a container or the project's test database setup. Apply up, then down, then up again. Do not test against a shared database. If you cannot start a throwaway database, report `roundTrip` as `fail` and say so in `detail`.
+3. Test it on a throwaway database that you start yourself, for example a container or the project's test database setup. Apply up, then down, then up again. Do not test against a shared database, because a failed down step there can lose other people's data. If you cannot start a throwaway database, report `roundTrip` as `fail` and say so in `detail`.
 
 Do not commit or push; the runner does that.
 
@@ -41,3 +41,5 @@ Field rules, which the report is read against:
 - `files` lists every migration file you wrote. It is not empty when `roundTrip` is `pass`.
 - `dataLoss` is a boolean. It is `true` when any step drops data or narrows it: a dropped column or table, a shorter or stricter type, a truncation. A report without `dataLoss` is read as `true`.
 - `detail` says what failed when `roundTrip` is `fail`; otherwise it is `""`.
+
+You are done when the migration in `files` has run up, down and up again on a throwaway database, or `roundTrip` is `fail` with the reason in `detail`, and `dataLoss` says whether any step drops or narrows data.

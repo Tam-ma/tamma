@@ -2,7 +2,7 @@
 variables: eventWindowJson, sprintPlanJson, previousDigest
 enableTools: false
 maxTokens: 4096
-version: 2
+version: 3
 ---
 Write a standup digest from the team's recorded events for the last working day: what moved, what is blocked, and what is at risk.
 
@@ -41,3 +41,5 @@ Field rules, which the reply is validated against:
 - `summary` is not empty, and `findings` has at least one entry. When nothing moved, return one finding that says so and cites the window.
 - Every finding cites at least one source in `citations`: an event id, issue, pull request or document from the inputs.
 - `relevance`, `confidence` and `overallConfidence` are each from 0 to 1.
+
+You are done when every blocker and every status change in `[events]` is in `findings`, blockers first, each citing the events it rests on.
