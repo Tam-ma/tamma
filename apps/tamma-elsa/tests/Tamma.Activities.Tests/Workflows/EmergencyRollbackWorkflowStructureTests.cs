@@ -116,30 +116,33 @@ public class EmergencyRollbackWorkflowStructureTests
     {
         var g = Graph();
         g.Ports("CheckRollbackGate").Should().BeEquivalentTo(CheckActionGateActivity.Edges);
-        g.HasEdge("CheckRollbackGate", "NeedsApproval", CheckActionGateActivity.EdgeAutomated).Should().BeTrue();
-        g.HasEdge("CheckRollbackGate", "NeedsApproval", CheckActionGateActivity.EdgeRequiresHuman).Should().BeTrue();
+        g.HasEdge("CheckRollbackGate", "EmitApprovalRequested", CheckActionGateActivity.EdgeAutomated).Should().BeTrue();
+        g.HasEdge("CheckRollbackGate", "EmitApprovalRequested", CheckActionGateActivity.EdgeRequiresHuman).Should().BeTrue();
         g.HasEdge("CheckRollbackGate", "SetGateDenied", CheckActionGateActivity.EdgeDenied).Should().BeTrue();
         g.Reachable("CheckRollbackGate", CheckActionGateActivity.EdgeDenied)
             .Should().NotContain("RollbackProd").And.Contain("EmitRollbackRejected").And.Contain("OutputResult");
     }
 
     [Test]
-    public void TheRollbackRuns_OnlyAfterAnApproval_OrAGateThatAutomatesWithApprovalTurnedOff()
+    public void TheRollbackRuns_OnlyAfterAPersonApproves_WhateverTheGateOrTheInputSays()
     {
+        // A production rollback always goes to a person. There is no input that turns the wait
+        // off: chat and the orchestrator can start this workflow with any input they like.
         var g = Graph();
         g.Sources("RollbackProd").Should().Equal("EmitRollbackStarted");
-        g.Sources("EmitRollbackStarted").Where(x => !x.EndsWith("Join")).Should().BeEquivalentTo(new[] { "EmitRollbackApproved", "NeedsApproval" });
-        g.HasEdge("NeedsApproval", "EmitRollbackStarted", "False").Should().BeTrue();
+        g.Sources("EmitRollbackStarted").Where(x => !x.EndsWith("Join")).Should().Equal("EmitRollbackApproved");
         g.Sources("EmitRollbackApproved").Should().Equal("WaitRollbackApproval");
         g.HasEdge("WaitRollbackApproval", "EmitRollbackApproved", WaitForRollbackApprovalActivity.OutcomeApprove).Should().BeTrue();
-        g.Sources("NeedsApproval").Should().OnlyContain(s => s == "CheckRollbackGate");
+        g.Has("NeedsApproval").Should().BeFalse();
+        WorkflowTestHelper.BuildWorkflow(new EmergencyRollbackWorkflow()).Object.Variables
+            .Select(v => v.Name).Should().NotContain("RequireApproval");
     }
 
     [Test]
     public void TheApprovalWait_IsAnnounced_AndEveryNonApprovalEndsRejectedWithoutRollingBack()
     {
         var g = Graph();
-        g.HasEdge("NeedsApproval", "EmitApprovalRequested", "True").Should().BeTrue();
+        g.HasEdge("CheckRollbackGate", "EmitApprovalRequested", CheckActionGateActivity.EdgeAutomated).Should().BeTrue();
         g.HasEdge("EmitApprovalRequested", "WaitRollbackApproval").Should().BeTrue();
         g.Ports("WaitRollbackApproval").Should().BeEquivalentTo(new[]
         {

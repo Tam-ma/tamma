@@ -194,18 +194,18 @@ public class EmergencyRollbackExecutionTests
     }
 
     [Test]
-    public async Task ApprovalOff_AndTheGateAutomates_RunsWithoutAWait()
+    public async Task ARequireApprovalFalseInput_IsIgnored_APersonStillApproves()
     {
         var capture = new FakeApi(_ => GovernanceEvaluateResponse.OutcomeAutomated);
         await using var provider = await BuildHostAsync(capture, new FakeHistory(ThreeReleases()));
 
         var input = Inputs();
         input["requireApproval"] = false;
-        var state = await RunAsync(provider, input);
+        var instanceId = await StartAsync(provider, input);
 
-        state.Output["status"].Should().Be(EmergencyRollback.Status.RolledBack);
-        Dispatched.Should().ContainSingle();
-        capture.EventTypes().Should().NotContain(DeployEvents.RollbackApprovalRequested);
+        await WaitForBookmarkAsync(provider, WaitForRollbackApprovalActivity.BookmarkName(Tenant, instanceId));
+        Dispatched.Should().BeEmpty("a production rollback always waits for a person");
+        capture.EventTypes().Should().Contain(DeployEvents.RollbackApprovalRequested);
     }
 
     [Test]
@@ -226,9 +226,10 @@ public class EmergencyRollbackExecutionTests
         await using var provider = await BuildHostAsync(capture, new FakeHistory(ThreeReleases()));
         _prodDeployStatus = "failed";
 
-        var input = Inputs();
-        input["requireApproval"] = false;
-        var state = await RunAsync(provider, input);
+        var instanceId = await StartAsync(provider, Inputs());
+        await WaitForBookmarkAsync(provider, WaitForRollbackApprovalActivity.BookmarkName(Tenant, instanceId));
+        (await ResumeAsync(provider, instanceId, "approve")).Should().Be(StatusCodes.Status200OK);
+        var state = await ElsaRuntimeHarness.WaitForFinishedAsync(provider, instanceId);
 
         state.Output["status"].Should().Be(EmergencyRollback.Status.Failed);
         capture.EventTypes().Should().Contain(DeployEvents.RollbackFailed).And.NotContain(DeployEvents.RollbackSuccess);
@@ -242,8 +243,10 @@ public class EmergencyRollbackExecutionTests
 
         var input = Inputs();
         input["targetRef"] = "v1-sha";
-        input["requireApproval"] = false;
-        var state = await RunAsync(provider, input);
+        var instanceId = await StartAsync(provider, input);
+        await WaitForBookmarkAsync(provider, WaitForRollbackApprovalActivity.BookmarkName(Tenant, instanceId));
+        (await ResumeAsync(provider, instanceId, "approve")).Should().Be(StatusCodes.Status200OK);
+        var state = await ElsaRuntimeHarness.WaitForFinishedAsync(provider, instanceId);
 
         state.Output["status"].Should().Be(EmergencyRollback.Status.RolledBack);
         ((IDictionary<string, object>)Dispatched.Single()["variables"])["targetRef"].ToString().Should().Be("v1-sha");

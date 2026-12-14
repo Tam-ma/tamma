@@ -71,7 +71,6 @@ public static class TenantWorkflowStartEndpoints
     private const string RepositoryUrlKey = "repositoryUrl";
     private const string BaseBranchKey = "baseBranch";
     private const string SingleIssueCycle = "single-issue-cycle";
-    private const string RequireApprovalKey = "requireApproval";
     private const string TargetRefKey = "targetRef";
 
     public static async Task<IResult> Start(
@@ -117,14 +116,11 @@ public static class TenantWorkflowStartEndpoints
         if (repository is null)
             return Forbidden("repository_required");
 
-        // Story 41-31 — a rollback started from the API always waits for a person (an owner or
-        // admin approves it on the resume route), so the caller cannot turn the approval off; and
-        // an explicit target must be a commit SHA or tag name, because it reaches a tool-enabled
-        // prompt. The workflow checks the target again for its other callers.
+        // Story 41-31 — an explicit rollback target must be a commit SHA or tag name, because it
+        // reaches a tool-enabled prompt. Refuse it here with a clear error; the workflow checks it
+        // again for its other callers (chat, other workflows), and always waits for a person.
         if (definitionId == EmergencyRollback.DefinitionId)
         {
-            foreach (var key in input.Keys.Where(k => string.Equals(k, RequireApprovalKey, StringComparison.OrdinalIgnoreCase)).ToList())
-                input.Remove(key);
             foreach (var (key, value) in input.Where(kv => string.Equals(kv.Key, TargetRefKey, StringComparison.OrdinalIgnoreCase)))
             {
                 var target = value is JsonElement { ValueKind: JsonValueKind.String } e ? e.GetString()

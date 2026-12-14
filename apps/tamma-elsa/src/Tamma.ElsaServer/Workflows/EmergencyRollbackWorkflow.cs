@@ -26,11 +26,11 @@ namespace Tamma.ElsaServer.Workflows;
 /// merge commit or pull request is needed: <c>deployment-pipeline</c>'s own rollback only undoes
 /// a production deploy that failed in the same run.
 ///
-/// <para>Started by a tenant owner/admin (<c>POST /api/workflows/definitions/emergency-rollback/start</c>)
-/// or dispatched by another workflow (incident response, 41-22). Inputs: <c>repository</c>,
-/// <c>tenantId</c>, <c>reason</c>, optional <c>targetRef</c> (roll back to this commit),
+/// <para>Started by a tenant member (<c>POST /api/workflows/definitions/emergency-rollback/start</c>),
+/// from chat, or dispatched by another workflow (incident response, 41-22). Inputs: <c>repository</c>,
+/// <c>tenantId</c>, <c>reason</c>, optional <c>targetRef</c> (roll back to this commit or tag),
 /// <c>badRef</c> (the release being rolled back; default the one running in production),
-/// <c>requireApproval</c> (default true), <c>correlationId</c>.</para>
+/// <c>correlationId</c>.</para>
 ///
 /// <list type="number">
 ///   <item><b>Target.</b> Given, or found in the deploy history (the DCB stream): the last
@@ -38,8 +38,8 @@ namespace Tamma.ElsaServer.Workflows;
 ///     read → ends <c>no_known_good_release</c> / <c>failed</c> with a loud
 ///     <c>DEPLOY.ROLLBACK.TARGET_UNRESOLVED</c>. It never rolls back to a guess.</item>
 ///   <item><b>Gate.</b> The action gate for <c>effect:deploy.rollback</c> (level 95). Denied → ends
-///     <c>denied</c>. Otherwise a person approves unless the caller turned the approval off AND the
-///     gate automates. The wait is bounded (<see cref="WaitForRollbackApprovalActivity"/>): reject →
+///     <c>denied</c>. Otherwise a tenant owner or admin must approve, every time: no input and no
+///     automated gate answer skips the wait. The wait is bounded (<see cref="WaitForRollbackApprovalActivity"/>): reject →
 ///     <c>rejected</c>; no answer in time → <c>approval_timed_out</c>. Nothing runs on any of these.</item>
 ///   <item><b>Rollback.</b> The mediated <c>(devops, rollback)</c> <c>llm-call</c> with the target,
 ///     parsed fail-closed (success only on an explicit <c>status: "success"</c>) → <c>rolled_back</c>
@@ -77,7 +77,6 @@ public class EmergencyRollbackWorkflow : WorkflowBase
         var tenantId = builder.WithVariable<string>("TenantId", "").Persisted();
         var reason = builder.WithVariable<string>("Reason", "").Persisted();
         var correlationId = builder.WithVariable<string>("CorrelationId", "").Persisted();
-        var requireApproval = builder.WithVariable<bool>("RequireApproval", true).Persisted();
         var targetRef = builder.WithVariable<string>("TargetRef", "").Persisted();
         var targetTag = builder.WithVariable<string>("TargetTag", "").Persisted();
         var fromRef = builder.WithVariable<string>("FromRef", "").Persisted();
@@ -107,7 +106,6 @@ public class EmergencyRollbackWorkflow : WorkflowBase
                 reason.Set(ctx, EmergencyRollback.CleanReason(ReleaseWorkflow.ReadString(ctx.GetInput<object?>("reason"))));
                 targetRef.Set(ctx, ReleaseWorkflow.ReadString(ctx.GetInput<object?>("targetRef")).Trim());
                 fromRef.Set(ctx, ReleaseWorkflow.ReadString(ctx.GetInput<object?>("badRef")));
-                requireApproval.Set(ctx, EmergencyRollback.ReadRequireApproval(ctx.GetInput<object?>("requireApproval")));
                 var corr = ReleaseWorkflow.ReadString(ctx.GetInput<object?>("correlationId"));
                 correlationId.Set(ctx, corr.Length > 0 ? corr : ctx.GetWorkflowExecutionContext().Id);
                 return (object)ReleaseWorkflow.ReadString(ctx.GetInput<object?>("repository"));
@@ -203,12 +201,6 @@ public class EmergencyRollbackWorkflow : WorkflowBase
         };
         checkGate.SetDisplayText("Check Rollback Gate");
 
-        // An unreadable gate is not a grant (the pipeline's fail-closed reading).
-        var needsApproval = new FlowDecision(ctx => EmergencyRollback.NeedsApproval(
-            requireApproval.Get(ctx),
-            DeploymentPipelineWorkflow.ProductionGateAutomates(gateEnforced.Get(ctx), gateOutcome.Get(ctx))))
-        { Id = "NeedsApproval", Name = "Person Must Approve?" };
-        needsApproval.SetDisplayText("Person Must Approve?");
 
         var setGateDenied = Assign(rejectReason,
             ctx => "refused by the action gate" + (string.IsNullOrWhiteSpace(gateReason.Get(ctx)) ? "" : ": " + gateReason.Get(ctx)!.Trim()),
@@ -317,7 +309,7 @@ public class EmergencyRollbackWorkflow : WorkflowBase
                 defaultOutcome, readInputs,
                 targetRefValid, setInvalidTarget, setInvalidTargetStatus,
                 hasExplicitTarget, emitExplicitTarget, resolveTarget, targetResolved, setNoTarget,
-                checkGate, needsApproval, setGateDenied, setDeniedStatus,
+                checkGate, setGateDenied, setDeniedStatus,
                 emitApprovalRequested, waitApproval, emitApproved,
                 setRejected, setRejectedStatus, setTimedOut, setTimedOutStatus, emitRejected,
                 emitStarted, rollbackCall, extractRollback, rollbackOk, emitSuccess, emitFailed, setRolledBack, setRollbackFailed,
@@ -340,13 +332,15 @@ public class EmergencyRollbackWorkflow : WorkflowBase
                 ConnectOutcome(targetResolved, "False", setNoTarget),
                 Connect(setNoTarget, output),
 
-                ConnectOutcome(checkGate, CheckActionGateActivity.EdgeAutomated, needsApproval),
-                ConnectOutcome(checkGate, CheckActionGateActivity.EdgeRequiresHuman, needsApproval),
+                // A production rollback always waits for a person: an automated gate answer does
+                // not skip the wait, and no input turns it off (chat and the orchestrator can start
+                // this workflow with any input).
+                ConnectOutcome(checkGate, CheckActionGateActivity.EdgeAutomated, emitApprovalRequested),
+                ConnectOutcome(checkGate, CheckActionGateActivity.EdgeRequiresHuman, emitApprovalRequested),
                 ConnectOutcome(checkGate, CheckActionGateActivity.EdgeDenied, setGateDenied),
                 Connect(setGateDenied, setDeniedStatus),
                 Connect(setDeniedStatus, emitRejected),
 
-                ConnectOutcome(needsApproval, "True", emitApprovalRequested),
                 Connect(emitApprovalRequested, waitApproval),
                 ConnectOutcome(waitApproval, WaitForRollbackApprovalActivity.OutcomeApprove, emitApproved),
                 ConnectOutcome(waitApproval, WaitForRollbackApprovalActivity.OutcomeReject, setRejected),
@@ -358,7 +352,6 @@ public class EmergencyRollbackWorkflow : WorkflowBase
                 Connect(emitRejected, output),
 
                 Connect(emitApproved, emitStarted),
-                ConnectOutcome(needsApproval, "False", emitStarted),
                 Connect(emitStarted, rollbackCall),
                 Connect(rollbackCall, extractRollback),
                 Connect(extractRollback, rollbackOk),
@@ -373,7 +366,7 @@ public class EmergencyRollbackWorkflow : WorkflowBase
 
         // Explicit joins where mutually exclusive branches meet (Elsa 3.5's implicit join would
         // wait for branches that never run).
-        FlowJoins.WaitAny(flowchart, checkGate, emitRejected, emitStarted, output);
+        FlowJoins.WaitAny(flowchart, checkGate, emitApprovalRequested, emitRejected, output);
         builder.Root = flowchart;
     }
 

@@ -1,6 +1,6 @@
 # Story 41-31: Standalone Emergency Rollback — rolling back a deploy that already succeeded
 
-Status: in-review (2026-12-14). Built: `emergency-rollback`, the shared `ResolveLastKnownGoodReleaseActivity`, a bounded approval wait, and the pipeline amendment. Where the code disagreed with this story, the code won:
+Status: in-review (2026-12-14). Built: `emergency-rollback`, the shared `ResolveLastKnownGoodReleaseActivity`, a bounded approval wait, and the pipeline amendment. Where the code disagreed with this story, the code won: Security review (after the first push): the planned `requireApproval` switch (plan D3) was removed. Chat and the orchestrator can start any workflow with any input, so the switch let a production rollback skip the person when the gate automated. Every run now waits for an owner or admin. An explicit `targetRef` must be a commit SHA or tag name, and `reason` is cut to one short line, because both reach a tool-enabled prompt.
 
 - **Where the history comes from.** The engine has no database. The target is read over `GET /api/engine/events/query` (`HttpDeployHistoryReader`), not `IEventRepository`. 41-5's DCB query activity has not landed.
 - **Release tag.** `RELEASE.CREATED.SUCCESS` carries no commit, so it cannot be joined to a deploy. The tag comes from `DEPLOY.PIPELINE.SUCCESS` (`tags.mergeSha`, `data.releaseTag`).

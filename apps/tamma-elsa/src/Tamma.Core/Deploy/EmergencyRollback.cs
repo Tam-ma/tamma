@@ -1,4 +1,3 @@
-using System.Text.Json;
 using System.Text.RegularExpressions;
 
 namespace Tamma.Core.Deploy;
@@ -43,13 +42,6 @@ public static class EmergencyRollback
     public static string StatusForUnresolved(string? resolverOutcome)
         => resolverOutcome == RollbackTarget.OutcomeNoKnownGood ? Status.NoKnownGoodRelease : Status.Failed;
 
-    /// <summary>
-    /// Whether a person must approve. The approval is on by default (<paramref name="requireApproval"/>
-    /// defaults to true); a caller can only turn it off when the action gate also lets the
-    /// orchestrator decide (<paramref name="gateAutomates"/>). Turning it off alone does nothing.
-    /// </summary>
-    public static bool NeedsApproval(bool requireApproval, bool gateAutomates) => requireApproval || !gateAutomates;
-
     /// <summary>The longest <c>targetRef</c> accepted (a full SHA-256 commit id is 64).</summary>
     public const int MaxTargetRefLength = 128;
 
@@ -86,15 +78,4 @@ public static class EmergencyRollback
         var line = Regex.Replace(new string(chars), @" {2,}", " ").Trim();
         return line.Length > MaxReasonLength ? line[..MaxReasonLength] : line;
     }
-
-    /// <summary>Reads <c>requireApproval</c> from workflow input. Anything that is not an explicit
-    /// false (missing, unreadable, a string other than "false") keeps the approval on.</summary>
-    public static bool ReadRequireApproval(object? raw) => raw switch
-    {
-        bool b => b,
-        JsonElement { ValueKind: JsonValueKind.False } => false,
-        JsonElement { ValueKind: JsonValueKind.String } e => !string.Equals(e.GetString()?.Trim(), "false", StringComparison.OrdinalIgnoreCase),
-        string s => !string.Equals(s.Trim(), "false", StringComparison.OrdinalIgnoreCase),
-        _ => true,
-    };
 }

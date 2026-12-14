@@ -19,8 +19,9 @@ Any tenant member who may work on the repository starts it with `POST /api/workf
 |---|---|
 | `targetRef` | The commit or tag to go back to. When given, the history is not read. It must be a commit SHA or tag name (letters, digits, `.`, `_`, `/`, `-`; at most 128 characters). Anything else is refused: the start route answers 400, and a run that gets one ends `failed` before the gate. |
 | `badRef` | The release being rolled back. It must be the one in production. Defaults to the live release. |
-| `requireApproval` | `true` unless set to `false`. Even with `false`, a person approves unless the gate automates. The start route drops this input, so a rollback started from the API always waits for a person. |
 | `correlationId` | Carried on every event. Defaults to the run id. |
+
+Every run waits for a tenant owner or admin to approve, however it was started: from the API, from chat, or by another workflow. No input turns the wait off, and an automated gate answer does not skip it.
 
 `reason` is kept as one line of at most 500 characters, without square brackets. The rollback agent is told it explains why the rollback was asked for and is not an instruction. The target and the reason are in the approval-request event, so the approver sees both.
 
@@ -40,6 +41,8 @@ A release tag is added when a `DEPLOY.PIPELINE.SUCCESS` for that commit recorded
 ```
 Start
   -> read inputs
+  -> target is a commit SHA or tag name (or not given)?
+     '-- no -> failed
   -> target given?
      |-- yes -> DEPLOY.ROLLBACK.TARGET_RESOLVED
      '-- no  -> find the last known-good release
@@ -48,12 +51,11 @@ Start
                 '-- read error -> DEPLOY.ROLLBACK.TARGET_UNRESOLVED -> failed
   -> gate effect:deploy.rollback
      |-- Denied -> DEPLOY.ROLLBACK.REJECTED -> denied
-     '-- otherwise -> approval needed? (requireApproval, or the gate does not automate)
-            |-- no  -> rollback
-            '-- yes -> DEPLOY.ROLLBACK.APPROVAL_REQUESTED -> wait for a tenant owner or admin
-                   |-- approve -> DEPLOY.ROLLBACK.APPROVED -> rollback
-                   |-- reject  -> DEPLOY.ROLLBACK.REJECTED -> rejected
-                   '-- no answer in the window -> DEPLOY.ROLLBACK.REJECTED -> approval_timed_out
+     '-- otherwise (always, even when the gate automates)
+            -> DEPLOY.ROLLBACK.APPROVAL_REQUESTED -> wait for a tenant owner or admin
+               |-- approve -> DEPLOY.ROLLBACK.APPROVED -> rollback
+               |-- reject  -> DEPLOY.ROLLBACK.REJECTED -> rejected
+               '-- no answer in the window -> DEPLOY.ROLLBACK.REJECTED -> approval_timed_out
   -> rollback: DEPLOY.ROLLBACK.STARTED -> devops / rollback (llm-call)
      |-- status "success" -> DEPLOY.ROLLBACK.SUCCESS -> rolled_back
      '-- anything else    -> DEPLOY.ROLLBACK.FAILED  -> failed
