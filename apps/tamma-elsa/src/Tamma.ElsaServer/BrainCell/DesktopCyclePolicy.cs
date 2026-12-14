@@ -148,7 +148,9 @@ public sealed record DesktopCycleState
 ///   out of attempts again after that re-plan → ask the person (await_human); the answer goes
 ///     into the next brief, the counters start over, and the cycle carries on
 ///   blocked → ask the person, carry on from the answer
-///   a fan-out child gave up (escalated) → implement again with what is there (same ladder);
+///   a fan-out child escalated → ask the person (child_escalated) with the child's reason and the
+///     stage it stopped at, instead of a new child that starts again at design; retry implements
+///     again with the answer. A failed fan-in with no escalated child implements again (same ladder);
 ///     a halted child (the person cancelled it) still ends the parent with child_not_completed
 ///   no step cap, and a question waits until answered (no timeout unless one was set)
 /// v1 clients cannot be asked: they keep the old ends (retries_exhausted, step_failed, blocked,
@@ -459,7 +461,8 @@ public static class DesktopCyclePolicy
     /// Advances the cycle by one receipt. <paramref name="outcome"/> is a
     /// <see cref="WaitForDesktopStepActivity"/> outcome.
     /// </summary>
-    public static DesktopCycleState Advance(DesktopCycleState s, string outcome, string? receiptJson)
+    public static DesktopCycleState Advance(
+        DesktopCycleState s, string outcome, string? receiptJson, string? childResultsJson = null)
     {
         if (s.IsTerminal) return s;
         var wasFanOut = IsFanOutStage(s);
@@ -503,7 +506,12 @@ public static class DesktopCyclePolicy
             if (!s.IsV2 || outcome == WaitForDesktopStepActivity.OutcomeBlocked)
                 return Terminal(next, Escalate, "child_not_completed",
                     "At least one sub-workflow did not complete, so the parts cannot be merged.");
-            // A child that gave up: the parent carries on and implements again with what is there.
+            // A child that escalated stopped for a reason (a check it could not run, a denied
+            // action, a question it could not settle). Starting a new child would begin again at
+            // design and throw away the stages it finished, so the person decides, with the reason.
+            if (EscalatedChildOf(childResultsJson) is { } escalated)
+                return PauseForChildEscalation(next, escalated);
+            // Otherwise (every child completed, the parent's own receipt failed): implement again.
             return NotDone(s, next with { LastNotes = ChildNotCompletedNote }, "child_not_completed");
         }
 
@@ -706,6 +714,43 @@ public static class DesktopCyclePolicy
                   + LastResult(next.LastNotes) + " What should Tamma do differently?",
             options: EscalationOptionsFor(s.Stage),
             originalReason: reason);
+    }
+
+    /// <summary>
+    /// The first escalated child with a reason the cell recorded for it, or null. A child
+    /// without a recorded reason (an older stored result) keeps the old route: implement again.
+    /// </summary>
+    private static DesktopChildResult? EscalatedChildOf(string? childResultsJson)
+    {
+        if (string.IsNullOrWhiteSpace(childResultsJson)) return null;
+        try
+        {
+            return JsonSerializer.Deserialize<List<DesktopChildResult>>(childResultsJson, DesktopStepMailbox.Json)?
+                .FirstOrDefault(c => c.Outcome == "escalated" && !string.IsNullOrWhiteSpace(c.ReasonCode));
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// A v2 root whose child escalated: ask the person, quoting the child's reason and the stage it
+    /// stopped at. Retry implements again with the answer in the brief; abort ends the run as before.
+    /// </summary>
+    private static DesktopCycleState PauseForChildEscalation(DesktopCycleState next, DesktopChildResult child)
+    {
+        var stage = string.IsNullOrWhiteSpace(child.StageId) ? "a" : $"its {child.StageId}";
+        var message = string.IsNullOrWhiteSpace(child.Message) ? string.Empty : $" \"{Truncate(child.Message.Trim(), 500)}\"";
+        return PauseForDecision(
+            next with { LastNotes = ChildNotCompletedNote },
+            kind: "escalation",
+            reasonCode: "child_escalated",
+            actionKey: ActionKeyForStage(Implement),
+            question: $"A part of the work stopped at {stage} stage ({child.ReasonCode}).{message} "
+                      + "Continue with your guidance, or stop?",
+            options: EscalationOptionsFor(Implement),
+            originalReason: "child_not_completed");
     }
 
     public const string ChildNotCompletedNote =

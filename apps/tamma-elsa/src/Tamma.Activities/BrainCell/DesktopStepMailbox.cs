@@ -186,8 +186,18 @@ public sealed record DesktopStepDirective
 /// <summary>A child sub-workflow the parent asks the bridge to start at fan-out.</summary>
 public sealed record DesktopChildRequest(string WorkflowId, string Role, string IssueJson);
 
-/// <summary>A verified child completion delivered at fan-in.</summary>
-public sealed record DesktopChildResult(string InstanceId, string Outcome);
+/// <summary>
+/// A verified child completion delivered at fan-in. For an escalated child the bridge also copies
+/// the reason from the child's own terminal directive (the cell's record, not the client's claim):
+/// its reason code, message and the stage it stopped at. All three are absent for other outcomes
+/// and in results stored before they existed.
+/// </summary>
+public sealed record DesktopChildResult(
+    string InstanceId,
+    string Outcome,
+    string? ReasonCode = null,
+    string? Message = null,
+    string? StageId = null);
 
 /// <summary>
 /// One lifecycle or stage event persisted inside the cell's workflow instance state

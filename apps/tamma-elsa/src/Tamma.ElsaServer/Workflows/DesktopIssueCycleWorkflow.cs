@@ -142,6 +142,7 @@ public abstract class DesktopCycleWorkflowBase : WorkflowBase
             CycleStateJson = new Input<string>(cycleVar),
             Outcome = new Input<string>(outcomeVar),
             ReceiptJson = new Input<string?>(receiptVar),
+            ChildResultsJson = new Input<string?>(childResultsVar),
             NextCycleStateJson = new Output<string>(cycleVar),
         };
 

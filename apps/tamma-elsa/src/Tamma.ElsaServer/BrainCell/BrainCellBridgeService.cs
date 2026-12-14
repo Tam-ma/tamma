@@ -1111,7 +1111,14 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             var claimed = JsonSerializer.Serialize(child.Outcome, BrainCellWire.Options).Trim('"');
             if (!string.Equals(actual, claimed, StringComparison.Ordinal))
                 return (new(), (409, "child_outcome_mismatch"));
-            results.Add(new DesktopChildResult(child.ElsaInstanceId, claimed));
+            // An escalated child: carry the reason from its own terminal directive, so the parent
+            // can ask the person with it. The cell's record, never a client-supplied reason.
+            var final = actual == "escalated"
+                ? DesktopStepMailbox.Read(Prop(childState, DesktopStepMailbox.DirectiveProperty))
+                : null;
+            results.Add(final is { Kind: DesktopDirectiveKinds.Escalate }
+                ? new DesktopChildResult(child.ElsaInstanceId, claimed, final.ReasonCode, final.Message, final.StageId)
+                : new DesktopChildResult(child.ElsaInstanceId, claimed));
         }
 
         if (!directive.AwaitAll)
