@@ -81,6 +81,23 @@ public class DesktopCodingBridgeTests
     }
 
     [Test]
+    public async Task Verify_on_a_project_without_a_linter_passes_and_a_failed_lint_goes_back_to_green()
+    {
+        var r = await StartAsync();
+        r = await NextAsync(r, P.Design, Ok(P.Design));
+        r = await NextAsync(r, P.Red, Red());
+        r = await NextAsync(r, P.Green, Green());
+        r = await NextAsync(r, P.Refactor, Refactor());
+
+        var lintFailed = await NextAsync(r, P.Verify, Verify(lint: false));
+        Execute(lintFailed, P.Green);
+
+        r = await NextAsync(lintFailed, P.Green, Green());
+        r = await NextAsync(r, P.Verify, Verify(lint: null)); // the refactor is done once
+        Execute(r, P.SelfReview);
+    }
+
+    [Test]
     public async Task Root_run_goes_design_red_green_refactor_verify_self_review_and_completes_with_the_result()
     {
         var r = await StartAsync();
@@ -671,9 +688,19 @@ public class DesktopCodingBridgeTests
         Coding = new CodingReceipt { Checks = AllDone(P.Refactor), RedTestsSha256 = RedSha },
     };
 
-    private static StepReceipt Verify() => new()
+    /// <summary>
+    /// A verify receipt. <paramref name="lint"/> <c>null</c> is what the Desktop client sends on a
+    /// project with no confirmed lint command: no lint_passed, and the lint check marked n/a.
+    /// </summary>
+    private static StepReceipt Verify(bool? lint = true) => new()
     {
-        Status = ReceiptStatus.Succeeded, TestsPassed = true, LintPassed = true,
-        Coding = new CodingReceipt { Checks = AllDone(P.Verify) },
+        Status = ReceiptStatus.Succeeded, TestsPassed = true, LintPassed = lint,
+        Coding = new CodingReceipt
+        {
+            Checks = AllDone(P.Verify).Select(c => c.Id != "lint" ? c
+                : lint is null ? new CodingCheck { Id = "lint", Status = P.StatusNotApplicable, Evidence = "no confirmed lint command" }
+                : lint == false ? new CodingCheck { Id = "lint", Status = P.StatusFailed, Evidence = "lint failed" }
+                : c).ToList(),
+        },
     };
 }

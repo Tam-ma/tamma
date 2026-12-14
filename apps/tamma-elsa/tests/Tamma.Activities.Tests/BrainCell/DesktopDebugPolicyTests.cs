@@ -674,7 +674,7 @@ public class DesktopDebugPolicyTests
         => Receipt(new DebugReceipt { ReproPassed = reproPassed, Instrumentation = instrumentation, Checks = Checks(P.Fix) },
             tests: true, kinds: new[] { DocumentKind.TestReport, DocumentKind.Patch });
 
-    internal static string VerifyReceipt(List<string>? masking = null, bool matches = true, string? failed = null, bool reproPassed = true)
+    internal static string VerifyReceipt(List<string>? masking = null, bool matches = true, string? failed = null, bool reproPassed = true, bool? lint = true)
         => Receipt(new DebugReceipt
         {
             Masking = masking ?? new(),
@@ -682,7 +682,7 @@ public class DesktopDebugPolicyTests
             ReproPassed = reproPassed,
             Checks = Checks(P.Verify)
                 .Select(c => c.Check == failed ? new DebugCheck { Check = c.Check, Status = P.CheckFailed, Commands = 1 } : c).ToList(),
-        }, tests: true, lint: true); // the verify gate runs the linter too, and the client reports it
+        }, tests: true, lint: lint); // the verify gate runs the linter when the project has one; lint: null is a project without one
 
     private static DesktopDebugState AtGather() => P.Advance(P.Initial(), Ok, Intake(P.VerdictReady, P.EnvTargetRuntime));
 

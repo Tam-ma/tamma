@@ -50,14 +50,79 @@ public class DesktopReceiptFlagsTests
         W.OutcomeForReceipt("{\"status\":\"succeeded\",\"tests_passed\":true}", W.RequiredFlagsFor(step)).Should().Be(W.OutcomeSucceeded);
     }
 
-    [Test]
-    public void TheCodingVerifyStep_AsksForTestsAndLintToo()
+    // ── lint per root: the Desktop client reports a missing linter differently per root ──
+
+    private static string CodingVerifyStep()
     {
         var coding = DesktopCodingPolicy.Initial("{\"title\":\"t\",\"labels\":[\"tamma:feature\"]}", isChild: true, protocolVersion: "v2")
             with { Stage = DesktopCodingPolicy.Verify };
-        W.RequiredFlagsFor(BrainCellWire.Serialize(DesktopCodingPolicy.StepFor(coding)))
-            .Should().Equal(W.FlagTestsPassed, W.FlagLintPassed);
+        return BrainCellWire.Serialize(DesktopCodingPolicy.StepFor(coding));
     }
+
+    private static string DebugVerifyStep()
+        => DesktopDebugPolicy.StepJsonFor(DesktopDebugPolicy.Initial() with { Stage = DesktopDebugPolicy.Verify })!;
+
+    /// <summary>What desktop-coding's verify sends on a project with no confirmed lint command (driver.rs set_check_na).</summary>
+    private const string CodingNoLinter =
+        "{\"status\":\"succeeded\",\"tests_passed\":true,\"coding\":{\"checks\":[{\"id\":\"tests\",\"status\":\"done\"},{\"id\":\"lint\",\"status\":\"n/a\",\"evidence\":\"no confirmed lint command\"}]}}";
+
+    [TestCase(DesktopCyclePolicy.RootWorkflowId)]
+    [TestCase(DesktopCyclePolicy.ChildWorkflowId)]
+    public void TheIssueCycleRoots_RequireLintPassed(string root)
+    {
+        var flags = W.RequiredFlagsFor(DesktopCyclePolicy.StepJsonFor(CycleAt(DesktopCyclePolicy.Verify)), root);
+        flags.Should().Equal(W.FlagTestsPassed, W.FlagLintPassed);
+        W.OutcomeForReceipt(CodingNoLinter, flags).Should().Be(W.OutcomeFailed, "their client verify gate always sends lint_passed");
+    }
+
+    [Test]
+    public void TheCodingVerifyStep_AsksForTestsAndLintOrNotApplicable()
+        => W.RequiredFlagsFor(CodingVerifyStep(), DesktopCodingPolicy.WorkflowId)
+            .Should().Equal(W.FlagTestsPassed, W.RequireLintPassedOrNotApplicable);
+
+    [Test]
+    public void Coding_NoLinterReceipt_Passes()
+        => W.OutcomeForReceipt(CodingNoLinter, W.RequiredFlagsFor(CodingVerifyStep(), DesktopCodingPolicy.WorkflowId))
+            .Should().Be(W.OutcomeSucceeded);
+
+    [Test]
+    public void Coding_LintFailed_IsARevision()
+        => W.OutcomeForReceipt(
+                "{\"status\":\"succeeded\",\"tests_passed\":true,\"lint_passed\":false,\"coding\":{\"checks\":[{\"id\":\"lint\",\"status\":\"failed\"}]}}",
+                W.RequiredFlagsFor(CodingVerifyStep(), DesktopCodingPolicy.WorkflowId))
+            .Should().Be(W.OutcomeNeedsRevision);
+
+    [TestCase("{\"status\":\"succeeded\",\"tests_passed\":true}")]
+    [TestCase("{\"status\":\"succeeded\",\"tests_passed\":true,\"coding\":{\"checks\":[{\"id\":\"lint\",\"status\":\"done\"}]}}")]
+    [TestCase("{\"status\":\"succeeded\",\"tests_passed\":true,\"coding\":{\"checks\":[{\"id\":\"tests\",\"status\":\"n/a\"}]}}")]
+    [TestCase("{\"status\":\"succeeded\",\"lint_passed\":true,\"coding\":{\"checks\":[{\"id\":\"lint\",\"status\":\"n/a\"}]}}")]
+    public void Coding_WithoutLintPassedOrAnNaMark_OrWithoutTests_IsNotAPass(string receipt)
+        => W.OutcomeForReceipt(receipt, W.RequiredFlagsFor(CodingVerifyStep(), DesktopCodingPolicy.WorkflowId))
+            .Should().Be(W.OutcomeFailed);
+
+    [Test]
+    public void Coding_LintPassed_Passes()
+        => W.OutcomeForReceipt(VerifyOk, W.RequiredFlagsFor(CodingVerifyStep(), DesktopCodingPolicy.WorkflowId))
+            .Should().Be(W.OutcomeSucceeded);
+
+    [Test]
+    public void TheDebugVerifyStep_AsksForTestsOnly()
+        => W.RequiredFlagsFor(DebugVerifyStep(), DesktopDebugPolicy.WorkflowId).Should().Equal(W.FlagTestsPassed);
+
+    [Test]
+    public void Debug_NoLinterReceipt_Passes()
+        => W.OutcomeForReceipt("{\"status\":\"succeeded\",\"tests_passed\":true}", W.RequiredFlagsFor(DebugVerifyStep(), DesktopDebugPolicy.WorkflowId))
+            .Should().Be(W.OutcomeSucceeded);
+
+    [Test]
+    public void Debug_LintFailed_IsARevision()
+        => W.OutcomeForReceipt("{\"status\":\"succeeded\",\"tests_passed\":true,\"lint_passed\":false}", W.RequiredFlagsFor(DebugVerifyStep(), DesktopDebugPolicy.WorkflowId))
+            .Should().Be(W.OutcomeNeedsRevision);
+
+    [Test]
+    public void Debug_WithoutTestsPassed_IsNotAPass()
+        => W.OutcomeForReceipt("{\"status\":\"succeeded\",\"lint_passed\":true}", W.RequiredFlagsFor(DebugVerifyStep(), DesktopDebugPolicy.WorkflowId))
+            .Should().Be(W.OutcomeFailed);
 
     // ── verify ──────────────────────────────────────────────────────────
 

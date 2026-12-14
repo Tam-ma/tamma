@@ -60,6 +60,19 @@ public class WaitForDesktopStepActivity : Activity
     public const string FlagLintPassed = "lint_passed";
     public const string FlagReviewApproved = "review_approved";
 
+    /// <summary>
+    /// A required-flag token, not a wire flag: <c>lint_passed: true</c>, or no <c>lint_passed</c>
+    /// with the receipt's <c>coding.checks</c> marking <c>lint</c> as <c>n/a</c>. This is what a
+    /// <c>desktop-coding</c> verify sends on a project with no confirmed lint command.
+    /// </summary>
+    public const string RequireLintPassedOrNotApplicable = "lint_passed|n/a";
+
+    /// <summary>The Desktop coding root, whose verify marks a missing linter <c>n/a</c>.</summary>
+    public const string CodingWorkflowId = "desktop-coding";
+
+    /// <summary>The Desktop debug root, whose verify sends <c>lint_passed</c> only when lint ran.</summary>
+    public const string DebugWorkflowId = "desktop-debug";
+
     private readonly ILogger<WaitForDesktopStepActivity>? _logger;
 
     [Input(Description = "Stage id of the step (e.g. plan, implement, verify, review)")]
@@ -120,7 +133,9 @@ public class WaitForDesktopStepActivity : Activity
             throw new InvalidOperationException("WaitForDesktopStepActivity requires StepJson or FanOutJson.");
 
         // What a succeeded receipt for this step must prove, fixed when the step is handed out.
-        context.SetProperty(RequiredFlagsProperty, string.Join(",", RequiredFlagsFor(stepJson)));
+        context.SetProperty(
+            RequiredFlagsProperty,
+            string.Join(",", RequiredFlagsFor(stepJson, context.WorkflowExecutionContext.Workflow.Identity.DefinitionId)));
         var bookmark = context.CreateBookmark(new CreateBookmarkArgs
         {
             BookmarkName = StepBookmarkName,
@@ -287,15 +302,33 @@ public class WaitForDesktopStepActivity : Activity
     /// (a missing flag is not a pass):
     /// <list type="bullet">
     ///   <item>a step with a <c>verify_gate</c>: <c>tests_passed</c> when the gate asks for
-    ///   <c>test</c>/<c>tests</c>, and <c>lint_passed</c> when it asks for <c>lint</c>;</item>
+    ///   <c>test</c>/<c>tests</c>. When it asks for <c>lint</c>, what counts depends on the root
+    ///   (<paramref name="workflowDefinitionId"/>), because the Desktop client reports lint
+    ///   differently per root:
+    ///   <list type="bullet">
+    ///     <item><c>desktop-issue-cycle</c> and <c>desktop-subtask</c> (and any other root): the
+    ///     client's verify gate always sends <c>lint_passed</c>, so it is required;</item>
+    ///     <item><c>desktop-coding</c>: a project with no confirmed lint command gets no
+    ///     <c>lint_passed</c> and a <c>lint</c> check marked <c>n/a</c>; that counts
+    ///     (<see cref="RequireLintPassedOrNotApplicable"/>), an absent flag with no <c>n/a</c> mark does not;</item>
+    ///     <item><c>desktop-debug</c>: the client sends <c>lint_passed</c> only when lint ran, and the
+    ///     debug policy fails only <c>lint_passed: false</c>, so nothing is required here
+    ///     (<c>false</c> still routes <c>NeedsRevision</c>).</item>
+    ///   </list></item>
     ///   <item>a step whose stage is <c>review</c>: <c>review_approved</c>.</item>
     /// </list>
     /// Every other step (plan, implement, sync, accept, delivery actions, triage, requirements)
     /// proves nothing through these flags, and the Desktop client sends none there, so none is required.
     /// Unreadable step JSON requires nothing here; the step was built by the cell itself.
     /// </summary>
-    public static IReadOnlyList<string> RequiredFlagsFor(string? stepJson)
+    public static IReadOnlyList<string> RequiredFlagsFor(string? stepJson, string? workflowDefinitionId = null)
     {
+        var lintRequirement = workflowDefinitionId switch
+        {
+            DebugWorkflowId => null,
+            CodingWorkflowId => RequireLintPassedOrNotApplicable,
+            _ => FlagLintPassed,
+        };
         var flags = new List<string>();
         if (string.IsNullOrWhiteSpace(stepJson)) return flags;
         try
@@ -315,7 +348,8 @@ public class WaitForDesktopStepActivity : Activity
                     {
                         var name = check.ValueKind == JsonValueKind.String ? check.GetString() : null;
                         if (name is "test" or "tests" && !flags.Contains(FlagTestsPassed)) flags.Add(FlagTestsPassed);
-                        if (name is "lint" && !flags.Contains(FlagLintPassed)) flags.Add(FlagLintPassed);
+                        if (name is "lint" && lintRequirement is not null && !flags.Contains(lintRequirement))
+                            flags.Add(lintRequirement);
                     }
                 }
             }
@@ -368,7 +402,7 @@ public class WaitForDesktopStepActivity : Activity
                 "succeeded" when FlagIsFalse(root, FlagTestsPassed)
                                  || FlagIsFalse(root, FlagLintPassed)
                                  || FlagIsFalse(root, FlagReviewApproved) => OutcomeNeedsRevision,
-                "succeeded" when requiredFlags?.Any(flag => !FlagIsTrue(root, flag)) == true => OutcomeFailed,
+                "succeeded" when requiredFlags?.Any(flag => !RequirementMet(root, flag)) == true => OutcomeFailed,
                 "succeeded" => OutcomeSucceeded,
                 "needs_revision" => OutcomeNeedsRevision,
                 "blocked" => OutcomeBlocked,
@@ -410,6 +444,29 @@ public class WaitForDesktopStepActivity : Activity
 
     private static bool FlagIsTrue(JsonElement root, string name)
         => root.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.True;
+
+    private static bool RequirementMet(JsonElement root, string requirement)
+        => requirement == RequireLintPassedOrNotApplicable
+            ? FlagIsTrue(root, FlagLintPassed)
+              || (!root.TryGetProperty(FlagLintPassed, out var lint) || lint.ValueKind == JsonValueKind.Null)
+                 && CodingCheckIsNotApplicable(root, "lint")
+            : FlagIsTrue(root, requirement);
+
+    /// <summary>The receipt's <c>coding.checks</c> has <paramref name="id"/> with status <c>n/a</c>.</summary>
+    private static bool CodingCheckIsNotApplicable(JsonElement root, string id)
+    {
+        if (!root.TryGetProperty("coding", out var coding) || coding.ValueKind != JsonValueKind.Object
+            || !coding.TryGetProperty("checks", out var checks) || checks.ValueKind != JsonValueKind.Array)
+            return false;
+        foreach (var check in checks.EnumerateArray())
+        {
+            if (check.ValueKind == JsonValueKind.Object
+                && check.TryGetProperty("id", out var cid) && cid.ValueKind == JsonValueKind.String && cid.GetString() == id
+                && check.TryGetProperty("status", out var st) && st.ValueKind == JsonValueKind.String && st.GetString() == "n/a")
+                return true;
+        }
+        return false;
+    }
 
     private static (string? ActionKey, string? ActionOutcome) ExtractActionFields(string? receiptJson, string routedOutcome)
     {

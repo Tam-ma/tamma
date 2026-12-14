@@ -210,10 +210,10 @@ public class BrainCellBridgeExecutionTests
         var start = await StartAsync("Add a CSV export without acceptance support", acceptance: false);
         var r = await NextAsync(start, "plan", Receipt(ReceiptStatus.Succeeded));
         r = await NextAsync(r, "implement", Receipt(ReceiptStatus.Succeeded));
-        r = await NextAsync(r, "verify", Receipt(ReceiptStatus.Succeeded, testsPassed: true));
+        r = await NextAsync(r, "verify", Verified());
         r = await NextAsync(r, "sync", Receipt(ReceiptStatus.Succeeded));
         ExpectExecute(r, "review");
-        r = await NextAsync(r, "review", Receipt(ReceiptStatus.Succeeded, reviewApproved: true));
+        r = await NextAsync(r, "review", Approved());
         r.Decision.Should().NotBeOfType<InternalCellDecision.AwaitHuman>();
         ExpectExecute(r, "push");
 
