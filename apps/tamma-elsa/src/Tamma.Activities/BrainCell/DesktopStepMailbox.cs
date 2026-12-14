@@ -271,6 +271,12 @@ public static class DesktopRunEventKinds
 
     /// <summary>The owning seat cancelled the run.</summary>
     public const string Cancelled = "run.cancelled";
+
+    /// <summary>
+    /// The cell skipped the <c>accept</c> stage because the client did not declare the
+    /// <c>acceptance</c> capability: the change was not judged against its acceptance criteria.
+    /// </summary>
+    public const string AcceptanceNotJudged = "acceptance.not_judged";
 }
 
 /// <summary>

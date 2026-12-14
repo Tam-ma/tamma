@@ -284,6 +284,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 input[DesktopStepMailbox.InputRunContext] = contextJson;
                 properties[PropRunContext] = contextJson;
             }
+            if (BrainCellCapabilities.Has(request.Capabilities, BrainCellCapabilities.Acceptance))
+                input[DesktopCycleWorkflowBase.InputAcceptanceSupported] = true;
             if (request.WorkflowId == RepoGitPolicy.GitCommitPushId)
                 input[RepoGitPolicy.TriggerInput] = request.Trigger ?? RepoGitPolicy.AgentCommitTrigger;
             var client = await _runtime.CreateClientAsync(ct).ConfigureAwait(false);
