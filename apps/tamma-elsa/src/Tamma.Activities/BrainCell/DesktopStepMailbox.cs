@@ -273,6 +273,13 @@ public static class DesktopRunEventKinds
     public const string Cancelled = "run.cancelled";
 
     /// <summary>
+    /// The cell closed a run no client came back to within <c>BrainCell:ParkedRunHours</c>
+    /// (<c>cell_deadline</c> on the root, <c>parent_expired</c> on its children). Distinct from
+    /// <see cref="HumanWaitExpired"/>: no person's question expired here.
+    /// </summary>
+    public const string ParkedExpired = "run.parked_expired";
+
+    /// <summary>
     /// The cell skipped the <c>accept</c> stage because the client did not declare the
     /// <c>acceptance</c> capability: the change was not judged against its acceptance criteria.
     /// </summary>

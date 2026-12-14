@@ -147,7 +147,8 @@ public class BrainCellParkedRunExecutionTests(CellPool pool)
             d.Kind == DesktopDirectiveKinds.Halt && d.ReasonCode == ElsaBrainCellBridgeService.RunExpiredCode);
         (await BookmarkCountAsync(root.ElsaInstanceId)).Should().Be(0);
         (await EventsAsync(root.ElsaInstanceId)).Should()
-            .Contain(e => e.Kind == DesktopRunEventKinds.HumanWaitExpired && e.ReasonCode == ElsaBrainCellBridgeService.CellDeadlineCode)
+            .Contain(e => e.Kind == DesktopRunEventKinds.ParkedExpired && e.ReasonCode == ElsaBrainCellBridgeService.CellDeadlineCode)
+            .And.NotContain(e => e.Kind == DesktopRunEventKinds.HumanWaitExpired, "no person's question expired")
             .And.Contain(e => e.Kind == DesktopRunEventKinds.RunFinished && e.ReasonCode == ElsaBrainCellBridgeService.RunExpiredCode);
 
         foreach (var child in children)
@@ -156,6 +157,8 @@ public class BrainCellParkedRunExecutionTests(CellPool pool)
             childState.Status.Should().Be(WorkflowStatus.Finished, "the run's children end with it");
             Directive(childState)!.ReasonCode.Should().Be(ElsaBrainCellBridgeService.RunExpiredCode);
             (await BookmarkCountAsync(child)).Should().Be(0);
+            (await EventsAsync(child)).Should().Contain(e =>
+                e.Kind == DesktopRunEventKinds.ParkedExpired && e.ReasonCode == ElsaBrainCellBridgeService.ParentExpiredCode);
         }
 
         // A client that comes back gets the typed end, not an opaque error.
@@ -214,6 +217,60 @@ public class BrainCellParkedRunExecutionTests(CellPool pool)
     }
 
     [Test]
+    public async Task AChildResumedWhileTheSweepWaitsForItsLock_KeepsTheWholeRunOpen()
+    {
+        var (root, children) = await FanOutSpawnsAsync("Fan-out whose child comes back");
+        await BackdateAsync(root.ElsaInstanceId, PastDeadline);
+        foreach (var c in children) await BackdateAsync(c.ElsaInstanceId, PastDeadline);
+        var moving = children[0];
+
+        using var scope = _provider.CreateScope();
+        var bridge = (ElsaBrainCellBridgeService)scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
+        BrainCellResult<InternalCellDirectiveResponse>? childNext = null;
+        // The sweep has read the children (all idle) and holds the root's lock. The child's own
+        // client posts its receipt now: next-step locks only the child, so it goes through.
+        bridge.BeforeChildLocksForTesting = async () =>
+        {
+            bridge.BeforeChildLocksForTesting = null;
+            childNext = await Bridge(b => b.NextStepAsync(Next(moving.ElsaInstanceId, moving.BookmarkToken, moving.Step.StageId), default));
+        };
+
+        var closed = await bridge.ExpireParkedRunAsync(root.ElsaInstanceId, BrainCellParkedRunService.IdleBefore(_clock.GetUtcNow(), BrainCellOptions.DefaultParkedRunHours), default);
+
+        childNext.Should().NotBeNull("the child moved inside the sweep's window");
+        childNext!.Ok.Should().BeTrue($"{childNext.StatusCode} {childNext.Error}");
+        closed.Should().BeFalse("a child that moved means the run is not parked");
+        (await StateAsync(root.ElsaInstanceId)).Status.Should().Be(WorkflowStatus.Running);
+        foreach (var c in children)
+        {
+            var state = await StateAsync(c.ElsaInstanceId);
+            state.Status.Should().Be(WorkflowStatus.Running, "no child is ended when one of them moved");
+            Directive(state)!.Kind.Should().NotBe(DesktopDirectiveKinds.Halt);
+        }
+        var after = Directive(await StateAsync(moving.ElsaInstanceId))!;
+        after.Kind.Should().Be(DesktopDirectiveKinds.Execute, "the directive the client just got still stands");
+    }
+
+    [Test]
+    public async Task RunsWaitingOnAPerson_DoNotFillTheSweepWindow()
+    {
+        // Three runs waiting on a person are older than the parked run, and the window is 2 runs
+        // of 2 per page: the sweep must page past them to reach the parked run.
+        for (var i = 0; i < 3; i++)
+        {
+            var asking = await StartAsync($"Needs a plan decision {i}", labels: new() { "plan-approval" });
+            (await Bridge(b => b.NextStepAsync(Next(asking, "plan"), default))).Value!.Decision
+                .Should().BeOfType<InternalCellDecision.AwaitHuman>();
+            await BackdateAsync(asking.ElsaInstanceId, PastDeadline + TimeSpan.FromHours(2 + i));
+        }
+        var parked = await StartAsync("Parked behind the questions");
+        await BackdateAsync(parked.ElsaInstanceId, PastDeadline);
+
+        (await Sweep(maxCandidates: 2, pageSize: 2)).Should().Be(1);
+        Directive(await StateAsync(parked.ElsaInstanceId))!.ReasonCode.Should().Be(ElsaBrainCellBridgeService.RunExpiredCode);
+    }
+
+    [Test]
     public async Task ARunWaitingOnAPerson_IsUntouched()
     {
         var run = await StartAsync("Needs a plan decision", labels: new() { "plan-approval" });
@@ -227,24 +284,35 @@ public class BrainCellParkedRunExecutionTests(CellPool pool)
 
     // ── helpers ─────────────────────────────────────────────────────────
 
-    private async Task<int> Sweep()
+    private async Task<int> Sweep(int maxCandidates = BrainCellParkedRunService.DefaultMaxCandidatesPerSweep,
+        int pageSize = BrainCellParkedRunService.DefaultPageSize)
     {
         var service = new BrainCellParkedRunService(
             _provider.GetRequiredService<IServiceScopeFactory>(),
             _provider.GetRequiredService<BrainCellOptions>(),
             _clock,
-            NullLogger<BrainCellParkedRunService>.Instance);
+            NullLogger<BrainCellParkedRunService>.Instance)
+        {
+            MaxCandidatesPerSweep = maxCandidates,
+            PageSize = pageSize,
+        };
         return await service.SweepOnceAsync(CancellationToken.None);
     }
 
     private async Task<(InternalCellDirectiveResponse Root, List<string> Children)> FanOutAsync(string title)
+    {
+        var (root, children) = await FanOutSpawnsAsync(title);
+        return (root, children.Select(c => c.ElsaInstanceId).ToList());
+    }
+
+    private async Task<(InternalCellDirectiveResponse Root, List<InternalChildSpawn> Children)> FanOutSpawnsAsync(string title)
     {
         var start = await StartAsync(title, labels: new() { "fanout:2" });
         var spawn = await Bridge(b => b.NextStepAsync(Next(start, "plan"), default));
         spawn.Ok.Should().BeTrue($"{spawn.StatusCode} {spawn.Error}");
         var body = spawn.Value!.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>().Subject.Body;
         body.Children.Should().HaveCount(2);
-        return (spawn.Value, body.Children.Select(c => c.ElsaInstanceId).ToList());
+        return (spawn.Value, body.Children);
     }
 
     private async Task BackdateAsync(string instanceId, TimeSpan age)
@@ -297,12 +365,15 @@ public class BrainCellParkedRunExecutionTests(CellPool pool)
         return result.Value!;
     }
 
-    private InternalCellNextStepRequest Next(InternalCellDirectiveResponse current, string stage) => new()
+    private InternalCellNextStepRequest Next(InternalCellDirectiveResponse current, string stage)
+        => Next(current.ElsaInstanceId, current.BookmarkToken, stage);
+
+    private InternalCellNextStepRequest Next(string instanceId, string bookmarkToken, string stage) => new()
     {
         RunId = "run-1",
         Caller = Caller(),
-        ElsaInstanceId = current.ElsaInstanceId,
-        BookmarkToken = current.BookmarkToken,
+        ElsaInstanceId = instanceId,
+        BookmarkToken = bookmarkToken,
         StepSeq = 1,
         StageId = stage,
         Receipt = new StepReceipt

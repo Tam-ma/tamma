@@ -79,7 +79,10 @@ public sealed class BrainCellOptions
     /// <summary>
     /// Every pool: hours a run may wait at a client step (an <c>execute</c> or a fan-in) with no
     /// update to it or its children before the cell closes it <c>run_expired</c>. See
-    /// <c>BrainCellParkedRunService</c>.
+    /// <c>BrainCellParkedRunService</c>. The cell sees only its own state: a step the client keeps
+    /// open longer than this (for example, an approval prompt on the computer that nobody answers)
+    /// looks parked, and the run is closed. A question the cell itself asks (<c>await_human</c>) is
+    /// never closed by this deadline.
     /// </summary>
     public int ParkedRunHours { get; set; } = DefaultParkedRunHours;
 
