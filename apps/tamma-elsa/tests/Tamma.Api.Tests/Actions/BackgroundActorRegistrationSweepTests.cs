@@ -103,6 +103,9 @@ public class BackgroundActorRegistrationSweepTests
             // 2026-12-01 — Desktop-pool run retention, registered in Tamma.ElsaServer/Program.cs
             // only when the cell's pool is Desktop.
             BackgroundActor.DesktopCellRetentionService,
+            // 2026-12-14 — parked-run deadline, registered in Tamma.ElsaServer/Program.cs in
+            // every enabled cell.
+            BackgroundActor.BrainCellParkedRunService,
         };
 
     /// <summary>
@@ -326,8 +329,9 @@ public class BackgroundActorRegistrationSweepTests
         // 6 → 8 (2026-08-18): + AdlLoopWatchdogService and OrphanedCycleRecoveryService,
         // the autonomous-loop liveness pair, registered next to the analytics scheduler.
         // 8 → 9 (2026-12-01): + DesktopCellRetentionService (Desktop pool only).
-        ActorsRegisteredInTheElsaServerHostOnly.Should().HaveCount(9,
-            "Tamma.ElsaServer/Program.cs has exactly nine AddHostedService lines. A change means "
+        // 9 → 10 (2026-12-14): + BrainCellParkedRunService (every enabled cell).
+        ActorsRegisteredInTheElsaServerHostOnly.Should().HaveCount(10,
+            "Tamma.ElsaServer/Program.cs has exactly ten AddHostedService lines. A change means "
             + "the un-swept blind spot grew or shrank — say so explicitly rather than letting it "
             + "drift.");
     }

@@ -138,7 +138,7 @@ public class ActionVocabularyCountTests
     }
 
     [Test]
-    public void BackgroundActor_has_38_members()
+    public void BackgroundActor_has_39_members()
     {
         // 31 → 32 (Epic 31 P3, 2026-08-08): + CiCompletionPollerService — the
         // DG-5 durable CI completion poller (an IHostedService in Tamma.Api)
@@ -168,7 +168,8 @@ public class ActionVocabularyCountTests
         // 36 → 37 (Story 39-17, 2026-11-26: + OrchestratorAgentHost (Tamma.Api), the per-tenant orchestrator agent host.)
         // 36 → 37 (2026-12-01: + automation:desktop-cell-retention-service, Desktop-pool run retention — machinery).
         // 37 → 38 (2026-12-04: + automation:live-connection-guard, closes the live connections of deactivated accounts — machinery).
-        Enum.GetValues<BackgroundActor>().Should().HaveCount(38);
+        // 38 → 39 (2026-12-14: + automation:brain-cell-parked-run-service, ends runs parked at a client step past the deadline — machinery).
+        Enum.GetValues<BackgroundActor>().Should().HaveCount(39);
     }
 
     [Test]
@@ -199,7 +200,7 @@ public class ActionVocabularyCountTests
     }
 
     [Test]
-    public void TotalCatalogMembers_is_324()
+    public void TotalCatalogMembers_is_331()
     {
         // 96 + 17 + 8 + 62 + 35 + 8 = 226 — was 225 (effect 61): Story 40-1 AC7
         // minted effect:git.runner.install (see ExternalEffect_has_62_members).
@@ -273,7 +274,8 @@ public class ActionVocabularyCountTests
         // 325 → 328 (+ effect:account.self.{profile.update,apikey.create,apikey.revoke}, #438).
         // 328 → 329 (+ effect:compliance.transcripts.policy.set, #440).
         // 329 → 330 (+ effect:onboarding.installation-settings.set, Story 18-4 AC5).
-        ActionCatalog.All.Should().HaveCount(330);
-        ActionCatalog.ByKey.Should().HaveCount(330);
+        // 330 → 331 (2026-12-14: + automation:brain-cell-parked-run-service — machinery).
+        ActionCatalog.All.Should().HaveCount(331);
+        ActionCatalog.ByKey.Should().HaveCount(331);
     }
 }
