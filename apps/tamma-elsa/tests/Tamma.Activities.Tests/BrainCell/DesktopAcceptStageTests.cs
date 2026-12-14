@@ -32,6 +32,43 @@ public class DesktopAcceptStageTests
         DesktopCyclePolicy.SkippedAcceptance(review, s).Should().BeTrue("the skip is recorded as acceptance.not_judged");
     }
 
+    // ── What run.finished carries: a judged success vs an unjudged one ──
+
+    [TestCase("v2")]
+    [TestCase("v1")]
+    public void WithoutAcceptanceSupport_TheRunIsMarkedNotJudged_AndKeepsItToTheEnd(string protocol)
+    {
+        var s = DesktopCyclePolicy.Advance(At(DesktopCyclePolicy.Review, protocol, acceptanceSupported: false),
+            WaitForDesktopStepActivity.OutcomeSucceeded, null);
+        s.Acceptance.Should().Be(DesktopCyclePolicy.AcceptanceNotJudged);
+        DesktopCyclePolicy.Deserialize(DesktopCyclePolicy.Serialize(s)).Acceptance
+            .Should().Be(DesktopCyclePolicy.AcceptanceNotJudged, "the mark survives the state round trip to run.finished");
+    }
+
+    [Test]
+    public void APassedAccept_IsMarkedJudged()
+        => DesktopCyclePolicy.Advance(At(DesktopCyclePolicy.Accept), WaitForDesktopStepActivity.OutcomeSucceeded, AllMet)
+            .Acceptance.Should().Be(DesktopCyclePolicy.AcceptanceJudged);
+
+    [Test]
+    public void APersonAcceptingAtTheGapsQuestion_IsMarkedAcceptedByPerson()
+    {
+        var paused = DesktopCyclePolicy.Advance(At(DesktopCyclePolicy.Accept), WaitForDesktopStepActivity.OutcomeBlocked, AllMet);
+        DesktopCyclePolicy.ApplyHumanResponse(paused, false, "accept", null).Acceptance
+            .Should().Be(DesktopCyclePolicy.AcceptanceAcceptedByPerson);
+        DesktopCyclePolicy.ApplyHumanResponse(paused, false, "revise", null).Acceptance.Should().BeNull();
+    }
+
+    [Test]
+    public void AcceptWithGaps_OrAReviewWithAcceptanceSupport_IsNotMarked()
+    {
+        DesktopCyclePolicy.Advance(At(DesktopCyclePolicy.Accept), WaitForDesktopStepActivity.OutcomeSucceeded,
+                "{\"status\":\"succeeded\",\"acceptance\":{\"criteria\":2,\"met\":1,\"unmet\":1,\"untested\":0}}")
+            .Acceptance.Should().BeNull();
+        DesktopCyclePolicy.Advance(At(DesktopCyclePolicy.Review), WaitForDesktopStepActivity.OutcomeSucceeded, null)
+            .Acceptance.Should().BeNull("accept still has to run");
+    }
+
     [Test]
     public void WithAcceptanceSupport_ReviewStillGoesToAccept_AndIsNotASkip()
     {

@@ -539,6 +539,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 Outcome = e.Outcome,
                 ReasonCode = e.ReasonCode,
                 Origin = e.Origin,
+                Acceptance = e.Acceptance,
             })
             .ToList();
 

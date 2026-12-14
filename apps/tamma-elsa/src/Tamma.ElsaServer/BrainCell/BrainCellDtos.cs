@@ -762,6 +762,15 @@ public sealed class RunEventDto
     [JsonPropertyName("origin")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Origin { get; init; }
+
+    /// <summary>
+    /// <c>run.finished</c> of a Desktop issue cycle only: <c>judged</c> | <c>accepted_by_person</c> |
+    /// <c>not_judged</c>; absent when the change was never accepted. Optional, so a reader that does
+    /// not know it ignores it.
+    /// </summary>
+    [JsonPropertyName("acceptance")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Acceptance { get; init; }
 }
 
 public sealed class RunEventsResponse

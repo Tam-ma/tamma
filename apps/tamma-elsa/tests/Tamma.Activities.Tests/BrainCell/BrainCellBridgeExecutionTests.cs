@@ -201,6 +201,9 @@ public class BrainCellBridgeExecutionTests
             DesktopRunEventKinds.ActionOutcome,
             DesktopRunEventKinds.RunFinished);
         evs.Events.Last().Outcome.Should().Be("completed");
+        evs.Events.Last().Acceptance.Should().Be(DesktopCyclePolicy.AcceptanceJudged, "accept ran and its counts passed");
+        BrainCellWire.Serialize(evs.Events.Last()).Should().Contain("\"acceptance\":\"judged\"");
+        evs.Events.Where(e => e.Kind != DesktopRunEventKinds.RunFinished).Should().OnlyContain(e => e.Acceptance == null);
     }
 
     [Test]
@@ -221,6 +224,16 @@ public class BrainCellBridgeExecutionTests
         evs.Events.Should().Contain(e => e.Kind == DesktopRunEventKinds.AcceptanceNotJudged
                                          && e.StageId == "accept"
                                          && e.ReasonCode == DesktopCyclePolicy.AcceptanceNotJudgedReason);
+
+        // The run still completes as delivered, and run.finished says nothing was judged.
+        r = await NextAsync(r, "push", Receipt(ReceiptStatus.Succeeded, actionOutcome: ActionOutcome.Done, actionKey: "push"));
+        r = await NextAsync(r, "open_pull_request", Receipt(ReceiptStatus.Succeeded, actionOutcome: ActionOutcome.Done, actionKey: "open_pull_request"));
+        r = await NextAsync(r, "merge", Receipt(ReceiptStatus.Succeeded, actionOutcome: ActionOutcome.Done, actionKey: "merge"));
+        r.Decision.Should().BeOfType<InternalCellDecision.Complete>();
+        var finished = (await EventsAsync(start.ElsaInstanceId)).Events.Last();
+        finished.Kind.Should().Be(DesktopRunEventKinds.RunFinished);
+        finished.Outcome.Should().Be("completed");
+        finished.Acceptance.Should().Be(DesktopCyclePolicy.AcceptanceNotJudged);
     }
 
     [Test]
