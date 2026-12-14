@@ -3732,6 +3732,11 @@ adl.MapPost("/deploy-approval/resume", AdlEndpoints.ResumeDeploymentApproval);
 // tenant+repo+issue-scoped db-approval-… bookmark; approver derived server-side (I2).
 adl.MapPost("/db-approval/resume", AdlEndpoints.ResumeDbApproval)
     .Governs(new ActionKey(ActionNamespace.Effect, ExternalEffect.DbApprovalResume.ToWire()));
+// emergency-rollback (Story 41-31) — approve or reject rolling production back. Resumes the
+// tenant-folded adl-rollback-approval-{tenant}-{approvalId} bookmark; owner/admin only, approver
+// derived server-side (I2).
+adl.MapPost("/rollback-approval/resume", RollbackEndpoints.ResumeApproval)
+    .Governs(new ActionKey(ActionNamespace.Effect, ExternalEffect.RollbackApprovalResume.ToWire()));
 // Blocker-diagnosis progressive-resolution ladder (follow-up #15). Resumes the
 // session-scoped blocker-progress-{session}-{level} / blocker-escalation-{session}
 // bookmark so a run can reach the Resolved terminal. WorkflowsManage = tenant

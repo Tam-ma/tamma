@@ -34,6 +34,9 @@ public static class TenantStartableWorkflows
         "adr-authoring",
         "mentorship",
         "backlog-prioritization",
+        // Story 41-31 — roll production back to the last known-good release (the run itself
+        // asks a person and checks effect:deploy.rollback before anything runs).
+        "emergency-rollback",
     };
 }
 

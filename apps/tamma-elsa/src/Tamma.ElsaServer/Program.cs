@@ -373,6 +373,11 @@ else
     builder.Services.AddScoped<Tamma.Activities.Documents.ILifecycleReEntryService,
         Tamma.Activities.Documents.HttpLifecycleReEntryService>();
 
+// Story 41-31 — the deploy history read behind the rollback target (emergency-rollback and the
+// pipeline's in-flight rollback). The engine has no database of its own, so it reads the API's
+// tenant-scoped event query over HTTP, like the re-entry read above.
+builder.Services.AddScoped<Tamma.Activities.ADL.IDeployHistoryReader, Tamma.Activities.ADL.HttpDeployHistoryReader>();
+
 // Story 40-4 (AC6) — task-loop crash re-entry. The real read lives in Tamma.Api (tenant
 // stores + git driver); the engine asks it over HTTP. Coding:TaskReEntryDisabled defaults to
 // FALSE (re-entry ON; flipped by Story 40-7). Set it to true to switch re-entry off.
@@ -813,6 +818,12 @@ app.MapPost("/elsa/api/adl/release/start",
 // tenant, the server-derived approver and the org's member count. Same auth model as above.
 app.MapPost("/elsa/api/adl/access-approval/resume",
     Tamma.ElsaServer.Endpoints.AccessApprovalResumeEndpoint.Resume)
+    .RequireAuthorization();
+// emergency-rollback (Story 41-31) — a tenant owner/admin approves or rejects rolling production
+// back. Tamma.Api's POST /api/adl/rollback-approval/resume forwards here with the caller's tenant
+// and the server-derived approver. Same auth model as above.
+app.MapPost("/elsa/api/adl/rollback-approval/resume",
+    Tamma.ElsaServer.Endpoints.RollbackApprovalResumeEndpoint.Resume)
     .RequireAuthorization();
 // project-setup: a tenant owner/admin starts setup for a repository and answers its
 // conventions wait. Tamma.Api's POST /api/project-setup/{start,conventions} forward here with

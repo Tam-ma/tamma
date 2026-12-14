@@ -620,6 +620,9 @@ public enum ExternalEffect
     // ── db flow — a person answers a database step's approval wait (machinery) ──
     /// <summary><c>POST /api/adl/db-approval/resume</c> — <c>AdlEndpoints.ResumeDbApproval</c>.</summary>
     [Wire("db.approval.resume")] DbApprovalResume,
+    // ── emergency-rollback (Story 41-31) — a person answers the rollback's approval wait (machinery) ──
+    /// <summary><c>POST /api/adl/rollback-approval/resume</c> — <c>RollbackEndpoints.ResumeApproval</c>.</summary>
+    [Wire("rollback.approval.resume")] RollbackApprovalResume,
     // ── agent-run re-run — a person re-runs a run held after model_unavailable (machinery) ──
     /// <summary><c>POST /api/adl/agent-run/rerun</c> — <c>AdlEndpoints.RerunAgentRun</c>.</summary>
     [Wire("agent_run.rerun")] AgentRunRerun,

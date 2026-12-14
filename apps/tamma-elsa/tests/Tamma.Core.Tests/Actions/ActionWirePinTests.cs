@@ -134,6 +134,8 @@ public class ActionWirePinTests
             "access.request.decide",
             // db flow: resume a database step's human approval (machinery).
             "db.approval.resume",
+            // emergency rollback (Story 41-31): answer a rollback approval (machinery).
+            "rollback.approval.resume",
             // agent-run re-run: a person re-runs a run held after model_unavailable (machinery).
             "agent_run.rerun",
             // project-setup: start setup, answer its conventions wait (machinery).

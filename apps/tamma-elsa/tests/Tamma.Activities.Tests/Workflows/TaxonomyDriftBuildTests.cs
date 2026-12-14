@@ -136,6 +136,7 @@ public class TaxonomyDriftBuildTests
         // DebuggingWorkflow left this set: its regression test and fix are runner runs
         // (WaitForAgentRunActivity) that commit to the branch, not llm-call dispatches.
         "DeploymentPipelineWorkflow",
+        "EmergencyRollbackWorkflow",     // Story 41-31: dispatches the existing (devops, rollback) execution cell — the pipeline's cell, no new pair
         "IssueDecompositionWorkflow",   // Story 39-12: the pair is now dispatched via its document-lifecycle binding (producerRole/producerAction inputs), discovered by the lifecycle-binding walk (D5)
         // MentorshipWorkflow left this set: its plan now goes through plan-generation (the
         // document lifecycle and its acceptance decision), not a direct llm-call.
