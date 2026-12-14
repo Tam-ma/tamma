@@ -349,7 +349,8 @@ public class BrainCellDecisionTests
     {
         var expected = new[] { "a", "b" };
         var ok = new[] { new DesktopChildResult("b", "completed"), new DesktopChildResult("a", "completed") };
-        WaitForDesktopStepActivity.OutcomeForFanIn(null, ok, expected).Should().Be("Succeeded");
+        // What the Desktop client sends at fan-in: its own status, no pass flags.
+        WaitForDesktopStepActivity.OutcomeForFanIn("{\"status\":\"succeeded\"}", ok, expected).Should().Be("Succeeded");
         WaitForDesktopStepActivity.OutcomeForFanIn(null, ok.Take(1).ToList(), expected).Should().Be("Failed");
         WaitForDesktopStepActivity.OutcomeForFanIn(null,
             new[] { new DesktopChildResult("a", "completed"), new DesktopChildResult("b", "halted") }, expected).Should().Be("Blocked");

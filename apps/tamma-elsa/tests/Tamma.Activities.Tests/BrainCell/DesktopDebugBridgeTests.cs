@@ -206,6 +206,28 @@ public class DesktopDebugBridgeTests
     }
 
     [Test]
+    public async Task Verify_on_a_project_without_a_linter_passes_and_a_failed_lint_sends_the_fix_back()
+    {
+        // The Desktop client sends lint_passed only when lint ran (driver.rs, debug verify).
+        var r = await StartAsync(Context());
+        r = await NextAsync(r, P.Intake, T.Intake(P.VerdictReady, P.EnvLocal));
+        r = await NextAsync(r, P.Gather, T.Gathered(P.EvidenceEnough));
+        r = await NextAsync(r, P.Reproduce, T.Repro(true));
+        r = await NextAsync(r, P.Hypothesize, T.Hypotheses("h1"));
+        r = await NextAsync(r, P.Experiment, T.Results(("h1", P.Confirmed)));
+        r = await NextAsync(r, P.RootCauseStage, T.RootCauseDoc());
+        r = await NextAsync(r, P.RootCauseReview, T.Approved(true));
+        r = await NextAsync(r, P.Fix, T.FixReceipt());
+
+        var lintFailed = await NextAsync(r, P.Verify, T.VerifyReceipt(lint: false));
+        Execute(lintFailed, P.Fix);
+
+        r = await NextAsync(lintFailed, P.Fix, T.FixReceipt());
+        r = await NextAsync(r, P.Verify, T.VerifyReceipt(lint: null));
+        Execute(r, P.Review);
+    }
+
+    [Test]
     public async Task A_capped_fix_review_is_settled_gated_by_its_action_and_recorded_without_text()
     {
         var r = await StartAsync(Context());
