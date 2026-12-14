@@ -204,6 +204,37 @@ public class BrainCellBridgeExecutionTests
     }
 
     [Test]
+    public async Task ClientWithoutAcceptanceSupport_SkipsAccept_GoesToDelivery_AndRecordsTheSkip()
+    {
+        // Today's Desktop client and gateway: no "acceptance" capability.
+        var start = await StartAsync("Add a CSV export without acceptance support", acceptance: false);
+        var r = await NextAsync(start, "plan", Receipt(ReceiptStatus.Succeeded));
+        r = await NextAsync(r, "implement", Receipt(ReceiptStatus.Succeeded));
+        r = await NextAsync(r, "verify", Receipt(ReceiptStatus.Succeeded, testsPassed: true));
+        r = await NextAsync(r, "sync", Receipt(ReceiptStatus.Succeeded));
+        ExpectExecute(r, "review");
+        r = await NextAsync(r, "review", Receipt(ReceiptStatus.Succeeded, reviewApproved: true));
+        r.Decision.Should().NotBeOfType<InternalCellDecision.AwaitHuman>();
+        ExpectExecute(r, "push");
+
+        var evs = await EventsAsync(start.ElsaInstanceId);
+        evs.Events.Should().Contain(e => e.Kind == DesktopRunEventKinds.AcceptanceNotJudged
+                                         && e.StageId == "accept"
+                                         && e.ReasonCode == DesktopCyclePolicy.AcceptanceNotJudgedReason);
+    }
+
+    [Test]
+    public async Task ClientWithAcceptanceSupport_GapsStillGoBackToImplement()
+    {
+        var r = await DriveToAsync("Add a CSV export with acceptance support", "accept");
+        ExpectExecute(r, "accept");
+        r = await NextAsync(r, "accept", Receipt(ReceiptStatus.Succeeded,
+            acceptance: new AcceptanceCounts { Criteria = 3, Met = 2, Unmet = 1, Untested = 0 }));
+        ExpectExecute(r, "implement").Brief.Should().Contain("acceptance.json");
+        (await EventsAsync(r.ElsaInstanceId)).Events.Should().NotContain(e => e.Kind == DesktopRunEventKinds.AcceptanceNotJudged);
+    }
+
+    [Test]
     public async Task ReviewRevision_GoesBackToImplement()
     {
         var r = await DriveToAsync("Rename the settings menu entry to Preferences", "review");
@@ -1029,9 +1060,9 @@ public class BrainCellBridgeExecutionTests
     }
 
     private async Task<InternalCellDirectiveResponse> StartAsync(
-        string title, List<string>? labels = null, string? summary = null, string protocolVersion = "v2")
+        string title, List<string>? labels = null, string? summary = null, string protocolVersion = "v2", bool acceptance = true)
     {
-        var result = await Bridge(b => b.StartAsync(StartRequest(title, labels, summary, protocolVersion: protocolVersion), default));
+        var result = await Bridge(b => b.StartAsync(StartRequest(title, labels, summary, protocolVersion: protocolVersion, acceptance: acceptance), default));
         result.Ok.Should().BeTrue($"start failed: {result.StatusCode} {result.Error}");
         return result.Value!;
     }
@@ -1101,13 +1132,15 @@ public class BrainCellBridgeExecutionTests
 
     private static InternalCellStartRequest StartRequest(
         string title, List<string>? labels = null, string? summary = null,
-        string workflowId = DesktopCyclePolicy.RootWorkflowId, string? protocolVersion = "v2") => new()
+        string workflowId = DesktopCyclePolicy.RootWorkflowId, string? protocolVersion = "v2", bool acceptance = true) => new()
     {
         RunId = "run-" + Guid.NewGuid().ToString("N")[..8],
         Caller = Caller(),
         WorkflowId = workflowId,
         Issue = new IssueContext { Title = title, Summary = summary ?? string.Empty, Labels = ChoreUnlessKind(labels), Language = "csharp" },
         ProtocolVersion = protocolVersion,
+        // Most tests drive a client that runs accept itself; the skip has its own test.
+        Capabilities = acceptance ? new List<string> { BrainCellCapabilities.Acceptance } : null,
     };
 
     /// <summary>

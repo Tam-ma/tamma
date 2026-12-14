@@ -40,10 +40,12 @@ public class DesktopCycleInitActivity : CodeActivity
         var protocolVersion = context.TryGetWorkflowInput<string>(DesktopCycleWorkflowBase.InputProtocolVersion, out var pv)
             ? pv
             : BrainCellWire.ProtocolVersion;
+        var acceptanceSupported = context.TryGetWorkflowInput<bool>(DesktopCycleWorkflowBase.InputAcceptanceSupported, out var acceptance)
+                                  && acceptance;
         var isChild = IsChild.GetOrDefault(context);
         var timeoutSeconds = DefaultHumanWaitTimeoutSeconds.GetOrDefault(context);
 
-        var initial = DesktopCyclePolicy.Initial(issueJson, isChild, timeoutSeconds, protocolVersion);
+        var initial = DesktopCyclePolicy.Initial(issueJson, isChild, timeoutSeconds, protocolVersion, acceptanceSupported);
         CycleStateJson.Set(context, DesktopCyclePolicy.Serialize(initial));
 
         RunContextRules.RecordStart(context, initial.Stage);
@@ -177,6 +179,18 @@ public class DesktopCycleAdvanceActivity : CodeActivity
 
         var next = DesktopCyclePolicy.Advance(current, outcome, receipt, ChildResultsJson.GetOrDefault(context));
         NextCycleStateJson.Set(context, DesktopCyclePolicy.Serialize(next));
+
+        // The client cannot report acceptance, so the cell skipped accept: say so in the run's events.
+        if (DesktopCyclePolicy.SkippedAcceptance(current, next))
+        {
+            DesktopEventLedger.Append(
+                context,
+                DesktopRunEventKinds.AcceptanceNotJudged,
+                stageId: DesktopCyclePolicy.Accept,
+                fromStage: current.Stage,
+                toStage: next.Stage,
+                reasonCode: DesktopCyclePolicy.AcceptanceNotJudgedReason);
+        }
 
         if (!next.IsTerminal && !string.Equals(next.Stage, current.Stage, StringComparison.Ordinal))
         {
