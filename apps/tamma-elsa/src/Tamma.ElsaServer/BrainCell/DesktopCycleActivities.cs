@@ -286,6 +286,7 @@ public class DesktopCycleFinishActivity : CodeActivity
             DesktopRunEventKinds.RunFinished,
             stageId: directive.StageId,
             outcome: runOutcome,
-            reasonCode: directive.ReasonCode);
+            reasonCode: directive.ReasonCode,
+            acceptance: final.IsChild ? null : final.Acceptance);
     }
 }
