@@ -766,7 +766,9 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 return CancelledEnvelope(state!);
             }
             // An earlier cancel that stopped after Elsa cancelled the instance is finished here.
-            var halfCancelled = state!.Status == WorkflowStatus.Finished && state.SubStatus == WorkflowSubStatus.Cancelled;
+            // A run the cell closed at its deadline is finished another way, not half-cancelled.
+            var halfCancelled = state!.Status == WorkflowStatus.Finished && state.SubStatus == WorkflowSubStatus.Cancelled
+                                && !IsParkedExpiredRun(state);
             if (state.Status == WorkflowStatus.Finished && !halfCancelled)
             {
                 // Finished another way (complete, escalate, halt): nothing to end. Answer how it ended.
@@ -782,9 +784,9 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 ParentWorkflowInstanceIds = new List<string> { state.Id },
             }, ct).ConfigureAwait(false)).ToList();
             foreach (var child in children)
-                await CancelChildAsync(state, child.Id, ct).ConfigureAwait(false);
+                await CancelChildAsync(state, child.Id, Ending.ParentCancelled, ct).ConfigureAwait(false);
 
-            await CancelAndMarkAsync(client!, stageId, alreadyCancelled: halfCancelled, CancelledCode, ct).ConfigureAwait(false);
+            await EndAndMarkAsync(client!, stageId, alreadyCancelled: halfCancelled, Ending.Cancelled, ct).ConfigureAwait(false);
             var cancelled = await client!.ExportStateAsync(ct).ConfigureAwait(false);
             _logger.LogInformation(
                 "Brain cell {Kind} run {InstanceId} cancelled by its seat at stage {Stage} ({Children} children)",
@@ -793,7 +795,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         }).ConfigureAwait(false);
     }
 
-    private async Task CancelChildAsync(WorkflowState parent, string childId, CancellationToken ct)
+    private async Task CancelChildAsync(WorkflowState parent, string childId, Ending ending, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(childId)) return;
         await WithInstanceLockAsync(childId, ct, async () =>
@@ -807,24 +809,49 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 || !string.Equals(PropString(childState, PropTenant), PropString(parent, PropTenant), StringComparison.Ordinal)
                 || !string.Equals(PropString(childState, PropPool), PropString(parent, PropPool), StringComparison.Ordinal))
                 return;
-            if (IsCancelledRun(childState)) return;
+            if (IsCancelledRun(childState) || IsParkedExpiredRun(childState)) return;
             // An earlier cancel that stopped after Elsa cancelled the child is finished here.
             var halfCancelled = childState.Status == WorkflowStatus.Finished && childState.SubStatus == WorkflowSubStatus.Cancelled;
             if (childState.Status == WorkflowStatus.Finished && !halfCancelled) return;
             var childDirective = DesktopStepMailbox.Read(Prop(childState, DesktopStepMailbox.DirectiveProperty));
-            await CancelAndMarkAsync(childClient, childDirective?.StageId ?? "done", halfCancelled, ParentCancelledCode, ct)
+            await EndAndMarkAsync(childClient, childDirective?.StageId ?? "done", halfCancelled, ending, ct)
                 .ConfigureAwait(false);
-            _logger.LogInformation("Brain cell child run {InstanceId} cancelled with its parent {ParentId}", childId, parent.Id);
+            _logger.LogInformation("Brain cell child run {InstanceId} ended ({Reason}) with its parent {ParentId}",
+                childId, ending.EventReason, parent.Id);
         }).ConfigureAwait(false);
     }
 
+    /// <summary>How the cell ends a run from outside it: the halt code, its message and the events it records.</summary>
+    private sealed record Ending(string HaltCode, string Message, string EventKind, string EventReason, string FinishedOutcome)
+    {
+        /// <summary>The seat cancelled the run.</summary>
+        public static readonly Ending Cancelled = new(
+            CancelledCode, "Cancelled by the user.", DesktopRunEventKinds.Cancelled, CancelledCode, CancelledCode);
+
+        /// <summary>The run's parent was cancelled.</summary>
+        public static readonly Ending ParentCancelled = new(
+            CancelledCode, "Cancelled by the user.", DesktopRunEventKinds.Cancelled, ParentCancelledCode, CancelledCode);
+
+        /// <summary>No client came back to the run's step before the cell's deadline.</summary>
+        public static readonly Ending Expired = new(
+            RunExpiredCode, "No client came back to this run before the cell's deadline.",
+            DesktopRunEventKinds.HumanWaitExpired, CellDeadlineCode, "halted");
+
+        /// <summary>The run's parent passed the cell's deadline.</summary>
+        public static readonly Ending ParentExpired = new(
+            RunExpiredCode, "The parent run passed the cell's deadline.",
+            DesktopRunEventKinds.HumanWaitExpired, ParentExpiredCode, "halted");
+    }
+
     /// <summary>
-    /// Cancels the instance, drops its bookmarks (and timers), and writes the cancelled terminal.
-    /// <paramref name="reasonCode"/> on <c>run.cancelled</c> says who ended it: <c>cancelled</c>
-    /// (the seat) or <c>parent_cancelled</c> (its parent run was cancelled).
+    /// Cancels the instance in Elsa, drops its bookmarks (and timers), and writes the halt
+    /// directive and events of <paramref name="ending"/>. For a cancel, <c>run.cancelled</c>
+    /// says who ended it: <c>cancelled</c> (the seat) or <c>parent_cancelled</c> (its parent run
+    /// was cancelled). For a deadline, <c>run.human_wait_expired</c> carries <c>cell_deadline</c>
+    /// or <c>parent_expired</c>, and the run ends <c>run_expired</c>.
     /// </summary>
-    private async Task CancelAndMarkAsync(
-        IWorkflowClient client, string stageId, bool alreadyCancelled, string reasonCode, CancellationToken ct)
+    private async Task EndAndMarkAsync(
+        IWorkflowClient client, string stageId, bool alreadyCancelled, Ending ending, CancellationToken ct)
     {
         if (!alreadyCancelled) await client.CancelAsync(ct).ConfigureAwait(false);
         var state = await client.ExportStateAsync(ct).ConfigureAwait(false);
@@ -835,16 +862,16 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         {
             Kind = DesktopDirectiveKinds.Halt,
             StageId = stageId,
-            ReasonCode = CancelledCode,
-            Message = "Cancelled by the user.",
+            ReasonCode = ending.HaltCode,
+            Message = ending.Message,
         });
         DesktopEventLedger.AppendTo(state.Properties, new DesktopRunEvent
         {
-            AtMs = atMs, Kind = DesktopRunEventKinds.Cancelled, StageId = stageId, ReasonCode = reasonCode,
+            AtMs = atMs, Kind = ending.EventKind, StageId = stageId, ReasonCode = ending.EventReason,
         });
         DesktopEventLedger.AppendTo(state.Properties, new DesktopRunEvent
         {
-            AtMs = atMs, Kind = DesktopRunEventKinds.RunFinished, StageId = stageId, Outcome = CancelledCode, ReasonCode = CancelledCode,
+            AtMs = atMs, Kind = DesktopRunEventKinds.RunFinished, StageId = stageId, Outcome = ending.FinishedOutcome, ReasonCode = ending.HaltCode,
         });
         state.Output[DesktopStepMailbox.OutcomeOutput] = "halted";
         await client.ImportStateAsync(state, ct).ConfigureAwait(false);
@@ -852,6 +879,64 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
 
     private const string CancelledCode = "cancelled";
     private const string ParentCancelledCode = "parent_cancelled";
+    public const string RunExpiredCode = "run_expired";
+    public const string CellDeadlineCode = "cell_deadline";
+    public const string ParentExpiredCode = "parent_expired";
+
+    private static bool IsParkedExpiredRun(WorkflowState state)
+        => state.Status == WorkflowStatus.Finished
+           && state.SubStatus == WorkflowSubStatus.Cancelled
+           && DesktopStepMailbox.Read(Prop(state, DesktopStepMailbox.DirectiveProperty))
+               is { Kind: DesktopDirectiveKinds.Halt, ReasonCode: RunExpiredCode };
+
+    /// <summary>
+    /// Closes a run no client came back to: the root is parked at a client step (an
+    /// <c>execute</c> or a fan-in), and neither it nor any of its children was updated since
+    /// <paramref name="idleBefore"/>. Its children are ended first (<c>parent_expired</c>), then
+    /// the root ends <c>run_expired</c>; a client that comes back later gets that halt.
+    ///
+    /// <para>A run waiting on a person (an <c>await_human</c> at the root or in a child) is never
+    /// closed here: a question waits until it is answered, or until its own timeout. Returns true
+    /// when the run was closed; false when it no longer qualifies (re-checked under the root's lock).</para>
+    /// </summary>
+    public async Task<bool> ExpireParkedRunAsync(string rootId, DateTimeOffset idleBefore, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(rootId)) return false;
+        return await WithInstanceLockAsync(rootId, ct, async () =>
+        {
+            var root = (await _instances.FindManyAsync(new WorkflowInstanceFilter { Id = rootId }, ct).ConfigureAwait(false))
+                .FirstOrDefault();
+            if (root is null || root.Status != WorkflowStatus.Running
+                || !string.IsNullOrEmpty(root.ParentWorkflowInstanceId)
+                || !string.Equals(PropString(root.WorkflowState, PropPool), _options.Pool.ToWire(), StringComparison.Ordinal)
+                || root.UpdatedAt >= idleBefore)
+                return false;
+            var directive = DesktopStepMailbox.Read(Prop(root.WorkflowState, DesktopStepMailbox.DirectiveProperty));
+            if (directive is null
+                || (directive.Kind != DesktopDirectiveKinds.Execute && directive.Kind != DesktopDirectiveKinds.AwaitChildren))
+                return false;
+
+            var children = (await _instances.FindManyAsync(new WorkflowInstanceFilter
+            {
+                ParentWorkflowInstanceIds = new List<string> { rootId },
+            }, ct).ConfigureAwait(false)).ToList();
+            if (children.Any(c => c.UpdatedAt >= idleBefore)) return false;
+            if (children.Any(c => c.Status == WorkflowStatus.Running
+                                  && DesktopStepMailbox.Read(Prop(c.WorkflowState, DesktopStepMailbox.DirectiveProperty))
+                                      is { Kind: DesktopDirectiveKinds.AwaitHuman }))
+                return false;
+
+            foreach (var child in children)
+                await CancelChildAsync(root.WorkflowState, child.Id, Ending.ParentExpired, ct).ConfigureAwait(false);
+
+            var client = await _runtime.CreateClientAsync(rootId, ct).ConfigureAwait(false);
+            await EndAndMarkAsync(client, directive.StageId ?? "done", alreadyCancelled: false, Ending.Expired, ct).ConfigureAwait(false);
+            _logger.LogInformation(
+                "Brain cell run {InstanceId} closed run_expired at stage {Stage}: no client came back before the deadline ({Children} children)",
+                rootId, directive.StageId, children.Count);
+            return true;
+        }).ConfigureAwait(false);
+    }
 
     private static bool IsCancelledRun(WorkflowState state)
         => state.Status == WorkflowStatus.Finished
@@ -881,6 +966,12 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     {
         if (IsCancelledRun(state))
             return CancelledEnvelope(state);
+        if (IsParkedExpiredRun(state))
+            return Envelope(state, TerminalToken(state), new InternalCellDecision.Halt(new HaltReason
+            {
+                Code = HaltCode.RunExpired,
+                Message = DesktopStepMailbox.Read(Prop(state, DesktopStepMailbox.DirectiveProperty))?.Message ?? RunExpiredCode,
+            }));
         if (state.Status == WorkflowStatus.Finished && state.SubStatus != WorkflowSubStatus.Finished)
             return Faulted(state);
         if (state.SubStatus == WorkflowSubStatus.Faulted || state.Incidents.Count > 0)

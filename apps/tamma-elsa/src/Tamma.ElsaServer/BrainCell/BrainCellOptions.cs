@@ -16,7 +16,8 @@ namespace Tamma.ElsaServer.BrainCell;
 ///   <item><term><c>TAMMA_BRAIN_PACK_VERSION</c></term><description>Pack version stamped on new runs (default <c>tamma-elsa@1.0.0</c>).</description></item>
 ///   <item><term><c>TAMMA_BRAIN_CELL_RUN_RETENTION_HOURS</c></term><description>Desktop pool: delete run data this many hours after its last update (default 46, ≥ 1). With the 30-minute sweep, data is gone within 47 hours.</description></item>
 ///   <item><term><c>TAMMA_BRAIN_CELL_RUN_MAX_AGE_HOURS</c></term><description>Desktop pool: delete a run this many hours after it started, even if it is still being updated (default 166, ≥ 1; gone within 167 hours with the sweep).</description></item>
-///   <item><term><c>TAMMA_BRAIN_CELL_RETENTION_SWEEP_MINUTES</c></term><description>Desktop pool: minutes between retention sweeps (default 30, ≥ 1).</description></item>
+///   <item><term><c>TAMMA_BRAIN_CELL_RETENTION_SWEEP_MINUTES</c></term><description>Minutes between retention sweeps (Desktop pool) and parked-run sweeps (every pool) (default 30, ≥ 1).</description></item>
+///   <item><term><c>TAMMA_BRAIN_CELL_PARKED_RUN_HOURS</c></term><description>Every pool: close a run (<c>run_expired</c>, children ended too) when it has waited at a client step this many hours with no update to it or its children (default 24, ≥ 1).</description></item>
 /// </list>
 ///
 /// <para>Enabled-but-misconfigured fails closed at startup (<see cref="Validate"/>).</para>
@@ -41,6 +42,13 @@ public sealed class BrainCellOptions
     public const int DefaultRunMaxAgeHours = 24 * 7 - 2;
     public const int MaxRunRetentionHours = 24 * 365;
     public const int DefaultRetentionSweepMinutes = 30;
+
+    /// <summary>
+    /// A run parked at a client step this long, with nothing in it updated, is closed
+    /// <c>run_expired</c>. Generous: a laptop asleep overnight comes back to a live run. Below the
+    /// Desktop retention window (46 h), so a Desktop run gets its typed end before it is deleted.
+    /// </summary>
+    public const int DefaultParkedRunHours = 24;
     public const int MaxRetentionSweepMinutes = 24 * 60;
 
     public bool Enabled { get; set; }
@@ -65,8 +73,15 @@ public sealed class BrainCellOptions
     /// </summary>
     public int RunMaxAgeHours { get; set; } = DefaultRunMaxAgeHours;
 
-    /// <summary>Desktop pool only: minutes between retention sweeps.</summary>
+    /// <summary>Minutes between retention sweeps (Desktop pool) and parked-run sweeps (every pool).</summary>
     public int RetentionSweepMinutes { get; set; } = DefaultRetentionSweepMinutes;
+
+    /// <summary>
+    /// Every pool: hours a run may wait at a client step (an <c>execute</c> or a fan-in) with no
+    /// update to it or its children before the cell closes it <c>run_expired</c>. See
+    /// <c>BrainCellParkedRunService</c>.
+    /// </summary>
+    public int ParkedRunHours { get; set; } = DefaultParkedRunHours;
 
     /// <summary>Hides the key from accidental <c>ToString()</c> logging.</summary>
     public override string ToString() => $"BrainCellOptions(Enabled={Enabled}, Pool={Pool.ToWire()}, CellId={CellId})";
@@ -156,6 +171,10 @@ public sealed class BrainCellOptions
             Pick("TAMMA_BRAIN_CELL_RETENTION_SWEEP_MINUTES", "RetentionSweepMinutes"),
             DefaultRetentionSweepMinutes, MaxRetentionSweepMinutes,
             "TAMMA_BRAIN_CELL_RETENTION_SWEEP_MINUTES (BrainCell:RetentionSweepMinutes)");
+        options.ParkedRunHours = ParseBoundedInt(
+            Pick("TAMMA_BRAIN_CELL_PARKED_RUN_HOURS", "ParkedRunHours"),
+            DefaultParkedRunHours, MaxRunRetentionHours,
+            "TAMMA_BRAIN_CELL_PARKED_RUN_HOURS (BrainCell:ParkedRunHours)");
 
         return options;
     }
