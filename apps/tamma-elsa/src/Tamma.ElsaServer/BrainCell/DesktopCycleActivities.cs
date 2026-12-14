@@ -160,6 +160,9 @@ public class DesktopCycleAdvanceActivity : CodeActivity
     [Input(Description = "Raw wire receipt JSON delivered on resume")]
     public Input<string?> ReceiptJson { get; set; } = new((string?)null);
 
+    [Input(Description = "JSON array of DesktopChildResult delivered at fan-in (null for a plain step)")]
+    public Input<string?> ChildResultsJson { get; set; } = new((string?)null);
+
     [Output(Description = "Updated serialized DesktopCycleState JSON")]
     public Output<string> NextCycleStateJson { get; set; } = default!;
 
@@ -172,7 +175,7 @@ public class DesktopCycleAdvanceActivity : CodeActivity
         var outcome = Outcome.GetOrDefault(context) ?? string.Empty;
         var receipt = ReceiptJson.GetOrDefault(context);
 
-        var next = DesktopCyclePolicy.Advance(current, outcome, receipt);
+        var next = DesktopCyclePolicy.Advance(current, outcome, receipt, ChildResultsJson.GetOrDefault(context));
         NextCycleStateJson.Set(context, DesktopCyclePolicy.Serialize(next));
 
         if (!next.IsTerminal && !string.Equals(next.Stage, current.Stage, StringComparison.Ordinal))

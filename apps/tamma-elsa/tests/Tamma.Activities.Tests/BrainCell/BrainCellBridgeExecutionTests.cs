@@ -714,7 +714,7 @@ public class BrainCellBridgeExecutionTests
     }
 
     [Test]
-    public async Task FanIn_WithAnEscalatedChild_ImplementsAgainInTheParent()
+    public async Task FanIn_WithAnEscalatedChild_PausesTheParentWithTheChildsReason()
     {
         var start = await StartAsync("Add dark mode to every screen", labels: new() { "fanout" });
         var spawnResponse = await NextAsync(start, "plan", Receipt(ReceiptStatus.Succeeded));
@@ -741,9 +741,17 @@ public class BrainCellBridgeExecutionTests
             }
         }
 
-        // A child that gave up does not end the parent: it implements again with what is there.
+        // A child that escalated does not end the parent, and the parent does not start the work
+        // again on its own: it asks the person, with the reason the cell recorded for the child.
         var r = await NextAsync(spawnResponse, "implement", Receipt(ReceiptStatus.Succeeded), outcomes);
-        ExpectExecute(r, "implement").Brief.Should().Contain(DesktopCyclePolicy.ChildNotCompletedNote);
+        var wait = r.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        wait.ReasonCode.Should().Be("child_escalated");
+        wait.StageId.Should().Be("implement");
+        wait.Question.Should().Contain("blocked");
+
+        // The answer goes on: the parent implements again (it fans out once) with the answer in the brief.
+        r = await RespondAsync(r, wait.WaitId, "retry", answer: "use the local fixture instead");
+        ExpectExecute(r, "implement").Brief.Should().Contain("use the local fixture instead");
     }
 
     [Test]

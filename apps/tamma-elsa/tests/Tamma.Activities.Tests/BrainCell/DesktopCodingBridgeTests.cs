@@ -251,7 +251,7 @@ public class DesktopCodingBridgeTests
     }
 
     [Test]
-    public async Task A_coding_child_that_needs_debug_escalates_and_the_parent_implements_again()
+    public async Task A_coding_child_that_needs_debug_escalates_and_the_parent_asks_then_implements_again()
     {
         var start = await Bridge(b => b.StartAsync(Start(C.RootWorkflowId), default));
         var r = await NextAsync(start.Value!, C.Plan, new StepReceipt { Status = ReceiptStatus.Succeeded });
@@ -270,8 +270,21 @@ public class DesktopCodingBridgeTests
             StepSeq = 2, StageId = C.Implement, Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded },
             Children = new() { new InternalChildResult { ElsaInstanceId = child.ElsaInstanceId, Outcome = ChildOutcome.Escalated } },
         }, default));
-        // The child gave up; the parent does not end. It runs the coding flow again as a revision.
-        var again = fanIn.Value!.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>().Subject.Body.Children;
+        // The child escalated; the parent does not end, and does not start the coding flow again on
+        // its own: it asks the person with the child's reason, then runs it again as a revision.
+        fanIn.Ok.Should().BeTrue(fanIn.Error);
+        var paused = fanIn.Value!;
+        var wait = paused.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        wait.ReasonCode.Should().Be("child_escalated");
+        wait.Question.Should().Contain("green").And.Contain("needs_debug");
+
+        var resumed = await Bridge(b => b.RespondAsync(new InternalCellRespondRequest
+        {
+            RunId = "run", Caller = Caller(), ElsaInstanceId = paused.ElsaInstanceId, BookmarkToken = paused.BookmarkToken,
+            WaitId = wait.WaitId, Choice = "retry", Answer = "Totals are rounded before tax", AnsweredBy = AnsweredBy.User,
+        }, default));
+        resumed.Ok.Should().BeTrue(resumed.Error);
+        var again = resumed.Value!.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>().Subject.Body.Children;
         again.Should().ContainSingle().Which.WorkflowId.Should().Be(P.WorkflowId);
     }
 
@@ -362,6 +375,31 @@ public class DesktopCodingBridgeTests
         cancel.Value!.Decision.Should().BeOfType<InternalCellDecision.Complete>().Which.Should().BeEquivalentTo(done);
         cancel.Value.BookmarkToken.Should().Be(c.BookmarkToken);
         (await EventsAsync(child.ElsaInstanceId)).Should().NotContain(e => e.Kind == DesktopRunEventKinds.Cancelled);
+    }
+
+    [Test]
+    public async Task A_coding_child_that_escalated_at_green_pauses_the_parent_with_its_reason_instead_of_starting_again_at_design()
+    {
+        var (parent, child) = await SpawnCodingChildAsync();
+        var c = Child(child);
+        c = await NextAsync(c, P.Design, Ok(P.Design));
+        c = await NextAsync(c, P.Red, Red());
+        // The green step's commit is denied: the child ends escalated at green.
+        c = await NextAsync(c, P.Green, new StepReceipt
+        {
+            Status = ReceiptStatus.Succeeded, TestsPassed = true, ActionOutcome = ActionOutcome.Denied,
+            Coding = new CodingReceipt { Checks = AllDone(P.Green), RedTestsSha256 = RedSha },
+        });
+        c.Decision.Should().BeOfType<InternalCellDecision.Escalate>().Which.Directive.ReasonCode.Should().Be("action_denied");
+
+        var fanIn = await FanInAsync(parent, child, ChildOutcome.Escalated);
+
+        fanIn.Ok.Should().BeTrue(fanIn.Error);
+        var wait = fanIn.Value!.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>(
+            "an escalated child must not silently restart the coding work at design").Subject.Wait;
+        wait.ReasonCode.Should().Be("child_escalated");
+        wait.Question.Should().Contain("green").And.Contain("action_denied").And.Contain("The green step's commit was denied.");
+        (await StoredStateAsync(parent.ElsaInstanceId)).Status.Should().NotBe(WorkflowStatus.Finished);
     }
 
     [Test]
