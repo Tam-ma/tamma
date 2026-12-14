@@ -62,6 +62,9 @@ public abstract class DesktopCycleWorkflowBase : WorkflowBase
     /// <summary>Workflow input: negotiated client protocol version (<c>v1</c> | <c>v2</c>).</summary>
     public const string InputProtocolVersion = "protocolVersion";
 
+    /// <summary>Workflow input: the client declared <see cref="BrainCell.BrainCellCapabilities.Acceptance"/> (bool).</summary>
+    public const string InputAcceptanceSupported = "acceptanceSupported";
+
     protected abstract string DefinitionId { get; }
     protected abstract string DisplayName { get; }
     protected abstract bool IsChild { get; }

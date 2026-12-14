@@ -203,7 +203,7 @@ public class BrainCellDecisionTests
     public void V1Protocol_NeverEmitsAwaitHuman_OrDeliveryStages()
     {
         // v1 completes directly after review (no push / open_pull_request / merge).
-        var s = DesktopCyclePolicy.Initial("{\"title\":\"t\",\"labels\":[\"plan-approval\"]}", isChild: false, protocolVersion: "v1");
+        var s = DesktopCyclePolicy.Initial("{\"title\":\"t\",\"labels\":[\"plan-approval\"]}", isChild: false, protocolVersion: "v1", acceptanceSupported: true);
         s = DesktopCyclePolicy.Advance(s, WaitForDesktopStepActivity.OutcomeSucceeded, null);
         s.Stage.Should().Be(DesktopCyclePolicy.Implement);
         s.PendingWait.Should().BeNull("v1 never pauses on plan_decision");

@@ -11,8 +11,107 @@ public class DesktopAcceptStageTests
 {
     private const string AllMet = "{\"status\":\"succeeded\",\"acceptance\":{\"criteria\":2,\"met\":2,\"unmet\":0,\"untested\":0}}";
 
-    private static DesktopCycleState At(string stage, string protocol = "v2")
-        => DesktopCyclePolicy.Initial("{\"title\":\"t\"}", isChild: false, protocolVersion: protocol) with { Stage = stage };
+    private static DesktopCycleState At(
+        string stage, string protocol = "v2", string issueJson = "{\"title\":\"t\"}", bool acceptanceSupported = true)
+        => DesktopCyclePolicy.Initial(issueJson, isChild: false, protocolVersion: protocol, acceptanceSupported: acceptanceSupported) with { Stage = stage };
+
+    private const string ChoreIssue = "{\"title\":\"t\",\"labels\":[\"tamma:chore\"]}";
+    private const string CodeIssue = "{\"title\":\"t\",\"labels\":[\"tamma:feature\"]}";
+    private const string PersonAnswer = "Keep the CSV header row and put the export button on the toolbar.";
+
+    // ── A client that cannot report acceptance (today's Desktop and gateway) ──
+
+    [TestCase("v2", DesktopCyclePolicy.Push)]
+    [TestCase("v1", DesktopCyclePolicy.Complete)]
+    public void WithoutAcceptanceSupport_ReviewGoesStraightToDelivery_WithoutAPause(string protocol, string next)
+    {
+        var review = At(DesktopCyclePolicy.Review, protocol, acceptanceSupported: false);
+        var s = DesktopCyclePolicy.Advance(review, WaitForDesktopStepActivity.OutcomeSucceeded, null);
+        s.Stage.Should().Be(next, "a client that cannot judge acceptance is never handed the accept step");
+        s.PendingWait.Should().BeNull();
+        DesktopCyclePolicy.SkippedAcceptance(review, s).Should().BeTrue("the skip is recorded as acceptance.not_judged");
+    }
+
+    [Test]
+    public void WithAcceptanceSupport_ReviewStillGoesToAccept_AndIsNotASkip()
+    {
+        var review = At(DesktopCyclePolicy.Review);
+        var s = DesktopCyclePolicy.Advance(review, WaitForDesktopStepActivity.OutcomeSucceeded, null);
+        s.Stage.Should().Be(DesktopCyclePolicy.Accept);
+        DesktopCyclePolicy.SkippedAcceptance(review, s).Should().BeFalse();
+    }
+
+    [Test]
+    public void ReviewRevision_WithoutAcceptanceSupport_IsNotASkip()
+    {
+        var review = At(DesktopCyclePolicy.Review, acceptanceSupported: false);
+        var s = DesktopCyclePolicy.Advance(review, WaitForDesktopStepActivity.OutcomeNeedsRevision, null);
+        s.Stage.Should().Be(DesktopCyclePolicy.Implement);
+        DesktopCyclePolicy.SkippedAcceptance(review, s).Should().BeFalse();
+    }
+
+    [Test]
+    public void GapsAnsweredRevise_KeepTheAnswerAndTheGapFilePointer()
+    {
+        var s = At(DesktopCyclePolicy.Accept) with
+        {
+            Attempts = new Dictionary<string, int> { [DesktopCyclePolicy.Review] = 2 },
+            Replanned = true,
+        };
+        s = DesktopCyclePolicy.Advance(s, WaitForDesktopStepActivity.OutcomeNeedsRevision, null);
+        s.PendingWait.Should().NotBeNull();
+        var revised = DesktopCyclePolicy.ApplyHumanResponse(s, false, "revise", PersonAnswer);
+        revised.Stage.Should().Be(DesktopCyclePolicy.Implement);
+        revised.LastNotes.Should().StartWith(PersonAnswer).And.EndWith(DesktopCyclePolicy.AcceptGapNote);
+    }
+
+    [Test]
+    public void BlockedAccept_AnsweredRevise_CarriesThePersonsAnswerIntoTheImplementBrief()
+    {
+        var s = DesktopCyclePolicy.Advance(At(DesktopCyclePolicy.Accept, issueJson: ChoreIssue),
+            WaitForDesktopStepActivity.OutcomeSucceeded, "{\"status\":\"succeeded\"}");
+        s.PendingWait!.Options.Select(o => o.Id).Should().Contain("revise");
+
+        var revised = DesktopCyclePolicy.ApplyHumanResponse(s, false, "revise", PersonAnswer);
+        revised.Stage.Should().Be(DesktopCyclePolicy.Implement);
+        revised.LastNotes.Should().Be(PersonAnswer);
+        DesktopCyclePolicy.StepFor(revised).Brief.Should().Contain(PersonAnswer)
+            .And.NotContain("acceptance.json", "nothing was judged, so there is no gap file to point at");
+    }
+
+    [Test]
+    public void BlockedAccept_AnsweredRevise_ForACodeTask_SendsTheAnswerToTheCodingChild()
+    {
+        var s = DesktopCyclePolicy.Advance(At(DesktopCyclePolicy.Accept, issueJson: CodeIssue),
+            WaitForDesktopStepActivity.OutcomeSucceeded, "{\"status\":\"succeeded\"}");
+        var revised = DesktopCyclePolicy.ApplyHumanResponse(s, false, "revise", PersonAnswer);
+        revised.Stage.Should().Be(DesktopCyclePolicy.Implement);
+        DesktopCyclePolicy.FanOutJsonFor(revised).Should().Contain(PersonAnswer).And.NotContain("acceptance.json");
+    }
+
+    [Test]
+    public void AcceptWithoutCounts_SetsNoGapFilePointer()
+    {
+        var s = DesktopCyclePolicy.Advance(At(DesktopCyclePolicy.Accept), WaitForDesktopStepActivity.OutcomeSucceeded, "{\"status\":\"succeeded\"}");
+        s.LastNotes.Should().NotBe(DesktopCyclePolicy.AcceptGapNote);
+        s.PendingWait!.Question.Should().NotContain("acceptance.json");
+
+        var revisedWithoutAnswer = DesktopCyclePolicy.ApplyHumanResponse(s, false, "revise", null);
+        revisedWithoutAnswer.LastNotes.Should().NotBe(DesktopCyclePolicy.AcceptGapNote);
+        DesktopCyclePolicy.StepFor(revisedWithoutAnswer).Brief.Should().NotContain("acceptance.json");
+    }
+
+    [Test]
+    public void CountsWithUnmet_StillGoBackToImplement_WithTheGapFilePointer()
+    {
+        var receipt = "{\"status\":\"succeeded\",\"acceptance\":{\"criteria\":3,\"met\":2,\"unmet\":1,\"untested\":0}}";
+        var s = DesktopCyclePolicy.Advance(At(DesktopCyclePolicy.Accept, issueJson: ChoreIssue), WaitForDesktopStepActivity.OutcomeSucceeded, receipt);
+        s.Stage.Should().Be(DesktopCyclePolicy.Implement);
+        s.PendingWait.Should().BeNull();
+        s.IsRevision.Should().BeTrue();
+        s.LastNotes.Should().Be(DesktopCyclePolicy.AcceptGapNote);
+        DesktopCyclePolicy.StepFor(s).Brief.Should().Contain("acceptance.json");
+    }
 
     [TestCase("v1", DesktopCyclePolicy.Complete)]
     [TestCase("v2", DesktopCyclePolicy.Push)]
