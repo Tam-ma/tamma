@@ -54,6 +54,11 @@ public class WaitForDesktopStepActivity : Activity
 
     private const string ChildIdsProperty = "Tamma:BrainCell:ChildIds";
     private const string StepWaitStartedAtMsProperty = "Tamma:BrainCell:StepWaitStartedAtMs";
+    private const string RequiredFlagsProperty = "Tamma:BrainCell:RequiredFlags";
+
+    public const string FlagTestsPassed = "tests_passed";
+    public const string FlagLintPassed = "lint_passed";
+    public const string FlagReviewApproved = "review_approved";
 
     private readonly ILogger<WaitForDesktopStepActivity>? _logger;
 
@@ -114,6 +119,8 @@ public class WaitForDesktopStepActivity : Activity
         if (string.IsNullOrWhiteSpace(stepJson))
             throw new InvalidOperationException("WaitForDesktopStepActivity requires StepJson or FanOutJson.");
 
+        // What a succeeded receipt for this step must prove, fixed when the step is handed out.
+        context.SetProperty(RequiredFlagsProperty, string.Join(",", RequiredFlagsFor(stepJson)));
         var bookmark = context.CreateBookmark(new CreateBookmarkArgs
         {
             BookmarkName = StepBookmarkName,
@@ -158,7 +165,10 @@ public class WaitForDesktopStepActivity : Activity
         }
 
         var receipt = ReadString(context.WorkflowInput, DesktopStepMailbox.InputReceipt);
-        var outcome = OutcomeForReceipt(receipt);
+        // An instance suspended before this property existed has none: it keeps the old routing.
+        var required = (context.GetProperty<string>(RequiredFlagsProperty) ?? string.Empty)
+            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var outcome = OutcomeForReceipt(receipt, required);
         Outcome.Set(context, outcome);
         ReceiptJson.Set(context, receipt);
         ChildResultsJson.Set(context, (string?)null);
@@ -272,8 +282,61 @@ public class WaitForDesktopStepActivity : Activity
 
     // ── Pure routing (public for unit tests) ────────────────────────────
 
-    /// <summary>Routes a wire <c>StepReceipt</c> JSON to an outcome (fail-closed).</summary>
-    public static string OutcomeForReceipt(string? receiptJson)
+    /// <summary>
+    /// The pass flags a <c>succeeded</c> receipt for this step must carry as <c>true</c>
+    /// (a missing flag is not a pass):
+    /// <list type="bullet">
+    ///   <item>a step with a <c>verify_gate</c>: <c>tests_passed</c> when the gate asks for
+    ///   <c>test</c>/<c>tests</c>, and <c>lint_passed</c> when it asks for <c>lint</c>;</item>
+    ///   <item>a step whose stage is <c>review</c>: <c>review_approved</c>.</item>
+    /// </list>
+    /// Every other step (plan, implement, sync, accept, delivery actions, triage, requirements)
+    /// proves nothing through these flags, and the Desktop client sends none there, so none is required.
+    /// Unreadable step JSON requires nothing here; the step was built by the cell itself.
+    /// </summary>
+    public static IReadOnlyList<string> RequiredFlagsFor(string? stepJson)
+    {
+        var flags = new List<string>();
+        if (string.IsNullOrWhiteSpace(stepJson)) return flags;
+        try
+        {
+            using var doc = JsonDocument.Parse(stepJson);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) return flags;
+            if (root.TryGetProperty("exact_calls", out var calls) && calls.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var call in calls.EnumerateArray())
+                {
+                    if (call.ValueKind != JsonValueKind.Object
+                        || !call.TryGetProperty("type", out var type) || type.GetString() != "verify_gate"
+                        || !call.TryGetProperty("required_checks", out var checks) || checks.ValueKind != JsonValueKind.Array)
+                        continue;
+                    foreach (var check in checks.EnumerateArray())
+                    {
+                        var name = check.ValueKind == JsonValueKind.String ? check.GetString() : null;
+                        if (name is "test" or "tests" && !flags.Contains(FlagTestsPassed)) flags.Add(FlagTestsPassed);
+                        if (name is "lint" && !flags.Contains(FlagLintPassed)) flags.Add(FlagLintPassed);
+                    }
+                }
+            }
+            if (root.TryGetProperty("stage_id", out var stage) && stage.ValueKind == JsonValueKind.String
+                && stage.GetString() == "review")
+                flags.Add(FlagReviewApproved);
+        }
+        catch (JsonException)
+        {
+            // The cell wrote this step; nothing to require from an unreadable one.
+        }
+        return flags;
+    }
+
+    /// <summary>
+    /// Routes a wire <c>StepReceipt</c> JSON to an outcome (fail-closed). A <c>succeeded</c>
+    /// receipt with any flag <c>false</c> is <c>NeedsRevision</c> (the step's own answer: tests
+    /// fail, review rejects). A <c>succeeded</c> receipt missing a flag in
+    /// <paramref name="requiredFlags"/> is <c>Failed</c>: it proves nothing, so it is never a pass.
+    /// </summary>
+    public static string OutcomeForReceipt(string? receiptJson, IReadOnlyCollection<string>? requiredFlags = null)
     {
         if (string.IsNullOrWhiteSpace(receiptJson)) return OutcomeFailed;
         try
@@ -302,9 +365,10 @@ public class WaitForDesktopStepActivity : Activity
 
             return status.GetString() switch
             {
-                "succeeded" when FlagIsFalse(root, "tests_passed")
-                                 || FlagIsFalse(root, "lint_passed")
-                                 || FlagIsFalse(root, "review_approved") => OutcomeNeedsRevision,
+                "succeeded" when FlagIsFalse(root, FlagTestsPassed)
+                                 || FlagIsFalse(root, FlagLintPassed)
+                                 || FlagIsFalse(root, FlagReviewApproved) => OutcomeNeedsRevision,
+                "succeeded" when requiredFlags?.Any(flag => !FlagIsTrue(root, flag)) == true => OutcomeFailed,
                 "succeeded" => OutcomeSucceeded,
                 "needs_revision" => OutcomeNeedsRevision,
                 "blocked" => OutcomeBlocked,
@@ -330,9 +394,11 @@ public class WaitForDesktopStepActivity : Activity
         if (children.Any(c => c.Outcome == "halted")) return OutcomeBlocked;
         if (children.Any(c => c.Outcome != "completed")) return OutcomeFailed;
 
-        // The parent receipt at fan-in is optional context; only an explicit non-success counts.
+        // The parent's own receipt must route Succeeded too. The bridge always carries one (the
+        // wire field is required, and the Desktop client sends {status} with no pass flags, which
+        // fan-in does not ask for), so a missing receipt proves nothing: fail closed.
         // Blocked at fan-in means only "a child was halted": a blocked parent receipt is a failed fan-in.
-        if (string.IsNullOrWhiteSpace(receiptJson)) return OutcomeSucceeded;
+        if (string.IsNullOrWhiteSpace(receiptJson)) return OutcomeFailed;
         var own = OutcomeForReceipt(receiptJson);
         return own == OutcomeBlocked ? OutcomeFailed : own;
     }
@@ -341,6 +407,9 @@ public class WaitForDesktopStepActivity : Activity
 
     private static bool FlagIsFalse(JsonElement root, string name)
         => root.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.False;
+
+    private static bool FlagIsTrue(JsonElement root, string name)
+        => root.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.True;
 
     private static (string? ActionKey, string? ActionOutcome) ExtractActionFields(string? receiptJson, string routedOutcome)
     {
