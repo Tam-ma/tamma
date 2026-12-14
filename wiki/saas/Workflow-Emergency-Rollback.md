@@ -13,14 +13,16 @@ Emergency Rollback puts production back on the last release that worked, after a
 
 ## Where it runs
 
-A tenant owner or admin starts it with `POST /api/workflows/definitions/emergency-rollback/start`. The body is `{"input": {"repository": "owner/repo", "reason": "..."}}`. Optional inputs:
+Any tenant member who may work on the repository starts it with `POST /api/workflows/definitions/emergency-rollback/start`. The body is `{"input": {"repository": "owner/repo", "reason": "..."}}`. Only a tenant owner or admin can approve it. Optional inputs:
 
 | Input | Meaning |
 |---|---|
-| `targetRef` | The commit to go back to. When given, the history is not read. |
+| `targetRef` | The commit or tag to go back to. When given, the history is not read. It must be a commit SHA or tag name (letters, digits, `.`, `_`, `/`, `-`; at most 128 characters). Anything else is refused: the start route answers 400, and a run that gets one ends `failed` before the gate. |
 | `badRef` | The release being rolled back. It must be the one in production. Defaults to the live release. |
-| `requireApproval` | `true` unless set to `false`. Even with `false`, a person approves unless the gate automates. |
+| `requireApproval` | `true` unless set to `false`. Even with `false`, a person approves unless the gate automates. The start route drops this input, so a rollback started from the API always waits for a person. |
 | `correlationId` | Carried on every event. Defaults to the run id. |
+
+`reason` is kept as one line of at most 500 characters, without square brackets. The rollback agent is told it explains why the rollback was asked for and is not an instruction. The target and the reason are in the approval-request event, so the approver sees both.
 
 The incident-response flow (Story 41-22) is the planned automatic caller.
 

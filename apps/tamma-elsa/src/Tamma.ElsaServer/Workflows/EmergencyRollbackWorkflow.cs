@@ -104,8 +104,8 @@ public class EmergencyRollbackWorkflow : WorkflowBase
             Value = new Input<object?>(ctx =>
             {
                 tenantId.Set(ctx, Tamma.Activities.Core.TenantRunScope.Require(ReleaseWorkflow.ReadString(ctx.GetInput<object?>("tenantId"))).ToString("D"));
-                reason.Set(ctx, ReleaseWorkflow.ReadString(ctx.GetInput<object?>("reason")));
-                targetRef.Set(ctx, ReleaseWorkflow.ReadString(ctx.GetInput<object?>("targetRef")));
+                reason.Set(ctx, EmergencyRollback.CleanReason(ReleaseWorkflow.ReadString(ctx.GetInput<object?>("reason"))));
+                targetRef.Set(ctx, ReleaseWorkflow.ReadString(ctx.GetInput<object?>("targetRef")).Trim());
                 fromRef.Set(ctx, ReleaseWorkflow.ReadString(ctx.GetInput<object?>("badRef")));
                 requireApproval.Set(ctx, EmergencyRollback.ReadRequireApproval(ctx.GetInput<object?>("requireApproval")));
                 var corr = ReleaseWorkflow.ReadString(ctx.GetInput<object?>("correlationId"));
@@ -146,6 +146,15 @@ public class EmergencyRollbackWorkflow : WorkflowBase
         }
 
         // ── 1. Target ──
+        // The target goes into a tool-enabled prompt: a value that is not a commit SHA or tag
+        // name ends the run here, before the gate, the approval or the rollback.
+        var targetRefValid = new FlowDecision(ctx => EmergencyRollback.IsValidTargetRef(targetRef.Get(ctx)))
+        { Id = "TargetRefValid", Name = "Target Is A Ref?" };
+        targetRefValid.SetDisplayText("Target Is A Ref?");
+        var setInvalidTarget = Assign(rejectReason,
+            _ => "targetRef is not a commit SHA or tag name; nothing was rolled back", "SetInvalidTarget", "Target Not A Ref");
+        var setInvalidTargetStatus = Assign(status, _ => EmergencyRollback.Status.Failed, "SetInvalidTargetStatus", "Status = failed");
+
         var hasExplicitTarget = new FlowDecision(ctx => !string.IsNullOrWhiteSpace(targetRef.Get(ctx)))
         { Id = "HasExplicitTarget", Name = "Target Given?" };
         hasExplicitTarget.SetDisplayText("Target Given?");
@@ -306,6 +315,7 @@ public class EmergencyRollbackWorkflow : WorkflowBase
             Activities =
             {
                 defaultOutcome, readInputs,
+                targetRefValid, setInvalidTarget, setInvalidTargetStatus,
                 hasExplicitTarget, emitExplicitTarget, resolveTarget, targetResolved, setNoTarget,
                 checkGate, needsApproval, setGateDenied, setDeniedStatus,
                 emitApprovalRequested, waitApproval, emitApproved,
@@ -316,7 +326,11 @@ public class EmergencyRollbackWorkflow : WorkflowBase
             Connections =
             {
                 Connect(defaultOutcome, readInputs),
-                Connect(readInputs, hasExplicitTarget),
+                Connect(readInputs, targetRefValid),
+                ConnectOutcome(targetRefValid, "True", hasExplicitTarget),
+                ConnectOutcome(targetRefValid, "False", setInvalidTarget),
+                Connect(setInvalidTarget, setInvalidTargetStatus),
+                Connect(setInvalidTargetStatus, output),
 
                 ConnectOutcome(hasExplicitTarget, "True", emitExplicitTarget),
                 Connect(emitExplicitTarget, checkGate),

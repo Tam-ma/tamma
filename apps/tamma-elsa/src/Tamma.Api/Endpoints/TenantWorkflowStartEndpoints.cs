@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Mvc;
 using Tamma.Api.Auth;
 using Tamma.Api.Services;
 using Tamma.Api.Services.Access;
+using Tamma.Core.Deploy;
 using Tamma.Data;
 using Tamma.Data.Repositories;
 
@@ -70,6 +71,8 @@ public static class TenantWorkflowStartEndpoints
     private const string RepositoryUrlKey = "repositoryUrl";
     private const string BaseBranchKey = "baseBranch";
     private const string SingleIssueCycle = "single-issue-cycle";
+    private const string RequireApprovalKey = "requireApproval";
+    private const string TargetRefKey = "targetRef";
 
     public static async Task<IResult> Start(
         string definitionId,
@@ -113,6 +116,24 @@ public static class TenantWorkflowStartEndpoints
         }
         if (repository is null)
             return Forbidden("repository_required");
+
+        // Story 41-31 — a rollback started from the API always waits for a person (an owner or
+        // admin approves it on the resume route), so the caller cannot turn the approval off; and
+        // an explicit target must be a commit SHA or tag name, because it reaches a tool-enabled
+        // prompt. The workflow checks the target again for its other callers.
+        if (definitionId == EmergencyRollback.DefinitionId)
+        {
+            foreach (var key in input.Keys.Where(k => string.Equals(k, RequireApprovalKey, StringComparison.OrdinalIgnoreCase)).ToList())
+                input.Remove(key);
+            foreach (var (key, value) in input.Where(kv => string.Equals(kv.Key, TargetRefKey, StringComparison.OrdinalIgnoreCase)))
+            {
+                var target = value is JsonElement { ValueKind: JsonValueKind.String } e ? e.GetString()
+                    : value is JsonElement { ValueKind: JsonValueKind.Null } ? null
+                    : "\u0000";
+                if (!EmergencyRollback.IsValidTargetRef(target))
+                    return Results.Json(new { error = "target_ref_invalid" }, statusCode: StatusCodes.Status400BadRequest);
+            }
+        }
 
         var decision = await authorizer.AuthorizeAsync(userId, tenantId, repository, definitionId, ct)
             .ConfigureAwait(false);

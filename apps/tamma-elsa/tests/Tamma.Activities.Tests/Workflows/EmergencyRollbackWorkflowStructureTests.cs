@@ -92,6 +92,18 @@ public class EmergencyRollbackWorkflowStructureTests
     }
 
     [Test]
+    public void AMalformedTarget_StopsBeforeAnyGateOrRollback()
+    {
+        var g = Graph();
+        g.HasEdge("ReadInputs", "TargetRefValid").Should().BeTrue();
+        g.HasEdge("TargetRefValid", "HasExplicitTarget", "True").Should().BeTrue();
+        g.HasEdge("TargetRefValid", "SetInvalidTarget", "False").Should().BeTrue();
+        var after = g.Reachable("TargetRefValid", "False");
+        after.Should().Contain("OutputResult");
+        after.Should().NotContain(new[] { "CheckRollbackGate", "WaitRollbackApproval", "EmitRollbackStarted", "RollbackProd" });
+    }
+
+    [Test]
     public void BothTargetPaths_GoThroughTheActionGate()
     {
         var g = Graph();
