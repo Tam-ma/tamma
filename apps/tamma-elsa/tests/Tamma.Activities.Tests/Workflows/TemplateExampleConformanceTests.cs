@@ -274,11 +274,9 @@ public class TemplateExampleConformanceTests
             [("scrum_master", "plan-sprint")] = "sprint-plan",
             // UxSpec.cs "Producing cell (41-1b D4)" — 41-27 binds it.
             [("ux_designer", "author-ui-spec")] = "ux-spec",
-            // ThreatModel.cs "Producing cell (41-1b D4): (security, threat-model)" — the cell
-            // sat in NO table until test 5 enumerated the taxonomy (it is the drift this
-            // whole change exists to make impossible). Its template instructs the
-            // ThreatModel wire and validates; 41-19 binds it.
-            [("security", "threat-model")] = "threat-model",
+            // (security, threat-model) REMOVED (Story 41-19, 2026-12-15): ThreatModelWorkflow binds
+            // it, so it moved to ContractBindingTests.Bindings (an entry here may never name a
+            // bound cell).
 
             // ---- declared intent: RolePhaseMap producer notes ----------------------
             // RolePhaseMap: "41-10's Design producer". The template instructs the Design

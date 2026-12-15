@@ -74,6 +74,7 @@ public class AmbiguitySignalCoverageMapTests
             ["TriagePODecisionWorkflow"]             = (AmbiguitySignal.Threaded, "leg 1 (39-25)"),
             ["TestPlanAuthoringWorkflow"]            = (AmbiguitySignal.Threaded, "leg 1 (39-25) — Story 41-13"),
             ["ExploratoryCharterWorkflow"]           = (AmbiguitySignal.Threaded, "leg 1 (39-25) — Story 41-14; fetched at the BASE issue id, not the producer scope"),
+            ["ThreatModelWorkflow"]                  = (AmbiguitySignal.Threaded, "leg 1 (39-25) — Story 41-19"),
         };
 
     // ====================================================================
@@ -100,12 +101,12 @@ public class AmbiguitySignalCoverageMapTests
             [DocumentTypeKey.BacklogOrdering]    = (AmbiguitySignal.Threaded, PanelWhereConfigured),
             [DocumentTypeKey.Prose]              = (AmbiguitySignal.Threaded, PanelWhereConfigured),
             [DocumentTypeKey.TestPlan]           = (AmbiguitySignal.Threaded, PanelWhereConfigured), // Story 41-13
+            [DocumentTypeKey.ThreatModel]        = (AmbiguitySignal.Threaded, PanelWhereConfigured), // Story 41-19
             // The deliberate D3 narrowing: clarification is the RESOLUTION of a high score.
             [DocumentTypeKey.Clarification]      = (AmbiguitySignal.None, PanelWhereConfigured),
             // Types with no lifecycle-binding producer today — none, STATED, not implied.
             [DocumentTypeKey.Review]             = (AmbiguitySignal.None, PanelWhereConfigured),
             [DocumentTypeKey.SprintPlan]         = (AmbiguitySignal.None, PanelWhereConfigured),
-            [DocumentTypeKey.ThreatModel]        = (AmbiguitySignal.None, PanelWhereConfigured),
             [DocumentTypeKey.UxSpec]             = (AmbiguitySignal.None, PanelWhereConfigured),
         };
 
@@ -130,7 +131,8 @@ public class AmbiguitySignalCoverageMapTests
         // Story 41-22 — 14 → 17: the three incident stage bindings (all Threaded).
         // Story 41-13 — 17 → 18: the test-plan binding (Threaded).
         // Story 41-14 — 18 → 19: the exploratory charter binding (Threaded).
-        DispatcherMap.Should().HaveCount(19, "the 39-25 dispatcher census: 14 binding workflows, plus 41-22's three incident stages, 41-13's test-plan binding and 41-14's charter");
+        // Story 41-19 — 19 → 20: the threat-model binding (Threaded).
+        DispatcherMap.Should().HaveCount(20, "the 39-25 dispatcher census: 14 binding workflows, plus 41-22's three incident stages, 41-13's test-plan binding, 41-14's charter and 41-19's threat model");
     }
 
     [Test]
@@ -148,7 +150,7 @@ public class AmbiguitySignalCoverageMapTests
         }
 
         DispatcherMap.Values.Count(v => v.Signal == AmbiguitySignal.Threaded)
-            .Should().Be(17, "the 39-25 threading census: 12 threading sites, plus 41-22's three incident stages, 41-13's test-plan binding and 41-14's charter");
+            .Should().Be(18, "the 39-25 threading census: 12 threading sites, plus 41-22's three incident stages, 41-13's test-plan binding, 41-14's charter and 41-19's threat model");
         DispatcherMap.Values.Count(v => v.Signal == AmbiguitySignal.SelfScored)
             .Should().Be(1, "exactly one self-scored type (leg 2) exists");
     }

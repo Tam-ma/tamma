@@ -105,11 +105,8 @@ public class ActionPerformerCoverageSweepTests
                 "Story 42-6 Part A retired the ungoverned POST /api/kb/mcp/tools/invoke proxy; governed MCP tool invocation awaits Story 42-6 Part B.",
                 "42-6"),
 
-            // ── Document types awaiting their producer workflow (3 — mirrors ContractBindingTests.PendingProducerCells;
-            //    test-plan left with Story 41-13) ──
-            ["document-type:threat-model"] = new(
-                "No workflow dispatches its producer cell (security, threat-model) yet.",
-                "41-19"),
+            // ── Document types awaiting their producer workflow (2 — mirrors ContractBindingTests.PendingProducerCells;
+            //    test-plan left with Story 41-13, threat-model with Story 41-19) ──
             ["document-type:sprint-plan"] = new(
                 "No workflow dispatches its producer cell (scrum_master, plan-sprint) yet.",
                 "41-6"),
@@ -117,7 +114,7 @@ public class ActionPerformerCoverageSweepTests
                 "No workflow dispatches its producer cell (designer, author-ui-spec) yet.",
                 "41-27"),
 
-            // ── Agent actions owned by drafted Epic 41 stories (34; audit-secrets and monitor-health are now performed by the logging flows) ──
+            // ── Agent actions owned by drafted Epic 41 stories (31; audit-secrets and monitor-health are now performed by the logging flows) ──
             // Note: 41-2 (define-acceptance-criteria), 41-3 (prioritize-backlog),
             // 41-9 (write-adr) already shipped; write-regression-test, plan-refactor,
             // refactor, and implement-feature are live via MediatedLlmText.CompleteAsync.
@@ -145,7 +142,6 @@ public class ActionPerformerCoverageSweepTests
             ["agent-action:review-testability"] = new("Performed through review-single-reviewer (TaskReviewWorkflow tester review); role-selected action.", "task-review"),
             ["agent-action:review-operability"] = new("Awaiting runbook/operability review workflow.", "41-26"),
             ["agent-action:synthesize-standup"] = new("Awaiting standup synthesis workflow.", "41-7"),
-            ["agent-action:threat-model"] = new("Awaiting threat modeling workflow.", "41-19"),
             ["agent-action:track-impediments"] = new("Awaiting sprint impediment tracking workflow.", "41-6"),
             ["agent-action:triage-tech-debt"] = new("Awaiting tech-debt triage workflow.", "41-11"),
             ["agent-action:verify-acceptance"] = new("Awaiting acceptance verification workflow.", "41-15"),

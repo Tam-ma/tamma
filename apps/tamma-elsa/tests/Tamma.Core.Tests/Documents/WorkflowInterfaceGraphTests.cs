@@ -58,7 +58,9 @@ public class WorkflowInterfaceGraphTests
         // [acceptance-criteria, findings], produces test-plan). One edge, one producing workflow.
         // Story 41-14 — 23 → 24: added the exploratory-charter edge (consumes [test-plan,
         // acceptance-criteria], produces findings). One edge, one producing workflow.
-        DocumentTypeRegistry.WorkflowInterfaces.Should().HaveCount(24);
+        // Story 41-19 — 24 → 25: added the threat-model edge (consumes [plan, design], produces
+        // threat-model). One edge, one producing workflow.
+        DocumentTypeRegistry.WorkflowInterfaces.Should().HaveCount(25);
     }
 
     [Test]
@@ -157,6 +159,8 @@ public class WorkflowInterfaceGraphTests
             "test-plan-authoring",
             // Story 41-14 — the exploratory charter is a real document-lifecycle binding.
             "exploratory-charter",
+            // Story 41-19 — the threat model is a real document-lifecycle binding.
+            "threat-model",
         };
 
         DocumentTypeRegistry.WorkflowInterfaces

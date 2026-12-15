@@ -235,6 +235,12 @@ public static class DocumentTypeRegistry
             new WorkflowDocumentInterface("exploratory-charter",
                 new[] { DocumentTypeKey.TestPlan, DocumentTypeKey.AcceptanceCriteria },
                 DocumentTypeKey.Findings, false),
+            // Story 41-19 — threat-model CONSUMES the accepted Plan (what is modelled) and Design
+            // (both optional reads) and PRODUCES the ThreatModel at the plain issue id (its only
+            // producer). Real lifecycle binding ⇒ non-provisional.
+            new WorkflowDocumentInterface("threat-model",
+                new[] { DocumentTypeKey.Plan, DocumentTypeKey.Design },
+                DocumentTypeKey.ThreatModel, false),
         };
     }
 }

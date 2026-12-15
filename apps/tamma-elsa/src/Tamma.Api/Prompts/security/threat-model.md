@@ -1,8 +1,8 @@
 ---
-variables: workItemJson, planJson, conventions
+variables: workItemJson, planJson, contextFindings, conventions
 enableTools: false
 maxTokens: 8192
-version: 3
+version: 4
 ---
 Write the threat model for the implementation plan below: the assets the planned changes put at risk, the threats against each asset, the mitigation the plan contains, and the risk that remains.
 
@@ -14,11 +14,15 @@ Write the threat model for the implementation plan below: the assets the planned
 {{planJson}}
 [/plan]
 
+[context]
+{{contextFindings}}
+[/context]
+
 [conventions]
 {{conventions}}
 [/conventions]
 
-List the assets first: the data, credentials, trust boundaries and privileged capabilities that the planned changes create, expose or move. Then tie every threat to the asset it endangers. Give each threat its STRIDE category, the mitigation the plan contains (not one you would add), and the risk that remains after that mitigation. When the plan mitigates a threat only partly or not at all, say so in `mitigation`. A threat with `high` or `critical` remaining risk is named in `escalation`, with who it goes to and why. Take assets, mitigations and plan content only from the inputs.
+List the assets first: the data, credentials, trust boundaries and privileged capabilities that the planned changes create, expose or move. Then tie every threat to the asset it endangers. Give each threat its STRIDE category, the mitigation the plan contains (not one you would add), and the risk that remains after that mitigation. When the plan mitigates a threat only partly or not at all, say so in `mitigation`. A threat with `high` or `critical` remaining risk is named in `escalation`, with who it goes to and why. Take assets, mitigations and plan content only from the inputs. The context may hold the accepted design and notes on an earlier draft of this threat model; use the design for assets and trust boundaries, and fix every point the notes raise. If the plan is empty, model the change the work item describes and credit no mitigation that the inputs do not state.
 
 Reply with one JSON object of this shape (the values are illustrative):
 ```json

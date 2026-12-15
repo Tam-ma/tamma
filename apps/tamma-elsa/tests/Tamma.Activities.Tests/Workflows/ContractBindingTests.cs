@@ -383,6 +383,18 @@ public class ContractBindingTests
                 One("\"overallConfidence\""),
             ]),
 
+            // ThreatModelWorkflow (Story 41-19) binds the (security, threat-model) cell as the
+            // produce step of its document-lifecycle binding. The shape authority is the typed
+            // validator Tamma.Core/Documents/Types/ThreatModel.cs (ThreatModelDocumentType.Validate).
+            // Graduated VERBATIM from PendingProducerCells. The template already instructed the
+            // ThreatModel wire (41-1b); 41-19 added the declared contextFindings carrier (v3 → v4).
+            [("security", "threat-model")] = new("ThreatModelDocumentType.Validate",
+            [
+                One("\"assets\""), One("\"threats\""), One("\"id\""), One("\"assetRef\""),
+                One("\"category\""), One("\"description\""), One("\"mitigation\""),
+                One("\"residualRisk\""), One("\"escalation\""),
+            ]),
+
             // DeploymentPipelineWorkflow.ParseStageStatus (DeploymentPipelineWorkflow.cs
             // ~l.669-702): FAIL-CLOSED — a stage only succeeds on an explicit
             // status:"success"; a reply with no "status" field is a failed deploy.
@@ -867,20 +879,10 @@ public class ContractBindingTests
             // Bindings above, plus one token ("acceptanceCriteriaRefs", the AC2 trace field), and
             // the template-token and example-conformance gates now own the cell. 4 entries → 3.
 
-            // ThreatModel.cs "Producing cell (41-1b D4)". Prompts/security/threat-model.md
-            // instructed a REVIEW shape ({issues, verdict}) that could never validate as a
-            // threat-model and sat in NO conformance table; it now instructs the real
-            // ThreatModel wire and its worked example validates with zero violations.
-            [("security", "threat-model")] = new(
-                new CellContract("ThreatModelDocumentType.Validate",
-                [
-                    One("\"assets\""), One("\"threats\""), One("\"id\""), One("\"assetRef\""),
-                    One("\"category\""), One("\"description\""), One("\"mitigation\""),
-                    One("\"residualRisk\""), One("\"escalation\""),
-                ]),
-                "41-19 (threat modeling)",
-                "no compiled dispatch site exists until 41-19 lands its workflow; the shape authority " +
-                "is typed (ThreatModel.cs), including the load-bearing unmitigated-high-risk escalation rule"),
+            // GRADUATED (Story 41-19, 2026-12-15): (security, threat-model).
+            // ThreatModelWorkflow now dispatches the pair. Its IntendedContract moved VERBATIM into
+            // Bindings above, and the template-token and example-conformance gates now own the
+            // cell. 3 entries → 2.
 
             // SprintPlan.cs "Producing cell (41-1b D4)" — role + template minted by 41-1a.
             // Template already instructs the SprintPlan wire (rewritten with author-ui-spec

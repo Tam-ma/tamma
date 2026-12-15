@@ -20,6 +20,10 @@ public class ProducerToolsOptInTests
         "PlanGenerationWorkflow",         // architect/plan-system-design: maps the plan onto the files that exist
         "TaskCreationWorkflow",           // senior_developer/create-tasks: names the files each task touches
         "TestCaseCreationWorkflow",       // tester/write-tests: needs the code under test and the test layout
+        // Considered and left OFF: ThreatModelWorkflow (security/threat-model). The model may credit
+        // only the mitigations the plan contains; reading the code would let it credit ones the plan
+        // does not, and hide open risk from the person who must accept it. Its template also says
+        // enableTools: false.
     };
 
     [Test]
