@@ -59,7 +59,9 @@ public static class DocumentEvents
 
     /// <summary>
     /// A lifecycle could not apply its tenant's own acceptance rules and went on with the shipped
-    /// default and a person accepting. Tags carry the tenant and document type; data the reason.
+    /// default and a person accepting. Tags carry the tenant and document type; data the reason and
+    /// the tenant id as given. When the reason is that the tenant id is not valid, there is no
+    /// tenant tag (it does not parse); the id as given is still in the data.
     /// </summary>
     public const string RulesFallback = "DOCUMENT.RULES.FALLBACK";
 

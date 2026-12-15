@@ -36,6 +36,46 @@ public class RollbackTargetTests
     private static RollbackTargetResolution Standalone(IEnumerable<DeployHistoryEvent> history, string? badRef = null)
         => RollbackTarget.Resolve(history, Repo, badRef, RollbackTarget.Mode.LeaveLiveRelease);
 
+    // ── the history of one repository only ──
+
+    [Test]
+    public void The_same_name_on_another_host_is_another_repositorys_history()
+    {
+        // acme/shop on GitHub and acme/shop on a Gitea server share owner/repo but not releases.
+        var history = new[]
+        {
+            ProdSuccess("gh-1", "https://github.com/acme/shop"),
+            ProdSuccess("gt-1", "http://gitea:3000/acme/shop"),
+            ProdSuccess("gh-2", "https://github.com/acme/shop"),
+            ProdSuccess("gt-2", "http://gitea:3000/acme/shop"),
+        };
+
+        var r = RollbackTarget.Resolve(history, "https://github.com/acme/shop", null, RollbackTarget.Mode.LeaveLiveRelease);
+
+        r.FromRef.Should().Be("gh-2");
+        r.TargetRef.Should().Be("gh-1", "the Gitea deploys are not this repository's releases");
+        RollbackTarget.LiveRelease(history, "http://gitea:3000/acme/shop").Should().Be("gt-2");
+        RollbackTarget.LiveRelease(history, Repo).Should().Be("gh-2", "a bare name is the repository on the default host");
+    }
+
+    [Test]
+    public void Nested_groups_with_the_same_last_two_parts_are_two_repositories()
+    {
+        var history = new[]
+        {
+            ProdSuccess("a-1", "https://gitlab.com/a/x/app"),
+            ProdSuccess("b-1", "https://gitlab.com/b/x/app"),
+            ProdSuccess("a-2", "https://gitlab.com/a/x/app"),
+            ProdSuccess("b-2", "https://gitlab.com/b/x/app"),
+        };
+
+        var r = RollbackTarget.Resolve(history, "https://gitlab.com/a/x/app", null, RollbackTarget.Mode.LeaveLiveRelease);
+
+        r.TargetRef.Should().Be("a-1");
+        RollbackTarget.CheckStillLive(new DeployHistory(history), "https://gitlab.com/b/x/app", "b-2")
+            .Should().Be(RollbackTarget.LiveUnchanged);
+    }
+
     // ── standalone: the live release is the bad one ──
 
     [Test]

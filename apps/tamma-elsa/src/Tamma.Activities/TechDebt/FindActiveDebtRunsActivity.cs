@@ -78,16 +78,23 @@ public class FindActiveDebtRunsActivity : TammaAsyncActivity
 
             // The sweep's own item runs are named for their tenant, repository and issue, so only
             // this repository's marked issues are read.
+            // Known gap, accepted (no real users yet, so no migration): a run started before the
+            // strict repository key (RepositoryName.Key) carries an older name and is not found here.
             var itemRuns = await store.FindManyAsync(new WorkflowInstanceFilter
             {
                 DefinitionId = ItemDefinitionId,
                 WorkflowStatus = WorkflowStatus.Running,
                 Names = marked.Select(n => MarkingRunHold.RunName(tenant, repository, n)).ToList(),
             }, context.CancellationToken);
+            var held = new Dictionary<string, int>();
             foreach (var run in itemRuns)
-                if (MarkingRunHold.TryRead(run.WorkflowState?.Properties, repository, tenant, out var n) && marked.Contains(n)
-                    && await MarkingRunHold.IsLiveAsync(store, run, now, maxWait, context.CancellationToken))
-                    active.Add(n);
+                if (MarkingRunHold.TryRead(run.WorkflowState?.Properties, repository, tenant, out var n) && marked.Contains(n))
+                    held[run.Id] = n;
+            var liveItems = await MarkingRunHold.LiveRunsAsync(store,
+                itemRuns.Where(r => held.ContainsKey(r.Id)).Select(r => new MarkingRunHold.RunState(r.Id, r.Status, r.SubStatus, r.UpdatedAt)),
+                now, maxWait, context.CancellationToken);
+            foreach (var id in liveItems)
+                active.Add(held[id]);
 
             // issue-triage's runs are not named; their summaries (no state) are read first, and the
             // full run only for the live ones (a waiting run counts while a child run it waits on is live).
@@ -96,10 +103,9 @@ public class FindActiveDebtRunsActivity : TammaAsyncActivity
                 DefinitionId = CycleDefinitionId,
                 WorkflowStatus = WorkflowStatus.Running,
             }, context.CancellationToken);
-            var liveCycleIds = new List<string>();
-            foreach (var s in cycleSummaries)
-                if (await MarkingRunHold.IsLiveAsync(store, s.Id, s.Status, s.SubStatus, s.UpdatedAt ?? s.CreatedAt, now, maxWait, context.CancellationToken))
-                    liveCycleIds.Add(s.Id);
+            var liveCycleIds = (await MarkingRunHold.LiveRunsAsync(store,
+                cycleSummaries.Select(s => new MarkingRunHold.RunState(s.Id, s.Status, s.SubStatus, s.UpdatedAt ?? s.CreatedAt)),
+                now, maxWait, context.CancellationToken)).ToList();
             if (liveCycleIds.Count > 0)
             {
                 var cycles = await store.FindManyAsync(new WorkflowInstanceFilter { Ids = liveCycleIds }, context.CancellationToken);

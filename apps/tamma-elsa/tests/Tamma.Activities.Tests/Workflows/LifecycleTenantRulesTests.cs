@@ -139,6 +139,33 @@ public sealed class LifecycleTenantRulesTests
     }
 
     [Test]
+    public async Task A_zero_budget_still_reads_the_rules_once()
+    {
+        var (api, handler) = Api(HttpStatusCode.OK, new { source = "type-override", rulesJson = AcceptanceRulesJson.Serialize(TightProse()) });
+
+        var resolved = await DocumentLifecycleHelper.ResolveRulesAsync(null, "prose", Tenant, api, DateTimeOffset.UtcNow, null, CancellationToken.None,
+            new RulesReadRetry(TimeSpan.Zero, TimeSpan.FromMilliseconds(20), TimeSpan.FromMilliseconds(80)));
+
+        resolved.Source.Should().Be(AcceptanceRulesSource.TypeOverride, "a budget of 0 means no retries, not no read");
+        handler.Paths.Should().ContainSingle();
+    }
+
+    [Test]
+    public async Task A_zero_budget_gives_the_one_read_at_least_its_minimum_time()
+    {
+        var handler = new SlowHandler(TimeSpan.FromMilliseconds(300), new { source = "type-override", rulesJson = AcceptanceRulesJson.Serialize(TightProse()) });
+        var config = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?> { ["Tamma:ApiUrl"] = "http://tamma.test" }).Build();
+        var api = new TammaApiClient(new HttpClient(handler), NullLogger<TammaApiClient>.Instance, config);
+
+        var resolved = await DocumentLifecycleHelper.ResolveRulesAsync(null, "prose", Tenant, api, DateTimeOffset.UtcNow, null, CancellationToken.None,
+            new RulesReadRetry(TimeSpan.Zero, TimeSpan.FromMilliseconds(20), TimeSpan.FromMilliseconds(80)));
+
+        resolved.Source.Should().Be(AcceptanceRulesSource.TypeOverride);
+        RulesReadRetry.MinAttemptTimeout.Should().BeGreaterThanOrEqualTo(TimeSpan.FromSeconds(1));
+    }
+
+    [Test]
     public void The_default_wait_is_short_so_a_worker_is_not_held()
         => RulesReadRetry.Default.Budget.Should().BeLessThanOrEqualTo(TimeSpan.FromSeconds(5));
 
@@ -301,6 +328,18 @@ public sealed class LifecycleTenantRulesTests
         logger.Verify(l => l.Log(Microsoft.Extensions.Logging.LogLevel.Error, It.IsAny<Microsoft.Extensions.Logging.EventId>(),
             It.IsAny<It.IsAnyType>(), It.Is<Exception>(e => e.Message == "db down"), It.IsAny<Func<It.IsAnyType, Exception?, string>>()),
             Times.Once, "the cause of a 503 is logged");
+    }
+
+    private sealed class SlowHandler(TimeSpan delay, object body) : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            await Task.Delay(delay, cancellationToken);
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json"),
+            };
+        }
     }
 
     private sealed class HangingHandler : HttpMessageHandler

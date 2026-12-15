@@ -20,7 +20,7 @@ namespace Tamma.Activities.TechDebt;
 /// Story 41-11 — one sweep per tenant and repository at a time. Two sweeps of the same repository
 /// would both read the same unmarked issues before either marks them, and both start a triage run.
 /// This records the sweep's tenant and repository on the run and saves it, under a lock, after
-/// checking that no other live sweep (<see cref="MarkingRunHold.IsLiveAsync(IWorkflowInstanceStore, Elsa.Workflows.Management.Entities.WorkflowInstance, DateTimeOffset, TimeSpan, CancellationToken)"/>)
+/// checking that no other live sweep (<see cref="MarkingRunHold.LiveRunsAsync"/>)
 /// holds them (a waiting sweep counts while a run it waits on is live). <c>Busy</c> when one does: the sweep then ends without reading anything.
 /// </summary>
 [Activity("Tamma.TechDebt", "Claim Debt Sweep",
@@ -66,16 +66,13 @@ public class ClaimDebtSweepActivity : TammaOutcomeActivity
                 Name = MarkingRunHold.SweepName(tenant, repository),
             }, context.CancellationToken);
             var now = DateTimeOffset.UtcNow;
-            Elsa.Workflows.Management.Entities.WorkflowInstance? running = null;
-            foreach (var o in others)
-                if (o.Id != wec.Id
+            var mine = others.Where(o => o.Id != wec.Id
                     && MarkingRunHold.TryReadSweep(o.WorkflowState?.Properties, out var r, out var t)
-                    && MarkingRunHold.SameRepository(r, repository) && MarkingRunHold.Same(t, tenant)
-                    && await MarkingRunHold.IsLiveAsync(store, o, now, maxWait, context.CancellationToken))
-                {
-                    running = o;
-                    break;
-                }
+                    && MarkingRunHold.SameRepository(r, repository) && MarkingRunHold.Same(t, tenant))
+                .ToList();
+            var live = await MarkingRunHold.LiveRunsAsync(store,
+                mine.Select(o => new MarkingRunHold.RunState(o.Id, o.Status, o.SubStatus, o.UpdatedAt)), now, maxWait, context.CancellationToken);
+            var running = mine.FirstOrDefault(o => live.Contains(o.Id));
             if (running is not null)
             {
                 Logger?.LogInformation("Sweep {Id} for {Repo} ends: sweep {Other} is already running", wec.Id, repository, running.Id);

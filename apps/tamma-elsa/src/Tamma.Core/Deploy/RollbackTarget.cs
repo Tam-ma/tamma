@@ -264,8 +264,7 @@ public static class RollbackTarget
     private static string LiveRefOf(DeployHistoryEvent e)
         => e.Type == RollbackSuccessType ? Data(e, "targetRef") : Tag(e, "mergeSha");
 
-    private static bool SameRepository(string a, string b)
-        => a.Length > 0 && string.Equals(a.Trim(), (b ?? "").Trim(), StringComparison.OrdinalIgnoreCase);
+    private static bool SameRepository(string a, string b) => Tamma.Core.Git.RepositoryName.Same(a, b);
 
     private static string Tag(DeployHistoryEvent e, string key)
         => e.Tags is not null && e.Tags.TryGetValue(key, out var v) ? (v ?? "").Trim() : "";
