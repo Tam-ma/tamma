@@ -417,6 +417,28 @@ public class LlmCallWorkflowExecutionTests
         api.EnableToolLoopSent.Should().Equal(new[] { false });
     }
 
+    // Review of #742: the legacy InputJson path set the loop flag but not the caller's value,
+    // so a prompt with tools on overruled an InputJson that said enableToolLoop: false.
+    [TestCase(false, false)]
+    [TestCase(true, true)]
+    public async Task ALegacyInputJson_ToolSetting_IsTheCallersValue(bool legacyEnableToolLoop, bool expected)
+    {
+        var api = new FakeLlmApi { Ranked = ["anthropic"], RenderEnableTools = true }.Script("anthropic", Ok("done"));
+        var input = Inputs(JsonSerializer.Serialize(new LlmCallWorkflowInput
+        {
+            Role = "developer",
+            UserPrompt = "say hi",
+            CorrelationId = "test-correlation",
+            EnableToolLoop = legacyEnableToolLoop,
+        }), avoidProvider: null, tenantId: Tenant);
+        input["action"] = "implement-feature";
+
+        await RunWithInputsAsync(api, input);
+
+        api.EnableToolLoopSent.Should().Equal(new[] { expected },
+            "an InputJson's enableToolLoop is the caller's say, and the prompt cannot overrule a no");
+    }
+
     private static async Task<IDictionary<string, object>> RunTypedAsync(FakeLlmApi api, bool? enableTools)
     {
         // The shape the document lifecycle dispatches: agentRole + action + variables (+ enableTools).

@@ -195,8 +195,12 @@ public class LlmCallWorkflow : WorkflowBase
                 sessionIdVar.Set(context, input.CorrelationId ?? "");
                 systemPromptOverrideVar.Set(context, input.SystemPromptOverride ?? "");
 
-                // Tool loop config from legacy input
-                enableToolLoopVar.Set(context, input.EnableToolLoop);
+                // Tool loop config from legacy input. Its enableToolLoop is the caller's say, so it
+                // is recorded as the caller's value too: a prompt with tools on cannot overrule a
+                // no. A top-level enableTools: false still wins over the InputJson's true.
+                var legacyCallerTools = callerEnableTools != false && input.EnableToolLoop;
+                callerEnableToolsVar.Set(context, legacyCallerTools ? "true" : "false");
+                enableToolLoopVar.Set(context, legacyCallerTools);
                 if (input.ToolLoopConfig != null)
                     toolLoopConfigJsonVar.Set(context, JsonSerializer.Serialize(input.ToolLoopConfig));
 

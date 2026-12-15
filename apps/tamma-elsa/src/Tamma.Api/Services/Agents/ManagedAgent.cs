@@ -380,7 +380,8 @@ public sealed class ManagedAgent : IManagedAgent
                     userPrompt: userPrompt,
                     maxTokens: request.Params.MaxTokens,
                     temperature: request.Params.Temperature,
-                    tools: ToResolvedTools(request, resolved),
+                    // A call that asks for no tools is offered none, whatever the agent has.
+                    tools: request.EnableToolLoop ? ToResolvedTools(request, resolved) : null,
                     enableToolLoop: request.EnableToolLoop,
                     loopConfig: request.ToolLoopConfig ?? new ToolLoopConfig(),
                     correlationId: request.CorrelationId,

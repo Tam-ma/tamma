@@ -42,9 +42,64 @@ public class ProducerToolsOptInTests
     [Test]
     public void AnOptIn_IsAlwaysTheLiteralTrue_NeverComputed()
     {
-        // A value other than a plain bool (a string, a variable read) would hide the choice.
-        foreach (var (workflow, id, input) in TaxonomyDriftBuildTests.EnumerateLifecycleDispatches())
-            if (input is not null && input.TryGetValue("producerEnableTools", out var v))
-                v.Should().BeOfType<bool>($"{workflow}.{id} must pass producerEnableTools as a bool");
+        // The evaluated value cannot show a computed opt-in (a variable that happens to be true
+        // in the test, false here, true in production). So this reads the source: the key may
+        // appear only in an opted-in binding, and only as the literal `= true`.
+        var sources = Directory.EnumerateFiles(ElsaServerRoot(), "*.cs", SearchOption.AllDirectories)
+            .Where(f => !f.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}")
+                     && !f.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}"))
+            .Where(f => Path.GetFileName(f) != "DocumentLifecycleWorkflow.cs") // the lifecycle reads the input
+            .Select(f => (Path.GetFileNameWithoutExtension(f), File.ReadAllText(f)));
+
+        FindUnpinnedOptIns(sources, OptedIn).Should().BeEmpty();
+    }
+
+    [TestCase("[\"producerEnableTools\"] = flag,", "PlanGenerationWorkflow", true)]
+    [TestCase("[\"producerEnableTools\"] = ctx.GetInput<bool>(\"x\"),", "PlanGenerationWorkflow", true)]
+    [TestCase("[\"producerEnableTools\"] = false,", "PlanGenerationWorkflow", true)]
+    [TestCase("const string K = \"producerEnableTools\";", "PlanGenerationWorkflow", true)]
+    [TestCase("[\"producerEnableTools\"] = true,", "ResearchWorkflow", true)]
+    [TestCase("[\"producerEnableTools\"] = true,", "PlanGenerationWorkflow", false)]
+    [TestCase("[\"producerEnableTools\"]   =  true }", "PlanGenerationWorkflow", false)]
+    [TestCase("// no key here", "ResearchWorkflow", false)]
+    public void TheSourceCheck_FlagsAnyUseThatIsNotAPinnedLiteralTrue(string line, string file, bool flagged)
+    {
+        FindUnpinnedOptIns(new[] { (file, line) }, OptedIn).Should().HaveCount(flagged ? 1 : 0);
+    }
+
+    /// <summary>Each use of the key that is not the literal <c>= true</c> in an opted-in binding.</summary>
+    internal static List<string> FindUnpinnedOptIns(IEnumerable<(string File, string Text)> sources, IReadOnlyCollection<string> optedIn)
+    {
+        var key = new System.Text.RegularExpressions.Regex("\"producerEnableTools\"");
+        var literalTrue = new System.Text.RegularExpressions.Regex("^\\[\"producerEnableTools\"\\]\\s*=\\s*true\\s*[,}]");
+        var problems = new List<string>();
+        foreach (var (file, text) in sources)
+        {
+            foreach (System.Text.RegularExpressions.Match m in key.Matches(text))
+            {
+                var start = m.Index > 0 && text[m.Index - 1] == '[' ? m.Index - 1 : m.Index;
+                var pinned = optedIn.Contains(file) && literalTrue.IsMatch(text.AsSpan(start).ToString());
+                if (!pinned)
+                {
+                    var lineNo = text.AsSpan(0, m.Index).Count('\n') + 1;
+                    problems.Add($"{file}:{lineNo}: producerEnableTools used outside a pinned literal `= true`");
+                }
+            }
+        }
+        return problems;
+    }
+
+    private static string ElsaServerRoot()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null)
+        {
+            var candidate = Path.Combine(dir.FullName, "src", "Tamma.ElsaServer");
+            if (Directory.Exists(candidate)) return candidate;
+            var nested = Path.Combine(dir.FullName, "apps", "tamma-elsa", "src", "Tamma.ElsaServer");
+            if (Directory.Exists(nested)) return nested;
+            dir = dir.Parent;
+        }
+        throw new DirectoryNotFoundException("Could not find src/Tamma.ElsaServer above " + AppContext.BaseDirectory);
     }
 }
