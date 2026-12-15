@@ -84,15 +84,23 @@ public sealed class ErrorRedactor : IErrorRedactor
         @"\b(?:gh[pousr]_[A-Za-z0-9]+|github_pat_[A-Za-z0-9_]+)",
         RegexOptions.Compiled);
 
-    /// <summary>Email addresses.</summary>
+    /// <summary>
+    /// Email addresses. An ssh remote such as <c>git@github.com</c> has the same form and is redacted on
+    /// purpose. A name whose last part is a file extension (<c>image@2x.png</c>) is a file, not an address.
+    /// </summary>
     private static readonly Regex EmailRe = new(
-        @"[A-Za-z0-9._%+\-]+@[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)*\.[A-Za-z]{2,}",
+        @"[A-Za-z0-9._%+\-]+@[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)*\.[A-Za-z]{2,}\b"
+        + @"(?<!\.(?:png|jpe?g|gif|svg|webp|avif|ico|bmp|tiff?|css|scss|js|mjs|ts|tsx|jsx|json|ya?ml|md|txt|pdf|html?))",
         RegexOptions.Compiled);
 
-    /// <summary>The user name in a home path: <c>/Users/name/</c>, <c>/home/name/</c>, <c>C:\Users\name\</c>.</summary>
+    /// <summary>
+    /// The user name in a home path: <c>/Users/name/</c>, <c>/home/name/</c>, <c>C:\Users\name\</c>.
+    /// Case-sensitive, and only where a path starts (start of text, whitespace, a quote, <c>=</c> or
+    /// <c>(</c>), so API routes such as <c>/api/v1/users/42</c> and URL paths are left alone.
+    /// </summary>
     private static readonly Regex HomePathRe = new(
-        @"(?<=(?:/Users/|/home/|\\Users\\))[^/\\\s]+(?=[/\\])",
-        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+        @"(?<=(?:^|[\s""'=(])(?:/Users/|/home/|(?:[A-Za-z]:)?\\Users\\))[^/\\\s]+(?=[/\\])",
+        RegexOptions.Compiled | RegexOptions.Multiline);
 
     /// <summary>
     /// Base64-encoded blobs (40+ chars) that may be encoded credentials.

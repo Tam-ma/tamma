@@ -207,16 +207,59 @@ public class DesktopFileIssueTests
             },
             when: "backlog", fix: evil, rationale: evil);
         s = Approve(s);
-        var call = (ExactCall.FileIssue)P.StepFor(s).ExactCalls.Single();
-        var body = call.Body;
-        body.Should().NotContain("@acme").And.Contain("@\u200Dacme", "a mention is neutralised");
-        body.Should().NotContain("](").And.NotContain("https://evil").And.Contain("click here");
-        body.Should().NotContain("<img").And.NotContain("onerror");
-        body.Should().NotContain("ghp_");
-        body.Should().NotContain("#12").And.Contain("#\u200D12", "an issue reference is neutralised");
-        // Every piece of model text sits in a fenced block it cannot close.
-        body.Split("```").Length.Should().Be(1 + 2 * 3, "three fenced blocks: risk, decision reason, suggested fix");
-        body.Should().Contain("```text\n");
+        var body = ((ExactCall.FileIssue)P.StepFor(s).ExactCalls.Single()).Body;
+
+        body.Should().NotContain("ghp_", "secrets are redacted everywhere");
+        // Three fenced blocks (risk, decision reason, suggested fix): model text cannot close one.
+        var parts = body.Split("```");
+        parts.Length.Should().Be(1 + 2 * 3);
+        var outside = string.Concat(parts.Where((_, i) => i % 2 == 0));
+        var inside = string.Concat(parts.Where((_, i) => i % 2 == 1));
+        outside.Should().NotContain("@acme").And.NotContain("evil.example").And.NotContain("<img").And.NotContain("#12");
+        // Inside a fence GitHub renders text as is: no mention, link or HTML. The text stays readable.
+        inside.Should().Contain("[click here](https://evil.example/x)").And.Contain("<img src=x onerror=alert(1)>")
+            .And.Contain("'''break out'''", "backticks are swapped so the fence cannot close");
+    }
+
+    [Test]
+    public void Code_in_model_text_survives_inside_the_fence()
+    {
+        var stuck = T.Stuck(category: "plan", severity: "medium") with { FileIssueSupported = true };
+        var s = Approve(T.Decide(stuck, "tech_debt", T.Assess("sum_order", "degraded", "rare", "minor"), when: "backlog",
+            fix: "Use a Dictionary<string,int> keyed by `id` and see <summary> in Foo.cs", rationale: "List<T> is too slow"));
+        var body = ((ExactCall.FileIssue)P.StepFor(s).ExactCalls.Single()).Body;
+        body.Should().Contain("Dictionary<string,int>").And.Contain("<summary>").And.Contain("List<T> is too slow")
+            .And.Contain("'id'");
+    }
+
+    [Test]
+    public void A_long_deferral_caps_the_risk_block_and_keeps_every_section_with_closed_fences()
+    {
+        var ids = Enumerable.Range(1, 32).Select(i => $"finding_{i:00}").ToList();
+        var longReason = new string('x', 900);
+        var receipts = ids.Select(id => new FindingAssessmentReceipt
+        {
+            Id = id, Impact = "degraded", Probability = "rare", Severity = "minor", Workaround = false,
+            ImpactReason = longReason, ProbabilityReason = longReason, SeverityReason = longReason,
+        }).ToList();
+        var settle = new ReviewSettle
+        {
+            Seq = 1, ReviewStage = P.SelfReview, Mode = DesktopReviewSettle.Orchestrator,
+            Issues = ids.Select(id => new SettleIssue(id, "minor", "plan")).ToList(),
+            Trigger = DesktopReviewProgress.StuckReason,
+            Loop = new LoopDecision
+            {
+                Assessment = DesktopFindingRisk.Read(receipts, ids), Rationale = new string('r', 5_000), Priority = "p2",
+            },
+        };
+        var f = F.Plan("desktop-coding", "self-review", settle, "tech_debt", "fix_next", "orchestrator",
+            new string('s', 5_000), "Add CSV export", "tried things");
+
+        f.Body.Length.Should().BeLessOrEqualTo(F.MaxBodyChars);
+        f.Body.Should().Contain("## Findings").And.Contain("## Risk").And.Contain("and 22 more")
+            .And.Contain("## Decision").And.Contain("Reason:").And.Contain("## Suggested fix").And.Contain("## Run")
+            .And.EndWith("The client adds the link to this run.\n");
+        (f.Body.Split("```").Length % 2).Should().Be(1, "every fence is closed");
     }
 
     [Test]
@@ -233,6 +276,32 @@ public class DesktopFileIssueTests
         r.Redact("at /Users/alice/src/app.cs and /home/bob/x and C:\\Users\\carol\\y")
             .Should().NotContain("alice").And.NotContain("bob").And.NotContain("carol");
         r.Redact("mail jane.doe+x@example.co.uk now").Should().NotContain("jane.doe").And.NotContain("example.co.uk");
+    }
+
+    [TestCase("GET /api/v1/users/42/orders failed with 404")]
+    [TestCase("fetch https://api.github.com/users/octocat/repos returned 403")]
+    [TestCase("see https://example.com/home/docs/page")]
+    [TestCase("Error: failed to parse config at line 3, column 7 (expected ':')")]
+    [TestCase("the path /users/alice/x is lower case, so it is not a macOS home")]
+    public void The_redactor_leaves_routes_urls_and_normal_error_text_unchanged(string text)
+        => new Tamma.Activities.Security.ErrorRedactor().Redact(text).Should().Be(text);
+
+    [TestCase("/Users/alice/src/app.cs: error", "alice")]
+    [TestCase("at \"/Users/alice/src\"", "alice")]
+    [TestCase("cwd=/home/bob/work", "bob")]
+    [TestCase("(see /home/bob/x)", "bob")]
+    [TestCase("open C:\\Users\\carol\\y.txt", "carol")]
+    public void The_redactor_removes_the_user_name_from_home_paths_at_the_start_of_a_path(string text, string name)
+        => new Tamma.Activities.Security.ErrorRedactor().Redact(text).Should().NotContain(name);
+
+    [Test]
+    public void The_redactor_treats_an_ssh_remote_as_an_email_but_keeps_scaled_image_names()
+    {
+        var r = new Tamma.Activities.Security.ErrorRedactor();
+        // Deliberate: git@github.com is an address in form and cannot be told apart, so it is redacted.
+        r.Redact("remote git@github.com:acme/app.git").Should().NotContain("git@github.com");
+        // Deliberate: a file extension is not a domain, so image@2x.png stays.
+        r.Redact("missing image@2x.png and logo@3x.webp").Should().Be("missing image@2x.png and logo@3x.webp");
     }
 
     [Test]
@@ -290,6 +359,19 @@ public class DesktopFileIssueTests
         s = D.Advance(s, W.OutcomeDenied, null);
         s.Stage.Should().Be(D.Complete);
         s.Filing!.Reason.Should().Be(F.Denied);
+    }
+
+    [Test]
+    public void Debug_is_never_a_child_so_it_asks_the_person_before_filing()
+    {
+        // desktop-debug is a root only (triage routes to it); no flow spawns it as a child at the bridge.
+        ElsaBrainCellBridgeService.ChildWorkflows.Should().NotContainKey(D.WorkflowId);
+        var stuck = O.StuckDebug() with { FileIssueSupported = true };
+        var s = Approve(O.DebugDecide(stuck, "tech_debt", Assess("leak", "degraded", "rare", "minor"), when: "backlog", fix: "Pool the handles."),
+            D.ApplyHumanResponse);
+        s = D.Advance(s, W.OutcomeNeedsApproval, null);
+        s.Stage.Should().Be(D.FileIssue);
+        s.PendingWait!.ActionKey.Should().Be(F.ActionKey);
     }
 
     // ── desktop-issue-cycle ─────────────────────────────────────────────

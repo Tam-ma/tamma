@@ -259,6 +259,68 @@ public class DesktopFileIssueBridgeTests
         (state.Properties.TryGetValue(ElsaBrainCellBridgeService.PropFileIssue, out var v) ? v?.ToString() : null).Should().Be(expected);
     }
 
+    [Test]
+    public async Task A_follow_up_started_from_another_tenant_is_refused()
+    {
+        var filed = Start(capabilities: new() { BrainCellCapabilities.FileIssue });
+        await CompleteDeferredAsync(filed);
+        var followUp = Start(runId: F.FollowUpRunId(filed.RunId, 42), followUpOf: new FollowUpOf { RunId = filed.RunId, IssueNumber = 42 },
+            tenant: "tenant-b");
+        var result = await Bridge(b => b.StartAsync(followUp, default));
+        result.StatusCode.Should().Be(400, "the parent run belongs to tenant-a, so tenant-b cannot link to it");
+        result.Error.Should().Be("invalid_follow_up");
+    }
+
+    [Test]
+    public async Task A_coding_child_of_the_cycle_defers_and_the_root_schedules_the_follow_up_after_delivery()
+    {
+        var start = Start(capabilities: new() { BrainCellCapabilities.FileIssue }, workflowId: DesktopCyclePolicy.RootWorkflowId,
+            labels: new() { "tamma:feature" });
+        var root = await NextAsync(await StartAsync(start), DesktopCyclePolicy.Plan, Plain());
+        var spawn = root.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>().Subject.Body.Children.Single();
+
+        // The child gets stuck at self-review, defers as tech debt (fix next) and files #42.
+        var c = await StuckFromAsync(new InternalCellDirectiveResponse
+        {
+            ElsaInstanceId = spawn.ElsaInstanceId, BookmarkToken = spawn.BookmarkToken, WorkflowVersion = "x", PackVersion = "x",
+            Decision = new InternalCellDecision.Execute(spawn.Step),
+        });
+        c = await DecideAsync(c, "sum_order");
+        c = await NextAsync(c, F.Stage, FiledReceipt(42));
+        var childBody = c.Decision.Should().BeOfType<InternalCellDecision.Complete>().Subject.Body!;
+        childBody.Deferral!.Filed.Should().BeTrue();
+        childBody.Deferral.FollowUp.Should().BeNull("a child carries its deferral up; only the root schedules");
+        (await EventsAsync(c.ElsaInstanceId)).Should().NotContain(e => e.Kind == F.FollowUpScheduledLedgerKind);
+
+        // Fan-in, then the root delivers.
+        var fanIn = await Bridge(b => b.NextStepAsync(new InternalCellNextStepRequest
+        {
+            RunId = "run", Caller = Caller(), ElsaInstanceId = root.ElsaInstanceId, BookmarkToken = root.BookmarkToken,
+            StepSeq = 2, StageId = DesktopCyclePolicy.Implement, Receipt = Plain(),
+            Children = new() { new InternalChildResult { ElsaInstanceId = spawn.ElsaInstanceId, Outcome = ChildOutcome.Completed } },
+        }, default));
+        fanIn.Ok.Should().BeTrue(fanIn.Error);
+        var r = fanIn.Value!;
+        for (var i = 0; i < 12 && r.Decision is InternalCellDecision.Execute; i++)
+        {
+            var stage = StageOf(r)!;
+            r = await NextAsync(r, stage, stage switch
+            {
+                DesktopCyclePolicy.Verify => new StepReceipt { Status = ReceiptStatus.Succeeded, TestsPassed = true, LintPassed = true },
+                DesktopCyclePolicy.Sync => new StepReceipt { Status = ReceiptStatus.Succeeded, Changed = false },
+                DesktopCyclePolicy.Review => new StepReceipt { Status = ReceiptStatus.Succeeded, ReviewApproved = true },
+                DesktopCyclePolicy.Push => new StepReceipt { Status = ReceiptStatus.Succeeded, ActionOutcome = ActionOutcome.Done, ActionKey = "push" },
+                DesktopCyclePolicy.OpenPr => new StepReceipt { Status = ReceiptStatus.Succeeded, ActionOutcome = ActionOutcome.Done, ActionKey = "open_pull_request" },
+                DesktopCyclePolicy.Merge => new StepReceipt { Status = ReceiptStatus.Succeeded, ActionOutcome = ActionOutcome.Done, ActionKey = "merge" },
+                _ => Plain(),
+            });
+        }
+
+        var body = r.Decision.Should().BeOfType<InternalCellDecision.Complete>().Subject.Body!;
+        body.ChildDeferrals.Should().ContainSingle().Which.FollowUp!.RunId.Should().Be(F.FollowUpRunId(start.RunId, 42));
+        (await EventsAsync(r.ElsaInstanceId)).Count(e => e.Kind == F.FollowUpScheduledLedgerKind).Should().Be(1);
+    }
+
     // ── helpers ─────────────────────────────────────────────────────────
 
     private async Task RefusedAsync(string parentRunId, long issue)
@@ -312,8 +374,10 @@ public class DesktopFileIssueBridgeTests
 
     /// <summary>Design to self-review, then the same finding rejected until the Orchestrator settles.</summary>
     private async Task<InternalCellDirectiveResponse> StuckAtSettleAsync(InternalCellStartRequest start)
+        => await StuckFromAsync(await StartAsync(start));
+
+    private async Task<InternalCellDirectiveResponse> StuckFromAsync(InternalCellDirectiveResponse r)
     {
-        var r = await StartAsync(start);
         r = await NextAsync(r, P.Design, Ok(P.Design));
         r = await NextAsync(r, P.Red, Red());
         r = await NextAsync(r, P.Green, Green(40, Sha('0')));
@@ -335,14 +399,14 @@ public class DesktopFileIssueBridgeTests
 
     private static string Sha(char c) => new(c, 64);
 
-    private static InternalCaller Caller() => new() { TenantId = Tenant, SeatId = Seat, SeatTier = SeatTier.Pro, Pool = CellPool.Desktop };
+    private static InternalCaller Caller(string tenant = Tenant) => new() { TenantId = tenant, SeatId = Seat, SeatTier = SeatTier.Pro, Pool = CellPool.Desktop };
 
     private static InternalCellStartRequest Start(
         List<string>? capabilities = null, string? runId = null, FollowUpOf? followUpOf = null,
-        string workflowId = P.WorkflowId, List<string>? labels = null, string protocol = "v2") => new()
+        string workflowId = P.WorkflowId, List<string>? labels = null, string protocol = "v2", string tenant = Tenant) => new()
     {
         RunId = runId ?? "run-" + Guid.NewGuid().ToString("N")[..8],
-        Caller = Caller(),
+        Caller = Caller(tenant),
         WorkflowId = workflowId,
         Issue = new IssueContext { Title = "Add CSV export", Summary = "Export the orders list as CSV.", Labels = labels ?? new() },
         ProtocolVersion = protocol,

@@ -144,35 +144,65 @@ public static class DesktopFileIssue
             Priority = priority,
             FindingIds = ids,
             Title = Truncate(title, MaxTitleChars),
-            Body = Truncate(BodyOf(workflowId, reviewLabel, settle, kind, when, by, suggestedFix, tried), MaxBodyChars),
+            Body = BodyOf(workflowId, reviewLabel, settle, kind, when, by, suggestedFix, tried),
             Labels = new[] { LabelOf(kind), "tamma:" + priority },
         };
     }
 
+    /// <summary>At most this many findings and risk entries are listed; the rest are counted ("and M more").</summary>
+    public const int MaxListedFindings = 20;
+    public const int MaxRiskEntries = 10;
+    private const int MaxRiskEntryChars = 300;
+    private const int MaxTriedChars = 500;
+    private const int MaxRationaleChars = 1_000;
+    private const int MaxFixChars = 1_500;
+
+    /// <summary>
+    /// Each section has its own limit, so the body stays under <see cref="MaxBodyChars"/> without
+    /// cutting the whole: Decision, Reason, Suggested fix and Run are always there and every fence closes.
+    /// The risk block gets what is left, up to <see cref="MaxRiskEntries"/> entries.
+    /// </summary>
     private static string BodyOf(
         string workflowId, string reviewLabel, ReviewSettle settle, string kind, string when, string by, string? suggestedFix, string? tried)
     {
-        var sb = new StringBuilder();
-        sb.Append("## Findings\n");
+        var findings = new StringBuilder("## Findings\n");
         var issues = settle.Issues ?? Array.Empty<SettleIssue>();
-        if (issues.Count == 0) sb.Append("- The review gave no finding ids.\n");
+        if (issues.Count == 0) findings.Append("- The review gave no finding ids.\n");
         // Ids, severities and categories are closed values the cell checked.
-        foreach (var i in issues) sb.Append("- `").Append(i.Id).Append("` (").Append(i.Severity).Append(", ").Append(i.Category).Append(")\n");
-        sb.Append("\n## Risk\n");
-        if (settle.Loop?.Assessment is { Count: > 0 } assessed)
-            sb.Append(Fenced(string.Join("\n", assessed.Select(a => Inert(DesktopFindingRisk.Describe(a), 2_000)))));
-        else
-            sb.Append("Not rated.\n");
-        sb.Append("\n## What was tried\n").Append(string.IsNullOrWhiteSpace(tried) ? "Not recorded." : Inert(tried, 1_000)).Append('\n');
-        sb.Append("\n## Decision\nDeferred as ").Append(Words(kind)).Append(" by the ")
-          .Append(by == DesktopLoopSettle.ByOrchestrator ? "Orchestrator" : "person")
-          .Append(when == DesktopFindingRisk.WhenFixNext ? ", to be fixed next" : ", for the backlog").Append(".\n");
-        if (settle.Loop?.Rationale is { Length: > 0 } rationale) sb.Append("\nReason:\n").Append(Fenced(Inert(rationale, 2_000)));
-        if (!string.IsNullOrWhiteSpace(suggestedFix)) sb.Append("\n## Suggested fix\n").Append(Fenced(Inert(suggestedFix, 2_000)));
-        sb.Append("\n## Run\nWorkflow `").Append(workflowId).Append("`, ").Append(reviewLabel)
-          .Append(", stopped because the loop was ").Append(settle.Trigger == DesktopReviewProgress.RoundCapReason ? "at its round cap" : "stuck")
-          .Append(". The client adds the link to this run.\n");
-        return sb.ToString();
+        foreach (var i in issues.Take(MaxListedFindings))
+            findings.Append("- `").Append(i.Id).Append("` (").Append(i.Severity).Append(", ").Append(i.Category).Append(")\n");
+        if (issues.Count > MaxListedFindings) findings.Append("- and ").Append(issues.Count - MaxListedFindings).Append(" more\n");
+
+        var rest = new StringBuilder();
+        rest.Append("\n## What was tried\n").Append(string.IsNullOrWhiteSpace(tried) ? "Not recorded." : Inert(tried, MaxTriedChars)).Append('\n');
+        rest.Append("\n## Decision\nDeferred as ").Append(Words(kind)).Append(" by the ")
+            .Append(by == DesktopLoopSettle.ByOrchestrator ? "Orchestrator" : "person")
+            .Append(when == DesktopFindingRisk.WhenFixNext ? ", to be fixed next" : ", for the backlog").Append(".\n");
+        if (settle.Loop?.Rationale is { Length: > 0 } rationale) rest.Append("\nReason:\n").Append(Fenced(FenceText(rationale, MaxRationaleChars)));
+        if (!string.IsNullOrWhiteSpace(suggestedFix)) rest.Append("\n## Suggested fix\n").Append(Fenced(FenceText(suggestedFix, MaxFixChars)));
+        rest.Append("\n## Run\nWorkflow `").Append(workflowId).Append("`, ").Append(reviewLabel)
+            .Append(", stopped because the loop was ").Append(settle.Trigger == DesktopReviewProgress.RoundCapReason ? "at its round cap" : "stuck")
+            .Append(". The client adds the link to this run.\n");
+
+        const string riskHeader = "\n## Risk\n";
+        var budget = MaxBodyChars - findings.Length - riskHeader.Length - rest.Length;
+        return findings + riskHeader + RiskBlock(settle.Loop?.Assessment, budget) + rest;
+    }
+
+    /// <summary>The risk entries that fit in <paramref name="budget"/>, at most <see cref="MaxRiskEntries"/>, fenced, then "and M more".</summary>
+    private static string RiskBlock(IReadOnlyList<FindingAssessment>? assessed, int budget)
+    {
+        if (assessed is not { Count: > 0 }) return "Not rated.\n";
+        var entries = assessed.Select(a => FenceText(DesktopFindingRisk.Describe(a), MaxRiskEntryChars)).ToList();
+        string Block(int shown)
+        {
+            var more = entries.Count - shown;
+            var tail = more == 0 ? string.Empty : shown == 0 ? $"{more} rated, not listed.\n" : $"and {more} more\n";
+            return (shown > 0 ? Fenced(string.Join("\n", entries.Take(shown))) : string.Empty) + tail;
+        }
+        var n = Math.Min(MaxRiskEntries, entries.Count);
+        while (n > 0 && Block(n).Length > budget) n--;
+        return Block(n);
     }
 
     // ── Model text, made inert ──────────────────────────────────────────
@@ -185,7 +215,7 @@ public static class DesktopFileIssue
     private static readonly Regex IssueRefRe = new(@"#(?=\d)", RegexOptions.Compiled);
 
     /// <summary>
-    /// Model text (rationale, suggested fix, risk reasons, the task title) made safe for a tracker:
+    /// Model text outside a fence (the task title, what was tried) made safe for a tracker:
     /// secrets, home paths and emails redacted; links and HTML removed (link text kept); mentions and
     /// issue references broken with a zero-width joiner; backticks swapped so a fence cannot close.
     /// </summary>
@@ -203,8 +233,16 @@ public static class DesktopFileIssue
         return t.Trim();
     }
 
+    /// <summary>
+    /// Model text for a fenced block: secrets, home paths and emails redacted, and backticks swapped so
+    /// the fence cannot close. Nothing else changes: inside a fence GitHub renders no markup, links or
+    /// mentions, so code such as <c>Dictionary&lt;string,int&gt;</c> stays as written.
+    /// </summary>
+    public static string FenceText(string? raw, int max)
+        => (DesktopReviewSettle.Text(raw, max) ?? string.Empty).Replace('`', '\'');
+
     /// <summary>A fenced block GitHub renders as plain text (no markup, links or mentions).</summary>
-    private static string Fenced(string inert) => "```text\n" + inert + "\n```\n";
+    private static string Fenced(string text) => "```text\n" + text + "\n```\n";
 
     /// <summary>A deferral that will not be filed (no capability, or a v1 run): recorded loudly as not filed.</summary>
     public static DesktopFiling NotFiledAs(DesktopFiling f, string reason) => f with { Status = NotFiled, Reason = reason };
