@@ -156,8 +156,8 @@ public class ExploratoryCharterWorkflowStructureTests
     [Test]
     public void TheCell_AsksForACharterOnly_NeverForSessionResults()
     {
-        // The template is what keeps this cell's tools off: llm-call takes the template's
-        // enableTools, not the lifecycle's enableTools = false. Without tools the cell cannot
+        // This cell has tools off twice over: the template says so, and the binding does not opt in
+        // to producer tools (ProducerToolsOptInTests). Without tools the cell cannot
         // exercise the system, so a reply that reported observations would be made up; the
         // template must say so, and must not claim tools.
         var template = Tamma.Api.Auth.SystemPrompts.GetRoleAction(

@@ -26,7 +26,7 @@ See [How work documents are reviewed](Document-Lifecycle) for the idea behind it
    - at accept → wait for the decision again;
    - a revision to validate → validate;
    - otherwise produce.
-3. **Produce** (line 308). Dispatches [LLM Call](Workflow-LLM-Call) with `agentRole = producerRole`, `action = producerAction`, the producer variables, and tools off. Emits `DOCUMENT.PRODUCED.SUCCESS` or `.FAILED`.
+3. **Produce** (line 334). Dispatches [LLM Call](Workflow-LLM-Call) with `agentRole = producerRole`, `action = producerAction` and the producer variables. Tools are off by default. A binding can pass `producerEnableTools = true`; even then the producer gets tools only when its template (or the tenant's override of it) also allows them, because `llm-call` requires both. The repair and revise calls follow the same rule. Five bindings opt in, because their producer reads the repository: [Triage Context Gathering](Workflow-Triage-Context-Gathering) (`triage-context-scan`), [Debug Diagnosis](Workflow-Debug-Diagnosis) (`debug-rootcause`), [Plan Generation](Workflow-Plan-Generation) (`plan-system-design`), [Task Creation](Workflow-Task-Creation) (`create-tasks`) and [Test Case Creation](Workflow-Test-Case-Creation) (`write-tests`). `ProducerToolsOptInTests` pins that list. Emits `DOCUMENT.PRODUCED.SUCCESS` or `.FAILED`.
 4. **Validate Draft** (line 349). Runs the document type's validator (with `validationContextJson` when given). A failed or unparseable produce counts as a validation failure (`PRODUCE_FAILED`). Emits `DOCUMENT.VALIDATED.*`.
    - Invalid and repair budget left → **Dispatch Repair** (line 427, LLM Call with the violations in the feedback variable) → validate again.
    - Invalid and no budget left → escalate `validation-exhausted`. The invalid draft is not persisted (the store refuses an invalid document).
@@ -65,6 +65,7 @@ A review never goes back to the provider that produced the work when another one
 | `producerRole` (or `agentRole`) | string | Role for the produce, repair and revise calls |
 | `producerAction` (or `action`) | string | Action for those calls |
 | `producerVariablesJson` | string | Prompt variables |
+| `producerEnableTools` | bool | Optional; default `false`. `true` lets the producer use tools when its template also allows them. |
 | `feedbackVariableName` | string | Variable that carries repair and revise notes |
 | `issueId`, `correlationId` | string | Anchors for the store and events |
 | `tenantId` | string | Tenant scope |
