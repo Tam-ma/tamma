@@ -3,6 +3,7 @@ using FluentAssertions;
 using NUnit.Framework;
 using Tamma.Core.Documents;
 using Tamma.Core.Documents.Policy;
+using Tamma.Core.Documents.Types;
 
 namespace Tamma.Core.Tests.Documents.Policy;
 
