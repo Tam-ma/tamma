@@ -1319,7 +1319,8 @@ public static class EngineEndpoints
     /// </summary>
     public static async Task<IResult> AcceptanceRulesForType(
         string documentType, ITenantContext tc,
-        Tamma.Core.Documents.Policy.IAcceptanceRulesResolver resolver, CancellationToken ct)
+        Tamma.Core.Documents.Policy.IAcceptanceRulesResolver resolver, CancellationToken ct,
+        Microsoft.Extensions.Logging.ILoggerFactory? loggers = null)
     {
         if (tc.TenantId is not Guid tenantId || tenantId == Guid.Empty)
             return Results.BadRequest(new { error = "no_active_tenant" });
@@ -1336,6 +1337,9 @@ public static class EngineEndpoints
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
+            if (loggers is not null)
+                Microsoft.Extensions.Logging.LoggerExtensions.LogError(loggers.CreateLogger("Tamma.Api.Endpoints.EngineEndpoints"), ex,
+                "The acceptance rules for tenant {TenantId} and type {DocumentType} could not be read", tenantId, documentType);
             return Results.Json(new { error = "acceptance_rules_unavailable" }, statusCode: StatusCodes.Status503ServiceUnavailable);
         }
     }

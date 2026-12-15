@@ -38,7 +38,7 @@ Optional inputs:
 
 Two inputs are policy, so the start route refuses them (403, naming them; see [API Reference](API-Reference)):
 - `decisionExpiryMinutes`: how long each document waits for a person to decide. Default 1440 (one day). When it runs out, the stage ends with the outcome `decision-expired` and the run ends `failed`.
-- `acceptanceRulesJson`: who must accept each document. It is passed to every stage unchanged. A run started without it (from the route or anywhere else) uses the tenant's own rules for each stage's document type, read when the stage's document lifecycle starts; for example a tenant's tightened `prose` rule applies to the postmortem. With no tenant rule, the shipped default for that type applies. Other callers (workflows, platform tools) may still pass both.
+- `acceptanceRulesJson`: who must accept each document. It is passed to every stage unchanged. A run started without it (from the route or anywhere else) uses the tenant's own rules for each stage's document type, read when the stage's document lifecycle starts; for example a tenant's tightened `prose` rule applies to the postmortem. With no tenant rule, the shipped default for that type applies. If the tenant's rules can't be read, the stage does not wait: it uses the shipped default with a person accepting, tells the acceptor why, and records `DOCUMENT.RULES.FALLBACK`. Other callers (workflows, platform tools) may still pass both.
 
 Nothing starts it automatically yet. Starting it from an alert is Story 41-32.
 

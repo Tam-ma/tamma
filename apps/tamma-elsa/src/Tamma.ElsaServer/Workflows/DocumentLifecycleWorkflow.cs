@@ -183,13 +183,26 @@ public class DocumentLifecycleWorkflow : WorkflowBase
                 // An unknown type is left to Init, which refuses it loudly.
                 if (!DocumentTypeKeyExtensions.TryParse(typeKey, out _)) return "";
                 var services = ctx.ServiceProvider;
+                var logger = Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions
+                    .GetService<Microsoft.Extensions.Logging.ILogger<DocumentLifecycleWorkflow>>(services);
+                var tenant = ctx.GetInput<string>("tenantId");
                 var resolved = await DocumentLifecycleHelper.ResolveRulesAsync(
-                    ctx.GetInput<string>("acceptanceRulesJson"), typeKey, ctx.GetInput<string>("tenantId"),
+                    ctx.GetInput<string>("acceptanceRulesJson"), typeKey, tenant,
                     Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetService<Tamma.Activities.LlmCall.TammaApiClient>(services),
-                    DateTimeOffset.UtcNow,
-                    Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions
-                        .GetService<Microsoft.Extensions.Logging.ILogger<DocumentLifecycleWorkflow>>(services),
-                    ctx.CancellationToken);
+                    DateTimeOffset.UtcNow, logger, ctx.CancellationToken,
+                    RulesReadRetry.FromConfiguration(Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions
+                        .GetService<Microsoft.Extensions.Configuration.IConfiguration>(services)));
+                if (resolved.Source == AcceptanceRulesSource.Fallback)
+                {
+                    // Recorded, so a lifecycle that ran without its tenant's rules is never silent.
+                    var activity = ctx.GetActivityExecutionContext();
+                    var evt = EmitDocumentEventActivity.BuildTammaEvent(
+                        DocumentEvents.RulesFallback, null, DocumentTypeKeyExtensions.Parse(typeKey).ToWire(), 0,
+                        ctx.GetInput<string>("issueId"), ctx.GetInput<string>("correlationId"), null,
+                        DocumentEvents.ParseTenantId(tenant), resolved.FallbackReason,
+                        JsonSerializer.Serialize(new { tenantId = tenant, documentType = typeKey, reason = resolved.FallbackReason }));
+                    Tamma.Activities.Core.TammaEventEmitter.Emit(activity, activity.Activity, logger, evt);
+                }
                 return JsonSerializer.Serialize(resolved, DocumentJson.Options);
             }),
         };

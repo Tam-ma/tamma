@@ -222,27 +222,88 @@ public static class DocumentLifecycleHelper
     /// <see cref="ResolveRules(string?, string, DateTimeOffset)"/>, except that a lifecycle started
     /// without rules uses the tenant's own rules for its document type, read from the API. So every
     /// start path (an incident stage, chat, another workflow) gets the tenant's rules, not only the
-    /// tenant start endpoint. Given rules still win. A tenant with no rule of its own, no tenant, or
-    /// rules that can't be read (logged) fall back to the shipped default, as before.
+    /// tenant start endpoint. Given rules still win; a start with no tenant uses the shipped default.
+    /// <para>
+    /// The lifecycle never stalls on the read (an incident must go on), and never quietly weakens
+    /// the tenant's rules either. A failed read is retried with a growing delay until
+    /// <paramref name="retry"/>'s time budget is spent. If the tenant's rules still can't be applied
+    /// (the read kept failing, there is no API client, the source is unknown, the body is unusable),
+    /// the shipped default applies with a person accepting, stamped
+    /// <see cref="AcceptanceRulesSource.Fallback"/> with the reason, which the acceptor is shown in
+    /// the decision guidance. The caller records <c>DOCUMENT.RULES.FALLBACK</c>.
+    /// </para>
     /// </summary>
     public static async Task<ResolvedAcceptanceRules> ResolveRulesAsync(
         string? rulesJson, string typeKey, string? tenantId, Tamma.Activities.LlmCall.TammaApiClient? api,
-        DateTimeOffset now, Microsoft.Extensions.Logging.ILogger? logger, CancellationToken ct)
+        DateTimeOffset now, Microsoft.Extensions.Logging.ILogger? logger, CancellationToken ct, RulesReadRetry? retry = null)
     {
-        if (!string.IsNullOrWhiteSpace(rulesJson) || api is null || !Guid.TryParse(tenantId, out var tenant) || tenant == Guid.Empty)
+        if (!string.IsNullOrWhiteSpace(rulesJson) || !Guid.TryParse(tenantId, out var tenant) || tenant == Guid.Empty)
             return ResolveRules(rulesJson, typeKey, now);
+        var log = logger ?? Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance;
+        if (api is null)
+            return Fallback(typeKey, now, "the engine has no API client to read them", log);
 
+        retry ??= RulesReadRetry.Default;
         var key = DocumentTypeKeyExtensions.Parse(typeKey);
-        var tenantRules = await api.GetTenantAcceptanceRulesAsync(tenant.ToString("D"), key.ToWire(), ct).ConfigureAwait(false);
-        if (tenantRules is null)
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        var delay = retry.FirstDelay;
+        Tamma.Activities.LlmCall.TammaApiClient.TenantAcceptanceRules? tenantRules;
+        while (true)
         {
-            Microsoft.Extensions.Logging.LoggerExtensions.LogWarning(logger ?? Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance,
-                "The tenant's acceptance rules for {Type} could not be read; the shipped default applies", key.ToWire());
-            return ResolveRules(null, typeKey, now);
+            tenantRules = await api.GetTenantAcceptanceRulesAsync(tenant.ToString("D"), key.ToWire(), ct).ConfigureAwait(false);
+            if (tenantRules is not null || watch.Elapsed + delay > retry.Budget) break;
+            Microsoft.Extensions.Logging.LoggerExtensions.LogWarning(log,
+                "The tenant's acceptance rules for {Type} could not be read; retrying in {DelayMs}ms", key.ToWire(), (int)delay.TotalMilliseconds);
+            await Task.Delay(delay, ct).ConfigureAwait(false);
+            delay = TimeSpan.FromTicks(Math.Min(delay.Ticks * 2, retry.MaxDelay.Ticks));
         }
-        if (!Tamma.Api.Services.Agents.EnumWire<AcceptanceRulesSource>.TryParse(tenantRules.Source!, out var source) || source == AcceptanceRulesSource.SystemDefault)
+        if (tenantRules is null)
+            return Fallback(typeKey, now, $"they could not be read within {retry.Budget.TotalSeconds:0.#}s", log);
+        if (!Tamma.Api.Services.Agents.EnumWire<AcceptanceRulesSource>.TryParse(tenantRules.Source!, out var source)
+            || source == AcceptanceRulesSource.Fallback)
+            return Fallback(typeKey, now, $"the API named an unknown rules source '{tenantRules.Source}'", log);
+        if (source == AcceptanceRulesSource.SystemDefault)
             return ResolveRules(null, typeKey, now);
-        return ResolveRules(tenantRules.RulesJson, typeKey, now, source);
+        if (string.IsNullOrWhiteSpace(tenantRules.RulesJson))
+            return Fallback(typeKey, now, $"the API's {source.ToWire()} rules could not be used: the body was empty", log);
+        try
+        {
+            return ResolveRules(tenantRules.RulesJson, typeKey, now, source);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return Fallback(typeKey, now, $"the API's {source.ToWire()} rules could not be used: {ex.Message}", log);
+        }
+    }
+
+    /// <summary>The opening of the decision guidance when the tenant's rules were not applied.</summary>
+    public const string FallbackNoticeStart = "The tenant's own acceptance rules were not applied";
+
+    /// <summary>
+    /// The shipped default for <paramref name="typeKey"/>, with a person accepting, stamped
+    /// <see cref="AcceptanceRulesSource.Fallback"/>, and the reason put first in the decision
+    /// guidance so the acceptor sees it at the gate.
+    /// </summary>
+    public static ResolvedAcceptanceRules Fallback(string typeKey, DateTimeOffset now, string reason, Microsoft.Extensions.Logging.ILogger? logger = null)
+    {
+        Microsoft.Extensions.Logging.LoggerExtensions.LogWarning(logger ?? Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance,
+            "The tenant's acceptance rules for {Type} were not applied ({Reason}); the shipped default applies and a person must accept",
+            typeKey, reason);
+        var shipped = ResolveRules(null, typeKey, now);
+        var notice = $"{FallbackNoticeStart} ({reason}). The shipped default rules apply instead, and a person must accept. "
+            + "Check this document against the tenant's own rules before accepting.";
+        return shipped with
+        {
+            Source = AcceptanceRulesSource.Fallback,
+            FallbackReason = reason,
+            Rules = shipped.Rules with
+            {
+                AcceptorRequirement = AcceptorRequirement.Human,
+                DecisionGuidance = string.IsNullOrWhiteSpace(shipped.Rules.DecisionGuidance)
+                    ? notice
+                    : notice + "\n\n" + shipped.Rules.DecisionGuidance,
+            },
+        };
     }
 
     private static ResolvedAcceptanceRules ResolveRules(string? rulesJson, string typeKey, DateTimeOffset now, AcceptanceRulesSource suppliedSource)
@@ -775,4 +836,24 @@ public static class DocumentLifecycleHelper
         $"The document-lifecycle state could not be read: {detail}.",
         retryable: false,
         severity: TammaErrorSeverity.High);
+}
+
+/// <summary>
+/// How long a lifecycle keeps retrying the read of its tenant's acceptance rules before it falls
+/// back (<see cref="DocumentLifecycleHelper.ResolveRulesAsync"/>): a time budget, not a count. The
+/// delay starts at <see cref="FirstDelay"/> and doubles up to <see cref="MaxDelay"/>.
+/// </summary>
+public sealed record RulesReadRetry(TimeSpan Budget, TimeSpan FirstDelay, TimeSpan MaxDelay)
+{
+    /// <summary>30 seconds, starting at half a second, at most 8 seconds apart.</summary>
+    public static readonly RulesReadRetry Default = new(TimeSpan.FromSeconds(30), TimeSpan.FromMilliseconds(500), TimeSpan.FromSeconds(8));
+
+    /// <summary><see cref="Default"/> with its budget from <c>Documents:RulesReadBudgetSeconds</c> (0 or more), when set.</summary>
+    public static RulesReadRetry FromConfiguration(Microsoft.Extensions.Configuration.IConfiguration? configuration)
+    {
+        var raw = configuration?["Documents:RulesReadBudgetSeconds"];
+        return double.TryParse(raw, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var seconds) && seconds >= 0
+            ? Default with { Budget = TimeSpan.FromSeconds(seconds) }
+            : Default;
+    }
 }

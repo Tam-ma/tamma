@@ -557,6 +557,7 @@ public class AssessmentFamilyLifecycleExecutionTests
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
+            if (Tamma.Activities.Tests.Workflows.TenantRulesRoute.SystemDefault(request) is { } tenantRules) return tenantRules;
             if (request.Content is not null)
                 Bodies.Add(await request.Content.ReadAsStringAsync(ct));
             var isIssuePatch = request.Method == HttpMethod.Patch

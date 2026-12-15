@@ -399,8 +399,11 @@ public class DocumentLifecycleWorkflowStructureTests
             "DOCUMENT.REENTERED",
             // Only a person may accept this document: the orchestrator handed it to a person.
             "DOCUMENT.ACCEPTANCE.HUMAN_REQUIRED",
+            // The tenant's own rules could not be applied; the shipped default ran with a person accepting.
+            "DOCUMENT.RULES.FALLBACK",
         }, "the DOCUMENT.* catalogue is the ten Story 39-6 event types, the three Story 39-7 panel markers, " +
-           "the Story 39-10 DOCUMENT.REENTERED re-entry marker, and the person-required hand-off marker");
+           "the Story 39-10 DOCUMENT.REENTERED re-entry marker, the person-required hand-off marker, " +
+           "and the rules-fallback marker");
     }
 
     [Test]

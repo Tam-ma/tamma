@@ -75,15 +75,102 @@ public sealed class LifecycleTenantRulesTests
         resolved.Should().BeEquivalentTo(DocumentLifecycleHelper.ResolveRules(null, "prose", resolved.ResolvedAt));
     }
 
+    // A short budget, so a read that keeps failing gives up quickly.
+    private static readonly RulesReadRetry Quick = new(TimeSpan.FromMilliseconds(300), TimeSpan.FromMilliseconds(20), TimeSpan.FromMilliseconds(80));
+
+    private static void ShouldBeFallback(ResolvedAcceptanceRules resolved, string reasonPart)
+    {
+        resolved.Source.Should().Be(AcceptanceRulesSource.Fallback);
+        resolved.FallbackReason.Should().Contain(reasonPart);
+        resolved.Rules.AcceptorRequirement.Should().Be(AcceptorRequirement.Human, "a person accepts when the tenant's rules were not applied");
+        resolved.Rules.DecisionGuidance.Should().StartWith("The tenant's own acceptance rules were not applied");
+        resolved.Rules.DecisionGuidance.Should().Contain(reasonPart, "the acceptor is told why");
+        // Everything else is the shipped default for the type.
+        var shipped = DocumentLifecycleHelper.ResolveRules(null, "prose", resolved.ResolvedAt).Rules;
+        resolved.Rules.MaxRevisionRounds.Should().Be(shipped.MaxRevisionRounds);
+        resolved.Rules.AutonomyLevel.Should().Be(shipped.AutonomyLevel);
+    }
+
     [TestCase(HttpStatusCode.NotFound)]
     [TestCase(HttpStatusCode.ServiceUnavailable)]
-    public async Task Rules_that_cannot_be_read_fall_back_to_the_shipped_default(HttpStatusCode status)
+    public async Task Rules_that_cannot_be_read_are_retried_then_fall_back_with_a_person_accepting(HttpStatusCode status)
     {
-        var (api, _) = Api(status, new { error = "x" });
+        var (api, handler) = Api(status, new { error = "x" });
 
-        var resolved = await DocumentLifecycleHelper.ResolveRulesAsync(null, "prose", Tenant, api, DateTimeOffset.UtcNow, null, CancellationToken.None);
+        var resolved = await DocumentLifecycleHelper.ResolveRulesAsync(null, "prose", Tenant, api, DateTimeOffset.UtcNow, null, CancellationToken.None, Quick);
 
-        resolved.Source.Should().Be(AcceptanceRulesSource.SystemDefault);
+        ShouldBeFallback(resolved, "could not be read");
+        handler.Paths.Count.Should().BeGreaterThan(1, "a failed read is retried within the time budget");
+    }
+
+    [Test]
+    public async Task The_retries_stop_at_the_time_budget()
+    {
+        var (api, handler) = Api(HttpStatusCode.ServiceUnavailable, new { error = "x" });
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+
+        await DocumentLifecycleHelper.ResolveRulesAsync(null, "prose", Tenant, api, DateTimeOffset.UtcNow, null, CancellationToken.None,
+            new RulesReadRetry(TimeSpan.FromMilliseconds(400), TimeSpan.FromMilliseconds(50), TimeSpan.FromMilliseconds(100)));
+
+        watch.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(3));
+        handler.Paths.Count.Should().BeInRange(2, 12, "the delay grows, and the budget bounds the reads");
+    }
+
+    [Test]
+    public async Task A_read_that_succeeds_on_a_retry_applies_the_tenants_rules()
+    {
+        var handler = new FlakyHandler(failures: 2, new { source = "type-override", rulesJson = AcceptanceRulesJson.Serialize(TightProse()) });
+        var config = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?> { ["Tamma:ApiUrl"] = "http://tamma.test" }).Build();
+        var api = new TammaApiClient(new HttpClient(handler), NullLogger<TammaApiClient>.Instance, config);
+
+        var resolved = await DocumentLifecycleHelper.ResolveRulesAsync(null, "prose", Tenant, api, DateTimeOffset.UtcNow, null, CancellationToken.None,
+            new RulesReadRetry(TimeSpan.FromSeconds(5), TimeSpan.FromMilliseconds(10), TimeSpan.FromMilliseconds(20)));
+
+        resolved.Source.Should().Be(AcceptanceRulesSource.TypeOverride);
+        resolved.Rules.MaxRevisionRounds.Should().Be(1);
+        handler.Calls.Should().Be(3);
+    }
+
+    [Test]
+    public async Task Without_an_api_client_a_tenants_lifecycle_falls_back_with_a_person_accepting()
+    {
+        var resolved = await DocumentLifecycleHelper.ResolveRulesAsync(null, "prose", Tenant, null, DateTimeOffset.UtcNow, null, CancellationToken.None, Quick);
+
+        ShouldBeFallback(resolved, "no API client");
+    }
+
+    [TestCase("mystery")]
+    [TestCase(null)]
+    [TestCase("fallback")]
+    public async Task An_unknown_rules_source_falls_back_with_a_person_accepting(string? source)
+    {
+        var (api, handler) = Api(HttpStatusCode.OK, new { source, rulesJson = AcceptanceRulesJson.Serialize(TightProse()) });
+
+        var resolved = await DocumentLifecycleHelper.ResolveRulesAsync(null, "prose", Tenant, api, DateTimeOffset.UtcNow, null, CancellationToken.None, Quick);
+
+        ShouldBeFallback(resolved, source is null ? "could not be read" : "unknown rules source");
+    }
+
+    // An empty body is a failed read to the API client (it is retried); a body that is not rules is not.
+    [TestCase("", "could not be read")]
+    [TestCase("{\"not\":\"rules\"}", "could not be used")]
+    public async Task A_tenant_source_with_unusable_rules_falls_back_with_a_person_accepting(string rulesJson, string reason)
+    {
+        var (api, _) = Api(HttpStatusCode.OK, new { source = "type-override", rulesJson });
+
+        var resolved = await DocumentLifecycleHelper.ResolveRulesAsync(null, "prose", Tenant, api, DateTimeOffset.UtcNow, null, CancellationToken.None, Quick);
+
+        ShouldBeFallback(resolved, reason);
+    }
+
+    [Test]
+    public void The_read_budget_comes_from_configuration()
+    {
+        var config = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?> { ["Documents:RulesReadBudgetSeconds"] = "2.5" }).Build();
+        RulesReadRetry.FromConfiguration(config).Budget.Should().Be(TimeSpan.FromSeconds(2.5));
+        RulesReadRetry.FromConfiguration(null).Should().Be(RulesReadRetry.Default);
     }
 
     [TestCase("")]
@@ -151,8 +238,32 @@ public sealed class LifecycleTenantRulesTests
         resolver.Setup(r => r.ResolveForTenantAsync(It.IsAny<Guid>(), It.IsAny<DocumentTypeKey>(), It.IsAny<CancellationToken>()))
             .ThrowsAsync(new InvalidOperationException("db down"));
 
-        StatusOf(await EngineEndpoints.AcceptanceRulesForType("prose", TenantOf(Guid.Parse(Tenant)), resolver.Object, CancellationToken.None))
+        var logger = new Mock<Microsoft.Extensions.Logging.ILogger>();
+        logger.Setup(l => l.IsEnabled(It.IsAny<Microsoft.Extensions.Logging.LogLevel>())).Returns(true);
+        var loggers = new Mock<Microsoft.Extensions.Logging.ILoggerFactory>();
+        loggers.Setup(f => f.CreateLogger(It.IsAny<string>())).Returns(logger.Object);
+
+        StatusOf(await EngineEndpoints.AcceptanceRulesForType("prose", TenantOf(Guid.Parse(Tenant)), resolver.Object, CancellationToken.None, loggers.Object))
             .Should().Be(StatusCodes.Status503ServiceUnavailable);
+        logger.Verify(l => l.Log(Microsoft.Extensions.Logging.LogLevel.Error, It.IsAny<Microsoft.Extensions.Logging.EventId>(),
+            It.IsAny<It.IsAnyType>(), It.Is<Exception>(e => e.Message == "db down"), It.IsAny<Func<It.IsAnyType, Exception?, string>>()),
+            Times.Once, "the cause of a 503 is logged");
+    }
+
+    private sealed class FlakyHandler(int failures, object body) : HttpMessageHandler
+    {
+        public int Calls { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Calls++;
+            return Task.FromResult(Calls <= failures
+                ? new HttpResponseMessage(HttpStatusCode.ServiceUnavailable) { Content = new StringContent("{}") }
+                : new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json"),
+                });
+        }
     }
 
     private sealed class RulesHandler(HttpStatusCode status, object? body) : HttpMessageHandler

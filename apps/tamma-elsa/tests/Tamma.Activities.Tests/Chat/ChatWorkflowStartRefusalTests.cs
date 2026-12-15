@@ -124,13 +124,18 @@ public sealed class ChatWorkflowStartRefusalTests
         var events = new Mock<IEventRepository>();
         events.Setup(e => e.AppendAsync(It.IsAny<DomainEvent>())).ThrowsAsync(new InvalidOperationException("store down"));
         var elsa = new Mock<IElsaWorkflowService>(MockBehavior.Strict);
-        var tool = new WorkflowControlTool(OrchestratorTurn(Guid.NewGuid()), elsa.Object, events: events.Object);
+        var logger = new Mock<Microsoft.Extensions.Logging.ILogger>();
+        logger.Setup(l => l.IsEnabled(It.IsAny<Microsoft.Extensions.Logging.LogLevel>())).Returns(true);
+        var tool = new WorkflowControlTool(OrchestratorTurn(Guid.NewGuid()), elsa.Object, events: events.Object, logger: logger.Object);
 
         var res = await tool.ExecuteAsync("c1",
             $$"""{"verb":"dispatch","workflowName":"issue-triage","repo":"{{Repo}}","input":"x"}""");
 
         res.Success.Should().BeFalse();
         res.Output.Should().Contain("input must be a JSON object");
+        logger.Verify(l => l.Log(Microsoft.Extensions.Logging.LogLevel.Warning, It.IsAny<Microsoft.Extensions.Logging.EventId>(),
+            It.IsAny<It.IsAnyType>(), It.Is<Exception>(e => e.Message == "store down"), It.IsAny<Func<It.IsAnyType, Exception?, string>>()),
+            Times.Once, "a lost refusal record is logged");
     }
 
     [TestCase("")]

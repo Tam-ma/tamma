@@ -166,6 +166,45 @@ public class ProseLifecycleExecutionTests
         capture.RulesReads.Should().ContainSingle().Which.Should().Be(tenant);
     }
 
+    [Test]
+    public async Task A_lifecycle_whose_tenant_rules_cannot_be_read_goes_on_with_a_person_accepting_and_records_why()
+    {
+        const string tenant = "42424242-4242-4242-4242-424242424242";
+        Script.Llm.Add(ValidProse());
+        Script.Reviews.Add(ApproveReview());
+        var capture = new CapturingHandler { RulesStatus = HttpStatusCode.ServiceUnavailable };
+        var publisher = new CapturingPublisher();
+        await using var provider = BuildProvider(capture, publisher);
+        await provider.GetRequiredService<Elsa.Workflows.Runtime.IRegistriesPopulator>().PopulateAsync(CancellationToken.None);
+        foreach (var hosted in provider.GetServices<Microsoft.Extensions.Hosting.IHostedService>())
+            await hosted.StartAsync(CancellationToken.None);
+
+        var input = ProseInput();
+        input["tenantId"] = tenant;
+        var client = await provider.GetRequiredService<IWorkflowRuntime>().CreateClientAsync();
+        await client.CreateAndRunInstanceAsync(new CreateAndRunWorkflowInstanceRequest
+        {
+            WorkflowDefinitionHandle = WorkflowDefinitionHandle.ByDefinitionId("document-lifecycle"),
+            Input = input,
+        });
+        AcceptanceRequest? request = null;
+        for (var i = 0; i < 100 && (request = publisher.Last) is null; i++)
+            await Task.Delay(100);
+
+        request.Should().NotBeNull("an incident's lifecycle does not stall on a failed rules read");
+        request!.Rules.Source.Should().Be(AcceptanceRulesSource.Fallback);
+        request.Rules.Rules.AcceptorRequirement.Should().Be(AcceptorRequirement.Human);
+        request.Rules.Rules.DecisionGuidance.Should().StartWith("The tenant's own acceptance rules were not applied");
+        capture.RulesReads.Count.Should().BeGreaterThan(1, "the read is retried within its budget");
+
+        var fallback = CapturedEvents(capture).Where(e => e.GetProperty("eventType").GetString() == DocumentEvents.RulesFallback).ToList();
+        fallback.Should().ContainSingle();
+        var evt = fallback[0];
+        evt.GetProperty("tags").GetProperty("tenantId").GetString().Should().Be(tenant);
+        evt.GetProperty("tags").GetProperty("documentType").GetString().Should().Be("prose");
+        evt.GetProperty("data").GetProperty("detail").GetString().Should().Contain("could not be read");
+    }
+
     // ── harness (the DocumentLifecycleExecutionTests shape) ────────────────
 
     private static Dictionary<string, object> ProseInput() => new()
@@ -222,10 +261,12 @@ public class ProseLifecycleExecutionTests
     }
 
     private static List<string?> CapturedEventTypes(CapturingHandler capture) =>
+        CapturedEvents(capture).Select(e => e.GetProperty("eventType").GetString()).ToList();
+
+    private static List<JsonElement> CapturedEvents(CapturingHandler capture) =>
         capture.Bodies
             .Where(b => b.Contains("\"events\""))
-            .SelectMany(b => JsonDocument.Parse(b).RootElement.GetProperty("events").EnumerateArray())
-            .Select(e => e.GetProperty("eventType").GetString())
+            .SelectMany(b => JsonDocument.Parse(b).RootElement.GetProperty("events").EnumerateArray().Select(e => e.Clone()))
             .ToList();
 
     private static List<DocumentEnvelope> PersistedEnvelopes(CapturingHandler capture) =>
@@ -257,6 +298,7 @@ public class ProseLifecycleExecutionTests
             {
                 ["Tamma:ApiUrl"] = "http://tamma.test",
                 ["Engine:CallbackUrl"] = "http://engine.test",
+                ["Documents:RulesReadBudgetSeconds"] = "2",
             })
             .Build();
         services.AddSingleton<IConfiguration>(config);
@@ -341,17 +383,22 @@ public class ProseLifecycleExecutionTests
         /// <summary>The engine's tenant-rules read answers with this, when set.</summary>
         public string? RulesBody { get; init; }
 
+        /// <summary>When set (and no <see cref="RulesBody"/>), the tenant-rules read fails with this status.</summary>
+        public HttpStatusCode? RulesStatus { get; init; }
+
         /// <summary>The tenant of each tenant-rules read.</summary>
         public List<string> RulesReads { get; } = new();
 
         protected override async Task<HttpResponseMessage> SendAsync(
             HttpRequestMessage request, CancellationToken cancellationToken)
         {
-            if (RulesBody is not null && request.Method == HttpMethod.Get
+            if (request.Method == HttpMethod.Get
                 && request.RequestUri!.AbsolutePath.StartsWith("/api/engine/acceptance-rules/", StringComparison.Ordinal))
             {
                 RulesReads.Add(request.Headers.TryGetValues("X-Tenant-Id", out var t) ? t.Single() : "");
-                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(RulesBody) };
+                if (RulesBody is null && RulesStatus is { } failed)
+                    return new HttpResponseMessage(failed) { Content = new StringContent("{}") };
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(RulesBody ?? TenantRulesRoute.SystemDefaultBody) };
             }
             if (request.Content is not null)
                 Bodies.Add(await request.Content.ReadAsStringAsync(cancellationToken));

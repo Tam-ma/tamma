@@ -51,6 +51,7 @@ public sealed class WorkflowControlTool : IPrincipalScopedToolExecutor
     private readonly ITaskAudienceResolver? _audienceResolver;
     private readonly ITaskAssignmentService? _taskAssignment;
     private readonly IEventRepository? _events;
+    private readonly Microsoft.Extensions.Logging.ILogger? _logger;
 
     public WorkflowControlTool(
         OrchestratorToolContext ctx,
@@ -60,8 +61,10 @@ public sealed class WorkflowControlTool : IPrincipalScopedToolExecutor
         ITaskAudienceResolver? audienceResolver = null,
         ITaskAssignmentService? taskAssignment = null,
         IGitRepoAuthorizer? repoAuthorizer = null,
-        IEventRepository? events = null)
+        IEventRepository? events = null,
+        Microsoft.Extensions.Logging.ILogger? logger = null)
     {
+        _logger = logger;
         _ctx = ctx ?? throw new ArgumentNullException(nameof(ctx));
         _elsa = elsa ?? throw new ArgumentNullException(nameof(elsa));
         _chatInitiation = chatInitiation;
@@ -426,7 +429,10 @@ public sealed class WorkflowControlTool : IPrincipalScopedToolExecutor
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            // The refusal stands; only its record is lost.
+            // The refusal stands; only its record is lost, which is logged.
+            if (_logger is not null)
+                Microsoft.Extensions.Logging.LoggerExtensions.LogWarning(_logger, ex,
+                    "The refusal to start {Workflow} could not be recorded; the start is still refused", workflowName);
         }
         return Fail(toolCallId, sw, reason);
     }
