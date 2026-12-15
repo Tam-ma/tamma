@@ -148,7 +148,8 @@ public class TechDebtTriageExecutionTests
         var starter = new DispatchDebtItemRunStarter(
             provider.GetRequiredService<Elsa.Workflows.Runtime.IWorkflowDispatcher>(),
             provider.GetRequiredService<Elsa.Workflows.Management.IWorkflowDefinitionService>(),
-            provider.GetRequiredService<Elsa.Workflows.Runtime.IWorkflowRuntime>());
+            provider.GetRequiredService<Elsa.Workflows.Runtime.IWorkflowRuntime>(),
+            provider.GetRequiredService<Elsa.Workflows.Management.IWorkflowInstanceManager>());
         await starter.StartAsync(Repo, TechDebtTriage.ItemJson(Issue(2, "tech-debt")), Tenant, 2, default);
         await ElsaRuntimeHarness.UntilAsync(() => Script.StartedNumbers.Contains(2), "item run #2 started");
         await StartAndWaitAsync(provider, "triage-item-cycle", new Dictionary<string, object>
@@ -538,10 +539,17 @@ public class TechDebtTriageExecutionTests
         await ElsaRuntimeHarness.UntilAsync(() => source.Calls >= 1, "the first sweep is reading");
 
         source.Gate = null;
-        var other = await ElsaRuntimeHarness.RunUntilDoneAsync(provider, TechDebtTriageWorkflow.WorkflowDefinitionId,
-            new Dictionary<string, object> { ["repository"] = "acme/other", ["tenantId"] = Tenant });
-        Output(other, "outcome").Should().Be("completed");
-        gate.SetResult();
+        try
+        {
+            var other = await ElsaRuntimeHarness.RunUntilDoneAsync(provider, TechDebtTriageWorkflow.WorkflowDefinitionId,
+                    new Dictionary<string, object> { ["repository"] = "acme/other", ["tenantId"] = Tenant })
+                .WaitAsync(TimeSpan.FromSeconds(60));
+            Output(other, "outcome").Should().Be("completed");
+        }
+        finally
+        {
+            gate.TrySetResult();
+        }
     }
 
     [Test]
@@ -554,7 +562,8 @@ public class TechDebtTriageExecutionTests
         var starter = new DispatchDebtItemRunStarter(
             provider.GetRequiredService<Elsa.Workflows.Runtime.IWorkflowDispatcher>(),
             provider.GetRequiredService<Elsa.Workflows.Management.IWorkflowDefinitionService>(),
-            provider.GetRequiredService<Elsa.Workflows.Runtime.IWorkflowRuntime>());
+            provider.GetRequiredService<Elsa.Workflows.Runtime.IWorkflowRuntime>(),
+            provider.GetRequiredService<Elsa.Workflows.Management.IWorkflowInstanceManager>());
         Script.BlockItemStart = true;
 
         var instanceId = await starter.StartAsync(Repo, TechDebtTriage.ItemJson(Issue(12, "tech-debt")), Tenant, 12, default);
@@ -568,8 +577,11 @@ public class TechDebtTriageExecutionTests
         await ElsaRuntimeHarness.UntilAsync(() => Script.StartedNumbers.Contains(12), "the run then starts with its inputs");
     }
 
-    [Test]
-    public async Task A_run_left_running_by_a_crash_does_not_hold_its_issue_for_good()
+    [TestCase(WorkflowSubStatus.Executing, 24.0, "1", TestName = "A run left mid-step by a crash stops holding its issue")]
+    [TestCase(WorkflowSubStatus.Suspended, 48.0, "1", TestName = "A run waiting for two days stops holding its issue")]
+    [TestCase(WorkflowSubStatus.Pending, 48.0, "1", TestName = "A run never dispatched stops holding its issue")]
+    [TestCase(WorkflowSubStatus.Suspended, 2.0, "0", TestName = "A run waiting for two hours still holds its issue")]
+    public async Task A_run_left_running_by_a_crash_does_not_hold_its_issue_for_good(WorkflowSubStatus subStatus, double hoursOld, string expectedStarted)
     {
         var source = new FakeSource(techDebt: new[] { Issue(5, "tech-debt", TriageLabels.Triaging) }, knownIssues: Array.Empty<DebtIssue>());
         var capture = new CapturingHandler();
@@ -581,18 +593,18 @@ public class TechDebtTriageExecutionTests
         {
             ["repository"] = Repo, ["tenantId"] = Tenant, ["debtItemJson"] = TechDebtTriage.ItemJson(Issue(5, "tech-debt")),
         }, properties);
-        var old = DateTimeOffset.UtcNow.AddDays(-1);
+        var old = DateTimeOffset.UtcNow.AddHours(-hoursOld);
         var id = Guid.NewGuid().ToString();
         await store.SaveAsync(new Elsa.Workflows.Management.Entities.WorkflowInstance
         {
             Id = id, DefinitionId = TechDebtItemTriageWorkflow.WorkflowDefinitionId, DefinitionVersionId = "v1", Version = 1,
-            Status = WorkflowStatus.Running, SubStatus = WorkflowSubStatus.Executing,
+            Status = WorkflowStatus.Running, SubStatus = subStatus,
             Name = MarkingRunHold.RunName(Tenant, Repo, 5),
             CreatedAt = old, UpdatedAt = old,
             WorkflowState = new WorkflowState
             {
                 Id = id, DefinitionId = TechDebtItemTriageWorkflow.WorkflowDefinitionId, DefinitionVersionId = "v1",
-                Status = WorkflowStatus.Running, SubStatus = WorkflowSubStatus.Executing, Properties = properties,
+                Status = WorkflowStatus.Running, SubStatus = subStatus, Properties = properties,
                 CreatedAt = old, UpdatedAt = old,
             },
         });
@@ -600,8 +612,65 @@ public class TechDebtTriageExecutionTests
         var state = await ElsaRuntimeHarness.RunUntilDoneAsync(provider, TechDebtTriageWorkflow.WorkflowDefinitionId,
             new Dictionary<string, object> { ["repository"] = Repo, ["tenantId"] = Tenant });
 
-        Output(state, "started").Should().Be("1", "a run untouched for a day and not waiting holds nothing");
-        EventData(capture, TechDebtTriage.Events.Completed).GetProperty("staleMarks").GetInt32().Should().Be(1);
+        Output(state, "started").Should().Be(expectedStarted);
+        EventData(capture, TechDebtTriage.Events.Completed).GetProperty("staleMarks").GetInt32().Should().Be(expectedStarted == "1" ? 1 : 0);
+    }
+
+    [TestCase(48.0, "completed", TestName = "A sweep left waiting for two days does not block the next sweep")]
+    [TestCase(2.0, "already-running", TestName = "A sweep waiting for two hours still blocks the next sweep")]
+    public async Task A_sweep_lost_while_waiting_does_not_block_its_repository_for_good(double hoursOld, string expectedOutcome)
+    {
+        var source = new FakeSource(techDebt: Array.Empty<DebtIssue>(), knownIssues: Array.Empty<DebtIssue>());
+        var capture = new CapturingHandler();
+        await using var provider = BuildSweepProvider(capture, source);
+        // A sweep whose mark child was lost in a restart: waiting, and never resumed.
+        var store = provider.GetRequiredService<Elsa.Workflows.Management.IWorkflowInstanceStore>();
+        var properties = new Dictionary<string, object>();
+        MarkingRunHold.RememberSweep(TechDebtTriageWorkflow.WorkflowDefinitionId,
+            new Dictionary<string, object> { ["repository"] = Repo, ["tenantId"] = Tenant }, properties);
+        var old = DateTimeOffset.UtcNow.AddHours(-hoursOld);
+        var id = Guid.NewGuid().ToString();
+        await store.SaveAsync(new Elsa.Workflows.Management.Entities.WorkflowInstance
+        {
+            Id = id, DefinitionId = TechDebtTriageWorkflow.WorkflowDefinitionId, DefinitionVersionId = "v1", Version = 1,
+            Status = WorkflowStatus.Running, SubStatus = WorkflowSubStatus.Suspended,
+            Name = MarkingRunHold.SweepName(Tenant, Repo),
+            CreatedAt = old, UpdatedAt = old,
+            WorkflowState = new WorkflowState
+            {
+                Id = id, DefinitionId = TechDebtTriageWorkflow.WorkflowDefinitionId, DefinitionVersionId = "v1",
+                Status = WorkflowStatus.Running, SubStatus = WorkflowSubStatus.Suspended, Properties = properties,
+                CreatedAt = old, UpdatedAt = old,
+            },
+        });
+
+        var state = await ElsaRuntimeHarness.RunUntilDoneAsync(provider, TechDebtTriageWorkflow.WorkflowDefinitionId,
+            new Dictionary<string, object> { ["repository"] = Repo, ["tenantId"] = Tenant });
+
+        Output(state, "outcome").Should().Be(expectedOutcome);
+    }
+
+    [Test]
+    public async Task A_run_that_could_not_be_dispatched_is_removed_and_holds_nothing()
+    {
+        var capture = new CapturingHandler();
+        await using var provider = BuildProvider(capture, null, elsa => elsa.AddWorkflow<StubItemTriageWorkflow>());
+        var dispatcher = new Moq.Mock<Elsa.Workflows.Runtime.IWorkflowDispatcher>();
+        dispatcher.Setup(d => d.DispatchAsync(Moq.It.IsAny<Elsa.Workflows.Runtime.Requests.DispatchWorkflowInstanceRequest>(),
+                Moq.It.IsAny<Elsa.Workflows.Runtime.DispatchWorkflowOptions>(), Moq.It.IsAny<CancellationToken>()))
+            .Returns(Task.FromException<Elsa.Workflows.Runtime.Responses.DispatchWorkflowResponse>(new InvalidOperationException("the queue is down")));
+        var starter = new DispatchDebtItemRunStarter(
+            dispatcher.Object,
+            provider.GetRequiredService<Elsa.Workflows.Management.IWorkflowDefinitionService>(),
+            provider.GetRequiredService<Elsa.Workflows.Runtime.IWorkflowRuntime>(),
+            provider.GetRequiredService<Elsa.Workflows.Management.IWorkflowInstanceManager>());
+
+        var act = () => starter.StartAsync(Repo, TechDebtTriage.ItemJson(Issue(12, "tech-debt")), Tenant, 12, default);
+
+        await act.Should().ThrowAsync<InvalidOperationException>();
+        var left = await provider.GetRequiredService<Elsa.Workflows.Management.IWorkflowInstanceStore>().FindManyAsync(
+            new Elsa.Workflows.Management.Filters.WorkflowInstanceFilter { Name = MarkingRunHold.RunName(Tenant, Repo, 12) });
+        left.Should().BeEmpty("a run that was never handed out must not hold its issue");
     }
 
     private static async Task<Elsa.Workflows.Management.Entities.WorkflowInstance> SuspendedAsync(ServiceProvider provider, string definitionId)

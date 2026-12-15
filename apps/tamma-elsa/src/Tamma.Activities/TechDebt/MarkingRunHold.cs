@@ -35,6 +35,22 @@ public static class MarkingRunHold
     /// <summary>How long a run that is neither waiting nor saved counts as working on its issue.</summary>
     public static readonly TimeSpan ActiveWindow = TimeSpan.FromMinutes(30);
 
+    /// <summary>How long a waiting or not-yet-dispatched run holds its issue by default (<c>TechDebt:MaxWaitHours</c>).</summary>
+    public static readonly TimeSpan DefaultMaxWait = TimeSpan.FromHours(24);
+
+    /// <summary>The configured <c>TechDebt:MaxWaitHours</c>; <see cref="DefaultMaxWait"/> when unset or not positive.</summary>
+    public static TimeSpan MaxWait(Microsoft.Extensions.Configuration.IConfiguration? configuration)
+    {
+        var raw = configuration?["TechDebt:MaxWaitHours"];
+        return double.TryParse(raw, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var hours) && hours > 0
+            ? TimeSpan.FromHours(hours)
+            : DefaultMaxWait;
+    }
+
+    /// <summary>The saved name of a sweep, so a sweep finds the other sweeps of its repository.</summary>
+    public static string SweepName(string tenantId, string repository)
+        => $"tech-debt-sweep:{tenantId.Trim().ToLowerInvariant()}:{repository.Trim().ToLowerInvariant()}";
+
     /// <summary>The saved name of an item run, so the sweep can find the runs for its own issues.</summary>
     public static string RunName(string tenantId, string repository, int issueNumber)
         => $"tech-debt-item:{tenantId.Trim().ToLowerInvariant()}:{repository.Trim().ToLowerInvariant()}#{issueNumber}";
@@ -105,15 +121,17 @@ public static class MarkingRunHold
            && v switch { bool b => b, JsonElement { ValueKind: JsonValueKind.True } => true, _ => false };
 
     /// <summary>
-    /// Whether a Running run is still working: waiting (suspended), not yet run (pending), or saved
-    /// within <see cref="ActiveWindow"/>. A run left Running by a crash stops counting.
+    /// Whether a Running run is still working: waiting (suspended) or not yet run (pending) and saved
+    /// within <paramref name="maxWait"/>, or mid-step and saved within <see cref="ActiveWindow"/>.
+    /// A run left mid-step by a crash, a run whose child was lost in a restart, and a run that was
+    /// created but never dispatched all stop counting.
     /// </summary>
-    public static bool IsLive(WorkflowSubStatus subStatus, DateTimeOffset updatedAt, DateTimeOffset now)
-        => subStatus is WorkflowSubStatus.Suspended or WorkflowSubStatus.Pending || now - updatedAt < ActiveWindow;
+    public static bool IsLive(WorkflowSubStatus subStatus, DateTimeOffset updatedAt, DateTimeOffset now, TimeSpan maxWait)
+        => now - updatedAt < (subStatus is WorkflowSubStatus.Suspended or WorkflowSubStatus.Pending ? maxWait : ActiveWindow);
 
-    /// <summary><see cref="IsLive(WorkflowSubStatus, DateTimeOffset, DateTimeOffset)"/> for a stored run.</summary>
-    public static bool IsLive(WorkflowInstance instance, DateTimeOffset now)
-        => instance.Status == WorkflowStatus.Running && IsLive(instance.SubStatus, instance.UpdatedAt, now);
+    /// <summary><see cref="IsLive(WorkflowSubStatus, DateTimeOffset, DateTimeOffset, TimeSpan)"/> for a stored run.</summary>
+    public static bool IsLive(WorkflowInstance instance, DateTimeOffset now, TimeSpan maxWait)
+        => instance.Status == WorkflowStatus.Running && IsLive(instance.SubStatus, instance.UpdatedAt, now, maxWait);
 
     internal static bool Same(string a, string b) => string.Equals(a.Trim(), b.Trim(), StringComparison.OrdinalIgnoreCase);
 

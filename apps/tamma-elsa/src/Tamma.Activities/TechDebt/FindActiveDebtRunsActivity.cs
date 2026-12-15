@@ -73,6 +73,7 @@ public class FindActiveDebtRunsActivity : TammaAsyncActivity
         try
         {
             var now = DateTimeOffset.UtcNow;
+            var maxWait = MarkingRunHold.MaxWait(context.GetService<Microsoft.Extensions.Configuration.IConfiguration>());
             var active = new SortedSet<int>();
 
             // The sweep's own item runs are named for their tenant, repository and issue, so only
@@ -84,7 +85,7 @@ public class FindActiveDebtRunsActivity : TammaAsyncActivity
                 Names = marked.Select(n => MarkingRunHold.RunName(tenant, repository, n)).ToList(),
             }, context.CancellationToken);
             foreach (var run in itemRuns)
-                if (MarkingRunHold.IsLive(run, now) && MarkingRunHold.TryRead(run.WorkflowState?.Properties, repository, tenant, out var n) && marked.Contains(n))
+                if (MarkingRunHold.IsLive(run, now, maxWait) && MarkingRunHold.TryRead(run.WorkflowState?.Properties, repository, tenant, out var n) && marked.Contains(n))
                     active.Add(n);
 
             // issue-triage's runs are not named; their summaries (no state) are read first, and the
@@ -95,14 +96,14 @@ public class FindActiveDebtRunsActivity : TammaAsyncActivity
                 WorkflowStatus = WorkflowStatus.Running,
             }, context.CancellationToken);
             var liveCycleIds = cycleSummaries
-                .Where(s => MarkingRunHold.IsLive(s.SubStatus, s.UpdatedAt ?? s.CreatedAt, now))
+                .Where(s => MarkingRunHold.IsLive(s.SubStatus, s.UpdatedAt ?? s.CreatedAt, now, maxWait))
                 .Select(s => s.Id)
                 .ToList();
             if (liveCycleIds.Count > 0)
             {
                 var cycles = await store.FindManyAsync(new WorkflowInstanceFilter { Ids = liveCycleIds }, context.CancellationToken);
                 foreach (var run in cycles)
-                    if (MarkingRunHold.IsLive(run, now) && MarkingRunHold.TryRead(run.WorkflowState?.Properties, repository, tenant, out var n) && marked.Contains(n))
+                    if (MarkingRunHold.IsLive(run, now, maxWait) && MarkingRunHold.TryRead(run.WorkflowState?.Properties, repository, tenant, out var n) && marked.Contains(n))
                         active.Add(n);
             }
             Set(context, active);

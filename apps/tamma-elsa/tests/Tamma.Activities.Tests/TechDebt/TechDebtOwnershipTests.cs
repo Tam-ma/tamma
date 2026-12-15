@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Elsa.Workflows;
 using FluentAssertions;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using Moq;
@@ -19,6 +20,31 @@ namespace Tamma.Activities.Tests.TechDebt;
 [TestFixture]
 public class TechDebtOwnershipTests
 {
+    [Test]
+    public void A_waiting_run_holds_its_issue_only_up_to_the_configured_limit()
+    {
+        var now = DateTimeOffset.UtcNow;
+        MarkingRunHold.MaxWait(null).Should().Be(TimeSpan.FromHours(24));
+        var config = new Microsoft.Extensions.Configuration.ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?> { ["TechDebt:MaxWaitHours"] = "2" }).Build();
+        var limit = MarkingRunHold.MaxWait(config);
+        limit.Should().Be(TimeSpan.FromHours(2));
+
+        MarkingRunHold.IsLive(WorkflowSubStatus.Suspended, now.AddHours(-1), now, limit).Should().BeTrue();
+        MarkingRunHold.IsLive(WorkflowSubStatus.Suspended, now.AddHours(-3), now, limit).Should().BeFalse();
+        MarkingRunHold.IsLive(WorkflowSubStatus.Pending, now.AddHours(-3), now, limit).Should().BeFalse();
+        MarkingRunHold.IsLive(WorkflowSubStatus.Executing, now.AddMinutes(-10), now, limit).Should().BeTrue();
+        MarkingRunHold.IsLive(WorkflowSubStatus.Executing, now.AddHours(-1), now, limit).Should().BeFalse("a run mid-step for an hour has crashed");
+
+        var bad = new Microsoft.Extensions.Configuration.ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?> { ["TechDebt:MaxWaitHours"] = "0" }).Build();
+        MarkingRunHold.MaxWait(bad).Should().Be(TimeSpan.FromHours(24), "a limit of zero or less is ignored");
+    }
+
+    [Test]
+    public void A_sweep_is_named_for_its_tenant_and_repository()
+        => MarkingRunHold.SweepName(" T1 ", "Acme/App").Should().Be(MarkingRunHold.SweepName("t1", "acme/app"));
+
     private static readonly Guid Tenant = Guid.Parse("0192a8b0-0000-7000-8000-000000000042");
 
     // ── the schedule that hands debt issues to the sweep ─────────────────

@@ -210,7 +210,16 @@ public static class TechDebtRunCancelledMiddleware
             if (context.SubStatus != WorkflowSubStatus.Cancelled
                 || context.Workflow.Identity.DefinitionId is not (TechDebtRunEndedHandler.ItemDefinitionId or TechDebtRunEndedHandler.SweepDefinitionId))
                 return;
-            var handler = ActivatorUtilities.CreateInstance<TechDebtRunEndedHandler>(context.ServiceProvider);
-            await handler.RecordAsync(context, "cancelled", context.CancellationToken).ConfigureAwait(false);
+            // Never let the record break the cancel: Elsa saves the cancelled state only after this returns.
+            try
+            {
+                var handler = ActivatorUtilities.CreateInstance<TechDebtRunEndedHandler>(context.ServiceProvider);
+                await handler.RecordAsync(context, "cancelled", CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                context.ServiceProvider.GetService<ILoggerFactory>()?.CreateLogger(typeof(TechDebtRunCancelledMiddleware))
+                    .LogError(ex, "Could not record the cancel of tech-debt run {Id}; the next sweep finds its mark with no active run", context.Id);
+            }
         };
 }

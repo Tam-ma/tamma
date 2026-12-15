@@ -20,7 +20,7 @@ namespace Tamma.Activities.TechDebt;
 /// Story 41-11 — one sweep per tenant and repository at a time. Two sweeps of the same repository
 /// would both read the same unmarked issues before either marks them, and both start a triage run.
 /// This records the sweep's tenant and repository on the run and saves it, under a lock, after
-/// checking that no other live sweep (<see cref="MarkingRunHold.IsLive(Elsa.Workflows.Management.Entities.WorkflowInstance, DateTimeOffset)"/>)
+/// checking that no other live sweep (<see cref="MarkingRunHold.IsLive(Elsa.Workflows.Management.Entities.WorkflowInstance, DateTimeOffset, TimeSpan)"/>)
 /// holds them. <c>Busy</c> when one does: the sweep then ends without reading anything.
 /// </summary>
 [Activity("Tamma.TechDebt", "Claim Debt Sweep",
@@ -51,6 +51,8 @@ public class ClaimDebtSweepActivity : TammaOutcomeActivity
         var tenant = (TenantId.GetOrDefault(context) ?? "").Trim();
         var wec = context.WorkflowExecutionContext;
         wec.Properties[MarkingRunHold.SweepPropertyKey] = new Dictionary<string, object> { ["tenant"] = tenant, ["repository"] = repository };
+        wec.Name = MarkingRunHold.SweepName(tenant, repository);
+        var maxWait = MarkingRunHold.MaxWait(context.GetService<Microsoft.Extensions.Configuration.IConfiguration>());
 
         var store = context.GetRequiredService<IWorkflowInstanceStore>();
         var manager = context.GetRequiredService<IWorkflowInstanceManager>();
@@ -61,11 +63,12 @@ public class ClaimDebtSweepActivity : TammaOutcomeActivity
             {
                 DefinitionId = TechDebtTriage.SweepDefinitionId,
                 WorkflowStatus = WorkflowStatus.Running,
+                Name = MarkingRunHold.SweepName(tenant, repository),
             }, context.CancellationToken);
             var now = DateTimeOffset.UtcNow;
             var running = others.FirstOrDefault(o =>
                 o.Id != wec.Id
-                && MarkingRunHold.IsLive(o, now)
+                && MarkingRunHold.IsLive(o, now, maxWait)
                 && MarkingRunHold.TryReadSweep(o.WorkflowState?.Properties, out var r, out var t)
                 && MarkingRunHold.Same(r, repository) && MarkingRunHold.Same(t, tenant));
             if (running is not null)

@@ -4,6 +4,7 @@ using Elsa.Workflows;
 using Elsa.Workflows.Activities.Flowchart.Attributes;
 using Elsa.Workflows.Attributes;
 using Elsa.Workflows.Management;
+using Elsa.Workflows.Management.Filters;
 using Elsa.Workflows.Models;
 using Elsa.Workflows.Runtime;
 using Elsa.Workflows.Runtime.Messages;
@@ -23,9 +24,11 @@ public interface IDebtItemRunStarter
 /// <see cref="IDebtItemRunStarter"/> over Elsa (the published definition). The run is saved first,
 /// named for its tenant, repository and issue and holding its issue
 /// (<see cref="MarkingRunHold"/>), and only then dispatched. So from the moment the start returns,
-/// the sweep's stale-mark check sees the issue as held, even before the run has executed.
+/// the sweep's stale-mark check sees the issue as held, even before the run has executed. If the
+/// dispatch fails, the saved run is deleted again, so a run that was never handed out holds nothing.
 /// </summary>
-public sealed class DispatchDebtItemRunStarter(IWorkflowDispatcher dispatcher, IWorkflowDefinitionService definitions, IWorkflowRuntime runtime)
+public sealed class DispatchDebtItemRunStarter(
+    IWorkflowDispatcher dispatcher, IWorkflowDefinitionService definitions, IWorkflowRuntime runtime, IWorkflowInstanceManager instances)
     : IDebtItemRunStarter
 {
     public const string ItemDefinitionId = "tech-debt-item-triage";
@@ -50,9 +53,18 @@ public sealed class DispatchDebtItemRunStarter(IWorkflowDispatcher dispatcher, I
                 [MarkingRunHold.PropertyKey] = MarkingRunHold.Hold(tenantId, repository, issueNumber),
             },
         }, ct).ConfigureAwait(false);
-        var response = await dispatcher.DispatchAsync(new DispatchWorkflowInstanceRequest(instanceId), default).ConfigureAwait(false);
-        if (response is { Succeeded: false })
-            throw new InvalidOperationException(response.Fault?.Message ?? "the dispatcher rejected the request");
+        try
+        {
+            var response = await dispatcher.DispatchAsync(new DispatchWorkflowInstanceRequest(instanceId), default).ConfigureAwait(false);
+            if (response is { Succeeded: false })
+                throw new InvalidOperationException(response.Fault?.Message ?? "the dispatcher rejected the request");
+        }
+        catch
+        {
+            // Not cancellable: the run must not outlive a failed start.
+            await instances.DeleteAsync(new WorkflowInstanceFilter { Id = instanceId }, CancellationToken.None).ConfigureAwait(false);
+            throw;
+        }
         return instanceId;
     }
 }
@@ -100,7 +112,8 @@ public class StartDebtItemRunActivity : TammaOutcomeActivity
                 ?? new DispatchDebtItemRunStarter(
                     context.GetRequiredService<IWorkflowDispatcher>(),
                     context.GetRequiredService<IWorkflowDefinitionService>(),
-                    context.GetRequiredService<IWorkflowRuntime>());
+                    context.GetRequiredService<IWorkflowRuntime>(),
+                    context.GetRequiredService<IWorkflowInstanceManager>());
             var instanceId = await starter.StartAsync(
                 Repository.GetOrDefault(context) ?? "", DebtItemJson.GetOrDefault(context) ?? "",
                 TenantId.GetOrDefault(context) ?? "", number, context.CancellationToken);
