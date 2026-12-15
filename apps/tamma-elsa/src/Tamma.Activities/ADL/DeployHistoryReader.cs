@@ -11,10 +11,12 @@ namespace Tamma.Activities.ADL;
 /// Story 41-31 — reads one repository's deploy history (production deploy successes, rollback
 /// successes, pipeline successes) back from the DCB stream. Throws on any failure: the caller
 /// turns that into <see cref="RollbackTarget.OutcomeQueryFailed"/>, never into "nothing found".
+/// A read that stopped before the start of the stream says so with
+/// <see cref="DeployHistory.Horizon"/>.
 /// </summary>
 public interface IDeployHistoryReader
 {
-    Task<IReadOnlyList<DeployHistoryEvent>> ReadAsync(Guid? tenantId, string repository, CancellationToken ct);
+    Task<DeployHistory> ReadAsync(Guid? tenantId, string repository, CancellationToken ct);
 }
 
 /// <summary>
@@ -24,9 +26,13 @@ public interface IDeployHistoryReader
 /// <c>HttpLifecycleReEntryService</c> (bearer service token + <c>X-Tenant-Id</c>). A plain read
 /// of Tamma's own API, not an external effect, so it does not extend <c>TammaApiClient</c>.
 ///
-/// <para>The query filters by type only; the repository is matched here. Each type is read at
-/// most <see cref="MaxPagesPerType"/> pages of <see cref="PageSize"/>, newest first, which
-/// bounds the lookback.</para>
+/// <para>The query filters by type only (it has no repository filter); the repository is matched
+/// here. Each type is read at most <see cref="MaxPagesPerType"/> pages of <see cref="PageSize"/>,
+/// newest first, across the whole tenant. When a type still has pages left, the read is cut
+/// short: <see cref="DeployHistory.Horizon"/> is set to the oldest sequence that every such type
+/// was read back to, and the caller trusts only events from there on
+/// (<see cref="RollbackTarget.ResolveWithin"/>), so a busy tenant never reads as "no known-good
+/// release".</para>
 /// </summary>
 public sealed class HttpDeployHistoryReader : IDeployHistoryReader
 {
@@ -59,12 +65,15 @@ public sealed class HttpDeployHistoryReader : IDeployHistoryReader
                  ?? Environment.GetEnvironmentVariable("TAMMA_API_TOKEN");
     }
 
-    public async Task<IReadOnlyList<DeployHistoryEvent>> ReadAsync(Guid? tenantId, string repository, CancellationToken ct)
+    public async Task<DeployHistory> ReadAsync(Guid? tenantId, string repository, CancellationToken ct)
     {
         var all = new List<DeployHistoryEvent>();
+        long? horizon = null;
         foreach (var type in Types)
         {
             long? cursor = null;
+            long? oldest = null;
+            var cutShort = false;
             for (var page = 0; page < MaxPagesPerType; page++)
             {
                 var url = $"{_baseUrl}/api/engine/events/query?type={Uri.EscapeDataString(type)}&limit={PageSize}"
@@ -77,13 +86,23 @@ public sealed class HttpDeployHistoryReader : IDeployHistoryReader
                 }
                 var body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
                 var (events, next) = ParsePage(body);
+                foreach (var e in events)
+                    if (e.Sequence > 0 && (oldest is null || e.Sequence < oldest)) oldest = e.Sequence;
                 all.AddRange(events.Where(e => string.Equals(
                     e.Tags.TryGetValue("repository", out var r) ? r : "", repository, StringComparison.OrdinalIgnoreCase)));
                 if (next is null) break;
                 cursor = next;
+                cutShort = page == MaxPagesPerType - 1;
+            }
+            if (cutShort)
+            {
+                // Everything older than this type's oldest event read is unknown for this type.
+                var typeHorizon = oldest ?? long.MaxValue;
+                horizon = horizon is null ? typeHorizon : Math.Max(horizon.Value, typeHorizon);
+                _logger.LogWarning("Deploy history for {Type} cut short at sequence {Horizon}", type, typeHorizon);
             }
         }
-        return all;
+        return new DeployHistory(all, horizon);
     }
 
     /// <summary>Parses one <c>/api/engine/events/query</c> page. Throws a <see cref="TammaError"/>

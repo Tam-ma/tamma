@@ -33,14 +33,19 @@ namespace Tamma.ElsaServer.Workflows;
 /// <c>correlationId</c>.</para>
 ///
 /// <list type="number">
-///   <item><b>Target.</b> Given, or found in the deploy history (the DCB stream): the last
-///     production deploy that succeeded before the bad one. None found, or the history cannot be
-///     read → ends <c>no_known_good_release</c> / <c>failed</c> with a loud
-///     <c>DEPLOY.ROLLBACK.TARGET_UNRESOLVED</c>. It never rolls back to a guess.</item>
+///   <item><b>Target.</b> Found in the deploy history (the DCB stream): the last production
+///     deploy that succeeded before the bad one. A given <c>targetRef</c> is checked against the
+///     same history: the live release is still read (so the rollback names the release it rolls
+///     away from), and a target that is the bad release is refused. None found, or the history
+///     cannot be read → ends <c>no_known_good_release</c> / <c>failed</c> with a loud
+///     <c>DEPLOY.ROLLBACK.TARGET_UNRESOLVED</c>. It never rolls back to a guess. Every ref that
+///     reaches the prompt, given or read back, must be a commit SHA, tag or branch name.</item>
 ///   <item><b>Gate.</b> The action gate for <c>effect:deploy.rollback</c> (level 95). Denied → ends
 ///     <c>denied</c>. Otherwise a tenant owner or admin must approve, every time: no input and no
 ///     automated gate answer skips the wait. The wait is bounded (<see cref="WaitForRollbackApprovalActivity"/>): reject →
-///     <c>rejected</c>; no answer in time → <c>approval_timed_out</c>. Nothing runs on any of these.</item>
+///     <c>rejected</c>; no answer in time → <c>approval_timed_out</c>. After an approval the history
+///     is read again: if another release went live during the wait → <c>superseded</c>. Nothing
+///     runs on any of these.</item>
 ///   <item><b>Rollback.</b> The mediated <c>(devops, rollback)</c> <c>llm-call</c> with the target,
 ///     parsed fail-closed (success only on an explicit <c>status: "success"</c>) → <c>rolled_back</c>
 ///     or <c>failed</c>.</item>
@@ -82,6 +87,8 @@ public class EmergencyRollbackWorkflow : WorkflowBase
         var fromRef = builder.WithVariable<string>("FromRef", "").Persisted();
         var resolveOutcome = builder.WithVariable<string>("ResolveOutcome", "").Persisted();
         var resolveReason = builder.WithVariable<string>("ResolveReason", "").Persisted();
+        var liveOutcome = builder.WithVariable<string>("LiveOutcome", "").Persisted();
+        var liveNow = builder.WithVariable<string>("LiveNow", "").Persisted();
         var gateOutcome = builder.WithVariable<string>("GateOutcome", "").Persisted();
         var gateEnforced = builder.WithVariable<bool>("GateEnforced", true).Persisted();
         var gateReason = builder.WithVariable<string>("GateReason", "").Persisted();
@@ -152,18 +159,8 @@ public class EmergencyRollbackWorkflow : WorkflowBase
         { Id = "TargetRefValid", Name = "Target Is A Ref?" };
         targetRefValid.SetDisplayText("Target Is A Ref?");
         var setInvalidTarget = Assign(rejectReason,
-            _ => "targetRef or badRef is not a commit SHA or tag name; nothing was rolled back", "SetInvalidTarget", "Target Not A Ref");
+            _ => "targetRef or badRef is not a commit SHA, tag or branch name; nothing was rolled back", "SetInvalidTarget", "Target Not A Ref");
         var setInvalidTargetStatus = Assign(status, _ => EmergencyRollback.Status.Failed, "SetInvalidTargetStatus", "Status = failed");
-
-        var hasExplicitTarget = new FlowDecision(ctx => !string.IsNullOrWhiteSpace(targetRef.Get(ctx)))
-        { Id = "HasExplicitTarget", Name = "Target Given?" };
-        hasExplicitTarget.SetDisplayText("Target Given?");
-
-        var emitExplicitTarget = Emit("EmitExplicitTarget", DeployEvents.RollbackTargetResolved, _ => new()
-        {
-            ["outcome"] = RollbackTarget.OutcomeResolved,
-            ["explicit"] = true,
-        });
 
         var resolveTarget = new ResolveLastKnownGoodReleaseActivity
         {
@@ -171,6 +168,9 @@ public class EmergencyRollbackWorkflow : WorkflowBase
             Repository = new Input<string>(ctx => repository.Get(ctx) ?? ""),
             TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
             BadRef = new Input<string?>(ctx => fromRef.Get(ctx)),
+            // A given target goes through the same lookup: it is checked against the live
+            // release, and the live release becomes fromRef (review H1).
+            RequestedTargetRef = new Input<string?>(ctx => targetRef.Get(ctx)),
             Mode = new Input<string>(ResolveLastKnownGoodReleaseActivity.ModeLeaveLive),
             Source = new Input<string>(RollbackTarget.SourceStandalone),
             Outcome = new Output<string>(resolveOutcome),
@@ -186,6 +186,19 @@ public class EmergencyRollbackWorkflow : WorkflowBase
         { Id = "TargetResolved", Name = "Target Found?" };
         targetResolved.SetDisplayText("Target Found?");
         var setNoTarget = Assign(status, ctx => EmergencyRollback.StatusForUnresolved(resolveOutcome.Get(ctx)), "SetNoTarget", "Status = no target");
+
+        // Refs read back from the history came from pipeline inputs nobody checked; they reach
+        // the same tool-enabled prompt as caller input, so they are checked the same way (review M1).
+        var resolvedRefsSafe = new FlowDecision(ctx =>
+            EmergencyRollback.IsValidTargetRef(targetRef.Get(ctx))
+            && EmergencyRollback.IsValidTargetRef(targetTag.Get(ctx))
+            && EmergencyRollback.IsValidTargetRef(fromRef.Get(ctx)))
+        { Id = "ResolvedRefsSafe", Name = "History Refs Are Refs?" };
+        resolvedRefsSafe.SetDisplayText("History Refs Are Refs?");
+        var setUnsafeTarget = Assign(rejectReason,
+            _ => "the deploy history holds a release name that is not a commit SHA, tag or branch name; nothing was rolled back",
+            "SetUnsafeTarget", "History Ref Not A Ref");
+        var setUnsafeTargetStatus = Assign(status, _ => EmergencyRollback.Status.Failed, "SetUnsafeTargetStatus", "Status = failed");
 
         // ── 2. Gate ──
         var checkGate = new CheckActionGateActivity
@@ -232,6 +245,29 @@ public class EmergencyRollbackWorkflow : WorkflowBase
             ["approver"] = approver.Get(ctx),
             ["feedback"] = feedback.Get(ctx),
         });
+        // The approval can take up to two hours: read the history again before acting (review M2).
+        var recheckLive = new CheckLiveReleaseActivity
+        {
+            Id = "RecheckLiveRelease", Name = "Check Live Release Again",
+            Repository = new Input<string>(ctx => repository.Get(ctx) ?? ""),
+            TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
+            ExpectedLiveRef = new Input<string?>(ctx => fromRef.Get(ctx)),
+            Outcome = new Output<string>(liveOutcome),
+            LiveRef = new Output<string>(liveNow),
+        };
+        recheckLive.SetDisplayText("Check Live Release Again");
+        var stillLive = new FlowDecision(ctx => liveOutcome.Get(ctx) == RollbackTarget.LiveUnchanged)
+        { Id = "StillLive", Name = "Still Live?" };
+        stillLive.SetDisplayText("Still Live?");
+        var setSuperseded = Assign(rejectReason,
+            ctx => liveOutcome.Get(ctx) == RollbackTarget.LiveSuperseded
+                ? $"production moved on while waiting for approval (now {liveNow.Get(ctx)}); nothing was rolled back"
+                : "the deploy history could not be read again after approval; nothing was rolled back",
+            "SetSuperseded", "Live Release Changed");
+        var setSupersededStatus = Assign(status,
+            ctx => liveOutcome.Get(ctx) == RollbackTarget.LiveSuperseded ? EmergencyRollback.Status.Superseded : EmergencyRollback.Status.Failed,
+            "SetSupersededStatus", "Status = superseded");
+
         var setRejected = Assign(rejectReason, _ => "rejected by a person", "SetRejected", "Rejected");
         var setRejectedStatus = Assign(status, _ => EmergencyRollback.Status.Rejected, "SetRejectedStatus", "Status = rejected");
         var setTimedOut = Assign(rejectReason, _ => "nobody approved the rollback in time", "SetApprovalTimedOut", "Approval Timed Out");
@@ -310,9 +346,11 @@ public class EmergencyRollbackWorkflow : WorkflowBase
             {
                 defaultOutcome, readInputs,
                 targetRefValid, setInvalidTarget, setInvalidTargetStatus,
-                hasExplicitTarget, emitExplicitTarget, resolveTarget, targetResolved, setNoTarget,
+                resolveTarget, targetResolved, setNoTarget,
+                resolvedRefsSafe, setUnsafeTarget, setUnsafeTargetStatus,
                 checkGate, setGateDenied, setDeniedStatus,
                 emitApprovalRequested, waitApproval, emitApproved,
+                recheckLive, stillLive, setSuperseded, setSupersededStatus,
                 setRejected, setRejectedStatus, setTimedOut, setTimedOutStatus, emitRejected,
                 emitStarted, rollbackCall, extractRollback, rollbackOk, emitSuccess, emitFailed, setRolledBack, setRollbackFailed,
                 output,
@@ -321,18 +359,19 @@ public class EmergencyRollbackWorkflow : WorkflowBase
             {
                 Connect(defaultOutcome, readInputs),
                 Connect(readInputs, targetRefValid),
-                ConnectOutcome(targetRefValid, "True", hasExplicitTarget),
+                ConnectOutcome(targetRefValid, "True", resolveTarget),
                 ConnectOutcome(targetRefValid, "False", setInvalidTarget),
                 Connect(setInvalidTarget, setInvalidTargetStatus),
                 Connect(setInvalidTargetStatus, output),
 
-                ConnectOutcome(hasExplicitTarget, "True", emitExplicitTarget),
-                Connect(emitExplicitTarget, checkGate),
-                ConnectOutcome(hasExplicitTarget, "False", resolveTarget),
                 ConnectOutcome(resolveTarget, ResolveLastKnownGoodReleaseActivity.OutcomeDone, targetResolved),
-                ConnectOutcome(targetResolved, "True", checkGate),
+                ConnectOutcome(targetResolved, "True", resolvedRefsSafe),
                 ConnectOutcome(targetResolved, "False", setNoTarget),
                 Connect(setNoTarget, output),
+                ConnectOutcome(resolvedRefsSafe, "True", checkGate),
+                ConnectOutcome(resolvedRefsSafe, "False", setUnsafeTarget),
+                Connect(setUnsafeTarget, setUnsafeTargetStatus),
+                Connect(setUnsafeTargetStatus, output),
 
                 // A production rollback always waits for a person: an automated gate answer does
                 // not skip the wait, and no input turns it off (chat and the orchestrator can start
@@ -353,7 +392,12 @@ public class EmergencyRollbackWorkflow : WorkflowBase
                 Connect(setTimedOutStatus, emitRejected),
                 Connect(emitRejected, output),
 
-                Connect(emitApproved, emitStarted),
+                Connect(emitApproved, recheckLive),
+                ConnectOutcome(recheckLive, CheckLiveReleaseActivity.OutcomeDone, stillLive),
+                ConnectOutcome(stillLive, "True", emitStarted),
+                ConnectOutcome(stillLive, "False", setSuperseded),
+                Connect(setSuperseded, setSupersededStatus),
+                Connect(setSupersededStatus, emitRejected),
                 Connect(emitStarted, rollbackCall),
                 Connect(rollbackCall, extractRollback),
                 Connect(extractRollback, rollbackOk),
@@ -368,7 +412,7 @@ public class EmergencyRollbackWorkflow : WorkflowBase
 
         // Explicit joins where mutually exclusive branches meet (Elsa 3.5's implicit join would
         // wait for branches that never run).
-        FlowJoins.WaitAny(flowchart, checkGate, emitApprovalRequested, emitRejected, output);
+        FlowJoins.WaitAny(flowchart, emitApprovalRequested, emitRejected, output);
         builder.Root = flowchart;
     }
 

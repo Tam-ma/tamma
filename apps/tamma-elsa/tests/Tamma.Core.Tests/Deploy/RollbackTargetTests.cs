@@ -238,4 +238,111 @@ public class RollbackTargetTests
         Standalone(new[] { ProdSuccess("aaa"), ProdSuccess("bbb") }).IsResolved.Should().BeTrue();
         Standalone(Array.Empty<DeployHistoryEvent>()).IsResolved.Should().BeFalse();
     }
+    // ── review H1: an explicit target still reads the live release from history ──
+
+    private static RollbackTargetResolution Explicit(IEnumerable<DeployHistoryEvent> history, string target, string? badRef = null)
+        => RollbackTarget.ResolveWithin(new DeployHistory(history.ToList()), Repo, badRef, RollbackTarget.Mode.LeaveLiveRelease, target);
+
+    [Test]
+    public void ExplicitTarget_TakesTheBadReleaseFromTheLiveOne()
+    {
+        var r = Explicit(new[] { ProdSuccess("aaa"), ProdSuccess("bbb"), ProdSuccess("ccc") }, "aaa");
+        r.Outcome.Should().Be(RollbackTarget.OutcomeResolved);
+        r.TargetRef.Should().Be("aaa");
+        r.FromRef.Should().Be("ccc", "the success event must name the release rolled away from");
+    }
+
+    [Test]
+    public void ExplicitTarget_ThatIsTheLiveRelease_IsRefused()
+        => Explicit(new[] { ProdSuccess("aaa"), ProdSuccess("bbb") }, "bbb").Outcome
+            .Should().Be(RollbackTarget.OutcomeInvalidTarget);
+
+    [Test]
+    public void ExplicitTarget_ThatIsTheGivenBadRelease_IsRefused()
+        => Explicit(Array.Empty<DeployHistoryEvent>(), "abc123", badRef: "abc123").Outcome
+            .Should().Be(RollbackTarget.OutcomeInvalidTarget);
+
+    [Test]
+    public void ExplicitTarget_WithABadReleaseThatIsNotLive_IsRefused()
+    {
+        var r = Explicit(new[] { ProdSuccess("aaa"), ProdSuccess("bbb"), ProdSuccess("ccc") }, "aaa", badRef: "bbb");
+        r.Outcome.Should().Be(RollbackTarget.OutcomeInvalidTarget);
+        r.Reason.Should().Contain("ccc");
+    }
+
+    [Test]
+    public void ExplicitTarget_WithNoHistory_KeepsTheGivenBadRelease()
+    {
+        var r = Explicit(Array.Empty<DeployHistoryEvent>(), "aaa", badRef: "zzz");
+        r.Outcome.Should().Be(RollbackTarget.OutcomeResolved);
+        r.FromRef.Should().Be("zzz");
+    }
+
+    [Test]
+    public void ExplicitTarget_IsNamedByItsReleaseTag()
+    {
+        var history = new[] { ProdSuccess("aaa"), PipelineSuccess("aaa", "v1.0.0"), ProdSuccess("bbb") };
+        Explicit(history, "aaa").TargetTag.Should().Be("v1.0.0");
+    }
+
+    // ── review M3: a history cut short is never read as "nothing found" ──
+
+    [Test]
+    public void ACutShortHistory_StillResolves_WhenTheAnswerIsInsideTheWindow()
+    {
+        var history = new[] { ProdSuccess("aaa"), ProdSuccess("bbb"), ProdSuccess("ccc") };
+        var r = RollbackTarget.ResolveWithin(new DeployHistory(history, Horizon: 2), Repo, null, RollbackTarget.Mode.LeaveLiveRelease);
+        r.Outcome.Should().Be(RollbackTarget.OutcomeResolved);
+        r.TargetRef.Should().Be("bbb");
+    }
+
+    [Test]
+    public void ACutShortHistory_IsAFailedRead_WhenTheAnswerMayBeOutsideTheWindow()
+    {
+        // aaa (seq 1) is older than what every type was read back to: it is not looked at.
+        var history = new[] { ProdSuccess("aaa"), ProdSuccess("bbb") };
+        var r = RollbackTarget.ResolveWithin(new DeployHistory(history, Horizon: 2), Repo, null, RollbackTarget.Mode.LeaveLiveRelease);
+        r.Outcome.Should().Be(RollbackTarget.OutcomeQueryFailed);
+        r.TargetRef.Should().BeEmpty();
+    }
+
+    [Test]
+    public void ACutShortHistory_WithNoLiveReleaseInTheWindow_IsAFailedRead_ForAnExplicitTarget()
+    {
+        var history = new[] { ProdSuccess("aaa") };
+        RollbackTarget.ResolveWithin(new DeployHistory(history, Horizon: 5), Repo, null, RollbackTarget.Mode.LeaveLiveRelease, "aaa")
+            .Outcome.Should().Be(RollbackTarget.OutcomeQueryFailed);
+    }
+
+    [Test]
+    public void ACompleteHistory_WithNothingToGoBackTo_IsStillNoKnownGoodRelease()
+        => RollbackTarget.ResolveWithin(new DeployHistory(new[] { ProdSuccess("aaa") }), Repo, null, RollbackTarget.Mode.LeaveLiveRelease)
+            .Outcome.Should().Be(RollbackTarget.OutcomeNoKnownGood);
+
+    // ── review M2: is the release still live after the approval wait? ──
+
+    [Test]
+    public void StillLive_WhenNothingShippedSince()
+        => RollbackTarget.CheckStillLive(new DeployHistory(new[] { ProdSuccess("aaa"), ProdSuccess("bbb") }), Repo, "bbb")
+            .Should().Be(RollbackTarget.LiveUnchanged);
+
+    [Test]
+    public void Superseded_WhenAnotherReleaseShippedDuringTheWait()
+        => RollbackTarget.CheckStillLive(new DeployHistory(new[] { ProdSuccess("aaa"), ProdSuccess("bbb"), ProdSuccess("ccc") }), Repo, "bbb")
+            .Should().Be(RollbackTarget.LiveSuperseded);
+
+    [Test]
+    public void Superseded_WhenSomeoneElseRolledBackDuringTheWait()
+        => RollbackTarget.CheckStillLive(new DeployHistory(new[] { ProdSuccess("aaa"), ProdSuccess("bbb"), RolledBack("bbb", "aaa") }), Repo, "bbb")
+            .Should().Be(RollbackTarget.LiveSuperseded);
+
+    [Test]
+    public void StillLive_WithNoHistoryAtAll_WhenNothingWasKnownBefore()
+        => RollbackTarget.CheckStillLive(new DeployHistory(Array.Empty<DeployHistoryEvent>()), Repo, "")
+            .Should().Be(RollbackTarget.LiveUnchanged);
+
+    [Test]
+    public void StillLive_IsAFailedRead_WhenTheWindowHasNoLiveRelease()
+        => RollbackTarget.CheckStillLive(new DeployHistory(new[] { ProdSuccess("aaa") }, Horizon: 9), Repo, "aaa")
+            .Should().Be(RollbackTarget.OutcomeQueryFailed);
 }

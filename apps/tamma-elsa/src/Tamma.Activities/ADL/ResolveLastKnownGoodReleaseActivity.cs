@@ -45,6 +45,9 @@ public class ResolveLastKnownGoodReleaseActivity : Activity
     [Input(Description = "The release being rolled back (empty = the one running in production)")]
     public Input<string?> BadRef { get; set; } = new((string?)null);
 
+    [Input(Description = "A target the caller named (empty = find one). It is still checked against the history, which also names the release rolled away from")]
+    public Input<string?> RequestedTargetRef { get; set; } = new((string?)null);
+
     [Input(Description = "leave-live (the live release is bad) or return-to-live (a new deploy failed)")]
     public Input<string> Mode { get; set; } = new(ModeLeaveLive);
 
@@ -78,9 +81,10 @@ public class ResolveLastKnownGoodReleaseActivity : Activity
         var source = Source.GetOrDefault(context) ?? RollbackTarget.SourceStandalone;
         var mode = ParseMode(Mode.GetOrDefault(context));
 
+        var requested = RequestedTargetRef.GetOrDefault(context);
         var resolution = await ResolveAsync(
             context.GetService<IDeployHistoryReader>(), DeployEvents.ParseTenantId(tenantRaw),
-            repository, BadRef.GetOrDefault(context), mode, context.CancellationToken).ConfigureAwait(false);
+            repository, BadRef.GetOrDefault(context), mode, context.CancellationToken, requested).ConfigureAwait(false);
 
         context.Set(Outcome, resolution.Outcome);
         context.Set(TargetRef, resolution.TargetRef);
@@ -88,7 +92,8 @@ public class ResolveLastKnownGoodReleaseActivity : Activity
         context.Set(FromRef, resolution.FromRef);
         context.Set(Reason, resolution.Reason);
 
-        TammaEventEmitter.Emit(context, this, _logger, BuildEvent(resolution, repository, tenantRaw, source));
+        TammaEventEmitter.Emit(context, this, _logger,
+            BuildEvent(resolution, repository, tenantRaw, source, explicitTarget: !string.IsNullOrWhiteSpace(requested)));
         if (resolution.IsResolved)
             _logger?.LogInformation("Rollback target for {Repo} resolved to {Target}", repository, resolution.TargetRef);
         else
@@ -102,7 +107,7 @@ public class ResolveLastKnownGoodReleaseActivity : Activity
     /// <see cref="RollbackTarget.OutcomeQueryFailed"/>, never an exception.</summary>
     public static async Task<RollbackTargetResolution> ResolveAsync(
         IDeployHistoryReader? reader, Guid? tenantId, string repository, string? badRef,
-        RollbackTarget.Mode mode, CancellationToken ct)
+        RollbackTarget.Mode mode, CancellationToken ct, string? requestedTarget = null)
     {
         if (string.IsNullOrWhiteSpace(repository))
             return RollbackTarget.QueryFailed("no repository given");
@@ -111,7 +116,7 @@ public class ResolveLastKnownGoodReleaseActivity : Activity
         try
         {
             var history = await reader.ReadAsync(tenantId, repository.Trim(), ct).ConfigureAwait(false);
-            return RollbackTarget.Resolve(history, repository, badRef, mode);
+            return RollbackTarget.ResolveWithin(history, repository, badRef, mode, requestedTarget);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
@@ -127,7 +132,7 @@ public class ResolveLastKnownGoodReleaseActivity : Activity
     /// <summary>The TARGET_RESOLVED / TARGET_UNRESOLVED event. Tags follow the other
     /// <c>DEPLOY.*</c> events (<c>mergeSha</c> is the release being rolled back).</summary>
     public static TammaEvent BuildEvent(
-        RollbackTargetResolution resolution, string repository, string? tenantId, string source)
+        RollbackTargetResolution resolution, string repository, string? tenantId, string source, bool explicitTarget = false)
     {
         var type = resolution.IsResolved ? DeployEvents.RollbackTargetResolved : DeployEvents.RollbackTargetUnresolved;
         var tags = new Dictionary<string, object?> { ["stage"] = RollbackTarget.ProductionStage };
@@ -143,6 +148,7 @@ public class ResolveLastKnownGoodReleaseActivity : Activity
             ["targetRef"] = resolution.TargetRef,
             ["targetTag"] = resolution.TargetTag,
             ["resolvedFromEventId"] = resolution.ResolvedFromEventId,
+            ["explicit"] = explicitTarget,
         };
         if (!string.IsNullOrEmpty(resolution.Reason)) data["reason"] = resolution.Reason;
 

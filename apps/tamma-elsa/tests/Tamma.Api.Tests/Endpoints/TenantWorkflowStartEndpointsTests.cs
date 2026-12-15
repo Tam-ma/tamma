@@ -254,10 +254,14 @@ public class TenantWorkflowStartEndpointsTests
         ElsaNeverCalled();
     }
 
-    [Test]
-    public async Task EmergencyRollback_CommitShaTarget_Starts()
+    // A branch name is accepted: by name alone it cannot be told from a tag. The docs say so,
+    // and advise a SHA or tag because a branch moves.
+    [TestCase("4f2a9c1")]
+    [TestCase("v1.4.2")]
+    [TestCase("main")]
+    public async Task EmergencyRollback_CommitShaTagOrBranchTarget_Starts(string targetRef)
     {
-        var result = await Start("emergency-rollback", Body(new { repository = AllowedRepo, targetRef = "4f2a9c1" }));
+        var result = await Start("emergency-rollback", Body(new { repository = AllowedRepo, targetRef }));
 
         StatusOf(result).Should().Be(StatusCodes.Status202Accepted);
     }
