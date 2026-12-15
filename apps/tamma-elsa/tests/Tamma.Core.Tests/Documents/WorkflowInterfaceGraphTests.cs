@@ -58,7 +58,9 @@ public class WorkflowInterfaceGraphTests
         // [acceptance-criteria, findings], produces test-plan). One edge, one producing workflow.
         // Story 41-14 — 23 → 24: added the exploratory-charter edge (consumes [test-plan,
         // acceptance-criteria], produces findings). One edge, one producing workflow.
-        DocumentTypeRegistry.WorkflowInterfaces.Should().HaveCount(24);
+        // Story 41-11 — 24 → 25: added the tech-debt-item-triage edge (consumes nothing typed,
+        // produces triage-decision). The tech-debt-triage sweep produces nothing and has no row.
+        DocumentTypeRegistry.WorkflowInterfaces.Should().HaveCount(25);
     }
 
     [Test]
@@ -157,6 +159,7 @@ public class WorkflowInterfaceGraphTests
             "test-plan-authoring",
             // Story 41-14 — the exploratory charter is a real document-lifecycle binding.
             "exploratory-charter",
+            "tech-debt-item-triage",
         };
 
         DocumentTypeRegistry.WorkflowInterfaces

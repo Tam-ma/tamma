@@ -10,6 +10,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using NUnit.Framework;
 using Tamma.Activities.ADL;
+using Tamma.Activities.TechDebt;
 
 namespace Tamma.Activities.Tests.ADL;
 
@@ -21,6 +22,87 @@ namespace Tamma.Activities.Tests.ADL;
 [TestFixture]
 public class FetchUntriagedItemsActivityTests
 {
+    private const string DebtIssues = """
+        {
+          "issues": [
+            { "number": 201, "title": "Raw issue", "labels": [] },
+            { "number": 202, "title": "Deferred finding", "labels": [{ "name": "tech-debt" }, { "name": "tamma:p2" }] },
+            { "number": 203, "title": "Known issue", "labels": ["Known-Issue"] }
+          ],
+          "total": 3
+        }
+        """;
+
+    [Test]
+    public async Task Debt_issues_are_left_to_the_tech_debt_sweep_when_one_is_scheduled_for_the_repository()
+    {
+        var lookup = new FakeScheduleLookup(answer: true);
+
+        var items = await RunAsync(DebtIssues, lookup, tenantId: "0192a8b0-0000-7000-8000-000000000042");
+
+        items.Select(i => i.Number).Should().Equal(new[] { 201 }, "the scheduled sweep owns them, so they are never triaged twice");
+        lookup.Asked.Should().Equal(("0192a8b0-0000-7000-8000-000000000042", "Tam-ma/tamma"));
+    }
+
+    [Test]
+    public async Task Debt_issues_are_triaged_here_when_no_sweep_is_scheduled()
+    {
+        var items = await RunAsync(DebtIssues, new FakeScheduleLookup(answer: false), tenantId: "0192a8b0-0000-7000-8000-000000000042");
+
+        items.Select(i => i.Number).Should().Equal(new[] { 201, 202, 203 },
+            "nothing else would triage them, and a hand-added tech-debt label must not hide an issue");
+    }
+
+    [Test]
+    public async Task Debt_issues_are_triaged_here_when_the_schedule_cannot_be_read_or_there_is_no_lookup()
+    {
+        (await RunAsync(DebtIssues, new FakeScheduleLookup(answer: true) { Throws = true }, tenantId: "0192a8b0-0000-7000-8000-000000000042"))
+            .Select(i => i.Number).Should().Equal(201, 202, 203);
+        (await RunAsync(DebtIssues, lookup: null, tenantId: "0192a8b0-0000-7000-8000-000000000042"))
+            .Select(i => i.Number).Should().Equal(201, 202, 203);
+    }
+
+    private sealed class FakeScheduleLookup(bool answer) : IDebtSweepScheduleLookup
+    {
+        public bool Throws { get; init; }
+        public List<(string Tenant, string Repository)> Asked { get; } = new();
+
+        public Task<bool> HasActiveSweepAsync(string tenantId, string repository, CancellationToken ct)
+        {
+            Asked.Add((tenantId, repository));
+            if (Throws) throw new InvalidOperationException("database unavailable");
+            return Task.FromResult(answer);
+        }
+    }
+
+    private static async Task<List<TriageItem>> RunAsync(string issuesJson, IDebtSweepScheduleLookup? lookup, string? tenantId)
+    {
+        var handler = new SelectWorkItemActivityTests.StubHttpMessageHandler(req =>
+            req.RequestUri!.AbsolutePath.EndsWith("/api/engine/issues")
+                ? SelectWorkItemActivityTests.JsonResponse(issuesJson)
+                : SelectWorkItemActivityTests.JsonResponse("[]"));
+        var config = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Anthropic:UseMock"] = "false",
+                ["Engine:CallbackUrl"] = "http://engine-callback.test",
+            })
+            .Build();
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddElsa(elsa => elsa.AddActivity<FetchUntriagedItemsActivity>());
+        services.AddSingleton<IConfiguration>(config);
+        services.AddSingleton<IHttpClientFactory>(new SelectWorkItemActivityTests.SingleHandlerHttpClientFactory(handler));
+        if (lookup is not null) services.AddSingleton(lookup);
+        await using var provider = services.BuildServiceProvider();
+        using var scope = provider.CreateScope();
+        var result = await scope.ServiceProvider.GetRequiredService<IWorkflowRunner>().RunAsync(
+            new FetchUntriagedProbeWorkflow("Tam-ma/tamma", tenantId), new RunWorkflowOptions(), CancellationToken.None);
+        result.WorkflowState.Status.Should().Be(WorkflowStatus.Finished);
+        return JsonSerializer.Deserialize<List<TriageItem>>((string)result.WorkflowState.Output["itemsJson"])!
+            .Where(i => i.Type == "issue").ToList();
+    }
+
     [Test]
     public async Task Parses_the_real_envelope_shape()
     {
@@ -87,7 +169,7 @@ public class FetchUntriagedItemsActivityTests
         items[0].Url.Should().Be("https://github.com/Tam-ma/tamma/issues/101");
     }
 
-    private sealed class FetchUntriagedProbeWorkflow(string repo) : WorkflowBase
+    private sealed class FetchUntriagedProbeWorkflow(string repo, string? tenantId = null) : WorkflowBase
     {
         protected override void Build(IWorkflowBuilder builder)
         {
@@ -102,6 +184,7 @@ public class FetchUntriagedItemsActivityTests
                     {
                         Id = "FetchUntriaged",
                         Repository = new Input<string>(repo),
+                        TenantId = new Input<string?>(tenantId),
                         ItemsJson = new Output<string>(itemsVar),
                         TotalCount = new Output<int>(totalVar),
                     },

@@ -444,6 +444,9 @@ if (!desktopCell && !string.IsNullOrWhiteSpace(cpConnection))
                 .GetSection(Tamma.ElsaServer.Workflows.TenantScheduledTriggerOptions.SectionName)
                 .Bind(opts));
     builder.Services.AddHostedService<Tamma.ElsaServer.Workflows.TenantScheduledTriggerService>();
+    // Story 41-11 — issue-triage leaves debt issues to the tech-debt sweep only where it is scheduled.
+    builder.Services.AddSingleton<Tamma.Activities.TechDebt.IDebtSweepScheduleLookup,
+        Tamma.ElsaServer.Workflows.ScheduledDebtSweepLookup>();
 }
 
 // CORS for Tamma API and Dashboard

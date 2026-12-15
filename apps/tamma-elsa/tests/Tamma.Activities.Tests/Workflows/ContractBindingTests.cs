@@ -207,6 +207,15 @@ public class ContractBindingTests
                 One("\"automation\""), One("\"reasoning\""),
             ]),
 
+            // TechDebtItemTriageWorkflow (Story 41-11) binds the (architect, triage-tech-debt) cell
+            // as the produce step of its document-lifecycle binding; the same TriageDecision
+            // validator and the same five fields as triage-intake.
+            [("architect", "triage-tech-debt")] = new("TriageDecisionDocumentType.Validate",
+            [
+                One("\"kind\""), One("\"priority\""), One("\"complexity\""),
+                One("\"automation\""), One("\"reasoning\""),
+            ]),
+
             // TriageContextGatheringWorkflow (Story 39-15 D5) binds the SPLIT
             // (developer, triage-context-scan) cell as the produce step of its document-lifecycle
             // binding; the shape authority is FindingsDocumentType.Validate (the 39-13 Research
