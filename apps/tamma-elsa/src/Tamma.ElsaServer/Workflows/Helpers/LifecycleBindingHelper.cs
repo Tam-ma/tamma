@@ -14,6 +14,57 @@ namespace Tamma.ElsaServer.Workflows.Helpers;
 public static class LifecycleBindingHelper
 {
     /// <summary>
+    /// How long a binding's document waits for an accept decision before the lifecycle
+    /// escalates it as <c>decision-expired</c>: 24 hours. Story 41-22 introduced it for incidents;
+    /// Story 41-13 uses it so a test plan never parks forever either.
+    /// </summary>
+    public const int DefaultDecisionExpiryMinutes = 24 * 60;
+
+    /// <summary>
+    /// The caller's <c>decisionExpiryMinutes</c> as whole minutes, or 0 when there is none.
+    /// Reads every form a window arrives in: a CLR number, a numeric string, or a
+    /// <see cref="JsonElement"/> number or string (the HTTP API, chat and a serialized dispatch
+    /// hand numbers over as JSON, so <c>30.0</c> and <c>1e2</c> are real inputs). A fraction is
+    /// cut to whole minutes; a value too large for an int is capped. 0, negative, non-numeric
+    /// and missing all read as 0. The lifecycle treats 0 as "no limit"; a binding never does
+    /// (see <see cref="ResolveDecisionExpiryMinutes"/>).
+    /// </summary>
+    public static int ReadDecisionExpiryMinutes(object? raw)
+    {
+        double? value = raw switch
+        {
+            null => null,
+            JsonElement { ValueKind: JsonValueKind.Number } e => e.GetDouble(),
+            JsonElement { ValueKind: JsonValueKind.String } e => ParseNumber(e.GetString()),
+            JsonElement => null,
+            string s => ParseNumber(s),
+            int i => i,
+            long l => l,
+            double d => d,
+            float f => f,
+            decimal m => (double)m,
+            short sh => sh,
+            byte b => b,
+            _ => ParseNumber(raw.ToString()),
+        };
+        if (value is not { } v || double.IsNaN(v) || v < 1) return 0;
+        return v >= int.MaxValue ? int.MaxValue : (int)Math.Floor(v);
+    }
+
+    private static double? ParseNumber(string? text)
+        => double.TryParse(text?.Trim(), System.Globalization.NumberStyles.Float,
+            System.Globalization.CultureInfo.InvariantCulture, out var d) ? d : null;
+
+    /// <summary>The caller's <c>decisionExpiryMinutes</c> if it reads as a positive number of
+    /// minutes (<see cref="ReadDecisionExpiryMinutes"/>), else
+    /// <see cref="DefaultDecisionExpiryMinutes"/>. Never "no limit".</summary>
+    public static int ResolveDecisionExpiryMinutes(object? raw)
+    {
+        var minutes = ReadDecisionExpiryMinutes(raw);
+        return minutes > 0 ? minutes : DefaultDecisionExpiryMinutes;
+    }
+
+    /// <summary>
     /// The typed read of the <c>document-lifecycle</c> dispatch result. <see cref="Status"/>
     /// is the lifecycle status wire (<c>accepted</c> / <c>rejected</c> / <c>escalated</c>);
     /// <see cref="Outcome"/> is the typed escalation wire (non-null only on <c>escalated</c>);

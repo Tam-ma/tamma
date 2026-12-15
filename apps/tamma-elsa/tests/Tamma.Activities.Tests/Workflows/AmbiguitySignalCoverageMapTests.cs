@@ -44,7 +44,7 @@ public class AmbiguitySignalCoverageMapTests
     private enum AmbiguitySignal { SelfScored, Threaded, None }
 
     // ====================================================================
-    // Fixture (a) — dispatcher map: 17 rows, one per lifecycle dispatcher
+    // Fixture (a) — dispatcher map: 18 rows, one per lifecycle dispatcher
     // ====================================================================
 
     private static readonly IReadOnlyDictionary<string, (AmbiguitySignal Signal, string Reason)> DispatcherMap =
@@ -72,6 +72,7 @@ public class AmbiguitySignalCoverageMapTests
             ["BacklogPrioritizationWorkflow"]        = (AmbiguitySignal.Threaded, "leg 1 (39-25) — run-scoped on the backlog anchor; honest null in practice"),
             ["TriageContextGatheringWorkflow"]       = (AmbiguitySignal.Threaded, "leg 1 (39-25) — keyed on the triage-context scoped anchor; honest null in practice"),
             ["TriagePODecisionWorkflow"]             = (AmbiguitySignal.Threaded, "leg 1 (39-25)"),
+            ["TestPlanAuthoringWorkflow"]            = (AmbiguitySignal.Threaded, "leg 1 (39-25) — Story 41-13"),
         };
 
     // ====================================================================
@@ -97,12 +98,12 @@ public class AmbiguitySignalCoverageMapTests
             [DocumentTypeKey.AcceptanceCriteria] = (AmbiguitySignal.Threaded, PanelWhereConfigured),
             [DocumentTypeKey.BacklogOrdering]    = (AmbiguitySignal.Threaded, PanelWhereConfigured),
             [DocumentTypeKey.Prose]              = (AmbiguitySignal.Threaded, PanelWhereConfigured),
+            [DocumentTypeKey.TestPlan]           = (AmbiguitySignal.Threaded, PanelWhereConfigured), // Story 41-13
             // The deliberate D3 narrowing: clarification is the RESOLUTION of a high score.
             [DocumentTypeKey.Clarification]      = (AmbiguitySignal.None, PanelWhereConfigured),
             // Types with no lifecycle-binding producer today — none, STATED, not implied.
             [DocumentTypeKey.Review]             = (AmbiguitySignal.None, PanelWhereConfigured),
             [DocumentTypeKey.SprintPlan]         = (AmbiguitySignal.None, PanelWhereConfigured),
-            [DocumentTypeKey.TestPlan]           = (AmbiguitySignal.None, PanelWhereConfigured),
             [DocumentTypeKey.ThreatModel]        = (AmbiguitySignal.None, PanelWhereConfigured),
             [DocumentTypeKey.UxSpec]             = (AmbiguitySignal.None, PanelWhereConfigured),
         };
@@ -126,7 +127,8 @@ public class AmbiguitySignalCoverageMapTests
             "row must correspond to a real dispatcher — a dispatcher appearing or disappearing " +
             "without a fixture edit fails here (39-25 AC4; same pattern as 39-24 AC10)");
         // Story 41-22 — 14 → 17: the three incident stage bindings (all Threaded).
-        DispatcherMap.Should().HaveCount(17, "the 39-25 dispatcher census: 14 binding workflows, plus 41-22's three incident stages");
+        // Story 41-13 — 17 → 18: the test-plan binding (Threaded).
+        DispatcherMap.Should().HaveCount(18, "the 39-25 dispatcher census: 14 binding workflows, plus 41-22's three incident stages and 41-13's test-plan binding");
     }
 
     [Test]
@@ -144,7 +146,7 @@ public class AmbiguitySignalCoverageMapTests
         }
 
         DispatcherMap.Values.Count(v => v.Signal == AmbiguitySignal.Threaded)
-            .Should().Be(15, "the 39-25 threading census: 12 threading sites, plus 41-22's three incident stages");
+            .Should().Be(16, "the 39-25 threading census: 12 threading sites, plus 41-22's three incident stages and 41-13's test-plan binding");
         DispatcherMap.Values.Count(v => v.Signal == AmbiguitySignal.SelfScored)
             .Should().Be(1, "exactly one self-scored type (leg 2) exists");
     }

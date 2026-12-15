@@ -74,11 +74,13 @@ public class RenderContractTokenTests
         "\"estimate\"", "\"carryOver\"", "\"reason\"",
     };
 
-    // Intended cell (41-1b D4): (tester, plan-test-strategy) → TestPlanDocumentType.Validate (12 tokens)
+    // Cell (41-1b D4): (tester, plan-test-strategy) → TestPlanDocumentType.Validate (13 tokens).
+    // Bound by Story 41-13, which added "acceptanceCriteriaRefs" (the AC2 trace field).
     private static readonly string[] TestPlanTokens =
     {
         "\"scope\"", "\"riskAreas\"", "\"name\"", "\"rank\"", "\"rationale\"",
         "\"strategyLines\"", "\"description\"", "\"coverageTarget\"", "\"riskAreaRef\"",
+        "\"acceptanceCriteriaRefs\"",
         "\"environments\"", "\"entryCriteria\"", "\"exitCriteria\"",
     };
 
