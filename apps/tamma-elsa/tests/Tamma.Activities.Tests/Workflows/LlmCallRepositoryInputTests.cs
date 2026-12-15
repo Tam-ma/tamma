@@ -57,3 +57,47 @@ public sealed class LlmCallRepositoryInputTests
         input["enableTools"].Should().Be(true);
     }
 }
+
+/// <summary>
+/// The general pin: every dispatch that turns tools on for a code-reading model passes the
+/// repository at the top level, so a new dispatcher can't repeat the gap.
+/// </summary>
+[TestFixture]
+public sealed class ToolDispatchRepositoryPinTests
+{
+    [Test]
+    public void Every_tool_enabled_llm_call_dispatch_passes_a_top_level_repository()
+    {
+        var dispatches = TaxonomyDriftBuildTests.EnumerateDispatches("llm-call");
+        dispatches.Should().NotBeEmpty();
+
+        dispatches
+            .Where(d => d.Input is not null
+                && d.Input.TryGetValue("enableTools", out var v) && v is true
+                && !d.Input.ContainsKey("repository"))
+            .Select(d => $"{d.Workflow}.{d.DispatchId}")
+            .Should().BeEmpty("llm-call offers its read tool only for a top-level repository");
+    }
+
+    [Test]
+    public void Every_lifecycle_binding_that_opts_into_producer_tools_passes_a_repository()
+    {
+        var dispatches = TaxonomyDriftBuildTests.EnumerateLifecycleDispatches();
+        dispatches.Should().NotBeEmpty();
+
+        dispatches
+            .Where(d => d.Input is not null
+                && d.Input.TryGetValue("producerEnableTools", out var v) && v is true
+                && !d.Input.ContainsKey("repository"))
+            .Select(d => $"{d.Workflow}.{d.DispatchId}")
+            .Should().BeEmpty("the lifecycle forwards repository to its producer's llm-call, which reads code only with it");
+    }
+
+    [Test]
+    public void The_debugging_workflow_passes_the_repository_to_its_diagnosis()
+    {
+        var dispatches = TaxonomyDriftBuildTests.EnumerateDispatches("debug-diagnosis");
+        dispatches.Should().ContainSingle();
+        dispatches[0].Input.Should().NotBeNull().And.ContainKey("repository");
+    }
+}

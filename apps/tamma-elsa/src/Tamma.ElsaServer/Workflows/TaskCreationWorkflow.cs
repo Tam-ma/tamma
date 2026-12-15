@@ -219,6 +219,8 @@ public class TaskCreationWorkflow : WorkflowBase
                     ["issueId"]             = scopedIssueId.Get(ctx) ?? "",
                     ["correlationId"]       = scopedIssueId.Get(ctx) ?? "",
                     ["tenantId"]            = tenantId.Get(ctx) ?? "",
+                    // The producer opts into tools; llm-call offers its read tool only for this repository.
+                    ["repository"]          = repository.Get(ctx) ?? "",
                     ["acceptanceRulesJson"] = acceptanceRulesJson.Get(ctx) ?? "",
                 };
                 // 39-25 — thread the accepted assessment's score; ABSENT when none (null stays null).
