@@ -68,7 +68,7 @@ public sealed class WorkflowControlTool : IPrincipalScopedToolExecutor
     public string Description =>
         "Inspect or control Elsa workflows. Read verb: 'inspect' (instanceId). " +
         "Individually allowlisted write verbs (require write permission): 'dispatch' (workflowName, repo, input), " +
-        "'resume' (instanceId or sessionId+decisionKind; or, for a person's answer to an agent run that waits on them, " +
+        "'resume' (instanceId or sessionId+decisionKind; accept is never submitted from chat, the person accepts in the UI; or, for a person's answer to an agent run that waits on them, " +
         "agentRun {repository, branchName, sessionId} + answer reply|stop + note), 'cancel' (instanceId).";
 
     public Dictionary<string, object> InputSchema => new()
@@ -146,11 +146,22 @@ public sealed class WorkflowControlTool : IPrincipalScopedToolExecutor
                     if (string.IsNullOrWhiteSpace(workflowName))
                         return Fail(toolCallId, sw, "workflowName is required for verb 'dispatch'.");
 
+                    // The model writes this input, on both paths below (a chat user's turn, and the
+                    // orchestrator's own acceptance and escalation turns), so the keys a model may never
+                    // set are dropped here, once, before either path sees them.
                     var input = new Dictionary<string, object>();
+                    var droppedInputKeys = new List<string>();
                     if (root.TryGetProperty("input", out var inputEl) && inputEl.ValueKind == JsonValueKind.Object)
                     {
                         foreach (var prop in inputEl.EnumerateObject())
+                        {
+                            if (ChatWorkflowInitiationService.ModelMayNotSetInputKeys.Contains(prop.Name))
+                            {
+                                droppedInputKeys.Add(prop.Name);
+                                continue;
+                            }
                             input[prop.Name] = prop.Value.Clone();
+                        }
                     }
 
                     // Story 39-19 AC2 / D5: chat-originated dispatches MUST flow through
@@ -176,7 +187,8 @@ public sealed class WorkflowControlTool : IPrincipalScopedToolExecutor
                                 ConversationId: conversationId,
                                 TurnId: UuidV7.NewGuid(),
                                 Input: input,
-                                IssueId: issueId),
+                                IssueId: issueId,
+                                DroppedInputKeys: droppedInputKeys),
                             cancellationToken).ConfigureAwait(false);
 
                         if (!initResult.Allowed)
@@ -188,6 +200,7 @@ public sealed class WorkflowControlTool : IPrincipalScopedToolExecutor
                             workflowName,
                             instanceId = initResult.WorkflowInstanceId,
                             initiatedBy = actingUserId.ToString("D"),
+                            droppedInputKeys,
                         }));
                     }
 
@@ -196,7 +209,7 @@ public sealed class WorkflowControlTool : IPrincipalScopedToolExecutor
                         input["tenantId"] = tid.ToString("D");
 
                     var instanceId = await _elsa.StartWorkflowAsync(workflowName, input).ConfigureAwait(false);
-                    return Ok(toolCallId, sw, JsonSerializer.Serialize(new { dispatched = true, workflowName, instanceId }));
+                    return Ok(toolCallId, sw, JsonSerializer.Serialize(new { dispatched = true, workflowName, instanceId, droppedInputKeys }));
                 }
                 case "resume":
                 {
@@ -227,6 +240,22 @@ public sealed class WorkflowControlTool : IPrincipalScopedToolExecutor
                                 if (!await _audienceResolver.CanSeeAsync(actingUserId, taskRef).ConfigureAwait(false))
                                     return Fail(toolCallId, sw, "Acting user is not authorized to complete this task.");
                             }
+                        }
+
+                        // An accept typed by the chat agent is the model's words, not the person's
+                        // action, and a prompt-injected model could send it on the user channel. No
+                        // confirmation step exists that the model cannot fake, so the tool never submits
+                        // accept: the person accepts in the UI (the document decision endpoint).
+                        if (string.Equals(decisionKind.Trim(), "accept", StringComparison.OrdinalIgnoreCase))
+                        {
+                            return Ok(toolCallId, sw, JsonSerializer.Serialize(new
+                            {
+                                submitted = false,
+                                status = "needs_person_in_ui",
+                                sessionId = sessionId.ToString("D"),
+                                message = "Accepting a document needs the person's own action. Ask the user to accept it " +
+                                          "in the Tamma UI (the document's decision page); the chat assistant cannot accept for them.",
+                            }));
                         }
 
                         var submission = _decisionSubmission ?? new DocumentDecisionSubmissionService(_elsa);

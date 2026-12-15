@@ -243,9 +243,10 @@ public class AcceptanceRulesModelTests
     }
 
     [Test]
-    public void AcceptanceEscalationReason_has_exactly_seven_members() =>
+    public void AcceptanceEscalationReason_has_exactly_eight_members() =>
         // Seven since Story 41-22: decision-expired (a caller's decision window ended).
-        Enum.GetValues<AcceptanceEscalationReason>().Length.Should().Be(7);
+        // Eight since human-required: the document's own body says only a person may accept it.
+        Enum.GetValues<AcceptanceEscalationReason>().Length.Should().Be(8);
 
     [TestCase(AcceptanceEscalationReason.RoundsExhausted, "rounds-exhausted")]
     [TestCase(AcceptanceEscalationReason.AlwaysEscalateClass, "always-escalate-class")]
@@ -254,6 +255,7 @@ public class AcceptanceRulesModelTests
     [TestCase(AcceptanceEscalationReason.AcceptorJudgment, "acceptor-judgment")]
     [TestCase(AcceptanceEscalationReason.RejectRequiresHuman, "reject-requires-human")]
     [TestCase(AcceptanceEscalationReason.DecisionExpired, "decision-expired")]
+    [TestCase(AcceptanceEscalationReason.HumanRequired, "human-required")]
     public void AcceptanceEscalationReason_wire_roundtrip(AcceptanceEscalationReason r, string wire) =>
         r.ToWire().Should().Be(wire);
 
