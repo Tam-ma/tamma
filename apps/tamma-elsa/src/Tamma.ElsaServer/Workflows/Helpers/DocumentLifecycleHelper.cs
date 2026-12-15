@@ -258,8 +258,11 @@ public static class DocumentLifecycleHelper
         Tamma.Activities.LlmCall.TammaApiClient.TenantAcceptanceRulesRead? read = null;
         while (true)
         {
+            // The first read always happens, given at least RulesReadRetry.MinAttemptTimeout; a budget
+            // of 0 means "no retries", never "no read".
             var remaining = retry.Budget - watch.Elapsed;
-            if (remaining <= TimeSpan.Zero) break;
+            if (read is not null && remaining <= TimeSpan.Zero) break;
+            if (read is null && remaining < RulesReadRetry.MinAttemptTimeout) remaining = RulesReadRetry.MinAttemptTimeout;
             using (var attempt = CancellationTokenSource.CreateLinkedTokenSource(ct))
             {
                 attempt.CancelAfter(remaining);
@@ -878,6 +881,9 @@ public sealed record RulesReadRetry(TimeSpan Budget, TimeSpan FirstDelay, TimeSp
     /// holds one of Elsa's few command workers until the lifecycle first suspends.
     /// </summary>
     public static readonly RulesReadRetry Default = new(TimeSpan.FromSeconds(5), TimeSpan.FromMilliseconds(250), TimeSpan.FromSeconds(2));
+
+    /// <summary>The least time the first read gets, whatever the budget (a budget of 0 still reads once).</summary>
+    public static readonly TimeSpan MinAttemptTimeout = TimeSpan.FromSeconds(1);
 
     /// <summary><see cref="Default"/> with its budget from <c>Documents:RulesReadBudgetSeconds</c> (0 or more), when set.</summary>
     public static RulesReadRetry FromConfiguration(Microsoft.Extensions.Configuration.IConfiguration? configuration)

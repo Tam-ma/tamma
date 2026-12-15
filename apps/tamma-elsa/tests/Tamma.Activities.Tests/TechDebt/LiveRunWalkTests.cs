@@ -98,6 +98,31 @@ public class LiveRunWalkTests
     }
 
     [Test]
+    public async Task A_starting_run_that_is_also_a_child_passes_its_liveness_up()
+    {
+        // b is checked as a run of its own and is also a's child; b is live only through c.
+        var a = Run("a", null, 40);
+        var b = Run("b", "a", 40);
+        var (store, _) = Store(new[] { b, Run("c", "b", 1) });
+
+        var live = await MarkingRunHold.LiveRunsAsync(store.Object, new[] { State(a), State(b) }, Now, Limit, CancellationToken.None);
+
+        live.Should().BeEquivalentTo(new[] { "a", "b" });
+    }
+
+    [Test]
+    public async Task A_starting_run_listed_after_its_parent_still_counts_for_it()
+    {
+        var a = Run("a", null, 40);
+        var b = Run("b", "a", 1);
+        var (store, _) = Store(new[] { b });
+
+        var live = await MarkingRunHold.LiveRunsAsync(store.Object, new[] { State(a), State(b) }, Now, Limit, CancellationToken.None);
+
+        live.Should().BeEquivalentTo(new[] { "a", "b" });
+    }
+
+    [Test]
     public void The_depth_limit_is_only_a_runaway_guard()
         => MarkingRunHold.MaxChildDepth.Should().BeGreaterThanOrEqualTo(16);
 }

@@ -75,9 +75,10 @@ public static class MarkingRunHold
         => $"tech-debt-item:{tenantId.Trim().ToLowerInvariant()}:{NormalizeRepository(repository)}#{issueNumber}";
 
     /// <summary>
-    /// One spelling of a repository, so <c>Acme/App</c>, <c>https://github.com/acme/app</c>,
-    /// <c>http://gitea:3000/acme/app</c> and <c>git@host:acme/app.git</c> name the same runs
-    /// (<see cref="Tamma.Core.Git.RepositoryName.Key"/>).
+    /// One spelling of a repository, so <c>Acme/App</c>, <c>https://github.com/acme/app.git</c> and
+    /// <c>git@github.com:acme/app</c> name the same runs, while another host
+    /// (<c>http://gitea:3000/acme/app</c>) or another nested group (<c>a/x/app</c> vs <c>b/x/app</c>)
+    /// never shares a sweep lock or a hold (<see cref="Tamma.Core.Git.RepositoryName.Key"/>).
     /// </summary>
     public static string NormalizeRepository(string? repository) => Tamma.Core.Git.RepositoryName.Key(repository);
 
@@ -189,6 +190,9 @@ public static class MarkingRunHold
         var live = new HashSet<string>();
         var visited = new HashSet<string>();
         var rootOf = new Dictionary<string, string>();
+        // A run that is both one of the runs asked about and another's child is walked once, under
+        // its own root; its parent's root then counts as live when that run turns out live.
+        var follows = new List<(string Root, string Other)>();
         foreach (var run in runs)
         {
             if (run.Status != WorkflowStatus.Running || !visited.Add(run.Id)) continue;
@@ -208,8 +212,15 @@ public static class MarkingRunHold
             foreach (var child in children)
             {
                 if (child.ParentWorkflowInstanceId is not { } parent || !rootOf.TryGetValue(parent, out var root)
-                    || live.Contains(root) || !visited.Add(child.Id))
+                    || live.Contains(root))
                     continue;
+                if (!visited.Add(child.Id))
+                {
+                    // Seen already: as one of the runs asked about, or under another root.
+                    if (live.Contains(child.Id)) live.Add(root);
+                    else if (rootOf.TryGetValue(child.Id, out var otherRoot) && otherRoot != root) follows.Add((root, otherRoot));
+                    continue;
+                }
                 if (IsLive(child.SubStatus, child.UpdatedAt, now, maxWait)) live.Add(root);
                 else if (child.SubStatus == WorkflowSubStatus.Suspended)
                 {
@@ -218,6 +229,12 @@ public static class MarkingRunHold
                 }
             }
             frontier = next.Where(id => !live.Contains(rootOf[id])).ToList();
+        }
+        for (var changed = true; changed;)
+        {
+            changed = false;
+            foreach (var (root, other) in follows)
+                if (live.Contains(other) && live.Add(root)) changed = true;
         }
         return live;
     }

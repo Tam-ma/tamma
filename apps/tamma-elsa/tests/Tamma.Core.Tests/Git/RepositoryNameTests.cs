@@ -21,13 +21,36 @@ public class RepositoryNameTests
     [TestCase("http://gitea:3000/widgets", "widgets", Description = "the host is never read as an owner")]
     [TestCase("", "")]
     [TestCase(null, "")]
-    public void Normalize_yields_owner_and_repo(string? input, string expected)
+    public void Normalize_yields_owner_and_repo_for_endpoint_paths_only(string? input, string expected)
         => RepositoryName.Normalize(input).Should().Be(expected);
 
-    [TestCase("https://GitHub.com/Acme/App.git", "acme/app", true)]
-    [TestCase("http://gitea:3000/acme/app", "acme/app", true)]
+    // Same: the strict check, for anything that must never mix two repositories (deploy history).
+    [TestCase("https://GitHub.com/Acme/App.git", "acme/app", true, Description = "a URL on the default host is the bare name")]
+    [TestCase("github.com/acme/app/", "Acme/App", true)]
+    [TestCase("git@github.com:acme/app.git", "https://github.com/acme/app", true)]
+    [TestCase("http://gitea:3000/acme/app", "http://GITEA:3000/acme/app.git", true)]
+    [TestCase("http://gitea:3000/acme/app", "acme/app", false, Description = "another host is not the bare name")]
+    [TestCase("http://gitea:3000/acme/app", "https://github.com/acme/app", false, Description = "two hosts are two repositories")]
+    [TestCase("http://gitea:3000/acme/app", "http://gitea:4000/acme/app", false, Description = "the port is part of the host")]
+    [TestCase("https://gitlab.com/a/x/app", "https://gitlab.com/b/x/app", false, Description = "nested groups keep their full path")]
+    [TestCase("a/x/app", "b/x/app", false)]
+    [TestCase("a/x/app", "x/app", false)]
     [TestCase("acme/app", "acme/other", false)]
     [TestCase("", "", false)]
-    public void Same_compares_the_normal_forms_ignoring_case(string a, string b, bool same)
-        => RepositoryName.Same(a, b).Should().Be(same);
+    public void Same_never_mixes_two_repositories(string a, string b, bool same)
+    {
+        RepositoryName.Same(a, b).Should().Be(same);
+        RepositoryName.Same(b, a).Should().Be(same, "the check is symmetric");
+    }
+
+    [TestCase("acme/app", "https://github.com/Acme/App.git")]
+    [TestCase("a/x/app", "https://github.com/a/x/app")]
+    public void Key_is_equal_exactly_when_Same_says_so(string a, string b)
+        => RepositoryName.Key(a).Should().Be(RepositoryName.Key(b));
+
+    [TestCase("a/x/app", "b/x/app")]
+    [TestCase("http://gitea:3000/acme/app", "acme/app")]
+    [TestCase("http://gitea:3000/acme/app", "http://gitea:4000/acme/app")]
+    public void Key_keeps_hosts_and_nested_groups_apart(string a, string b)
+        => RepositoryName.Key(a).Should().NotBe(RepositoryName.Key(b));
 }

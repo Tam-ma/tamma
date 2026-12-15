@@ -65,8 +65,7 @@ public class TechDebtOwnershipTests
     [TestCase("https://github.com/acme/app.git")]
     [TestCase("github.com/acme/app/")]
     [TestCase(" acme/app ")]
-    [TestCase("http://gitea:3000/acme/app")]
-    [TestCase("git@gitea:acme/app.git")]
+    [TestCase("git@github.com:acme/app.git")]
     public void A_repository_url_names_the_same_run_as_owner_and_name(string repository)
     {
         MarkingRunHold.RunName("t1", repository, 7).Should().Be(MarkingRunHold.RunName("t1", "acme/app", 7));
@@ -74,6 +73,17 @@ public class TechDebtOwnershipTests
         MarkingRunHold.TryRead(new Dictionary<string, object> { [MarkingRunHold.PropertyKey] = MarkingRunHold.Hold("t1", repository, 7) },
             "acme/app", "t1", out var n).Should().BeTrue();
         n.Should().Be(7);
+    }
+
+    [TestCase("a/x/app", "b/x/app")]
+    [TestCase("http://gitea:3000/acme/app", "https://github.com/acme/app")]
+    public void Two_repositories_never_share_a_sweep_or_a_run_name(string first, string second)
+    {
+        MarkingRunHold.SweepName("t1", first).Should().NotBe(MarkingRunHold.SweepName("t1", second));
+        MarkingRunHold.RunName("t1", first, 7).Should().NotBe(MarkingRunHold.RunName("t1", second, 7));
+        ClaimDebtSweepActivity.LockName("t1", first).Should().NotBe(ClaimDebtSweepActivity.LockName("t1", second));
+        MarkingRunHold.TryRead(new Dictionary<string, object> { [MarkingRunHold.PropertyKey] = MarkingRunHold.Hold("t1", first, 7) },
+            second, "t1", out _).Should().BeFalse();
     }
 
     [Test]
