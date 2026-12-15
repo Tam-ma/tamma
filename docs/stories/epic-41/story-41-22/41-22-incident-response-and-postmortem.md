@@ -1,6 +1,13 @@
 # Story 41-22: Incident Response & Postmortem Workflow
 
-Status: drafted
+Status: in-review (2026-12-14). Built: `incident-response` (a sequencer) and three thin bindings — `incident-diagnosis` `(devops, incident-rootcause)` → Diagnosis, `incident-response-plan` `(devops, plan-incident-response)` → Plan, `incident-postmortem` `(devops, write-postmortem)` → prose (kind `postmortem`, audience `engineering`) — sharing one builder (`IncidentStageBinding`) in the 41-9 shape. Where the code disagreed with this story or its plan, the code won:
+- **Rollback is a dispatch, not an escalation (plan D6 superseded).** D6 escalated because `deployment-pipeline` had no standalone rollback entry. 41-31 added one, so a plan step whose `files` is `ops://deploy/rollback` makes the run start `emergency-rollback`, which resolves the target, checks the gate and always waits for a tenant owner or admin. The run never calls `(devops, rollback)` and never starts `deployment-pipeline` (pinned). A re-entered run checks the deploy history for a rollback with this incident's correlation id and does not ask for a second one. A rejected or failed rollback is recorded in `rollbackDisposition` and still gets a postmortem. No `ESCALATION.TRIGGERED` / `INCIDENT.ROLLBACK_REQUIRED`; the events are `INCIDENT.ROLLBACK.REQUESTED` / `.SKIPPED`.
+- **The postmortem cell is BOUND, not `IntentionallyUnbound` (AC1).** 41-9 since showed a prose cell binds to `ProseDocumentType.Validate` (an unbound entry would let a template edit drop `audience` unnoticed). All three cells are in `ContractBindingTests.Bindings`; `(devops, rollback)` and `(devops, diagnose-incident)` are untouched.
+- **`incident-rootcause.md` was not rewritten (plan D4).** It already instructed the Diagnosis wire with variables `incidentJson, telemetryContext, recentChanges, conventions`; the feedback variable is `telemetryContext`. `plan-incident-response.md` (v3, Plan wire with the D5 target convention) and `write-postmortem.md` (v3, prose envelope) were rewritten; both template baselines were deleted (ratchet 13 → 11).
+- **Event names follow the 44-5 naming rule** (`AGGREGATE.SUB.ACTION`): `INCIDENT.DIAGNOSIS.*`, `INCIDENT.PLAN.*`, `INCIDENT.POSTMORTEM.*` (started / drafted / accepted / failed, emitted by each stage) and `INCIDENT.RESPONSE.STARTED/RESOLVED/FAILED`. Plan D7's `EmitIncidentEventActivity` was not added; the shared `EmitDomainLifecycleEventActivity` does it.
+- **Pins moved:** registry rows 19 → 22 (the sequencer produces nothing and has no row); ambiguity dispatcher map 14 → 17 (all three Threaded, 12 → 15).
+- **Not done here:** AC3's autonomy-100 half is policy the caller passes (`acceptanceRulesJson`, plan D8), not compiled in; AC4 (postmortem action items to role-scoped Task View entries) stays blocked on 39-20; the reactive trigger is 41-32. `incident-response` is startable by a tenant member (`POST /api/workflows/definitions/incident-response/start`).
+
 
 ## User Story
 

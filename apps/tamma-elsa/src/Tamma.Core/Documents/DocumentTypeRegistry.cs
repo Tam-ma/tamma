@@ -211,6 +211,18 @@ public static class DocumentTypeRegistry
             new WorkflowDocumentInterface("backlog-prioritization",
                 new[] { DocumentTypeKey.TriageDecision, DocumentTypeKey.Findings },
                 DocumentTypeKey.BacklogOrdering, false),
+            // Story 41-22 — the three incident stages, each a real lifecycle binding. The
+            // diagnosis consumes nothing typed (the alert and telemetry are inputs); the response
+            // plan consumes the accepted diagnosis; the postmortem consumes both and produces
+            // prose (kind=postmortem). The incident-response sequencer produces nothing and has
+            // no row.
+            new WorkflowDocumentInterface("incident-diagnosis", empty, DocumentTypeKey.Diagnosis, false),
+            new WorkflowDocumentInterface("incident-response-plan",
+                new[] { DocumentTypeKey.Diagnosis },
+                DocumentTypeKey.Plan, false),
+            new WorkflowDocumentInterface("incident-postmortem",
+                new[] { DocumentTypeKey.Diagnosis, DocumentTypeKey.Plan },
+                DocumentTypeKey.Prose, false),
         };
     }
 }

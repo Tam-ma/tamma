@@ -230,7 +230,7 @@ cell at all). "New story" names the Epic 41 story that closes a ◑/✗.
 | Deploy / promotion pipeline | ✅ | `deployment-pipeline` |
 | CI configuration | ◑ | `ci-with-debug-retry` (runs CI; doesn't author config) |
 | Incident diagnosis (panel lens) | ◑ | `review-panel` as the lifecycle REVIEW stage (devops lens `diagnose-incident`) |
-| **Incident response & postmortem** | ✗ | **41-22** (new `(devops, incident-rootcause)` cell from 41-1a + existing `plan-incident-response`/`write-postmortem`; **not** `(devops, diagnose-incident)`, which is the triage-panel lens). **Its trigger is 41-32** |
+| **Incident response & postmortem** | ◑ | **41-22** (`incident-response` + three stage bindings) — built, in review; a rollback goes through `emergency-rollback` (41-31). **Its trigger is 41-32** |
 | **Capacity & health review** | ✗ | **41-23** (cells `assess-capacity`/`monitor-health`) |
 | Rollback of a deploy **in flight** | ✅ | `deployment-pipeline` — auto rollback-on-prod-failure branch |
 | **Rollback of a deploy that already succeeded** | ◑ | **41-31** (`emergency-rollback`) — built, in review |

@@ -2,9 +2,9 @@
 variables: workItemJson, contextFindings, conventions
 enableTools: true
 maxTokens: 8192
-version: 2
+version: 3
 ---
-Plan the response to the incident in the work item as ordered tasks.
+Plan the response to the incident in the work item as ordered steps.
 
 [work_item]
 {{workItemJson}}
@@ -18,28 +18,52 @@ Plan the response to the incident in the work item as ordered tasks.
 {{conventions}}
 [/conventions]
 
-Put mitigation first: tasks that stabilise impact come before root-cause work. Include verification and stakeholder-communication tasks.
+`[context_findings]` holds the accepted root-cause diagnosis. Put mitigation first: steps that stop or limit the impact come before root-cause fixes. Include a step that confirms the service has recovered, and a step that tells the people affected.
 
-Plan only; change no files. Check the paths you name with your tools: use `"action": "modify"` for a file that exists and `"action": "create"` for one that does not. Add no task the work item does not call for.
+Each step names, in `files`, the thing it acts on:
+- a repository path, when the step changes code or configuration (check the path with your tools);
+- a runbook or document path, when the step follows or updates one;
+- otherwise an `ops://` target naming what is acted on, such as `ops://page/checkout`, `ops://flags/checkout-v2` or `ops://service/worker-pool`.
 
-Reply with one JSON object of this shape:
+To roll production back to the last good release, add one step whose `files` is exactly `["ops://deploy/rollback"]`. Tamma then starts its emergency rollback, which a tenant owner or admin must approve before anything runs. Do not describe rollback commands; only ask for it with this step. Leave this step out when a rollback would not help.
+
+Plan only; change nothing. Add no step the incident does not call for.
+
+Reply with one JSON object of this shape (the values are illustrative):
 ```json
 {
   "tasks": [
     {
       "id": "T1",
-      "description": "what this task delivers",
-      "files": [{"path": "path/from/repo/root", "action": "create|modify"}],
-      "dependencies": [],
-      "complexity": "small|medium|large",
-      "testing": "how this task is verified"
+      "description": "Page the on-call owner of the checkout service",
+      "files": ["ops://page/checkout"],
+      "dependsOn": [],
+      "testing": "The page is acknowledged"
+    },
+    {
+      "id": "T2",
+      "description": "Roll production back to the last good release",
+      "files": ["ops://deploy/rollback"],
+      "dependsOn": ["T1"],
+      "testing": "The checkout error rate is back under 1% for 15 minutes"
+    },
+    {
+      "id": "T3",
+      "description": "Fix the null price that breaks the cart total",
+      "files": ["src/cart/total.ts"],
+      "dependsOn": ["T2"],
+      "testing": "A unit test covers a cart line with a null price"
     }
   ],
-  "totalComplexity": "small|medium|large",
-  "estimatedDuration": "for example: 2 days"
+  "files": ["ops://page/checkout", "ops://deploy/rollback", "src/cart/total.ts"]
 }
 ```
-Field rules:
-- Each `id` is unique. `dependencies` lists the ids of tasks that have to finish first, and tasks appear after the tasks they depend on.
-- `files` may be `[]` for a task that changes no file.
-- If the inputs are not enough to plan from, return a single task with `"id": "BLOCKED"` whose `description` says what is missing.
+Field rules, which the reply is validated against:
+- `tasks` has at least one step, and each `id` is unique.
+- Each step's `files` is a non-empty array of strings (not objects), as described above.
+- Each step has a non-empty `testing`: the check that shows the step worked.
+- `dependsOn` lists only ids of other steps in this plan, with no cycles.
+- Leave `kind` out.
+- The root `files` is the union of every step's `files`.
+
+If the inputs are not enough to plan from, return a single step with `"id": "BLOCKED"` whose `description` says what is missing, with `"files": ["ops://incident"]` and a `testing` that names the information needed.

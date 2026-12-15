@@ -44,7 +44,7 @@ public class AmbiguitySignalCoverageMapTests
     private enum AmbiguitySignal { SelfScored, Threaded, None }
 
     // ====================================================================
-    // Fixture (a) — dispatcher map: 14 rows, one per lifecycle dispatcher
+    // Fixture (a) — dispatcher map: 17 rows, one per lifecycle dispatcher
     // ====================================================================
 
     private static readonly IReadOnlyDictionary<string, (AmbiguitySignal Signal, string Reason)> DispatcherMap =
@@ -66,6 +66,9 @@ public class AmbiguitySignalCoverageMapTests
             ["DesignProposalWorkflow"]               = (AmbiguitySignal.Threaded, "leg 1 (39-25)"),
             ["AdrAuthoringWorkflow"]                 = (AmbiguitySignal.Threaded, "leg 1 (39-25) — fetched at the BASE issue id, not the prose producer scope"),
             ["AcceptanceCriteriaAuthoringWorkflow"]  = (AmbiguitySignal.Threaded, "leg 1 (39-25)"),
+            ["IncidentDiagnosisWorkflow"]            = (AmbiguitySignal.Threaded, "leg 1 (39-25) — fetched at the BASE incident id, not the stage scope"),
+            ["IncidentResponsePlanWorkflow"]         = (AmbiguitySignal.Threaded, "leg 1 (39-25) — fetched at the BASE incident id, not the stage scope"),
+            ["IncidentPostmortemWorkflow"]           = (AmbiguitySignal.Threaded, "leg 1 (39-25) — fetched at the BASE incident id, not the stage scope"),
             ["BacklogPrioritizationWorkflow"]        = (AmbiguitySignal.Threaded, "leg 1 (39-25) — run-scoped on the backlog anchor; honest null in practice"),
             ["TriageContextGatheringWorkflow"]       = (AmbiguitySignal.Threaded, "leg 1 (39-25) — keyed on the triage-context scoped anchor; honest null in practice"),
             ["TriagePODecisionWorkflow"]             = (AmbiguitySignal.Threaded, "leg 1 (39-25)"),
@@ -122,7 +125,8 @@ public class AmbiguitySignalCoverageMapTests
             "every workflow dispatching document-lifecycle must carry a coverage-map row, and every " +
             "row must correspond to a real dispatcher — a dispatcher appearing or disappearing " +
             "without a fixture edit fails here (39-25 AC4; same pattern as 39-24 AC10)");
-        DispatcherMap.Should().HaveCount(14, "the 39-25 dispatcher census: 14 binding workflows");
+        // Story 41-22 — 14 → 17: the three incident stage bindings (all Threaded).
+        DispatcherMap.Should().HaveCount(17, "the 39-25 dispatcher census: 14 binding workflows, plus 41-22's three incident stages");
     }
 
     [Test]
@@ -140,7 +144,7 @@ public class AmbiguitySignalCoverageMapTests
         }
 
         DispatcherMap.Values.Count(v => v.Signal == AmbiguitySignal.Threaded)
-            .Should().Be(12, "the 39-25 threading census: 12 threading sites");
+            .Should().Be(15, "the 39-25 threading census: 12 threading sites, plus 41-22's three incident stages");
         DispatcherMap.Values.Count(v => v.Signal == AmbiguitySignal.SelfScored)
             .Should().Be(1, "exactly one self-scored type (leg 2) exists");
     }

@@ -133,12 +133,11 @@ public class TemplateExampleConformanceTests
             // from the single-item P0-P3 / severity / ownerRole triage vocabulary to the
             // backlog-ordering wire (a total order over the referenced set) in the same change —
             // a bound cell may never be baselined here (test 3). Pin 14 → 13.
-            [("devops", "plan-incident-response")] = new("plan", "41-22",
-                "example instructs the legacy plan wire — files as {path, action} objects plus a " +
-                "\"dependencies\" key — MALFORMED_PAYLOAD against Plan"),
-            [("devops", "write-postmortem")] = new("prose", "41-22",
-                "no JSON example — the template instructs a markdown issue-comment format; becomes " +
-                "prose (postmortem, audience=engineering) once 41-1c lands"),
+            // (devops, plan-incident-response) and (devops, write-postmortem) REMOVED (Story 41-22,
+            // 2026-12-14): the incident stage bindings bind both cells, so they moved to
+            // ContractBindingTests.Bindings and test 1 now owns them. Their templates were
+            // rewritten to the Plan wire and the prose envelope (kind=postmortem) in the same
+            // change. Pin 13 → 11.
             [("tech_writer", "update-changelog")] = new("prose", "41-24",
                 "no JSON example — the template instructs a markdown issue-comment format; becomes " +
                 "prose (release-notes/changelog) once 41-1c lands"),
@@ -198,7 +197,11 @@ public class TemplateExampleConformanceTests
     /// 14 → 13 (2026-08-01, Story 41-3): (product_owner, prioritize-backlog) was BOUND, its
     /// template rewritten from the single-item P0-P3 / ownerRole triage vocabulary to the
     /// backlog-ordering wire (a total order over the referenced item set), and its baseline
-    /// entry deleted.</para>
+    /// entry deleted.
+    /// 13 → 11 (2026-12-14, Story 41-22): (devops, plan-incident-response) and
+    /// (devops, write-postmortem) were BOUND, their templates rewritten to the Plan wire and
+    /// the prose envelope (kind=postmortem, audience=engineering), and both baseline entries
+    /// deleted.</para>
     ///
     /// <para><b>The direction rule is now ASSERTED, not only written</b> (43-8
     /// follow-up F2, 2026-07-29). Until this change the shrink-only property was
@@ -211,7 +214,7 @@ public class TemplateExampleConformanceTests
     /// strictly decreasing after its one documented widening — so RAISING the pin
     /// requires appending a value that makes the fixture RED.</para>
     /// </summary>
-    private const int KnownNonConformingTemplateCount = 13;
+    private const int KnownNonConformingTemplateCount = 11;
 
     /// <summary>
     /// The pin's recorded high-water history, oldest first. Index 0 → 1 is the ONE
@@ -228,7 +231,7 @@ public class TemplateExampleConformanceTests
     /// this buys is that widening the baseline can no longer be a one-literal change
     /// that reads like routine maintenance.</para>
     /// </summary>
-    private static readonly int[] PinHistory = [11, 16, 15, 14, 13];
+    private static readonly int[] PinHistory = [11, 16, 15, 14, 13, 11];
 
     // NOTE (2026-07-29): the PlannedFutureTypeKeys escape hatch is gone — 41-1b
     // registered test-plan / acceptance-criteria / backlog-ordering and 41-1c
@@ -282,10 +285,9 @@ public class TemplateExampleConformanceTests
             // wire (summary / recommendation / recommendedAlternativeId /
             // constraintEvaluation / alternatives[id,name,tradeoffs]) and validates.
             [("architect", "design-system")] = "design",
-            // RolePhaseMap: "41-22's Diagnosis producer (diagnose-incident stays the
-            // triage-panel review lens)". The template instructs the canonical Diagnosis
-            // wire (analysisSummary / ranked hypotheses with confidence + affectedFiles).
-            [("devops", "incident-rootcause")] = "diagnosis",
+            // (devops, incident-rootcause) REMOVED (Story 41-22, 2026-12-14): IncidentDiagnosisWorkflow
+            // binds it, so it moved to ContractBindingTests.Bindings (an entry here may never
+            // name a bound cell).
 
             // ---- declared intent: Prose.cs kind→story seed -------------------------
             // Prompts/project_manager/report-status.md instructs prose (kind status-update) — 41-5 binds it.

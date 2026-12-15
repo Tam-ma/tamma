@@ -38,6 +38,10 @@ public static class TenantStartableWorkflows
         // Story 41-31 — roll production back to the last known-good release (the run itself
         // asks a person and checks effect:deploy.rollback before anything runs).
         "emergency-rollback",
+        // Story 41-22 — run an incident: diagnosis, response plan, an approved rollback when the
+        // plan asks for one (through emergency-rollback, which always waits for a person), and
+        // a postmortem.
+        "incident-response",
     };
 }
 
