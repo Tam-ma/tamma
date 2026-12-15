@@ -364,6 +364,95 @@ public class LlmCallWorkflowExecutionTests
 
     private const string Tenant = "5a7c1e92-3d4b-4f60-8e21-9b0c7d6a5f43";
 
+    // ── A caller's enableTools = false is binding ───────────────────────────
+    // The document lifecycle calls every producer with enableTools = false. llm-call used to
+    // replace that with the rendered prompt's own setting, so a template, or a tenant's prompt
+    // override, with enableTools: true ran the producer with tools on. Tools now run only when
+    // both the caller and the prompt allow them; a caller that says nothing keeps the prompt's
+    // setting.
+
+    [Test]
+    public async Task ACallerThatSaysNoTools_GetsNone_EvenWhenThePromptTurnsThemOn()
+    {
+        var api = new FakeLlmApi { Ranked = ["anthropic"], RenderEnableTools = true }.Script("anthropic", Ok("drafted"));
+
+        var output = await RunTypedAsync(api, enableTools: false);
+
+        output["success"].Should().Be(true);
+        api.EnableToolLoopSent.Should().Equal(new[] { false },
+            "the caller said no tools, and a prompt cannot overrule that");
+    }
+
+    [Test]
+    public async Task ACallerThatSaysNoTools_GetsNone_EvenWhenTheTenantsOverrideTurnsThemOn()
+    {
+        // The system prompt has tools off; this tenant's override turns them on. The render API
+        // answers with the tenant's override when the request names the tenant.
+        var api = new FakeLlmApi { Ranked = ["anthropic"], RenderEnableTools = false, TenantOverrideEnableTools = true }
+            .Script("anthropic", Ok("drafted"));
+
+        await RunTypedAsync(api, enableTools: false);
+
+        api.RenderTenant.Should().Be(Tenant, "the prompt was resolved for the tenant, so its override applied");
+        api.EnableToolLoopSent.Should().Equal(new[] { false });
+    }
+
+    [Test]
+    public async Task ACallerThatSaysNothing_KeepsThePromptsSetting()
+    {
+        var api = new FakeLlmApi { Ranked = ["anthropic"], RenderEnableTools = true }.Script("anthropic", Ok("done"));
+
+        await RunTypedAsync(api, enableTools: null);
+
+        api.EnableToolLoopSent.Should().Equal(new[] { true }, "callers that pass nothing are unchanged");
+    }
+
+    [Test]
+    public async Task ACallerThatAsksForTools_CannotTurnThemOn_WhenThePromptHasThemOff()
+    {
+        var api = new FakeLlmApi { Ranked = ["anthropic"], RenderEnableTools = false }.Script("anthropic", Ok("done"));
+
+        await RunTypedAsync(api, enableTools: true);
+
+        api.EnableToolLoopSent.Should().Equal(new[] { false });
+    }
+
+    // Review of #742: the legacy InputJson path set the loop flag but not the caller's value,
+    // so a prompt with tools on overruled an InputJson that said enableToolLoop: false.
+    [TestCase(false, false)]
+    [TestCase(true, true)]
+    public async Task ALegacyInputJson_ToolSetting_IsTheCallersValue(bool legacyEnableToolLoop, bool expected)
+    {
+        var api = new FakeLlmApi { Ranked = ["anthropic"], RenderEnableTools = true }.Script("anthropic", Ok("done"));
+        var input = Inputs(JsonSerializer.Serialize(new LlmCallWorkflowInput
+        {
+            Role = "developer",
+            UserPrompt = "say hi",
+            CorrelationId = "test-correlation",
+            EnableToolLoop = legacyEnableToolLoop,
+        }), avoidProvider: null, tenantId: Tenant);
+        input["action"] = "implement-feature";
+
+        await RunWithInputsAsync(api, input);
+
+        api.EnableToolLoopSent.Should().Equal(new[] { expected },
+            "an InputJson's enableToolLoop is the caller's say, and the prompt cannot overrule a no");
+    }
+
+    private static async Task<IDictionary<string, object>> RunTypedAsync(FakeLlmApi api, bool? enableTools)
+    {
+        // The shape the document lifecycle dispatches: agentRole + action + variables (+ enableTools).
+        var input = new Dictionary<string, object>
+        {
+            ["agentRole"] = "developer",
+            ["action"] = "implement-feature",
+            ["tenantId"] = Tenant,
+            ["variables"] = new Dictionary<string, object> { ["workItemJson"] = "{}" },
+        };
+        if (enableTools is bool e) input["enableTools"] = e;
+        return await RunWithInputsAsync(api, input);
+    }
+
     // ── Harness ─────────────────────────────────────────────────────────────
 
     [Test]
@@ -435,9 +524,22 @@ public class LlmCallWorkflowExecutionTests
 
     private static async Task<IDictionary<string, object>> RunAsync(FakeLlmApi api, string[] chain, decimal budgetCapUsd = 0m, string? avoidProvider = null, string? tenantId = null)
     {
+        return await RunWithInputsAsync(api, Inputs(JsonSerializer.Serialize(new LlmCallWorkflowInput
+        {
+            Role = "developer",
+            UserPrompt = "say hi",
+            ProviderChain = chain.ToList(),
+            CorrelationId = "test-correlation",
+            BudgetCapUsd = budgetCapUsd,
+        }), avoidProvider, tenantId));
+    }
+
+    private static async Task<IDictionary<string, object>> RunWithInputsAsync(FakeLlmApi api, IDictionary<string, object> input)
+    {
         var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
             ["Tamma:ApiUrl"] = "http://tamma.test",
+            ["Engine:CallbackUrl"] = "http://tamma.test",
         }).Build();
 
         var store = new Mock<IWorkflowInstanceStore>();
@@ -463,26 +565,18 @@ public class LlmCallWorkflowExecutionTests
         using var scope = provider.CreateScope();
         var runner = scope.ServiceProvider.GetRequiredService<IWorkflowRunner>();
 
-        var inputJson = JsonSerializer.Serialize(new LlmCallWorkflowInput
-        {
-            Role = "developer",
-            UserPrompt = "say hi",
-            ProviderChain = chain.ToList(),
-            CorrelationId = "test-correlation",
-            BudgetCapUsd = budgetCapUsd,
-        });
-
         var run = await runner.RunAsync(
             new LlmCallWorkflow(),
             new RunWorkflowOptions
             {
-                Input = Inputs(inputJson, avoidProvider, tenantId),
+                Input = input,
             },
             CancellationToken.None);
 
         run.WorkflowState.Status.Should().Be(WorkflowStatus.Finished,
             $"llm-call must always finish (incidents: {string.Join("; ", run.WorkflowState.Incidents.Select(i => i.Exception?.Message))})");
-        run.WorkflowState.SubStatus.Should().Be(WorkflowSubStatus.Finished);
+        run.WorkflowState.SubStatus.Should().Be(WorkflowSubStatus.Finished,
+            $"llm-call must not fault (incidents: {string.Join("; ", run.WorkflowState.Incidents.Select(i => i.ActivityId + ": " + i.Exception?.Message))})");
         return run.WorkflowState.Output;
     }
 
@@ -526,6 +620,18 @@ public class LlmCallWorkflowExecutionTests
         /// <summary>How many times the ranked chain was asked for.</summary>
         public int RankedAsks { get; private set; }
 
+        /// <summary>The rendered prompt's enableTools; null answers the render with 404.</summary>
+        public bool? RenderEnableTools { get; set; }
+
+        /// <summary>A tenant override's enableTools, answered when the render names a tenant.</summary>
+        public bool? TenantOverrideEnableTools { get; set; }
+
+        /// <summary>The tenant the prompt was rendered for; null when never rendered.</summary>
+        public string? RenderTenant { get; private set; }
+
+        /// <summary>The enableToolLoop each model call was sent with, in order.</summary>
+        public List<bool> EnableToolLoopSent { get; } = new();
+
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             if (request.Method == HttpMethod.Get && request.RequestUri?.AbsolutePath == "/api/engine/llm/provider-chain")
@@ -542,6 +648,17 @@ public class LlmCallWorkflowExecutionTests
                     return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("<html>not here</html>", Encoding.UTF8, "text/html") };
                 return Usable is null ? new HttpResponseMessage(HttpStatusCode.InternalServerError) : Json(new { providers = Usable });
             }
+            if (request.Method == HttpMethod.Post && request.RequestUri?.AbsolutePath == "/api/conventions/resolve")
+                return Json(new { body = "", source = "system", version = 1 });
+            if (request.Method == HttpMethod.Post && request.RequestUri?.AbsolutePath is { } renderPath
+                && renderPath.StartsWith("/api/prompts/", StringComparison.Ordinal) && renderPath.EndsWith("/render", StringComparison.Ordinal))
+            {
+                RenderTenant = request.Headers.TryGetValues("X-Tenant-Id", out var rt) ? rt.FirstOrDefault() : null;
+                var tools = !string.IsNullOrEmpty(RenderTenant) && TenantOverrideEnableTools is bool o ? o : RenderEnableTools;
+                return tools is null
+                    ? new HttpResponseMessage(HttpStatusCode.NotFound)
+                    : Json(new { renderedTemplate = "write it", renderedSystemPrompt = "", enableTools = tools.Value, maxTokens = 4096 });
+            }
             if (request.Method == HttpMethod.Post && request.RequestUri?.AbsolutePath == "/api/engine/events")
             {
                 var events = JsonNode.Parse(await request.Content!.ReadAsStringAsync(ct))!["events"]!.AsArray();
@@ -555,6 +672,7 @@ public class LlmCallWorkflowExecutionTests
             var provider = body["provider"]?.GetValue<string>() ?? "";
             _calls.AddOrUpdate(provider, 1, (_, n) => n + 1);
             Prompts[provider] = body["prompt"]?.GetValue<string>() ?? "";
+            lock (EnableToolLoopSent) EnableToolLoopSent.Add(body["enableToolLoop"]?.GetValue<bool>() ?? false);
 
             if (!_scripts.TryGetValue(provider, out var queue) || queue.Count == 0)
                 return Json(Fail(400));

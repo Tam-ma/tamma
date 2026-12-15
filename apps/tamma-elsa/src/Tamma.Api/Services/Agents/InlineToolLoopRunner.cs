@@ -158,6 +158,10 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
         _toolAuditEmitter = toolAuditEmitter;
     }
 
+    /// <summary>The registry a tools-off call runs against: it holds no executor.</summary>
+    private static readonly IToolExecutorRegistry NoTools = new ToolExecutorRegistry(
+        Array.Empty<IToolExecutor>(), Microsoft.Extensions.Logging.Abstractions.NullLogger<ToolExecutorRegistry>.Instance);
+
     /// <inheritdoc />
     public async Task<InlineToolLoopResult> RunAsync(
         string provider,
@@ -186,6 +190,13 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
             new() { Role = "user", Content = userPrompt }
         };
 
+        // Tools off: the model is offered no tools and gets one call (the repair ring, which
+        // does not use tools, still runs). A tool call it makes anyway finds no executor, so
+        // nothing runs. Before this, enableToolLoop was ignored here and the agent's tools ran.
+        var offeredTools = enableToolLoop ? tools : null;
+        var effectiveLoopConfig = enableToolLoop ? loopConfig : loopConfig with { MaxSteps = 1 };
+        var registryForCall = enableToolLoop ? null : NoTools;
+
         var attempt = new ToolAttempt();
         (NormalizedLlmResponse Response, int TotalTokens, int Turns, bool Exhausted,
             bool? ContentValid, int RepairTurns, IReadOnlyList<RepairTurnRecord> RepairHistory) loopOut;
@@ -193,7 +204,7 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
         {
             loopOut = await AgenticToolLoop(
                 provider, providerConfig, model, messages,
-                maxTokens, temperature, tools, loopConfig, registryOverride: null,
+                maxTokens, temperature, offeredTools, effectiveLoopConfig, registryOverride: registryForCall,
                 correlationId, repair, trailContext, attempt, ct);
         }
         catch (Exception ex) when (attempt.ChangedTools.Count > 0

@@ -82,6 +82,39 @@ public class DocumentLifecycleExecutionTests
         CapturedTypes(capture).Should().Contain(DocumentEvents.Accepted);
     }
 
+    // ── producer tools: off unless the binding opts in ─────────────────
+
+    [Test]
+    public async Task EveryProducerCall_HasToolsOff_WhenTheBindingDoesNotOptIn()
+    {
+        ScriptedResponder.Llm.AddRange(new[] { InvalidDecomposition(), ValidDecomposition(), ValidDecomposition() });
+        ScriptedResponder.Reviews.AddRange(new[] { ConcernsReview(), ApproveReview() });
+        await using var provider = BuildProvider(new CapturingHandler(), new CapturingPublisher());
+
+        (await RunToSuspendAsync(provider)).Should().NotBeNull();
+
+        lock (ScriptedResponder.ToolsSeen)
+            ScriptedResponder.ToolsSeen.Should().Equal(new[] { "False", "False", "False" },
+                "produce, repair and revise all ask llm-call for no tools by default");
+    }
+
+    [Test]
+    public async Task EveryProducerCall_AllowsTools_WhenTheBindingOptsIn()
+    {
+        ScriptedResponder.Llm.AddRange(new[] { InvalidDecomposition(), ValidDecomposition(), ValidDecomposition() });
+        ScriptedResponder.Reviews.AddRange(new[] { ConcernsReview(), ApproveReview() });
+        var publisher = new CapturingPublisher();
+        await using var provider = BuildProvider(new CapturingHandler(), publisher);
+
+        var run = await RunToSuspendRunAsync(provider, publisher,
+            new Dictionary<string, object> { ["producerEnableTools"] = true });
+        run.Request.Should().NotBeNull();
+
+        lock (ScriptedResponder.ToolsSeen)
+            ScriptedResponder.ToolsSeen.Should().Equal(new[] { "True", "True", "True" },
+                "an opted-in binding lets the template decide on produce, repair and revise alike");
+    }
+
     [Test]
     public async Task EachReview_AvoidsTheProviderOfTheDraftItReviews_NotTheFirstDraftsProvider()
     {
@@ -479,6 +512,8 @@ public class DocumentLifecycleExecutionTests
         public static readonly List<string> Reviews = new();
         public static readonly List<string> Providers = new();
         public static readonly List<string> AvoidSeen = new();
+        /// <summary>The enableTools each producer call (produce, repair, revise) was sent with.</summary>
+        public static readonly List<string> ToolsSeen = new();
         private static int s_llm;
         private static int s_review;
 
@@ -486,6 +521,7 @@ public class DocumentLifecycleExecutionTests
         {
             Llm.Clear(); Reviews.Clear(); Providers.Clear(); s_llm = 0; s_review = 0;
             lock (AvoidSeen) AvoidSeen.Clear();
+            lock (ToolsSeen) ToolsSeen.Clear();
         }
 
         /// <summary>The provider of the call last answered by <see cref="NextLlm"/>; "" when none is scripted.</summary>
@@ -513,7 +549,12 @@ public class DocumentLifecycleExecutionTests
             {
                 Activities =
                 {
-                    new SetOutput { Id = "OutSuccess", OutputName = new("success"), OutputValue = new(_ => (object)true) },
+                    new SetOutput { Id = "OutSuccess", OutputName = new("success"), OutputValue = new(ctx =>
+                    {
+                        lock (ScriptedResponder.ToolsSeen)
+                            ScriptedResponder.ToolsSeen.Add(ctx.GetInput<object>("enableTools")?.ToString() ?? "<absent>");
+                        return (object)true;
+                    }) },
                     new SetOutput { Id = "OutResponse", OutputName = new("llmResponse"), OutputValue = new(_ => (object)ScriptedResponder.NextLlm()) },
                     new SetOutput { Id = "OutProvider", OutputName = new("providerUsed"), OutputValue = new(_ => (object)ScriptedResponder.CurrentProvider()) },
                 },
