@@ -60,6 +60,9 @@ public class WorkflowInterfaceGraphTests
         // acceptance-criteria], produces findings). One edge, one producing workflow.
         // Story 41-11 — 24 → 25: added the tech-debt-item-triage edge (consumes nothing typed,
         // produces triage-decision). The tech-debt-triage sweep produces nothing and has no row.
+        // Story 41-17A — stays 25: the diff-review edge (consumes [acceptance-criteria, plan],
+        // produces review) REPLACES the provisional code-review row, a 39-1 seed guess for a
+        // workflow that produces no document. A swap, not a new edge.
         DocumentTypeRegistry.WorkflowInterfaces.Should().HaveCount(25);
     }
 
@@ -160,6 +163,8 @@ public class WorkflowInterfaceGraphTests
             // Story 41-14 — the exploratory charter is a real document-lifecycle binding.
             "exploratory-charter",
             "tech-debt-item-triage",
+            // Story 41-17A — the diff review is a real document-lifecycle binding.
+            "diff-review",
         };
 
         DocumentTypeRegistry.WorkflowInterfaces
