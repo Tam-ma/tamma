@@ -41,7 +41,7 @@ See [How work documents are reviewed](Document-Lifecycle) for the idea behind it
    - When `deliveryWorkflowDefinitionId` is set and this is the first entry to accept, **Dispatch Delivery** (line 673). Only [Design Proposal Delivery](Workflow-Design-Proposal-Delivery) uses this. A failed or missing delivery result escalates as `delivery-failed` before the acceptance request is published.
    - **Publish Acceptance Request** (line 628). Sends the request to the engine channel. A transport error is logged, not fatal.
    - **Wait For Document Decision** (line 635). Suspends until `POST /elsa/api/documents/decision/resume` supplies a decision (`Accept`, `RequestRevision`, `Reject`, `Escalate`). The bookmark name includes the tenant, so one tenant cannot resume another's gate. The acceptance request is published one step before this gate stores its bookmark, and the Orchestrator's rule-only answers (a pre-gate escalation, the daily spend cap) can arrive in that gap. So when no gate is waiting yet, the resume endpoint waits up to 5 seconds for it before it answers 404. A 404 tells the Orchestrator the gate was already answered, and an answer dropped that way would leave the workflow waiting forever (`DocumentDecisionResumeEndpoint.GateWait`).
-   - **Apply Guardrails** (line 693). Can only pass the decision through or turn it into an escalation: accepting a review that is not `Approve` or has a blocking issue escalates; `Reject` from the orchestrator channel escalates (reject is human-only); a revision past the round budget escalates.
+   - **Apply Guardrails** (line 693). Can only pass the decision through or turn it into an escalation: accepting a review that is not `Approve` or has a blocking issue escalates; `Reject` from the orchestrator channel escalates (reject is human-only); a revision past the round budget escalates. An accept that does not come from a person (the `orchestrator` or `api` channel) escalates when the document type says only a person may accept this document, whatever the autonomy level (see *Documents only a person may accept* below).
    - Accept → `DOCUMENT.ACCEPTED`; reject → `DOCUMENT.REJECTED`; revision → back to step 6's revise; otherwise `DOCUMENT.ESCALATED`.
 8. **Persist** the final document and **Set Outputs** (line 838).
 
@@ -107,3 +107,17 @@ The decision gate stays suspended until a decision arrives. It emits `APPROVAL.R
 ---
 
 _See also: [How work documents are reviewed](Document-Lifecycle) · [Document Review](Workflow-Document-Review) · [LLM Call](Workflow-LLM-Call) · [Workflows](Workflows)_
+
+## Documents only a person may accept
+
+Some documents must never be accepted by an automated decider, whatever the autonomy level. A document type opts in by declaring a rule (`IRequiresHumanAcceptance`); `HumanAcceptance` reads the document body and says whether a person is required, and which role.
+
+- **Threat model** (`threat-model`, role `security`): a person is required when any threat has high or critical risk left after its mitigation, or has no mitigation. An escalation note in the document is not a mitigation.
+- **Unreadable body:** if a type has a rule but its body cannot be read (no threats list, a threat with no id or risk, a risk outside low/medium/high/critical), a person is required. The guard fails closed.
+- **Other types** have no rule and are unaffected.
+
+Where it is enforced:
+
+1. **The orchestrator** checks the rule before it asks the model anything. If a person is required, it emits `DOCUMENT.ACCEPTANCE.HUMAN_REQUIRED` (reason, threat ids, role, document id) and assigns the decision to the rule's role. If no one in that role can take it, it escalates with reason `human-required`.
+2. **The lifecycle's Apply Guardrails** is the backstop. An accept on the `orchestrator` or `api` channel for such a document is turned into an escalation (reason `human-required`; the run ends escalated with outcome `review-undecidable`). An accept from a person (`user` channel) goes through.
+

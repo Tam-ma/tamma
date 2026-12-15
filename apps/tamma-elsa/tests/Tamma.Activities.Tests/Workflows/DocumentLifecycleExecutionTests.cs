@@ -347,6 +347,58 @@ public class DocumentLifecycleExecutionTests
         Status(result).Should().Be(DocumentLifecycleResult.StatusEscalated);
     }
 
+    // ── person-required guard: a threat model with open high risk ─────
+
+    [Test]
+    public async Task ThreatModel_WithOpenHighRisk_AnAutomatedAcceptIsEscalated()
+    {
+        ScriptedResponder.Llm.Add(UnmitigatedThreatModel());
+        ScriptedResponder.Reviews.Add(ApproveReviewFor("threat-model"));
+
+        var capture = new CapturingHandler();
+        var publisher = new CapturingPublisher();
+        await using var provider = BuildProvider(capture, publisher);
+
+        var run = await RunToSuspendRunAsync(provider, publisher, ThreatModelInput());
+        run.Request.Should().NotBeNull("the run must reach the decision wait");
+        var result = await ResumeAsync(provider, run.Request!.DecisionSessionId, Accept(), channel: "orchestrator");
+
+        Status(result).Should().Be(DocumentLifecycleResult.StatusEscalated,
+            "only a person may accept a threat model with high or critical risk left");
+        CapturedTypes(capture).Should().NotContain(DocumentEvents.Accepted);
+    }
+
+    [Test]
+    public async Task ThreatModel_WithOpenHighRisk_APersonMayStillAccept()
+    {
+        ScriptedResponder.Llm.Add(UnmitigatedThreatModel());
+        ScriptedResponder.Reviews.Add(ApproveReviewFor("threat-model"));
+
+        var capture = new CapturingHandler();
+        var publisher = new CapturingPublisher();
+        await using var provider = BuildProvider(capture, publisher);
+
+        var run = await RunToSuspendRunAsync(provider, publisher, ThreatModelInput());
+        var result = await ResumeAsync(provider, run.Request!.DecisionSessionId, Accept(),
+            channel: "user", deciderId: "security@x.test");
+        Status(result).Should().Be(DocumentLifecycleResult.StatusAccepted);
+    }
+
+    [Test]
+    public async Task ThreatModel_AllMitigated_AnAutomatedAcceptGoesThrough()
+    {
+        ScriptedResponder.Llm.Add(MitigatedThreatModel());
+        ScriptedResponder.Reviews.Add(ApproveReviewFor("threat-model"));
+
+        var capture = new CapturingHandler();
+        var publisher = new CapturingPublisher();
+        await using var provider = BuildProvider(capture, publisher);
+
+        var run = await RunToSuspendRunAsync(provider, publisher, ThreatModelInput());
+        var result = await ResumeAsync(provider, run.Request!.DecisionSessionId, Accept(), channel: "orchestrator");
+        Status(result).Should().Be(DocumentLifecycleResult.StatusAccepted);
+    }
+
     // ════════════════════════════════════════════════════════════════════
     // Reusable harness
     // ════════════════════════════════════════════════════════════════════
@@ -497,6 +549,28 @@ public class DocumentLifecycleExecutionTests
         "{\"subject\":{\"kind\":\"document\",\"documentId\":\"0192a8b0-1111-7abc-8def-000000000001\",\"documentType\":\"decomposition\"}," +
         "\"decision\":\"request-changes\",\"summary\":\"please revise\",\"issues\":[" +
         "{\"severity\":\"major\",\"category\":\"clarity\",\"description\":\"unclear\",\"suggestedFix\":\"clarify\"}]}";
+
+    private static Dictionary<string, object> ThreatModelInput() => new()
+    {
+        ["producerRole"] = "security",
+        ["producerAction"] = "threat-model",
+        ["documentType"] = "threat-model",
+    };
+
+    private static string UnmitigatedThreatModel() =>
+        "{\"assets\":[{\"id\":\"A1\",\"name\":\"export\"}],\"threats\":[" +
+        "{\"id\":\"T1\",\"assetRef\":\"A1\",\"category\":\"elevation-of-privilege\",\"description\":\"d\"," +
+        "\"mitigation\":\"handler check only\",\"residualRisk\":\"high\"}]," +
+        "\"escalation\":\"T1 goes to the security owner.\"}";
+
+    private static string MitigatedThreatModel() =>
+        "{\"assets\":[{\"id\":\"A1\",\"name\":\"tokens\"}],\"threats\":[" +
+        "{\"id\":\"T1\",\"assetRef\":\"A1\",\"category\":\"information-disclosure\",\"description\":\"d\"," +
+        "\"mitigation\":\"stripped from logs\",\"residualRisk\":\"low\"}]}";
+
+    private static string ApproveReviewFor(string documentType) =>
+        "{\"subject\":{\"kind\":\"document\",\"documentId\":\"0192a8b0-1111-7abc-8def-000000000001\",\"documentType\":\"" +
+        documentType + "\"},\"decision\":\"approve\",\"summary\":\"looks good\",\"issues\":[]}";
 
     private static string ApproveWithBlockingReview() =>
         "{\"subject\":{\"kind\":\"document\",\"documentId\":\"0192a8b0-1111-7abc-8def-000000000001\",\"documentType\":\"decomposition\"}," +
