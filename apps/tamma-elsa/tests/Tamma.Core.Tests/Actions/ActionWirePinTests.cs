@@ -218,7 +218,9 @@ public class ActionWirePinTests
             // 2026-12-01 — Desktop-pool run retention (privacy: 48h).
             "desktop-cell-retention-service",
             // 2026-12-04 — closes the live connections of deactivated accounts.
-            "live-connection-guard");
+            "live-connection-guard",
+            // 2026-12-14 — ends brain-cell runs parked at a client step past the deadline.
+            "brain-cell-parked-run-service");
     }
 
     [Test]

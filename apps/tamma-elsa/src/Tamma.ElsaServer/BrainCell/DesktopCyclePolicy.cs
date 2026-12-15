@@ -110,6 +110,23 @@ public sealed record DesktopCycleState
     /// <summary>Negotiated client protocol version (<c>v1</c> | <c>v2</c>). v1 never sees <c>await_human</c> or delivery stages.</summary>
     public string ProtocolVersion { get; init; } = BrainCellWire.ProtocolVersion;
 
+    /// <summary>
+    /// The client declared the <c>acceptance</c> capability at start: it runs the accept stage and
+    /// reports acceptance counts. False (every client today): review goes straight to delivery and
+    /// the run records <c>acceptance.not_judged</c>. Not a weaker accept: when true, the accept
+    /// guard is unchanged.
+    /// </summary>
+    public bool AcceptanceSupported { get; init; }
+
+    /// <summary>
+    /// How the change was accepted, once it was: <see cref="DesktopCyclePolicy.AcceptanceJudged"/>
+    /// (the client's counts passed the guard), <see cref="DesktopCyclePolicy.AcceptanceAcceptedByPerson"/>
+    /// (a person chose to accept at the gaps question) or <see cref="DesktopCyclePolicy.AcceptanceNotJudged"/>
+    /// (the client cannot report acceptance, so accept was skipped). Null until then. Carried on
+    /// <c>run.finished</c> so a judged success can be told from an unjudged one.
+    /// </summary>
+    public string? Acceptance { get; init; }
+
     /// <summary>True once <c>open_pull_request</c> succeeded, so a later denied <c>merge</c> still finishes as delivered.</summary>
     public bool DeliveredViaPr { get; init; }
 
@@ -135,6 +152,9 @@ public sealed record DesktopCycleState
 /// accept: final acceptance on the computer. Gaps (needs_revision) → implement, on the review
 ///   budget. The gap list stays in the run folder; the cell sees only outcomes and counts.
 ///   A succeeded receipt counts only with criteria > 0 and 0 unmet and 0 untested.
+///   Only a client that declared the "acceptance" capability at start gets the accept step.
+///   For any other client review goes straight to delivery (v2) or complete (v1), and the run
+///   records acceptance.not_judged: no client can be stuck on a step it cannot report.
 /// child    : implement → verify ⇄ repair → complete
 /// Per-action receipt outcomes (v2):
 ///   Done (Succeeded) → advance to next stage
@@ -201,7 +221,8 @@ public static class DesktopCyclePolicy
         string issueJson,
         bool isChild,
         int defaultHumanWaitTimeoutSeconds = WaitForHumanResponseActivity.NoTimeout,
-        string? protocolVersion = null)
+        string? protocolVersion = null,
+        bool acceptanceSupported = false)
     {
         var issue = ParseIssue(issueJson);
         var defaultTimeout = defaultHumanWaitTimeoutSeconds > 0
@@ -221,6 +242,7 @@ public static class DesktopCyclePolicy
             DelegatesCoding = !isChild && DesktopCodingPolicy.IsCodeTask(issue.Labels),
             HumanWaitTimeoutSeconds = labelTimeout ?? defaultTimeout,
             ProtocolVersion = normalizedProtocol,
+            AcceptanceSupported = acceptanceSupported,
         };
     }
 
@@ -475,8 +497,14 @@ public static class DesktopCyclePolicy
             if (counts.Unmet > 0 || counts.Untested > 0 || counts.Met < counts.Criteria)
                 return Advance(s, WaitForDesktopStepActivity.OutcomeNeedsRevision, receiptJson);
         }
-        // The cell never holds acceptance gap text: the next brief points at the local file.
-        var notes = s.Stage == Accept ? AcceptGapNote : NotesOf(receiptJson);
+        // The cell never holds acceptance gap text: the next brief points at the local file, but
+        // only when the client judged something (gaps, or counts). A receipt without counts judged
+        // nothing, so there is no gap file to point at.
+        var notes = s.Stage == Accept
+            ? (outcome == WaitForDesktopStepActivity.OutcomeNeedsRevision || AcceptanceCountsOf(receiptJson) is not null
+                ? AcceptGapNote
+                : null)
+            : NotesOf(receiptJson);
         var next = s with
         {
             Steps = s.Steps + 1,
@@ -563,11 +591,18 @@ public static class DesktopCyclePolicy
                         : counted with { Stage = Verify };
                 }
 
+                var skipsAccept = s.Stage == Review && !s.AcceptanceSupported;
                 return next with
                 {
                     IsRevision = false,
                     DeliveredViaPr = s.DeliveredViaPr || s.Stage == OpenPr,
-                    Stage = NextStageAfterSuccess(s.Stage, s.IsChild, s.IsV2),
+                    Stage = skipsAccept
+                        ? NextStageAfterSuccess(Accept, s.IsChild, s.IsV2)
+                        : NextStageAfterSuccess(s.Stage, s.IsChild, s.IsV2),
+                    // Only the guard above lets a succeeded accept through, so this is a judged pass.
+                    Acceptance = s.Stage == Accept ? AcceptanceJudged
+                        : skipsAccept && !s.IsChild ? AcceptanceNotJudged
+                        : next.Acceptance,
                 };
             }
 
@@ -621,7 +656,9 @@ public static class DesktopCyclePolicy
                     reasonCode: "blocked",
                     actionKey: ActionKeyForStage(s.Stage),
                     question: s.Stage == Accept
-                        ? "Final acceptance needs a decision on how to proceed."
+                        ? (AcceptanceCountsOf(receiptJson) is null
+                            ? "Final acceptance reported no acceptance counts, so nothing was judged. Send it back to implement with your guidance, or stop?"
+                            : "Final acceptance needs a decision on how to proceed.")
                         : $"The {s.Stage} step is blocked.{LastResult(next.LastNotes)} What should Tamma do to get past it?",
                     options: EscalationOptionsFor(s.Stage, AcceptanceCountsOf(receiptJson) is
                         { Criteria: > 0, Met: var met, Unmet: 0, Untested: 0 } counts && met == counts.Criteria),
@@ -780,7 +817,7 @@ public static class DesktopCyclePolicy
         var cleared = s with
         {
             PendingWait = null,
-            LastNotes = s.Stage == Accept || string.IsNullOrWhiteSpace(answer) ? s.LastNotes : Truncate(answer, 4_000),
+            LastNotes = NotesAfterAnswer(s, answer),
         };
 
         if (timedOut || wait is null)
@@ -834,7 +871,11 @@ public static class DesktopCyclePolicy
 
             case "escalation":
                 if (s.Stage == Accept && normalized == "accept" && wait.Options.Any(o => o.Id == normalized))
-                    return cleared with { IsRevision = false, AnsweredResultCode = null, Stage = NextStageAfterSuccess(Accept, s.IsChild, s.IsV2) };
+                    return cleared with
+                    {
+                        IsRevision = false, AnsweredResultCode = null, Stage = NextStageAfterSuccess(Accept, s.IsChild, s.IsV2),
+                        Acceptance = AcceptanceAcceptedByPerson,
+                    };
                 // The person answered: the counters start over and the cycle carries on from the answer.
                 var answered = cleared with
                 {
@@ -867,6 +908,39 @@ public static class DesktopCyclePolicy
                     $"Unsupported wait kind '{wait.Kind}' at stage '{s.Stage}'.");
         }
     }
+
+    /// <summary>
+    /// The person's answer becomes the next brief's notes, at every stage. At accept, when the
+    /// client found gaps, the pointer to the local gap file stays after the answer.
+    /// </summary>
+    private static string? NotesAfterAnswer(DesktopCycleState s, string? answer)
+    {
+        if (string.IsNullOrWhiteSpace(answer)) return s.LastNotes;
+        if (s.Stage == Accept && s.LastNotes == AcceptGapNote)
+            return Truncate(answer.Trim(), 4_000 - AcceptGapNote.Length - 2) + "\n\n" + AcceptGapNote;
+        return Truncate(answer, 4_000);
+    }
+
+    /// <summary>The reason code on <c>acceptance.not_judged</c>.</summary>
+    public const string AcceptanceNotJudgedReason = "client_cannot_report_acceptance";
+
+    /// <summary><c>run.finished</c> <c>acceptance</c>: the client's acceptance counts passed the guard.</summary>
+    public const string AcceptanceJudged = "judged";
+
+    /// <summary><c>run.finished</c> <c>acceptance</c>: a person accepted the change at the gaps question.</summary>
+    public const string AcceptanceAcceptedByPerson = "accepted_by_person";
+
+    /// <summary><c>run.finished</c> <c>acceptance</c>: the client cannot report acceptance, so nothing was judged.</summary>
+    public const string AcceptanceNotJudged = "not_judged";
+
+    /// <summary>
+    /// True when this transition skipped the accept stage because the client did not declare the
+    /// acceptance capability (review succeeded and went straight to delivery, or complete on v1).
+    /// </summary>
+    public static bool SkippedAcceptance(DesktopCycleState before, DesktopCycleState after)
+        => before.Stage == Review && !before.IsChild && !before.AcceptanceSupported
+           && after.PendingWait is null
+           && after.Stage == NextStageAfterSuccess(Accept, before.IsChild, before.IsV2);
 
     private static string NextStageAfterSuccess(string stage, bool isChild, bool isV2) => stage switch
     {

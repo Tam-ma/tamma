@@ -116,11 +116,11 @@ public class BrainCellBridgeExecutionTests
         ExpectExecute(r, "implement");
         r = await NextAsync(r, "implement", Receipt(ReceiptStatus.Succeeded));
         ExpectExecute(r, "verify");
-        r = await NextAsync(r, "verify", Receipt(ReceiptStatus.Succeeded, testsPassed: true));
+        r = await NextAsync(r, "verify", Verified());
         ExpectExecute(r, "sync");
         r = await NextAsync(r, "sync", Receipt(ReceiptStatus.Succeeded));
         ExpectExecute(r, "review");
-        r = await NextAsync(r, "review", Receipt(ReceiptStatus.Succeeded, reviewApproved: true));
+        r = await NextAsync(r, "review", Approved());
         ExpectExecute(r, "accept");
         r = await NextAsync(r, "accept", Accepted());
         r.Decision.Should().BeOfType<InternalCellDecision.Complete>();
@@ -164,16 +164,16 @@ public class BrainCellBridgeExecutionTests
         ExpectExecute(r, "repair").Role.Should().Be(BrainRole.Repairer);
         r = await NextAsync(r, "repair", Receipt(ReceiptStatus.Succeeded));
         ExpectExecute(r, "verify");
-        r = await NextAsync(r, "verify", Receipt(ReceiptStatus.Succeeded, testsPassed: true));
+        r = await NextAsync(r, "verify", Verified());
         ExpectExecute(r, "sync");
         // The base moved: sync merged it in, so verify runs again before review.
         r = await NextAsync(r, "sync", Receipt(ReceiptStatus.Succeeded, changed: true));
         ExpectExecute(r, "verify");
-        r = await NextAsync(r, "verify", Receipt(ReceiptStatus.Succeeded, testsPassed: true));
+        r = await NextAsync(r, "verify", Verified());
         r = await NextAsync(r, "sync", Receipt(ReceiptStatus.Succeeded, changed: false));
         ExpectExecute(r, "review").Role.Should().Be(BrainRole.Reviewer);
 
-        r = await NextAsync(r, "review", Receipt(ReceiptStatus.Succeeded, reviewApproved: true));
+        r = await NextAsync(r, "review", Approved());
         ExpectExecute(r, "accept").ExactCalls.OfType<ExactCall.ProviderTurn>().Select(c => c.Role)
             .Should().Equal(BrainRole.Tester, BrainRole.Reviewer);
         r = await NextAsync(r, "accept", Accepted());
@@ -201,6 +201,50 @@ public class BrainCellBridgeExecutionTests
             DesktopRunEventKinds.ActionOutcome,
             DesktopRunEventKinds.RunFinished);
         evs.Events.Last().Outcome.Should().Be("completed");
+        evs.Events.Last().Acceptance.Should().Be(DesktopCyclePolicy.AcceptanceJudged, "accept ran and its counts passed");
+        BrainCellWire.Serialize(evs.Events.Last()).Should().Contain("\"acceptance\":\"judged\"");
+        evs.Events.Where(e => e.Kind != DesktopRunEventKinds.RunFinished).Should().OnlyContain(e => e.Acceptance == null);
+    }
+
+    [Test]
+    public async Task ClientWithoutAcceptanceSupport_SkipsAccept_GoesToDelivery_AndRecordsTheSkip()
+    {
+        // Today's Desktop client and gateway: no "acceptance" capability.
+        var start = await StartAsync("Add a CSV export without acceptance support", acceptance: false);
+        var r = await NextAsync(start, "plan", Receipt(ReceiptStatus.Succeeded));
+        r = await NextAsync(r, "implement", Receipt(ReceiptStatus.Succeeded));
+        r = await NextAsync(r, "verify", Verified());
+        r = await NextAsync(r, "sync", Receipt(ReceiptStatus.Succeeded));
+        ExpectExecute(r, "review");
+        r = await NextAsync(r, "review", Approved());
+        r.Decision.Should().NotBeOfType<InternalCellDecision.AwaitHuman>();
+        ExpectExecute(r, "push");
+
+        var evs = await EventsAsync(start.ElsaInstanceId);
+        evs.Events.Should().Contain(e => e.Kind == DesktopRunEventKinds.AcceptanceNotJudged
+                                         && e.StageId == "accept"
+                                         && e.ReasonCode == DesktopCyclePolicy.AcceptanceNotJudgedReason);
+
+        // The run still completes as delivered, and run.finished says nothing was judged.
+        r = await NextAsync(r, "push", Receipt(ReceiptStatus.Succeeded, actionOutcome: ActionOutcome.Done, actionKey: "push"));
+        r = await NextAsync(r, "open_pull_request", Receipt(ReceiptStatus.Succeeded, actionOutcome: ActionOutcome.Done, actionKey: "open_pull_request"));
+        r = await NextAsync(r, "merge", Receipt(ReceiptStatus.Succeeded, actionOutcome: ActionOutcome.Done, actionKey: "merge"));
+        r.Decision.Should().BeOfType<InternalCellDecision.Complete>();
+        var finished = (await EventsAsync(start.ElsaInstanceId)).Events.Last();
+        finished.Kind.Should().Be(DesktopRunEventKinds.RunFinished);
+        finished.Outcome.Should().Be("completed");
+        finished.Acceptance.Should().Be(DesktopCyclePolicy.AcceptanceNotJudged);
+    }
+
+    [Test]
+    public async Task ClientWithAcceptanceSupport_GapsStillGoBackToImplement()
+    {
+        var r = await DriveToAsync("Add a CSV export with acceptance support", "accept");
+        ExpectExecute(r, "accept");
+        r = await NextAsync(r, "accept", Receipt(ReceiptStatus.Succeeded,
+            acceptance: new AcceptanceCounts { Criteria = 3, Met = 2, Unmet = 1, Untested = 0 }));
+        ExpectExecute(r, "implement").Brief.Should().Contain("acceptance.json");
+        (await EventsAsync(r.ElsaInstanceId)).Events.Should().NotContain(e => e.Kind == DesktopRunEventKinds.AcceptanceNotJudged);
     }
 
     [Test]
@@ -365,7 +409,7 @@ public class BrainCellBridgeExecutionTests
 
         // Complete child 0, leave child 1 still parked at implement.
         var c0 = await NextAsync(ChildEnvelope(children[0], spawnResponse), "implement", Receipt(ReceiptStatus.Succeeded));
-        c0 = await NextAsync(c0, "verify", Receipt(ReceiptStatus.Succeeded, testsPassed: true));
+        c0 = await NextAsync(c0, "verify", Verified());
         c0.Decision.Should().BeOfType<InternalCellDecision.Complete>();
 
         var c1Before = await StoredStateAsync(children[1].ElsaInstanceId);
@@ -688,7 +732,7 @@ public class BrainCellBridgeExecutionTests
             var c = await NextAsync(ChildEnvelope(child, spawnResponse), "implement", Receipt(ReceiptStatus.Succeeded));
             c.WorkflowVersion.Should().Be(start.WorkflowVersion);
             c.PackVersion.Should().Be(start.PackVersion);
-            c = await NextAsync(c, "verify", Receipt(ReceiptStatus.Succeeded, testsPassed: true));
+            c = await NextAsync(c, "verify", Verified());
             c.Decision.Should().BeOfType<InternalCellDecision.Complete>();
         }
 
@@ -703,9 +747,9 @@ public class BrainCellBridgeExecutionTests
         var r = await NextAsync(spawnResponse, "implement", Receipt(ReceiptStatus.Succeeded),
             spawn.Children.Select(c => new InternalChildResult { ElsaInstanceId = c.ElsaInstanceId, Outcome = ChildOutcome.Completed }).ToList());
         ExpectExecute(r, "verify");
-        r = await NextAsync(r, "verify", Receipt(ReceiptStatus.Succeeded));
+        r = await NextAsync(r, "verify", Verified());
         r = await NextAsync(r, "sync", Receipt(ReceiptStatus.Succeeded));
-        r = await NextAsync(r, "review", Receipt(ReceiptStatus.Succeeded));
+        r = await NextAsync(r, "review", Approved());
         r = await NextAsync(r, "accept", Accepted());
         r = await NextAsync(r, "push", Receipt(ReceiptStatus.Succeeded));
         r = await NextAsync(r, "open_pull_request", Receipt(ReceiptStatus.Succeeded));
@@ -735,7 +779,7 @@ public class BrainCellBridgeExecutionTests
             else
             {
                 c = await NextAsync(env, "implement", Receipt(ReceiptStatus.Succeeded));
-                c = await NextAsync(c, "verify", Receipt(ReceiptStatus.Succeeded));
+                c = await NextAsync(c, "verify", Verified());
                 c.Decision.Should().BeOfType<InternalCellDecision.Complete>();
                 outcomes.Add(new() { ElsaInstanceId = child.c.ElsaInstanceId, Outcome = ChildOutcome.Completed });
             }
@@ -1029,9 +1073,9 @@ public class BrainCellBridgeExecutionTests
     }
 
     private async Task<InternalCellDirectiveResponse> StartAsync(
-        string title, List<string>? labels = null, string? summary = null, string protocolVersion = "v2")
+        string title, List<string>? labels = null, string? summary = null, string protocolVersion = "v2", bool acceptance = true)
     {
-        var result = await Bridge(b => b.StartAsync(StartRequest(title, labels, summary, protocolVersion: protocolVersion), default));
+        var result = await Bridge(b => b.StartAsync(StartRequest(title, labels, summary, protocolVersion: protocolVersion, acceptance: acceptance), default));
         result.Ok.Should().BeTrue($"start failed: {result.StatusCode} {result.Error}");
         return result.Value!;
     }
@@ -1068,7 +1112,13 @@ public class BrainCellBridgeExecutionTests
         foreach (var s in new[] { "plan", "implement", "verify", "sync", "review", "accept", "push", "open_pull_request", "merge" })
         {
             if (s == stage) return r;
-            r = await NextAsync(r, s, s == "accept" ? Accepted() : Receipt(ReceiptStatus.Succeeded));
+            r = await NextAsync(r, s, s switch
+            {
+                "verify" => Verified(),
+                "review" => Approved(),
+                "accept" => Accepted(),
+                _ => Receipt(ReceiptStatus.Succeeded),
+            });
         }
         return r;
     }
@@ -1101,13 +1151,15 @@ public class BrainCellBridgeExecutionTests
 
     private static InternalCellStartRequest StartRequest(
         string title, List<string>? labels = null, string? summary = null,
-        string workflowId = DesktopCyclePolicy.RootWorkflowId, string? protocolVersion = "v2") => new()
+        string workflowId = DesktopCyclePolicy.RootWorkflowId, string? protocolVersion = "v2", bool acceptance = true) => new()
     {
         RunId = "run-" + Guid.NewGuid().ToString("N")[..8],
         Caller = Caller(),
         WorkflowId = workflowId,
         Issue = new IssueContext { Title = title, Summary = summary ?? string.Empty, Labels = ChoreUnlessKind(labels), Language = "csharp" },
         ProtocolVersion = protocolVersion,
+        // Most tests drive a client that runs accept itself; the skip has its own test.
+        Capabilities = acceptance ? new List<string> { BrainCellCapabilities.Acceptance } : null,
     };
 
     /// <summary>
@@ -1152,12 +1204,13 @@ public class BrainCellBridgeExecutionTests
         };
 
     private static StepReceipt Receipt(
-        ReceiptStatus status, bool? testsPassed = null, bool? reviewApproved = null, string? notes = null,
+        ReceiptStatus status, bool? testsPassed = null, bool? reviewApproved = null, string? notes = null, bool? lintPassed = null,
         ActionOutcome? actionOutcome = null, string? actionKey = null, AcceptanceCounts? acceptance = null, bool? changed = null) => new()
     {
         Status = status,
         Documents = new() { new DocumentSummary { Kind = DocumentKind.Summary, Sha256 = new string('a', 64), ByteLen = 10, Summary = "s" } },
         TestsPassed = testsPassed,
+        LintPassed = lintPassed,
         ReviewApproved = reviewApproved,
         Notes = notes,
         ActionOutcome = actionOutcome,
@@ -1167,6 +1220,12 @@ public class BrainCellBridgeExecutionTests
     };
 
     /// <summary>An accept-stage receipt with every criterion met.</summary>
+    /// <summary>What the Desktop client's verify gate sends when the tests and the linter pass.</summary>
+    private static StepReceipt Verified() => Receipt(ReceiptStatus.Succeeded, testsPassed: true, lintPassed: true);
+
+    /// <summary>What the Desktop client's reviewer turn sends when it approves.</summary>
+    private static StepReceipt Approved() => Receipt(ReceiptStatus.Succeeded, reviewApproved: true);
+
     private static StepReceipt Accepted()
         => Receipt(ReceiptStatus.Succeeded, acceptance: new AcceptanceCounts { Criteria = 2, Met = 2, Unmet = 0, Untested = 0 });
 

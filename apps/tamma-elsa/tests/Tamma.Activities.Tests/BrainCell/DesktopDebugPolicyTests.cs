@@ -633,14 +633,14 @@ public class DesktopDebugPolicyTests
         => P.RequiredChecks[stage].Report.Select(Ran).ToList();
 
     /// <summary>A receipt as the bridge would store it (through <see cref="P.ReceiptJsonFor"/>).</summary>
-    internal static string Receipt(DebugReceipt d, bool? tests = null, bool? approved = null, int docs = 1, DocumentKind[]? kinds = null, char sha = 'a')
+    internal static string Receipt(DebugReceipt d, bool? tests = null, bool? approved = null, int docs = 1, DocumentKind[]? kinds = null, char sha = 'a', bool? lint = null)
     {
         var documents = (kinds ?? Enumerable.Repeat(DocumentKind.Other, docs).ToArray())
             .Select((k, i) => new DocumentSummary { Kind = k, Sha256 = Sha((char)(sha + i)), ByteLen = 10 })
             .ToList();
         return P.ReceiptJsonFor(new StepReceipt
         {
-            Status = ReceiptStatus.Succeeded, TestsPassed = tests, ReviewApproved = approved, Documents = documents, Debug = d,
+            Status = ReceiptStatus.Succeeded, TestsPassed = tests, LintPassed = lint, ReviewApproved = approved, Documents = documents, Debug = d,
         }) ?? throw new AssertionException("the receipt was refused");
     }
 
@@ -674,7 +674,7 @@ public class DesktopDebugPolicyTests
         => Receipt(new DebugReceipt { ReproPassed = reproPassed, Instrumentation = instrumentation, Checks = Checks(P.Fix) },
             tests: true, kinds: new[] { DocumentKind.TestReport, DocumentKind.Patch });
 
-    internal static string VerifyReceipt(List<string>? masking = null, bool matches = true, string? failed = null, bool reproPassed = true)
+    internal static string VerifyReceipt(List<string>? masking = null, bool matches = true, string? failed = null, bool reproPassed = true, bool? lint = true)
         => Receipt(new DebugReceipt
         {
             Masking = masking ?? new(),
@@ -682,7 +682,7 @@ public class DesktopDebugPolicyTests
             ReproPassed = reproPassed,
             Checks = Checks(P.Verify)
                 .Select(c => c.Check == failed ? new DebugCheck { Check = c.Check, Status = P.CheckFailed, Commands = 1 } : c).ToList(),
-        }, tests: true);
+        }, tests: true, lint: lint); // the verify gate runs the linter when the project has one; lint: null is a project without one
 
     private static DesktopDebugState AtGather() => P.Advance(P.Initial(), Ok, Intake(P.VerdictReady, P.EnvTargetRuntime));
 

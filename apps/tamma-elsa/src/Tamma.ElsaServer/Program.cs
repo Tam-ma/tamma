@@ -299,6 +299,11 @@ if (Tamma.ElsaServer.BrainCell.DesktopCellRetentionService.AppliesTo(brainCell))
     builder.Services.AddHostedService<Tamma.ElsaServer.BrainCell.DesktopCellRetentionService>();
 }
 
+// Every pool: close runs parked at a client step that no client came back to (run_expired,
+// children ended too) after BrainCell:ParkedRunHours (default 24) with nothing in them updated.
+if (Tamma.ElsaServer.BrainCell.BrainCellParkedRunService.AppliesTo(brainCell))
+    builder.Services.AddHostedService<Tamma.ElsaServer.BrainCell.BrainCellParkedRunService>();
+
 // SaaS-only autonomous schedulers and watchdogs — gated OFF in Desktop cells.
 if (cellCapabilities.AllowsAdlWatchdog)
 {
