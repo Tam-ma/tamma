@@ -170,6 +170,9 @@ public sealed record DesktopStepDirective
 
     /// <summary>Complete: the wire <c>CodingResult</c> JSON (<c>desktop-coding</c>).</summary>
     public string? CodingResultJson { get; init; }
+
+    /// <summary>Complete: the wire <c>DeferralResult</c> JSON when the run deferred review findings.</summary>
+    public string? DeferralJson { get; init; }
     /// <summary>Complete (<c>desktop-debug</c>): the fix.</summary>
     public DesktopDocumentRef? Fix { get; init; }
 
