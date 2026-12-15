@@ -25,8 +25,9 @@ namespace Tamma.ElsaServer.Workflows;
 ///
 /// <para><b>Charter only.</b> This cell runs with tools off because its template,
 /// <c>Prompts/tester/exploratory-test.md</c>, declares <c>enableTools: false</c>. (The lifecycle also
-/// passes <c>enableTools = false</c>, but today <c>llm-call</c> replaces that with the template's own
-/// setting, so the template is what keeps tools off; a tenant prompt override could turn them on.)
+/// asks for no tools, since this binding does not pass <c>producerEnableTools</c>, and <c>llm-call</c>
+/// runs tools only when both the caller and the template allow them, so a tenant prompt override
+/// cannot turn them on either.)
 /// Without tools the cell cannot exercise the system, so a "session result" from it would be made up. The prompt therefore asks for the
 /// charter and forbids reporting observations. Running the session (tool-enabled exploration) waits
 /// for Epic 42.</para>

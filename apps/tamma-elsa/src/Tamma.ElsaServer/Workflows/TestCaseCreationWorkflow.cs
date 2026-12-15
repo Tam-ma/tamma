@@ -154,6 +154,9 @@ public class TestCaseCreationWorkflow : WorkflowBase
                     ["documentType"]          = TestSpecDocumentType,
                     ["producerRole"]          = AgentRole.Tester.ToWire(),
                     ["producerAction"]        = AgentAction.WriteTests.ToWire(),
+                    // Producer tools on (the template must allow them too): test cases need the code under test and the project's test layout.
+                    // Pinned in ProducerToolsOptInTests.
+                    ["producerEnableTools"] = true,
                     ["producerVariablesJson"] = JsonSerializer.Serialize(new Dictionary<string, object>
                     {
                         ["tasksJson"]  = tasksJson.Get(ctx) ?? "[]",

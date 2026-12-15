@@ -91,6 +91,19 @@ public class ResolvePromptFromRegistryActivityTests
     }
 
     // ============================================================
+    // EffectiveEnableTools — a caller's false is binding
+    // ============================================================
+
+    [TestCase(true, null, true, Description = "caller says nothing: the prompt decides")]
+    [TestCase(false, null, false, Description = "caller says nothing: the prompt decides")]
+    [TestCase(true, false, false, Description = "caller says no tools: no prompt or override can turn them on")]
+    [TestCase(false, false, false)]
+    [TestCase(true, true, true)]
+    [TestCase(false, true, false, Description = "a caller cannot turn on tools the prompt has off")]
+    public void EffectiveEnableTools_IsThePromptsSettingAndTheCallers(bool prompt, bool? caller, bool expected)
+        => ResolvePromptFromRegistryActivity.EffectiveEnableTools(prompt, caller).Should().Be(expected);
+
+    // ============================================================
     // CallResolveAsync — HTTP boundary behaviour (Fix A/B/D)
     // ============================================================
 

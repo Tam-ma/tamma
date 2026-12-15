@@ -81,6 +81,11 @@ public class DocumentLifecycleWorkflow : WorkflowBase
         var tenantId = builder.WithVariable<string>("TenantId", "").Persisted();
         // Story 41-22 (review M6) — optional bound on the decision wait (0 = none, the default).
         var decisionExpiryMinutes = builder.WithVariable<int>("DecisionExpiryMinutes", 0).Persisted();
+        // Whether the producer (produce, repair, revise) may use tools. Off unless the binding
+        // passes producerEnableTools = true; even then llm-call runs tools only when the template
+        // (or the tenant's override) allows them too. ProducerToolsOptInTests pins which bindings
+        // opt in.
+        var producerEnableTools = builder.WithVariable<bool>("ProducerEnableTools", false).Persisted();
         // Story 39-15 (D3) — optional cross-document validation context (default "" = skip).
         // When non-empty it is forwarded to the type's IDocumentType.ValidateWithContext at
         // VALIDATE, so a type (currently TestSpec) can check a binding that cannot be seen
@@ -214,6 +219,7 @@ public class DocumentLifecycleWorkflow : WorkflowBase
                 tenantId.Set(ctx, tenant);
                 // One reader for every form a window arrives in (JsonElement number or string,
                 // CLR number, text); 0 = no limit here. Bindings resolve 0 to their default.
+                producerEnableTools.Set(ctx, ReadOptIn(ctx.GetInput<object>("producerEnableTools")));
                 decisionExpiryMinutes.Set(ctx, LifecycleBindingHelper.ReadDecisionExpiryMinutes(
                     ctx.GetInput<object>("decisionExpiryMinutes")));
                 validationContextJson.Set(ctx, ctx.GetInput<string>("validationContextJson") ?? "");
@@ -326,7 +332,7 @@ public class DocumentLifecycleWorkflow : WorkflowBase
         // ================================================================
         var dispatchProduce = LlmDispatch(
             "DispatchProduce", "Dispatch Produce",
-            producerRole, producerAction, producerVariablesJson, documentType, issueId, tenantId, produceResult);
+            producerRole, producerAction, producerVariablesJson, documentType, issueId, tenantId, producerEnableTools, produceResult);
 
         var ingestProduce = new SetVariable
         {
@@ -446,7 +452,7 @@ public class DocumentLifecycleWorkflow : WorkflowBase
 
         var dispatchRepair = LlmDispatch(
             "DispatchRepair", "Dispatch Repair",
-            producerRole, producerAction, producerVariablesJson, documentType, issueId, tenantId, repairResult);
+            producerRole, producerAction, producerVariablesJson, documentType, issueId, tenantId, producerEnableTools, repairResult);
 
         var ingestRepair = new SetVariable
         {
@@ -603,7 +609,7 @@ public class DocumentLifecycleWorkflow : WorkflowBase
 
         var dispatchRevise = LlmDispatch(
             "DispatchRevise", "Dispatch Revise",
-            producerRole, producerAction, producerVariablesJson, documentType, issueId, tenantId, reviseResult);
+            producerRole, producerAction, producerVariablesJson, documentType, issueId, tenantId, producerEnableTools, reviseResult);
 
         var ingestRevise = new SetVariable
         {
@@ -1064,7 +1070,7 @@ public class DocumentLifecycleWorkflow : WorkflowBase
         string id, string name,
         Variable<string> role, Variable<string> action, Variable<string> variablesJson,
         Variable<string> documentType, Variable<string> issueId, Variable<string> tenantId,
-        Variable<IDictionary<string, object>?> result)
+        Variable<bool> producerEnableTools, Variable<IDictionary<string, object>?> result)
     {
         var dispatch = new DispatchWorkflow
         {
@@ -1081,7 +1087,9 @@ public class DocumentLifecycleWorkflow : WorkflowBase
                 ["documentType"] = documentType.Get(ctx) ?? "",
                 ["issueId"] = issueId.Get(ctx) ?? "",
                 ["variables"] = ParseVarsDict(variablesJson.Get(ctx)),
-                ["enableTools"] = false,
+                // The caller's word on tools: false (the default) means no tools whatever the
+                // template says; true lets the template decide (llm-call ANDs the two).
+                ["enableTools"] = producerEnableTools.Get(ctx),
             }),
             WaitForCompletion = new(true),
             Result = new(result),
@@ -1420,6 +1428,17 @@ public class DocumentLifecycleWorkflow : WorkflowBase
 
     private static string FirstNonEmpty(params string?[] values)
         => values.FirstOrDefault(v => !string.IsNullOrWhiteSpace(v)) ?? "";
+
+    /// <summary>A binding's opt-in to producer tools: only an explicit true (a bool, a JSON true,
+    /// or the text "true") turns it on; anything else, missing included, is off.</summary>
+    private static bool ReadOptIn(object? value) => value switch
+    {
+        bool b => b,
+        JsonElement { ValueKind: JsonValueKind.True } => true,
+        JsonElement { ValueKind: JsonValueKind.String } js => string.Equals(js.GetString()?.Trim(), "true", StringComparison.OrdinalIgnoreCase),
+        string text => string.Equals(text.Trim(), "true", StringComparison.OrdinalIgnoreCase),
+        _ => false,
+    };
 
     private static double? TryGetDouble(object? value)
     {
