@@ -79,6 +79,8 @@ public class DocumentLifecycleWorkflow : WorkflowBase
         var correlationId = builder.WithVariable<string>("CorrelationId", "").Persisted();
         var reviewDefId = builder.WithVariable<string>("ReviewDefinitionId", DefaultReviewDefinitionId).Persisted();
         var tenantId = builder.WithVariable<string>("TenantId", "").Persisted();
+        // Story 41-22 (review M6) — optional bound on the decision wait (0 = none, the default).
+        var decisionExpiryMinutes = builder.WithVariable<int>("DecisionExpiryMinutes", 0).Persisted();
         // Story 39-15 (D3) — optional cross-document validation context (default "" = skip).
         // When non-empty it is forwarded to the type's IDocumentType.ValidateWithContext at
         // VALIDATE, so a type (currently TestSpec) can check a binding that cannot be seen
@@ -210,6 +212,8 @@ public class DocumentLifecycleWorkflow : WorkflowBase
                 correlationId.Set(ctx, corr);
                 reviewDefId.Set(ctx, reviewDef);
                 tenantId.Set(ctx, tenant);
+                decisionExpiryMinutes.Set(ctx, (int)Math.Max(0, Math.Min(int.MaxValue,
+                    TryGetDouble(ctx.GetInput<object>("decisionExpiryMinutes")) ?? 0)));
                 validationContextJson.Set(ctx, ctx.GetInput<string>("validationContextJson") ?? "");
                 // Story 39-13 (D5) — optional pre-ACCEPT delivery spec (default "" = skip).
                 deliveryDefId.Set(ctx, ctx.GetInput<string>("deliveryWorkflowDefinitionId") ?? "");
@@ -652,6 +656,7 @@ public class DocumentLifecycleWorkflow : WorkflowBase
             DocumentId = new(ctx => currentDocId.Get(ctx)),
             DocumentType = new(ctx => documentType.Get(ctx)),
             CorrelationId = new(ctx => correlationId.Get(ctx)),
+            ExpireAfterMinutes = new(ctx => decisionExpiryMinutes.Get(ctx) > 0 ? decisionExpiryMinutes.Get(ctx) : (int?)null),
             DecisionJson = new(decisionJson),
             Feedback = new(decisionFeedback),
             Channel = new(decisionChannel),

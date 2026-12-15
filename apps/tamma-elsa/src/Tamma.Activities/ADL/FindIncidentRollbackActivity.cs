@@ -11,13 +11,16 @@ using Tamma.Core.Incidents;
 namespace Tamma.Activities.ADL;
 
 /// <summary>
-/// Story 41-22 — looks in the deploy history for a successful rollback carrying this incident's
-/// correlation id, so a re-entered <c>incident-response</c> run does not ask for a second
-/// rollback (which would go one release further back). A history that cannot be read is
-/// <see cref="OutcomeQueryFailed"/>: the run then asks again, and a person still approves.
+/// Story 41-22 — looks in the deploy history for a rollback this incident already asked for, in
+/// any state (<c>DEPLOY.ROLLBACK.*</c> carrying the incident's correlation id), so a re-entered
+/// <c>incident-response</c> run never asks for a second one: it would go one release further
+/// back. <see cref="State"/> says where the earlier one is (<see cref="IncidentResponse.EarlierRollback"/>).
+///
+/// <para>A history that cannot be read, or one cut short before any such event, is
+/// <see cref="OutcomeQueryFailed"/>: the caller must not ask for a rollback then.</para>
 /// </summary>
 [Activity("Tamma.ADL", "Find Incident Rollback",
-    "Check the deploy history for a rollback this incident already did", Kind = ActivityKind.Task)]
+    "Check the deploy history for a rollback this incident already asked for", Kind = ActivityKind.Task)]
 [FlowNode(OutcomeDone)]
 public class FindIncidentRollbackActivity : Activity
 {
@@ -38,11 +41,14 @@ public class FindIncidentRollbackActivity : Activity
     [Input(Description = "The correlation id this incident's rollback carries")]
     public Input<string> CorrelationId { get; set; } = default!;
 
-    [Output(Description = "True when a successful rollback for this incident is in the history")]
+    [Output(Description = "True when a rollback for this incident is in the history, in any state")]
     public Output<bool> Found { get; set; } = default!;
 
     [Output(Description = "found | not_found | query_failed")]
     public Output<string> Outcome { get; set; } = default!;
+
+    [Output(Description = "none | rolled_back | pending | refused | failed")]
+    public Output<string> State { get; set; } = default!;
 
     [JsonConstructor]
     public FindIncidentRollbackActivity() { }
@@ -51,7 +57,7 @@ public class FindIncidentRollbackActivity : Activity
 
     protected override async ValueTask ExecuteAsync(ActivityExecutionContext context)
     {
-        var outcome = await FindAsync(
+        var (outcome, state) = await FindAsync(
             context.GetService<IDeployHistoryReader>(),
             DeployEvents.ParseTenantId(TenantId.GetOrDefault(context)),
             Repository.GetOrDefault(context) ?? "",
@@ -60,24 +66,30 @@ public class FindIncidentRollbackActivity : Activity
 
         context.Set(Found, outcome == OutcomeFound);
         context.Set(Outcome, outcome);
+        context.Set(State, state);
         if (outcome == OutcomeQueryFailed)
             _logger?.LogWarning("Could not read the deploy history to check for an earlier incident rollback");
         await context.CompleteActivityWithOutcomesAsync(OutcomeDone);
     }
 
-    public static async Task<string> FindAsync(
+    public static async Task<(string Outcome, string State)> FindAsync(
         IDeployHistoryReader? reader, Guid? tenantId, string repository, string correlationId, CancellationToken ct)
     {
+        var failed = (OutcomeQueryFailed, IncidentResponse.EarlierRollbackState.None);
         if (reader is null || string.IsNullOrWhiteSpace(repository) || string.IsNullOrWhiteSpace(correlationId))
-            return OutcomeQueryFailed;
+            return failed;
         try
         {
-            var history = await reader.ReadAsync(tenantId, repository.Trim(), ct).ConfigureAwait(false);
-            return IncidentResponse.HasRolledBack(history, correlationId) ? OutcomeFound : OutcomeNotFound;
+            var history = await reader.ReadRollbackEventsAsync(tenantId, repository.Trim(), ct).ConfigureAwait(false);
+            var state = IncidentResponse.EarlierRollback(history.Window, correlationId);
+            if (state != IncidentResponse.EarlierRollbackState.None)
+                return (OutcomeFound, state);
+            // Nothing in the window, but the read stopped early: an older request may exist.
+            return history.IsComplete ? (OutcomeNotFound, state) : failed;
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
-            return OutcomeQueryFailed;
+            return failed;
         }
     }
 }

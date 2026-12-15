@@ -11,6 +11,7 @@ using Tamma.Activities.Incidents;
 using Tamma.Core.Documents;
 using Tamma.Core.Documents.Resume;
 using Tamma.ElsaServer.Workflows;
+using Tamma.ElsaServer.Workflows.Helpers;
 
 namespace Tamma.Activities.Tests.Workflows;
 
@@ -93,6 +94,24 @@ public class IncidentStageBindingStructureTests
         var variables = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>((string)input["producerVariablesJson"])!;
         variables.Keys.Should().BeEquivalentTo(c.DeclaredVariables, "the stage fills exactly the variables its prompt declares");
     }
+
+    [TestCaseSource(nameof(Cases))]
+    public void TheDecisionWait_IsBounded_SoNoIncidentDocumentParksForever(Case c)
+    {
+        // Review M6: the lifecycle waits for a decision indefinitely unless the caller bounds it.
+        var input = TaxonomyDriftBuildTests.MaterializeDispatchInput(c.Workflow.GetType().Name, "DispatchLifecycle");
+        input!["decisionExpiryMinutes"].Should().Be(IncidentBindingHelper.DefaultDecisionExpiryMinutes);
+        IncidentBindingHelper.DefaultDecisionExpiryMinutes.Should().BePositive();
+    }
+
+    [TestCase(null, IncidentBindingHelper.DefaultDecisionExpiryMinutes)]
+    [TestCase("", IncidentBindingHelper.DefaultDecisionExpiryMinutes)]
+    [TestCase("0", IncidentBindingHelper.DefaultDecisionExpiryMinutes)]
+    [TestCase("-5", IncidentBindingHelper.DefaultDecisionExpiryMinutes)]
+    [TestCase("abc", IncidentBindingHelper.DefaultDecisionExpiryMinutes)]
+    [TestCase("90", 90)]
+    public void ACallersWindow_IsUsed_OnlyWhenItIsAPositiveNumberOfMinutes(string? raw, int expected)
+        => IncidentBindingHelper.ResolveDecisionExpiryMinutes(raw).Should().Be(expected);
 
     [TestCaseSource(nameof(Cases))]
     public void ReadsItsConsumedDocuments_AndTheAmbiguityAssessment(Case c)

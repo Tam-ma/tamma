@@ -238,7 +238,7 @@ public class AmbiguitySignalCoverageMapTests
     // ====================================================================
 
     [Test]
-    public void OutcomeVocabulary_IsExactlyFive()
+    public void OutcomeVocabulary_IsExactlySix()
         => Enum.GetValues<DocumentLifecycleOutcome>().Should().BeEquivalentTo(
             new[]
             {
@@ -249,8 +249,12 @@ public class AmbiguitySignalCoverageMapTests
                 // Not an ambiguity signal: a failed pre-ACCEPT delivery. It fires from the
                 // delivery gate, never from the ambiguity score, so the map above is unchanged.
                 DocumentLifecycleOutcome.DeliveryFailed,
+                // Not an ambiguity signal either (Story 41-22): a caller's decision window ended
+                // with no decision. It fires from the decision wait's timer, never from the
+                // ambiguity score, so the map above is unchanged.
+                DocumentLifecycleOutcome.DecisionExpired,
             },
-            "the lifecycle's escalation-signal vocabulary is pinned at 5 — a new signal (a 6th " +
+            "the lifecycle's escalation-signal vocabulary is pinned at 6 — a new signal (a 7th " +
             "member) must update this coverage map before it can land (39-25 AC4)");
 
     // ====================================================================

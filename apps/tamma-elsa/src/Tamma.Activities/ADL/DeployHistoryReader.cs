@@ -17,6 +17,11 @@ namespace Tamma.Activities.ADL;
 public interface IDeployHistoryReader
 {
     Task<DeployHistory> ReadAsync(Guid? tenantId, string repository, CancellationToken ct);
+
+    /// <summary>Story 41-22 — every <c>DEPLOY.ROLLBACK.*</c> event of the repository (requested,
+    /// approved, rejected, failed, …), so a caller can find a rollback it already asked for in
+    /// any state. Same paging, window and failure rules as <see cref="ReadAsync"/>.</summary>
+    Task<DeployHistory> ReadRollbackEventsAsync(Guid? tenantId, string repository, CancellationToken ct);
 }
 
 /// <summary>
@@ -65,11 +70,18 @@ public sealed class HttpDeployHistoryReader : IDeployHistoryReader
                  ?? Environment.GetEnvironmentVariable("TAMMA_API_TOKEN");
     }
 
-    public async Task<DeployHistory> ReadAsync(Guid? tenantId, string repository, CancellationToken ct)
+    public Task<DeployHistory> ReadAsync(Guid? tenantId, string repository, CancellationToken ct)
+        => ReadTypesAsync(Types.Select(t => (t, false)), tenantId, repository, ct);
+
+    public Task<DeployHistory> ReadRollbackEventsAsync(Guid? tenantId, string repository, CancellationToken ct)
+        => ReadTypesAsync(new[] { (Tamma.Core.Incidents.IncidentResponse.RollbackEventPrefix, true) }, tenantId, repository, ct);
+
+    private async Task<DeployHistory> ReadTypesAsync(
+        IEnumerable<(string Type, bool Prefix)> types, Guid? tenantId, string repository, CancellationToken ct)
     {
         var all = new List<DeployHistoryEvent>();
         long? horizon = null;
-        foreach (var type in Types)
+        foreach (var (type, prefix) in types)
         {
             long? cursor = null;
             long? oldest = null;
@@ -77,6 +89,7 @@ public sealed class HttpDeployHistoryReader : IDeployHistoryReader
             for (var page = 0; page < MaxPagesPerType; page++)
             {
                 var url = $"{_baseUrl}/api/engine/events/query?type={Uri.EscapeDataString(type)}&limit={PageSize}"
+                          + (prefix ? "&prefix=true" : "")
                           + (cursor is { } c ? $"&cursor={c}" : "");
                 using var response = await SendAsync(url, tenantId, ct).ConfigureAwait(false);
                 if (!response.IsSuccessStatusCode)

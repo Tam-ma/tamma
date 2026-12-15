@@ -149,6 +149,14 @@ public class SystemPromptsTests
     }
 
     [Test]
+    public void ToolEnablement_TheIncidentResponsePlan_HasNoTools()
+    {
+        // Story 41-22 (review M7) — the plan is written from the accepted diagnosis and the work
+        // item; it needs no tools, and with none it cannot act on text an attacker put in an alert.
+        SystemPrompts.GetRoleAction("devops", "plan-incident-response")!.EnableTools.Should().BeFalse();
+    }
+
+    [Test]
     public void ToolEnablement_ImplementAction_EnablesTools()
     {
         SystemPrompts.GetRoleAction("developer", "implement-feature")!.EnableTools.Should().BeTrue();

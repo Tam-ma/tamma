@@ -38,7 +38,8 @@ public class IncidentResponseExecutionTests
 {
     private const string Tenant = "41224122-4122-4122-4122-412241224122";
     private const string Repo = "acme/shop";
-    private const string IncidentId = "acme/shop#7";
+    // A run with no incidentId is a new incident keyed by its run; this one is passed in.
+    private const string IncidentId = "acme/shop#7#incident-given";
 
     private const string PlanWithoutRollback =
         """{"tasks":[{"id":"T1","description":"Turn off the flag","files":["ops://flags/checkout-v2"],"dependsOn":[],"testing":"flag off"}]}""";
@@ -72,7 +73,8 @@ public class IncidentResponseExecutionTests
         state.Output["rollbackDisposition"].Should().Be(IncidentResponse.Disposition.None);
         state.Output["postmortemDocumentId"].Should().Be("incident-postmortem-doc");
         Definitions().Should().Equal("incident-diagnosis", "incident-response-plan", "incident-postmortem");
-        Calls.All(c => (string)c.Input["incidentId"] == IncidentId).Should().BeTrue("every stage works on one incident");
+        Calls.Select(c => (string)c.Input["incidentId"]).Distinct().Should().ContainSingle("every stage works on one incident")
+            .Which.Should().StartWith("acme/shop#7#incident-", "a new incident is keyed by its anchor and its run");
         ((string)Input("incident-postmortem")["rollbackSummary"]).Should().Contain("no rollback");
         api.EventTypes().Should().ContainInOrder(IncidentEvents.ResponseStarted, IncidentEvents.ResponseResolved)
             .And.NotContain(IncidentEvents.RollbackRequested);
@@ -85,7 +87,7 @@ public class IncidentResponseExecutionTests
         var api = new FakeApi();
         await using var provider = await BuildHostAsync(api, new FakeHistory());
 
-        var state = await RunAsync(provider);
+        var state = await RunAsync(provider, IncidentId);
 
         state.Output["status"].Should().Be(IncidentResponseWorkflow.StatusResolved);
         state.Output["rollbackDisposition"].Should().Be(EmergencyRollback.Status.RolledBack);
@@ -93,7 +95,8 @@ public class IncidentResponseExecutionTests
 
         var rollback = Input("emergency-rollback");
         rollback["correlationId"].Should().Be(IncidentResponse.RollbackCorrelationId(IncidentId));
-        ((string)rollback["reason"]).Should().Contain("T2: Roll production back");
+        ((string)rollback["reason"]).Should().Contain("T2")
+            .And.NotContain("Roll production back", "the step's model-written description is not passed on");
         rollback.Keys.Should().NotContain("requireApproval", "emergency-rollback always waits for a person");
         ((string)Input("incident-postmortem")["rollbackSummary"]).Should().Contain("rolled back");
         api.EventTypes().Should().ContainInOrder(IncidentEvents.ResponseStarted, IncidentEvents.RollbackRequested, IncidentEvents.ResponseResolved);
@@ -104,13 +107,100 @@ public class IncidentResponseExecutionTests
     {
         _planJson = PlanWithRollback;
         _rollbackStatus = EmergencyRollback.Status.Rejected;
-        await using var provider = await BuildHostAsync(new FakeApi(), new FakeHistory());
+        var api = new FakeApi();
+        await using var provider = await BuildHostAsync(api, new FakeHistory());
 
         var state = await RunAsync(provider);
 
-        state.Output["status"].Should().Be(IncidentResponseWorkflow.StatusResolved);
+        state.Output["status"].Should().Be(IncidentResponseWorkflow.StatusResolvedWithoutRecovery,
+            "the postmortem was accepted but production was not rolled back");
         state.Output["rollbackDisposition"].Should().Be(EmergencyRollback.Status.Rejected);
         ((string)Input("incident-postmortem")["rollbackSummary"]).Should().Contain("did not happen").And.Contain("rejected");
+        api.EventTypes().Should().Contain(IncidentEvents.ResponseResolvedWithoutRecovery).And.NotContain(IncidentEvents.ResponseResolved);
+    }
+
+    [Test]
+    public async Task TwoIncidentsWithNoAnchor_AreTwoIncidents()
+    {
+        await using var provider = await BuildHostAsync(new FakeApi(), new FakeHistory());
+
+        var first = await RunAsync(provider, anchored: false);
+        var second = await RunAsync(provider, anchored: false);
+
+        first.Output["incidentId"].Should().NotBe(second.Output["incidentId"]);
+        ((string)first.Output["incidentId"]).Should().NotEndWith("#0", "no incident is filed under issue 0");
+    }
+
+    [Test]
+    public async Task ARecurrenceOnTheSameIssue_IsANewIncident_AndAsksForItsOwnRollback()
+    {
+        _planJson = PlanWithRollback;
+        var history = new FakeHistory();
+        await using var provider = await BuildHostAsync(new FakeApi(), history);
+
+        var first = await RunAsync(provider);
+        history.Add(RollbackEvent(RollbackTarget.RollbackSuccessType, IncidentResponse.RollbackCorrelationId((string)first.Output["incidentId"])));
+        var second = await RunAsync(provider);
+
+        second.Output["incidentId"].Should().NotBe(first.Output["incidentId"]);
+        Definitions().Count(d => d == "emergency-rollback").Should().Be(2, "the first incident's rollback is not this one's");
+    }
+
+    [Test]
+    public async Task AGivenIncidentId_IsKept()
+    {
+        await using var provider = await BuildHostAsync(new FakeApi(), new FakeHistory());
+
+        var state = await RunAsync(provider, IncidentId);
+
+        state.Output["incidentId"].Should().Be(IncidentId);
+    }
+
+    [Test]
+    public async Task ReEnteredWhileItsRollbackIsStillWaiting_DoesNotAskAgain_AndReportsItPending()
+    {
+        _planJson = PlanWithRollback;
+        var api = new FakeApi();
+        var history = new FakeHistory();
+        history.Add(RollbackEvent("DEPLOY.ROLLBACK.APPROVAL_REQUESTED", IncidentResponse.RollbackCorrelationId(IncidentId)));
+        await using var provider = await BuildHostAsync(api, history);
+
+        var state = await RunAsync(provider, IncidentId);
+
+        Definitions().Should().NotContain("emergency-rollback");
+        state.Output["rollbackDisposition"].Should().Be(IncidentResponse.Disposition.RollbackPending);
+        state.Output["status"].Should().Be(IncidentResponseWorkflow.StatusResolvedWithoutRecovery);
+        api.EventTypes().Should().Contain(IncidentEvents.RollbackSkipped).And.NotContain(IncidentEvents.RollbackRequested);
+    }
+
+    [Test]
+    public async Task AnUnreadableHistory_AsksForNoRollback_AndEndsFailed()
+    {
+        _planJson = PlanWithRollback;
+        var api = new FakeApi();
+        await using var provider = await BuildHostAsync(api, new FakeHistory { RollbackEventsThrow = true });
+
+        var state = await RunAsync(provider, IncidentId);
+
+        Definitions().Should().NotContain("emergency-rollback").And.NotContain("incident-postmortem");
+        state.Output["status"].Should().Be(IncidentResponseWorkflow.StatusFailed);
+        state.Output["failedStage"].Should().Be("rollback");
+        state.Output["rollbackDisposition"].Should().Be(IncidentResponse.Disposition.LookupFailed);
+        api.EventTypes().Should().Contain(IncidentEvents.ResponseFailed).And.NotContain(IncidentEvents.RollbackRequested);
+    }
+
+    [Test]
+    public async Task ARunWithNoTenant_StopsBeforeAnyStage_Loudly()
+    {
+        var api = new FakeApi();
+        await using var provider = await BuildHostAsync(api, new FakeHistory());
+
+        var state = await RunAsync(provider, tenant: "");
+
+        state.Output["status"].Should().Be(IncidentResponseWorkflow.StatusFailed);
+        state.Output["failedStage"].Should().Be("inputs");
+        Definitions().Should().BeEmpty();
+        api.EventTypes().Should().Contain(IncidentEvents.ResponseFailed);
     }
 
     [Test]
@@ -118,12 +208,11 @@ public class IncidentResponseExecutionTests
     {
         _planJson = PlanWithRollback;
         var api = new FakeApi();
-        var earlier = new DeployHistoryEvent(9, "e9", RollbackTarget.RollbackSuccessType,
-            new Dictionary<string, string> { ["repository"] = Repo },
-            new Dictionary<string, string> { ["correlationId"] = IncidentResponse.RollbackCorrelationId(IncidentId) });
-        await using var provider = await BuildHostAsync(api, new FakeHistory(earlier));
+        var history = new FakeHistory();
+        history.Add(RollbackEvent(RollbackTarget.RollbackSuccessType, IncidentResponse.RollbackCorrelationId(IncidentId)));
+        await using var provider = await BuildHostAsync(api, history);
 
-        var state = await RunAsync(provider);
+        var state = await RunAsync(provider, IncidentId);
 
         state.Output["rollbackDisposition"].Should().Be(IncidentResponse.Disposition.AlreadyRolledBack);
         Definitions().Should().NotContain("emergency-rollback");
@@ -165,14 +254,25 @@ public class IncidentResponseExecutionTests
 
     private static Dictionary<string, object> Input(string definition) => Calls.Single(c => c.Definition == definition).Input;
 
-    private static Task<WorkflowState> RunAsync(IServiceProvider provider)
-        => ElsaRuntimeHarness.RunUntilDoneAsync(provider, IncidentResponseWorkflow.DefinitionId, new Dictionary<string, object>
+    private static Task<WorkflowState> RunAsync(IServiceProvider provider, string? incidentId = null, bool anchored = true, string tenant = Tenant)
+    {
+        var input = new Dictionary<string, object>
         {
             ["repository"] = Repo,
-            ["issueNumber"] = 7,
-            ["tenantId"] = Tenant,
+            ["tenantId"] = tenant,
             ["workItemJson"] = """{"title":"checkout returns 500"}""",
-        }, TimeSpan.FromSeconds(30));
+        };
+        if (anchored) input["issueNumber"] = 7;
+        if (incidentId is not null) input["incidentId"] = incidentId;
+        return ElsaRuntimeHarness.RunUntilDoneAsync(provider, IncidentResponseWorkflow.DefinitionId, input, TimeSpan.FromSeconds(30));
+    }
+
+    private static int _sequence = 100;
+
+    private static DeployHistoryEvent RollbackEvent(string type, string correlationId)
+        => new(Interlocked.Increment(ref _sequence), $"e{_sequence}", type,
+            new Dictionary<string, string> { ["repository"] = Repo },
+            new Dictionary<string, string> { ["correlationId"] = correlationId });
 
     private static async Task<ServiceProvider> BuildHostAsync(FakeApi api, FakeHistory history)
     {
@@ -249,10 +349,24 @@ public class IncidentResponseExecutionTests
         protected override string Status() => _rollbackStatus;
     }
 
-    private sealed class FakeHistory(DeployHistoryEvent? e = null) : IDeployHistoryReader
+    private sealed class FakeHistory : IDeployHistoryReader
     {
-        public Task<IReadOnlyList<DeployHistoryEvent>> ReadAsync(Guid? tenantId, string repository, CancellationToken ct)
-            => Task.FromResult<IReadOnlyList<DeployHistoryEvent>>(e is null ? [] : [e]);
+        private readonly List<DeployHistoryEvent> _events = new();
+
+        public bool RollbackEventsThrow { get; init; }
+
+        public void Add(DeployHistoryEvent e) { lock (_events) _events.Add(e); }
+
+        public Task<DeployHistory> ReadAsync(Guid? tenantId, string repository, CancellationToken ct)
+        {
+            lock (_events) return Task.FromResult(new DeployHistory(_events.ToList()));
+        }
+
+        public Task<DeployHistory> ReadRollbackEventsAsync(Guid? tenantId, string repository, CancellationToken ct)
+        {
+            if (RollbackEventsThrow) throw new HttpRequestException("the event store is down");
+            lock (_events) return Task.FromResult(new DeployHistory(_events.Where(e => e.Type.StartsWith(IncidentResponse.RollbackEventPrefix, StringComparison.Ordinal)).ToList()));
+        }
     }
 
     /// <summary>Captures every event batch the engine posts.</summary>

@@ -40,6 +40,9 @@ public static class IncidentEvents
     public const string ResponseStarted = "INCIDENT.RESPONSE.STARTED";
 
     /// <summary>All three documents were accepted. The rollback, if any, is in the data.</summary>
+    /// <summary>The postmortem was accepted but the rollback the plan asked for did not happen.</summary>
+    public const string ResponseResolvedWithoutRecovery = "INCIDENT.RESPONSE.RESOLVED_WITHOUT_RECOVERY";
+
     public const string ResponseResolved = "INCIDENT.RESPONSE.RESOLVED";
 
     /// <summary>A stage ended without an accepted document. Loud.</summary>

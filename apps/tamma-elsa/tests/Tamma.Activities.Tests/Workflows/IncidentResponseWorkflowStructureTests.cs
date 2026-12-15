@@ -57,13 +57,19 @@ public class IncidentResponseWorkflowStructureTests
         g.HasEdge("PlanAccepted", "ReadRollbackStep", "True").Should().BeTrue();
         g.HasEdge("PlanAsksRollback", "FindEarlierRollback", "True").Should().BeTrue();
         g.HasEdge("PlanAsksRollback", "SetNoRollback", "False").Should().BeTrue();
-        g.HasEdge("FindEarlierRollback", "AlreadyRolledBack", FindIncidentRollbackActivity.OutcomeDone).Should().BeTrue();
-        g.HasEdge("AlreadyRolledBack", "SetAlreadyRolledBack", "True").Should().BeTrue();
-        g.HasEdge("AlreadyRolledBack", "EmitRollbackRequested", "False").Should().BeTrue();
+        g.HasEdge("FindEarlierRollback", "RollbackLookupFailed", FindIncidentRollbackActivity.OutcomeDone).Should().BeTrue();
+        g.HasEdge("RollbackLookupFailed", "SetLookupFailed", "True").Should().BeTrue();
+        g.HasEdge("RollbackLookupFailed", "EarlierRollbackFound", "False").Should().BeTrue();
+        g.HasEdge("EarlierRollbackFound", "SetEarlierRollback", "True").Should().BeTrue();
+        g.HasEdge("EarlierRollbackFound", "EmitRollbackRequested", "False").Should().BeTrue();
         g.HasEdge("EmitRollbackRequested", "DispatchEmergencyRollback").Should().BeTrue();
 
         g.Reachable("PlanAsksRollback", "False").Should().NotContain("DispatchEmergencyRollback");
-        g.Reachable("AlreadyRolledBack", "True").Should().NotContain("DispatchEmergencyRollback");
+        g.Reachable("EarlierRollbackFound", "True").Should().NotContain("DispatchEmergencyRollback",
+            "any earlier rollback of this incident, even one still waiting, is not asked for again");
+        g.Reachable("RollbackLookupFailed", "True").Should().NotContain(new[] { "DispatchEmergencyRollback", "DispatchPostmortem" },
+            "an unreadable history asks for nothing");
+        g.Reachable("RollbackLookupFailed", "True").Should().Contain("EmitResponseFailed");
         g.Reachable("PlanAccepted", "False").Should().NotContain("DispatchEmergencyRollback");
         g.Reachable("DiagnosisAccepted", "False").Should().NotContain(new[] { "DispatchResponsePlan", "DispatchEmergencyRollback", "DispatchPostmortem" });
     }
@@ -72,7 +78,7 @@ public class IncidentResponseWorkflowStructureTests
     public void EveryRollbackPath_StillWritesThePostmortem()
     {
         var g = Graph();
-        foreach (var (node, port) in new[] { ("PlanAsksRollback", "False"), ("AlreadyRolledBack", "True"), ("AlreadyRolledBack", "False") })
+        foreach (var (node, port) in new[] { ("PlanAsksRollback", "False"), ("EarlierRollbackFound", "True"), ("EarlierRollbackFound", "False") })
             g.Reachable(node, port).Should().Contain("DispatchPostmortem", $"{node}/{port}");
     }
 
@@ -84,10 +90,25 @@ public class IncidentResponseWorkflowStructureTests
         g.Reachable("DiagnosisAccepted", "False").Should().Contain(new[] { "EmitResponseFailed", "ExposeOutput" });
         g.Reachable("PlanAccepted", "False").Should().Contain(new[] { "EmitResponseFailed", "ExposeOutput" });
         g.Reachable("PostmortemAccepted", "False").Should().Contain(new[] { "EmitResponseFailed", "ExposeOutput" });
-        g.Reachable("PostmortemAccepted", "True").Should().Contain(new[] { "EmitResponseResolved", "ExposeOutput" });
+        g.Reachable("PostmortemAccepted", "True").Should().Contain(new[] { "Recovered", "ExposeOutput" });
+        g.HasEdge("Recovered", "EmitResponseResolved", "True").Should().BeTrue();
+        g.HasEdge("Recovered", "EmitResponseResolvedWithoutRecovery", "False").Should().BeTrue();
+        g.Reachable("InputsValid", "False").Should().Contain(new[] { "EmitResponseFailed", "ExposeOutput" })
+            .And.NotContain("DispatchDiagnosis");
         EmitDomainLifecycleEventActivity.StatusForEvent(IncidentEvents.ResponseFailed).Should().Be("error");
         EmitDomainLifecycleEventActivity.StatusForEvent(IncidentEvents.ResponseStarted).Should().Be("started");
         EmitDomainLifecycleEventActivity.StatusForEvent(IncidentEvents.ResponseResolved).Should().Be("success");
+        g.Flowchart.Start!.Id.Should().Be("DefaultOutcome", "the status reads failed until a terminal says otherwise");
+    }
+
+    [Test]
+    public void AFaultedStage_DoesNotHaltTheRunSilently()
+    {
+        // Review L — a faulted child dispatch returns an empty result, which reads as "not
+        // accepted" and routes to INCIDENT.RESPONSE.FAILED; the status output defaults to failed.
+        var builder = WorkflowTestHelper.BuildWorkflow(new IncidentResponseWorkflow());
+        builder.Object.WorkflowOptions.IncidentStrategyType
+            .Should().Be(typeof(Elsa.Workflows.IncidentStrategies.ContinueWithIncidentsStrategy));
     }
 
     [Test]

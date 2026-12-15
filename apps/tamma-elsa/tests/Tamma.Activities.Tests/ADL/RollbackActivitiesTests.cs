@@ -216,6 +216,8 @@ public class RollbackActivitiesTests
     private sealed class FixedReader(DeployHistory history) : IDeployHistoryReader
     {
         public Task<DeployHistory> ReadAsync(Guid? tenantId, string repository, CancellationToken ct) => Task.FromResult(history);
+
+        public Task<DeployHistory> ReadRollbackEventsAsync(Guid? tenantId, string repository, CancellationToken ct) => Task.FromResult(history);
     }
 
     // ── DeploymentPipelineWorkflow.StageDispatchVariables ──
@@ -246,6 +248,9 @@ public class RollbackActivitiesTests
     private sealed class ThrowingReader : IDeployHistoryReader
     {
         public Task<DeployHistory> ReadAsync(Guid? tenantId, string repository, CancellationToken ct)
+            => throw new HttpRequestException("HTTP 503");
+
+        public Task<DeployHistory> ReadRollbackEventsAsync(Guid? tenantId, string repository, CancellationToken ct)
             => throw new HttpRequestException("HTTP 503");
     }
 }

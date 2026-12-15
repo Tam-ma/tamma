@@ -91,6 +91,7 @@ public static class IncidentStageBinding
         var rollbackSummary = builder.WithVariable<string>("RollbackSummary", "").Persisted();
         var tenantId        = builder.WithVariable<string>("TenantId", "").Persisted();
         var acceptanceRulesJson = builder.WithVariable<string>("AcceptanceRulesJson", "").Persisted();
+        var decisionExpiryMinutes = builder.WithVariable<int>("DecisionExpiryMinutes", IncidentBindingHelper.DefaultDecisionExpiryMinutes).Persisted();
 
         // ── Consumed documents ──
         // A plain loop, not a lambda: a lambda would capture `builder` into the closures below.
@@ -136,10 +137,12 @@ public static class IncidentStageBinding
                 rollbackSummary.Set(ctx, ctx.GetInput<string>("rollbackSummary") ?? "");
                 tenantId.Set(ctx, ctx.GetInput<string>("tenantId") ?? "");
                 acceptanceRulesJson.Set(ctx, ctx.GetInput<string>("acceptanceRulesJson") ?? "");
+                decisionExpiryMinutes.Set(ctx, IncidentBindingHelper.ResolveDecisionExpiryMinutes(ctx.GetInput<object>("decisionExpiryMinutes")));
 
                 var baseId = IncidentBindingHelper.ResolveIncidentId(
                     ctx.GetInput<string>("incidentId"), ctx.GetInput<string>("issueId"),
-                    repo, ctx.GetInput<int>("issueNumber"), ctx.GetInput<string>("alertId"));
+                    repo, ctx.GetInput<int>("issueNumber"), ctx.GetInput<string>("alertId"),
+                    ctx.GetWorkflowExecutionContext().Id);
                 incidentId.Set(ctx, baseId);
                 scopedIssueId.Set(ctx, IncidentBindingHelper.StageIssueId(baseId, spec.Scope));
                 return sid;
@@ -251,6 +254,8 @@ public static class IncidentStageBinding
                     ["sessionId"]             = sessionId.Get(ctx),
                     ["tenantId"]              = tenantId.Get(ctx) ?? "",
                     ["acceptanceRulesJson"]   = acceptanceRulesJson.Get(ctx) ?? "",
+                    // Nothing parks forever: the decision wait ends as decision-expired (review M6).
+                    ["decisionExpiryMinutes"] = decisionExpiryMinutes.Get(ctx),
                 };
                 if (LifecycleBindingHelper.TryReadAssessmentScore(
                         assessmentFound.Get(ctx), assessmentJson.Get(ctx)) is double ambiguityScore)

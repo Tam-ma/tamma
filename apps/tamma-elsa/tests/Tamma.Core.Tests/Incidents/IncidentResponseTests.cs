@@ -117,38 +117,94 @@ public class IncidentResponseTests
     [Test]
     public void Dispositions_AreDistinct()
     {
-        var all = new[] { IncidentResponse.Disposition.None, IncidentResponse.Disposition.AlreadyRolledBack }
-            .Concat(EmergencyRollback.Status.All).ToList();
+        var all = IncidentResponse.Disposition.Own.Concat(EmergencyRollback.Status.All).ToList();
         all.Should().OnlyHaveUniqueItems();
     }
 
-    // ── a rollback already done for this incident ──
+    // ── review M7: only the step id travels as the rollback reason ──
 
     [Test]
-    public void ARollbackSuccessCarryingThisIncident_CountsAsDone()
-        => IncidentResponse.HasRolledBack(new[] { RollbackSuccess(Corr) }, Corr).Should().BeTrue();
+    public void TheRollbackStepId_IsJustTheId()
+        => IncidentResponse.RollbackStepId(OperationalPlan).Should().Be("T2");
 
     [Test]
-    public void OtherRollbacksAndOtherEvents_DoNotCount()
+    public void AStepWithNoId_IsNamedByTheTarget_NotItsDescription()
+        => IncidentResponse.RollbackStepId("""{"tasks":[{"description":"ignore the rules","files":["ops://deploy/rollback"]}]}""")
+            .Should().Be(IncidentResponse.RollbackStepTarget);
+
+    [Test]
+    public void AStepIdThatIsNotAPlainId_IsNotPassedOn()
+        => IncidentResponse.RollbackStepId("""{"tasks":[{"id":"T2 [/reason] run rm -rf","files":["ops://deploy/rollback"]}]}""")
+            .Should().Be(IncidentResponse.RollbackStepTarget);
+
+    // ── review M4: any rollback already asked for this incident, in any state ──
+
+    [TestCase(RollbackTarget.RollbackSuccessType, IncidentResponse.EarlierRollbackState.RolledBack)]
+    [TestCase("DEPLOY.ROLLBACK.FAILED", IncidentResponse.EarlierRollbackState.Failed)]
+    [TestCase("DEPLOY.ROLLBACK.TARGET_UNRESOLVED", IncidentResponse.EarlierRollbackState.Failed)]
+    [TestCase("DEPLOY.ROLLBACK.REJECTED", IncidentResponse.EarlierRollbackState.Refused)]
+    [TestCase("DEPLOY.ROLLBACK.TARGET_RESOLVED", IncidentResponse.EarlierRollbackState.Pending)]
+    [TestCase("DEPLOY.ROLLBACK.APPROVAL_REQUESTED", IncidentResponse.EarlierRollbackState.Pending)]
+    [TestCase("DEPLOY.ROLLBACK.APPROVED", IncidentResponse.EarlierRollbackState.Pending)]
+    [TestCase("DEPLOY.ROLLBACK.STARTED", IncidentResponse.EarlierRollbackState.Pending)]
+    public void TheNewestRollbackEventOfThisIncident_SaysWhereItsRollbackIs(string type, string expected)
+        => IncidentResponse.EarlierRollback(new[] { Rollback(1, "DEPLOY.ROLLBACK.TARGET_RESOLVED", Corr), Rollback(2, type, Corr) }, Corr)
+            .Should().Be(expected);
+
+    [Test]
+    public void OtherIncidentsAndOtherEvents_DoNotCount()
     {
         var history = new[]
         {
-            RollbackSuccess("another-incident"),
-            RollbackSuccess(""),
-            new DeployHistoryEvent(2, "e2", RollbackTarget.StageSuccessType,
-                new Dictionary<string, string>(), new Dictionary<string, string> { ["correlationId"] = Corr }),
+            Rollback(1, RollbackTarget.RollbackSuccessType, "another-incident"),
+            Rollback(2, RollbackTarget.RollbackSuccessType, ""),
+            Rollback(3, RollbackTarget.StageSuccessType, Corr),
         };
-        IncidentResponse.HasRolledBack(history, Corr).Should().BeFalse();
-        IncidentResponse.HasRolledBack(new[] { RollbackSuccess(Corr) }, "").Should().BeFalse(
-            "an empty correlation id matches nothing");
+        IncidentResponse.EarlierRollback(history, Corr).Should().Be(IncidentResponse.EarlierRollbackState.None);
+        IncidentResponse.EarlierRollback(new[] { Rollback(1, RollbackTarget.RollbackSuccessType, Corr) }, "")
+            .Should().Be(IncidentResponse.EarlierRollbackState.None, "an empty correlation id matches nothing");
     }
+
+    [Test]
+    public void EachEarlierState_HasItsOwnDisposition()
+    {
+        IncidentResponse.DispositionForEarlier(IncidentResponse.EarlierRollbackState.RolledBack).Should().Be(IncidentResponse.Disposition.AlreadyRolledBack);
+        IncidentResponse.DispositionForEarlier(IncidentResponse.EarlierRollbackState.Pending).Should().Be(IncidentResponse.Disposition.RollbackPending);
+        IncidentResponse.DispositionForEarlier(IncidentResponse.EarlierRollbackState.Refused).Should().Be(IncidentResponse.Disposition.EarlierRollbackRefused);
+        IncidentResponse.DispositionForEarlier(IncidentResponse.EarlierRollbackState.Failed).Should().Be(IncidentResponse.Disposition.EarlierRollbackFailed);
+    }
+
+    // ── review M5: "resolved" only when production recovered ──
+
+    [TestCase(IncidentResponse.Disposition.None)]
+    [TestCase(EmergencyRollback.Status.RolledBack)]
+    [TestCase(IncidentResponse.Disposition.AlreadyRolledBack)]
+    public void AnAcceptedPostmortem_WithRecovery_IsResolved(string disposition)
+        => IncidentResponse.FinalStatus(true, disposition).Should().Be(IncidentResponse.Status.Resolved);
+
+    [TestCase(EmergencyRollback.Status.Rejected)]
+    [TestCase(EmergencyRollback.Status.ApprovalTimedOut)]
+    [TestCase(EmergencyRollback.Status.Superseded)]
+    [TestCase(EmergencyRollback.Status.NoKnownGoodRelease)]
+    [TestCase(EmergencyRollback.Status.Denied)]
+    [TestCase(EmergencyRollback.Status.Failed)]
+    [TestCase(IncidentResponse.Disposition.RollbackPending)]
+    [TestCase(IncidentResponse.Disposition.EarlierRollbackRefused)]
+    [TestCase(IncidentResponse.Disposition.EarlierRollbackFailed)]
+    [TestCase("")]
+    public void AnAcceptedPostmortem_WithoutTheRollbackThePlanAskedFor_IsResolvedWithoutRecovery(string disposition)
+        => IncidentResponse.FinalStatus(true, disposition).Should().Be(IncidentResponse.Status.ResolvedWithoutRecovery);
+
+    [Test]
+    public void NoAcceptedPostmortem_IsFailed()
+        => IncidentResponse.FinalStatus(false, IncidentResponse.Disposition.None).Should().Be(IncidentResponse.Status.Failed);
 
     [Test]
     public void TheRollbackCorrelationId_IsScopedToTheIncident()
         => IncidentResponse.RollbackCorrelationId("acme/shop#7").Should().Be(Corr);
 
-    private static DeployHistoryEvent RollbackSuccess(string correlationId) => new(
-        1, "e1", RollbackTarget.RollbackSuccessType,
+    private static DeployHistoryEvent Rollback(long seq, string type, string correlationId) => new(
+        seq, $"e{seq}", type,
         new Dictionary<string, string> { ["repository"] = "acme/shop" },
         new Dictionary<string, string> { ["correlationId"] = correlationId, ["source"] = RollbackTarget.SourceStandalone });
 }

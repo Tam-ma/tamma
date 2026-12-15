@@ -28,13 +28,14 @@ Optional inputs:
 
 | Input | Meaning |
 |---|---|
-| `incidentId` | The incident's id. Defaults to `issueId`, then `owner/repo#issueNumber`, then `incident#{alertId}`. |
+| `incidentId` | The incident's id. Pass it only to resume an incident (use the `incidentId` output of its first run). Without it, every run is a new incident: its id is the issue or alert plus the run id, for example `owner/repo#7#incident-{run}`. A second incident on the same issue or alert is a new incident with its own documents and its own rollback. |
+| `decisionExpiryMinutes` | How long each document waits for a person to decide. Default 1440 (one day). When it runs out, the stage ends with the outcome `decision-expired` and the run ends `failed`. |
 | `alertId` | The alert that raised the incident, when there is no issue. |
 | `telemetryContext` | Logs, metrics and alerts for the diagnosis. |
 | `recentChanges` | Recent deploys and merges for the diagnosis. |
 | `conventions` | The project's conventions. |
 | `findings` | Anything else known, given to the response plan. |
-| `badRef` | The release to roll back, if known. Passed to Emergency Rollback. |
+| `badRef` | The release to roll back, if known: a commit SHA, tag or branch name. Passed to Emergency Rollback. The start route refuses anything else. |
 | `acceptanceRulesJson` | Who must accept each document. Passed to every stage unchanged. For an active incident this is usually "a person accepts". |
 
 Nothing starts it automatically yet. Starting it from an alert is Story 41-32.
@@ -44,6 +45,7 @@ Nothing starts it automatically yet. Starting it from an alert is Story 41-32.
 ```
 Start
   -> read inputs, work out the incident id
+     '-- no verified tenant -> INCIDENT.RESPONSE.FAILED -> failed
   -> first run? -> INCIDENT.RESPONSE.STARTED
   -> incident-diagnosis   (devops / incident-rootcause -> Diagnosis)
      '-- not accepted -> INCIDENT.RESPONSE.FAILED -> failed
@@ -51,16 +53,25 @@ Start
      '-- not accepted -> INCIDENT.RESPONSE.FAILED -> failed
   -> does a plan step target ops://deploy/rollback?
      |-- no  -> rollbackDisposition = none
-     '-- yes -> did a rollback for this incident already succeed? (deploy history)
-            |-- yes -> INCIDENT.ROLLBACK.SKIPPED -> already_rolled_back
+     '-- yes -> was a rollback already asked for, for this incident? (any DEPLOY.ROLLBACK.* event
+            |                                                    with its correlation id)
+            |-- history unreadable -> INCIDENT.RESPONSE.FAILED -> failed (nothing asked for)
+            |-- yes -> INCIDENT.ROLLBACK.SKIPPED -> its state: already_rolled_back, rollback_pending,
+            |                                       earlier_rollback_refused or earlier_rollback_failed
             '-- no  -> INCIDENT.ROLLBACK.REQUESTED -> emergency-rollback (waits for an owner or admin)
                        -> rollbackDisposition = its status (rolled_back, rejected, approval_timed_out, ...)
   -> incident-postmortem   (devops / write-postmortem -> prose, kind postmortem, audience engineering)
-     |-- accepted     -> INCIDENT.RESPONSE.RESOLVED -> resolved
-     '-- not accepted -> INCIDENT.RESPONSE.FAILED   -> failed
+     |-- accepted, production recovered -> INCIDENT.RESPONSE.RESOLVED -> resolved
+     |-- accepted, rollback did not happen
+     |                     -> INCIDENT.RESPONSE.RESOLVED_WITHOUT_RECOVERY -> resolved_without_recovery
+     '-- not accepted -> INCIDENT.RESPONSE.FAILED -> failed
 ```
 
-A rollback that was rejected or failed does not stop the run. The postmortem is still written, and it is told what happened.
+A rollback that was rejected or failed does not stop the run. The postmortem is still written, and it is told what happened. The run then ends `resolved_without_recovery`, so nobody reads it as fixed.
+
+The rollback's reason names only the plan step's id. The step's text is written by the model and is not passed on.
+
+Any stage that faults ends the run `failed` with `INCIDENT.RESPONSE.FAILED`; the run does not stop silently.
 
 ## The response plan
 
@@ -78,14 +89,19 @@ Each stage is a thin binding over the Document Lifecycle, in the same shape as [
 | Stage | Cell | Document | Reads | Events |
 |---|---|---|---|---|
 | `incident-diagnosis` | `devops` / `incident-rootcause` | Diagnosis | — | `INCIDENT.DIAGNOSIS.*` |
-| `incident-response-plan` | `devops` / `plan-incident-response` | Plan | the accepted diagnosis | `INCIDENT.PLAN.*` |
+| `incident-response-plan` | `devops` / `plan-incident-response` (no tools) | Plan | the accepted diagnosis | `INCIDENT.PLAN.*` |
 | `incident-postmortem` | `devops` / `write-postmortem` | prose (postmortem) | the accepted diagnosis and plan | `INCIDENT.POSTMORTEM.*` |
 
-Each stage emits `STARTED`, `DRAFTED`, `ACCEPTED` or `FAILED`. The lifecycle adds its own `DOCUMENT.*` events.
+Each stage emits `STARTED`, `DRAFTED`, `ACCEPTED` or `FAILED`. The lifecycle adds its own `DOCUMENT.*` events. Each document waits at most `decisionExpiryMinutes` for a decision; when the window ends, the wait emits `APPROVAL.DECISION.EXPIRED` and the stage fails with `decision-expired`.
 
 ## Outputs
 
-`status` is `resolved` (all three documents accepted) or `failed`. Also: `incidentId`, `failedStage`, `diagnosisDocumentId`, `planDocumentId`, `postmortemDocumentId`, `rollbackDisposition` (`none`, `already_rolled_back`, or an Emergency Rollback status) and `error`.
+`status` is one of:
+- `resolved`: all three documents were accepted, and there was no rollback to do or it happened (`none`, `rolled_back`, `already_rolled_back`);
+- `resolved_without_recovery`: all three documents were accepted, but the rollback the plan asked for did not happen (rejected, failed, timed out, or still waiting);
+- `failed`: a document was not accepted, a decision window ran out, a stage faulted, or the deploy history could not be read.
+
+Also: `incidentId`, `failedStage` (`inputs`, `diagnosis`, `plan`, `rollback` or `postmortem`), `failedOutcome` (the failed stage's lifecycle outcome, such as `decision-expired`), `diagnosisDocumentId`, `planDocumentId`, `postmortemDocumentId`, `rollbackDisposition` (`none`, `already_rolled_back`, `rollback_pending`, `earlier_rollback_refused`, `earlier_rollback_failed`, `rollback_lookup_failed`, or an Emergency Rollback status) and `error`.
 
 ## Known gaps
 

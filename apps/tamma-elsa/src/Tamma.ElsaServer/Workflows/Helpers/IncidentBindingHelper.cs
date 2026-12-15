@@ -19,21 +19,42 @@ public static class IncidentBindingHelper
     public const string PlanScope = "incident-response";
     public const string PostmortemScope = "postmortem";
 
+    /// <summary>Story 41-22 (review M6) — how long each incident document waits for a decision
+    /// before it escalates as <c>decision-expired</c> (24 hours). An incident never parks forever.</summary>
+    public const int DefaultDecisionExpiryMinutes = 24 * 60;
+
+    /// <summary>The caller's <c>decisionExpiryMinutes</c> if it is a positive whole number of
+    /// minutes, else <see cref="DefaultDecisionExpiryMinutes"/>. Never "no limit".</summary>
+    public static int ResolveDecisionExpiryMinutes(object? raw)
+    {
+        var text = raw?.ToString()?.Trim();
+        return int.TryParse(text, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var m) && m > 0
+            ? m : DefaultDecisionExpiryMinutes;
+    }
+
     public static readonly string PostmortemKind = ProseKind.Postmortem.ToWire();
     public static readonly string PostmortemAudience = ProseAudience.Engineering.ToWire();
 
     /// <summary>
-    /// The incident's base id: an explicit <c>incidentId</c>, else an explicit <c>issueId</c>, else
-    /// <c>{repository}#{issueNumber}</c> for an issue-anchored incident, else
-    /// <c>incident#{alertId}</c> for one raised from an alert.
+    /// The incident's base id. An explicit <c>incidentId</c> is kept as given: that is how a run
+    /// resumes an incident (the run outputs its id). Otherwise every run is a new incident, keyed
+    /// by <paramref name="runKey"/> (the run's instance id) under its anchor:
+    /// <c>{anchor}#incident-{runKey}</c>, where the anchor is the <c>issueId</c>,
+    /// <c>{repository}#{issueNumber}</c>, or <c>incident#{alertId}</c>; with no anchor,
+    /// <c>incident#{runKey}</c>. So a second incident on the same repository, issue or alert never
+    /// reuses the first one's accepted documents or rollback (review H2).
     /// </summary>
-    public static string ResolveIncidentId(string? incidentId, string? issueId, string? repository, int issueNumber, string? alertId)
+    public static string ResolveIncidentId(
+        string? incidentId, string? issueId, string? repository, int issueNumber, string? alertId, string? runKey)
     {
         if (!string.IsNullOrWhiteSpace(incidentId)) return incidentId.Trim();
-        if (!string.IsNullOrWhiteSpace(issueId)) return issueId.Trim();
-        if (issueNumber > 0 || string.IsNullOrWhiteSpace(alertId))
-            return CreationBindingHelper.DeriveIssueId(repository, issueNumber);
-        return $"incident#{alertId.Trim()}";
+        var run = string.IsNullOrWhiteSpace(runKey) ? Guid.NewGuid().ToString("N") : runKey.Trim();
+        string? anchor =
+            !string.IsNullOrWhiteSpace(issueId) ? issueId.Trim()
+            : issueNumber > 0 ? CreationBindingHelper.DeriveIssueId(repository, issueNumber)
+            : !string.IsNullOrWhiteSpace(alertId) ? $"incident#{alertId.Trim()}"
+            : null;
+        return anchor is null ? $"incident#{run}" : $"{anchor}#incident-{run}";
     }
 
     /// <summary>The scoped lifecycle id of one stage.</summary>

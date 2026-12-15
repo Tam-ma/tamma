@@ -54,6 +54,10 @@ public static class ApprovalEvents
     /// <summary>A decision is still pending; the gate re-announced it (durable reminder).</summary>
     public const string ReminderSent = "APPROVAL.REMINDER.SENT";
 
+    /// <summary>Story 41-22 — a bounded decision wait ended with no decision; the lifecycle
+    /// escalates as <c>decision-expired</c>.</summary>
+    public const string DecisionExpired = "APPROVAL.DECISION.EXPIRED";
+
     // The exception surface. TRIGGERED is a LOUD (error-status) row.
     public const string EscalationTriggered = "ESCALATION.TRIGGERED";
     public const string EscalationResolved = "ESCALATION.RESOLVED";
@@ -80,6 +84,7 @@ public static class ApprovalEvents
         EscalationTriggered => "error",
         Requested => "started",
         ReminderSent => "started",
+        DecisionExpired => "error",
         _ => "success",
     };
 }

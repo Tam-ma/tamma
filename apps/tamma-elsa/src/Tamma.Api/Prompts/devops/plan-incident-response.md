@@ -1,8 +1,8 @@
 ---
 variables: workItemJson, contextFindings, conventions
-enableTools: true
+enableTools: false
 maxTokens: 8192
-version: 3
+version: 4
 ---
 Plan the response to the incident in the work item as ordered steps.
 

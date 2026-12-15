@@ -501,6 +501,9 @@ public class EmergencyRollbackExecutionTests
             => throws
                 ? throw new HttpRequestException("HTTP 503")
                 : Task.FromResult(new DeployHistory(Events));
+
+        public Task<DeployHistory> ReadRollbackEventsAsync(Guid? tenantId, string repository, CancellationToken ct)
+            => Task.FromResult(new DeployHistory(Array.Empty<DeployHistoryEvent>()));
     }
 
     /// <summary>Records each llm-call input. Deploy and rollback succeed unless
