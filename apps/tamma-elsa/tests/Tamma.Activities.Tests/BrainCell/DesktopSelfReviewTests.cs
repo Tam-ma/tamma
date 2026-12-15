@@ -9,7 +9,8 @@ namespace Tamma.Activities.Tests.BrainCell;
 
 /// <summary>
 /// Self-review in <c>desktop-coding</c>: only major findings tied to the task block; minor ones and
-/// new edge cases are noted; the last attempt settles instead of running out.
+/// new edge cases are noted; a finding that keeps repeating is stuck and goes to the Orchestrator
+/// instead of running out (see <see cref="DesktopReviewProgressTests"/>).
 /// </summary>
 [TestFixture]
 public class DesktopSelfReviewTests
@@ -102,67 +103,32 @@ public class DesktopSelfReviewTests
         => P.Advance(AtSelfReview(Start()), W.OutcomeNeedsRevision, Rejected(("ac_wording", "minor", "acceptance")))
             .Stage.Should().Be(P.Complete);
 
-    [Test]
-    public void A_repeated_acceptance_finding_is_never_settled_and_the_child_runs_out_as_before()
+    [TestCase("ac2_missing", "acceptance", true)]
+    [TestCase("sec1", "security", true)]
+    [TestCase("regress_sort", "regression", true)]
+    [TestCase("plan_logging", "plan", true)]
+    [TestCase("ac2_missing", "acceptance", false)]
+    public void A_finding_that_keeps_repeating_is_stuck_and_goes_to_the_Orchestrator_not_retries_exhausted(string id, string category, bool isChild)
     {
-        var s = RejectThreeTimes(Start(isChild: true), _ => Rejected(("ac2_missing", "major", "acceptance")));
-        s.Stage.Should().Be(P.Escalate);
-        s.ReasonCode.Should().Be("retries_exhausted");
+        var s = RejectThreeTimes(Start(isChild), _ => Rejected((id, "major", category), ("temp_dirs", "minor", "test")));
+        s.Stage.Should().Be(P.SettleOrchestrator, "the same finding came back after a different approach: stuck");
+        s.Settle!.Trigger.Should().Be(DesktopReviewProgress.StuckReason);
+        s.Settle.Issues!.Select(i => i.Id).Should().Equal(id);
+        s.ReviewSettled.Should().BeFalse("nothing is settled until the Orchestrator or the person decides");
     }
 
     [Test]
-    public void A_repeated_security_finding_is_never_settled()
-    {
-        var s = RejectThreeTimes(Start(isChild: true), _ => Rejected(("sec1", "major", "security")));
-        s.ReasonCode.Should().Be("retries_exhausted");
-    }
-
-    [Test]
-    public void A_repeated_major_regression_finding_stays_blocking_on_the_last_attempt_with_tests_green()
+    public void A_rejection_without_a_finding_list_gets_one_different_approach_then_is_stuck()
     {
         var s = AtSelfReview(Start(isChild: true));
-        for (var round = 0; round < 2; round++)
-        {
-            s = P.Advance(s, W.OutcomeNeedsRevision, Rejected(("regress_sort", "major", "regression"), ("temp_dirs", "minor", "test")));
-            s.Stage.Should().Be(P.Green);
-            s = BackToSelfReview(s);
-        }
-        s.Attempts[P.SelfReview].Should().Be(2, "the next self-review is the last attempt");
-
-        s = P.Advance(s, W.OutcomeNeedsRevision,
-            SelfReview(approved: false, testsPassed: true, issues: new[] { ("regress_sort", "major", "regression"), ("temp_dirs", "minor", "test") }));
-        s.Stage.Should().Be(P.Escalate, "a regression is never settled, however often it repeats");
-        s.ReasonCode.Should().Be("retries_exhausted");
-        s.ReviewSettled.Should().BeFalse();
-    }
-
-    [Test]
-    public void A_repeated_acceptance_finding_on_a_root_run_goes_back_to_design_not_complete()
-    {
-        var s = RejectThreeTimes(Start(), _ => Rejected(("ac2_missing", "major", "acceptance")));
-        s.Stage.Should().Be(P.Design);
-        s.Redesigned.Should().BeTrue();
-        s.SelfReviewBaseline.Should().BeNull("the counters start over with the new design");
-    }
-
-    [Test]
-    public void The_last_attempt_settles_when_a_plan_finding_keeps_repeating_with_the_tests_green()
-    {
-        var s = RejectThreeTimes(Start(isChild: true), _ => Rejected(("plan_logging", "major", "plan"), ("temp_dirs", "minor", "test")));
-        s.Stage.Should().Be(P.Complete, $"ended {s.ReasonCode}: {s.Message}");
-        var result = P.ResultOf(s);
-        result.ReviewSettled.Should().BeTrue();
-        result.ReviewNotes!.Select(n => n.Id).Should().BeEquivalentTo("plan_logging", "temp_dirs");
-        s.Message.Should().Contain("settled");
-    }
-
-    [Test]
-    public void The_last_attempt_does_not_settle_a_new_blocking_finding()
-    {
-        var s = RejectThreeTimes(Start(isChild: true), round => round < 2
-            ? Rejected(("plan_logging", "major", "plan"))
-            : Rejected(("plan_logging", "major", "plan"), ("plan_errors", "major", "plan")));
-        s.ReasonCode.Should().Be("retries_exhausted");
+        s = P.Advance(s, W.OutcomeNeedsRevision, SelfReview(approved: false));
+        s.Stage.Should().Be(P.Green);
+        s.AlternativeAttempt.Should().BeTrue();
+        s.LastNotes.Should().Contain("no finding ids").And.Contain("different approach");
+        s = BackToSelfReview(s);
+        s = P.Advance(s, W.OutcomeNeedsRevision, SelfReview(approved: false));
+        s.Stage.Should().Be(P.SettleOrchestrator);
+        s.Settle!.Issues.Should().BeNull("there were no ids to carry");
     }
 
     [Test]
@@ -170,9 +136,9 @@ public class DesktopSelfReviewTests
     {
         var s = AtSelfReview(Start());
         s = P.Advance(s, W.OutcomeNeedsRevision, Rejected(("plan_logging", "major", "plan")));
-        s.SelfReviewBaseline!.Select(i => i.Id).Should().Equal("plan_logging");
+        s.SelfReviewLoop!.SeenIds.Should().Equal("plan_logging");
         s = BackToSelfReview(s);
-        P.StepFor(s).Brief.Should().Contain("Re-check only the earlier findings (plan_logging)");
+        P.StepFor(s).Brief.Should().Contain("Re-check every earlier finding (plan_logging)");
 
         P.Advance(s, W.OutcomeNeedsRevision, Rejected(("nan_sort_key", "major", "edge_case")))
             .Stage.Should().Be(P.Complete, "a new edge case in a later round is a note");
@@ -207,13 +173,6 @@ public class DesktopSelfReviewTests
         => P.Advance(AtSelfReview(Start()), W.OutcomeFailed,
                 SelfReview(approved: false, issues: new[] { ("temp_dirs", "minor", "test") }, status: ReceiptStatus.Failed))
             .Stage.Should().Be(P.Green);
-
-    [Test]
-    public void A_rejection_without_a_finding_list_keeps_the_old_rule_and_runs_out()
-    {
-        var s = RejectThreeTimes(Start(isChild: true), _ => SelfReview(approved: false));
-        s.ReasonCode.Should().Be("retries_exhausted");
-    }
 
     [Test]
     public void A_rejection_with_nothing_blocking_still_needs_checklist_evidence()
