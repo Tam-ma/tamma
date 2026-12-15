@@ -147,7 +147,7 @@ public class OrchestratorHandoffTests
             ToolCalls: new[]
             {
                 new ScriptedTurnRunner.ScriptedToolCall("workflow_control",
-                    """{"verb":"dispatch","workflowName":"plan-generation","input":{"issue":"Add search"}}"""),
+                    """{"verb":"dispatch","workflowName":"plan-generation","repo":"acme/app","input":{"workItemJson":"Add search"}}"""),
             }));
 
         await rig.Instance.HandleEscalationAsync(new EscalationRaised("esc-1", "rounds_exhausted", "[]", "issue-4", null));

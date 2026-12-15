@@ -45,6 +45,31 @@ The agent records `ORCHESTRATOR.SESSION.HANDED_OFF` with `fromModel`, `toModel`,
 
 `ORCHESTRATOR.SESSION.STARTED` and `REHYDRATED` record the model the agent last ran on (`modelKey`). After an idle eviction or a restart, the agent reads it back, so a model change made while it was not running is still handed over on its first turn.
 
+## What a model may start
+
+`workflow_control` `dispatch` starts only the workflows in a fixed list (`ModelStartableWorkflows`), and passes only the inputs listed for each. This applies to a chat user's turn and to the Orchestrator's own acceptance and escalation turns. Anything else fails closed:
+
+- A workflow not in the list is refused with a plain message naming the ones that can be started. A person starts others from the Tamma UI.
+- An input not in the list is dropped. The tool result lists it as `droppedInputKeys`; for chat it is also recorded on `CHAT.WORKFLOW.INITIATED`.
+- Policy is never settable, whatever the list says: rules (`*RulesJson`, the panel and reviewer inputs), `require*Approval`, autonomy, providers and models, tool opt-ins, configuration, the lifecycle's own wiring (`documentType`, `producer*`, the review and delivery workflow ids), and identity (`sessionId`, `botAssignee`, `juniorId`).
+- `tenantId` and `repository` are set by the server. A chat dispatch uses the repository the user is checked against. The Orchestrator's own dispatch has to name one (`repo`), and its tenant must be allowed to use it.
+- An `issueId` is kept only if it names an issue in that repository (`owner/repo#N`).
+
+| Workflow | Inputs a model may set |
+|---|---|
+| `single-issue-cycle` | `issueNumber`, `baseBranch`, `workItemJson` |
+| `issue-triage` | none |
+| `triage-item-cycle` | `itemJson` |
+| `issue-decomposition` | `issueId`, `issueNumber`, `issueTitle`, `workItemJson`, `findings` |
+| `plan-generation` | `issueId`, `issueNumber`, `workItemJson`, `poSummary` |
+| `research` | `issueId`, `issueNumber`, `topic`, `workItemJson` |
+| `design-proposal` | `issueId`, `issueNumber`, `requirement`, `constraints`, `conventions` |
+| `adr-authoring` | `issueId`, `issueNumber`, `workItemJson`, `decisionContext`, `audience` |
+| `backlog-prioritization` | `backlogScope`, `itemsJson` |
+| `adl-orchestrator` | `baseBranch`, `issueLabels` |
+
+Not on the list: `emergency-rollback` and `incident-response` (they act on production), `mentorship` (not tied to a repository, and it takes a user id), the document lifecycle and every other internal workflow.
+
 ## Events
 
 | Event | When | Tags and data |

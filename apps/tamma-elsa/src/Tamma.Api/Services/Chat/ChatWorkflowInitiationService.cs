@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Tamma.Api.Services.Access;
+using Tamma.Api.Services.Orchestrator.Tools;
 using Tamma.Core.Documents;
 using Tamma.Data.Entities;
 using Tamma.Data.Repositories;
@@ -42,8 +43,8 @@ public sealed record ChatWorkflowInitiationResult(
 ///     emits <see cref="ChatEvents.WorkflowRefused"/> and never touches Elsa.</item>
 ///   <item>Stamps server-derived <c>initiatedBy</c>, <c>conversationId</c>, and
 ///     <c>chatTurnId</c> (plus <c>tenantId</c> when set) into the workflow input,
-///     unconditionally overwriting any caller/LLM-supplied values, and drops the keys in
-///     <see cref="ChatWorkflowInitiationService.ModelMayNotSetInputKeys"/> (acceptance policy).</item>
+///     unconditionally overwriting any caller/LLM-supplied values. Only workflows in
+///     <see cref="ModelStartableWorkflows"/> start, with only their listed inputs.</item>
 ///   <item>Starts the workflow via <see cref="IElsaWorkflowService.StartWorkflowAsync"/>
 ///     and appends <see cref="ChatEvents.WorkflowInitiated"/> fail-loud so the
 ///     resulting workflow correlates back to the exact originating chat turn.</item>
@@ -59,16 +60,6 @@ public interface IChatWorkflowInitiationService
 /// <inheritdoc />
 public sealed class ChatWorkflowInitiationService : IChatWorkflowInitiationService
 {
-    /// <summary>
-    /// Input keys a model may never set (any letter case). WorkflowControlTool drops them for every
-    /// dispatch, chat or orchestrator; this service drops them again for any other caller.
-    /// <c>acceptanceRulesJson</c> decides who may accept the documents the workflow produces; taken
-    /// from the model, a prompt-injected model could let the orchestrator accept what a person must.
-    /// Without it the document lifecycle uses the system defaults with the shipped acceptor floor.
-    /// </summary>
-    public static readonly IReadOnlySet<string> ModelMayNotSetInputKeys =
-        new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "acceptanceRulesJson" };
-
     private readonly IWorkflowInitiationAuthorizer _authorizer;
     private readonly IElsaWorkflowService _elsa;
     private readonly IEventRepository _events;
@@ -98,6 +89,27 @@ public sealed class ChatWorkflowInitiationService : IChatWorkflowInitiationServi
         var conversationId = request.ConversationId == Guid.Empty ? UuidV7.NewGuid() : request.ConversationId;
         var turnId = request.TurnId == Guid.Empty ? UuidV7.NewGuid() : request.TurnId;
         var repoFullName = request.RepoFullName?.Trim() ?? string.Empty;
+
+        // 0. Only the workflows in the model-startable registry may be started from chat (fail
+        //    closed), checked before any access check so nothing else is touched.
+        if (!ModelStartableWorkflows.IsStartable(request.WorkflowName))
+        {
+            var reason = ModelStartableWorkflows.NotStartableReason(request.WorkflowName);
+            await EmitWorkflowEventAsync(
+                ChatEvents.WorkflowRefused,
+                normalizedTenantId,
+                request.UserId,
+                conversationId,
+                turnId,
+                request.IssueId,
+                new Dictionary<string, object?>
+                {
+                    ["workflowName"] = request.WorkflowName,
+                    ["repo"] = repoFullName,
+                    ["reason"] = reason,
+                }).ConfigureAwait(false);
+            return ChatWorkflowInitiationResult.Refused(reason);
+        }
 
         // 1. In SaaS mode (tenantId present), enforce 39-20's initiation authorizer.
         if (normalizedTenantId is Guid saasTenantId)
@@ -131,22 +143,12 @@ public sealed class ChatWorkflowInitiationService : IChatWorkflowInitiationServi
         }
 
         // 2. Build input dictionary with server-derived provenance (never trust LLM-supplied initiatedBy).
-        var workflowInput = new Dictionary<string, object>(StringComparer.Ordinal);
-        // Keys the caller (WorkflowControlTool) already dropped, so the event records every drop.
+        // Only the registry's inputs for this workflow pass; the rest (policy, identity, tenant,
+        // repository, anything unknown) is dropped and recorded on the INITIATED event, together
+        // with what the caller (WorkflowControlTool) already dropped.
+        var (workflowInput, filteredOut) = ModelStartableWorkflows.Filter(request.WorkflowName, repoFullName, request.Input);
         var droppedInputKeys = new List<string>(request.DroppedInputKeys ?? Array.Empty<string>());
-        if (request.Input is not null)
-        {
-            foreach (var kv in request.Input)
-            {
-                // The chat model builds this input, so it may not set acceptance policy.
-                if (ModelMayNotSetInputKeys.Contains(kv.Key))
-                {
-                    droppedInputKeys.Add(kv.Key);
-                    continue;
-                }
-                workflowInput[kv.Key] = kv.Value;
-            }
-        }
+        droppedInputKeys.AddRange(filteredOut);
 
         workflowInput["initiatedBy"] = request.UserId.ToString("D");
         workflowInput["conversationId"] = conversationId.ToString("D");
