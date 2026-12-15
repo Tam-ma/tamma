@@ -94,6 +94,29 @@ public interface IInlineToolLoopRunner
         CancellationToken ct);
 
     /// <summary>
+    /// <see cref="RunAsync"/> with tools on, where tool calls run against
+    /// <paramref name="registry"/> only: the registry built for this call
+    /// (<see cref="AgentToolSet"/>), never the host's singleton one. A tool the model names
+    /// that is not in <paramref name="registry"/> finds no executor, whatever the autonomy dial.
+    /// <see cref="ManagedAgent"/> uses this for every tools-on call.
+    /// </summary>
+    Task<InlineToolLoopResult> RunWithToolsAsync(
+        string provider,
+        LlmProviderConfig providerConfig,
+        string model,
+        string systemPrompt,
+        string userPrompt,
+        int maxTokens,
+        double temperature,
+        IReadOnlyList<ResolvedTool>? tools,
+        IToolExecutorRegistry registry,
+        ToolLoopConfig loopConfig,
+        string correlationId,
+        RepairRingPlan? repair,
+        AgentTrailContext? trailContext,
+        CancellationToken ct);
+
+    /// <summary>
     /// Story 39-17 (D3) — persistent-conversation overload of the single agentic
     /// tool loop. Runs over a caller-owned <paramref name="messages"/> transcript
     /// (appending assistant and tool messages in-place so session state survives

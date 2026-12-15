@@ -34,13 +34,18 @@ internal sealed class ActionCatalogStartupValidator : Microsoft.Extensions.Hosti
     private readonly IConfiguration _configuration;
     private readonly ILogger<ActionCatalogStartupValidator> _logger;
     private readonly IActionLevelOverrideRepository? _levelOverrides;
+    private readonly bool _repoReadRegistered;
 
     public ActionCatalogStartupValidator(
         IToolExecutorRegistry registry,
         IConfiguration configuration,
         ILogger<ActionCatalogStartupValidator> logger,
-        IActionLevelOverrideRepository? levelOverrides = null)
+        IActionLevelOverrideRepository? levelOverrides = null,
+        Microsoft.Extensions.DependencyInjection.IServiceProviderIsService? services = null)
     {
+        // The repository-read factory is scoped (it reads the tenant's platform connection),
+        // so this singleton asks whether it is registered rather than taking one.
+        _repoReadRegistered = services?.IsService(typeof(IRepoReadToolFactory)) == true;
         _registry = registry;
         _configuration = configuration;
         _logger = logger;
@@ -55,7 +60,10 @@ internal sealed class ActionCatalogStartupValidator : Microsoft.Extensions.Hosti
         // composition; this touch is the belt for the lazy fields.
         _ = ActionCatalog.ByKey.Count;
 
-        var violations = Check(ValidatorInputs.Live(_registry));
+        var violations = Check(ValidatorInputs.Live(_registry) with
+        {
+            MediatedToolNames = _repoReadRegistered ? ToolExecutionNames.Mediated.ToArray() : Array.Empty<string>(),
+        });
 
         // Story 42-10 (D4) — the shell/process.spawn shipped level is a PROFILE
         // input frozen into the (static) catalog at first touch. Re-derive the
@@ -137,6 +145,10 @@ internal sealed class ActionCatalogStartupValidator : Microsoft.Extensions.Hosti
         IReadOnlyList<string> ShellToolNames,
         IReadOnlyList<Type> ExecutorImplementations)
     {
+        /// <summary>The mediated tools this host can build per call (<c>git_read</c> when a
+        /// repository-read factory is registered).</summary>
+        public IReadOnlyList<string> MediatedToolNames { get; init; } = Array.Empty<string>();
+
         /// <summary>The production inputs, exactly as <see cref="StartAsync"/> reads them.</summary>
         public static ValidatorInputs Live(IToolExecutorRegistry registry) => new(
             registry.GetAll().Select(e => e.ToolName).ToArray(),
@@ -337,6 +349,37 @@ internal sealed class ActionCatalogStartupValidator : Microsoft.Extensions.Hosti
                     $"DefaultAgentConfig role '{role}' advertises tool '{name}', which resolves to no "
                     + "catalog member through ToolNameAliases — add the alias (resolution-only) or fix "
                     + "the advertised name."));
+            }
+        }
+
+        // ── Check 3b: every default persona tool is backed, and none acts on the API host
+        //    (ACTION.CATALOG.ADVERTISED_TOOL_NOT_EXECUTABLE / ADVERTISED_TOOL_HOST_LOCAL) ──
+        // A persona tool nothing can run fails with "Unknown tool" on every call. A persona tool
+        // that runs on the API host hands a tenant's model the host's files and shell. Refuse
+        // to boot on either.
+        var registered = inputs.RegistryToolNames.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var mediated = inputs.MediatedToolNames.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var (role, name) in inputs.AdvertisedNames)
+        {
+            var tool = ToolExecutionNames.ToApiTool(name);
+            if (tool is not null && ToolExecutionNames.IsHostLocal(tool))
+            {
+                violations.Add(new Violation(
+                    "ACTION.CATALOG.ADVERTISED_TOOL_HOST_LOCAL",
+                    $"DefaultAgentConfig role '{role}' offers tool '{name}', which runs as '{tool}' on the "
+                    + "API host. Default personas serve tenants and may only offer mediated tools "
+                    + "(the tenant's repository through its platform API) — stop offering it."));
+                continue;
+            }
+            var backed = tool is not null
+                && (ToolExecutionNames.Mediated.Contains(tool) ? mediated.Contains(tool) : registered.Contains(tool));
+            if (!backed)
+            {
+                violations.Add(new Violation(
+                    "ACTION.CATALOG.ADVERTISED_TOOL_NOT_EXECUTABLE",
+                    $"DefaultAgentConfig role '{role}' offers tool '{name}', which runs as "
+                    + $"'{tool ?? "nothing"}', but nothing in the API can run it — register it, map the "
+                    + "name in ToolExecutionNames, or stop offering it."));
             }
         }
 

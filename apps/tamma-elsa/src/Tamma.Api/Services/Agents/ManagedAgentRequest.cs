@@ -113,6 +113,10 @@ public sealed record ManagedAgentRequest
     /// for the 30+ existing dispatchers ⇒ zero behaviour change.</summary>
     public string? IssueId { get; init; }
 
+    /// <summary>The run's repository, <c>owner/repo</c>. <c>git_read</c> reads only this
+    /// repository; with none, it is not offered.</summary>
+    public string? Repository { get; init; }
+
     /// <summary>
     /// Pure mapping from the wire request to the internal request. The tenant
     /// scope is the <paramref name="authoritativeTenantId"/> derived from the
@@ -159,6 +163,7 @@ public sealed record ManagedAgentRequest
             // Story 39-9 (D10) — additive pass-throughs (default empty ⇒ no change).
             DocumentValidation = documentValidation,
             IssueId = request.IssueId,
+            Repository = request.Repository,
             StageId = request.StageId,
             StepId = request.StepId,
             Workflow = request.Workflow,

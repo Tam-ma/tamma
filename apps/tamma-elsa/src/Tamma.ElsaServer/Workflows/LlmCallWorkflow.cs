@@ -81,6 +81,8 @@ public class LlmCallWorkflow : WorkflowBase
         // LLM.* event tags; contentValidation surfaces the wire block back to callers.
         var documentTypeVar = builder.WithVariable<string>("DocumentType", "").Persisted();
         var issueIdVar = builder.WithVariable<string>("IssueId", "").Persisted();
+        // The run's repository (owner/repo): the API pins the read-only repository tool to it.
+        var repositoryVar = builder.WithVariable<string>("Repository", "").Persisted();
         var contentValidationVar = builder.WithVariable<string>("ContentValidationJson", "").Persisted();
 
         // Legacy input support
@@ -170,6 +172,7 @@ public class LlmCallWorkflow : WorkflowBase
                 // carry them; empty ⇒ no validation (the default).
                 documentTypeVar.Set(context, context.GetInput<string>("documentType") ?? "");
                 issueIdVar.Set(context, context.GetInput<string>("issueId") ?? "");
+                repositoryVar.Set(context, context.GetInput<string>("repository") ?? "");
 
                 var role = context.GetInput<string>("agentRole") ?? context.GetInput<string>("role");
                 if (!string.IsNullOrWhiteSpace(role))
@@ -627,6 +630,7 @@ public class LlmCallWorkflow : WorkflowBase
                                                             tenantIdVar,
                                                             documentTypeVar,
                                                             issueIdVar,
+                                                            repositoryVar,
                                                             providerChainVar)
                                                     }
                                                 }, "Budget OK")
@@ -891,6 +895,7 @@ public class LlmCallWorkflow : WorkflowBase
         Variable<string> tenantIdVar,
         Variable<string> documentTypeVar,
         Variable<string> issueIdVar,
+        Variable<string> repositoryVar,
         Variable<object> providerChainVar)
     {
         var whileLoop = new While((string?)null);
@@ -1051,7 +1056,8 @@ public class LlmCallWorkflow : WorkflowBase
                     RegistryMaxTokensProp = new(context => registryMaxTokensVar.Get(context)),
                     // Story 39-9 (D10) — thread the additive/optional repair-ring inputs.
                     DocumentTypeProp = new(context => documentTypeVar.Get(context)),
-                    IssueIdProp = new(context => issueIdVar.Get(context))
+                    IssueIdProp = new(context => issueIdVar.Get(context)),
+                    RepositoryProp = new(context => repositoryVar.Get(context))
                 }, "Call LLM"),
                 WithLabel(new RecordDiagnosticsInlineActivity
                 {

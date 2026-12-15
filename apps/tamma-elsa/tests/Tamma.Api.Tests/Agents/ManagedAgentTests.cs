@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using FluentAssertions;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using NUnit.Framework;
@@ -104,9 +105,8 @@ public class ManagedAgentTests
 
     // Review of #742: EnableToolLoop used to change only the token accounting, so an agent
     // with tools in its config was offered them even when the caller asked for none.
-    [TestCase(false, new string[0])]
-    [TestCase(true, new[] { "file_read", "shell_execute" })]
-    public async Task TheAgentsTools_AreOffered_OnlyWhenTheCallAsksForTools(bool enableToolLoop, string[] expected)
+    [Test]
+    public async Task TheAgentsTools_AreNotOffered_WhenTheCallAsksForNoTools()
     {
         _resolver
             .Setup(r => r.ResolveForRoleAsync("developer", It.IsAny<string?>(), It.IsAny<CancellationToken>()))
@@ -115,27 +115,204 @@ public class ManagedAgentTests
                 Role = "developer", Handle = "tamma-developer", Provider = "anthropic", Model = "claude-sonnet-4",
                 Temperature = 0.7, MaxTokens = 4096, TokenBudget = 100_000, SystemPrompt = "You are a developer.",
                 AgentId = Guid.NewGuid(), AgentVersion = 7, Source = "system-public",
-                Tools = new[] { "file_read", "shell_execute" },
+                Tools = new[] { "Read" },
             });
         SetupGateAllow();
         SetupBudgetWithin();
         SetupCredential(CredentialSource.Platform);
         IReadOnlyList<ResolvedTool>? offered = null;
+        bool? toolsOn = null;
         _runner.Setup(r => r.RunAsync(It.IsAny<string>(), It.IsAny<LlmProviderConfig>(),
                 It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<int>(),
                 It.IsAny<double>(), It.IsAny<IReadOnlyList<ResolvedTool>?>(), It.IsAny<bool>(),
                 It.IsAny<ToolLoopConfig>(), It.IsAny<string>(), It.IsAny<RepairRingPlan?>(),
                 It.IsAny<AgentTrailContext?>(), It.IsAny<CancellationToken>()))
-            .Callback(new InvocationAction(i => offered = (IReadOnlyList<ResolvedTool>?)i.Arguments[7]))
+            .Callback(new InvocationAction(i =>
+            {
+                offered = (IReadOnlyList<ResolvedTool>?)i.Arguments[7];
+                toolsOn = (bool)i.Arguments[8];
+            }))
             .ReturnsAsync(SuccessLoop(10, 5, "done"));
 
-        var run = await _sut.RunAsync(Req(Guid.NewGuid(), role: "developer", action: "implement") with
-        {
-            EnableToolLoop = enableToolLoop,
-        });
+        var run = await SutWithTools(new FakeRepoRead(), "/work/repo")
+            .RunAsync(Req(Guid.NewGuid(), role: "developer", action: "implement"));
 
         run.Success.Should().BeTrue();
-        (offered?.Select(t => t.Name) ?? Enumerable.Empty<string>()).Should().Equal(expected);
+        offered.Should().BeNull();
+        toolsOn.Should().BeFalse();
+    }
+
+    // ── Review of #744 (critical): tools-on calls run against a registry built for the call ──
+
+    /// <summary>Capture what a tools-on call offers and the registry its calls run against.</summary>
+    private void CaptureToolsOnRun(Action<IReadOnlyList<ResolvedTool>?, Tamma.Activities.LlmCall.Tools.IToolExecutorRegistry> capture) =>
+        _runner.Setup(r => r.RunWithToolsAsync(It.IsAny<string>(), It.IsAny<LlmProviderConfig>(),
+                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<int>(),
+                It.IsAny<double>(), It.IsAny<IReadOnlyList<ResolvedTool>?>(),
+                It.IsAny<Tamma.Activities.LlmCall.Tools.IToolExecutorRegistry>(),
+                It.IsAny<ToolLoopConfig>(), It.IsAny<string>(), It.IsAny<RepairRingPlan?>(),
+                It.IsAny<AgentTrailContext?>(), It.IsAny<CancellationToken>()))
+            .Callback(new InvocationAction(i => capture(
+                (IReadOnlyList<ResolvedTool>?)i.Arguments[7],
+                (Tamma.Activities.LlmCall.Tools.IToolExecutorRegistry)i.Arguments[8])))
+            .ReturnsAsync(SuccessLoop(10, 5, "done"));
+
+    private sealed class FakeRepoRead : IRepoReadToolFactory
+    {
+        public List<Guid> Created { get; } = new();
+
+        public Tamma.Activities.LlmCall.Tools.IToolExecutor? Create(Guid tenantId, string? repository, string correlationId, string? issueId)
+        {
+            // Like GitReadToolFactory: no valid repository, no tool.
+            if (Tamma.Api.Services.Orchestrator.Tools.GitReadTool.RepositoryPin.Parse(repository) is null)
+            {
+                return null;
+            }
+            Created.Add(tenantId);
+            var executor = new Mock<Tamma.Activities.LlmCall.Tools.IToolExecutor>(MockBehavior.Loose);
+            executor.SetupGet(e => e.ToolName).Returns("git_read");
+            executor.SetupGet(e => e.Description).Returns("Read the tenant's repository.");
+            executor.SetupGet(e => e.InputSchema).Returns(new Dictionary<string, object> { ["type"] = "object", ["properties"] = new Dictionary<string, object>() });
+            return executor.Object;
+        }
+    }
+
+    /// <summary>The API host's six executors, as Program.cs registers them.</summary>
+    private static Tamma.Activities.LlmCall.Tools.IToolExecutorRegistry HostRegistry() =>
+        new Tamma.Activities.LlmCall.Tools.ToolExecutorRegistry(
+            new[] { "file_read", "file_write", "search_code", "shell_execute", "git_operations", "run_tests" }.Select(name =>
+            {
+                var executor = new Mock<Tamma.Activities.LlmCall.Tools.IToolExecutor>(MockBehavior.Loose);
+                executor.SetupGet(e => e.ToolName).Returns(name);
+                executor.SetupGet(e => e.Description).Returns(name);
+                executor.SetupGet(e => e.InputSchema).Returns(new Dictionary<string, object> { ["type"] = "object" });
+                return executor.Object;
+            }),
+            NullLogger<Tamma.Activities.LlmCall.Tools.ToolExecutorRegistry>.Instance);
+
+    private ManagedAgent SutWithTools(IRepoReadToolFactory? repoRead, string? workspaceRoot = null) => new(
+        _gate.Object, _budget.Object, _resolver.Object, _credentials.Object,
+        _runner.Object, _pricing.Object, _markup, _usage, _events,
+        NullLogger<ManagedAgent>.Instance, toolRegistry: HostRegistry(), repoRead: repoRead,
+        configuration: new Microsoft.Extensions.Configuration.ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?> { ["ToolExecution:WorkspaceRoot"] = workspaceRoot })
+            .Build());
+
+    [Test]
+    public async Task ADefaultDeveloper_WithToolsOn_IsOfferedOnlyTheTenantsReadOnlyRepoTool()
+    {
+        var tenant = Guid.NewGuid();
+        var config = DefaultAgentConfig.ForRole("developer");
+        _resolver
+            .Setup(r => r.ResolveForRoleAsync("developer", It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ResolvedAgentConfig
+            {
+                Role = "developer", Handle = config.Handle, Provider = "anthropic", Model = "claude-sonnet-4",
+                Temperature = 0.2, MaxTokens = 4096, TokenBudget = 100_000, SystemPrompt = config.SystemPrompt,
+                AgentId = Guid.NewGuid(), AgentVersion = 1, Source = "platform-default",
+                Tools = config.Tools,
+            });
+        SetupGateAllow();
+        SetupBudgetWithin();
+        SetupCredential(CredentialSource.Platform);
+        IReadOnlyList<ResolvedTool>? offered = null;
+        Tamma.Activities.LlmCall.Tools.IToolExecutorRegistry? registry = null;
+        CaptureToolsOnRun((t, r) => { offered = t; registry = r; });
+        var repoRead = new FakeRepoRead();
+
+        var run = await SutWithTools(repoRead, workspaceRoot: "/work/repo")
+            .RunAsync(Req(tenant, "developer", "implement") with { EnableToolLoop = true, Repository = "acme/app" });
+
+        run.Success.Should().BeTrue();
+        offered!.Select(t => t.Name).Should().Equal("git_read");
+        registry!.GetAll().Select(e => e.ToolName).Should().Equal("git_read");
+        repoRead.Created.Should().Equal(tenant);
+        _events.TypeCount(AgentRunEventTypes.ToolRefused).Should().Be(0);
+    }
+
+    [Test]
+    public async Task ACallWithNoRepository_IsOfferedNoRepoTool()
+    {
+        var config = DefaultAgentConfig.ForRole("developer");
+        _resolver
+            .Setup(r => r.ResolveForRoleAsync("developer", It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ResolvedAgentConfig
+            {
+                Role = "developer", Handle = config.Handle, Provider = "anthropic", Model = "claude-sonnet-4",
+                Temperature = 0.2, MaxTokens = 4096, TokenBudget = 100_000, SystemPrompt = config.SystemPrompt,
+                AgentId = Guid.NewGuid(), AgentVersion = 1, Source = "platform-default",
+                Tools = config.Tools,
+            });
+        SetupGateAllow();
+        SetupBudgetWithin();
+        SetupCredential(CredentialSource.Platform);
+        IReadOnlyList<ResolvedTool>? offered = new List<ResolvedTool>();
+        Tamma.Activities.LlmCall.Tools.IToolExecutorRegistry? registry = null;
+        CaptureToolsOnRun((t, r) => { offered = t; registry = r; });
+
+        await SutWithTools(new FakeRepoRead(), "/work/repo")
+            .RunAsync(Req(Guid.NewGuid(), "developer") with { EnableToolLoop = true });
+
+        offered.Should().BeNull();
+        registry!.GetAll().Should().BeEmpty();
+    }
+
+    [TestCase("shell_execute")]
+    [TestCase("file_write")]
+    [TestCase("file_read")]
+    [TestCase("Bash")]
+    public async Task ACustomAgentNamingAHostTool_IsRefusedAndRecorded(string name)
+    {
+        // A workspace is set and the call asks for tools: a tenant's agent still never gets the
+        // host. The registry the run gets does not hold the tool, so no dial can run it.
+        _resolver
+            .Setup(r => r.ResolveForRoleAsync("developer", It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ResolvedAgentConfig
+            {
+                Role = "developer", Handle = "my-dev", Provider = "anthropic", Model = "claude-sonnet-4",
+                Temperature = 0.7, MaxTokens = 4096, TokenBudget = 100_000, SystemPrompt = "You are a developer.",
+                AgentId = Guid.NewGuid(), AgentVersion = 1, Source = "tenant-private",
+                Tools = new[] { name, "Read" },
+            });
+        SetupGateAllow();
+        SetupBudgetWithin();
+        SetupCredential(CredentialSource.Platform);
+        Tamma.Activities.LlmCall.Tools.IToolExecutorRegistry? registry = null;
+        IReadOnlyList<ResolvedTool>? offered = null;
+        CaptureToolsOnRun((t, r) => { offered = t; registry = r; });
+
+        await SutWithTools(new FakeRepoRead(), workspaceRoot: "/work/repo")
+            .RunAsync(Req(Guid.NewGuid(), "developer") with { EnableToolLoop = true, Repository = "acme/app" });
+
+        offered!.Select(t => t.Name).Should().Equal("git_read");
+        registry!.GetAll().Select(e => e.ToolName).Should().Equal("git_read");
+        var refused = _events.Appended.Should().ContainSingle(e => e.Type == AgentRunEventTypes.ToolRefused).Subject;
+        var data = System.Text.Json.JsonDocument.Parse(refused.Data!).RootElement;
+        data.GetProperty("tool").GetString().Should().Be(name);
+        data.GetProperty("reason").GetString().Should().Be(HostToolAccess.TenantAgent);
+    }
+
+    [TestCase(null, HostToolAccess.WorkspaceRootUnset)]
+    [TestCase("/app", HostToolAccess.WorkspaceRootIsApp)]
+    public async Task AHostTool_IsRefused_WhenTheWorkspaceIsUnsetOrTheApp(string? root, string reason)
+    {
+        // No tenant at all, so only the workspace decides. In the container the app dir is /app;
+        // here it is the test process's working directory, which the check reads at run time.
+        var appDir = Environment.CurrentDirectory;
+        SetupResolve(Guid.NewGuid(), "anthropic", "claude-sonnet-4");
+        SetupGateAllow();
+        SetupBudgetWithin();
+        SetupCredential(CredentialSource.Platform);
+        Tamma.Activities.LlmCall.Tools.IToolExecutorRegistry? registry = null;
+        CaptureToolsOnRun((_, r) => registry = r);
+
+        await SutWithTools(repoRead: null, workspaceRoot: root is null ? null : appDir)
+            .RunAsync(Req(null, "developer") with { Tools = new List<string> { "file_read" }, EnableToolLoop = true });
+
+        registry!.GetAll().Should().BeEmpty();
+        var data = System.Text.Json.JsonDocument.Parse(
+            _events.Appended.Single(e => e.Type == AgentRunEventTypes.ToolRefused).Data!).RootElement;
+        data.GetProperty("reason").GetString().Should().Be(reason);
     }
 
     [Test]
@@ -1162,7 +1339,11 @@ public class ManagedAgentTests
         var sut = new ManagedAgent(
             _gate.Object, _budget.Object, _resolver.Object, _credentials.Object,
             _runner.Object, _pricing.Object, _markup, _usage, _events,
-            NullLogger<ManagedAgent>.Instance, toolRegistry: registry.Object);
+            NullLogger<ManagedAgent>.Instance, toolRegistry: registry.Object,
+            // A host tool runs only with no tenant and a workspace outside the app (review of #744).
+            configuration: new Microsoft.Extensions.Configuration.ConfigurationBuilder()
+                .AddInMemoryCollection(new Dictionary<string, string?> { ["ToolExecution:WorkspaceRoot"] = "/work/repo" })
+                .Build());
 
         SetupResolve(Guid.NewGuid(), "anthropic", "claude-sonnet-4");
         SetupGateAllow();
@@ -1170,20 +1351,9 @@ public class ManagedAgentTests
         SetupCredential(CredentialSource.Platform);
 
         IReadOnlyList<ResolvedTool>? advertised = null;
-        _runner.Setup(r => r.RunAsync(It.IsAny<string>(), It.IsAny<LlmProviderConfig>(),
-                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<int>(),
-                It.IsAny<double>(), It.IsAny<IReadOnlyList<ResolvedTool>?>(), It.IsAny<bool>(),
-                It.IsAny<ToolLoopConfig>(), It.IsAny<string>(), It.IsAny<RepairRingPlan?>(),
-                It.IsAny<AgentTrailContext?>(), It.IsAny<CancellationToken>()))
-            .Returns<string, LlmProviderConfig, string, string, string, int, double,
-                IReadOnlyList<ResolvedTool>?, bool, ToolLoopConfig, string, RepairRingPlan?, AgentTrailContext?, CancellationToken>(
-                (_, _, _, _, _, _, _, tools, _, _, _, _, _, _) =>
-                {
-                    advertised = tools;
-                    return Task.FromResult(SuccessLoop(1, 1, "ok"));
-                });
+        CaptureToolsOnRun((t, _) => advertised = t);
 
-        var req = Req(Guid.NewGuid(), "developer") with { Tools = new List<string> { "file_read" }, EnableToolLoop = true };
+        var req = Req(null, "developer") with { Tools = new List<string> { "file_read" }, EnableToolLoop = true };
 
         await sut.RunAsync(req);
 
@@ -1217,26 +1387,16 @@ public class ManagedAgentTests
         SetupCredential(CredentialSource.Platform);
 
         IReadOnlyList<ResolvedTool>? advertised = null;
-        _runner.Setup(r => r.RunAsync(It.IsAny<string>(), It.IsAny<LlmProviderConfig>(),
-                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<int>(),
-                It.IsAny<double>(), It.IsAny<IReadOnlyList<ResolvedTool>?>(), It.IsAny<bool>(),
-                It.IsAny<ToolLoopConfig>(), It.IsAny<string>(), It.IsAny<RepairRingPlan?>(),
-                It.IsAny<AgentTrailContext?>(), It.IsAny<CancellationToken>()))
-            .Returns<string, LlmProviderConfig, string, string, string, int, double,
-                IReadOnlyList<ResolvedTool>?, bool, ToolLoopConfig, string, RepairRingPlan?, AgentTrailContext?, CancellationToken>(
-                (_, _, _, _, _, _, _, tools, _, _, _, _, _, _) =>
-                {
-                    advertised = tools;
-                    return Task.FromResult(SuccessLoop(1, 1, "ok"));
-                });
+        CaptureToolsOnRun((t, _) => advertised = t);
 
-        // "Bash" is a Claude-Code name; no executor is keyed on it.
-        var req = Req(Guid.NewGuid(), "developer") with { Tools = new List<string> { "Bash" }, EnableToolLoop = true };
+        // No executor is keyed on "Frobnicate", and it is not a Claude Code name that maps to one.
+        // No tenant: a tenant's agent is refused any tool that is not mediated (review of #744).
+        var req = Req(null, "developer") with { Tools = new List<string> { "Frobnicate" }, EnableToolLoop = true };
 
         await sut.RunAsync(req);
 
         advertised.Should().NotBeNull().And.HaveCount(1);
-        advertised![0].Name.Should().Be("Bash");
+        advertised![0].Name.Should().Be("Frobnicate");
     }
 
     // -------------------------------------------------------------------
