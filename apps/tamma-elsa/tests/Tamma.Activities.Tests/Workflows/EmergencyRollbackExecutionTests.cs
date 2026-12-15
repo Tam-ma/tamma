@@ -97,6 +97,25 @@ public class EmergencyRollbackExecutionTests
             .Should().Be(RollbackTarget.SourceStandalone);
     }
 
+    [Test]
+    public async Task EveryRollbackEvent_CarriesTheCorrelationId_SoACallerCanFindItsRollback()
+    {
+        // incident-response looks up its own rollback by this id before asking for another.
+        var capture = new FakeApi(_ => GovernanceEvaluateResponse.OutcomeAutomated);
+        await using var provider = await BuildHostAsync(capture, new FakeHistory(ThreeReleases()));
+
+        var input = Inputs();
+        input["correlationId"] = "inc-1#incident-rollback";
+        var instanceId = await StartAsync(provider, input);
+        await WaitForBookmarkAsync(provider, WaitForRollbackApprovalActivity.BookmarkName(Tenant, instanceId));
+        await ResumeAsync(provider, instanceId, "reject");
+        await ElsaRuntimeHarness.WaitForFinishedAsync(provider, instanceId);
+
+        foreach (var type in new[] { DeployEvents.RollbackTargetResolved, DeployEvents.RollbackApprovalRequested, DeployEvents.RollbackRejected })
+            capture.Events(type).Single().GetProperty("data").GetProperty("correlationId").GetString()
+                .Should().Be("inc-1#incident-rollback", type);
+    }
+
     // ── (b) rejection ──
 
     [Test]
