@@ -223,6 +223,12 @@ public static class DocumentTypeRegistry
             new WorkflowDocumentInterface("incident-postmortem",
                 new[] { DocumentTypeKey.Diagnosis, DocumentTypeKey.Plan },
                 DocumentTypeKey.Prose, false),
+            // Story 41-13 — test-plan-authoring CONSUMES the accepted AcceptanceCriteria (its
+            // criterion ids are the trace context for the TestPlan validator) and Findings, both
+            // optional, and PRODUCES the TestPlan. Real lifecycle binding ⇒ non-provisional.
+            new WorkflowDocumentInterface("test-plan-authoring",
+                new[] { DocumentTypeKey.AcceptanceCriteria, DocumentTypeKey.Findings },
+                DocumentTypeKey.TestPlan, false),
         };
     }
 }

@@ -212,8 +212,10 @@ public class DocumentLifecycleWorkflow : WorkflowBase
                 correlationId.Set(ctx, corr);
                 reviewDefId.Set(ctx, reviewDef);
                 tenantId.Set(ctx, tenant);
-                decisionExpiryMinutes.Set(ctx, (int)Math.Max(0, Math.Min(int.MaxValue,
-                    TryGetDouble(ctx.GetInput<object>("decisionExpiryMinutes")) ?? 0)));
+                // One reader for every form a window arrives in (JsonElement number or string,
+                // CLR number, text); 0 = no limit here. Bindings resolve 0 to their default.
+                decisionExpiryMinutes.Set(ctx, LifecycleBindingHelper.ReadDecisionExpiryMinutes(
+                    ctx.GetInput<object>("decisionExpiryMinutes")));
                 validationContextJson.Set(ctx, ctx.GetInput<string>("validationContextJson") ?? "");
                 // Story 39-13 (D5) — optional pre-ACCEPT delivery spec (default "" = skip).
                 deliveryDefId.Set(ctx, ctx.GetInput<string>("deliveryWorkflowDefinitionId") ?? "");

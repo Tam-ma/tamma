@@ -105,10 +105,8 @@ public class ActionPerformerCoverageSweepTests
                 "Story 42-6 Part A retired the ungoverned POST /api/kb/mcp/tools/invoke proxy; governed MCP tool invocation awaits Story 42-6 Part B.",
                 "42-6"),
 
-            // ── Document types awaiting their producer workflow (4 — mirrors ContractBindingTests.PendingProducerCells) ──
-            ["document-type:test-plan"] = new(
-                "No workflow dispatches its producer cell (tester, plan-test-strategy) yet.",
-                "41-13"),
+            // ── Document types awaiting their producer workflow (3 — mirrors ContractBindingTests.PendingProducerCells;
+            //    test-plan left with Story 41-13) ──
             ["document-type:threat-model"] = new(
                 "No workflow dispatches its producer cell (security, threat-model) yet.",
                 "41-19"),
@@ -139,7 +137,6 @@ public class ActionPerformerCoverageSweepTests
             ["agent-action:plan-migration-strategy"] = new("Awaiting migration strategy workflow.", "41-12"),
             ["agent-action:plan-roadmap"] = new("Awaiting roadmap planning workflow.", "41-4"),
             ["agent-action:plan-sprint"] = new("Awaiting sprint planning workflow.", "41-6"),
-            ["agent-action:plan-test-strategy"] = new("Awaiting test-plan authoring workflow.", "41-13"),
             ["agent-action:report-status"] = new("Awaiting status reporting workflow.", "41-5"),
             ["agent-action:review-design"] = new("Awaiting design review workflow.", "41-28"),
             ["agent-action:review-docs"] = new("Awaiting docs review workflow (tech_writer reviewer arm).", "41-24/41-25"),
