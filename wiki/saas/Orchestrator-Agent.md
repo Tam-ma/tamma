@@ -47,28 +47,30 @@ The agent records `ORCHESTRATOR.SESSION.HANDED_OFF` with `fromModel`, `toModel`,
 
 ## What a model may start
 
-`workflow_control` `dispatch` starts only the workflows in a fixed list (`ModelStartableWorkflows`), and passes only the inputs listed for each. This applies to a chat user's turn and to the Orchestrator's own acceptance and escalation turns. Anything else fails closed:
+`workflow_control` `dispatch` starts only the workflows in a fixed list (`ModelStartableWorkflows`), and only with the inputs listed for each. The list is frozen: it can't be changed while the server runs. This applies to a chat user's turn and to the Orchestrator's own acceptance and escalation turns. Anything else fails closed:
 
 - A workflow not in the list is refused with a plain message naming the ones that can be started. A person starts others from the Tamma UI.
-- An input not in the list is dropped. The tool result lists it as `droppedInputKeys`; for chat it is also recorded on `CHAT.WORKFLOW.INITIATED`.
+- A dispatch with any input not in the list is refused whole: nothing starts, and the message names every refused input and the inputs the workflow does accept.
+- For chat, both refusals are recorded as `CHAT.WORKFLOW.REFUSED` (`reason`, and `rejectedInputKeys` for refused inputs).
 - Policy is never settable, whatever the list says: rules (`*RulesJson`, the panel and reviewer inputs), `require*Approval`, autonomy, providers and models, tool opt-ins, configuration, the lifecycle's own wiring (`documentType`, `producer*`, the review and delivery workflow ids), and identity (`sessionId`, `botAssignee`, `juniorId`).
 - `tenantId` and `repository` are set by the server. A chat dispatch uses the repository the user is checked against. The Orchestrator's own dispatch has to name one (`repo`), and its tenant must be allowed to use it.
-- An `issueId` is kept only if it names an issue in that repository (`owner/repo#N`).
+- An `issueId` must name an issue in that repository (`owner/repo#N`); any other is refused.
+- A model can't hand a workflow its own copy of an issue where the workflow would trust that copy's labels as triage. `single-issue-cycle` takes only the issue number and fetches the issue itself, and `triage-item-cycle` (which takes only an item) is not on the list.
+- A model can't change which issues the autonomous loop picks up: `issueLabels` (and any `*labels` input) is the tenant's setting.
 
 | Workflow | Inputs a model may set |
 |---|---|
-| `single-issue-cycle` | `issueNumber`, `baseBranch`, `workItemJson` |
+| `single-issue-cycle` | `issueNumber`, `baseBranch` |
 | `issue-triage` | none |
-| `triage-item-cycle` | `itemJson` |
 | `issue-decomposition` | `issueId`, `issueNumber`, `issueTitle`, `workItemJson`, `findings` |
 | `plan-generation` | `issueId`, `issueNumber`, `workItemJson`, `poSummary` |
 | `research` | `issueId`, `issueNumber`, `topic`, `workItemJson` |
 | `design-proposal` | `issueId`, `issueNumber`, `requirement`, `constraints`, `conventions` |
 | `adr-authoring` | `issueId`, `issueNumber`, `workItemJson`, `decisionContext`, `audience` |
 | `backlog-prioritization` | `backlogScope`, `itemsJson` |
-| `adl-orchestrator` | `baseBranch`, `issueLabels` |
+| `adl-orchestrator` | `baseBranch` |
 
-Not on the list: `emergency-rollback` and `incident-response` (they act on production), `mentorship` (not tied to a repository, and it takes a user id), the document lifecycle and every other internal workflow.
+Not on the list: `triage-item-cycle` (it trusts the item it is given), `emergency-rollback` and `incident-response` (they act on production), `mentorship` (not tied to a repository, and it takes a user id), the document lifecycle and every other internal workflow.
 
 ## Events
 

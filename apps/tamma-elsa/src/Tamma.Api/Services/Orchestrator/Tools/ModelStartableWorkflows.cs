@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
@@ -10,34 +11,38 @@ namespace Tamma.Api.Services.Orchestrator.Tools;
 /// (the document lifecycle, a review, a production rollback) or set policy: who accepts, which
 /// approvals are needed, autonomy, providers, tools, the tenant or the repository.
 ///
-/// <para>Fail closed: a workflow not listed can't be started this way, and an input not listed is
-/// dropped and reported. A person starts other workflows through the tenant start endpoint
+/// <para>Fail closed: a workflow not listed can't be started this way, and a dispatch with any input
+/// not listed for its workflow is refused whole, naming the inputs. A model also can't pass its own
+/// text off as the tracker's issue: workflows that trust a supplied issue's labels as triage
+/// (<c>single-issue-cycle</c>'s <c>workItemJson</c>, <c>triage-item-cycle</c>'s <c>itemJson</c>) get
+/// only the issue number, and the server fetches the issue. A person starts other workflows through the tenant start endpoint
 /// (<see cref="Tamma.Api.Endpoints.TenantStartableWorkflows"/>), which this list is a subset of.
 /// <c>tenantId</c> and <c>repository</c> are always set by the server after the access checks.</para>
 /// </summary>
 public static class ModelStartableWorkflows
 {
     /// <summary>Workflow definition id → the input keys a model may set (exact spelling).</summary>
-    public static readonly IReadOnlyDictionary<string, IReadOnlySet<string>> AllowedInputs =
-        new Dictionary<string, IReadOnlySet<string>>(StringComparer.Ordinal)
+    public static readonly FrozenDictionary<string, FrozenSet<string>> AllowedInputs =
+        new Dictionary<string, FrozenSet<string>>(StringComparer.Ordinal)
         {
-            ["single-issue-cycle"] = Keys("issueNumber", "baseBranch", "workItemJson"),
+            // The issue is fetched by number; a supplied workItemJson would be trusted as triage.
+            ["single-issue-cycle"] = Keys("issueNumber", "baseBranch"),
             ["issue-triage"] = Keys(),
-            ["triage-item-cycle"] = Keys("itemJson"),
             ["issue-decomposition"] = Keys("issueId", "issueNumber", "issueTitle", "workItemJson", "findings"),
             ["plan-generation"] = Keys("issueId", "issueNumber", "workItemJson", "poSummary"),
             ["research"] = Keys("issueId", "issueNumber", "topic", "workItemJson"),
             ["design-proposal"] = Keys("issueId", "issueNumber", "requirement", "constraints", "conventions"),
             ["adr-authoring"] = Keys("issueId", "issueNumber", "workItemJson", "decisionContext", "audience"),
             ["backlog-prioritization"] = Keys("backlogScope", "itemsJson"),
-            ["adl-orchestrator"] = Keys("baseBranch", "issueLabels"),
-        };
+            // issueLabels overrides the tenant's auto-labels (which issues the loop picks up): policy.
+            ["adl-orchestrator"] = Keys("baseBranch"),
+        }.ToFrozenDictionary(StringComparer.Ordinal);
 
     /// <summary>
     /// Inputs that are policy or identity, never settable by a model for any workflow (any letter
     /// case). <see cref="IsPolicyInput"/> also refuses names shaped like these.
     /// </summary>
-    public static readonly IReadOnlySet<string> DeniedInputNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+    public static readonly FrozenSet<string> DeniedInputNames = new[]
     {
         // who accepts and how documents are reviewed
         "acceptanceRulesJson", "panelRulesJson", "panelDecisionRule", "reviewersJson", "reviewerIds",
@@ -54,7 +59,9 @@ public static class ModelStartableWorkflows
         // the lifecycle's own wiring
         "documentType", "producerRole", "producerAction", "producerVariablesJson",
         "feedbackVariableName", "validationContextJson", "parentDocumentId", "contextIds", "skillLevel",
-    };
+        // which issues the autonomous loop picks up: the tenant's setting
+        "issueLabels", "autoLabels", "labels",
+    }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
     private static readonly Regex[] PolicyShapes =
     {
@@ -69,6 +76,7 @@ public static class ModelStartableWorkflows
         new("definitionid$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant),
         new("session|expir|retr(y|ies)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant),
         new("^producer|^document(type|id)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant),
+        new("labels?$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant),
     };
 
     /// <summary>Whether <paramref name="input"/> is policy or identity: denied by name or by shape.</summary>
@@ -86,29 +94,33 @@ public static class ModelStartableWorkflows
            + "A person can start others from the Tamma UI.";
 
     /// <summary>
-    /// Keep only the inputs a model may set for <paramref name="workflow"/>, and name the rest. An
-    /// <c>issueId</c> is kept only when it names an issue in <paramref name="repository"/>
-    /// (<c>owner/repo#N</c>). Throws for a workflow that is not startable; check
-    /// <see cref="IsStartable"/> first.
+    /// Check a dispatch a model wrote. Allowed only when <paramref name="workflow"/> is listed and every
+    /// input key is listed for it (exact spelling) and is not policy. An <c>issueId</c> must name an
+    /// issue in <paramref name="repository"/> (<c>owner/repo#N</c>). Otherwise nothing starts: the
+    /// result names every refused key and what the workflow does accept.
     /// </summary>
-    public static (Dictionary<string, object> Kept, List<string> Dropped) Filter(
-        string workflow, string? repository, IReadOnlyDictionary<string, object>? input)
+    public static ModelStartCheck Check(string? workflow, string? repository, IReadOnlyDictionary<string, object>? input)
     {
-        if (!AllowedInputs.TryGetValue(workflow, out var allowed))
-            throw new InvalidOperationException(NotStartableReason(workflow));
+        if (workflow is null || !AllowedInputs.TryGetValue(workflow, out var allowed))
+            return ModelStartCheck.Refused(NotStartableReason(workflow), Array.Empty<string>());
 
         var kept = new Dictionary<string, object>(StringComparer.Ordinal);
-        var dropped = new List<string>();
+        var rejected = new List<string>();
         foreach (var (key, value) in input ?? new Dictionary<string, object>())
         {
-            var ok = allowed.Contains(key) && !IsPolicyInput(key)
-                && (key != "issueId" || IsIssueOf(value, repository));
-            if (ok)
+            if (allowed.Contains(key) && !IsPolicyInput(key) && (key != "issueId" || IsIssueOf(value, repository)))
                 kept[key] = value;
             else
-                dropped.Add(key);
+                rejected.Add(key);
         }
-        return (kept, dropped);
+        if (rejected.Count == 0)
+            return new ModelStartCheck(true, null, Array.Empty<string>(), kept);
+
+        var accepts = allowed.Count == 0 ? "no inputs" : string.Join(", ", allowed.OrderBy(k => k, StringComparer.Ordinal));
+        var reason = $"'{workflow}' was not started: a model can't set {string.Join(", ", rejected)}. It accepts {accepts}.";
+        if (rejected.Contains("issueId") && allowed.Contains("issueId"))
+            reason += $" An issueId must name an issue in {repository?.Trim()} ({repository?.Trim()}#N).";
+        return ModelStartCheck.Refused(reason, rejected);
     }
 
     private static bool IsIssueOf(object? value, string? repository)
@@ -124,5 +136,16 @@ public static class ModelStartableWorkflows
             && text.Trim().StartsWith(repo + "#", StringComparison.OrdinalIgnoreCase);
     }
 
-    private static IReadOnlySet<string> Keys(params string[] keys) => new HashSet<string>(keys, StringComparer.Ordinal);
+    private static FrozenSet<string> Keys(params string[] keys) => keys.ToFrozenSet(StringComparer.Ordinal);
+}
+
+/// <summary>
+/// The result of <see cref="ModelStartableWorkflows.Check"/>: whether the dispatch may start, why not,
+/// the input keys that were refused, and the input to start with (empty when refused).
+/// </summary>
+public sealed record ModelStartCheck(
+    bool Allowed, string? Reason, IReadOnlyList<string> RejectedKeys, Dictionary<string, object> Input)
+{
+    public static ModelStartCheck Refused(string reason, IReadOnlyList<string> rejectedKeys)
+        => new(false, reason, rejectedKeys, new Dictionary<string, object>());
 }

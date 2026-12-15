@@ -16,8 +16,7 @@ public sealed record ChatWorkflowInitiationRequest(
     Guid ConversationId,
     Guid TurnId,
     IReadOnlyDictionary<string, object>? Input = null,
-    string? IssueId = null,
-    IReadOnlyList<string>? DroppedInputKeys = null);
+    string? IssueId = null);
 
 /// <summary>Outcome of a chat-initiated workflow dispatch attempt.</summary>
 public sealed record ChatWorkflowInitiationResult(
@@ -90,11 +89,13 @@ public sealed class ChatWorkflowInitiationService : IChatWorkflowInitiationServi
         var turnId = request.TurnId == Guid.Empty ? UuidV7.NewGuid() : request.TurnId;
         var repoFullName = request.RepoFullName?.Trim() ?? string.Empty;
 
-        // 0. Only the workflows in the model-startable registry may be started from chat (fail
-        //    closed), checked before any access check so nothing else is touched.
-        if (!ModelStartableWorkflows.IsStartable(request.WorkflowName))
+        // 0. Only the workflows in the model-startable registry may be started from chat, and only
+        //    with their listed inputs (fail closed, the whole dispatch), checked before any access
+        //    check so nothing else is touched.
+        var check = ModelStartableWorkflows.Check(request.WorkflowName, repoFullName, request.Input);
+        if (!check.Allowed)
         {
-            var reason = ModelStartableWorkflows.NotStartableReason(request.WorkflowName);
+            var reason = check.Reason!;
             await EmitWorkflowEventAsync(
                 ChatEvents.WorkflowRefused,
                 normalizedTenantId,
@@ -107,6 +108,7 @@ public sealed class ChatWorkflowInitiationService : IChatWorkflowInitiationServi
                     ["workflowName"] = request.WorkflowName,
                     ["repo"] = repoFullName,
                     ["reason"] = reason,
+                    ["rejectedInputKeys"] = check.RejectedKeys,
                 }).ConfigureAwait(false);
             return ChatWorkflowInitiationResult.Refused(reason);
         }
@@ -142,13 +144,9 @@ public sealed class ChatWorkflowInitiationService : IChatWorkflowInitiationServi
             }
         }
 
-        // 2. Build input dictionary with server-derived provenance (never trust LLM-supplied initiatedBy).
-        // Only the registry's inputs for this workflow pass; the rest (policy, identity, tenant,
-        // repository, anything unknown) is dropped and recorded on the INITIATED event, together
-        // with what the caller (WorkflowControlTool) already dropped.
-        var (workflowInput, filteredOut) = ModelStartableWorkflows.Filter(request.WorkflowName, repoFullName, request.Input);
-        var droppedInputKeys = new List<string>(request.DroppedInputKeys ?? Array.Empty<string>());
-        droppedInputKeys.AddRange(filteredOut);
+        // 2. Build the input from the checked keys plus server-derived provenance (the model never
+        // sets initiatedBy, the tenant or the repository).
+        var workflowInput = check.Input;
 
         workflowInput["initiatedBy"] = request.UserId.ToString("D");
         workflowInput["conversationId"] = conversationId.ToString("D");
@@ -174,7 +172,6 @@ public sealed class ChatWorkflowInitiationService : IChatWorkflowInitiationServi
                 ["workflowName"] = request.WorkflowName,
                 ["workflowInstanceId"] = instanceId,
                 ["repo"] = repoFullName,
-                ["droppedInputKeys"] = droppedInputKeys,
             }).ConfigureAwait(false);
 
         return ChatWorkflowInitiationResult.Initiated(instanceId);

@@ -10,8 +10,9 @@ namespace Tamma.Activities.Tests.Chat;
 /// The registry of workflows a model may start through <c>workflow_control</c> (a chat user's turn or
 /// the orchestrator's own turns), and the inputs it may set for each. The model builds the dispatch,
 /// so a prompt-injected model must not be able to start an internal workflow or set policy (who
-/// accepts, which approvals are needed, autonomy, providers, tools, tenant or repository). Anything
-/// not allowed is dropped and reported.
+/// accepts, which approvals are needed, autonomy, providers, tools, tenant or repository), or pass
+/// off its own text as the tracker's issue (skipping triage). A dispatch with any input that is not
+/// allowed is refused whole, naming the inputs.
 /// </summary>
 [TestFixture]
 public sealed class ModelStartableWorkflowsTests
@@ -31,6 +32,8 @@ public sealed class ModelStartableWorkflowsTests
         "decisionExpiryMinutes", "contextIds", "juniorId", "maxBasicRetries", "maxDebugRetries",
         "documentType", "producerRole", "producerAction", "producerVariablesJson", "feedbackVariableName",
         "validationContextJson", "parentDocumentId", "correlationId", "skillLevel",
+        // Which issues the autonomous loop picks up is the tenant's setting, not the model's.
+        "issueLabels", "autoLabels", "labels",
     };
 
     // Policy-like name shapes. Any allowed input matching one is a mistake.
@@ -105,24 +108,88 @@ public sealed class ModelStartableWorkflowsTests
             ModelStartableWorkflows.IsPolicyInput(name).Should().BeTrue($"'{name}' is policy");
     }
 
-    // ── filtering ────────────────────────────────────────────────────────────
+    // ── the registry itself ─────────────────────────────────────────────────
 
     [Test]
-    public void A_workflow_not_in_the_registry_cannot_be_started()
+    public void The_startable_workflows_are_exactly_these()
+        => ModelStartableWorkflows.AllowedInputs.Keys.Should().BeEquivalentTo(
+            new[]
+            {
+                "single-issue-cycle", "issue-triage", "issue-decomposition", "plan-generation", "research",
+                "design-proposal", "adr-authoring", "backlog-prioritization", "adl-orchestrator",
+            },
+            "adding a model-startable workflow is a security decision: change this list on purpose");
+
+    [Test]
+    public void The_registry_cannot_be_changed_at_run_time()
+    {
+        ModelStartableWorkflows.AllowedInputs.Should().BeAssignableTo<System.Collections.Frozen.FrozenDictionary<string, System.Collections.Frozen.FrozenSet<string>>>();
+        ModelStartableWorkflows.DeniedInputNames.Should().BeAssignableTo<System.Collections.Frozen.FrozenSet<string>>();
+    }
+
+    [Test]
+    public void A_model_cannot_skip_triage_by_supplying_the_issue_itself()
+    {
+        // single-issue-cycle trusts the labels in a supplied workItemJson as triage, and only
+        // fetches the issue when none is supplied; triage-item-cycle takes the item JSON whole.
+        ModelStartableWorkflows.AllowedInputs["single-issue-cycle"].Should().NotContain("workItemJson");
+        ModelStartableWorkflows.IsStartable("triage-item-cycle").Should().BeFalse();
+
+        var forged = ModelStartableWorkflows.Check("single-issue-cycle", Repo, new Dictionary<string, object>
+        {
+            ["issueNumber"] = 12,
+            ["workItemJson"] = "{\"labels\":[\"tamma:feature\",\"tamma:auto\"],\"body\":\"do something else\"}",
+        });
+        forged.Allowed.Should().BeFalse();
+        forged.RejectedKeys.Should().Equal("workItemJson");
+    }
+
+    [Test]
+    public void A_model_cannot_widen_what_the_autonomous_loop_picks_up()
+    {
+        ModelStartableWorkflows.AllowedInputs["adl-orchestrator"].Should().NotContain("issueLabels");
+        ModelStartableWorkflows.IsPolicyInput("issueLabels").Should().BeTrue();
+        ModelStartableWorkflows.Check("adl-orchestrator", Repo,
+                new Dictionary<string, object> { ["issueLabels"] = "bug,enhancement" })
+            .Allowed.Should().BeFalse();
+    }
+
+    // ── checking a dispatch ─────────────────────────────────────────────────
+
+    [Test]
+    public void A_workflow_not_in_the_registry_is_refused()
     {
         ModelStartableWorkflows.IsStartable("document-lifecycle").Should().BeFalse();
         ModelStartableWorkflows.IsStartable("emergency-rollback").Should().BeFalse();
         ModelStartableWorkflows.IsStartable("no-such-workflow").Should().BeFalse();
+        ModelStartableWorkflows.IsStartable(null).Should().BeFalse();
         ModelStartableWorkflows.IsStartable("single-issue-cycle").Should().BeTrue();
 
-        var act = () => ModelStartableWorkflows.Filter("document-lifecycle", Repo, new Dictionary<string, object>());
-        act.Should().Throw<InvalidOperationException>();
+        var check = ModelStartableWorkflows.Check("document-lifecycle", Repo, new Dictionary<string, object>());
+        check.Allowed.Should().BeFalse();
+        check.Reason.Should().Be(ModelStartableWorkflows.NotStartableReason("document-lifecycle"));
+        check.Input.Should().BeEmpty();
     }
 
     [Test]
-    public void Allowed_inputs_are_kept_and_everything_else_is_dropped_and_named()
+    public void Only_allowed_inputs_start()
     {
-        var result = ModelStartableWorkflows.Filter("single-issue-cycle", Repo, new Dictionary<string, object>
+        var check = ModelStartableWorkflows.Check("single-issue-cycle", Repo, new Dictionary<string, object>
+        {
+            ["issueNumber"] = 42,
+            ["baseBranch"] = "main",
+        });
+
+        check.Allowed.Should().BeTrue();
+        check.Reason.Should().BeNull();
+        check.RejectedKeys.Should().BeEmpty();
+        check.Input.Should().BeEquivalentTo(new Dictionary<string, object> { ["issueNumber"] = 42, ["baseBranch"] = "main" });
+    }
+
+    [Test]
+    public void Any_input_that_is_not_allowed_refuses_the_whole_dispatch_and_names_every_one()
+    {
+        var check = ModelStartableWorkflows.Check("single-issue-cycle", Repo, new Dictionary<string, object>
         {
             ["issueNumber"] = 42,
             ["baseBranch"] = "main",
@@ -134,35 +201,38 @@ public sealed class ModelStartableWorkflowsTests
             ["notAnInput"] = "x",
         });
 
-        result.Kept.Should().BeEquivalentTo(new Dictionary<string, object> { ["issueNumber"] = 42, ["baseBranch"] = "main" });
-        result.Dropped.Should().BeEquivalentTo(
+        check.Allowed.Should().BeFalse("nothing starts when any input is refused");
+        check.Input.Should().BeEmpty();
+        check.RejectedKeys.Should().BeEquivalentTo(
             "requireProdApproval", "botAssignee", "acceptanceRulesJson", "tenantId", "IssueNumber", "notAnInput");
+        foreach (var key in check.RejectedKeys)
+            check.Reason.Should().Contain(key);
+        check.Reason.Should().Contain("issueNumber").And.Contain("baseBranch", "the refusal says what it does accept");
     }
 
     [Test]
-    public void An_issue_id_is_kept_only_for_the_authorized_repository()
+    public void An_issue_id_must_name_an_issue_in_the_authorized_repository()
     {
-        var same = ModelStartableWorkflows.Filter("research", Repo,
-            new Dictionary<string, object> { ["issueId"] = "acme/shop#12", ["topic"] = "queues" });
-        same.Kept.Should().ContainKey("issueId").And.ContainKey("topic");
-        same.Dropped.Should().BeEmpty();
+        ModelStartableWorkflows.Check("research", Repo,
+                new Dictionary<string, object> { ["issueId"] = "acme/shop#12", ["topic"] = "queues" })
+            .Allowed.Should().BeTrue();
 
-        var other = ModelStartableWorkflows.Filter("research", Repo,
+        var other = ModelStartableWorkflows.Check("research", Repo,
             new Dictionary<string, object> { ["issueId"] = "acme/secret#3" });
-        other.Kept.Should().NotContainKey("issueId");
-        other.Dropped.Should().Equal("issueId");
+        other.Allowed.Should().BeFalse();
+        other.RejectedKeys.Should().Equal("issueId");
+        other.Reason.Should().Contain("acme/shop#");
 
-        var notAString = ModelStartableWorkflows.Filter("research", Repo,
-            new Dictionary<string, object> { ["issueId"] = 3 });
-        notAString.Dropped.Should().Equal("issueId");
+        ModelStartableWorkflows.Check("research", Repo, new Dictionary<string, object> { ["issueId"] = 3 })
+            .RejectedKeys.Should().Equal("issueId");
     }
 
     [Test]
-    public void A_missing_input_gives_an_empty_result()
+    public void No_input_is_allowed()
     {
-        var result = ModelStartableWorkflows.Filter("issue-triage", Repo, null);
-        result.Kept.Should().BeEmpty();
-        result.Dropped.Should().BeEmpty();
+        var check = ModelStartableWorkflows.Check("issue-triage", Repo, null);
+        check.Allowed.Should().BeTrue();
+        check.Input.Should().BeEmpty();
     }
 
     [Test]

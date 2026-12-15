@@ -71,7 +71,7 @@ public sealed class WorkflowControlTool : IPrincipalScopedToolExecutor
     public ToolDescriptor Descriptor => ToolDescriptor.Default;
     public string Description =>
         "Inspect or control Elsa workflows. Read verb: 'inspect' (instanceId). " +
-        "Individually allowlisted write verbs (require write permission): 'dispatch' (workflowName, repo, input; only the workflows and inputs in the model-startable list, anything else is refused or dropped), " +
+        "Individually allowlisted write verbs (require write permission): 'dispatch' (workflowName, repo, input; only the workflows and inputs in the model-startable list; a dispatch with anything else is refused and the refusal names it), " +
         "'resume' (instanceId or sessionId+decisionKind; accept is never submitted from chat, the person accepts in the UI; or, for a person's answer to an agent run that waits on them, " +
         "agentRun {repository, branchName, sessionId} + answer reply|stop + note), 'cancel' (instanceId).";
 
@@ -151,11 +151,10 @@ public sealed class WorkflowControlTool : IPrincipalScopedToolExecutor
                         return Fail(toolCallId, sw, "workflowName is required for verb 'dispatch'.");
 
                     // The model writes this dispatch on both paths below (a chat user's turn, and the
-                    // orchestrator's own acceptance and escalation turns), so the registry is applied
-                    // here, once: only listed workflows start, and only their listed inputs pass.
-                    if (!ModelStartableWorkflows.IsStartable(workflowName))
-                        return Fail(toolCallId, sw, ModelStartableWorkflows.NotStartableReason(workflowName));
-
+                    // orchestrator's own acceptance and escalation turns). Both apply
+                    // ModelStartableWorkflows.Check: only listed workflows start, and a dispatch with any
+                    // unlisted input is refused whole. A chat turn's check runs in the chat service, so
+                    // its refusals are written to the chat audit trail.
                     var rawInput = new Dictionary<string, object>();
                     if (root.TryGetProperty("input", out var inputEl) && inputEl.ValueKind == JsonValueKind.Object)
                     {
@@ -163,7 +162,6 @@ public sealed class WorkflowControlTool : IPrincipalScopedToolExecutor
                             rawInput[prop.Name] = prop.Value.Clone();
                     }
                     var repo = (GetString(root, "repo") ?? GetString(root, "repository") ?? string.Empty).Trim();
-                    var (input, droppedInputKeys) = ModelStartableWorkflows.Filter(workflowName, repo, rawInput);
 
                     // Story 39-19 AC2 / D5: chat-originated dispatches MUST flow through
                     // IChatWorkflowInitiationService (authorizer + server-derived initiatedBy + audit).
@@ -183,9 +181,8 @@ public sealed class WorkflowControlTool : IPrincipalScopedToolExecutor
                                 RepoFullName: repo,
                                 ConversationId: conversationId,
                                 TurnId: UuidV7.NewGuid(),
-                                Input: input,
-                                IssueId: issueId,
-                                DroppedInputKeys: droppedInputKeys),
+                                Input: rawInput,
+                                IssueId: issueId),
                             cancellationToken).ConfigureAwait(false);
 
                         if (!initResult.Allowed)
@@ -197,13 +194,16 @@ public sealed class WorkflowControlTool : IPrincipalScopedToolExecutor
                             workflowName,
                             instanceId = initResult.WorkflowInstanceId,
                             initiatedBy = actingUserId.ToString("D"),
-                            droppedInputKeys,
                         }));
                     }
 
                     // The orchestrator's own dispatch: no acting user, so no user-access check. It may
                     // name only a repository its tenant may use (the tenant-boundary fence), and the
                     // server sets the tenant and repository inputs.
+                    var check = ModelStartableWorkflows.Check(workflowName, repo, rawInput);
+                    if (!check.Allowed)
+                        return Fail(toolCallId, sw, check.Reason!);
+                    var input = check.Input;
                     if (string.IsNullOrEmpty(repo))
                         return Fail(toolCallId, sw, "repo is required for verb 'dispatch' (owner/name).");
                     if (_ctx.TenantId is not { } tid || tid == Guid.Empty)
@@ -218,7 +218,7 @@ public sealed class WorkflowControlTool : IPrincipalScopedToolExecutor
                     input["repository"] = repo;
 
                     var instanceId = await _elsa.StartWorkflowAsync(workflowName, input).ConfigureAwait(false);
-                    return Ok(toolCallId, sw, JsonSerializer.Serialize(new { dispatched = true, workflowName, instanceId, droppedInputKeys }));
+                    return Ok(toolCallId, sw, JsonSerializer.Serialize(new { dispatched = true, workflowName, instanceId }));
                 }
                 case "resume":
                 {

@@ -49,12 +49,7 @@ public sealed class ChatWorkflowInitiationTests
             RepoFullName: "acme/web",
             ConversationId: convId,
             TurnId: turnId,
-            Input: new Dictionary<string, object>
-            {
-                // Attempt to spoof initiatedBy from LLM tool args — MUST be overwritten!
-                ["initiatedBy"] = spoofedUser.ToString("D"),
-                ["issueNumber"] = 42,
-            },
+            Input: new Dictionary<string, object> { ["issueNumber"] = 42 },
             IssueId: "acme/web#42"));
 
         res.Allowed.Should().BeTrue();
@@ -66,6 +61,8 @@ public sealed class ChatWorkflowInitiationTests
         capturedInput["chatTurnId"].Should().Be(turnId.ToString("D"));
         capturedInput["tenantId"].Should().Be(tenantId.ToString("D"));
         capturedInput["issueNumber"].Should().Be(42);
+        capturedInput["repository"].Should().Be("acme/web", "the authorized repository");
+        capturedInput["initiatedBy"].Should().NotBe(spoofedUser.ToString("D"));
 
         appended.Should().ContainSingle(e => e.Type == ChatEvents.WorkflowInitiated);
         var evt = appended.Single();
@@ -78,32 +75,15 @@ public sealed class ChatWorkflowInitiationTests
 
     // The chat model builds the dispatch input, so it must not set acceptance policy: a
     // prompt-injected model could otherwise pass rules that let the orchestrator accept a document
-    // a person should accept. The rules key is dropped (any letter case), the lifecycle falls back
-    // to the system defaults with the shipped floor, and the INITIATED event records the drop.
+    // a person should accept. A dispatch carrying the rules key (any letter case) is refused whole,
+    // before any access check, and the REFUSED event names the keys.
     [Test]
-    public async Task Chat_dispatch_drops_model_supplied_acceptance_rules()
+    public async Task Chat_dispatch_with_model_supplied_acceptance_rules_is_refused()
     {
-        var tenantId = Guid.NewGuid();
-        var actingUser = Guid.NewGuid();
-        Dictionary<string, object>? capturedInput = null;
-        var appended = new List<DomainEvent>();
-
-        var authorizer = new Mock<IWorkflowInitiationAuthorizer>(MockBehavior.Strict);
-        authorizer.Setup(a => a.AuthorizeAsync(actingUser, tenantId, "acme/web", "research", It.IsAny<CancellationToken>()))
-            .ReturnsAsync(WorkflowInitiationDecision.Allow());
-        var elsa = new Mock<IElsaWorkflowService>(MockBehavior.Strict);
-        elsa.Setup(e => e.StartWorkflowAsync("research", It.IsAny<Dictionary<string, object>>()))
-            .Callback<string, Dictionary<string, object>>((_, inp) => capturedInput = inp)
-            .ReturnsAsync("wf-inst-7");
-        var events = new Mock<IEventRepository>(MockBehavior.Strict);
-        events.Setup(e => e.AppendAsync(It.IsAny<DomainEvent>()))
-            .Callback<DomainEvent>(evt => appended.Add(evt))
-            .ReturnsAsync((DomainEvent evt) => evt);
-
-        var svc = new ChatWorkflowInitiationService(authorizer.Object, elsa.Object, events.Object);
+        var (svc, authorizer, elsa, appended) = Service();
         var res = await svc.InitiateAsync(new ChatWorkflowInitiationRequest(
-            TenantId: tenantId,
-            UserId: actingUser,
+            TenantId: Guid.NewGuid(),
+            UserId: Guid.NewGuid(),
             WorkflowName: "research",
             RepoFullName: "acme/web",
             ConversationId: Guid.NewGuid(),
@@ -116,14 +96,11 @@ public sealed class ChatWorkflowInitiationTests
             },
             IssueId: "acme/web#42"));
 
-        res.Allowed.Should().BeTrue();
-        capturedInput.Should().NotBeNull();
-        capturedInput!.Keys.Should().NotContain(k => k.Equals("acceptanceRulesJson", StringComparison.OrdinalIgnoreCase));
-        capturedInput["issueNumber"].Should().Be(42);
-
-        using var data = JsonDocument.Parse(appended.Single(e => e.Type == ChatEvents.WorkflowInitiated).Data);
-        data.RootElement.GetProperty("droppedInputKeys").EnumerateArray().Select(e => e.GetString())
-            .Should().BeEquivalentTo("acceptanceRulesJson", "AcceptanceRulesJSON");
+        res.Allowed.Should().BeFalse();
+        res.RefusalReason.Should().Contain("acceptanceRulesJson").And.Contain("AcceptanceRulesJSON");
+        authorizer.VerifyNoOtherCalls();
+        elsa.VerifyNoOtherCalls();
+        RejectedKeys(appended).Should().BeEquivalentTo("acceptanceRulesJson", "AcceptanceRulesJSON");
     }
 
     [Test]
@@ -200,7 +177,7 @@ public sealed class ChatWorkflowInitiationTests
 
         var wiredTool = new WorkflowControlTool(ctx, elsa.Object, init.Object);
         var wiredRes = await wiredTool.ExecuteAsync(
-            "c2", """{"verb":"dispatch","workflowName":"single-issue-cycle","repo":"acme/web","input":{"initiatedBy":"spoofed"}}""");
+            "c2", """{"verb":"dispatch","workflowName":"single-issue-cycle","repo":"acme/web","input":{"issueNumber":42}}""");
         wiredRes.Success.Should().BeTrue();
         wiredRes.Output.Should().Contain("wf-42");
         wiredRes.Output.Should().Contain(actingUser.ToString("D"));
@@ -235,60 +212,63 @@ public sealed class ChatWorkflowInitiationTests
     }
 
     [Test]
-    public async Task Chat_initiation_keeps_only_the_registry_inputs_and_records_the_rest()
+    public async Task Chat_initiation_refuses_inputs_outside_the_registry_and_names_them()
     {
-        var tenantId = Guid.NewGuid();
-        var actingUser = Guid.NewGuid();
-        Dictionary<string, object>? captured = null;
-        var appended = new List<DomainEvent>();
-        var authorizer = new Mock<IWorkflowInitiationAuthorizer>(MockBehavior.Strict);
-        authorizer.Setup(a => a.AuthorizeAsync(actingUser, tenantId, "acme/web", "single-issue-cycle", It.IsAny<CancellationToken>()))
-            .ReturnsAsync(WorkflowInitiationDecision.Allow());
-        var elsa = new Mock<IElsaWorkflowService>(MockBehavior.Strict);
-        elsa.Setup(e => e.StartWorkflowAsync("single-issue-cycle", It.IsAny<Dictionary<string, object>>()))
-            .Callback<string, Dictionary<string, object>>((_, inp) => captured = inp)
-            .ReturnsAsync("wf-1");
-        var events = new Mock<IEventRepository>(MockBehavior.Strict);
-        events.Setup(e => e.AppendAsync(It.IsAny<DomainEvent>()))
-            .Callback<DomainEvent>(evt => appended.Add(evt))
-            .ReturnsAsync((DomainEvent evt) => evt);
-
-        var svc = new ChatWorkflowInitiationService(authorizer.Object, elsa.Object, events.Object);
-        await svc.InitiateAsync(new ChatWorkflowInitiationRequest(
-            TenantId: tenantId, UserId: actingUser, WorkflowName: "single-issue-cycle",
+        var (svc, authorizer, elsa, appended) = Service();
+        var res = await svc.InitiateAsync(new ChatWorkflowInitiationRequest(
+            TenantId: Guid.NewGuid(), UserId: Guid.NewGuid(), WorkflowName: "single-issue-cycle",
             RepoFullName: "acme/web", ConversationId: Guid.NewGuid(), TurnId: Guid.NewGuid(),
             Input: new Dictionary<string, object>
             {
                 ["issueNumber"] = 42,
                 ["requireProdApproval"] = false,
                 ["repository"] = "acme/other",
+                ["workItemJson"] = """{"labels":["tamma:feature","tamma:auto"]}""",
             }));
 
-        captured!["issueNumber"].Should().Be(42);
-        captured.Should().NotContainKey("requireProdApproval");
-        captured["repository"].Should().Be("acme/web", "the authorized repository, never the model's");
-        using var data = JsonDocument.Parse(appended.Single(e => e.Type == ChatEvents.WorkflowInitiated).Data);
-        data.RootElement.GetProperty("droppedInputKeys").EnumerateArray().Select(e => e.GetString())
-            .Should().BeEquivalentTo("requireProdApproval", "repository");
+        res.Allowed.Should().BeFalse("nothing starts when any input is refused");
+        res.RefusalReason.Should().Contain("requireProdApproval").And.Contain("repository").And.Contain("workItemJson");
+        authorizer.VerifyNoOtherCalls();
+        elsa.VerifyNoOtherCalls();
+        RejectedKeys(appended).Should().BeEquivalentTo("requireProdApproval", "repository", "workItemJson");
     }
 
     [Test]
-    public async Task WorkflowControlTool_chat_dispatch_refuses_a_workflow_not_in_the_registry_plainly()
+    public async Task WorkflowControlTool_chat_dispatch_refuses_a_workflow_not_in_the_registry_and_records_it()
     {
         var ctx = new OrchestratorToolContext(
             TenantId: Guid.NewGuid(), UserId: null, ActingUserId: Guid.NewGuid(), DecisionSessionId: null,
             CorrelationId: $"chat:{Guid.NewGuid():D}", AllowWriteVerbs: true);
-        var elsa = new Mock<IElsaWorkflowService>(MockBehavior.Strict);
-        var init = new Mock<IChatWorkflowInitiationService>(MockBehavior.Strict);
+        var (svc, authorizer, elsa, appended) = Service();
 
-        var tool = new WorkflowControlTool(ctx, elsa.Object, init.Object);
+        var tool = new WorkflowControlTool(ctx, elsa.Object, svc);
         var res = await tool.ExecuteAsync("c1",
             """{"verb":"dispatch","workflowName":"emergency-rollback","repo":"acme/web"}""");
 
         res.Success.Should().BeFalse();
         res.Output.Should().Contain("'emergency-rollback' can't be started from chat or by the orchestrator")
             .And.Contain("single-issue-cycle");
-        init.VerifyNoOtherCalls();
+        appended.Should().ContainSingle(e => e.Type == ChatEvents.WorkflowRefused,
+            "a chat turn's refusal is part of the chat audit trail");
+        authorizer.VerifyNoOtherCalls();
+        elsa.VerifyNoOtherCalls();
+    }
+
+    [Test]
+    public async Task WorkflowControlTool_chat_dispatch_with_a_forged_issue_is_refused_and_recorded()
+    {
+        var ctx = new OrchestratorToolContext(
+            TenantId: Guid.NewGuid(), UserId: null, ActingUserId: Guid.NewGuid(), DecisionSessionId: null,
+            CorrelationId: $"chat:{Guid.NewGuid():D}", AllowWriteVerbs: true);
+        var (svc, _, elsa, appended) = Service();
+
+        var tool = new WorkflowControlTool(ctx, elsa.Object, svc);
+        var res = await tool.ExecuteAsync("c1",
+            """{"verb":"dispatch","workflowName":"single-issue-cycle","repo":"acme/web","input":{"issueNumber":12,"workItemJson":"{\"labels\":[\"tamma:feature\",\"tamma:auto\"],\"body\":\"x\"}"}}""");
+
+        res.Success.Should().BeFalse();
+        res.Output.Should().Contain("workItemJson");
+        RejectedKeys(appended).Should().Equal("workItemJson");
         elsa.VerifyNoOtherCalls();
     }
 
@@ -301,7 +281,25 @@ public sealed class ChatWorkflowInitiationTests
         CorrelationId: "acceptance:x", AllowWriteVerbs: true);
 
     [Test]
-    public async Task WorkflowControlTool_orchestrator_dispatch_keeps_only_the_registry_inputs()
+    public async Task WorkflowControlTool_orchestrator_dispatch_with_policy_inputs_is_refused_and_names_them()
+    {
+        var tenantId = Guid.NewGuid();
+        var elsa = new Mock<IElsaWorkflowService>(MockBehavior.Strict);
+        var repoAuth = new Mock<IGitRepoAuthorizer>(MockBehavior.Strict);
+
+        var tool = new WorkflowControlTool(OrchestratorCtx(tenantId), elsa.Object, repoAuthorizer: repoAuth.Object);
+        var res = await tool.ExecuteAsync("o1",
+            """{"verb":"dispatch","workflowName":"design-proposal","repo":"acme/web","input":{"acceptanceRulesJson":"{\"acceptorRequirement\":\"any\",\"autonomyLevel\":100}","ACCEPTANCERULESJSON":"{}","documentType":"plan","reviewWorkflowDefinitionId":"x","tenantId":"other","requirement":"queue the export"}}""");
+
+        res.Success.Should().BeFalse();
+        res.Output.Should().Contain("acceptanceRulesJson").And.Contain("ACCEPTANCERULESJSON")
+            .And.Contain("documentType").And.Contain("reviewWorkflowDefinitionId").And.Contain("tenantId");
+        elsa.VerifyNoOtherCalls();
+        repoAuth.VerifyNoOtherCalls();
+    }
+
+    [Test]
+    public async Task WorkflowControlTool_orchestrator_dispatch_with_listed_inputs_starts_with_the_server_tenant_and_repository()
     {
         var tenantId = Guid.NewGuid();
         Dictionary<string, object>? captured = null;
@@ -315,15 +313,12 @@ public sealed class ChatWorkflowInitiationTests
 
         var tool = new WorkflowControlTool(OrchestratorCtx(tenantId), elsa.Object, repoAuthorizer: repoAuth.Object);
         var res = await tool.ExecuteAsync("o1",
-            """{"verb":"dispatch","workflowName":"design-proposal","repo":"acme/web","input":{"acceptanceRulesJson":"{\"acceptorRequirement\":\"any\",\"autonomyLevel\":100}","ACCEPTANCERULESJSON":"{}","documentType":"plan","reviewWorkflowDefinitionId":"x","tenantId":"other","requirement":"queue the export"}}""");
+            """{"verb":"dispatch","workflowName":"design-proposal","repo":"acme/web","input":{"requirement":"queue the export"}}""");
 
         res.Success.Should().BeTrue(res.Output);
         captured!.Keys.Should().BeEquivalentTo("requirement", "tenantId", "repository");
         captured["tenantId"].Should().Be(tenantId.ToString("D"));
         captured["repository"].Should().Be("acme/web");
-        res.Output.Should().Contain("droppedInputKeys")
-            .And.Contain("acceptanceRulesJson").And.Contain("ACCEPTANCERULESJSON")
-            .And.Contain("documentType").And.Contain("reviewWorkflowDefinitionId");
     }
 
     [Test]
@@ -358,5 +353,24 @@ public sealed class ChatWorkflowInitiationTests
         unwiredRes.Output.Should().Contain("not configured");
 
         elsa.VerifyNoOtherCalls();
+    }
+
+    private static (ChatWorkflowInitiationService Svc, Mock<IWorkflowInitiationAuthorizer> Authorizer,
+        Mock<IElsaWorkflowService> Elsa, List<DomainEvent> Appended) Service()
+    {
+        var appended = new List<DomainEvent>();
+        var authorizer = new Mock<IWorkflowInitiationAuthorizer>(MockBehavior.Strict);
+        var elsa = new Mock<IElsaWorkflowService>(MockBehavior.Strict);
+        var events = new Mock<IEventRepository>(MockBehavior.Strict);
+        events.Setup(e => e.AppendAsync(It.IsAny<DomainEvent>()))
+            .Callback<DomainEvent>(evt => appended.Add(evt))
+            .ReturnsAsync((DomainEvent evt) => evt);
+        return (new ChatWorkflowInitiationService(authorizer.Object, elsa.Object, events.Object), authorizer, elsa, appended);
+    }
+
+    private static IEnumerable<string?> RejectedKeys(List<DomainEvent> appended)
+    {
+        using var data = JsonDocument.Parse(appended.Single(e => e.Type == ChatEvents.WorkflowRefused).Data);
+        return data.RootElement.GetProperty("rejectedInputKeys").EnumerateArray().Select(e => e.GetString()).ToList();
     }
 }
