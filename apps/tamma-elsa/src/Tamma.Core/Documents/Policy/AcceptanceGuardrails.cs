@@ -97,7 +97,9 @@ public static class AcceptanceGuardrails
     ///   blocking issue → <c>Escalate(BlockingReviewViolation)</c> (forged approval).</item>
     /// <item><c>Accept</c> not from a person (the <c>orchestrator</c> or <c>api</c> channel)
     ///   when <see cref="AcceptanceGateContext.HumanRequirement"/> is required →
-    ///   <c>Escalate(HumanRequired)</c>: only a person may accept that document.</item>
+    ///   <c>Escalate(HumanRequired)</c>: only a person may accept that document. The same holds
+    ///   when the resolved rules carry <see cref="AcceptorRequirement.Human"/>
+    ///   (<c>acceptor_requirement_human</c>).</item>
     /// <item><c>Reject</c> on the <c>orchestrator</c> channel →
     ///   <c>Escalate(RejectRequiresHuman)</c> (reject is human-only).</item>
     /// <item><c>RequestRevision</c> that would exceed the round budget →
@@ -133,6 +135,16 @@ public static class AcceptanceGuardrails
                             AcceptanceEscalationReason.HumanRequired,
                             $"Accept refused on the {ctx.DeciderChannel.ToWire()} channel: only a person may accept this " +
                             $"document. {human.Reason}");
+                    }
+                    if (ctx.Rules.AcceptorRequirement == AcceptorRequirement.Human)
+                    {
+                        // The resolved rules say a person accepts (the shipped floor below the
+                        // type's catalog level, or an explicit setting). Stored is not enough.
+                        return new AcceptanceDecision.Escalate(
+                            AcceptanceEscalationReason.HumanRequired,
+                            $"Accept refused on the {ctx.DeciderChannel.ToWire()} channel: the acceptance rules say a " +
+                            $"person accepts this document ({HumanAcceptance.AcceptorRequirementHumanCode}; autonomy " +
+                            $"level {ctx.Rules.AutonomyLevel}).");
                     }
                 }
                 return proposed;

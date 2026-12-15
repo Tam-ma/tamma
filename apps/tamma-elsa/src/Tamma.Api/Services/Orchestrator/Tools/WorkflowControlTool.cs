@@ -68,7 +68,7 @@ public sealed class WorkflowControlTool : IPrincipalScopedToolExecutor
     public string Description =>
         "Inspect or control Elsa workflows. Read verb: 'inspect' (instanceId). " +
         "Individually allowlisted write verbs (require write permission): 'dispatch' (workflowName, repo, input), " +
-        "'resume' (instanceId or sessionId+decisionKind; or, for a person's answer to an agent run that waits on them, " +
+        "'resume' (instanceId or sessionId+decisionKind; accept is never submitted from chat, the person accepts in the UI; or, for a person's answer to an agent run that waits on them, " +
         "agentRun {repository, branchName, sessionId} + answer reply|stop + note), 'cancel' (instanceId).";
 
     public Dictionary<string, object> InputSchema => new()
@@ -227,6 +227,22 @@ public sealed class WorkflowControlTool : IPrincipalScopedToolExecutor
                                 if (!await _audienceResolver.CanSeeAsync(actingUserId, taskRef).ConfigureAwait(false))
                                     return Fail(toolCallId, sw, "Acting user is not authorized to complete this task.");
                             }
+                        }
+
+                        // An accept typed by the chat agent is the model's words, not the person's
+                        // action, and a prompt-injected model could send it on the user channel. No
+                        // confirmation step exists that the model cannot fake, so the tool never submits
+                        // accept: the person accepts in the UI (the document decision endpoint).
+                        if (string.Equals(decisionKind.Trim(), "accept", StringComparison.OrdinalIgnoreCase))
+                        {
+                            return Ok(toolCallId, sw, JsonSerializer.Serialize(new
+                            {
+                                submitted = false,
+                                status = "needs_person_in_ui",
+                                sessionId = sessionId.ToString("D"),
+                                message = "Accepting a document needs the person's own action. Ask the user to accept it " +
+                                          "in the Tamma UI (the document's decision page); the chat assistant cannot accept for them.",
+                            }));
                         }
 
                         var submission = _decisionSubmission ?? new DocumentDecisionSubmissionService(_elsa);

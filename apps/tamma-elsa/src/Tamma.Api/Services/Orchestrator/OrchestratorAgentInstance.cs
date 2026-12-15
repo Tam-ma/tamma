@@ -288,7 +288,9 @@ public sealed class OrchestratorAgentInstance
                 ? parsedType
                 : DocumentTypeKey.Review;
             var reviewFacts = ExtractReviewFacts(request.Review);
-            var humanRequirement = HumanAcceptance.Evaluate(docType, request.Document.Payload);
+            // The person-required verdict: the type's rule over the body, else the resolved rules'
+            // AcceptorRequirement.Human (acceptor_requirement_human). Either one means no LLM turn.
+            var humanRequirement = HumanAcceptance.ForAcceptance(docType, request.Document.Payload, request.Rules.Rules);
             var gateCtx = new AcceptanceGateContext(
                 docType,
                 request.Document.ProducedBy?.Action,
@@ -1282,6 +1284,7 @@ public sealed class OrchestratorAgentInstance
             Data = JsonSerializer.Serialize(new Dictionary<string, object?>
             {
                 ["reason"] = AcceptanceEscalationReason.HumanRequired.ToWire(),
+                ["code"] = verdict.Code,
                 ["detail"] = Bounded(verdict.Reason, 1024),
                 ["ids"] = verdict.Ids,
                 ["role"] = role,

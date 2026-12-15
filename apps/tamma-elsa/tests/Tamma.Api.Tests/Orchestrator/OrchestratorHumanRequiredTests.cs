@@ -105,6 +105,57 @@ public class OrchestratorHumanRequiredTests
         rig.Runner.CallCount.Should().Be(0);
     }
 
+    /// <summary>A request whose rules are resolved at <paramref name="dial"/>, the shipped floor applied.</summary>
+    private static AcceptanceRequest FlooredRequest(DocumentTypeKey type, int dial, string? payload = null)
+    {
+        var req = OrchestratorTestHarness.MakeRequest(docType: type, autonomyLevel: dial);
+        if (payload is not null)
+            req = req with { Document = OrchestratorTestHarness.MakeDoc(type, payloadJson: payload) };
+        return req with { Rules = AcceptanceFloors.ApplyShippedAcceptorFloor(req.Rules, type, dial) };
+    }
+
+    [Test]
+    public async Task A_fully_mitigated_threat_model_at_dial_10_goes_to_a_person()
+    {
+        var rig = new OrchestratorTestHarness.Rig();
+        rig.Runner.Enqueue(new ScriptedTurnRunner.ScriptedTurn(AcceptTurn));
+
+        var res = await rig.Instance.HandleAcceptanceRequestAsync(FlooredRequest(DocumentTypeKey.ThreatModel, 10, Mitigated));
+
+        res.Routing.Should().Be("assign-to-role");
+        rig.Runner.CallCount.Should().Be(0, "a person accepts below the type's level; the model is not asked");
+        rig.ResumeCalls.Should().BeEmpty();
+        rig.EmittedEvents.Should().ContainSingle(e => e.Type == "DOCUMENT.ACCEPTANCE.HUMAN_REQUIRED")
+            .Which.Data.Should().Contain("acceptor_requirement_human");
+    }
+
+    [Test]
+    public async Task A_design_at_dial_30_goes_to_a_person()
+    {
+        var rig = new OrchestratorTestHarness.Rig();
+        rig.Runner.Enqueue(new ScriptedTurnRunner.ScriptedTurn(AcceptTurn));
+
+        var res = await rig.Instance.HandleAcceptanceRequestAsync(FlooredRequest(DocumentTypeKey.Design, 30));
+
+        res.Routing.Should().Be("assign-to-role");
+        res.Decision.Should().BeNull();
+        rig.Runner.CallCount.Should().Be(0);
+        rig.ResumeCalls.Should().BeEmpty();
+    }
+
+    [Test]
+    public async Task A_design_at_dial_50_can_be_accepted_automatically()
+    {
+        var rig = new OrchestratorTestHarness.Rig();
+        rig.Runner.Enqueue(new ScriptedTurnRunner.ScriptedTurn(AcceptTurn));
+
+        var res = await rig.Instance.HandleAcceptanceRequestAsync(FlooredRequest(DocumentTypeKey.Design, 50));
+
+        res.Decision.Should().BeOfType<AcceptanceDecision.Accept>();
+        rig.ResumeCalls.Should().ContainSingle().Which.Channel.Should().Be("orchestrator");
+        rig.EmittedEvents.Should().NotContain(e => e.Type == "DOCUMENT.ACCEPTANCE.HUMAN_REQUIRED");
+    }
+
     [Test]
     public async Task Other_document_types_are_unaffected()
     {

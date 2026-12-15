@@ -110,14 +110,18 @@ _See also: [How work documents are reviewed](Document-Lifecycle) · [Document Re
 
 ## Documents only a person may accept
 
-Some documents must never be accepted by an automated decider, whatever the autonomy level. A document type opts in by declaring a rule (`IRequiresHumanAcceptance`); `HumanAcceptance` reads the document body and says whether a person is required, and which role.
+Some documents must never be accepted by an automated decider. Two things can require a person, and either one is enough:
 
-- **Threat model** (`threat-model`, role `security`): a person is required when any threat has high or critical risk left after its mitigation, or has no mitigation. An escalation note in the document is not a mitigation.
-- **Unreadable body:** if a type has a rule but its body cannot be read (no threats list, a threat with no id or risk, a risk outside low/medium/high/critical), a person is required. The guard fails closed.
-- **Other types** have no rule and are unaffected.
+1. **The document type's rule over the body.** A type opts in by declaring a rule (`IRequiresHumanAcceptance`); `HumanAcceptance` reads the body and says whether a person is required. This holds at every autonomy level.
+   - **Threat model** (`threat-model`): a person is required when any threat has high or critical risk left after its mitigation, or has no mitigation. An escalation note in the document is not a mitigation. The rule trusts the mitigations and risk levels the body states; it does not check them against the code.
+   - **Unreadable body:** if a type has a rule but its body cannot be read (no threats list, a threat with no id or risk, a risk outside low/medium/high/critical), a person is required. The guard fails closed.
+   - **Other types** have no body rule.
+2. **The resolved acceptance rules' `acceptorRequirement: human`** (code `acceptor_requirement_human`). The shipped floor sets it while the dial is below the type's catalog level: below 45 for `design` and `threat-model`, below 95 for `sprint-plan`, and below each other type's level too. A per-type rule may set it explicitly. When the engine is given no rules it applies the same floor to its shipped defaults.
 
 Where it is enforced:
 
-1. **The orchestrator** checks the rule before it asks the model anything. If a person is required, it emits `DOCUMENT.ACCEPTANCE.HUMAN_REQUIRED` (reason, threat ids, role, document id) and assigns the decision to the rule's role. If no one in that role can take it, it escalates with reason `human-required`.
-2. **The lifecycle's Apply Guardrails** is the backstop. An accept on the `orchestrator` or `api` channel for such a document is turned into an escalation (reason `human-required`; the run ends escalated with outcome `review-undecidable`). An accept from a person (`user` channel) goes through.
+1. **The orchestrator** checks both before it asks the model anything. If a person is required, it emits `DOCUMENT.ACCEPTANCE.HUMAN_REQUIRED` (reason, `code`, threat ids, role, document id, autonomy level) and assigns the decision to a role: the type rule's role (`security` for a threat model), else the rules' reviewer role. If no one in that role can take it, it escalates with reason `human-required`.
+2. **The lifecycle's Apply Guardrails** is the backstop. An accept on the `orchestrator` or `api` channel is turned into an escalation (reason `human-required`; the run ends escalated with outcome `review-undecidable`). An accept from a person (`user` channel) goes through.
+3. **The chat assistant cannot accept.** Its `workflow_control` tool submits request-revision, reject and escalate for the user, but never accept: the model's words are not the person's action. It replies `needs_person_in_ui`, and the person accepts in the UI.
 
+**The role is routing, not permission.** The role only decides who is asked. Any person's accept on the `user` channel stands; the guard does not check the decider's role.

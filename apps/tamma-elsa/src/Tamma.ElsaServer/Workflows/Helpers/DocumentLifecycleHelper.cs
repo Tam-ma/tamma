@@ -233,7 +233,13 @@ public static class DocumentLifecycleHelper
             source = AcceptanceRulesSource.PrincipalDefault;
         }
 
-        return new ResolvedAcceptanceRules(rules, source, Version: 1, DocumentTypeKey: key.ToWire(), ResolvedAt: now);
+        var resolved = new ResolvedAcceptanceRules(rules, source, Version: 1, DocumentTypeKey: key.ToWire(), ResolvedAt: now);
+        // The shipped default gets the shipped acceptor floor, exactly as the server's system-default
+        // tier does (Story 43-16): e.g. a sprint plan at the default dial 70 is accepted by a person.
+        // A supplied body is the server-resolved effective rules and is used as it is.
+        return source == AcceptanceRulesSource.SystemDefault
+            ? AcceptanceFloors.ApplyShippedAcceptorFloor(resolved, key, AcceptanceDefaults.Rules.AutonomyLevel)
+            : resolved;
     }
 
     // ====================================================================
