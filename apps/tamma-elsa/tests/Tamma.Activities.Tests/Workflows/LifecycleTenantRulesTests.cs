@@ -91,8 +91,10 @@ public sealed class LifecycleTenantRulesTests
         resolved.Rules.AutonomyLevel.Should().Be(shipped.AutonomyLevel);
     }
 
-    [TestCase(HttpStatusCode.NotFound)]
     [TestCase(HttpStatusCode.ServiceUnavailable)]
+    [TestCase(HttpStatusCode.InternalServerError)]
+    [TestCase(HttpStatusCode.RequestTimeout)]
+    [TestCase(HttpStatusCode.TooManyRequests)]
     public async Task Rules_that_cannot_be_read_are_retried_then_fall_back_with_a_person_accepting(HttpStatusCode status)
     {
         var (api, handler) = Api(status, new { error = "x" });
@@ -102,6 +104,43 @@ public sealed class LifecycleTenantRulesTests
         ShouldBeFallback(resolved, "could not be read");
         handler.Paths.Count.Should().BeGreaterThan(1, "a failed read is retried within the time budget");
     }
+
+    // A client error other than 408/429 will not change on a retry, so the lifecycle falls back at once.
+    [TestCase(HttpStatusCode.BadRequest)]
+    [TestCase(HttpStatusCode.NotFound)]
+    [TestCase(HttpStatusCode.Forbidden)]
+    public async Task A_lasting_client_error_falls_back_at_once_without_retrying(HttpStatusCode status)
+    {
+        var (api, handler) = Api(status, new { error = "no_active_tenant" });
+
+        var resolved = await DocumentLifecycleHelper.ResolveRulesAsync(null, "prose", Tenant, api, DateTimeOffset.UtcNow, null, CancellationToken.None,
+            new RulesReadRetry(TimeSpan.FromSeconds(30), TimeSpan.FromMilliseconds(20), TimeSpan.FromMilliseconds(80)));
+
+        ShouldBeFallback(resolved, "could not be read");
+        resolved.FallbackReason.Should().Contain(((int)status).ToString());
+        handler.Paths.Should().ContainSingle("a lasting client error is not retried");
+    }
+
+    [Test]
+    public async Task An_attempt_that_never_answers_is_cut_off_at_the_budget()
+    {
+        var handler = new HangingHandler();
+        var config = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?> { ["Tamma:ApiUrl"] = "http://tamma.test" }).Build();
+        var api = new TammaApiClient(new HttpClient(handler), NullLogger<TammaApiClient>.Instance, config);
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+
+        var resolved = await DocumentLifecycleHelper.ResolveRulesAsync(null, "prose", Tenant, api, DateTimeOffset.UtcNow, null, CancellationToken.None,
+            new RulesReadRetry(TimeSpan.FromMilliseconds(400), TimeSpan.FromMilliseconds(50), TimeSpan.FromMilliseconds(100)));
+
+        watch.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(3), "each attempt has its own timeout inside the budget, not HttpClient's 100s");
+        ShouldBeFallback(resolved, "no answer");
+        handler.Calls.Should().BeGreaterThan(0);
+    }
+
+    [Test]
+    public void The_default_wait_is_short_so_a_worker_is_not_held()
+        => RulesReadRetry.Default.Budget.Should().BeLessThanOrEqualTo(TimeSpan.FromSeconds(5));
 
     [Test]
     public async Task The_retries_stop_at_the_time_budget()
@@ -150,9 +189,10 @@ public sealed class LifecycleTenantRulesTests
         var resolved = await DocumentLifecycleHelper.ResolveRulesAsync(null, "prose", Tenant, api, DateTimeOffset.UtcNow, null, CancellationToken.None, Quick);
 
         ShouldBeFallback(resolved, source is null ? "could not be read" : "unknown rules source");
+        handler.Paths.Should().ContainSingle("an answer that is wrong will not change on a retry");
     }
 
-    // An empty body is a failed read to the API client (it is retried); a body that is not rules is not.
+    // An empty body is an answer without rules to the API client; a body that is not rules is unusable.
     [TestCase("", "could not be read")]
     [TestCase("{\"not\":\"rules\"}", "could not be used")]
     public async Task A_tenant_source_with_unusable_rules_falls_back_with_a_person_accepting(string rulesJson, string reason)
@@ -174,14 +214,27 @@ public sealed class LifecycleTenantRulesTests
     }
 
     [TestCase("")]
-    [TestCase("not-a-tenant")]
-    public async Task Without_a_tenant_nothing_is_read(string tenant)
+    [TestCase("   ")]
+    [TestCase(null)]
+    public async Task Without_a_tenant_nothing_is_read(string? tenant)
     {
         var (api, handler) = Api(HttpStatusCode.OK, new { source = "type-override", rulesJson = AcceptanceRulesJson.Serialize(TightProse()) });
 
         var resolved = await DocumentLifecycleHelper.ResolveRulesAsync(null, "prose", tenant, api, DateTimeOffset.UtcNow, null, CancellationToken.None);
 
         resolved.Source.Should().Be(AcceptanceRulesSource.SystemDefault);
+        handler.Paths.Should().BeEmpty();
+    }
+
+    [TestCase("not-a-tenant")]
+    [TestCase("00000000-0000-0000-0000-000000000000")]
+    public async Task A_tenant_id_that_is_not_valid_falls_back_with_a_person_accepting(string tenant)
+    {
+        var (api, handler) = Api(HttpStatusCode.OK, new { source = "type-override", rulesJson = AcceptanceRulesJson.Serialize(TightProse()) });
+
+        var resolved = await DocumentLifecycleHelper.ResolveRulesAsync(null, "prose", tenant, api, DateTimeOffset.UtcNow, null, CancellationToken.None, Quick);
+
+        ShouldBeFallback(resolved, "tenant id is not valid");
         handler.Paths.Should().BeEmpty();
     }
 
@@ -248,6 +301,18 @@ public sealed class LifecycleTenantRulesTests
         logger.Verify(l => l.Log(Microsoft.Extensions.Logging.LogLevel.Error, It.IsAny<Microsoft.Extensions.Logging.EventId>(),
             It.IsAny<It.IsAnyType>(), It.Is<Exception>(e => e.Message == "db down"), It.IsAny<Func<It.IsAnyType, Exception?, string>>()),
             Times.Once, "the cause of a 503 is logged");
+    }
+
+    private sealed class HangingHandler : HttpMessageHandler
+    {
+        public int Calls;
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Interlocked.Increment(ref Calls);
+            await Task.Delay(Timeout.Infinite, cancellationToken);
+            throw new InvalidOperationException("unreachable");
+        }
     }
 
     private sealed class FlakyHandler(int failures, object body) : HttpMessageHandler

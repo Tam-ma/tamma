@@ -185,28 +185,43 @@ public class DocumentLifecycleWorkflow : WorkflowBase
                 var services = ctx.ServiceProvider;
                 var logger = Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions
                     .GetService<Microsoft.Extensions.Logging.ILogger<DocumentLifecycleWorkflow>>(services);
-                var tenant = ctx.GetInput<string>("tenantId");
                 var resolved = await DocumentLifecycleHelper.ResolveRulesAsync(
-                    ctx.GetInput<string>("acceptanceRulesJson"), typeKey, tenant,
+                    ctx.GetInput<string>("acceptanceRulesJson"), typeKey, ctx.GetInput<string>("tenantId"),
                     Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetService<Tamma.Activities.LlmCall.TammaApiClient>(services),
                     DateTimeOffset.UtcNow, logger, ctx.CancellationToken,
                     RulesReadRetry.FromConfiguration(Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions
                         .GetService<Microsoft.Extensions.Configuration.IConfiguration>(services)));
-                if (resolved.Source == AcceptanceRulesSource.Fallback)
-                {
-                    // Recorded, so a lifecycle that ran without its tenant's rules is never silent.
-                    var activity = ctx.GetActivityExecutionContext();
-                    var evt = EmitDocumentEventActivity.BuildTammaEvent(
-                        DocumentEvents.RulesFallback, null, DocumentTypeKeyExtensions.Parse(typeKey).ToWire(), 0,
-                        ctx.GetInput<string>("issueId"), ctx.GetInput<string>("correlationId"), null,
-                        DocumentEvents.ParseTenantId(tenant), resolved.FallbackReason,
-                        JsonSerializer.Serialize(new { tenantId = tenant, documentType = typeKey, reason = resolved.FallbackReason }));
-                    Tamma.Activities.Core.TammaEventEmitter.Emit(activity, activity.Activity, logger, evt);
-                }
                 return JsonSerializer.Serialize(resolved, DocumentJson.Options);
             }),
         };
         resolveTenantRules.SetDisplayText("Resolve Tenant Rules");
+
+        // A lifecycle that runs without its tenant's rules is recorded, in its own step after the
+        // rules are kept, so a crash inside ResolveTenantRules can't record it twice.
+        static ResolvedAcceptanceRules? ReadResolved(string json)
+            => string.IsNullOrEmpty(json) ? null : JsonSerializer.Deserialize<ResolvedAcceptanceRules>(json, DocumentJson.Options);
+        var rulesFellBack = new FlowDecision(ctx => ReadResolved(resolvedRulesJson.Get(ctx)) is { Source: AcceptanceRulesSource.Fallback })
+        {
+            Id = "RulesFellBack", Name = "Rules Fell Back?",
+        };
+        rulesFellBack.SetDisplayText("Rules Fell Back?");
+        var emitRulesFallback = new EmitDocumentEventActivity
+        {
+            Id = "EmitRulesFallback", Name = "Emit Rules Fallback",
+            EventType = new(DocumentEvents.RulesFallback),
+            DocumentType = new(ctx => ReadResolved(resolvedRulesJson.Get(ctx))?.DocumentTypeKey ?? ""),
+            IssueId = new(ctx => ctx.GetInput<string>("issueId") ?? ""),
+            CorrelationId = new(ctx => ctx.GetInput<string>("correlationId") ?? ""),
+            TenantId = new(ctx => ctx.GetInput<string>("tenantId") ?? ""),
+            Detail = new(ctx => ReadResolved(resolvedRulesJson.Get(ctx))?.FallbackReason ?? ""),
+            DataJson = new(ctx => JsonSerializer.Serialize(new
+            {
+                tenantId = ctx.GetInput<string>("tenantId"),
+                documentType = ReadResolved(resolvedRulesJson.Get(ctx))?.DocumentTypeKey,
+                reason = ReadResolved(resolvedRulesJson.Get(ctx))?.FallbackReason,
+            })),
+        };
+        emitRulesFallback.SetDisplayText("Emit Rules Fallback");
 
         // ================================================================
         // Init — read + validate inputs (D2/D4), mint session, seed state
@@ -966,7 +981,7 @@ public class DocumentLifecycleWorkflow : WorkflowBase
             Start = resolveTenantRules,
             Activities =
             {
-                resolveTenantRules, init,
+                resolveTenantRules, rulesFellBack, emitRulesFallback, init,
                 computeReEntry, applyReEntry,
                 reEntryCompleteGate, reEntryReviewGate, reEntryAcceptGate, reEntryValidateGate, finalizeReenteredComplete,
                 loopToValidate,
@@ -991,7 +1006,10 @@ public class DocumentLifecycleWorkflow : WorkflowBase
             Connections =
             {
                 // 39-10 re-entry gate chain (D6): Init → compute → apply → guards.
-                Connect(resolveTenantRules, init),
+                Connect(resolveTenantRules, rulesFellBack),
+                ConnectOutcome(rulesFellBack, "True", emitRulesFallback),
+                ConnectOutcome(rulesFellBack, "False", init),
+                Connect(emitRulesFallback, init),
                 Connect(init, computeReEntry),
                 Connect(computeReEntry, applyReEntry),
                 Connect(applyReEntry, reEntryCompleteGate),

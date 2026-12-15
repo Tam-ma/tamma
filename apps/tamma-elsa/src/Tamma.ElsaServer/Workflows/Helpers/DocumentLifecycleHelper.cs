@@ -225,40 +225,68 @@ public static class DocumentLifecycleHelper
     /// tenant start endpoint. Given rules still win; a start with no tenant uses the shipped default.
     /// <para>
     /// The lifecycle never stalls on the read (an incident must go on), and never quietly weakens
-    /// the tenant's rules either. A failed read is retried with a growing delay until
-    /// <paramref name="retry"/>'s time budget is spent. If the tenant's rules still can't be applied
-    /// (the read kept failing, there is no API client, the source is unknown, the body is unusable),
-    /// the shipped default applies with a person accepting, stamped
+    /// the tenant's rules either. A failed read that a retry could fix (a server error, 408, 429,
+    /// no answer, a transport failure) is retried with a growing delay until <paramref name="retry"/>'s
+    /// short time budget is spent; each attempt is cut off where the budget ends. A lasting failure
+    /// (any other 4xx, an answer without rules) is not retried. If the tenant's rules still can't be
+    /// applied (the read failed, the tenant id is not valid, there is no API client, the source is
+    /// unknown, the body is unusable), the shipped default applies with a person accepting, stamped
     /// <see cref="AcceptanceRulesSource.Fallback"/> with the reason, which the acceptor is shown in
-    /// the decision guidance. The caller records <c>DOCUMENT.RULES.FALLBACK</c>.
+    /// the decision guidance. The workflow records <c>DOCUMENT.RULES.FALLBACK</c> in its own step.
     /// </para>
     /// </summary>
     public static async Task<ResolvedAcceptanceRules> ResolveRulesAsync(
         string? rulesJson, string typeKey, string? tenantId, Tamma.Activities.LlmCall.TammaApiClient? api,
         DateTimeOffset now, Microsoft.Extensions.Logging.ILogger? logger, CancellationToken ct, RulesReadRetry? retry = null)
     {
-        if (!string.IsNullOrWhiteSpace(rulesJson) || !Guid.TryParse(tenantId, out var tenant) || tenant == Guid.Empty)
+        // Only an absent tenant means "no tenant rules to apply"; a tenant id that is there but not
+        // valid is a tenant whose rules can't be read.
+        if (!string.IsNullOrWhiteSpace(rulesJson) || string.IsNullOrWhiteSpace(tenantId))
             return ResolveRules(rulesJson, typeKey, now);
         var log = logger ?? Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance;
+        if (!Guid.TryParse(tenantId.Trim(), out var tenant) || tenant == Guid.Empty)
+            return Fallback(typeKey, now, "the tenant id is not valid", log);
         if (api is null)
             return Fallback(typeKey, now, "the engine has no API client to read them", log);
 
+        // The wait runs inside the step, on an Elsa worker, so it is kept short (RulesReadRetry.Default)
+        // and each attempt is cut off where the budget ends rather than at HttpClient's own timeout.
         retry ??= RulesReadRetry.Default;
         var key = DocumentTypeKeyExtensions.Parse(typeKey);
         var watch = System.Diagnostics.Stopwatch.StartNew();
         var delay = retry.FirstDelay;
-        Tamma.Activities.LlmCall.TammaApiClient.TenantAcceptanceRules? tenantRules;
+        Tamma.Activities.LlmCall.TammaApiClient.TenantAcceptanceRulesRead? read = null;
         while (true)
         {
-            tenantRules = await api.GetTenantAcceptanceRulesAsync(tenant.ToString("D"), key.ToWire(), ct).ConfigureAwait(false);
-            if (tenantRules is not null || watch.Elapsed + delay > retry.Budget) break;
+            var remaining = retry.Budget - watch.Elapsed;
+            if (remaining <= TimeSpan.Zero) break;
+            using (var attempt = CancellationTokenSource.CreateLinkedTokenSource(ct))
+            {
+                attempt.CancelAfter(remaining);
+                try
+                {
+                    read = await api.GetTenantAcceptanceRulesAsync(tenant.ToString("D"), key.ToWire(), attempt.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                {
+                    read = Tamma.Activities.LlmCall.TammaApiClient.TenantAcceptanceRulesRead.Failed(
+                        $"no answer within {remaining.TotalSeconds:0.#}s", lasting: false);
+                }
+            }
+            if (read.Rules is not null || read.Lasting || watch.Elapsed + delay >= retry.Budget) break;
             Microsoft.Extensions.Logging.LoggerExtensions.LogWarning(log,
-                "The tenant's acceptance rules for {Type} could not be read; retrying in {DelayMs}ms", key.ToWire(), (int)delay.TotalMilliseconds);
+                "The tenant's acceptance rules for {Type} could not be read ({Failure}); retrying in {DelayMs}ms",
+                key.ToWire(), read.Failure, (int)delay.TotalMilliseconds);
             await Task.Delay(delay, ct).ConfigureAwait(false);
             delay = TimeSpan.FromTicks(Math.Min(delay.Ticks * 2, retry.MaxDelay.Ticks));
         }
-        if (tenantRules is null)
-            return Fallback(typeKey, now, $"they could not be read within {retry.Budget.TotalSeconds:0.#}s", log);
+        if (read?.Rules is not { } tenantRules)
+        {
+            var why = read?.Failure ?? "no time was left to read them";
+            return Fallback(typeKey, now, read is { Lasting: true }
+                ? $"they could not be read: {why}"
+                : $"they could not be read within {retry.Budget.TotalSeconds:0.#}s: {why}", log);
+        }
         if (!Tamma.Api.Services.Agents.EnumWire<AcceptanceRulesSource>.TryParse(tenantRules.Source!, out var source)
             || source == AcceptanceRulesSource.Fallback)
             return Fallback(typeKey, now, $"the API named an unknown rules source '{tenantRules.Source}'", log);
@@ -845,8 +873,11 @@ public static class DocumentLifecycleHelper
 /// </summary>
 public sealed record RulesReadRetry(TimeSpan Budget, TimeSpan FirstDelay, TimeSpan MaxDelay)
 {
-    /// <summary>30 seconds, starting at half a second, at most 8 seconds apart.</summary>
-    public static readonly RulesReadRetry Default = new(TimeSpan.FromSeconds(30), TimeSpan.FromMilliseconds(500), TimeSpan.FromSeconds(8));
+    /// <summary>
+    /// 5 seconds, starting at a quarter second, at most 2 seconds apart. Short on purpose: the wait
+    /// holds one of Elsa's few command workers until the lifecycle first suspends.
+    /// </summary>
+    public static readonly RulesReadRetry Default = new(TimeSpan.FromSeconds(5), TimeSpan.FromMilliseconds(250), TimeSpan.FromSeconds(2));
 
     /// <summary><see cref="Default"/> with its budget from <c>Documents:RulesReadBudgetSeconds</c> (0 or more), when set.</summary>
     public static RulesReadRetry FromConfiguration(Microsoft.Extensions.Configuration.IConfiguration? configuration)

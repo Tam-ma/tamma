@@ -367,6 +367,21 @@ public class DocumentLifecycleWorkflowStructureTests
         }
     }
 
+    [Test]
+    public void A_rules_fallback_is_recorded_by_its_own_step_after_the_rules_are_resolved()
+    {
+        // Emitting inside ResolveTenantRules would record the event again if the run crashed
+        // before that step's result was saved; its own step runs once the result is kept.
+        var flow = Flowchart();
+        var emit = flow.Activities.OfType<EmitDocumentEventActivity>().Single(a => a.Id == "EmitRulesFallback");
+        emit.EventType.Expression?.Value.Should().Be(DocumentEvents.RulesFallback);
+        var gate = flow.Connections.Single(c => c.Source.Activity.Id == "ResolveTenantRules").Target.Activity;
+        gate.Should().BeOfType<Elsa.Workflows.Activities.Flowchart.Activities.FlowDecision>();
+        flow.Connections.Should().Contain(c => c.Source.Activity == gate && c.Source.Port == "True" && c.Target.Activity == emit);
+        flow.Connections.Should().Contain(c => c.Source.Activity == gate && c.Source.Port == "False" && c.Target.Activity.Id == "Init");
+        flow.Connections.Should().Contain(c => c.Source.Activity == emit && c.Target.Activity.Id == "Init");
+    }
+
     // ── AC5 — constant pins ────────────────────────────────────────────
 
     [Test]

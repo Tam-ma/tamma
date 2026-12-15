@@ -969,12 +969,15 @@ public class TammaApiClient
 
     /// <summary>
     /// The tenant's own acceptance rules for one document type
-    /// (<c>GET /api/engine/acceptance-rules/{documentType}</c>), or null when the API cannot say.
+    /// (<c>GET /api/engine/acceptance-rules/{documentType}</c>). When the API cannot say, the result
+    /// carries why, and whether a retry could help: a client error other than 408/429, or an answer
+    /// without rules, will not change; a server error, a timeout or a transport failure may. A
+    /// cancelled <paramref name="ct"/> (the caller's own per-attempt timeout too) is rethrown.
     /// </summary>
-    public virtual async Task<TenantAcceptanceRules?> GetTenantAcceptanceRulesAsync(
+    public virtual async Task<TenantAcceptanceRulesRead> GetTenantAcceptanceRulesAsync(
         string? tenantId, string documentType, CancellationToken ct = default)
     {
-        if (string.IsNullOrWhiteSpace(tenantId)) return null;
+        if (string.IsNullOrWhiteSpace(tenantId)) return TenantAcceptanceRulesRead.Failed("no tenant id", lasting: true);
         var url = $"{_baseUrl}/api/engine/acceptance-rules/{Uri.EscapeDataString(documentType ?? "")}";
         BeginRequest();
         try
@@ -985,11 +988,15 @@ public class TammaApiClient
             using var response = await _httpClient.SendAsync(request, ct).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
             {
-                _logger.LogWarning("Tamma API GET /api/engine/acceptance-rules/{Type} returned {Status}", documentType, (int)response.StatusCode);
-                return null;
+                var status = (int)response.StatusCode;
+                _logger.LogWarning("Tamma API GET /api/engine/acceptance-rules/{Type} returned {Status}", documentType, status);
+                return TenantAcceptanceRulesRead.Failed($"the API answered {status}",
+                    lasting: status is >= 400 and < 500 and not 408 and not 429);
             }
             var body = await response.Content.ReadFromJsonAsync<TenantAcceptanceRules>(JsonOpts, ct).ConfigureAwait(false);
-            return body is { Source.Length: > 0, RulesJson.Length: > 0 } ? body : null;
+            return body is { Source.Length: > 0, RulesJson.Length: > 0 }
+                ? new TenantAcceptanceRulesRead(body, null, false)
+                : TenantAcceptanceRulesRead.Failed("the API's answer had no source or no rules", lasting: true);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -998,11 +1005,16 @@ public class TammaApiClient
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "Tamma API GET /api/engine/acceptance-rules/{Type} failed", documentType);
-            return null;
+            return TenantAcceptanceRulesRead.Failed(ex.Message, lasting: false);
         }
     }
 
-    /// <summary>A tenant's rules for one type: <c>source</c> (wire name) and the rules body.</summary>
+    /// <summary>One read of a tenant's rules: the rules, or why not and whether that will last.</summary>
+    public sealed record TenantAcceptanceRulesRead(TenantAcceptanceRules? Rules, string? Failure, bool Lasting)
+    {
+        public static TenantAcceptanceRulesRead Failed(string failure, bool lasting) => new(null, failure, lasting);
+    }
+
     public sealed record TenantAcceptanceRules(string? Source, string? RulesJson);
 
     /// <summary>
