@@ -41,7 +41,8 @@ public sealed record ChatWorkflowInitiationResult(
 ///     emits <see cref="ChatEvents.WorkflowRefused"/> and never touches Elsa.</item>
 ///   <item>Stamps server-derived <c>initiatedBy</c>, <c>conversationId</c>, and
 ///     <c>chatTurnId</c> (plus <c>tenantId</c> when set) into the workflow input,
-///     unconditionally overwriting any caller/LLM-supplied values.</item>
+///     unconditionally overwriting any caller/LLM-supplied values, and drops the keys in
+///     <see cref="ChatWorkflowInitiationService.ModelMayNotSetInputKeys"/> (acceptance policy).</item>
 ///   <item>Starts the workflow via <see cref="IElsaWorkflowService.StartWorkflowAsync"/>
 ///     and appends <see cref="ChatEvents.WorkflowInitiated"/> fail-loud so the
 ///     resulting workflow correlates back to the exact originating chat turn.</item>
@@ -57,6 +58,15 @@ public interface IChatWorkflowInitiationService
 /// <inheritdoc />
 public sealed class ChatWorkflowInitiationService : IChatWorkflowInitiationService
 {
+    /// <summary>
+    /// Input keys a chat dispatch drops (any letter case). <c>acceptanceRulesJson</c> decides who may
+    /// accept the documents the workflow produces; taken from the model, a prompt-injected model
+    /// could let the orchestrator accept what a person must. Without it the document lifecycle uses
+    /// the system defaults with the shipped acceptor floor.
+    /// </summary>
+    public static readonly IReadOnlySet<string> ModelMayNotSetInputKeys =
+        new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "acceptanceRulesJson" };
+
     private readonly IWorkflowInitiationAuthorizer _authorizer;
     private readonly IElsaWorkflowService _elsa;
     private readonly IEventRepository _events;
@@ -120,10 +130,19 @@ public sealed class ChatWorkflowInitiationService : IChatWorkflowInitiationServi
 
         // 2. Build input dictionary with server-derived provenance (never trust LLM-supplied initiatedBy).
         var workflowInput = new Dictionary<string, object>(StringComparer.Ordinal);
+        var droppedInputKeys = new List<string>();
         if (request.Input is not null)
         {
             foreach (var kv in request.Input)
+            {
+                // The chat model builds this input, so it may not set acceptance policy.
+                if (ModelMayNotSetInputKeys.Contains(kv.Key))
+                {
+                    droppedInputKeys.Add(kv.Key);
+                    continue;
+                }
                 workflowInput[kv.Key] = kv.Value;
+            }
         }
 
         workflowInput["initiatedBy"] = request.UserId.ToString("D");
@@ -150,6 +169,7 @@ public sealed class ChatWorkflowInitiationService : IChatWorkflowInitiationServi
                 ["workflowName"] = request.WorkflowName,
                 ["workflowInstanceId"] = instanceId,
                 ["repo"] = repoFullName,
+                ["droppedInputKeys"] = droppedInputKeys,
             }).ConfigureAwait(false);
 
         return ChatWorkflowInitiationResult.Initiated(instanceId);
