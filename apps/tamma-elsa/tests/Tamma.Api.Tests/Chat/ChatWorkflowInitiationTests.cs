@@ -129,7 +129,8 @@ public sealed class ChatWorkflowInitiationTests
             WorkflowName: "single-issue-cycle",
             RepoFullName: "acme/private",
             ConversationId: convId,
-            TurnId: turnId));
+            TurnId: turnId,
+            Input: new Dictionary<string, object> { ["issueNumber"] = 42 }));
 
         res.Allowed.Should().BeFalse();
         res.RefusalReason.Should().Contain("contribute");

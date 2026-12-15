@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using FluentAssertions;
 using NUnit.Framework;
@@ -252,4 +253,81 @@ public sealed class ModelStartableWorkflowsTests
         dir.Should().NotBeNull("the test must run from within the apps/tamma-elsa tree");
         return dir!.FullName;
     }
+
+    // ── issue numbers and issue ids ─────────────────────────────────────────
+
+    [Test]
+    public void Single_issue_cycle_needs_an_issue_number()
+    {
+        var none = ModelStartableWorkflows.Check("single-issue-cycle", Repo,
+            new Dictionary<string, object> { ["baseBranch"] = "main" });
+        none.Allowed.Should().BeFalse("without a number the cycle would pick its own issue");
+        none.RejectedKeys.Should().Equal("issueNumber");
+        none.Reason.Should().Contain("issueNumber").And.Contain("required");
+
+        ModelStartableWorkflows.Check("single-issue-cycle", Repo, null).Allowed.Should().BeFalse();
+        ModelStartableWorkflows.Check("research", Repo, new Dictionary<string, object> { ["topic"] = "queues" })
+            .Allowed.Should().BeTrue("only single-issue-cycle needs one");
+    }
+
+    private static IEnumerable<TestCaseData> GoodIssueNumbers()
+    {
+        yield return new TestCaseData((object)42).SetName("int 42");
+        yield return new TestCaseData((object)42L).SetName("long 42");
+        yield return new TestCaseData((object)JsonDocument.Parse("42").RootElement.Clone()).SetName("JSON 42");
+        yield return new TestCaseData((object)JsonDocument.Parse("2147483647").RootElement.Clone()).SetName("JSON int32 max");
+    }
+
+    private static IEnumerable<TestCaseData> BadIssueNumbers()
+    {
+        yield return new TestCaseData((object)"42").SetName("text 42");
+        yield return new TestCaseData((object)JsonDocument.Parse("\"42\"").RootElement.Clone()).SetName("JSON text 42");
+        yield return new TestCaseData((object)0).SetName("zero");
+        yield return new TestCaseData((object)-3).SetName("negative");
+        yield return new TestCaseData((object)4294967296L).SetName("over int32");
+        yield return new TestCaseData((object)42.5).SetName("fraction");
+        yield return new TestCaseData((object)JsonDocument.Parse("0").RootElement.Clone()).SetName("JSON zero");
+        yield return new TestCaseData((object)JsonDocument.Parse("1.5").RootElement.Clone()).SetName("JSON fraction");
+        yield return new TestCaseData((object)JsonDocument.Parse("2147483648").RootElement.Clone()).SetName("JSON over int32");
+        yield return new TestCaseData((object)JsonDocument.Parse("true").RootElement.Clone()).SetName("JSON true");
+        yield return new TestCaseData((object)JsonDocument.Parse("null").RootElement.Clone()).SetName("JSON null");
+    }
+
+    [TestCaseSource(nameof(GoodIssueNumbers))]
+    public void An_issue_number_that_is_a_positive_whole_number_starts(object number)
+    {
+        foreach (var workflow in new[] { "single-issue-cycle", "research" })
+            ModelStartableWorkflows.Check(workflow, Repo, new Dictionary<string, object> { ["issueNumber"] = number })
+                .Allowed.Should().BeTrue(workflow);
+    }
+
+    [TestCaseSource(nameof(BadIssueNumbers))]
+    public void An_issue_number_that_is_not_a_positive_whole_number_is_refused(object number)
+    {
+        foreach (var workflow in new[] { "single-issue-cycle", "research" })
+        {
+            var check = ModelStartableWorkflows.Check(workflow, Repo, new Dictionary<string, object> { ["issueNumber"] = number });
+            check.Allowed.Should().BeFalse(workflow);
+            check.RejectedKeys.Should().Equal("issueNumber");
+            check.Reason.Should().Contain("positive whole number");
+        }
+    }
+
+    [TestCase("acme/shop#")]
+    [TestCase("acme/shop#abc")]
+    [TestCase("acme/shop#0")]
+    [TestCase("acme/shop#-3")]
+    [TestCase("acme/shop#12x")]
+    [TestCase("acme/shop#12#13")]
+    [TestCase("acme/shop# 12")]
+    [TestCase("acme/shop#99999999999")]
+    public void An_issue_id_needs_a_positive_number_after_the_hash(string issueId)
+        => ModelStartableWorkflows.Check("research", Repo, new Dictionary<string, object> { ["issueId"] = issueId })
+            .RejectedKeys.Should().Equal("issueId");
+
+    [TestCase("acme/shop#12")]
+    [TestCase(" ACME/shop#7 ")]
+    public void An_issue_id_with_a_positive_number_starts(string issueId)
+        => ModelStartableWorkflows.Check("research", Repo, new Dictionary<string, object> { ["issueId"] = issueId })
+            .Allowed.Should().BeTrue();
 }
