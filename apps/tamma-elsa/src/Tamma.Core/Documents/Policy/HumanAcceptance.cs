@@ -10,6 +10,13 @@ namespace Tamma.Core.Documents.Policy;
 /// </summary>
 public sealed record HumanAcceptanceVerdict(bool Required, IReadOnlyList<string> Ids, string? RoleWire, string Reason)
 {
+    /// <summary>
+    /// Why a person is required: <see cref="HumanAcceptance.DocumentRuleCode"/> (the type's rule
+    /// over the body) or <see cref="HumanAcceptance.AcceptorRequirementHumanCode"/> (the resolved
+    /// acceptance rules say a person accepts).
+    /// </summary>
+    public string Code { get; init; } = HumanAcceptance.DocumentRuleCode;
+
     /// <summary>No rule applies, or the rule does not hold.</summary>
     public static readonly HumanAcceptanceVerdict NotRequired = new(false, Array.Empty<string>(), null, "");
 
@@ -42,6 +49,52 @@ public interface IRequiresHumanAcceptance
 /// </summary>
 public static class HumanAcceptance
 {
+    /// <summary>The verdict code when the document type's rule over the body holds.</summary>
+    public const string DocumentRuleCode = "document_rule";
+
+    /// <summary>The verdict code when the resolved rules carry <see cref="AcceptorRequirement.Human"/>.</summary>
+    public const string AcceptorRequirementHumanCode = "acceptor_requirement_human";
+
+    /// <summary>
+    /// Whether only a person may accept this document: the type's rule over the body first, then
+    /// the resolved rules' <see cref="AcceptanceRules.AcceptorRequirement"/>. The returned role is
+    /// where the decision is ROUTED, not a check on who may accept: any person's accept stands.
+    /// </summary>
+    public static HumanAcceptanceVerdict ForAcceptance(DocumentTypeKey type, JsonElement? payload, AcceptanceRules rules)
+    {
+        ArgumentNullException.ThrowIfNull(rules);
+        var body = Evaluate(type, payload);
+        if (body.Required)
+        {
+            return body;
+        }
+        if (rules.AcceptorRequirement != AcceptorRequirement.Human)
+        {
+            return HumanAcceptanceVerdict.NotRequired;
+        }
+        return new HumanAcceptanceVerdict(true, Array.Empty<string>(), RoutingRole(type, rules),
+            $"The acceptance rules say a person accepts this {type.ToWire()} document " +
+            $"({AcceptorRequirementHumanCode}; autonomy level {rules.AutonomyLevel}).")
+        {
+            Code = AcceptorRequirementHumanCode,
+        };
+    }
+
+    /// <summary>
+    /// Where a person-required decision is routed: the type's rule role, else the rules' reviewer,
+    /// else the first panel role, else <c>architect</c>.
+    /// </summary>
+    private static string RoutingRole(DocumentTypeKey type, AcceptanceRules rules)
+    {
+        if (Rule(type) is { } rule && !string.IsNullOrWhiteSpace(rule.HumanAcceptorRoleWire))
+            return rule.HumanAcceptorRoleWire;
+        if (!string.IsNullOrWhiteSpace(rules.ReviewerSelection.ReviewerRole))
+            return rules.ReviewerSelection.ReviewerRole!;
+        if (rules.ReviewerSelection.PanelRoles is { Count: > 0 } panel && !string.IsNullOrWhiteSpace(panel[0]))
+            return panel[0];
+        return "architect";
+    }
+
     /// <summary>Evaluate the rule for <paramref name="type"/> over a payload.</summary>
     public static HumanAcceptanceVerdict Evaluate(DocumentTypeKey type, JsonElement? payload)
     {
