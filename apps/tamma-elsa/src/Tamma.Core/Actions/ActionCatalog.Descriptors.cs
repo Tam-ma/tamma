@@ -860,6 +860,11 @@ public static partial class ActionCatalog
         // person's answer; the database work itself is gated by the effect:db.* keys.
         Effect(ExternalEffect.DbApprovalResume, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Answer a database approval", "Approve or reject a database step that the access table sent to a person.",
             "POST /api/adl/db-approval/resume — AdlEndpoints.ResumeDbApproval", machinery: true),
+        // emergency-rollback (Story 41-31) — a tenant owner/admin approves or rejects rolling
+        // production back. Machinery: a person's answer; the rollback itself is gated by
+        // effect:deploy.rollback in the workflow.
+        Effect(ExternalEffect.RollbackApprovalResume, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Answer a rollback approval", "Approve or reject an emergency rollback of production.",
+            "POST /api/adl/rollback-approval/resume — RollbackEndpoints.ResumeApproval", machinery: true),
         // agent-run re-run — a tenant owner/admin re-runs an agent run held because the model
         // was not available to the key. Machinery: a person's own command; the agent work
         // itself is gated where the run was first dispatched.

@@ -348,7 +348,10 @@ internal static class KnownUngovernedEndpoints
     // Installation settings (Story 18-4 AC5) — 294 → 295: PUT
     // /api/v1/onboarding/installations/{installationId:long}/settings, born .Governs-bound to
     // machinery member effect:onboarding.installation-settings.set.
-    internal const int PinnedInScopeCount = 295;
+    // Emergency rollback (Story 41-31) — 295 → 296: POST /api/adl/rollback-approval/resume, born
+    // .Governs-bound to machinery member effect:rollback.approval.resume — PinnedCount and
+    // PinHistory are unmodified.
+    internal const int PinnedInScopeCount = 296;
 
     // =======================================================================
     // Story 43-9 DECISION D17 — the NAMED, DATED, REVIEWED exception set

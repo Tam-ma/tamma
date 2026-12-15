@@ -287,8 +287,10 @@ public class DeploymentPipelineWorkflowTests
         // Exhausted prod retries → loud PROD FAILED → rollback started → rollback
         // dispatch → extract → rollback OK? → (success or failed) → SetProdFailed.
         HasEdge("ProdRetryCheck", "False", "EmitProdFailed").Should().BeTrue();
-        HasEdge("EmitProdFailed", null, "EmitRollbackStarted").Should().BeTrue(
+        HasEdge("EmitProdFailed", null, "ResolveRollbackTarget").Should().BeTrue(
             "a failed prod deploy must trigger a rollback, not just stop");
+        HasEdge("ResolveRollbackTarget", "Done", "EmitRollbackStarted").Should().BeTrue(
+            "Story 41-31: the rollback is told which release to return to; the lookup has one exit, so it never blocks the rollback");
         HasEdge("EmitRollbackStarted", null, "RollbackProd").Should().BeTrue();
         HasEdge("RollbackProd", null, "ExtractRollback").Should().BeTrue();
         HasEdge("ExtractRollback", null, "RollbackOk").Should().BeTrue();

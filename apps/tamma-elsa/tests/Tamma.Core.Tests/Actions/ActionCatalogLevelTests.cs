@@ -416,7 +416,8 @@ public class ActionCatalogLevelTests
         // 85 → 86 (+ effect:agent_run.rerun — machinery).
         // 86 → 87 (+ effect:runner.channel.open — machinery).
         // 93 → 94 (2026-12-14: + automation:brain-cell-parked-run-service, ends runs parked at a client step past the deadline — machinery).
-        ActionCatalog.All.Count(d => d.IsMachinery).Should().Be(94); // + effect:onboarding.installation-settings.set, + effect:compliance.transcripts.policy.set (#440), + effect:account.self.erase, + the three #438 account self-service effects
+        // 94 → 95 (emergency rollback, Story 41-31: + effect:rollback.approval.resume — machinery).
+        ActionCatalog.All.Count(d => d.IsMachinery).Should().Be(95); // + effect:onboarding.installation-settings.set, + effect:compliance.transcripts.policy.set (#440), + effect:account.self.erase, + the three #438 account self-service effects
         ActionCatalog.All.Where(d => d.IsMachinery).Select(d => d.Key.ToWire())
             .Should().OnlyContain(k => !LevelTable.ContainsKey(k));
     }

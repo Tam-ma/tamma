@@ -111,6 +111,7 @@ Each page below was checked against the C# source. A page says who starts the wo
 | 66 | **User Data Access** | `user-data-access` | Break-glass: approved, scoped, short-lived access to real user data in staging or prod; a person always approves, counts only come back | [Details](Workflow-User-Data-Access) |
 | 67 | **Hosting** | `hosting` | Plans hosting, writes it as code and a deploy-target record, opens a PR a person merges, checks secrets by name, then deploys with a person at every stage and checks DNS, TLS and health | [Details](Workflow-Hosting) |
 | 68 | **Project Setup** | `project-setup` | Gets an existing repository ready: a person picks the conventions and environments, one bootstrap PR adds `.tamma/config.json` and the agent runner, a person merges it, then a read-only check files issues for missing CI or `.gitignore` | [Details](Workflow-Project-Setup) |
+| 69 | **Emergency Rollback** | `emergency-rollback` | Puts production back on the last release that worked after a deploy that already succeeded; finds the target in Tamma's deploy history, a person approves (2-hour window), every ending is a named status | [Details](Workflow-Emergency-Rollback) |
 
 ## Who starts what
 
@@ -156,6 +157,7 @@ Database (no in-repo starter yet) → Branch Creation, Create Issues, Pull Reque
 Started on command: Add Logging → Pull Request, CI With Debug Retry, Deployment Pipeline;
   Production Logging Setup → Pull Request, CI With Debug Retry, Deployment Pipeline
 Started on command (dashboard "add project"): Project Setup → Create Issues
+Started on command (owner or admin): Emergency Rollback → LLM Call
 Create Tenant has no in-repo starter.
 Debug By Environment (no in-repo starter yet) → Branch Creation, Debug Without Data, Debugging
 Server Access, User Data Access (no in-repo starter yet; a person answers the approval through the API)

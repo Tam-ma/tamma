@@ -985,6 +985,18 @@ public class ContractBindingTests
             ("devops", "rollback"),
         };
 
+    /// <summary>Story 41-31 AC7: emergency-rollback reuses the (devops, rollback) execution cell. It
+    /// adds variables to its prompt (targetRef, targetTag, reason) but leaves the cell's contract alone:
+    /// still parsed by the pipeline's fail-closed stage-status parser, still a non-document residual.</summary>
+    [Test]
+    public void RollbackCell_KeepsItsStageStatusContract_AfterEmergencyRollbackReusesIt()
+    {
+        var rollback = Bindings[("devops", "rollback")];
+        rollback.Parser.Should().Be("DeploymentPipelineWorkflow.ParseStageStatus");
+        rollback.RequiredTokenGroups.Should().ContainSingle().Which.Should().Equal("\"status\"");
+        NonDocumentTypeResidual.Should().Contain(("devops", "rollback"));
+    }
+
     [Test]
     public void UniversalPin_EveryBindingAuthority_IsDocumentTypeValidate_OrDocumentedResidual()
     {

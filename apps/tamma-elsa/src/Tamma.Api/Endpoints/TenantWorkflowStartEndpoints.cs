@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Mvc;
 using Tamma.Api.Auth;
 using Tamma.Api.Services;
 using Tamma.Api.Services.Access;
+using Tamma.Core.Deploy;
 using Tamma.Data;
 using Tamma.Data.Repositories;
 
@@ -34,6 +35,9 @@ public static class TenantStartableWorkflows
         "adr-authoring",
         "mentorship",
         "backlog-prioritization",
+        // Story 41-31 — roll production back to the last known-good release (the run itself
+        // asks a person and checks effect:deploy.rollback before anything runs).
+        "emergency-rollback",
     };
 }
 
@@ -67,6 +71,8 @@ public static class TenantWorkflowStartEndpoints
     private const string RepositoryUrlKey = "repositoryUrl";
     private const string BaseBranchKey = "baseBranch";
     private const string SingleIssueCycle = "single-issue-cycle";
+    private const string TargetRefKey = "targetRef";
+    private const string BadRefKey = "badRef";
 
     public static async Task<IResult> Start(
         string definitionId,
@@ -110,6 +116,22 @@ public static class TenantWorkflowStartEndpoints
         }
         if (repository is null)
             return Forbidden("repository_required");
+
+        // Story 41-31 — an explicit rollback target, and the bad release (badRef), must each be a
+        // commit SHA or tag name, because both reach a tool-enabled prompt. Refuse it here with a clear error; the workflow checks it
+        // again for its other callers (chat, other workflows), and always waits for a person.
+        if (definitionId == EmergencyRollback.DefinitionId)
+        {
+            foreach (var (key, value) in input.Where(kv => string.Equals(kv.Key, TargetRefKey, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(kv.Key, BadRefKey, StringComparison.OrdinalIgnoreCase)))
+            {
+                var target = value is JsonElement { ValueKind: JsonValueKind.String } e ? e.GetString()
+                    : value is JsonElement { ValueKind: JsonValueKind.Null } ? null
+                    : "\u0000";
+                if (!EmergencyRollback.IsValidTargetRef(target))
+                    return Results.Json(new { error = "target_ref_invalid" }, statusCode: StatusCodes.Status400BadRequest);
+            }
+        }
 
         var decision = await authorizer.AuthorizeAsync(userId, tenantId, repository, definitionId, ct)
             .ConfigureAwait(false);
