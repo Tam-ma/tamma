@@ -24,6 +24,7 @@ public class DefaultPersonaToolsRunTests
     private const string Model = "claude-sonnet-4-20250514";
     private static readonly Guid Tenant = Guid.NewGuid();
     private static readonly string[] AppDirs = { "/app" };
+    private const string RunRepo = "acme/app";
 
     [TestCase("developer")]
     [TestCase("senior_developer")]
@@ -68,7 +69,7 @@ public class DefaultPersonaToolsRunTests
     public async Task A_refused_host_tool_does_not_run_at_any_dial(int dial)
     {
         var host = Registry(out _, out var shell);
-        var set = AgentToolSet.Build(new[] { "shell_execute", "Read" }, Tenant, "corr", null, host,
+        var set = AgentToolSet.Build(new[] { "shell_execute", "Read" }, Tenant, "corr", null, RunRepo, host,
             new FakeRepoRead(), "/work/repo", AppDirs);
         // The model calls the refused tool anyway.
         var handler = new Scripted(ToolUse("tc-1", "shell_execute", "{\"command\":\"env\"}"), EndTurn("done"));
@@ -108,7 +109,7 @@ public class DefaultPersonaToolsRunTests
     public void Read_runs_as_nothing_without_a_tenant_or_a_factory()
     {
         Build(new[] { "Read" }, tenantId: null, workspaceRoot: "/work/repo").Registry.GetAll().Should().BeEmpty();
-        AgentToolSet.Build(new[] { "Read" }, Tenant, "corr", null, Registry(out _, out _), repoRead: null,
+        AgentToolSet.Build(new[] { "Read" }, Tenant, "corr", null, RunRepo, Registry(out _, out _), repoRead: null,
             "/work/repo", AppDirs).Registry.GetAll().Should().BeEmpty();
     }
 
@@ -117,10 +118,10 @@ public class DefaultPersonaToolsRunTests
     {
         var repoRead = new FakeRepoRead();
         var host = Registry(out var fileRead, out _);
-        var set = AgentToolSet.Build(DefaultAgentConfig.ForRole("developer").Tools, Tenant, "corr-read", null, host,
+        var set = AgentToolSet.Build(DefaultAgentConfig.ForRole("developer").Tools, Tenant, "corr-read", null, RunRepo, host,
             repoRead, "/work/repo", AppDirs);
         var handler = new Scripted(
-            ToolUse("tc-1", "git_read", "{\"operation\":\"file_content\",\"owner\":\"o\",\"repo\":\"r\",\"path\":\"README.md\"}"),
+            ToolUse("tc-1", "git_read", "{\"operation\":\"file_content\",\"owner\":\"acme\",\"repo\":\"app\",\"path\":\"README.md\"}"),
             EndTurn("read it"));
         var runner = NewRunner(handler, host, new FixedDial(100));
 
@@ -128,25 +129,143 @@ public class DefaultPersonaToolsRunTests
             "anthropic", Config(), Model, "system", "user", 4096, 0.7,
             set.Offered, set.Registry, new ToolLoopConfig(), "corr-read", repair: null, trailContext: null, CancellationToken.None);
 
-        repoRead.Created.Should().ContainSingle().Which.Should().Be(Tenant);
+        repoRead.Created.Should().ContainSingle().Which.Should().Be((Tenant, RunRepo));
         repoRead.Executor.Verify(e => e.ExecuteAsync("tc-1", It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Once);
         fileRead.Verify(e => e.ExecuteAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
         result.Response.ResponseText.Should().Be("read it");
     }
 
+    // ── Re-review of #744: git_read is pinned to the run's repository ──
+
+    [TestCase(null)]
+    [TestCase("")]
+    [TestCase("not-a-repo")]
+    [TestCase("a/b/c")]
+    public void A_call_with_no_repository_gets_no_repo_tool(string? repository)
+    {
+        var set = Build(DefaultAgentConfig.ForRole("developer").Tools, Tenant, "/work/repo", repository);
+
+        set.Offered.Should().BeEmpty("not even a bare entry the model could reach for");
+        set.Registry.GetAll().Should().BeEmpty();
+    }
+
+    [Test]
+    public async Task The_pinned_git_read_refuses_another_repository_and_records_it()
+    {
+        var platforms = new Mock<Tamma.Platforms.Abstractions.IPlatformResolver>(MockBehavior.Strict);
+        var events = new RecordingEvents();
+        var factory = new GitReadToolFactory(platforms.Object, events.Object, NullLogger<GitReadToolFactory>.Instance);
+        var tool = factory.Create(Tenant, RunRepo, "corr", "TAM-1")!;
+
+        var result = await tool.ExecuteAsync("tc-1",
+            "{\"operation\":\"file_content\",\"owner\":\"acme\",\"repo\":\"secrets\",\"path\":\"keys.txt\"}");
+
+        result.Success.Should().BeFalse();
+        result.Output.Should().Contain("acme/app").And.Contain("acme/secrets");
+        platforms.VerifyNoOtherCalls(); // the platform was never asked
+        var refused = events.Appended.Should().ContainSingle(e => e.Type == AgentRunEventTypes.ToolRefused).Subject;
+        refused.TenantId.Should().Be(Tenant);
+        var data = JsonDocument.Parse(refused.Data!).RootElement;
+        data.GetProperty("reason").GetString().Should().Be(HostToolAccess.OtherRepository);
+        data.GetProperty("asked").GetString().Should().Be("acme/secrets");
+    }
+
+    [TestCase("acme", "app")]
+    [TestCase("ACME", "App")]
+    public async Task The_pinned_git_read_reads_the_runs_repository(string owner, string repo)
+    {
+        var platforms = new Mock<Tamma.Platforms.Abstractions.IPlatformResolver>(MockBehavior.Loose);
+        var events = new RecordingEvents();
+        var tool = new GitReadToolFactory(platforms.Object, events.Object, NullLogger<GitReadToolFactory>.Instance)
+            .Create(Tenant, RunRepo, "corr", null)!;
+
+        await tool.ExecuteAsync("tc-1",
+            $"{{\"operation\":\"repo\",\"owner\":\"{owner}\",\"repo\":\"{repo}\"}}");
+
+        // Past the pin, the tool goes to the tenant's platform connection.
+        platforms.Verify(p => p.ResolveForTenantAsync(Tenant, It.IsAny<CancellationToken>()), Times.Once);
+        events.Appended.Should().BeEmpty();
+    }
+
+    [Test]
+    public void The_factory_builds_no_tool_without_a_repository()
+    {
+        new GitReadToolFactory(new Mock<Tamma.Platforms.Abstractions.IPlatformResolver>().Object, new RecordingEvents().Object,
+            NullLogger<GitReadToolFactory>.Instance).Create(Tenant, null, "corr", null).Should().BeNull();
+    }
+
+    // ── Re-review of #744: tenants get an allow-list (mediated tools only) ──
+
+    [Test]
+    public void A_tenant_is_refused_a_registered_tool_that_is_not_mediated()
+    {
+        var host = new ToolExecutorRegistry(new[] { Tool("brand_new_tool").Object }, NullLogger<ToolExecutorRegistry>.Instance);
+
+        var tenantSet = Build(new[] { "brand_new_tool", "Read" }, Tenant, "/work/repo", host: host);
+        tenantSet.Refused.Should().ContainSingle().Which.Should().Be(
+            new RefusedTool("brand_new_tool", "brand_new_tool", HostToolAccess.NotMediated));
+        tenantSet.Registry.GetAll().Select(e => e.ToolName).Should().Equal("git_read");
+
+        // With no tenant the tool is not host-local, so it runs.
+        Build(new[] { "brand_new_tool" }, tenantId: null, "/work/repo", host: host)
+            .Registry.GetAll().Select(e => e.ToolName).Should().Equal("brand_new_tool");
+    }
+
+    // ── Re-review of #744: a symlink into the app is the app ──
+
+    [Test]
+    public void A_workspace_that_is_a_link_into_the_app_is_refused()
+    {
+        var root = Directory.CreateTempSubdirectory("tamma-realpath-").FullName;
+        try
+        {
+            var app = Directory.CreateDirectory(Path.Combine(root, "app")).FullName;
+            var link = Path.Combine(root, "workspace");
+            Directory.CreateSymbolicLink(link, app);
+
+            HostToolAccess.Refusal(null, link, new[] { app }).Should().Be(HostToolAccess.WorkspaceRootIsApp);
+            HostToolAccess.Refusal(null, Path.Combine(link, "sub"), new[] { app }).Should().Be(HostToolAccess.WorkspaceRootIsApp);
+            var elsewhere = Directory.CreateDirectory(Path.Combine(root, "elsewhere")).FullName;
+            HostToolAccess.Refusal(null, elsewhere, new[] { app }).Should().BeNull();
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private sealed class RecordingEvents
+    {
+        private readonly Mock<Tamma.Data.Repositories.IEventRepository> _mock = new(MockBehavior.Loose);
+
+        public RecordingEvents() =>
+            _mock.Setup(r => r.AppendAsync(It.IsAny<Tamma.Data.Entities.DomainEvent>()))
+                .Returns((Tamma.Data.Entities.DomainEvent e) => { Appended.Add(e); return Task.FromResult(e); });
+
+        public List<Tamma.Data.Entities.DomainEvent> Appended { get; } = new();
+        public Tamma.Data.Repositories.IEventRepository Object => _mock.Object;
+    }
+
     // ── Helpers ───────────────────────────────────────────────────────
 
-    private static AgentToolSet Build(IReadOnlyList<string> names, Guid? tenantId, string? workspaceRoot) =>
-        AgentToolSet.Build(names, tenantId, "corr", null, Registry(out _, out _), new FakeRepoRead(), workspaceRoot, AppDirs);
+    private static AgentToolSet Build(IReadOnlyList<string> names, Guid? tenantId, string? workspaceRoot,
+        string? repository = RunRepo, IToolExecutorRegistry? host = null) =>
+        AgentToolSet.Build(names, tenantId, "corr", null, repository, host ?? Registry(out _, out _), new FakeRepoRead(),
+            workspaceRoot, AppDirs);
 
+    /// <summary>Like <see cref="GitReadToolFactory"/>: no valid repository, no tool.</summary>
     private sealed class FakeRepoRead : IRepoReadToolFactory
     {
         public Mock<IToolExecutor> Executor { get; } = Tool("git_read");
-        public List<Guid> Created { get; } = new();
+        public List<(Guid, string?)> Created { get; } = new();
 
-        public IToolExecutor Create(Guid tenantId, string correlationId, string? issueId)
+        public IToolExecutor? Create(Guid tenantId, string? repository, string correlationId, string? issueId)
         {
-            Created.Add(tenantId);
+            if (Tamma.Api.Services.Orchestrator.Tools.GitReadTool.RepositoryPin.Parse(repository) is null)
+            {
+                return null;
+            }
+            Created.Add((tenantId, repository));
             return Executor.Object;
         }
     }

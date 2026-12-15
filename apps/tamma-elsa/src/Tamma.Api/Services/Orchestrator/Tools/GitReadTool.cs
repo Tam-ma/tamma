@@ -36,15 +36,41 @@ public sealed class GitReadTool : IPrincipalScopedToolExecutor
     private readonly OrchestratorToolContext _ctx;
     private readonly IPlatformResolver _platforms;
     private readonly IRepoAccessEvaluator? _repoAccess;
+    private readonly RepositoryPin? _pin;
 
     public GitReadTool(
         OrchestratorToolContext ctx,
         IPlatformResolver platforms,
-        IRepoAccessEvaluator? repoAccess = null)
+        IRepoAccessEvaluator? repoAccess = null,
+        RepositoryPin? pin = null)
     {
         _ctx = ctx ?? throw new ArgumentNullException(nameof(ctx));
         _platforms = platforms ?? throw new ArgumentNullException(nameof(platforms));
         _repoAccess = repoAccess;
+        _pin = pin;
+    }
+
+    /// <summary>
+    /// The one repository a pinned instance may read, and what to do when the model asks for
+    /// another. A managed agent's <c>git_read</c> is always pinned to its run's repository: the
+    /// model's arguments must not widen it to every repository the tenant's credentials can see.
+    /// </summary>
+    public sealed record RepositoryPin(string Owner, string Repo, Func<string, CancellationToken, Task>? OnRefused = null)
+    {
+        public string FullName => $"{Owner}/{Repo}";
+
+        /// <summary>Parses <c>owner/repo</c>; null for anything else.</summary>
+        public static RepositoryPin? Parse(string? repository, Func<string, CancellationToken, Task>? onRefused = null)
+        {
+            var parts = (repository ?? "").Trim().Split('/');
+            return parts.Length == 2 && parts.All(p => p.Length > 0 && p.Trim() == p)
+                ? new RepositoryPin(parts[0], parts[1], onRefused)
+                : null;
+        }
+
+        public bool Allows(string owner, string repo) =>
+            string.Equals(owner, Owner, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(repo, Repo, StringComparison.OrdinalIgnoreCase);
     }
 
     public string ToolName => "git_read";
@@ -98,6 +124,15 @@ public sealed class GitReadTool : IPrincipalScopedToolExecutor
                 return Fail(toolCallId, sw, "Both 'owner' and 'repo' are required.");
 
             var repoFullName = $"{owner}/{repo}";
+            if (_pin is not null && !_pin.Allows(owner, repo))
+            {
+                if (_pin.OnRefused is not null)
+                {
+                    await _pin.OnRefused(repoFullName, cancellationToken).ConfigureAwait(false);
+                }
+                return Fail(toolCallId, sw,
+                    $"Refused: this run may read only '{_pin.FullName}', not '{repoFullName}'.");
+            }
             if (_ctx.ActingUserId is { } actingUser && _repoAccess is not null)
             {
                 var accessLevel = await _repoAccess.GetEffectiveAccessLevelAsync(

@@ -235,8 +235,10 @@ Mechanisms, all existing house patterns:
 > those act on the host (the app's directory, its settings and its environment), not on the
 > customer's code, and a tenant's model, steerable by an issue body, would have had them. What
 > shipped instead:
-> - Default personas offer `Read` only. In the API it runs as `git_read`: the tenant's repository,
->   read through its platform API with the tenant's credentials, built per call. `Grep` and `Glob`
+> - Default personas offer `Read` only. In the API it runs as `git_read`, built per call and
+>   pinned to the run's repository (`repository`, `owner/repo`, threaded from the lifecycle through
+>   llm-call to the API): a read of any other repository is refused and recorded; a call with no
+>   repository gets no `git_read`. A tenant's agent gets mediated tools only (an allow-list). `Grep` and `Glob`
 >   have no mediated equivalent and are not offered. `Write`, `Edit` and `Bash` are gone: in SaaS,
 >   code is written in the customer's GitHub Actions run, not in the API.
 > - The host tools (`file_read`, `file_write`, `search_code`, `shell_execute`, `git_operations`,

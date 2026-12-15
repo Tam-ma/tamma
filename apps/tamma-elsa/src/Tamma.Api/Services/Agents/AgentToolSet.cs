@@ -22,6 +22,10 @@ public static class HostToolAccess
     public const string TenantAgent = "tenant_agent";
     public const string WorkspaceRootUnset = "workspace_root_unset";
     public const string WorkspaceRootIsApp = "workspace_root_overlaps_app";
+    /// <summary>A tenant's agent named a tool that is not a mediated tool.</summary>
+    public const string NotMediated = "not_mediated_for_tenant";
+    /// <summary><c>git_read</c> was asked for a repository other than the run's.</summary>
+    public const string OtherRepository = "repository_not_the_runs";
 
     /// <summary>
     /// The reason a host-local tool is refused, or <c>null</c> when it may run.
@@ -62,8 +66,40 @@ public static class HostToolAccess
     private static string Normalize(string path)
     {
         // The root ("/") keeps its separator when trimmed, so add one only when missing.
-        var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+        var full = Path.TrimEndingDirectorySeparator(RealPath(path));
         return Path.EndsInDirectorySeparator(full) ? full : full + Path.DirectorySeparatorChar;
+    }
+
+    /// <summary>
+    /// The path with every symbolic link along it resolved, so a link pointing into the app
+    /// cannot pass for a separate workspace. Parts that do not exist are kept as written.
+    /// </summary>
+    internal static string RealPath(string path)
+    {
+        var full = Path.GetFullPath(path);
+        var root = Path.GetPathRoot(full) ?? "";
+        var current = root;
+        foreach (var part in full[root.Length..].Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries))
+        {
+            current = Path.Combine(current, part);
+            FileSystemInfo info = Directory.Exists(current) ? new DirectoryInfo(current) : new FileInfo(current);
+            if (info.LinkTarget is not null)
+            {
+                try
+                {
+                    var target = info.ResolveLinkTarget(returnFinalTarget: true);
+                    if (target is not null)
+                    {
+                        current = RealPath(target.FullName);
+                    }
+                }
+                catch (IOException)
+                {
+                    // A broken or looping link: compare the path as written.
+                }
+            }
+        }
+        return current.Length == 0 ? full : current;
     }
 
     private static bool IsSameOrUnder(string path, string root) =>
@@ -73,8 +109,13 @@ public static class HostToolAccess
 /// <summary>Builds the read-only repository tool for one tenant's call.</summary>
 public interface IRepoReadToolFactory
 {
-    /// <summary>A <c>git_read</c> executor scoped to <paramref name="tenantId"/>.</summary>
-    IToolExecutor Create(Guid tenantId, string correlationId, string? issueId);
+    /// <summary>
+    /// A <c>git_read</c> executor scoped to <paramref name="tenantId"/> and pinned to
+    /// <paramref name="repository"/> (<c>owner/repo</c>): a call for any other repository is
+    /// refused and recorded. Null when <paramref name="repository"/> is not a valid
+    /// <c>owner/repo</c>: a call with no repository gets no repository tool.
+    /// </summary>
+    IToolExecutor? Create(Guid tenantId, string? repository, string correlationId, string? issueId);
 }
 
 /// <summary>A tool the call named that will not run, and why.</summary>
@@ -115,6 +156,7 @@ public sealed class AgentToolSet
         Guid? tenantId,
         string correlationId,
         string? issueId,
+        string? repository,
         IToolExecutorRegistry? hostRegistry,
         IRepoReadToolFactory? repoRead,
         string? workspaceRoot,
@@ -159,8 +201,22 @@ public sealed class AgentToolSet
             {
                 if (tenantId is { } t && t != Guid.Empty && repoRead is not null)
                 {
-                    executor = repoRead.Create(t, correlationId, issueId);
+                    executor = repoRead.Create(t, repository, correlationId, issueId);
                 }
+                if (executor is null)
+                {
+                    // No tenant, no factory, or no repository for the run: no repository tool,
+                    // not even a bare entry the model could reach for.
+                    unbacked.Add(name);
+                    continue;
+                }
+            }
+            else if (tenantId is { } tenant && tenant != Guid.Empty)
+            {
+                // An allow-list, not a deny-list: a tenant's agent gets mediated tools only.
+                // Any other registered tool, including one added later, is refused.
+                refused.Add(new RefusedTool(name, tool, HostToolAccess.NotMediated));
+                continue;
             }
             else
             {

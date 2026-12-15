@@ -161,8 +161,13 @@ public class ManagedAgentTests
     {
         public List<Guid> Created { get; } = new();
 
-        public Tamma.Activities.LlmCall.Tools.IToolExecutor Create(Guid tenantId, string correlationId, string? issueId)
+        public Tamma.Activities.LlmCall.Tools.IToolExecutor? Create(Guid tenantId, string? repository, string correlationId, string? issueId)
         {
+            // Like GitReadToolFactory: no valid repository, no tool.
+            if (Tamma.Api.Services.Orchestrator.Tools.GitReadTool.RepositoryPin.Parse(repository) is null)
+            {
+                return null;
+            }
             Created.Add(tenantId);
             var executor = new Mock<Tamma.Activities.LlmCall.Tools.IToolExecutor>(MockBehavior.Loose);
             executor.SetupGet(e => e.ToolName).Returns("git_read");
@@ -216,13 +221,40 @@ public class ManagedAgentTests
         var repoRead = new FakeRepoRead();
 
         var run = await SutWithTools(repoRead, workspaceRoot: "/work/repo")
-            .RunAsync(Req(tenant, "developer", "implement") with { EnableToolLoop = true });
+            .RunAsync(Req(tenant, "developer", "implement") with { EnableToolLoop = true, Repository = "acme/app" });
 
         run.Success.Should().BeTrue();
         offered!.Select(t => t.Name).Should().Equal("git_read");
         registry!.GetAll().Select(e => e.ToolName).Should().Equal("git_read");
         repoRead.Created.Should().Equal(tenant);
         _events.TypeCount(AgentRunEventTypes.ToolRefused).Should().Be(0);
+    }
+
+    [Test]
+    public async Task ACallWithNoRepository_IsOfferedNoRepoTool()
+    {
+        var config = DefaultAgentConfig.ForRole("developer");
+        _resolver
+            .Setup(r => r.ResolveForRoleAsync("developer", It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ResolvedAgentConfig
+            {
+                Role = "developer", Handle = config.Handle, Provider = "anthropic", Model = "claude-sonnet-4",
+                Temperature = 0.2, MaxTokens = 4096, TokenBudget = 100_000, SystemPrompt = config.SystemPrompt,
+                AgentId = Guid.NewGuid(), AgentVersion = 1, Source = "platform-default",
+                Tools = config.Tools,
+            });
+        SetupGateAllow();
+        SetupBudgetWithin();
+        SetupCredential(CredentialSource.Platform);
+        IReadOnlyList<ResolvedTool>? offered = new List<ResolvedTool>();
+        Tamma.Activities.LlmCall.Tools.IToolExecutorRegistry? registry = null;
+        CaptureToolsOnRun((t, r) => { offered = t; registry = r; });
+
+        await SutWithTools(new FakeRepoRead(), "/work/repo")
+            .RunAsync(Req(Guid.NewGuid(), "developer") with { EnableToolLoop = true });
+
+        offered.Should().BeNull();
+        registry!.GetAll().Should().BeEmpty();
     }
 
     [TestCase("shell_execute")]
@@ -250,7 +282,7 @@ public class ManagedAgentTests
         CaptureToolsOnRun((t, r) => { offered = t; registry = r; });
 
         await SutWithTools(new FakeRepoRead(), workspaceRoot: "/work/repo")
-            .RunAsync(Req(Guid.NewGuid(), "developer") with { EnableToolLoop = true });
+            .RunAsync(Req(Guid.NewGuid(), "developer") with { EnableToolLoop = true, Repository = "acme/app" });
 
         offered!.Select(t => t.Name).Should().Equal("git_read");
         registry!.GetAll().Select(e => e.ToolName).Should().Equal("git_read");

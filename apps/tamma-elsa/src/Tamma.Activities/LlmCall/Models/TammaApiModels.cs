@@ -185,6 +185,10 @@ public sealed record LlmCallApiRequest
     /// <c>LLM.*</c> event tags (AC6).</summary>
     [JsonPropertyName("issueId")] public string? IssueId { get; init; }
 
+    /// <summary>The run's repository, <c>owner/repo</c>. The API pins the read-only repository
+    /// tool (<c>git_read</c>) to it; with none, no repository tool is offered.</summary>
+    [JsonPropertyName("repository")] public string? Repository { get; init; }
+
     /// <summary>Run timing (Desktop #552) — the stage of the run this turn belongs to (the outer
     /// run's stage activity id). Stamped by <c>TammaApiClient.CallLlmAsync</c> from
     /// <c>RunStage.Current</c> when the caller set none.</summary>

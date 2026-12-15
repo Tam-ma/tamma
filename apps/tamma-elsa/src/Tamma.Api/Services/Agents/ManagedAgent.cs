@@ -1166,6 +1166,7 @@ public sealed class ManagedAgent : IManagedAgent
             request.TenantId,
             request.CorrelationId,
             request.IssueId,
+            request.Repository,
             _toolRegistry,
             _repoRead,
             _workspaceRoot,

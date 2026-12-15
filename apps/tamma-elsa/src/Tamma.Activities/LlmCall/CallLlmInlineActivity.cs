@@ -117,6 +117,9 @@ public class CallLlmInlineActivity : CodeActivity
     [Input(Description = "Story 39-9 — issue id for LLM.* event tags (empty = none)")]
     public Input<string?> IssueIdProp { get; set; } = new((string?)null);
 
+    [Input(Description = "The run's repository (owner/repo); the API pins git_read to it (empty = no repository tool)")]
+    public Input<string?> RepositoryProp { get; set; } = new((string?)null);
+
     private readonly ILogger<CallLlmInlineActivity>? _logger;
     private readonly TammaApiClient? _apiClient;
 
@@ -182,6 +185,7 @@ public class CallLlmInlineActivity : CodeActivity
         var registryMaxTokens = RegistryMaxTokensProp.Get(context);
         var documentType = DocumentTypeProp.GetOrDefault(context);
         var issueId = IssueIdProp.GetOrDefault(context);
+        var repository = RepositoryProp.GetOrDefault(context);
 
         var input = ParseInput(inputJson);
         var toolLoopConfig = ParseToolLoopConfig(toolLoopConfigJson);
@@ -203,7 +207,7 @@ public class CallLlmInlineActivity : CodeActivity
             input, providerName, systemPrompt, toolsJson, model,
             enableToolLoop, toolLoopConfig, tenantIdRaw, correlationId,
             agentRole, action, renderedPrompt, variablesJson, registryMaxTokens,
-            documentType, issueId);
+            documentType, issueId, repository);
         if (HandoverProp.GetOrDefault(context) is { Length: > 0 } handover)
             request = request with { Prompt = WithHandover(request.Prompt, handover) };
 
@@ -283,7 +287,8 @@ public class CallLlmInlineActivity : CodeActivity
         string? variablesJson = null,
         int registryMaxTokens = 0,
         string? documentType = null,
-        string? issueId = null)
+        string? issueId = null,
+        string? repository = null)
     {
         // Finding I-1 — the API renders the prompt AUTHORITATIVELY (Epic 27,
         // (principal, role, action) resolution). The engine forwards NO system
@@ -336,6 +341,7 @@ public class CallLlmInlineActivity : CodeActivity
             // Story 39-9 (D10) — additive/optional; null/empty ⇒ omitted on the wire.
             DocumentType = string.IsNullOrWhiteSpace(documentType) ? null : documentType,
             IssueId = string.IsNullOrWhiteSpace(issueId) ? null : issueId,
+            Repository = string.IsNullOrWhiteSpace(repository) ? null : repository.Trim(),
         };
     }
 

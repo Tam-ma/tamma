@@ -332,7 +332,7 @@ public class DocumentLifecycleWorkflow : WorkflowBase
         // ================================================================
         var dispatchProduce = LlmDispatch(
             "DispatchProduce", "Dispatch Produce",
-            producerRole, producerAction, producerVariablesJson, documentType, issueId, tenantId, producerEnableTools, produceResult);
+            producerRole, producerAction, producerVariablesJson, documentType, issueId, tenantId, deliveryRepository, producerEnableTools, produceResult);
 
         var ingestProduce = new SetVariable
         {
@@ -452,7 +452,7 @@ public class DocumentLifecycleWorkflow : WorkflowBase
 
         var dispatchRepair = LlmDispatch(
             "DispatchRepair", "Dispatch Repair",
-            producerRole, producerAction, producerVariablesJson, documentType, issueId, tenantId, producerEnableTools, repairResult);
+            producerRole, producerAction, producerVariablesJson, documentType, issueId, tenantId, deliveryRepository, producerEnableTools, repairResult);
 
         var ingestRepair = new SetVariable
         {
@@ -609,7 +609,7 @@ public class DocumentLifecycleWorkflow : WorkflowBase
 
         var dispatchRevise = LlmDispatch(
             "DispatchRevise", "Dispatch Revise",
-            producerRole, producerAction, producerVariablesJson, documentType, issueId, tenantId, producerEnableTools, reviseResult);
+            producerRole, producerAction, producerVariablesJson, documentType, issueId, tenantId, deliveryRepository, producerEnableTools, reviseResult);
 
         var ingestRevise = new SetVariable
         {
@@ -1070,6 +1070,7 @@ public class DocumentLifecycleWorkflow : WorkflowBase
         string id, string name,
         Variable<string> role, Variable<string> action, Variable<string> variablesJson,
         Variable<string> documentType, Variable<string> issueId, Variable<string> tenantId,
+        Variable<string> deliveryRepository,
         Variable<bool> producerEnableTools, Variable<IDictionary<string, object>?> result)
     {
         var dispatch = new DispatchWorkflow
@@ -1086,6 +1087,9 @@ public class DocumentLifecycleWorkflow : WorkflowBase
                 // repair ring (which selects the validator from documentType) is reachable.
                 ["documentType"] = documentType.Get(ctx) ?? "",
                 ["issueId"] = issueId.Get(ctx) ?? "",
+                // The run's repository: the API pins the producer's read-only repository tool
+                // to it, and offers none without it.
+                ["repository"] = deliveryRepository.Get(ctx) ?? "",
                 ["variables"] = ParseVarsDict(variablesJson.Get(ctx)),
                 // The caller's word on tools: false (the default) means no tools whatever the
                 // template says; true lets the template decide (llm-call ANDs the two).
