@@ -41,6 +41,27 @@ public class TestPlanAuthoringExecutionTests
 {
     private const string Tenant = "41134113-4113-4113-4113-411341134113";
     private static readonly Guid CriteriaId = Guid.Parse("0c0c0c0c-4113-4113-4113-000000000001");
+    private static readonly Guid DraftPlanId = Guid.Parse("0c0c0c0c-4113-4113-4113-000000000002");
+
+    /// <summary>What the stubbed document store holds for the issue.</summary>
+    private enum StoreMode
+    {
+        /// <summary>Accepted acceptance criteria; nothing else.</summary>
+        AcceptedCriteria,
+        /// <summary>No accepted acceptance criteria.</summary>
+        NoCriteria,
+        /// <summary>Reading the acceptance criteria fails.</summary>
+        CriteriaReadFails,
+        /// <summary>Accepted acceptance criteria whose body has no readable criteria list.</summary>
+        CriteriaUnusable,
+        /// <summary>Accepted criteria, and a test-plan draft that crashed before review: re-entry at Review.</summary>
+        ReEntryAtReview,
+    }
+
+    private static StoreMode Mode = StoreMode.AcceptedCriteria;
+
+    private const string RequestChangesReview =
+        """{"subject":{"kind":"document","documentId":"0192a8b0-1111-7abc-8def-000000000001","documentType":"test-plan"},"decision":"request-changes","summary":"please revise","issues":[{"severity":"major","category":"clarity","description":"say more about encoding","suggestedFix":"split the line"}]}""";
 
     private const string AcceptedCriteria =
         """{"issueId":"acme/shop#7","criteria":[{"id":"AC-1","form":"checklist","statement":"exports CSV","verifiable":true},{"id":"AC-2","form":"checklist","statement":"UTF-8 encoded","verifiable":true}]}""";
@@ -65,6 +86,112 @@ public class TestPlanAuthoringExecutionTests
         Llm.Clear();
         LlmVariables.Clear();
         Reviews.Clear();
+        Mode = StoreMode.AcceptedCriteria;
+    }
+
+    // ── review F1: re-entry must still check coverage ────────────────
+
+    [Test]
+    public async Task AfterACrash_ARevisionThatDropsACriterion_IsRejectedAndRepaired()
+    {
+        // A draft covering both criteria crashed before review. The re-entered run reviews it, the
+        // reviewer asks for changes, and the revision drops AC-2. The coverage rule must still fire,
+        // so the revision is repaired before it can be accepted.
+        Mode = StoreMode.ReEntryAtReview;
+        Reviews.Enqueue(RequestChangesReview);
+        for (var i = 0; i < 4; i++) Reviews.Enqueue(ApproveReview);
+        Llm.Enqueue(PlanMissingAc2);
+        Llm.Enqueue(PlanCoveringBoth);
+        var capture = new CapturingHandler();
+        var publisher = new CapturingPublisher();
+        await using var provider = await BuildHostAsync(capture, publisher);
+
+        var runId = await StartAsync(provider, decisionExpiryMinutes: null);
+
+        await ElsaRuntimeHarness.UntilAsync(() => publisher.Last is not null, "the test-plan acceptance request", TimeSpan.FromSeconds(30));
+        await DecideAsync(provider, publisher.Last!.DecisionSessionId, """{"kind":"accept"}""");
+
+        var state = await ElsaRuntimeHarness.WaitForFinishedAsync(provider, runId, TimeSpan.FromSeconds(30));
+        state.Output["status"].Should().Be("completed");
+        LlmVariables.Should().HaveCount(2, "the revision that dropped AC-2 failed the coverage rule and was repaired");
+        LlmVariables.Last().Should().Contain("is cited by no strategy line");
+        using var plan = JsonDocument.Parse((string)state.Output["testPlanJson"]);
+        plan.RootElement.GetProperty("strategyLines").GetArrayLength().Should().Be(2,
+            "a plan that drops a criterion is never the accepted one");
+        capture.EventTypes().Should().NotContain(TestPlanEvents.Started, "a re-entry is not a new run");
+    }
+
+    // ── review F2/F3: a coverage check that cannot run is never silent ──
+
+    [Test]
+    public async Task ACriteriaReadFailure_EndsFailed_WithoutProducingAPlan()
+    {
+        Mode = StoreMode.CriteriaReadFails;
+        var capture = new CapturingHandler();
+        await using var provider = await BuildHostAsync(capture, new CapturingPublisher());
+
+        var runId = await StartAsync(provider, decisionExpiryMinutes: null);
+
+        var state = await ElsaRuntimeHarness.WaitForFinishedAsync(provider, runId, TimeSpan.FromSeconds(30));
+        state.Output["status"].Should().Be("failed");
+        ((string)state.Output["error"]).Should().Contain("acceptance criteria could not be read");
+        LlmVariables.Should().BeEmpty("a plan is never produced without its coverage check");
+        capture.EventTypes().Should().Contain(TestPlanEvents.CoverageCheckSkipped)
+            .And.Contain(TestPlanEvents.Failed)
+            .And.NotContain(TestPlanEvents.Accepted);
+    }
+
+    [Test]
+    public async Task AcceptedCriteriaThatCannotBeParsed_EndFailed_WithoutProducingAPlan()
+    {
+        Mode = StoreMode.CriteriaUnusable;
+        var capture = new CapturingHandler();
+        await using var provider = await BuildHostAsync(capture, new CapturingPublisher());
+
+        var runId = await StartAsync(provider, decisionExpiryMinutes: null);
+
+        var state = await ElsaRuntimeHarness.WaitForFinishedAsync(provider, runId, TimeSpan.FromSeconds(30));
+        state.Output["status"].Should().Be("failed");
+        ((string)state.Output["error"]).Should().Contain("no readable criteria");
+        LlmVariables.Should().BeEmpty();
+        capture.EventTypes().Should().Contain(TestPlanEvents.CoverageCheckSkipped).And.Contain(TestPlanEvents.Failed);
+    }
+
+    [Test]
+    public async Task WithNoAcceptedCriteria_ThePlanIsWritten_AndTheSkippedCheckIsRecorded()
+    {
+        Mode = StoreMode.NoCriteria;
+        Llm.Enqueue(PlanCoveringBoth);
+        for (var i = 0; i < 4; i++) Reviews.Enqueue(ApproveReview);
+        var capture = new CapturingHandler();
+        var publisher = new CapturingPublisher();
+        await using var provider = await BuildHostAsync(capture, publisher);
+
+        var runId = await StartAsync(provider, decisionExpiryMinutes: null);
+        await ElsaRuntimeHarness.UntilAsync(() => publisher.Last is not null, "the test-plan acceptance request", TimeSpan.FromSeconds(30));
+        await DecideAsync(provider, publisher.Last!.DecisionSessionId, """{"kind":"accept"}""");
+
+        var state = await ElsaRuntimeHarness.WaitForFinishedAsync(provider, runId, TimeSpan.FromSeconds(30));
+        state.Output["status"].Should().Be("completed");
+        capture.EventTypes().Should().Contain(TestPlanEvents.CoverageCheckSkipped)
+            .And.Contain(TestPlanEvents.Accepted);
+    }
+
+    // ── review F5: a run needs a verified tenant ─────────────────────
+
+    [Test]
+    public async Task ARunWithoutAVerifiedTenant_EndsFailed_BeforeAnyRead()
+    {
+        var capture = new CapturingHandler();
+        await using var provider = await BuildHostAsync(capture, new CapturingPublisher());
+
+        var runId = await StartAsync(provider, decisionExpiryMinutes: null, tenant: "");
+
+        var state = await ElsaRuntimeHarness.WaitForFinishedAsync(provider, runId, TimeSpan.FromSeconds(30));
+        state.Output["status"].Should().Be("failed");
+        ((string)state.Output["error"]).Should().Contain("tenantId is required");
+        LlmVariables.Should().BeEmpty();
+        capture.EventTypes().Should().Contain(TestPlanEvents.Failed);
     }
 
     [Test]
@@ -131,13 +258,13 @@ public class TestPlanAuthoringExecutionTests
 
     // ── harness ──────────────────────────────────────────────────────
 
-    private static async Task<string> StartAsync(IServiceProvider provider, int? decisionExpiryMinutes)
+    private static async Task<string> StartAsync(IServiceProvider provider, int? decisionExpiryMinutes, string tenant = Tenant)
     {
         var input = new Dictionary<string, object>
         {
             ["repository"] = "acme/shop",
             ["issueNumber"] = 7,
-            ["tenantId"] = Tenant,
+            ["tenantId"] = tenant,
             ["workItemJson"] = """{"title":"export reports as CSV"}""",
         };
         if (decisionExpiryMinutes is int m) input["decisionExpiryMinutes"] = m;
@@ -211,30 +338,58 @@ public class TestPlanAuthoringExecutionTests
     private sealed class AcceptedCriteriaStore : ILifecycleReEntryService
     {
         public Task<LifecycleResumePosition> ReconstructAsync(Guid? tenantId, string issueId, string documentTypeKey, CancellationToken ct)
-            => Task.FromResult(documentTypeKey == "acceptance-criteria"
-                ? new LifecycleResumePosition
+        {
+            if (documentTypeKey == "acceptance-criteria")
+            {
+                if (Mode == StoreMode.CriteriaReadFails)
+                    throw new InvalidOperationException("the document store is unreachable");
+                if (Mode == StoreMode.NoCriteria)
+                    return Task.FromResult(LifecycleResumePosition.Fresh(documentTypeKey, "fresh"));
+                return Task.FromResult(Complete(documentTypeKey, CriteriaId));
+            }
+            if (documentTypeKey == "test-plan" && Mode == StoreMode.ReEntryAtReview)
+                return Task.FromResult(new LifecycleResumePosition
                 {
                     DocumentTypeKey = documentTypeKey,
-                    ResumeAt = LifecycleResumeStage.Complete,
-                    ExistingDocumentId = CriteriaId,
-                    Basis = "accepted acceptance criteria on the issue",
-                }
-                : LifecycleResumePosition.Fresh(documentTypeKey, "fresh"));
+                    ResumeAt = LifecycleResumeStage.Review,
+                    ExistingDocumentId = DraftPlanId,
+                    ExistingRevision = 1,
+                    Basis = "produced-but-unreviewed at revision 1",
+                });
+            return Task.FromResult(LifecycleResumePosition.Fresh(documentTypeKey, "fresh"));
+        }
+
+        private static LifecycleResumePosition Complete(string type, Guid id) => new()
+        {
+            DocumentTypeKey = type,
+            ResumeAt = LifecycleResumeStage.Complete,
+            ExistingDocumentId = id,
+            Basis = "accepted " + type,
+        };
 
         public Task<DocumentEnvelope?> GetDocumentBodyAsync(Guid? tenantId, Guid documentId, CancellationToken ct)
-            => Task.FromResult<DocumentEnvelope?>(documentId != CriteriaId ? null : new DocumentEnvelope
-            {
-                Id = documentId,
-                Type = "acceptance-criteria",
-                SchemaVersion = 1,
-                IssueId = "acme/shop#7",
-                CorrelationId = "acme/shop#7",
-                ProducedBy = DocumentProducer.Create("product_owner", "define-acceptance-criteria", "acceptance-criteria-authoring"),
-                State = DocumentState.Accepted,
-                CreatedAt = DateTimeOffset.UtcNow,
-                UpdatedAt = DateTimeOffset.UtcNow,
-                Payload = JsonDocument.Parse(AcceptedCriteria).RootElement.Clone(),
-            });
+        {
+            if (documentId == CriteriaId)
+                return Task.FromResult<DocumentEnvelope?>(Envelope(documentId, "acceptance-criteria", DocumentState.Accepted,
+                    Mode == StoreMode.CriteriaUnusable ? """{"issueId":"acme/shop#7","criteria":"not a list"}""" : AcceptedCriteria));
+            if (documentId == DraftPlanId)
+                return Task.FromResult<DocumentEnvelope?>(Envelope(documentId, "test-plan", DocumentState.Validated, PlanCoveringBoth));
+            return Task.FromResult<DocumentEnvelope?>(null);
+        }
+
+        private static DocumentEnvelope Envelope(Guid id, string type, DocumentState state, string json) => new()
+        {
+            Id = id,
+            Type = type,
+            SchemaVersion = 1,
+            IssueId = "acme/shop#7",
+            CorrelationId = "acme/shop#7",
+            ProducedBy = DocumentProducer.Create("product_owner", "define-acceptance-criteria", "acceptance-criteria-authoring"),
+            State = state,
+            CreatedAt = DateTimeOffset.UtcNow,
+            UpdatedAt = DateTimeOffset.UtcNow,
+            Payload = JsonDocument.Parse(json).RootElement.Clone(),
+        };
     }
 
     public class StubLlmCallWorkflow : WorkflowBase

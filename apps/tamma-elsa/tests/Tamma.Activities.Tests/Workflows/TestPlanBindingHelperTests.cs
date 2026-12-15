@@ -100,4 +100,43 @@ public class TestPlanBindingHelperTests
         TestPlanBindingHelper.ProjectTestPlan(body).Should().Be(body is """{"strategyLines":"x"}""" ? body : "{}");
         TestPlanBindingHelper.CountStrategyLines(body).Should().Be(0);
     }
+
+    // ── Review F2/F3: absent vs. unreadable criteria ───────────────────
+
+    private const string GoodCriteria =
+        """{"issueId":"acme/shop#7","criteria":[{"id":"AC-1","given":"g","when":"w","then":"t"}]}""";
+
+    [Test]
+    public void ClassifyCoverageContext_UsableCriteria_RunTheCoverageCheck()
+        => TestPlanBindingHelper.ClassifyCoverageContext(true, false, "", GoodCriteria).State
+            .Should().Be(TestPlanBindingHelper.CoverageContextState.Usable);
+
+    [Test]
+    public void ClassifyCoverageContext_NoAcceptedCriteria_SkipsTheCheckAndSaysWhy()
+    {
+        var result = TestPlanBindingHelper.ClassifyCoverageContext(false, false, "", "{}");
+        result.State.Should().Be(TestPlanBindingHelper.CoverageContextState.Absent);
+        result.Reason.Should().Contain("no accepted acceptance criteria");
+    }
+
+    [Test]
+    public void ClassifyCoverageContext_AReadFailure_IsNotTheSameAsNoCriteria()
+    {
+        var result = TestPlanBindingHelper.ClassifyCoverageContext(false, true, "IOException: store down", "{}");
+        result.State.Should().Be(TestPlanBindingHelper.CoverageContextState.ReadFailed);
+        result.Reason.Should().Contain("acceptance criteria could not be read").And.Contain("store down");
+    }
+
+    [TestCase("""{"criteria":"not a list"}""")]
+    [TestCase("""{"criteria":[]}""")]
+    [TestCase("""{"criteria":[{"id":"  "}]}""")]
+    [TestCase("""[1,2]""")]
+    [TestCase("""not json""")]
+    [TestCase("")]
+    public void ClassifyCoverageContext_FoundButUnreadable_FailsClosed(string body)
+    {
+        var result = TestPlanBindingHelper.ClassifyCoverageContext(true, false, "", body);
+        result.State.Should().Be(TestPlanBindingHelper.CoverageContextState.Unusable);
+        result.Reason.Should().Contain("no readable criteria");
+    }
 }

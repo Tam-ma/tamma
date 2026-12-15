@@ -276,7 +276,8 @@ public sealed class TestPlanDocumentType : IDocumentType
         }
 
         var extra = new List<DocumentViolation>();
-        var cited = new HashSet<string>(StringComparer.Ordinal);
+        // Criterion ids match regardless of case: "ac-1" and "AC-1" name one criterion (review F4).
+        var cited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var index = 0;
         foreach (var line in doc?.StrategyLines ?? [])
         {
@@ -329,7 +330,7 @@ public sealed class TestPlanDocumentType : IDocumentType
             .Where(c => c is not null)
             .Select(c => c.Id?.Trim() ?? "")
             .Where(id => id.Length > 0)
-            .ToHashSet(StringComparer.Ordinal);
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
     }
 
     public string RenderContract() => Contract;

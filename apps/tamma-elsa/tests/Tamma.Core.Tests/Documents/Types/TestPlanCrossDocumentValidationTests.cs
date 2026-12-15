@@ -149,6 +149,22 @@ public class TestPlanCrossDocumentValidationTests
     }
 
     [Test]
+    public void Criterion_ids_match_regardless_of_case()
+    {
+        // Review F4: "ac-1" and "AC-1" name the same criterion; a case slip must not fail a plan
+        // that covers everything, nor let a line cite an id that only differs in case.
+        var plan = Plan("""
+            [
+              { "description": "export round-trip", "coverageTarget": "all columns", "riskAreaRef": "encoding", "acceptanceCriteriaRefs": ["ac-1", "Ac-2"] }
+            ]
+            """);
+
+        var result = Type.ValidateWithContext(plan, Criteria);
+
+        result.IsValid.Should().BeTrue(string.Join("; ", result.Violations.Select(v => v.Message)));
+    }
+
+    [Test]
     public void A_null_ref_is_a_malformed_payload_never_a_throw()
     {
         var plan = Plan("""

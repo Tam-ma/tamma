@@ -1,8 +1,8 @@
 ---
 variables: workItemJson, contextFindings, conventions
-enableTools: true
+enableTools: false
 maxTokens: 8192
-version: 3
+version: 4
 ---
 Write the test plan for the work item below: what testing covers, which risks matter most, how each risk is tested, where, and when testing starts and ends. This is the strategy above the test cases, not the cases themselves; name no test files and write no test code.
 

@@ -5,6 +5,7 @@ using Elsa.Workflows.Activities.Flowchart.Activities;
 using Elsa.Workflows.Management.Activities.SetOutput;
 using Elsa.Workflows.Runtime.Activities;
 using System.Text.Json;
+using Tamma.Activities.Core;
 using Tamma.Activities.Documents;
 using Tamma.Api.Services.Agents;
 using Tamma.Core.Documents.Resume;
@@ -104,6 +105,13 @@ public class TestPlanAuthoringWorkflow : WorkflowBase
         var failureDetail     = builder.WithVariable<string>("FailureDetail", "").Persisted();
         var outputStatus      = builder.WithVariable<string>().Persisted();
 
+        // ── Review F5 / F2 / F3 — fail-closed preconditions ────────────
+        var inputsValid       = builder.WithVariable<bool>().Persisted();
+        var criteriaReadFailed = builder.WithVariable<bool>().Persisted();
+        var criteriaReadError = builder.WithVariable<string>("CriteriaReadError", "").Persisted();
+        var coverageState     = builder.WithVariable<string>("CoverageState", "").Persisted();
+        var coverageReason    = builder.WithVariable<string>("CoverageReason", "").Persisted();
+
         // ── Step 1: Read inputs ────────────────────────────────────────
         var readInputs = new SetVariable
         {
@@ -120,7 +128,19 @@ public class TestPlanAuthoringWorkflow : WorkflowBase
                 issueTitle.Set(ctx, ctx.GetInput<string>("issueTitle") ?? "");
                 workItemJson.Set(ctx, ctx.GetInput<string>("workItemJson") ?? "");
                 conventions.Set(ctx, ctx.GetInput<string>("conventions") ?? "");
-                tenantId.Set(ctx, ctx.GetInput<string>("tenantId") ?? "");
+                // A run with no verified tenant stops here, loudly, before any read (review F5).
+                try
+                {
+                    tenantId.Set(ctx, TenantRunScope.Require(ctx.GetInput<string>("tenantId")).ToString("D"));
+                    inputsValid.Set(ctx, true);
+                }
+                catch (InvalidOperationException ex)
+                {
+                    tenantId.Set(ctx, "");
+                    inputsValid.Set(ctx, false);
+                    failureDetail.Set(ctx, ex.Message);
+                    outputStatus.Set(ctx, "failed");
+                }
                 acceptanceRulesJson.Set(ctx, ctx.GetInput<string>("acceptanceRulesJson") ?? "");
                 decisionExpiryMinutes.Set(ctx, LifecycleBindingHelper.ResolveDecisionExpiryMinutes(
                     ctx.GetInput<object>("decisionExpiryMinutes")));
@@ -134,6 +154,10 @@ public class TestPlanAuthoringWorkflow : WorkflowBase
             })
         };
         readInputs.SetDisplayText("Read Inputs");
+
+        var inputsValidGate = new FlowDecision(ctx => inputsValid.Get(ctx))
+        { Id = "InputsValid", Name = "Inputs Valid?" };
+        inputsValidGate.SetDisplayText("Inputs Valid?");
 
         // ── Step 2: 39-10 re-entry position ────────────────────────────
         var computeReEntry = new ComputeReEntryPositionActivity
@@ -193,6 +217,8 @@ public class TestPlanAuthoringWorkflow : WorkflowBase
             DocumentId = new(criteriaDocId),
             DocumentJson = new(criteriaJson),
             LineageJson = new(criteriaLineage),
+            ReadFailed = new(criteriaReadFailed),
+            ReadError = new(criteriaReadError),
         };
         fetchCriteria.SetDisplayText("Fetch Accepted Acceptance Criteria");
 
@@ -220,6 +246,53 @@ public class TestPlanAuthoringWorkflow : WorkflowBase
             DocumentJson = new(assessmentJson),
         };
         fetchAmbiguityAssessment.SetDisplayText("Fetch Accepted Ambiguity Assessment");
+
+        // ── Step 3b: can the coverage check run? (review F2/F3) ────────
+        // Absent criteria: record the skipped check and write the plan from the issue alone.
+        // A failed read, or a found document with no readable criteria: record the skipped
+        // check and end failed — never a plan checked for shape only.
+        var readCoverageContext = new SetVariable
+        {
+            Id = "ReadCoverageContext", Name = "Read Coverage Context",
+            Variable = coverageState,
+            Value = new(ctx =>
+            {
+                var context = TestPlanBindingHelper.ClassifyCoverageContext(
+                    criteriaFound.Get(ctx), criteriaReadFailed.Get(ctx),
+                    criteriaReadError.Get(ctx), criteriaJson.Get(ctx));
+                coverageReason.Set(ctx, context.Reason);
+                if (context.State is TestPlanBindingHelper.CoverageContextState.ReadFailed
+                    or TestPlanBindingHelper.CoverageContextState.Unusable)
+                {
+                    failureDetail.Set(ctx, context.Reason);
+                    outputStatus.Set(ctx, "failed");
+                }
+                return context.State.ToString();
+            })
+        };
+        readCoverageContext.SetDisplayText("Read Coverage Context");
+
+        var coverageCheckable = new FlowDecision(ctx =>
+            coverageState.Get(ctx) == nameof(TestPlanBindingHelper.CoverageContextState.Usable))
+        { Id = "CoverageCheckable", Name = "Coverage Checkable?" };
+        coverageCheckable.SetDisplayText("Coverage Checkable?");
+
+        var emitCoverageSkipped = new EmitDomainLifecycleEventActivity
+        {
+            Id = "EmitCoverageCheckSkipped", Name = "Emit Coverage Check Skipped",
+            EventType = new(TestPlanEvents.CoverageCheckSkipped),
+            IssueId = new(ctx => issueId.Get(ctx)),
+            Repository = new(ctx => repository.Get(ctx)),
+            CorrelationId = new(ctx => issueId.Get(ctx)),
+            TenantId = new(ctx => tenantId.Get(ctx)),
+            Detail = new(ctx => coverageReason.Get(ctx)),
+        };
+        emitCoverageSkipped.SetDisplayText("Emit Coverage Check Skipped");
+
+        var criteriaAbsent = new FlowDecision(ctx =>
+            coverageState.Get(ctx) == nameof(TestPlanBindingHelper.CoverageContextState.Absent))
+        { Id = "CriteriaAbsent", Name = "No Criteria To Check?" };
+        criteriaAbsent.SetDisplayText("No Criteria To Check?");
 
         // ── Step 4: Dispatch the generic document lifecycle ────────────
         var dispatchLifecycle = new DispatchWorkflow
@@ -366,26 +439,36 @@ public class TestPlanAuthoringWorkflow : WorkflowBase
             Start = readInputs,
             Activities =
             {
-                readInputs, computeReEntry, readPositionStage, freshRun,
+                readInputs, inputsValidGate, computeReEntry, readPositionStage, freshRun,
                 emitStarted, fetchCriteria, fetchFindings, fetchAmbiguityAssessment,
+                readCoverageContext, coverageCheckable, emitCoverageSkipped, criteriaAbsent,
                 dispatchLifecycle, readLifecycleExit,
                 draftedGate, emitDrafted, acceptedGate, emitAccepted, emitFailed,
                 exposeOutput,
             },
             Connections =
             {
-                new(readInputs, computeReEntry),
+                new(readInputs, inputsValidGate),
+                new(new FlowEndpoint(inputsValidGate, "True"),  new FlowEndpoint(computeReEntry)),
+                new(new FlowEndpoint(inputsValidGate, "False"), new FlowEndpoint(emitFailed)),
                 new(computeReEntry, readPositionStage),
                 new(readPositionStage, freshRun),
 
                 new(new FlowEndpoint(freshRun, "True"),  new FlowEndpoint(emitStarted)),
                 new(emitStarted, fetchCriteria),
+                // Review F1: a re-entry reads the consumed documents too. Without the criteria a
+                // revision made after a crash would be checked for shape only, so both FreshRun
+                // exits lead to the criteria fetch; only STARTED is fresh-run only.
+                new(new FlowEndpoint(freshRun, "False"), new FlowEndpoint(fetchCriteria)),
                 new(fetchCriteria, fetchFindings),
-                // The ambiguity fetch is the dispatch's single predecessor, so it runs on every
-                // path that dispatches (fresh and re-entry).
                 new(fetchFindings, fetchAmbiguityAssessment),
-                new(new FlowEndpoint(freshRun, "False"), new FlowEndpoint(fetchAmbiguityAssessment)),
-                new(fetchAmbiguityAssessment, dispatchLifecycle),
+                new(fetchAmbiguityAssessment, readCoverageContext),
+                new(readCoverageContext, coverageCheckable),
+                new(new FlowEndpoint(coverageCheckable, "True"),  new FlowEndpoint(dispatchLifecycle)),
+                new(new FlowEndpoint(coverageCheckable, "False"), new FlowEndpoint(emitCoverageSkipped)),
+                new(emitCoverageSkipped, criteriaAbsent),
+                new(new FlowEndpoint(criteriaAbsent, "True"),  new FlowEndpoint(dispatchLifecycle)),
+                new(new FlowEndpoint(criteriaAbsent, "False"), new FlowEndpoint(emitFailed)),
 
                 new(dispatchLifecycle, readLifecycleExit),
                 new(readLifecycleExit, draftedGate),

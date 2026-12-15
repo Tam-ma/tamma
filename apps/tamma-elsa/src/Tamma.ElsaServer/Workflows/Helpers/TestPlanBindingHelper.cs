@@ -1,5 +1,7 @@
 using System.Text;
 using System.Text.Json;
+using Tamma.Core.Documents;
+using Tamma.Core.Documents.Types;
 
 namespace Tamma.ElsaServer.Workflows.Helpers;
 
@@ -45,6 +47,65 @@ public static class TestPlanBindingHelper
     /// </summary>
     public static string BuildValidationContext(bool acceptanceCriteriaFound, string? acceptanceCriteriaJson)
         => acceptanceCriteriaFound ? Normalize(acceptanceCriteriaJson) : "";
+
+    /// <summary>What the binding can do with the consumed acceptance criteria (review F2/F3).</summary>
+    public enum CoverageContextState
+    {
+        /// <summary>An accepted document with at least one criterion id: the coverage check runs.</summary>
+        Usable,
+        /// <summary>No accepted criteria for the issue: the plan is written from the issue alone and
+        /// the skipped check is recorded.</summary>
+        Absent,
+        /// <summary>The read itself failed: the run ends failed rather than skip the check silently.</summary>
+        ReadFailed,
+        /// <summary>A document was found but has no readable criteria: the run ends failed.</summary>
+        Unusable,
+    }
+
+    public sealed record CoverageContext(CoverageContextState State, string Reason);
+
+    /// <summary>
+    /// Decides whether the coverage check can run. Only <see cref="CoverageContextState.Usable"/>
+    /// and <see cref="CoverageContextState.Absent"/> may dispatch; the other two fail closed, so a
+    /// store outage or a damaged criteria document can never pass a plan that was checked for
+    /// shape only. The criteria are read the same way <c>TestPlanDocumentType.ValidateWithContext</c>
+    /// reads them, so "usable" here means the validator will see the same ids.
+    /// </summary>
+    public static CoverageContext ClassifyCoverageContext(
+        bool found, bool readFailed, string? readError, string? acceptanceCriteriaJson)
+    {
+        if (readFailed)
+        {
+            var why = string.IsNullOrWhiteSpace(readError) ? "unknown read error" : readError!.Trim();
+            return new(CoverageContextState.ReadFailed,
+                $"The accepted acceptance criteria could not be read ({why}), so the plan's coverage cannot be checked.");
+        }
+
+        if (!found)
+            return new(CoverageContextState.Absent,
+                "There are no accepted acceptance criteria for this issue, so the plan is not checked for coverage.");
+
+        if (ReadsCriterionIds(acceptanceCriteriaJson))
+            return new(CoverageContextState.Usable, "");
+
+        return new(CoverageContextState.Unusable,
+            "The accepted acceptance-criteria document has no readable criteria, so the plan's coverage cannot be checked.");
+    }
+
+    private static bool ReadsCriterionIds(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json))
+            return false;
+        try
+        {
+            var criteria = JsonSerializer.Deserialize<AcceptanceCriteria>(json, DocumentJson.Options);
+            return (criteria?.Criteria ?? []).Any(c => !string.IsNullOrWhiteSpace(c?.Id));
+        }
+        catch (Exception ex) when (ex is JsonException or NotSupportedException or InvalidOperationException)
+        {
+            return false;
+        }
+    }
 
     /// <summary>
     /// Single-parent lineage: the accepted <c>acceptance-criteria</c> when one exists (the plan

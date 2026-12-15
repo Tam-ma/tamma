@@ -145,7 +145,8 @@ public class TestPlanAuthoringWorkflowStructureTests
     [Test]
     public void Workflow_RoutesOnlyTypedLifecycleValues()
         => AllActivities().OfType<FlowDecision>().Select(d => d.Id)
-            .Should().BeEquivalentTo(new[] { "DocumentDrafted", "FreshRun", "LifecycleAccepted" });
+            .Should().BeEquivalentTo(new[] { "CoverageCheckable", "CriteriaAbsent", "DocumentDrafted", "FreshRun", "InputsValid", "LifecycleAccepted" },
+                "InputsValid (review F5) and the two coverage gates (review F2/F3) route typed checks, not parsed output");
 
     [Test]
     public void Workflow_EmitsTheFourMemberFamily_WithALoudFailure()
@@ -154,13 +155,41 @@ public class TestPlanAuthoringWorkflowStructureTests
             .Should().BeEquivalentTo(new[]
             {
                 "EmitTestPlanStarted", "EmitTestPlanDrafted", "EmitTestPlanAccepted", "EmitTestPlanFailed",
+                "EmitCoverageCheckSkipped",
             });
 
         TestPlanEvents.Started.Should().Be("TEST_PLAN.AUTHORING.STARTED");
+        TestPlanEvents.CoverageCheckSkipped.Should().Be("TEST_PLAN.AUTHORING.COVERAGE_CHECK_SKIPPED");
         EmitDomainLifecycleEventActivity.StatusForEvent(TestPlanEvents.Failed).Should().Be("error",
             "a non-accepted exit must be a loud error row, never a false success");
         EmitDomainLifecycleEventActivity.StatusForEvent(TestPlanEvents.Started).Should().Be("started");
         EmitDomainLifecycleEventActivity.StatusForEvent(TestPlanEvents.Accepted).Should().Be("success");
+    }
+
+    [Test]
+    public void EveryPathThatDispatches_ReadsTheConsumedDocuments()
+    {
+        // Review F1: the re-entry path (FreshRun = False) skipped the criteria read, so a revision
+        // made after a crash was checked without its coverage context. Both FreshRun exits must
+        // lead to the criteria fetch; only STARTED is fresh-run only.
+        var connections = Flowchart().Connections;
+        connections.Should().Contain(c => c.Source.Activity.Id == "FreshRun" && c.Source.Port == "False"
+                                          && c.Target.Activity.Id == "FetchConsumedAcceptanceCriteria");
+        connections.Should().Contain(c => c.Source.Activity.Id == "EmitTestPlanStarted"
+                                          && c.Target.Activity.Id == "FetchConsumedAcceptanceCriteria");
+        connections.Should().NotContain(c => c.Source.Activity.Id == "FreshRun"
+                                             && c.Target.Activity.Id == "FetchAmbiguityAssessment");
+    }
+
+    [Test]
+    public void TheCell_IsReadOnly_AndDeclaresNoTools()
+    {
+        // Review F7: plan-test-strategy is a read-only step (ActionCatalog) and issue text reaches
+        // this prompt, so the template declares no tools.
+        var template = Tamma.Api.Auth.SystemPrompts.GetRoleAction("tester", "plan-test-strategy");
+        template.Should().NotBeNull();
+        template!.EnableTools.Should().BeFalse();
+        template.Version.Should().Be(4);
     }
 
     [Test]

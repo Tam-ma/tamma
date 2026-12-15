@@ -24,6 +24,7 @@ public static class TestPlanEvents
     public const string Started = "TEST_PLAN.AUTHORING.STARTED";
     public const string Drafted = "TEST_PLAN.AUTHORING.DRAFTED";
     public const string Accepted = "TEST_PLAN.AUTHORING.ACCEPTED";
+    public const string CoverageCheckSkipped = "TEST_PLAN.AUTHORING.COVERAGE_CHECK_SKIPPED";
 
     // Error-status terminal: a non-accepted exit is never recorded as a success.
     public const string Failed = "TEST_PLAN.AUTHORING.FAILED";
