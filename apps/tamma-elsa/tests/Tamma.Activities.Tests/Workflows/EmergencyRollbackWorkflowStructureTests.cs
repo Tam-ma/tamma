@@ -83,7 +83,7 @@ public class EmergencyRollbackWorkflowStructureTests
     public void AnUnresolvedTarget_StopsBeforeAnyGateOrRollback()
     {
         var g = Graph();
-        g.HasEdge("HasExplicitTarget", "ResolveTarget", "False").Should().BeTrue();
+        g.HasEdge("TargetRefValid", "ResolveTarget", "True").Should().BeTrue();
         g.HasEdge("ResolveTarget", "TargetResolved", ResolveLastKnownGoodReleaseActivity.OutcomeDone).Should().BeTrue();
         g.HasEdge("TargetResolved", "SetNoTarget", "False").Should().BeTrue();
         var afterNoTarget = g.Reachable("TargetResolved", "False");
@@ -96,7 +96,7 @@ public class EmergencyRollbackWorkflowStructureTests
     {
         var g = Graph();
         g.HasEdge("ReadInputs", "TargetRefValid").Should().BeTrue();
-        g.HasEdge("TargetRefValid", "HasExplicitTarget", "True").Should().BeTrue();
+        g.HasEdge("TargetRefValid", "ResolveTarget", "True").Should().BeTrue();
         g.HasEdge("TargetRefValid", "SetInvalidTarget", "False").Should().BeTrue();
         var after = g.Reachable("TargetRefValid", "False");
         after.Should().Contain("OutputResult");
@@ -104,11 +104,31 @@ public class EmergencyRollbackWorkflowStructureTests
     }
 
     [Test]
-    public void BothTargetPaths_GoThroughTheActionGate()
+    public void EveryTarget_IsCheckedAgainstTheHistory_AndItsRefsCheckedAgain_BeforeTheGate()
     {
+        // Review H1/M1: a given target also goes through the lookup (so the release rolled away
+        // from is named), and refs read back from the history are checked like caller input.
         var g = Graph();
-        g.Sources("CheckRollbackGate").Where(x => !x.EndsWith("Join")).Should().BeEquivalentTo(new[] { "TargetResolved", "EmitExplicitTarget" });
-        g.HasEdge("HasExplicitTarget", "EmitExplicitTarget", "True").Should().BeTrue();
+        g.Has("HasExplicitTarget").Should().BeFalse();
+        g.HasEdge("TargetResolved", "ResolvedRefsSafe", "True").Should().BeTrue();
+        g.Sources("CheckRollbackGate").Where(x => !x.EndsWith("Join")).Should().Equal("ResolvedRefsSafe");
+        g.HasEdge("ResolvedRefsSafe", "CheckRollbackGate", "True").Should().BeTrue();
+        var unsafeRefs = g.Reachable("ResolvedRefsSafe", "False");
+        unsafeRefs.Should().Contain("OutputResult");
+        unsafeRefs.Should().NotContain(new[] { "CheckRollbackGate", "WaitRollbackApproval", "EmitRollbackStarted", "RollbackProd" });
+    }
+
+    [Test]
+    public void AfterApproval_TheLiveReleaseIsReadAgain_AndAChangeRollsNothingBack()
+    {
+        // Review M2: the approval can take up to two hours.
+        var g = Graph();
+        g.Sources("RecheckLiveRelease").Should().Equal("EmitRollbackApproved");
+        g.HasEdge("RecheckLiveRelease", "StillLive", CheckLiveReleaseActivity.OutcomeDone).Should().BeTrue();
+        g.HasEdge("StillLive", "EmitRollbackStarted", "True").Should().BeTrue();
+        var changed = g.Reachable("StillLive", "False");
+        changed.Should().Contain("EmitRollbackRejected").And.Contain("OutputResult");
+        changed.Should().NotContain(new[] { "EmitRollbackStarted", "RollbackProd" });
     }
 
     [Test]
@@ -130,7 +150,7 @@ public class EmergencyRollbackWorkflowStructureTests
         // off: chat and the orchestrator can start this workflow with any input they like.
         var g = Graph();
         g.Sources("RollbackProd").Should().Equal("EmitRollbackStarted");
-        g.Sources("EmitRollbackStarted").Where(x => !x.EndsWith("Join")).Should().Equal("EmitRollbackApproved");
+        g.Sources("EmitRollbackStarted").Where(x => !x.EndsWith("Join")).Should().Equal("StillLive");
         g.Sources("EmitRollbackApproved").Should().Equal("WaitRollbackApproval");
         g.HasEdge("WaitRollbackApproval", "EmitRollbackApproved", WaitForRollbackApprovalActivity.OutcomeApprove).Should().BeTrue();
         g.Has("NeedsApproval").Should().BeFalse();

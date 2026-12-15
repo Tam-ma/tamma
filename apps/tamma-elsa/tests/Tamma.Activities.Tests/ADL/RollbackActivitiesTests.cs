@@ -155,6 +155,69 @@ public class RollbackActivitiesTests
         act.Should().Throw<Exception>();
     }
 
+    // ── review M3: HttpDeployHistoryReader stops at a page limit, and says so ──
+
+    [Test]
+    public async Task ReadAsync_AllTypesEnded_IsACompleteHistory()
+    {
+        var reader = Reader(_ => """{"events":[],"nextCursor":null,"hasMore":false}""");
+        (await reader.ReadAsync(Guid.NewGuid(), Repo, CancellationToken.None)).IsComplete.Should().BeTrue();
+    }
+
+    [Test]
+    public async Task ReadAsync_APageLimitHitWithMoreToRead_SetsTheHorizon_AtTheOldestEventRead()
+    {
+        // Production deploys never end (every page has a next cursor); the other types end at once.
+        var requests = 0;
+        var reader = Reader(url =>
+        {
+            if (!url.Contains(Uri.EscapeDataString(RollbackTarget.StageSuccessType)))
+                return """{"events":[],"nextCursor":null,"hasMore":false}""";
+            var seq = 1000 - Interlocked.Increment(ref requests);
+            return $$$"""{"events":[{"id":"e{{{seq}}}","type":"DEPLOY.STAGE.SUCCESS","sequenceNumber":{{{seq}}},"tags":{"repository":"other/repo"}}],"nextCursor":{{{seq}}},"hasMore":true}""";
+        });
+
+        var history = await reader.ReadAsync(Guid.NewGuid(), Repo, CancellationToken.None);
+
+        requests.Should().Be(HttpDeployHistoryReader.MaxPagesPerType);
+        history.IsComplete.Should().BeFalse();
+        history.Horizon.Should().Be(1000 - HttpDeployHistoryReader.MaxPagesPerType,
+            "events of another repository still mark how far back the read went");
+        history.Events.Should().BeEmpty("only this repository's events are kept");
+    }
+
+    [Test]
+    public async Task ResolveAsync_ACutShortHistory_WithNothingInTheWindow_IsAFailedRead_NotNoKnownGoodRelease()
+    {
+        var reader = new FixedReader(new DeployHistory(Array.Empty<DeployHistoryEvent>(), Horizon: 50));
+        var r = await ResolveLastKnownGoodReleaseActivity.ResolveAsync(reader, null, Repo, null, RollbackTarget.Mode.LeaveLiveRelease, CancellationToken.None);
+        r.Outcome.Should().Be(RollbackTarget.OutcomeQueryFailed);
+    }
+
+    private static HttpDeployHistoryReader Reader(Func<string, string> body)
+        => new(new HandlerFactory(new BodyHandler(body)),
+            new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build(),
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<HttpDeployHistoryReader>.Instance);
+
+    private sealed class BodyHandler(Func<string, string> body) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+            => Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                Content = new StringContent(body(request.RequestUri!.ToString())),
+            });
+    }
+
+    private sealed class HandlerFactory(HttpMessageHandler handler) : IHttpClientFactory
+    {
+        public HttpClient CreateClient(string name) => new(handler, disposeHandler: false);
+    }
+
+    private sealed class FixedReader(DeployHistory history) : IDeployHistoryReader
+    {
+        public Task<DeployHistory> ReadAsync(Guid? tenantId, string repository, CancellationToken ct) => Task.FromResult(history);
+    }
+
     // ── DeploymentPipelineWorkflow.StageDispatchVariables ──
 
     [Test]
@@ -182,7 +245,7 @@ public class RollbackActivitiesTests
 
     private sealed class ThrowingReader : IDeployHistoryReader
     {
-        public Task<IReadOnlyList<DeployHistoryEvent>> ReadAsync(Guid? tenantId, string repository, CancellationToken ct)
+        public Task<DeployHistory> ReadAsync(Guid? tenantId, string repository, CancellationToken ct)
             => throw new HttpRequestException("HTTP 503");
     }
 }

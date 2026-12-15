@@ -20,6 +20,10 @@ public static class EmergencyRollback
         /// <summary>No known-good release was found in the deploy history. Nothing ran.</summary>
         public const string NoKnownGoodRelease = RollbackTarget.OutcomeNoKnownGood;
 
+        /// <summary>Between the approval request and the answer, another release went live (a
+        /// deploy or another rollback), so the approved rollback no longer fits. Nothing ran.</summary>
+        public const string Superseded = RollbackTarget.LiveSuperseded;
+
         /// <summary>A person rejected the rollback. Nothing ran.</summary>
         public const string Rejected = "rejected";
 

