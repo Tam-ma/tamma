@@ -25,9 +25,12 @@ namespace Tamma.ElsaServer.Workflows;
 /// review findings under), and starts a triage run for each one triage has not handled yet:
 ///
 /// <code>
-/// fetch → select (skip handled, highest filed priority first, at most maxItems)
-///   → per item: mark tamma:triaging → start tech-debt-item-triage (no wait)
-///   → TECH_DEBT.SWEEP.COMPLETED (started, failed, alreadyHandled, leftForNextRun, truncated)
+/// fetch → find the issues a triage run holds now → select (skip handled; a tamma:triaging
+///   mark with no active run is stale and the issue is triaged again; highest filed priority
+///   first; at most maxItems)
+///   → per item: mark tamma:triaging → start tech-debt-item-triage (no wait) → ITEM_STARTED
+///               (a start that fails removes the mark → ITEM_FAILED)
+///   → TECH_DEBT.SWEEP.COMPLETED (started, failed, alreadyHandled, staleMarks, leftForNextRun, truncated)
 /// </code>
 ///
 /// <para><b>Never held up by one item:</b> the sweep does not wait for an item run. Each item run
@@ -75,6 +78,13 @@ public class TechDebtTriageWorkflow : WorkflowBase
         var itemCount = builder.WithVariable<int>("ItemCount", 0).Persisted();
         var alreadyHandled = builder.WithVariable<int>("AlreadyHandled", 0).Persisted();
         var leftForNextRun = builder.WithVariable<int>("LeftForNextRun", 0).Persisted();
+        var staleMarks = builder.WithVariable<int>("StaleMarks", 0).Persisted();
+        var activeJson = builder.WithVariable<string>("ActiveIssuesJson", "[]").Persisted();
+        var activeKnown = builder.WithVariable<bool>("ActiveKnown", false).Persisted();
+        var itemOutcome = builder.WithVariable<string>("ItemOutcome", "").Persisted();
+        var startedInstanceId = builder.WithVariable<string>("StartedInstanceId", "").Persisted();
+        var startFailure = builder.WithVariable<string>("StartFailure", "").Persisted();
+        var unmarkResult = builder.WithVariable<IDictionary<string, object>?>().Persisted();
         var index = builder.WithVariable<int>("ItemIndex", 0).Persisted();
         var started = builder.WithVariable<int>("Started", 0).Persisted();
         var failed = builder.WithVariable<int>("Failed", 0).Persisted();
@@ -126,16 +136,29 @@ public class TechDebtTriageWorkflow : WorkflowBase
         var setFetchFailed = SetFailure("SetFetchFailed", "Set Fetch Failure", sweepFailure,
             ctx => string.IsNullOrWhiteSpace(fetchFailure.Get(ctx)) ? "The debt issues could not be read." : fetchFailure.Get(ctx)!);
 
+        var findActive = new FindActiveDebtRunsActivity
+        {
+            Id = "FindActiveRuns", Name = "Find Active Triage Runs",
+            Repository = new(ctx => repository.Get(ctx)),
+            TenantId = new(ctx => tenantId.Get(ctx)),
+            ActiveIssuesJson = new(activeJson),
+            Known = new(activeKnown),
+        };
+        findActive.SetDisplayText("Find Active Triage Runs");
+
         var select = new SetVariable
         {
             Id = "SelectItems", Name = "Select Items",
             Variable = itemsJson,
             Value = new(ctx =>
             {
-                var selection = TechDebtTriage.Select(FetchDebtIssuesActivity.ReadIssues(fetchedJson.Get(ctx)), maxItems.Get(ctx));
+                var selection = TechDebtTriage.Select(
+                    FetchDebtIssuesActivity.ReadIssues(fetchedJson.Get(ctx)), maxItems.Get(ctx),
+                    FindActiveDebtRunsActivity.ReadActive(activeJson.Get(ctx), activeKnown.Get(ctx)));
                 itemCount.Set(ctx, selection.Items.Count);
                 alreadyHandled.Set(ctx, selection.AlreadyHandled);
                 leftForNextRun.Set(ctx, selection.LeftForNextRun);
+                staleMarks.Set(ctx, selection.StaleMarks);
                 index.Set(ctx, 0);
                 return (object)JsonSerializer.Serialize(selection.Items);
             })
@@ -190,6 +213,7 @@ public class TechDebtTriageWorkflow : WorkflowBase
             Value = new(ctx =>
             {
                 failed.Set(ctx, failed.Get(ctx) + 1);
+                itemOutcome.Set(ctx, "mark-failed");
                 var reason = ReadString(markResult.Get(ctx), "exitReason");
                 return (object)$"the issue could not be marked {TriageLabels.Triaging}, so its triage was not started ({NonEmpty(reason, "issue-update-failed")})";
             })
@@ -197,24 +221,62 @@ public class TechDebtTriageWorkflow : WorkflowBase
         setMarkFailed.SetDisplayText("Set Mark-Failed Reason");
 
         // Not waited for: the item run writes its own labels when its decision is made.
-        var dispatchItem = new DispatchWorkflow
+        var startItem = new StartDebtItemRunActivity
         {
-            Id = "DispatchItemTriage", Name = "Start Item Triage",
-            WorkflowDefinitionId = new(TechDebtItemTriageWorkflow.WorkflowDefinitionId),
+            Id = "StartItemTriage", Name = "Start Item Triage",
+            Repository = new(ctx => repository.Get(ctx) ?? ""),
+            DebtItemJson = new(ctx => ItemJsonOf(currentJson.Get(ctx))),
+            TenantId = new(ctx => tenantId.Get(ctx) ?? ""),
+            IssueNumber = new(ctx => currentNumber.Get(ctx)),
+            InstanceId = new(startedInstanceId),
+            FailureReason = new(startFailure),
+        };
+        startItem.SetDisplayText("Start Item Triage");
+
+        var setStartFailed = new SetVariable
+        {
+            Id = "SetStartFailed", Name = "Set Start-Failed Reason",
+            Variable = itemFailure,
+            Value = new(ctx =>
+            {
+                failed.Set(ctx, failed.Get(ctx) + 1);
+                itemOutcome.Set(ctx, "start-failed");
+                return (object)NonEmpty(startFailure.Get(ctx), "the triage run did not start");
+            })
+        };
+        setStartFailed.SetDisplayText("Set Start-Failed Reason");
+
+        // No run holds the issue, so its mark comes off; a later sweep may try it again. If this
+        // write fails too, the next sweep sees a mark with no active run and triages it again.
+        var unmark = new DispatchWorkflow
+        {
+            Id = "Unmark", Name = "Remove tamma:triaging",
+            WorkflowDefinitionId = new("update-issue-status"),
             Input = new(ctx => (IDictionary<string, object>?)new Dictionary<string, object>
             {
                 ["repository"] = repository.Get(ctx) ?? "",
-                ["debtItemJson"] = ItemJsonOf(currentJson.Get(ctx)),
+                ["issueNumber"] = currentNumber.Get(ctx),
+                ["message"] = "",
                 ["tenantId"] = tenantId.Get(ctx) ?? "",
+                ["removeLabels"] = new[] { TriageLabels.Triaging },
             }),
-            WaitForCompletion = new(false),
+            WaitForCompletion = new(true),
+            Result = new(unmarkResult),
         };
-        dispatchItem.SetDisplayText("Start Item Triage");
+        unmark.SetDisplayText("Remove tamma:triaging");
+
+        var emitItemStarted = Emit("EmitItemStarted", "Emit TECH_DEBT.SWEEP.ITEM_STARTED", TechDebtTriage.Events.ItemStarted,
+            repository, tenantId, currentNumber, ctx => new Dictionary<string, object?> { ["instanceId"] = startedInstanceId.Get(ctx) });
 
         var countStarted = Count("CountStarted", "Count Started", started);
 
         var emitItemFailed = Emit("EmitItemFailed", "Emit TECH_DEBT.SWEEP.ITEM_FAILED", TechDebtTriage.Events.ItemFailed,
-            repository, tenantId, currentNumber, ctx => new Dictionary<string, object?> { ["reason"] = itemFailure.Get(ctx) });
+            repository, tenantId, currentNumber, ctx => new Dictionary<string, object?>
+            {
+                ["outcome"] = itemOutcome.Get(ctx),
+                ["reason"] = itemFailure.Get(ctx),
+                ["markRemoved"] = itemOutcome.Get(ctx) == "start-failed" && SingleIssueCycleWorkflow.IsIssueUpdateConfirmed(unmarkResult.Get(ctx)),
+            });
 
         var next = new SetVariable
         {
@@ -232,6 +294,7 @@ public class TechDebtTriageWorkflow : WorkflowBase
                 ["started"] = started.Get(ctx),
                 ["failed"] = failed.Get(ctx),
                 ["alreadyHandled"] = alreadyHandled.Get(ctx),
+                ["staleMarks"] = staleMarks.Get(ctx),
                 ["leftForNextRun"] = leftForNextRun.Get(ctx),
                 ["truncated"] = truncated.Get(ctx),
                 ["maxItems"] = maxItems.Get(ctx),
@@ -261,8 +324,9 @@ public class TechDebtTriageWorkflow : WorkflowBase
             Start = readInputs,
             Activities =
             {
-                readInputs, inputsPresent, setBadInputs, emitStarted, fetch, setFetchFailed, select, hasMore,
-                extract, markTriaging, markerAdded, setMarkFailed, dispatchItem, countStarted, emitItemFailed, next,
+                readInputs, inputsPresent, setBadInputs, emitStarted, fetch, setFetchFailed, findActive, select, hasMore,
+                extract, markTriaging, markerAdded, setMarkFailed, startItem, countStarted, emitItemStarted,
+                setStartFailed, unmark, emitItemFailed, next,
                 emitCompleted, emitSweepFailed, setOutputs,
             },
             Connections =
@@ -274,18 +338,23 @@ public class TechDebtTriageWorkflow : WorkflowBase
                 new(emitStarted, fetch),
                 new(new FlowEndpoint(fetch, "Failure"), new FlowEndpoint(setFetchFailed)),
                 new(setFetchFailed, emitSweepFailed),
-                new(new FlowEndpoint(fetch, "Success"), new FlowEndpoint(select)),
+                new(new FlowEndpoint(fetch, "Success"), new FlowEndpoint(findActive)),
+                new(findActive, select),
                 new(select, hasMore),
 
                 new(new FlowEndpoint(hasMore, "True"), new FlowEndpoint(extract)),
                 new(extract, markTriaging),
                 new(markTriaging, markerAdded),
-                new(new FlowEndpoint(markerAdded, "True"), new FlowEndpoint(dispatchItem)),
-                new(dispatchItem, countStarted),
+                new(new FlowEndpoint(markerAdded, "True"), new FlowEndpoint(startItem)),
+                new(new FlowEndpoint(startItem, "Success"), new FlowEndpoint(countStarted)),
+                new(countStarted, emitItemStarted),
+                new(new FlowEndpoint(startItem, "Failure"), new FlowEndpoint(setStartFailed)),
+                new(setStartFailed, unmark),
+                new(unmark, emitItemFailed),
                 new(new FlowEndpoint(markerAdded, "False"), new FlowEndpoint(setMarkFailed)),
                 new(setMarkFailed, emitItemFailed),
                 // Every item moves on to the next item: one failure never ends the sweep.
-                new(countStarted, next),
+                new(emitItemStarted, next),
                 new(emitItemFailed, next),
                 new(next, hasMore),
 
@@ -294,7 +363,7 @@ public class TechDebtTriageWorkflow : WorkflowBase
                 new(emitSweepFailed, setOutputs),
             }
         };
-        FlowJoins.WaitAny(flowchart, next, emitSweepFailed, setOutputs);
+        FlowJoins.WaitAny(flowchart, emitItemFailed, next, emitSweepFailed, setOutputs);
         builder.Root = flowchart;
     }
 

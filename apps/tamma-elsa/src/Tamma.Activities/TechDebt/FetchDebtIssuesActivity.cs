@@ -35,9 +35,11 @@ public sealed class DebtIssueSourceException(string message) : Exception(message
 
 /// <summary>
 /// <see cref="IDebtIssueSource"/> over the engine callback <c>GET /api/engine/issues</c>, which
-/// reads the tenant's own tracker through its platform connection. Pages until a short page,
-/// up to <see cref="MaxPages"/> pages of <see cref="PageSize"/>; a full last page is reported
-/// as <see cref="DebtIssueListing.Truncated"/>, never silently.
+/// reads the tenant's own tracker through its platform connection. Pages until an empty page, up
+/// to <see cref="MaxPages"/> pages of <see cref="PageSize"/>. A short page is not the end: the
+/// platform client drops pull requests from each page, and unreadable entries are dropped too.
+/// A read that reaches the page limit on a non-empty page is reported as
+/// <see cref="DebtIssueListing.Truncated"/>, never silently.
 /// </summary>
 public sealed class EngineDebtIssueSource(HttpClient http, string baseUrl) : IDebtIssueSource
 {
@@ -48,7 +50,7 @@ public sealed class EngineDebtIssueSource(HttpClient http, string baseUrl) : IDe
         string repository, string? tenantId, string label, CancellationToken ct)
     {
         var all = new List<DebtIssue>();
-        var lastPageFull = false;
+        var lastPageHadIssues = false;
         for (var page = 1; page <= MaxPages; page++)
         {
             var url = $"{baseUrl}/api/engine/issues?repo={Uri.EscapeDataString(repository)}&state=open"
@@ -64,10 +66,10 @@ public sealed class EngineDebtIssueSource(HttpClient http, string baseUrl) : IDe
             var issues = TechDebtTriage.ParseIssuePage(body)
                 ?? throw new DebtIssueSourceException($"The '{label}' issue list could not be read.");
             all.AddRange(issues);
-            lastPageFull = issues.Count >= PageSize;
-            if (!lastPageFull) break;
+            lastPageHadIssues = issues.Count > 0;
+            if (!lastPageHadIssues) break;
         }
-        return new DebtIssueListing(all, lastPageFull);
+        return new DebtIssueListing(all, lastPageHadIssues);
     }
 }
 

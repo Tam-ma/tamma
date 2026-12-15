@@ -473,12 +473,18 @@ public static class EventPersistencePipelineExtensions
             pipeline.Insert(0, RunAmbientsWorkflowMiddleware.Create());
             // #284 — the run's tenant on every log line written while the workflow runs.
             pipeline.Insert(0, RunTenantWorkflowMiddleware.Create());
+            // Story 41-11 — a run that marks an issue tamma:triaging records which issue, so the
+            // tech-debt sweep can tell a live mark from one a dead run left behind.
+            pipeline.Insert(0, Tamma.Activities.TechDebt.MarkingRunHoldWorkflowMiddleware.Create());
             pipeline.UseMiddleware<EventPersistenceWorkflowMiddleware>();
         });
         // Story 40-4 — record CYCLE.ENDED when a single-issue-cycle instance finishes normally
         // (the task-loop re-entry attempt boundary). An Elsa notification handler, because the
         // instance is marked finished only after the pipeline above returns.
         workflows.Services.AddNotificationHandler<Tamma.Activities.ADL.CycleEndedNotificationHandler>();
+        // Story 41-11 — clean up after a tech-debt run that faulted or was cancelled (clear its
+        // tamma:triaging mark, record the failure); the run never reaches its own label write.
+        workflows.Services.AddNotificationHandler<Tamma.Activities.TechDebt.TechDebtRunEndedHandler>();
         return workflows;
     }
 }

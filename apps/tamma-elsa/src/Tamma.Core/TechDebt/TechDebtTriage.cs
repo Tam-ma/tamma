@@ -8,9 +8,10 @@ public sealed record DebtIssue(int Number, string Title, string Body, IReadOnlyL
 
 /// <summary>
 /// The issues one sweep triages, how many it skipped because triage already handled them,
-/// and how many are left for the next sweep because of the per-sweep limit.
+/// how many are left for the next sweep because of the per-sweep limit, and how many were
+/// reopened because their <c>tamma:triaging</c> mark had no active run behind it.
 /// </summary>
-public sealed record DebtSelection(IReadOnlyList<DebtIssue> Items, int AlreadyHandled, int LeftForNextRun);
+public sealed record DebtSelection(IReadOnlyList<DebtIssue> Items, int AlreadyHandled, int LeftForNextRun, int StaleMarks = 0);
 
 /// <summary>The labels to add to and remove from an issue after its triage.</summary>
 public sealed record DebtLabelChange(IReadOnlyList<string> Add, IReadOnlyList<string> Remove);
@@ -100,22 +101,76 @@ public static class TechDebtTriage
     /// The issues to triage: one per issue number, not yet handled by triage, highest filed
     /// priority first (unset last), then the oldest (lowest number). At most
     /// <paramref name="maxItems"/> (clamped); the rest are counted as left for the next sweep.
+    ///
+    /// <para><b>Stale marks.</b> An issue whose only handled label is <c>tamma:triaging</c>, and
+    /// whose number is not in <paramref name="activeRunIssues"/> (the issues a triage run is
+    /// working on now), was left marked by a run that died: it is triaged again, and its run
+    /// removes the mark. When the active runs are not known (<c>null</c>), every mark is
+    /// respected, so an issue is never triaged twice.</para>
     /// </summary>
-    public static DebtSelection Select(IEnumerable<DebtIssue> issues, int maxItems)
+    public static DebtSelection Select(IEnumerable<DebtIssue> issues, int maxItems, IReadOnlySet<int>? activeRunIssues = null)
     {
         var unique = issues
             .GroupBy(i => i.Number)
             .Select(g => g.OrderByDescending(i => i.Labels.Count).First())
             .ToList();
-        var open = unique.Where(i => !TriageLabels.SkipTriage(i.Labels)).ToList();
+        var stale = 0;
+        var open = new List<DebtIssue>();
+        foreach (var issue in unique)
+        {
+            if (!TriageLabels.SkipTriage(issue.Labels))
+                open.Add(issue);
+            else if (activeRunIssues is not null && IsOnlyMarked(issue.Labels) && !activeRunIssues.Contains(issue.Number))
+            {
+                open.Add(issue);
+                stale++;
+            }
+        }
         var ordered = open
             .OrderBy(i => PriorityRank(i.Labels))
             .ThenBy(i => i.Number)
             .ToList();
         var limit = ClampMaxItems(maxItems);
         var items = ordered.Take(limit).ToList();
-        return new DebtSelection(items, unique.Count - open.Count, ordered.Count - items.Count);
+        return new DebtSelection(items, unique.Count - open.Count, ordered.Count - items.Count, stale);
     }
+
+    /// <summary>Handled only because of a <c>tamma:triaging</c> mark (nothing else would skip it).</summary>
+    private static bool IsOnlyMarked(IReadOnlyList<string> labels)
+        => labels.Any(l => string.Equals(l?.Trim(), TriageLabels.Triaging, StringComparison.OrdinalIgnoreCase))
+           && !TriageLabels.SkipTriage(labels.Where(l => !string.Equals(l?.Trim(), TriageLabels.Triaging, StringComparison.OrdinalIgnoreCase)).ToList());
+
+    /// <summary>The sweep's definition id, as schedules name it.</summary>
+    public const string SweepDefinitionId = "tech-debt-triage";
+
+    /// <summary>
+    /// Whether a schedule row runs the tech-debt sweep for <paramref name="repository"/>: its
+    /// definition is <see cref="SweepDefinitionId"/> and its input names the repository (any case).
+    /// </summary>
+    public static bool ScheduleCovers(string? definitionId, string? inputJson, string repository)
+    {
+        if (!string.Equals(definitionId, SweepDefinitionId, StringComparison.Ordinal) || string.IsNullOrWhiteSpace(inputJson))
+            return false;
+        try
+        {
+            using var doc = JsonDocument.Parse(inputJson);
+            return doc.RootElement.ValueKind == JsonValueKind.Object
+                   && string.Equals(Text(doc.RootElement, "repository").Trim(), (repository ?? "").Trim(), StringComparison.OrdinalIgnoreCase)
+                   && !string.IsNullOrWhiteSpace(repository);
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>The <c>outcome</c> field of item events.</summary>
+    public static string OutcomeWire(DebtItemOutcome outcome) => outcome switch
+    {
+        DebtItemOutcome.Accepted => "accepted",
+        DebtItemOutcome.NotAccepted => "not-accepted",
+        _ => "run-failed",
+    };
 
     /// <summary>Whether an issue was filed as debt (<c>tech-debt</c> or <c>known-issue</c>, any case).</summary>
     public static bool IsDebtIssue(IEnumerable<string>? labels)
@@ -274,7 +329,10 @@ public static class TechDebtTriage
     public static class Events
     {
         public const string Started = "TECH_DEBT.SWEEP.STARTED";
+        public const string ItemStarted = "TECH_DEBT.SWEEP.ITEM_STARTED";
         public const string Item = "TECH_DEBT.SWEEP.ITEM";
+        /// <summary>The item's decision went to a person (not accepted): a decision, not a failure.</summary>
+        public const string ItemNeedsHuman = "TECH_DEBT.SWEEP.ITEM_NEEDS_HUMAN";
         public const string ItemFailed = "TECH_DEBT.SWEEP.ITEM_FAILED";
         public const string Completed = "TECH_DEBT.SWEEP.COMPLETED";
         public const string SweepFailed = "TECH_DEBT.SWEEP.FAILED";

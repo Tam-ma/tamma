@@ -123,7 +123,57 @@ public class TechDebtTriageTests
         selection.LeftForNextRun.Should().Be(0);
     }
 
+    // ── stale tamma:triaging marks ───────────────────────────────────────
+
+    [Test]
+    public void A_marked_issue_with_no_active_run_is_triaged_again()
+    {
+        var issues = new[] { Issue(1, "tech-debt", TriageLabels.Triaging), Issue(2, "tech-debt", TriageLabels.Triaging) };
+
+        var selection = TechDebtTriage.Select(issues, 0, activeRunIssues: new HashSet<int> { 2 });
+
+        selection.Items.Select(i => i.Number).Should().Equal(new[] { 1 }, "#1's mark is stale; #2 is being triaged now");
+        selection.StaleMarks.Should().Be(1);
+        selection.AlreadyHandled.Should().Be(1);
+    }
+
+    [Test]
+    public void Without_knowing_which_runs_are_active_every_mark_is_respected()
+    {
+        var selection = TechDebtTriage.Select(new[] { Issue(1, "tech-debt", TriageLabels.Triaging) }, 0, activeRunIssues: null);
+
+        selection.Items.Should().BeEmpty("a mark may belong to a live run; triaging it again would triage it twice");
+        selection.StaleMarks.Should().Be(0);
+    }
+
+    [TestCase(TriageLabels.NeedsHuman)]
+    [TestCase(TriageLabels.Error)]
+    public void A_mark_next_to_another_handled_label_never_reopens_the_issue(string other)
+    {
+        var selection = TechDebtTriage.Select(new[] { Issue(1, "tech-debt", TriageLabels.Triaging, other) }, 0, new HashSet<int>());
+        selection.Items.Should().BeEmpty();
+    }
+
+    [Test]
+    public void A_triaged_issue_with_a_leftover_mark_is_not_triaged_again()
+    {
+        var selection = TechDebtTriage.Select(
+            new[] { Issue(1, "tech-debt", "tamma:chore", "tamma:auto", TriageLabels.Triaging) }, 0, new HashSet<int>());
+        selection.Items.Should().BeEmpty();
+    }
+
     // ── which sweep owns an issue ────────────────────────────────────────
+
+    [TestCase("tech-debt-triage", "{\"repository\":\"Acme/App\"}", true)]
+    [TestCase("tech-debt-triage", "{\"repository\":\" acme/app \",\"maxItems\":5}", true)]
+    [TestCase("tech-debt-triage", "{\"repository\":\"acme/other\"}", false)]
+    [TestCase("tech-debt-triage", "{}", false)]
+    [TestCase("tech-debt-triage", "not json", false)]
+    [TestCase("tech-debt-triage", null, false)]
+    [TestCase("issue-triage", "{\"repository\":\"acme/app\"}", false)]
+    public void A_schedule_covers_a_repository_only_when_it_runs_the_sweep_for_it(string definitionId, string? inputJson, bool covers)
+        => TechDebtTriage.ScheduleCovers(definitionId, inputJson, "acme/app").Should().Be(covers);
+
 
     [TestCase("tech-debt")]
     [TestCase("Known-Issue")]
@@ -251,6 +301,24 @@ public class TechDebtTriageTests
     }
 
     // ── events ───────────────────────────────────────────────────────────
+
+    [Test]
+    public void Each_item_outcome_has_a_wire_name()
+    {
+        TechDebtTriage.OutcomeWire(DebtItemOutcome.Accepted).Should().Be("accepted");
+        TechDebtTriage.OutcomeWire(DebtItemOutcome.NotAccepted).Should().Be("not-accepted");
+        TechDebtTriage.OutcomeWire(DebtItemOutcome.RunFailed).Should().Be("run-failed");
+    }
+
+    [Test]
+    public void A_person_s_decision_and_a_started_item_are_not_failures()
+    {
+        TechDebtTriage.Events.ItemStarted.Should().Be("TECH_DEBT.SWEEP.ITEM_STARTED");
+        TechDebtTriage.Events.ItemNeedsHuman.Should().Be("TECH_DEBT.SWEEP.ITEM_NEEDS_HUMAN");
+        TechDebtTriage.Events.IsFailureEvent(TechDebtTriage.Events.ItemStarted).Should().BeFalse();
+        TechDebtTriage.Events.IsFailureEvent(TechDebtTriage.Events.ItemNeedsHuman).Should().BeFalse(
+            "handing an issue to a person is a decision, not an error");
+    }
 
     [Test]
     public void Failure_events_are_marked_as_failures()

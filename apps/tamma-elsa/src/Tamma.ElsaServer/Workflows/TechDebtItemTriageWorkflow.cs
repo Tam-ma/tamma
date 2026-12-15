@@ -31,8 +31,11 @@ namespace Tamma.ElsaServer.Workflows;
 /// <c>tamma:triaging</c> first and does not wait. When the lifecycle ends, this run writes the
 /// issue's labels itself (<see cref="TechDebtTriage.LabelChange"/>), always removing the mark:
 /// accepted → the decision's labels; not accepted → <c>tamma:needs-human</c>; a failed run →
-/// <c>tamma:error</c>. It records <c>TECH_DEBT.SWEEP.ITEM</c> for a triaged issue and
-/// <c>TECH_DEBT.SWEEP.ITEM_FAILED</c> otherwise, including when the labels cannot be written.
+/// <c>tamma:error</c>. It records <c>TECH_DEBT.SWEEP.ITEM</c> for a triaged issue,
+/// <c>TECH_DEBT.SWEEP.ITEM_NEEDS_HUMAN</c> for a decision that went to a person, and
+/// <c>TECH_DEBT.SWEEP.ITEM_FAILED</c> otherwise (a failed run, labels that could not be written, an
+/// item with no issue); every item event carries an <c>outcome</c>. A run that faults or is
+/// cancelled is cleaned up by <c>TechDebtRunEndedHandler</c>.
 /// The accept gate waits at most <see cref="LifecycleBindingHelper.DefaultDecisionExpiryMinutes"/>
 /// minutes; an unanswered decision ends as not accepted.</para>
 ///
@@ -75,6 +78,7 @@ public class TechDebtItemTriageWorkflow : WorkflowBase
         var addLabels = builder.WithVariable<string[]>("AddLabels", Array.Empty<string>()).Persisted();
         var removeLabels = builder.WithVariable<string[]>("RemoveLabels", Array.Empty<string>()).Persisted();
         var message = builder.WithVariable<string>("Message", "").Persisted();
+        var itemOutcome = builder.WithVariable<string>("ItemOutcome", "").Persisted();
         var labelResult = builder.WithVariable<IDictionary<string, object>?>().Persisted();
 
         var readInputs = new SetVariable
@@ -107,6 +111,7 @@ public class TechDebtItemTriageWorkflow : WorkflowBase
             Value = new(ctx =>
             {
                 failureDetail.Set(ctx, "missing repository or issue number");
+                itemOutcome.Set(ctx, "skipped");
                 return (object)"skipped";
             })
         };
@@ -154,22 +159,23 @@ public class TechDebtItemTriageWorkflow : WorkflowBase
                 var exit = LifecycleBindingHelper.ReadLifecycleResult(raw);
                 // The raw status, not the fail-closed read: a run that returned no status failed,
                 // and must not read as a decision a person has to make.
-                var itemOutcome = TechDebtTriage.Classify(ReadString(raw, "status"), exit.Outcome);
-                var ok = itemOutcome == DebtItemOutcome.Accepted;
+                var runOutcome = TechDebtTriage.Classify(ReadString(raw, "status"), exit.Outcome);
+                var ok = runOutcome == DebtItemOutcome.Accepted;
+                itemOutcome.Set(ctx, TechDebtTriage.OutcomeWire(runOutcome));
                 accepted.Set(ctx, ok);
                 outcome.Set(ctx, exit.Outcome ?? "");
                 documentId.Set(ctx, exit.DocumentId ?? "");
                 documentJson.Set(ctx, ok ? exit.DocumentJson : "");
-                failureDetail.Set(ctx, itemOutcome switch
+                failureDetail.Set(ctx, runOutcome switch
                 {
                     DebtItemOutcome.Accepted => "",
                     DebtItemOutcome.NotAccepted => "the triage decision was not accepted: " + TriageBindingHelper.BuildFailureDetail(exit),
                     _ => "the triage run failed: " + TriageBindingHelper.BuildFailureDetail(exit),
                 });
-                var change = TechDebtTriage.LabelChange(itemOutcome, ok ? exit.DocumentJson : null, issueLabels.Get(ctx) ?? Array.Empty<string>());
+                var change = TechDebtTriage.LabelChange(runOutcome, ok ? exit.DocumentJson : null, issueLabels.Get(ctx) ?? Array.Empty<string>());
                 addLabels.Set(ctx, change.Add.ToArray());
                 removeLabels.Set(ctx, change.Remove.ToArray());
-                message.Set(ctx, TechDebtTriage.Message(itemOutcome, change.Add));
+                message.Set(ctx, TechDebtTriage.Message(runOutcome, change.Add));
                 return (object)exit.Status;
             })
         };
@@ -207,6 +213,7 @@ public class TechDebtItemTriageWorkflow : WorkflowBase
             Variable = failureDetail,
             Value = new(ctx =>
             {
+                itemOutcome.Set(ctx, "labels-failed");
                 var reason = ReadString(labelResult.Get(ctx), "exitReason");
                 var why = $"the labels could not be written ({(string.IsNullOrWhiteSpace(reason) ? "issue-update-failed" : reason)})";
                 var before = failureDetail.Get(ctx);
@@ -215,9 +222,23 @@ public class TechDebtItemTriageWorkflow : WorkflowBase
         };
         setLabelsFailed.SetDisplayText("Set Labels-Failed Reason");
 
+        var personDecides = new FlowDecision(ctx => itemOutcome.Get(ctx) == TechDebtTriage.OutcomeWire(DebtItemOutcome.NotAccepted))
+        { Id = "PersonDecides", Name = "Handed To A Person?" };
+        personDecides.SetDisplayText("Handed To A Person?");
+
+        var emitNeedsHuman = Emit("EmitItemNeedsHuman", "Emit TECH_DEBT.SWEEP.ITEM_NEEDS_HUMAN", TechDebtTriage.Events.ItemNeedsHuman,
+            repository, tenantId, itemNumber, ctx => new Dictionary<string, object?>
+            {
+                ["outcome"] = itemOutcome.Get(ctx),
+                ["reason"] = failureDetail.Get(ctx),
+                ["documentId"] = documentId.Get(ctx),
+                ["labels"] = addLabels.Get(ctx),
+            });
+
         var emitItem = Emit("EmitItem", "Emit TECH_DEBT.SWEEP.ITEM", TechDebtTriage.Events.Item,
             repository, tenantId, itemNumber, ctx => new Dictionary<string, object?>
             {
+                ["outcome"] = itemOutcome.Get(ctx),
                 ["documentId"] = documentId.Get(ctx),
                 ["labels"] = addLabels.Get(ctx),
                 ["reused"] = reused.Get(ctx),
@@ -226,6 +247,7 @@ public class TechDebtItemTriageWorkflow : WorkflowBase
         var emitItemFailed = Emit("EmitItemFailed", "Emit TECH_DEBT.SWEEP.ITEM_FAILED", TechDebtTriage.Events.ItemFailed,
             repository, tenantId, itemNumber, ctx => new Dictionary<string, object?>
             {
+                ["outcome"] = itemOutcome.Get(ctx),
                 ["reason"] = failureDetail.Get(ctx),
                 ["documentId"] = documentId.Get(ctx),
                 ["labels"] = addLabels.Get(ctx),
@@ -255,13 +277,14 @@ public class TechDebtItemTriageWorkflow : WorkflowBase
             Activities =
             {
                 readInputs, inputsPresent, setSkipped, computeReEntry, readPosition, dispatchLifecycle, readExit,
-                applyLabels, labelsWrittenGate, acceptedGate, setLabelsFailed, emitItem, emitItemFailed, setOutputs,
+                applyLabels, labelsWrittenGate, acceptedGate, setLabelsFailed, personDecides, emitNeedsHuman,
+                emitItem, emitItemFailed, setOutputs,
             },
             Connections =
             {
                 new(readInputs, inputsPresent),
                 new(new FlowEndpoint(inputsPresent, "False"), new FlowEndpoint(setSkipped)),
-                new(setSkipped, setOutputs),
+                new(setSkipped, emitItemFailed),
                 new(new FlowEndpoint(inputsPresent, "True"), new FlowEndpoint(computeReEntry)),
                 // The lifecycle re-enters on its own (it reads the same key); the position read
                 // here is the 39-10 record of where this run starts.
@@ -274,7 +297,10 @@ public class TechDebtItemTriageWorkflow : WorkflowBase
                 new(new FlowEndpoint(labelsWrittenGate, "False"), new FlowEndpoint(setLabelsFailed)),
                 new(setLabelsFailed, emitItemFailed),
                 new(new FlowEndpoint(acceptedGate, "True"), new FlowEndpoint(emitItem)),
-                new(new FlowEndpoint(acceptedGate, "False"), new FlowEndpoint(emitItemFailed)),
+                new(new FlowEndpoint(acceptedGate, "False"), new FlowEndpoint(personDecides)),
+                new(new FlowEndpoint(personDecides, "True"), new FlowEndpoint(emitNeedsHuman)),
+                new(new FlowEndpoint(personDecides, "False"), new FlowEndpoint(emitItemFailed)),
+                new(emitNeedsHuman, setOutputs),
                 new(emitItem, setOutputs),
                 new(emitItemFailed, setOutputs),
             }

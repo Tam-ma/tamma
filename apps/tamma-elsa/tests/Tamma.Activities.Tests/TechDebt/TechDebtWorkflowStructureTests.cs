@@ -50,7 +50,10 @@ public class TechDebtWorkflowStructureTests
         g.HasEdge("LabelsWritten", "ItemAccepted", "True").Should().BeTrue();
         g.HasEdge("LabelsWritten", "SetLabelsFailed", "False").Should().BeTrue();
         g.HasEdge("ItemAccepted", "EmitItem", "True").Should().BeTrue();
-        g.HasEdge("ItemAccepted", "EmitItemFailed", "False").Should().BeTrue();
+        g.HasEdge("ItemAccepted", "PersonDecides", "False").Should().BeTrue();
+        g.HasEdge("PersonDecides", "EmitItemNeedsHuman", "True").Should().BeTrue();
+        g.HasEdge("PersonDecides", "EmitItemFailed", "False").Should().BeTrue();
+        g.Sources("EmitItemNeedsHuman").Should().Equal("PersonDecides");
         g.HasEdge("SetLabelsFailed", "EmitItemFailed").Should().BeTrue();
         g.Sources("EmitItem").Should().Equal("ItemAccepted");
         g.Reachable("LabelsWritten", "False").Should().NotContain("EmitItem");
@@ -63,6 +66,7 @@ public class TechDebtWorkflowStructureTests
     {
         var g = new FlowGraph(new TechDebtItemTriageWorkflow());
         g.HasEdge("InputsPresent", "SetSkipped", "False").Should().BeTrue();
+        g.HasEdge("SetSkipped", "EmitItemFailed").Should().BeTrue("a skipped item is recorded, never silent");
         g.Reachable("InputsPresent", "False").Should().NotContain("DispatchLifecycle");
     }
 
@@ -115,8 +119,40 @@ public class TechDebtWorkflowStructureTests
         var g = new FlowGraph(new TechDebtTriageWorkflow());
 
         g.Flowchart.Activities.OfType<DispatchWorkflow>().Select(DispatchTarget)
-            .Should().BeEquivalentTo("tech-debt-item-triage", "update-issue-status");
+            .Should().BeEquivalentTo(new[] { "update-issue-status", "update-issue-status" }, "the mark, and removing it after a failed start");
+        g.Activity<StartDebtItemRunActivity>("StartItemTriage").Should().NotBeNull();
         g.Flowchart.Activities.OfType<Finish>().Should().BeEmpty();
+    }
+
+    [Test]
+    public void The_sweep_reads_the_active_runs_before_it_selects()
+    {
+        var g = new FlowGraph(new TechDebtTriageWorkflow());
+        g.HasEdge("FetchDebtIssues", "FindActiveRuns", "Success").Should().BeTrue();
+        g.Sources("SelectItems").Should().Equal("FindActiveRuns");
+    }
+
+    [Test]
+    public void A_failed_start_removes_the_mark_and_is_recorded()
+    {
+        var g = new FlowGraph(new TechDebtTriageWorkflow());
+        g.Ports("StartItemTriage").Should().BeEquivalentTo("Success", "Failure");
+        g.HasEdge("StartItemTriage", "CountStarted", "Success").Should().BeTrue();
+        g.HasEdge("CountStarted", "EmitItemStarted").Should().BeTrue();
+        g.HasEdge("EmitItemStarted", "NextItem").Should().BeTrue();
+        g.HasEdge("StartItemTriage", "SetStartFailed", "Failure").Should().BeTrue();
+        g.HasEdge("SetStartFailed", "Unmark").Should().BeTrue();
+        g.HasEdge("Unmark", "EmitItemFailed").Should().BeTrue();
+        g.Sources("CountStarted").Should().Equal("StartItemTriage");
+    }
+
+    [Test]
+    public void A_model_cannot_start_the_sweep_or_an_item_run()
+    {
+        Tamma.Api.Services.Orchestrator.Tools.ModelStartableWorkflows.IsStartable(TechDebtTriageWorkflow.WorkflowDefinitionId)
+            .Should().BeFalse("a person or the schedule starts the sweep");
+        Tamma.Api.Services.Orchestrator.Tools.ModelStartableWorkflows.IsStartable(TechDebtItemTriageWorkflow.WorkflowDefinitionId)
+            .Should().BeFalse("an item run is internal to the sweep");
     }
 
     [Test]
@@ -149,11 +185,11 @@ public class TechDebtWorkflowStructureTests
         var g = new FlowGraph(new TechDebtTriageWorkflow());
 
         g.Sources("MarkerAdded").Should().Equal("MarkTriaging");
-        g.Sources("DispatchItemTriage").Should().Equal("MarkerAdded");
-        g.HasEdge("MarkerAdded", "DispatchItemTriage", "True").Should().BeTrue();
+        g.Sources("StartItemTriage").Should().Equal("MarkerAdded");
+        g.HasEdge("MarkerAdded", "StartItemTriage", "True").Should().BeTrue();
         g.Activity<DispatchWorkflow>("MarkTriaging").WaitForCompletion.Expression!.Value.Should().Be(true);
-        g.Activity<DispatchWorkflow>("DispatchItemTriage").WaitForCompletion.Expression!.Value.Should().Be(false,
-            "one item waiting for a person must not hold up the rest");
+        // StartDebtItemRunActivity only dispatches; it never waits for the run (see the runtime test
+        // where every item run waits forever and the sweep still finishes).
     }
 
     [Test]
@@ -164,9 +200,6 @@ public class TechDebtWorkflowStructureTests
         g.HasEdge("MarkerAdded", "SetMarkFailed", "False").Should().BeTrue();
         g.Targets("SetMarkFailed").Should().Equal("EmitItemFailed");
         g.HasEdge("EmitItemFailed", "NextItem").Should().BeTrue();
-        g.HasEdge("DispatchItemTriage", "CountStarted").Should().BeTrue();
-        g.HasEdge("CountStarted", "NextItem").Should().BeTrue();
         g.HasEdge("NextItem", "HasMoreItems").Should().BeTrue();
-        g.Sources("CountStarted").Should().Equal("DispatchItemTriage");
     }
 }

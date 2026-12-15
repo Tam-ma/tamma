@@ -76,8 +76,13 @@ public class TechDebtTriageExecutionTests
         var events = Events(capture);
         events.Should().ContainInOrder(TechDebtTriage.Events.Started, TechDebtTriage.Events.Completed);
         events.Should().NotContain(TechDebtTriage.Events.SweepFailed);
+        EventsOf(capture, TechDebtTriage.Events.ItemStarted).Select(e => e.GetProperty("tags").GetProperty("issueNumber").GetString())
+            .Should().Equal("3", "1", "4");
+        EventsOf(capture, TechDebtTriage.Events.ItemStarted)
+            .Should().OnlyContain(e => !string.IsNullOrEmpty(Data(e).GetProperty("instanceId").GetString()));
         var completed = EventData(capture, TechDebtTriage.Events.Completed);
         completed.GetProperty("started").GetInt32().Should().Be(3);
+        completed.GetProperty("staleMarks").GetInt32().Should().Be(0);
         completed.GetProperty("alreadyHandled").GetInt32().Should().Be(1);
         completed.GetProperty("leftForNextRun").GetInt32().Should().Be(0);
         completed.GetProperty("truncated").GetBoolean().Should().BeFalse();
@@ -99,6 +104,77 @@ public class TechDebtTriageExecutionTests
         await ElsaRuntimeHarness.UntilAsync(() => Script.StartedNumbers.Count == 1, "one item run started");
         Script.StartedNumbers.Should().Equal(4);
         Events(capture).Count(e => e == TechDebtTriage.Events.ItemFailed).Should().Be(1);
+    }
+
+    [Test]
+    public async Task A_failed_start_removes_the_mark_records_the_item_and_the_sweep_moves_on()
+    {
+        var source = new FakeSource(techDebt: new[] { Issue(1, "tech-debt"), Issue(4, "tech-debt") }, knownIssues: Array.Empty<DebtIssue>());
+        var starter = new ScriptedStarter(failFor: 1);
+
+        var capture = new CapturingHandler();
+        await using var provider = BuildSweepProvider(capture, source, starter);
+        var state = await ElsaRuntimeHarness.RunUntilDoneAsync(provider, TechDebtTriageWorkflow.WorkflowDefinitionId,
+            new Dictionary<string, object> { ["repository"] = Repo, ["tenantId"] = Tenant });
+
+        Output(state, "started").Should().Be("1");
+        Output(state, "failed").Should().Be("1");
+        starter.Started.Should().Equal(4);
+        var writes = Script.WritesFor(1);
+        writes.Should().HaveCount(2);
+        writes[0].Add.Should().Equal(TriageLabels.Triaging);
+        writes[1].Remove.Should().Equal(new[] { TriageLabels.Triaging }, "a run that never started must not leave the mark");
+        writes[1].Add.Should().BeEmpty("the next sweep may try it again");
+        var failed = EventData(capture, TechDebtTriage.Events.ItemFailed);
+        failed.GetProperty("outcome").GetString().Should().Be("start-failed");
+        failed.GetProperty("reason").GetString().Should().Contain("dispatcher down");
+    }
+
+    [Test]
+    public async Task A_stale_mark_is_triaged_again_but_a_live_run_s_mark_is_left_alone()
+    {
+        var source = new FakeSource(
+            techDebt: new[]
+            {
+                Issue(1, "tech-debt", TriageLabels.Triaging), // its run died
+                Issue(2, "tech-debt", TriageLabels.Triaging), // tech-debt-item-triage is running on it
+            },
+            knownIssues: new[] { Issue(3, "known-issue", TriageLabels.Triaging) }); // triage-item-cycle is running on it
+
+        var capture = new CapturingHandler();
+        await using var provider = BuildSweepProvider(capture, source);
+        await StartAndWaitAsync(provider, TechDebtItemTriageWorkflow.WorkflowDefinitionId, new Dictionary<string, object>
+        {
+            ["repository"] = Repo, ["tenantId"] = Tenant, ["debtItemJson"] = TechDebtTriage.ItemJson(Issue(2, "tech-debt")),
+        }, () => Script.StartedNumbers.Contains(2));
+        await StartAndWaitAsync(provider, "triage-item-cycle", new Dictionary<string, object>
+        {
+            ["repository"] = Repo, ["tenantId"] = Tenant, ["itemJson"] = "{\"Type\":\"issue\",\"Number\":3}",
+        }, () => Script.CycleNumbers.Contains(3));
+
+        var state = await ElsaRuntimeHarness.RunUntilDoneAsync(provider, TechDebtTriageWorkflow.WorkflowDefinitionId,
+            new Dictionary<string, object> { ["repository"] = Repo, ["tenantId"] = Tenant });
+
+        Output(state, "started").Should().Be("1");
+        Script.MarkOrder.Should().Equal(1);
+        var completed = EventData(capture, TechDebtTriage.Events.Completed);
+        completed.GetProperty("staleMarks").GetInt32().Should().Be(1);
+        completed.GetProperty("alreadyHandled").GetInt32().Should().Be(2);
+    }
+
+    [Test]
+    public async Task A_sweep_that_faults_records_that_it_failed()
+    {
+        var source = new FakeSource(techDebt: Array.Empty<DebtIssue>(), knownIssues: Array.Empty<DebtIssue>())
+        { Crash = true };
+
+        var capture = new CapturingHandler();
+        await using var provider = BuildSweepProvider(capture, source);
+        await ElsaRuntimeHarness.RunUntilDoneAsync(provider, TechDebtTriageWorkflow.WorkflowDefinitionId,
+            new Dictionary<string, object> { ["repository"] = Repo, ["tenantId"] = Tenant });
+
+        await ElsaRuntimeHarness.UntilAsync(() => Events(capture).Contains(TechDebtTriage.Events.SweepFailed), "SWEEP.FAILED written");
+        EventData(capture, TechDebtTriage.Events.SweepFailed).GetProperty("outcome").GetString().Should().Be("faulted");
     }
 
     [Test]
@@ -196,6 +272,7 @@ public class TechDebtTriageExecutionTests
         write.Add.Should().BeEquivalentTo("tamma:backend-bug", "tamma:p0", "tamma:needs-human");
         write.Remove.Should().BeEquivalentTo("tamma:p3", TriageLabels.Triaging);
         Events(capture).Should().Contain(TechDebtTriage.Events.Item).And.NotContain(TechDebtTriage.Events.ItemFailed);
+        EventData(capture, TechDebtTriage.Events.Item).GetProperty("outcome").GetString().Should().Be("accepted");
     }
 
     [TestCase("rejected", null)]
@@ -213,7 +290,9 @@ public class TechDebtTriageExecutionTests
         var write = Script.WritesFor(3).Single();
         write.Add.Should().Equal(TriageLabels.NeedsHuman);
         write.Remove.Should().Equal(TriageLabels.Triaging);
-        Events(capture).Should().Contain(TechDebtTriage.Events.ItemFailed);
+        Events(capture).Should().Contain(TechDebtTriage.Events.ItemNeedsHuman)
+            .And.NotContain(TechDebtTriage.Events.ItemFailed, "a person's decision is not a failure");
+        EventData(capture, TechDebtTriage.Events.ItemNeedsHuman).GetProperty("outcome").GetString().Should().Be("not-accepted");
     }
 
     [Test]
@@ -228,6 +307,7 @@ public class TechDebtTriageExecutionTests
         write.Add.Should().Equal(TriageLabels.Error);
         write.Remove.Should().Equal(TriageLabels.Triaging);
         EventData(capture, TechDebtTriage.Events.ItemFailed).GetProperty("reason").GetString().Should().Contain("failed");
+        EventData(capture, TechDebtTriage.Events.ItemFailed).GetProperty("outcome").GetString().Should().Be("run-failed");
     }
 
     [Test]
@@ -254,6 +334,48 @@ public class TechDebtTriageExecutionTests
         var events = Events(capture);
         events.Should().Contain(TechDebtTriage.Events.ItemFailed).And.NotContain(TechDebtTriage.Events.Item);
         EventData(capture, TechDebtTriage.Events.ItemFailed).GetProperty("reason").GetString().Should().Contain("labels");
+        EventData(capture, TechDebtTriage.Events.ItemFailed).GetProperty("outcome").GetString().Should().Be("labels-failed");
+    }
+
+    [Test]
+    public async Task An_item_run_without_an_issue_records_that_it_skipped()
+    {
+        var capture = new CapturingHandler();
+        await using var provider = BuildProvider(capture, null, elsa =>
+        {
+            elsa.AddWorkflow<TechDebtItemTriageWorkflow>();
+            elsa.AddWorkflow<StubDocumentLifecycleWorkflow>();
+        });
+        await ElsaRuntimeHarness.RunUntilDoneAsync(provider, TechDebtItemTriageWorkflow.WorkflowDefinitionId,
+            new Dictionary<string, object> { ["repository"] = Repo, ["tenantId"] = Tenant, ["debtItemJson"] = "{}" });
+
+        EventData(capture, TechDebtTriage.Events.ItemFailed).GetProperty("outcome").GetString().Should().Be("skipped");
+        Script.WritesFor(0).Should().BeEmpty();
+    }
+
+    [Test]
+    public async Task An_item_run_that_faults_clears_its_mark_marks_an_error_and_is_recorded()
+    {
+        var capture = new CapturingHandler();
+        await using var provider = BuildProvider(capture, null, elsa =>
+        {
+            elsa.AddWorkflow<TechDebtItemTriageWorkflow>();
+            elsa.AddWorkflow<StubDocumentLifecycleWorkflow>();
+        }, reEntryFails: true);
+        await ElsaRuntimeHarness.RunUntilDoneAsync(provider, TechDebtItemTriageWorkflow.WorkflowDefinitionId,
+            new Dictionary<string, object>
+            {
+                ["repository"] = Repo, ["tenantId"] = Tenant,
+                ["debtItemJson"] = TechDebtTriage.ItemJson(Issue(9, "tech-debt", TriageLabels.Triaging)),
+            });
+
+        await ElsaRuntimeHarness.UntilAsync(() => Script.WritesFor(9).Count == 1, "the mark is cleared after the fault");
+        var write = Script.WritesFor(9).Single();
+        write.Add.Should().Equal(TriageLabels.Error);
+        write.Remove.Should().Equal(TriageLabels.Triaging);
+        await ElsaRuntimeHarness.UntilAsync(() => Events(capture).Contains(TechDebtTriage.Events.ItemFailed), "ITEM_FAILED written");
+        var failed = EventData(capture, TechDebtTriage.Events.ItemFailed);
+        failed.GetProperty("outcome").GetString().Should().Be("faulted");
     }
 
     // ── harness ──────────────────────────────────────────────────────────
@@ -262,13 +384,46 @@ public class TechDebtTriageExecutionTests
         => state.Output.TryGetValue(key, out var v) ? v?.ToString() : null;
 
     private static List<string?> Events(CapturingHandler capture)
-        => ElsaRuntimeHarness.EventsIn(capture.Bodies).Select(e => e.GetProperty("eventType").GetString()).ToList();
-
-    private static JsonElement EventData(CapturingHandler capture, string type)
     {
-        var evt = ElsaRuntimeHarness.EventsIn(capture.Bodies).Single(e => e.GetProperty("eventType").GetString() == type);
+        lock (capture.Bodies)
+            return ElsaRuntimeHarness.EventsIn(capture.Bodies.ToList()).Select(e => e.GetProperty("eventType").GetString()).ToList();
+    }
+
+    private static List<JsonElement> EventsOf(CapturingHandler capture, string type)
+    {
+        lock (capture.Bodies)
+            return ElsaRuntimeHarness.EventsIn(capture.Bodies.ToList()).Where(e => e.GetProperty("eventType").GetString() == type).ToList();
+    }
+
+    private static JsonElement EventData(CapturingHandler capture, string type) => Data(EventsOf(capture, type).Single());
+
+    private static JsonElement Data(JsonElement evt)
+    {
         var data = evt.GetProperty("data");
         return data.ValueKind == JsonValueKind.String ? JsonDocument.Parse(data.GetString()!).RootElement : data;
+    }
+
+    private static async Task StartAndWaitAsync(ServiceProvider provider, string definitionId, Dictionary<string, object> input, Func<bool> running)
+    {
+        var dispatcher = provider.GetRequiredService<Elsa.Workflows.Runtime.IWorkflowDispatcher>();
+        var versionId = await Tamma.Activities.Core.PublishedWorkflowDispatch.ResolvePublishedVersionIdAsync(
+            provider.GetRequiredService<Elsa.Workflows.Management.IWorkflowDefinitionService>(), definitionId);
+        await dispatcher.DispatchAsync(new Elsa.Workflows.Runtime.Requests.DispatchWorkflowDefinitionRequest(versionId) { Input = input }, default);
+        await ElsaRuntimeHarness.UntilAsync(running, $"{definitionId} running");
+        // The stub records its issue while it runs; the run is saved as suspended a moment later.
+        var store = provider.GetRequiredService<Elsa.Workflows.Management.IWorkflowInstanceStore>();
+        for (var i = 0; i < 100; i++)
+        {
+            var saved = await store.FindManyAsync(new Elsa.Workflows.Management.Filters.WorkflowInstanceFilter
+            {
+                DefinitionId = definitionId,
+                WorkflowStatus = Elsa.Workflows.WorkflowStatus.Running,
+                WorkflowSubStatus = Elsa.Workflows.WorkflowSubStatus.Suspended,
+            });
+            if (saved.Any()) return;
+            await Task.Delay(50);
+        }
+        throw new TimeoutException($"{definitionId} was never saved as suspended");
     }
 
     private static async Task<WorkflowState> RunItemAsync(CapturingHandler capture, DebtIssue issue)
@@ -287,19 +442,24 @@ public class TechDebtTriageExecutionTests
             });
     }
 
-    private static ServiceProvider BuildSweepProvider(CapturingHandler capture, FakeSource source)
+    private static ServiceProvider BuildSweepProvider(CapturingHandler capture, FakeSource source, IDebtItemRunStarter? starter = null)
         => BuildProvider(capture, source, elsa =>
         {
             elsa.AddWorkflow<TechDebtTriageWorkflow>();
             elsa.AddWorkflow<StubItemTriageWorkflow>();
-        });
+            elsa.AddWorkflow<StubTriageItemCycleWorkflow>();
+        }, starter: starter);
 
-    private static ServiceProvider BuildProvider(CapturingHandler capture, FakeSource? source, Action<Elsa.Features.Services.IModule> workflows)
+    private static ServiceProvider BuildProvider(
+        CapturingHandler capture, FakeSource? source, Action<Elsa.Features.Services.IModule> workflows,
+        bool reEntryFails = false, IDebtItemRunStarter? starter = null)
     {
         var services = new ServiceCollection();
         services.AddLogging();
         if (source is not null) services.AddSingleton<IDebtIssueSource>(source);
-        services.AddSingleton<ILifecycleReEntryService, NullLifecycleReEntryService>();
+        if (starter is not null) services.AddSingleton(starter);
+        if (reEntryFails) services.AddSingleton<ILifecycleReEntryService, FailingReEntryService>();
+        else services.AddSingleton<ILifecycleReEntryService, NullLifecycleReEntryService>();
         services.AddElsa(elsa =>
         {
             elsa.AddActivitiesFrom<EmitTechDebtEventActivity>();
@@ -320,11 +480,14 @@ public class TechDebtTriageExecutionTests
     {
         public string? FailWith { get; init; }
         public bool Truncated { get; init; }
+        /// <summary>Throw an error the activity does not expect, so the sweep faults.</summary>
+        public bool Crash { get; init; }
         public int Calls;
 
         public Task<DebtIssueListing> ListOpenAsync(string repository, string? tenantId, string label, CancellationToken ct)
         {
             Interlocked.Increment(ref Calls);
+            if (Crash) throw new InvalidOperationException("unexpected");
             if (FailWith is not null) throw new DebtIssueSourceException(FailWith);
             repository.Should().Be(Repo);
             tenantId.Should().Be(Tenant);
@@ -338,6 +501,7 @@ public class TechDebtTriageExecutionTests
         public static readonly ConcurrentDictionary<int, (string Status, string? Outcome, string DocumentJson)> Lifecycle = new();
         public static readonly ConcurrentBag<int> LabelWriteFails = new();
         public static readonly List<int> StartedNumbers = new();
+        public static readonly List<int> CycleNumbers = new();
         private static readonly List<(int Number, string[] Add, string[] Remove)> Writes = new();
 
         public static List<int> MarkOrder
@@ -364,6 +528,7 @@ public class TechDebtTriageExecutionTests
             Lifecycle.Clear();
             LabelWriteFails.Clear();
             lock (StartedNumbers) StartedNumbers.Clear();
+            lock (CycleNumbers) CycleNumbers.Clear();
             lock (Writes) Writes.Clear();
         }
 
@@ -403,6 +568,53 @@ public class TechDebtTriageExecutionTests
                 },
             };
         }
+    }
+
+    /// <summary>Stub <c>triage-item-cycle</c> (issue-triage's run): records the item, then waits forever.</summary>
+    public class StubTriageItemCycleWorkflow : WorkflowBase
+    {
+        protected override void Build(IWorkflowBuilder builder)
+        {
+            builder.DefinitionId = "triage-item-cycle";
+            builder.Root = new Sequence
+            {
+                Activities =
+                {
+                    new SetOutput { Id = "OutCycle", OutputName = new("started"), OutputValue = new(ctx =>
+                    {
+                        using var doc = JsonDocument.Parse(ctx.GetInput<string>("itemJson") ?? "{}");
+                        var number = doc.RootElement.GetProperty("Number").GetInt32();
+                        lock (Script.CycleNumbers) Script.CycleNumbers.Add(number);
+                        return (object)number;
+                    }) },
+                    new Event("triage-cycle-test-never") { Id = "WaitForever" },
+                },
+            };
+        }
+    }
+
+    /// <summary>A starter that fails for one issue and records the others without starting anything.</summary>
+    private sealed class ScriptedStarter(int failFor) : IDebtItemRunStarter
+    {
+        public List<int> Started { get; } = new();
+
+        public Task<string> StartAsync(string repository, string debtItemJson, string tenantId, int issueNumber, CancellationToken ct)
+        {
+            if (issueNumber == failFor) throw new InvalidOperationException("dispatcher down");
+            lock (Started) Started.Add(issueNumber);
+            return Task.FromResult($"instance-{issueNumber}");
+        }
+    }
+
+    /// <summary>A re-entry read that fails like a database error, so the item run faults.</summary>
+    private sealed class FailingReEntryService : ILifecycleReEntryService
+    {
+        public Task<Tamma.Core.Documents.Resume.LifecycleResumePosition> ReconstructAsync(
+            Guid? tenantId, string issueId, string documentTypeKey, CancellationToken ct)
+            => throw new InvalidOperationException("database unavailable");
+
+        public Task<Tamma.Core.Documents.DocumentEnvelope?> GetDocumentBodyAsync(Guid? tenantId, Guid documentId, CancellationToken ct)
+            => throw new InvalidOperationException("database unavailable");
     }
 
     /// <summary>Stub <c>document-lifecycle</c>: returns the scripted exit for the issue, or nothing.</summary>
