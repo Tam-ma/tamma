@@ -609,8 +609,8 @@ public static partial class DesktopCodingPolicy
 
     /// <summary>What blocks a self-review, and how to report its findings.</summary>
     public const string SelfReviewRules =
-        "Report every finding in review_issues as {\"id\", \"severity\", \"category\"}: id is short and stable (letters, digits, _ or -; "
-        + "keep an earlier finding's id when you see it again); severity is blocking | major | minor | nit; category is acceptance "
+        "Report every finding in review_issues as {\"id\", \"severity\", \"category\"}: id is short and stable (letters, digits, _ or -); "
+        + "a new finding gets an id not used before in this run, and an earlier finding keeps its id when you see it again; severity is blocking | major | minor | nit; category is acceptance "
         + "(an acceptance criterion is not met) | plan (the design notes are not followed) | regression (existing behaviour broke) | "
         + "security | edge_case | test | maintainability | style | documentation | performance | other. "
         + "Only these block: a security finding, or a major or blocking finding in acceptance, plan or regression. Report "

@@ -120,6 +120,14 @@ public static class DesktopFindingRisk
         return a with { Severity = reviewer, SeverityReason = Short($"raised from {a.Severity}: {why}. {a.SeverityReason}") };
     }
 
+    /// <summary>
+    /// The reviewer's own view makes this finding critical: rated critical, or an open (not minor)
+    /// security finding. Only a person can accept it, in any settle. (A stuck loop's settle is
+    /// stricter: <see cref="FloorByReviewer"/> makes every security finding critical.)
+    /// </summary>
+    public static bool IsCriticalByReviewer(SettleIssue i)
+        => ReviewerSeverity(i.Severity) == "critical" || (IsSecurity(i.Category) && DesktopReviewSettle.IsOpen(i.Severity));
+
     /// <summary>A security finding (security, appsec, vulnerability, …): only a person can accept it as done.</summary>
     public static bool IsSecurity(string? category)
         => category is not null
