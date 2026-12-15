@@ -15,6 +15,9 @@ namespace Tamma.Activities.Security;
 /// - OpenAI API keys: <c>sk-[A-Za-z0-9]{20,}</c>
 /// - Anthropic API keys: <c>sk-ant-[A-Za-z0-9-]+</c>
 /// - Generic API keys: <c>key-[A-Za-z0-9]+</c>
+/// - GitHub tokens of every kind and length: <c>ghp_</c>, <c>gho_</c>, <c>ghs_</c>, <c>ghu_</c>, <c>ghr_</c>, <c>github_pat_</c>
+/// - Email addresses
+/// - The user name in home paths: <c>/Users/&lt;name&gt;/</c>, <c>/home/&lt;name&gt;/</c>, <c>C:\Users\&lt;name&gt;\</c>
 /// - Base64 blobs (40+ chars): long base64 sequences that may be encoded credentials
 /// - Internal/private URLs: localhost, 127.0.0.1, 10.x, 172.16-31.x, 192.168.x
 /// - .NET stack traces: multi-line <c>at Namespace.Class.Method</c> blocks
@@ -74,6 +77,24 @@ public sealed class ErrorRedactor : IErrorRedactor
         RegexOptions.Compiled);
 
     /// <summary>
+    /// GitHub tokens: classic and fine-grained, any length (<c>ghp_</c>, <c>gho_</c>, <c>ghs_</c>,
+    /// <c>ghu_</c>, <c>ghr_</c>, <c>github_pat_</c>). Before the base64 rule, which misses short ones.
+    /// </summary>
+    private static readonly Regex GitHubTokenRe = new(
+        @"\b(?:gh[pousr]_[A-Za-z0-9]+|github_pat_[A-Za-z0-9_]+)",
+        RegexOptions.Compiled);
+
+    /// <summary>Email addresses.</summary>
+    private static readonly Regex EmailRe = new(
+        @"[A-Za-z0-9._%+\-]+@[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)*\.[A-Za-z]{2,}",
+        RegexOptions.Compiled);
+
+    /// <summary>The user name in a home path: <c>/Users/name/</c>, <c>/home/name/</c>, <c>C:\Users\name\</c>.</summary>
+    private static readonly Regex HomePathRe = new(
+        @"(?<=(?:/Users/|/home/|\\Users\\))[^/\\\s]+(?=[/\\])",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    /// <summary>
     /// Base64-encoded blobs (40+ chars) that may be encoded credentials.
     /// </summary>
     private static readonly Regex Base64BlobRe = new(
@@ -126,6 +147,9 @@ public sealed class ErrorRedactor : IErrorRedactor
             ("OpenAiKey", OpenAiKeyRe, Redacted),
             ("BearerToken", BearerTokenRe, Redacted),
             ("GenericKey", GenericKeyRe, Redacted),
+            ("GitHubToken", GitHubTokenRe, Redacted),
+            ("Email", EmailRe, Redacted),
+            ("HomePath", HomePathRe, Redacted),
             ("Base64Blob", Base64BlobRe, Redacted),
             ("InternalUrl", InternalUrlRe, Redacted),
             ("StackTrace", StackTraceRe, StackTraceRedacted),

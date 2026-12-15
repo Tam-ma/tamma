@@ -225,10 +225,9 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "invalid_issue");
         if (request.RunContext is not null && !RunContextRules.IsValid(request.RunContext))
             return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, RunContextRules.InvalidCode);
-        // A follow-up run starts with the run id the deferring run handed out, so starting it twice replays it.
+        // A follow-up run starts with the run id its parent handed out, so starting it twice replays it.
         if (request.FollowUpOf is { } followUpOf
-            && (string.IsNullOrWhiteSpace(followUpOf.RunId) || followUpOf.IssueNumber is <= 0 or > int.MaxValue
-                || !string.Equals(request.RunId, DesktopFileIssue.FollowUpRunId(followUpOf.RunId, followUpOf.IssueNumber), StringComparison.Ordinal)))
+            && !await IsHandedOutFollowUpAsync(request.Caller.TenantId, request.RunId, followUpOf, ct).ConfigureAwait(false))
             return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "invalid_follow_up");
         // Desktop-only roots belong to a Desktop thread: they need its run context and the v2 protocol.
         var isDesktopOnly = DesktopOnlyRoots.Contains(request.WorkflowId);
@@ -1110,11 +1109,18 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     private static CompleteBody? CompleteBodyOf(DesktopStepDirective directive)
     {
         var deferral = directive.DeferralJson is { } d ? BrainCellWire.Deserialize<DeferralResult>(d) : null;
+        var childDeferrals = directive.ChildDeferralsJson is { } cd ? BrainCellWire.Deserialize<List<DeferralResult>>(cd) : null;
         if (directive.CodingResultJson is { } coding)
-            return new CompleteBody { StageId = directive.StageId, Coding = BrainCellWire.Deserialize<CodingResult>(coding), Deferral = deferral };
+            return new CompleteBody
+            {
+                StageId = directive.StageId, Coding = BrainCellWire.Deserialize<CodingResult>(coding),
+                Deferral = deferral, ChildDeferrals = childDeferrals,
+            };
         if (directive.Document is null && directive.NextWorkflowId is null)
-            // The issue cycle has no body, unless it deferred review findings.
-            return deferral is null ? null : new CompleteBody { StageId = directive.StageId, Deferral = deferral };
+            // The issue cycle has no body, unless it or its children deferred review findings.
+            return deferral is null && childDeferrals is null
+                ? null
+                : new CompleteBody { StageId = directive.StageId, Deferral = deferral, ChildDeferrals = childDeferrals };
         return new CompleteBody
         {
             StageId = directive.StageId,
@@ -1124,6 +1130,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             Fix = SummaryOf(directive.Fix),
             RegressionTest = SummaryOf(directive.RegressionTest),
             Deferral = deferral,
+            ChildDeferrals = childDeferrals,
         };
     }
 
@@ -1274,12 +1281,16 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 return (new(), (409, "child_outcome_mismatch"));
             // An escalated child: carry the reason from its own terminal directive, so the parent
             // can ask the person with it. The cell's record, never a client-supplied reason.
-            var final = actual == "escalated"
+            var final = actual is "escalated" or "completed"
                 ? DesktopStepMailbox.Read(Prop(childState, DesktopStepMailbox.DirectiveProperty))
                 : null;
+            // A completed child's deferrals (its own and its children's) go up with it, from the
+            // cell's record: the root schedules their follow-ups once it is delivered.
+            var deferrals = actual == "completed" ? DesktopFileIssue.AllOf(final) : new List<DeferralResult>();
+            var deferralsJson = deferrals.Count == 0 ? null : BrainCellWire.Serialize(deferrals);
             results.Add(final is { Kind: DesktopDirectiveKinds.Escalate }
                 ? new DesktopChildResult(child.ElsaInstanceId, claimed, final.ReasonCode, final.Message, final.StageId)
-                : new DesktopChildResult(child.ElsaInstanceId, claimed));
+                : new DesktopChildResult(child.ElsaInstanceId, claimed, DeferralsJson: deferralsJson));
         }
 
         if (!directive.AwaitAll)
@@ -1486,6 +1497,30 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     }
 
     /// <summary>The root instance this tenant already started in this pool for <paramref name="runId"/>, if any.</summary>
+    /// <summary>
+    /// True when the parent run (same tenant) finished complete and its outcome handed out this
+    /// follow-up: the same issue number and run id, on its own deferral or a carried child's.
+    /// </summary>
+    private async Task<bool> IsHandedOutFollowUpAsync(string tenantId, string runId, FollowUpOf of, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(of.RunId) || of.IssueNumber is <= 0 or > int.MaxValue
+            || !string.Equals(runId, DesktopFileIssue.FollowUpRunId(of.RunId, of.IssueNumber), StringComparison.Ordinal))
+            return false;
+        var parent = await FindRunRootAsync(tenantId, of.RunId, ct).ConfigureAwait(false);
+        if (parent is null || parent.Status != WorkflowStatus.Finished) return false;
+        var directive = DesktopStepMailbox.Read(Prop(parent.WorkflowState, DesktopStepMailbox.DirectiveProperty));
+        if (directive is not { Kind: DesktopDirectiveKinds.Complete }) return false;
+        try
+        {
+            return DesktopFileIssue.AllOf(directive)
+                .Any(d => d.FollowUp is { } f && f.IssueNumber == of.IssueNumber && string.Equals(f.RunId, runId, StringComparison.Ordinal));
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
     private async Task<Elsa.Workflows.Management.Entities.WorkflowInstance?> FindRunRootAsync(
         string tenantId, string runId, CancellationToken ct)
     {

@@ -32,6 +32,7 @@ After the deferral is decided, the next step is `stage_id: "file_issue"` (role o
 
 - `kind`: `known-issue` | `tech-debt`. `labels`: that label and `tamma:p0` … `tamma:p3`.
 - `title` is the dedupe key: the client reuses an open issue with exactly this title instead of filing a second one. It is built from closed values (kind, review, finding ids) and the task title.
+- Model text (the risk reasons, the decision reason, the suggested fix, the task title) reaches the tracker inert: secrets, home paths and emails are redacted; links and HTML are removed (link text kept); `@` mentions and `#123` references are broken with a zero-width joiner; and in the body each piece sits in a ```` ```text ```` block it cannot close (backticks are swapped). Finding ids, severities and categories are closed values the cell checked.
 - `when`: `backlog` | `fix_next`.
 - `code_comment.prefix`: `KNOWN ISSUE` | `TECH-DEBT`; a comment `<PREFIX> #<number>: …` at the sites, when the project documents issues that way.
 - The exact call refuses unknown fields, in the call and in `code_comment`.
@@ -47,8 +48,8 @@ After the deferral is decided, the next step is `stage_id: "file_issue"` (role o
 ```
 
 - `doc_location`: `dev_bugs` | `wiki` | `code_comment` | `changelog` | `pr_body` | `none`.
-- `action_outcome: needs_approval`: the cell asks the person once ("File the issue …?", options `approve` | `skip`). `approve` sends the step again; `skip`, any other answer or expiry: not filed (`denied`). A child run cannot ask: not filed (`denied`).
-- `action_outcome: denied`: not filed (`denied`).
+- `action_outcome: needs_approval`: the cell asks the person ("File the issue …?", options `approve` | `skip`). `approve` sends the step again; `skip`: not filed (`skipped`); expiry: not filed (`approval_expired`). Any other answer asks again, so a typo is never a skip. A child run cannot ask: not filed (`cannot_ask`). A second `needs_approval` after the person approved: not filed (`denied`).
+- `action_outcome: denied`: not filed (`denied`, by the client).
 - `status: blocked` with the note `unsupported`: not filed (`unsupported`).
 - Anything else (failed, expired): not filed (`failed`). `done` without a valid `filed_issue` (number, a known `doc_location`, an http(s) url): not filed (`invalid_receipt`).
 
@@ -74,11 +75,13 @@ The `complete` body carries `deferral`:
 }
 ```
 
-Not filed: `"filed": false`, `"not_filed_reason": "unsupported" | "denied" | "failed" | "invalid_receipt"`, no issue fields, no `follow_up`, and the summary says it loudly: `Deferred as tech debt, not filed (unsupported). Fix next was chosen, but no follow-up run can start without an issue.` The run's message ends with the same summary. `reused: true` appears only when an existing issue was reused.
+Not filed: `"filed": false`, `"not_filed_reason": "unsupported" | "denied" | "skipped" | "approval_expired" | "cannot_ask" | "failed" | "invalid_receipt"`, no issue fields, no `follow_up`, and the summary says it loudly: `Deferred as tech debt, not filed (unsupported). Fix next was chosen, but no follow-up run can start without an issue.` The run's message ends with the same summary. `reused: true` appears only when an existing issue was reused.
 
 ## Fix next: the follow-up run
 
-`follow_up` is set only when `when` is `fix_next`, the issue was filed, and the run ended done (`complete`). A run that escalates, halts or is not delivered schedules nothing.
+`follow_up` is set only by the **root** run, when `when` is `fix_next`, the issue was filed, and the root ended done (`complete`, that is delivered). A run that escalates, halts or ends `not_delivered` schedules nothing.
+
+A child run (a `desktop-coding` child of the issue cycle, a `desktop-debug` child of `desktop-coding`) schedules nothing: its deferrals go up to its parent at fan-in, read from the cell's own record of the child, never from the client. The root's `complete` lists them in `child_deferrals` (the same shape as `deferral`), each fix-next one with its `follow_up` once the root is delivered. Two deferrals of the same issue give one follow-up.
 
 After delivery the client starts the follow-up with the given run id and a link back:
 
@@ -89,7 +92,7 @@ After delivery the client starts the follow-up with the given run id and a link 
 }
 ```
 
-The cell refuses (400 `invalid_follow_up`) a `follow_up_of` whose run id is not `<run_id>.follow-up.<issue_number>`. Because the run id is fixed, starting the same follow-up twice replays the first run: there is never a duplicate. The two runs are linked both ways: the parent's `follow_up.run_id` and the follow-up's `follow_up_of.run_id`.
+The cell refuses (400 `invalid_follow_up`) a `follow_up_of` unless the parent run (same tenant) finished `complete` and handed out this follow-up: a `follow_up` (on `deferral` or one of `child_deferrals`) with the same issue number and run id `<run_id>.follow-up.<issue_number>`. Because the run id is fixed, starting the same follow-up twice replays the first run: there is never a duplicate. The two runs are linked both ways: the parent's `follow_up.run_id` and the follow-up's `follow_up_of.run_id`.
 
 ## Events
 
@@ -101,6 +104,10 @@ The cell refuses (400 `invalid_follow_up`) a `follow_up_of` whose run id is not 
 | `FOLLOW_UP.RUN.STARTED` | A run started with `follow_up_of` |
 
 The run ledger has `deferral.filed`, `deferral.not_filed`, `follow_up.scheduled` and `follow_up.started`, with ids and closed values only. The events carry the kind, when, who, priority, finding ids, labels, title, the issue number and the not-filed reason; never review text.
+
+## The approval key
+
+When the client reports `needs_approval`, the cell's question carries `action_key: "file_issue"`. The client owns this key: its own action matrix and dial decide whether filing needs approval (it asks the cell by reporting `needs_approval`), and its auto-answer, if any, applies to the cell's question. The cell has no level for it; the `review.settle.*` keys stay the only cell-side levels.
 
 ## Labels
 

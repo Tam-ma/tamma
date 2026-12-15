@@ -164,6 +164,9 @@ public sealed record DesktopCycleState
     /// <summary>Where the cycle goes once the <c>file_issue</c> step is done (accept, or delivery).</summary>
     public string? AfterFilingStage { get; init; }
 
+    /// <summary>Deferrals carried up from finished child runs (the cell's record, read at fan-in).</summary>
+    public IReadOnlyList<DeferralResult> ChildDeferrals { get; init; } = Array.Empty<DeferralResult>();
+
     public string? ReasonCode { get; init; }
     public string? Message { get; init; }
 
@@ -1060,9 +1063,9 @@ public static class DesktopCyclePolicy
         if (s.IsTerminal) return s;
         if (s.Stage == FileIssue && s.Filing is { } filing && DesktopFileIssue.IsApprovalWait(s.PendingWait))
         {
-            var after = DesktopFileIssue.AfterApproval(filing, timedOut, choice);
-            var answered = s with { PendingWait = null, Filing = after };
-            return after.Approved ? answered : FinishFiling(answered);
+            var (after, again, done) = DesktopFileIssue.Answer(filing, timedOut, choice, FileIssue, s.WaitSeq + 1, s.HumanWaitTimeoutSeconds);
+            var answered = s with { PendingWait = again, WaitSeq = again is null ? s.WaitSeq : s.WaitSeq + 1, Filing = after };
+            return done ? FinishFiling(answered) : answered;
         }
         var wait = s.PendingWait;
         var cleared = s with

@@ -152,6 +152,98 @@ public class DesktopFileIssueBridgeTests
         events.Should().NotContain(e => e.Kind == F.FollowUpScheduledLedgerKind);
     }
 
+    [Test]
+    public async Task A_follow_up_of_a_run_that_did_not_hand_it_out_is_refused()
+    {
+        // No such run.
+        await RefusedAsync("run-none", 42);
+
+        // A run that is still going.
+        var running = Start();
+        await StartAsync(running);
+        await RefusedAsync(running.RunId, 42);
+
+        // A run that completed with a deferral but no follow-up (not filed: no capability).
+        var notFiled = Start();
+        await CompleteDeferredAsync(notFiled);
+        await RefusedAsync(notFiled.RunId, 42);
+
+        // A run that handed out #42: another issue number is refused, #42 is accepted.
+        var filed = Start(capabilities: new() { BrainCellCapabilities.FileIssue });
+        await CompleteDeferredAsync(filed);
+        await RefusedAsync(filed.RunId, 43);
+        (await Bridge(b => b.StartAsync(Start(runId: F.FollowUpRunId(filed.RunId, 42),
+            followUpOf: new FollowUpOf { RunId = filed.RunId, IssueNumber = 42 }), default))).Ok.Should().BeTrue();
+
+        // A run that was cancelled.
+        var cancelled = Start(capabilities: new() { BrainCellCapabilities.FileIssue });
+        var c = await StartAsync(cancelled);
+        (await Bridge(b => b.CancelAsync(new InternalCellCancelRequest { RunId = "run", Caller = Caller(), ElsaInstanceId = c.ElsaInstanceId }, default)))
+            .Ok.Should().BeTrue();
+        await RefusedAsync(cancelled.RunId, 42);
+    }
+
+    [Test]
+    public async Task A_v1_start_that_declares_file_issue_never_gets_the_directive()
+    {
+        var start = Start(capabilities: new() { BrainCellCapabilities.FileIssue }, workflowId: DesktopCyclePolicy.RootWorkflowId,
+            labels: new() { "tamma:chore" }, protocol: "v1");
+        var r = await StartAsync(start);
+        var state = await StoredStateAsync(r.ElsaInstanceId);
+        state.Properties.Should().NotContainKey(ElsaBrainCellBridgeService.PropFileIssue);
+        state.Input.Should().NotContainKey(F.InputSupported);
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task The_cycle_schedules_its_follow_up_only_when_it_is_delivered(bool delivered)
+    {
+        var start = Start(capabilities: new() { BrainCellCapabilities.FileIssue }, workflowId: DesktopCyclePolicy.RootWorkflowId,
+            labels: new() { "tamma:chore" });
+        var r = await StartAsync(start);
+        r = await NextAsync(r, DesktopCyclePolicy.Plan, Plain());
+        for (var i = 0; i < 12 && StageOf(r) != DesktopCyclePolicy.SettleOrchestrator; i++)
+        {
+            r = StageOf(r) switch
+            {
+                DesktopCyclePolicy.Review => await NextAsync(r, DesktopCyclePolicy.Review, new StepReceipt
+                {
+                    Status = ReceiptStatus.NeedsRevision, ReviewApproved = false,
+                    ReviewIssues = new() { new ReviewIssueRef { Id = "ac1", Severity = "medium", Category = "plan" } },
+                }),
+                DesktopCyclePolicy.Verify => await NextAsync(r, DesktopCyclePolicy.Verify,
+                    new StepReceipt { Status = ReceiptStatus.Succeeded, TestsPassed = true, LintPassed = true }),
+                DesktopCyclePolicy.Sync => await NextAsync(r, DesktopCyclePolicy.Sync, new StepReceipt { Status = ReceiptStatus.Succeeded, Changed = false }),
+                var stage => await NextAsync(r, stage!, Plain()),
+            };
+        }
+        r = await DecideAsync(r, "ac1");
+        r = await NextAsync(r, F.Stage, FiledReceipt(42));
+
+        StageOf(r).Should().Be(DesktopCyclePolicy.Push, "the client did not declare acceptance, so delivery is next");
+        r = await NextAsync(r, DesktopCyclePolicy.Push, new StepReceipt
+        {
+            Status = delivered ? ReceiptStatus.Succeeded : ReceiptStatus.Blocked,
+            ActionOutcome = delivered ? ActionOutcome.Done : ActionOutcome.Denied, ActionKey = "push",
+        });
+        if (delivered)
+        {
+            r = await NextAsync(r, DesktopCyclePolicy.OpenPr, new StepReceipt { Status = ReceiptStatus.Succeeded, ActionOutcome = ActionOutcome.Done, ActionKey = "open_pull_request" });
+            r = await NextAsync(r, DesktopCyclePolicy.Merge, new StepReceipt { Status = ReceiptStatus.Succeeded, ActionOutcome = ActionOutcome.Done, ActionKey = "merge" });
+            var deferral = r.Decision.Should().BeOfType<InternalCellDecision.Complete>().Subject.Body!.Deferral!;
+            deferral.FollowUp!.RunId.Should().Be(F.FollowUpRunId(start.RunId, 42));
+        }
+        else
+        {
+            r = await NextAsync(r, DesktopCyclePolicy.Merge, new StepReceipt { Status = ReceiptStatus.Blocked, ActionOutcome = ActionOutcome.Denied, ActionKey = "merge" });
+            r.Decision.Should().BeOfType<InternalCellDecision.NotDelivered>();
+        }
+
+        var events = await EventsAsync(r.ElsaInstanceId);
+        events.Should().Contain(e => e.Kind == F.FiledLedgerKind);
+        events.Count(e => e.Kind == F.FollowUpScheduledLedgerKind).Should().Be(delivered ? 1 : 0);
+    }
+
     [TestCase(true, "true")]
     [TestCase(false, "")]
     public async Task Coding_children_of_the_issue_cycle_inherit_the_capability(bool declared, string expected)
@@ -168,6 +260,55 @@ public class DesktopFileIssueBridgeTests
     }
 
     // ── helpers ─────────────────────────────────────────────────────────
+
+    private async Task RefusedAsync(string parentRunId, long issue)
+    {
+        var start = Start(runId: F.FollowUpRunId(parentRunId, issue), followUpOf: new FollowUpOf { RunId = parentRunId, IssueNumber = issue });
+        var result = await Bridge(b => b.StartAsync(start, default));
+        result.StatusCode.Should().Be(400, $"a follow-up of {parentRunId} #{issue} was not handed out");
+        result.Error.Should().Be("invalid_follow_up");
+    }
+
+    /// <summary>A coding run stuck at self-review, deferred as tech debt (fix next), filed when it can be, and complete.</summary>
+    private async Task<InternalCellDirectiveResponse> CompleteDeferredAsync(InternalCellStartRequest start)
+    {
+        var r = await DecideAsync(await StuckAtSettleAsync(start), "sum_order");
+        if (StageOf(r) == F.Stage) r = await NextAsync(r, F.Stage, FiledReceipt(42));
+        r.Decision.Should().BeOfType<InternalCellDecision.Complete>();
+        return r;
+    }
+
+    /// <summary>The Orchestrator defers the stuck finding as tech debt, fixed next; the dial approves it.</summary>
+    private async Task<InternalCellDirectiveResponse> DecideAsync(InternalCellDirectiveResponse r, string id)
+    {
+        r = await NextAsync(r, DesktopReviewSettle.OrchestratorStage, new StepReceipt
+        {
+            Status = ReceiptStatus.Succeeded,
+            Settle = new SettleReceipt
+            {
+                Decision = "tech_debt", Reason = "because", When = "fix_next", SuggestedFix = "Share one accumulator", Rationale = "the reason",
+                Assessment = new() { DesktopReviewProgressTests.Assess(id, "degraded", "rare", "minor") },
+            },
+        });
+        var approval = r.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject;
+        return await RespondAsync(r, approval.Wait.WaitId, "approve");
+    }
+
+    private static StepReceipt FiledReceipt(long number) => new()
+    {
+        Status = ReceiptStatus.Succeeded, ActionOutcome = ActionOutcome.Done,
+        FiledIssue = new FiledIssueReceipt { Number = number, Url = $"https://github.com/acme/app/issues/{number}", Reused = false, DocLocation = "dev_bugs" },
+    };
+
+    private static StepReceipt Plain() => new() { Status = ReceiptStatus.Succeeded };
+
+    private async Task<Elsa.Workflows.State.WorkflowState> StoredStateAsync(string instanceId)
+    {
+        using var scope = _provider.CreateScope();
+        var client = await scope.ServiceProvider.GetRequiredService<Elsa.Workflows.Runtime.IWorkflowRuntime>().CreateClientAsync(instanceId);
+        return await client.ExportStateAsync();
+    }
+
 
     /// <summary>Design to self-review, then the same finding rejected until the Orchestrator settles.</summary>
     private async Task<InternalCellDirectiveResponse> StuckAtSettleAsync(InternalCellStartRequest start)
@@ -198,13 +339,13 @@ public class DesktopFileIssueBridgeTests
 
     private static InternalCellStartRequest Start(
         List<string>? capabilities = null, string? runId = null, FollowUpOf? followUpOf = null,
-        string workflowId = P.WorkflowId, List<string>? labels = null) => new()
+        string workflowId = P.WorkflowId, List<string>? labels = null, string protocol = "v2") => new()
     {
         RunId = runId ?? "run-" + Guid.NewGuid().ToString("N")[..8],
         Caller = Caller(),
         WorkflowId = workflowId,
         Issue = new IssueContext { Title = "Add CSV export", Summary = "Export the orders list as CSV.", Labels = labels ?? new() },
-        ProtocolVersion = "v2",
+        ProtocolVersion = protocol,
         RunContext = new RunContext { DeviceId = "dev-1", ThreadId = "thread-1", ProjectId = "prj-1", Origin = RunOrigin.Chat },
         Capabilities = capabilities,
         FollowUpOf = followUpOf,

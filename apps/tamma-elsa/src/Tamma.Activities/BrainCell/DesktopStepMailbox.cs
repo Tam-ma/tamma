@@ -173,6 +173,9 @@ public sealed record DesktopStepDirective
 
     /// <summary>Complete: the wire <c>DeferralResult</c> JSON when the run deferred review findings.</summary>
     public string? DeferralJson { get; init; }
+
+    /// <summary>Complete: the wire <c>DeferralResult</c> list JSON of deferrals carried up from child runs.</summary>
+    public string? ChildDeferralsJson { get; init; }
     /// <summary>Complete (<c>desktop-debug</c>): the fix.</summary>
     public DesktopDocumentRef? Fix { get; init; }
 
@@ -200,7 +203,8 @@ public sealed record DesktopChildResult(
     string Outcome,
     string? ReasonCode = null,
     string? Message = null,
-    string? StageId = null);
+    string? StageId = null,
+    string? DeferralsJson = null);
 
 /// <summary>
 /// One lifecycle or stage event persisted inside the cell's workflow instance state

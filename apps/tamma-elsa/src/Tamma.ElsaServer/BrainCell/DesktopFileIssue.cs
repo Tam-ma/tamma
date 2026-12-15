@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using System.Text.RegularExpressions;
 using Elsa.Extensions;
 using Elsa.Workflows;
 using Tamma.Activities.BrainCell;
@@ -31,7 +32,8 @@ public sealed record DesktopFiling
     /// <summary><c>pending</c> (the file_issue step is out) | <c>filed</c> | <c>not_filed</c>.</summary>
     public string Status { get; init; } = DesktopFileIssue.Pending;
 
-    /// <summary>Not filed: <c>unsupported</c> | <c>denied</c> | <c>failed</c> | <c>invalid_receipt</c>.</summary>
+    /// <summary>Not filed: <c>unsupported</c> | <c>denied</c> | <c>skipped</c> | <c>approval_expired</c> |
+    /// <c>cannot_ask</c> | <c>failed</c> | <c>invalid_receipt</c>.</summary>
     public string? Reason { get; init; }
 
     public long? IssueNumber { get; init; }
@@ -66,7 +68,19 @@ public static class DesktopFileIssue
     public const string NotFiled = "not_filed";
 
     public const string Unsupported = "unsupported";
+
+    /// <summary>The client denied filing (its own dial or policy).</summary>
     public const string Denied = "denied";
+
+    /// <summary>The person chose not to file it.</summary>
+    public const string Skipped = "skipped";
+
+    /// <summary>Nobody answered the filing question in time.</summary>
+    public const string ApprovalExpired = "approval_expired";
+
+    /// <summary>The client asked for approval in a child run, which cannot ask the person.</summary>
+    public const string CannotAsk = "cannot_ask";
+
     public const string Failed = "failed";
     public const string InvalidReceipt = "invalid_receipt";
 
@@ -118,7 +132,7 @@ public static class DesktopFileIssue
         var issues = settle.Issues ?? Array.Empty<SettleIssue>();
         var ids = issues.Select(i => i.Id).ToList();
         var priority = settle.Loop?.Priority ?? (kind == DesktopFindingRisk.TechDebt ? "p2" : "p3");
-        var safeSubject = DesktopReviewSettle.Text(subject?.ReplaceLineEndings(" "), 80);
+        var safeSubject = string.IsNullOrWhiteSpace(subject) ? null : Inert(subject.ReplaceLineEndings(" "), 80).Replace('"', '\'');
         var title = (kind == DesktopFindingRisk.TechDebt ? "Tech debt" : "Known issue") + $": {reviewLabel} findings "
                     + (ids.Count > 0 ? string.Join(", ", ids) : "without ids")
                     + (safeSubject is null ? string.Empty : $" in \"{safeSubject}\"");
@@ -142,24 +156,55 @@ public static class DesktopFileIssue
         sb.Append("## Findings\n");
         var issues = settle.Issues ?? Array.Empty<SettleIssue>();
         if (issues.Count == 0) sb.Append("- The review gave no finding ids.\n");
-        foreach (var i in issues) sb.Append("- ").Append(i.Id).Append(" (").Append(i.Severity).Append(", ").Append(i.Category).Append(")\n");
+        // Ids, severities and categories are closed values the cell checked.
+        foreach (var i in issues) sb.Append("- `").Append(i.Id).Append("` (").Append(i.Severity).Append(", ").Append(i.Category).Append(")\n");
         sb.Append("\n## Risk\n");
         if (settle.Loop?.Assessment is { Count: > 0 } assessed)
-            foreach (var a in assessed) sb.Append("- ").Append(DesktopFindingRisk.Describe(a)).Append('\n');
+            sb.Append(Fenced(string.Join("\n", assessed.Select(a => Inert(DesktopFindingRisk.Describe(a), 2_000)))));
         else
-            sb.Append("- Not rated.\n");
-        sb.Append("\n## What was tried\n").Append(string.IsNullOrWhiteSpace(tried) ? "Not recorded." : tried.Trim()).Append('\n');
+            sb.Append("Not rated.\n");
+        sb.Append("\n## What was tried\n").Append(string.IsNullOrWhiteSpace(tried) ? "Not recorded." : Inert(tried, 1_000)).Append('\n');
         sb.Append("\n## Decision\nDeferred as ").Append(Words(kind)).Append(" by the ")
           .Append(by == DesktopLoopSettle.ByOrchestrator ? "Orchestrator" : "person")
-          .Append(when == DesktopFindingRisk.WhenFixNext ? ", to be fixed next" : ", for the backlog").Append('.');
-        if (settle.Loop?.Rationale is { Length: > 0 } rationale) sb.Append(" Reason: \"").Append(rationale).Append("\".");
-        sb.Append('\n');
-        if (!string.IsNullOrWhiteSpace(suggestedFix)) sb.Append("\n## Suggested fix\n").Append(suggestedFix.Trim()).Append('\n');
+          .Append(when == DesktopFindingRisk.WhenFixNext ? ", to be fixed next" : ", for the backlog").Append(".\n");
+        if (settle.Loop?.Rationale is { Length: > 0 } rationale) sb.Append("\nReason:\n").Append(Fenced(Inert(rationale, 2_000)));
+        if (!string.IsNullOrWhiteSpace(suggestedFix)) sb.Append("\n## Suggested fix\n").Append(Fenced(Inert(suggestedFix, 2_000)));
         sb.Append("\n## Run\nWorkflow `").Append(workflowId).Append("`, ").Append(reviewLabel)
           .Append(", stopped because the loop was ").Append(settle.Trigger == DesktopReviewProgress.RoundCapReason ? "at its round cap" : "stuck")
           .Append(". The client adds the link to this run.\n");
         return sb.ToString();
     }
+
+    // ── Model text, made inert ──────────────────────────────────────────
+
+    private static readonly Regex MarkdownLinkRe = new(@"!?\[([^\]]*)\]\([^)]*\)", RegexOptions.Compiled);
+    private static readonly Regex HtmlRe = new(@"<[^>]*>?", RegexOptions.Compiled);
+    private static readonly Regex UrlRe = new(@"\b(?:https?|ftp|file|javascript|data|vbscript|mailto):\S*", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    private static readonly Regex WwwRe = new(@"\bwww\.\S+", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    private static readonly Regex MentionRe = new(@"@(?=[A-Za-z0-9_\-])", RegexOptions.Compiled);
+    private static readonly Regex IssueRefRe = new(@"#(?=\d)", RegexOptions.Compiled);
+
+    /// <summary>
+    /// Model text (rationale, suggested fix, risk reasons, the task title) made safe for a tracker:
+    /// secrets, home paths and emails redacted; links and HTML removed (link text kept); mentions and
+    /// issue references broken with a zero-width joiner; backticks swapped so a fence cannot close.
+    /// </summary>
+    public static string Inert(string? raw, int max)
+    {
+        var t = DesktopReviewSettle.Text(raw, max);
+        if (t is null) return string.Empty;
+        t = MarkdownLinkRe.Replace(t, "$1");
+        t = HtmlRe.Replace(t, string.Empty);
+        t = UrlRe.Replace(t, "[link removed]");
+        t = WwwRe.Replace(t, "[link removed]");
+        t = t.Replace('`', '\'');
+        t = MentionRe.Replace(t, "@‍");
+        t = IssueRefRe.Replace(t, "#‍");
+        return t.Trim();
+    }
+
+    /// <summary>A fenced block GitHub renders as plain text (no markup, links or mentions).</summary>
+    private static string Fenced(string inert) => "```text\n" + inert + "\n```\n";
 
     /// <summary>A deferral that will not be filed (no capability, or a v1 run): recorded loudly as not filed.</summary>
     public static DesktopFiling NotFiledAs(DesktopFiling f, string reason) => f with { Status = NotFiled, Reason = reason };
@@ -227,30 +272,53 @@ public static class DesktopFileIssue
                                  && Uri.TryCreate(i.Url, UriKind.Absolute, out var u)
                                  && (u.Scheme == Uri.UriSchemeHttps || u.Scheme == Uri.UriSchemeHttp)));
 
-    /// <summary>The client asked before filing: the person approves it, or it is not filed.</summary>
-    public static PendingHumanWait ApprovalWait(DesktopFiling f, string stage, int seq, int timeoutSeconds) => new()
+    public const string ChoiceApprove = "approve";
+    public const string ChoiceSkip = "skip";
+
+    /// <summary>The client asked before filing: the person approves it or skips it.</summary>
+    public static PendingHumanWait ApprovalWait(DesktopFiling f, string stage, int seq, int timeoutSeconds, string prefix = "") => new()
     {
         WaitId = $"wait-{stage}-{seq.ToString(CultureInfo.InvariantCulture)}",
         Kind = "action_approval",
         ReasonCode = "action_approval_required",
         ActionKey = ActionKey,
-        Question = $"File the issue \"{f.Title}\" ({string.Join(", ", f.Labels)}) for the deferred review findings?",
+        Question = prefix + $"File the issue \"{f.Title}\" ({string.Join(", ", f.Labels)}) for the deferred review findings?",
         Options = new[]
         {
-            new DesktopWaitOption("approve", "File the issue"),
-            new DesktopWaitOption("skip", "Don't file it (the deferral stands, not filed)"),
+            new DesktopWaitOption(ChoiceApprove, "File the issue"),
+            new DesktopWaitOption(ChoiceSkip, "Don't file it (the deferral stands, not filed)"),
         },
         TimeoutSeconds = timeoutSeconds,
-        OriginalReasonCode = "file_issue_denied",
+        OriginalReasonCode = "file_issue_needs_approval",
     };
 
     public static bool IsApprovalWait(PendingHumanWait? w) => w is { Kind: "action_approval", ActionKey: ActionKey };
 
-    /// <summary>The answer to <see cref="ApprovalWait"/>: approve files it; anything else (or expiry) leaves it not filed.</summary>
-    public static DesktopFiling AfterApproval(DesktopFiling f, bool timedOut, string? choice)
-        => !timedOut && string.Equals(choice?.Trim(), "approve", StringComparison.OrdinalIgnoreCase)
-            ? f with { Approved = true }
-            : NotFiledAs(f, Denied);
+    /// <summary>
+    /// The answer to <see cref="ApprovalWait"/>: approve files it; skip leaves it not filed (skipped);
+    /// expiry leaves it not filed (approval_expired). Any other answer asks again (<c>AskAgain</c> is the
+    /// prefix for the new question), so a typo never counts as skip.
+    /// </summary>
+    public static (DesktopFiling Filing, string? AskAgain) AfterApproval(DesktopFiling f, bool timedOut, string? choice)
+    {
+        if (timedOut) return (NotFiledAs(f, ApprovalExpired), null);
+        var c = choice?.Trim() ?? string.Empty;
+        if (string.Equals(c, ChoiceApprove, StringComparison.OrdinalIgnoreCase)) return (f with { Approved = true }, null);
+        if (string.Equals(c, ChoiceSkip, StringComparison.OrdinalIgnoreCase)) return (NotFiledAs(f, Skipped), null);
+        return (f, c.Length == 0 ? "No option was chosen. " : $"\"{DesktopReviewSettle.Text(c, 40)}\" is not one of the options. ");
+    }
+
+    /// <summary>
+    /// The state's next filing and wait after an answer, the same in every flow: approved (step again),
+    /// done (not filed), or the question again.
+    /// </summary>
+    public static (DesktopFiling Filing, PendingHumanWait? Wait, bool Done) Answer(
+        DesktopFiling f, bool timedOut, string? choice, string stage, int nextSeq, int timeoutSeconds)
+    {
+        var (after, askAgain) = AfterApproval(f, timedOut, choice);
+        if (askAgain is not null) return (after, ApprovalWait(after, stage, nextSeq, timeoutSeconds, askAgain), false);
+        return (after, null, !after.Approved);
+    }
 
     // ── The outcome ─────────────────────────────────────────────────────
 
@@ -329,27 +397,94 @@ public static class DesktopFileIssue
         DesktopSettleEvents.Add(context, EventTypeOf(after), EventData(workflowId, after), stage);
     }
 
-    /// <summary>At the run's end: schedules the follow-up (fix next, filed, done) and returns the complete body's deferral JSON.</summary>
-    public static string? Finish(ActivityExecutionContext context, string workflowId, DesktopFiling? f, bool runDone)
+    /// <summary>What a finished run reports and schedules: its own deferral, the ones carried up from its
+    /// children, and the follow-ups to start after delivery.</summary>
+    public sealed record Concluded(DeferralResult? Own, IReadOnlyList<DeferralResult> Children, IReadOnlyList<FollowUp> Scheduled);
+
+    /// <summary>
+    /// Follow-ups are scheduled only by the root run, once it is done (delivered): for its own deferral
+    /// and every carried child deferral filed with <c>fix_next</c>, one per issue. A child schedules
+    /// nothing; it carries its deferrals up to its parent.
+    /// </summary>
+    public static Concluded Conclude(DesktopFiling? own, IReadOnlyList<DeferralResult> carried, bool isRoot, bool runDone, string? runId)
     {
-        if (f is null) return null;
+        var schedules = isRoot && runDone && !string.IsNullOrEmpty(runId);
+        var ownResult = own is null ? null : ResultOf(own, schedules ? FollowUpOf(own, runDone: true, runId) : null);
+        var children = carried.Select(c => Copy(c,
+            schedules && c is { When: DesktopFindingRisk.WhenFixNext, Filed: true, IssueNumber: { } n }
+                ? new FollowUp { IssueNumber = n, RunId = FollowUpRunId(runId!, n) }
+                : null)).ToList();
+        var scheduled = new[] { ownResult?.FollowUp }.Concat(children.Select(c => c.FollowUp))
+            .OfType<FollowUp>()
+            .GroupBy(f => f.RunId, StringComparer.Ordinal)
+            .Select(g => g.First())
+            .ToList();
+        return new Concluded(ownResult, children, scheduled);
+    }
+
+    private static DeferralResult Copy(DeferralResult c, FollowUp? followUp) => new()
+    {
+        Kind = c.Kind, When = c.When, By = c.By, Priority = c.Priority, FindingIds = c.FindingIds.ToList(), Filed = c.Filed,
+        NotFiledReason = c.NotFiledReason, IssueNumber = c.IssueNumber, IssueUrl = c.IssueUrl, Reused = c.Reused,
+        DocLocation = c.DocLocation, Summary = c.Summary, FollowUp = followUp,
+    };
+
+    /// <summary>Adds the deferrals the cell recorded for finished children (its fan-in results) to those carried so far.</summary>
+    public static IReadOnlyList<DeferralResult> Carry(IReadOnlyList<DeferralResult> carried, string? childResultsJson)
+    {
+        if (string.IsNullOrWhiteSpace(childResultsJson)) return carried;
+        List<DesktopChildResult>? results;
+        try { results = System.Text.Json.JsonSerializer.Deserialize<List<DesktopChildResult>>(childResultsJson, DesktopStepMailbox.Json); }
+        catch (System.Text.Json.JsonException) { return carried; }
+        var all = carried.ToList();
+        foreach (var r in results ?? new())
+        {
+            if (string.IsNullOrWhiteSpace(r.DeferralsJson)) continue;
+            try { all.AddRange(BrainCellWire.Deserialize<List<DeferralResult>>(r.DeferralsJson)); }
+            catch (System.Text.Json.JsonException) { }
+        }
+        return all;
+    }
+
+    /// <summary>Every deferral a finished run reported (its own, then its children's): what a parent carries up.</summary>
+    public static List<DeferralResult> AllOf(DesktopStepDirective? d)
+    {
+        var all = new List<DeferralResult>();
+        if (d?.DeferralJson is { } own) all.Add(BrainCellWire.Deserialize<DeferralResult>(own));
+        if (d?.ChildDeferralsJson is { } children) all.AddRange(BrainCellWire.Deserialize<List<DeferralResult>>(children));
+        return all;
+    }
+
+    /// <summary>
+    /// At the run's end: concludes the deferrals (follow-ups only on a root that is done), records
+    /// <c>FOLLOW_UP.RUN.SCHEDULED</c> for each follow-up, and returns the directive with the deferral JSON.
+    /// </summary>
+    public static DesktopStepDirective Finish(
+        ActivityExecutionContext context, string workflowId, DesktopStepDirective directive,
+        DesktopFiling? own, IReadOnlyList<DeferralResult> carried, bool runDone)
+    {
+        if (own is null && carried.Count == 0) return directive;
         var runId = context.WorkflowExecutionContext.Properties.TryGetValue(ElsaBrainCellBridgeService.PropRunId, out var r) ? r?.ToString() : null;
-        var followUp = FollowUpOf(f, runDone, runId);
-        if (followUp is not null)
+        var isRoot = string.IsNullOrEmpty(context.WorkflowExecutionContext.ParentWorkflowInstanceId);
+        var concluded = Conclude(own, carried, isRoot, runDone, runId);
+        foreach (var followUp in concluded.Scheduled)
         {
             DesktopEventLedger.Append(context, FollowUpScheduledLedgerKind, stageId: Stage, outcome: followUp.RunId,
-                reasonCode: f.Kind);
+                reasonCode: followUp.IssueNumber.ToString(CultureInfo.InvariantCulture));
             DesktopSettleEvents.Add(context, FollowUpScheduled, new Dictionary<string, object?>
             {
                 ["workflowId"] = workflowId,
-                ["kind"] = f.Kind,
                 ["issueNumber"] = followUp.IssueNumber,
                 ["when"] = followUp.When,
                 ["followUpRunId"] = followUp.RunId,
                 ["parentRunId"] = runId,
             }, Stage);
         }
-        return BrainCellWire.Serialize(ResultOf(f, followUp));
+        return directive with
+        {
+            DeferralJson = concluded.Own is null ? null : BrainCellWire.Serialize(concluded.Own),
+            ChildDeferralsJson = concluded.Children.Count == 0 ? null : BrainCellWire.Serialize(concluded.Children.ToList()),
+        };
     }
 
     /// <summary>The run's input says the client declared <c>file_issue</c>.</summary>

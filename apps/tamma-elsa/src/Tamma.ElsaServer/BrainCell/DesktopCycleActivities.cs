@@ -183,6 +183,7 @@ public class DesktopCycleAdvanceActivity : CodeActivity
         var receipt = ReceiptJson.GetOrDefault(context);
 
         var next = DesktopCyclePolicy.Advance(current, outcome, receipt, ChildResultsJson.GetOrDefault(context));
+        next = next with { ChildDeferrals = DesktopFileIssue.Carry(next.ChildDeferrals, ChildResultsJson.GetOrDefault(context)) };
         NextCycleStateJson.Set(context, DesktopCyclePolicy.Serialize(next));
         DesktopSettleEvents.RecordRound(context, DesktopCyclePolicy.RootWorkflowId, DesktopCyclePolicy.Review, current.ReviewLoop, next.ReviewLoop);
         DesktopSettleEvents.Record(context, DesktopCyclePolicy.RootWorkflowId, current.Settle, next.Settle);
@@ -294,8 +295,10 @@ public class DesktopCycleFinishActivity : CodeActivity
     {
         var final = DesktopCyclePolicy.Deserialize(CycleStateJson.Get(context));
         var directive = DesktopCyclePolicy.TerminalDirective(final);
-        if (final.Stage == DesktopCyclePolicy.Complete)
-            directive = directive with { DeferralJson = DesktopFileIssue.Finish(context, DesktopCyclePolicy.RootWorkflowId, final.Filing, runDone: true) };
+        // Follow-ups only once delivered: a run that ends not delivered reports its deferrals, schedules nothing.
+        if (final.Stage is DesktopCyclePolicy.Complete or DesktopCyclePolicy.NotDelivered)
+            directive = DesktopFileIssue.Finish(context, DesktopCyclePolicy.RootWorkflowId, directive, final.Filing, final.ChildDeferrals,
+                runDone: final.Stage == DesktopCyclePolicy.Complete);
         var childOutcome = DesktopCyclePolicy.ChildOutcomeOf(final);
         var runOutcome = DesktopCyclePolicy.RunOutcomeOf(final);
 

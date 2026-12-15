@@ -144,16 +144,38 @@ public class DesktopFileIssueTests
         P.Advance(approved, W.OutcomeSucceeded, FiledReceipt(P.ReceiptJsonFor, P.FileIssue)).Filing!.Status.Should().Be(F.Filed);
     }
 
-    [TestCase(false, "skip")]
-    [TestCase(false, "abort")]
-    [TestCase(true, null)]
-    public void Declining_or_letting_the_approval_expire_completes_as_deferred_not_filed(bool timedOut, string? choice)
+    [TestCase(false, "skip", F.Skipped)]
+    [TestCase(true, null, F.ApprovalExpired)]
+    public void Skipping_or_letting_the_approval_expire_completes_as_deferred_not_filed_with_its_own_reason(
+        bool timedOut, string? choice, string reason)
     {
         var s = P.Advance(CodingDeferred("known_issue", "backlog"), W.OutcomeNeedsApproval, null);
         s = P.ApplyHumanResponse(s, timedOut, choice, null);
         s.Stage.Should().Be(P.Complete, "the change is done, so an unanswered filing question does not halt the run");
+        s.Filing!.Reason.Should().Be(reason);
+        s.Message.Should().Contain($"not filed ({reason})");
+    }
+
+    [TestCase("abort", "\"abort\" is not one of the options.")]
+    [TestCase("skipp", "\"skipp\" is not one of the options.")]
+    [TestCase("", "No option was chosen.")]
+    public void Any_other_answer_asks_again_so_a_typo_never_skips(string choice, string prefix)
+    {
+        var s = P.Advance(CodingDeferred("known_issue", "backlog"), W.OutcomeNeedsApproval, null);
+        var again = P.ApplyHumanResponse(s, false, choice, null);
+        again.Stage.Should().Be(P.FileIssue);
+        again.Filing!.Status.Should().Be(F.Pending);
+        again.PendingWait!.ActionKey.Should().Be(F.ActionKey);
+        again.PendingWait.WaitId.Should().NotBe(s.PendingWait!.WaitId);
+        again.PendingWait.Question.Should().StartWith(prefix);
+        P.ApplyHumanResponse(again, false, "approve", null).Filing!.Approved.Should().BeTrue();
+    }
+
+    [Test]
+    public void A_client_that_denies_filing_is_recorded_as_denied_by_the_client()
+    {
+        var s = P.Advance(CodingDeferred("known_issue", "backlog"), W.OutcomeDenied, null);
         s.Filing!.Reason.Should().Be(F.Denied);
-        s.Message.Should().Contain("not filed (denied)");
     }
 
     [Test]
@@ -162,11 +184,55 @@ public class DesktopFileIssueTests
         var stuck = T.Stuck(isChild: true) with { FileIssueSupported = true };
         stuck.Stage.Should().Be(P.SettleOrchestrator);
         var s = T.Decide(stuck, "known_issue", T.Assess("sum_order", "cosmetic", "rare", "minor"), when: "backlog");
-        if (s.PendingWait is not null) s = Approve(s);
+        // The Orchestrator's choice waits for the dial at review.settle.*, as in a root run.
+        s.PendingWait!.ReasonCode.Should().Be(DesktopReviewSettle.ReasonApproval);
+        s = P.ApplyHumanResponse(s, false, "approve", null);
         s.Stage.Should().Be(P.FileIssue);
+        s.PendingWait.Should().BeNull();
         s = P.Advance(s, W.OutcomeNeedsApproval, null);
         s.Stage.Should().Be(P.Complete);
-        s.Filing!.Reason.Should().Be(F.Denied);
+        s.Filing!.Reason.Should().Be(F.CannotAsk);
+    }
+
+    [Test]
+    public void Model_text_reaches_the_issue_body_inert()
+    {
+        const string evil = "@acme/team see [click here](https://evil.example/x) <img src=x onerror=alert(1)> "
+                            + "token ghp_abcdefghijklmnopqrstuvwxyzABCDEFGHIJ and ```break out``` #12";
+        var stuck = T.Stuck(category: "plan", severity: "medium") with { FileIssueSupported = true };
+        var s = T.Decide(stuck, "tech_debt", new FindingAssessmentReceipt
+            {
+                Id = "sum_order", Impact = "degraded", Probability = "rare", Severity = "minor", Workaround = false,
+                ImpactReason = "why impact", ProbabilityReason = "why probability", SeverityReason = evil,
+            },
+            when: "backlog", fix: evil, rationale: evil);
+        s = Approve(s);
+        var call = (ExactCall.FileIssue)P.StepFor(s).ExactCalls.Single();
+        var body = call.Body;
+        body.Should().NotContain("@acme").And.Contain("@\u200Dacme", "a mention is neutralised");
+        body.Should().NotContain("](").And.NotContain("https://evil").And.Contain("click here");
+        body.Should().NotContain("<img").And.NotContain("onerror");
+        body.Should().NotContain("ghp_");
+        body.Should().NotContain("#12").And.Contain("#\u200D12", "an issue reference is neutralised");
+        // Every piece of model text sits in a fenced block it cannot close.
+        body.Split("```").Length.Should().Be(1 + 2 * 3, "three fenced blocks: risk, decision reason, suggested fix");
+        body.Should().Contain("```text\n");
+    }
+
+    [Test]
+    public void The_redactor_removes_github_tokens_home_paths_and_emails()
+    {
+        var r = new Tamma.Activities.Security.ErrorRedactor();
+        foreach (var token in new[]
+                 {
+                     "ghp_" + new string('a', 36), "gho_" + new string('b', 36), "ghs_" + new string('c', 36),
+                     "ghu_" + new string('d', 36), "ghr_" + new string('e', 36), "ghp_short123456",
+                     "github_pat_" + new string('F', 22) + "_" + new string('g', 59),
+                 })
+            r.Redact($"x {token} y").Should().NotContain(token).And.Contain("[REDACTED]");
+        r.Redact("at /Users/alice/src/app.cs and /home/bob/x and C:\\Users\\carol\\y")
+            .Should().NotContain("alice").And.NotContain("bob").And.NotContain("carol");
+        r.Redact("mail jane.doe+x@example.co.uk now").Should().NotContain("jane.doe").And.NotContain("example.co.uk");
     }
 
     [Test]
@@ -265,7 +331,7 @@ public class DesktopFileIssueTests
         s.PendingWait!.ActionKey.Should().Be(F.ActionKey);
         var skipped = C.ApplyHumanResponse(s, false, "skip", null);
         skipped.Stage.Should().Be(C.Push);
-        skipped.Filing!.Reason.Should().Be(F.Denied);
+        skipped.Filing!.Reason.Should().Be(F.Skipped);
         C.ApplyHumanResponse(s, false, "approve", null).Stage.Should().Be(C.FileIssue);
     }
 
@@ -295,6 +361,42 @@ public class DesktopFileIssueTests
         F.FollowUpOf(Filing(F.Filed, "backlog"), runDone: true, "run-1").Should().BeNull();
         F.FollowUpOf(Filing(F.Filed, "fix_next"), runDone: true, null).Should().BeNull();
         F.FollowUpOf(null, runDone: true, "run-1").Should().BeNull();
+    }
+
+    [Test]
+    public void Only_the_root_schedules_follow_ups_for_its_own_and_its_childrens_fix_next_deferrals()
+    {
+        var own = Filing(F.Filed, "fix_next");
+        var child = F.ResultOf(Filing(F.Filed, "fix_next") with { IssueNumber = 7 }, null);
+        var backlog = F.ResultOf(Filing(F.Filed, "backlog") with { IssueNumber = 8 }, null);
+
+        var root = F.Conclude(own, new[] { child, backlog, child }, isRoot: true, runDone: true, "run-1");
+        root.Own!.FollowUp!.RunId.Should().Be("run-1.follow-up.42");
+        root.Children.Where(c => c.IssueNumber == 7).Should().OnlyContain(c => c.FollowUp!.RunId == "run-1.follow-up.7");
+        root.Children.Single(c => c.IssueNumber == 8).FollowUp.Should().BeNull("a backlog deferral has no follow-up");
+        root.Scheduled.Select(f => f.RunId).Should().Equal("run-1.follow-up.42", "run-1.follow-up.7");
+
+        var asChild = F.Conclude(own, new[] { child }, isRoot: false, runDone: true, "run-1");
+        asChild.Own!.FollowUp.Should().BeNull("a child carries its deferral up; only the root schedules");
+        asChild.Children.Should().OnlyContain(c => c.FollowUp == null);
+        asChild.Scheduled.Should().BeEmpty();
+
+        F.Conclude(own, new[] { child }, isRoot: true, runDone: false, "run-1").Scheduled.Should().BeEmpty("a root that is not done schedules nothing");
+    }
+
+    [Test]
+    public void Child_deferrals_are_carried_up_from_the_cells_fan_in_results()
+    {
+        var child = F.ResultOf(Filing(F.Filed, "fix_next") with { IssueNumber = 7 }, null);
+        var json = JsonSerializer.Serialize(new[]
+        {
+            new DesktopChildResult("c1", "completed", DeferralsJson: BrainCellWire.Serialize(new List<DeferralResult> { child })),
+            new DesktopChildResult("c2", "escalated"),
+        }, DesktopStepMailbox.Json);
+        var carried = F.Carry(Array.Empty<DeferralResult>(), json);
+        carried.Should().ContainSingle().Which.IssueNumber.Should().Be(7);
+        F.Carry(carried, null).Should().HaveCount(1);
+        F.Carry(carried, "not json").Should().HaveCount(1);
     }
 
     // ── events and wire ─────────────────────────────────────────────────

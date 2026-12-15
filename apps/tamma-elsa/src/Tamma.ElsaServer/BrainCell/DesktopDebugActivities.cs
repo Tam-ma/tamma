@@ -178,7 +178,8 @@ public class DesktopDebugFinishActivity : CodeActivity
         var final = DesktopDebugPolicy.Deserialize(DebugStateJson.Get(context));
         var directive = DesktopDebugPolicy.TerminalDirective(final);
         if (final.Stage == DesktopDebugPolicy.Complete)
-            directive = directive with { DeferralJson = DesktopFileIssue.Finish(context, DesktopDebugPolicy.WorkflowId, final.Filing, runDone: true) };
+            directive = DesktopFileIssue.Finish(context, DesktopDebugPolicy.WorkflowId, directive, final.Filing,
+                Array.Empty<DeferralResult>(), runDone: true);
         var outcome = DesktopDebugPolicy.RunOutcomeOf(final);
 
         context.WorkflowExecutionContext.Properties[DesktopStepMailbox.DirectiveProperty] = DesktopStepMailbox.Serialize(directive);

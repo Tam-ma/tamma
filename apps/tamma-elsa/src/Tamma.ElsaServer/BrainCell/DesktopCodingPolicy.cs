@@ -108,6 +108,9 @@ public sealed record DesktopCodingState
     /// <summary>The completion message while the <c>file_issue</c> step is out.</summary>
     public string? DeferMessage { get; init; }
 
+    /// <summary>Deferrals carried up from finished child runs (the cell's record, read at fan-in).</summary>
+    public IReadOnlyList<DeferralResult> ChildDeferrals { get; init; } = Array.Empty<DeferralResult>();
+
     /// <summary>The direction the self-review loop carries on with (the Orchestrator's or the person's),
     /// shown to the coder and to the reviewer.</summary>
     public string? LoopDirection { get; init; }
@@ -840,9 +843,9 @@ public static partial class DesktopCodingPolicy
         if (s.IsTerminal) return s;
         if (s.Stage == FileIssue && s.Filing is { } filing && DesktopFileIssue.IsApprovalWait(s.PendingWait))
         {
-            var after = DesktopFileIssue.AfterApproval(filing, timedOut, choice);
-            var answered = s with { PendingWait = null, Filing = after };
-            return after.Approved ? answered : FinishFiling(answered);
+            var (after, wait, done) = DesktopFileIssue.Answer(filing, timedOut, choice, FileIssue, s.WaitSeq + 1, s.WaitTimeoutSeconds);
+            var answered = s with { PendingWait = wait, WaitSeq = wait is null ? s.WaitSeq : s.WaitSeq + 1, Filing = after };
+            return done ? FinishFiling(answered) : answered;
         }
         var cleared = s with { PendingWait = null };
         if (timedOut)
@@ -1258,7 +1261,7 @@ public static partial class DesktopCodingPolicy
     {
         var (f, needsApproval) = DesktopFileIssue.Apply(filing, outcome, receipt);
         if (!needsApproval) return FinishFiling(next with { Filing = f });
-        if (!CanAsk(next)) return FinishFiling(next with { Filing = DesktopFileIssue.NotFiledAs(f, DesktopFileIssue.Denied) });
+        if (!CanAsk(next)) return FinishFiling(next with { Filing = DesktopFileIssue.NotFiledAs(f, DesktopFileIssue.CannotAsk) });
         var seq = next.WaitSeq + 1;
         return next with { Filing = f, WaitSeq = seq, PendingWait = DesktopFileIssue.ApprovalWait(f, FileIssue, seq, next.WaitTimeoutSeconds) };
     }

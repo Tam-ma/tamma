@@ -1099,9 +1099,9 @@ public static partial class DesktopDebugPolicy
         if (s.IsTerminal) return s;
         if (s.Stage == FileIssue && s.Filing is { } filing && DesktopFileIssue.IsApprovalWait(s.PendingWait))
         {
-            var after = DesktopFileIssue.AfterApproval(filing, timedOut, choice);
-            var answered = s with { PendingWait = null, Filing = after };
-            return after.Approved ? answered : FinishFiling(answered);
+            var (after, wait, done) = DesktopFileIssue.Answer(filing, timedOut, choice, FileIssue, s.WaitSeq + 1, s.WaitTimeoutSeconds);
+            var answered = s with { PendingWait = wait, WaitSeq = wait is null ? s.WaitSeq : s.WaitSeq + 1, Filing = after };
+            return done ? FinishFiling(answered) : answered;
         }
         var cleared = s with { PendingWait = null };
         if (timedOut)

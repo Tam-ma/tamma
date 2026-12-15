@@ -1171,6 +1171,11 @@ public sealed class CompleteBody
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public DeferralResult? Deferral { get; init; }
 
+    /// <summary>Review findings this run's child runs deferred, carried up at fan-in (follow-ups set only on the root).</summary>
+    [JsonPropertyName("child_deferrals")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<DeferralResult>? ChildDeferrals { get; init; }
+
     /// <summary><c>desktop-debug</c>: the fix (a patch document).</summary>
     [JsonPropertyName("fix")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
