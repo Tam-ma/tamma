@@ -86,6 +86,7 @@ public static class IncidentResponse
     private const string RollbackFailedType = "DEPLOY.ROLLBACK.FAILED";
     private const string RollbackRejectedType = "DEPLOY.ROLLBACK.REJECTED";
     private const string RollbackTargetUnresolvedType = "DEPLOY.ROLLBACK.TARGET_UNRESOLVED";
+    private const string RollbackTargetRefusedType = "DEPLOY.ROLLBACK.TARGET_REFUSED";
 
     private static readonly Regex PlainStepId = new(@"^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$", RegexOptions.CultureInvariant);
 
@@ -185,7 +186,7 @@ public static class IncidentResponse
         {
             null => EarlierRollbackState.None,
             RollbackTarget.RollbackSuccessType => EarlierRollbackState.RolledBack,
-            RollbackFailedType or RollbackTargetUnresolvedType => EarlierRollbackState.Failed,
+            RollbackFailedType or RollbackTargetUnresolvedType or RollbackTargetRefusedType => EarlierRollbackState.Failed,
             RollbackRejectedType => EarlierRollbackState.Refused,
             _ => EarlierRollbackState.Pending,
         };

@@ -68,6 +68,26 @@ public static class AcceptanceEscalationReasonExtensions
         EnumWire<AcceptanceEscalationReason>.ToWire(reason);
 
     /// <summary>
+    /// Story 41-22 (review F2) — the escalation reason a DECIDER (a person on the decision
+    /// route, or the orchestrator agent) gave, read from its wire string. Unknown or missing
+    /// reads as <see cref="AcceptanceEscalationReason.AcceptorJudgment"/>. So does
+    /// <see cref="AcceptanceEscalationReason.DecisionExpired"/>: only the decision wait's own
+    /// timer may say the window expired, because only it also emits
+    /// <c>APPROVAL.DECISION.EXPIRED</c>.
+    /// </summary>
+    public static AcceptanceEscalationReason FromDeciderWire(string? wire)
+    {
+        if (!string.IsNullOrWhiteSpace(wire))
+        {
+            foreach (var r in Enum.GetValues<AcceptanceEscalationReason>())
+                if (r != AcceptanceEscalationReason.DecisionExpired
+                    && string.Equals(r.ToWire(), wire.Trim(), StringComparison.OrdinalIgnoreCase))
+                    return r;
+        }
+        return AcceptanceEscalationReason.AcceptorJudgment;
+    }
+
+    /// <summary>
     /// Maps an escalation reason to its terminal <see cref="DocumentLifecycleOutcome"/>,
     /// or <c>null</c> when the reason is escalation-only (never a terminal
     /// lifecycle state). Drift-pinned so 39-6 never string-matches (D10):

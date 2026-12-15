@@ -98,16 +98,9 @@ public sealed class DocumentDecisionSubmissionService
             result.Resumed, result.GateNotFound, result.WorkflowInstanceId, kind, channel.ToWire());
     }
 
+    // A person may not claim the decision window expired (Story 41-22, review F2).
     private static AcceptanceEscalationReason ParseEscalationReason(string? wire)
-    {
-        if (!string.IsNullOrWhiteSpace(wire))
-        {
-            foreach (var reason in Enum.GetValues<AcceptanceEscalationReason>())
-                if (string.Equals(reason.ToWire(), wire, StringComparison.OrdinalIgnoreCase))
-                    return reason;
-        }
-        return AcceptanceEscalationReason.AcceptorJudgment;
-    }
+        => AcceptanceEscalationReasonExtensions.FromDeciderWire(wire);
 }
 
 /// <summary>

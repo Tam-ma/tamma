@@ -107,6 +107,35 @@ public class LifecycleResumeCalculatorTests
     }
 
     [Test]
+    public void ApprovalRequested_Unanswered_KeepsWhenItWasAskedFor()
+    {
+        // Story 41-22 (review F6) — a re-entry at Accept must not restart the decision window,
+        // so the position carries when the unanswered request was first made.
+        var events = new[]
+        {
+            Row("DOCUMENT.PRODUCED.SUCCESS", 1, Doc, 0),
+            Row("APPROVAL.REQUESTED", 4, Doc, 0, Session),
+        };
+        var p = LifecycleResumeCalculator.Reconstruct(Type, null, events);
+        p.PendingDecisionRequestedAtUtc.Should().Be(new DateTime(2026, 7, 23, 0, 0, 4, DateTimeKind.Utc));
+    }
+
+    [Test]
+    public void ApprovalRequestedAgain_ForANewSession_KeepsTheNewerTime()
+    {
+        var newer = Guid.Parse("0192a8b0-3333-7abc-8def-000000000003");
+        var events = new[]
+        {
+            Row("APPROVAL.REQUESTED", 4, Doc, 0, Session),
+            Row("APPROVAL.PROVIDED", 5, Doc, 0, Session),
+            Row("APPROVAL.REQUESTED", 9, Doc, 1, newer),
+        };
+        var p = LifecycleResumeCalculator.Reconstruct(Type, null, events);
+        p.PendingDecisionSessionId.Should().Be(newer);
+        p.PendingDecisionRequestedAtUtc.Should().Be(new DateTime(2026, 7, 23, 0, 0, 9, DateTimeKind.Utc));
+    }
+
+    [Test]
     public void ApprovalProvided_ClearsPending_NotAccept()
     {
         var events = new[]

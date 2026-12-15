@@ -142,6 +142,7 @@ public class IncidentResponseTests
     [TestCase(RollbackTarget.RollbackSuccessType, IncidentResponse.EarlierRollbackState.RolledBack)]
     [TestCase("DEPLOY.ROLLBACK.FAILED", IncidentResponse.EarlierRollbackState.Failed)]
     [TestCase("DEPLOY.ROLLBACK.TARGET_UNRESOLVED", IncidentResponse.EarlierRollbackState.Failed)]
+    [TestCase("DEPLOY.ROLLBACK.TARGET_REFUSED", IncidentResponse.EarlierRollbackState.Failed)]
     [TestCase("DEPLOY.ROLLBACK.REJECTED", IncidentResponse.EarlierRollbackState.Refused)]
     [TestCase("DEPLOY.ROLLBACK.TARGET_RESOLVED", IncidentResponse.EarlierRollbackState.Pending)]
     [TestCase("DEPLOY.ROLLBACK.APPROVAL_REQUESTED", IncidentResponse.EarlierRollbackState.Pending)]

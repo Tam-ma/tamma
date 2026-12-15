@@ -13,6 +13,15 @@ Status: in-review (2026-12-14). Built: `incident-response` (a sequencer) and thr
   - Tools are off for `(devops, plan-incident-response)` (v4). The plan needs none.
   - The run requires a verified tenant (`TenantRunScope.Require`). It continues with incidents, so a faulted stage reads as not accepted and ends in `INCIDENT.RESPONSE.FAILED`.
   - The start route checks `badRef` for `incident-response` the same way it does for `emergency-rollback`.
+- **Second review fixes (2026-12-14):**
+  - The lifecycle reads a `decisionExpiryMinutes` sent as JSON (a number or a numeric string), as the HTTP API, chat and a serialized dispatch send it. Before, it was dropped and the wait had no end.
+  - A person or the orchestrator agent can no longer give the reason `decision-expired`; it reads as their own judgment (`acceptor-judgment`). Only the wait's timer says a window expired, and it also emits `APPROVAL.DECISION.EXPIRED`.
+  - When emergency-rollback refuses a target because a ref read back from the history is not a ref, it now ends with `DEPLOY.ROLLBACK.TARGET_REFUSED`. Before, its last event was `TARGET_RESOLVED`, which an incident looking it up read as still waiting.
+  - A lifecycle that re-enters at Accept keeps the original request time, so its decision window does not restart. Its acceptance request now also names the recovered decision session, the one the wait is on. Before, it named a new session nobody was waiting on.
+- **Known limits (fail-safe, by design):**
+  - An earlier rollback that is still waiting is recorded as `rollback_pending`, and the run ends `resolved_without_recovery`. The incident does not follow it up; the rollback's own run still ends on its own (approved, rejected or timed out), and its events say how.
+  - `resolved` with `rollbackDisposition` `none` means the plan asked for no rollback; it does not say production recovered on its own.
+  - A fault in one of the incident workflow's own steps (not a stage) ends the run `failed` (the status defaults to failed) without `INCIDENT.RESPONSE.FAILED`; the fault is recorded as an Elsa incident on the run.
 - **Not done here:** AC3's autonomy-100 half is policy the caller passes (`acceptanceRulesJson`, plan D8), not compiled in; AC4 (postmortem action items to role-scoped Task View entries) stays blocked on 39-20; the reactive trigger is 41-32. `incident-response` is startable by a tenant member (`POST /api/workflows/definitions/incident-response/start`).
 
 

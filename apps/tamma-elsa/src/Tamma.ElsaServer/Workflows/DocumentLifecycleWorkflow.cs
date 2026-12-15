@@ -266,10 +266,20 @@ public class DocumentLifecycleWorkflow : WorkflowBase
                 stateJson.Set(ctx, DocumentLifecycleHelper.Serialize(state));
                 UpdateCurrent(ctx, state, currentDocId, currentDocJson, currentRound);
 
-                // Accept re-entry re-suspends on the SAME recovered decision session (D6).
+                // Accept re-entry re-suspends on the SAME recovered decision session (D6). The
+                // acceptance request names that session too, so the request a decider answers is
+                // the one the wait is on, and the window keeps counting from the original request
+                // instead of restarting (Story 41-22, review F6).
                 if (position.ResumeAt == LifecycleResumeStage.Accept &&
                     position.PendingDecisionSessionId is Guid recovered && recovered != Guid.Empty)
+                {
                     sessionId.Set(ctx, recovered.ToString());
+                    state = state with { SessionId = recovered };
+                    stateJson.Set(ctx, DocumentLifecycleHelper.Serialize(state));
+                    if (position.PendingDecisionRequestedAtUtc is DateTime askedAt)
+                        acceptRequestedAtUtc.Set(ctx, new DateTimeOffset(DateTime.SpecifyKind(askedAt, DateTimeKind.Utc))
+                            .ToString("O", CultureInfo.InvariantCulture));
+                }
 
                 return position.ResumeAt switch
                 {
@@ -620,8 +630,12 @@ public class DocumentLifecycleWorkflow : WorkflowBase
             Value = new(ctx =>
             {
                 var state = DocumentLifecycleHelper.Deserialize(stateJson.Get(ctx));
-                // D4/39-8 — stamp the request time (durationMs basis; fail-loud if missing).
-                acceptRequestedAtUtc.Set(ctx, DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture));
+                // D4/39-8 — stamp the request time (durationMs basis; fail-loud if missing). A
+                // re-entry at Accept keeps the recovered original time, so neither the duration
+                // nor the decision window restarts (Story 41-22, review F6). Any later round (a
+                // revision) is a new request and gets a new time.
+                if (reEntryStage.Get(ctx) != "accept" || string.IsNullOrWhiteSpace(acceptRequestedAtUtc.Get(ctx)))
+                    acceptRequestedAtUtc.Set(ctx, DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture));
 
                 var request = new AcceptanceRequest
                 {
@@ -1416,6 +1430,11 @@ public class DocumentLifecycleWorkflow : WorkflowBase
             case long l: return l;
             case decimal m: return (double)m;
             case string s when double.TryParse(s, NumberStyles.Any, CultureInfo.InvariantCulture, out var parsed): return parsed;
+            // The HTTP API, chat and a serialized dispatch hand numbers over as JsonElement
+            // (Story 41-22, review F1): a window dropped here would leave the wait unbounded.
+            case JsonElement { ValueKind: JsonValueKind.Number } n when n.TryGetDouble(out var number): return number;
+            case JsonElement { ValueKind: JsonValueKind.String } js
+                when double.TryParse(js.GetString(), NumberStyles.Any, CultureInfo.InvariantCulture, out var fromText): return fromText;
             default: return null;
         }
     }

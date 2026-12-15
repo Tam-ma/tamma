@@ -257,6 +257,26 @@ public class AcceptanceRulesModelTests
     public void AcceptanceEscalationReason_wire_roundtrip(AcceptanceEscalationReason r, string wire) =>
         r.ToWire().Should().Be(wire);
 
+    [TestCase("decision-expired")]
+    [TestCase("DECISION-EXPIRED")]
+    [TestCase(" decision-expired ")]
+    public void FromDeciderWire_never_gives_decision_expired(string wire)
+    {
+        // Story 41-22 (review F2) — only the decision wait's timer may say the window expired
+        // (it also emits APPROVAL.DECISION.EXPIRED); a person or an agent saying so reads as
+        // their own judgment.
+        AcceptanceEscalationReasonExtensions.FromDeciderWire(wire)
+            .Should().Be(AcceptanceEscalationReason.AcceptorJudgment);
+    }
+
+    [TestCase("rounds-exhausted", AcceptanceEscalationReason.RoundsExhausted)]
+    [TestCase(" Reject-Requires-Human ", AcceptanceEscalationReason.RejectRequiresHuman)]
+    [TestCase(null, AcceptanceEscalationReason.AcceptorJudgment)]
+    [TestCase("", AcceptanceEscalationReason.AcceptorJudgment)]
+    [TestCase("no-such-reason", AcceptanceEscalationReason.AcceptorJudgment)]
+    public void FromDeciderWire_reads_every_other_reason(string? wire, AcceptanceEscalationReason expected)
+        => AcceptanceEscalationReasonExtensions.FromDeciderWire(wire).Should().Be(expected);
+
     [Test]
     public void ToLifecycleOutcome_maps_three_reasons_and_nulls_the_other_four()
     {

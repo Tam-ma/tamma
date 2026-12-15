@@ -92,7 +92,7 @@ Each stage is a thin binding over the Document Lifecycle, in the same shape as [
 | `incident-response-plan` | `devops` / `plan-incident-response` (no tools) | Plan | the accepted diagnosis | `INCIDENT.PLAN.*` |
 | `incident-postmortem` | `devops` / `write-postmortem` | prose (postmortem) | the accepted diagnosis and plan | `INCIDENT.POSTMORTEM.*` |
 
-Each stage emits `STARTED`, `DRAFTED`, `ACCEPTED` or `FAILED`. The lifecycle adds its own `DOCUMENT.*` events. Each document waits at most `decisionExpiryMinutes` for a decision; when the window ends, the wait emits `APPROVAL.DECISION.EXPIRED` and the stage fails with `decision-expired`.
+Each stage emits `STARTED`, `DRAFTED`, `ACCEPTED` or `FAILED`. The lifecycle adds its own `DOCUMENT.*` events. Each document waits at most `decisionExpiryMinutes` for a decision; when the window ends, the wait emits `APPROVAL.DECISION.EXPIRED` and the stage fails with `decision-expired`. The window may be sent as a number or as a numeric string. Only the wait itself can end a decision as expired: a person or the agent who gives the reason `decision-expired` is read as escalating on their own judgment. If the engine restarts while a document is waiting, the window keeps counting from the original request.
 
 ## Outputs
 
@@ -104,6 +104,10 @@ Each stage emits `STARTED`, `DRAFTED`, `ACCEPTED` or `FAILED`. The lifecycle add
 Also: `incidentId`, `failedStage` (`inputs`, `diagnosis`, `plan`, `rollback` or `postmortem`), `failedOutcome` (the failed stage's lifecycle outcome, such as `decision-expired`), `diagnosisDocumentId`, `planDocumentId`, `postmortemDocumentId`, `rollbackDisposition` (`none`, `already_rolled_back`, `rollback_pending`, `earlier_rollback_refused`, `earlier_rollback_failed`, `rollback_lookup_failed`, or an Emergency Rollback status) and `error`.
 
 ## Known gaps
+
+- An earlier rollback of this incident that is still waiting is recorded as `rollback_pending`, and the run ends `resolved_without_recovery`. The incident does not follow that rollback up; the rollback ends on its own (approved, rejected or timed out), and its `DEPLOY.ROLLBACK.*` events say how.
+- `resolved` with `rollbackDisposition` `none` means the plan asked for no rollback. It does not say whether production recovered on its own.
+- A fault in one of this workflow's own steps (not in a stage) ends the run `failed`, but without `INCIDENT.RESPONSE.FAILED`. The fault is recorded on the run as an Elsa incident.
 
 - Nothing starts it from an alert yet (Story 41-32).
 - Postmortem action items are not yet turned into tasks for the roles that own them (blocked on Story 39-20).

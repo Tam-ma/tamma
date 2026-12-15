@@ -117,6 +117,41 @@ public class LifecycleReEntryIntegrationTests
         stream.Should().NotContain(DocumentEvents.ProducedSuccess);
     }
 
+    [Test]
+    public async Task Crash_WhileWaitingForADecision_ReEntersAtAccept_WithoutRestartingTheWindow()
+    {
+        // Story 41-22 (review F6) — the request was made long ago (2026-07-23). Re-entry must
+        // keep that time, so a 60-minute window has already run out and the next timer is the
+        // end of the window, due at once — not a fresh 60 minutes from now.
+        var session = Guid.Parse("0192a8b0-2222-7abc-8def-000000000002");
+        var docs = new FakeDocuments(latestAccepted: Array.Empty<DocumentInstance>(),
+            byId: new() { [ExistingDoc] = ValidatedRow() });
+        var events = new FakeEvents(
+            document: new[]
+            {
+                Ev("DOCUMENT.PRODUCED.SUCCESS", 1, ExistingDoc, 0),
+                Ev("DOCUMENT.VALIDATED.SUCCESS", 2, ExistingDoc, 0),
+                Ev("DOCUMENT.REVIEWED", 3, ExistingDoc, 0),
+            },
+            approval: new[] { Ev("APPROVAL.REQUESTED", 4, ExistingDoc, 0, session) });
+
+        var capture = new CapturingHandler();
+        await using var provider = BuildProvider(capture, docs, events);
+
+        var request = await RunToSuspendAsync(provider, decisionExpiryMinutes: 60);
+        request.Should().NotBeNull("an Accept re-entry re-suspends on the recovered gate");
+        request!.DecisionSessionId.Should().Be(session);
+
+        var bookmarks = await provider.GetRequiredService<IBookmarkStore>().FindManyAsync(
+            new Elsa.Workflows.Runtime.Filters.BookmarkFilter(), CancellationToken.None);
+        var due = bookmarks
+            .Select(b => b.Payload?.GetType().GetProperty("ResumeAt")?.GetValue(b.Payload))
+            .OfType<DateTimeOffset>()
+            .Should().ContainSingle("the wait arms one timer").Subject;
+        due.Should().BeBefore(DateTimeOffset.UtcNow.AddMinutes(5),
+            "the window counts from the original request, which is long past");
+    }
+
     // ── (ii) AC8 — fresh run suspends on the accept gate, resumes via the seam ──
 
     [Test]
@@ -149,15 +184,17 @@ public class LifecycleReEntryIntegrationTests
     [SetUp]
     public void Reset() { Llm.Clear(); Reviews.Clear(); }
 
-    private static async Task<AcceptanceRequest?> RunToSuspendAsync(IServiceProvider provider)
+    private static async Task<AcceptanceRequest?> RunToSuspendAsync(IServiceProvider provider, int? decisionExpiryMinutes = null)
     {
+        var input = LifecycleInput();
+        if (decisionExpiryMinutes is int minutes) input["decisionExpiryMinutes"] = minutes;
         var publisher = provider.GetRequiredService<CapturingPublisher>();
         var runtime = provider.GetRequiredService<IWorkflowRuntime>();
         var client = await runtime.CreateClientAsync();
         await client.CreateAndRunInstanceAsync(new CreateAndRunWorkflowInstanceRequest
         {
             WorkflowDefinitionHandle = WorkflowDefinitionHandle.ByDefinitionId("document-lifecycle"),
-            Input = LifecycleInput(),
+            Input = input,
         });
         await ElsaRuntimeHarness.WaitAsync(
             client, st => publisher.Last is not null || ElsaRuntimeHarness.IsFinished(st), "document-lifecycle gate");
@@ -260,7 +297,7 @@ public class LifecycleReEntryIntegrationTests
 
     // ── seed fixtures ──────────────────────────────────────────────────
 
-    private static DomainEvent Ev(string type, long seq, Guid documentId, int round)
+    private static DomainEvent Ev(string type, long seq, Guid documentId, int round, Guid? session = null)
     {
         var tags = new Dictionary<string, object?>
         {
@@ -269,6 +306,7 @@ public class LifecycleReEntryIntegrationTests
             ["documentId"] = documentId.ToString(),
             ["round"] = round,
         };
+        if (session is Guid s) tags["sessionId"] = s.ToString();
         return new DomainEvent
         {
             Id = Guid.NewGuid(), Type = type, TenantId = Tenant,

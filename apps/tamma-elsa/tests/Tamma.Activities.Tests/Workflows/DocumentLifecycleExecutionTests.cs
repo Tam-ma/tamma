@@ -161,6 +161,48 @@ public class DocumentLifecycleExecutionTests
     }
 
     [Test]
+    public async Task ADecisionWindow_SentAsJson_IsStillUsed()
+    {
+        // Review F1 — the HTTP API, chat and a serialized dispatch hand inputs over as
+        // JsonElement. A window sent that way must still bound the wait.
+        ScriptedResponder.Llm.Add(ValidDecomposition());
+        ScriptedResponder.Reviews.Add(ApproveReview());
+
+        var capture = new CapturingHandler();
+        var publisher = new CapturingPublisher();
+        await using var provider = BuildProvider(capture, publisher);
+
+        var run = await RunToSuspendRunAsync(provider, publisher,
+            new Dictionary<string, object> { ["decisionExpiryMinutes"] = JsonSerializer.SerializeToElement(60) });
+        run.Request.Should().NotBeNull("the run must reach the decision wait");
+        await ElsaRuntimeHarness.FireTimerAsync(provider, run.InstanceId);
+        var state = await ElsaRuntimeHarness.WaitForFinishedAsync(provider, run.InstanceId);
+
+        Outcome(state.Output).Should().Be(DocumentLifecycleOutcome.DecisionExpired.ToWire());
+        CapturedTypes(capture).Should().Contain(ApprovalEvents.DecisionExpired);
+    }
+
+    [TestCase("60")]
+    [TestCase("60.0")]
+    public async Task ADecisionWindow_SentAsAJsonString_IsStillUsed(string text)
+    {
+        ScriptedResponder.Llm.Add(ValidDecomposition());
+        ScriptedResponder.Reviews.Add(ApproveReview());
+
+        var capture = new CapturingHandler();
+        var publisher = new CapturingPublisher();
+        await using var provider = BuildProvider(capture, publisher);
+
+        var run = await RunToSuspendRunAsync(provider, publisher,
+            new Dictionary<string, object> { ["decisionExpiryMinutes"] = JsonSerializer.SerializeToElement(text) });
+        run.Request.Should().NotBeNull();
+        await ElsaRuntimeHarness.FireTimerAsync(provider, run.InstanceId);
+        var state = await ElsaRuntimeHarness.WaitForFinishedAsync(provider, run.InstanceId);
+
+        Outcome(state.Output).Should().Be(DocumentLifecycleOutcome.DecisionExpired.ToWire());
+    }
+
+    [Test]
     public async Task PendingDecision_CancelledWithAReject_EndsAtTheRejectedTerminal()
     {
         ScriptedResponder.Llm.Add(ValidDecomposition());
