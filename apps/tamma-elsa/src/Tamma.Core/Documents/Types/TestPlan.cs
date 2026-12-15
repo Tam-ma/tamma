@@ -26,6 +26,14 @@ public sealed record TestPlanStrategyLine
     [JsonPropertyName("description")] public string Description { get; init; } = "";
     [JsonPropertyName("coverageTarget")] public string CoverageTarget { get; init; } = "";
     [JsonPropertyName("riskAreaRef")] public string RiskAreaRef { get; init; } = "";
+
+    /// <summary>
+    /// Story 41-13 (AC2) — the ids of the acceptance criteria this line tests. Optional: a
+    /// line can cover a risk that no criterion names. Checked only by
+    /// <see cref="TestPlanDocumentType.ValidateWithContext"/>, against the accepted
+    /// <c>acceptance-criteria</c> document the binding consumed.
+    /// </summary>
+    [JsonPropertyName("acceptanceCriteriaRefs")] public IReadOnlyList<string> AcceptanceCriteriaRefs { get; init; } = [];
 }
 
 /// <summary>
@@ -89,6 +97,18 @@ public sealed class TestPlanDocumentType : IDocumentType
 
     /// <summary>Exit criteria missing — the plan must state when testing is done.</summary>
     public const string ExitCriteriaMissing = "EXIT_CRITERIA_MISSING";
+
+    /// <summary>
+    /// Story 41-13 (AC2, context rule) — a strategy line cites an acceptance-criterion id that the
+    /// consumed <c>acceptance-criteria</c> document does not have.
+    /// </summary>
+    public const string StrategyLineUnknownCriterion = "STRATEGY_LINE_UNKNOWN_CRITERION";
+
+    /// <summary>
+    /// Story 41-13 (AC2, context rule) — a criterion of the consumed <c>acceptance-criteria</c>
+    /// document is cited by no strategy line, so the plan does not say how it will be tested.
+    /// </summary>
+    public const string AcceptanceCriterionNotCovered = "ACCEPTANCE_CRITERION_NOT_COVERED";
 
     public string Key => DocumentTypeKey.TestPlan.ToWire();
     public int SchemaVersion => 1;
@@ -222,19 +242,104 @@ public sealed class TestPlanDocumentType : IDocumentType
                 $"1..{riskAreas.Count} sequence — risks must be ranked in a total order."));
     }
 
+    /// <summary>
+    /// Story 41-13 (AC2) — run the payload-only <see cref="Validate"/> and, when the accepted
+    /// <c>acceptance-criteria</c> body is supplied as context (<c>{ "criteria": [ { "id" } ] }</c>),
+    /// check the trace both ways: no line cites an unknown criterion
+    /// (<see cref="StrategyLineUnknownCriterion"/>) and every criterion is cited by a line
+    /// (<see cref="AcceptanceCriterionNotCovered"/>). An empty or unreadable context, or one with no
+    /// criteria, means payload-only validation — never a throw (the UxSpec precedent).
+    /// Implemented as a plain public method: it is a default interface member, not an override.
+    /// </summary>
+    public DocumentValidationResult ValidateWithContext(JsonElement payload, string validationContextJson) =>
+        DocumentPayloadGuard.Run(payload, p => ValidateWithContextCore(p, validationContextJson));
+
+    private DocumentValidationResult ValidateWithContextCore(JsonElement payload, string validationContextJson)
+    {
+        var baseResult = Validate(payload);
+
+        if (string.IsNullOrWhiteSpace(validationContextJson))
+            return baseResult;
+
+        var criterionIds = ReadAcceptanceCriterionIds(validationContextJson);
+        if (criterionIds is null || criterionIds.Count == 0)
+            return baseResult;
+
+        TestPlan? doc;
+        try
+        {
+            doc = payload.Deserialize<TestPlan>(DocumentJson.Options);
+        }
+        catch (JsonException)
+        {
+            return baseResult; // malformed payload already reported by the base validate.
+        }
+
+        var extra = new List<DocumentViolation>();
+        var cited = new HashSet<string>(StringComparer.Ordinal);
+        var index = 0;
+        foreach (var line in doc?.StrategyLines ?? [])
+        {
+            index++;
+            var label = string.IsNullOrWhiteSpace(line.Description) ? $"#{index}" : $"'{line.Description}'";
+            foreach (var raw in line.AcceptanceCriteriaRefs ?? [])
+            {
+                var id = raw?.Trim() ?? "";
+                if (id.Length == 0)
+                    continue;
+                if (criterionIds.Contains(id))
+                    cited.Add(id);
+                else
+                    extra.Add(new DocumentViolation(
+                        StrategyLineUnknownCriterion,
+                        $"Strategy line {label} cites acceptance criterion '{id}', which the accepted " +
+                        "acceptance-criteria document does not have — cite only criteria that exist."));
+            }
+        }
+
+        foreach (var id in criterionIds.Where(id => !cited.Contains(id)).OrderBy(id => id, StringComparer.Ordinal))
+            extra.Add(new DocumentViolation(
+                AcceptanceCriterionNotCovered,
+                $"Acceptance criterion '{id}' is cited by no strategy line — add it to the " +
+                "acceptanceCriteriaRefs of the line that tests it."));
+
+        if (extra.Count == 0)
+            return baseResult;
+
+        var merged = new List<DocumentViolation>(baseResult.Violations);
+        merged.AddRange(extra);
+        return DocumentValidationResult.Invalid(merged.ToArray());
+    }
+
+    /// <summary>The criterion ids of a consumed <c>acceptance-criteria</c> body; <c>null</c> when it
+    /// cannot be read, so the caller falls back to payload-only validation.</summary>
+    private static HashSet<string>? ReadAcceptanceCriterionIds(string acceptanceCriteriaJson)
+    {
+        AcceptanceCriteria? criteria;
+        try
+        {
+            criteria = JsonSerializer.Deserialize<AcceptanceCriteria>(acceptanceCriteriaJson, DocumentJson.Options);
+        }
+        catch (Exception ex) when (ex is JsonException or NotSupportedException or InvalidOperationException)
+        {
+            return null;
+        }
+
+        return (criteria?.Criteria ?? [])
+            .Where(c => c is not null)
+            .Select(c => c.Id?.Trim() ?? "")
+            .Where(id => id.Length > 0)
+            .ToHashSet(StringComparer.Ordinal);
+    }
+
     public string RenderContract() => Contract;
 
     public IReadOnlyList<DocumentExample> Examples => s_examples;
 
     // ── Contract + examples ──────────────────────────────────────────────────
-    // Producing cell (41-1b D4): (tester, plan-test-strategy).
-    // The cell is NOT bound in ContractBindingTests yet (no compiled dispatch site
-    // exists until 41-13 lands its workflow — the stale-Bindings guard forbids an
-    // early entry); the intended tokens below are pinned Core-side by
-    // RenderContractTokenTests so 41-13 binds against a stable contract. The
-    // shipped plan-test-strategy.md still instructs the legacy plan wire — it is
-    // baselined in TemplateExampleConformanceTests.KnownNonConformingTemplates
-    // (owned by 41-13, which rewrites it when it binds).
+    // Producing cell (41-1b D4): (tester, plan-test-strategy), bound by Story 41-13's
+    // test-plan-authoring workflow. ContractBindingTests pins the cell's template to
+    // these tokens, and plan-test-strategy.md (v3) carries this shape.
     private const string Contract =
         """
         Return ONLY a JSON object of this shape:
@@ -247,7 +352,8 @@ public sealed class TestPlanDocumentType : IDocumentType
             {
               "description": "what will be tested and how",
               "coverageTarget": "the coverage this line achieves",
-              "riskAreaRef": "concurrency"
+              "riskAreaRef": "concurrency",
+              "acceptanceCriteriaRefs": ["AC-1"]
             }
           ],
           "environments": ["local", "ci"],
@@ -257,6 +363,8 @@ public sealed class TestPlanDocumentType : IDocumentType
         Rules: state the "scope"; rank every risk area in a unique, gap-free 1..N order;
         every strategy line must reference a declared risk area by name and state a
         "coverageTarget"; state at least one entry criterion and one exit criterion.
+        When acceptance criteria are given, every criterion id must appear in the
+        "acceptanceCriteriaRefs" of at least one line, and lines cite only ids that exist.
         """;
 
     private static readonly IReadOnlyList<DocumentExample> s_examples = new[]
@@ -272,7 +380,7 @@ public sealed class TestPlanDocumentType : IDocumentType
                 { "name": "config", "rank": 2, "rationale": "Per-tenant limits are operator-supplied." }
               ],
               "strategyLines": [
-                { "description": "Parallel-request integration tests over one tenant", "coverageTarget": "all limiter branches", "riskAreaRef": "concurrency" },
+                { "description": "Parallel-request integration tests over one tenant", "coverageTarget": "all limiter branches", "riskAreaRef": "concurrency", "acceptanceCriteriaRefs": ["AC-1"] },
                 { "description": "Property tests over limit configs", "coverageTarget": "config parse + clamp paths", "riskAreaRef": "config" }
               ],
               "environments": ["ci"],

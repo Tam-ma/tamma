@@ -351,6 +351,24 @@ public class ContractBindingTests
                 One("\"rationale\""), One("\"value\""), One("\"effort\""),
             ]),
 
+            // TestPlanAuthoringWorkflow (Story 41-13) binds the (tester, plan-test-strategy) cell
+            // as the produce step of its document-lifecycle binding. The shape authority is the
+            // typed validator Tamma.Core/Documents/Types/TestPlan.cs
+            // (TestPlanDocumentType.Validate, plus ValidateWithContext for the criteria trace).
+            // The token groups are 41-1b's PendingProducerCells entry plus
+            // "acceptanceCriteriaRefs", which 41-13 added for AC2; RenderContractTokenTests
+            // .TestPlanTokens holds the same 13. The shipped template instructed the legacy Plan
+            // wire (tasks/files/complexity) and carried none of the TestPlan fields; it was
+            // REWRITTEN to this wire in the same change (version 2 → 3), and its
+            // KnownNonConformingTemplates baseline deleted.
+            [("tester", "plan-test-strategy")] = new("TestPlanDocumentType.Validate",
+            [
+                One("\"scope\""), One("\"riskAreas\""), One("\"name\""), One("\"rank\""),
+                One("\"rationale\""), One("\"strategyLines\""), One("\"description\""),
+                One("\"coverageTarget\""), One("\"riskAreaRef\""), One("\"acceptanceCriteriaRefs\""),
+                One("\"environments\""), One("\"entryCriteria\""), One("\"exitCriteria\""),
+            ]),
+
             // DeploymentPipelineWorkflow.ParseStageStatus (DeploymentPipelineWorkflow.cs
             // ~l.669-702): FAIL-CLOSED — a stage only succeeds on an explicit
             // status:"success"; a reply with no "status" field is a failed deploy.
@@ -830,19 +848,10 @@ public class ContractBindingTests
             // moved VERBATIM into Bindings above, and the template-token gate plus the
             // example-conformance gate now own the cell. 5 entries → 4.
 
-            // TestPlan.cs "Producing cell (41-1b D4)". Template rewrite is 41-13's job
-            // (it still instructs the legacy plan wire — baselined).
-            [("tester", "plan-test-strategy")] = new(
-                new CellContract("TestPlanDocumentType.Validate",
-                [
-                    One("\"scope\""), One("\"riskAreas\""), One("\"name\""), One("\"rank\""),
-                    One("\"rationale\""), One("\"strategyLines\""), One("\"description\""),
-                    One("\"coverageTarget\""), One("\"riskAreaRef\""), One("\"environments\""),
-                    One("\"entryCriteria\""), One("\"exitCriteria\""),
-                ]),
-                "41-13 (test-plan authoring)",
-                "no compiled dispatch site exists until 41-13 lands its workflow; the shape authority " +
-                "is typed (TestPlan.cs)"),
+            // GRADUATED (Story 41-13, 2026-12-14): (tester, plan-test-strategy).
+            // TestPlanAuthoringWorkflow now dispatches the pair. Its IntendedContract moved into
+            // Bindings above, plus one token ("acceptanceCriteriaRefs", the AC2 trace field), and
+            // the template-token and example-conformance gates now own the cell. 4 entries → 3.
 
             // ThreatModel.cs "Producing cell (41-1b D4)". Prompts/security/threat-model.md
             // instructed a REVIEW shape ({issues, verdict}) that could never validate as a

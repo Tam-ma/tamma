@@ -139,6 +139,7 @@ public class TaxonomyDriftBuildTests
         "IncidentDiagnosisWorkflow",     // Story 41-22: the (devops, incident-rootcause) pair via its document-lifecycle binding, discovered by the lifecycle-binding walk
         "IncidentResponsePlanWorkflow",  // Story 41-22: the (devops, plan-incident-response) pair via its document-lifecycle binding
         "IncidentPostmortemWorkflow",    // Story 41-22: the (devops, write-postmortem) pair via its document-lifecycle prose binding
+        "TestPlanAuthoringWorkflow",     // Story 41-13: the (tester, plan-test-strategy) pair via its document-lifecycle binding
         "EmergencyRollbackWorkflow",     // Story 41-31: dispatches the existing (devops, rollback) execution cell — the pipeline's cell, no new pair
         "IssueDecompositionWorkflow",   // Story 39-12: the pair is now dispatched via its document-lifecycle binding (producerRole/producerAction inputs), discovered by the lifecycle-binding walk (D5)
         // MentorshipWorkflow left this set: its plan now goes through plan-generation (the

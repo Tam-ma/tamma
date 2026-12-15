@@ -20,17 +20,13 @@ public static class IncidentBindingHelper
     public const string PostmortemScope = "postmortem";
 
     /// <summary>Story 41-22 (review M6) — how long each incident document waits for a decision
-    /// before it escalates as <c>decision-expired</c> (24 hours). An incident never parks forever.</summary>
-    public const int DefaultDecisionExpiryMinutes = 24 * 60;
+    /// before it escalates as <c>decision-expired</c> (24 hours). An incident never parks forever.
+    /// The shared default lives on <see cref="LifecycleBindingHelper"/> (Story 41-13 uses it too).</summary>
+    public const int DefaultDecisionExpiryMinutes = LifecycleBindingHelper.DefaultDecisionExpiryMinutes;
 
-    /// <summary>The caller's <c>decisionExpiryMinutes</c> if it is a positive whole number of
-    /// minutes, else <see cref="DefaultDecisionExpiryMinutes"/>. Never "no limit".</summary>
-    public static int ResolveDecisionExpiryMinutes(object? raw)
-    {
-        var text = raw?.ToString()?.Trim();
-        return int.TryParse(text, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var m) && m > 0
-            ? m : DefaultDecisionExpiryMinutes;
-    }
+    /// <summary>See <see cref="LifecycleBindingHelper.ResolveDecisionExpiryMinutes"/>.</summary>
+    public static int ResolveDecisionExpiryMinutes(object? raw) =>
+        LifecycleBindingHelper.ResolveDecisionExpiryMinutes(raw);
 
     public static readonly string PostmortemKind = ProseKind.Postmortem.ToWire();
     public static readonly string PostmortemAudience = ProseAudience.Engineering.ToWire();
