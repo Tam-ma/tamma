@@ -116,6 +116,7 @@ public sealed class OrchestratorAgentRegistry : IOrchestratorAgentRegistry, IAsy
             var audience = sp.GetService<ITaskAudienceResolver>();
             var repoAccess = sp.GetService<IRepoAccessEvaluator>();
             var chatInitiation = sp.GetService<IChatWorkflowInitiationService>();
+            var repoAuthorizer = sp.GetService<Tamma.Api.Services.Git.IGitRepoAuthorizer>();
 
             var toolDeps = new OrchestratorToolDependencies(
                 events,
@@ -128,7 +129,8 @@ public sealed class OrchestratorAgentRegistry : IOrchestratorAgentRegistry, IAsy
                 repoAccess,
                 _loggerFactory.CreateLogger("Tamma.Api.OrchestratorTools"),
                 chatInitiation,
-                taskAssignment);
+                taskAssignment,
+                repoAuthorizer);
 
             var instance = new OrchestratorAgentInstance(
                 tenantId,

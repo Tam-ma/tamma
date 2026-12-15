@@ -106,6 +106,7 @@ internal static class OrchestratorTestHarness
         public Mock<ITaskAssignmentService> TaskAssignment { get; } = new();
         public Mock<ITaskAudienceResolver> AudienceResolver { get; } = new();
         public Mock<IRepoAccessEvaluator> RepoAccess { get; } = new();
+        public Mock<Tamma.Api.Services.Git.IGitRepoAuthorizer> RepoAuthorizer { get; } = new();
 
         public OrchestratorAgentInstance Instance { get; }
 
@@ -153,6 +154,8 @@ internal static class OrchestratorTestHarness
                     AssignmentResult.Accepted(role, new[] { new AudienceMember(Guid.NewGuid(), role) }));
 
             var rulesFactory = new GetAcceptanceRulesToolFactory(RulesResolver.Object);
+            RepoAuthorizer.Setup(a => a.AuthorizeAsync(It.IsAny<Guid?>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync(Tamma.Api.Services.Git.GitRepoAuthorization.Allow());
             var toolDeps = new OrchestratorToolDependencies(
                 Events.Object,
                 Elsa.Object,
@@ -161,7 +164,8 @@ internal static class OrchestratorTestHarness
                 rulesFactory,
                 Diagnostics: null,
                 AudienceResolver: AudienceResolver.Object,
-                RepoAccessEvaluator: RepoAccess.Object);
+                RepoAccessEvaluator: RepoAccess.Object,
+                RepoAuthorizer: RepoAuthorizer.Object);
 
             Instance = new OrchestratorAgentInstance(
                 TenantId,
