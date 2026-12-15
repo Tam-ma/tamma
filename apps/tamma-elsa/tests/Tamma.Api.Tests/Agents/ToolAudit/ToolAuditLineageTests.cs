@@ -32,19 +32,21 @@ public class ToolAuditLineageTests
         var toolAuditEmitter = new ToolAuditEmitter(eventRepo, new CapturingAuditLogger<ToolAuditEmitter>());
 
         // Issue TAM-425 makes two tool calls across two turns; Issue TAM-999 makes one unrelated tool call.
+        // The tools are not the API host's own (file_read, run_tests): those are refused for a
+        // tenant's agent (review of #744), so this lineage test uses tools a tenant may run.
         var handler = new SequencedAnthropicHandler(
-            ToolAuditTestFixtures.AnthropicToolUse(("tc-1", "file_read", new { path = "src/A.cs" })),
-            ToolAuditTestFixtures.AnthropicToolUse(("tc-2", "run_tests", new { filter = "Unit" })),
+            ToolAuditTestFixtures.AnthropicToolUse(("tc-1", "repo_read", new { path = "src/A.cs" })),
+            ToolAuditTestFixtures.AnthropicToolUse(("tc-2", "ci_check", new { filter = "Unit" })),
             ToolAuditTestFixtures.AnthropicEndTurn("TAM-425 complete"),
-            ToolAuditTestFixtures.AnthropicToolUse(("tc-other", "file_read", new { path = "other.cs" })),
+            ToolAuditTestFixtures.AnthropicToolUse(("tc-other", "repo_read", new { path = "other.cs" })),
             ToolAuditTestFixtures.AnthropicEndTurn("TAM-999 complete"));
 
         var readExec = new LambdaToolExecutor(
-            "file_read",
-            (id, _, _) => Task.FromResult(new ToolExecutionResult(id, "file_read", true, "code", 5)));
+            "repo_read",
+            (id, _, _) => Task.FromResult(new ToolExecutionResult(id, "repo_read", true, "code", 5)));
         var testExec = new LambdaToolExecutor(
-            "run_tests",
-            (id, _, _) => Task.FromResult(new ToolExecutionResult(id, "run_tests", true, "passed", 42)));
+            "ci_check",
+            (id, _, _) => Task.FromResult(new ToolExecutionResult(id, "ci_check", true, "passed", 42)));
 
         var registry = new ToolExecutorRegistry(
             new IToolExecutor[] { readExec, testExec },
@@ -64,7 +66,7 @@ public class ToolAuditLineageTests
             CorrelationId = "corr-tam-425",
             IssueId = "TAM-425",
             EnableToolLoop = true,
-            Tools = new[] { "file_read", "run_tests" },
+            Tools = new[] { "repo_read", "ci_check" },
             Params = new LlmCallParams { MaxTokens = 1024, Temperature = 0.0 },
         });
         run1.Success.Should().BeTrue();
@@ -79,7 +81,7 @@ public class ToolAuditLineageTests
             CorrelationId = "corr-tam-999",
             IssueId = "TAM-999",
             EnableToolLoop = true,
-            Tools = new[] { "file_read" },
+            Tools = new[] { "repo_read" },
             Params = new LlmCallParams { MaxTokens = 1024, Temperature = 0.0 },
         });
         run2.Success.Should().BeTrue();
@@ -93,10 +95,10 @@ public class ToolAuditLineageTests
         tam425Timeline.Should().HaveCount(4, "2 tool calls * (TOOL.INVOKED + TOOL.SUCCEEDED)");
         tam425Timeline.Select(e => (e.Type, ReadTag(e, "toolName"), ReadTag(e, "toolCallId")))
             .Should().Equal(
-                (ToolAuditEventTypes.Invoked, "file_read", "tc-1"),
-                (ToolAuditEventTypes.Succeeded, "file_read", "tc-1"),
-                (ToolAuditEventTypes.Invoked, "run_tests", "tc-2"),
-                (ToolAuditEventTypes.Succeeded, "run_tests", "tc-2"));
+                (ToolAuditEventTypes.Invoked, "repo_read", "tc-1"),
+                (ToolAuditEventTypes.Succeeded, "repo_read", "tc-1"),
+                (ToolAuditEventTypes.Invoked, "ci_check", "tc-2"),
+                (ToolAuditEventTypes.Succeeded, "ci_check", "tc-2"));
 
         foreach (var evt in tam425Timeline)
         {

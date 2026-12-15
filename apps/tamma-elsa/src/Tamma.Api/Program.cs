@@ -1001,6 +1001,11 @@ else
 builder.Services.AddScoped<
     Tamma.Platforms.Abstractions.IPlatformResolver,
     Tamma.Platforms.PlatformResolver>();
+// Default personas' Read runs as the tenant's read-only git_read (its repository through the
+// platform API), built per call by ManagedAgent. Never the API host's filesystem.
+builder.Services.AddScoped<
+    Tamma.Api.Services.Agents.IRepoReadToolFactory,
+    Tamma.Api.Services.Agents.GitReadToolFactory>();
 // Epic 31 P2 — the emitter's post-append hook publishes each installation
 // lifecycle event onto the in-process platform event bus so the driver-cache
 // invalidator (below) evicts immediately instead of waiting out the TTL.
