@@ -45,9 +45,11 @@ public class DesktopCodingInitActivity : CodeActivity
             DebugWorkflowAvailable.GetOrDefault(context),
             MaxGreenAttempts.GetOrDefault(context),
             WaitTimeoutSeconds.GetOrDefault(context),
-            MaxReviewRounds.GetOrDefault(context));
+            MaxReviewRounds.GetOrDefault(context),
+            DesktopFileIssue.IsSupported(context));
         CodingStateJson.Set(context, DesktopCodingPolicy.Serialize(initial));
         RunContextRules.RecordStart(context, initial.Stage);
+        DesktopFileIssue.RecordFollowUpStart(context, DesktopCodingPolicy.WorkflowId);
         DesktopEventLedger.Append(context, DesktopRunEventKinds.StageChanged, stageId: initial.Stage, toStage: initial.Stage);
     }
 }
@@ -119,6 +121,8 @@ public class DesktopCodingAdvanceActivity : CodeActivity
     [Input] public Input<string> CodingStateJson { get; set; } = new(string.Empty);
     [Input] public Input<string> Outcome { get; set; } = new(string.Empty);
     [Input] public Input<string?> ReceiptJson { get; set; } = new((string?)null);
+    [Input(Description = "The fan-in results of the debug child, when it finished")]
+    public Input<string?> ChildResultsJson { get; set; } = new((string?)null);
     [Output] public Output<string> NextCodingStateJson { get; set; } = default!;
 
     [JsonConstructor]
@@ -128,9 +132,11 @@ public class DesktopCodingAdvanceActivity : CodeActivity
     {
         var current = DesktopCodingPolicy.Deserialize(CodingStateJson.Get(context));
         var next = DesktopCodingPolicy.Advance(current, Outcome.GetOrDefault(context) ?? string.Empty, ReceiptJson.GetOrDefault(context));
+        next = next with { ChildDeferrals = DesktopFileIssue.Carry(next.ChildDeferrals, ChildResultsJson.GetOrDefault(context)) };
         NextCodingStateJson.Set(context, DesktopCodingPolicy.Serialize(next));
         DesktopSettleEvents.RecordRound(context, DesktopCodingPolicy.WorkflowId, DesktopCodingPolicy.SelfReview, current.SelfReviewLoop, next.SelfReviewLoop);
         DesktopSettleEvents.Record(context, DesktopCodingPolicy.WorkflowId, current.Settle, next.Settle);
+        DesktopFileIssue.Record(context, DesktopCodingPolicy.WorkflowId, DesktopCodingPolicy.FileIssue, current.Filing, next.Filing);
         StageChanged(context, current.Stage, next);
     }
 
@@ -161,6 +167,7 @@ public class DesktopCodingApplyHumanResponseActivity : CodeActivity
             current, TimedOut.GetOrDefault(context), Choice.GetOrDefault(context), Answer.GetOrDefault(context));
         NextCodingStateJson.Set(context, DesktopCodingPolicy.Serialize(next));
         DesktopSettleEvents.Record(context, DesktopCodingPolicy.WorkflowId, current.Settle, next.Settle);
+        DesktopFileIssue.Record(context, DesktopCodingPolicy.WorkflowId, DesktopCodingPolicy.FileIssue, current.Filing, next.Filing);
         DesktopCodingAdvanceActivity.StageChanged(context, current.Stage, next);
     }
 }
@@ -178,6 +185,8 @@ public class DesktopCodingFinishActivity : CodeActivity
     {
         var final = DesktopCodingPolicy.Deserialize(CodingStateJson.Get(context));
         var directive = DesktopCodingPolicy.TerminalDirective(final);
+        if (final.Stage == DesktopCodingPolicy.Complete)
+            directive = DesktopFileIssue.Finish(context, DesktopCodingPolicy.WorkflowId, directive, final.Filing, final.ChildDeferrals, runDone: true);
         var outcome = DesktopCodingPolicy.RunOutcomeOf(final);
 
         context.WorkflowExecutionContext.Properties[DesktopStepMailbox.DirectiveProperty] = DesktopStepMailbox.Serialize(directive);

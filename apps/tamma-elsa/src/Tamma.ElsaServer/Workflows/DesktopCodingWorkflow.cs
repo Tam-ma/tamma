@@ -96,6 +96,7 @@ public class DesktopCodingWorkflow : WorkflowBase
             CodingStateJson = new Input<string>(stateVar),
             Outcome = new Input<string>(outcomeVar),
             ReceiptJson = new Input<string?>(receiptVar),
+            ChildResultsJson = new Input<string?>(childResultsVar),
             NextCodingStateJson = new Output<string>(stateVar),
         };
 

@@ -36,15 +36,41 @@ public sealed class GitReadTool : IPrincipalScopedToolExecutor
     private readonly OrchestratorToolContext _ctx;
     private readonly IPlatformResolver _platforms;
     private readonly IRepoAccessEvaluator? _repoAccess;
+    private readonly RepositoryPin? _pin;
 
     public GitReadTool(
         OrchestratorToolContext ctx,
         IPlatformResolver platforms,
-        IRepoAccessEvaluator? repoAccess = null)
+        IRepoAccessEvaluator? repoAccess = null,
+        RepositoryPin? pin = null)
     {
         _ctx = ctx ?? throw new ArgumentNullException(nameof(ctx));
         _platforms = platforms ?? throw new ArgumentNullException(nameof(platforms));
         _repoAccess = repoAccess;
+        _pin = pin;
+    }
+
+    /// <summary>
+    /// The one repository a pinned instance may read, and what to do when the model asks for
+    /// another. A managed agent's <c>git_read</c> is always pinned to its run's repository: the
+    /// model's arguments must not widen it to every repository the tenant's credentials can see.
+    /// </summary>
+    public sealed record RepositoryPin(string Owner, string Repo, Func<string, CancellationToken, Task>? OnRefused = null)
+    {
+        public string FullName => $"{Owner}/{Repo}";
+
+        /// <summary>Parses <c>owner/repo</c>; null for anything else.</summary>
+        public static RepositoryPin? Parse(string? repository, Func<string, CancellationToken, Task>? onRefused = null)
+        {
+            var parts = (repository ?? "").Trim().Split('/');
+            return parts.Length == 2 && parts.All(p => p.Length > 0 && p.Trim() == p)
+                ? new RepositoryPin(parts[0], parts[1], onRefused)
+                : null;
+        }
+
+        public bool Allows(string owner, string repo) =>
+            string.Equals(owner, Owner, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(repo, Repo, StringComparison.OrdinalIgnoreCase);
     }
 
     public string ToolName => "git_read";
@@ -98,6 +124,15 @@ public sealed class GitReadTool : IPrincipalScopedToolExecutor
                 return Fail(toolCallId, sw, "Both 'owner' and 'repo' are required.");
 
             var repoFullName = $"{owner}/{repo}";
+            if (_pin is not null && !_pin.Allows(owner, repo))
+            {
+                if (_pin.OnRefused is not null)
+                {
+                    await _pin.OnRefused(repoFullName, cancellationToken).ConfigureAwait(false);
+                }
+                return Fail(toolCallId, sw,
+                    $"Refused: this run may read only '{_pin.FullName}', not '{repoFullName}'.");
+            }
             if (_ctx.ActingUserId is { } actingUser && _repoAccess is not null)
             {
                 var accessLevel = await _repoAccess.GetEffectiveAccessLevelAsync(
@@ -105,6 +140,19 @@ public sealed class GitReadTool : IPrincipalScopedToolExecutor
                     cancellationToken).ConfigureAwait(false);
                 if (string.IsNullOrEmpty(accessLevel))
                     return Fail(toolCallId, sw, $"Access denied: acting user lacks read access to '{repoFullName}'.");
+            }
+
+            // The path and ref go into the platform's URL. A dot segment, an absolute path, an
+            // encoded character or a query/fragment could move the request outside
+            // /repos/{owner}/{repo}/, past the repository pin. Checked before the platform is asked.
+            if (op == "file_content")
+            {
+                var askedPath = GetString(root, "path")?.Trim();
+                var askedRef = GetString(root, "ref")?.Trim();
+                if (!string.IsNullOrWhiteSpace(askedPath) && !IsSafeRepoPath(askedPath))
+                    return Fail(toolCallId, sw, $"Refused: '{askedPath}' is not a plain path inside the repository.");
+                if (!string.IsNullOrWhiteSpace(askedRef) && !IsSafeRef(askedRef))
+                    return Fail(toolCallId, sw, $"Refused: '{askedRef}' is not a plain git ref.");
             }
 
             var driver = await _platforms.ResolveForTenantAsync(_ctx.TenantId.Value, cancellationToken)
@@ -186,6 +234,23 @@ public sealed class GitReadTool : IPrincipalScopedToolExecutor
 
     private ToolExecutionResult Ok(string toolCallId, Stopwatch sw, string output) =>
         new(toolCallId, ToolName, true, output, sw.ElapsedMilliseconds);
+
+    /// <summary>
+    /// A relative path of plain segments: no leading or doubled slash, no <c>.</c> or
+    /// <c>..</c> segment, no backslash, <c>%</c>, <c>?</c>, <c>#</c> or control character.
+    /// </summary>
+    internal static bool IsSafeRepoPath(string path) =>
+        !path.StartsWith('/')
+        && !HasUnsafeChar(path)
+        && path.Split('/').All(segment => segment.Length > 0 && segment != "." && segment != "..");
+
+    /// <summary>A git ref with no <c>..</c>, no leading slash, and none of the unsafe characters.</summary>
+    internal static bool IsSafeRef(string gitRef) =>
+        !gitRef.StartsWith('/') && !gitRef.Contains("..", StringComparison.Ordinal) && !HasUnsafeChar(gitRef)
+        && !gitRef.Any(char.IsWhiteSpace);
+
+    private static bool HasUnsafeChar(string value) =>
+        value.Any(c => c is '\\' or '%' or '?' or '#' || char.IsControl(c));
 
     private ToolExecutionResult Fail(string toolCallId, Stopwatch sw, string msg) =>
         new(toolCallId, ToolName, false, msg, sw.ElapsedMilliseconds);

@@ -120,6 +120,9 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     public const string PropProtocolVersion = "Tamma:BrainCell:ProtocolVersion";
     public const string PropRunContext = "Tamma:BrainCell:RunContext";
 
+    /// <summary>"true" when the client declared <c>file_issue</c>; fan-out children inherit it.</summary>
+    public const string PropFileIssue = "Tamma:BrainCell:FileIssue";
+
     /// <summary>Most runs <c>/workflows/active</c> returns.</summary>
     public const int MaxActiveRuns = 50;
 
@@ -222,6 +225,10 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "invalid_issue");
         if (request.RunContext is not null && !RunContextRules.IsValid(request.RunContext))
             return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, RunContextRules.InvalidCode);
+        // A follow-up run starts with the run id its parent handed out, so starting it twice replays it.
+        if (request.FollowUpOf is { } followUpOf
+            && !await IsHandedOutFollowUpAsync(request.Caller.TenantId, request.RunId, followUpOf, ct).ConfigureAwait(false))
+            return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "invalid_follow_up");
         // Desktop-only roots belong to a Desktop thread: they need its run context and the v2 protocol.
         var isDesktopOnly = DesktopOnlyRoots.Contains(request.WorkflowId);
         if (isDesktopOnly && request.RunContext is null)
@@ -287,6 +294,14 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             }
             if (BrainCellCapabilities.Has(request.Capabilities, BrainCellCapabilities.Acceptance))
                 input[DesktopCycleWorkflowBase.InputAcceptanceSupported] = true;
+            // file_issue is a v2 directive: a v1 run never gets it, whatever the client declared.
+            if (protocolVersion == "v2" && BrainCellCapabilities.Has(request.Capabilities, BrainCellCapabilities.FileIssue))
+            {
+                input[DesktopFileIssue.InputSupported] = true;
+                properties[PropFileIssue] = "true";
+            }
+            if (request.FollowUpOf is { } of)
+                input[DesktopFileIssue.InputFollowUpOf] = BrainCellWire.Serialize(of);
             if (request.WorkflowId == RepoGitPolicy.GitCommitPushId)
                 input[RepoGitPolicy.TriggerInput] = request.Trigger ?? RepoGitPolicy.AgentCommitTrigger;
             var client = await _runtime.CreateClientAsync(ct).ConfigureAwait(false);
@@ -349,7 +364,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             {
                 DesktopRequirementsPolicy.WorkflowId => DesktopRequirementsPolicy.ReceiptJsonFor(request.Receipt),
                 DesktopCodingPolicy.WorkflowId => DesktopCodingPolicy.ReceiptJsonFor(directive.StageId, request.Receipt),
-                DesktopDebugPolicy.WorkflowId => DesktopDebugPolicy.ReceiptJsonFor(request.Receipt),
+                DesktopDebugPolicy.WorkflowId => DesktopDebugPolicy.ReceiptJsonFor(request.Receipt, directive.StageId),
                 _ when directive.StageId == DesktopCyclePolicy.Accept => DesktopCyclePolicy.AcceptanceReceiptJson(request.Receipt),
                 DesktopTriagePolicy.WorkflowId => DesktopTriagePolicy.ReceiptJsonFor(request.Receipt),
                 var id when RepoGitPolicy.IsRepoWorkflow(id) => RepoGitPolicy.ReceiptJsonFor(directive.StageId!, request.Receipt),
@@ -721,6 +736,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             DesktopCyclePolicy.Sync => "Updating the branch",
             DesktopCyclePolicy.Review => "Reviewing",
             DesktopCyclePolicy.Accept => "Final acceptance",
+            DesktopCyclePolicy.FileIssue => "Filing the deferred issue",
             DesktopCyclePolicy.Push => "Pushing",
             DesktopCyclePolicy.OpenPr => "Opening a pull request",
             DesktopCyclePolicy.Merge => "Merging",
@@ -1091,19 +1107,32 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     /// desktop-debug) gets a complete body.
     /// </summary>
     private static CompleteBody? CompleteBodyOf(DesktopStepDirective directive)
-        => directive.CodingResultJson is { } coding
-            ? new CompleteBody { StageId = directive.StageId, Coding = BrainCellWire.Deserialize<CodingResult>(coding) }
-            : directive.Document is null && directive.NextWorkflowId is null
-            ? null
-            : new CompleteBody
+    {
+        var deferral = directive.DeferralJson is { } d ? BrainCellWire.Deserialize<DeferralResult>(d) : null;
+        var childDeferrals = directive.ChildDeferralsJson is { } cd ? BrainCellWire.Deserialize<List<DeferralResult>>(cd) : null;
+        if (directive.CodingResultJson is { } coding)
+            return new CompleteBody
             {
-                StageId = directive.StageId,
-                Document = SummaryOf(directive.Document),
-                Assumed = directive.Assumed == true,
-                NextWorkflowId = directive.NextWorkflowId,
-                Fix = SummaryOf(directive.Fix),
-                RegressionTest = SummaryOf(directive.RegressionTest),
+                StageId = directive.StageId, Coding = BrainCellWire.Deserialize<CodingResult>(coding),
+                Deferral = deferral, ChildDeferrals = childDeferrals,
             };
+        if (directive.Document is null && directive.NextWorkflowId is null)
+            // The issue cycle has no body, unless it or its children deferred review findings.
+            return deferral is null && childDeferrals is null
+                ? null
+                : new CompleteBody { StageId = directive.StageId, Deferral = deferral, ChildDeferrals = childDeferrals };
+        return new CompleteBody
+        {
+            StageId = directive.StageId,
+            Document = SummaryOf(directive.Document),
+            Assumed = directive.Assumed == true,
+            NextWorkflowId = directive.NextWorkflowId,
+            Fix = SummaryOf(directive.Fix),
+            RegressionTest = SummaryOf(directive.RegressionTest),
+            Deferral = deferral,
+            ChildDeferrals = childDeferrals,
+        };
+    }
 
     private static DocumentSummary? SummaryOf(DesktopDocumentRef? doc)
         => doc is null
@@ -1129,6 +1158,13 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                     throw new InvalidOperationException("fan-out names an unknown child workflow or role");
 
                 var parentProtocol = PropString(parentState, PropProtocolVersion) ?? BrainCellWire.ProtocolVersion;
+                var childInput = new Dictionary<string, object>
+                {
+                    [DesktopCycleWorkflowBase.InputIssueJson] = child.IssueJson,
+                    [DesktopCycleWorkflowBase.InputProtocolVersion] = parentProtocol,
+                };
+                var fileIssue = PropString(parentState, PropFileIssue) == "true";
+                if (fileIssue) childInput[DesktopFileIssue.InputSupported] = true;
                 var childClient = await _runtime.CreateClientAsync(ct).ConfigureAwait(false);
                 started.Add(childClient);
                 await childClient.CreateAndRunInstanceAsync(new CreateAndRunWorkflowInstanceRequest
@@ -1136,13 +1172,10 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                     WorkflowDefinitionHandle = WorkflowDefinitionHandle.ByDefinitionId(definitionId, Elsa.Common.Models.VersionOptions.Published),
                     ParentId = parentState.Id,
                     CorrelationId = parentState.CorrelationId,
-                    Input = new Dictionary<string, object>
-                    {
-                        [DesktopCycleWorkflowBase.InputIssueJson] = child.IssueJson,
-                        [DesktopCycleWorkflowBase.InputProtocolVersion] = parentProtocol,
-                    },
+                    Input = childInput,
                     Properties = new Dictionary<string, object>
                     {
+                        [PropFileIssue] = fileIssue ? "true" : string.Empty,
                         [PropTenant] = PropString(parentState, PropTenant)!,
                         [PropSeat] = PropString(parentState, PropSeat) ?? string.Empty,
                         [PropPool] = PropString(parentState, PropPool)!,
@@ -1248,12 +1281,16 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 return (new(), (409, "child_outcome_mismatch"));
             // An escalated child: carry the reason from its own terminal directive, so the parent
             // can ask the person with it. The cell's record, never a client-supplied reason.
-            var final = actual == "escalated"
+            var final = actual is "escalated" or "completed"
                 ? DesktopStepMailbox.Read(Prop(childState, DesktopStepMailbox.DirectiveProperty))
                 : null;
+            // A completed child's deferrals (its own and its children's) go up with it, from the
+            // cell's record: the root schedules their follow-ups once it is delivered.
+            var deferrals = actual == "completed" ? DesktopFileIssue.AllOf(final) : new List<DeferralResult>();
+            var deferralsJson = deferrals.Count == 0 ? null : BrainCellWire.Serialize(deferrals);
             results.Add(final is { Kind: DesktopDirectiveKinds.Escalate }
                 ? new DesktopChildResult(child.ElsaInstanceId, claimed, final.ReasonCode, final.Message, final.StageId)
-                : new DesktopChildResult(child.ElsaInstanceId, claimed));
+                : new DesktopChildResult(child.ElsaInstanceId, claimed, DeferralsJson: deferralsJson));
         }
 
         if (!directive.AwaitAll)
@@ -1460,6 +1497,30 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     }
 
     /// <summary>The root instance this tenant already started in this pool for <paramref name="runId"/>, if any.</summary>
+    /// <summary>
+    /// True when the parent run (same tenant) finished complete and its outcome handed out this
+    /// follow-up: the same issue number and run id, on its own deferral or a carried child's.
+    /// </summary>
+    private async Task<bool> IsHandedOutFollowUpAsync(string tenantId, string runId, FollowUpOf of, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(of.RunId) || of.IssueNumber is <= 0 or > int.MaxValue
+            || !string.Equals(runId, DesktopFileIssue.FollowUpRunId(of.RunId, of.IssueNumber), StringComparison.Ordinal))
+            return false;
+        var parent = await FindRunRootAsync(tenantId, of.RunId, ct).ConfigureAwait(false);
+        if (parent is null || parent.Status != WorkflowStatus.Finished) return false;
+        var directive = DesktopStepMailbox.Read(Prop(parent.WorkflowState, DesktopStepMailbox.DirectiveProperty));
+        if (directive is not { Kind: DesktopDirectiveKinds.Complete }) return false;
+        try
+        {
+            return DesktopFileIssue.AllOf(directive)
+                .Any(d => d.FollowUp is { } f && f.IssueNumber == of.IssueNumber && string.Equals(f.RunId, runId, StringComparison.Ordinal));
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
     private async Task<Elsa.Workflows.Management.Entities.WorkflowInstance?> FindRunRootAsync(
         string tenantId, string runId, CancellationToken ct)
     {

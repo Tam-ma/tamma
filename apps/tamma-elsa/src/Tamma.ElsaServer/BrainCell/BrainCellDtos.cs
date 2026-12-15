@@ -232,6 +232,11 @@ public sealed class StepReceipt
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public CodingReceipt? Coding { get; init; }
 
+    /// <summary><c>file_issue</c> stage only: the issue the client filed (or reused) for deferred review findings.</summary>
+    [JsonPropertyName("filed_issue")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public FiledIssueReceipt? FiledIssue { get; init; }
+
     /// <summary><c>desktop-debug</c> stages only: closed values and ids (never symptom, hypothesis or log text).</summary>
     [JsonPropertyName("debug")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -597,6 +602,15 @@ public sealed class InternalCellStartRequest
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<string>? Capabilities { get; init; }
 
+    /// <summary>
+    /// This run fixes a deferred issue another run filed with <c>when: fix_next</c>: its run id and the
+    /// issue number. The run id must be that run's <c>follow_up.run_id</c>, so the same follow-up
+    /// started twice replays the first one instead of starting another.
+    /// </summary>
+    [JsonPropertyName("follow_up_of")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public FollowUpOf? FollowUpOf { get; init; }
+
     /// <summary>Required for <c>desktop-requirements</c>; optional for the other Desktop roots.</summary>
     [JsonPropertyName("run_context")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -892,12 +906,25 @@ public abstract record ExactCall
     public sealed record GitAction(string ActionKey) : ExactCall;
     public sealed record McpTool(string Server, string Tool, string ArgsSchemaRef) : ExactCall;
 
+    /// <summary>
+    /// File (or reuse, by exact title) a tracker issue for review findings deferred as a known issue
+    /// or tech debt, and document it where the project keeps such notes. <c>kind</c>:
+    /// <c>known-issue</c> | <c>tech-debt</c>; <c>when</c>: <c>backlog</c> | <c>fix_next</c>.
+    /// </summary>
+    public sealed record FileIssue(
+        string Kind, string Title, string Body, IReadOnlyList<string> Labels, string DocLocationHint,
+        FileIssueCodeComment CodeComment, string When, IReadOnlyList<string> FindingIds) : ExactCall;
+
     /// <summary>Structural equality over the list fields (records compare lists by reference).</summary>
     public static bool SameAs(ExactCall a, ExactCall b) => (a, b) switch
     {
         (ProviderTurn x, ProviderTurn y) => x.Role == y.Role && x.Tier == y.Tier && x.MaxTurns == y.MaxTurns
                                             && x.AllowedTools.SequenceEqual(y.AllowedTools),
         (VerifyGate x, VerifyGate y) => x.GateId == y.GateId && x.RequiredChecks.SequenceEqual(y.RequiredChecks),
+        (FileIssue x, FileIssue y) => x.Kind == y.Kind && x.Title == y.Title && x.Body == y.Body && x.When == y.When
+                                      && x.DocLocationHint == y.DocLocationHint && x.Labels.SequenceEqual(y.Labels)
+                                      && x.FindingIds.SequenceEqual(y.FindingIds)
+                                      && x.CodeComment.Prefix == y.CodeComment.Prefix && x.CodeComment.Sites.SequenceEqual(y.CodeComment.Sites),
         _ => a.Equals(b),
     };
 }
@@ -939,6 +966,19 @@ public sealed class ExactCallConverter : JsonConverter<ExactCall>
                 allowed = new[] { "type", "server", "tool", "args_schema_ref" };
                 call = new ExactCall.McpTool(Str(o, "server"), Str(o, "tool"), Str(o, "args_schema_ref"));
                 break;
+            case "file_issue":
+            {
+                allowed = new[] { "type", "kind", "title", "body", "labels", "doc_location_hint", "code_comment", "when", "finding_ids" };
+                var comment = Req(o, "code_comment");
+                if (comment.ValueKind != JsonValueKind.Object) throw new JsonException("'code_comment' must be an object");
+                foreach (var p in comment.EnumerateObject())
+                    if (p.Name is not ("prefix" or "sites")) throw new JsonException($"unknown field '{p.Name}' in code_comment");
+                call = new ExactCall.FileIssue(
+                    Str(o, "kind"), Str(o, "title"), Str(o, "body"), StrList(o, "labels"), Str(o, "doc_location_hint"),
+                    new FileIssueCodeComment(Str(comment, "prefix"), StrList(comment, "sites")),
+                    Str(o, "when"), StrList(o, "finding_ids"));
+                break;
+            }
             default:
                 throw new JsonException("unknown exact_call type");
         }
@@ -977,6 +1017,20 @@ public sealed class ExactCallConverter : JsonConverter<ExactCall>
                 writer.WriteString("server", m.Server);
                 writer.WriteString("tool", m.Tool);
                 writer.WriteString("args_schema_ref", m.ArgsSchemaRef);
+                break;
+            case ExactCall.FileIssue f:
+                writer.WriteString("type", "file_issue");
+                writer.WriteString("kind", f.Kind);
+                writer.WriteString("title", f.Title);
+                writer.WriteString("body", f.Body);
+                WriteList(writer, "labels", f.Labels);
+                writer.WriteString("doc_location_hint", f.DocLocationHint);
+                writer.WriteStartObject("code_comment");
+                writer.WriteString("prefix", f.CodeComment.Prefix);
+                WriteList(writer, "sites", f.CodeComment.Sites);
+                writer.WriteEndObject();
+                writer.WriteString("when", f.When);
+                WriteList(writer, "finding_ids", f.FindingIds);
                 break;
             default:
                 throw new JsonException("unknown exact_call variant");
@@ -1111,6 +1165,16 @@ public sealed class CompleteBody
     [JsonPropertyName("coding")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public CodingResult? Coding { get; init; }
+
+    /// <summary>Review findings this run deferred (a known issue or tech debt), filed or not.</summary>
+    [JsonPropertyName("deferral")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DeferralResult? Deferral { get; init; }
+
+    /// <summary>Review findings this run's child runs deferred, carried up at fan-in (follow-ups set only on the root).</summary>
+    [JsonPropertyName("child_deferrals")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<DeferralResult>? ChildDeferrals { get; init; }
 
     /// <summary><c>desktop-debug</c>: the fix (a patch document).</summary>
     [JsonPropertyName("fix")]
@@ -1304,6 +1368,13 @@ public static class BrainCellCapabilities
     /// </summary>
     public const string Acceptance = "acceptance";
 
+    /// <summary>
+    /// The client runs the <c>file_issue</c> step: it files (or reuses) a tracker issue for review
+    /// findings deferred as a known issue or tech debt, and reports <c>filed_issue</c>. Without it a
+    /// deferral is recorded as "deferred, not filed (unsupported)".
+    /// </summary>
+    public const string FileIssue = "file_issue";
+
     public static bool Has(IEnumerable<string>? capabilities, string capability)
         => capabilities?.Any(c => string.Equals(c?.Trim(), capability, StringComparison.OrdinalIgnoreCase)) == true;
 }
@@ -1353,4 +1424,88 @@ public static class BrainCellWire
 
     public static T Deserialize<T>(ReadOnlySpan<byte> json)
         => JsonSerializer.Deserialize<T>(json, Options) ?? throw new JsonException("null payload");
+}
+
+/// <summary>The <c>file_issue</c> call's code-comment guidance: the comment prefix and the sites (file:line), when known.</summary>
+public sealed record FileIssueCodeComment(string Prefix, IReadOnlyList<string> Sites);
+
+/// <summary>The <c>file_issue</c> receipt's issue (required with <c>action_outcome: done</c>).</summary>
+public sealed class FiledIssueReceipt
+{
+    [JsonPropertyName("number")] public long? Number { get; init; }
+    [JsonPropertyName("url")] public string? Url { get; init; }
+
+    /// <summary>True when an open issue with the same title was reused instead of filing a new one.</summary>
+    [JsonPropertyName("reused")] public bool? Reused { get; init; }
+
+    /// <summary><c>dev_bugs</c> | <c>wiki</c> | <c>code_comment</c> | <c>changelog</c> | <c>pr_body</c> | <c>none</c>.</summary>
+    [JsonPropertyName("doc_location")] public string? DocLocation { get; init; }
+}
+
+/// <summary>A start request's link to the run whose deferred issue this run fixes.</summary>
+public sealed class FollowUpOf
+{
+    [JsonPropertyName("run_id")] public required string RunId { get; init; }
+    [JsonPropertyName("issue_number")] public required long IssueNumber { get; init; }
+}
+
+/// <summary>The run to start after delivery for a deferral filed with <c>when: fix_next</c>.</summary>
+public sealed class FollowUp
+{
+    [JsonPropertyName("issue_number")] public required long IssueNumber { get; init; }
+    [JsonPropertyName("when")] public string When { get; init; } = "after_delivery";
+
+    /// <summary>The run id to start it with (<c>&lt;run_id&gt;.follow-up.&lt;issue&gt;</c>), so a second start replays the first.</summary>
+    [JsonPropertyName("run_id")] public required string RunId { get; init; }
+}
+
+/// <summary>Review findings a run deferred, as its <c>complete</c> body reports them.</summary>
+public sealed class DeferralResult
+{
+    /// <summary><c>known_issue</c> | <c>tech_debt</c>.</summary>
+    [JsonPropertyName("kind")] public required string Kind { get; init; }
+
+    /// <summary><c>backlog</c> | <c>fix_next</c>.</summary>
+    [JsonPropertyName("when")] public required string When { get; init; }
+
+    /// <summary><c>orchestrator</c> | <c>person</c>.</summary>
+    [JsonPropertyName("by")] public required string By { get; init; }
+
+    [JsonPropertyName("priority")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Priority { get; init; }
+
+    [JsonPropertyName("finding_ids")] public List<string> FindingIds { get; init; } = new();
+
+    /// <summary>True when the client filed (or reused) the issue.</summary>
+    [JsonPropertyName("filed")] public bool Filed { get; init; }
+
+    /// <summary>Not filed: <c>unsupported</c> | <c>denied</c> | <c>failed</c> | <c>invalid_receipt</c>.</summary>
+    [JsonPropertyName("not_filed_reason")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? NotFiledReason { get; init; }
+
+    [JsonPropertyName("issue_number")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? IssueNumber { get; init; }
+
+    [JsonPropertyName("issue_url")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? IssueUrl { get; init; }
+
+    [JsonPropertyName("reused")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Reused { get; init; }
+
+    [JsonPropertyName("doc_location")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? DocLocation { get; init; }
+
+    /// <summary>Plain words: "Deferred as tech debt #812 (fix queued next)." or "Deferred as tech debt, not filed (unsupported)."</summary>
+    [JsonPropertyName("summary")] public required string Summary { get; init; }
+
+    /// <summary><c>when: fix_next</c>, filed, and the run ended done: the linked run to start after delivery.</summary>
+    [JsonPropertyName("follow_up")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public FollowUp? FollowUp { get; init; }
 }

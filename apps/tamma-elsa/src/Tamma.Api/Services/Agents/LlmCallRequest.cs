@@ -115,6 +115,10 @@ public sealed record LlmCallRequest
     /// purely for the <c>LLM.*</c> event tags (AC6). <c>null</c> ⇒ no change.</summary>
     public string? IssueId { get; init; }
 
+    /// <summary>The run's repository, <c>owner/repo</c>. The read-only repository tool
+    /// (<c>git_read</c>) is pinned to it; with none, it is not offered.</summary>
+    public string? Repository { get; init; }
+
     /// <summary>Run timing (Desktop #552) — the run stage this turn belongs to (engine-stamped; optional).</summary>
     public string? StageId { get; init; }
 
