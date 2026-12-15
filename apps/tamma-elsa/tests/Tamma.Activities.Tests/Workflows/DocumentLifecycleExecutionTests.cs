@@ -733,6 +733,7 @@ public class DocumentLifecycleExecutionTests
             HttpRequestMessage request, CancellationToken cancellationToken)
         {
             lock (Paths) Paths.Add(request.RequestUri?.AbsolutePath ?? "");
+            if (Tamma.Activities.Tests.Workflows.TenantRulesRoute.SystemDefault(request) is { } tenantRules) return tenantRules;
             if (request.Content is not null)
                 Bodies.Add(await request.Content.ReadAsStringAsync(cancellationToken));
             return new HttpResponseMessage(HttpStatusCode.Created)

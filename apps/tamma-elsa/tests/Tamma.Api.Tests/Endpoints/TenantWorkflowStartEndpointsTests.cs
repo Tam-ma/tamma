@@ -31,6 +31,8 @@ public class TenantWorkflowStartEndpointsTests
     private Mock<IElsaWorkflowService> _elsa = null!;
     private Mock<IWorkflowInitiationAuthorizer> _authorizer = null!;
     private Mock<IInstallationRepository> _installations = null!;
+    private Mock<Tamma.Core.Documents.Policy.IAcceptanceRulesResolver> _rules = null!;
+    private Mock<IEventRepository> _events = null!;
     private Dictionary<string, object>? _startedInput;
     private string? _startedDefinition;
 
@@ -47,6 +49,16 @@ public class TenantWorkflowStartEndpointsTests
         _installations = new Mock<IInstallationRepository>();
         _installations.Setup(r => r.GetByRepoFullNameAsync(It.IsAny<string>()))
             .ReturnsAsync((GitHubInstallation?)null);
+
+        // No tenant rules of its own: every workflow keeps its own default. TenantStartPolicyTests
+        // (Activities) covers the policy refusals and the rules the server resolves.
+        _rules = new Mock<Tamma.Core.Documents.Policy.IAcceptanceRulesResolver>();
+        _rules.Setup(r => r.ResolveForTenantAsync(It.IsAny<Guid>(), It.IsAny<Tamma.Core.Documents.DocumentTypeKey>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((Guid _, Tamma.Core.Documents.DocumentTypeKey t, CancellationToken _) => new Tamma.Core.Documents.Policy.ResolvedAcceptanceRules(
+                Tamma.Core.Documents.Policy.AcceptanceDefaults.For(t), Tamma.Core.Documents.Policy.AcceptanceRulesSource.SystemDefault,
+                0, Tamma.Core.Documents.DocumentTypeKeyExtensions.ToWire(t), DateTimeOffset.UtcNow));
+        _events = new Mock<IEventRepository>();
+        _events.Setup(e => e.AppendAsync(It.IsAny<DomainEvent>())).ReturnsAsync((DomainEvent e) => e);
 
         _authorizer = new Mock<IWorkflowInitiationAuthorizer>(MockBehavior.Strict);
         _authorizer.Setup(a => a.AuthorizeAsync(
@@ -75,7 +87,7 @@ public class TenantWorkflowStartEndpointsTests
     private Task<IResult> Start(string definitionId, TenantWorkflowStartRequest? body, Guid? tenant = null, ClaimsPrincipal? user = null) =>
         TenantWorkflowStartEndpoints.Start(
             definitionId, body, Tenant(tenant ?? CallerTenant), user ?? User(CallerUser),
-            _authorizer.Object, _elsa.Object, _installations.Object, CancellationToken.None);
+            _authorizer.Object, _elsa.Object, _installations.Object, _rules.Object, _events.Object, CancellationToken.None);
 
     private void ElsaNeverCalled() =>
         _elsa.Verify(e => e.StartWorkflowAsync(It.IsAny<string>(), It.IsAny<Dictionary<string, object>>()), Times.Never);
@@ -200,7 +212,7 @@ public class TenantWorkflowStartEndpointsTests
     {
         var result = await TenantWorkflowStartEndpoints.Start(
             "issue-triage", Body(new { repository = AllowedRepo }), Tenant(null), User(CallerUser),
-            _authorizer.Object, _elsa.Object, _installations.Object, CancellationToken.None);
+            _authorizer.Object, _elsa.Object, _installations.Object, _rules.Object, _events.Object, CancellationToken.None);
 
         StatusOf(result).Should().Be(StatusCodes.Status403Forbidden);
         ElsaNeverCalled();

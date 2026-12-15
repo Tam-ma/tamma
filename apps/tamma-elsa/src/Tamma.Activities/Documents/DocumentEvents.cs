@@ -58,6 +58,12 @@ public static class DocumentEvents
     public const string AcceptanceHumanRequired = "DOCUMENT.ACCEPTANCE.HUMAN_REQUIRED";
 
     /// <summary>
+    /// A lifecycle could not apply its tenant's own acceptance rules and went on with the shipped
+    /// default and a person accepting. Tags carry the tenant and document type; data the reason.
+    /// </summary>
+    public const string RulesFallback = "DOCUMENT.RULES.FALLBACK";
+
+    /// <summary>
     /// Parse a tenant id from the loose string form threaded through the workflow
     /// inputs. Returns <c>null</c> for empty / single-user / unparseable values
     /// (document events in single-user mode are platform-scope, TenantId null).
@@ -82,6 +88,7 @@ public static class DocumentEvents
         Rejected => "error",
         Escalated => "error",
         ReviewPanelUndecidable => "error",
+        RulesFallback => "error",
         ReviewRequested => "started",
         RevisionStarted => "started",
         ReviewPanelStarted => "started",

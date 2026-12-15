@@ -288,6 +288,8 @@ public sealed class ModelStartableWorkflowsTests
         yield return new TestCaseData((object)42.5).SetName("fraction");
         yield return new TestCaseData((object)JsonDocument.Parse("0").RootElement.Clone()).SetName("JSON zero");
         yield return new TestCaseData((object)JsonDocument.Parse("1.5").RootElement.Clone()).SetName("JSON fraction");
+        yield return new TestCaseData((object)JsonDocument.Parse("1.0").RootElement.Clone()).SetName("JSON 1.0");
+        yield return new TestCaseData((object)1.0).SetName("double 1.0");
         yield return new TestCaseData((object)JsonDocument.Parse("2147483648").RootElement.Clone()).SetName("JSON over int32");
         yield return new TestCaseData((object)JsonDocument.Parse("true").RootElement.Clone()).SetName("JSON true");
         yield return new TestCaseData((object)JsonDocument.Parse("null").RootElement.Clone()).SetName("JSON null");
