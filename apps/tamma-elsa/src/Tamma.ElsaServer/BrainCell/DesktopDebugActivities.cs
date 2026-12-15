@@ -41,9 +41,11 @@ public class DesktopDebugInitActivity : CodeActivity
     {
         var initial = DesktopDebugPolicy.Initial(
             MaxReproAttempts.GetOrDefault(context), MaxRounds.GetOrDefault(context), MaxFixRounds.GetOrDefault(context),
-            WaitTimeoutSeconds.GetOrDefault(context), MaxInstrumentRounds.GetOrDefault(context), MaxReviewRounds.GetOrDefault(context));
+            WaitTimeoutSeconds.GetOrDefault(context), MaxInstrumentRounds.GetOrDefault(context), MaxReviewRounds.GetOrDefault(context),
+            DesktopFileIssue.IsSupported(context));
         DebugStateJson.Set(context, DesktopDebugPolicy.Serialize(initial));
         RunContextRules.RecordStart(context, initial.Stage);
+        DesktopFileIssue.RecordFollowUpStart(context, DesktopDebugPolicy.WorkflowId);
         DesktopEventLedger.Append(context, DesktopRunEventKinds.StageChanged, stageId: initial.Stage, toStage: initial.Stage);
     }
 }
@@ -124,8 +126,9 @@ public class DesktopDebugAdvanceActivity : CodeActivity
         var current = DesktopDebugPolicy.Deserialize(DebugStateJson.Get(context));
         var next = DesktopDebugPolicy.Advance(current, Outcome.GetOrDefault(context) ?? string.Empty, ReceiptJson.GetOrDefault(context));
         NextDebugStateJson.Set(context, DesktopDebugPolicy.Serialize(next));
-DesktopSettleEvents.RecordRound(context, DesktopDebugPolicy.WorkflowId, DesktopDebugPolicy.Review, current.ReviewLoop, next.ReviewLoop);
-                DesktopSettleEvents.Record(context, DesktopDebugPolicy.WorkflowId, current.Settle, next.Settle);
+        DesktopSettleEvents.RecordRound(context, DesktopDebugPolicy.WorkflowId, DesktopDebugPolicy.Review, current.ReviewLoop, next.ReviewLoop);
+        DesktopSettleEvents.Record(context, DesktopDebugPolicy.WorkflowId, current.Settle, next.Settle);
+        DesktopFileIssue.Record(context, DesktopDebugPolicy.WorkflowId, DesktopDebugPolicy.FileIssue, current.Filing, next.Filing);
         StageChanged(context, current.Stage, next);
     }
 
@@ -156,6 +159,7 @@ public class DesktopDebugApplyHumanResponseActivity : CodeActivity
         var next = DesktopDebugPolicy.ApplyHumanResponse(current, TimedOut.GetOrDefault(context), Choice.GetOrDefault(context), Answer.GetOrDefault(context));
         NextDebugStateJson.Set(context, DesktopDebugPolicy.Serialize(next));
         DesktopSettleEvents.Record(context, DesktopDebugPolicy.WorkflowId, current.Settle, next.Settle);
+        DesktopFileIssue.Record(context, DesktopDebugPolicy.WorkflowId, DesktopDebugPolicy.FileIssue, current.Filing, next.Filing);
         DesktopDebugAdvanceActivity.StageChanged(context, current.Stage, next);
     }
 }
@@ -173,6 +177,8 @@ public class DesktopDebugFinishActivity : CodeActivity
     {
         var final = DesktopDebugPolicy.Deserialize(DebugStateJson.Get(context));
         var directive = DesktopDebugPolicy.TerminalDirective(final);
+        if (final.Stage == DesktopDebugPolicy.Complete)
+            directive = directive with { DeferralJson = DesktopFileIssue.Finish(context, DesktopDebugPolicy.WorkflowId, final.Filing, runDone: true) };
         var outcome = DesktopDebugPolicy.RunOutcomeOf(final);
 
         context.WorkflowExecutionContext.Properties[DesktopStepMailbox.DirectiveProperty] = DesktopStepMailbox.Serialize(directive);

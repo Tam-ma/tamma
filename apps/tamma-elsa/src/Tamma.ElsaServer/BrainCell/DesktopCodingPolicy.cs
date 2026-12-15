@@ -99,6 +99,15 @@ public sealed record DesktopCodingState
     public string? FixWhen { get; init; }
     public string? DeferredBy { get; init; }
 
+    /// <summary>The client declared the <c>file_issue</c> capability (v2 only): a deferral is filed as a tracker issue.</summary>
+    public bool FileIssueSupported { get; init; }
+
+    /// <summary>The deferral's tracker issue: planned, filed or not filed (<see cref="DesktopFileIssue"/>).</summary>
+    public DesktopFiling? Filing { get; init; }
+
+    /// <summary>The completion message while the <c>file_issue</c> step is out.</summary>
+    public string? DeferMessage { get; init; }
+
     /// <summary>The direction the self-review loop carries on with (the Orchestrator's or the person's),
     /// shown to the coder and to the reviewer.</summary>
     public string? LoopDirection { get; init; }
@@ -193,6 +202,7 @@ public static partial class DesktopCodingPolicy
     public const string Verify = "verify";
     public const string SelfReview = "self_review";
     public const string Debug = "debug";
+    public const string FileIssue = DesktopFileIssue.Stage;
     public const string Settle = DesktopReviewSettle.TeamStage;
     public const string SettleOrchestrator = DesktopReviewSettle.OrchestratorStage;
 
@@ -333,7 +343,8 @@ public static partial class DesktopCodingPolicy
         bool debugAvailable = false,
         int maxGreenAttempts = DefaultMaxGreenAttempts,
         int waitTimeoutSeconds = WaitForHumanResponseActivity.NoTimeout,
-        int maxReviewRounds = DesktopReviewProgress.DefaultMaxRounds)
+        int maxReviewRounds = DesktopReviewProgress.DefaultMaxRounds,
+        bool fileIssueSupported = false)
     {
         var issue = DesktopCyclePolicy.ParseIssue(issueJson);
         return new DesktopCodingState
@@ -345,6 +356,7 @@ public static partial class DesktopCodingPolicy
             IsBug = IsBugTask(issue.Labels),
             IsRevisionRun = issue.Labels.Any(l => string.Equals(l.Trim(), RevisionLabel, StringComparison.OrdinalIgnoreCase)),
             DebugAvailable = debugAvailable,
+            FileIssueSupported = fileIssueSupported,
             MaxGreenAttempts = Math.Clamp(maxGreenAttempts <= 0 ? DefaultMaxGreenAttempts : maxGreenAttempts, 1, 10),
             MaxReviewRounds = DesktopReviewProgress.ClampMaxRounds(maxReviewRounds),
             WaitTimeoutSeconds = waitTimeoutSeconds > 0
@@ -396,6 +408,7 @@ public static partial class DesktopCodingPolicy
             LintPassed = receipt.LintPassed,
             ReviewApproved = receipt.ReviewApproved,
             Notes = receipt.Notes is { } n ? Truncate(n, 2_000) : null,
+            FiledIssue = stageId == FileIssue ? receipt.FiledIssue : null,
             Coding = c is null ? null : new CodingReceipt
             {
                 Checks = c.Checks?.Select(x => new CodingCheck { Id = x.Id, Status = x.Status, Evidence = (x.Evidence ?? string.Empty).Trim() }).ToList(),
@@ -526,6 +539,7 @@ public static partial class DesktopCodingPolicy
 
     public static InternalStep StepFor(DesktopCodingState s)
     {
+        if (s.Stage == FileIssue && s.Filing is { } filing) return DesktopFileIssue.StepFor(filing);
         if (DesktopReviewSettle.IsSettleStage(s.Stage) && s.Settle is { } settle)
             return DesktopReviewSettle.StepFor("Coding", s.Stage, settle, LabelFor(settle), (byte)MaxRetriesFor(s, s.Stage));
         var read = new[] { "read", "grep", "glob" };
@@ -668,6 +682,10 @@ public static partial class DesktopCodingPolicy
             TestsTotal = receipt?.Coding?.TestsTotal ?? s.TestsTotal,
             ChangeSha256 = receipt?.Coding?.ChangeSha256 ?? s.ChangeSha256,
         };
+
+        // The file_issue step decides only whether the deferral was filed: the change is done either way.
+        if (s.Stage == FileIssue && s.Filing is { } filing)
+            return AfterFiling(next, filing, outcome, receipt);
 
         if (outcome == WaitForDesktopStepActivity.OutcomeExpired)
             return Terminal(next, Halt, s.IsV2 ? "wait_expired" : "run_expired", "The step was not finished in time.");
@@ -820,6 +838,12 @@ public static partial class DesktopCodingPolicy
     public static DesktopCodingState ApplyHumanResponse(DesktopCodingState s, bool timedOut, string? choice, string? answer)
     {
         if (s.IsTerminal) return s;
+        if (s.Stage == FileIssue && s.Filing is { } filing && DesktopFileIssue.IsApprovalWait(s.PendingWait))
+        {
+            var after = DesktopFileIssue.AfterApproval(filing, timedOut, choice);
+            var answered = s with { PendingWait = null, Filing = after };
+            return after.Approved ? answered : FinishFiling(answered);
+        }
         var cleared = s with { PendingWait = null };
         if (timedOut)
             return Terminal(cleared, Halt, "wait_expired", s.PendingWait?.ReasonCode switch
@@ -921,6 +945,8 @@ public static partial class DesktopCodingPolicy
     /// <summary>A short label for the stage, for the client's thread view.</summary>
     public static string StageLabel(string stageId, bool waitingForHuman) => stageId switch
     {
+        FileIssue when waitingForHuman => "Filing the deferred issue: waiting for you",
+        FileIssue => "Filing the deferred issue",
         Settle or SettleOrchestrator when waitingForHuman => "Settling the review: waiting for you",
         _ when waitingForHuman => "Waiting for a root cause",
         Settle => "Settling the review: team vote",
@@ -1203,21 +1229,44 @@ public static partial class DesktopCodingPolicy
         var open = (settle.Issues ?? Array.Empty<SettleIssue>())
             .Concat(s.ReviewNotes.Where(n => settle.Issues?.All(i => i.Id != n.Id) ?? true))
             .ToList();
-        return Terminal(s with
-            {
-                Settle = DesktopLoopSettle.Resolved(d),
-                ReviewNotes = open,
-                ReviewSettled = true,
-                DeferredAs = d.Kind,
-                FixWhen = d.When,
-                DeferredBy = d.By,
-            },
-            Complete, "completed",
-            $"The change is tested. The self-review loop could not go on by itself ({settle.Trigger}); the "
+        var deferred = s with
+        {
+            Settle = DesktopLoopSettle.Resolved(d),
+            ReviewNotes = open,
+            ReviewSettled = true,
+            DeferredAs = d.Kind,
+            FixWhen = d.When,
+            DeferredBy = d.By,
+        };
+        var message = $"The change is tested. The self-review loop could not go on by itself ({settle.Trigger}); the "
             + (d.By == DesktopLoopSettle.ByOrchestrator ? "Orchestrator" : "person")
             + (d.Kind == DesktopFindingRisk.TechDebt ? " deferred the open findings as tech debt" : " accepted the open findings as a known issue")
-            + (d.When == DesktopFindingRisk.WhenFixNext ? " (fix queued next)." : " (backlog)."));
+            + (d.When == DesktopFindingRisk.WhenFixNext ? " (fix queued next)." : " (backlog).");
+        var tried = s.SelfReviewLoop is { } l
+            ? $"{l.Rounds.ToString(CultureInfo.InvariantCulture)} self-review fix round(s), then a different approach on the frontier tier; last result: {DesktopReviewProgress.Explain(l)}."
+            : null;
+        var filing = DesktopFileIssue.Plan(WorkflowId, "self-review", settle, d.Kind, d.When, d.By, d.SuggestedFix,
+            DesktopCyclePolicy.ParseIssue(s.IssueJson).Title, tried);
+        return s.IsV2 && s.FileIssueSupported
+            ? Go(deferred with { Filing = filing, DeferMessage = message }, FileIssue)
+            : FinishFiling(deferred with { Filing = DesktopFileIssue.NotFiledAs(filing, DesktopFileIssue.Unsupported), DeferMessage = message });
     }
+
+    /// <summary>The <c>file_issue</c> receipt: filed or not, the run completes; a client that asks first
+    /// asks the person (a child cannot ask: not filed).</summary>
+    private static DesktopCodingState AfterFiling(DesktopCodingState next, DesktopFiling filing, string outcome, StepReceipt? receipt)
+    {
+        var (f, needsApproval) = DesktopFileIssue.Apply(filing, outcome, receipt);
+        if (!needsApproval) return FinishFiling(next with { Filing = f });
+        if (!CanAsk(next)) return FinishFiling(next with { Filing = DesktopFileIssue.NotFiledAs(f, DesktopFileIssue.Denied) });
+        var seq = next.WaitSeq + 1;
+        return next with { Filing = f, WaitSeq = seq, PendingWait = DesktopFileIssue.ApprovalWait(f, FileIssue, seq, next.WaitTimeoutSeconds) };
+    }
+
+    /// <summary>Done with the deferral recorded: filed (#N) or, loudly, not filed and why.</summary>
+    private static DesktopCodingState FinishFiling(DesktopCodingState s)
+        => Terminal(s, Complete, "completed",
+            ((s.DeferMessage ?? "The change is tested.") + " " + DesktopFileIssue.Summary(s.Filing!)).Trim());
 
     /// <summary>The self-review passes with <paramref name="notes"/> kept for the parent and the PR.
     /// A <c>needs_revision</c> receipt must still show evidence for its checklist (a failed item is

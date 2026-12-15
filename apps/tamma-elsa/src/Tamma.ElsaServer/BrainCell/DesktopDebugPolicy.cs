@@ -130,6 +130,15 @@ public sealed record DesktopDebugState
     /// <summary>With <see cref="DeferredAs"/>: orchestrator | person.</summary>
     public string? DeferredBy { get; init; }
 
+    /// <summary>The client declared the <c>file_issue</c> capability: a deferral is filed as a tracker issue.</summary>
+    public bool FileIssueSupported { get; init; }
+
+    /// <summary>The deferral's tracker issue: planned, filed or not filed (<see cref="DesktopFileIssue"/>).</summary>
+    public DesktopFiling? Filing { get; init; }
+
+    /// <summary>The completion message while the <c>file_issue</c> step is out.</summary>
+    public string? DeferMessage { get; init; }
+
     public PendingHumanWait? PendingWait { get; init; }
     public int WaitSeq { get; init; }
 
@@ -195,6 +204,7 @@ public static partial class DesktopDebugPolicy
     public const string RootCauseStage = "root_cause";
     public const string RootCauseReview = "root_cause_review";
     public const string Fix = "fix";
+    public const string FileIssue = DesktopFileIssue.Stage;
     public const string Verify = "verify";
     public const string Review = "review";
     public const string Settle = DesktopReviewSettle.TeamStage;
@@ -339,10 +349,12 @@ public static partial class DesktopDebugPolicy
         int maxFixRounds = DefaultMaxFixRounds,
         int waitTimeoutSeconds = DefaultWaitTimeoutSeconds,
         int maxInstrumentRounds = DefaultMaxInstrumentRounds,
-        int maxReviewRounds = DesktopReviewProgress.DefaultMaxRounds)
+        int maxReviewRounds = DesktopReviewProgress.DefaultMaxRounds,
+        bool fileIssueSupported = false)
         => new()
         {
             Stage = Intake,
+            FileIssueSupported = fileIssueSupported,
             MaxReviewRounds = DesktopReviewProgress.ClampMaxRounds(maxReviewRounds),
             MaxInstrumentRounds = Math.Clamp(maxInstrumentRounds < 0 ? DefaultMaxInstrumentRounds : maxInstrumentRounds, 0, 5),
             MaxReproAttempts = Math.Clamp(maxReproAttempts <= 0 ? DefaultMaxReproAttempts : maxReproAttempts, 1, 5),
@@ -362,7 +374,10 @@ public static partial class DesktopDebugPolicy
     /// The receipt fields this flow reads, and nothing else (no notes, no document summaries).
     /// Null when the receipt breaks the limits or uses an unknown value: the bridge refuses it (400).
     /// </summary>
-    public static string? ReceiptJsonFor(StepReceipt receipt)
+    public static string? ReceiptJsonFor(StepReceipt receipt) => ReceiptJsonFor(receipt, null);
+
+    /// <summary>As above, for the step at <paramref name="stageId"/>: only <c>file_issue</c> keeps its action outcome and issue.</summary>
+    public static string? ReceiptJsonFor(StepReceipt receipt, string? stageId)
     {
         var d = receipt.Debug;
         if (d is not null)
@@ -407,6 +422,9 @@ public static partial class DesktopDebugPolicy
             TestsPassed = receipt.TestsPassed,
             LintPassed = receipt.LintPassed,
             ReviewApproved = receipt.ReviewApproved,
+            // Only the file_issue step reports an action outcome (done | needs_approval | denied) and its issue.
+            ActionOutcome = stageId == FileIssue ? receipt.ActionOutcome : null,
+            FiledIssue = stageId == FileIssue ? receipt.FiledIssue : null,
             Documents = receipt.Documents
                 .Select(doc => new DocumentSummary { Kind = doc.Kind, Sha256 = doc.Sha256.ToLowerInvariant(), ByteLen = doc.ByteLen })
                 .ToList(),
@@ -555,6 +573,7 @@ public static partial class DesktopDebugPolicy
 
     public static InternalStep StepFor(DesktopDebugState s)
     {
+        if (s.Stage == FileIssue && s.Filing is { } filing) return DesktopFileIssue.StepFor(filing);
         if (DesktopReviewSettle.IsSettleStage(s.Stage) && s.Settle is { } settle)
             return DesktopReviewSettle.StepFor("Debug", s.Stage, settle, ReviewLabel(settle.ReviewStage), MaxRetries);
         var read = new[] { "read", "grep", "glob" };
@@ -754,6 +773,15 @@ public static partial class DesktopDebugPolicy
     {
         if (s.IsTerminal) return s;
         var next = s with { Steps = s.Steps + 1, PendingWait = null, IsRevision = false };
+
+        // The file_issue step decides only whether the deferral was filed: the fix is done either way.
+        if (s.Stage == FileIssue && s.Filing is { } filing)
+        {
+            var (f, needsApproval) = DesktopFileIssue.Apply(filing, outcome, Read(receiptJson));
+            if (!needsApproval) return FinishFiling(next with { Filing = f });
+            var seq = next.WaitSeq + 1;
+            return next with { Filing = f, WaitSeq = seq, PendingWait = DesktopFileIssue.ApprovalWait(f, FileIssue, seq, next.WaitTimeoutSeconds) };
+        }
 
         if (outcome == WaitForDesktopStepActivity.OutcomeExpired)
             return Terminal(next, Halt, "wait_expired", "The step was not finished in time.");
@@ -997,19 +1025,28 @@ public static partial class DesktopDebugPolicy
                 }, Hypothesize);
             }
             case LoopAnswer.Defer d:
-                return Terminal(s with
-                    {
-                        Settle = DesktopLoopSettle.Resolved(d),
-                        Rejection = Array.Empty<string>(),
-                        DeferredAs = d.Kind,
-                        FixWhen = d.When,
-                        DeferredBy = d.By,
-                    },
-                    Complete, d.Kind,
-                    "Root cause found and fixed; the "
-                    + (d.By == DesktopLoopSettle.ByOrchestrator ? "Orchestrator" : "person")
-                    + (d.Kind == DesktopFindingRisk.TechDebt ? " deferred the review's open findings as tech debt" : " accepted the review's open findings as a known issue")
-                    + (d.When == DesktopFindingRisk.WhenFixNext ? " (fix queued next)." : " (backlog)."));
+            {
+                var deferred = s with
+                {
+                    Settle = DesktopLoopSettle.Resolved(d),
+                    Rejection = Array.Empty<string>(),
+                    DeferredAs = d.Kind,
+                    FixWhen = d.When,
+                    DeferredBy = d.By,
+                    DeferMessage = "Root cause found and fixed; the "
+                        + (d.By == DesktopLoopSettle.ByOrchestrator ? "Orchestrator" : "person")
+                        + (d.Kind == DesktopFindingRisk.TechDebt ? " deferred the review's open findings as tech debt" : " accepted the review's open findings as a known issue")
+                        + (d.When == DesktopFindingRisk.WhenFixNext ? " (fix queued next)." : " (backlog)."),
+                };
+                var tried = s.ReviewLoop is { } l
+                    ? $"{l.Rounds.ToString(CultureInfo.InvariantCulture)} fix review round(s); last result: {DesktopReviewProgress.Explain(l)}."
+                    : null;
+                var filing = DesktopFileIssue.Plan(WorkflowId, ReviewLabel(d.Settle.ReviewStage), d.Settle, d.Kind, d.When, d.By,
+                    d.SuggestedFix, subject: null, tried);
+                return deferred.FileIssueSupported
+                    ? Go(deferred with { Filing = filing }, FileIssue)
+                    : FinishFiling(deferred with { Filing = DesktopFileIssue.NotFiledAs(filing, DesktopFileIssue.Unsupported) });
+            }
             case LoopAnswer.AskAgain a:
                 return LoopSettleWait(s, a.Settle, a.Prefix);
             case LoopAnswer.Cancel x:
@@ -1060,6 +1097,12 @@ public static partial class DesktopDebugPolicy
     public static DesktopDebugState ApplyHumanResponse(DesktopDebugState s, bool timedOut, string? choice, string? answer = null)
     {
         if (s.IsTerminal) return s;
+        if (s.Stage == FileIssue && s.Filing is { } filing && DesktopFileIssue.IsApprovalWait(s.PendingWait))
+        {
+            var after = DesktopFileIssue.AfterApproval(filing, timedOut, choice);
+            var answered = s with { PendingWait = null, Filing = after };
+            return after.Approved ? answered : FinishFiling(answered);
+        }
         var cleared = s with { PendingWait = null };
         if (timedOut)
             return Terminal(cleared, Halt, "wait_expired",
@@ -1135,6 +1178,7 @@ public static partial class DesktopDebugPolicy
     public static string StageLabel(string stageId, bool waitingForHuman) => stageId switch
     {
         Intake => waitingForHuman ? "Waiting for your answers" : "Reading the bug report",
+        FileIssue => waitingForHuman ? "Filing the deferred issue: waiting for you" : "Filing the deferred issue",
         Gather => "Checking logs, data and config",
         Instrument => "Adding temporary tracing",
         Reproduce => waitingForHuman ? "Could not reproduce: waiting for you" : "Reproducing the bug",
@@ -1398,6 +1442,11 @@ public static partial class DesktopDebugPolicy
                     "The review ran out of rounds and was not settled; a person needs to look.");
         }
     }
+
+    /// <summary>Done with the deferral recorded: filed (#N) or, loudly, not filed and why.</summary>
+    private static DesktopDebugState FinishFiling(DesktopDebugState s)
+        => Terminal(s, Complete, s.DeferredAs ?? "completed",
+            ((s.DeferMessage ?? "Root cause found and fixed.") + " " + DesktopFileIssue.Summary(s.Filing!)).Trim());
 
     private static DesktopDebugState Terminal(DesktopDebugState s, string stage, string reason, string message)
         => s with { Stage = stage, ReasonCode = reason, Message = message, LastStage = s.Stage, PendingWait = null };

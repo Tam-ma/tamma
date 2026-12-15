@@ -1,0 +1,385 @@
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using FluentAssertions;
+using NUnit.Framework;
+using Tamma.Activities.BrainCell;
+using Tamma.ElsaServer.BrainCell;
+using C = Tamma.ElsaServer.BrainCell.DesktopCyclePolicy;
+using D = Tamma.ElsaServer.BrainCell.DesktopDebugPolicy;
+using F = Tamma.ElsaServer.BrainCell.DesktopFileIssue;
+using P = Tamma.ElsaServer.BrainCell.DesktopCodingPolicy;
+using T = Tamma.Activities.Tests.BrainCell.DesktopReviewProgressTests;
+using O = Tamma.Activities.Tests.BrainCell.DesktopReviewProgressOtherFlowsTests;
+using W = Tamma.Activities.BrainCell.WaitForDesktopStepActivity;
+
+namespace Tamma.Activities.Tests.BrainCell;
+
+/// <summary>
+/// The <c>file_issue</c> directive: a deferral (known issue or tech debt) is filed as a tracker
+/// issue by a v2 client that declared the capability; otherwise, or when denied, it stands as
+/// "deferred, not filed", loudly. Fix next, filed, and done: a linked follow-up run.
+/// </summary>
+[TestFixture]
+public class DesktopFileIssueTests
+{
+    private const string IssueUrl = "https://github.com/acme/app/issues/42";
+
+    // ── desktop-coding ──────────────────────────────────────────────────
+
+    [Test]
+    public void A_known_issue_is_filed_by_a_client_with_the_capability_and_the_run_completes_with_its_number()
+    {
+        var s = CodingDeferred("known_issue", "backlog");
+        s.Stage.Should().Be(P.FileIssue);
+        s.Filing!.Status.Should().Be(F.Pending);
+
+        var step = P.StepFor(s);
+        step.StageId.Should().Be(F.Stage);
+        var call = step.ExactCalls.Should().ContainSingle().Which.Should().BeOfType<ExactCall.FileIssue>().Subject;
+        call.Kind.Should().Be(F.KnownIssueLabel);
+        call.Labels.Should().Equal(F.KnownIssueLabel, "tamma:p3");
+        call.When.Should().Be("backlog");
+        call.FindingIds.Should().Equal("sum_order");
+        call.DocLocationHint.Should().Be(F.DocLocationHint);
+        call.Title.Should().StartWith("Known issue: self-review findings sum_order");
+        call.Body.Should().Contain("## Findings").And.Contain("## Risk").And.Contain("## Decision");
+
+        s = P.Advance(s, W.OutcomeSucceeded, FiledReceipt(P.ReceiptJsonFor, P.FileIssue));
+        s.Stage.Should().Be(P.Complete);
+        s.Filing!.Status.Should().Be(F.Filed);
+        s.Filing.IssueNumber.Should().Be(42);
+        s.Filing.DocLocation.Should().Be("dev_bugs");
+        s.Message.Should().Contain("Deferred as a known issue #42 (backlog).");
+        P.ResultOf(s).DeferredAs.Should().Be("known_issue");
+    }
+
+    [Test]
+    public void Tech_debt_uses_the_tech_debt_label_and_its_priority()
+    {
+        var s = CodingDeferred("tech_debt", "fix_next");
+        var call = (ExactCall.FileIssue)P.StepFor(s).ExactCalls.Single();
+        call.Kind.Should().Be(F.TechDebtLabel);
+        call.Labels.Should().Equal(F.TechDebtLabel, "tamma:p2");
+        call.CodeComment.Prefix.Should().Be("TECH-DEBT");
+        call.Body.Should().Contain("## Suggested fix").And.Contain("Share one accumulator");
+        call.Title.Should().StartWith("Tech debt: ");
+    }
+
+    [Test]
+    public void Without_the_capability_the_deferral_stands_and_says_it_was_not_filed()
+    {
+        var s = CodingDeferred("known_issue", "fix_next", fileIssue: false);
+        s.Stage.Should().Be(P.Complete);
+        s.Filing!.Status.Should().Be(F.NotFiled);
+        s.Filing.Reason.Should().Be(F.Unsupported);
+        s.Message.Should().Contain("Deferred as a known issue, not filed (unsupported).")
+            .And.Contain("no follow-up run can start without an issue");
+        F.EventTypeOf(s.Filing).Should().Be(F.KnownIssueFailed);
+    }
+
+    [Test]
+    public void A_v1_run_never_gets_the_directive_even_with_the_capability()
+    {
+        var stuck = T.Stuck() with { FileIssueSupported = true, ProtocolVersion = "v1" };
+        var s = Approve(T.Decide(stuck, "known_issue", T.Assess("sum_order", "cosmetic", "rare", "minor"), when: "backlog"));
+        s.Stage.Should().Be(P.Complete);
+        s.Filing!.Reason.Should().Be(F.Unsupported);
+    }
+
+    [TestCase(W.OutcomeDenied, null, F.Denied)]
+    [TestCase(W.OutcomeBlocked, "unsupported: this client cannot file issues", F.Unsupported)]
+    [TestCase(W.OutcomeFailed, null, F.Failed)]
+    [TestCase(W.OutcomeExpired, null, F.Failed)]
+    public void A_filing_that_did_not_happen_completes_the_run_as_deferred_not_filed(string outcome, string? notes, string reason)
+    {
+        var s = P.Advance(CodingDeferred("tech_debt", "backlog"), outcome,
+            BrainCellWire.Serialize(new StepReceipt { Status = ReceiptStatus.Blocked, Notes = notes }));
+        s.Stage.Should().Be(P.Complete, "the change is done; only the issue was not filed");
+        s.Filing!.Status.Should().Be(F.NotFiled);
+        s.Filing.Reason.Should().Be(reason);
+        s.Message.Should().Contain($"Deferred as tech debt, not filed ({reason}).");
+        F.EventTypeOf(s.Filing).Should().Be(F.TechDebtFailed);
+    }
+
+    [Test]
+    public void A_done_receipt_without_a_usable_issue_is_not_filed()
+    {
+        var bad = P.ReceiptJsonFor(P.FileIssue, new StepReceipt
+        {
+            Status = ReceiptStatus.Succeeded, ActionOutcome = ActionOutcome.Done,
+            FiledIssue = new FiledIssueReceipt { Number = 42, Url = "javascript:alert(1)", DocLocation = "dev_bugs" },
+        });
+        var s = P.Advance(CodingDeferred("known_issue", "backlog"), W.OutcomeSucceeded, bad);
+        s.Filing!.Reason.Should().Be(F.InvalidReceipt);
+
+        var noDoc = P.ReceiptJsonFor(P.FileIssue, new StepReceipt
+        {
+            Status = ReceiptStatus.Succeeded, ActionOutcome = ActionOutcome.Done,
+            FiledIssue = new FiledIssueReceipt { Number = 42, DocLocation = "somewhere" },
+        });
+        P.Advance(CodingDeferred("known_issue", "backlog"), W.OutcomeSucceeded, noDoc).Filing!.Reason.Should().Be(F.InvalidReceipt);
+    }
+
+    [Test]
+    public void Needs_approval_asks_the_person_once_and_approve_sends_the_step_again()
+    {
+        var s = P.Advance(CodingDeferred("known_issue", "backlog"), W.OutcomeNeedsApproval, null);
+        s.Stage.Should().Be(P.FileIssue);
+        s.PendingWait!.Kind.Should().Be("action_approval");
+        s.PendingWait.ActionKey.Should().Be(F.ActionKey);
+        s.PendingWait.Options.Select(o => o.Id).Should().Equal("approve", "skip");
+        P.StageLabel(P.FileIssue, waitingForHuman: true).Should().Be("Filing the deferred issue: waiting for you");
+
+        var approved = P.ApplyHumanResponse(s, false, "approve", null);
+        approved.Stage.Should().Be(P.FileIssue);
+        approved.PendingWait.Should().BeNull();
+        approved.Filing!.Approved.Should().BeTrue();
+        P.StepFor(approved).Brief.Should().Contain("The person approved filing it.");
+
+        // Asked again after the approval: not filed (the client still would not file it).
+        var again = P.Advance(approved, W.OutcomeNeedsApproval, null);
+        again.Stage.Should().Be(P.Complete);
+        again.Filing!.Reason.Should().Be(F.Denied);
+
+        P.Advance(approved, W.OutcomeSucceeded, FiledReceipt(P.ReceiptJsonFor, P.FileIssue)).Filing!.Status.Should().Be(F.Filed);
+    }
+
+    [TestCase(false, "skip")]
+    [TestCase(false, "abort")]
+    [TestCase(true, null)]
+    public void Declining_or_letting_the_approval_expire_completes_as_deferred_not_filed(bool timedOut, string? choice)
+    {
+        var s = P.Advance(CodingDeferred("known_issue", "backlog"), W.OutcomeNeedsApproval, null);
+        s = P.ApplyHumanResponse(s, timedOut, choice, null);
+        s.Stage.Should().Be(P.Complete, "the change is done, so an unanswered filing question does not halt the run");
+        s.Filing!.Reason.Should().Be(F.Denied);
+        s.Message.Should().Contain("not filed (denied)");
+    }
+
+    [Test]
+    public void A_child_that_needs_approval_cannot_ask_so_it_is_not_filed()
+    {
+        var stuck = T.Stuck(isChild: true) with { FileIssueSupported = true };
+        stuck.Stage.Should().Be(P.SettleOrchestrator);
+        var s = T.Decide(stuck, "known_issue", T.Assess("sum_order", "cosmetic", "rare", "minor"), when: "backlog");
+        if (s.PendingWait is not null) s = Approve(s);
+        s.Stage.Should().Be(P.FileIssue);
+        s = P.Advance(s, W.OutcomeNeedsApproval, null);
+        s.Stage.Should().Be(P.Complete);
+        s.Filing!.Reason.Should().Be(F.Denied);
+    }
+
+    [Test]
+    public void The_coding_receipt_filter_keeps_filed_issue_only_at_the_file_issue_step()
+    {
+        var receipt = new StepReceipt
+        {
+            Status = ReceiptStatus.Succeeded, ActionOutcome = ActionOutcome.Done,
+            FiledIssue = new FiledIssueReceipt { Number = 7, Url = IssueUrl, Reused = true, DocLocation = "wiki" },
+        };
+        BrainCellWire.Deserialize<StepReceipt>(P.ReceiptJsonFor(P.FileIssue, receipt)!).FiledIssue!.Number.Should().Be(7);
+        BrainCellWire.Deserialize<StepReceipt>(P.ReceiptJsonFor(P.Design, receipt)!).FiledIssue.Should().BeNull();
+    }
+
+    // ── desktop-debug ───────────────────────────────────────────────────
+
+    [Test]
+    public void Debug_files_its_fix_review_deferral_and_completes_with_the_kind_as_reason()
+    {
+        var stuck = O.StuckDebug() with { FileIssueSupported = true };
+        var s = O.DebugDecide(stuck, "tech_debt", Assess("leak", "degraded", "rare", "minor"), when: "fix_next", fix: "Pool the handles.");
+        s = Approve(s, D.ApplyHumanResponse);
+        s.Stage.Should().Be(D.FileIssue);
+        var call = (ExactCall.FileIssue)D.StepFor(s).ExactCalls.Single();
+        call.Title.Should().StartWith("Tech debt: fix review findings leak");
+        call.Title.Should().NotContain("Desktop bug report", "the cell has no bug text, so the title has no subject");
+
+        // The debug filter drops action outcomes except at file_issue.
+        var plain = new StepReceipt { Status = ReceiptStatus.Succeeded, ActionOutcome = ActionOutcome.Denied };
+        BrainCellWire.Deserialize<StepReceipt>(D.ReceiptJsonFor(plain)!).ActionOutcome.Should().BeNull();
+        BrainCellWire.Deserialize<StepReceipt>(D.ReceiptJsonFor(plain, D.FileIssue)!).ActionOutcome.Should().Be(ActionOutcome.Denied);
+
+        s = D.Advance(s, W.OutcomeSucceeded, FiledReceipt((stage, r) => D.ReceiptJsonFor(r, stage), D.FileIssue));
+        s.Stage.Should().Be(D.Complete);
+        s.ReasonCode.Should().Be("tech_debt");
+        s.Filing!.IssueNumber.Should().Be(42);
+        s.Message.Should().Contain("Deferred as tech debt #42 (fix queued next).");
+    }
+
+    [Test]
+    public void Debug_without_the_capability_completes_as_deferred_not_filed()
+    {
+        var s = O.DebugDecide(O.StuckDebug(), "tech_debt", Assess("leak", "degraded", "rare", "minor"), when: "backlog", fix: "Pool the handles.");
+        s = Approve(s, D.ApplyHumanResponse);
+        s.Stage.Should().Be(D.Complete);
+        s.Filing!.Reason.Should().Be(F.Unsupported);
+        s.Message.Should().Contain("not filed (unsupported)");
+    }
+
+    [Test]
+    public void Debug_denied_completes_as_deferred_not_filed()
+    {
+        var stuck = O.StuckDebug() with { FileIssueSupported = true };
+        var s = Approve(O.DebugDecide(stuck, "tech_debt", Assess("leak", "degraded", "rare", "minor"), when: "backlog", fix: "Pool the handles."), D.ApplyHumanResponse);
+        s = D.Advance(s, W.OutcomeDenied, null);
+        s.Stage.Should().Be(D.Complete);
+        s.Filing!.Reason.Should().Be(F.Denied);
+    }
+
+    // ── desktop-issue-cycle ─────────────────────────────────────────────
+
+    [TestCase(true, C.Accept)]
+    [TestCase(false, C.Push)]
+    public void The_cycle_files_the_deferral_then_goes_on_as_if_the_review_passed(bool acceptance, string nextStage)
+    {
+        var stuck = O.StuckCycle(acceptance) with { FileIssueSupported = true };
+        var s = Approve(O.CycleDecide(stuck, "tech_debt", Assess("ac1", "degraded", "rare", "minor"), when: "backlog", fix: "Cache the sort key."),
+            (st, t, c, a) => C.ApplyHumanResponse(st, t, c, a));
+        s.Stage.Should().Be(C.FileIssue);
+        C.StepJsonFor(s).Should().Contain("\"type\":\"file_issue\"");
+        ((ExactCall.FileIssue)C.StepFor(s).ExactCalls.Single()).Title.Should().Contain("review findings ac1 in \"Add CSV export\"");
+
+        var before = s;
+        s = C.Advance(s, W.OutcomeSucceeded, FiledReceipt((_, r) => BrainCellWire.Serialize(r), C.FileIssue));
+        s.Stage.Should().Be(nextStage);
+        s.Filing!.Status.Should().Be(F.Filed);
+        C.SkippedAcceptance(before, s).Should().Be(!acceptance, "delivery after filing still records that accept was skipped");
+    }
+
+    [Test]
+    public void The_cycle_without_the_capability_goes_on_and_records_not_filed()
+    {
+        var s = Approve(O.CycleDecide(O.StuckCycle(), "tech_debt", Assess("ac1", "degraded", "rare", "minor"), when: "fix_next", fix: "Cache the sort key."),
+            (st, t, c, a) => C.ApplyHumanResponse(st, t, c, a));
+        s.Stage.Should().Be(C.Push);
+        s.Filing!.Reason.Should().Be(F.Unsupported);
+    }
+
+    [Test]
+    public void The_cycle_asks_before_filing_when_the_client_needs_approval()
+    {
+        var stuck = O.StuckCycle() with { FileIssueSupported = true };
+        var s = Approve(O.CycleDecide(stuck, "tech_debt", Assess("ac1", "degraded", "rare", "minor"), when: "backlog", fix: "Cache the sort key."),
+            (st, t, c, a) => C.ApplyHumanResponse(st, t, c, a));
+        s = C.Advance(s, W.OutcomeNeedsApproval, null);
+        s.PendingWait!.ActionKey.Should().Be(F.ActionKey);
+        var skipped = C.ApplyHumanResponse(s, false, "skip", null);
+        skipped.Stage.Should().Be(C.Push);
+        skipped.Filing!.Reason.Should().Be(F.Denied);
+        C.ApplyHumanResponse(s, false, "approve", null).Stage.Should().Be(C.FileIssue);
+    }
+
+    // ── follow-up ───────────────────────────────────────────────────────
+
+    [Test]
+    public void Fix_next_filed_and_done_schedules_a_follow_up_with_a_stable_run_id()
+    {
+        var filed = Filing(F.Filed, "fix_next");
+        var followUp = F.FollowUpOf(filed, runDone: true, "run-1")!;
+        followUp.IssueNumber.Should().Be(42);
+        followUp.When.Should().Be("after_delivery");
+        followUp.RunId.Should().Be("run-1.follow-up.42");
+        F.FollowUpOf(filed, runDone: true, "run-1")!.RunId.Should().Be(followUp.RunId, "the same deferral gives the same run id");
+
+        var result = F.ResultOf(filed, followUp);
+        result.Filed.Should().BeTrue();
+        result.FollowUp!.RunId.Should().Be("run-1.follow-up.42");
+        result.Summary.Should().Be("Deferred as tech debt #42 (fix queued next).");
+    }
+
+    [Test]
+    public void No_follow_up_when_the_run_is_not_done_the_issue_is_not_filed_or_the_fix_is_for_the_backlog()
+    {
+        F.FollowUpOf(Filing(F.Filed, "fix_next"), runDone: false, "run-1").Should().BeNull();
+        F.FollowUpOf(Filing(F.NotFiled, "fix_next"), runDone: true, "run-1").Should().BeNull();
+        F.FollowUpOf(Filing(F.Filed, "backlog"), runDone: true, "run-1").Should().BeNull();
+        F.FollowUpOf(Filing(F.Filed, "fix_next"), runDone: true, null).Should().BeNull();
+        F.FollowUpOf(null, runDone: true, "run-1").Should().BeNull();
+    }
+
+    // ── events and wire ─────────────────────────────────────────────────
+
+    [Test]
+    public void Event_names_follow_the_event_pattern()
+    {
+        var pattern = new Regex(@"^[A-Z][A-Z0-9_]*(\.[A-Z][A-Z0-9_]*){2,3}$");
+        new[] { F.KnownIssueCompleted, F.KnownIssueFailed, F.TechDebtCompleted, F.TechDebtFailed, F.FollowUpScheduled, F.FollowUpStarted }
+            .Should().OnlyContain(e => pattern.IsMatch(e));
+        F.EventTypeOf(Filing(F.Filed, "backlog") with { Kind = "known_issue" }).Should().Be("KNOWN_ISSUE.RECORD.COMPLETED");
+        F.EventTypeOf(Filing(F.Filed, "backlog")).Should().Be("TECH_DEBT.DEFER.COMPLETED");
+        F.EventData("desktop-coding", Filing(F.NotFiled, "backlog") with { Reason = F.Denied })["notFiledReason"].Should().Be(F.Denied);
+    }
+
+    [Test]
+    public void The_file_issue_call_round_trips_on_the_wire_and_refuses_unknown_fields()
+    {
+        var step = P.StepFor(CodingDeferred("tech_debt", "fix_next"));
+        var json = BrainCellWire.Serialize(step);
+        var back = BrainCellWire.Deserialize<InternalStep>(json);
+        ExactCall.SameAs(back.ExactCalls.Single(), step.ExactCalls.Single()).Should().BeTrue();
+
+        using var doc = JsonDocument.Parse(json);
+        var call = doc.RootElement.GetProperty("exact_calls")[0];
+        call.EnumerateObject().Select(p => p.Name).Should().Equal(
+            "type", "kind", "title", "body", "labels", "doc_location_hint", "code_comment", "when", "finding_ids");
+        call.GetProperty("code_comment").EnumerateObject().Select(p => p.Name).Should().Equal("prefix", "sites");
+
+        var extra = json.Replace("\"type\":\"file_issue\",", "\"type\":\"file_issue\",\"assignee\":\"x\",");
+        FluentActions.Invoking(() => BrainCellWire.Deserialize<InternalStep>(extra)).Should().Throw<JsonException>();
+        var extraComment = json.Replace("\"prefix\":", "\"style\":\"x\",\"prefix\":");
+        FluentActions.Invoking(() => BrainCellWire.Deserialize<InternalStep>(extraComment)).Should().Throw<JsonException>();
+    }
+
+    [Test]
+    public void The_deferral_result_has_the_documented_wire_shape()
+    {
+        var json = BrainCellWire.Serialize(F.ResultOf(Filing(F.Filed, "fix_next"), F.FollowUpOf(Filing(F.Filed, "fix_next"), true, "run-1")));
+        using var doc = JsonDocument.Parse(json);
+        doc.RootElement.EnumerateObject().Select(p => p.Name).Should().Equal(
+            "kind", "when", "by", "priority", "finding_ids", "filed", "issue_number", "issue_url", "doc_location", "summary", "follow_up");
+        doc.RootElement.GetProperty("follow_up").EnumerateObject().Select(p => p.Name).Should().Equal("issue_number", "when", "run_id");
+
+        var notFiled = BrainCellWire.Serialize(F.ResultOf(Filing(F.NotFiled, "backlog") with { Reason = F.Unsupported }, null));
+        using var doc2 = JsonDocument.Parse(notFiled);
+        doc2.RootElement.GetProperty("filed").GetBoolean().Should().BeFalse();
+        doc2.RootElement.GetProperty("not_filed_reason").GetString().Should().Be("unsupported");
+        doc2.RootElement.TryGetProperty("follow_up", out _).Should().BeFalse();
+    }
+
+    // ── helpers ─────────────────────────────────────────────────────────
+
+    /// <summary>A stuck self-review loop, decided by the Orchestrator as a deferral and approved.</summary>
+    private static DesktopCodingState CodingDeferred(string kind, string when, bool fileIssue = true)
+    {
+        var stuck = T.Stuck(category: "plan", severity: "medium") with { FileIssueSupported = fileIssue };
+        var s = T.Decide(stuck, kind,
+            kind == "tech_debt" ? T.Assess("sum_order", "degraded", "rare", "minor") : T.Assess("sum_order", "cosmetic", "rare", "minor"), when: when,
+            fix: kind == "tech_debt" ? "Share one accumulator" : null);
+        return Approve(s);
+    }
+
+    private static DesktopCodingState Approve(DesktopCodingState s)
+        => s.PendingWait is null ? s : P.ApplyHumanResponse(s, false, "approve", null);
+
+    private static TState Approve<TState>(TState s, Func<TState, bool, string?, string?, TState> apply)
+        => apply(s, false, "approve", null);
+
+    private static string FiledReceipt(Func<string, StepReceipt, string?> filter, string stage)
+        => filter(stage, new StepReceipt
+        {
+            Status = ReceiptStatus.Succeeded,
+            ActionOutcome = ActionOutcome.Done,
+            FiledIssue = new FiledIssueReceipt { Number = 42, Url = IssueUrl, Reused = false, DocLocation = "dev_bugs" },
+        }) ?? throw new AssertionException("the receipt was refused");
+
+    private static DesktopFiling Filing(string status, string when) => new()
+    {
+        Kind = "tech_debt", When = when, By = "orchestrator", Priority = "p2", FindingIds = new[] { "sum_order" },
+        Title = "Tech debt: self-review findings sum_order", Body = "body", Labels = new[] { F.TechDebtLabel, "tamma:p2" },
+        Status = status, IssueNumber = status == F.Filed ? 42 : null, IssueUrl = status == F.Filed ? IssueUrl : null,
+        DocLocation = status == F.Filed ? "dev_bugs" : null,
+    };
+
+    private static FindingAssessmentReceipt Assess(string id, string impact, string probability, string severity)
+        => T.Assess(id, impact, probability, severity);
+}

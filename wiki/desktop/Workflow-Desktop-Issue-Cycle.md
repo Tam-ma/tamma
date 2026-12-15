@@ -87,7 +87,7 @@ The review → implement loop is judged by progress, not by a count (see [Deskto
 |---|---|
 | `revise` with a direction | Back to `implement`; the direction is in this and every later brief |
 | `replan` with a direction | Back to `plan`, then on as usual |
-| `tech_debt` or `known_issue` (backlog or fix next) | On as if the review passed: `accept`, or delivery when the client cannot judge acceptance. `run.finished` carries the reason `tech_debt` or `known_issue` |
+| `tech_debt` or `known_issue` (backlog or fix next) | The client files the issue first (`file_issue`, see [The file_issue directive](File-Issue-Directive)), then on as if the review passed: `accept`, or delivery when the client cannot judge acceptance. `run.finished` carries the reason `tech_debt` or `known_issue` |
 | `person` | The person chooses |
 
 The Orchestrator's choice is an `action_approval` at `review.settle.*`, so the run's dial decides whether it has the authority. Without it, or for a critical finding (only a person can accept one), or when its answer cannot be used, the person sees the assessment and chooses: continue with a direction, tech debt, known issue (each backlog or fix next), or cancel. Each decision records `DOCUMENT.REVIEW.SETTLED` and `REVIEW.LOOP.RESOLVED` with who decided and what; each judged round records `REVIEW.LOOP.ROUND_JUDGED`. The Orchestrator may give one direction per run; after that it chooses done or the person. v1 and `desktop-subtask` runs cannot be asked, so they end with reason `stuck` or `round_cap_reached`.

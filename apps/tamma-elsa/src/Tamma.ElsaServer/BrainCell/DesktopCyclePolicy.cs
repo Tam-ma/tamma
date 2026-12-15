@@ -155,6 +155,15 @@ public sealed record DesktopCycleState
     /// <summary>With <see cref="DeferredAs"/>: orchestrator | person.</summary>
     public string? DeferredBy { get; init; }
 
+    /// <summary>The client declared the <c>file_issue</c> capability (v2 only): a deferral is filed as a tracker issue.</summary>
+    public bool FileIssueSupported { get; init; }
+
+    /// <summary>The deferral's tracker issue: planned, filed or not filed (<see cref="DesktopFileIssue"/>).</summary>
+    public DesktopFiling? Filing { get; init; }
+
+    /// <summary>Where the cycle goes once the <c>file_issue</c> step is done (accept, or delivery).</summary>
+    public string? AfterFilingStage { get; init; }
+
     public string? ReasonCode { get; init; }
     public string? Message { get; init; }
 
@@ -231,6 +240,9 @@ public static class DesktopCyclePolicy
     public const string OpenPr = "open_pull_request";
     public const string Merge = "merge";
 
+    /// <summary>The client files the deferred review findings as a tracker issue (v2 with <c>file_issue</c>).</summary>
+    public const string FileIssue = DesktopFileIssue.Stage;
+
     /// <summary>The Orchestrator decides how a stuck review loop goes on (v2 root only).</summary>
     public const string SettleOrchestrator = DesktopReviewSettle.OrchestratorStage;
 
@@ -257,7 +269,8 @@ public static class DesktopCyclePolicy
         int defaultHumanWaitTimeoutSeconds = WaitForHumanResponseActivity.NoTimeout,
         string? protocolVersion = null,
         bool acceptanceSupported = false,
-        int maxReviewRounds = DesktopReviewProgress.DefaultMaxRounds)
+        int maxReviewRounds = DesktopReviewProgress.DefaultMaxRounds,
+        bool fileIssueSupported = false)
     {
         var issue = ParseIssue(issueJson);
         var defaultTimeout = defaultHumanWaitTimeoutSeconds > 0
@@ -278,6 +291,7 @@ public static class DesktopCyclePolicy
             HumanWaitTimeoutSeconds = labelTimeout ?? defaultTimeout,
             ProtocolVersion = normalizedProtocol,
             AcceptanceSupported = acceptanceSupported,
+            FileIssueSupported = fileIssueSupported,
             MaxReviewRounds = DesktopReviewProgress.ClampMaxRounds(maxReviewRounds),
         };
     }
@@ -406,6 +420,7 @@ public static class DesktopCyclePolicy
 
     public static InternalStep StepFor(DesktopCycleState s)
     {
+        if (s.Stage == FileIssue && s.Filing is { } filing) return DesktopFileIssue.StepFor(filing);
         if (s.Stage == SettleOrchestrator && s.Settle is { } settle)
             return DesktopReviewSettle.StepFor("Issue cycle", s.Stage, settle, ReviewLabel, 1);
         var issue = ParseIssue(s.IssueJson);
@@ -525,6 +540,8 @@ public static class DesktopCyclePolicy
         DesktopCycleState s, string outcome, string? receiptJson, string? childResultsJson = null)
     {
         if (s.IsTerminal) return s;
+        if (s.Stage == FileIssue && s.Filing is { } filing)
+            return AfterFiling(s with { Steps = s.Steps + 1, PendingWait = null, LastNotes = null }, filing, outcome, receiptJson);
         var wasFanOut = IsFanOutStage(s);
         if (s.Stage == Accept && outcome == WaitForDesktopStepActivity.OutcomeSucceeded)
         {
@@ -894,7 +911,7 @@ public static class DesktopCyclePolicy
     private static DesktopCycleState DeferFindings(DesktopCycleState s, LoopAnswer.Defer d)
     {
         var skipsAccept = !s.AcceptanceSupported;
-        return s with
+        var deferred = s with
         {
             Settle = DesktopLoopSettle.Resolved(d),
             DeferredAs = d.Kind,
@@ -905,7 +922,33 @@ public static class DesktopCyclePolicy
             Stage = skipsAccept ? NextStageAfterSuccess(Accept, s.IsChild, s.IsV2) : Accept,
             Acceptance = skipsAccept && !s.IsChild ? AcceptanceNotJudged : s.Acceptance,
         };
+        var tried = s.ReviewLoop is { } l
+            ? $"{l.Rounds.ToString(CultureInfo.InvariantCulture)} review round(s); last result: {DesktopReviewProgress.Explain(l)}."
+            : null;
+        var filing = DesktopFileIssue.Plan(RootWorkflowId, ReviewLabel, d.Settle, d.Kind, d.When, d.By, d.SuggestedFix,
+            ParseIssue(s.IssueJson).Title, tried);
+        // The client files the issue first, then the cycle goes on as if the review passed.
+        return s.IsV2 && s.FileIssueSupported
+            ? deferred with { Filing = filing, AfterFilingStage = deferred.Stage, Stage = FileIssue }
+            : deferred with { Filing = DesktopFileIssue.NotFiledAs(filing, DesktopFileIssue.Unsupported) };
     }
+
+    /// <summary>The <c>file_issue</c> receipt: filed or not, the cycle goes on; a client that asks first asks the person.</summary>
+    private static DesktopCycleState AfterFiling(DesktopCycleState next, DesktopFiling filing, string outcome, string? receiptJson)
+    {
+        StepReceipt? receipt = null;
+        if (!string.IsNullOrWhiteSpace(receiptJson))
+            try { receipt = BrainCellWire.Deserialize<StepReceipt>(receiptJson); }
+            catch (JsonException) { receipt = null; }
+        var (f, needsApproval) = DesktopFileIssue.Apply(filing, outcome, receipt);
+        if (!needsApproval) return FinishFiling(next with { Filing = f });
+        var seq = next.WaitSeq + 1;
+        return next with { Filing = f, WaitSeq = seq, PendingWait = DesktopFileIssue.ApprovalWait(f, FileIssue, seq, next.HumanWaitTimeoutSeconds) };
+    }
+
+    /// <summary>The deferral is recorded (filed, or loudly not filed): on to accept or delivery.</summary>
+    private static DesktopCycleState FinishFiling(DesktopCycleState s)
+        => s with { Stage = s.AfterFilingStage ?? Accept, AfterFilingStage = null, IsRevision = false };
 
     private static bool? TestsPassedOf(string? receiptJson)
     {
@@ -1015,6 +1058,12 @@ public static class DesktopCyclePolicy
         string? answer)
     {
         if (s.IsTerminal) return s;
+        if (s.Stage == FileIssue && s.Filing is { } filing && DesktopFileIssue.IsApprovalWait(s.PendingWait))
+        {
+            var after = DesktopFileIssue.AfterApproval(filing, timedOut, choice);
+            var answered = s with { PendingWait = null, Filing = after };
+            return after.Approved ? answered : FinishFiling(answered);
+        }
         var wait = s.PendingWait;
         var cleared = s with
         {
@@ -1144,7 +1193,7 @@ public static class DesktopCyclePolicy
     /// acceptance capability (review succeeded and went straight to delivery, or complete on v1).
     /// </summary>
     public static bool SkippedAcceptance(DesktopCycleState before, DesktopCycleState after)
-        => before.Stage is Review or SettleOrchestrator && !before.IsChild && !before.AcceptanceSupported
+        => before.Stage is Review or SettleOrchestrator or FileIssue && !before.IsChild && !before.AcceptanceSupported
            && after.PendingWait is null
            && after.Stage == NextStageAfterSuccess(Accept, before.IsChild, before.IsV2);
 

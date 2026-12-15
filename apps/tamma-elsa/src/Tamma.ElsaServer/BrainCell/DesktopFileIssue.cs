@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using Elsa.Extensions;
 using Elsa.Workflows;
 using Tamma.Activities.BrainCell;
 
@@ -332,7 +333,7 @@ public static class DesktopFileIssue
     public static string? Finish(ActivityExecutionContext context, string workflowId, DesktopFiling? f, bool runDone)
     {
         if (f is null) return null;
-        var runId = context.WorkflowExecutionContext.Properties.TryGetValue(BrainCellBridgeService.PropRunId, out var r) ? r?.ToString() : null;
+        var runId = context.WorkflowExecutionContext.Properties.TryGetValue(ElsaBrainCellBridgeService.PropRunId, out var r) ? r?.ToString() : null;
         var followUp = FollowUpOf(f, runDone, runId);
         if (followUp is not null)
         {
@@ -351,6 +352,10 @@ public static class DesktopFileIssue
         return BrainCellWire.Serialize(ResultOf(f, followUp));
     }
 
+    /// <summary>The run's input says the client declared <c>file_issue</c>.</summary>
+    public static bool IsSupported(ActivityExecutionContext context)
+        => context.TryGetWorkflowInput<bool>(InputSupported, out var supported) && supported;
+
     /// <summary>At the start of a follow-up run: links it to the run whose deferred issue it fixes.</summary>
     public static void RecordFollowUpStart(ActivityExecutionContext context, string workflowId)
     {
@@ -359,7 +364,7 @@ public static class DesktopFileIssue
         try { of = BrainCellWire.Deserialize<FollowUpOf>(json); }
         catch (System.Text.Json.JsonException) { return; }
         if (of is null) return;
-        var runId = context.WorkflowExecutionContext.Properties.TryGetValue(BrainCellBridgeService.PropRunId, out var r) ? r?.ToString() : null;
+        var runId = context.WorkflowExecutionContext.Properties.TryGetValue(ElsaBrainCellBridgeService.PropRunId, out var r) ? r?.ToString() : null;
         DesktopEventLedger.Append(context, FollowUpStartedLedgerKind, outcome: of.RunId,
             reasonCode: of.IssueNumber.ToString(CultureInfo.InvariantCulture));
         DesktopSettleEvents.Add(context, FollowUpStarted, new Dictionary<string, object?>

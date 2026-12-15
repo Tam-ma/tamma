@@ -45,9 +45,11 @@ public class DesktopCodingInitActivity : CodeActivity
             DebugWorkflowAvailable.GetOrDefault(context),
             MaxGreenAttempts.GetOrDefault(context),
             WaitTimeoutSeconds.GetOrDefault(context),
-            MaxReviewRounds.GetOrDefault(context));
+            MaxReviewRounds.GetOrDefault(context),
+            DesktopFileIssue.IsSupported(context));
         CodingStateJson.Set(context, DesktopCodingPolicy.Serialize(initial));
         RunContextRules.RecordStart(context, initial.Stage);
+        DesktopFileIssue.RecordFollowUpStart(context, DesktopCodingPolicy.WorkflowId);
         DesktopEventLedger.Append(context, DesktopRunEventKinds.StageChanged, stageId: initial.Stage, toStage: initial.Stage);
     }
 }
@@ -131,6 +133,7 @@ public class DesktopCodingAdvanceActivity : CodeActivity
         NextCodingStateJson.Set(context, DesktopCodingPolicy.Serialize(next));
         DesktopSettleEvents.RecordRound(context, DesktopCodingPolicy.WorkflowId, DesktopCodingPolicy.SelfReview, current.SelfReviewLoop, next.SelfReviewLoop);
         DesktopSettleEvents.Record(context, DesktopCodingPolicy.WorkflowId, current.Settle, next.Settle);
+        DesktopFileIssue.Record(context, DesktopCodingPolicy.WorkflowId, DesktopCodingPolicy.FileIssue, current.Filing, next.Filing);
         StageChanged(context, current.Stage, next);
     }
 
@@ -161,6 +164,7 @@ public class DesktopCodingApplyHumanResponseActivity : CodeActivity
             current, TimedOut.GetOrDefault(context), Choice.GetOrDefault(context), Answer.GetOrDefault(context));
         NextCodingStateJson.Set(context, DesktopCodingPolicy.Serialize(next));
         DesktopSettleEvents.Record(context, DesktopCodingPolicy.WorkflowId, current.Settle, next.Settle);
+        DesktopFileIssue.Record(context, DesktopCodingPolicy.WorkflowId, DesktopCodingPolicy.FileIssue, current.Filing, next.Filing);
         DesktopCodingAdvanceActivity.StageChanged(context, current.Stage, next);
     }
 }
@@ -178,6 +182,8 @@ public class DesktopCodingFinishActivity : CodeActivity
     {
         var final = DesktopCodingPolicy.Deserialize(CodingStateJson.Get(context));
         var directive = DesktopCodingPolicy.TerminalDirective(final);
+        if (final.Stage == DesktopCodingPolicy.Complete)
+            directive = directive with { DeferralJson = DesktopFileIssue.Finish(context, DesktopCodingPolicy.WorkflowId, final.Filing, runDone: true) };
         var outcome = DesktopCodingPolicy.RunOutcomeOf(final);
 
         context.WorkflowExecutionContext.Properties[DesktopStepMailbox.DirectiveProperty] = DesktopStepMailbox.Serialize(directive);
