@@ -14,7 +14,7 @@ Line references without a path point into the source file above.
 
 Writes the charter for an exploratory testing session on an issue, as a `findings` document. The mission is the document's `topic`, the scope and time-box its `summary`, and each area to explore one entry in `findings`, citing what it rests on (a test-plan line, an acceptance criterion id, or a file, endpoint or screen named in the inputs). It uses the issue's accepted test plan and acceptance criteria when they exist.
 
-**Charter only.** The document lifecycle calls every producer with tools off, so this workflow cannot run the session. The prompt asks for the charter and forbids reporting results; every charter's summary says "Charter only: no session has been run." Running the session waits for Epic 42 (governed exploration tools).
+**Charter only.** The cell runs with tools off because its template (`exploratory-test.md`) declares `enableTools: false`, so this workflow cannot run the session. The lifecycle also asks for tools off, but `llm-call` currently takes the template's setting instead. The prompt asks for the charter and forbids reporting results; every charter's summary says "Charter only: no session has been run." Running the session waits for Epic 42 (governed exploration tools).
 
 Other workflows also produce `findings` for the issue, so this one keeps its document under its own anchor, `repository#issueNumber#exploratory-charter`. It reads the test plan, acceptance criteria and ambiguity assessment at the plain anchor.
 

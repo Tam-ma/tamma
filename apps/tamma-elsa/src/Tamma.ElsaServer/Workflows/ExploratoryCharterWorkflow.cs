@@ -5,6 +5,7 @@ using Elsa.Workflows.Activities.Flowchart.Activities;
 using Elsa.Workflows.Management.Activities.SetOutput;
 using Elsa.Workflows.Runtime.Activities;
 using System.Text.Json;
+using Tamma.Activities.Core;
 using Tamma.Activities.Documents;
 using Tamma.Api.Services.Agents;
 using Tamma.Core.Documents.Resume;
@@ -22,8 +23,11 @@ namespace Tamma.ElsaServer.Workflows;
 /// overview the <c>summary</c>, and each area to explore one entry in <c>findings[]</c>, citing what the
 /// area rests on (a test-plan line, an acceptance criterion, a file the work item names).
 ///
-/// <para><b>Charter only.</b> The lifecycle runs every producer with tools off, so this cell cannot
-/// exercise the system; a "session result" from it would be made up. The prompt therefore asks for the
+/// <para><b>Charter only.</b> This cell runs with tools off because its template,
+/// <c>Prompts/tester/exploratory-test.md</c>, declares <c>enableTools: false</c>. (The lifecycle also
+/// passes <c>enableTools = false</c>, but today <c>llm-call</c> replaces that with the template's own
+/// setting, so the template is what keeps tools off; a tenant prompt override could turn them on.)
+/// Without tools the cell cannot exercise the system, so a "session result" from it would be made up. The prompt therefore asks for the
 /// charter and forbids reporting observations. Running the session (tool-enabled exploration) waits
 /// for Epic 42.</para>
 ///
@@ -101,6 +105,7 @@ public class ExploratoryCharterWorkflow : WorkflowBase
         var parentDocumentId  = builder.WithVariable<string>("ParentDocumentId", "").Persisted();
         var failureDetail     = builder.WithVariable<string>("FailureDetail", "").Persisted();
         var outputStatus      = builder.WithVariable<string>().Persisted();
+        var inputsValid       = builder.WithVariable<bool>().Persisted();
 
         // ── Step 1: Read inputs ────────────────────────────────────────
         var readInputs = new SetVariable
@@ -119,7 +124,19 @@ public class ExploratoryCharterWorkflow : WorkflowBase
                 workItemJson.Set(ctx, ctx.GetInput<string>("workItemJson") ?? "");
                 testTarget.Set(ctx, ctx.GetInput<string>("testTarget") ?? "");
                 conventions.Set(ctx, ctx.GetInput<string>("conventions") ?? "");
-                tenantId.Set(ctx, ctx.GetInput<string>("tenantId") ?? "");
+                // A run with no verified tenant stops here, loudly, before any read.
+                try
+                {
+                    tenantId.Set(ctx, TenantRunScope.Require(ctx.GetInput<string>("tenantId")).ToString("D"));
+                    inputsValid.Set(ctx, true);
+                }
+                catch (InvalidOperationException ex)
+                {
+                    tenantId.Set(ctx, "");
+                    inputsValid.Set(ctx, false);
+                    failureDetail.Set(ctx, ex.Message);
+                    outputStatus.Set(ctx, "failed");
+                }
                 acceptanceRulesJson.Set(ctx, ctx.GetInput<string>("acceptanceRulesJson") ?? "");
                 decisionExpiryMinutes.Set(ctx, LifecycleBindingHelper.ResolveDecisionExpiryMinutes(
                     ctx.GetInput<object>("decisionExpiryMinutes")));
@@ -133,6 +150,10 @@ public class ExploratoryCharterWorkflow : WorkflowBase
             })
         };
         readInputs.SetDisplayText("Read Inputs");
+
+        var inputsValidGate = new FlowDecision(ctx => inputsValid.Get(ctx))
+        { Id = "InputsValid", Name = "Inputs Valid?" };
+        inputsValidGate.SetDisplayText("Inputs Valid?");
 
         // ── Step 2: 39-10 re-entry position (scoped id) ────────────────
         var computeReEntry = new ComputeReEntryPositionActivity
@@ -362,7 +383,7 @@ public class ExploratoryCharterWorkflow : WorkflowBase
             Start = readInputs,
             Activities =
             {
-                readInputs, computeReEntry, readPositionStage, freshRun,
+                readInputs, inputsValidGate, computeReEntry, readPositionStage, freshRun,
                 emitStarted, fetchTestPlan, fetchCriteria, fetchAmbiguityAssessment,
                 dispatchLifecycle, readLifecycleExit,
                 draftedGate, emitDrafted, acceptedGate, emitAccepted, emitFailed,
@@ -370,17 +391,19 @@ public class ExploratoryCharterWorkflow : WorkflowBase
             },
             Connections =
             {
-                new(readInputs, computeReEntry),
+                new(readInputs, inputsValidGate),
+                new(new FlowEndpoint(inputsValidGate, "True"),  new FlowEndpoint(computeReEntry)),
+                new(new FlowEndpoint(inputsValidGate, "False"), new FlowEndpoint(emitFailed)),
                 new(computeReEntry, readPositionStage),
                 new(readPositionStage, freshRun),
 
                 new(new FlowEndpoint(freshRun, "True"),  new FlowEndpoint(emitStarted)),
                 new(emitStarted, fetchTestPlan),
+                // A re-entry reads the consumed documents too: without them a revision after a
+                // crash loses its context and its lineage parent. Only STARTED is fresh-run only.
+                new(new FlowEndpoint(freshRun, "False"), new FlowEndpoint(fetchTestPlan)),
                 new(fetchTestPlan, fetchCriteria),
-                // The ambiguity fetch is the dispatch's single predecessor, so it runs on every
-                // path that dispatches (fresh and re-entry).
                 new(fetchCriteria, fetchAmbiguityAssessment),
-                new(new FlowEndpoint(freshRun, "False"), new FlowEndpoint(fetchAmbiguityAssessment)),
                 new(fetchAmbiguityAssessment, dispatchLifecycle),
 
                 new(dispatchLifecycle, readLifecycleExit),

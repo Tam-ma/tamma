@@ -43,6 +43,20 @@ public class ExploratoryCharterExecutionTests
     private const string BaseIssueId = "acme/shop#7";
     private static readonly Guid TestPlanId = Guid.Parse("0c0c0c0c-4114-4114-4114-000000000001");
     private static readonly Guid ResearchId = Guid.Parse("0c0c0c0c-4114-4114-4114-000000000002");
+    private static readonly Guid DraftCharterId = Guid.Parse("0c0c0c0c-4114-4114-4114-000000000003");
+
+    private enum StoreMode
+    {
+        /// <summary>An accepted test plan; the charter starts fresh.</summary>
+        Fresh,
+        /// <summary>A charter draft crashed before review: the run re-enters at Review.</summary>
+        ReEntryAtReview,
+    }
+
+    private static StoreMode Mode = StoreMode.Fresh;
+
+    private const string RequestChangesReview =
+        """{"subject":{"kind":"document","documentId":"0192a8b0-1111-7abc-8def-000000000001","documentType":"findings"},"decision":"request-changes","summary":"please revise","issues":[{"severity":"major","category":"clarity","description":"name the risky inputs","suggestedFix":"add an area"}]}""";
 
     private const string AcceptedTestPlan =
         """{"scope":"CSV export","riskAreas":[{"name":"encoding","rank":1,"rationale":"non-ASCII names"}],"strategyLines":[{"description":"export round-trip","coverageTarget":"all columns","riskAreaRef":"encoding"}],"environments":["ci"],"entryCriteria":["merged"],"exitCriteria":["green"]}""";
@@ -72,6 +86,56 @@ public class ExploratoryCharterExecutionTests
         LlmVariables.Clear();
         LlmIssueIds.Clear();
         Reviews.Clear();
+        Mode = StoreMode.Fresh;
+    }
+
+    // ── review: a re-entry keeps its context and lineage ─────────────
+
+    [Test]
+    public async Task AfterACrash_TheRevision_StillSeesTheTestPlan_AndKeepsItsParent()
+    {
+        // A charter draft crashed before review. The re-entered run reviews it, the reviewer asks
+        // for changes, and the revision must still be written with the accepted test plan in its
+        // context and the test plan as its lineage parent.
+        Mode = StoreMode.ReEntryAtReview;
+        Reviews.Enqueue(RequestChangesReview);
+        for (var i = 0; i < 4; i++) Reviews.Enqueue(ApproveReview);
+        Llm.Enqueue(Charter);
+        var capture = new CapturingHandler();
+        var publisher = new CapturingPublisher();
+        await using var provider = await BuildHostAsync(capture, publisher);
+
+        var runId = await StartAsync(provider, decisionExpiryMinutes: null);
+
+        await ElsaRuntimeHarness.UntilAsync(() => publisher.Last is not null, "the charter acceptance request", TimeSpan.FromSeconds(30));
+        await DecideAsync(provider, publisher.Last!.DecisionSessionId, """{"kind":"accept"}""");
+
+        var state = await ElsaRuntimeHarness.WaitForFinishedAsync(provider, runId, TimeSpan.FromSeconds(30));
+        state.Output["status"].Should().Be("completed");
+        LlmVariables.Should().HaveCount(1, "only the revision calls the model; the crashed draft is reviewed as it is");
+        LlmVariables.Single().Should().Contain("Accepted Test Plan",
+            "a revision after a crash is written with the same context as the first draft");
+        state.Output["parentDocumentId"].Should().Be(TestPlanId.ToString(),
+            "a re-entry keeps the test plan as the charter's lineage parent");
+        capture.EventTypes().Should().NotContain(ExploratoryCharterEvents.Started, "a re-entry is not a new run");
+    }
+
+    // ── review: a run needs a verified tenant ────────────────────────
+
+    [Test]
+    public async Task ARunWithoutAVerifiedTenant_EndsFailed_BeforeAnyRead()
+    {
+        var capture = new CapturingHandler();
+        await using var provider = await BuildHostAsync(capture, new CapturingPublisher());
+
+        var runId = await StartAsync(provider, decisionExpiryMinutes: null, tenant: "");
+
+        var state = await ElsaRuntimeHarness.WaitForFinishedAsync(provider, runId, TimeSpan.FromSeconds(30));
+        state.Output["status"].Should().Be("failed");
+        ((string)state.Output["error"]).Should().Contain("tenantId is required");
+        LlmVariables.Should().BeEmpty();
+        capture.EventTypes().Should().Contain(ExploratoryCharterEvents.Failed)
+            .And.NotContain(ExploratoryCharterEvents.Started);
     }
 
     [Test]
@@ -137,13 +201,13 @@ public class ExploratoryCharterExecutionTests
 
     // ── harness ──────────────────────────────────────────────────────
 
-    private static async Task<string> StartAsync(IServiceProvider provider, int? decisionExpiryMinutes)
+    private static async Task<string> StartAsync(IServiceProvider provider, int? decisionExpiryMinutes, string tenant = Tenant)
     {
         var input = new Dictionary<string, object>
         {
             ["repository"] = "acme/shop",
             ["issueNumber"] = 7,
-            ["tenantId"] = Tenant,
+            ["tenantId"] = tenant,
             ["workItemJson"] = """{"title":"export reports as CSV"}""",
             ["testTarget"] = "POST /api/reports/{id}/export",
         };
@@ -221,10 +285,21 @@ public class ExploratoryCharterExecutionTests
     private sealed class Store : ILifecycleReEntryService
     {
         public Task<LifecycleResumePosition> ReconstructAsync(Guid? tenantId, string issueId, string documentTypeKey, CancellationToken ct)
-            => Task.FromResult(
+        {
+            if (Mode == StoreMode.ReEntryAtReview && documentTypeKey == "findings" && issueId == BaseIssueId + "#exploratory-charter")
+                return Task.FromResult(new LifecycleResumePosition
+                {
+                    DocumentTypeKey = documentTypeKey,
+                    ResumeAt = LifecycleResumeStage.Review,
+                    ExistingDocumentId = DraftCharterId,
+                    ExistingRevision = 1,
+                    Basis = "produced-but-unreviewed at revision 1",
+                });
+            return Task.FromResult(
                 documentTypeKey == "test-plan" && issueId == BaseIssueId ? Complete(documentTypeKey, TestPlanId)
                 : documentTypeKey == "findings" && issueId == BaseIssueId ? Complete(documentTypeKey, ResearchId)
                 : LifecycleResumePosition.Fresh(documentTypeKey, "fresh"));
+        }
 
         private static LifecycleResumePosition Complete(string type, Guid id) => new()
         {
@@ -238,6 +313,7 @@ public class ExploratoryCharterExecutionTests
         {
             var (type, json) = documentId == TestPlanId ? ("test-plan", AcceptedTestPlan)
                 : documentId == ResearchId ? ("findings", ResearchReport)
+                : documentId == DraftCharterId ? ("findings", Charter)
                 : ("", "");
             return Task.FromResult<DocumentEnvelope?>(type.Length == 0 ? null : new DocumentEnvelope
             {
@@ -247,7 +323,7 @@ public class ExploratoryCharterExecutionTests
                 IssueId = BaseIssueId,
                 CorrelationId = BaseIssueId,
                 ProducedBy = DocumentProducer.Create("tester", "plan-test-strategy", "test-plan-authoring"),
-                State = DocumentState.Accepted,
+                State = documentId == DraftCharterId ? DocumentState.Validated : DocumentState.Accepted,
                 CreatedAt = DateTimeOffset.UtcNow,
                 UpdatedAt = DateTimeOffset.UtcNow,
                 Payload = JsonDocument.Parse(json).RootElement.Clone(),
