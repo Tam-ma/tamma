@@ -233,7 +233,19 @@ public static class DocumentLifecycleHelper
             source = AcceptanceRulesSource.PrincipalDefault;
         }
 
-        return new ResolvedAcceptanceRules(rules, source, Version: 1, DocumentTypeKey: key.ToWire(), ResolvedAt: now);
+        var resolved = new ResolvedAcceptanceRules(rules, source, Version: 1, DocumentTypeKey: key.ToWire(), ResolvedAt: now);
+        // Every rules source gets the shipped acceptor floor (Story 43-16): below a type's catalog
+        // level a person accepts, e.g. a sprint plan at the default dial 70. The shipped default is
+        // floored at the default dial, as the server's system-default tier does. A supplied body is
+        // floored at the dial it states: it arrives as workflow input, which a model can write (an
+        // orchestrator's or chat's dispatch), so it can't be told apart from a forged one. The cost:
+        // a tenant's explicit per-type "any" no longer lowers the acceptor below the catalog level.
+        // A body that also forges a high dial passes this floor; the tool-side input filter is what
+        // keeps a model from supplying rules at all (WorkflowControlTool).
+        var floorDial = source == AcceptanceRulesSource.SystemDefault
+            ? AcceptanceDefaults.Rules.AutonomyLevel
+            : rules.AutonomyLevel;
+        return AcceptanceFloors.ApplyShippedAcceptorFloor(resolved, key, floorDial);
     }
 
     // ====================================================================

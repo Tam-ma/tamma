@@ -23,7 +23,16 @@ public sealed record AcceptanceGateContext(
     ReviewFacts Review,
     int RoundsUsed,
     AcceptanceRules Rules,
-    ApprovalChannel DeciderChannel);
+    ApprovalChannel DeciderChannel)
+{
+    /// <summary>
+    /// The document type's person-required verdict for this body
+    /// (<see cref="HumanAcceptance"/>), or null when the caller did not evaluate one. When it
+    /// is required, <see cref="AcceptanceGuardrails.Clamp"/> refuses any accept that did not
+    /// come from a person, whatever the autonomy dial says.
+    /// </summary>
+    public HumanAcceptanceVerdict? HumanRequirement { get; init; }
+}
 
 /// <summary>
 /// The deterministic hard guardrails AROUND the acceptor's decision (Story 39-5
@@ -86,6 +95,11 @@ public static class AcceptanceGuardrails
     /// <list type="bullet">
     /// <item><c>Accept</c> for a review that is not <c>Approve</c> OR carries a
     ///   blocking issue → <c>Escalate(BlockingReviewViolation)</c> (forged approval).</item>
+    /// <item><c>Accept</c> not from a person (the <c>orchestrator</c> or <c>api</c> channel)
+    ///   when <see cref="AcceptanceGateContext.HumanRequirement"/> is required →
+    ///   <c>Escalate(HumanRequired)</c>: only a person may accept that document. The same holds
+    ///   when the resolved rules carry <see cref="AcceptorRequirement.Human"/>
+    ///   (<c>acceptor_requirement_human</c>).</item>
     /// <item><c>Reject</c> on the <c>orchestrator</c> channel →
     ///   <c>Escalate(RejectRequiresHuman)</c> (reject is human-only).</item>
     /// <item><c>RequestRevision</c> that would exceed the round budget →
@@ -107,6 +121,31 @@ public static class AcceptanceGuardrails
                         AcceptanceEscalationReason.BlockingReviewViolation,
                         "Accept refused: the review is not a clean approval " +
                         $"(decision={ctx.Review.Decision.ToWire()}, hasBlockingIssues={ctx.Review.HasBlockingIssues}).");
+                }
+                if (ctx.DeciderChannel != ApprovalChannel.User)
+                {
+                    // Fail closed: a type with a person-required rule and no verdict from the
+                    // caller is treated as required.
+                    var human = ctx.HumanRequirement ?? (HumanAcceptance.HasRule(ctx.DocumentType)
+                        ? HumanAcceptanceVerdict.Unreadable("", "the caller did not evaluate the rule")
+                        : null);
+                    if (human is { Required: true })
+                    {
+                        return new AcceptanceDecision.Escalate(
+                            AcceptanceEscalationReason.HumanRequired,
+                            $"Accept refused on the {ctx.DeciderChannel.ToWire()} channel: only a person may accept this " +
+                            $"document. {human.Reason}");
+                    }
+                    if (ctx.Rules.AcceptorRequirement == AcceptorRequirement.Human)
+                    {
+                        // The resolved rules say a person accepts (the shipped floor below the
+                        // type's catalog level, or an explicit setting). Stored is not enough.
+                        return new AcceptanceDecision.Escalate(
+                            AcceptanceEscalationReason.HumanRequired,
+                            $"Accept refused on the {ctx.DeciderChannel.ToWire()} channel: the acceptance rules say a " +
+                            $"person accepts this document ({HumanAcceptance.AcceptorRequirementHumanCode}; autonomy " +
+                            $"level {ctx.Rules.AutonomyLevel}).");
+                    }
                 }
                 return proposed;
 

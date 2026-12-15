@@ -41,10 +41,11 @@ public abstract record AcceptanceDecision
 
 /// <summary>
 /// The closed set of reasons a decision escalates (Story 39-5 Design Decision
-/// D10 — EXACTLY 7 members, count-pinned; the seventh, <c>DecisionExpired</c>, is Story 41-22's).
+/// D10 — EXACTLY 8 members, count-pinned; the seventh, <c>DecisionExpired</c>, is Story 41-22's;
+/// the eighth, <c>HumanRequired</c>, is the person-required acceptance rule's).
 /// Three members map 1:1 onto 39-2's <see cref="DocumentLifecycleOutcome"/> via
 /// <see cref="AcceptanceEscalationReasonExtensions.ToLifecycleOutcome"/>; the
-/// other four are escalation-only and map to <c>null</c>.
+/// other five are escalation-only and map to <c>null</c>.
 /// </summary>
 [JsonConverter(typeof(WireEnumJsonConverter<AcceptanceEscalationReason>))]
 public enum AcceptanceEscalationReason
@@ -58,6 +59,10 @@ public enum AcceptanceEscalationReason
 
     /// <summary>Story 41-22 — the decision window the caller set ended with no decision.</summary>
     [Wire("decision-expired")]          DecisionExpired,
+
+    /// <summary>The document type's person-required rule holds for this body (or the body
+    /// could not be read for it), so an automated accept was refused.</summary>
+    [Wire("human-required")]            HumanRequired,
 }
 
 /// <summary><see cref="AcceptanceEscalationReason"/> wire + lifecycle-outcome mapping (D10).</summary>
