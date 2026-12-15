@@ -19,7 +19,7 @@ Any tenant member who may work on the repository starts it with `POST /api/workf
 |---|---|
 | `targetRef` | The commit, tag or branch to go back to. It must be a commit SHA, tag or branch name (letters, digits, `.`, `_`, `/`, `-`; at most 128 characters). Prefer a SHA or tag: a branch moves. Anything else is refused: the start route answers 400, and a run that gets one ends `failed` before the gate. The history is still read: the live release becomes the release rolled back, and a target that is the live release (or the given `badRef`) ends `failed`. |
 | `badRef` | The release being rolled back. Same format rule as `targetRef`. It must be the one in production. Defaults to the live release. |
-| `correlationId` | Carried on every event. Defaults to the run id. |
+| `correlationId` | Carried on every event. Defaults to the run id. Set by the server: the start route refuses it. |
 
 Every run waits for a tenant owner or admin to approve, however it was started: from the API, from chat, or by another workflow. No input turns the wait off, and an automated gate answer does not skip it.
 

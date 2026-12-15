@@ -43,7 +43,7 @@ Platform intake uses the active tenant for tracker reads. A split child is eligi
 | Input | Type | Description |
 |-------|------|-------------|
 | `repository` | string | `owner/repo` |
-| `configJson` | string | ADL config, including `limits.*` |
+| `configJson` | string | ADL config, including `limits.*`. Policy: the tenant start route refuses it, as it does `issueLabels` and `botAssignee`; owners and admins set them in the tenant's config |
 | `tenantId` | string | Tenant scope; also the budget owner |
 | `issueLabels` | string[] | Labels that mark work for Tamma (the installation's trigger labels win when set) |
 | `botAssignee` | string | Assignee to use |

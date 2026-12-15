@@ -29,14 +29,16 @@ Optional inputs:
 | Input | Meaning |
 |---|---|
 | `incidentId` | The incident's id. Pass it only to resume an incident (use the `incidentId` output of its first run). Without it, every run is a new incident: its id is the issue or alert plus the run id, for example `owner/repo#7#incident-{run}`. A second incident on the same issue or alert is a new incident with its own documents and its own rollback. |
-| `decisionExpiryMinutes` | How long each document waits for a person to decide. Default 1440 (one day). When it runs out, the stage ends with the outcome `decision-expired` and the run ends `failed`. |
 | `alertId` | The alert that raised the incident, when there is no issue. |
 | `telemetryContext` | Logs, metrics and alerts for the diagnosis. |
 | `recentChanges` | Recent deploys and merges for the diagnosis. |
 | `conventions` | The project's conventions. |
 | `findings` | Anything else known, given to the response plan. |
 | `badRef` | The release to roll back, if known: a commit SHA, tag or branch name. Passed to Emergency Rollback. The start route refuses anything else. |
-| `acceptanceRulesJson` | Who must accept each document. Passed to every stage unchanged. For an active incident this is usually "a person accepts". |
+
+Two inputs are policy, so the start route refuses them (403, naming them; see [API Reference](API-Reference)):
+- `decisionExpiryMinutes`: how long each document waits for a person to decide. Default 1440 (one day). When it runs out, the stage ends with the outcome `decision-expired` and the run ends `failed`.
+- `acceptanceRulesJson`: who must accept each document. It is passed to every stage unchanged. A run started from the route gets none, so each stage uses its own document type's default. Other callers (workflows, platform tools) may still pass both.
 
 Nothing starts it automatically yet. Starting it from an alert is Story 41-32.
 

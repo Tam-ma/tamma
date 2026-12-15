@@ -176,6 +176,19 @@ See [Usage & Configuration](Usage-and-Configuration#prompt-override-store) for t
 
 `POST|GET /api/workflows/definitions`, `POST /instances`, `PUT /instances/{id}`, `GET /instances`, `POST /instances/{id}/cancel`, `DELETE /instances/{id}` (WorkflowsDelete), `GET /instances/{id}/events`. ADL resumes: `POST /api/adl/{merge-approval|deploy-approval|blocker}/resume` (WorkflowsManage). ELSA engine internal seams: `POST /elsa/api/adl/{merge-approval|deploy-approval|blocker}/resume` (ELSA admin API-key auth).
 
+**Tenant start** — `POST /api/workflows/definitions/{definitionId}/start`, body `{"input": {...}}`. A tenant member starts a workflow on the closed start list for a repository they may work on. The server sets `tenantId` and `repository`.
+- **Policy is not set per run.** An input that is policy or identity is refused with `403 {"error":"policy_input_not_allowed","rejectedInputKeys":[...],"message":...}`, naming every such key. The refusal is recorded as `WORKFLOW.START.REFUSED`, and nothing starts. Owners and admins set policy through the policy and config endpoints. Refused inputs:
+  - acceptance rules and reviewer wiring (`acceptanceRulesJson`, any `*Rules`/`*RulesJson`, reviewer and decider inputs, `decisionExpiryMinutes`);
+  - approvals (`require*Approval`);
+  - autonomy, providers, models and tools;
+  - the loop's configuration (`configJson`, `issueLabels`, any `*labels`, `botAssignee`);
+  - retry budgets (`maxBasicRetries`, `maxDebugRetries`);
+  - session and correlation ids, and the document lifecycle's own wiring.
+  - The full list is `TenantStartPolicy` in `TenantWorkflowStartEndpoints.cs`.
+- **The tenant's own acceptance rules.** For `issue-decomposition`, `plan-generation`, `research`, `design-proposal`, `adr-authoring` and `backlog-prioritization`, the server resolves the tenant's rules for the run's document type and passes them in.
+  - With no tenant rule, the workflow keeps its own default.
+  - If the rules can't be read, the start fails with `503 acceptance_rules_unavailable`. It never falls back to the shipped default.
+
 ### Engine-mediation callbacks (Epic 38 — `EngineServiceOnly`)
 
 The engine holds no external credentials; all outbound integration calls are mediated by `Tamma.Api`. These require a service principal:
@@ -254,6 +267,7 @@ Representative families (see the `*EventTypes.cs` / `*Events.cs` constant classe
 - **Pricing / entitlements** — `PLAN.VERSION.CREATED`, `TENANT.PLAN.{CHANGED,CANCELLED}`, `PRICING.MARGIN.UPDATED`, `ENTITLEMENT.RESOLVED.{SUCCESS,FAILED}`, `PROVIDER.{REGISTERED,PRICE.VERSIONED,STATUS_CHANGED}`.
 - **Audit / notifications** — `AUDIT.CHAIN.{VERIFIED,TAMPER_DETECTED,CHECKPOINTED}`, `AUDIT.QUERIED`, `EMAIL.SENT.{SUCCESS,FAILED}`, `NOTIFICATION.SLACK.SENT.SUCCESS` / `…SEND.FAILED`.
 - **Tenant lifecycle / secrets** — `TENANT.CREATED.SUCCESS`, `TENANT.PROVISIONED.SUCCESS`, `TENANT.DELETE.*`, `PLATFORM.INSTALLATION.{CONNECTED,DISCONNECTED}.SUCCESS`, `SECRET.ROTATION.*` (`REQUESTED`/`STAGED`/`SWITCHED`/`COMPLETED`/`RETIRED`/…).
+- **Workflow starts** — `WORKFLOW.START.REFUSED` (a tenant start that tried to set policy; tags `tenantId`/`userId`/`repository`, data `definitionId`, `rejectedInputKeys`, `reason`).
 - **Onboarding / repos** — `ONBOARDING.COMPLETED.SUCCESS` (the append-only record of the onboarding milestone; tags `tenantId`/`userId`, data = installation + active-repo counts), `REPO.ACTIVATED.SUCCESS` / `REPO.DEACTIVATED.SUCCESS` (a connected repo's `IsActive` flip).
 - **Workflow / ADL activities** — e.g. `CYCLE.{STARTED,COMPLETED,FAILED}`, `MERGE_APPROVAL.DECISION.*`, `MERGE.{SUCCESS,FAILED}`, `PR.CREATED.*`, `REVIEW_FIX.*`, `TDD_DEBUG.*`, `DEPLOY.{STAGE,PIPELINE,ROLLBACK}.*`, `GATE.{PASSED,FAILED,ESCALATED}.*`, `TRIAGE.*`, `BLOCKER.*`, `DEBUG.*`, `CODE_REVIEW.*`, `ANALYTICS.ROLLUP.*`.
 
