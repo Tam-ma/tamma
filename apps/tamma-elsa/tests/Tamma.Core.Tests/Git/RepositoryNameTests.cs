@@ -102,6 +102,17 @@ public class RepositoryNameTests
     public void Key_reads_ports_IPv6_and_at_signs(string input, string expected)
         => RepositoryName.Key(input).Should().Be(expected);
 
+    // Intended: forges treat an scp-like relative and absolute path as one repository (see the
+    // note in RepositoryName.TrySplitScp). A bare ssh server with home-relative repos is not supported.
+    [Test]
+    public void Scp_relative_and_absolute_paths_are_one_repository()
+    {
+        RepositoryName.Same("host:/acme/app", "host:acme/app").Should().BeTrue();
+        RepositoryName.Same("host:acme/app", "ssh://host/acme/app").Should().BeTrue();
+        RepositoryName.Same("host:/acme/app", "ssh://host/acme/app").Should().BeTrue();
+        RepositoryName.Same("git@gitea:/acme/app", "https://gitea/acme/app").Should().BeTrue();
+    }
+
     // Odd input never throws: it is read as some name or as none.
     [TestCase("git.example:3000/acme/app@v2")]
     [TestCase("a:b@c")]

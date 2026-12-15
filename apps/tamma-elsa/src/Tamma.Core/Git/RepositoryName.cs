@@ -140,6 +140,12 @@ public static class RepositoryName
             if (sep <= 0 || (slash >= 0 && slash < sep)) return false;
         }
         host = rest[..sep];
+        // A forge assumption: host:acme/app and host:/acme/app are one repository. Plain git
+        // hands upload-pack a home-relative path for the first and an absolute one for the
+        // second, but GitHub, GitLab, Gitea, Forgejo, Bitbucket and Azure DevOps treat them as
+        // the same repository, and so must we, or git@gitea:acme/app stops matching
+        // https://gitea/acme/app. A bare ssh server whose home directory holds a different
+        // repository is not supported.
         path = rest[(sep + 1)..];
         if (!hasUser)
         {
