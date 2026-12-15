@@ -51,7 +51,7 @@ Start
      |-- target is the bad release -> DEPLOY.ROLLBACK.TARGET_UNRESOLVED -> failed
      '-- read error -> DEPLOY.ROLLBACK.TARGET_UNRESOLVED -> failed
   -> refs read back are SHAs, tags or branch names?
-     '-- no -> failed
+     '-- no -> DEPLOY.ROLLBACK.TARGET_REFUSED -> failed
   -> gate effect:deploy.rollback
      |-- Denied -> DEPLOY.ROLLBACK.REJECTED -> denied
      '-- otherwise (always, even when the gate automates)

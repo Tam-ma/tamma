@@ -38,6 +38,10 @@ public static class TenantStartableWorkflows
         // Story 41-31 — roll production back to the last known-good release (the run itself
         // asks a person and checks effect:deploy.rollback before anything runs).
         "emergency-rollback",
+        // Story 41-22 — run an incident: diagnosis, response plan, an approved rollback when the
+        // plan asks for one (through emergency-rollback, which always waits for a person), and
+        // a postmortem.
+        "incident-response",
     };
 }
 
@@ -73,6 +77,7 @@ public static class TenantWorkflowStartEndpoints
     private const string SingleIssueCycle = "single-issue-cycle";
     private const string TargetRefKey = "targetRef";
     private const string BadRefKey = "badRef";
+    private const string IncidentResponseDefinitionId = "incident-response";
 
     public static async Task<IResult> Start(
         string definitionId,
@@ -118,12 +123,15 @@ public static class TenantWorkflowStartEndpoints
             return Forbidden("repository_required");
 
         // Story 41-31 — an explicit rollback target, and the bad release (badRef), must each be a
-        // commit SHA or tag name, because both reach a tool-enabled prompt. Refuse it here with a clear error; the workflow checks it
-        // again for its other callers (chat, other workflows), and always waits for a person.
-        if (definitionId == EmergencyRollback.DefinitionId)
+        // commit SHA, tag or branch name, because both reach a tool-enabled prompt. Refuse it here
+        // with a clear error; the workflow checks it again for its other callers (chat, other
+        // workflows), and always waits for a person. Story 41-22 — incident-response passes badRef
+        // on to emergency-rollback, so its badRef is checked the same way.
+        var checksTarget = definitionId == EmergencyRollback.DefinitionId;
+        if (checksTarget || definitionId == IncidentResponseDefinitionId)
         {
-            foreach (var (key, value) in input.Where(kv => string.Equals(kv.Key, TargetRefKey, StringComparison.OrdinalIgnoreCase)
-                || string.Equals(kv.Key, BadRefKey, StringComparison.OrdinalIgnoreCase)))
+            foreach (var (key, value) in input.Where(kv => string.Equals(kv.Key, BadRefKey, StringComparison.OrdinalIgnoreCase)
+                || (checksTarget && string.Equals(kv.Key, TargetRefKey, StringComparison.OrdinalIgnoreCase))))
             {
                 var target = value is JsonElement { ValueKind: JsonValueKind.String } e ? e.GetString()
                     : value is JsonElement { ValueKind: JsonValueKind.Null } ? null

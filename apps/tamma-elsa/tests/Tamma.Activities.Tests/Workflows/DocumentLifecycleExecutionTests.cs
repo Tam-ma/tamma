@@ -137,6 +137,72 @@ public class DocumentLifecycleExecutionTests
     }
 
     [Test]
+    public async Task ADecisionWindow_WhenItEnds_EscalatesAsDecisionExpired()
+    {
+        // Story 41-22 (review M6) — a caller may bound the wait. The window (60 min) is shorter
+        // than the first reminder (24 h), so the first timer is the end of the window.
+        ScriptedResponder.Llm.Add(ValidDecomposition());
+        ScriptedResponder.Reviews.Add(ApproveReview());
+
+        var capture = new CapturingHandler();
+        var publisher = new CapturingPublisher();
+        await using var provider = BuildProvider(capture, publisher);
+
+        var run = await RunToSuspendRunAsync(provider, publisher,
+            new Dictionary<string, object> { ["decisionExpiryMinutes"] = 60 });
+        run.Request.Should().NotBeNull("the run must reach the decision wait");
+        await ElsaRuntimeHarness.FireTimerAsync(provider, run.InstanceId);
+        var state = await ElsaRuntimeHarness.WaitForFinishedAsync(provider, run.InstanceId);
+
+        Status(state.Output).Should().Be(DocumentLifecycleResult.StatusEscalated);
+        Outcome(state.Output).Should().Be(DocumentLifecycleOutcome.DecisionExpired.ToWire());
+        CapturedTypes(capture).Should().Contain(ApprovalEvents.DecisionExpired)
+            .And.NotContain(ApprovalEvents.ReminderSent);
+    }
+
+    [Test]
+    public async Task ADecisionWindow_SentAsJson_IsStillUsed()
+    {
+        // Review F1 — the HTTP API, chat and a serialized dispatch hand inputs over as
+        // JsonElement. A window sent that way must still bound the wait.
+        ScriptedResponder.Llm.Add(ValidDecomposition());
+        ScriptedResponder.Reviews.Add(ApproveReview());
+
+        var capture = new CapturingHandler();
+        var publisher = new CapturingPublisher();
+        await using var provider = BuildProvider(capture, publisher);
+
+        var run = await RunToSuspendRunAsync(provider, publisher,
+            new Dictionary<string, object> { ["decisionExpiryMinutes"] = JsonSerializer.SerializeToElement(60) });
+        run.Request.Should().NotBeNull("the run must reach the decision wait");
+        await ElsaRuntimeHarness.FireTimerAsync(provider, run.InstanceId);
+        var state = await ElsaRuntimeHarness.WaitForFinishedAsync(provider, run.InstanceId);
+
+        Outcome(state.Output).Should().Be(DocumentLifecycleOutcome.DecisionExpired.ToWire());
+        CapturedTypes(capture).Should().Contain(ApprovalEvents.DecisionExpired);
+    }
+
+    [TestCase("60")]
+    [TestCase("60.0")]
+    public async Task ADecisionWindow_SentAsAJsonString_IsStillUsed(string text)
+    {
+        ScriptedResponder.Llm.Add(ValidDecomposition());
+        ScriptedResponder.Reviews.Add(ApproveReview());
+
+        var capture = new CapturingHandler();
+        var publisher = new CapturingPublisher();
+        await using var provider = BuildProvider(capture, publisher);
+
+        var run = await RunToSuspendRunAsync(provider, publisher,
+            new Dictionary<string, object> { ["decisionExpiryMinutes"] = JsonSerializer.SerializeToElement(text) });
+        run.Request.Should().NotBeNull();
+        await ElsaRuntimeHarness.FireTimerAsync(provider, run.InstanceId);
+        var state = await ElsaRuntimeHarness.WaitForFinishedAsync(provider, run.InstanceId);
+
+        Outcome(state.Output).Should().Be(DocumentLifecycleOutcome.DecisionExpired.ToWire());
+    }
+
+    [Test]
     public async Task PendingDecision_CancelledWithAReject_EndsAtTheRejectedTerminal()
     {
         ScriptedResponder.Llm.Add(ValidDecomposition());
@@ -254,14 +320,17 @@ public class DocumentLifecycleExecutionTests
 
     private sealed record SuspendedRun(string InstanceId, AcceptanceRequest? Request);
 
-    private static async Task<SuspendedRun> RunToSuspendRunAsync(IServiceProvider provider, CapturingPublisher publisher)
+    private static async Task<SuspendedRun> RunToSuspendRunAsync(
+        IServiceProvider provider, CapturingPublisher publisher, IDictionary<string, object>? extra = null)
     {
+        var input = LifecycleInput();
+        foreach (var (k, v) in extra ?? new Dictionary<string, object>()) input[k] = v;
         var runtime = provider.GetRequiredService<IWorkflowRuntime>();
         var client = await runtime.CreateClientAsync();
         var response = await client.CreateAndRunInstanceAsync(new CreateAndRunWorkflowInstanceRequest
         {
             WorkflowDefinitionHandle = WorkflowDefinitionHandle.ByDefinitionId("document-lifecycle"),
-            Input = LifecycleInput(),
+            Input = input,
         });
         // The producer/reviewer children run on the background dispatcher: wait until
         // the gate request is published (or the run ends without one).

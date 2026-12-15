@@ -18,6 +18,8 @@ namespace Tamma.Core.Documents;
 /// autonomy threshold.</item>
 /// <item><c>DeliveryFailed</c> — the pre-ACCEPT delivery child did not confirm the
 /// document reached the decider (fires from Accept, before the request is published).</item>
+/// <item><c>DecisionExpired</c> — the caller bounded the decision wait and nobody decided in
+/// time (fires from Accept; opt-in, Story 41-22).</item>
 /// </list>
 /// Shipped here in <c>Tamma.Core/Documents</c> so 39-6 has a compile-time target;
 /// pinned by a drift test.
@@ -29,6 +31,7 @@ public enum DocumentLifecycleOutcome
     [Wire("rounds-exhausted")]          RoundsExhausted,
     [Wire("validation-exhausted")]      ValidationExhausted,
     [Wire("delivery-failed")]           DeliveryFailed,
+    [Wire("decision-expired")]          DecisionExpired,
 }
 
 public static class DocumentLifecycleOutcomeExtensions

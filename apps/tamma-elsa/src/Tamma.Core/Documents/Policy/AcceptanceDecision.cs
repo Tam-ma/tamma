@@ -41,8 +41,8 @@ public abstract record AcceptanceDecision
 
 /// <summary>
 /// The closed set of reasons a decision escalates (Story 39-5 Design Decision
-/// D10 — EXACTLY 6 members, count-pinned). Two members map 1:1 onto 39-2's
-/// <see cref="DocumentLifecycleOutcome"/> via
+/// D10 — EXACTLY 7 members, count-pinned; the seventh, <c>DecisionExpired</c>, is Story 41-22's).
+/// Three members map 1:1 onto 39-2's <see cref="DocumentLifecycleOutcome"/> via
 /// <see cref="AcceptanceEscalationReasonExtensions.ToLifecycleOutcome"/>; the
 /// other four are escalation-only and map to <c>null</c>.
 /// </summary>
@@ -55,6 +55,9 @@ public enum AcceptanceEscalationReason
     [Wire("ambiguity-above-threshold")] AmbiguityAboveThreshold,
     [Wire("acceptor-judgment")]         AcceptorJudgment,
     [Wire("reject-requires-human")]     RejectRequiresHuman,
+
+    /// <summary>Story 41-22 — the decision window the caller set ended with no decision.</summary>
+    [Wire("decision-expired")]          DecisionExpired,
 }
 
 /// <summary><see cref="AcceptanceEscalationReason"/> wire + lifecycle-outcome mapping (D10).</summary>
@@ -65,12 +68,33 @@ public static class AcceptanceEscalationReasonExtensions
         EnumWire<AcceptanceEscalationReason>.ToWire(reason);
 
     /// <summary>
+    /// Story 41-22 (review F2) — the escalation reason a DECIDER (a person on the decision
+    /// route, or the orchestrator agent) gave, read from its wire string. Unknown or missing
+    /// reads as <see cref="AcceptanceEscalationReason.AcceptorJudgment"/>. So does
+    /// <see cref="AcceptanceEscalationReason.DecisionExpired"/>: only the decision wait's own
+    /// timer may say the window expired, because only it also emits
+    /// <c>APPROVAL.DECISION.EXPIRED</c>.
+    /// </summary>
+    public static AcceptanceEscalationReason FromDeciderWire(string? wire)
+    {
+        if (!string.IsNullOrWhiteSpace(wire))
+        {
+            foreach (var r in Enum.GetValues<AcceptanceEscalationReason>())
+                if (r != AcceptanceEscalationReason.DecisionExpired
+                    && string.Equals(r.ToWire(), wire.Trim(), StringComparison.OrdinalIgnoreCase))
+                    return r;
+        }
+        return AcceptanceEscalationReason.AcceptorJudgment;
+    }
+
+    /// <summary>
     /// Maps an escalation reason to its terminal <see cref="DocumentLifecycleOutcome"/>,
     /// or <c>null</c> when the reason is escalation-only (never a terminal
     /// lifecycle state). Drift-pinned so 39-6 never string-matches (D10):
     /// <list type="bullet">
     /// <item><c>RoundsExhausted</c> → <see cref="DocumentLifecycleOutcome.RoundsExhausted"/></item>
     /// <item><c>AmbiguityAboveThreshold</c> → <see cref="DocumentLifecycleOutcome.AmbiguityAboveThreshold"/></item>
+    /// <item><c>DecisionExpired</c> → <see cref="DocumentLifecycleOutcome.DecisionExpired"/></item>
     /// <item><c>AlwaysEscalateClass</c> / <c>BlockingReviewViolation</c> /
     ///   <c>AcceptorJudgment</c> / <c>RejectRequiresHuman</c> → <c>null</c></item>
     /// </list>
@@ -80,6 +104,7 @@ public static class AcceptanceEscalationReasonExtensions
         {
             AcceptanceEscalationReason.RoundsExhausted => DocumentLifecycleOutcome.RoundsExhausted,
             AcceptanceEscalationReason.AmbiguityAboveThreshold => DocumentLifecycleOutcome.AmbiguityAboveThreshold,
+            AcceptanceEscalationReason.DecisionExpired => DocumentLifecycleOutcome.DecisionExpired,
             _ => null,
         };
 }

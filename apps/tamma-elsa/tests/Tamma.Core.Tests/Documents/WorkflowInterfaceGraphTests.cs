@@ -51,7 +51,10 @@ public class WorkflowInterfaceGraphTests
         // produces prose). Same lockstep, same reason: one conscious edit per producing workflow.
         // Story 41-3 — 18 → 19: added the backlog-prioritization edge (consumes
         // [triage-decision, findings], produces backlog-ordering). Same lockstep.
-        DocumentTypeRegistry.WorkflowInterfaces.Should().HaveCount(19);
+        // Story 41-22 — 19 → 22: three producing workflows, three edges (incident-diagnosis →
+        // diagnosis; incident-response-plan [diagnosis] → plan; incident-postmortem
+        // [diagnosis, plan] → prose). The incident-response sequencer produces nothing.
+        DocumentTypeRegistry.WorkflowInterfaces.Should().HaveCount(22);
     }
 
     [Test]
@@ -142,6 +145,10 @@ public class WorkflowInterfaceGraphTests
             // document-lifecycle binding ⇒ non-provisional. Omitting it here while the seed row
             // says Provisional=false fails the bidirectional half of this assertion.
             "backlog-prioritization",
+            // Story 41-22 — the three incident stages are real document-lifecycle bindings.
+            "incident-diagnosis",
+            "incident-response-plan",
+            "incident-postmortem",
         };
 
         DocumentTypeRegistry.WorkflowInterfaces

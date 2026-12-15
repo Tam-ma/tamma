@@ -10,6 +10,7 @@ using Microsoft.Extensions.Logging;
 using Tamma.Activities.ADL;
 using Tamma.Activities.Core;
 using Tamma.Core;
+using Tamma.Core.Documents;
 using Tamma.Core.Documents.Policy;
 
 namespace Tamma.Activities.Documents;
@@ -92,6 +93,9 @@ public class WaitForDocumentDecisionActivity : Activity
     /// <summary>D4 — ISO-8601 timestamp the accept stage stamped when it built the request;
     /// REQUIRED. The callback runs on a rehydrated activity (Execute-time locals are gone),
     /// so <c>durationMs</c> is computed off this re-read input, not activity-instance state.</summary>
+    [Input(Description = "Minutes to wait for a decision before escalating as decision-expired (empty = wait with reminders, never expire)")]
+    public Input<int?> ExpireAfterMinutes { get; set; } = new((int?)null);
+
     [Input(Description = "ISO-8601 UTC time the acceptance request was published (durationMs basis)")]
     public Input<string> RequestedAtUtc { get; set; } = default!;
 
@@ -207,12 +211,60 @@ public class WaitForDocumentDecisionActivity : Activity
         output["pendingDecisionSessionId"] = sessionId.ToString();
     }
 
+    private const string ExpiryWakeKey = "tamma:wait:expiryWake";
+
     private void ArmReminder(ActivityExecutionContext context)
     {
         var configuration = context.GetService<Microsoft.Extensions.Configuration.IConfiguration>();
         var raw = configuration?[ReminderConfigKey];
-        var minutes = ReminderDelayMinutes(int.TryParse(raw, out var m) ? m : null, WaitReminders.Sent(context));
+        var reminder = ReminderDelayMinutes(int.TryParse(raw, out var m) ? m : null, WaitReminders.Sent(context));
+        var elapsed = TryParseIso(RequestedAtUtc.Get(context), out var requestedAt)
+            ? Math.Max(0, (DateTimeOffset.UtcNow - requestedAt).TotalMinutes) : 0;
+        var (minutes, isExpiry) = NextWake(reminder, ExpireAfterMinutes.GetOrDefault(context), elapsed);
+        // The timer that fires next is either a reminder or the end of the window; record which,
+        // so the end is not lost to clock skew between scheduling and firing.
+        context.Properties[ExpiryWakeKey] = isExpiry;
         context.DelayFor(TimeSpan.FromMinutes(minutes), OnReminderAsync);
+    }
+
+    /// <summary>
+    /// Story 41-22 (review M6) — minutes to the next timer and whether it is the end of the
+    /// decision window: the next reminder, or the end of an <paramref name="expireAfterMinutes"/>
+    /// window if that comes first (at least a minute). No window → always the reminder.
+    /// </summary>
+    public static (int Minutes, bool IsExpiry) NextWake(int reminderMinutes, int? expireAfterMinutes, double elapsedMinutes)
+    {
+        if (expireAfterMinutes is not int window || window <= 0)
+            return (reminderMinutes, false);
+        var remaining = (int)Math.Ceiling(window - elapsedMinutes);
+        return remaining <= reminderMinutes ? (Math.Max(1, remaining), true) : (reminderMinutes, false);
+    }
+
+    /// <summary>The decision an expired window stands for: an escalation, never an accept or a
+    /// reject (nobody decided).</summary>
+    public static AcceptanceDecision.Escalate ExpiredDecision(int expireAfterMinutes)
+        => new(AcceptanceEscalationReason.DecisionExpired,
+            $"no decision within {expireAfterMinutes} minutes");
+
+    /// <summary>The window ended: record it and leave on the Escalate edge (decision-expired).</summary>
+    private async ValueTask OnExpiredAsync(ActivityExecutionContext context)
+    {
+        var window = ExpireAfterMinutes.GetOrDefault(context) ?? 0;
+        var sessionId = SessionId.Get(context);
+        TammaEventEmitter.Emit(context, this, _logger, BuildExpiredEvent(
+            sessionId, TenantId.GetOrDefault(context),
+            IssueId.GetOrDefault(context), DocumentId.GetOrDefault(context), DocumentType.GetOrDefault(context),
+            CorrelationId.GetOrDefault(context), RequestedAtUtc.Get(context), window));
+        _logger?.LogWarning("Document decision for session {SessionId} expired after {Minutes} minutes", sessionId, window);
+
+        var decision = ExpiredDecision(window);
+        context.Set(DecisionJson, JsonSerializer.Serialize<AcceptanceDecision>(decision, SerializerOptions));
+        context.Set(Feedback, decision.Detail);
+        context.Set(DeciderId, (string?)null);
+        context.Set(Channel, "orchestrator");
+        context.Set(DurationMs, ComputeDurationMs(RequestedAtUtc.Get(context)));
+        context.WorkflowExecutionContext.Output.Remove("pendingDecisionSessionId");
+        await context.CompleteActivityWithOutcomesAsync("Escalate");
     }
 
     /// <summary>
@@ -221,6 +273,9 @@ public class WaitForDocumentDecisionActivity : Activity
     /// </summary>
     private ValueTask OnReminderAsync(ActivityExecutionContext context)
     {
+        if (context.Properties.TryGetValue(ExpiryWakeKey, out var expiry) && expiry is true)
+            return OnExpiredAsync(context);
+
         var sessionId = SessionId.Get(context);
         var tenantId = TenantId.GetOrDefault(context);
         WaitReminders.MarkSent(context);
@@ -418,6 +473,28 @@ public class WaitForDocumentDecisionActivity : Activity
         {
             EventType = ApprovalEvents.ReminderSent,
             Status = ApprovalEvents.StatusForEvent(ApprovalEvents.ReminderSent),
+            Tags = tags,
+            Data = data,
+        };
+    }
+
+    public static TammaEvent BuildExpiredEvent(
+        Guid sessionId, string? tenantId,
+        string? issueId, string? documentId, string? documentType,
+        string? correlationId, string requestedAtUtc, int expireAfterMinutes)
+    {
+        var tags = BuildApprovalTags(sessionId, tenantId, issueId, documentId, documentType, correlationId);
+        var data = new Dictionary<string, object?>
+        {
+            ["status"] = "expired",
+            ["requestedAtUtc"] = requestedAtUtc,
+            ["expireAfterMinutes"] = expireAfterMinutes,
+            ["outcome"] = DocumentLifecycleOutcome.DecisionExpired.ToWire(),
+        };
+        return new TammaEvent
+        {
+            EventType = ApprovalEvents.DecisionExpired,
+            Status = ApprovalEvents.StatusForEvent(ApprovalEvents.DecisionExpired),
             Tags = tags,
             Data = data,
         };

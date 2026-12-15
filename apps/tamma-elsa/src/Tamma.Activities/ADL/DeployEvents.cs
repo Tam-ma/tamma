@@ -100,6 +100,14 @@ public static class DeployEvents
     /// </summary>
     public const string RollbackTargetUnresolved = "DEPLOY.ROLLBACK.TARGET_UNRESOLVED";
 
+    /// <summary>
+    /// Story 41-22 (review F4) — the target was found, but a release name read back from the
+    /// history is not a commit SHA, tag or branch name, so nothing was rolled back. Ends the run
+    /// after <see cref="RollbackTargetResolved"/>, so a caller looking up the rollback reads it as
+    /// ended, not still waiting. Loud (error-status).
+    /// </summary>
+    public const string RollbackTargetRefused = "DEPLOY.ROLLBACK.TARGET_REFUSED";
+
     /// <summary>Story 41-31 — <c>emergency-rollback</c> is waiting for a person to approve.</summary>
     public const string RollbackApprovalRequested = "DEPLOY.ROLLBACK.APPROVAL_REQUESTED";
 
@@ -135,7 +143,7 @@ public static class DeployEvents
     /// </summary>
     public static bool IsFailureType(string type)
         => type is StageFailed or StageRejected or PipelineFailed or ProductionRejected or RollbackFailed or ReleaseCreatedFailed
-            or RollbackTargetUnresolved or RollbackRejected;
+            or RollbackTargetUnresolved or RollbackTargetRefused or RollbackRejected;
 
     /// <summary>
     /// Parse a tenant id from the loose string form threaded through the workflow

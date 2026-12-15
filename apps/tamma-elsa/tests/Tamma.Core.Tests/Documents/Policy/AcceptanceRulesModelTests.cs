@@ -243,8 +243,9 @@ public class AcceptanceRulesModelTests
     }
 
     [Test]
-    public void AcceptanceEscalationReason_has_exactly_six_members() =>
-        Enum.GetValues<AcceptanceEscalationReason>().Length.Should().Be(6);
+    public void AcceptanceEscalationReason_has_exactly_seven_members() =>
+        // Seven since Story 41-22: decision-expired (a caller's decision window ended).
+        Enum.GetValues<AcceptanceEscalationReason>().Length.Should().Be(7);
 
     [TestCase(AcceptanceEscalationReason.RoundsExhausted, "rounds-exhausted")]
     [TestCase(AcceptanceEscalationReason.AlwaysEscalateClass, "always-escalate-class")]
@@ -252,16 +253,39 @@ public class AcceptanceRulesModelTests
     [TestCase(AcceptanceEscalationReason.AmbiguityAboveThreshold, "ambiguity-above-threshold")]
     [TestCase(AcceptanceEscalationReason.AcceptorJudgment, "acceptor-judgment")]
     [TestCase(AcceptanceEscalationReason.RejectRequiresHuman, "reject-requires-human")]
+    [TestCase(AcceptanceEscalationReason.DecisionExpired, "decision-expired")]
     public void AcceptanceEscalationReason_wire_roundtrip(AcceptanceEscalationReason r, string wire) =>
         r.ToWire().Should().Be(wire);
 
+    [TestCase("decision-expired")]
+    [TestCase("DECISION-EXPIRED")]
+    [TestCase(" decision-expired ")]
+    public void FromDeciderWire_never_gives_decision_expired(string wire)
+    {
+        // Story 41-22 (review F2) — only the decision wait's timer may say the window expired
+        // (it also emits APPROVAL.DECISION.EXPIRED); a person or an agent saying so reads as
+        // their own judgment.
+        AcceptanceEscalationReasonExtensions.FromDeciderWire(wire)
+            .Should().Be(AcceptanceEscalationReason.AcceptorJudgment);
+    }
+
+    [TestCase("rounds-exhausted", AcceptanceEscalationReason.RoundsExhausted)]
+    [TestCase(" Reject-Requires-Human ", AcceptanceEscalationReason.RejectRequiresHuman)]
+    [TestCase(null, AcceptanceEscalationReason.AcceptorJudgment)]
+    [TestCase("", AcceptanceEscalationReason.AcceptorJudgment)]
+    [TestCase("no-such-reason", AcceptanceEscalationReason.AcceptorJudgment)]
+    public void FromDeciderWire_reads_every_other_reason(string? wire, AcceptanceEscalationReason expected)
+        => AcceptanceEscalationReasonExtensions.FromDeciderWire(wire).Should().Be(expected);
+
     [Test]
-    public void ToLifecycleOutcome_maps_two_reasons_and_nulls_the_other_four()
+    public void ToLifecycleOutcome_maps_three_reasons_and_nulls_the_other_four()
     {
         AcceptanceEscalationReason.RoundsExhausted.ToLifecycleOutcome()
             .Should().Be(DocumentLifecycleOutcome.RoundsExhausted);
         AcceptanceEscalationReason.AmbiguityAboveThreshold.ToLifecycleOutcome()
             .Should().Be(DocumentLifecycleOutcome.AmbiguityAboveThreshold);
+        AcceptanceEscalationReason.DecisionExpired.ToLifecycleOutcome()
+            .Should().Be(DocumentLifecycleOutcome.DecisionExpired);
 
         AcceptanceEscalationReason.AlwaysEscalateClass.ToLifecycleOutcome().Should().BeNull();
         AcceptanceEscalationReason.BlockingReviewViolation.ToLifecycleOutcome().Should().BeNull();

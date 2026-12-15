@@ -200,6 +200,13 @@ public class EmergencyRollbackWorkflow : WorkflowBase
             _ => "the deploy history holds a release name that is not a commit SHA, tag or branch name; nothing was rolled back",
             "SetUnsafeTarget", "History Ref Not A Ref");
         var setUnsafeTargetStatus = Assign(status, _ => EmergencyRollback.Status.Failed, "SetUnsafeTargetStatus", "Status = failed");
+        // Review F4 — end with a loud event of its own: the last event so far is TARGET_RESOLVED,
+        // which a caller looking up this rollback would otherwise read as still waiting.
+        var emitTargetRefused = Emit("EmitTargetRefused", DeployEvents.RollbackTargetRefused, ctx => new()
+        {
+            ["status"] = EmergencyRollback.Status.Failed,
+            ["rejectReason"] = rejectReason.Get(ctx),
+        });
 
         // ── 2. Gate ──
         var checkGate = new CheckActionGateActivity
@@ -348,7 +355,7 @@ public class EmergencyRollbackWorkflow : WorkflowBase
                 defaultOutcome, readInputs,
                 targetRefValid, setInvalidTarget, setInvalidTargetStatus,
                 resolveTarget, targetResolved, setNoTarget,
-                resolvedRefsSafe, setUnsafeTarget, setUnsafeTargetStatus,
+                resolvedRefsSafe, setUnsafeTarget, setUnsafeTargetStatus, emitTargetRefused,
                 checkGate, setGateDenied, setDeniedStatus,
                 emitApprovalRequested, waitApproval, emitApproved,
                 recheckLive, stillLive, setSuperseded, setSupersededStatus,
@@ -372,7 +379,8 @@ public class EmergencyRollbackWorkflow : WorkflowBase
                 ConnectOutcome(resolvedRefsSafe, "True", checkGate),
                 ConnectOutcome(resolvedRefsSafe, "False", setUnsafeTarget),
                 Connect(setUnsafeTarget, setUnsafeTargetStatus),
-                Connect(setUnsafeTargetStatus, output),
+                Connect(setUnsafeTargetStatus, emitTargetRefused),
+                Connect(emitTargetRefused, output),
 
                 // A production rollback always waits for a person: an automated gate answer does
                 // not skip the wait, and no input turns it off (chat and the orchestrator can start

@@ -293,6 +293,43 @@ public class ContractBindingTests
                 One("\"kind\""), One("\"audience\""), One("\"title\""), One("\"body\""),
             ]),
 
+            // Story 41-22 — the three incident stage bindings (IncidentStageBinding), each the
+            // produce step of its own document-lifecycle binding.
+            //
+            // IncidentDiagnosisWorkflow binds (devops, incident-rootcause), the cell 41-1a minted
+            // for it; the shape authority is DiagnosisDocumentType.Validate, token-for-token the
+            // (senior_developer, debug-rootcause) entry. The template already instructed the
+            // Diagnosis wire, so it is unchanged; its TemplateExampleConformanceTests pending
+            // entry moved here.
+            [("devops", "incident-rootcause")] = new("DiagnosisDocumentType.Validate",
+            [
+                One("\"analysisSummary\""), One("\"hypotheses\""), One("\"rank\""),
+                One("\"description\""), One("\"confidence\""), One("\"suggestedFix\""),
+                One("\"affectedFiles\""),
+            ]),
+            // IncidentResponsePlanWorkflow binds (devops, plan-incident-response); the shape
+            // authority is PlanDocumentType.Validate, with the same token groups as the other
+            // Plan producers. The template was rewritten from the legacy wire (files as
+            // {path, action} objects plus "dependencies") to the Plan wire (version 2 → 3),
+            // with each step's files naming what it acts on (a path or an ops:// target), and
+            // its KnownNonConformingTemplates baseline deleted.
+            [("devops", "plan-incident-response")] = new("PlanDocumentType.Validate",
+            [
+                AnyOf("\"tasks\"", "\"steps\""),
+                AnyOf("\"fileMap\"", "\"files\"", "\"filesToModify\""),
+            ]),
+            // IncidentPostmortemWorkflow binds (devops, write-postmortem); the shape authority
+            // is 41-1c's ProseDocumentType.Validate with kind=postmortem, audience=engineering —
+            // the 41-9 envelope tokens. The story's AC1 placed this cell in IntentionallyUnbound;
+            // 41-9 since showed a prose cell is BOUND to its envelope (an unbound entry would
+            // let a template edit drop "audience" unnoticed), so it is bound here. The template
+            // was rewritten from a markdown issue comment to the prose envelope (version 2 → 3)
+            // and its KnownNonConformingTemplates baseline deleted.
+            [("devops", "write-postmortem")] = new("ProseDocumentType.Validate",
+            [
+                One("\"kind\""), One("\"audience\""), One("\"title\""), One("\"body\""),
+            ]),
+
             // BacklogPrioritizationWorkflow (Story 41-3) binds the
             // (product_owner, prioritize-backlog) cell as the produce step of its
             // document-lifecycle binding. The shape authority is the typed validator

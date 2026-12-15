@@ -53,6 +53,14 @@ public sealed record LifecycleResumePosition
     [JsonPropertyName("pendingDecisionSessionId")]
     public Guid? PendingDecisionSessionId { get; init; }
 
+    /// <summary>
+    /// Story 41-22 (review F6) — when the unanswered <c>APPROVAL.REQUESTED</c> of
+    /// <see cref="PendingDecisionSessionId"/> was made. A re-entry keeps it, so a bounded
+    /// decision window keeps counting from the original request instead of restarting.
+    /// </summary>
+    [JsonPropertyName("pendingDecisionRequestedAtUtc")]
+    public DateTime? PendingDecisionRequestedAtUtc { get; init; }
+
     /// <summary>Human-readable derivation (e.g. "Decomposition accepted" / "produced-but-unreviewed at revision 2").</summary>
     [JsonPropertyName("basis")]
     public required string Basis { get; init; }
