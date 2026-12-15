@@ -187,6 +187,43 @@ public class DefaultPersonaToolsRunTests
         events.Appended.Should().BeEmpty();
     }
 
+    // Security review of a649472d: the path and ref go into the platform URL, so a dot segment
+    // or an encoded character could step outside /repos/acme/app/ past the pin.
+    [TestCase("../../other/secret/contents/keys.txt", "main")]
+    [TestCase("src/../../../other/secret", "main")]
+    [TestCase("./README.md", "main")]
+    [TestCase("/repos/other/secret/contents/x", "main")]
+    [TestCase("src//x", "main")]
+    [TestCase("%2e%2e/other", "main")]
+    [TestCase("src\\..\\x", "main")]
+    [TestCase("README.md?ref=x", "main")]
+    [TestCase("README.md#x", "main")]
+    [TestCase("README.md", "../../other")]
+    [TestCase("README.md", "main?x=1")]
+    [TestCase("README.md", "/refs/heads/main")]
+    [TestCase("README.md", "main%2F..")]
+    public async Task The_pinned_git_read_refuses_a_path_or_ref_that_could_leave_the_repository(string path, string gitRef)
+    {
+        var platforms = new Mock<Tamma.Platforms.Abstractions.IPlatformResolver>(MockBehavior.Loose);
+        var tool = new GitReadToolFactory(platforms.Object, new RecordingEvents().Object, NullLogger<GitReadToolFactory>.Instance)
+            .Create(Tenant, RunRepo, "corr", null)!;
+        var args = JsonSerializer.Serialize(new { operation = "file_content", owner = "acme", repo = "app", path, @ref = gitRef });
+
+        var result = await tool.ExecuteAsync("tc-1", args);
+
+        result.Success.Should().BeFalse();
+        result.Output.Should().Contain("Refused");
+    }
+
+    [TestCase("src/app/Program.cs", "main")]
+    [TestCase("README.md", "feature/x-1")]
+    [TestCase(".github/workflows/ci.yml", "v1.2.3")]
+    public void Plain_paths_and_refs_pass(string path, string gitRef)
+    {
+        Tamma.Api.Services.Orchestrator.Tools.GitReadTool.IsSafeRepoPath(path).Should().BeTrue();
+        Tamma.Api.Services.Orchestrator.Tools.GitReadTool.IsSafeRef(gitRef).Should().BeTrue();
+    }
+
     [Test]
     public void The_factory_builds_no_tool_without_a_repository()
     {

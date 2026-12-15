@@ -32,29 +32,24 @@ public class ToolAuditLineageTests
         var toolAuditEmitter = new ToolAuditEmitter(eventRepo, new CapturingAuditLogger<ToolAuditEmitter>());
 
         // Issue TAM-425 makes two tool calls across two turns; Issue TAM-999 makes one unrelated tool call.
-        // The tools are not the API host's own (file_read, run_tests): those are refused for a
-        // tenant's agent (review of #744), so this lineage test uses tools a tenant may run.
+        // A tenant's agent gets mediated tools only (review of #744), so the calls are git_read,
+        // the tenant's read-only repository tool, built per call for the run's repository.
         var handler = new SequencedAnthropicHandler(
-            ToolAuditTestFixtures.AnthropicToolUse(("tc-1", "repo_read", new { path = "src/A.cs" })),
-            ToolAuditTestFixtures.AnthropicToolUse(("tc-2", "ci_check", new { filter = "Unit" })),
+            ToolAuditTestFixtures.AnthropicToolUse(("tc-1", "git_read", new { operation = "file_content", owner = "acme", repo = "app", path = "src/A.cs" })),
+            ToolAuditTestFixtures.AnthropicToolUse(("tc-2", "git_read", new { operation = "branches", owner = "acme", repo = "app" })),
             ToolAuditTestFixtures.AnthropicEndTurn("TAM-425 complete"),
-            ToolAuditTestFixtures.AnthropicToolUse(("tc-other", "repo_read", new { path = "other.cs" })),
+            ToolAuditTestFixtures.AnthropicToolUse(("tc-other", "git_read", new { operation = "file_content", owner = "acme", repo = "app", path = "other.cs" })),
             ToolAuditTestFixtures.AnthropicEndTurn("TAM-999 complete"));
 
-        var readExec = new LambdaToolExecutor(
-            "repo_read",
-            (id, _, _) => Task.FromResult(new ToolExecutionResult(id, "repo_read", true, "code", 5)));
-        var testExec = new LambdaToolExecutor(
-            "ci_check",
-            (id, _, _) => Task.FromResult(new ToolExecutionResult(id, "ci_check", true, "passed", 42)));
+        var repoRead = new LambdaRepoRead(new LambdaToolExecutor(
+            "git_read",
+            (id, _, _) => Task.FromResult(new ToolExecutionResult(id, "git_read", true, "code", 5))));
 
-        var registry = new ToolExecutorRegistry(
-            new IToolExecutor[] { readExec, testExec },
-            NullLogger<ToolExecutorRegistry>.Instance);
+        var registry = new ToolExecutorRegistry(Array.Empty<IToolExecutor>(), NullLogger<ToolExecutorRegistry>.Instance);
 
         var runner = ToolAuditTestFixtures.CreateRunner(handler, registry, toolAuditEmitter);
 
-        var managedAgent = CreateManagedAgent(agentId, runner, registry, eventRepo);
+        var managedAgent = CreateManagedAgent(agentId, runner, registry, eventRepo, repoRead);
 
         // Run 1: Issue TAM-425
         var run1 = await managedAgent.RunAsync(new ManagedAgentRequest
@@ -66,7 +61,8 @@ public class ToolAuditLineageTests
             CorrelationId = "corr-tam-425",
             IssueId = "TAM-425",
             EnableToolLoop = true,
-            Tools = new[] { "repo_read", "ci_check" },
+            Tools = new[] { "Read" },
+            Repository = "acme/app",
             Params = new LlmCallParams { MaxTokens = 1024, Temperature = 0.0 },
         });
         run1.Success.Should().BeTrue();
@@ -81,7 +77,8 @@ public class ToolAuditLineageTests
             CorrelationId = "corr-tam-999",
             IssueId = "TAM-999",
             EnableToolLoop = true,
-            Tools = new[] { "repo_read" },
+            Tools = new[] { "Read" },
+            Repository = "acme/app",
             Params = new LlmCallParams { MaxTokens = 1024, Temperature = 0.0 },
         });
         run2.Success.Should().BeTrue();
@@ -95,10 +92,10 @@ public class ToolAuditLineageTests
         tam425Timeline.Should().HaveCount(4, "2 tool calls * (TOOL.INVOKED + TOOL.SUCCEEDED)");
         tam425Timeline.Select(e => (e.Type, ReadTag(e, "toolName"), ReadTag(e, "toolCallId")))
             .Should().Equal(
-                (ToolAuditEventTypes.Invoked, "repo_read", "tc-1"),
-                (ToolAuditEventTypes.Succeeded, "repo_read", "tc-1"),
-                (ToolAuditEventTypes.Invoked, "ci_check", "tc-2"),
-                (ToolAuditEventTypes.Succeeded, "ci_check", "tc-2"));
+                (ToolAuditEventTypes.Invoked, "git_read", "tc-1"),
+                (ToolAuditEventTypes.Succeeded, "git_read", "tc-1"),
+                (ToolAuditEventTypes.Invoked, "git_read", "tc-2"),
+                (ToolAuditEventTypes.Succeeded, "git_read", "tc-2"));
 
         foreach (var evt in tam425Timeline)
         {
@@ -121,7 +118,8 @@ public class ToolAuditLineageTests
         Guid agentId,
         IInlineToolLoopRunner runner,
         IToolExecutorRegistry registry,
-        RecordingAuditEventRepository eventRepo)
+        RecordingAuditEventRepository eventRepo,
+        IRepoReadToolFactory repoRead)
     {
         var gate = new Mock<ISaaSProviderGate>();
         gate.Setup(g => g.InspectAsync(It.IsAny<ProviderGateContext>(), It.IsAny<CancellationToken>()))
@@ -173,7 +171,15 @@ public class ToolAuditLineageTests
             trail: trailEmitter,
             runStreamBus: null,
             repairOptions: null,
-            toolRegistry: registry);
+            toolRegistry: registry,
+            repoRead: repoRead);
+    }
+
+    /// <summary>Hands out one executor as the run's git_read.</summary>
+    private sealed class LambdaRepoRead(IToolExecutor executor) : IRepoReadToolFactory
+    {
+        public IToolExecutor? Create(Guid tenantId, string? repository, string correlationId, string? issueId) =>
+            repository is null ? null : executor;
     }
 
     private static string? ReadTag(DomainEvent evt, string key)

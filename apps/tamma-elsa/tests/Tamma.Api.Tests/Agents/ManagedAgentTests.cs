@@ -1390,7 +1390,8 @@ public class ManagedAgentTests
         CaptureToolsOnRun((t, _) => advertised = t);
 
         // No executor is keyed on "Frobnicate", and it is not a Claude Code name that maps to one.
-        var req = Req(Guid.NewGuid(), "developer") with { Tools = new List<string> { "Frobnicate" }, EnableToolLoop = true };
+        // No tenant: a tenant's agent is refused any tool that is not mediated (review of #744).
+        var req = Req(null, "developer") with { Tools = new List<string> { "Frobnicate" }, EnableToolLoop = true };
 
         await sut.RunAsync(req);
 
