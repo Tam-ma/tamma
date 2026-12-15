@@ -18,7 +18,7 @@ One model call for a role and action. It renders the prompt from the registry, p
 
 1. **Initialize Inputs** (line 123). Accepts three input shapes: typed (`agentRole` + `action` + `variables`), a legacy `InputJson`, or a legacy `role` + `content`. Without a role the default is `developer`.
 2. **Resolve Conventions** (line 212) and **Merge Conventions Into Variables** (line 242). Sets the `conventions` variable for the role and action. Unparseable variables throw `LLM.CONVENTIONS.MERGE.MALFORMED_VARIABLES_JSON`.
-3. **Resolve Prompt** (line 279). Renders the `(role, action)` template with the variables, using the tenant's override when there is one. Also returns the system prompt, whether tools are on, and max tokens.
+3. **Resolve Prompt** (line 279). Renders the `(role, action)` template with the variables, using the tenant's override when there is one. Also returns the system prompt, whether tools are on, and max tokens. Tools are on only when both the prompt (or the tenant's override of it) and the caller allow them: a caller that passes `enableTools = false` gets no tools, whatever the prompt says, and a caller that passes nothing keeps the prompt's setting (`ResolvePromptFromRegistryActivity.EffectiveEnableTools`).
 4. **Setup Budget** (line 309). Reads a spend cap from `InputJson`.
 5. **Resolve Agent Config** (line 323). Reads the agent's settings and provider chain from the agents store.
 6. **Read Provider Chain**. Unless the caller passed its own chain, asks the API (`GET /api/engine/llm/provider-chain?role&action`) which providers this step should try, in order, and records the answer as a `PROVIDER.SELECTION.RANKED` event with a reason per provider. The API decides in this order:
@@ -46,7 +46,7 @@ One model call for a role and action. It renders the prompt from the registry, p
 | `agentRole` (or `role`) | string | Role |
 | `action` | string | Action; selects the prompt template |
 | `variables` | dictionary | Template variables |
-| `enableTools` | bool | Tool loop on (run by the API) |
+| `enableTools` | bool | Optional. `false` turns tools off even when the prompt turns them on; `true` or missing lets the prompt decide. A caller cannot turn on tools the prompt has off. |
 | `toolLoopConfig` | string | Optional tool loop settings |
 | `taskPrompt` (or `prompt`), `context` | string | Fallback prompt when no template applies |
 | `systemPromptOverride` | string | Optional |

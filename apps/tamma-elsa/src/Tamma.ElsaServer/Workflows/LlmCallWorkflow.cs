@@ -116,6 +116,10 @@ public class LlmCallWorkflow : WorkflowBase
 
         // Tool loop variables
         var enableToolLoopVar = builder.WithVariable<bool>("EnableToolLoop", false).Persisted();
+        // The caller's own enableTools ("true" / "false" / "" = not given). Kept apart from
+        // EnableToolLoop because the resolved prompt writes that one: a caller's false must
+        // survive the prompt's setting (ResolvePromptFromRegistryActivity.EffectiveEnableTools).
+        var callerEnableToolsVar = builder.WithVariable<string>("CallerEnableTools", "").Persisted();
         var toolLoopConfigJsonVar = builder.WithVariable<string>("ToolLoopConfigJson", "").Persisted();
         var toolLoopTokensVar = builder.WithVariable<int>("ToolLoopTokens", 0).Persisted();
         var toolLoopTurnsVar = builder.WithVariable<int>("ToolLoopTurns", 0).Persisted();
@@ -154,8 +158,9 @@ public class LlmCallWorkflow : WorkflowBase
                 }
 
                 // Enable tools from input
-                var enableTools = context.GetInput<bool?>("enableTools") ?? false;
-                enableToolLoopVar.Set(context, enableTools);
+                var callerEnableTools = context.GetInput<bool?>("enableTools");
+                callerEnableToolsVar.Set(context, callerEnableTools switch { true => "true", false => "false", _ => "" });
+                enableToolLoopVar.Set(context, callerEnableTools ?? false);
 
                 // Tenant ID for tenant-scoped prompt resolution (Story 27-6)
                 tenantIdVar.Set(context, context.GetInput<string>("tenantId") ?? "");
@@ -294,6 +299,12 @@ public class LlmCallWorkflow : WorkflowBase
             TenantId = new Input<string>(ctx => tenantIdVar.Get(ctx)),
             ResolvedPrompt = new Output<string>(taskPromptVar), // overrides taskPrompt with rendered template
             ResolvedSystemPrompt = new Output<string>(resolvedSystemPromptVar),
+            CallerEnableTools = new Input<bool?>(ctx => callerEnableToolsVar.Get(ctx) switch
+            {
+                "true" => true,
+                "false" => false,
+                _ => null,
+            }),
             EnableTools = new Output<bool>(enableToolLoopVar),
             MaxTokens = new Output<int>(registryMaxTokensVar),
         };
