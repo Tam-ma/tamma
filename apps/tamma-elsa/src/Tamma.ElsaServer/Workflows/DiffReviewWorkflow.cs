@@ -144,7 +144,7 @@ public class DiffReviewWorkflow : WorkflowBase
                 acceptanceRulesJson.Set(ctx, ctx.GetInput<string>("acceptanceRulesJson") ?? "");
                 decisionExpiryMinutes.Set(ctx, LifecycleBindingHelper.ResolveDecisionExpiryMinutes(
                     ctx.GetInput<object>("decisionExpiryMinutes")));
-                scopedIssueId.Set(ctx, DiffReviewBindingHelper.LifecycleIssueId(repo, pr, sha));
+                scopedIssueId.Set(ctx, DiffReviewBindingHelper.LifecycleIssueId(repo, pr, sha, change));
 
                 // A run with no verified tenant, or nothing to review, stops here, loudly, before any read.
                 var missing = DiffReviewBindingHelper.DescribeMissingInput(repo, pr, sha, change);
@@ -221,6 +221,7 @@ public class DiffReviewWorkflow : WorkflowBase
             EventType = new(DiffReviewEvents.Started),
             IssueId = new(ctx => EventIssueId(issueId.Get(ctx), scopedIssueId.Get(ctx))),
             Repository = new(ctx => repository.Get(ctx)),
+            TagsJson = new(ctx => DiffReviewBindingHelper.BuildChangeTagsJson(prNumber.Get(ctx), commitSha.Get(ctx))),
             CorrelationId = new(ctx => scopedIssueId.Get(ctx)),
             TenantId = new(ctx => tenantId.Get(ctx)),
             Detail = new(ctx => scopedIssueId.Get(ctx)),
@@ -335,18 +336,37 @@ public class DiffReviewWorkflow : WorkflowBase
             {
                 var exit = LifecycleBindingHelper.ReadLifecycleResult(lifecycleResult.Get(ctx));
                 var accepted = LifecycleBindingHelper.IsAccepted(exit);
-                var verdict = DiffReviewBindingHelper.ReadVerdict(exit.DocumentJson);
+                var failure = CreationBindingHelper.BuildFailureDetail(exit);
+
+                // Review of #754: "accepted" is only reported for a review that is really there — a
+                // real id, a non-empty body, and the change this run asked about. A missing or
+                // corrupt stored review ends failed instead of an empty success.
+                if (accepted)
+                {
+                    var problem = DiffReviewBindingHelper.DescribeAcceptedReviewProblem(
+                        exit.DocumentId, exit.DocumentJson,
+                        DiffReviewBindingHelper.BuildValidationContext(repository.Get(ctx), prNumber.Get(ctx), commitSha.Get(ctx)));
+                    if (problem.Length > 0)
+                    {
+                        accepted = false;
+                        failure = problem;
+                    }
+                }
+                var verdict = accepted ? DiffReviewBindingHelper.ReadVerdict(exit.DocumentJson) : (Decision: "", IssueCount: 0, BlockingCount: 0);
 
                 lifecycleAccepted.Set(ctx, accepted);
                 exitOutcome.Set(ctx, exit.Outcome ?? "");
                 exitDocId.Set(ctx, exit.DocumentId ?? "");
-                outputStatus.Set(ctx, accepted ? "completed" : exit.Status);
-                failureDetail.Set(ctx, CreationBindingHelper.BuildFailureDetail(exit));
+                outputStatus.Set(ctx, accepted ? "completed" : LifecycleBindingHelper.IsAccepted(exit) ? "failed" : exit.Status);
+                failureDetail.Set(ctx, failure);
                 decision.Set(ctx, verdict.Decision);
                 issueCount.Set(ctx, verdict.IssueCount);
                 blockingCount.Set(ctx, verdict.BlockingCount);
-                parentDocumentId.Set(ctx, DiffReviewBindingHelper.ChooseParentDocumentId(
-                    criteriaDocId.Get(ctx), planDocId.Get(ctx)));
+                // A review accepted before this run keeps the lineage it was stored with: the
+                // criteria may have been revised since, and it may have had no parent at all.
+                parentDocumentId.Set(ctx, positionStage.Get(ctx) == "complete"
+                    ? DiffReviewBindingHelper.ReadStoredParent(reEntryDocJson.Get(ctx))
+                    : DiffReviewBindingHelper.ChooseParentDocumentId(criteriaDocId.Get(ctx), planDocId.Get(ctx)));
 
                 return DiffReviewBindingHelper.ProjectReview(exit.DocumentJson);
             })
@@ -369,6 +389,7 @@ public class DiffReviewWorkflow : WorkflowBase
             EventType = new(DiffReviewEvents.Verdict),
             IssueId = new(ctx => EventIssueId(issueId.Get(ctx), scopedIssueId.Get(ctx))),
             Repository = new(ctx => repository.Get(ctx)),
+            TagsJson = new(ctx => DiffReviewBindingHelper.BuildChangeTagsJson(prNumber.Get(ctx), commitSha.Get(ctx))),
             CorrelationId = new(ctx => scopedIssueId.Get(ctx)),
             TenantId = new(ctx => tenantId.Get(ctx)),
             DocumentId = new(ctx => exitDocId.Get(ctx)),
@@ -385,6 +406,7 @@ public class DiffReviewWorkflow : WorkflowBase
             EventType = new(DiffReviewEvents.Failed),
             IssueId = new(ctx => EventIssueId(issueId.Get(ctx), scopedIssueId.Get(ctx))),
             Repository = new(ctx => repository.Get(ctx)),
+            TagsJson = new(ctx => DiffReviewBindingHelper.BuildChangeTagsJson(prNumber.Get(ctx), commitSha.Get(ctx))),
             CorrelationId = new(ctx => scopedIssueId.Get(ctx)),
             TenantId = new(ctx => tenantId.Get(ctx)),
             DocumentId = new(ctx => exitDocId.Get(ctx)),

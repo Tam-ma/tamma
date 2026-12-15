@@ -44,6 +44,23 @@ cell `(senior_developer, review-diff)` — see Amendment A7, which replaces A4's
 > - **Input.** `diff-review` reviews the diff it is given; it does not fetch one. A run without a
 >   repository, a pull request number or commit, or the diff fails before any model call.
 
+> **Amendment A8 (2026-12-15) — review of #754, fixed before merge.**
+> - **Resume key without a commit.** A pull request given without `commitSha` was keyed `repo#pr-N`, so
+>   a changed diff re-read the earlier verdict with no model call. Without a commit the key now ends in a
+>   digest of the diff: `repo#pr-N@diff-<16 hex>#diff-review` (`DiffReviewBindingHelper.DiffDigest`).
+> - **An accepted review is checked before it is reported.** The lifecycle's `accepted` status alone was
+>   trusted, so a missing stored review (id `Guid.Empty`) or an empty body reported `completed` with an
+>   empty decision. Now the id must be real, the body a non-empty object, and the review must still
+>   validate against the change (`SUBJECT_MISMATCH` included); otherwise the run ends `failed` with
+>   `DIFF_REVIEW.RUN.FAILED` (`DescribeAcceptedReviewProblem`).
+> - **Lineage on re-entry.** A review accepted before the run now reports the parent stored on its
+>   envelope, not the issue's current criteria (`ReadStoredParent`).
+> - **Pull request as a tag.** `DIFF_REVIEW.RUN.STARTED`, `.VERDICT` and `.FAILED` carry `prNumber` and
+>   `commitSha` tags next to `repository`, through a new optional `TagsJson` input on the shared
+>   `EmitDomainLifecycleEventActivity` (extra tags never replace a lineage tag).
+> - **Wiki.** The decision values are `approve`, `request-changes`, `needs-discussion` (it said `comment`).
+> - **AC6b** is pinned as the exact key set each of `CodeReviewWorkflow`'s two `llm-call` dispatches sends.
+
 > **Amendment (2026-08-01) — verification pass against the tree. Six corrections, one of which
 > changes what gets built.** The story was drafted against a snapshot that has since moved, and two
 > of its acceptance criteria could not have passed as written. Nothing below is a silent rewrite:

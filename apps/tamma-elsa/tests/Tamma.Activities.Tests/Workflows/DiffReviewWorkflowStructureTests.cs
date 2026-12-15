@@ -229,6 +229,23 @@ public class DiffReviewWorkflowStructureTests
             .Should().Contain("\"issuesBySeverity\"", "the runner verdict wire is unchanged");
     }
 
+    [TestCase("AnalyzeChanges", "code-review", new[] { "prDescription", "reviewCommentsJson", "diff" })]
+    [TestCase("GenerateGuidance", "mentor-feedback", new[] { "analysis", "skillLevel" })]
+    public void AC6b_TheIncumbentsDispatches_SupplyExactlyTheseKeys_AllDeclared(string dispatchId, string action, string[] keys)
+    {
+        // AC6b: every variable CodeReviewWorkflow hands its two llm-call dispatches is declared by the
+        // target template, or it is dropped at render. Pinned as the exact key set, so a key added to
+        // the dispatch without the template has to change this test too.
+        var input = TaxonomyDriftBuildTests.MaterializeDispatchInput("CodeReviewWorkflow", dispatchId);
+        input.Should().NotBeNull();
+        var supplied = ((System.Collections.Generic.IDictionary<string, object>)input!["variables"]).Keys;
+        supplied.Should().BeEquivalentTo(keys);
+
+        var template = Tamma.Api.Auth.SystemPrompts.GetRoleAction("senior_developer", action);
+        template.Should().NotBeNull();
+        template!.Variables.Should().Contain(supplied, $"(senior_developer, {action}) must declare every key it is sent");
+    }
+
     [Test]
     public void Registry_TheDiffReviewEdge_ReplacesTheProvisionalCodeReviewRow()
     {

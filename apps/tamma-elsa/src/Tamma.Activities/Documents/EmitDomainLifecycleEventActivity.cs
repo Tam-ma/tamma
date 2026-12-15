@@ -71,6 +71,9 @@ public class EmitDomainLifecycleEventActivity : Activity
     [Input(Description = "Optional structured JSON payload (e.g. consumedDocumentIds, criteriaCount)")]
     public Input<string?> DataJson { get; set; } = new((string?)null);
 
+    [Input(Description = "Optional extra queryable tags as a JSON object of strings (e.g. prNumber); never replaces a lineage tag")]
+    public Input<string?> TagsJson { get; set; } = new((string?)null);
+
     [JsonConstructor]
     public EmitDomainLifecycleEventActivity() { }
 
@@ -90,7 +93,8 @@ public class EmitDomainLifecycleEventActivity : Activity
             ParseTenantId(TenantId.GetOrDefault(context)),
             DocumentId.GetOrDefault(context),
             Detail.GetOrDefault(context),
-            DataJson.GetOrDefault(context));
+            DataJson.GetOrDefault(context),
+            TagsJson.GetOrDefault(context));
 
         TammaEventEmitter.Emit(context, this, _logger, evt);
 
@@ -141,7 +145,8 @@ public class EmitDomainLifecycleEventActivity : Activity
         Guid? tenantId,
         string? documentId,
         string? detail,
-        string? dataJson)
+        string? dataJson,
+        string? tagsJson = null)
     {
         var tags = new Dictionary<string, object?>();
         if (!string.IsNullOrWhiteSpace(issueId)) tags["issueId"] = issueId;
@@ -149,6 +154,8 @@ public class EmitDomainLifecycleEventActivity : Activity
         if (!string.IsNullOrWhiteSpace(correlationId)) tags["correlationId"] = correlationId;
         if (!string.IsNullOrWhiteSpace(documentId)) tags["documentId"] = documentId;
         if (tenantId is not null) tags["tenantId"] = tenantId.Value.ToString("D");
+        foreach (var (key, value) in ReadExtraTags(tagsJson))
+            tags.TryAdd(key, value);
 
         var data = new Dictionary<string, object?>();
         if (!string.IsNullOrWhiteSpace(detail)) data["detail"] = detail;
@@ -161,5 +168,24 @@ public class EmitDomainLifecycleEventActivity : Activity
             Tags = tags,
             Data = data,
         };
+    }
+
+    /// <summary>The non-empty string members of a JSON object; nothing when it is missing or unreadable.</summary>
+    private static IEnumerable<(string Key, string Value)> ReadExtraTags(string? tagsJson)
+    {
+        if (string.IsNullOrWhiteSpace(tagsJson)) return [];
+        try
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(tagsJson);
+            if (doc.RootElement.ValueKind != System.Text.Json.JsonValueKind.Object) return [];
+            return doc.RootElement.EnumerateObject()
+                .Where(p => p.Value.ValueKind == System.Text.Json.JsonValueKind.String && !string.IsNullOrWhiteSpace(p.Value.GetString()))
+                .Select(p => (p.Name, p.Value.GetString()!))
+                .ToList();
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return [];
+        }
     }
 }

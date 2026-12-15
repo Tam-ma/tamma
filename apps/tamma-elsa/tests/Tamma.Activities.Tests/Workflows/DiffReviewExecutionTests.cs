@@ -61,7 +61,18 @@ public class DiffReviewExecutionTests
         CriteriaReadFails,
         /// <summary>This change's review was accepted before a crash: the run re-enters at Complete.</summary>
         AlreadyAccepted,
+        /// <summary>The position says accepted, but the stored review is gone.</summary>
+        AcceptedReviewMissing,
+        /// <summary>The position says accepted, but the stored review's body is empty.</summary>
+        AcceptedReviewEmpty,
+        /// <summary>A review of the diff <see cref="Diff"/> for PR #42 with no commit was accepted.</summary>
+        AcceptedWithoutACommit,
     }
+
+    /// <summary>The parent the accepted review was stored with (AlreadyAccepted).</summary>
+    private static Guid? AcceptedParent;
+    private static readonly Guid OldCriteriaId = Guid.Parse("0d0d0d0d-4117-4117-4117-000000000003");
+    private static string NoCommitKey => Tamma.ElsaServer.Workflows.Helpers.DiffReviewBindingHelper.LifecycleIssueId(Repository, 42, null, Diff);
 
     private static StoreMode Mode = StoreMode.Fresh;
 
@@ -99,6 +110,7 @@ public class DiffReviewExecutionTests
         LlmPairs.Clear();
         Reviews.Clear();
         Mode = StoreMode.Fresh;
+        AcceptedParent = CriteriaId;
     }
 
     // ── AC1/AC2: the review is the review the rules allow ────────────
@@ -134,6 +146,15 @@ public class DiffReviewExecutionTests
         verdict.RootElement.GetProperty("decision").GetString().Should().Be("request-changes");
         verdict.RootElement.GetProperty("blockingCount").GetInt32().Should().Be(1);
         verdict.RootElement.GetProperty("prNumber").GetInt32().Should().Be(42);
+
+        // Review of #754: the pull request is a queryable tag on every run event, not only a payload field.
+        foreach (var type in new[] { DiffReviewEvents.Started, DiffReviewEvents.Verdict })
+        {
+            var tags = capture.Event(type).GetProperty("tags");
+            tags.GetProperty("prNumber").GetString().Should().Be("42", type);
+            tags.GetProperty("commitSha").GetString().Should().Be("9f2c1ab", type);
+            tags.GetProperty("repository").GetString().Should().Be(Repository, type);
+        }
     }
 
     [Test]
@@ -299,6 +320,60 @@ public class DiffReviewExecutionTests
             .And.NotContain(DiffReviewEvents.Verdict, "the verdict was reported when the review was accepted");
     }
 
+    // ── review of #754: an accepted review is checked before it is reported ──
+
+    [TestCase(StoreMode.AcceptedReviewMissing)]
+    [TestCase(StoreMode.AcceptedReviewEmpty)]
+    public async Task AMissingOrEmptyAcceptedReview_EndsFailed_NotCompleted(StoreMode mode)
+    {
+        Mode = mode;
+        var capture = new CapturingHandler();
+        await using var provider = await BuildHostAsync(capture, new CapturingPublisher(), realReview: false);
+
+        var state = await ElsaRuntimeHarness.WaitForFinishedAsync(provider, await StartAsync(provider), TimeSpan.FromSeconds(30));
+
+        state.Output["status"].Should().Be("failed");
+        ((string)state.Output["error"]).Should().Contain("accepted review");
+        state.Output["decision"].Should().Be("");
+        capture.EventTypes().Should().Contain(DiffReviewEvents.Failed).And.NotContain(DiffReviewEvents.Verdict);
+        var tags = capture.Event(DiffReviewEvents.Failed).GetProperty("tags");
+        tags.GetProperty("prNumber").GetString().Should().Be("42");
+        tags.GetProperty("repository").GetString().Should().Be(Repository);
+    }
+
+    // ── review of #754: a re-entry reports the lineage the review was stored with ──
+
+    [TestCase(null, "")]
+    [TestCase("0d0d0d0d-4117-4117-4117-000000000003", "0d0d0d0d-4117-4117-4117-000000000003")]
+    public async Task AReEntryAfterAcceptance_ReportsTheStoredParent_NotTheCurrentCriteria(string? stored, string expected)
+    {
+        Mode = StoreMode.AlreadyAccepted;
+        AcceptedParent = stored is null ? null : Guid.Parse(stored);
+        await using var provider = await BuildHostAsync(new CapturingHandler(), new CapturingPublisher(), realReview: false);
+
+        var state = await ElsaRuntimeHarness.WaitForFinishedAsync(provider, await StartAsync(provider), TimeSpan.FromSeconds(30));
+
+        state.Output["status"].Should().Be("completed");
+        state.Output["parentDocumentId"].Should().Be(expected,
+            "the current criteria are a later revision; the review was accepted against what it was stored with");
+    }
+
+    // ── review of #754: without a commit, a changed diff is a new review ──
+
+    [Test]
+    public async Task WithoutACommit_AChangedDiff_IsReviewedAgain_NotGivenTheOldVerdict()
+    {
+        Mode = StoreMode.AcceptedWithoutACommit;
+        Llm.Enqueue(RequestChanges.Replace(",\"commitSha\":\"9f2c1ab\"", ""));
+        await using var provider = await BuildHostAsync(new CapturingHandler(), new CapturingPublisher(), realReview: false);
+
+        await StartAsync(provider, overrides: new() { ["commitSha"] = "", ["diff"] = Diff + "\n+// changed" });
+
+        await ElsaRuntimeHarness.UntilAsync(() => !LlmIssueIds.IsEmpty, "the model call for the changed diff", TimeSpan.FromSeconds(30));
+        LlmIssueIds.First().Should().NotBe(NoCommitKey, "the changed diff has its own key");
+        LlmIssueIds.First().Should().StartWith("acme/shop#pr-42@diff-");
+    }
+
     // ── harness ──────────────────────────────────────────────────────
 
     private static async Task<string> StartAsync(
@@ -401,7 +476,10 @@ public class DiffReviewExecutionTests
         {
             if (Mode == StoreMode.CriteriaReadFails && documentTypeKey == "acceptance-criteria")
                 throw new InvalidOperationException("the document store is unreachable");
-            if (Mode == StoreMode.AlreadyAccepted && documentTypeKey == "review" && issueId == ScopedId)
+            if (Mode is StoreMode.AlreadyAccepted or StoreMode.AcceptedReviewMissing or StoreMode.AcceptedReviewEmpty
+                && documentTypeKey == "review" && issueId == ScopedId)
+                return Task.FromResult(Complete(documentTypeKey, AcceptedReviewId));
+            if (Mode == StoreMode.AcceptedWithoutACommit && documentTypeKey == "review" && issueId == NoCommitKey)
                 return Task.FromResult(Complete(documentTypeKey, AcceptedReviewId));
             return Task.FromResult(
                 documentTypeKey == "acceptance-criteria" && issueId == BaseIssueId ? Complete(documentTypeKey, CriteriaId)
@@ -418,8 +496,10 @@ public class DiffReviewExecutionTests
 
         public Task<DocumentEnvelope?> GetDocumentBodyAsync(Guid? tenantId, Guid documentId, CancellationToken ct)
         {
+            if (documentId == AcceptedReviewId && Mode == StoreMode.AcceptedReviewMissing)
+                return Task.FromResult<DocumentEnvelope?>(null);
             var (type, json) = documentId == CriteriaId ? ("acceptance-criteria", AcceptedCriteria)
-                : documentId == AcceptedReviewId ? ("review", RequestChanges)
+                : documentId == AcceptedReviewId ? ("review", Mode == StoreMode.AcceptedReviewEmpty ? "{}" : RequestChanges)
                 : ("", "");
             return Task.FromResult<DocumentEnvelope?>(type.Length == 0 ? null : new DocumentEnvelope
             {
@@ -428,6 +508,7 @@ public class DiffReviewExecutionTests
                 SchemaVersion = 1,
                 IssueId = type == "review" ? ScopedId : BaseIssueId,
                 CorrelationId = type == "review" ? ScopedId : BaseIssueId,
+                ParentDocumentId = type == "review" ? AcceptedParent : null,
                 ProducedBy = DocumentProducer.Create("senior_developer", "review-diff", "diff-review"),
                 State = DocumentState.Accepted,
                 CreatedAt = DateTimeOffset.UtcNow,

@@ -1,5 +1,7 @@
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Tamma.Core.Documents;
 using Tamma.Core.Git;
 
 namespace Tamma.ElsaServer.Workflows.Helpers;
@@ -46,20 +48,89 @@ public static class DiffReviewBindingHelper
         => $$"""{"expectedSubject":{{BuildSubjectJson(repository, prNumber, commitSha)}}}""";
 
     /// <summary>
-    /// The lifecycle's issue id — the review's resume key: <c>{repo}#pr-{n}[@{sha}]#diff-review</c>, or
+    /// The lifecycle's issue id — the review's resume key: <c>{repo}#pr-{n}@{sha}#diff-review</c>, or
     /// <c>{repo}@{sha}#diff-review</c> for a commit with no pull request. It keys on the CHANGE, not the
     /// issue: one issue can have many reviews, and a new push (a new head commit) is a new review
-    /// rather than a re-entry into the last one. The repository is read by
+    /// rather than a re-entry into the last one. A pull request given without a commit is keyed on a
+    /// digest of the diff, <c>{repo}#pr-{n}@diff-{16 hex}#diff-review</c>: without it, a changed diff for
+    /// the same pull request would re-read the earlier verdict. The repository is read by
     /// <see cref="RepositoryName.Key"/>, so one repository written two ways is one key.
     /// </summary>
-    public static string LifecycleIssueId(string? repository, int prNumber, string? commitSha)
+    public static string LifecycleIssueId(string? repository, int prNumber, string? commitSha, string? diff)
     {
         var repo = RepositoryName.Key(repository).TrimStart('|');
         var sha = commitSha?.Trim().ToLowerInvariant() ?? "";
         var change = prNumber > 0
-            ? sha.Length > 0 ? $"#pr-{prNumber}@{sha}" : $"#pr-{prNumber}"
+            ? $"#pr-{prNumber}@{(sha.Length > 0 ? sha : DiffDigest(diff))}"
             : $"@{sha}";
         return $"{repo}{change}#{Scope}";
+    }
+
+    /// <summary><c>diff-</c> and the first 16 hex characters of the SHA-256 of the diff, line endings made <c>\n</c>.</summary>
+    public static string DiffDigest(string? diff)
+    {
+        var text = (diff ?? "").Replace("\r\n", "\n");
+        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(text));
+        return "diff-" + Convert.ToHexString(hash, 0, 8).ToLowerInvariant();
+    }
+
+    /// <summary>
+    /// Why an accepted review cannot be reported, or <c>""</c> when it can: the lifecycle must return a
+    /// real document id, a body that is a non-empty object, and a review that still validates against
+    /// the change it was asked about (<paramref name="validationContextJson"/>, so <c>SUBJECT_MISMATCH</c>
+    /// applies). A missing or corrupt stored review is a failure, never an empty success.
+    /// </summary>
+    public static string DescribeAcceptedReviewProblem(string? documentId, string? documentJson, string validationContextJson)
+    {
+        if (!Guid.TryParse(documentId, out var id) || id == Guid.Empty)
+            return "The accepted review has no document id; it may be missing from the document store. No verdict was reported.";
+        JsonElement payload;
+        try
+        {
+            using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(documentJson) ? "null" : documentJson);
+            payload = doc.RootElement.Clone();
+        }
+        catch (JsonException)
+        {
+            return "The accepted review's body could not be read. No verdict was reported.";
+        }
+        if (payload.ValueKind != JsonValueKind.Object || !payload.EnumerateObject().Any())
+            return "The accepted review's body is missing or empty. No verdict was reported.";
+        var result = DocumentTypeRegistry.Resolve(DocumentTypeKey.Review).ValidateWithContext(payload, validationContextJson);
+        return result.IsValid
+            ? ""
+            : "The accepted review does not validate (" + string.Join(", ", result.Violations.Select(v => v.Code).Distinct())
+              + "). No verdict was reported.";
+    }
+
+    /// <summary>The parent the stored review envelope names; <c>""</c> when it names none or is unreadable.</summary>
+    public static string ReadStoredParent(string? envelopeJson)
+    {
+        if (string.IsNullOrWhiteSpace(envelopeJson)) return "";
+        try
+        {
+            using var doc = JsonDocument.Parse(envelopeJson);
+            return doc.RootElement.ValueKind == JsonValueKind.Object
+                   && doc.RootElement.TryGetProperty("parentDocumentId", out var p)
+                   && p.ValueKind == JsonValueKind.String
+                   && Guid.TryParse(p.GetString(), out var parent) && parent != Guid.Empty
+                ? parent.ToString()
+                : "";
+        }
+        catch (JsonException)
+        {
+            return "";
+        }
+    }
+
+    /// <summary>The queryable tags naming the change: <c>prNumber</c> (when there is one) and <c>commitSha</c> (when given).</summary>
+    public static string BuildChangeTagsJson(int prNumber, string? commitSha)
+    {
+        var tags = new Dictionary<string, string>();
+        if (prNumber > 0) tags["prNumber"] = prNumber.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var sha = commitSha?.Trim().ToLowerInvariant() ?? "";
+        if (sha.Length > 0) tags["commitSha"] = sha;
+        return JsonSerializer.Serialize(tags);
     }
 
     /// <summary>

@@ -49,12 +49,32 @@ public class DiffReviewBindingHelperTests
 
     // ── the review's own resume key ──────────────────────────────────
 
+    private const string DiffA = "diff --git a/x b/x\n+one";
+    private const string DiffB = "diff --git a/x b/x\n+two";
+
     [Test]
     public void TheResumeKey_IsPerChange_NotPerIssue()
     {
-        DiffReviewBindingHelper.LifecycleIssueId("acme/shop", 42, null).Should().Be("acme/shop#pr-42#diff-review");
-        DiffReviewBindingHelper.LifecycleIssueId("acme/shop", 42, "9F2C1AB").Should().Be("acme/shop#pr-42@9f2c1ab#diff-review");
-        DiffReviewBindingHelper.LifecycleIssueId("acme/shop", 0, "9f2c1ab").Should().Be("acme/shop@9f2c1ab#diff-review");
+        DiffReviewBindingHelper.LifecycleIssueId("acme/shop", 42, "9F2C1AB", DiffA).Should().Be("acme/shop#pr-42@9f2c1ab#diff-review");
+        DiffReviewBindingHelper.LifecycleIssueId("acme/shop", 0, "9f2c1ab", DiffA).Should().Be("acme/shop@9f2c1ab#diff-review");
+        DiffReviewBindingHelper.LifecycleIssueId("acme/shop", 42, null, DiffA)
+            .Should().MatchRegex("^acme/shop#pr-42@diff-[0-9a-f]{16}#diff-review$",
+                "without a commit the diff itself names the change");
+    }
+
+    [Test]
+    public void WithoutACommit_ADifferentDiff_IsADifferentReview()
+    {
+        // Review of #754: two submissions for PR #42 without a commitSha shared one key, so a changed
+        // diff re-read the earlier approval with no model call.
+        DiffReviewBindingHelper.LifecycleIssueId("acme/shop", 42, null, DiffB)
+            .Should().NotBe(DiffReviewBindingHelper.LifecycleIssueId("acme/shop", 42, null, DiffA));
+        DiffReviewBindingHelper.LifecycleIssueId("acme/shop", 42, "", DiffA)
+            .Should().Be(DiffReviewBindingHelper.LifecycleIssueId("acme/shop", 42, null, DiffA),
+                "the same diff is the same review");
+        DiffReviewBindingHelper.LifecycleIssueId("acme/shop", 42, null, DiffA.Replace("\n", "\r\n"))
+            .Should().Be(DiffReviewBindingHelper.LifecycleIssueId("acme/shop", 42, null, DiffA),
+                "line endings do not change the diff");
     }
 
     [Test]
@@ -62,20 +82,83 @@ public class DiffReviewBindingHelperTests
     {
         var keys = new[]
         {
-            DiffReviewBindingHelper.LifecycleIssueId("acme/shop", 42, null),
-            DiffReviewBindingHelper.LifecycleIssueId("acme/shop", 43, null),
-            DiffReviewBindingHelper.LifecycleIssueId("acme/shop", 42, "aaaa111"),
-            DiffReviewBindingHelper.LifecycleIssueId("acme/shop", 42, "bbbb222"),
-            DiffReviewBindingHelper.LifecycleIssueId("acme/other", 42, null),
-            DiffReviewBindingHelper.LifecycleIssueId("http://gitea:3000/acme/shop", 42, null),
+            DiffReviewBindingHelper.LifecycleIssueId("acme/shop", 42, null, DiffA),
+            DiffReviewBindingHelper.LifecycleIssueId("acme/shop", 43, null, DiffA),
+            DiffReviewBindingHelper.LifecycleIssueId("acme/shop", 42, "aaaa111", DiffA),
+            DiffReviewBindingHelper.LifecycleIssueId("acme/shop", 42, "bbbb222", DiffA),
+            DiffReviewBindingHelper.LifecycleIssueId("acme/other", 42, null, DiffA),
+            DiffReviewBindingHelper.LifecycleIssueId("http://gitea:3000/acme/shop", 42, null, DiffA),
         };
         keys.Should().OnlyHaveUniqueItems();
     }
 
     [Test]
     public void OneRepository_WrittenTwoWays_IsOneKey()
-        => DiffReviewBindingHelper.LifecycleIssueId("https://github.com/Acme/Shop.git", 42, null)
-            .Should().Be(DiffReviewBindingHelper.LifecycleIssueId("acme/shop", 42, null));
+        => DiffReviewBindingHelper.LifecycleIssueId("https://github.com/Acme/Shop.git", 42, null, DiffA)
+            .Should().Be(DiffReviewBindingHelper.LifecycleIssueId("acme/shop", 42, null, DiffA));
+
+    // ── an accepted review is checked before it is reported ──────────
+
+    private const string GoodReview =
+        """{"subject":{"kind":"diff","repository":"acme/shop","prNumber":42},"decision":"approve","summary":"fine","issues":[]}""";
+
+    private static string Context => DiffReviewBindingHelper.BuildValidationContext("acme/shop", 42, null);
+
+    [Test]
+    public void AnAcceptedReview_WithAnIdABodyAndTheRightSubject_IsReportable()
+        => DiffReviewBindingHelper.DescribeAcceptedReviewProblem(Guid.NewGuid().ToString(), GoodReview, Context)
+            .Should().BeEmpty();
+
+    [TestCase(null, "document id")]
+    [TestCase("", "document id")]
+    [TestCase("00000000-0000-0000-0000-000000000000", "document id")]
+    [TestCase("not-a-guid", "document id")]
+    public void AnAcceptedReview_WithoutARealId_IsNotReportable(string? id, string named)
+        => DiffReviewBindingHelper.DescribeAcceptedReviewProblem(id, GoodReview, Context).Should().Contain(named);
+
+    [TestCase(null)]
+    [TestCase("")]
+    [TestCase("{}")]
+    [TestCase("not json")]
+    [TestCase("[1]")]
+    public void AnAcceptedReview_WithoutABody_IsNotReportable(string? body)
+        => DiffReviewBindingHelper.DescribeAcceptedReviewProblem(Guid.NewGuid().ToString(), body, Context)
+            .Should().Contain("body");
+
+    [Test]
+    public void AnAcceptedReview_OfAnotherChange_IsNotReportable()
+        => DiffReviewBindingHelper.DescribeAcceptedReviewProblem(
+                Guid.NewGuid().ToString(), GoodReview.Replace("\"prNumber\":42", "\"prNumber\":41"), Context)
+            .Should().Contain("SUBJECT_MISMATCH");
+
+    // ── lineage on re-entry ──────────────────────────────────────────
+
+    [Test]
+    public void OnReEntry_TheParent_IsTheStoredOne_NotTheCurrentCriteria()
+    {
+        var stored = Guid.NewGuid();
+        DiffReviewBindingHelper.ReadStoredParent($$"""{"id":"{{Guid.NewGuid()}}","parentDocumentId":"{{stored}}"}""")
+            .Should().Be(stored.ToString());
+        DiffReviewBindingHelper.ReadStoredParent($$"""{"id":"{{Guid.NewGuid()}}","parentDocumentId":null}""")
+            .Should().BeEmpty("a review accepted with no parent has none, whatever the criteria are now");
+        DiffReviewBindingHelper.ReadStoredParent("""{"id":"x"}""").Should().BeEmpty();
+        DiffReviewBindingHelper.ReadStoredParent("").Should().BeEmpty();
+        DiffReviewBindingHelper.ReadStoredParent("nope").Should().BeEmpty();
+    }
+
+    // ── the change is a queryable tag ────────────────────────────────
+
+    [Test]
+    public void TheEventTags_NameThePullRequest_AndTheCommit()
+    {
+        using (var tags = JsonDocument.Parse(DiffReviewBindingHelper.BuildChangeTagsJson(42, "9F2C1AB")))
+        {
+            tags.RootElement.GetProperty("prNumber").GetString().Should().Be("42");
+            tags.RootElement.GetProperty("commitSha").GetString().Should().Be("9f2c1ab");
+        }
+        using (var tags = JsonDocument.Parse(DiffReviewBindingHelper.BuildChangeTagsJson(0, "9f2c1ab")))
+            tags.RootElement.TryGetProperty("prNumber", out _).Should().BeFalse();
+    }
 
     // ── the context it reads ─────────────────────────────────────────
 
