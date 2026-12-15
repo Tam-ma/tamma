@@ -235,6 +235,10 @@ public static class DocumentTypeRegistry
             new WorkflowDocumentInterface("exploratory-charter",
                 new[] { DocumentTypeKey.TestPlan, DocumentTypeKey.AcceptanceCriteria },
                 DocumentTypeKey.Findings, false),
+            // Story 41-11 — tech-debt-item-triage PRODUCES one TriageDecision per open tech-debt
+            // or known-issue issue; its input is the issue itself, so it consumes nothing typed.
+            // The tech-debt-triage sweep that dispatches it produces nothing and has no row.
+            new WorkflowDocumentInterface("tech-debt-item-triage", empty, DocumentTypeKey.TriageDecision, false),
         };
     }
 }

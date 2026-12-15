@@ -147,7 +147,6 @@ public class ActionPerformerCoverageSweepTests
             ["agent-action:synthesize-standup"] = new("Awaiting standup synthesis workflow.", "41-7"),
             ["agent-action:threat-model"] = new("Awaiting threat modeling workflow.", "41-19"),
             ["agent-action:track-impediments"] = new("Awaiting sprint impediment tracking workflow.", "41-6"),
-            ["agent-action:triage-tech-debt"] = new("Awaiting tech-debt triage workflow.", "41-11"),
             ["agent-action:verify-acceptance"] = new("Awaiting acceptance verification workflow.", "41-15"),
             ["agent-action:write-api-docs"] = new("Awaiting API docs authoring workflow.", "41-25"),
             ["agent-action:write-retro-narrative"] = new("Awaiting retrospective narrative workflow (Phase B).", "41-8"),
