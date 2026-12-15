@@ -1,6 +1,6 @@
 # Story 41-7: Standup Synthesis Workflow
 
-Status: drafted
+Status: review — built 2026-12-15 (Amendment A5). `StandupSynthesisWorkflow` (`standup-synthesis`) is in the tree with its tests; AC4c.1 and AC4c.2 are retired (see A5).
 
 > **Readiness note (2026-08-01) — no unlanded blocker remains.** Both gates this story named (41-1a, and
 > the scheduled-trigger seam now owned by 41-30) are `done` in `docs/sprint-status.yaml`, and every
@@ -295,3 +295,44 @@ The implementation plan's D2 selected `IEventRepository.ListByTenantAsync`, whic
 a documented page size of 1..200 — it would have silently dropped the older part of a busy tenant's day.
 It also resolved `IEventRepository` from the engine service provider, which does not register it. Both
 are corrected in the implementation plan's amended D2; the evidence is recorded there.
+
+### A5 — built; what changed against the plan (2026-12-15)
+
+**What was built.** `StandupSynthesisWorkflow` (definition id `standup-synthesis`), a thin binding over
+`document-lifecycle` for the `(scrum_master, synthesize-standup)` cell. Paths are under `apps/tamma-elsa/`.
+
+| AC | Where | Tests |
+|---|---|---|
+| 1 — tenant-scoped, same window = same digest | `TenantRunScope.Require` in Read Inputs; the lifecycle key `{repo}#standup@{start}..{end}` (`StandupBindingHelper.LifecycleIssueId`); an accepted window takes `AlreadyAccepted → DispatchLifecycle` with no window read and no DIGEST/BLOCKER events | `StandupBindingHelperTests.TheDocumentKey_…`, `StandupSynthesisExecutionTests.AnAcceptedWindow_IsReRead_…`, `StandupSynthesisWorkflowStructureTests.AnAlreadyAcceptedWindow_…` |
+| 2 — every finding cites window evidence; empty window is SKIPPED | `Findings.ValidateWithContext` (`CITATION_UNANCHORED`), fed the window's event ids as `validationContextJson`; `WindowHasMaterial = False → EmitStandupSkipped`, status `skipped` | `FindingsStandupRulesTests`, `StandupSynthesisExecutionTests.AnUnanchoredDigest_IsRepaired_…`, `…AnEmptyWindow_IsSkipped_…` |
+| 3 — `LatestStateReEntry` | `[ResumeBehavior(LatestStateReEntry)]` + `ComputeReEntryPositionActivity` | `StandupSynthesisWorkflowStructureTests.Workflow_DeclaresLatestStateReEntry_…` |
+| 4a — one event per blocker | `EmitStandupBlockersActivity` → `StandupWindow.BuildBlockerEvent` | `StandupWindowTests`, the execution test (exactly one `STANDUP.BLOCKER.FLAGGED`) |
+| 4b — one acceptance request | the lifecycle's accept gate | the execution test (`publisher.Count == 1`) |
+| 4c.3 — no publication node | — | `StandupSynthesisWorkflowStructureTests.NothingIsPublished_…` |
+
+**Changes against the story text.**
+
+1. **Event name.** `STANDUP.BLOCKER_FLAGGED` breaks the event-name rule (`AGGREGATE[.SUB].ACTION.STATUS`,
+   `EventTypeNamingRatchetTests`). The event is `STANDUP.BLOCKER.FLAGGED`.
+2. **Blocker field.** `Findings` gains an optional `blocker` object, `{ owningRole, issueId? }`.
+   `owningRole` must be a known role (`BLOCKER_UNKNOWN_ROLE`). Other `findings` producers are unaffected:
+   the field is optional.
+3. **Template v3, not v2.** The template was already at v2 without a feedback carrier. v3 declares and
+   renders `repairNotes` (the binding's `feedbackVariableName`), asks for an `eventId` in every finding's
+   citations, explains `blocker`, and drops the "cites the window" quiet-day line (an empty window never
+   reaches the model).
+4. **Window read.** Over the engine→API event query (`HttpEventWindowReader`, `GET /api/engine/events/query`),
+   one query per event family (`StandupWindow.Families`), filtered to the repository, at most 3 pages
+   of 200 per family and 300 events in all; a cut-short read sets `truncated` on the output and the
+   DIGEST event. A failed read ends `failed` with `STANDUP.SYNTHESIS.FAILED`, never `skipped`.
+5. **Previous digest.** The previous window of the same length is read as context
+   (`PreviousLifecycleIssueId`); absent is fine.
+6. **AC4c.1 and AC4c.2 are retired.** Both pinned stubs are gone: `TaskAudienceResolver` replaced
+   `InitiatorOnlyTaskAudienceResolver` (39-20, `Tamma.Api/Program.cs:484`), and
+   `OrchestratorChatService` replaced `AgentOfflineChatRelay` (39-19, `Program.cs:573`). Delivery to the
+   owning role is still absent for a different reason: nothing in `src` creates a `TaskAssigned`. So only
+   4c.3 is pinned: the workflow graph has no posting or assigning node. The digest and the
+   `STANDUP.BLOCKER.FLAGGED` events are the output. Routing each blocker to its owner's Task View is a
+   follow-up that needs a `TaskAssigned` producer.
+7. **Not scheduled.** `standup-synthesis` is not added to the 41-30 allowlist (the 2026-07-25 decision:
+   ceremonies are user-initiated).

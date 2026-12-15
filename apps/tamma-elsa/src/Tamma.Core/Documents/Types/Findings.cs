@@ -19,6 +19,18 @@ public sealed record Finding
 
     /// <summary>Optional explicit rank. When present on ANY finding, it must be present on ALL, with no duplicates.</summary>
     [JsonPropertyName("rank")] public int? Rank { get; init; }
+
+    /// <summary>Story 41-7 — optional: this finding is a blocker, and who owns it. Absent on every
+    /// other producer's findings; when present its role must be a known role.</summary>
+    [JsonPropertyName("blocker")] public FindingBlocker? Blocker { get; init; }
+}
+
+/// <summary>Story 41-7 — a blocker flagged in a standup digest: the role that has to act, and the
+/// issue it blocks when the events name one.</summary>
+public sealed record FindingBlocker
+{
+    [JsonPropertyName("owningRole")] public string OwningRole { get; init; } = "";
+    [JsonPropertyName("issueId")] public string? IssueId { get; init; }
 }
 
 /// <summary>
@@ -75,12 +87,85 @@ public sealed class FindingsDocumentType : IDocumentType
     /// <summary>Some findings carry an explicit <c>rank</c> and some do not — ranks must be all-or-nothing.</summary>
     public const string PartialRanks = "PARTIAL_RANKS";
 
+    /// <summary>Story 41-7 — with an evidence context (the event ids a window read returned), a finding
+    /// that cites none of those ids. Checked only by <see cref="ValidateWithContext"/>.</summary>
+    public const string CitationUnanchored = "CITATION_UNANCHORED";
+
+    /// <summary>Story 41-7 — a finding's <c>blocker</c> names no known role as its owner.</summary>
+    public const string BlockerUnknownRole = "BLOCKER_UNKNOWN_ROLE";
+
     public string Key => DocumentTypeKey.Findings.ToWire();
     public int SchemaVersion => 1;
     public Type PayloadClrType => typeof(Findings);
 
     public DocumentValidationResult Validate(JsonElement payload) =>
         DocumentPayloadGuard.Run(payload, ValidateCore);
+
+    /// <summary>
+    /// Story 41-7 — the context-free rules plus <see cref="CitationUnanchored"/>: when the context is
+    /// <c>{"evidenceEventIds":[…]}</c> with at least one id, every finding must cite at least one of
+    /// those ids (a citation that equals or contains the id, case ignored). Other citations are
+    /// allowed beside it. With no usable context this is exactly <see cref="Validate"/>, so the other
+    /// <c>findings</c> producers are unchanged.
+    /// </summary>
+    public DocumentValidationResult ValidateWithContext(JsonElement payload, string validationContextJson) =>
+        DocumentPayloadGuard.Run(payload, p => ValidateWithContextCore(p, validationContextJson));
+
+    private DocumentValidationResult ValidateWithContextCore(JsonElement payload, string validationContextJson)
+    {
+        var baseResult = ValidateCore(payload);
+        var evidence = ReadEvidenceIds(validationContextJson);
+        if (evidence.Count == 0)
+            return baseResult;
+
+        Findings? doc;
+        try { doc = payload.Deserialize<Findings>(DocumentJson.Options); }
+        catch (JsonException) { return baseResult; } // MALFORMED_PAYLOAD is already reported.
+        if (doc is null) return baseResult;
+
+        var extra = new List<DocumentViolation>();
+        var index = 0;
+        foreach (var finding in doc.Items ?? [])
+        {
+            index++;
+            var anchored = (finding.Citations ?? []).Any(c => !string.IsNullOrWhiteSpace(c)
+                && evidence.Any(id => c.Contains(id, StringComparison.OrdinalIgnoreCase)));
+            if (anchored) continue;
+            var label = string.IsNullOrWhiteSpace(finding.Title) ? $"#{index}" : $"'{finding.Title}'";
+            extra.Add(new DocumentViolation(
+                CitationUnanchored,
+                $"Finding {label} cites no event from the reported window — at least one citation must be " +
+                "an event id copied from the events you were given."));
+        }
+
+        if (extra.Count == 0) return baseResult;
+        return DocumentValidationResult.Invalid(baseResult.Violations.Concat(extra).ToArray());
+    }
+
+    /// <summary>The evidence ids of a <c>{"evidenceEventIds":[…]}</c> context; empty when the context
+    /// is missing, unreadable or names no id (the rule is then off).</summary>
+    private static IReadOnlyList<string> ReadEvidenceIds(string? validationContextJson)
+    {
+        if (string.IsNullOrWhiteSpace(validationContextJson)) return [];
+        try
+        {
+            using var ctx = JsonDocument.Parse(validationContextJson);
+            if (ctx.RootElement.ValueKind != JsonValueKind.Object
+                || !ctx.RootElement.TryGetProperty("evidenceEventIds", out var ids)
+                || ids.ValueKind != JsonValueKind.Array)
+                return [];
+            return ids.EnumerateArray()
+                .Where(e => e.ValueKind == JsonValueKind.String)
+                .Select(e => e.GetString()!.Trim())
+                .Where(s => s.Length > 0)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+        }
+        catch (JsonException)
+        {
+            return [];
+        }
+    }
 
     private DocumentValidationResult ValidateCore(JsonElement payload)
     {
@@ -144,6 +229,12 @@ public sealed class FindingsDocumentType : IDocumentType
                 violations.Add(new DocumentViolation(
                     ConfidenceOutOfRange,
                     $"Finding {label} has confidence {finding.Confidence} — confidence must be within [0, 1]."));
+
+            if (finding.Blocker is { } blocker && !IsKnownRole(blocker.OwningRole))
+                violations.Add(new DocumentViolation(
+                    BlockerUnknownRole,
+                    $"Finding {label} is a blocker owned by '{blocker.OwningRole}', which is not a known role — " +
+                    "name the role that has to act (for example developer, devops, product_owner)."));
         }
 
         AddRankViolations(findings, violations);
@@ -151,6 +242,20 @@ public sealed class FindingsDocumentType : IDocumentType
         return violations.Count == 0
             ? DocumentValidationResult.Valid()
             : DocumentValidationResult.Invalid(violations.ToArray());
+    }
+
+    private static bool IsKnownRole(string? role)
+    {
+        if (string.IsNullOrWhiteSpace(role)) return false;
+        try
+        {
+            Tamma.Api.Services.Agents.AgentRoleExtensions.Parse(role.Trim());
+            return true;
+        }
+        catch (ArgumentException)
+        {
+            return false;
+        }
     }
 
     private static void AddRankViolations(IReadOnlyList<Finding> findings, List<DocumentViolation> violations)

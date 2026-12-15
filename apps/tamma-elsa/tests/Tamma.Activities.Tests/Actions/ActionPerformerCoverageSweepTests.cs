@@ -144,7 +144,6 @@ public class ActionPerformerCoverageSweepTests
             ["agent-action:review-feasibility"] = new("Performed through review-single-reviewer (TaskReviewWorkflow developer review); role-selected action.", "task-review"),
             ["agent-action:review-testability"] = new("Performed through review-single-reviewer (TaskReviewWorkflow tester review); role-selected action.", "task-review"),
             ["agent-action:review-operability"] = new("Awaiting runbook/operability review workflow.", "41-26"),
-            ["agent-action:synthesize-standup"] = new("Awaiting standup synthesis workflow.", "41-7"),
             ["agent-action:threat-model"] = new("Awaiting threat modeling workflow.", "41-19"),
             ["agent-action:track-impediments"] = new("Awaiting sprint impediment tracking workflow.", "41-6"),
             ["agent-action:verify-acceptance"] = new("Performed by final-acceptance's read-only review run (WaitForAgentRunActivity names the action), which this sweep does not walk; Story 41-15 closed as delivered by it.", "final-acceptance"),

@@ -239,6 +239,13 @@ public static class DocumentTypeRegistry
             // or known-issue issue; its input is the issue itself, so it consumes nothing typed.
             // The tech-debt-triage sweep that dispatches it produces nothing and has no row.
             new WorkflowDocumentInterface("tech-debt-item-triage", empty, DocumentTypeKey.TriageDecision, false),
+            // Story 41-7 — standup-synthesis reads the team's events in a window (not a document) and,
+            // optionally, the previous window's accepted digest (Findings), and PRODUCES the digest as
+            // a Findings document under {repo}#standup@{start}..{end}. Real lifecycle binding ⇒
+            // non-provisional.
+            new WorkflowDocumentInterface("standup-synthesis",
+                new[] { DocumentTypeKey.Findings },
+                DocumentTypeKey.Findings, false),
         };
     }
 }

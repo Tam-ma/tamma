@@ -392,6 +392,17 @@ public class ContractBindingTests
                 One("\"overallConfidence\""),
             ]),
 
+            // StandupSynthesisWorkflow (Story 41-7) binds the (scrum_master, synthesize-standup) cell
+            // as the produce step of its document-lifecycle binding. The shape authority is
+            // FindingsDocumentType.Validate (its ValidateWithContext adds that each finding cites an
+            // event in the window); "blocker" is the optional field the digest adds for a blocked item.
+            [("scrum_master", "synthesize-standup")] = new("FindingsDocumentType.Validate",
+            [
+                One("\"summary\""), One("\"findings\""), One("\"title\""),
+                One("\"relevance\""), One("\"confidence\""), One("\"citations\""),
+                One("\"overallConfidence\""), One("\"blocker\""), One("\"owningRole\""),
+            ]),
+
             // DeploymentPipelineWorkflow.ParseStageStatus (DeploymentPipelineWorkflow.cs
             // ~l.669-702): FAIL-CLOSED — a stage only succeeds on an explicit
             // status:"success"; a reply with no "status" field is a failed deploy.

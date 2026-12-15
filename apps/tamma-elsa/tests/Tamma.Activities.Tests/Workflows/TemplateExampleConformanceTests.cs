@@ -297,11 +297,12 @@ public class TemplateExampleConformanceTests
             [("scrum_master", "write-retro-narrative")] = "prose",
 
             // ---- demonstrated intent: the template instructs a discriminating wire --
-            // The three scrum_master reporting cells instruct the Findings wire verbatim
+            // The two remaining scrum_master reporting cells instruct the Findings wire verbatim
             // (topic/summary/findings[title,summary,relevance,confidence,citations]/
             // overallConfidence). FindingsDocumentType requires all of it, so acceptance
             // is not an accident — these were written to the wire on purpose.
-            [("scrum_master", "synthesize-standup")] = "findings",
+            // (scrum_master, synthesize-standup) REMOVED (Story 41-7): StandupSynthesisWorkflow
+            // binds it, so it moved to ContractBindingTests.Bindings.
             [("scrum_master", "facilitate-retro")] = "findings",
             [("scrum_master", "track-impediments")] = "findings",
             // The two ux_designer critique cells instruct the CANONICAL Review wire
