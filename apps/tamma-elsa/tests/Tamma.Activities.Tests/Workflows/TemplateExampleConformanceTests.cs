@@ -332,8 +332,8 @@ public class TemplateExampleConformanceTests
             // The Epic 41 triage cells instruct the 26-1 TriageDecision wire
             // (priority/type/complexity/automation closed enums + required reasoning) —
             // the same wire (product_owner, triage-intake) is BOUND to. Closed enums plus a
-            // required field make acceptance discriminating. 41-11 / 41-16 bind them.
-            [("architect", "triage-tech-debt")] = "triage-decision",
+            // required field make acceptance discriminating. 41-16 binds the second; 41-11 bound
+            // (architect, triage-tech-debt) (ContractBindingTests).
             [("tester", "manage-regression")] = "triage-decision",
         };
 

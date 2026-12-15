@@ -74,6 +74,9 @@ public class AmbiguitySignalCoverageMapTests
             ["TriagePODecisionWorkflow"]             = (AmbiguitySignal.Threaded, "leg 1 (39-25)"),
             ["TestPlanAuthoringWorkflow"]            = (AmbiguitySignal.Threaded, "leg 1 (39-25) — Story 41-13"),
             ["ExploratoryCharterWorkflow"]           = (AmbiguitySignal.Threaded, "leg 1 (39-25) — Story 41-14; fetched at the BASE issue id, not the producer scope"),
+            ["TechDebtItemTriageWorkflow"]           = (AmbiguitySignal.None,
+                "Story 41-11 — a filed tech-debt / known-issue issue is never ambiguity-scored (the sweep " +
+                "runs no ambiguity-scoring), so there is no assessment to thread; deliberate, not a gap"),
         };
 
     // ====================================================================
@@ -130,7 +133,8 @@ public class AmbiguitySignalCoverageMapTests
         // Story 41-22 — 14 → 17: the three incident stage bindings (all Threaded).
         // Story 41-13 — 17 → 18: the test-plan binding (Threaded).
         // Story 41-14 — 18 → 19: the exploratory charter binding (Threaded).
-        DispatcherMap.Should().HaveCount(19, "the 39-25 dispatcher census: 14 binding workflows, plus 41-22's three incident stages, 41-13's test-plan binding and 41-14's charter");
+        // Story 41-11 — 19 → 20: the tech-debt item triage binding (None).
+        DispatcherMap.Should().HaveCount(20, "the 39-25 dispatcher census: 14 binding workflows, plus 41-22's three incident stages, 41-13's test-plan binding, 41-14's charter and 41-11's tech-debt item triage");
     }
 
     [Test]

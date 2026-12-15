@@ -42,6 +42,9 @@ public static class TenantStartableWorkflows
         // plan asks for one (through emergency-rollback, which always waits for a person), and
         // a postmortem.
         "incident-response",
+        // Story 41-11 — triage the repository's open tech-debt and known-issue issues now,
+        // instead of waiting for the scheduled run.
+        "tech-debt-triage",
     };
 }
 
