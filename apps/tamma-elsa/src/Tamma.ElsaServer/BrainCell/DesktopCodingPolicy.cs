@@ -131,7 +131,7 @@ public sealed record DesktopCodingState
 /// self_review blocks only on a finding (review_issues: id, severity, category) that is security,
 ///   or major and tied to an acceptance criterion, the plan or a regression; other findings are kept
 ///   as notes and the run completes. On its last attempt, findings that only repeat earlier ones
-///   (never acceptance or security) settle: the run completes with them noted. Failing tests, no
+///   (never acceptance, regression or security) settle: the run completes with them noted. Failing tests, no
 ///   finding list, or no review_approved: back to green as before.
 /// red_review rejects the red-test change on the last green attempt (v2) → settle (<see cref="SettleBy"/>,
 ///   <see cref="DesktopReviewSettle"/>): accept → keep the change and go on | revise → one more green
@@ -406,7 +406,7 @@ public static partial class DesktopCodingPolicy
     /// <summary>Categories the last-attempt settle never waives, however often they repeat.</summary>
     public static readonly IReadOnlySet<string> SelfReviewNeverSettled = new HashSet<string>(StringComparer.Ordinal)
     {
-        "acceptance", SecurityCategory,
+        "acceptance", "regression", SecurityCategory,
     };
 
     /// <summary>
@@ -974,8 +974,8 @@ public static partial class DesktopCodingPolicy
     ///   <item>No <c>review_approved</c>, a failed step, or <c>tests_passed: false</c>: back to green (fail closed).</item>
     ///   <item>No readable finding list: approved completes, rejected goes back to green, as before.</item>
     ///   <item>Nothing blocks (<see cref="IsBlockingSelfReviewFinding"/>): complete, the findings noted.</item>
-    ///   <item>The last attempt, and every blocking finding repeats an earlier one and is not acceptance
-    ///   or security: settle, complete with the findings noted.</item>
+    ///   <item>The last attempt, and every blocking finding repeats an earlier one and is not acceptance,
+    ///   regression or security (<see cref="SelfReviewNeverSettled"/>): settle, complete with the findings noted.</item>
     ///   <item>Otherwise back to green with the blocking findings named.</item>
     /// </list>
     /// </summary>

@@ -118,6 +118,25 @@ public class DesktopSelfReviewTests
     }
 
     [Test]
+    public void A_repeated_major_regression_finding_stays_blocking_on_the_last_attempt_with_tests_green()
+    {
+        var s = AtSelfReview(Start(isChild: true));
+        for (var round = 0; round < 2; round++)
+        {
+            s = P.Advance(s, W.OutcomeNeedsRevision, Rejected(("regress_sort", "major", "regression"), ("temp_dirs", "minor", "test")));
+            s.Stage.Should().Be(P.Green);
+            s = BackToSelfReview(s);
+        }
+        s.Attempts[P.SelfReview].Should().Be(2, "the next self-review is the last attempt");
+
+        s = P.Advance(s, W.OutcomeNeedsRevision,
+            SelfReview(approved: false, testsPassed: true, issues: new[] { ("regress_sort", "major", "regression"), ("temp_dirs", "minor", "test") }));
+        s.Stage.Should().Be(P.Escalate, "a regression is never settled, however often it repeats");
+        s.ReasonCode.Should().Be("retries_exhausted");
+        s.ReviewSettled.Should().BeFalse();
+    }
+
+    [Test]
     public void A_repeated_acceptance_finding_on_a_root_run_goes_back_to_design_not_complete()
     {
         var s = RejectThreeTimes(Start(), _ => Rejected(("ac2_missing", "major", "acceptance")));
@@ -142,7 +161,7 @@ public class DesktopSelfReviewTests
     {
         var s = RejectThreeTimes(Start(isChild: true), round => round < 2
             ? Rejected(("plan_logging", "major", "plan"))
-            : Rejected(("plan_logging", "major", "plan"), ("regress_sort", "major", "regression")));
+            : Rejected(("plan_logging", "major", "plan"), ("plan_errors", "major", "plan")));
         s.ReasonCode.Should().Be("retries_exhausted");
     }
 
