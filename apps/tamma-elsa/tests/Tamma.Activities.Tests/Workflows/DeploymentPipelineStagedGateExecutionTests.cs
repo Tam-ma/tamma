@@ -12,6 +12,7 @@ using Elsa.Workflows.Runtime.Filters;
 using Elsa.Workflows.Runtime.Messages;
 using FluentAssertions;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using NUnit.Framework;
@@ -295,13 +296,56 @@ public class DeploymentPipelineStagedGateExecutionTests
     }
 
     // ====================================================================
+    // The operator's Deployment:RequireProdApproval applies to every start, not only the ADL loop's
+    // ====================================================================
+
+    [TestCase(true, true, TestName = "The operator flag forces the prod wait even when the run did not ask for it")]
+    [TestCase(false, false, TestName = "Without the operator flag an automated prod stage does not wait")]
+    public async Task The_operator_prod_approval_flag_applies_to_a_run_started_without_it(bool operatorFlag, bool expectWait)
+    {
+        await using var provider = await BuildHostAsync(actionKey => new GovernanceEvaluateResponse(
+            Outcome: GovernanceEvaluateResponse.OutcomeAutomated, Action: actionKey, Enforced: true, Reason: "automated"),
+            new Dictionary<string, string?> { ["Deployment:RequireProdApproval"] = operatorFlag ? "true" : "false" });
+
+        var instanceId = await StartPipelineAsync(provider); // requireProdApproval = false in the input
+
+        if (expectWait)
+        {
+            await WaitForBookmarkAsync(provider, WaitForDeploymentApprovalActivity.BookmarkName(Tenant, Repo, Issue, MergeSha, "production"));
+            DispatchedStages.Should().NotContain("production", "prod waits for a person");
+            (await ResumeAsync(provider, "production", "approve")).Should().Be(StatusCodes.Status200OK);
+        }
+        var finalState = await ElsaRuntimeHarness.WaitForFinishedAsync(provider, instanceId);
+        finalState.Output["deploymentStatus"].Should().Be("success");
+        DispatchedStages.Should().Contain("production");
+    }
+
+    [TestCase(false, null, false)]
+    [TestCase(true, null, true)]
+    [TestCase(false, "true", true)]
+    [TestCase(false, "false", false)]
+    [TestCase(true, "false", true)]
+    public void A_run_needs_prod_approval_when_it_asks_or_the_operator_requires_it(bool requested, string? configured, bool expected)
+    {
+        var config = new Microsoft.Extensions.Configuration.ConfigurationBuilder()
+            .AddInMemoryCollection(configured is null ? new Dictionary<string, string?>() : new Dictionary<string, string?> { ["Deployment:RequireProdApproval"] = configured })
+            .Build();
+        ProdApprovalPolicy.Required(requested, config).Should().Be(expected);
+        ProdApprovalPolicy.Required(requested, null).Should().Be(requested);
+    }
+
+    // ====================================================================
     // Harness helpers
     // ====================================================================
 
-    private static async Task<ServiceProvider> BuildHostAsync(Func<string, GovernanceEvaluateResponse> evaluate)
+    private static async Task<ServiceProvider> BuildHostAsync(
+        Func<string, GovernanceEvaluateResponse> evaluate, IDictionary<string, string?>? configuration = null)
     {
         var services = new ServiceCollection();
         services.AddLogging();
+        if (configuration is not null)
+            services.AddSingleton<Microsoft.Extensions.Configuration.IConfiguration>(
+                new Microsoft.Extensions.Configuration.ConfigurationBuilder().AddInMemoryCollection(configuration).Build());
         services.AddElsa(elsa =>
         {
             elsa.UseWorkflowRuntime();

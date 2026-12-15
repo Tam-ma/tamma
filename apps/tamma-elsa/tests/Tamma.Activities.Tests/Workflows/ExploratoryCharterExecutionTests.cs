@@ -424,6 +424,7 @@ public class ExploratoryCharterExecutionTests
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
+            if (Tamma.Activities.Tests.Workflows.TenantRulesRoute.SystemDefault(request) is { } tenantRules) return tenantRules;
             var body = request.Content is not null ? await request.Content.ReadAsStringAsync(ct) : "";
             if (body.Length > 0) lock (_bodies) _bodies.Add(body);
             return new HttpResponseMessage(HttpStatusCode.Created)

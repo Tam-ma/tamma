@@ -234,9 +234,11 @@ public class AcceptanceRulesModelTests
     }
 
     [Test]
-    public void AcceptanceRulesSource_has_three_members_with_wire_roundtrip()
+    public void AcceptanceRulesSource_has_four_members_with_wire_roundtrip()
     {
-        Enum.GetValues<AcceptanceRulesSource>().Length.Should().Be(3);
+        Enum.GetValues<AcceptanceRulesSource>().Length.Should().Be(4);
+        // The engine's own stamp when a tenant's rules could not be applied; never stored.
+        AcceptanceRulesSource.Fallback.ToWire().Should().Be("fallback");
         AcceptanceRulesSource.SystemDefault.ToWire().Should().Be("system-default");
         AcceptanceRulesSource.PrincipalDefault.ToWire().Should().Be("principal-default");
         AcceptanceRulesSource.TypeOverride.ToWire().Should().Be("type-override");
