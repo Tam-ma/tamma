@@ -19,7 +19,7 @@ Built by `DesktopCyclePolicy.StepFor` (`apps/tamma-elsa/src/Tamma.ElsaServer/Bra
 - `role` and `recommended_tier` (for example planner on a frontier model)
 - `brief`: the goal, the issue text, and on a retry the previous notes
 - `acceptance_checks`: what the result must satisfy
-- `exact_calls`: the calls to make (a provider turn with an allowed tool list and turn limit, a Git action, or a verify gate)
+- `exact_calls`: the calls to make (a provider turn with an allowed tool list and turn limit, a Git action, a verify gate, or `file_issue` for deferred review findings; see [The file_issue directive](File-Issue-Directive))
 - `max_retries`
 
 ## What a receipt contains

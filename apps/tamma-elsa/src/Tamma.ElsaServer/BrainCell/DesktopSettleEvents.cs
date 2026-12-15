@@ -76,7 +76,7 @@ public static class DesktopSettleEvents
         ["changeCheck"] = loop.ChangeChecked ? "checked" : "skipped",
     };
 
-    private static void Add(ActivityExecutionContext context, string eventType, Dictionary<string, object?> data, string stage)
+    internal static void Add(ActivityExecutionContext context, string eventType, Dictionary<string, object?> data, string stage)
     {
         var time = context.GetService<TimeProvider>() ?? TimeProvider.System;
         var ev = new TammaEvent

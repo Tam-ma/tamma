@@ -229,6 +229,30 @@ Mechanisms, all existing house patterns:
 > alias map is ever wired into the advertisement path). Making those names execute is a **privilege
 > expansion** — five roles' tool surfaces would go from inert to live — and is filed as a separate
 > story outside Epic 43 with its own review; it must not ride a validator or an alias map.
+>
+> **Closed (2026-12-15, its own PR), as read-only.** A first cut mapped the names onto the API
+> host's own tools (`file_read`, `file_write`, `shell_execute`, `search_code`). Review blocked it:
+> those act on the host (the app's directory, its settings and its environment), not on the
+> customer's code, and a tenant's model, steerable by an issue body, would have had them. What
+> shipped instead:
+> - Default personas offer `Read` only. In the API it runs as `git_read`, built per call and
+>   pinned to the run's repository (`repository`, `owner/repo`, threaded from the lifecycle through
+>   llm-call to the API): a read of any other repository is refused and recorded; a call with no
+>   repository gets no `git_read`. A tenant's agent gets mediated tools only (an allow-list). `Grep` and `Glob`
+>   have no mediated equivalent and are not offered. `Write`, `Edit` and `Bash` are gone: in SaaS,
+>   code is written in the customer's GitHub Actions run, not in the API.
+> - The host tools (`file_read`, `file_write`, `search_code`, `shell_execute`, `git_operations`,
+>   `run_tests`) are refused for any tenant's agent (default, custom or private, or a call's own
+>   tool list) at any dial, and for anyone when `ToolExecution:WorkspaceRoot` is unset or overlaps
+>   the app directory. Each refusal writes `AGENT.TOOL.REFUSED`.
+> - A tools-on call runs against a registry built for it (`AgentToolSet`), holding only the tools
+>   it offers, so a tool the model names without being offered it never runs.
+> - The boot check refuses to start if a default persona offers a tool that is unbacked
+>   (`ACTION.CATALOG.ADVERTISED_TOOL_NOT_EXECUTABLE`) or host-local
+>   (`ACTION.CATALOG.ADVERTISED_TOOL_HOST_LOCAL`).
+>
+> The execution map is `ToolExecutionNames`; `ToolNameAliases` stays policy-only and off the
+> advertisement path.
 - **Reflection over real call sites** — the only mechanism that checks the catalog against reality
   rather than against another declaration. Covers mutating routes (including attribute-routed
   controllers and hub endpoints, which no syntax analysis can see), the mediation client's mutating

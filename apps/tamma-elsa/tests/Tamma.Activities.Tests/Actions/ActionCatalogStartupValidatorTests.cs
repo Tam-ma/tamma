@@ -6,6 +6,7 @@ using Tamma.Activities.LlmCall.Tools;
 using Tamma.Activities.LlmCall.Models;
 using Tamma.Api.Services.AcceptanceRules;
 using Tamma.Api.Services.Actions;
+using Tamma.Api.Services.Agents;
 using Tamma.Core;
 
 using Violation = Tamma.Api.Services.Actions.ActionCatalogStartupValidator.Violation;
@@ -36,7 +37,17 @@ public class ActionCatalogStartupValidatorTests
     private static IConfiguration EmptyConfig() => new ConfigurationBuilder().Build();
 
     /// <summary>The production inputs, as StartAsync reads them (live sources).</summary>
-    private static ValidatorInputs LiveInputs() => ValidatorInputs.Live(RealRegistry());
+    private static ValidatorInputs LiveInputs() => ValidatorInputs.Live(RealRegistry()) with
+    {
+        // Production registers the repository-read factory, so git_read is backed.
+        MediatedToolNames = ToolExecutionNames.Mediated.ToArray(),
+    };
+
+    /// <summary>Says the repository-read factory is registered, as Program.cs does.</summary>
+    private sealed class RepoReadRegistered : Microsoft.Extensions.DependencyInjection.IServiceProviderIsService
+    {
+        public bool IsService(Type serviceType) => serviceType == typeof(IRepoReadToolFactory);
+    }
 
     /// <summary>
     /// The real six-executor registry, composed exactly as Tamma.Api's DI does
@@ -76,7 +87,8 @@ public class ActionCatalogStartupValidatorTests
     {
         // Green: the hosted service completes against the real six executors.
         var validator = new ActionCatalogStartupValidator(
-            RealRegistry(), EmptyConfig(), NullLogger<ActionCatalogStartupValidator>.Instance);
+            RealRegistry(), EmptyConfig(), NullLogger<ActionCatalogStartupValidator>.Instance,
+            services: new RepoReadRegistered());
         await validator.StartAsync(CancellationToken.None);
 
         // Red: an uncatalogued executor refuses the boot AT STARTUP, and the
@@ -85,7 +97,8 @@ public class ActionCatalogStartupValidatorTests
             new IToolExecutor[] { new UncataloguedTool() },
             NullLogger<ToolExecutorRegistry>.Instance);
         var failing = new ActionCatalogStartupValidator(
-            doctored, EmptyConfig(), NullLogger<ActionCatalogStartupValidator>.Instance);
+            doctored, EmptyConfig(), NullLogger<ActionCatalogStartupValidator>.Instance,
+            services: new RepoReadRegistered());
 
         var act = () => failing.StartAsync(CancellationToken.None);
         (await act.Should().ThrowAsync<TammaError>())
@@ -107,6 +120,60 @@ public class ActionCatalogStartupValidatorTests
 
         violations.Should().ContainSingle(v => v.Code == "ACTION.CATALOG.TOOL_NOT_IN_CATALOG")
             .Which.Detail.Should().Contain("frobnicate");
+    }
+
+    [Test]
+    public void Boot_Throws_WhenAnAdvertisedToolRunsAsNoRegisteredExecutor()
+    {
+        // No repository-read factory: every role that offers Read now offers a tool nothing can
+        // run, so the boot fails instead of the call failing later.
+        var inputs = LiveInputs() with { MediatedToolNames = Array.Empty<string>() };
+
+        var violations = ActionCatalogStartupValidator.Check(inputs)
+            .Where(v => v.Code == "ACTION.CATALOG.ADVERTISED_TOOL_NOT_EXECUTABLE").ToList();
+
+        violations.Should().NotBeEmpty();
+        violations.Should().Contain(v => v.Detail.Contains("'developer'") && v.Detail.Contains("'Read'") && v.Detail.Contains("git_read"));
+        violations.Should().OnlyContain(v => v.Detail.Contains("'Read'"));
+    }
+
+    // Review of #744 (critical): a default persona serves tenants, so a tool that runs on the
+    // API host (its files, shell, git, tests) must stop the boot, not reach a tenant's model.
+    [TestCase("Bash")]
+    [TestCase("Write")]
+    [TestCase("Edit")]
+    [TestCase("file_read")]
+    [TestCase("file_write")]
+    [TestCase("search_code")]
+    [TestCase("shell_execute")]
+    [TestCase("git_operations")]
+    [TestCase("run_tests")]
+    public void Boot_Throws_WhenADefaultPersonaOffersAHostLocalTool(string name)
+    {
+        var inputs = LiveInputs() with
+        {
+            AdvertisedNames = LiveInputs().AdvertisedNames.Append(("developer", name)).ToArray(),
+        };
+
+        var violations = ActionCatalogStartupValidator.Check(inputs);
+
+        violations.Should().ContainSingle(v => v.Code == "ACTION.CATALOG.ADVERTISED_TOOL_HOST_LOCAL")
+            .Which.Detail.Should().Contain("'developer'").And.Contain($"'{name}'");
+    }
+
+    // Grep and Glob have no mediated equivalent, so they run as nothing: offering one stops the boot.
+    [TestCase("Grep")]
+    [TestCase("Glob")]
+    public void Boot_Throws_WhenADefaultPersonaOffersASearchWithNoMediatedTool(string name)
+    {
+        var inputs = LiveInputs() with
+        {
+            AdvertisedNames = LiveInputs().AdvertisedNames.Append(("architect", name)).ToArray(),
+        };
+
+        ActionCatalogStartupValidator.Check(inputs)
+            .Should().ContainSingle(v => v.Code == "ACTION.CATALOG.ADVERTISED_TOOL_NOT_EXECUTABLE")
+            .Which.Detail.Should().Contain($"'{name}'").And.Contain("nothing");
     }
 
     [Test]
@@ -274,7 +341,7 @@ public class ActionCatalogStartupValidatorTests
     [Test]
     public void Validator_ReportsEveryViolationInOneThrow()
     {
-        // Three simultaneous faults → three violations in one result set: a
+        // Three simultaneous faults → their violations in one result set: a
         // developer who has added three tools sees three names, not one boot
         // per name.
         var live = LiveInputs();
@@ -291,6 +358,8 @@ public class ActionCatalogStartupValidatorTests
         {
             "ACTION.CATALOG.TOOL_NOT_IN_CATALOG",
             "ACTION.CATALOG.UNRESOLVABLE_TOOL_ALIAS",
+            // The advertised "Widget" also has no executor to run as.
+            "ACTION.CATALOG.ADVERTISED_TOOL_NOT_EXECUTABLE",
             "ACTION.CATALOG.EXECUTOR_TYPE_NOT_IN_CATALOG",
         });
     }
