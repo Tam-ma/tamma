@@ -44,6 +44,19 @@ cell `(senior_developer, review-diff)` — see Amendment A7, which replaces A4's
 > - **Input.** `diff-review` reviews the diff it is given; it does not fetch one. A run without a
 >   repository, a pull request number or commit, or the diff fails before any model call.
 
+> **Amendment A9 (2026-12-15) — re-review of #754, fixed before merge.**
+> - **The diff digest is in every key.** Retargeting a pull request changes its diff but keeps its head
+>   commit, so a key of commit alone gave the new diff the old approval. Keys are now
+>   `repo#pr-N@sha@diff-<16 hex>#diff-review` (and `repo@sha@diff-…`, `repo#pr-N@diff-…`).
+> - **An accepted review needs a real `issues` list.** `"issues": null` (or a missing list) read as zero
+>   issues and reported an approval; it now ends `failed`.
+> - **Lineage on every re-entry.** A run that resumes at Review or Accept, not only Complete, reports
+>   the parent the stored draft was saved with.
+> - **A failed re-entry read is a failed run.** The store read threw out of `ComputeReEntryPositionActivity`
+>   and faulted the run with no event. The activity gained an opt-in `CaptureReadFailure` input
+>   (default off, so other workflows are unchanged); diff-review routes the failure to
+>   `DIFF_REVIEW.RUN.FAILED`.
+
 > **Amendment A8 (2026-12-15) — review of #754, fixed before merge.**
 > - **Resume key without a commit.** A pull request given without `commitSha` was keyed `repo#pr-N`, so
 >   a changed diff re-read the earlier verdict with no model call. Without a commit the key now ends in a

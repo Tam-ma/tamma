@@ -20,18 +20,18 @@ Any caller that holds a diff can use it. It does not fetch the diff and it does 
 
 **The review must be about the change it was given.** The reply's `subject` (repository, pull request number, commit) is compared with the change under review (`ReviewDocumentType.ValidateWithContext`). A reply about another pull request, commit or repository fails with `SUBJECT_MISMATCH`, and the lifecycle sends that back to the model to fix. An `approve` that lists a critical issue fails with `APPROVE_WITH_BLOCKING_ISSUES` the same way.
 
-Each change gets its own document: the anchor is `repository#pr-N@sha#diff-review`, or `repository@sha#diff-review` with no pull request. A pull request given without a commit is anchored on a digest of the diff, `repository#pr-N@diff-<16 hex>#diff-review`, so a changed diff is a new review and never re-reads an earlier verdict. A new push to the same pull request is a new review.
+Each change gets its own document. The anchor is `repository#pr-N@sha@diff-<16 hex>#diff-review`; with no pull request it is `repository@sha@diff-<16 hex>#diff-review`, and with no commit `repository#pr-N@diff-<16 hex>#diff-review`. The `diff-<16 hex>` part is a digest of the diff, and it is in every anchor: a pull request moved to another base branch keeps its head commit but changes its diff, and a changed diff is a new review that never re-reads an earlier verdict. A new push to the same pull request is a new review.
 
 ## Steps
 
-1. **Read Inputs** (line 126). Needs a repository, a pull request number or commit, the diff, and a verified, non-empty tenant id (`TenantRunScope.Require`).
-2. **Inputs Valid?** (line 179). If anything is missing the run ends `failed` with **DIFF_REVIEW.RUN.FAILED** before any model call. The detail names what is missing (`Helpers/DiffReviewBindingHelper.cs:24`).
-3. **Compute Re-Entry Position** (line 185, at the change's anchor) and **Read Position Stage** (line 197).
-4. **Fresh Run?** (line 215). Only a fresh run emits **DIFF_REVIEW.RUN.STARTED** (line 220).
-5. **Issue Named?** (line 233). With an issue (`issueId`, or `repository` + `issueNumber`), **Fetch Accepted Acceptance Criteria** (line 238) and **Fetch Accepted Plan** (line 253), then **Read Consumed Context** (line 270) and **Consumed Documents Readable?** (line 287). A missing document is fine. A read that failed ends the run `failed` with **DIFF_REVIEW.RUN.FAILED**; its detail names the read and the reason (`Helpers/DiffReviewBindingHelper.cs:167`), and no review is written. Without an issue the review runs with no context.
-6. **Dispatch Document Lifecycle** (line 293) with `documentType = review`, `producerRole = senior_developer`, `producerAction = review-diff`, producer variables `subjectJson`, `prDescription`, `diff`, `contextDocuments` and `conventions`. Repair and reviewer notes go into `repairNotes`. The expected subject goes in `validationContextJson`. `parentDocumentId` is the acceptance criteria id, else the plan id, else empty.
-7. **Read Lifecycle Exit** (line 333). An accepted review is only reported when the lifecycle returns a real document id, a non-empty body, and a review that still names this change and validates. Otherwise the run ends `failed` with **DIFF_REVIEW.RUN.FAILED**: a missing or corrupt stored review is never an empty success. A review accepted before this run reports the parent it was stored with, not the issue's current acceptance criteria.
-8. **Accepted?** (line 378). If accepted, **Accepted Before This Run?** (line 383): a re-entry that finds the review already accepted returns it without a new event; otherwise **DIFF_REVIEW.RUN.VERDICT** (line 388). If not accepted, **DIFF_REVIEW.RUN.FAILED** (line 405).
+1. **Read Inputs** (line 128). Needs a repository, a pull request number or commit, the diff, and a verified, non-empty tenant id (`TenantRunScope.Require`).
+2. **Inputs Valid?** (line 181). If anything is missing the run ends `failed` with **DIFF_REVIEW.RUN.FAILED** before any model call. The detail names what is missing (`Helpers/DiffReviewBindingHelper.cs:24`).
+3. **Compute Re-Entry Position** (line 187, at the change's anchor), then **Re-Entry Read OK?** (line 203). If the document store cannot be read, the run ends `failed` with **DIFF_REVIEW.RUN.FAILED** and the reason; it never stops without an event. Then **Read Position Stage** (line 221).
+4. **Fresh Run?** (line 239). Only a fresh run emits **DIFF_REVIEW.RUN.STARTED** (line 244).
+5. **Issue Named?** (line 257). With an issue (`issueId`, or `repository` + `issueNumber`), **Fetch Accepted Acceptance Criteria** (line 262) and **Fetch Accepted Plan** (line 277), then **Read Consumed Context** (line 294) and **Consumed Documents Readable?** (line 311). A missing document is fine. A read that failed ends the run `failed` with **DIFF_REVIEW.RUN.FAILED**; its detail names the read and the reason (`Helpers/DiffReviewBindingHelper.cs:171`), and no review is written. Without an issue the review runs with no context.
+6. **Dispatch Document Lifecycle** (line 317) with `documentType = review`, `producerRole = senior_developer`, `producerAction = review-diff`, producer variables `subjectJson`, `prDescription`, `diff`, `contextDocuments` and `conventions`. Repair and reviewer notes go into `repairNotes`. The expected subject goes in `validationContextJson`. `parentDocumentId` is the acceptance criteria id, else the plan id, else empty.
+7. **Read Lifecycle Exit** (line 357). An accepted review is only reported when the lifecycle returns a real document id, a non-empty body with a real `issues` list, and a review that still names this change and validates. Otherwise the run ends `failed` with **DIFF_REVIEW.RUN.FAILED**: a missing or corrupt stored review is never an empty success. A run that resumes a stored draft (at Review, Accept or Complete) reports the parent that draft was stored with, not the issue's current acceptance criteria.
+8. **Accepted?** (line 403). If accepted, **Accepted Before This Run?** (line 408): a re-entry that finds the review already accepted returns it without a new event; otherwise **DIFF_REVIEW.RUN.VERDICT** (line 413). If not accepted, **DIFF_REVIEW.RUN.FAILED** (line 430).
 9. **Expose Output** (line 420).
 
 ## Inputs
@@ -58,7 +58,7 @@ Each change gets its own document: the anchor is `repository#pr-N@sha#diff-revie
 | `status` | `completed` when accepted; `failed` when an input is missing, a consumed document could not be read, or the accepted review is missing or does not validate; else the lifecycle status |
 | `outcome` | Lifecycle escalation outcome, if any (for example `decision-expired`) |
 | `documentId` | The review document id |
-| `parentDocumentId` | Acceptance criteria or plan id used as parent; for a review accepted before this run, the parent it was stored with |
+| `parentDocumentId` | Acceptance criteria or plan id used as parent; for a run that resumes a stored draft, the parent that draft was stored with |
 | `decision` | `approve`, `request-changes` or `needs-discussion` |
 | `issueCount`, `blockingCount` | All issues, and the critical ones |
 | `reviewJson` | The review |

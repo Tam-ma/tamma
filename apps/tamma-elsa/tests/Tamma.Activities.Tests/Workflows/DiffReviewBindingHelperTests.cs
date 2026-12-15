@@ -55,8 +55,9 @@ public class DiffReviewBindingHelperTests
     [Test]
     public void TheResumeKey_IsPerChange_NotPerIssue()
     {
-        DiffReviewBindingHelper.LifecycleIssueId("acme/shop", 42, "9F2C1AB", DiffA).Should().Be("acme/shop#pr-42@9f2c1ab#diff-review");
-        DiffReviewBindingHelper.LifecycleIssueId("acme/shop", 0, "9f2c1ab", DiffA).Should().Be("acme/shop@9f2c1ab#diff-review");
+        var digest = DiffReviewBindingHelper.DiffDigest(DiffA);
+        DiffReviewBindingHelper.LifecycleIssueId("acme/shop", 42, "9F2C1AB", DiffA).Should().Be($"acme/shop#pr-42@9f2c1ab@{digest}#diff-review");
+        DiffReviewBindingHelper.LifecycleIssueId("acme/shop", 0, "9f2c1ab", DiffA).Should().Be($"acme/shop@9f2c1ab@{digest}#diff-review");
         DiffReviewBindingHelper.LifecycleIssueId("acme/shop", 42, null, DiffA)
             .Should().MatchRegex("^acme/shop#pr-42@diff-[0-9a-f]{16}#diff-review$",
                 "without a commit the diff itself names the change");
@@ -75,6 +76,17 @@ public class DiffReviewBindingHelperTests
         DiffReviewBindingHelper.LifecycleIssueId("acme/shop", 42, null, DiffA.Replace("\n", "\r\n"))
             .Should().Be(DiffReviewBindingHelper.LifecycleIssueId("acme/shop", 42, null, DiffA),
                 "line endings do not change the diff");
+    }
+
+    [Test]
+    public void WithTheSameCommit_ADifferentDiff_IsADifferentReview()
+    {
+        // Re-review of #754: retargeting a pull request to another base branch changes its diff but
+        // keeps its head commit, so a key of commit alone handed the new diff the old approval.
+        DiffReviewBindingHelper.LifecycleIssueId("acme/shop", 42, "9f2c1ab", DiffB)
+            .Should().NotBe(DiffReviewBindingHelper.LifecycleIssueId("acme/shop", 42, "9f2c1ab", DiffA));
+        DiffReviewBindingHelper.LifecycleIssueId("acme/shop", 0, "9f2c1ab", DiffB)
+            .Should().NotBe(DiffReviewBindingHelper.LifecycleIssueId("acme/shop", 0, "9f2c1ab", DiffA));
     }
 
     [Test]
@@ -124,6 +136,13 @@ public class DiffReviewBindingHelperTests
     public void AnAcceptedReview_WithoutABody_IsNotReportable(string? body)
         => DiffReviewBindingHelper.DescribeAcceptedReviewProblem(Guid.NewGuid().ToString(), body, Context)
             .Should().Contain("body");
+
+    [TestCase("""{"subject":{"kind":"diff","repository":"acme/shop","prNumber":42},"decision":"approve","summary":"fine","issues":null}""")]
+    [TestCase("""{"subject":{"kind":"diff","repository":"acme/shop","prNumber":42},"decision":"approve","summary":"fine"}""")]
+    [TestCase("""{"subject":{"kind":"diff","repository":"acme/shop","prNumber":42},"decision":"approve","summary":"fine","issues":{}}""")]
+    public void AnAcceptedReview_WithoutAnIssuesList_IsNotReportable(string body)
+        => DiffReviewBindingHelper.DescribeAcceptedReviewProblem(Guid.NewGuid().ToString(), body, Context)
+            .Should().Contain("issues list", "a null or missing list would read as zero issues");
 
     [Test]
     public void AnAcceptedReview_OfAnotherChange_IsNotReportable()

@@ -149,7 +149,7 @@ public class DiffReviewWorkflowStructureTests
     [Test]
     public void Workflow_RoutesOnlyTypedValues()
         => AllActivities().OfType<FlowDecision>().Select(d => d.Id)
-            .Should().BeEquivalentTo(new[] { "AlreadyAccepted", "ConsumedReadable", "FreshRun", "HasIssue", "InputsValid", "LifecycleAccepted" });
+            .Should().BeEquivalentTo(new[] { "AlreadyAccepted", "ConsumedReadable", "FreshRun", "HasIssue", "InputsValid", "LifecycleAccepted", "ReEntryReadOk" });
 
     [Test]
     public void Workflow_EmitsTheDiffReviewFamily_WithALoudFailure()

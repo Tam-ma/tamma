@@ -116,6 +116,8 @@ public class DiffReviewWorkflow : WorkflowBase
         var issueCount        = builder.WithVariable<int>().Persisted();
         var blockingCount     = builder.WithVariable<int>().Persisted();
         var parentDocumentId  = builder.WithVariable<string>("ParentDocumentId", "").Persisted();
+        var reEntryReadFailed = builder.WithVariable<bool>().Persisted();
+        var reEntryReadError  = builder.WithVariable<string>("ReEntryReadError", "").Persisted();
         var failureDetail     = builder.WithVariable<string>("FailureDetail", "").Persisted();
         var outputStatus      = builder.WithVariable<string>().Persisted();
         var inputsValid       = builder.WithVariable<bool>().Persisted();
@@ -189,8 +191,30 @@ public class DiffReviewWorkflow : WorkflowBase
             CorrelationId = new(ctx => scopedIssueId.Get(ctx)),
             PositionJson = new(reEntryPositionJson),
             ExistingDocumentJson = new(reEntryDocJson),
+            // Review of #754: a failed store read ends on the failure path with DIFF_REVIEW.RUN.FAILED,
+            // not as a faulted workflow with no event.
+            CaptureReadFailure = new(true),
+            ReadFailed = new(reEntryReadFailed),
+            ReadError = new(reEntryReadError),
         };
         computeReEntry.SetDisplayText("Compute Re-Entry Position");
+
+        var reEntryReadOk = new FlowDecision(ctx => !reEntryReadFailed.Get(ctx))
+        { Id = "ReEntryReadOk", Name = "Re-Entry Read OK?" };
+        reEntryReadOk.SetDisplayText("Re-Entry Read OK?");
+
+        var recordReEntryReadFailure = new SetVariable
+        {
+            Id = "RecordReEntryReadFailure", Name = "Record Re-Entry Read Failure",
+            Variable = failureDetail,
+            Value = new(ctx =>
+            {
+                outputStatus.Set(ctx, "failed");
+                return "The review's earlier progress could not be read from the document store ("
+                    + reEntryReadError.Get(ctx) + "). No review was started.";
+            })
+        };
+        recordReEntryReadFailure.SetDisplayText("Record Re-Entry Read Failure");
 
         var readPositionStage = new SetVariable
         {
@@ -362,9 +386,10 @@ public class DiffReviewWorkflow : WorkflowBase
                 decision.Set(ctx, verdict.Decision);
                 issueCount.Set(ctx, verdict.IssueCount);
                 blockingCount.Set(ctx, verdict.BlockingCount);
-                // A review accepted before this run keeps the lineage it was stored with: the
-                // criteria may have been revised since, and it may have had no parent at all.
-                parentDocumentId.Set(ctx, positionStage.Get(ctx) == "complete"
+                // A re-entry (at Review, Accept or Complete) works on a draft that was stored before
+                // this run, so it keeps that draft's lineage: the criteria may have been revised
+                // since, and it may have had no parent at all.
+                parentDocumentId.Set(ctx, positionStage.Get(ctx) != "produce"
                     ? DiffReviewBindingHelper.ReadStoredParent(reEntryDocJson.Get(ctx))
                     : DiffReviewBindingHelper.ChooseParentDocumentId(criteriaDocId.Get(ctx), planDocId.Get(ctx)));
 
@@ -442,7 +467,7 @@ public class DiffReviewWorkflow : WorkflowBase
             Start = readInputs,
             Activities =
             {
-                readInputs, inputsValidGate, computeReEntry, readPositionStage, freshRun, emitStarted,
+                readInputs, inputsValidGate, computeReEntry, reEntryReadOk, recordReEntryReadFailure, readPositionStage, freshRun, emitStarted,
                 hasIssue, fetchCriteria, fetchPlan, readConsumedContext, consumedReadableGate,
                 dispatchLifecycle, readLifecycleExit,
                 acceptedGate, alreadyAccepted, emitVerdict, emitFailed,
@@ -453,7 +478,10 @@ public class DiffReviewWorkflow : WorkflowBase
                 new(readInputs, inputsValidGate),
                 new(new FlowEndpoint(inputsValidGate, "True"),  new FlowEndpoint(computeReEntry)),
                 new(new FlowEndpoint(inputsValidGate, "False"), new FlowEndpoint(emitFailed)),
-                new(computeReEntry, readPositionStage),
+                new(computeReEntry, reEntryReadOk),
+                new(new FlowEndpoint(reEntryReadOk, "True"),  new FlowEndpoint(readPositionStage)),
+                new(new FlowEndpoint(reEntryReadOk, "False"), new FlowEndpoint(recordReEntryReadFailure)),
+                new(recordReEntryReadFailure, emitFailed),
                 new(readPositionStage, freshRun),
 
                 new(new FlowEndpoint(freshRun, "True"),  new FlowEndpoint(emitStarted)),

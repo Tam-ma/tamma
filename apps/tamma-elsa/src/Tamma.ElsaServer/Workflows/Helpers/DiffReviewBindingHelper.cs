@@ -48,22 +48,22 @@ public static class DiffReviewBindingHelper
         => $$"""{"expectedSubject":{{BuildSubjectJson(repository, prNumber, commitSha)}}}""";
 
     /// <summary>
-    /// The lifecycle's issue id — the review's resume key: <c>{repo}#pr-{n}@{sha}#diff-review</c>, or
-    /// <c>{repo}@{sha}#diff-review</c> for a commit with no pull request. It keys on the CHANGE, not the
-    /// issue: one issue can have many reviews, and a new push (a new head commit) is a new review
-    /// rather than a re-entry into the last one. A pull request given without a commit is keyed on a
-    /// digest of the diff, <c>{repo}#pr-{n}@diff-{16 hex}#diff-review</c>: without it, a changed diff for
-    /// the same pull request would re-read the earlier verdict. The repository is read by
-    /// <see cref="RepositoryName.Key"/>, so one repository written two ways is one key.
+    /// The lifecycle's issue id — the review's resume key:
+    /// <c>{repo}#pr-{n}@{sha}@diff-{16 hex}#diff-review</c>, <c>{repo}#pr-{n}@diff-{16 hex}#diff-review</c>
+    /// without a commit, or <c>{repo}@{sha}@diff-{16 hex}#diff-review</c> for a commit with no pull
+    /// request. It keys on the CHANGE, not the issue: one issue can have many reviews. The diff digest
+    /// is in every key, because the same head commit can carry a different diff (a pull request
+    /// retargeted to another base branch); a changed diff is a new review, never a re-read of the
+    /// earlier verdict. The repository is read by <see cref="RepositoryName.Key"/>, so one repository
+    /// written two ways is one key.
     /// </summary>
     public static string LifecycleIssueId(string? repository, int prNumber, string? commitSha, string? diff)
     {
         var repo = RepositoryName.Key(repository).TrimStart('|');
         var sha = commitSha?.Trim().ToLowerInvariant() ?? "";
-        var change = prNumber > 0
-            ? $"#pr-{prNumber}@{(sha.Length > 0 ? sha : DiffDigest(diff))}"
-            : $"@{sha}";
-        return $"{repo}{change}#{Scope}";
+        var head = sha.Length > 0 ? $"@{sha}" : "";
+        var change = prNumber > 0 ? $"#pr-{prNumber}{head}" : head;
+        return $"{repo}{change}@{DiffDigest(diff)}#{Scope}";
     }
 
     /// <summary><c>diff-</c> and the first 16 hex characters of the SHA-256 of the diff, line endings made <c>\n</c>.</summary>
@@ -96,6 +96,10 @@ public static class DiffReviewBindingHelper
         }
         if (payload.ValueKind != JsonValueKind.Object || !payload.EnumerateObject().Any())
             return "The accepted review's body is missing or empty. No verdict was reported.";
+        // A verdict counts its issues, so the list must really be there: a missing or null "issues"
+        // would otherwise read as zero issues and report an approval nobody checked.
+        if (!payload.TryGetProperty("issues", out var issues) || issues.ValueKind != JsonValueKind.Array)
+            return "The accepted review has no issues list. No verdict was reported.";
         var result = DocumentTypeRegistry.Resolve(DocumentTypeKey.Review).ValidateWithContext(payload, validationContextJson);
         return result.IsValid
             ? ""
