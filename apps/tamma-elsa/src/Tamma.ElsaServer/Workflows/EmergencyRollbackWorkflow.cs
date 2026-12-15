@@ -434,6 +434,8 @@ public class EmergencyRollbackWorkflow : WorkflowBase
             ["role"] = AgentRole.Devops.ToWire(),
             ["action"] = AgentAction.Rollback.ToWire(),
             ["tenantId"] = tenantId,
+            // llm-call pins its read-only repository tool only to a top-level repository.
+            ["repository"] = repository,
             ["variables"] = new Dictionary<string, object>
             {
                 ["stage"] = RollbackTarget.ProductionStage,
