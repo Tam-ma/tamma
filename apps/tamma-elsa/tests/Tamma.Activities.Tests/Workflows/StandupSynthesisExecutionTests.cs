@@ -37,15 +37,22 @@ public class StandupSynthesisExecutionTests
     private const string Repo = "acme/shop";
     private const string WindowStart = "2026-12-14T00:00:00Z";
     private const string WindowEnd = "2026-12-15T00:00:00Z";
-    private const string Key = "acme/shop#standup@2026-12-14T00:00Z..2026-12-15T00:00Z";
+    private const string Key = "acme/shop#standup@2026-12-14T00:00:00.0000000Z..2026-12-15T00:00:00.0000000Z";
     private const string Ev1 = "0193c0de-4107-7000-8000-000000000001";
     private const string Ev2 = "0193c0de-4107-7000-8000-000000000002";
     private static readonly Guid AcceptedDigestId = Guid.Parse("0d0d0d0d-4107-4107-4107-000000000001");
 
-    public enum WindowMode { TwoEvents, Empty, ReadFails }
+    public enum WindowMode { TwoEvents, Empty, ReadFails, CutShortEmpty }
+
+    /// <summary>What the stored accepted digest looks like on a re-run.</summary>
+    public enum StoredMode { Digest, Missing, EmptyBody }
 
     private static WindowMode Window = WindowMode.TwoEvents;
     private static bool DigestAlreadyAccepted;
+    private static StoredMode Stored = StoredMode.Digest;
+    private static bool ReEntryReadFails;
+    private static string? OpenSession;
+    private static bool OpenReadFails;
     private static int WindowReads;
 
     // Cites the window as a whole, not an event in it: CITATION_UNANCHORED.
@@ -72,6 +79,10 @@ public class StandupSynthesisExecutionTests
         Reviews.Clear();
         Window = WindowMode.TwoEvents;
         DigestAlreadyAccepted = false;
+        Stored = StoredMode.Digest;
+        ReEntryReadFails = false;
+        OpenSession = null;
+        OpenReadFails = false;
         WindowReads = 0;
     }
 
@@ -158,6 +169,122 @@ public class StandupSynthesisExecutionTests
         LlmVariables.Should().BeEmpty();
         capture.Events().Select(e => e.Type).Should().NotContain(StandupEvents.Started)
             .And.NotContain(StandupEvents.Digest).And.NotContain(StandupEvents.BlockerFlagged);
+    }
+
+    // ── review of #757 ───────────────────────────────────────────────
+
+    [Test]
+    public async Task AnAcceptedReRun_ReportsTheDigestsBlockers_AndRecordsOneReEntry()
+    {
+        DigestAlreadyAccepted = true;
+        var capture = new CapturingHandler();
+        await using var provider = await BuildHostAsync(capture, new CapturingPublisher());
+
+        var state = await ElsaRuntimeHarness.WaitForFinishedAsync(provider, await StartAsync(provider), TimeSpan.FromSeconds(30));
+
+        state.Output["status"].Should().Be("completed");
+        state.Output["findingCount"].Should().Be(2);
+        state.Output["blockerCount"].Should().Be(1, "the stored digest flags one blocker");
+        capture.Events().Count(e => e.Type == "DOCUMENT.REENTERED").Should().Be(1,
+            "the re-run reads the stored digest; it does not run the lifecycle a second time");
+    }
+
+    [TestCase(StoredMode.Missing)]
+    [TestCase(StoredMode.EmptyBody)]
+    public async Task AnAcceptedReRun_WithNoStoredBody_EndsFailed_NotCompleted(StoredMode mode)
+    {
+        DigestAlreadyAccepted = true;
+        Stored = mode;
+        var capture = new CapturingHandler();
+        await using var provider = await BuildHostAsync(capture, new CapturingPublisher());
+
+        var state = await ElsaRuntimeHarness.WaitForFinishedAsync(provider, await StartAsync(provider), TimeSpan.FromSeconds(30));
+
+        state.Output["status"].Should().Be("failed");
+        ((string)state.Output["error"]).Should().Contain("accepted digest");
+        state.Output["digestJson"].Should().Be("{}");
+        capture.Events().Select(e => e.Type).Should().Contain(StandupEvents.Failed);
+    }
+
+    [Test]
+    public async Task AReRunWhileTheFirstDigestIsPending_WritesNothing_AndSaysWhichSessionIsWaiting()
+    {
+        OpenSession = "5e551011-0000-4000-8000-000000000001";
+        var capture = new CapturingHandler();
+        var publisher = new CapturingPublisher();
+        await using var provider = await BuildHostAsync(capture, publisher);
+
+        var state = await ElsaRuntimeHarness.WaitForFinishedAsync(provider, await StartAsync(provider), TimeSpan.FromSeconds(30));
+
+        state.Output["status"].Should().Be("pending");
+        state.Output["pendingDecisionSessionId"].Should().Be(OpenSession);
+        LlmVariables.Should().BeEmpty("no second digest is written");
+        publisher.Count.Should().Be(0, "no second acceptance request is sent");
+        WindowReads.Should().Be(0);
+        var skipped = capture.Events().Single(e => e.Type == StandupEvents.Skipped).Body;
+        skipped.Should().Contain("decision-pending").And.Contain(OpenSession);
+        capture.Events().Select(e => e.Type).Should().NotContain(StandupEvents.Started);
+    }
+
+    [Test]
+    public async Task AReRunAfterARejection_IsANewAttempt()
+    {
+        // A rejected (or expired, or undelivered) request is closed: the reader reports no open
+        // session, and the window is synthesised again on purpose.
+        OpenSession = null;
+        Llm.Enqueue(Digest);
+        Reviews.Enqueue(ApproveReview);
+        var publisher = new CapturingPublisher();
+        await using var provider = await BuildHostAsync(new CapturingHandler(), publisher);
+
+        await StartAsync(provider);
+
+        await ElsaRuntimeHarness.UntilAsync(() => publisher.Last is not null, "the new digest's acceptance request", TimeSpan.FromSeconds(30));
+        LlmVariables.Should().HaveCount(1);
+    }
+
+    [Test]
+    public async Task AFailedOpenDecisionRead_EndsFailed_BeforeAnyModelCall()
+    {
+        OpenReadFails = true;
+        var capture = new CapturingHandler();
+        await using var provider = await BuildHostAsync(capture, new CapturingPublisher());
+
+        var state = await ElsaRuntimeHarness.WaitForFinishedAsync(provider, await StartAsync(provider), TimeSpan.FromSeconds(30));
+
+        state.Output["status"].Should().Be("failed");
+        ((string)state.Output["error"]).Should().Contain("decisions api down");
+        LlmVariables.Should().BeEmpty();
+        capture.Events().Select(e => e.Type).Should().Contain(StandupEvents.Failed);
+    }
+
+    [Test]
+    public async Task AFailedReEntryRead_EndsFailed_WithTheFailedEvent()
+    {
+        ReEntryReadFails = true;
+        var capture = new CapturingHandler();
+        await using var provider = await BuildHostAsync(capture, new CapturingPublisher());
+
+        var state = await ElsaRuntimeHarness.WaitForFinishedAsync(provider, await StartAsync(provider), TimeSpan.FromSeconds(30));
+
+        state.Output["status"].Should().Be("failed");
+        ((string)state.Output["error"]).Should().Contain("document lookup HTTP 503");
+        capture.Events().Select(e => e.Type).Should().Contain(StandupEvents.Failed).And.NotContain(StandupEvents.Started);
+    }
+
+    [Test]
+    public async Task AReadCutShortBeforeAnyEvent_EndsFailed_NeverSkipped()
+    {
+        Window = WindowMode.CutShortEmpty;
+        var capture = new CapturingHandler();
+        await using var provider = await BuildHostAsync(capture, new CapturingPublisher());
+
+        var state = await ElsaRuntimeHarness.WaitForFinishedAsync(provider, await StartAsync(provider), TimeSpan.FromSeconds(30));
+
+        state.Output["status"].Should().Be("failed");
+        ((string)state.Output["error"]).Should().Contain("cut short");
+        capture.Events().Select(e => e.Type).Should().Contain(StandupEvents.Failed).And.NotContain(StandupEvents.Skipped);
+        LlmVariables.Should().BeEmpty();
     }
 
     [TestCase("", "", "repository")]
@@ -259,14 +386,20 @@ public class StandupSynthesisExecutionTests
         {
             Interlocked.Increment(ref WindowReads);
             if (Window == WindowMode.ReadFails) throw new HttpRequestException("the event query is down");
-            var events = Window == WindowMode.Empty
+            var events = Window is WindowMode.Empty or WindowMode.CutShortEmpty
                 ? Array.Empty<WindowEvent>()
                 : new[]
                 {
                     new WindowEvent(1, Ev1, "PR.MERGED.SUCCESS", from.AddHours(9), "acme/shop#12", "PR #12 merged"),
                     new WindowEvent(2, Ev2, "CI.RUN.FAILED", from.AddHours(10), "acme/shop#7", "CI red on #7"),
                 };
-            return Task.FromResult(new EventWindow(events, false));
+            return Task.FromResult(new EventWindow(events, Window == WindowMode.CutShortEmpty));
+        }
+
+        public Task<string?> FindOpenDecisionAsync(Guid tenantId, string correlationId, CancellationToken ct)
+        {
+            if (OpenReadFails) throw new HttpRequestException("the decisions api down");
+            return Task.FromResult(correlationId == Key ? OpenSession : null);
         }
     }
 
@@ -274,7 +407,9 @@ public class StandupSynthesisExecutionTests
     private sealed class Store : ILifecycleReEntryService
     {
         public Task<LifecycleResumePosition> ReconstructAsync(Guid? tenantId, string issueId, string documentTypeKey, CancellationToken ct)
-            => Task.FromResult(DigestAlreadyAccepted && issueId == Key && documentTypeKey == "findings"
+            => ReEntryReadFails && issueId == Key
+                ? throw new InvalidOperationException("document lookup HTTP 503")
+                : Task.FromResult(DigestAlreadyAccepted && issueId == Key && documentTypeKey == "findings"
                 ? new LifecycleResumePosition
                 {
                     DocumentTypeKey = documentTypeKey,
@@ -285,7 +420,7 @@ public class StandupSynthesisExecutionTests
                 : LifecycleResumePosition.Fresh(documentTypeKey, "fresh"));
 
         public Task<DocumentEnvelope?> GetDocumentBodyAsync(Guid? tenantId, Guid documentId, CancellationToken ct)
-            => Task.FromResult<DocumentEnvelope?>(documentId != AcceptedDigestId ? null : new DocumentEnvelope
+            => Task.FromResult<DocumentEnvelope?>(documentId != AcceptedDigestId || Stored == StoredMode.Missing ? null : new DocumentEnvelope
             {
                 Id = documentId,
                 Type = "findings",
@@ -296,7 +431,7 @@ public class StandupSynthesisExecutionTests
                 State = DocumentState.Accepted,
                 CreatedAt = DateTimeOffset.UtcNow,
                 UpdatedAt = DateTimeOffset.UtcNow,
-                Payload = JsonDocument.Parse(Digest).RootElement.Clone(),
+                Payload = JsonDocument.Parse(Stored == StoredMode.EmptyBody ? "{}" : Digest).RootElement.Clone(),
             });
     }
 

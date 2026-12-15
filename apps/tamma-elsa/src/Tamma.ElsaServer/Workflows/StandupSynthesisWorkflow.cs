@@ -85,6 +85,13 @@ public class StandupSynthesisWorkflow : WorkflowBase
         // ── 39-10 re-entry position ────────────────────────────────────
         var reEntryPositionJson = builder.WithVariable<string>().Persisted();
         var reEntryDocJson  = builder.WithVariable<string>().Persisted();
+        var reEntryReadFailed = builder.WithVariable<bool>().Persisted();
+        var reEntryReadError  = builder.WithVariable<string>("ReEntryReadError", "").Persisted();
+
+        // ── A digest for this window still waiting for a decision ──────
+        var openSessionId   = builder.WithVariable<string>("OpenSessionId", "").Persisted();
+        var openReadFailed  = builder.WithVariable<bool>().Persisted();
+        var openReadError   = builder.WithVariable<string>("OpenReadError", "").Persisted();
         var positionStage   = builder.WithVariable<string>("PositionStage", "produce").Persisted();
 
         // ── Dispatched-workflow result + typed exit ────────────────────
@@ -167,8 +174,29 @@ public class StandupSynthesisWorkflow : WorkflowBase
             CorrelationId = new(ctx => scopedIssueId.Get(ctx)),
             PositionJson = new(reEntryPositionJson),
             ExistingDocumentJson = new(reEntryDocJson),
+            // Review of #757: a failed store read ends on STANDUP.SYNTHESIS.FAILED, not a faulted run.
+            CaptureReadFailure = new(true),
+            ReadFailed = new(reEntryReadFailed),
+            ReadError = new(reEntryReadError),
         };
         computeReEntry.SetDisplayText("Compute Re-Entry Position");
+
+        var reEntryReadOk = new FlowDecision(ctx => !reEntryReadFailed.Get(ctx))
+        { Id = "ReEntryReadOk", Name = "Re-Entry Read OK?" };
+        reEntryReadOk.SetDisplayText("Re-Entry Read OK?");
+
+        var recordReEntryReadFailure = new SetVariable
+        {
+            Id = "RecordReEntryReadFailure", Name = "Record Re-Entry Read Failure",
+            Variable = failureDetail,
+            Value = new(ctx =>
+            {
+                outputStatus.Set(ctx, "failed");
+                return "The window's earlier digest could not be read from the document store ("
+                    + reEntryReadError.Get(ctx) + "). No digest was written.";
+            })
+        };
+        recordReEntryReadFailure.SetDisplayText("Record Re-Entry Read Failure");
 
         var readPositionStage = new SetVariable
         {
@@ -193,8 +221,67 @@ public class StandupSynthesisWorkflow : WorkflowBase
         { Id = "FreshRun", Name = "Fresh Run?" };
         freshRun.SetDisplayText("Fresh Run?");
 
-        // An accepted digest for this window is re-read, not re-synthesised: no window read,
-        // and no DIGEST or BLOCKER events a second time.
+        // A digest for this window that is still waiting for a decision: this run does not write a
+        // second one (and send a second acceptance request); it says so and stops. A rejected,
+        // expired or undelivered request is closed, so a re-run after it is a new attempt.
+        var findOpenDecision = new FindOpenStandupDecisionActivity
+        {
+            Id = "FindOpenDecision", Name = "Find Open Decision",
+            TenantId = new(ctx => tenantId.Get(ctx)),
+            CorrelationId = new(ctx => scopedIssueId.Get(ctx)),
+            OpenSessionId = new(openSessionId),
+            ReadFailed = new(openReadFailed),
+            ReadError = new(openReadError),
+        };
+        findOpenDecision.SetDisplayText("Find Open Decision");
+
+        var openReadOk = new FlowDecision(ctx => !openReadFailed.Get(ctx))
+        { Id = "OpenDecisionReadOk", Name = "Open Decision Read OK?" };
+        openReadOk.SetDisplayText("Open Decision Read OK?");
+
+        var recordOpenReadFailure = new SetVariable
+        {
+            Id = "RecordOpenDecisionReadFailure", Name = "Record Open Decision Read Failure",
+            Variable = failureDetail,
+            Value = new(ctx =>
+            {
+                outputStatus.Set(ctx, "failed");
+                return "Earlier decisions for this window could not be read (" + openReadError.Get(ctx)
+                    + "). No digest was written, so none is written twice.";
+            })
+        };
+        recordOpenReadFailure.SetDisplayText("Record Open Decision Read Failure");
+
+        var decisionPending = new FlowDecision(ctx => !string.IsNullOrWhiteSpace(openSessionId.Get(ctx)))
+        { Id = "DecisionPending", Name = "Decision Pending?" };
+        decisionPending.SetDisplayText("Decision Pending?");
+
+        var recordPending = new SetVariable
+        {
+            Id = "RecordPending", Name = "Record Pending",
+            Variable = outputStatus,
+            Value = new("pending"),
+        };
+        recordPending.SetDisplayText("Record Pending");
+
+        var emitPending = new EmitDomainLifecycleEventActivity
+        {
+            Id = "EmitStandupPending", Name = "Emit Standup Pending",
+            EventType = new(StandupEvents.Skipped),
+            IssueId = new(ctx => scopedIssueId.Get(ctx)),
+            Repository = new(ctx => repository.Get(ctx)),
+            CorrelationId = new(ctx => scopedIssueId.Get(ctx)),
+            TenantId = new(ctx => tenantId.Get(ctx)),
+            Detail = new(ctx => $"A digest for this window is waiting for a decision (session {openSessionId.Get(ctx)}); this run wrote nothing."),
+            DataJson = new(ctx => StandupBindingHelper.BuildWindowDataJson(
+                DateTimeOffset.Parse(windowStart.Get(ctx)!, CultureInfo.InvariantCulture),
+                DateTimeOffset.Parse(windowEnd.Get(ctx)!, CultureInfo.InvariantCulture), 0, false,
+                reason: StandupBindingHelper.SkipDecisionPending)),
+        };
+        emitPending.SetDisplayText("Emit Standup Pending");
+
+        // An accepted digest for this window is re-read, not re-synthesised: no window read, no
+        // second lifecycle run, and no DIGEST or BLOCKER events a second time.
         var alreadyAccepted = new FlowDecision(ctx => positionStage.Get(ctx) == "complete")
         { Id = "AlreadyAccepted", Name = "Already Accepted?" };
         alreadyAccepted.SetDisplayText("Already Accepted?");
@@ -228,13 +315,24 @@ public class StandupSynthesisWorkflow : WorkflowBase
         };
         fetchWindow.SetDisplayText("Fetch Event Window");
 
-        // A failed read is not a quiet day: it ends failed, loudly.
+        // A failed read is not a quiet day: it ends failed, loudly. Nor is a read that was cut short
+        // before any of this repository's events were reached.
         var windowReadOk = new FlowDecision(ctx =>
         {
-            if (!windowReadFailed.Get(ctx)) return true;
-            failureDetail.Set(ctx, $"The event window could not be read: {windowReadError.Get(ctx)}");
-            outputStatus.Set(ctx, "failed");
-            return false;
+            if (windowReadFailed.Get(ctx))
+            {
+                failureDetail.Set(ctx, $"The event window could not be read: {windowReadError.Get(ctx)}");
+                outputStatus.Set(ctx, "failed");
+                return false;
+            }
+            if (truncated.Get(ctx) && eventCount.Get(ctx) == 0)
+            {
+                failureDetail.Set(ctx, "The event window read was cut short before any of this repository's events "
+                    + "were read; a cut-short read is never reported as a quiet day. No digest was written.");
+                outputStatus.Set(ctx, "failed");
+                return false;
+            }
+            return true;
         })
         { Id = "WindowReadOk", Name = "Window Read?" };
         windowReadOk.SetDisplayText("Window Read?");
@@ -259,7 +357,8 @@ public class StandupSynthesisWorkflow : WorkflowBase
             Detail = new("No team events in the window; no digest was written."),
             DataJson = new(ctx => StandupBindingHelper.BuildWindowDataJson(
                 DateTimeOffset.Parse(windowStart.Get(ctx)!, CultureInfo.InvariantCulture),
-                DateTimeOffset.Parse(windowEnd.Get(ctx)!, CultureInfo.InvariantCulture), 0, false)),
+                DateTimeOffset.Parse(windowEnd.Get(ctx)!, CultureInfo.InvariantCulture), 0, truncated.Get(ctx),
+                reason: StandupBindingHelper.SkipNoEvents)),
         };
         emitSkipped.SetDisplayText("Emit Standup Skipped");
 
@@ -318,17 +417,52 @@ public class StandupSynthesisWorkflow : WorkflowBase
             {
                 var exit = LifecycleBindingHelper.ReadLifecycleResult(lifecycleResult.Get(ctx));
                 var accepted = LifecycleBindingHelper.IsAccepted(exit);
+                var failure = CreationBindingHelper.BuildFailureDetail(exit);
+
+                // Review of #757: "accepted" is only reported for a digest that is really there.
+                if (accepted)
+                {
+                    var problem = StandupBindingHelper.DescribeAcceptedDigestProblem(exit.DocumentId, exit.DocumentJson);
+                    if (problem.Length > 0)
+                    {
+                        accepted = false;
+                        failure = problem;
+                    }
+                }
 
                 lifecycleAccepted.Set(ctx, accepted);
                 exitOutcome.Set(ctx, exit.Outcome ?? "");
                 exitDocId.Set(ctx, exit.DocumentId ?? "");
-                outputStatus.Set(ctx, accepted ? "completed" : exit.Status);
-                failureDetail.Set(ctx, CreationBindingHelper.BuildFailureDetail(exit));
-                findingCount.Set(ctx, StandupBindingHelper.CountFindings(exit.DocumentJson));
-                return exit.DocumentJson;
+                outputStatus.Set(ctx, accepted ? "completed" : LifecycleBindingHelper.IsAccepted(exit) ? "failed" : exit.Status);
+                failureDetail.Set(ctx, failure);
+                findingCount.Set(ctx, accepted ? StandupBindingHelper.CountFindings(exit.DocumentJson) : 0);
+                return accepted ? exit.DocumentJson : "{}";
             })
         };
         readLifecycleExit.SetDisplayText("Read Lifecycle Exit");
+
+        // A re-run of an accepted window reads the stored digest the re-entry read returned; it does
+        // not run the lifecycle again (which would record a second re-entry).
+        var readAcceptedDigest = new SetVariable
+        {
+            Id = "ReadAcceptedDigest", Name = "Read Accepted Digest",
+            Variable = digestJson,
+            Value = new(ctx =>
+            {
+                var (docId, body) = StandupBindingHelper.ReadStoredDocument(reEntryDocJson.Get(ctx));
+                var problem = StandupBindingHelper.DescribeAcceptedDigestProblem(docId, body);
+                var accepted = problem.Length == 0;
+                lifecycleAccepted.Set(ctx, accepted);
+                exitOutcome.Set(ctx, "");
+                exitDocId.Set(ctx, docId);
+                outputStatus.Set(ctx, accepted ? "completed" : "failed");
+                failureDetail.Set(ctx, problem);
+                findingCount.Set(ctx, accepted ? StandupBindingHelper.CountFindings(body) : 0);
+                blockerCount.Set(ctx, accepted ? StandupBindingHelper.CountBlockers(body) : 0);
+                return accepted ? body : "{}";
+            })
+        };
+        readAcceptedDigest.SetDisplayText("Read Accepted Digest");
 
         var acceptedGate = new FlowDecision(ctx => lifecycleAccepted.Get(ctx))
         { Id = "LifecycleAccepted", Name = "Accepted?" };
@@ -398,7 +532,8 @@ public class StandupSynthesisWorkflow : WorkflowBase
                 WithLabel(new SetOutput { Id = "OutputBlockerCount", Name = "Output Blocker Count", OutputName = new("blockerCount"), OutputValue = new(ctx => (object)blockerCount.Get(ctx)) }, "Output Blocker Count"),
                 WithLabel(new SetOutput { Id = "OutputEventCount", Name = "Output Event Count", OutputName = new("eventCount"), OutputValue = new(ctx => (object)eventCount.Get(ctx)) }, "Output Event Count"),
                 WithLabel(new SetOutput { Id = "OutputTruncated", Name = "Output Truncated", OutputName = new("truncated"), OutputValue = new(ctx => (object)truncated.Get(ctx)) }, "Output Truncated"),
-                WithLabel(new SetOutput { Id = "OutputError", Name = "Output Error", OutputName = new("error"), OutputValue = new(ctx => (object)(outputStatus.Get(ctx) == "failed" || (outputStatus.Get(ctx) != "skipped" && !lifecycleAccepted.Get(ctx)) ? failureDetail.Get(ctx) ?? "" : "")) }, "Output Error"),
+                WithLabel(new SetOutput { Id = "OutputError", Name = "Output Error", OutputName = new("error"), OutputValue = new(ctx => (object)(outputStatus.Get(ctx) == "failed" || (outputStatus.Get(ctx) is not ("skipped" or "pending") && !lifecycleAccepted.Get(ctx)) ? failureDetail.Get(ctx) ?? "" : "")) }, "Output Error"),
+                WithLabel(new SetOutput { Id = "OutputPendingSession", Name = "Output Pending Session", OutputName = new("pendingDecisionSessionId"), OutputValue = new(ctx => (object)(openSessionId.Get(ctx) ?? "")) }, "Output Pending Session"),
             }
         };
         exposeOutput.SetDisplayText("Expose Output");
@@ -411,9 +546,11 @@ public class StandupSynthesisWorkflow : WorkflowBase
             Start = readInputs,
             Activities =
             {
-                readInputs, inputsValidGate, computeReEntry, readPositionStage, freshRun, alreadyAccepted,
+                readInputs, inputsValidGate, computeReEntry, reEntryReadOk, recordReEntryReadFailure,
+                readPositionStage, freshRun, alreadyAccepted,
+                findOpenDecision, openReadOk, recordOpenReadFailure, decisionPending, recordPending, emitPending,
                 emitStarted, fetchWindow, windowReadOk, windowHasMaterial, emitSkipped, fetchPrevious,
-                dispatchLifecycle, readLifecycleExit, acceptedGate, newlyAccepted,
+                dispatchLifecycle, readLifecycleExit, readAcceptedDigest, acceptedGate, newlyAccepted,
                 emitBlockers, emitDigest, emitFailed,
                 exposeOutput,
             },
@@ -422,13 +559,25 @@ public class StandupSynthesisWorkflow : WorkflowBase
                 new(readInputs, inputsValidGate),
                 new(new FlowEndpoint(inputsValidGate, "True"),  new FlowEndpoint(computeReEntry)),
                 new(new FlowEndpoint(inputsValidGate, "False"), new FlowEndpoint(emitFailed)),
-                new(computeReEntry, readPositionStage),
+                new(computeReEntry, reEntryReadOk),
+                new(new FlowEndpoint(reEntryReadOk, "True"),  new FlowEndpoint(readPositionStage)),
+                new(new FlowEndpoint(reEntryReadOk, "False"), new FlowEndpoint(recordReEntryReadFailure)),
+                new(recordReEntryReadFailure, emitFailed),
                 new(readPositionStage, freshRun),
 
-                new(new FlowEndpoint(freshRun, "True"),  new FlowEndpoint(emitStarted)),
+                new(new FlowEndpoint(freshRun, "True"),  new FlowEndpoint(findOpenDecision)),
+                new(findOpenDecision, openReadOk),
+                new(new FlowEndpoint(openReadOk, "True"),  new FlowEndpoint(decisionPending)),
+                new(new FlowEndpoint(openReadOk, "False"), new FlowEndpoint(recordOpenReadFailure)),
+                new(recordOpenReadFailure, emitFailed),
+                new(new FlowEndpoint(decisionPending, "True"),  new FlowEndpoint(recordPending)),
+                new(recordPending, emitPending),
+                new(emitPending, exposeOutput),
+                new(new FlowEndpoint(decisionPending, "False"), new FlowEndpoint(emitStarted)),
                 new(emitStarted, fetchWindow),
                 new(new FlowEndpoint(freshRun, "False"), new FlowEndpoint(alreadyAccepted)),
-                new(new FlowEndpoint(alreadyAccepted, "True"),  new FlowEndpoint(dispatchLifecycle)),
+                new(new FlowEndpoint(alreadyAccepted, "True"),  new FlowEndpoint(readAcceptedDigest)),
+                new(readAcceptedDigest, acceptedGate),
                 // A resumed revision re-reads the window: its validation needs the event ids.
                 new(new FlowEndpoint(alreadyAccepted, "False"), new FlowEndpoint(fetchWindow)),
 

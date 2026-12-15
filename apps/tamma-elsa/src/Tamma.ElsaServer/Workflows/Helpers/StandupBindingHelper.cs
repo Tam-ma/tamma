@@ -1,5 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
+using Tamma.Activities.Standup;
+using Tamma.Core.Documents;
 using Tamma.Core.Git;
 
 namespace Tamma.ElsaServer.Workflows.Helpers;
@@ -44,9 +46,10 @@ public static class StandupBindingHelper
         return (start, end, "");
     }
 
-    /// <summary>The digest's lifecycle key: <c>{repo}#standup@{start}..{end}</c> (UTC, to the minute).
-    /// The same repository and window always give the same key, so a re-run re-reads the accepted
-    /// digest instead of writing another.</summary>
+    /// <summary>The digest's lifecycle key: <c>{repo}#standup@{start}..{end}</c>, each end in UTC to the
+    /// tick (<c>yyyy-MM-ddTHH:mm:ss.fffffffZ</c>). The same repository and window always give the same
+    /// key, so a re-run finds the earlier digest; two different windows never share one, however
+    /// close (09:30:00–09:30:10 and 09:30:20–09:30:30 are two keys).</summary>
     public static string LifecycleIssueId(string repository, DateTimeOffset start, DateTimeOffset end)
         => $"{RepositoryName.Key(repository).TrimStart('|')}#standup@{Stamp(start)}..{Stamp(end)}";
 
@@ -60,10 +63,17 @@ public static class StandupBindingHelper
             ? "A standup digest needs a repository. No digest was written."
             : "";
 
+    /// <summary>Why a run wrote no digest (<c>STANDUP.SYNTHESIS.SKIPPED</c> data <c>reason</c>).</summary>
+    public const string SkipNoEvents = "no-events";
+
+    /// <summary>A digest for the same window is still waiting for a decision.</summary>
+    public const string SkipDecisionPending = "decision-pending";
+
     /// <summary>The <c>STANDUP.*</c> event data: the window, its event count, whether the read was cut
-    /// short, and (on a digest) the finding and blocker counts.</summary>
+    /// short, (on a digest) the finding and blocker counts, and (on a skip) the reason.</summary>
     public static string BuildWindowDataJson(
-        DateTimeOffset start, DateTimeOffset end, int eventCount, bool truncated, int? findingCount = null, int? blockerCount = null)
+        DateTimeOffset start, DateTimeOffset end, int eventCount, bool truncated, int? findingCount = null, int? blockerCount = null,
+        string? reason = null)
     {
         var data = new Dictionary<string, object>
         {
@@ -74,6 +84,7 @@ public static class StandupBindingHelper
         };
         if (findingCount is int f) data["findingCount"] = f;
         if (blockerCount is int b) data["blockerCount"] = b;
+        if (!string.IsNullOrWhiteSpace(reason)) data["reason"] = reason;
         return JsonSerializer.Serialize(data);
     }
 
@@ -95,8 +106,60 @@ public static class StandupBindingHelper
         }
     }
 
+    /// <summary>The number of findings in a digest that flag a blocker; 0 when it cannot be read.</summary>
+    public static int CountBlockers(string? digestJson) => StandupWindow.ReadBlockers(digestJson, null).Count;
+
+    /// <summary>
+    /// Why an accepted digest cannot be reported, or <c>""</c> when it can: the lifecycle (or the
+    /// stored copy a re-run reads) must give a real document id and a body that is a non-empty
+    /// <c>findings</c> document that still validates. A missing or corrupt stored digest is a failure,
+    /// never a "completed" run with an empty document.
+    /// </summary>
+    public static string DescribeAcceptedDigestProblem(string? documentId, string? documentJson)
+    {
+        if (!Guid.TryParse(documentId, out var id) || id == Guid.Empty)
+            return "The accepted digest has no document id; it may be missing from the document store. Nothing was reported.";
+        JsonElement payload;
+        try
+        {
+            using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(documentJson) ? "null" : documentJson);
+            payload = doc.RootElement.Clone();
+        }
+        catch (JsonException)
+        {
+            return "The accepted digest's body could not be read. Nothing was reported.";
+        }
+        if (payload.ValueKind != JsonValueKind.Object || !payload.EnumerateObject().Any())
+            return "The accepted digest's body is missing or empty. Nothing was reported.";
+        var result = DocumentTypeRegistry.Resolve(DocumentTypeKey.Findings).Validate(payload);
+        return result.IsValid
+            ? ""
+            : "The accepted digest does not validate (" + string.Join(", ", result.Violations.Select(v => v.Code).Distinct())
+              + "). Nothing was reported.";
+    }
+
+    /// <summary>The id and body of the stored document a re-entry read returned (a serialized
+    /// envelope); empty strings when there is none or it cannot be read.</summary>
+    public static (string DocumentId, string DocumentJson) ReadStoredDocument(string? envelopeJson)
+    {
+        if (string.IsNullOrWhiteSpace(envelopeJson)) return ("", "");
+        try
+        {
+            using var doc = JsonDocument.Parse(envelopeJson);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) return ("", "");
+            var id = root.TryGetProperty("id", out var i) && i.ValueKind == JsonValueKind.String ? i.GetString() ?? "" : "";
+            var body = root.TryGetProperty("payload", out var p) && p.ValueKind != JsonValueKind.Null ? p.GetRawText() : "";
+            return (id, body);
+        }
+        catch (JsonException)
+        {
+            return ("", "");
+        }
+    }
+
     private static string Stamp(DateTimeOffset at)
-        => at.ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm'Z'", CultureInfo.InvariantCulture);
+        => at.ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss.fffffff'Z'", CultureInfo.InvariantCulture);
 
     private static bool TryParse(string? value, out DateTimeOffset at)
         => DateTimeOffset.TryParse(value, CultureInfo.InvariantCulture,

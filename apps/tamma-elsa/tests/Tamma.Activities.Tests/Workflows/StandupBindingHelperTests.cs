@@ -56,11 +56,26 @@ public class StandupBindingHelperTests
 
         var key = StandupBindingHelper.LifecycleIssueId("acme/shop", start, start.AddDays(1));
 
-        key.Should().Be("acme/shop#standup@2026-12-14T00:00Z..2026-12-15T00:00Z");
+        key.Should().Be("acme/shop#standup@2026-12-14T00:00:00.0000000Z..2026-12-15T00:00:00.0000000Z");
         StandupBindingHelper.LifecycleIssueId("https://github.com/Acme/Shop.git", start, start.AddDays(1)).Should().Be(key);
         StandupBindingHelper.LifecycleIssueId("acme/shop", start.AddHours(1), start.AddDays(1)).Should().NotBe(key);
         StandupBindingHelper.LifecycleIssueId("acme/other", start, start.AddDays(1)).Should().NotBe(key);
         StandupBindingHelper.LifecycleIssueId("https://gitea.example/acme/shop", start, start.AddDays(1)).Should().NotBe(key);
+    }
+
+    [Test]
+    public void TwoWindowsInTheSameMinute_HaveTwoKeys()
+    {
+        // Review of #757: the key was cut to the minute, so these disjoint windows shared one and the
+        // second re-read the first one's digest.
+        var at = new DateTimeOffset(2026, 12, 14, 9, 30, 0, TimeSpan.Zero);
+        var first = StandupBindingHelper.LifecycleIssueId("acme/shop", at, at.AddSeconds(10));
+        var second = StandupBindingHelper.LifecycleIssueId("acme/shop", at.AddSeconds(20), at.AddSeconds(30));
+        second.Should().NotBe(first);
+        StandupBindingHelper.LifecycleIssueId("acme/shop", at, at.AddTicks(1))
+            .Should().NotBe(StandupBindingHelper.LifecycleIssueId("acme/shop", at, at.AddTicks(2)), "every bound is kept in full");
+        StandupBindingHelper.LifecycleIssueId("acme/shop", at.ToOffset(TimeSpan.FromHours(3)), at.AddSeconds(10))
+            .Should().Be(first, "the same instant written in another offset is the same window");
     }
 
     [Test]

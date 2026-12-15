@@ -108,8 +108,8 @@ public class StandupSynthesisWorkflowStructureTests
     public void Workflow_RoutesOnlyTypedValues()
         => AllActivities().OfType<FlowDecision>().Select(d => d.Id).Should().BeEquivalentTo(new[]
         {
-            "InputsValid", "FreshRun", "AlreadyAccepted", "WindowReadOk", "WindowHasMaterial",
-            "LifecycleAccepted", "NewlyAccepted",
+            "InputsValid", "ReEntryReadOk", "FreshRun", "OpenDecisionReadOk", "DecisionPending",
+            "AlreadyAccepted", "WindowReadOk", "WindowHasMaterial", "LifecycleAccepted", "NewlyAccepted",
         });
 
     [Test]
@@ -117,7 +117,7 @@ public class StandupSynthesisWorkflowStructureTests
     {
         AllActivities().OfType<EmitDomainLifecycleEventActivity>().Select(a => a.Id).Should().BeEquivalentTo(new[]
         {
-            "EmitStandupStarted", "EmitStandupSkipped", "EmitStandupDigest", "EmitStandupFailed",
+            "EmitStandupStarted", "EmitStandupSkipped", "EmitStandupPending", "EmitStandupDigest", "EmitStandupFailed",
         });
         AllActivities().OfType<EmitStandupBlockersActivity>().Should().ContainSingle();
         EmitDomainLifecycleEventActivity.StatusForEvent(StandupEvents.Failed).Should().Be("error");
@@ -138,14 +138,29 @@ public class StandupSynthesisWorkflowStructureTests
         Edge("WindowReadOk", "False", "EmitStandupFailed").Should().BeTrue();
         Edge("InputsValid", "False", "EmitStandupFailed").Should().BeTrue();
         Edge("LifecycleAccepted", "False", "EmitStandupFailed").Should().BeTrue();
+        Edge("ReEntryReadOk", "False", "RecordReEntryReadFailure").Should().BeTrue();
+        Edge("RecordReEntryReadFailure", "", "EmitStandupFailed").Should().BeTrue();
+        Edge("OpenDecisionReadOk", "False", "RecordOpenDecisionReadFailure").Should().BeTrue();
+        Edge("RecordOpenDecisionReadFailure", "", "EmitStandupFailed").Should().BeTrue();
+    }
+
+    [Test]
+    public void AFreshRun_ChecksForAPendingDigest_BeforeItStarts()
+    {
+        // Review of #757: a re-run while the first digest waits for a decision writes nothing.
+        Edge("FreshRun", "True", "FindOpenDecision").Should().BeTrue();
+        Edge("DecisionPending", "True", "RecordPending").Should().BeTrue();
+        Edge("EmitStandupPending", "", "ExposeOutput").Should().BeTrue();
+        Edge("DecisionPending", "False", "EmitStandupStarted").Should().BeTrue();
     }
 
     [Test]
     public void AnAlreadyAcceptedWindow_IsReRead_AndEmitsNothingAgain()
     {
-        // AC1 — the same window is the same digest. The accepted one is re-read (no window read) and
-        // its blockers are not flagged a second time.
-        Edge("AlreadyAccepted", "True", "DispatchLifecycle").Should().BeTrue();
+        // AC1 — the same window is the same digest. The accepted one is re-read from the stored copy
+        // (no window read, no second lifecycle run) and its blockers are not flagged a second time.
+        Edge("AlreadyAccepted", "True", "ReadAcceptedDigest").Should().BeTrue();
+        Edge("ReadAcceptedDigest", "", "LifecycleAccepted").Should().BeTrue();
         Edge("AlreadyAccepted", "False", "FetchEventWindow").Should().BeTrue();
         Edge("NewlyAccepted", "False", "ExposeOutput").Should().BeTrue();
         Edge("NewlyAccepted", "True", "EmitStandupBlockers").Should().BeTrue();

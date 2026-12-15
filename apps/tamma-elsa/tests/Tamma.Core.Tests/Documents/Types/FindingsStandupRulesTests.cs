@@ -47,12 +47,36 @@ public class FindingsStandupRulesTests
     }
 
     [Test]
-    public void ACitationThatContainsTheId_Anchors_AndCaseDoesNotMatter()
+    public void AnExactCopyOfTheId_Anchors_AndCaseAndSpacesDoNotMatter()
     {
         var r = new FindingsDocumentType().ValidateWithContext(
-            Digest(Finding("moved", $"\"event {E1.ToUpperInvariant()}\"")), Context);
+            Digest(Finding("moved", $"\" {E1.ToUpperInvariant()} \"")), Context);
 
         r.IsValid.Should().BeTrue();
+    }
+
+    [TestCase("event {0}")]
+    [TestCase("{0}-forged")]
+    [TestCase("x{0}")]
+    public void ACitationThatOnlyContainsTheId_IsUnanchored(string pattern)
+    {
+        // Review of #757 (amendment A2: an exact copy): a made-up id that merely contains a real one
+        // used to pass.
+        var r = new FindingsDocumentType().ValidateWithContext(
+            Digest(Finding("moved", $"\"{string.Format(pattern, E1)}\"")), Context);
+
+        Codes(r).Should().Equal(FindingsDocumentType.CitationUnanchored);
+    }
+
+    [Test]
+    public void AnEmptyEvidenceList_KeepsTheRuleOn_SoNoFindingIsAnchored()
+    {
+        // Review of #757: a window whose event ids were all lost gave an empty list, and an empty list
+        // switched the rule off.
+        var r = new FindingsDocumentType().ValidateWithContext(
+            Digest(Finding("moved", $"\"{E1}\"")), """{"evidenceEventIds":[]}""");
+
+        Codes(r).Should().Equal(FindingsDocumentType.CitationUnanchored);
     }
 
     [Test]
@@ -88,7 +112,6 @@ public class FindingsStandupRulesTests
     [TestCase("not json")]
     [TestCase("[]")]
     [TestCase("{}")]
-    [TestCase("""{"evidenceEventIds":[]}""")]
     [TestCase("""{"evidenceEventIds":"x"}""")]
     public void WithNoUsableEvidenceContext_TheRuleIsOff(string context)
     {

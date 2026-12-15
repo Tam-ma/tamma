@@ -336,3 +336,13 @@ are corrected in the implementation plan's amended D2; the evidence is recorded 
    follow-up that needs a `TaskAssigned` producer.
 7. **Not scheduled.** `standup-synthesis` is not added to the 41-30 allowlist (the 2026-07-25 decision:
    ceremonies are user-initiated).
+
+### A6 — review fixes (2026-12-15)
+
+- **Window key.** Both ends are written to the tick (`yyyy-MM-ddTHH:mm:ss.fffffffZ`), so two windows in the same minute have two keys.
+- **Re-running a window.** An accepted digest is read from the stored copy and reported with its blocker count; the only new event is the one `DOCUMENT.REENTERED`. A missing or empty stored digest fails the run. A digest still waiting for a decision is not written again: the run ends `pending` with `STANDUP.SYNTHESIS.SKIPPED` (reason `decision-pending`). A rejected, expired or undelivered digest is closed, so a re-run is a new attempt on purpose. Not covered: a re-run that starts before the first run has sent its request.
+- **Window read.** Each event family is paged until the window is done (safety stop: 50 pages), so other repositories cannot use up the read. A read cut short before any of this repository's events fails instead of reading as a quiet day, and the skip event reports the real `truncated` value. Events with no id are dropped; events with no time or outside the window fail the read; the evidence index is never empty when the rule runs.
+- **Citations** must match an event id exactly (case-insensitive), not just contain one.
+- **Blocker events** carry `tags.repository`, so the standup can read them.
+- **Read failures** of the document store or of the open-decision check end `failed` with `STANDUP.SYNTHESIS.FAILED`.
+- **Acceptance request** is delivered for the run's tenant; a failed delivery escalates with `APPROVAL.REQUEST.FAILED` (fixed in the shared publisher, PR #758).

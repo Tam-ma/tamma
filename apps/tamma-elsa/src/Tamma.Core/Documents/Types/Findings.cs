@@ -103,9 +103,11 @@ public sealed class FindingsDocumentType : IDocumentType
 
     /// <summary>
     /// Story 41-7 — the context-free rules plus <see cref="CitationUnanchored"/>: when the context is
-    /// <c>{"evidenceEventIds":[…]}</c> with at least one id, every finding must cite at least one of
-    /// those ids (a citation that equals or contains the id, case ignored). Other citations are
-    /// allowed beside it. With no usable context this is exactly <see cref="Validate"/>, so the other
+    /// <c>{"evidenceEventIds":[…]}</c>, every finding must cite at least one of those ids, copied
+    /// exactly (case and surrounding spaces ignored; a citation that only contains an id does not
+    /// count). Other citations are allowed beside it. An EMPTY id list keeps the rule on — no finding
+    /// can be anchored — so a window whose ids were lost can never switch it off. With no
+    /// <c>evidenceEventIds</c> in the context this is exactly <see cref="Validate"/>, so the other
     /// <c>findings</c> producers are unchanged.
     /// </summary>
     public DocumentValidationResult ValidateWithContext(JsonElement payload, string validationContextJson) =>
@@ -115,7 +117,7 @@ public sealed class FindingsDocumentType : IDocumentType
     {
         var baseResult = ValidateCore(payload);
         var evidence = ReadEvidenceIds(validationContextJson);
-        if (evidence.Count == 0)
+        if (evidence is null)
             return baseResult;
 
         Findings? doc;
@@ -129,7 +131,7 @@ public sealed class FindingsDocumentType : IDocumentType
         {
             index++;
             var anchored = (finding.Citations ?? []).Any(c => !string.IsNullOrWhiteSpace(c)
-                && evidence.Any(id => c.Contains(id, StringComparison.OrdinalIgnoreCase)));
+                && evidence.Contains(c.Trim()));
             if (anchored) continue;
             var label = string.IsNullOrWhiteSpace(finding.Title) ? $"#{index}" : $"'{finding.Title}'";
             extra.Add(new DocumentViolation(
@@ -142,28 +144,28 @@ public sealed class FindingsDocumentType : IDocumentType
         return DocumentValidationResult.Invalid(baseResult.Violations.Concat(extra).ToArray());
     }
 
-    /// <summary>The evidence ids of a <c>{"evidenceEventIds":[…]}</c> context; empty when the context
-    /// is missing, unreadable or names no id (the rule is then off).</summary>
-    private static IReadOnlyList<string> ReadEvidenceIds(string? validationContextJson)
+    /// <summary>The evidence ids of a <c>{"evidenceEventIds":[…]}</c> context (case ignored); null — the
+    /// rule is off — when the context is missing, unreadable or has no <c>evidenceEventIds</c> array.
+    /// An empty array gives an empty set: the rule stays on.</summary>
+    private static HashSet<string>? ReadEvidenceIds(string? validationContextJson)
     {
-        if (string.IsNullOrWhiteSpace(validationContextJson)) return [];
+        if (string.IsNullOrWhiteSpace(validationContextJson)) return null;
         try
         {
             using var ctx = JsonDocument.Parse(validationContextJson);
             if (ctx.RootElement.ValueKind != JsonValueKind.Object
                 || !ctx.RootElement.TryGetProperty("evidenceEventIds", out var ids)
                 || ids.ValueKind != JsonValueKind.Array)
-                return [];
+                return null;
             return ids.EnumerateArray()
                 .Where(e => e.ValueKind == JsonValueKind.String)
                 .Select(e => e.GetString()!.Trim())
                 .Where(s => s.Length > 0)
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .ToList();
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
         }
         catch (JsonException)
         {
-            return [];
+            return null;
         }
     }
 
