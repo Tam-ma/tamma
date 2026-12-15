@@ -540,6 +540,29 @@ public class TaxonomyDriftBuildTests
         return null;
     }
 
+    /// <summary>
+    /// Every <c>document-lifecycle</c> dispatch in the assembly, with its materialised Input
+    /// (<c>null</c> when it cannot be materialised). Used by <c>ProducerToolsOptInTests</c> to pin
+    /// which bindings let their producer use tools.
+    /// </summary>
+    internal static IReadOnlyList<(string Workflow, string DispatchId, IDictionary<string, object>? Input)> EnumerateLifecycleDispatches()
+    {
+        var found = new List<(string, string, IDictionary<string, object>?)>();
+        foreach (var workflow in DiscoverWorkflows())
+        {
+            var builder = WorkflowTestHelper.BuildWorkflow(workflow);
+            var root = builder.Object.Root;
+            if (root == null) continue;
+            foreach (var dispatch in CollectDispatchWorkflows(root))
+            {
+                if (ReadWorkflowDefinitionId(dispatch) != "document-lifecycle") continue;
+                found.Add((workflow.GetType().Name, dispatch.Id ?? "<no-id>",
+                    TryMaterializeInputDictionary(dispatch, out var input) ? input : null));
+            }
+        }
+        return found;
+    }
+
     private sealed record DispatchRef(string Workflow, string DispatchId);
 
     /// <summary>

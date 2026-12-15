@@ -102,6 +102,42 @@ public class ManagedAgentTests
         _usage.Records[0].ProviderCostUsd.Should().Be(0.0030m);
     }
 
+    // Review of #742: EnableToolLoop used to change only the token accounting, so an agent
+    // with tools in its config was offered them even when the caller asked for none.
+    [TestCase(false, new string[0])]
+    [TestCase(true, new[] { "file_read", "shell_execute" })]
+    public async Task TheAgentsTools_AreOffered_OnlyWhenTheCallAsksForTools(bool enableToolLoop, string[] expected)
+    {
+        _resolver
+            .Setup(r => r.ResolveForRoleAsync("developer", It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ResolvedAgentConfig
+            {
+                Role = "developer", Handle = "tamma-developer", Provider = "anthropic", Model = "claude-sonnet-4",
+                Temperature = 0.7, MaxTokens = 4096, TokenBudget = 100_000, SystemPrompt = "You are a developer.",
+                AgentId = Guid.NewGuid(), AgentVersion = 7, Source = "system-public",
+                Tools = new[] { "file_read", "shell_execute" },
+            });
+        SetupGateAllow();
+        SetupBudgetWithin();
+        SetupCredential(CredentialSource.Platform);
+        IReadOnlyList<ResolvedTool>? offered = null;
+        _runner.Setup(r => r.RunAsync(It.IsAny<string>(), It.IsAny<LlmProviderConfig>(),
+                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<int>(),
+                It.IsAny<double>(), It.IsAny<IReadOnlyList<ResolvedTool>?>(), It.IsAny<bool>(),
+                It.IsAny<ToolLoopConfig>(), It.IsAny<string>(), It.IsAny<RepairRingPlan?>(),
+                It.IsAny<AgentTrailContext?>(), It.IsAny<CancellationToken>()))
+            .Callback(new InvocationAction(i => offered = (IReadOnlyList<ResolvedTool>?)i.Arguments[7]))
+            .ReturnsAsync(SuccessLoop(10, 5, "done"));
+
+        var run = await _sut.RunAsync(Req(Guid.NewGuid(), role: "developer", action: "implement") with
+        {
+            EnableToolLoop = enableToolLoop,
+        });
+
+        run.Success.Should().BeTrue();
+        (offered?.Select(t => t.Name) ?? Enumerable.Empty<string>()).Should().Equal(expected);
+    }
+
     [Test]
     public async Task EveryTurnRecord_CarriesItsStageStepAndAction_AndTheEndRecordsItsDuration()
     {
@@ -1147,7 +1183,7 @@ public class ManagedAgentTests
                     return Task.FromResult(SuccessLoop(1, 1, "ok"));
                 });
 
-        var req = Req(Guid.NewGuid(), "developer") with { Tools = new List<string> { "file_read" } };
+        var req = Req(Guid.NewGuid(), "developer") with { Tools = new List<string> { "file_read" }, EnableToolLoop = true };
 
         await sut.RunAsync(req);
 
@@ -1195,7 +1231,7 @@ public class ManagedAgentTests
                 });
 
         // "Bash" is a Claude-Code name; no executor is keyed on it.
-        var req = Req(Guid.NewGuid(), "developer") with { Tools = new List<string> { "Bash" } };
+        var req = Req(Guid.NewGuid(), "developer") with { Tools = new List<string> { "Bash" }, EnableToolLoop = true };
 
         await sut.RunAsync(req);
 

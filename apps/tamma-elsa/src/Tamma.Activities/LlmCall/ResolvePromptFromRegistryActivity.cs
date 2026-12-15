@@ -97,7 +97,15 @@ public class ResolvePromptFromRegistryActivity : TammaAsyncActivity
     [Output(Description = "Resolved system prompt")]
     public Output<string> ResolvedSystemPrompt { get; set; } = default!;
 
-    [Output(Description = "Whether tools should be enabled")]
+    /// <summary>
+    /// The caller's word on tools: <c>false</c> = no tools, whatever the prompt says; <c>true</c> or
+    /// null = the prompt decides. A caller can turn tools off but never on: a prompt (or a tenant's
+    /// override of it) that has tools off keeps them off.
+    /// </summary>
+    [Input(Description = "The caller's enableTools: false forbids tools whatever the prompt says; empty lets the prompt decide")]
+    public Input<bool?> CallerEnableTools { get; set; } = new((bool?)null);
+
+    [Output(Description = "Whether tools should be enabled (the prompt's setting AND the caller's)")]
     public Output<bool> EnableTools { get; set; } = default!;
 
     [Output(Description = "Max tokens for the LLM call")]
@@ -115,6 +123,13 @@ public class ResolvePromptFromRegistryActivity : TammaAsyncActivity
         _httpClientFactory = httpClientFactory;
         _configuration = configuration;
     }
+
+    /// <summary>
+    /// Tools run only when both the prompt and the caller allow them. A caller that says nothing
+    /// keeps the prompt's setting.
+    /// </summary>
+    public static bool EffectiveEnableTools(bool promptEnableTools, bool? callerEnableTools)
+        => promptEnableTools && callerEnableTools != false;
 
     protected override async Task RunAsync(ActivityExecutionContext context)
     {
@@ -187,7 +202,13 @@ public class ResolvePromptFromRegistryActivity : TammaAsyncActivity
 
         ResolvedPrompt.Set(context, rendered);
         ResolvedSystemPrompt.Set(context, systemPrompt);
-        EnableTools.Set(context, enableTools);
+        var callerEnableTools = CallerEnableTools.GetOrDefault(context);
+        var effectiveTools = EffectiveEnableTools(enableTools, callerEnableTools);
+        if (enableTools && !effectiveTools)
+            Logger?.LogInformation(
+                "Prompt {Role}/{Action} turns tools on, but the caller said no tools; running without tools",
+                role, action);
+        EnableTools.Set(context, effectiveTools);
         MaxTokens.Set(context, maxTokens);
         context.TransientProperties["resolvedPromptLength"] = rendered.Length;
         context.TransientProperties["hasSystemPrompt"] = !string.IsNullOrEmpty(systemPrompt);

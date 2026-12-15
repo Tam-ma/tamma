@@ -174,6 +174,9 @@ public class TriageContextGatheringWorkflow : WorkflowBase
                     ["documentType"] = FindingsDocumentType,
                     ["producerRole"] = AgentRole.Developer.ToWire(),
                     ["producerAction"] = AgentAction.TriageContextScan.ToWire(),
+                    // Producer tools on (the template must allow them too): it gathers the triage context from the repository itself.
+                    // Pinned in ProducerToolsOptInTests.
+                    ["producerEnableTools"] = true,
                     ["producerVariablesJson"] = JsonSerializer.Serialize(new Dictionary<string, object>
                     {
                         ["workItemJson"] = itemJson.Get(ctx) ?? "",
