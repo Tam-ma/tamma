@@ -968,6 +968,44 @@ public class TammaApiClient
     private sealed record UsableProvidersResponse(List<string>? Providers);
 
     /// <summary>
+    /// The tenant's own acceptance rules for one document type
+    /// (<c>GET /api/engine/acceptance-rules/{documentType}</c>), or null when the API cannot say.
+    /// </summary>
+    public virtual async Task<TenantAcceptanceRules?> GetTenantAcceptanceRulesAsync(
+        string? tenantId, string documentType, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(tenantId)) return null;
+        var url = $"{_baseUrl}/api/engine/acceptance-rules/{Uri.EscapeDataString(documentType ?? "")}";
+        BeginRequest();
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, url);
+            AddTenantHeader(request, tenantId);
+            AddCorrelationHeader(request);
+            using var response = await _httpClient.SendAsync(request, ct).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode)
+            {
+                _logger.LogWarning("Tamma API GET /api/engine/acceptance-rules/{Type} returned {Status}", documentType, (int)response.StatusCode);
+                return null;
+            }
+            var body = await response.Content.ReadFromJsonAsync<TenantAcceptanceRules>(JsonOpts, ct).ConfigureAwait(false);
+            return body is { Source.Length: > 0, RulesJson.Length: > 0 } ? body : null;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Tamma API GET /api/engine/acceptance-rules/{Type} failed", documentType);
+            return null;
+        }
+    }
+
+    /// <summary>A tenant's rules for one type: <c>source</c> (wire name) and the rules body.</summary>
+    public sealed record TenantAcceptanceRules(string? Source, string? RulesJson);
+
+    /// <summary>
     /// Story 2-12 (#135) — the ordered providers for one step
     /// (<c>GET /api/engine/llm/provider-chain</c>), or null when the API cannot say.
     /// </summary>

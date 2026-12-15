@@ -113,6 +113,7 @@ public sealed class TenantStartPolicyTests
     [TestCase("research", "provider")]
     [TestCase("research", "enableTools")]
     [TestCase("emergency-rollback", "correlationId")]
+    [TestCase("research", "contextIds")]
     // Not listed by name, refused by shape: a new policy input is refused before anyone lists it.
     [TestCase("research", "securityRulesJson")]
     [TestCase("single-issue-cycle", "requireQaApproval")]
@@ -126,7 +127,8 @@ public sealed class TenantStartPolicyTests
         body.GetProperty("rejectedInputKeys").EnumerateArray().Select(e => e.GetString()).Should().Equal(key);
         body.GetProperty("message").GetString().Should().Contain(key).And.Contain("policy");
         NothingStarted();
-        _authorizer.VerifyNoOtherCalls();
+        // Refused only after the caller was found allowed to start runs on the repository.
+        _authorizer.Verify(a => a.AuthorizeAsync(CallerUser, CallerTenant, Repo, definitionId, It.IsAny<CancellationToken>()), Times.Once);
 
         var refused = _appended.Should().ContainSingle(e => e.Type == TenantWorkflowStartEndpoints.StartRefusedEvent).Subject;
         refused.TenantId.Should().Be(CallerTenant);
@@ -155,7 +157,7 @@ public sealed class TenantStartPolicyTests
     [TestCase("adl-orchestrator", "baseBranch")]
     [TestCase("triage-item-cycle", "itemJson")]
     [TestCase("issue-decomposition", "issueId", "issueNumber", "issueTitle", "workItemJson", "findings", "skipContextGathering")]
-    [TestCase("plan-generation", "issueId", "issueNumber", "workItemJson", "poSummary", "contextIds", "reviewNotes", "revisionNumber")]
+    [TestCase("plan-generation", "issueId", "issueNumber", "workItemJson", "poSummary", "reviewNotes", "revisionNumber")]
     [TestCase("research", "issueId", "issueNumber", "topic", "workItemJson")]
     [TestCase("design-proposal", "issueId", "issueNumber", "requirement", "constraints", "conventions")]
     [TestCase("adr-authoring", "issueId", "issueNumber", "workItemJson", "decisionContext", "audience")]
@@ -246,6 +248,32 @@ public sealed class TenantStartPolicyTests
         StatusOf(result).Should().Be(StatusCodes.Status202Accepted);
         _rules.VerifyNoOtherCalls();
         _startedInput.Should().NotContainKey("acceptanceRulesJson");
+    }
+
+    [Test]
+    public async Task A_caller_without_repository_access_gets_no_refusal_record()
+    {
+        _authorizer.Setup(a => a.AuthorizeAsync(CallerUser, CallerTenant, "other/repo", It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(WorkflowInitiationDecision.Deny("no access"));
+
+        var result = await Start("research", new() { ["repository"] = "other/repo", ["acceptanceRulesJson"] = "{}" });
+
+        StatusOf(result).Should().Be(StatusCodes.Status403Forbidden);
+        (await BodyOf(result)).GetProperty("error").GetString().Should().Be("repository_not_authorized");
+        _appended.Should().BeEmpty("a caller who may not use the repository writes nothing under its name");
+        NothingStarted();
+    }
+
+    [Test]
+    public async Task A_refusal_that_cannot_be_recorded_is_still_refused()
+    {
+        _events.Setup(e => e.AppendAsync(It.IsAny<DomainEvent>())).ThrowsAsync(new InvalidOperationException("store down"));
+
+        var result = await Start("research", new() { ["repository"] = Repo, ["acceptanceRulesJson"] = "{}" });
+
+        StatusOf(result).Should().Be(StatusCodes.Status403Forbidden);
+        (await BodyOf(result)).GetProperty("error").GetString().Should().Be("policy_input_not_allowed");
+        NothingStarted();
     }
 
     [Test]

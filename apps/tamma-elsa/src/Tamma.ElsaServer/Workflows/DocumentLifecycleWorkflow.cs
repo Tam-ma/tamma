@@ -168,6 +168,34 @@ public class DocumentLifecycleWorkflow : WorkflowBase
         var outDocJson = builder.WithVariable<string>("OutDocJson", "").Persisted();
 
         // ================================================================
+        // ResolveTenantRules — a lifecycle started without rules uses the tenant's own rules
+        // for its document type, whatever started it (an incident stage, chat, another
+        // workflow). Given rules still win; see DocumentLifecycleHelper.ResolveRulesAsync.
+        // ================================================================
+        var resolvedRulesJson = builder.WithVariable<string>("ResolvedRulesJson", "").Persisted();
+        var resolveTenantRules = new SetVariable
+        {
+            Id = "ResolveTenantRules", Name = "Resolve Tenant Rules",
+            Variable = resolvedRulesJson,
+            Value = new Input<object?>(async ctx =>
+            {
+                var typeKey = ctx.GetInput<string>("documentType") ?? "";
+                // An unknown type is left to Init, which refuses it loudly.
+                if (!DocumentTypeKeyExtensions.TryParse(typeKey, out _)) return "";
+                var services = ctx.ServiceProvider;
+                var resolved = await DocumentLifecycleHelper.ResolveRulesAsync(
+                    ctx.GetInput<string>("acceptanceRulesJson"), typeKey, ctx.GetInput<string>("tenantId"),
+                    Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetService<Tamma.Activities.LlmCall.TammaApiClient>(services),
+                    DateTimeOffset.UtcNow,
+                    Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions
+                        .GetService<Microsoft.Extensions.Logging.ILogger<DocumentLifecycleWorkflow>>(services),
+                    ctx.CancellationToken);
+                return JsonSerializer.Serialize(resolved, DocumentJson.Options);
+            }),
+        };
+        resolveTenantRules.SetDisplayText("Resolve Tenant Rules");
+
+        // ================================================================
         // Init — read + validate inputs (D2/D4), mint session, seed state
         // ================================================================
         var init = new SetVariable
@@ -202,7 +230,10 @@ public class DocumentLifecycleWorkflow : WorkflowBase
                 var parentDocId = DocumentLifecycleHelper.ParseParentDocumentId(
                     ctx.GetInput<object>("parentDocumentId")?.ToString());
 
-                var rules = DocumentLifecycleHelper.ResolveRules(rulesInput, typeKey, DateTimeOffset.UtcNow);
+                var resolvedJson = resolvedRulesJson.Get(ctx);
+                var rules = string.IsNullOrEmpty(resolvedJson)
+                    ? DocumentLifecycleHelper.ResolveRules(rulesInput, typeKey, DateTimeOffset.UtcNow)
+                    : JsonSerializer.Deserialize<ResolvedAcceptanceRules>(resolvedJson, DocumentJson.Options)!;
 
                 // Fail-loud producer spec + type key validation (D2/AC1).
                 var state = DocumentLifecycleHelper.Init(
@@ -919,10 +950,10 @@ public class DocumentLifecycleWorkflow : WorkflowBase
         var flowchart = new Flowchart
         {
             Id = "DocumentLifecycleFlowchart",
-            Start = init,
+            Start = resolveTenantRules,
             Activities =
             {
-                init,
+                resolveTenantRules, init,
                 computeReEntry, applyReEntry,
                 reEntryCompleteGate, reEntryReviewGate, reEntryAcceptGate, reEntryValidateGate, finalizeReenteredComplete,
                 loopToValidate,
@@ -947,6 +978,7 @@ public class DocumentLifecycleWorkflow : WorkflowBase
             Connections =
             {
                 // 39-10 re-entry gate chain (D6): Init → compute → apply → guards.
+                Connect(resolveTenantRules, init),
                 Connect(init, computeReEntry),
                 Connect(computeReEntry, applyReEntry),
                 Connect(applyReEntry, reEntryCompleteGate),

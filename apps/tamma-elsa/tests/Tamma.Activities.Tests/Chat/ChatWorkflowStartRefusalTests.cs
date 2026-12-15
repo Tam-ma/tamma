@@ -91,6 +91,48 @@ public sealed class ChatWorkflowStartRefusalTests
         repoAuth.VerifyNoOtherCalls();
     }
 
+    [TestCase("\"anything\"", "input must be a JSON object", TestName = "An orchestrator dispatch with a non-object input is recorded")]
+    [TestCase("{\"acceptanceRulesJson\":\"{}\"}", "acceptanceRulesJson", TestName = "An orchestrator dispatch with a policy input is recorded")]
+    public async Task An_orchestrator_refusal_is_recorded_with_its_tenant(string input, string reasonPart)
+    {
+        var tenant = Guid.NewGuid();
+        var appended = new List<DomainEvent>();
+        var events = new Mock<IEventRepository>(MockBehavior.Strict);
+        events.Setup(e => e.AppendAsync(It.IsAny<DomainEvent>()))
+            .Callback<DomainEvent>(evt => appended.Add(evt))
+            .ReturnsAsync((DomainEvent evt) => evt);
+        var elsa = new Mock<IElsaWorkflowService>(MockBehavior.Strict);
+        var repoAuth = new Mock<IGitRepoAuthorizer>(MockBehavior.Strict);
+        var tool = new WorkflowControlTool(OrchestratorTurn(tenant), elsa.Object, repoAuthorizer: repoAuth.Object, events: events.Object);
+
+        var res = await tool.ExecuteAsync("c1",
+            $$"""{"verb":"dispatch","workflowName":"issue-triage","repo":"{{Repo}}","input":{{input}}}""");
+
+        res.Success.Should().BeFalse();
+        elsa.VerifyNoOtherCalls();
+        var refused = appended.Should().ContainSingle(e => e.Type == Tamma.Api.Endpoints.TenantWorkflowStartEndpoints.StartRefusedEvent).Subject;
+        refused.TenantId.Should().Be(tenant);
+        Data(refused).GetProperty("definitionId").GetString().Should().Be("issue-triage");
+        Data(refused).GetProperty("reason").GetString().Should().Contain(reasonPart);
+        Tags(refused).GetProperty("repository").GetString().Should().Be(Repo);
+        JsonDocument.Parse(refused.Metadata).RootElement.GetProperty("eventSource").GetString().Should().Be("orchestrator");
+    }
+
+    [Test]
+    public async Task An_orchestrator_refusal_that_cannot_be_recorded_is_still_refused()
+    {
+        var events = new Mock<IEventRepository>();
+        events.Setup(e => e.AppendAsync(It.IsAny<DomainEvent>())).ThrowsAsync(new InvalidOperationException("store down"));
+        var elsa = new Mock<IElsaWorkflowService>(MockBehavior.Strict);
+        var tool = new WorkflowControlTool(OrchestratorTurn(Guid.NewGuid()), elsa.Object, events: events.Object);
+
+        var res = await tool.ExecuteAsync("c1",
+            $$"""{"verb":"dispatch","workflowName":"issue-triage","repo":"{{Repo}}","input":"x"}""");
+
+        res.Success.Should().BeFalse();
+        res.Output.Should().Contain("input must be a JSON object");
+    }
+
     [TestCase("")]
     [TestCase(",\"input\":null")]
     [TestCase(",\"input\":{}")]

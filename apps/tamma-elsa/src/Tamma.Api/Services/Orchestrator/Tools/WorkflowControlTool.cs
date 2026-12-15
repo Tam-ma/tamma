@@ -10,6 +10,7 @@ using Tamma.Api.Services.Documents;
 using Tamma.Api.Services.Tasks;
 using Tamma.Core;
 using Tamma.Core.Documents;
+using Tamma.Data.Entities;
 using Tamma.Data.Repositories;
 
 namespace Tamma.Api.Services.Orchestrator.Tools;
@@ -213,19 +214,20 @@ public sealed class WorkflowControlTool : IPrincipalScopedToolExecutor
                     // The orchestrator's own dispatch: no acting user, so no user-access check. It may
                     // name only a repository its tenant may use (the tenant-boundary fence), and the
                     // server sets the tenant and repository inputs.
+                    // Each refusal is recorded (WORKFLOW.START.REFUSED, source orchestrator).
                     var check = ModelStartableWorkflows.Check(workflowName, repo, rawInput);
                     if (!check.Allowed)
-                        return Fail(toolCallId, sw, check.Reason!);
+                        return await RefuseAsync(toolCallId, sw, null, conversationId, workflowName, repo, issueId, check.Reason!).ConfigureAwait(false);
                     var input = check.Input;
                     if (string.IsNullOrEmpty(repo))
-                        return Fail(toolCallId, sw, "repo is required for verb 'dispatch' (owner/name).");
+                        return await RefuseAsync(toolCallId, sw, null, conversationId, workflowName, repo, issueId, "repo is required for verb 'dispatch' (owner/name).").ConfigureAwait(false);
                     if (_ctx.TenantId is not { } tid || tid == Guid.Empty)
                         return Fail(toolCallId, sw, "A tenant is required to dispatch a workflow.");
                     if (_repoAuthorizer is null)
-                        return Fail(toolCallId, sw, "Repository authorization is not configured; refusing the dispatch.");
+                        return await RefuseAsync(toolCallId, sw, null, conversationId, workflowName, repo, issueId, "Repository authorization is not configured; refusing the dispatch.").ConfigureAwait(false);
                     var repoDecision = await _repoAuthorizer.AuthorizeAsync(tid, repo, cancellationToken).ConfigureAwait(false);
                     if (!repoDecision.Allowed)
-                        return Fail(toolCallId, sw, $"Dispatch refused: {repoDecision.Reason ?? $"the tenant may not use '{repo}'"}");
+                        return await RefuseAsync(toolCallId, sw, null, conversationId, workflowName, repo, issueId, $"Dispatch refused: {repoDecision.Reason ?? $"the tenant may not use '{repo}'"}").ConfigureAwait(false);
 
                     input["tenantId"] = tid.ToString("D");
                     input["repository"] = repo;
@@ -409,14 +411,55 @@ public sealed class WorkflowControlTool : IPrincipalScopedToolExecutor
     }
 
     /// <summary>
-    /// Refuse a dispatch. On a chat user's turn the refusal is also written to the chat audit trail
-    /// (<see cref="ChatEvents.WorkflowRefused"/>), as the initiation service does for its own refusals.
+    /// Refuse a dispatch, and record it. On a chat user's turn the refusal goes to the chat audit
+    /// trail (<see cref="ChatEvents.WorkflowRefused"/>), as the initiation service does for its own
+    /// refusals. On the orchestrator's own turn (no acting user) it is written as
+    /// <see cref="Tamma.Api.Endpoints.TenantWorkflowStartEndpoints.StartRefusedEvent"/> with source
+    /// <c>orchestrator</c>. A record that can't be written never turns the refusal into an error.
     /// </summary>
     private async Task<ToolExecutionResult> RefuseAsync(string toolCallId, Stopwatch sw, Guid? chatUserId, Guid conversationId,
         string workflowName, string repo, string? issueId, string reason)
     {
-        if (chatUserId is { } userId && _events is not null)
+        try
         {
+            await RecordRefusalAsync(chatUserId, conversationId, workflowName, repo, issueId, reason).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // The refusal stands; only its record is lost.
+        }
+        return Fail(toolCallId, sw, reason);
+    }
+
+    private async Task RecordRefusalAsync(Guid? chatUserId, Guid conversationId, string workflowName, string repo, string? issueId, string reason)
+    {
+        if (_events is null) return;
+        if (chatUserId is null)
+        {
+            if (_ctx.TenantId is not { } tenant || tenant == Guid.Empty) return;
+            var tags = new Dictionary<string, string> { ["tenantId"] = tenant.ToString("D"), ["source"] = "orchestrator" };
+            if (!string.IsNullOrWhiteSpace(repo)) tags["repository"] = repo;
+            if (!string.IsNullOrWhiteSpace(issueId)) tags["issueId"] = issueId.Trim();
+            if (!string.IsNullOrWhiteSpace(_ctx.CorrelationId)) tags["correlationId"] = _ctx.CorrelationId!;
+            await _events.AppendAsync(new DomainEvent
+            {
+                Id = UuidV7.NewGuid(),
+                Type = Tamma.Api.Endpoints.TenantWorkflowStartEndpoints.StartRefusedEvent,
+                TenantId = tenant,
+                Tags = JsonSerializer.Serialize(tags),
+                Metadata = """{"workflowVersion":"1.0.0","eventSource":"orchestrator"}""",
+                Data = JsonSerializer.Serialize(new Dictionary<string, object?>
+                {
+                    ["definitionId"] = workflowName,
+                    ["repository"] = repo,
+                    ["reason"] = reason,
+                }),
+                CreatedAt = DateTime.UtcNow,
+            }).ConfigureAwait(false);
+            return;
+        }
+        {
+            var userId = chatUserId.Value;
             await _events.AppendAsync(ChatWorkflowAudit.Event(
                 ChatEvents.WorkflowRefused,
                 _ctx.TenantId,
@@ -431,7 +474,6 @@ public sealed class WorkflowControlTool : IPrincipalScopedToolExecutor
                     ["reason"] = reason,
                 })).ConfigureAwait(false);
         }
-        return Fail(toolCallId, sw, reason);
     }
 
     private static Guid ParseChatConversationId(string? correlationId)

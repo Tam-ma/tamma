@@ -216,6 +216,36 @@ public static class DocumentLifecycleHelper
     /// body in a <see cref="ResolvedAcceptanceRules"/> stamped <c>SystemDefault</c>.
     /// </summary>
     public static ResolvedAcceptanceRules ResolveRules(string? rulesJson, string typeKey, DateTimeOffset now)
+        => ResolveRules(rulesJson, typeKey, now, AcceptanceRulesSource.PrincipalDefault);
+
+    /// <summary>
+    /// <see cref="ResolveRules(string?, string, DateTimeOffset)"/>, except that a lifecycle started
+    /// without rules uses the tenant's own rules for its document type, read from the API. So every
+    /// start path (an incident stage, chat, another workflow) gets the tenant's rules, not only the
+    /// tenant start endpoint. Given rules still win. A tenant with no rule of its own, no tenant, or
+    /// rules that can't be read (logged) fall back to the shipped default, as before.
+    /// </summary>
+    public static async Task<ResolvedAcceptanceRules> ResolveRulesAsync(
+        string? rulesJson, string typeKey, string? tenantId, Tamma.Activities.LlmCall.TammaApiClient? api,
+        DateTimeOffset now, Microsoft.Extensions.Logging.ILogger? logger, CancellationToken ct)
+    {
+        if (!string.IsNullOrWhiteSpace(rulesJson) || api is null || !Guid.TryParse(tenantId, out var tenant) || tenant == Guid.Empty)
+            return ResolveRules(rulesJson, typeKey, now);
+
+        var key = DocumentTypeKeyExtensions.Parse(typeKey);
+        var tenantRules = await api.GetTenantAcceptanceRulesAsync(tenant.ToString("D"), key.ToWire(), ct).ConfigureAwait(false);
+        if (tenantRules is null)
+        {
+            Microsoft.Extensions.Logging.LoggerExtensions.LogWarning(logger ?? Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance,
+                "The tenant's acceptance rules for {Type} could not be read; the shipped default applies", key.ToWire());
+            return ResolveRules(null, typeKey, now);
+        }
+        if (!Tamma.Api.Services.Agents.EnumWire<AcceptanceRulesSource>.TryParse(tenantRules.Source!, out var source) || source == AcceptanceRulesSource.SystemDefault)
+            return ResolveRules(null, typeKey, now);
+        return ResolveRules(tenantRules.RulesJson, typeKey, now, source);
+    }
+
+    private static ResolvedAcceptanceRules ResolveRules(string? rulesJson, string typeKey, DateTimeOffset now, AcceptanceRulesSource suppliedSource)
     {
         var key = DocumentTypeKeyExtensions.Parse(typeKey);
         AcceptanceRules rules;
@@ -230,7 +260,7 @@ public static class DocumentLifecycleHelper
             rules = AcceptanceRulesJson.Deserialize(rulesJson);
             // The engine never resolves per-principal storage itself (D4); a supplied
             // body is treated as the server-resolved effective rules.
-            source = AcceptanceRulesSource.PrincipalDefault;
+            source = suppliedSource;
         }
 
         var resolved = new ResolvedAcceptanceRules(rules, source, Version: 1, DocumentTypeKey: key.ToWire(), ResolvedAt: now);

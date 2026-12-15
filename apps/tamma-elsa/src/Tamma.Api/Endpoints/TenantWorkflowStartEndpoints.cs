@@ -76,7 +76,7 @@ public static class TenantStartPolicy
         // identity and the lifecycle's own wiring, set by the server or the workflow
         "sessionId", "initiatedBy", "conversationId", "chatTurnId", "correlationId",
         "documentType", "producerRole", "producerAction", "producerVariablesJson", "feedbackVariableName",
-        "validationContextJson", "parentDocumentId", "skillLevel",
+        "validationContextJson", "parentDocumentId", "contextIds", "skillLevel",
     }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
     // Names shaped like policy, so a new policy input is refused before it is listed above.
@@ -171,7 +171,8 @@ public static class TenantWorkflowStartEndpoints
         IInstallationRepository installations,
         IAcceptanceRulesResolver acceptanceRules,
         IEventRepository events,
-        CancellationToken ct)
+        CancellationToken ct,
+        ILoggerFactory? loggers = null)
     {
         if (tenantContext.TenantId is not Guid tenantId || tenantId == Guid.Empty)
             return Forbidden("tenant_required");
@@ -206,39 +207,6 @@ public static class TenantWorkflowStartEndpoints
         if (repository is null)
             return Forbidden("repository_required");
 
-        // Policy is never set per run: refuse the whole start, naming every policy input.
-        var policyKeys = input.Keys.Where(TenantStartPolicy.IsPolicyInput).ToList();
-        if (policyKeys.Count > 0)
-        {
-            var message = $"'{definitionId}' was not started: {string.Join(", ", policyKeys)} "
-                + (policyKeys.Count == 1 ? "is" : "are")
-                + " policy, which owners and admins set through the policy and config endpoints, not per run.";
-            await events.AppendAsync(new DomainEvent
-            {
-                Id = UuidV7.NewGuid(),
-                Type = StartRefusedEvent,
-                TenantId = tenantId,
-                Tags = JsonSerializer.Serialize(new Dictionary<string, string>
-                {
-                    ["tenantId"] = tenantId.ToString("D"),
-                    ["userId"] = userId.ToString("D"),
-                    ["repository"] = repository,
-                }),
-                Metadata = """{"workflowVersion":"1.0.0","eventSource":"tenant-workflow-start"}""",
-                Data = JsonSerializer.Serialize(new Dictionary<string, object>
-                {
-                    ["definitionId"] = definitionId,
-                    ["repository"] = repository,
-                    ["rejectedInputKeys"] = policyKeys,
-                    ["reason"] = message,
-                }),
-                CreatedAt = DateTime.UtcNow,
-            }).ConfigureAwait(false);
-            return Results.Json(
-                new { error = "policy_input_not_allowed", rejectedInputKeys = policyKeys, message },
-                statusCode: StatusCodes.Status403Forbidden);
-        }
-
         // Story 41-31 — an explicit rollback target, and the bad release (badRef), must each be a
         // commit SHA, tag or branch name, because both reach a tool-enabled prompt. Refuse it here
         // with a clear error; the workflow checks it again for its other callers (chat, other
@@ -262,6 +230,49 @@ public static class TenantWorkflowStartEndpoints
             .ConfigureAwait(false);
         if (!decision.Allowed)
             return Forbidden("repository_not_authorized");
+
+        // Policy is never set per run: refuse the whole start, naming every policy input. Checked
+        // after authorization, so only a caller allowed to use the repository writes a refusal under it.
+        var policyKeys = input.Keys.Where(TenantStartPolicy.IsPolicyInput).ToList();
+        if (policyKeys.Count > 0)
+        {
+            var message = $"'{definitionId}' was not started: {string.Join(", ", policyKeys)} "
+                + (policyKeys.Count == 1 ? "is" : "are")
+                + " policy, which owners and admins set through the policy and config endpoints, not per run.";
+            try
+            {
+                await events.AppendAsync(new DomainEvent
+                {
+                    Id = UuidV7.NewGuid(),
+                    Type = StartRefusedEvent,
+                    TenantId = tenantId,
+                    Tags = JsonSerializer.Serialize(new Dictionary<string, string>
+                    {
+                        ["tenantId"] = tenantId.ToString("D"),
+                        ["userId"] = userId.ToString("D"),
+                        ["repository"] = repository,
+                    }),
+                    Metadata = """{"workflowVersion":"1.0.0","eventSource":"tenant-workflow-start"}""",
+                    Data = JsonSerializer.Serialize(new Dictionary<string, object>
+                    {
+                        ["definitionId"] = definitionId,
+                        ["repository"] = repository,
+                        ["rejectedInputKeys"] = policyKeys,
+                        ["reason"] = message,
+                    }),
+                    CreatedAt = DateTime.UtcNow,
+                }).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                // The refusal stands even when it can't be recorded.
+                loggers?.CreateLogger(typeof(TenantWorkflowStartEndpoints)).LogError(ex,
+                    "Could not record the refused start of {Definition} on {Repo}", definitionId, repository);
+            }
+            return Results.Json(
+                new { error = "policy_input_not_allowed", rejectedInputKeys = policyKeys, message },
+                statusCode: StatusCodes.Status403Forbidden);
+        }
 
         input[TenantIdKey] = tenantId.ToString("D");
         input[RepositoryKey] = repository;

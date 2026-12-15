@@ -1311,6 +1311,35 @@ public static class EngineEndpoints
         return Results.Ok(result);
     }
 
+    /// <summary>
+    /// <c>GET /api/engine/acceptance-rules/{documentType}</c> — the acting tenant's own acceptance
+    /// rules for one document type, for a document lifecycle started without rules (an incident
+    /// stage, chat, another workflow). <c>source</c> says whether the tenant has a rule of its own
+    /// (<c>system-default</c> when not). 503 when the rules can't be read.
+    /// </summary>
+    public static async Task<IResult> AcceptanceRulesForType(
+        string documentType, ITenantContext tc,
+        Tamma.Core.Documents.Policy.IAcceptanceRulesResolver resolver, CancellationToken ct)
+    {
+        if (tc.TenantId is not Guid tenantId || tenantId == Guid.Empty)
+            return Results.BadRequest(new { error = "no_active_tenant" });
+        if (!Tamma.Core.Documents.DocumentTypeKeyExtensions.TryParse(documentType, out var key))
+            return Results.BadRequest(new { error = "unknown_document_type" });
+        try
+        {
+            var resolved = await resolver.ResolveForTenantAsync(tenantId, key, ct).ConfigureAwait(false);
+            return Results.Ok(new
+            {
+                source = Tamma.Core.Documents.Policy.AcceptanceRulesSourceExtensions.ToWire(resolved.Source),
+                rulesJson = Tamma.Core.Documents.Policy.AcceptanceRulesJson.Serialize(resolved.Rules),
+            });
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return Results.Json(new { error = "acceptance_rules_unavailable" }, statusCode: StatusCodes.Status503ServiceUnavailable);
+        }
+    }
+
     // ─── Helpers ──────────────────────────────────────────────────────────────
 
     private static (string? Owner, string? Repo) ParseOwnerRepo(string repo)

@@ -121,6 +121,51 @@ public class ProseLifecycleExecutionTests
         persisted.Should().Contain(e => e.Type == "prose" && e.Audience == "engineering");
     }
 
+    [Test]
+    public async Task An_incident_postmortem_started_without_rules_uses_the_tenants_tightened_prose_rule()
+    {
+        // incident-response's postmortem stage dispatches this lifecycle (devops, write-postmortem,
+        // prose) with no rules of its own; the tenant tightened its prose rule.
+        const string tenant = "41414141-4141-4141-4141-414141414141";
+        Script.Llm.Add(ValidProse());
+        Script.Reviews.Add(ApproveReview());
+        var capture = new CapturingHandler
+        {
+            RulesBody = JsonSerializer.Serialize(new
+            {
+                source = "type-override",
+                rulesJson = AcceptanceRulesJson.Serialize(AcceptanceDefaults.For(DocumentTypeKey.Prose) with
+                {
+                    MaxRevisionRounds = 1,
+                    AcceptorRequirement = AcceptorRequirement.Human,
+                }),
+            }),
+        };
+        var publisher = new CapturingPublisher();
+        await using var provider = BuildProvider(capture, publisher);
+        await provider.GetRequiredService<Elsa.Workflows.Runtime.IRegistriesPopulator>().PopulateAsync(CancellationToken.None);
+        foreach (var hosted in provider.GetServices<Microsoft.Extensions.Hosting.IHostedService>())
+            await hosted.StartAsync(CancellationToken.None);
+
+        var input = ProseInput();
+        input["tenantId"] = tenant;
+        var client = await provider.GetRequiredService<IWorkflowRuntime>().CreateClientAsync();
+        await client.CreateAndRunInstanceAsync(new CreateAndRunWorkflowInstanceRequest
+        {
+            WorkflowDefinitionHandle = WorkflowDefinitionHandle.ByDefinitionId("document-lifecycle"),
+            Input = input,
+        });
+        AcceptanceRequest? request = null;
+        for (var i = 0; i < 100 && (request = publisher.Last) is null; i++)
+            await Task.Delay(100);
+
+        request.Should().NotBeNull("the lifecycle reaches its accept gate");
+        request!.Rules.Source.Should().Be(AcceptanceRulesSource.TypeOverride);
+        request.Rules.Rules.MaxRevisionRounds.Should().Be(1, "the tenant's prose rule, not the shipped default");
+        request.Rules.Rules.AcceptorRequirement.Should().Be(AcceptorRequirement.Human);
+        capture.RulesReads.Should().ContainSingle().Which.Should().Be(tenant);
+    }
+
     // ── harness (the DocumentLifecycleExecutionTests shape) ────────────────
 
     private static Dictionary<string, object> ProseInput() => new()
@@ -293,9 +338,21 @@ public class ProseLifecycleExecutionTests
     {
         public List<string> Bodies { get; } = new();
 
+        /// <summary>The engine's tenant-rules read answers with this, when set.</summary>
+        public string? RulesBody { get; init; }
+
+        /// <summary>The tenant of each tenant-rules read.</summary>
+        public List<string> RulesReads { get; } = new();
+
         protected override async Task<HttpResponseMessage> SendAsync(
             HttpRequestMessage request, CancellationToken cancellationToken)
         {
+            if (RulesBody is not null && request.Method == HttpMethod.Get
+                && request.RequestUri!.AbsolutePath.StartsWith("/api/engine/acceptance-rules/", StringComparison.Ordinal))
+            {
+                RulesReads.Add(request.Headers.TryGetValues("X-Tenant-Id", out var t) ? t.Single() : "");
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(RulesBody) };
+            }
             if (request.Content is not null)
                 Bodies.Add(await request.Content.ReadAsStringAsync(cancellationToken));
             return new HttpResponseMessage(HttpStatusCode.Created)

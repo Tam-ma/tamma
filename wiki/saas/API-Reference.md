@@ -177,17 +177,19 @@ See [Usage & Configuration](Usage-and-Configuration#prompt-override-store) for t
 `POST|GET /api/workflows/definitions`, `POST /instances`, `PUT /instances/{id}`, `GET /instances`, `POST /instances/{id}/cancel`, `DELETE /instances/{id}` (WorkflowsDelete), `GET /instances/{id}/events`. ADL resumes: `POST /api/adl/{merge-approval|deploy-approval|blocker}/resume` (WorkflowsManage). ELSA engine internal seams: `POST /elsa/api/adl/{merge-approval|deploy-approval|blocker}/resume` (ELSA admin API-key auth).
 
 **Tenant start** — `POST /api/workflows/definitions/{definitionId}/start`, body `{"input": {...}}`. A tenant member starts a workflow on the closed start list for a repository they may work on. The server sets `tenantId` and `repository`.
-- **Policy is not set per run.** An input that is policy or identity is refused with `403 {"error":"policy_input_not_allowed","rejectedInputKeys":[...],"message":...}`, naming every such key. The refusal is recorded as `WORKFLOW.START.REFUSED`, and nothing starts. Owners and admins set policy through the policy and config endpoints. Refused inputs:
+- **Policy is not set per run.** After the caller is found allowed to use the repository, an input that is policy or identity is refused with `403 {"error":"policy_input_not_allowed","rejectedInputKeys":[...],"message":...}`, naming every such key. The refusal is recorded as `WORKFLOW.START.REFUSED`, and nothing starts. If the record can't be written, the start is still refused. A caller without access to the repository gets `403 repository_not_authorized` and nothing is recorded. Owners and admins set policy through the policy and config endpoints. Refused inputs:
   - acceptance rules and reviewer wiring (`acceptanceRulesJson`, any `*Rules`/`*RulesJson`, reviewer and decider inputs, `decisionExpiryMinutes`);
   - approvals (`require*Approval`);
   - autonomy, providers, models and tools;
   - the loop's configuration (`configJson`, `issueLabels`, any `*labels`, `botAssignee`);
   - retry budgets (`maxBasicRetries`, `maxDebugRetries`);
-  - session and correlation ids, and the document lifecycle's own wiring.
+  - session and correlation ids, and the document lifecycle's own wiring (including `contextIds`, which is refused on the chat path too).
   - The full list is `TenantStartPolicy` in `TenantWorkflowStartEndpoints.cs`.
 - **The tenant's own acceptance rules.** For `issue-decomposition`, `plan-generation`, `research`, `design-proposal`, `adr-authoring` and `backlog-prioritization`, the server resolves the tenant's rules for the run's document type and passes them in.
   - With no tenant rule, the workflow keeps its own default.
   - If the rules can't be read, the start fails with `503 acceptance_rules_unavailable`. It never falls back to the shipped default.
+  - Every other workflow that writes documents (for example `incident-response`) gets the tenant's rules too: a document lifecycle started without rules reads them for its own type from `GET /api/engine/acceptance-rules/{documentType}`. If that read fails, it logs a warning and uses the shipped default.
+- **Production approval.** `requireProdApproval` is refused here. The operator's `Deployment:RequireProdApproval` applies to every run, whatever started it: a run waits for a person before production when it asked to, or when the operator requires it.
 
 ### Engine-mediation callbacks (Epic 38 — `EngineServiceOnly`)
 

@@ -82,7 +82,7 @@ public class DispatchCycleActivity : TammaAsyncActivity
 
         var configuration = _configuration ?? context.GetService<IConfiguration>();
         var requireProdApproval =
-            configuration?.GetValue<bool>("Deployment:RequireProdApproval") ?? false;
+            ProdApprovalPolicy.Required(false, configuration);
 
         var input = new Dictionary<string, object>
         {

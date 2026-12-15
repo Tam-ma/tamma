@@ -3624,6 +3624,8 @@ engine.MapGet("/agent-available", EngineEndpoints.AgentAvailable);
 // document reviewer's llm-call. Engine-only, like /events; tenant from X-Tenant-Id.
 engine.MapGet("/llm/usable-providers", EngineEndpoints.UsableProviders).RequireAuthorization("EngineServiceOnly");
 engine.MapGet("/llm/provider-chain", EngineEndpoints.ProviderChain).RequireAuthorization("EngineServiceOnly");
+// A document lifecycle started without rules reads the tenant's own rules for its type.
+engine.MapGet("/acceptance-rules/{documentType}", EngineEndpoints.AcceptanceRulesForType).RequireAuthorization("EngineServiceOnly");
 
 // ── Story 39-11: engine→API document store write seam (D6) ──
 // The lifecycle engine (Tamma.ElsaServer) registers no repository, so it persists
