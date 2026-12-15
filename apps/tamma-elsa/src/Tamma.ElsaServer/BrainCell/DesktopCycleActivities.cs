@@ -28,6 +28,9 @@ public class DesktopCycleInitActivity : CodeActivity
     public Input<int> DefaultHumanWaitTimeoutSeconds { get; set; } =
         new(WaitForHumanResponseActivity.NoTimeout);
 
+    [Input(Description = "Runaway guard: review rounds before the loop stops even while each round makes progress (default 10). A last resort, not the normal stop.")]
+    public Input<int> MaxReviewRounds { get; set; } = new(DesktopReviewProgress.DefaultMaxRounds);
+
     [Output(Description = "Serialized DesktopCycleState JSON")]
     public Output<string> CycleStateJson { get; set; } = default!;
 
@@ -45,7 +48,8 @@ public class DesktopCycleInitActivity : CodeActivity
         var isChild = IsChild.GetOrDefault(context);
         var timeoutSeconds = DefaultHumanWaitTimeoutSeconds.GetOrDefault(context);
 
-        var initial = DesktopCyclePolicy.Initial(issueJson, isChild, timeoutSeconds, protocolVersion, acceptanceSupported);
+        var initial = DesktopCyclePolicy.Initial(issueJson, isChild, timeoutSeconds, protocolVersion, acceptanceSupported,
+            MaxReviewRounds.GetOrDefault(context));
         CycleStateJson.Set(context, DesktopCyclePolicy.Serialize(initial));
 
         RunContextRules.RecordStart(context, initial.Stage);
@@ -179,6 +183,8 @@ public class DesktopCycleAdvanceActivity : CodeActivity
 
         var next = DesktopCyclePolicy.Advance(current, outcome, receipt, ChildResultsJson.GetOrDefault(context));
         NextCycleStateJson.Set(context, DesktopCyclePolicy.Serialize(next));
+        DesktopSettleEvents.RecordRound(context, DesktopCyclePolicy.RootWorkflowId, DesktopCyclePolicy.Review, current.ReviewLoop, next.ReviewLoop);
+        DesktopSettleEvents.Record(context, DesktopCyclePolicy.RootWorkflowId, current.Settle, next.Settle);
 
         // The client cannot report acceptance, so the cell skipped accept: say so in the run's events.
         if (DesktopCyclePolicy.SkippedAcceptance(current, next))
@@ -241,6 +247,17 @@ public class DesktopCycleApplyHumanResponseActivity : CodeActivity
 
         var next = DesktopCyclePolicy.ApplyHumanResponse(current, timedOut, choice, answer);
         NextCycleStateJson.Set(context, DesktopCyclePolicy.Serialize(next));
+        DesktopSettleEvents.Record(context, DesktopCyclePolicy.RootWorkflowId, current.Settle, next.Settle);
+
+        // A deferral that skipped accept (the client cannot judge it) says so, like a passed review.
+        if (DesktopCyclePolicy.SkippedAcceptance(current, next))
+            DesktopEventLedger.Append(
+                context,
+                DesktopRunEventKinds.AcceptanceNotJudged,
+                stageId: DesktopCyclePolicy.Accept,
+                fromStage: current.Stage,
+                toStage: next.Stage,
+                reasonCode: DesktopCyclePolicy.AcceptanceNotJudgedReason);
 
         if (!next.IsTerminal && !string.Equals(next.Stage, current.Stage, StringComparison.Ordinal))
         {
@@ -286,7 +303,8 @@ public class DesktopCycleFinishActivity : CodeActivity
             DesktopRunEventKinds.RunFinished,
             stageId: directive.StageId,
             outcome: runOutcome,
-            reasonCode: directive.ReasonCode,
+            // A run done with deferred review findings says so (known_issue | tech_debt).
+            reasonCode: directive.ReasonCode ?? final.DeferredAs,
             acceptance: final.IsChild ? null : final.Acceptance);
     }
 }

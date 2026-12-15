@@ -50,6 +50,7 @@ public class DesktopDebugWorkflow : WorkflowBase
         var waitTimeoutVar = builder.WithVariable<int>("PendingWaitTimeoutSeconds", DesktopDebugPolicy.DefaultWaitTimeoutSeconds).Persisted();
         var waitActionKeyVar = builder.WithVariable<string?>("PendingWaitActionKey", null).Persisted();
         var humanChoiceVar = builder.WithVariable<string?>("LastHumanChoice", null).Persisted();
+        var humanAnswerVar = builder.WithVariable<string?>("LastHumanAnswer", null).Persisted();
         var humanTimedOutVar = builder.WithVariable<bool>("LastHumanTimedOut", false).Persisted();
 
         var init = new DesktopDebugInitActivity
@@ -58,6 +59,7 @@ public class DesktopDebugWorkflow : WorkflowBase
             MaxReproAttempts = new Input<int>(DesktopDebugPolicy.DefaultMaxReproAttempts),
             MaxRounds = new Input<int>(DesktopDebugPolicy.DefaultMaxRounds),
             MaxFixRounds = new Input<int>(DesktopDebugPolicy.DefaultMaxFixRounds),
+            MaxReviewRounds = new Input<int>(DesktopReviewProgress.DefaultMaxRounds),
             MaxInstrumentRounds = new Input<int>(DesktopDebugPolicy.DefaultMaxInstrumentRounds),
             WaitTimeoutSeconds = new Input<int>(DesktopDebugPolicy.DefaultWaitTimeoutSeconds),
             DebugStateJson = new Output<string>(stateVar),
@@ -113,6 +115,7 @@ public class DesktopDebugWorkflow : WorkflowBase
             TimeoutSeconds = new Input<int>(waitTimeoutVar),
             ActionKey = new Input<string?>(waitActionKeyVar),
             Choice = new Output<string?>(humanChoiceVar),
+            Answer = new Output<string?>(humanAnswerVar),
             TimedOut = new Output<bool>(humanTimedOutVar),
         };
 
@@ -122,6 +125,7 @@ public class DesktopDebugWorkflow : WorkflowBase
             DebugStateJson = new Input<string>(stateVar),
             TimedOut = new Input<bool>(humanTimedOutVar),
             Choice = new Input<string?>(humanChoiceVar),
+            Answer = new Input<string?>(humanAnswerVar),
             NextDebugStateJson = new Output<string>(stateVar),
         };
 

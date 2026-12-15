@@ -56,7 +56,7 @@ An issue labelled `fanout`, `epic` or `tamma:fanout` splits the first `implement
 | Receipt outcome | Next |
 |-----------------|------|
 | `Succeeded` | `plan → implement`, `implement → verify`, `repair → verify`, `verify → sync`, `sync → verify` if the branch changed and `sync → review` otherwise, `review → accept`, then the delivery stages in v2 or completion in v1 |
-| `NeedsRevision` or `Failed` | Go to the stage that can fix it, with what failed in the brief (`verify` failure goes to `repair`, `review` revision goes to `implement`, anything else runs again). See [Work does not end unfinished](#work-does-not-end-unfinished) for what happens when the attempts run out. |
+| `NeedsRevision` or `Failed` | Go to the stage that can fix it, with what failed in the brief (`verify` failure goes to `repair`, `review` revision goes to `implement`, anything else runs again). See [Work does not end unfinished](#work-does-not-end-unfinished) for what happens when the attempts run out. A `review` revision with finding ids (`review_issues`) spends no review attempt while each round makes progress (its findings gone); a finding that comes back gets one round with a different approach, and coming back again (or more than `MaxReviewRounds`, default 10) goes to the Orchestrator: see [A stuck review](#a-stuck-review). |
 | `Blocked` | v2 root: ask the person, then carry on from the answer. A child or a v1 root escalates. |
 | Fan-in with a child that gave up | v2: implement again (see above). v1: escalate (`child_not_completed`) |
 | Fan-in with a halted (cancelled) child | Escalate (`child_not_completed`) |
@@ -77,6 +77,20 @@ Desktop sends the status and the four `acceptance` counts (`criteria`, `met`, `u
 | `succeeded` with no counts or 0 criteria | Treated as `Blocked`: with no criteria a person decides |
 | `NeedsRevision` (gaps) | Back to `implement`. The brief says to fix the gaps in `acceptance.json`. Spends the `review` budget, shared with review rework |
 | `Blocked`, or out of attempts again after a re-plan | v2: pauses with **send back / stop**. When the reviewer is unsure and the counts show every criterion met, the user can also choose **accept**. v1: escalates |
+
+
+## A stuck review
+
+The review → implement loop is judged by progress, not by a count (see [Desktop Coding](Workflow-Desktop-Coding#self-review-keep-going-while-it-improves) for the rule). When it is stuck (the same finding rejected again after a different approach) or it reaches the runaway guard (`MaxReviewRounds`, default 10, reason `round_cap_reached`), a v2 root goes to the stage `settle_orchestrator`. The Orchestrator rates each open finding (impact, probability, severity) and chooses:
+
+| Choice | What happens next |
+|---|---|
+| `revise` with a direction | Back to `implement`; the direction is in this and every later brief |
+| `replan` with a direction | Back to `plan`, then on as usual |
+| `tech_debt` or `known_issue` (backlog or fix next) | On as if the review passed: `accept`, or delivery when the client cannot judge acceptance. `run.finished` carries the reason `tech_debt` or `known_issue` |
+| `person` | The person chooses |
+
+The Orchestrator's choice is an `action_approval` at `review.settle.*`, so the run's dial decides whether it has the authority. Without it, or for a critical finding (only a person can accept one), or when its answer cannot be used, the person sees the assessment and chooses: continue with a direction, tech debt, known issue (each backlog or fix next), or cancel. Each decision records `DOCUMENT.REVIEW.SETTLED` and `REVIEW.LOOP.RESOLVED` with who decided and what; each judged round records `REVIEW.LOOP.ROUND_JUDGED`. The Orchestrator may give one direction per run; after that it chooses done or the person. v1 and `desktop-subtask` runs cannot be asked, so they end with reason `stuck` or `round_cap_reached`.
 
 ## Work does not end unfinished
 

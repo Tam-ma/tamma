@@ -228,7 +228,7 @@ public class DesktopDebugBridgeTests
     }
 
     [Test]
-    public async Task A_capped_fix_review_is_settled_gated_by_its_action_and_recorded_without_text()
+    public async Task A_stuck_fix_review_goes_to_the_orchestrator_and_is_recorded_without_text()
     {
         var r = await StartAsync(Context());
         r = await NextAsync(r, P.Intake, T.Intake(P.VerdictReady, P.EnvLocal));
@@ -239,37 +239,25 @@ public class DesktopDebugBridgeTests
         r = await NextAsync(r, P.RootCauseStage, T.RootCauseDoc());
         r = await NextAsync(r, P.RootCauseReview, T.Approved(true));
         r = await NextAsync(r, P.Fix, T.FixReceipt());
+        // The review reports no issue list: progress cannot be tracked, so the fix-round budget applies;
+        // past it the Orchestrator settles.
         for (var i = 0; i <= P.DefaultMaxFixRounds; i++)
         {
             r = await NextAsync(r, P.Verify, T.VerifyReceipt());
-            // The review reports no issue list: fail closed, a red flag.
             r = await NextAsync(r, P.Review, T.Approved(false));
             if (i < P.DefaultMaxFixRounds) r = await NextAsync(r, P.Fix, T.FixReceipt());
         }
 
-        Execute(r, P.Settle).ExactCalls.Should().HaveCount(3);
-        r = await NextAsync(r, P.Settle, new StepReceipt
-        {
-            Status = ReceiptStatus.Succeeded,
-            Settle = new SettleReceipt
-            {
-                Votes = new()
-                {
-                    new SettleVoteReceipt { Slot = "orchestrator", Account = "private-acct-1", Model = "m1", Vote = "accept", Reason = "private-reason" },
-                    new SettleVoteReceipt { Slot = "author", Account = "private-acct-2", Model = "m2", Vote = "accept", Reason = "private-reason" },
-                    new SettleVoteReceipt { Slot = "reviewer-1", Account = "private-acct-3", Model = "m3", Vote = "revise", Reason = "private-reason" },
-                },
-            },
-        });
-        Execute(r, P.SettleOrchestrator).Brief.Should().Contain("red flag");
+        // Stuck: the Orchestrator decides first. Without finding ids it cannot defer; it hands to the person.
+        Execute(r, P.SettleOrchestrator).ExactCalls.Should().HaveCount(1);
         r = await NextAsync(r, P.SettleOrchestrator, new StepReceipt
         {
-            Status = ReceiptStatus.Succeeded, Settle = new SettleReceipt { Decision = "accept", Reason = "private-reason" },
+            Status = ReceiptStatus.Succeeded, Settle = new SettleReceipt { Decision = "person", Reason = "private-reason" },
         });
 
         var wait = r.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
-        wait.ActionKey.Should().Be(DesktopReviewSettle.ActionAcceptProtected);
-        r = await RespondAsync(r, wait.WaitId, DesktopReviewSettle.ChoiceApprove);
+        wait.ReasonCode.Should().Be(DesktopReviewProgress.StuckReason);
+        r = await RespondAsync(r, wait.WaitId, DesktopLoopSettle.ChoiceKnownIssue);
         r.Decision.Should().BeOfType<InternalCellDecision.Complete>();
 
         var events = await Bridge(b => b.EventsAsync(new InternalCellEventsRequest
@@ -277,9 +265,10 @@ public class DesktopDebugBridgeTests
             RunId = "run", Caller = Caller(), ElsaInstanceId = r.ElsaInstanceId,
         }, default));
         var settled = events.Value!.Events.Should().ContainSingle(e => e.Kind == DesktopSettleEvents.LedgerKind).Subject;
-        settled.ReasonCode.Should().Be(DesktopReviewSettle.ByOrchestratorRedFlag);
-        settled.ActionKey.Should().Be(DesktopReviewSettle.ActionAcceptProtected);
-        events.Value.Events.Should().Contain(e => e.Kind == DesktopRunEventKinds.ActionOutcome && e.ActionKey == DesktopReviewSettle.ActionAcceptProtected);
+        settled.Outcome.Should().Be(DesktopReviewSettle.Person);
+        var resolved = events.Value.Events.Should().ContainSingle(e => e.Kind == DesktopSettleEvents.LoopLedgerKind).Subject;
+        (resolved.Outcome, resolved.ReasonCode).Should().Be((DesktopFindingRisk.KnownIssue, DesktopLoopSettle.ByPerson));
+        events.Value.Events.Should().Contain(e => e.Kind == DesktopRunEventKinds.RunFinished && e.ReasonCode == DesktopFindingRisk.KnownIssue);
         System.Text.Json.JsonSerializer.Serialize(events.Value).Should().NotContain("private-");
         var stored = await StoredStateAsync(r.ElsaInstanceId);
         System.Text.Json.JsonSerializer.Serialize(stored).Should().NotContain("private-acct").And.NotContain("private-reason");

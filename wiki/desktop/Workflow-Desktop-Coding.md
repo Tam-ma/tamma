@@ -65,13 +65,13 @@ The Desktop version of `tdd-with-debug-retry`:
   - **Root run on v2, without `desktop-debug`:** the run pauses with `await_human`, kind `escalation`, reason `needs_debug`, and the options `retry` and `abort`. Desktop can run [Desktop Debug](Workflow-Desktop-Debug) as a root for the failing task. A `retry` answer carries the root cause, which goes into the next green brief. A `retry` with an empty answer asks again.
   - **A child run, or v1:** the run escalates with `needs_debug`.
 - At most 2 debug rounds. After that see [When a run is stuck](#when-a-run-is-stuck).
-- `self_review` changes go back to green, on their own count of 3. Every other stage also gets 3 tries.
+- `self_review` changes go back to green with no round limit while each round makes progress. See [Self-review: keep going while it improves](#self-review-keep-going-while-it-improves). A self-review receipt that is not an answer (no `review_approved`, or a failed step) still has a count of 3. Every other stage also gets 3 tries.
 - If a step's commit comes back `denied`, the run escalates (`action_denied`): the person's rules said no. `needs_approval` asks the person on a v2 root (reason `action_needs_approval`); a child or a v1 run escalates.
 - v1 only: more than 40 steps halts the run. v2 has no step cap.
 
 ### When a run is stuck
 
-A v2 root run does not end unfinished on its own. When a stage is out of tries (red, refactor, self_review and the others after 3; green after 2 debug rounds):
+A v2 root run does not end unfinished on its own. When a stage is out of tries (red, refactor and the others after 3; green after 2 debug rounds; a self-review loop that is stuck has its own route, below):
 
 1. The run goes back to `design` once, with the stage that kept failing and the last result in the brief. The accepted red tests are kept, so after the new design the run goes straight to `green`. All counts start over.
 2. Out of tries again after that: the run asks the person (`await_human`, kind `escalation`, reason `retries_exhausted`, options `retry` and `abort`). `retry` puts the answer in the next brief, starts the counts over and carries on. Only `abort` ends the run.
@@ -79,6 +79,32 @@ A v2 root run does not end unfinished on its own. When a stage is out of tries (
 A `blocked` step asks the person the same way (reason `blocked`). A question waits until it is answered; `WaitTimeoutSeconds` on the Init Coding activity is off (-1) by default.
 
 A **child** run (the usual case: the issue cycle runs coding as a child) and a **v1** run do not ask these "stuck" questions. (The settle wait below is unchanged and still opens in a v2 child.) They keep the old ends (`retries_exhausted`, `needs_debug`, `blocked`, `action_needs_approval`). The parent issue cycle then carries on: it runs coding again as a revision, re-plans, and asks the person ([Work does not end unfinished](Workflow-Desktop-Issue-Cycle#work-does-not-end-unfinished)).
+
+## Self-review: keep going while it improves
+
+A run that improves every round is not stopped by a round counter (benchmark cmp7: three self-review rounds, each fixing the previous finding with the tests growing 40 → 42 → 44, ended `retries_exhausted` on a fixed count of 3). The rule is in `DesktopReviewProgress` (pure), and the issue cycle's review and the debug flow's fix review use it too.
+
+- **Progress.** A round counts as progress when the blocking findings it was given are gone from the next review (by finding id from `review_issues`), the tests are green and their count (`coding.tests_total`) is not lower, and the change (`coding.change_sha256`) is not the same as before. Each round is judged on its own receipts: a count or hash the round does not report is not checked (the round event records the check as `skipped`), and it is never taken from an earlier round. While rounds progress, the loop goes on.
+- **Not stuck yet.** A finding from any earlier round that comes back (so findings that alternate, A → B → A, are not progress), failing or fewer tests, a fix that changed nothing, or a review with no finding ids is a round without progress. The next green is told why the last fix was rejected and to take a different approach, and it runs on the frontier tier.
+- **Stuck.** A round without progress right after the different approach: the agents are stuck. The run does not end and does not ask the person straight away.
+- **Runaway guard.** More than `MaxReviewRounds` rounds (default 10, set on the Init Coding activity) takes the same route with reason `round_cap_reached`. It is a last resort, not the normal stop.
+- **Fix the whole class; report everything at once.** The green brief after a review asks to fix each finding everywhere the same pattern occurs (AVERAGE next to SUM) and to add a test for each place. The self-review brief asks for every instance of a problem in one pass, and later rounds re-check every earlier finding and everything the latest fix touched.
+
+### When the loop is stuck: the Orchestrator decides first
+
+The stuck (or capped) loop goes to `settle_orchestrator`. The Orchestrator first rates every open finding (`settle.assessment`): impact (`data_loss`, `wrong_results`, `broken_feature`, `degraded`, `cosmetic`, `internal`), probability (`common`, `specific_inputs`, `rare`, `theoretical`) and severity (`critical`, `major`, `minor`, `trivial`), with a short reason for each, plus whether there is a workaround and whether it can be detected or reversed. Then it decides, guided by the risk (`DesktopFindingRisk`):
+
+| Risk | Decision |
+|---|---|
+| High impact and likely, or severity critical | `revise`: continue with `settle.direction` ("take approach X", "drop finding F as out of scope"), or `replan`: the same, with the design redone first (the accepted red tests stay). The Orchestrator can never accept a critical finding as done: only a person can (the risk guard). Its rating is never below the reviewer's: per finding the higher severity counts (the most severe entry when an id is listed twice), a security finding (a category naming security, appsec or a vulnerability) is critical, and a missing or unknown reviewer severity counts as major. |
+| Real impact but unlikely, or likely but low impact | `tech_debt`: done now, the fix deferred. `settle.suggested_fix` is required. |
+| Low impact and unlikely, or a limitation by design | `known_issue`: done, an accepted limitation. |
+
+With `tech_debt` or `known_issue` it also chooses when the fix happens (`settle.when`): `backlog` (filed for the tech-debt triage) or `fix_next` (filed, then started once this run is delivered). The priority hint (`p0` … `p3`) comes from the assessment. A decision that departs from the guidance needs `settle.rationale`. An unusable answer (no rating, a missing direction or fix) goes to the person.
+
+The decision is an `action_approval` on `review.settle.revise` or `review.settle.accept_*`, so the run's dial decides whether the Orchestrator has the authority; the client approves on its own within it. Otherwise, on the risk guard, or when the Orchestrator chooses `person`, a person decides. The card shows the findings, the assessment and what was tried, with the recommended option first: continue with my direction (the answer is the direction), done with a known issue (backlog or fix next), defer as tech debt (backlog or fix next), or cancel the run. Only an explicit cancel (`abort`) cancels: a typo, an empty answer or an option the card does not offer asks again. A child run hands a person decision to its parent (reason `stuck` or `round_cap_reached`). A v1 run cannot settle and escalates with that reason.
+
+A direction resets the loop's rounds and strikes and goes into the next green and self-review briefs. Done completes the run with the findings as `review_notes`, `review_settled: true` and `deferred_as`, `fix_when`, `deferred_by` and `priority` on the result; `run.finished` carries `deferred_as` as its reason. Every resolution is recorded: `review.loop_resolved` on the run ledger and `REVIEW.LOOP.RESOLVED` (who: `orchestrator` | `person`; how: `direction` | `known_issue` | `tech_debt` | `cancel` | `handed_to_parent`; the assessment). Filing the known-issue or tech-debt issue and starting a fix-next run is the `record-known-issue` workflow (a separate change).
 
 ## Settle a capped review
 
@@ -92,7 +118,7 @@ When a review runs out of rounds and the reviewer still asks for changes, the st
 - **Event:** `DOCUMENT.REVIEW.SETTLED` with ids, counts, votes by slot, red-flag slots and `decidedBy`, and no free text. The run ledger gets `review.settled`.
 - Review stages may report `review_issues` (`{id, severity, category}`) for this.
 
-In `desktop-coding` the capped review is `red_review`: its rejections spend the green budget, and a rejection on the last green attempt (v2 runs) is settled. Accept keeps the red-test change; revise grants one more green attempt. A green that fails its own tests is not a review and still goes to debugging.
+In `desktop-coding` the settled reviews are `self_review` (stuck or at its guard, above; settled by the Orchestrator) and `red_review`. For `red_review`: its rejections spend the green budget, and a rejection on the last green attempt (v2 runs) is settled. Accept keeps the red-test change; revise grants one more green attempt. A green that fails its own tests is not a review and still goes to debugging.
 
 ## Complete
 
