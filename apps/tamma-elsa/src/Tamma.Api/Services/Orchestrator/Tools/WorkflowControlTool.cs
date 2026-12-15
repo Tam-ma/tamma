@@ -5,6 +5,7 @@ using Tamma.Activities.LlmCall.Tools;
 using Tamma.Api.Endpoints;
 using Tamma.Api.Services.Access;
 using Tamma.Api.Services.Chat;
+using Tamma.Api.Services.Git;
 using Tamma.Api.Services.Documents;
 using Tamma.Api.Services.Tasks;
 using Tamma.Core;
@@ -44,6 +45,7 @@ public sealed class WorkflowControlTool : IPrincipalScopedToolExecutor
     private readonly IElsaWorkflowService _elsa;
     private readonly IChatWorkflowInitiationService? _chatInitiation;
     private readonly DocumentDecisionSubmissionService? _decisionSubmission;
+    private readonly IGitRepoAuthorizer? _repoAuthorizer;
     private readonly ITaskAudienceResolver? _audienceResolver;
     private readonly ITaskAssignmentService? _taskAssignment;
 
@@ -53,7 +55,8 @@ public sealed class WorkflowControlTool : IPrincipalScopedToolExecutor
         IChatWorkflowInitiationService? chatInitiation = null,
         DocumentDecisionSubmissionService? decisionSubmission = null,
         ITaskAudienceResolver? audienceResolver = null,
-        ITaskAssignmentService? taskAssignment = null)
+        ITaskAssignmentService? taskAssignment = null,
+        IGitRepoAuthorizer? repoAuthorizer = null)
     {
         _ctx = ctx ?? throw new ArgumentNullException(nameof(ctx));
         _elsa = elsa ?? throw new ArgumentNullException(nameof(elsa));
@@ -61,14 +64,15 @@ public sealed class WorkflowControlTool : IPrincipalScopedToolExecutor
         _decisionSubmission = decisionSubmission;
         _audienceResolver = audienceResolver;
         _taskAssignment = taskAssignment;
+        _repoAuthorizer = repoAuthorizer;
     }
 
     public string ToolName => "workflow_control";
     public ToolDescriptor Descriptor => ToolDescriptor.Default;
     public string Description =>
         "Inspect or control Elsa workflows. Read verb: 'inspect' (instanceId). " +
-        "Individually allowlisted write verbs (require write permission): 'dispatch' (workflowName, repo, input), " +
-        "'resume' (instanceId or sessionId+decisionKind; or, for a person's answer to an agent run that waits on them, " +
+        "Individually allowlisted write verbs (require write permission): 'dispatch' (workflowName, repo, input; only the workflows and inputs in the model-startable list; a dispatch with anything else is refused and the refusal names it), " +
+        "'resume' (instanceId or sessionId+decisionKind; accept is never submitted from chat, the person accepts in the UI; or, for a person's answer to an agent run that waits on them, " +
         "agentRun {repository, branchName, sessionId} + answer reply|stop + note), 'cancel' (instanceId).";
 
     public Dictionary<string, object> InputSchema => new()
@@ -146,12 +150,18 @@ public sealed class WorkflowControlTool : IPrincipalScopedToolExecutor
                     if (string.IsNullOrWhiteSpace(workflowName))
                         return Fail(toolCallId, sw, "workflowName is required for verb 'dispatch'.");
 
-                    var input = new Dictionary<string, object>();
+                    // The model writes this dispatch on both paths below (a chat user's turn, and the
+                    // orchestrator's own acceptance and escalation turns). Both apply
+                    // ModelStartableWorkflows.Check: only listed workflows start, and a dispatch with any
+                    // unlisted input is refused whole. A chat turn's check runs in the chat service, so
+                    // its refusals are written to the chat audit trail.
+                    var rawInput = new Dictionary<string, object>();
                     if (root.TryGetProperty("input", out var inputEl) && inputEl.ValueKind == JsonValueKind.Object)
                     {
                         foreach (var prop in inputEl.EnumerateObject())
-                            input[prop.Name] = prop.Value.Clone();
+                            rawInput[prop.Name] = prop.Value.Clone();
                     }
+                    var repo = (GetString(root, "repo") ?? GetString(root, "repository") ?? string.Empty).Trim();
 
                     // Story 39-19 AC2 / D5: chat-originated dispatches MUST flow through
                     // IChatWorkflowInitiationService (authorizer + server-derived initiatedBy + audit).
@@ -160,10 +170,6 @@ public sealed class WorkflowControlTool : IPrincipalScopedToolExecutor
                         if (_chatInitiation is null)
                             return Fail(toolCallId, sw, "Chat workflow initiation service is not configured; refusing un-authorized chat dispatch.");
 
-                        var repo = GetString(root, "repo")
-                            ?? GetString(root, "repository")
-                            ?? (input.TryGetValue("repository", out var rObj) ? rObj.ToString() : null)
-                            ?? string.Empty;
                         var conversationId = ParseChatConversationId(_ctx.CorrelationId);
                         var issueId = GetString(root, "issueId") ?? _ctx.IssueId;
 
@@ -175,7 +181,7 @@ public sealed class WorkflowControlTool : IPrincipalScopedToolExecutor
                                 RepoFullName: repo,
                                 ConversationId: conversationId,
                                 TurnId: UuidV7.NewGuid(),
-                                Input: input,
+                                Input: rawInput,
                                 IssueId: issueId),
                             cancellationToken).ConfigureAwait(false);
 
@@ -191,9 +197,25 @@ public sealed class WorkflowControlTool : IPrincipalScopedToolExecutor
                         }));
                     }
 
-                    // Orchestrator autonomous dispatch: stamp server-derived tenantId.
-                    if (_ctx.TenantId is { } tid && tid != Guid.Empty)
-                        input["tenantId"] = tid.ToString("D");
+                    // The orchestrator's own dispatch: no acting user, so no user-access check. It may
+                    // name only a repository its tenant may use (the tenant-boundary fence), and the
+                    // server sets the tenant and repository inputs.
+                    var check = ModelStartableWorkflows.Check(workflowName, repo, rawInput);
+                    if (!check.Allowed)
+                        return Fail(toolCallId, sw, check.Reason!);
+                    var input = check.Input;
+                    if (string.IsNullOrEmpty(repo))
+                        return Fail(toolCallId, sw, "repo is required for verb 'dispatch' (owner/name).");
+                    if (_ctx.TenantId is not { } tid || tid == Guid.Empty)
+                        return Fail(toolCallId, sw, "A tenant is required to dispatch a workflow.");
+                    if (_repoAuthorizer is null)
+                        return Fail(toolCallId, sw, "Repository authorization is not configured; refusing the dispatch.");
+                    var repoDecision = await _repoAuthorizer.AuthorizeAsync(tid, repo, cancellationToken).ConfigureAwait(false);
+                    if (!repoDecision.Allowed)
+                        return Fail(toolCallId, sw, $"Dispatch refused: {repoDecision.Reason ?? $"the tenant may not use '{repo}'"}");
+
+                    input["tenantId"] = tid.ToString("D");
+                    input["repository"] = repo;
 
                     var instanceId = await _elsa.StartWorkflowAsync(workflowName, input).ConfigureAwait(false);
                     return Ok(toolCallId, sw, JsonSerializer.Serialize(new { dispatched = true, workflowName, instanceId }));
@@ -227,6 +249,22 @@ public sealed class WorkflowControlTool : IPrincipalScopedToolExecutor
                                 if (!await _audienceResolver.CanSeeAsync(actingUserId, taskRef).ConfigureAwait(false))
                                     return Fail(toolCallId, sw, "Acting user is not authorized to complete this task.");
                             }
+                        }
+
+                        // An accept typed by the chat agent is the model's words, not the person's
+                        // action, and a prompt-injected model could send it on the user channel. No
+                        // confirmation step exists that the model cannot fake, so the tool never submits
+                        // accept: the person accepts in the UI (the document decision endpoint).
+                        if (string.Equals(decisionKind.Trim(), "accept", StringComparison.OrdinalIgnoreCase))
+                        {
+                            return Ok(toolCallId, sw, JsonSerializer.Serialize(new
+                            {
+                                submitted = false,
+                                status = "needs_person_in_ui",
+                                sessionId = sessionId.ToString("D"),
+                                message = "Accepting a document needs the person's own action. Ask the user to accept it " +
+                                          "in the Tamma UI (the document's decision page); the chat assistant cannot accept for them.",
+                            }));
                         }
 
                         var submission = _decisionSubmission ?? new DocumentDecisionSubmissionService(_elsa);

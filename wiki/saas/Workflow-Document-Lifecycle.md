@@ -41,7 +41,7 @@ See [How work documents are reviewed](Document-Lifecycle) for the idea behind it
    - When `deliveryWorkflowDefinitionId` is set and this is the first entry to accept, **Dispatch Delivery** (line 673). Only [Design Proposal Delivery](Workflow-Design-Proposal-Delivery) uses this. A failed or missing delivery result escalates as `delivery-failed` before the acceptance request is published.
    - **Publish Acceptance Request** (line 628). Sends the request to the engine channel. A transport error is logged, not fatal.
    - **Wait For Document Decision** (line 635). Suspends until `POST /elsa/api/documents/decision/resume` supplies a decision (`Accept`, `RequestRevision`, `Reject`, `Escalate`). The bookmark name includes the tenant, so one tenant cannot resume another's gate. The acceptance request is published one step before this gate stores its bookmark, and the Orchestrator's rule-only answers (a pre-gate escalation, the daily spend cap) can arrive in that gap. So when no gate is waiting yet, the resume endpoint waits up to 5 seconds for it before it answers 404. A 404 tells the Orchestrator the gate was already answered, and an answer dropped that way would leave the workflow waiting forever (`DocumentDecisionResumeEndpoint.GateWait`).
-   - **Apply Guardrails** (line 693). Can only pass the decision through or turn it into an escalation: accepting a review that is not `Approve` or has a blocking issue escalates; `Reject` from the orchestrator channel escalates (reject is human-only); a revision past the round budget escalates.
+   - **Apply Guardrails** (line 693). Can only pass the decision through or turn it into an escalation: accepting a review that is not `Approve` or has a blocking issue escalates; `Reject` from the orchestrator channel escalates (reject is human-only); a revision past the round budget escalates. An accept that does not come from a person (the `orchestrator` or `api` channel) escalates when the document type says only a person may accept this document, whatever the autonomy level (see *Documents only a person may accept* below).
    - Accept → `DOCUMENT.ACCEPTED`; reject → `DOCUMENT.REJECTED`; revision → back to step 6's revise; otherwise `DOCUMENT.ESCALATED`.
 8. **Persist** the final document and **Set Outputs** (line 838).
 
@@ -69,7 +69,7 @@ A review never goes back to the provider that produced the work when another one
 | `feedbackVariableName` | string | Variable that carries repair and revise notes |
 | `issueId`, `correlationId` | string | Anchors for the store and events |
 | `tenantId` | string | Tenant scope |
-| `acceptanceRulesJson` | string | Optional rules; defaults when empty |
+| `acceptanceRulesJson` | string | Optional rules; defaults when empty. Always gets the shipped acceptor floor at the dial it states |
 | `ambiguityScore` | number | Optional score from an accepted ambiguity assessment |
 | `validationContextJson` | string | Optional context for cross-document checks |
 | `reviewWorkflowDefinitionId` | string | Optional; default `document-review` |
@@ -107,3 +107,22 @@ The decision gate stays suspended until a decision arrives. It emits `APPROVAL.R
 ---
 
 _See also: [How work documents are reviewed](Document-Lifecycle) · [Document Review](Workflow-Document-Review) · [LLM Call](Workflow-LLM-Call) · [Workflows](Workflows)_
+
+## Documents only a person may accept
+
+Some documents must never be accepted by an automated decider. Two things can require a person, and either one is enough:
+
+1. **The document type's rule over the body.** A type opts in by declaring a rule (`IRequiresHumanAcceptance`); `HumanAcceptance` reads the body and says whether a person is required. This holds at every autonomy level.
+   - **Threat model** (`threat-model`): a person is required when any threat has high or critical risk left after its mitigation, or has no mitigation. An escalation note in the document is not a mitigation. The rule trusts the mitigations and risk levels the body states; it does not check them against the code.
+   - **Unreadable body:** if a type has a rule but its body cannot be read (no threats list, a threat with no id or risk, a risk outside low/medium/high/critical), a person is required. The guard fails closed.
+   - **Other types** have no body rule.
+2. **The resolved acceptance rules' `acceptorRequirement: human`** (code `acceptor_requirement_human`). The shipped floor sets it while the dial is below the type's catalog level: below 45 for `design` and `threat-model`, below 95 for `sprint-plan`, and below each other type's level too. A per-type rule may set it explicitly. The engine applies the same floor to every rules body: its shipped defaults at the default dial, and a supplied `acceptanceRulesJson` at the dial that body states. A supplied body arrives as workflow input, which a model can write, so it can't be told apart from a forged one. As a result, a tenant's explicit per-type `any` no longer lowers the acceptor below the catalog level.
+
+Where it is enforced:
+
+1. **The orchestrator** checks both before it asks the model anything. If a person is required, it emits `DOCUMENT.ACCEPTANCE.HUMAN_REQUIRED` (reason, `code`, threat ids, role, document id, autonomy level) and assigns the decision to a role: the type rule's role (`security` for a threat model), else the rules' reviewer role. If no one in that role can take it, it escalates with reason `human-required`.
+2. **The lifecycle's Apply Guardrails** is the backstop. An accept on the `orchestrator` or `api` channel is turned into an escalation (reason `human-required`; the run ends escalated with outcome `review-undecidable`). An accept from a person (`user` channel) goes through.
+3. **The chat assistant cannot accept.** Its `workflow_control` tool submits request-revision, reject and escalate for the user, but never accept: the model's words are not the person's action. It replies `needs_person_in_ui`, and the person accepts in the UI.
+4. **A model cannot set the rules.** The `workflow_control` tool starts only listed workflows with only their listed inputs, for a chat user's turn and for the orchestrator's own turns alike. Rules inputs are never listed, so a dispatch carrying `acceptanceRulesJson` is refused whole and the refusal names it (see *What a model may start* in [Orchestrator Agent](Orchestrator-Agent)). The document lifecycle can't be started directly. The lifecycle then uses the system defaults with the shipped floor. The floor alone can't stop a body that also states a high dial; the input check is what does.
+
+**The role is routing, not permission.** The role only decides who is asked. Any person's accept on the `user` channel stands; the guard does not check the decider's role.

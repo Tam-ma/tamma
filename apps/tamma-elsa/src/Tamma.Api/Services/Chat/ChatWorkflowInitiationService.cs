@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Tamma.Api.Services.Access;
+using Tamma.Api.Services.Orchestrator.Tools;
 using Tamma.Core.Documents;
 using Tamma.Data.Entities;
 using Tamma.Data.Repositories;
@@ -41,7 +42,8 @@ public sealed record ChatWorkflowInitiationResult(
 ///     emits <see cref="ChatEvents.WorkflowRefused"/> and never touches Elsa.</item>
 ///   <item>Stamps server-derived <c>initiatedBy</c>, <c>conversationId</c>, and
 ///     <c>chatTurnId</c> (plus <c>tenantId</c> when set) into the workflow input,
-///     unconditionally overwriting any caller/LLM-supplied values.</item>
+///     unconditionally overwriting any caller/LLM-supplied values. Only workflows in
+///     <see cref="ModelStartableWorkflows"/> start, with only their listed inputs.</item>
 ///   <item>Starts the workflow via <see cref="IElsaWorkflowService.StartWorkflowAsync"/>
 ///     and appends <see cref="ChatEvents.WorkflowInitiated"/> fail-loud so the
 ///     resulting workflow correlates back to the exact originating chat turn.</item>
@@ -87,6 +89,30 @@ public sealed class ChatWorkflowInitiationService : IChatWorkflowInitiationServi
         var turnId = request.TurnId == Guid.Empty ? UuidV7.NewGuid() : request.TurnId;
         var repoFullName = request.RepoFullName?.Trim() ?? string.Empty;
 
+        // 0. Only the workflows in the model-startable registry may be started from chat, and only
+        //    with their listed inputs (fail closed, the whole dispatch), checked before any access
+        //    check so nothing else is touched.
+        var check = ModelStartableWorkflows.Check(request.WorkflowName, repoFullName, request.Input);
+        if (!check.Allowed)
+        {
+            var reason = check.Reason!;
+            await EmitWorkflowEventAsync(
+                ChatEvents.WorkflowRefused,
+                normalizedTenantId,
+                request.UserId,
+                conversationId,
+                turnId,
+                request.IssueId,
+                new Dictionary<string, object?>
+                {
+                    ["workflowName"] = request.WorkflowName,
+                    ["repo"] = repoFullName,
+                    ["reason"] = reason,
+                    ["rejectedInputKeys"] = check.RejectedKeys,
+                }).ConfigureAwait(false);
+            return ChatWorkflowInitiationResult.Refused(reason);
+        }
+
         // 1. In SaaS mode (tenantId present), enforce 39-20's initiation authorizer.
         if (normalizedTenantId is Guid saasTenantId)
         {
@@ -118,13 +144,9 @@ public sealed class ChatWorkflowInitiationService : IChatWorkflowInitiationServi
             }
         }
 
-        // 2. Build input dictionary with server-derived provenance (never trust LLM-supplied initiatedBy).
-        var workflowInput = new Dictionary<string, object>(StringComparer.Ordinal);
-        if (request.Input is not null)
-        {
-            foreach (var kv in request.Input)
-                workflowInput[kv.Key] = kv.Value;
-        }
+        // 2. Build the input from the checked keys plus server-derived provenance (the model never
+        // sets initiatedBy, the tenant or the repository).
+        var workflowInput = check.Input;
 
         workflowInput["initiatedBy"] = request.UserId.ToString("D");
         workflowInput["conversationId"] = conversationId.ToString("D");

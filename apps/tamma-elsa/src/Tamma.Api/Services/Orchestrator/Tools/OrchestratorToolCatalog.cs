@@ -26,7 +26,8 @@ public sealed record OrchestratorToolDependencies(
     IRepoAccessEvaluator? RepoAccessEvaluator = null,
     ILogger? AuditLogger = null,
     IChatWorkflowInitiationService? ChatWorkflowInitiation = null,
-    ITaskAssignmentService? TaskAssignment = null);
+    ITaskAssignmentService? TaskAssignment = null,
+    Tamma.Api.Services.Git.IGitRepoAuthorizer? RepoAuthorizer = null);
 
 /// <summary>
 /// Story 39-17 (AC2 / AC4 / D5 / D6) — the CLOSED, drift-tested orchestrator
@@ -81,7 +82,8 @@ public static class OrchestratorToolCatalog
                 deps.ChatWorkflowInitiation,
                 new DocumentDecisionSubmissionService(deps.Elsa),
                 deps.AudienceResolver,
-                deps.TaskAssignment),
+                deps.TaskAssignment,
+                deps.RepoAuthorizer),
             new DocumentGetTool(context, deps.Documents, deps.AudienceResolver),
             new DocumentLineageTool(context, deps.Documents, deps.AudienceResolver),
             new KbSearchTool(),

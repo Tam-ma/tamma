@@ -547,6 +547,11 @@ public class TaxonomyDriftBuildTests
     /// which bindings let their producer use tools.
     /// </summary>
     internal static IReadOnlyList<(string Workflow, string DispatchId, IDictionary<string, object>? Input)> EnumerateLifecycleDispatches()
+        => EnumerateDispatches("document-lifecycle");
+
+    /// <summary>Every dispatch of <paramref name="definitionId"/> in every workflow, with its input
+    /// evaluated against empty variables (<c>null</c> when it can't be evaluated).</summary>
+    internal static IReadOnlyList<(string Workflow, string DispatchId, IDictionary<string, object>? Input)> EnumerateDispatches(string definitionId)
     {
         var found = new List<(string, string, IDictionary<string, object>?)>();
         foreach (var workflow in DiscoverWorkflows())
@@ -556,7 +561,7 @@ public class TaxonomyDriftBuildTests
             if (root == null) continue;
             foreach (var dispatch in CollectDispatchWorkflows(root))
             {
-                if (ReadWorkflowDefinitionId(dispatch) != "document-lifecycle") continue;
+                if (ReadWorkflowDefinitionId(dispatch) != definitionId) continue;
                 found.Add((workflow.GetType().Name, dispatch.Id ?? "<no-id>",
                     TryMaterializeInputDictionary(dispatch, out var input) ? input : null));
             }

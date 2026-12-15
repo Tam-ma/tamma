@@ -52,6 +52,11 @@ public static class DocumentEvents
     // Complete short-circuit emits THIS, never a second DOCUMENT.ACCEPTED. A success row.
     public const string Reentered = "DOCUMENT.REENTERED";
 
+    // The document type's person-required rule held (or the body could not be read for it),
+    // so the Orchestrator Agent handed the decision to a person and did not decide it.
+    // data: reason, ids, role, documentId, documentType, decisionSessionId.
+    public const string AcceptanceHumanRequired = "DOCUMENT.ACCEPTANCE.HUMAN_REQUIRED";
+
     /// <summary>
     /// Parse a tenant id from the loose string form threaded through the workflow
     /// inputs. Returns <c>null</c> for empty / single-user / unparseable values
