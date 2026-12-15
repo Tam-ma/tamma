@@ -77,7 +77,7 @@ Desktop runs the same steps in the brain cell: [Desktop Triage](/desktop/workflo
 
 ### Which items are triaged
 
-An item is skipped when it already has a `tamma:` kind label and a `tamma:` automation label, or is marked `tamma:triaging`, `tamma:needs-human` or `tamma:error`. Labels people set are hints only.
+An item is skipped when it already has a `tamma:` kind label and a `tamma:` automation label, or is marked `tamma:triaging`, `tamma:needs-human` or `tamma:error`. Labels people set are hints only. An issue labelled `tech-debt` or `known-issue` is also skipped: it belongs to the [Tech-Debt Triage](Workflow-Tech-Debt-Triage) sweep, so the two never triage one issue twice.
 
 ## Concurrency Model
 

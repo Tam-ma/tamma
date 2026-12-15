@@ -103,12 +103,42 @@ public class TechDebtTriageTests
         selection.LeftForNextRun.Should().Be(10);
     }
 
-    [TestCase(0, TechDebtTriage.DefaultMaxItems)]
-    [TestCase(-3, TechDebtTriage.DefaultMaxItems)]
+    [TestCase(0, TechDebtTriage.MaxItemsCap)]
+    [TestCase(-3, TechDebtTriage.MaxItemsCap)]
     [TestCase(5, 5)]
     [TestCase(1000, TechDebtTriage.MaxItemsCap)]
     public void The_item_limit_is_kept_in_range(int asked, int used)
         => TechDebtTriage.ClampMaxItems(asked).Should().Be(used);
+
+    [Test]
+    public void By_default_a_sweep_starts_every_open_item_and_the_limit_is_only_a_runaway_guard()
+    {
+        TechDebtTriage.DefaultMaxItems.Should().Be(TechDebtTriage.MaxItemsCap,
+            "nothing promises a next run, so a sweep must not stop while it is still making progress");
+        var issues = Enumerable.Range(1, 60).Select(n => Issue(n, "tech-debt")).ToList();
+
+        var selection = TechDebtTriage.Select(issues, 0);
+
+        selection.Items.Should().HaveCount(60);
+        selection.LeftForNextRun.Should().Be(0);
+    }
+
+    // ── which sweep owns an issue ────────────────────────────────────────
+
+    [TestCase("tech-debt")]
+    [TestCase("Known-Issue")]
+    [TestCase(" tech-debt ")]
+    public void An_issue_filed_as_debt_belongs_to_the_tech_debt_sweep(string label)
+        => TechDebtTriage.IsDebtIssue(new[] { "bug", label }).Should().BeTrue(
+            "issue-triage leaves it alone, so the two sweeps never triage one issue");
+
+    [Test]
+    public void Other_issues_are_not_debt()
+    {
+        TechDebtTriage.IsDebtIssue(new[] { "bug", "tamma:p1" }).Should().BeFalse();
+        TechDebtTriage.IsDebtIssue(Array.Empty<string>()).Should().BeFalse();
+        TechDebtTriage.IsDebtIssue(new[] { "tech-debt-ish" }).Should().BeFalse();
+    }
 
     // ── keys and prompt input ────────────────────────────────────────────
 
@@ -143,28 +173,58 @@ public class TechDebtTriageTests
     private const string Decision =
         "{\"kind\":\"backend-bug\",\"priority\":\"p1\",\"complexity\":\"medium\",\"automation\":\"assist\",\"reasoning\":\"r\"}";
 
+    // ── how an item run ended ────────────────────────────────────────────
+
+    [TestCase("accepted", null, DebtItemOutcome.Accepted)]
+    [TestCase("rejected", null, DebtItemOutcome.NotAccepted)]
+    [TestCase("escalated", "decision-expired", DebtItemOutcome.NotAccepted)]
+    [TestCase("escalated", "review-undecidable", DebtItemOutcome.NotAccepted)]
+    [TestCase("escalated", "ambiguity-above-threshold", DebtItemOutcome.NotAccepted)]
+    [TestCase("escalated", "rounds-exhausted", DebtItemOutcome.NotAccepted)]
+    [TestCase("escalated", "validation-exhausted", DebtItemOutcome.RunFailed)]
+    [TestCase("escalated", "delivery-failed", DebtItemOutcome.RunFailed)]
+    [TestCase("", null, DebtItemOutcome.RunFailed)]
+    [TestCase(null, null, DebtItemOutcome.RunFailed)]
+    [TestCase("something-new", null, DebtItemOutcome.RunFailed)]
+    public void A_run_that_failed_is_told_apart_from_a_decision_that_was_not_accepted(
+        string? status, string? outcome, DebtItemOutcome expected)
+        => TechDebtTriage.Classify(status, outcome).Should().Be(expected);
+
+    // ── labels written back ──────────────────────────────────────────────
+
     [Test]
     public void An_accepted_decision_writes_its_labels_and_replaces_the_filed_priority()
     {
-        var change = TechDebtTriage.LabelChange(true, Decision, new[] { "tech-debt", "tamma:p3" });
+        var change = TechDebtTriage.LabelChange(DebtItemOutcome.Accepted, Decision, new[] { "tech-debt", "tamma:p3" });
 
         change.Add.Should().BeEquivalentTo("tamma:backend-bug", "tamma:p1", "tamma:assist");
-        change.Remove.Should().Equal("tamma:p3");
+        change.Remove.Should().BeEquivalentTo("tamma:p3", TriageLabels.Triaging);
         TriageLabels.IsTriaged(change.Add).Should().BeTrue("the next sweep and issue-triage must both skip it");
     }
 
     [Test]
     public void The_same_filed_priority_is_not_removed()
-        => TechDebtTriage.LabelChange(true, Decision, new[] { "tamma:p1" }).Remove.Should().BeEmpty();
+        => TechDebtTriage.LabelChange(DebtItemOutcome.Accepted, Decision, new[] { "tamma:p1" }).Remove
+            .Should().Equal(TriageLabels.Triaging);
 
     [Test]
     public void A_decision_that_was_not_accepted_hands_the_issue_to_a_person()
     {
-        var change = TechDebtTriage.LabelChange(false, null, new[] { "tech-debt", "tamma:p2" });
+        var change = TechDebtTriage.LabelChange(DebtItemOutcome.NotAccepted, null, new[] { "tech-debt", "tamma:p2" });
 
         change.Add.Should().Equal(TriageLabels.NeedsHuman);
-        change.Remove.Should().BeEmpty("the filed priority stays when nobody decided a new one");
+        change.Remove.Should().Equal(new[] { TriageLabels.Triaging }, "the filed priority stays when nobody decided a new one");
         TriageLabels.SkipTriage(change.Add).Should().BeTrue();
+    }
+
+    [Test]
+    public void A_run_that_failed_is_marked_as_an_error_not_handed_to_a_person()
+    {
+        var change = TechDebtTriage.LabelChange(DebtItemOutcome.RunFailed, Decision, new[] { "tech-debt", "tamma:p2" });
+
+        change.Add.Should().Equal(new[] { TriageLabels.Error }, "the same label issue-triage writes when its run fails");
+        change.Add.Should().NotContain(TriageLabels.NeedsHuman);
+        change.Remove.Should().Equal(TriageLabels.Triaging);
     }
 
     [TestCase("{\"priority\":\"p1\",\"automation\":\"auto\",\"reasoning\":\"r\"}")]
@@ -172,19 +232,22 @@ public class TechDebtTriageTests
     [TestCase("")]
     public void An_accepted_decision_without_a_kind_also_goes_to_a_person(string decisionJson)
     {
-        var change = TechDebtTriage.LabelChange(true, decisionJson, new[] { "tech-debt" });
+        var change = TechDebtTriage.LabelChange(DebtItemOutcome.Accepted, decisionJson, new[] { "tech-debt" });
 
         change.Add.Should().Contain(TriageLabels.NeedsHuman);
+        change.Remove.Should().Contain(TriageLabels.Triaging);
         TriageLabels.SkipTriage(change.Add).Should().BeTrue("otherwise every sweep would triage it again");
     }
 
     [Test]
     public void The_issue_comment_says_what_happened()
     {
-        TechDebtTriage.Message(true, new[] { "tamma:backend-bug", "tamma:p1", "tamma:assist" })
+        TechDebtTriage.Message(DebtItemOutcome.Accepted, new[] { "tamma:backend-bug", "tamma:p1", "tamma:assist" })
             .Should().Contain("tamma:p1").And.Contain("tech-debt sweep");
-        TechDebtTriage.Message(false, new[] { TriageLabels.NeedsHuman })
+        TechDebtTriage.Message(DebtItemOutcome.NotAccepted, new[] { TriageLabels.NeedsHuman })
             .Should().Contain("A person should decide");
+        TechDebtTriage.Message(DebtItemOutcome.RunFailed, new[] { TriageLabels.Error })
+            .Should().Contain("failed").And.Contain(TriageLabels.Error);
     }
 
     // ── events ───────────────────────────────────────────────────────────

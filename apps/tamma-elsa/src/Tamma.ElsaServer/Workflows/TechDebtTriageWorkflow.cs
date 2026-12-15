@@ -8,9 +8,8 @@ using Elsa.Workflows.Activities.Flowchart.Activities;
 using Elsa.Workflows.Management.Activities.SetOutput;
 using Elsa.Workflows.Memory;
 using Elsa.Workflows.Runtime.Activities;
-using Tamma.Activities.Documents;
 using Tamma.Activities.TechDebt;
-using Tamma.Core.Documents.Resume;
+using Tamma.Core.Documents.Types;
 using Tamma.Core.TechDebt;
 using Tamma.ElsaServer.Workflows.Helpers;
 using FlowEndpoint = Elsa.Workflows.Activities.Flowchart.Models.Endpoint;
@@ -23,33 +22,38 @@ namespace Tamma.ElsaServer.Workflows;
 /// Story 41-11 — the scheduled tech-debt sweep (<c>tech-debt-triage</c>, the id
 /// <c>SchedulableDefinitions</c> reserves for it). It reads the repository's open issues
 /// labelled <c>tech-debt</c> or <c>known-issue</c> (the labels <c>file_issue</c> files deferred
-/// review findings under), and for each one triage has not handled yet:
+/// review findings under), and starts a triage run for each one triage has not handled yet:
 ///
 /// <code>
 /// fetch → select (skip handled, highest filed priority first, at most maxItems)
-///   → per item: tech-debt-item-triage (reviewed TriageDecision) → write labels
-///       accepted          → tamma: kind + priority + automation (replacing the filed priority)
-///       not accepted      → tamma:needs-human
-///   → TECH_DEBT.SWEEP.COMPLETED
+///   → per item: mark tamma:triaging → start tech-debt-item-triage (no wait)
+///   → TECH_DEBT.SWEEP.COMPLETED (started, failed, alreadyHandled, leftForNextRun, truncated)
 /// </code>
 ///
-/// <para><b>Fail closed per item:</b> an item whose decision is not accepted, or whose labels
-/// cannot be written, records <c>TECH_DEBT.SWEEP.ITEM_FAILED</c> and the sweep moves on. A read
-/// failure fails the whole sweep loudly (<c>TECH_DEBT.SWEEP.FAILED</c>) and never reads as "no
-/// debt".</para>
+/// <para><b>Never held up by one item:</b> the sweep does not wait for an item run. Each item run
+/// (<see cref="TechDebtItemTriageWorkflow"/>) writes its own labels when its decision is made, so
+/// an item waiting for a person does not delay the others.</para>
 ///
-/// <para><b>Idempotent:</b> labels record what is done, the same rule <c>issue-triage</c> uses,
-/// so the two sweeps never triage one issue twice. Each item's lifecycle is keyed by repository
-/// and issue number, so a sweep that crashed after a decision was accepted reuses it.</para>
+/// <para><b>One owner per issue:</b> the <c>tamma:triaging</c> mark is written before the run
+/// starts, so no other sweep picks the issue up while it runs; an item that cannot be marked is
+/// not started (<c>TECH_DEBT.SWEEP.ITEM_FAILED</c>) and the sweep moves on. <c>issue-triage</c>
+/// leaves debt issues to this sweep (<see cref="TechDebtTriage.IsDebtIssue"/>).</para>
 ///
-/// <para>Inputs: <c>repository</c> (owner/name), <c>tenantId</c> (set by the scheduler),
-/// <c>maxItems</c> (optional, default <see cref="TechDebtTriage.DefaultMaxItems"/>).</para>
+/// <para><b>Fail loud:</b> a missing repository or tenant, or a failed read, fails the whole sweep
+/// (<c>TECH_DEBT.SWEEP.FAILED</c>) and never reads as "no debt". A read that stopped at its page
+/// limit is reported as <c>truncated</c>.</para>
+///
+/// <para>Inputs: <c>repository</c> (owner/name), <c>tenantId</c> (set by the scheduler or the
+/// tenant start endpoint), <c>maxItems</c> (optional; by default every open item, up to
+/// <see cref="TechDebtTriage.MaxItemsCap"/>).</para>
+///
+/// <para>No resume declaration: the sweep holds no document of its own. A rerun is safe because
+/// the labels record what is done (a marked or triaged issue is skipped), and each item run
+/// re-enters its own lifecycle.</para>
 /// </summary>
-[ResumeBehavior(ResumeMode.LatestStateReEntry)]
 public class TechDebtTriageWorkflow : WorkflowBase
 {
     public const string WorkflowDefinitionId = "tech-debt-triage";
-    private const string TriageDecisionDocumentType = "triage-decision";
 
     private static readonly Regex OwnerName = new(@"^[A-Za-z0-9_.\-]+/[A-Za-z0-9_.\-]+$", RegexOptions.CultureInvariant);
 
@@ -58,7 +62,7 @@ public class TechDebtTriageWorkflow : WorkflowBase
         builder.Name = "Tech-Debt Triage Sweep";
         builder.DefinitionId = WorkflowDefinitionId;
         builder.Version = WorkflowVersions.ComputedVersion;
-        builder.Description = "Triage the open tech-debt and known-issue issues of a repository and label them";
+        builder.Description = "Start a triage run for each open tech-debt and known-issue issue of a repository";
 
         var repository = builder.WithVariable<string>("Repository", "").Persisted();
         var tenantId = builder.WithVariable<string>("TenantId", "").Persisted();
@@ -66,29 +70,20 @@ public class TechDebtTriageWorkflow : WorkflowBase
 
         var fetchedJson = builder.WithVariable<string>("FetchedJson", "[]").Persisted();
         var fetchFailure = builder.WithVariable<string>("FetchFailure", "").Persisted();
+        var truncated = builder.WithVariable<bool>("Truncated", false).Persisted();
         var itemsJson = builder.WithVariable<string>("ItemsJson", "[]").Persisted();
         var itemCount = builder.WithVariable<int>("ItemCount", 0).Persisted();
         var alreadyHandled = builder.WithVariable<int>("AlreadyHandled", 0).Persisted();
         var leftForNextRun = builder.WithVariable<int>("LeftForNextRun", 0).Persisted();
         var index = builder.WithVariable<int>("ItemIndex", 0).Persisted();
-        var triaged = builder.WithVariable<int>("Triaged", 0).Persisted();
+        var started = builder.WithVariable<int>("Started", 0).Persisted();
         var failed = builder.WithVariable<int>("Failed", 0).Persisted();
         var sweepFailure = builder.WithVariable<string>("SweepFailure", "").Persisted();
 
         var currentJson = builder.WithVariable<string>("CurrentIssueJson", "{}").Persisted();
         var currentNumber = builder.WithVariable<int>("CurrentNumber", 0).Persisted();
-        var currentIssueId = builder.WithVariable<string>("CurrentIssueId", "").Persisted();
-        var reEntryPositionJson = builder.WithVariable<string>().Persisted();
-        var reEntryDocJson = builder.WithVariable<string>().Persisted();
-        var reused = builder.WithVariable<bool>("Reused", false).Persisted();
-        var itemResult = builder.WithVariable<IDictionary<string, object>?>().Persisted();
-        var itemAccepted = builder.WithVariable<bool>("ItemAccepted", false).Persisted();
-        var itemDocumentId = builder.WithVariable<string>("ItemDocumentId", "").Persisted();
         var itemFailure = builder.WithVariable<string>("ItemFailure", "").Persisted();
-        var addLabels = builder.WithVariable<string[]>("AddLabels", Array.Empty<string>()).Persisted();
-        var removeLabels = builder.WithVariable<string[]>("RemoveLabels", Array.Empty<string>()).Persisted();
-        var message = builder.WithVariable<string>("Message", "").Persisted();
-        var labelResult = builder.WithVariable<IDictionary<string, object>?>().Persisted();
+        var markResult = builder.WithVariable<IDictionary<string, object>?>().Persisted();
 
         // ── Read inputs ────────────────────────────────────────────────
         var readInputs = new SetVariable
@@ -97,19 +92,21 @@ public class TechDebtTriageWorkflow : WorkflowBase
             Variable = repository,
             Value = new(ctx =>
             {
-                tenantId.Set(ctx, ctx.GetInput<string>("tenantId") ?? "");
+                tenantId.Set(ctx, (ctx.GetInput<string>("tenantId") ?? "").Trim());
                 maxItems.Set(ctx, TechDebtTriage.ClampMaxItems(ReadInt(ctx.GetInput<object>("maxItems"))));
                 return (object)(ctx.GetInput<string>("repository") ?? "").Trim();
             })
         };
         readInputs.SetDisplayText("Read Inputs");
 
-        var repoPresent = new FlowDecision(ctx => IsOwnerName(repository.Get(ctx)))
-        { Id = "RepoPresent", Name = "Repository Given?" };
-        repoPresent.SetDisplayText("Repository Given?");
+        var inputsPresent = new FlowDecision(ctx => IsOwnerName(repository.Get(ctx)) && !string.IsNullOrWhiteSpace(tenantId.Get(ctx)))
+        { Id = "InputsPresent", Name = "Repository And Tenant Given?" };
+        inputsPresent.SetDisplayText("Repository And Tenant Given?");
 
-        var setNoRepo = SetFailure("SetNoRepository", "Set No-Repository Failure", sweepFailure,
-            _ => "No repository (owner/name) was given to the sweep.");
+        var setBadInputs = SetFailure("SetBadInputs", "Set Missing-Input Failure", sweepFailure,
+            ctx => !IsOwnerName(repository.Get(ctx))
+                ? "No repository (owner/name) was given to the sweep."
+                : "No tenant was given to the sweep.");
 
         var emitStarted = Emit("EmitStarted", "Emit TECH_DEBT.SWEEP.STARTED", TechDebtTriage.Events.Started,
             repository, tenantId, null, ctx => new Dictionary<string, object?> { ["maxItems"] = maxItems.Get(ctx) });
@@ -122,6 +119,7 @@ public class TechDebtTriageWorkflow : WorkflowBase
             TenantId = new(ctx => tenantId.Get(ctx)),
             IssuesJson = new(fetchedJson),
             FailureReason = new(fetchFailure),
+            Truncated = new(truncated),
         };
         fetch.SetDisplayText("Fetch Debt Issues");
 
@@ -159,36 +157,49 @@ public class TechDebtTriageWorkflow : WorkflowBase
                 var i = index.Get(ctx);
                 var issue = i >= 0 && i < items.Count ? items[i] : null;
                 currentNumber.Set(ctx, issue?.Number ?? 0);
-                currentIssueId.Set(ctx, issue is null ? "" : TechDebtTriage.ItemIssueId(repository.Get(ctx) ?? "", issue.Number));
                 return (object)(issue is null ? "{}" : JsonSerializer.Serialize(issue));
             })
         };
         extract.SetDisplayText("Extract Current Item");
 
-        var computeReEntry = new ComputeReEntryPositionActivity
+        var markTriaging = new DispatchWorkflow
         {
-            Id = "ComputeReEntryPosition", Name = "Compute Re-Entry Position",
-            IssueId = new(ctx => currentIssueId.Get(ctx)),
-            DocumentType = new(TriageDecisionDocumentType),
-            TenantId = new(ctx => tenantId.Get(ctx)),
-            CorrelationId = new(ctx => currentIssueId.Get(ctx)),
-            PositionJson = new(reEntryPositionJson),
-            ExistingDocumentJson = new(reEntryDocJson),
+            Id = "MarkTriaging", Name = "Mark tamma:triaging",
+            WorkflowDefinitionId = new("update-issue-status"),
+            Input = new(ctx => (IDictionary<string, object>?)new Dictionary<string, object>
+            {
+                ["repository"] = repository.Get(ctx) ?? "",
+                ["issueNumber"] = currentNumber.Get(ctx),
+                ["message"] = "",
+                ["tenantId"] = tenantId.Get(ctx) ?? "",
+                ["addLabels"] = new[] { TriageLabels.Triaging },
+            }),
+            WaitForCompletion = new(true),
+            Result = new(markResult),
         };
-        computeReEntry.SetDisplayText("Compute Re-Entry Position");
+        markTriaging.SetDisplayText("Mark tamma:triaging");
 
-        var readPosition = new SetVariable
+        var markerAdded = new FlowDecision(ctx => SingleIssueCycleWorkflow.IsIssueUpdateConfirmed(markResult.Get(ctx)))
+        { Id = "MarkerAdded", Name = "Marked?" };
+        markerAdded.SetDisplayText("Marked?");
+
+        var setMarkFailed = new SetVariable
         {
-            Id = "ReadPosition", Name = "Read Re-Entry Position",
-            Variable = reused,
-            Value = new(ctx => (object)(DocumentLifecycleHelper.DeserializeReEntryPosition(reEntryPositionJson.Get(ctx))?.ResumeAt
-                                        == LifecycleResumeStage.Complete))
+            Id = "SetMarkFailed", Name = "Set Mark-Failed Reason",
+            Variable = itemFailure,
+            Value = new(ctx =>
+            {
+                failed.Set(ctx, failed.Get(ctx) + 1);
+                var reason = ReadString(markResult.Get(ctx), "exitReason");
+                return (object)$"the issue could not be marked {TriageLabels.Triaging}, so its triage was not started ({NonEmpty(reason, "issue-update-failed")})";
+            })
         };
-        readPosition.SetDisplayText("Read Re-Entry Position");
+        setMarkFailed.SetDisplayText("Set Mark-Failed Reason");
 
+        // Not waited for: the item run writes its own labels when its decision is made.
         var dispatchItem = new DispatchWorkflow
         {
-            Id = "DispatchItemTriage", Name = "Triage One Item",
+            Id = "DispatchItemTriage", Name = "Start Item Triage",
             WorkflowDefinitionId = new(TechDebtItemTriageWorkflow.WorkflowDefinitionId),
             Input = new(ctx => (IDictionary<string, object>?)new Dictionary<string, object>
             {
@@ -196,86 +207,14 @@ public class TechDebtTriageWorkflow : WorkflowBase
                 ["debtItemJson"] = ItemJsonOf(currentJson.Get(ctx)),
                 ["tenantId"] = tenantId.Get(ctx) ?? "",
             }),
-            WaitForCompletion = new(true),
-            Result = new(itemResult),
+            WaitForCompletion = new(false),
         };
-        dispatchItem.SetDisplayText("Triage One Item");
+        dispatchItem.SetDisplayText("Start Item Triage");
 
-        var readItem = new SetVariable
-        {
-            Id = "ReadItemResult", Name = "Read Item Result",
-            Variable = itemAccepted,
-            Value = new(ctx =>
-            {
-                var result = itemResult.Get(ctx);
-                var accepted = ReadBool(result, "accepted");
-                itemDocumentId.Set(ctx, ReadString(result, "documentId"));
-                itemFailure.Set(ctx, accepted ? "" : NonEmpty(ReadString(result, "failureDetail"), "the triage decision was not accepted"));
-                var labels = IssueLabels(currentJson.Get(ctx));
-                var change = TechDebtTriage.LabelChange(accepted, ReadString(result, "documentJson"), labels);
-                addLabels.Set(ctx, change.Add.ToArray());
-                removeLabels.Set(ctx, change.Remove.ToArray());
-                message.Set(ctx, TechDebtTriage.Message(accepted, change.Add));
-                return (object)accepted;
-            })
-        };
-        readItem.SetDisplayText("Read Item Result");
-
-        var applyLabels = new DispatchWorkflow
-        {
-            Id = "ApplyLabels", Name = "Write Triage Labels",
-            WorkflowDefinitionId = new("update-issue-status"),
-            Input = new(ctx => (IDictionary<string, object>?)new Dictionary<string, object>
-            {
-                ["repository"] = repository.Get(ctx) ?? "",
-                ["issueNumber"] = currentNumber.Get(ctx),
-                ["message"] = message.Get(ctx) ?? "",
-                ["tenantId"] = tenantId.Get(ctx) ?? "",
-                ["addLabels"] = addLabels.Get(ctx) ?? Array.Empty<string>(),
-                ["removeLabels"] = removeLabels.Get(ctx) ?? Array.Empty<string>(),
-            }),
-            WaitForCompletion = new(true),
-            Result = new(labelResult),
-        };
-        applyLabels.SetDisplayText("Write Triage Labels");
-
-        var labelsWritten = new FlowDecision(ctx => SingleIssueCycleWorkflow.IsIssueUpdateConfirmed(labelResult.Get(ctx)))
-        { Id = "LabelsWritten", Name = "Labels Written?" };
-        labelsWritten.SetDisplayText("Labels Written?");
-
-        var acceptedGate = new FlowDecision(ctx => itemAccepted.Get(ctx))
-        { Id = "ItemAccepted", Name = "Decision Accepted?" };
-        acceptedGate.SetDisplayText("Decision Accepted?");
-
-        var countTriaged = Count("CountTriaged", "Count Triaged", triaged);
-        var countNotAccepted = Count("CountNotAccepted", "Count Not Accepted", failed);
-        var setLabelsFailed = new SetVariable
-        {
-            Id = "SetLabelsFailed", Name = "Set Labels-Failed Reason",
-            Variable = itemFailure,
-            Value = new(ctx =>
-            {
-                failed.Set(ctx, failed.Get(ctx) + 1);
-                var reason = ReadString(labelResult.Get(ctx), "exitReason");
-                return (object)$"the labels could not be written ({NonEmpty(reason, "issue-update-failed")})";
-            })
-        };
-        setLabelsFailed.SetDisplayText("Set Labels-Failed Reason");
-
-        var emitItem = Emit("EmitItem", "Emit TECH_DEBT.SWEEP.ITEM", TechDebtTriage.Events.Item,
-            repository, tenantId, currentNumber, ctx => new Dictionary<string, object?>
-            {
-                ["documentId"] = itemDocumentId.Get(ctx),
-                ["labels"] = addLabels.Get(ctx),
-                ["reused"] = reused.Get(ctx),
-            });
+        var countStarted = Count("CountStarted", "Count Started", started);
 
         var emitItemFailed = Emit("EmitItemFailed", "Emit TECH_DEBT.SWEEP.ITEM_FAILED", TechDebtTriage.Events.ItemFailed,
-            repository, tenantId, currentNumber, ctx => new Dictionary<string, object?>
-            {
-                ["reason"] = itemFailure.Get(ctx),
-                ["documentId"] = itemDocumentId.Get(ctx),
-            });
+            repository, tenantId, currentNumber, ctx => new Dictionary<string, object?> { ["reason"] = itemFailure.Get(ctx) });
 
         var next = new SetVariable
         {
@@ -290,10 +229,11 @@ public class TechDebtTriageWorkflow : WorkflowBase
             repository, tenantId, null, ctx => new Dictionary<string, object?>
             {
                 ["selected"] = itemCount.Get(ctx),
-                ["triaged"] = triaged.Get(ctx),
+                ["started"] = started.Get(ctx),
                 ["failed"] = failed.Get(ctx),
                 ["alreadyHandled"] = alreadyHandled.Get(ctx),
                 ["leftForNextRun"] = leftForNextRun.Get(ctx),
+                ["truncated"] = truncated.Get(ctx),
                 ["maxItems"] = maxItems.Get(ctx),
             });
 
@@ -306,9 +246,10 @@ public class TechDebtTriageWorkflow : WorkflowBase
             Activities =
             {
                 WithLabel(new SetOutput { Id = "OutOutcome", OutputName = new("outcome"), OutputValue = new(ctx => (object)(string.IsNullOrEmpty(sweepFailure.Get(ctx)) ? "completed" : "failed")) }, "Output outcome"),
-                WithLabel(new SetOutput { Id = "OutTriaged", OutputName = new("triaged"), OutputValue = new(ctx => (object)triaged.Get(ctx)) }, "Output triaged"),
+                WithLabel(new SetOutput { Id = "OutStarted", OutputName = new("started"), OutputValue = new(ctx => (object)started.Get(ctx)) }, "Output started"),
                 WithLabel(new SetOutput { Id = "OutFailed", OutputName = new("failed"), OutputValue = new(ctx => (object)failed.Get(ctx)) }, "Output failed"),
                 WithLabel(new SetOutput { Id = "OutLeft", OutputName = new("leftForNextRun"), OutputValue = new(ctx => (object)leftForNextRun.Get(ctx)) }, "Output leftForNextRun"),
+                WithLabel(new SetOutput { Id = "OutTruncated", OutputName = new("truncated"), OutputValue = new(ctx => (object)truncated.Get(ctx)) }, "Output truncated"),
                 WithLabel(new SetOutput { Id = "OutFailure", OutputName = new("failureReason"), OutputValue = new(ctx => (object)(sweepFailure.Get(ctx) ?? "")) }, "Output failureReason"),
             }
         };
@@ -320,17 +261,16 @@ public class TechDebtTriageWorkflow : WorkflowBase
             Start = readInputs,
             Activities =
             {
-                readInputs, repoPresent, setNoRepo, emitStarted, fetch, setFetchFailed, select, hasMore,
-                extract, computeReEntry, readPosition, dispatchItem, readItem, applyLabels, labelsWritten,
-                acceptedGate, countTriaged, countNotAccepted, setLabelsFailed, emitItem, emitItemFailed, next,
+                readInputs, inputsPresent, setBadInputs, emitStarted, fetch, setFetchFailed, select, hasMore,
+                extract, markTriaging, markerAdded, setMarkFailed, dispatchItem, countStarted, emitItemFailed, next,
                 emitCompleted, emitSweepFailed, setOutputs,
             },
             Connections =
             {
-                new(readInputs, repoPresent),
-                new(new FlowEndpoint(repoPresent, "False"), new FlowEndpoint(setNoRepo)),
-                new(setNoRepo, emitSweepFailed),
-                new(new FlowEndpoint(repoPresent, "True"), new FlowEndpoint(emitStarted)),
+                new(readInputs, inputsPresent),
+                new(new FlowEndpoint(inputsPresent, "False"), new FlowEndpoint(setBadInputs)),
+                new(setBadInputs, emitSweepFailed),
+                new(new FlowEndpoint(inputsPresent, "True"), new FlowEndpoint(emitStarted)),
                 new(emitStarted, fetch),
                 new(new FlowEndpoint(fetch, "Failure"), new FlowEndpoint(setFetchFailed)),
                 new(setFetchFailed, emitSweepFailed),
@@ -338,21 +278,14 @@ public class TechDebtTriageWorkflow : WorkflowBase
                 new(select, hasMore),
 
                 new(new FlowEndpoint(hasMore, "True"), new FlowEndpoint(extract)),
-                new(extract, computeReEntry),
-                new(computeReEntry, readPosition),
-                new(readPosition, dispatchItem),
-                new(dispatchItem, readItem),
-                new(readItem, applyLabels),
-                new(applyLabels, labelsWritten),
-                new(new FlowEndpoint(labelsWritten, "True"), new FlowEndpoint(acceptedGate)),
-                new(new FlowEndpoint(acceptedGate, "True"), new FlowEndpoint(countTriaged)),
-                new(countTriaged, emitItem),
-                new(new FlowEndpoint(acceptedGate, "False"), new FlowEndpoint(countNotAccepted)),
-                new(countNotAccepted, emitItemFailed),
-                new(new FlowEndpoint(labelsWritten, "False"), new FlowEndpoint(setLabelsFailed)),
-                new(setLabelsFailed, emitItemFailed),
-                // Every item outcome moves on to the next item: one failure never ends the sweep.
-                new(emitItem, next),
+                new(extract, markTriaging),
+                new(markTriaging, markerAdded),
+                new(new FlowEndpoint(markerAdded, "True"), new FlowEndpoint(dispatchItem)),
+                new(dispatchItem, countStarted),
+                new(new FlowEndpoint(markerAdded, "False"), new FlowEndpoint(setMarkFailed)),
+                new(setMarkFailed, emitItemFailed),
+                // Every item moves on to the next item: one failure never ends the sweep.
+                new(countStarted, next),
                 new(emitItemFailed, next),
                 new(next, hasMore),
 
@@ -361,7 +294,7 @@ public class TechDebtTriageWorkflow : WorkflowBase
                 new(emitSweepFailed, setOutputs),
             }
         };
-        FlowJoins.WaitAny(flowchart, emitItemFailed, next, emitSweepFailed, setOutputs);
+        FlowJoins.WaitAny(flowchart, next, emitSweepFailed, setOutputs);
         builder.Root = flowchart;
     }
 
@@ -382,19 +315,6 @@ public class TechDebtTriageWorkflow : WorkflowBase
         }
     }
 
-    private static IReadOnlyList<string> IssueLabels(string? issueJson)
-    {
-        try
-        {
-            return (string.IsNullOrWhiteSpace(issueJson) ? null : JsonSerializer.Deserialize<DebtIssue>(issueJson))?.Labels
-                   ?? Array.Empty<string>();
-        }
-        catch (JsonException)
-        {
-            return Array.Empty<string>();
-        }
-    }
-
     private static int ReadInt(object? raw) => raw switch
     {
         int i => i,
@@ -402,17 +322,6 @@ public class TechDebtTriageWorkflow : WorkflowBase
         JsonElement { ValueKind: JsonValueKind.Number } e when e.TryGetInt32(out var v) => v,
         _ => int.TryParse(raw?.ToString(), out var p) ? p : 0,
     };
-
-    private static bool ReadBool(IDictionary<string, object>? result, string key)
-    {
-        if (result is null || !result.TryGetValue(key, out var v)) return false;
-        return v switch
-        {
-            bool b => b,
-            JsonElement { ValueKind: JsonValueKind.True } => true,
-            _ => string.Equals(v?.ToString(), "true", StringComparison.OrdinalIgnoreCase),
-        };
-    }
 
     private static string ReadString(IDictionary<string, object>? result, string key)
         => result != null && result.TryGetValue(key, out var v) && v is not null

@@ -20,9 +20,15 @@ namespace Tamma.Activities.TechDebt;
 /// </summary>
 public interface IDebtIssueSource
 {
-    Task<IReadOnlyList<DebtIssue>> ListOpenAsync(
+    Task<DebtIssueListing> ListOpenAsync(
         string repository, string? tenantId, string label, CancellationToken ct);
 }
+
+/// <summary>
+/// The issues read for one label. <see cref="Truncated"/> is true when the read stopped at its
+/// page limit with the last page full, so there may be more issues it did not read.
+/// </summary>
+public sealed record DebtIssueListing(IReadOnlyList<DebtIssue> Issues, bool Truncated);
 
 /// <summary>A debt-issue read failed. The message names the status, never a secret.</summary>
 public sealed class DebtIssueSourceException(string message) : Exception(message);
@@ -30,17 +36,19 @@ public sealed class DebtIssueSourceException(string message) : Exception(message
 /// <summary>
 /// <see cref="IDebtIssueSource"/> over the engine callback <c>GET /api/engine/issues</c>, which
 /// reads the tenant's own tracker through its platform connection. Pages until a short page,
-/// up to <see cref="MaxPages"/> pages of <see cref="PageSize"/>.
+/// up to <see cref="MaxPages"/> pages of <see cref="PageSize"/>; a full last page is reported
+/// as <see cref="DebtIssueListing.Truncated"/>, never silently.
 /// </summary>
 public sealed class EngineDebtIssueSource(HttpClient http, string baseUrl) : IDebtIssueSource
 {
     public const int PageSize = 100;
     public const int MaxPages = 10;
 
-    public async Task<IReadOnlyList<DebtIssue>> ListOpenAsync(
+    public async Task<DebtIssueListing> ListOpenAsync(
         string repository, string? tenantId, string label, CancellationToken ct)
     {
         var all = new List<DebtIssue>();
+        var lastPageFull = false;
         for (var page = 1; page <= MaxPages; page++)
         {
             var url = $"{baseUrl}/api/engine/issues?repo={Uri.EscapeDataString(repository)}&state=open"
@@ -56,9 +64,10 @@ public sealed class EngineDebtIssueSource(HttpClient http, string baseUrl) : IDe
             var issues = TechDebtTriage.ParseIssuePage(body)
                 ?? throw new DebtIssueSourceException($"The '{label}' issue list could not be read.");
             all.AddRange(issues);
-            if (issues.Count < PageSize) break;
+            lastPageFull = issues.Count >= PageSize;
+            if (!lastPageFull) break;
         }
-        return all;
+        return new DebtIssueListing(all, lastPageFull);
     }
 }
 
@@ -66,7 +75,8 @@ public sealed class EngineDebtIssueSource(HttpClient http, string baseUrl) : IDe
 /// Story 41-11 — reads the open issues labelled <c>tech-debt</c> or <c>known-issue</c> for the
 /// sweep. <b>Fail loud</b>: any failed or unreadable read completes the <c>Failure</c> outcome
 /// with <see cref="FailureReason"/>, so the sweep records <c>TECH_DEBT.SWEEP.FAILED</c> instead of
-/// reporting that there is no debt. No source configured is also a failure.
+/// reporting that there is no debt. No source configured is also a failure. A read that stopped
+/// at its page limit succeeds with <see cref="Truncated"/> set, and the sweep reports it.
 /// </summary>
 [Activity("Tamma.TechDebt", "Fetch Debt Issues",
     "Read the open tech-debt and known-issue issues of a repository",
@@ -85,6 +95,9 @@ public class FetchDebtIssuesActivity : TammaOutcomeActivity
 
     [Output(Description = "Why the read failed; empty on success")]
     public Output<string> FailureReason { get; set; } = default!;
+
+    [Output(Description = "True when a read stopped at its page limit, so some issues may not have been read")]
+    public Output<bool> Truncated { get; set; } = default!;
 
     [JsonConstructor]
     public FetchDebtIssuesActivity() { }
@@ -105,11 +118,19 @@ public class FetchDebtIssuesActivity : TammaOutcomeActivity
         try
         {
             var all = new List<DebtIssue>();
+            var truncated = false;
             foreach (var label in TechDebtTriage.SourceLabels)
-                all.AddRange(await source.ListOpenAsync(repo, tenant, label, context.CancellationToken));
+            {
+                var listing = await source.ListOpenAsync(repo, tenant, label, context.CancellationToken);
+                all.AddRange(listing.Issues);
+                truncated |= listing.Truncated;
+            }
+            if (truncated)
+                Logger?.LogWarning("The debt issue read for {Repo} stopped at its page limit; some issues were not read", repo);
             var unique = all.GroupBy(i => i.Number).Select(g => g.OrderByDescending(i => i.Labels.Count).First()).ToList();
             IssuesJson.Set(context, JsonSerializer.Serialize(unique));
             FailureReason.Set(context, "");
+            Truncated.Set(context, truncated);
             await context.CompleteActivityWithOutcomesAsync("Success");
         }
         catch (Exception ex) when (ex is DebtIssueSourceException or HttpRequestException or TaskCanceledException)
@@ -123,6 +144,7 @@ public class FetchDebtIssuesActivity : TammaOutcomeActivity
     {
         IssuesJson.Set(context, "[]");
         FailureReason.Set(context, reason);
+        Truncated.Set(context, false);
         await context.CompleteActivityWithOutcomesAsync("Failure");
     }
 

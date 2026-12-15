@@ -26,16 +26,36 @@ public class TechDebtWorkflowStructureTests
     // ── the per-item binding ─────────────────────────────────────────────
 
     [Test]
-    public void The_item_binding_is_thin_one_lifecycle_dispatch_no_model_call_no_finish()
+    public void The_item_run_drafts_through_the_lifecycle_then_writes_its_own_labels()
     {
         var g = new FlowGraph(new TechDebtItemTriageWorkflow());
 
         g.Flowchart.Activities.OfType<DispatchWorkflow>().Select(DispatchTarget)
-            .Should().Equal("document-lifecycle");
+            .Should().BeEquivalentTo("document-lifecycle", "update-issue-status");
+        g.Sources("ApplyLabels").Should().Equal("ReadLifecycleExit");
+        g.Sources("ReadLifecycleExit").Should().Equal("DispatchLifecycle");
+        g.Activity<DispatchWorkflow>("DispatchLifecycle").WaitForCompletion.Expression!.Value.Should().Be(true);
+        g.Activity<DispatchWorkflow>("ApplyLabels").WaitForCompletion.Expression!.Value.Should().Be(true);
         g.Flowchart.Activities.OfType<Finish>().Should().BeEmpty();
         g.Has("ComputeReEntryPosition").Should().BeTrue();
         typeof(TechDebtItemTriageWorkflow).GetCustomAttributes(typeof(ResumeBehaviorAttribute), false)
             .Cast<ResumeBehaviorAttribute>().Single().Mode.Should().Be(ResumeMode.LatestStateReEntry);
+    }
+
+    [Test]
+    public void Every_item_outcome_is_recorded_and_a_label_write_failure_is_never_counted_as_triaged()
+    {
+        var g = new FlowGraph(new TechDebtItemTriageWorkflow());
+
+        g.HasEdge("LabelsWritten", "ItemAccepted", "True").Should().BeTrue();
+        g.HasEdge("LabelsWritten", "SetLabelsFailed", "False").Should().BeTrue();
+        g.HasEdge("ItemAccepted", "EmitItem", "True").Should().BeTrue();
+        g.HasEdge("ItemAccepted", "EmitItemFailed", "False").Should().BeTrue();
+        g.HasEdge("SetLabelsFailed", "EmitItemFailed").Should().BeTrue();
+        g.Sources("EmitItem").Should().Equal("ItemAccepted");
+        g.Reachable("LabelsWritten", "False").Should().NotContain("EmitItem");
+        g.Reachable("ItemAccepted", "True").Should().Contain("SetOutputs");
+        g.Reachable("ItemAccepted", "False").Should().Contain("SetOutputs");
     }
 
     [Test]
@@ -59,6 +79,8 @@ public class TechDebtWorkflowStructureTests
         input["tenantId"].Should().Be("t1");
         input["acceptanceRulesJson"].Should().Be(TriageBindingHelper.DefaultTriageRulesJson(),
             "the rules are fixed here and never read from the workflow input");
+        input["decisionExpiryMinutes"].Should().Be(LifecycleBindingHelper.DefaultDecisionExpiryMinutes,
+            "a decision nobody answers ends the item (to a person) instead of waiting forever");
 
         using var vars = JsonDocument.Parse((string)input["producerVariablesJson"]);
         vars.RootElement.EnumerateObject().Select(p => p.Name)
@@ -77,7 +99,7 @@ public class TechDebtWorkflowStructureTests
         Tamma.Api.Endpoints.TenantStartableWorkflows.Allowed.Should().NotContain(TechDebtItemTriageWorkflow.WorkflowDefinitionId,
             "the per-item binding is internal to the sweep");
         typeof(TechDebtTriageWorkflow).GetCustomAttributes(typeof(ResumeBehaviorAttribute), false)
-            .Cast<ResumeBehaviorAttribute>().Single().Mode.Should().Be(ResumeMode.LatestStateReEntry);
+            .Should().BeEmpty("the sweep holds no document; the labels make a rerun safe");
     }
 
     [Test]
@@ -88,14 +110,13 @@ public class TechDebtWorkflowStructureTests
     }
 
     [Test]
-    public void The_sweep_starts_only_the_item_triage_and_the_label_writer_and_never_a_model_directly()
+    public void The_sweep_starts_only_the_item_runs_and_the_label_writer_and_never_a_model_directly()
     {
         var g = new FlowGraph(new TechDebtTriageWorkflow());
 
         g.Flowchart.Activities.OfType<DispatchWorkflow>().Select(DispatchTarget)
             .Should().BeEquivalentTo("tech-debt-item-triage", "update-issue-status");
         g.Flowchart.Activities.OfType<Finish>().Should().BeEmpty();
-        g.Activity<ComputeReEntryPositionActivity>("ComputeReEntryPosition").Should().NotBeNull();
     }
 
     [Test]
@@ -110,11 +131,12 @@ public class TechDebtWorkflowStructureTests
     }
 
     [Test]
-    public void No_repository_fails_before_any_read()
+    public void No_repository_or_tenant_fails_before_any_read()
     {
         var g = new FlowGraph(new TechDebtTriageWorkflow());
-        g.HasEdge("RepoPresent", "SetNoRepository", "False").Should().BeTrue();
-        g.Reachable("RepoPresent", "False").Should().NotContain("FetchDebtIssues");
+        g.HasEdge("InputsPresent", "SetBadInputs", "False").Should().BeTrue();
+        g.HasEdge("SetBadInputs", "EmitSweepFailed").Should().BeTrue();
+        g.Reachable("InputsPresent", "False").Should().NotContain("FetchDebtIssues");
         TechDebtTriageWorkflow.IsOwnerName("acme/app").Should().BeTrue();
         TechDebtTriageWorkflow.IsOwnerName("").Should().BeFalse();
         TechDebtTriageWorkflow.IsOwnerName("acme").Should().BeFalse();
@@ -122,31 +144,29 @@ public class TechDebtWorkflowStructureTests
     }
 
     [Test]
-    public void Every_item_outcome_moves_on_to_the_next_item()
+    public void Each_item_is_marked_triaging_before_its_run_starts_and_the_sweep_does_not_wait_for_it()
     {
         var g = new FlowGraph(new TechDebtTriageWorkflow());
 
-        g.HasEdge("ItemAccepted", "CountTriaged", "True").Should().BeTrue();
-        g.HasEdge("ItemAccepted", "CountNotAccepted", "False").Should().BeTrue();
-        g.HasEdge("LabelsWritten", "SetLabelsFailed", "False").Should().BeTrue();
-        g.HasEdge("EmitItem", "NextItem").Should().BeTrue();
-        g.HasEdge("EmitItemFailed", "NextItem").Should().BeTrue();
-        g.HasEdge("NextItem", "HasMoreItems").Should().BeTrue();
-        // Reachability would loop back to the next item, so check the edges themselves.
-        g.Targets("LabelsWritten", "False").Should().Equal("SetLabelsFailed");
-        g.Targets("SetLabelsFailed").Should().Equal(new[] { "EmitItemFailed" },
-            "an item whose labels were not written is not counted as triaged");
-        g.Sources("CountTriaged").Should().Equal("ItemAccepted");
-        g.Sources("EmitItem").Should().Equal("CountTriaged");
+        g.Sources("MarkerAdded").Should().Equal("MarkTriaging");
+        g.Sources("DispatchItemTriage").Should().Equal("MarkerAdded");
+        g.HasEdge("MarkerAdded", "DispatchItemTriage", "True").Should().BeTrue();
+        g.Activity<DispatchWorkflow>("MarkTriaging").WaitForCompletion.Expression!.Value.Should().Be(true);
+        g.Activity<DispatchWorkflow>("DispatchItemTriage").WaitForCompletion.Expression!.Value.Should().Be(false,
+            "one item waiting for a person must not hold up the rest");
     }
 
     [Test]
-    public void The_labels_are_written_only_after_the_item_triage_finished()
+    public void An_item_that_cannot_be_marked_is_not_started_and_the_sweep_moves_on()
     {
         var g = new FlowGraph(new TechDebtTriageWorkflow());
-        g.Sources("ApplyLabels").Should().Equal("ReadItemResult");
-        g.Sources("ReadItemResult").Should().Equal("DispatchItemTriage");
-        g.Activity<DispatchWorkflow>("DispatchItemTriage").WaitForCompletion.Expression!.Value.Should().Be(true);
-        g.Activity<DispatchWorkflow>("ApplyLabels").WaitForCompletion.Expression!.Value.Should().Be(true);
+
+        g.HasEdge("MarkerAdded", "SetMarkFailed", "False").Should().BeTrue();
+        g.Targets("SetMarkFailed").Should().Equal("EmitItemFailed");
+        g.HasEdge("EmitItemFailed", "NextItem").Should().BeTrue();
+        g.HasEdge("DispatchItemTriage", "CountStarted").Should().BeTrue();
+        g.HasEdge("CountStarted", "NextItem").Should().BeTrue();
+        g.HasEdge("NextItem", "HasMoreItems").Should().BeTrue();
+        g.Sources("CountStarted").Should().Equal("DispatchItemTriage");
     }
 }

@@ -15,6 +15,17 @@ public sealed record DebtSelection(IReadOnlyList<DebtIssue> Items, int AlreadyHa
 /// <summary>The labels to add to and remove from an issue after its triage.</summary>
 public sealed record DebtLabelChange(IReadOnlyList<string> Add, IReadOnlyList<string> Remove);
 
+/// <summary>How one item's triage run ended.</summary>
+public enum DebtItemOutcome
+{
+    /// <summary>The decision was accepted: its labels are written.</summary>
+    Accepted,
+    /// <summary>The decision was rejected, or escalated to a person: a person decides.</summary>
+    NotAccepted,
+    /// <summary>The run itself failed (no result, drafts never valid, delivery failed): an error.</summary>
+    RunFailed,
+}
+
 /// <summary>
 /// Story 41-11 — the pure rules of the <c>tech-debt-triage</c> sweep. The sweep reads the open
 /// issues labelled <c>tech-debt</c> or <c>known-issue</c> (the labels the <c>file_issue</c>
@@ -23,8 +34,9 @@ public sealed record DebtLabelChange(IReadOnlyList<string> Add, IReadOnlyList<st
 ///
 /// <para>The labels are the record of what is done, the same rule <c>issue-triage</c> uses
 /// (<see cref="TriageLabels.SkipTriage"/>): an issue with a <c>tamma:</c> kind and automation
-/// label, or one handed to a person, is skipped. So the two sweeps never triage the same issue
-/// twice, whichever runs first.</para>
+/// label, one being triaged (<c>tamma:triaging</c>), one handed to a person, or one whose run
+/// failed is skipped. An issue filed as debt (<see cref="IsDebtIssue"/>) belongs to this sweep
+/// only: <c>issue-triage</c> leaves it alone, so the two sweeps never triage one issue.</para>
 /// </summary>
 public static class TechDebtTriage
 {
@@ -34,11 +46,15 @@ public static class TechDebtTriage
     /// <summary>The labels the sweep reads issues by, one listing call each.</summary>
     public static readonly IReadOnlyList<string> SourceLabels = new[] { TechDebtLabel, KnownIssueLabel };
 
-    /// <summary>Items one sweep triages when the trigger does not say. Each one is a reviewed
-    /// document with model cost, so the default is modest; the rest wait for the next sweep.</summary>
-    public const int DefaultMaxItems = 20;
-
+    /// <summary>
+    /// The most items one sweep starts: a guard against a runaway sweep, not a pace. Nothing
+    /// promises a next run (a person may start the sweep once), so by default a sweep starts
+    /// every open item up to this guard and reports the rest (<c>leftForNextRun</c>).
+    /// </summary>
     public const int MaxItemsCap = 100;
+
+    /// <summary>Items one sweep starts when the trigger does not say: all of them, up to <see cref="MaxItemsCap"/>.</summary>
+    public const int DefaultMaxItems = MaxItemsCap;
 
     private const int UnsetPriorityRank = 4;
 
@@ -101,6 +117,10 @@ public static class TechDebtTriage
         return new DebtSelection(items, unique.Count - open.Count, ordered.Count - items.Count);
     }
 
+    /// <summary>Whether an issue was filed as debt (<c>tech-debt</c> or <c>known-issue</c>, any case).</summary>
+    public static bool IsDebtIssue(IEnumerable<string>? labels)
+        => labels is not null && labels.Any(l => l is not null && SourceLabels.Any(s => string.Equals(l.Trim(), s, StringComparison.OrdinalIgnoreCase)));
+
     /// <summary>The per-sweep item limit: the default when unset or not positive, at most <see cref="MaxItemsCap"/>.</summary>
     public static int ClampMaxItems(int asked)
         => asked <= 0 ? DefaultMaxItems : Math.Min(asked, MaxItemsCap);
@@ -126,21 +146,53 @@ public static class TechDebtTriage
         });
 
     /// <summary>
-    /// The labels to write after triage. An accepted decision writes its kind, priority and
-    /// automation labels, and removes a different <c>tamma:</c> priority the issue was filed
-    /// with. A decision that was not accepted, or has no readable kind, adds
-    /// <c>tamma:needs-human</c>, so a person decides and no later sweep picks it up again.
+    /// How an item's <c>document-lifecycle</c> run ended, from its <c>status</c> and
+    /// <c>outcome</c>. Accepted is accepted. A rejection, or an escalation that needs a person
+    /// (no answer in time, an undecidable review, too ambiguous, out of revision rounds), is not
+    /// accepted. Anything else — no status, drafts that never validated, a failed delivery, a
+    /// status this code does not know — is a failed run, never mistaken for a person's decision.
     /// </summary>
-    public static DebtLabelChange LabelChange(bool accepted, string? decisionJson, IEnumerable<string> currentLabels)
+    public static DebtItemOutcome Classify(string? status, string? outcome)
     {
-        if (!accepted) return new DebtLabelChange(new[] { TriageLabels.NeedsHuman }, Array.Empty<string>());
+        var s = (status ?? "").Trim();
+        if (string.Equals(s, "accepted", StringComparison.Ordinal)) return DebtItemOutcome.Accepted;
+        if (string.Equals(s, "rejected", StringComparison.Ordinal)) return DebtItemOutcome.NotAccepted;
+        if (string.Equals(s, "escalated", StringComparison.Ordinal))
+        {
+            return (outcome ?? "").Trim() switch
+            {
+                "decision-expired" or "review-undecidable" or "ambiguity-above-threshold" or "rounds-exhausted"
+                    => DebtItemOutcome.NotAccepted,
+                _ => DebtItemOutcome.RunFailed,
+            };
+        }
+        return DebtItemOutcome.RunFailed;
+    }
+
+    /// <summary>
+    /// The labels to write when an item's run ends. Every outcome removes
+    /// <c>tamma:triaging</c>. An accepted decision writes its kind, priority and automation
+    /// labels, and removes a different <c>tamma:</c> priority the issue was filed with; one with
+    /// no readable kind also adds <c>tamma:needs-human</c>. A decision that was not accepted adds
+    /// <c>tamma:needs-human</c>. A failed run adds <c>tamma:error</c>, as <c>issue-triage</c> does.
+    /// Each of these stops a later sweep from picking the issue up again.
+    /// </summary>
+    public static DebtLabelChange LabelChange(DebtItemOutcome outcome, string? decisionJson, IEnumerable<string> currentLabels)
+    {
+        var remove = new List<string> { TriageLabels.Triaging };
+        switch (outcome)
+        {
+            case DebtItemOutcome.NotAccepted:
+                return new DebtLabelChange(new[] { TriageLabels.NeedsHuman }, remove);
+            case DebtItemOutcome.RunFailed:
+                return new DebtLabelChange(new[] { TriageLabels.Error }, remove);
+        }
 
         var (kind, priority, automation) = ReadDecision(decisionJson);
         var add = TriageLabels.ForDecision(kind, priority, automation).ToList();
         if (!TriageVocabulary.TryParseKind(kind, out _) && !add.Contains(TriageLabels.NeedsHuman))
             add.Add(TriageLabels.NeedsHuman);
 
-        var remove = new List<string>();
         if (TriageVocabulary.TryParsePriority(priority, out var decided))
         {
             remove.AddRange(currentLabels
@@ -153,10 +205,13 @@ public static class TechDebtTriage
     }
 
     /// <summary>The short issue comment written with the labels.</summary>
-    public static string Message(bool accepted, IEnumerable<string> added)
-        => accepted
-            ? $"Tamma's tech-debt sweep triaged this issue: {string.Join(", ", added)}."
-            : "Tamma's tech-debt sweep could not agree on how to handle this issue. A person should decide.";
+    public static string Message(DebtItemOutcome outcome, IEnumerable<string> added) => outcome switch
+    {
+        DebtItemOutcome.Accepted => $"Tamma's tech-debt sweep triaged this issue: {string.Join(", ", added)}.",
+        DebtItemOutcome.NotAccepted => "Tamma's tech-debt sweep could not agree on how to handle this issue. A person should decide.",
+        _ => $"Tamma's tech-debt sweep failed to triage this issue and marked it {TriageLabels.Error}. "
+             + $"Remove {TriageLabels.Error} to let the next sweep try again.",
+    };
 
     private static string DebtKind(IReadOnlyList<string> labels)
         => labels.Any(l => string.Equals(l.Trim(), TechDebtLabel, StringComparison.OrdinalIgnoreCase))

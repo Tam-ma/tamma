@@ -1,11 +1,14 @@
 using System.Text.Json;
+using Elsa.Expressions.Models;
 using Elsa.Extensions;
 using Elsa.Workflows;
 using Elsa.Workflows.Activities;
 using Elsa.Workflows.Activities.Flowchart.Activities;
 using Elsa.Workflows.Management.Activities.SetOutput;
+using Elsa.Workflows.Memory;
 using Elsa.Workflows.Runtime.Activities;
 using Tamma.Activities.Documents;
+using Tamma.Activities.TechDebt;
 using Tamma.Api.Services.Agents;
 using Tamma.Core.Documents.Resume;
 using Tamma.Core.TechDebt;
@@ -24,12 +27,19 @@ namespace Tamma.ElsaServer.Workflows;
 /// decides. The lifecycle key is <see cref="TechDebtTriage.ItemIssueId"/> (repository and issue
 /// number), so a repeat run reuses an accepted decision instead of drafting a new one.
 ///
-/// <para>Dispatched by <see cref="TechDebtTriageWorkflow"/>, which writes the labels. This
-/// workflow has no side effects outside the document store and its events.</para>
+/// <para>Started by <see cref="TechDebtTriageWorkflow"/>, which marks the issue
+/// <c>tamma:triaging</c> first and does not wait. When the lifecycle ends, this run writes the
+/// issue's labels itself (<see cref="TechDebtTriage.LabelChange"/>), always removing the mark:
+/// accepted → the decision's labels; not accepted → <c>tamma:needs-human</c>; a failed run →
+/// <c>tamma:error</c>. It records <c>TECH_DEBT.SWEEP.ITEM</c> for a triaged issue and
+/// <c>TECH_DEBT.SWEEP.ITEM_FAILED</c> otherwise, including when the labels cannot be written.
+/// The accept gate waits at most <see cref="LifecycleBindingHelper.DefaultDecisionExpiryMinutes"/>
+/// minutes; an unanswered decision ends as not accepted.</para>
 ///
 /// <para>Inputs: <c>repository</c>, <c>debtItemJson</c> (<see cref="TechDebtTriage.ItemJson"/>),
 /// <c>tenantId</c>. Outputs: <c>accepted</c>, <c>status</c>, <c>outcome</c>, <c>documentId</c>,
-/// <c>documentJson</c> (the accepted decision; empty otherwise), <c>failureDetail</c>.</para>
+/// <c>documentJson</c> (the accepted decision; empty otherwise), <c>failureDetail</c>,
+/// <c>labelsWritten</c>.</para>
 /// </summary>
 [ResumeBehavior(ResumeMode.LatestStateReEntry)]
 public class TechDebtItemTriageWorkflow : WorkflowBase
@@ -59,6 +69,13 @@ public class TechDebtItemTriageWorkflow : WorkflowBase
         var documentId = builder.WithVariable<string>("DocumentId", "").Persisted();
         var documentJson = builder.WithVariable<string>("DocumentJson", "").Persisted();
         var failureDetail = builder.WithVariable<string>("FailureDetail", "").Persisted();
+        var itemNumber = builder.WithVariable<int>("ItemNumber", 0).Persisted();
+        var issueLabels = builder.WithVariable<string[]>("IssueLabels", Array.Empty<string>()).Persisted();
+        var reused = builder.WithVariable<bool>("Reused", false).Persisted();
+        var addLabels = builder.WithVariable<string[]>("AddLabels", Array.Empty<string>()).Persisted();
+        var removeLabels = builder.WithVariable<string[]>("RemoveLabels", Array.Empty<string>()).Persisted();
+        var message = builder.WithVariable<string>("Message", "").Persisted();
+        var labelResult = builder.WithVariable<IDictionary<string, object>?>().Persisted();
 
         var readInputs = new SetVariable
         {
@@ -71,6 +88,8 @@ public class TechDebtItemTriageWorkflow : WorkflowBase
                 debtItemJson.Set(ctx, item);
                 tenantId.Set(ctx, ctx.GetInput<string>("tenantId") ?? "");
                 var number = ReadNumber(item);
+                itemNumber.Set(ctx, number);
+                issueLabels.Set(ctx, ReadLabels(item));
                 issueId.Set(ctx, number > 0 && repo.Length > 0 ? TechDebtTriage.ItemIssueId(repo, number) : "");
                 return (object)repo;
             })
@@ -105,6 +124,15 @@ public class TechDebtItemTriageWorkflow : WorkflowBase
         };
         computeReEntry.SetDisplayText("Compute Re-Entry Position");
 
+        var readPosition = new SetVariable
+        {
+            Id = "ReadPosition", Name = "Read Re-Entry Position",
+            Variable = reused,
+            Value = new(ctx => (object)(DocumentLifecycleHelper.DeserializeReEntryPosition(reEntryPositionJson.Get(ctx))?.ResumeAt
+                                        == LifecycleResumeStage.Complete))
+        };
+        readPosition.SetDisplayText("Read Re-Entry Position");
+
         var dispatchLifecycle = new DispatchWorkflow
         {
             Id = "DispatchLifecycle", Name = "Dispatch Document Lifecycle",
@@ -122,17 +150,87 @@ public class TechDebtItemTriageWorkflow : WorkflowBase
             Variable = status,
             Value = new(ctx =>
             {
-                var exit = LifecycleBindingHelper.ReadLifecycleResult(lifecycleResult.Get(ctx));
-                var ok = LifecycleBindingHelper.IsAccepted(exit);
+                var raw = lifecycleResult.Get(ctx);
+                var exit = LifecycleBindingHelper.ReadLifecycleResult(raw);
+                // The raw status, not the fail-closed read: a run that returned no status failed,
+                // and must not read as a decision a person has to make.
+                var itemOutcome = TechDebtTriage.Classify(ReadString(raw, "status"), exit.Outcome);
+                var ok = itemOutcome == DebtItemOutcome.Accepted;
                 accepted.Set(ctx, ok);
                 outcome.Set(ctx, exit.Outcome ?? "");
                 documentId.Set(ctx, exit.DocumentId ?? "");
                 documentJson.Set(ctx, ok ? exit.DocumentJson : "");
-                failureDetail.Set(ctx, ok ? "" : TriageBindingHelper.BuildFailureDetail(exit));
+                failureDetail.Set(ctx, itemOutcome switch
+                {
+                    DebtItemOutcome.Accepted => "",
+                    DebtItemOutcome.NotAccepted => "the triage decision was not accepted: " + TriageBindingHelper.BuildFailureDetail(exit),
+                    _ => "the triage run failed: " + TriageBindingHelper.BuildFailureDetail(exit),
+                });
+                var change = TechDebtTriage.LabelChange(itemOutcome, ok ? exit.DocumentJson : null, issueLabels.Get(ctx) ?? Array.Empty<string>());
+                addLabels.Set(ctx, change.Add.ToArray());
+                removeLabels.Set(ctx, change.Remove.ToArray());
+                message.Set(ctx, TechDebtTriage.Message(itemOutcome, change.Add));
                 return (object)exit.Status;
             })
         };
         readExit.SetDisplayText("Read Lifecycle Exit");
+
+        var applyLabels = new DispatchWorkflow
+        {
+            Id = "ApplyLabels", Name = "Write Triage Labels",
+            WorkflowDefinitionId = new("update-issue-status"),
+            Input = new(ctx => (IDictionary<string, object>?)new Dictionary<string, object>
+            {
+                ["repository"] = repository.Get(ctx) ?? "",
+                ["issueNumber"] = itemNumber.Get(ctx),
+                ["message"] = message.Get(ctx) ?? "",
+                ["tenantId"] = tenantId.Get(ctx) ?? "",
+                ["addLabels"] = addLabels.Get(ctx) ?? Array.Empty<string>(),
+                ["removeLabels"] = removeLabels.Get(ctx) ?? Array.Empty<string>(),
+            }),
+            WaitForCompletion = new(true),
+            Result = new(labelResult),
+        };
+        applyLabels.SetDisplayText("Write Triage Labels");
+
+        var labelsWrittenGate = new FlowDecision(ctx => SingleIssueCycleWorkflow.IsIssueUpdateConfirmed(labelResult.Get(ctx)))
+        { Id = "LabelsWritten", Name = "Labels Written?" };
+        labelsWrittenGate.SetDisplayText("Labels Written?");
+
+        var acceptedGate = new FlowDecision(ctx => accepted.Get(ctx))
+        { Id = "ItemAccepted", Name = "Decision Accepted?" };
+        acceptedGate.SetDisplayText("Decision Accepted?");
+
+        var setLabelsFailed = new SetVariable
+        {
+            Id = "SetLabelsFailed", Name = "Set Labels-Failed Reason",
+            Variable = failureDetail,
+            Value = new(ctx =>
+            {
+                var reason = ReadString(labelResult.Get(ctx), "exitReason");
+                var why = $"the labels could not be written ({(string.IsNullOrWhiteSpace(reason) ? "issue-update-failed" : reason)})";
+                var before = failureDetail.Get(ctx);
+                return (object)(string.IsNullOrWhiteSpace(before) ? why : $"{before}; {why}");
+            })
+        };
+        setLabelsFailed.SetDisplayText("Set Labels-Failed Reason");
+
+        var emitItem = Emit("EmitItem", "Emit TECH_DEBT.SWEEP.ITEM", TechDebtTriage.Events.Item,
+            repository, tenantId, itemNumber, ctx => new Dictionary<string, object?>
+            {
+                ["documentId"] = documentId.Get(ctx),
+                ["labels"] = addLabels.Get(ctx),
+                ["reused"] = reused.Get(ctx),
+            });
+
+        var emitItemFailed = Emit("EmitItemFailed", "Emit TECH_DEBT.SWEEP.ITEM_FAILED", TechDebtTriage.Events.ItemFailed,
+            repository, tenantId, itemNumber, ctx => new Dictionary<string, object?>
+            {
+                ["reason"] = failureDetail.Get(ctx),
+                ["documentId"] = documentId.Get(ctx),
+                ["labels"] = addLabels.Get(ctx),
+                ["labelsWritten"] = SingleIssueCycleWorkflow.IsIssueUpdateConfirmed(labelResult.Get(ctx)),
+            });
 
         var setOutputs = new Sequence
         {
@@ -145,15 +243,20 @@ public class TechDebtItemTriageWorkflow : WorkflowBase
                 WithLabel(new SetOutput { Id = "OutDocumentId", OutputName = new("documentId"), OutputValue = new(ctx => (object)(documentId.Get(ctx) ?? "")) }, "Output documentId"),
                 WithLabel(new SetOutput { Id = "OutDocumentJson", OutputName = new("documentJson"), OutputValue = new(ctx => (object)(documentJson.Get(ctx) ?? "")) }, "Output documentJson"),
                 WithLabel(new SetOutput { Id = "OutFailureDetail", OutputName = new("failureDetail"), OutputValue = new(ctx => (object)(failureDetail.Get(ctx) ?? "")) }, "Output failureDetail"),
+                WithLabel(new SetOutput { Id = "OutLabelsWritten", OutputName = new("labelsWritten"), OutputValue = new(ctx => (object)SingleIssueCycleWorkflow.IsIssueUpdateConfirmed(labelResult.Get(ctx))) }, "Output labelsWritten"),
             }
         };
         setOutputs.SetDisplayText("Set Outputs");
 
-        builder.Root = new Flowchart
+        var flowchart = new Flowchart
         {
             Id = "TechDebtItemTriageFlowchart",
             Start = readInputs,
-            Activities = { readInputs, inputsPresent, setSkipped, computeReEntry, dispatchLifecycle, readExit, setOutputs },
+            Activities =
+            {
+                readInputs, inputsPresent, setSkipped, computeReEntry, readPosition, dispatchLifecycle, readExit,
+                applyLabels, labelsWrittenGate, acceptedGate, setLabelsFailed, emitItem, emitItemFailed, setOutputs,
+            },
             Connections =
             {
                 new(readInputs, inputsPresent),
@@ -162,11 +265,22 @@ public class TechDebtItemTriageWorkflow : WorkflowBase
                 new(new FlowEndpoint(inputsPresent, "True"), new FlowEndpoint(computeReEntry)),
                 // The lifecycle re-enters on its own (it reads the same key); the position read
                 // here is the 39-10 record of where this run starts.
-                new(computeReEntry, dispatchLifecycle),
+                new(computeReEntry, readPosition),
+                new(readPosition, dispatchLifecycle),
                 new(dispatchLifecycle, readExit),
-                new(readExit, setOutputs),
+                new(readExit, applyLabels),
+                new(applyLabels, labelsWrittenGate),
+                new(new FlowEndpoint(labelsWrittenGate, "True"), new FlowEndpoint(acceptedGate)),
+                new(new FlowEndpoint(labelsWrittenGate, "False"), new FlowEndpoint(setLabelsFailed)),
+                new(setLabelsFailed, emitItemFailed),
+                new(new FlowEndpoint(acceptedGate, "True"), new FlowEndpoint(emitItem)),
+                new(new FlowEndpoint(acceptedGate, "False"), new FlowEndpoint(emitItemFailed)),
+                new(emitItem, setOutputs),
+                new(emitItemFailed, setOutputs),
             }
         };
+        FlowJoins.WaitAny(flowchart, emitItemFailed, setOutputs);
+        builder.Root = flowchart;
     }
 
     /// <summary>
@@ -192,7 +306,49 @@ public class TechDebtItemTriageWorkflow : WorkflowBase
             ["correlationId"] = issueId,
             ["tenantId"] = tenantId,
             ["acceptanceRulesJson"] = TriageBindingHelper.DefaultTriageRulesJson(),
+            // A decision nobody answers ends the item (to a person) instead of waiting forever.
+            ["decisionExpiryMinutes"] = LifecycleBindingHelper.DefaultDecisionExpiryMinutes,
         };
+
+    private static string[] ReadLabels(string? itemJson)
+    {
+        if (string.IsNullOrWhiteSpace(itemJson)) return Array.Empty<string>();
+        try
+        {
+            using var doc = JsonDocument.Parse(itemJson);
+            return doc.RootElement.ValueKind == JsonValueKind.Object
+                   && doc.RootElement.TryGetProperty("labels", out var labels)
+                   && labels.ValueKind == JsonValueKind.Array
+                ? labels.EnumerateArray().Where(l => l.ValueKind == JsonValueKind.String).Select(l => l.GetString()!).ToArray()
+                : Array.Empty<string>();
+        }
+        catch (JsonException)
+        {
+            return Array.Empty<string>();
+        }
+    }
+
+    private static string ReadString(IDictionary<string, object>? result, string key)
+        => result != null && result.TryGetValue(key, out var v) && v is not null
+            ? v is JsonElement { ValueKind: JsonValueKind.String } e ? e.GetString() ?? "" : v.ToString() ?? ""
+            : "";
+
+    private static EmitTechDebtEventActivity Emit(
+        string id, string label, string type, Variable<string> repository, Variable<string> tenantId,
+        Variable<int> issueNumber, Func<ExpressionExecutionContext, Dictionary<string, object?>> data)
+    {
+        var emit = new EmitTechDebtEventActivity
+        {
+            Id = id, Name = label,
+            EventType = new(type),
+            Repository = new(ctx => repository.Get(ctx)),
+            TenantId = new(ctx => tenantId.Get(ctx)),
+            IssueNumber = new(ctx => issueNumber.Get(ctx)),
+            Data = new(ctx => (IDictionary<string, object?>?)data(ctx)),
+        };
+        emit.SetDisplayText(label);
+        return emit;
+    }
 
     private static int ReadNumber(string? itemJson)
     {
