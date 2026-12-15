@@ -10,6 +10,7 @@ using Elsa.Workflows.Models;
 using Elsa.Workflows.Runtime;
 using Elsa.Workflows.Runtime.Filters;
 using Elsa.Workflows.Runtime.Messages;
+using Elsa.Workflows.State;
 using FluentAssertions;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -506,7 +507,7 @@ public class SingleIssueCycleCrashReEntryTests
         await using var host = await HostAsync("github_actions");
         var instanceId = await StartCycleAsync(host);
         for (var i = 0; i < StoredTasks.Length; i++) await DeliverAsync(host, taskIndex: i);
-        var state = await ElsaRuntimeHarness.WaitForFinishedAsync(host, instanceId, TimeSpan.FromSeconds(30));
+        var state = await WaitForFinishedAsync(host, instanceId);
         state.SubStatus.Should().Be(WorkflowSubStatus.Finished);
 
         _world.CycleResults.Should().Equal(new[] { "needsHuman" }, "an old runner is something a person fixes, not a cycle error");
@@ -535,7 +536,7 @@ public class SingleIssueCycleCrashReEntryTests
         var instanceId = await StartCycleAsync(host);
         for (var i = 0; i < StoredTasks.Length; i++) await DeliverAsync(host, taskIndex: i);
         await DeliverScanAsync(host);
-        var state = await ElsaRuntimeHarness.WaitForFinishedAsync(host, instanceId, TimeSpan.FromSeconds(30));
+        var state = await WaitForFinishedAsync(host, instanceId);
         state.SubStatus.Should().Be(WorkflowSubStatus.Finished);
 
         _world.CycleResults.Should().Equal(new[] { "needsHuman" });
@@ -712,9 +713,9 @@ public class SingleIssueCycleCrashReEntryTests
             var session = TaskSessionId.For(Issue, 0);
             var name = LifecycleBookmarks.ForAgentRun(Tenant.ToString(), Repo, Branch, session);
             var store = host.GetRequiredService<IBookmarkStore>();
-            var started = DateTime.UtcNow;
+            var watch = new ProgressWatch(this, $"round {round}: the wait for task 0");
             while (!(await store.FindManyAsync(new BookmarkFilter { Name = name }, CancellationToken.None)).Any())
-                if (DateTime.UtcNow - started > TimeSpan.FromSeconds(30)) Assert.Fail("the wait for task 0 never appeared");
+                watch.FailIfStalled();
 
             var result = await AgentRunResumeEndpoint.Resume(
                 new AgentRunResumeEndpoint.ResumeRequest(Tenant.ToString(), Repo, Branch, session, name, null,
@@ -851,6 +852,12 @@ public class SingleIssueCycleCrashReEntryTests
 
         public void Push(string file) { lock (_gate) BranchFiles.Add(file); }
 
+        /// <summary>Saved rows so far: grows every time the cycle runs an activity that reports.</summary>
+        public int RowCount { get { lock (_gate) return _rows.Count; } }
+
+        /// <summary>Every saved row's type, oldest first (for failure messages).</summary>
+        public List<string> RowTypes() { lock (_gate) return _rows.OrderBy(r => r.SequenceNumber).Select(r => r.Type).ToList(); }
+
         /// <summary>Exit reasons the cycle reported to the engine callback.</summary>
         public System.Collections.Concurrent.ConcurrentQueue<string> CycleResults { get; } = new();
 
@@ -869,7 +876,7 @@ public class SingleIssueCycleCrashReEntryTests
         }
     }
 
-    private async Task<ServiceProvider> HostAsync(string mode)
+    private async Task<TestHost> HostAsync(string mode)
     {
         var world = _world;
         var services = new ServiceCollection();
@@ -932,9 +939,39 @@ public class SingleIssueCycleCrashReEntryTests
         provider.GetRequiredService<ITaskLoopReEntryService>().Should().BeOfType<TaskLoopReEntryService>();
 
         await provider.GetRequiredService<IRegistriesPopulator>().PopulateAsync(CancellationToken.None);
+        var started = new List<IHostedService>();
         foreach (var hosted in provider.GetServices<IHostedService>())
+        {
             await hosted.StartAsync(CancellationToken.None);
-        return provider;
+            started.Add(hosted);
+        }
+        _host = new TestHost(provider, started);
+        return _host;
+    }
+
+    /// <summary>The host the test built last: what a failed wait describes.</summary>
+    private TestHost? _host;
+
+    /// <summary>
+    /// An in-process Elsa host. Disposing it stops its hosted services before the container, so
+    /// a "crashed" host is really gone: without the stop, its background workers (bookmark queue,
+    /// dispatcher, recurring tasks) keep running against a disposed container for the rest of the
+    /// test run, as load and as <c>ObjectDisposedException</c>s in the next host's time.
+    /// </summary>
+    private sealed class TestHost(ServiceProvider provider, List<IHostedService> hosted) : IServiceProvider, IAsyncDisposable
+    {
+        public object? GetService(Type serviceType) => provider.GetService(serviceType);
+
+        public async ValueTask DisposeAsync()
+        {
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            for (var i = hosted.Count - 1; i >= 0; i--)
+            {
+                try { await hosted[i].StopAsync(cts.Token); }
+                catch (OperationCanceledException) { } // a stop that cannot finish in time must not fail the test
+            }
+            await provider.DisposeAsync();
+        }
     }
 
     private static async Task<string> StartCycleAsync(IServiceProvider provider)
@@ -987,6 +1024,7 @@ public class SingleIssueCycleCrashReEntryTests
             $"the wait for {session}");
         var name = bookmark.Name;
         if (hasRunKey) session += "-" + name[^32..];
+        await WaitUntilResumableAsync(provider, bookmark, $"the stored state of the wait for {session}");
 
         var result = await AgentRunResumeEndpoint.Resume(
             new AgentRunResumeEndpoint.ResumeRequest(Tenant.ToString(), Repo, runRef, session, name, null,
@@ -1000,7 +1038,7 @@ public class SingleIssueCycleCrashReEntryTests
         result.GetType().Name.Should().StartWith("Ok", $"the wait for {session} must be resumed, not buffered");
     }
 
-    private static async Task<Elsa.Workflows.Runtime.Entities.StoredBookmark> WaitForBookmarkAsync(
+    private async Task<Elsa.Workflows.Runtime.Entities.StoredBookmark> WaitForBookmarkAsync(
         IServiceProvider provider, Func<Elsa.Workflows.Runtime.Entities.StoredBookmark, bool> match, string what)
     {
         var store = provider.GetRequiredService<IBookmarkStore>();
@@ -1021,15 +1059,127 @@ public class SingleIssueCycleCrashReEntryTests
             _ => null,
         };
 
-    private static async Task WaitUntilAsync(Func<bool> condition, string what, int seconds = 30)
+    /// <summary>
+    /// Waits for <paramref name="condition"/> while the cycle is still moving. Every stage before
+    /// the task loop is a <c>DispatchWorkflow</c> that Elsa resumes through its bookmark queue: one
+    /// worker, oldest item first, and each finished child adds two items that never match and stay
+    /// for a minute. So on a loaded machine each stage waits longer than the one before, and a
+    /// fixed 30 s deadline from the start of the wait failed while the cycle was still advancing
+    /// (every completion was resumed; none was lost). A cycle that stops moving still fails
+    /// after <see cref="ProgressWatch.StallLimit"/>, and the message says where it stopped.
+    /// </summary>
+    private async Task WaitUntilAsync(Func<bool> condition, string what)
     {
-        var until = DateTime.UtcNow.AddSeconds(seconds);
-        while (DateTime.UtcNow < until)
+        var watch = new ProgressWatch(this, what);
+        while (!condition())
         {
-            if (condition()) return;
+            watch.FailIfStalled();
             await Task.Delay(50);
         }
-        Assert.Fail($"Timed out after {seconds}s waiting for: {what}");
+    }
+
+    /// <summary>
+    /// Waits until the instance's stored state can continue <paramref name="bookmark"/>. Elsa
+    /// stores the bookmark row before the instance state; the resume endpoint waits
+    /// <see cref="ResumeGuard.MaxWait"/> (2 s) for that gap and otherwise buffers the completion
+    /// for the wait's reconcile timer — by design. On a starved machine one stalled thread is
+    /// enough for the gap to pass 2 s; a delivery made the moment the row appears is then
+    /// buffered, not resumed, and the assertion below fails though nothing is lost. A real run reports
+    /// minutes after its dispatch, so deliveries here wait for the state as a real one would; the
+    /// gap itself is <see cref="A_completion_delivered_the_instant_the_wait_appears_is_never_lost"/>'s subject.
+    /// </summary>
+    private async Task WaitUntilResumableAsync(IServiceProvider provider, Elsa.Workflows.Runtime.Entities.StoredBookmark bookmark, string what)
+    {
+        var client = await provider.GetRequiredService<IWorkflowRuntime>().CreateClientAsync(bookmark.WorkflowInstanceId);
+        await WaitUntilAsync(() =>
+        {
+            try
+            {
+                return ResumeGuard.IsResumable(client.ExportStateAsync().GetAwaiter().GetResult(), bookmark.Id);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                return false; // instance not stored yet
+            }
+        }, what);
+    }
+
+    /// <summary>Waits, like <see cref="WaitUntilAsync"/>, until the cycle instance finishes.</summary>
+    private async Task<WorkflowState> WaitForFinishedAsync(IServiceProvider host, string instanceId)
+    {
+        var client = await host.GetRequiredService<IWorkflowRuntime>().CreateClientAsync(instanceId);
+        WorkflowState state = null!;
+        await WaitUntilAsync(() => ElsaRuntimeHarness.IsFinished(state = client.ExportStateAsync().GetAwaiter().GetResult()),
+            "the cycle finished");
+        return state;
+    }
+
+    /// <summary>What the cycle has visibly done so far: rows saved, stages run, runs dispatched.</summary>
+    private long Progress()
+    {
+        long dispatched;
+        lock (_world.Dispatched) dispatched = _world.Dispatched.Count;
+        return _world.RowCount + Stubs.Calls.Count + dispatched + _world.ReviewSessions.Count + _world.ScansDispatched;
+    }
+
+    /// <summary>
+    /// Fails a wait when the cycle has made no progress for <see cref="StallLimit"/>, or the wait
+    /// passes <see cref="Cap"/> even while it moves.
+    /// </summary>
+    private sealed class ProgressWatch(SingleIssueCycleCrashReEntryTests test, string what)
+    {
+        /// <summary>
+        /// The longest a moving cycle has gone without visible progress, with margin. On a
+        /// starved machine (test pinned to the efficiency cores at load ~100) a single stage
+        /// took ~14 s from the child's end to the parent's resume.
+        /// </summary>
+        public static readonly TimeSpan StallLimit = TimeSpan.FromSeconds(60);
+
+        /// <summary>The longest one wait may take even while the cycle moves.</summary>
+        public static readonly TimeSpan Cap = TimeSpan.FromMinutes(5);
+
+        private readonly DateTime _startedAt = DateTime.UtcNow;
+        private DateTime _movedAt = DateTime.UtcNow;
+        private long _progress = test.Progress();
+
+        public void FailIfStalled()
+        {
+            var now = DateTime.UtcNow;
+            var progress = test.Progress();
+            if (progress != _progress)
+            {
+                _progress = progress;
+                _movedAt = now;
+            }
+            if (now - _movedAt > StallLimit)
+                Assert.Fail($"Waiting for: {what}. The cycle made no progress for {StallLimit.TotalSeconds:0}s.\n{test.Describe()}");
+            if (now - _startedAt > Cap)
+                Assert.Fail($"Waiting for: {what}. Still not there after {Cap.TotalMinutes:0} min.\n{test.Describe()}");
+        }
+    }
+
+    /// <summary>Where the cycle stands, for a failed wait: the stages it ran and what it waits on.</summary>
+    private string Describe()
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine("stages run: " + string.Join(", ", Stubs.Calls.Select(c => c.Id)));
+        lock (_world.Dispatched) sb.AppendLine("task runs dispatched: " + string.Join(", ", _world.Dispatched));
+        sb.AppendLine("rows saved: " + string.Join(", ", _world.RowTypes()));
+        try
+        {
+            if (_host is { } host)
+            {
+                foreach (var b in host.GetRequiredService<IBookmarkStore>().FindManyAsync(new BookmarkFilter(), CancellationToken.None).GetAwaiter().GetResult())
+                    sb.AppendLine($"bookmark: {b.Name} (instance {b.WorkflowInstanceId}, created {b.CreatedAt:O})");
+                foreach (var q in host.GetRequiredService<IBookmarkQueueStore>().FindManyAsync(new BookmarkQueueFilter(), CancellationToken.None).GetAwaiter().GetResult())
+                    sb.AppendLine($"bookmark queue: {q.ActivityTypeName} for instance {q.WorkflowInstanceId} (queued {q.CreatedAt:O})");
+            }
+        }
+        catch (ObjectDisposedException)
+        {
+            sb.AppendLine("(the last host is already disposed)");
+        }
+        return sb.ToString();
     }
 
     // ── fakes: the coding step ───────────────────────────────────────────
