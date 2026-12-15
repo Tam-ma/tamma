@@ -133,7 +133,6 @@ public class ActionPerformerCoverageSweepTests
             ["agent-action:design-system"] = new("Awaiting system design workflow.", "41-10"),
             ["agent-action:diagnose-incident"] = new("Awaiting incident diagnosis workflow.", "41-22"),
             ["agent-action:draft-user-flow"] = new("Awaiting UX user-flow workflow.", "41-27"),
-            ["agent-action:exploratory-test"] = new("Awaiting exploratory testing workflow.", "41-14"),
             ["agent-action:facilitate-retro"] = new("Awaiting retrospective facilitation workflow (Phase A).", "41-8"),
             ["agent-action:manage-regression"] = new("Awaiting regression management workflow.", "41-16"),
             ["agent-action:plan-migration-strategy"] = new("Awaiting migration strategy workflow.", "41-12"),

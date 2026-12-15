@@ -223,6 +223,12 @@ public static class DocumentTypeRegistry
             new WorkflowDocumentInterface("incident-postmortem",
                 new[] { DocumentTypeKey.Diagnosis, DocumentTypeKey.Plan },
                 DocumentTypeKey.Prose, false),
+            // Story 41-14 — exploratory-charter CONSUMES the accepted TestPlan and AcceptanceCriteria
+            // (both optional reads) and PRODUCES the charter as a Findings document, under the
+            // producer-scoped id {issueId}#exploratory-charter. Real lifecycle binding ⇒ non-provisional.
+            new WorkflowDocumentInterface("exploratory-charter",
+                new[] { DocumentTypeKey.TestPlan, DocumentTypeKey.AcceptanceCriteria },
+                DocumentTypeKey.Findings, false),
         };
     }
 }

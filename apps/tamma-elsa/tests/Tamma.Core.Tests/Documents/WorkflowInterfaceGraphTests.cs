@@ -54,7 +54,9 @@ public class WorkflowInterfaceGraphTests
         // Story 41-22 — 19 → 22: three producing workflows, three edges (incident-diagnosis →
         // diagnosis; incident-response-plan [diagnosis] → plan; incident-postmortem
         // [diagnosis, plan] → prose). The incident-response sequencer produces nothing.
-        DocumentTypeRegistry.WorkflowInterfaces.Should().HaveCount(22);
+        // Story 41-14 — +1: added the exploratory-charter edge (consumes [test-plan,
+        // acceptance-criteria], produces findings). One edge, one producing workflow.
+        DocumentTypeRegistry.WorkflowInterfaces.Should().HaveCount(23);
     }
 
     [Test]
@@ -149,6 +151,8 @@ public class WorkflowInterfaceGraphTests
             "incident-diagnosis",
             "incident-response-plan",
             "incident-postmortem",
+            // Story 41-14 — the exploratory charter is a real document-lifecycle binding.
+            "exploratory-charter",
         };
 
         DocumentTypeRegistry.WorkflowInterfaces

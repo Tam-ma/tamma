@@ -351,6 +351,20 @@ public class ContractBindingTests
                 One("\"rationale\""), One("\"value\""), One("\"effort\""),
             ]),
 
+            // ExploratoryCharterWorkflow (Story 41-14) binds the (tester, exploratory-test) cell as
+            // the produce step of its document-lifecycle binding. The shape authority is the typed
+            // validator Tamma.Core/Documents/Types/Findings.cs (FindingsDocumentType.Validate); the
+            // token groups are (product_owner, research)'s, unchanged, since both produce findings.
+            // The shipped template instructed the model to WRITE TEST FILES (no JSON at all); it was
+            // rewritten to the Findings wire as an exploratory charter (version 2 → 3), and its
+            // KnownNonConformingTemplates baseline deleted.
+            [("tester", "exploratory-test")] = new("FindingsDocumentType.Validate",
+            [
+                One("\"summary\""), One("\"findings\""), One("\"title\""),
+                One("\"relevance\""), One("\"confidence\""), One("\"citations\""),
+                One("\"overallConfidence\""),
+            ]),
+
             // DeploymentPipelineWorkflow.ParseStageStatus (DeploymentPipelineWorkflow.cs
             // ~l.669-702): FAIL-CLOSED — a stage only succeeds on an explicit
             // status:"success"; a reply with no "status" field is a failed deploy.

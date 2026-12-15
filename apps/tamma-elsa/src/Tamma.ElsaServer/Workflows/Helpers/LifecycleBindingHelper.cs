@@ -14,6 +14,23 @@ namespace Tamma.ElsaServer.Workflows.Helpers;
 public static class LifecycleBindingHelper
 {
     /// <summary>
+    /// How long a binding's document waits for an accept decision before the lifecycle
+    /// escalates it as <c>decision-expired</c>: 24 hours. Story 41-22 introduced it for incidents;
+    /// Story 41-13 uses it so a test plan never parks forever either.
+    /// </summary>
+    public const int DefaultDecisionExpiryMinutes = 24 * 60;
+
+    /// <summary>The caller's <c>decisionExpiryMinutes</c> if it is a positive whole number of
+    /// minutes (a number or a numeric string), else <see cref="DefaultDecisionExpiryMinutes"/>.
+    /// Never "no limit".</summary>
+    public static int ResolveDecisionExpiryMinutes(object? raw)
+    {
+        var text = raw?.ToString()?.Trim();
+        return int.TryParse(text, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var m) && m > 0
+            ? m : DefaultDecisionExpiryMinutes;
+    }
+
+    /// <summary>
     /// The typed read of the <c>document-lifecycle</c> dispatch result. <see cref="Status"/>
     /// is the lifecycle status wire (<c>accepted</c> / <c>rejected</c> / <c>escalated</c>);
     /// <see cref="Outcome"/> is the typed escalation wire (non-null only on <c>escalated</c>);
