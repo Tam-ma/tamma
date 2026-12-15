@@ -671,8 +671,9 @@ public static partial class DesktopDebugPolicy
                     new ExactCall.ProviderTurn(BrainRole.Tester, ModelTier.Balanced, run, 24),
                 }),
             Review => (BrainRole.Reviewer, ModelTier.Frontier,
-                "Review the fix against the root-cause document and the regression test. Approve it, or list the changes it needs.",
-                new List<string> { "the fix removes the documented cause", "review_approved reported" },
+                "Review the fix against the root-cause document and the regression test. Approve it, or list the changes it needs. "
+                + FixReviewRules + RecheckOnly(s),
+                new List<string> { "the fix removes the documented cause", "review_approved reported", "every finding in review_issues with a stable id" },
                 new List<ExactCall> { new ExactCall.ProviderTurn(BrainRole.Reviewer, ModelTier.Frontier, read, 24) }),
             _ => throw new InvalidOperationException($"Stage '{s.Stage}' has no step."),
         };
@@ -688,6 +689,21 @@ public static partial class DesktopDebugPolicy
             MaxRetries = MaxRetries,
         };
     }
+
+    /// <summary>How the fix review reports its findings, so the review→fix loop can track progress by id.</summary>
+    public const string FixReviewRules =
+        "Report every finding in review_issues as {\"id\", \"severity\", \"category\"}: id is short and stable (letters, digits, _ or -); "
+        + "a new finding gets an id not used before in this run, and an earlier finding keeps its id when you see it again; "
+        + "severity is critical | blocking | major | minor | nit; category is correctness | regression | security | edge_case | test | "
+        + "maintainability | style | documentation | performance | other. Report everything at once: when you find a problem, look for "
+        + "every other place with the same pattern and report each instance now, not in a later round.";
+
+    /// <summary>On a later fix-review round: re-check the earlier findings and what the latest fix touched.</summary>
+    private static string RecheckOnly(DesktopDebugState s)
+        => s.ReviewLoop is not { SeenIds.Count: > 0 } loop
+            ? string.Empty
+            : " This is a re-check. Re-check every earlier finding (" + string.Join(", ", loop.SeenIds)
+              + ") and keep their ids, and review everything the latest fix touched for the same kind of problem.";
 
     private static string ReproduceGoal(DesktopDebugState s)
     {
@@ -896,8 +912,17 @@ public static partial class DesktopDebugPolicy
     public static DesktopDebugState ReviewRejected(DesktopDebugState s, StepReceipt receipt)
     {
         var issues = DesktopReviewSettle.ReadIssues(receipt.ReviewIssues);
-        var open = issues?.Where(i => DesktopReviewSettle.IsOpen(i.Severity)).ToList();
-        var ids = issues is null ? null : (open is { Count: > 0 } ? open : issues).Select(i => i.Id).ToList();
+        if (issues is not { Count: > 0 })
+        {
+            // No finding ids: progress cannot be tracked, so the review keeps the fix-round budget
+            // (as the issue cycle does); out of it, the Orchestrator settles (never accepted without ids).
+            var spent = s with { FixRounds = s.FixRounds + 1, Rejection = new[] { ReviewChanges } };
+            return spent.FixRounds > s.MaxFixRounds
+                ? BeginLoopSettle(spent, null, DesktopReviewProgress.StuckReason)
+                : Go(spent, Fix);
+        }
+        var open = issues.Where(i => DesktopReviewSettle.IsOpen(i.Severity)).ToList();
+        var ids = (open.Count > 0 ? open : issues).Select(i => i.Id).ToList();
         var (verdict, loop) = DesktopReviewProgress.Judge(
             s.ReviewLoop, ids, receipt.TestsPassed != false, testsTotal: null, s.Fix?.Sha256, s.MaxReviewRounds);
         var next = s with { ReviewLoop = loop };
@@ -906,7 +931,7 @@ public static partial class DesktopDebugPolicy
             ReviewRoundVerdict.Progress => Go(next with { Rejection = new[] { ReviewChanges } }, Fix),
             ReviewRoundVerdict.TryDifferent => Go(next with { Rejection = new[] { ReviewChanges, DifferentApproach } }, Fix),
             _ => BeginLoopSettle(next with { Rejection = new[] { ReviewChanges } },
-                issues is null ? null : (open is { Count: > 0 } ? open : issues),
+                open.Count > 0 ? open : issues,
                 verdict == ReviewRoundVerdict.Stuck ? DesktopReviewProgress.StuckReason : DesktopReviewProgress.RoundCapReason),
         };
     }

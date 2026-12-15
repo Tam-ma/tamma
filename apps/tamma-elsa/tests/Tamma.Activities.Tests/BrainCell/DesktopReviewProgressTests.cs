@@ -432,6 +432,11 @@ public class DesktopReviewProgressTests
     }
 
     [Test]
+    public void The_self_review_brief_says_a_new_finding_gets_a_new_id()
+        => P.SelfReviewRules.Should().Contain("a new finding gets an id not used before in this run")
+            .And.Contain("an earlier finding keeps its id");
+
+    [Test]
     public void Findings_that_alternate_between_rounds_are_stuck_not_the_round_cap()
     {
         var (v1, l1) = R.Judge(null, new[] { "A" }, true, null, null, 10);

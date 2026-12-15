@@ -119,6 +119,73 @@ public class DesktopReviewProgressOtherFlowsTests
     }
 
     [Test]
+    public void Debug_the_fix_review_brief_asks_for_stable_new_ids_and_the_re_check_list()
+    {
+        var s = DesktopDebugPolicyTestsAccess.AtVerify();
+        s = D.Advance(s, Ok, DesktopDebugPolicyTests.VerifyReceipt());
+        s.Stage.Should().Be(D.Review);
+        D.StepFor(s).Brief.Should().Contain("review_issues").And.Contain("an id not used before in this run")
+            .And.Contain("report each instance now");
+
+        s = D.Advance(D.Advance(s, Ok, Review(("leak", "major", "correctness"))), Ok, Fix('2'));
+        s = D.Advance(s, Ok, DesktopDebugPolicyTests.VerifyReceipt());
+        D.StepFor(s).Brief.Should().Contain("Re-check every earlier finding (leak)");
+    }
+
+    [Test]
+    public void Debug_three_review_rounds_with_new_ids_are_not_stuck()
+    {
+        var s = DesktopDebugPolicyTestsAccess.AtVerify();
+        for (var i = 0; i < 3; i++)
+        {
+            s = D.Advance(s, Ok, DesktopDebugPolicyTests.VerifyReceipt());
+            s = D.Advance(s, Ok, Review(("r" + i, "major", "correctness")));
+            s.Stage.Should().Be(D.Fix, $"round {i + 1} reported new ids");
+            s.ReviewLoop!.Strikes.Should().Be(0);
+            s = D.Advance(s, Ok, Fix((char)('1' + i)));
+        }
+    }
+
+    [Test]
+    public void Debug_a_review_without_ids_keeps_the_fix_round_budget_then_the_orchestrator_settles()
+    {
+        var s = DesktopDebugPolicyTestsAccess.AtVerify();
+        for (var i = 0; i < D.DefaultMaxFixRounds; i++)
+        {
+            s = D.Advance(s, Ok, DesktopDebugPolicyTests.VerifyReceipt());
+            s = D.Advance(s, Ok, DesktopDebugPolicyTests.Approved(false));
+            s.Stage.Should().Be(D.Fix, $"rejection {i + 1} without ids is within the fix-round budget");
+            s.ReviewLoop.Should().BeNull("a review without ids is not judged as a progress round");
+            s = D.Advance(s, Ok, Fix((char)('1' + i)));
+        }
+        s = D.Advance(s, Ok, DesktopDebugPolicyTests.VerifyReceipt());
+        s = D.Advance(s, Ok, DesktopDebugPolicyTests.Approved(false));
+        s.Stage.Should().Be(D.SettleOrchestrator);
+        s.Settle!.Issues.Should().BeNull("no ids: the Orchestrator cannot defer, only direct or ask the person");
+    }
+
+    [TestCase("critical", "performance", false)]
+    [TestCase("major", "security", true)]
+    [TestCase("critical", "correctness", true)]
+    public void Debug_a_critical_root_cause_finding_is_never_accepted_by_the_team_or_the_dial(string severity, string category, bool redFlag)
+    {
+        var s = DesktopDebugPolicyTestsAccess.AtRootCauseReview() with { MaxRounds = 1 };
+        s = D.Advance(s, Ok, Review(("r1", severity, category)));
+        s.Stage.Should().Be(D.Settle);
+        s = D.Advance(s, Ok, AllAccept());
+        if (redFlag)
+        {
+            s.Stage.Should().Be(D.SettleOrchestrator, "a red flag goes to the Orchestrator alone");
+            s = D.Advance(s, Ok, D.ReceiptJsonFor(new StepReceipt
+            {
+                Status = ReceiptStatus.Succeeded, Settle = new SettleReceipt { Decision = "accept", Reason = "x" },
+            })!);
+        }
+        s.Settle!.DecidedBy.Should().Be(DesktopReviewSettle.ByRiskGuard);
+        s.PendingWait!.Kind.Should().Be("escalation", "only a person can accept a critical root-cause finding");
+    }
+
+    [Test]
     public void Debug_a_fix_that_changed_nothing_is_no_progress()
     {
         var s = DesktopDebugPolicyTestsAccess.AtVerify();
@@ -282,6 +349,21 @@ public class DesktopReviewProgressOtherFlowsTests
             s = C.Advance(s with { Stage = C.Review }, W.OutcomeNeedsRevision, CycleReview(("ac1", "major", "acceptance")));
         return s;
     }
+
+    private static string AllAccept()
+        => D.ReceiptJsonFor(new StepReceipt
+        {
+            Status = ReceiptStatus.Succeeded,
+            Settle = new SettleReceipt
+            {
+                Votes = new()
+                {
+                    new SettleVoteReceipt { Slot = "orchestrator", Account = "a", Model = "m1", Vote = "accept", Reason = "r" },
+                    new SettleVoteReceipt { Slot = "author", Account = "b", Model = "m2", Vote = "accept", Reason = "r" },
+                    new SettleVoteReceipt { Slot = "reviewer-1", Account = "c", Model = "m3", Vote = "accept", Reason = "r" },
+                },
+            },
+        }) ?? throw new AssertionException("the receipt was refused");
 
     /// <summary>The same fix-review finding three rounds in a row (a different approach in between): stuck.</summary>
     private static DesktopDebugState StuckDebug(string id = "leak", string severity = "major", string category = "plan")

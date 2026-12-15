@@ -239,12 +239,13 @@ public class DesktopDebugBridgeTests
         r = await NextAsync(r, P.RootCauseStage, T.RootCauseDoc());
         r = await NextAsync(r, P.RootCauseReview, T.Approved(true));
         r = await NextAsync(r, P.Fix, T.FixReceipt());
-        // The review reports no issue list: progress cannot be tracked. One different approach, then stuck.
-        for (var i = 0; i < 2; i++)
+        // The review reports no issue list: progress cannot be tracked, so the fix-round budget applies;
+        // past it the Orchestrator settles.
+        for (var i = 0; i <= P.DefaultMaxFixRounds; i++)
         {
             r = await NextAsync(r, P.Verify, T.VerifyReceipt());
             r = await NextAsync(r, P.Review, T.Approved(false));
-            if (i < 1) r = await NextAsync(r, P.Fix, T.FixReceipt());
+            if (i < P.DefaultMaxFixRounds) r = await NextAsync(r, P.Fix, T.FixReceipt());
         }
 
         // Stuck: the Orchestrator decides first. Without finding ids it cannot defer; it hands to the person.
@@ -267,7 +268,6 @@ public class DesktopDebugBridgeTests
         settled.Outcome.Should().Be(DesktopReviewSettle.Person);
         var resolved = events.Value.Events.Should().ContainSingle(e => e.Kind == DesktopSettleEvents.LoopLedgerKind).Subject;
         (resolved.Outcome, resolved.ReasonCode).Should().Be((DesktopFindingRisk.KnownIssue, DesktopLoopSettle.ByPerson));
-        events.Value.Events.Should().Contain(e => e.Kind == DesktopSettleEvents.RoundLedgerKind);
         events.Value.Events.Should().Contain(e => e.Kind == DesktopRunEventKinds.RunFinished && e.ReasonCode == DesktopFindingRisk.KnownIssue);
         System.Text.Json.JsonSerializer.Serialize(events.Value).Should().NotContain("private-");
         var stored = await StoredStateAsync(r.ElsaInstanceId);

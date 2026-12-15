@@ -669,6 +669,10 @@ public static partial class DesktopReviewSettle
 
     private static ReviewSettle Decide(ReviewSettle s, string decision, string by)
     {
+        // Never accept critical, in every settle (team, Orchestrator, loop): a finding the reviewer
+        // rated critical, or a security finding, goes to the person whatever the votes or the dial say.
+        if (decision == Accept && s.Issues is { } open && open.Any(DesktopFindingRisk.IsCriticalByReviewer))
+            return Decide(s, Person, ByRiskGuard);
         var action = ActionFor(decision, s.Issues);
         return s with
         {
