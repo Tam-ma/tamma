@@ -70,7 +70,8 @@ public static class RepositoryName
     /// <summary>
     /// The one reading behind <see cref="Normalize"/> and <see cref="Key"/>: the scheme (lower
     /// case; <c>ssh</c> for an scp-like remote), the host as given (null when none is named) and the
-    /// path with its case, with no <c>.git</c>, no <c>@ref</c> and no empty parts. Never throws.
+    /// path with its case, with no <c>.git</c> and no empty parts. An <c>@</c> in the path is part
+    /// of the name (<c>team@east/app</c>), never cut off. Never throws.
     /// </summary>
     private static (string? Scheme, string? Host, string Path) Parse(string? repository)
     {
@@ -107,25 +108,24 @@ public static class RepositoryName
             }
         }
 
-        // A ref after the name (owner/repo@v2) is not part of the name.
-        var refAt = value.IndexOf('@');
-        if (refAt >= 0) value = value[..refAt];
         value = value.Trim('/');
         if (value.EndsWith(".git", StringComparison.OrdinalIgnoreCase)) value = value[..^4];
         return (scheme, host, string.Join('/', value.Split('/', StringSplitOptions.RemoveEmptyEntries)));
     }
 
     /// <summary>
-    /// An scp-like remote, <c>user@host:path</c>: the <c>user@</c> comes before the first <c>:</c>
-    /// and <c>/</c>, and the host ends at the next <c>:</c>, or for an IPv6 host
-    /// (<c>git@[2001:db8::1]:owner/repo</c>) at the <c>:</c> after the closing bracket.
+    /// An scp-like remote, <c>[user@]host:path</c>. A <c>user@</c> counts only before the first
+    /// <c>:</c> and <c>/</c>. The host ends at the first <c>:</c>, or for an IPv6 host
+    /// (<c>git@[2001:db8::1]:owner/repo</c>) at the <c>:</c> after the closing bracket, and no
+    /// <c>/</c> comes before it. With no user, all digits after the colon (up to the next
+    /// <c>/</c>) are a port, so <c>host:3000/owner/repo</c> is a scheme-less URL, not scp.
     /// </summary>
     private static bool TrySplitScp(string value, out string host, out string path)
     {
         host = path = "";
         var at = value.IndexOf('@');
-        if (at < 0 || value[..at].IndexOfAny([':', '/']) >= 0) return false;
-        var rest = value[(at + 1)..];
+        var hasUser = at >= 0 && value[..at].IndexOfAny([':', '/']) < 0;
+        var rest = hasUser ? value[(at + 1)..] : value;
         int sep;
         if (rest.StartsWith('['))
         {
@@ -141,6 +141,12 @@ public static class RepositoryName
         }
         host = rest[..sep];
         path = rest[(sep + 1)..];
+        if (!hasUser)
+        {
+            var slash = path.IndexOf('/');
+            var head = slash >= 0 ? path[..slash] : path;
+            if (head.Length > 0 && head.All(char.IsAsciiDigit)) return false; // host:3000/... is a port
+        }
         return true;
     }
 

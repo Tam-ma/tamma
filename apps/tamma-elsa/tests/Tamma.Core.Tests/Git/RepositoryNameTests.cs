@@ -20,8 +20,9 @@ public class RepositoryNameTests
     [TestCase("widgets", "widgets")]
     [TestCase("http://gitea:3000/widgets", "widgets", Description = "the host is never read as an owner")]
     [TestCase("git@[2001:db8::1]:acme/widgets", "acme/widgets", Description = "an IPv6 scp-like remote splits after the brackets")]
-    [TestCase("git.example:3000/acme/widgets@v2", "acme/widgets", Description = "a ref after @ is not part of the name")]
-    [TestCase("git@gitea:acme/widgets.git@v2", "acme/widgets")]
+    [TestCase("git.example:3000/acme/widgets@v2", "acme/widgets@v2", Description = "@ is part of the name")]
+    [TestCase("host:acme/widgets", "acme/widgets", Description = "an scp-like remote with no user")]
+    [TestCase("git.example:3000/acme/widgets", "acme/widgets", Description = "digits after the colon are a port")]
     [TestCase("", "")]
     [TestCase(null, "")]
     public void Normalize_yields_owner_and_repo_for_endpoint_paths_only(string? input, string expected)
@@ -56,9 +57,17 @@ public class RepositoryNameTests
     [TestCase("git@[2001:db8::1]:acme/app", "ssh://git@[2001:db8::1]/acme/app", true)]
     [TestCase("git@[2001:db8::1]:acme/app", "ssh://git@[2001:db8::2]/acme/app", false)]
     [TestCase("ssh://git@[2001:db8::1]:2222/acme/app", "ssh://git@[2001:db8::1]/acme/app", false)]
-    [TestCase("git.example:3000/acme/app@v2", "git.example:3000/acme/app", true, Description = "a ref after @ is dropped, never read as a user")]
-    [TestCase("git@gitea:acme/app@v2", "git@gitea:acme/app", true)]
-    [TestCase("https://gitea/acme/app@v2", "https://gitea/acme/app", true)]
+    [TestCase("git.example:3000/acme/app@v2", "git.example:3000/acme/app", false, Description = "@ in the path is part of the name, never a user")]
+    [TestCase("git@gitea:acme/app@v2", "git@gitea:acme/app", false)]
+    [TestCase("https://gitea/acme/app@v2", "https://gitea/acme/app", false)]
+    [TestCase("ssh://host/team@east/app.git", "ssh://host/team@east/tools.git", false, Description = "@ in a group name keeps two repositories apart")]
+    [TestCase("ssh://host/team@east/app.git", "git@host:team@east/app", true)]
+    [TestCase("host:acme/app", "ssh://host/acme/app", true, Description = "an scp-like remote needs no user")]
+    [TestCase("host:acme/app", "git@host:acme/app.git", true)]
+    [TestCase("host:acme/app", "acme/app", false)]
+    [TestCase("[2001:db8::1]:acme/app", "ssh://[2001:db8::1]/acme/app", true)]
+    [TestCase("git.example:3000/acme/app", "https://git.example:3000/acme/app", true, Description = "all digits after the colon are a port, not a path")]
+    [TestCase("git.example:3000/acme/app", "ssh://git.example/3000/acme/app", false)]
     [TestCase("", "", false)]
     public void Same_never_mixes_two_repositories(string a, string b, bool same)
     {
@@ -84,9 +93,13 @@ public class RepositoryNameTests
     [TestCase("git@[2001:db8::1]:acme/app", "[2001:db8::1]|acme/app")]
     [TestCase("ssh://git@[2001:db8::1]:22/acme/app", "[2001:db8::1]|acme/app")]
     [TestCase("ssh://git@[2001:db8::1]:2222/acme/app", "[2001:db8::1]:2222|acme/app")]
-    [TestCase("git.example:3000/acme/app@v2", "git.example:3000|acme/app")]
-    [TestCase("x.example:3000/acme/app@git.example:other/repo", "x.example:3000|acme/app", Description = "scp-like only when user@ comes before the first : and /")]
-    public void Key_reads_ports_IPv6_and_refs(string input, string expected)
+    [TestCase("git.example:3000/acme/app@v2", "git.example:3000|acme/app@v2")]
+    [TestCase("ssh://host/team@east/app.git", "host|team@east/app")]
+    [TestCase("host:acme/app", "host|acme/app")]
+    [TestCase("host:/acme/app", "host|acme/app")]
+    [TestCase("git.example:3000/acme/app", "git.example:3000|acme/app")]
+    [TestCase("x.example:3000/acme/app@git.example:other/repo", "x.example:3000|acme/app@git.example:other/repo", Description = "scp-like only when user@ comes before the first : and /")]
+    public void Key_reads_ports_IPv6_and_at_signs(string input, string expected)
         => RepositoryName.Key(input).Should().Be(expected);
 
     // Odd input never throws: it is read as some name or as none.
@@ -101,6 +114,12 @@ public class RepositoryNameTests
     [TestCase("ssh://git@[::1")]
     [TestCase("https://")]
     [TestCase("://@")]
+    [TestCase("C:/repos/app")]
+    [TestCase(@"C:\repos\app")]
+    [TestCase("host:")]
+    [TestCase(":acme/app")]
+    [TestCase("[::1]:")]
+    [TestCase("[::1")]
     public void Odd_input_never_throws(string input)
     {
         var read = () => (RepositoryName.Key(input), RepositoryName.Normalize(input), RepositoryName.Same(input, input));
