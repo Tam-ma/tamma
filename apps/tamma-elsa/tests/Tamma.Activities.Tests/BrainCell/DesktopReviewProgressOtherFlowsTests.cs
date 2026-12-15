@@ -53,7 +53,69 @@ public class DesktopReviewProgressOtherFlowsTests
         s = D.Advance(s, Ok, Fix('e'));
         s = D.Advance(s, Ok, DesktopDebugPolicyTests.VerifyReceipt());
         s = D.Advance(s, Ok, Review(("leak", "major", "plan")));
-        s.Stage.Should().Be(D.Settle, "stuck: the declared settler (team, then the Orchestrator) decides");
+        s.Stage.Should().Be(D.SettleOrchestrator, "stuck: the Orchestrator decides first, as in every review loop");
+        s.Settle!.Trigger.Should().Be(DesktopReviewProgress.StuckReason);
+    }
+
+    [Test]
+    public void Debug_a_reviewer_critical_finding_cannot_be_deferred_by_the_orchestrator()
+    {
+        var s = DebugDecide(StuckDebug("sql_inject", "critical", "security"), "known_issue", Assess("sql_inject", "internal", "theoretical", "minor"), when: "backlog");
+        s.PendingWait!.Kind.Should().Be("escalation");
+        s.Settle!.DecidedBy.Should().Be(DesktopReviewSettle.ByRiskGuard);
+    }
+
+    [Test]
+    public void Debug_the_orchestrator_direction_goes_back_to_fix_with_the_direction()
+    {
+        var s = DebugDecide(StuckDebug(), "revise", Assess("leak", "wrong_results", "common", "major"), direction: "Close the handle in finally.");
+        s.PendingWait!.Kind.Should().Be("action_approval");
+        s = D.ApplyHumanResponse(s, false, "approve", null);
+        s.Stage.Should().Be(D.Fix);
+        s.Settle!.ResolvedBy.Should().Be(DesktopLoopSettle.ByOrchestrator);
+        D.StepFor(s).Brief.Should().Contain("Close the handle in finally.");
+    }
+
+    [Test]
+    public void Debug_the_person_direction_reaches_the_fix_brief()
+    {
+        var s = DebugDecide(StuckDebug(), "person", Assess("leak", "wrong_results", "common", "major"));
+        s = D.ApplyHumanResponse(s, false, "retry", "Use a using block.");
+        s.Stage.Should().Be(D.Fix);
+        s.Settle!.ResolvedBy.Should().Be(DesktopLoopSettle.ByPerson);
+        D.StepFor(s).Brief.Should().Contain("Use a using block.");
+    }
+
+    [Test]
+    public void Debug_a_replan_looks_for_the_cause_again()
+    {
+        var s = DebugDecide(StuckDebug(), "replan", Assess("leak", "wrong_results", "common", "major"), direction: "The cause may be the pool, not the handle.");
+        s = D.ApplyHumanResponse(s, false, "approve", null);
+        s.Stage.Should().Be(D.Hypothesize);
+        s.RootCause.Should().BeNull();
+    }
+
+    [Test]
+    public void Debug_tech_debt_completes_with_the_deferral()
+    {
+        var s = DebugDecide(StuckDebug(), "tech_debt", Assess("leak", "degraded", "rare", "minor"), when: "fix_next", fix: "Pool the handles.");
+        s = D.ApplyHumanResponse(s, false, "approve", null);
+        s.Stage.Should().Be(D.Complete);
+        s.DeferredAs.Should().Be("tech_debt");
+        s.FixWhen.Should().Be("fix_next");
+        s.Message.Should().Contain("tech debt");
+    }
+
+    [TestCase("stopp")]
+    [TestCase("")]
+    [TestCase("approve")]
+    public void Debug_an_unknown_answer_asks_again(string choice)
+    {
+        var s = DebugDecide(StuckDebug(), "person", Assess("leak", "wrong_results", "common", "major"));
+        var again = D.ApplyHumanResponse(s, false, choice, null);
+        again.IsTerminal.Should().BeFalse();
+        again.PendingWait.Should().NotBeNull();
+        D.ApplyHumanResponse(s, false, "abort", null).ReasonCode.Should().Be("cancelled");
     }
 
     [Test]
@@ -79,7 +141,8 @@ public class DesktopReviewProgressOtherFlowsTests
             if (s.Stage != D.Fix) break;
             s = D.Advance(s, Ok, Fix((char)('1' + i)));
         }
-        s.Stage.Should().Be(D.Settle, "the runaway guard settles even while rounds progress");
+        s.Stage.Should().Be(D.SettleOrchestrator, "the runaway guard settles even while rounds progress");
+        s.Settle!.Trigger.Should().Be(DesktopReviewProgress.RoundCapReason);
     }
 
     // ── desktop-issue-cycle: review → implement ─────────────────────────
@@ -218,6 +281,36 @@ public class DesktopReviewProgressOtherFlowsTests
         for (var i = 0; i < 3; i++)
             s = C.Advance(s with { Stage = C.Review }, W.OutcomeNeedsRevision, CycleReview(("ac1", "major", "acceptance")));
         return s;
+    }
+
+    /// <summary>The same fix-review finding three rounds in a row (a different approach in between): stuck.</summary>
+    private static DesktopDebugState StuckDebug(string id = "leak", string severity = "major", string category = "plan")
+    {
+        var s = DesktopDebugPolicyTestsAccess.AtVerify();
+        for (var i = 0; i < 3; i++)
+        {
+            s = D.Advance(s, Ok, DesktopDebugPolicyTests.VerifyReceipt());
+            s = D.Advance(s, Ok, Review((id, severity, category)));
+            if (s.Stage != D.Fix) break;
+            s = D.Advance(s, Ok, Fix((char)('1' + i)));
+        }
+        return s;
+    }
+
+    private static DesktopDebugState DebugDecide(
+        DesktopDebugState s, string decision, FindingAssessmentReceipt assessment,
+        string? direction = null, string? when = null, string? fix = null)
+    {
+        s.Stage.Should().Be(D.SettleOrchestrator);
+        return D.Advance(s, Ok, D.ReceiptJsonFor(new StepReceipt
+        {
+            Status = ReceiptStatus.Succeeded,
+            Settle = new SettleReceipt
+            {
+                Decision = decision, Reason = "because", Direction = direction, When = when, SuggestedFix = fix, Rationale = "the reason",
+                Assessment = new() { assessment },
+            },
+        }) ?? throw new AssertionException("the receipt was refused"));
     }
 
     private static FindingAssessmentReceipt Assess(string id, string impact, string probability, string severity) => new()

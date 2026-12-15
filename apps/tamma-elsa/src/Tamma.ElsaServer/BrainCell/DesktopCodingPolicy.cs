@@ -822,11 +822,19 @@ public static partial class DesktopCodingPolicy
         if (s.IsTerminal) return s;
         var cleared = s with { PendingWait = null };
         if (timedOut)
-            return Terminal(cleared, Halt, "wait_expired", "Nobody answered the debug hand-off in time.");
+            return Terminal(cleared, Halt, "wait_expired", s.PendingWait?.ReasonCode switch
+            {
+                "needs_debug" => "Nobody answered the debug hand-off in time.",
+                _ when DesktopReviewSettle.IsSettleStage(s.Stage) && s.Settle?.Trigger is { } trigger
+                    => $"Nobody decided in time how the self-review loop goes on ({trigger}).",
+                _ when DesktopReviewSettle.IsSettleStage(s.Stage) => "Nobody settled the review in time.",
+                _ => "Nobody answered in time.",
+            });
         if (s.PendingWait is null)
             return Terminal(cleared, Escalate, "unexpected_response", "The run was not waiting for an answer.");
         var c = (choice ?? string.Empty).Trim().ToLowerInvariant();
-        if (DesktopReviewSettle.IsSettleStage(s.Stage) && s.Settle is { Trigger: not null } loopSettle)
+        if (DesktopReviewSettle.IsSettleStage(s.Stage) && s.Settle is { Trigger: not null } loopSettle
+            && DesktopLoopSettle.IsLoopWait(loopSettle, s.PendingWait))
             return AfterLoopSettleAnswer(cleared, loopSettle, s.PendingWait, c, answer);
         if (c == "retry" && s.PendingWait.ReasonCode != "needs_debug")
             // The person answered a "not done" question: the counters start over and the run carries on.
@@ -1077,6 +1085,9 @@ public static partial class DesktopCodingPolicy
             SelfReviewLoop = loop,
             ReviewNotes = notes,
             AlternativeAttempt = verdict == ReviewRoundVerdict.TryDifferent,
+            // The round is judged: the next one reports its own count and change hash (none carried over).
+            TestsTotal = null,
+            ChangeSha256 = null,
         };
 
         if (verdict is ReviewRoundVerdict.Stuck or ReviewRoundVerdict.CapReached)
@@ -1115,7 +1126,7 @@ public static partial class DesktopCodingPolicy
     {
         var extra = s.SettleExtraRounds.TryGetValue(SelfReview, out var u) ? u : 0;
         var settle = DesktopReviewSettle.Begin(
-            (s.Settle?.Seq ?? 0) + 1, SelfReview, SettleBy[SelfReview], blocking, reviewers: 1, extra, s.ChangeSha256) with { Trigger = trigger };
+            (s.Settle?.Seq ?? 0) + 1, SelfReview, SettleBy[SelfReview], blocking, reviewers: 1, extra, s.SelfReviewLoop?.ChangeSha256) with { Trigger = trigger };
         return Go(s with { Settle = settle }, DesktopReviewSettle.NextStage(settle));
     }
 

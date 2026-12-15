@@ -340,50 +340,66 @@ public class DesktopReviewSettleTests
     // ── desktop-debug ───────────────────────────────────────────────────
 
     [Test]
-    public void Debug_fix_review_cap_settles_by_team_majority_and_completes_with_follow_ups()
+    public void Debug_a_stuck_fix_review_goes_to_the_orchestrator_and_a_known_issue_completes()
     {
         var s = AtFixReviewCap();
-        s.Stage.Should().Be(D.Settle);
+        s.Stage.Should().Be(D.SettleOrchestrator, "the fix review loop is settled by the Orchestrator, like every review loop");
         s.Settle!.ReviewStage.Should().Be(D.Review);
-        s.Settle.Slots.Should().Equal("orchestrator", "author", "reviewer-1");
+        s.Settle.Trigger.Should().Be(DesktopReviewProgress.StuckReason);
         var step = D.StepFor(s);
-        step.StageId.Should().Be(D.Settle);
-        step.ExactCalls.Should().HaveCount(3);
-        step.Brief.Should().Contain("i1 (minor, style)");
+        step.StageId.Should().Be(D.SettleOrchestrator);
+        step.Brief.Should().Contain("i1");
 
-        s = D.Advance(s, Ok, TeamVotes(D.ReceiptJsonFor, "accept", "accept", "revise"));
-        s.Settle!.DecidedBy.Should().Be(S.ByMajority);
+        s = D.Advance(s, Ok, LoopDecision("known_issue", when: "backlog"));
         s.PendingWait!.Kind.Should().Be("action_approval");
-        s.PendingWait.ActionKey.Should().Be(S.ActionAcceptMinor);
         D.StepJsonFor(s).Should().BeNull("the run waits for the dial or the person");
 
         var done = D.ApplyHumanResponse(s, false, "approve");
         done.Stage.Should().Be(D.Complete);
-        done.ReasonCode.Should().Be("fixed_with_follow_ups");
-        done.Settle!.GoverningActionKey.Should().Be(S.ActionAcceptMinor);
+        done.ReasonCode.Should().Be("known_issue");
+        done.DeferredAs.Should().Be("known_issue");
     }
 
     [Test]
-    public void Debug_settle_grants_at_most_one_extra_fix_round()
+    public void Debug_the_orchestrator_gives_at_most_one_direction()
     {
-        var s = D.Advance(AtFixReviewCap(), Ok, TeamVotes(D.ReceiptJsonFor, "revise", "revise", "accept"));
+        var s = D.Advance(AtFixReviewCap(), Ok, LoopDecision("revise", direction: "Release the lock first."));
         s.PendingWait!.ActionKey.Should().Be(S.ActionRevise);
         s = D.ApplyHumanResponse(s, false, "approve");
         s.Stage.Should().Be(D.Fix);
 
-        s = D.Advance(s, Ok, DesktopDebugPolicyTests.FixReceipt());
-        s = D.Advance(s, Ok, DesktopDebugPolicyTests.VerifyReceipt());
-        s.Stage.Should().Be(D.Review);
-        s = D.Advance(s, Ok, ReviewRejected(D.ReceiptJsonFor, Issue("i1", "minor", "style")));
-        s.Stage.Should().Be(D.Settle, "the next rejection settles again");
+        for (var i = 0; i < 2; i++)
+        {
+            s = D.Advance(s, Ok, DesktopDebugPolicyTests.FixReceipt());
+            s = D.Advance(s, Ok, DesktopDebugPolicyTests.VerifyReceipt());
+            s = D.Advance(s, Ok, ReviewRejected(D.ReceiptJsonFor, Issue("i1", "minor", "style")));
+        }
+        s.Stage.Should().Be(D.SettleOrchestrator, "the same finding came back after the direction and a different approach");
         s.Settle!.Seq.Should().Be(2);
         s.Settle.ReviseAllowed.Should().BeFalse();
-        D.StepFor(s).Brief.Should().Contain("not available");
 
-        s = D.Advance(s, Ok, TeamVotes(D.ReceiptJsonFor, "revise", "revise", "revise"));
-        s.Settle!.Fallback.Should().Be(S.ByOrchestratorNoMajority, "revise is no longer a valid vote");
-        s.Stage.Should().Be(D.SettleOrchestrator);
+        s = D.Advance(s, Ok, LoopDecision("revise", direction: "Again."));
+        s.Settle!.DecidedBy.Should().Be(S.ByRule, "a second direction is not the Orchestrator's to give");
+        s.PendingWait!.Kind.Should().Be("escalation");
     }
+
+    private static string LoopDecision(string decision, string? direction = null, string? when = null)
+        => D.ReceiptJsonFor(new StepReceipt
+        {
+            Status = ReceiptStatus.Succeeded,
+            Settle = new SettleReceipt
+            {
+                Decision = decision, Reason = "x", Direction = direction, When = when, Rationale = "the reason",
+                Assessment = new()
+                {
+                    new FindingAssessmentReceipt
+                    {
+                        Id = "i1", Impact = "cosmetic", Probability = "rare", Severity = "minor",
+                        ImpactReason = "a", ProbabilityReason = "b", SeverityReason = "c",
+                    },
+                },
+            },
+        }) ?? throw new AssertionException("the receipt was refused");
 
     [Test]
     public void Debug_root_cause_review_cap_settles_and_an_accept_keeps_the_root_cause()
@@ -437,7 +453,7 @@ public class DesktopReviewSettleTests
         debug.PendingWait!.ReasonCode.Should().Be("blocked");
         var debugAgain = D.ApplyHumanResponse(debug, false, D.ChoiceRetry);
         debugAgain.IsTerminal.Should().BeFalse("retry is the answer to the blocked question, not a settle answer");
-        debugAgain.Stage.Should().Be(D.Settle);
+        debugAgain.Stage.Should().Be(D.SettleOrchestrator);
         D.StepJsonFor(debugAgain).Should().NotBeNull();
 
         var coding = C.Advance(AtRedReviewOnLastGreenAttempt(), W.OutcomeNeedsRevision, ReviewRejected(r => C.ReceiptJsonFor(C.RedReview, r), Issue("i1", "minor", "style")));

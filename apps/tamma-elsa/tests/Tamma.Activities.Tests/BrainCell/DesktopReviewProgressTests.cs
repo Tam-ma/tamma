@@ -229,7 +229,8 @@ public class DesktopReviewProgressTests
         var withoutFix = Decide(Stuck(category: "plan"), "tech_debt", assessed, when: "fix_next");
         withoutFix.PendingWait!.Kind.Should().Be("escalation", "tech debt without a suggested fix goes to the person");
 
-        var s = Decide(Stuck(category: "plan"), "tech_debt", Assess("sum_order", "degraded", "rare", "minor"), when: "backlog", fix: "Share one accumulator");
+        // The reviewer said medium (minor on this scale), so the Orchestrator's minor stands.
+        var s = Decide(Stuck(category: "plan", severity: "medium"), "tech_debt", Assess("sum_order", "degraded", "rare", "minor"), when: "backlog", fix: "Share one accumulator");
         s = P.ApplyHumanResponse(s, false, "approve", null);
         s.Stage.Should().Be(P.Complete);
         var result = P.ResultOf(s);
@@ -252,7 +253,7 @@ public class DesktopReviewProgressTests
     [Test]
     public void The_person_card_lists_the_recommended_option_first()
     {
-        var s = Decide(Stuck(category: "plan"), "person", Assess("sum_order", "cosmetic", "rare", "minor"));
+        var s = Decide(Stuck(category: "plan", severity: "medium"), "person", Assess("sum_order", "cosmetic", "rare", "minor"));
         s.PendingWait!.Options[0].Id.Should().Be(P.ChoiceKnownIssue);
         s.PendingWait.Options.Last().Id.Should().Be("abort");
     }
@@ -355,6 +356,92 @@ public class DesktopReviewProgressTests
         P.StepFor(s).Brief.Should().Contain("Re-check every earlier finding (sum_order)").And.Contain("everything the latest fix touched");
     }
 
+    // ── review fixes: the guard, answers, back-and-forth, absent values, expiry ──
+
+    [TestCase("critical", "acceptance")]
+    [TestCase("major", "security")]
+    [TestCase("minor", "security")]
+    public void A_reviewer_critical_or_security_finding_rated_low_by_the_orchestrator_still_goes_to_a_person(string severity, string category)
+    {
+        var s = StuckOn("sql_inject", severity, category);
+        s.Stage.Should().Be(P.SettleOrchestrator);
+        s = Decide(s, "known_issue", Assess("sql_inject", "internal", "theoretical", "minor"), when: "backlog");
+        s.PendingWait!.Kind.Should().Be("escalation", "only a person can accept a critical finding");
+        s.Settle!.DecidedBy.Should().Be(DesktopReviewSettle.ByRiskGuard);
+        var rated = s.Settle.Loop!.Assessment!.Single();
+        rated.Severity.Should().Be("critical", "the Orchestrator's rating is never below the reviewer's");
+        rated.SeverityReason.Should().Contain("raised from minor");
+    }
+
+    [Test]
+    public void The_orchestrator_may_rate_a_finding_higher_than_the_reviewer()
+    {
+        var s = Decide(Stuck(), "revise", Assess("sum_order", "wrong_results", "common", "critical"), direction: "Fix the order");
+        s.Settle!.Loop!.Assessment!.Single().Severity.Should().Be("critical");
+    }
+
+    [TestCase("aprove")]
+    [TestCase("")]
+    [TestCase("approve")]
+    public void An_unknown_answer_on_the_person_card_asks_again_and_cancels_nothing(string choice)
+    {
+        var s = Decide(Stuck(), "person", Assess("sum_order", "wrong_results", "common", "major"));
+        s.PendingWait!.Kind.Should().Be("escalation");
+        var again = P.ApplyHumanResponse(s, false, choice, null);
+        again.IsTerminal.Should().BeFalse("only an explicit abort cancels");
+        again.Stage.Should().Be(P.SettleOrchestrator);
+        again.PendingWait!.Kind.Should().Be("escalation");
+        again.PendingWait.Question.Should().Contain(choice.Length == 0 ? "No option was chosen" : "is not one of the options");
+        again.Settle!.ResolvedBy.Should().BeNull();
+    }
+
+    [Test]
+    public void A_typo_on_the_orchestrator_approval_card_asks_again()
+    {
+        var s = Decide(Stuck(), "revise", Assess("sum_order", "wrong_results", "common", "major"), direction: "Fix the order");
+        var again = P.ApplyHumanResponse(s, false, "aprove", null);
+        again.IsTerminal.Should().BeFalse();
+        again.PendingWait!.Kind.Should().Be("action_approval");
+        P.ApplyHumanResponse(again, false, "abort", null).ReasonCode.Should().Be("cancelled");
+    }
+
+    [Test]
+    public void Findings_that_alternate_between_rounds_are_stuck_not_the_round_cap()
+    {
+        var (v1, l1) = R.Judge(null, new[] { "A" }, true, null, null, 10);
+        var (v2, l2) = R.Judge(l1, new[] { "B" }, true, null, null, 10);
+        var (v3, l3) = R.Judge(l2, new[] { "A" }, true, null, null, 10);
+        var (v4, l4) = R.Judge(l3, new[] { "B" }, true, null, null, 10);
+        new[] { v1, v2, v3, v4 }.Should().Equal(
+            ReviewRoundVerdict.Progress, ReviewRoundVerdict.Progress, ReviewRoundVerdict.TryDifferent, ReviewRoundVerdict.Stuck);
+        l3.LastReason.Should().Be(R.FindingRepeated);
+        l4.Repeated.Should().Equal("B");
+    }
+
+    [Test]
+    public void A_round_that_reports_no_change_hash_is_not_compared_with_an_older_one()
+    {
+        var s = AtSelfReview(Start());
+        s = P.Advance(s, W.OutcomeNeedsRevision, Rejected(40, Sha('1'), ("a1", "major", "acceptance")));
+        s = BackToSelfReview(s, null, null);
+        s = P.Advance(s, W.OutcomeNeedsRevision, Rejected(null, null, ("a2", "major", "acceptance")));
+        s.Stage.Should().Be(P.Green);
+        s.SelfReviewLoop!.LastReason.Should().BeNull("a missing hash is skipped, not the last round's hash");
+        s.SelfReviewLoop.ChangeChecked.Should().BeFalse();
+        s.SelfReviewLoop.TestsCountChecked.Should().BeFalse();
+        s.SelfReviewLoop.Strikes.Should().Be(0);
+        DesktopSettleEvents.RoundData("desktop-coding", P.SelfReview, s.SelfReviewLoop)["changeCheck"].Should().Be("skipped");
+    }
+
+    [Test]
+    public void An_expired_loop_settle_wait_says_what_was_waiting()
+    {
+        var s = Decide(Stuck(), "person", Assess("sum_order", "wrong_results", "common", "major"));
+        var expired = P.ApplyHumanResponse(s, true, null, null);
+        expired.ReasonCode.Should().Be("wait_expired");
+        expired.Message.Should().Contain("self-review loop").And.Contain("stuck").And.NotContain("debug");
+    }
+
     // ── helpers ─────────────────────────────────────────────────────────
 
     private static string Sha(char c) => new(c, 64);
@@ -364,14 +451,17 @@ public class DesktopReviewProgressTests
     private static DesktopCodingState Start(bool isChild = false) => P.Initial(Issue(), isChild, "v2");
 
     /// <summary>The same blocking finding three rounds in a row (with a different approach in between): stuck.</summary>
-    private static DesktopCodingState Stuck(bool isChild = false, string category = "acceptance")
-        => RepeatTwice(AtSelfReview(Start(isChild)), category);
+    private static DesktopCodingState Stuck(bool isChild = false, string category = "acceptance", string severity = "major")
+        => RepeatTwice(AtSelfReview(Start(isChild)), category, severity: severity);
 
-    private static DesktopCodingState RepeatTwice(DesktopCodingState s, string category = "acceptance")
+    private static DesktopCodingState StuckOn(string id, string severity, string category)
+        => RepeatTwice(AtSelfReview(Start()), category, id, severity);
+
+    private static DesktopCodingState RepeatTwice(DesktopCodingState s, string category = "acceptance", string id = "sum_order", string severity = "major")
     {
         for (var i = 0; i < 3; i++)
         {
-            s = P.Advance(s, W.OutcomeNeedsRevision, Rejected(40, Sha((char)('1' + i)), ("sum_order", "major", category)));
+            s = P.Advance(s, W.OutcomeNeedsRevision, Rejected(40, Sha((char)('1' + i)), (id, severity, category)));
             if (s.Stage != P.Green) break;
             s = BackToSelfReview(s, 40, Sha((char)('a' + i)));
         }
@@ -412,7 +502,7 @@ public class DesktopReviewProgressTests
         return s;
     }
 
-    private static DesktopCodingState BackToSelfReview(DesktopCodingState s, int total, string sha)
+    private static DesktopCodingState BackToSelfReview(DesktopCodingState s, int? total, string? sha)
     {
         s = Step(s, P.Green, GreenOk(total, sha));
         return Step(s, P.Verify, VerifyOk(total));
@@ -427,10 +517,10 @@ public class DesktopReviewProgressTests
     private static List<CodingCheck> AllDone(string stage)
         => P.RequiredChecks(stage).Select(id => new CodingCheck { Id = id, Status = P.StatusDone, Evidence = $"ran the project's command for {id}; all good" }).ToList();
 
-    private static string Rejected(int total, string sha, params (string Id, string Severity, string Category)[] issues)
+    private static string Rejected(int? total, string? sha, params (string Id, string Severity, string Category)[] issues)
         => SelfReview(false, total, sha, issues);
 
-    private static string SelfReview(bool approved, int total, string sha, params (string Id, string Severity, string Category)[] issues)
+    private static string SelfReview(bool approved, int? total, string? sha, params (string Id, string Severity, string Category)[] issues)
         => P.ReceiptJsonFor(P.SelfReview, new StepReceipt
         {
             Status = ReceiptStatus.Succeeded,
@@ -456,7 +546,7 @@ public class DesktopReviewProgressTests
         },
     })!;
 
-    private static string GreenOk(int total, string sha) => P.ReceiptJsonFor(P.Green, new StepReceipt
+    private static string GreenOk(int? total, string? sha) => P.ReceiptJsonFor(P.Green, new StepReceipt
     {
         Status = ReceiptStatus.Succeeded, TestsPassed = true,
         Coding = new CodingReceipt { Checks = AllDone(P.Green), RedTestsSha256 = RedSha, TestsTotal = total, ChangeSha256 = sha },
@@ -468,7 +558,7 @@ public class DesktopReviewProgressTests
         Coding = new CodingReceipt { Checks = AllDone(P.Refactor), RedTestsSha256 = RedSha },
     })!;
 
-    private static string VerifyOk(int total) => P.ReceiptJsonFor(P.Verify, new StepReceipt
+    private static string VerifyOk(int? total) => P.ReceiptJsonFor(P.Verify, new StepReceipt
     {
         Status = ReceiptStatus.Succeeded, TestsPassed = true, LintPassed = true,
         Coding = new CodingReceipt { Checks = AllDone(P.Verify), TestsTotal = total },

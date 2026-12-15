@@ -621,6 +621,8 @@ public static partial class DesktopReviewSettle
     {
         var openIds = (s.Issues ?? Array.Empty<SettleIssue>()).Select(i => i.Id).ToList();
         var assessment = s.Issues is null ? null : DesktopFindingRisk.Read(answer?.Assessment, openIds);
+        // Never below the reviewer: a reviewer-critical or security finding stays critical (the guard).
+        if (assessment is not null) assessment = DesktopFindingRisk.FloorByReviewer(assessment, s.Issues!);
         var loop = new LoopDecision
         {
             Assessment = assessment,

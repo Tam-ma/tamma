@@ -56,6 +56,8 @@ public sealed record FindingAssessment(
 /// real impact but unlikely, or likely but low or medium impact → defer as tech debt (a suggested fix is required)
 /// low impact and unlikely, or an accepted limitation by design → known issue
 /// The worst finding decides the recommendation. The Orchestrator may depart from it with a reason.
+/// The reviewer's severity is a floor: the Orchestrator cannot rate a finding below it, and a
+/// security finding is critical (<see cref="FloorByReviewer"/>).
 /// </code>
 /// </summary>
 public static class DesktopFindingRisk
@@ -95,6 +97,40 @@ public static class DesktopFindingRisk
         }
         return openIds.All(byId.ContainsKey) ? openIds.Select(id => byId[id]).ToList() : null;
     }
+
+    /// <summary>
+    /// The reviewer's view is a floor: per finding, the severity is the higher of the Orchestrator's
+    /// rating and the reviewer's (<c>review_issues</c>), and a security finding is critical. So a
+    /// reviewer-critical or security finding always reaches the critical guard, whatever the
+    /// Orchestrator rates it. A raised rating says so in its severity reason.
+    /// </summary>
+    public static IReadOnlyList<FindingAssessment> FloorByReviewer(IReadOnlyList<FindingAssessment> assessed, IReadOnlyList<SettleIssue> issues)
+    {
+        var byId = new Dictionary<string, SettleIssue>(StringComparer.Ordinal);
+        foreach (var i in issues) byId.TryAdd(i.Id, i);
+        return assessed.Select(a => byId.TryGetValue(a.Id, out var issue) ? Floor(a, issue) : a).ToList();
+    }
+
+    private static FindingAssessment Floor(FindingAssessment a, SettleIssue issue)
+    {
+        var security = IsSecurity(issue.Category);
+        var reviewer = security ? "critical" : ReviewerSeverity(issue.Severity);
+        if (SeverityRank(reviewer) >= SeverityRank(a.Severity)) return a;
+        var why = security ? "a security finding" : $"the reviewer rated it {reviewer}";
+        return a with { Severity = reviewer, SeverityReason = Short($"raised from {a.Severity}: {why}. {a.SeverityReason}") };
+    }
+
+    /// <summary>A security finding: only a person can accept it as done.</summary>
+    public static bool IsSecurity(string? category) => string.Equals(category?.Trim(), "security", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>A reviewer's severity on this scale (reviewers report critical|major|minor|style or critical|high|medium|low).</summary>
+    public static string ReviewerSeverity(string? severity) => severity?.Trim().ToLowerInvariant() switch
+    {
+        "critical" or "blocker" => "critical",
+        "major" or "high" => "major",
+        "minor" or "medium" => "minor",
+        _ => "trivial",
+    };
 
     public static bool IsCritical(FindingAssessment a)
         => a.Severity == "critical" || (HighImpact.Contains(a.Impact) && Likely.Contains(a.Probability));

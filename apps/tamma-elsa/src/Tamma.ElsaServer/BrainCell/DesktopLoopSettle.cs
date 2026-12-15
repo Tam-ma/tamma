@@ -88,6 +88,16 @@ public static class DesktopLoopSettle
         };
     }
 
+    /// <summary>
+    /// True when <paramref name="wait"/> is this loop settle's own wait (<see cref="WaitFor"/>), not
+    /// another question asked at the settle stage (a blocked settle step asks the usual question,
+    /// whose retry runs the settle step again).
+    /// </summary>
+    public static bool IsLoopWait(ReviewSettle settle, PendingHumanWait wait)
+        => settle.Trigger is { } trigger
+           && (wait.ReasonCode == trigger
+               || (wait.ReasonCode == DesktopReviewSettle.ReasonApproval && wait.OriginalReasonCode == trigger));
+
     /// <summary>The answer to a loop settle's wait.</summary>
     public static LoopAnswer Answer(ReviewSettle settle, PendingHumanWait wait, string? choice, string? answer)
     {
@@ -116,8 +126,15 @@ public static class DesktopLoopSettle
                     c.StartsWith(DesktopFindingRisk.TechDebt, StringComparison.Ordinal) ? DesktopFindingRisk.TechDebt : DesktopFindingRisk.KnownIssue,
                     c.EndsWith(DesktopFindingRisk.WhenFixNext, StringComparison.Ordinal) ? DesktopFindingRisk.WhenFixNext : DesktopFindingRisk.WhenBacklog,
                     ByPerson, DesktopReviewSettle.Text(answer) ?? settle.Loop?.SuggestedFix);
-            default:
+            case ChoiceAbort:
                 return new LoopAnswer.Cancel(settle with { ResolvedBy = ByPerson, Resolution = "cancel" });
+            default:
+                // Only an explicit abort cancels. A typo, an empty answer or an option this card does
+                // not offer (approve on a person card) asks again; nothing is decided for the person.
+                return new LoopAnswer.AskAgain(settle,
+                    c.Length == 0
+                        ? "No option was chosen. "
+                        : $"\"{DesktopReviewSettle.Text(c, 40)}\" is not one of the options. ");
         }
     }
 

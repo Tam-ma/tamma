@@ -143,6 +143,8 @@ public class DesktopDebugApplyHumanResponseActivity : CodeActivity
     [Input] public Input<string> DebugStateJson { get; set; } = new(string.Empty);
     [Input] public Input<bool> TimedOut { get; set; } = new(false);
     [Input] public Input<string?> Choice { get; set; } = new((string?)null);
+    [Input(Description = "Optional answer text: the person's direction at a stuck fix-review loop")]
+    public Input<string?> Answer { get; set; } = new((string?)null);
     [Output] public Output<string> NextDebugStateJson { get; set; } = default!;
 
     [JsonConstructor]
@@ -151,7 +153,7 @@ public class DesktopDebugApplyHumanResponseActivity : CodeActivity
     protected override void Execute(ActivityExecutionContext context)
     {
         var current = DesktopDebugPolicy.Deserialize(DebugStateJson.Get(context));
-        var next = DesktopDebugPolicy.ApplyHumanResponse(current, TimedOut.GetOrDefault(context), Choice.GetOrDefault(context));
+        var next = DesktopDebugPolicy.ApplyHumanResponse(current, TimedOut.GetOrDefault(context), Choice.GetOrDefault(context), Answer.GetOrDefault(context));
         NextDebugStateJson.Set(context, DesktopDebugPolicy.Serialize(next));
         DesktopSettleEvents.Record(context, DesktopDebugPolicy.WorkflowId, current.Settle, next.Settle);
         DesktopDebugAdvanceActivity.StageChanged(context, current.Stage, next);
@@ -177,6 +179,7 @@ public class DesktopDebugFinishActivity : CodeActivity
         context.WorkflowExecutionContext.Output[DesktopStepMailbox.OutcomeOutput] = outcome;
 
         DesktopEventLedger.Append(context, DesktopRunEventKinds.RunFinished,
-            stageId: directive.StageId, outcome: outcome, reasonCode: directive.ReasonCode);
+            // A fix done with deferred review findings says so (known_issue | tech_debt).
+            stageId: directive.StageId, outcome: outcome, reasonCode: directive.ReasonCode ?? final.DeferredAs);
     }
 }

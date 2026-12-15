@@ -61,7 +61,7 @@ public enum ReviewRoundVerdict
 ///   the blocking findings it was given are gone from the next review (by finding id)
 ///   the tests are green, with a count at least the one before (when the client reports counts)
 ///   the change is not the same as before (when the client reports a change hash)
-/// no progress: a finding comes back unfixed | the tests fail or shrink | the fix changed nothing
+/// no progress: a finding from any earlier round comes back | the tests fail or shrink | the fix changed nothing
 ///   | the review gave no finding ids (nothing can be tracked)
 /// first no-progress round      → TryDifferent: the next fix is told why, and to take another approach
 /// no progress again right after → Stuck: the Orchestrator decides (direction or done), else the person
@@ -89,14 +89,16 @@ public static class DesktopReviewProgress
     /// <summary>
     /// Judges one review round that sent the work back. <paramref name="blockingIds"/> null means
     /// the review gave no usable finding ids. <paramref name="testsTotal"/> and
-    /// <paramref name="changeSha256"/> are checked only when both this round and the last one have them.
+    /// <paramref name="changeSha256"/> are this round's own receipt values (null: not reported); each is
+    /// checked only when both this round and the last one reported it, otherwise skipped.
     /// </summary>
     public static (ReviewRoundVerdict Verdict, ReviewLoop Loop) Judge(
         ReviewLoop? loop, IReadOnlyList<string>? blockingIds, bool testsGreen, int? testsTotal, string? changeSha256, int maxRounds)
     {
         var prev = loop ?? new ReviewLoop();
         var ids = blockingIds?.Distinct(StringComparer.Ordinal).ToList();
-        var repeated = ids is null ? new List<string>() : ids.Where(id => prev.OpenIds.Contains(id, StringComparer.Ordinal)).ToList();
+        // A repeat is any id seen in an earlier round, not only the last one: A → B → A → B is stuck.
+        var repeated = ids is null ? new List<string>() : ids.Where(id => prev.SeenIds.Contains(id, StringComparer.Ordinal)).ToList();
 
         var compare = ids is not null && testsGreen && (prev.Rounds > 0 || prev.OpenIds.Count > 0);
         var countChecked = compare && testsTotal is not null && prev.TestsTotal is not null;
@@ -119,8 +121,9 @@ public static class DesktopReviewProgress
             Strikes = strikes,
             OpenIds = ids ?? prev.OpenIds,
             SeenIds = prev.SeenIds.Concat(ids ?? Enumerable.Empty<string>()).Distinct(StringComparer.Ordinal).ToList(),
-            TestsTotal = testsTotal ?? prev.TestsTotal,
-            ChangeSha256 = changeSha256 ?? prev.ChangeSha256,
+            // This round's own values: a round that reports none is not compared with an older one.
+            TestsTotal = testsTotal,
+            ChangeSha256 = changeSha256,
             LastReason = reason,
             Repeated = repeated,
             TestsCountChecked = countChecked,

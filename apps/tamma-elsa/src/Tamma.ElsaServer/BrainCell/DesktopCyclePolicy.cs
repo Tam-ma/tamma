@@ -1031,7 +1031,7 @@ public static class DesktopCyclePolicy
         var normalized = (choice ?? string.Empty).Trim().ToLowerInvariant();
 
         // A stuck review loop's settle: its own answers (the Orchestrator's choice, a direction, a deferral).
-        if (s.Stage == SettleOrchestrator && s.Settle is { Trigger: not null } loopSettle)
+        if (s.Stage == SettleOrchestrator && s.Settle is { Trigger: not null } loopSettle && DesktopLoopSettle.IsLoopWait(loopSettle, wait))
             return AfterLoopSettleAnswer(s with { PendingWait = null }, loopSettle, wait, normalized, answer);
 
         switch (wait.Kind)
