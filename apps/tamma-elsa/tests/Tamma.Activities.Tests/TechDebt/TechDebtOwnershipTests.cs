@@ -41,6 +41,19 @@ public class TechDebtOwnershipTests
         MarkingRunHold.MaxWait(bad).Should().Be(TimeSpan.FromHours(24), "a limit of zero or less is ignored");
     }
 
+    [TestCase("https://github.com/Acme/App")]
+    [TestCase("https://github.com/acme/app.git")]
+    [TestCase("github.com/acme/app/")]
+    [TestCase(" acme/app ")]
+    public void A_repository_url_names_the_same_run_as_owner_and_name(string repository)
+    {
+        MarkingRunHold.RunName("t1", repository, 7).Should().Be(MarkingRunHold.RunName("t1", "acme/app", 7));
+        MarkingRunHold.SweepName("t1", repository).Should().Be(MarkingRunHold.SweepName("t1", "acme/app"));
+        MarkingRunHold.TryRead(new Dictionary<string, object> { [MarkingRunHold.PropertyKey] = MarkingRunHold.Hold("t1", repository, 7) },
+            "acme/app", "t1", out var n).Should().BeTrue();
+        n.Should().Be(7);
+    }
+
     [Test]
     public void A_sweep_is_named_for_its_tenant_and_repository()
         => MarkingRunHold.SweepName(" T1 ", "Acme/App").Should().Be(MarkingRunHold.SweepName("t1", "acme/app"));

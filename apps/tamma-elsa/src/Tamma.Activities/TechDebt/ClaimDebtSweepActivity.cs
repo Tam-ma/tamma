@@ -20,8 +20,8 @@ namespace Tamma.Activities.TechDebt;
 /// Story 41-11 — one sweep per tenant and repository at a time. Two sweeps of the same repository
 /// would both read the same unmarked issues before either marks them, and both start a triage run.
 /// This records the sweep's tenant and repository on the run and saves it, under a lock, after
-/// checking that no other live sweep (<see cref="MarkingRunHold.IsLive(Elsa.Workflows.Management.Entities.WorkflowInstance, DateTimeOffset, TimeSpan)"/>)
-/// holds them. <c>Busy</c> when one does: the sweep then ends without reading anything.
+/// checking that no other live sweep (<see cref="MarkingRunHold.IsLiveAsync(IWorkflowInstanceStore, Elsa.Workflows.Management.Entities.WorkflowInstance, DateTimeOffset, TimeSpan, CancellationToken)"/>)
+/// holds them (a waiting sweep counts while a run it waits on is live). <c>Busy</c> when one does: the sweep then ends without reading anything.
 /// </summary>
 [Activity("Tamma.TechDebt", "Claim Debt Sweep",
     "Make this the only running sweep of its tenant and repository",
@@ -66,11 +66,16 @@ public class ClaimDebtSweepActivity : TammaOutcomeActivity
                 Name = MarkingRunHold.SweepName(tenant, repository),
             }, context.CancellationToken);
             var now = DateTimeOffset.UtcNow;
-            var running = others.FirstOrDefault(o =>
-                o.Id != wec.Id
-                && MarkingRunHold.IsLive(o, now, maxWait)
-                && MarkingRunHold.TryReadSweep(o.WorkflowState?.Properties, out var r, out var t)
-                && MarkingRunHold.Same(r, repository) && MarkingRunHold.Same(t, tenant));
+            Elsa.Workflows.Management.Entities.WorkflowInstance? running = null;
+            foreach (var o in others)
+                if (o.Id != wec.Id
+                    && MarkingRunHold.TryReadSweep(o.WorkflowState?.Properties, out var r, out var t)
+                    && MarkingRunHold.SameRepository(r, repository) && MarkingRunHold.Same(t, tenant)
+                    && await MarkingRunHold.IsLiveAsync(store, o, now, maxWait, context.CancellationToken))
+                {
+                    running = o;
+                    break;
+                }
             if (running is not null)
             {
                 Logger?.LogInformation("Sweep {Id} for {Repo} ends: sweep {Other} is already running", wec.Id, repository, running.Id);
@@ -87,7 +92,7 @@ public class ClaimDebtSweepActivity : TammaOutcomeActivity
     /// <summary>A lock name safe for any lock provider: a hash of the tenant and repository.</summary>
     internal static string LockName(string tenant, string repository)
     {
-        var hash = SHA256.HashData(Encoding.UTF8.GetBytes($"{tenant.ToLowerInvariant()}\n{repository.ToLowerInvariant()}"));
+        var hash = SHA256.HashData(Encoding.UTF8.GetBytes($"{tenant.Trim().ToLowerInvariant()}\n{MarkingRunHold.NormalizeRepository(repository)}"));
         return "tamma-techdebt-sweep-" + Convert.ToHexString(hash, 0, 16).ToLowerInvariant();
     }
 

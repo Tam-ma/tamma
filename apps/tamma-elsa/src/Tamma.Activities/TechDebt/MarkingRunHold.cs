@@ -3,7 +3,9 @@ using System.Text.Json.Serialization;
 using Elsa.Extensions;
 using Elsa.Workflows;
 using Elsa.Workflows.Attributes;
+using Elsa.Workflows.Management;
 using Elsa.Workflows.Management.Entities;
+using Elsa.Workflows.Management.Filters;
 using Elsa.Workflows.Pipelines.WorkflowExecution;
 
 namespace Tamma.Activities.TechDebt;
@@ -49,11 +51,31 @@ public static class MarkingRunHold
 
     /// <summary>The saved name of a sweep, so a sweep finds the other sweeps of its repository.</summary>
     public static string SweepName(string tenantId, string repository)
-        => $"tech-debt-sweep:{tenantId.Trim().ToLowerInvariant()}:{repository.Trim().ToLowerInvariant()}";
+        => $"tech-debt-sweep:{tenantId.Trim().ToLowerInvariant()}:{NormalizeRepository(repository)}";
 
     /// <summary>The saved name of an item run, so the sweep can find the runs for its own issues.</summary>
     public static string RunName(string tenantId, string repository, int issueNumber)
-        => $"tech-debt-item:{tenantId.Trim().ToLowerInvariant()}:{repository.Trim().ToLowerInvariant()}#{issueNumber}";
+        => $"tech-debt-item:{tenantId.Trim().ToLowerInvariant()}:{NormalizeRepository(repository)}#{issueNumber}";
+
+    /// <summary>
+    /// One spelling of a repository, so <c>Acme/App</c>, <c>https://github.com/acme/app</c> and
+    /// <c>github.com/acme/app.git</c> name the same runs: the scheme, the host, a trailing
+    /// <c>.git</c> and outer slashes are dropped, and the rest is lowercased.
+    /// </summary>
+    public static string NormalizeRepository(string? repository)
+    {
+        var s = (repository ?? "").Trim();
+        var scheme = s.IndexOf("://", StringComparison.Ordinal);
+        if (scheme >= 0) s = s[(scheme + 3)..];
+        else if (s.StartsWith("git@", StringComparison.OrdinalIgnoreCase) && s.IndexOf(':') is var colon and > 0)
+            s = s[(colon + 1)..];
+        s = s.Trim('/');
+        if (s.EndsWith(".git", StringComparison.OrdinalIgnoreCase)) s = s[..^4];
+        var parts = s.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        // A first part with a dot (github.com, gitlab.example.org) is a host, not an owner.
+        if (parts.Length > 2 && parts[0].Contains('.')) parts = parts[1..];
+        return string.Join('/', parts).ToLowerInvariant();
+    }
 
     /// <summary>The hold value for one issue.</summary>
     public static Dictionary<string, object> Hold(string tenantId, string repository, int issueNumber) => new()
@@ -87,7 +109,7 @@ public static class MarkingRunHold
     {
         issueNumber = 0;
         if (!TryRead(properties, out var heldRepository, out var heldTenant, out var number)) return false;
-        if (!Same(heldTenant, tenantId) || !Same(heldRepository, repository)) return false;
+        if (!Same(heldTenant, tenantId) || !SameRepository(heldRepository, repository)) return false;
         issueNumber = number;
         return true;
     }
@@ -133,7 +155,44 @@ public static class MarkingRunHold
     public static bool IsLive(WorkflowInstance instance, DateTimeOffset now, TimeSpan maxWait)
         => instance.Status == WorkflowStatus.Running && IsLive(instance.SubStatus, instance.UpdatedAt, now, maxWait);
 
+    /// <summary>The deepest chain of waiting runs <see cref="IsLiveAsync(IWorkflowInstanceStore, WorkflowInstance, DateTimeOffset, TimeSpan, CancellationToken)"/> follows.</summary>
+    public const int MaxChildDepth = 5;
+
+    /// <summary>
+    /// Whether a Running run is still working, counting the runs it waits on. A run within
+    /// <see cref="IsLive(WorkflowSubStatus, DateTimeOffset, DateTimeOffset, TimeSpan)"/> is live. A
+    /// waiting run past it is still live while one of its running child runs (by parent instance
+    /// id) is live, checked the same way: an item run waits on its document lifecycle, which drafts
+    /// and reviews with no round limit before its own gate opens, and the item run is not saved in
+    /// the meantime. The age limit applies only when no child is live, so a run whose child was lost
+    /// in a restart still stops counting.
+    /// </summary>
+    public static async Task<bool> IsLiveAsync(IWorkflowInstanceStore store, string id, WorkflowStatus status, WorkflowSubStatus subStatus,
+        DateTimeOffset updatedAt, DateTimeOffset now, TimeSpan maxWait, CancellationToken ct, int depth = 0)
+    {
+        if (status != WorkflowStatus.Running) return false;
+        if (IsLive(subStatus, updatedAt, now, maxWait)) return true;
+        if (subStatus != WorkflowSubStatus.Suspended || depth >= MaxChildDepth) return false;
+        var children = await store.SummarizeManyAsync(new WorkflowInstanceFilter
+        {
+            ParentWorkflowInstanceIds = new[] { id },
+            WorkflowStatus = WorkflowStatus.Running,
+        }, ct).ConfigureAwait(false);
+        foreach (var child in children)
+            if (child.Id != id
+                && await IsLiveAsync(store, child.Id, child.Status, child.SubStatus, child.UpdatedAt ?? child.CreatedAt, now, maxWait, ct, depth + 1).ConfigureAwait(false))
+                return true;
+        return false;
+    }
+
+    /// <summary><see cref="IsLiveAsync(IWorkflowInstanceStore, string, WorkflowStatus, WorkflowSubStatus, DateTimeOffset, DateTimeOffset, TimeSpan, CancellationToken, int)"/> for a stored run.</summary>
+    public static Task<bool> IsLiveAsync(IWorkflowInstanceStore store, WorkflowInstance instance, DateTimeOffset now, TimeSpan maxWait, CancellationToken ct)
+        => IsLiveAsync(store, instance.Id, instance.Status, instance.SubStatus, instance.UpdatedAt, now, maxWait, ct);
+
     internal static bool Same(string a, string b) => string.Equals(a.Trim(), b.Trim(), StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Whether two spellings name the same repository (<see cref="NormalizeRepository"/>).</summary>
+    public static bool SameRepository(string a, string b) => NormalizeRepository(a) == NormalizeRepository(b);
 
     private static JsonElement? Element(IDictionary<string, object>? properties, string key)
     {

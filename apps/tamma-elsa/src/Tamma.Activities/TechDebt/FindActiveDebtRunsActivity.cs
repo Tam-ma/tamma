@@ -85,25 +85,26 @@ public class FindActiveDebtRunsActivity : TammaAsyncActivity
                 Names = marked.Select(n => MarkingRunHold.RunName(tenant, repository, n)).ToList(),
             }, context.CancellationToken);
             foreach (var run in itemRuns)
-                if (MarkingRunHold.IsLive(run, now, maxWait) && MarkingRunHold.TryRead(run.WorkflowState?.Properties, repository, tenant, out var n) && marked.Contains(n))
+                if (MarkingRunHold.TryRead(run.WorkflowState?.Properties, repository, tenant, out var n) && marked.Contains(n)
+                    && await MarkingRunHold.IsLiveAsync(store, run, now, maxWait, context.CancellationToken))
                     active.Add(n);
 
             // issue-triage's runs are not named; their summaries (no state) are read first, and the
-            // full run only for the live ones.
+            // full run only for the live ones (a waiting run counts while a child run it waits on is live).
             var cycleSummaries = await store.SummarizeManyAsync(new WorkflowInstanceFilter
             {
                 DefinitionId = CycleDefinitionId,
                 WorkflowStatus = WorkflowStatus.Running,
             }, context.CancellationToken);
-            var liveCycleIds = cycleSummaries
-                .Where(s => MarkingRunHold.IsLive(s.SubStatus, s.UpdatedAt ?? s.CreatedAt, now, maxWait))
-                .Select(s => s.Id)
-                .ToList();
+            var liveCycleIds = new List<string>();
+            foreach (var s in cycleSummaries)
+                if (await MarkingRunHold.IsLiveAsync(store, s.Id, s.Status, s.SubStatus, s.UpdatedAt ?? s.CreatedAt, now, maxWait, context.CancellationToken))
+                    liveCycleIds.Add(s.Id);
             if (liveCycleIds.Count > 0)
             {
                 var cycles = await store.FindManyAsync(new WorkflowInstanceFilter { Ids = liveCycleIds }, context.CancellationToken);
                 foreach (var run in cycles)
-                    if (MarkingRunHold.IsLive(run, now, maxWait) && MarkingRunHold.TryRead(run.WorkflowState?.Properties, repository, tenant, out var n) && marked.Contains(n))
+                    if (run.Status == WorkflowStatus.Running && MarkingRunHold.TryRead(run.WorkflowState?.Properties, repository, tenant, out var n) && marked.Contains(n))
                         active.Add(n);
             }
             Set(context, active);
@@ -144,7 +145,7 @@ public class FindActiveDebtRunsActivity : TammaAsyncActivity
     {
         issueNumber = 0;
         if (!TryReadRunIssue(definitionId, input, out var runRepository, out var runTenant, out var number)) return false;
-        if (!string.Equals(runRepository.Trim(), repository.Trim(), StringComparison.OrdinalIgnoreCase)) return false;
+        if (!MarkingRunHold.SameRepository(runRepository, repository)) return false;
         if (!string.Equals(runTenant.Trim(), tenantId.Trim(), StringComparison.OrdinalIgnoreCase)) return false;
         issueNumber = number;
         return true;

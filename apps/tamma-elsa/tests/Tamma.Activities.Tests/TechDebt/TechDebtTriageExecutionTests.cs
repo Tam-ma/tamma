@@ -498,26 +498,30 @@ public class TechDebtTriageExecutionTests
         await ElsaRuntimeHarness.UntilAsync(() => source.Calls >= 1, "the first sweep is reading");
 
         // A second sweep that wrongly went on would block on the same gate; it must end on its own.
-        WorkflowState second;
         try
         {
-            second = await ElsaRuntimeHarness.RunUntilDoneAsync(provider, TechDebtTriageWorkflow.WorkflowDefinitionId,
-                new Dictionary<string, object> { ["repository"] = Repo.ToUpperInvariant(), ["tenantId"] = Tenant })
-                .WaitAsync(TimeSpan.FromSeconds(60));
+            WorkflowState second;
+            try
+            {
+                second = await ElsaRuntimeHarness.RunUntilDoneAsync(provider, TechDebtTriageWorkflow.WorkflowDefinitionId,
+                    new Dictionary<string, object> { ["repository"] = Repo.ToUpperInvariant(), ["tenantId"] = Tenant })
+                    .WaitAsync(TimeSpan.FromSeconds(60));
+            }
+            catch (TimeoutException)
+            {
+                throw new AssertionException("the second sweep did not end while the first was running");
+            }
+
+            Output(second, "outcome").Should().Be("already-running");
+            Output(second, "started").Should().Be("0");
+            source.Calls.Should().Be(1, "the second sweep reads nothing");
+            var skipped = EventsOf(capture, TechDebtTriage.Events.SweepFailed).Single();
+            Data(skipped).GetProperty("outcome").GetString().Should().Be("already-running");
         }
-        catch (TimeoutException)
+        finally
         {
             gate.TrySetResult();
-            throw new AssertionException("the second sweep did not end while the first was running");
         }
-
-        Output(second, "outcome").Should().Be("already-running");
-        Output(second, "started").Should().Be("0");
-        source.Calls.Should().Be(1, "the second sweep reads nothing");
-        var skipped = EventsOf(capture, TechDebtTriage.Events.SweepFailed).Single();
-        Data(skipped).GetProperty("outcome").GetString().Should().Be("already-running");
-
-        gate.SetResult();
         await ElsaRuntimeHarness.UntilAsync(() => Events(capture).Contains(TechDebtTriage.Events.Completed), "the first sweep finishes");
         Script.MarkOrder.Should().Equal(1);
     }
@@ -575,6 +579,53 @@ public class TechDebtTriageExecutionTests
         held.Should().Be(12);
         Script.BlockItemStart = false;
         await ElsaRuntimeHarness.UntilAsync(() => Script.StartedNumbers.Contains(12), "the run then starts with its inputs");
+    }
+
+    [TestCase(1.0, "0", TestName = "A run waiting two days on a child that is still live keeps its issue")]
+    [TestCase(48.0, "1", TestName = "A run waiting two days on a child that went stale too lets its issue go")]
+    public async Task A_run_waiting_on_a_live_child_keeps_its_issue_past_the_limit(double childHoursOld, string expectedStarted)
+    {
+        // The item run waits (saved at T0) while its lifecycle child drafts, reviews and then
+        // waits at its own decision gate. The parent's last save stays at T0.
+        var source = new FakeSource(techDebt: new[] { Issue(5, "tech-debt", TriageLabels.Triaging) }, knownIssues: Array.Empty<DebtIssue>());
+        var capture = new CapturingHandler();
+        await using var provider = BuildSweepProvider(capture, source);
+        var store = provider.GetRequiredService<Elsa.Workflows.Management.IWorkflowInstanceStore>();
+        var properties = new Dictionary<string, object>();
+        MarkingRunHold.Remember("tech-debt-item-triage", new Dictionary<string, object>
+        {
+            ["repository"] = Repo, ["tenantId"] = Tenant, ["debtItemJson"] = TechDebtTriage.ItemJson(Issue(5, "tech-debt")),
+        }, properties);
+        var parentId = await SaveRunAsync(store, TechDebtItemTriageWorkflow.WorkflowDefinitionId, WorkflowSubStatus.Suspended, 48.0,
+            MarkingRunHold.RunName(Tenant, Repo, 5), properties, parent: null);
+        var childId = await SaveRunAsync(store, "document-lifecycle", WorkflowSubStatus.Suspended, 47.0, null, new(), parent: parentId);
+        // The child itself waits on its own children: the review it dispatched, still live or not.
+        await SaveRunAsync(store, "document-review", WorkflowSubStatus.Suspended, childHoursOld, null, new(), parent: childId);
+
+        var state = await ElsaRuntimeHarness.RunUntilDoneAsync(provider, TechDebtTriageWorkflow.WorkflowDefinitionId,
+            new Dictionary<string, object> { ["repository"] = Repo, ["tenantId"] = Tenant });
+
+        Output(state, "started").Should().Be(expectedStarted);
+    }
+
+    private static async Task<string> SaveRunAsync(Elsa.Workflows.Management.IWorkflowInstanceStore store, string definitionId,
+        WorkflowSubStatus subStatus, double hoursOld, string? name, Dictionary<string, object> properties, string? parent)
+    {
+        var at = DateTimeOffset.UtcNow.AddHours(-hoursOld);
+        var id = Guid.NewGuid().ToString();
+        await store.SaveAsync(new Elsa.Workflows.Management.Entities.WorkflowInstance
+        {
+            Id = id, DefinitionId = definitionId, DefinitionVersionId = "v1", Version = 1,
+            Status = WorkflowStatus.Running, SubStatus = subStatus, Name = name, ParentWorkflowInstanceId = parent,
+            CreatedAt = at, UpdatedAt = at,
+            WorkflowState = new WorkflowState
+            {
+                Id = id, DefinitionId = definitionId, DefinitionVersionId = "v1", ParentWorkflowInstanceId = parent,
+                Status = WorkflowStatus.Running, SubStatus = subStatus, Properties = properties,
+                CreatedAt = at, UpdatedAt = at,
+            },
+        });
+        return id;
     }
 
     [TestCase(WorkflowSubStatus.Executing, 24.0, "1", TestName = "A run left mid-step by a crash stops holding its issue")]
@@ -648,6 +699,42 @@ public class TechDebtTriageExecutionTests
             new Dictionary<string, object> { ["repository"] = Repo, ["tenantId"] = Tenant });
 
         Output(state, "outcome").Should().Be(expectedOutcome);
+    }
+
+    [Test]
+    public async Task A_failed_dispatch_reports_its_own_error_even_when_the_cleanup_fails()
+    {
+        var capture = new CapturingHandler();
+        await using var provider = BuildProvider(capture, null, elsa => elsa.AddWorkflow<StubItemTriageWorkflow>());
+        var dispatcher = new Moq.Mock<Elsa.Workflows.Runtime.IWorkflowDispatcher>();
+        dispatcher.Setup(d => d.DispatchAsync(Moq.It.IsAny<Elsa.Workflows.Runtime.Requests.DispatchWorkflowInstanceRequest>(),
+                Moq.It.IsAny<Elsa.Workflows.Runtime.DispatchWorkflowOptions>(), Moq.It.IsAny<CancellationToken>()))
+            .Returns(Task.FromException<Elsa.Workflows.Runtime.Responses.DispatchWorkflowResponse>(new InvalidOperationException("the queue is down")));
+        var instances = new Moq.Mock<Elsa.Workflows.Management.IWorkflowInstanceManager>();
+        instances.Setup(m => m.DeleteAsync(Moq.It.IsAny<Elsa.Workflows.Management.Filters.WorkflowInstanceFilter>(), Moq.It.IsAny<CancellationToken>()))
+            .Returns(Task.FromException<bool>(new TimeoutException("the store is down too")));
+        var logger = new ListLogger();
+        var starter = new DispatchDebtItemRunStarter(
+            dispatcher.Object,
+            provider.GetRequiredService<Elsa.Workflows.Management.IWorkflowDefinitionService>(),
+            provider.GetRequiredService<Elsa.Workflows.Runtime.IWorkflowRuntime>(),
+            instances.Object, logger);
+
+        var act = () => starter.StartAsync(Repo, TechDebtTriage.ItemJson(Issue(12, "tech-debt")), Tenant, 12, default);
+
+        (await act.Should().ThrowAsync<InvalidOperationException>()).WithMessage("the queue is down");
+        logger.Messages.Should().Contain(m => m.Contains("the queue is down"), "the dispatch error is logged before the cleanup");
+        logger.Messages.Should().Contain(m => m.Contains("could not be deleted"));
+    }
+
+    private sealed class ListLogger : Microsoft.Extensions.Logging.ILogger
+    {
+        public List<string> Messages { get; } = new();
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel) => true;
+        public void Log<TState>(Microsoft.Extensions.Logging.LogLevel logLevel, Microsoft.Extensions.Logging.EventId eventId, TState state,
+            Exception? exception, Func<TState, Exception?, string> formatter)
+            => Messages.Add(formatter(state, exception) + (exception is null ? "" : " | " + exception.Message));
     }
 
     [Test]

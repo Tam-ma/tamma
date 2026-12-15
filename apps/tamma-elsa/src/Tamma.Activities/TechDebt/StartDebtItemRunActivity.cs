@@ -26,9 +26,17 @@ public interface IDebtItemRunStarter
 /// (<see cref="MarkingRunHold"/>), and only then dispatched. So from the moment the start returns,
 /// the sweep's stale-mark check sees the issue as held, even before the run has executed. If the
 /// dispatch fails, the saved run is deleted again, so a run that was never handed out holds nothing.
+/// <para>
+/// The delete is safe because Tamma registers Elsa's in-process dispatcher (behind
+/// <c>CorrelationPropagatingWorkflowDispatcher</c>): a dispatch that throws or is rejected has not
+/// queued the run, so nothing will run the deleted instance. A dispatcher that hands work to an
+/// external queue could fail after the message was sent; with one, this delete would have to become
+/// a check that the run never started.
+/// </para>
 /// </summary>
 public sealed class DispatchDebtItemRunStarter(
-    IWorkflowDispatcher dispatcher, IWorkflowDefinitionService definitions, IWorkflowRuntime runtime, IWorkflowInstanceManager instances)
+    IWorkflowDispatcher dispatcher, IWorkflowDefinitionService definitions, IWorkflowRuntime runtime, IWorkflowInstanceManager instances,
+    ILogger? logger = null)
     : IDebtItemRunStarter
 {
     public const string ItemDefinitionId = "tech-debt-item-triage";
@@ -59,10 +67,19 @@ public sealed class DispatchDebtItemRunStarter(
             if (response is { Succeeded: false })
                 throw new InvalidOperationException(response.Fault?.Message ?? "the dispatcher rejected the request");
         }
-        catch
+        catch (Exception dispatchError)
         {
-            // Not cancellable: the run must not outlive a failed start.
-            await instances.DeleteAsync(new WorkflowInstanceFilter { Id = instanceId }, CancellationToken.None).ConfigureAwait(false);
+            // Logged first, so a delete that also fails cannot hide why the start failed.
+            logger?.LogError(dispatchError, "Triage run {InstanceId} for issue #{Issue} could not be dispatched; deleting it", instanceId, issueNumber);
+            try
+            {
+                // Not cancellable: the run must not outlive a failed start.
+                await instances.DeleteAsync(new WorkflowInstanceFilter { Id = instanceId }, CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception deleteError)
+            {
+                logger?.LogError(deleteError, "Triage run {InstanceId} for issue #{Issue} could not be deleted after its dispatch failed; it holds its issue until it goes stale", instanceId, issueNumber);
+            }
             throw;
         }
         return instanceId;
@@ -113,7 +130,8 @@ public class StartDebtItemRunActivity : TammaOutcomeActivity
                     context.GetRequiredService<IWorkflowDispatcher>(),
                     context.GetRequiredService<IWorkflowDefinitionService>(),
                     context.GetRequiredService<IWorkflowRuntime>(),
-                    context.GetRequiredService<IWorkflowInstanceManager>());
+                    context.GetRequiredService<IWorkflowInstanceManager>(),
+                    context.GetService<ILogger<DispatchDebtItemRunStarter>>());
             var instanceId = await starter.StartAsync(
                 Repository.GetOrDefault(context) ?? "", DebtItemJson.GetOrDefault(context) ?? "",
                 TenantId.GetOrDefault(context) ?? "", number, context.CancellationToken);
