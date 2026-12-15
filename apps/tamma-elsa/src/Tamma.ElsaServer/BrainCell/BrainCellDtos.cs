@@ -547,6 +547,14 @@ public sealed class InternalCellStartRequest
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Trigger { get; init; }
 
+    /// <summary>
+    /// What the client can do beyond its protocol version (see <see cref="BrainCellCapabilities"/>).
+    /// Absent or empty: none. Unknown values are ignored.
+    /// </summary>
+    [JsonPropertyName("capabilities")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? Capabilities { get; init; }
+
     /// <summary>Required for <c>desktop-requirements</c>; optional for the other Desktop roots.</summary>
     [JsonPropertyName("run_context")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -754,6 +762,15 @@ public sealed class RunEventDto
     [JsonPropertyName("origin")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Origin { get; init; }
+
+    /// <summary>
+    /// <c>run.finished</c> of a Desktop issue cycle only: <c>judged</c> | <c>accepted_by_person</c> |
+    /// <c>not_judged</c>; absent when the change was never accepted. Optional, so a reader that does
+    /// not know it ignores it.
+    /// </summary>
+    [JsonPropertyName("acceptance")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Acceptance { get; init; }
 }
 
 public sealed class RunEventsResponse
@@ -1233,6 +1250,20 @@ public sealed class OrcDecideResponse
 
     [JsonPropertyName("fallbacks")] public List<ProviderSelection> Fallbacks { get; init; } = new();
     [JsonPropertyName("rationale_code")] public required string RationaleCode { get; init; }
+}
+
+/// <summary>Client capabilities a start request can declare in <c>capabilities</c>.</summary>
+public static class BrainCellCapabilities
+{
+    /// <summary>
+    /// The client runs the <c>accept</c> stage itself and reports
+    /// <c>acceptance {criteria, met, unmet, untested}</c> on its receipt. Without it,
+    /// <c>desktop-issue-cycle</c> skips accept and records that acceptance was not judged.
+    /// </summary>
+    public const string Acceptance = "acceptance";
+
+    public static bool Has(IEnumerable<string>? capabilities, string capability)
+        => capabilities?.Any(c => string.Equals(c?.Trim(), capability, StringComparison.OrdinalIgnoreCase)) == true;
 }
 
 /// <summary>Constants + the one serializer configuration used on the wire.</summary>

@@ -105,7 +105,7 @@ public class EmergencyRollbackWorkflow : WorkflowBase
                 tenantId.Set(ctx, Tamma.Activities.Core.TenantRunScope.Require(ReleaseWorkflow.ReadString(ctx.GetInput<object?>("tenantId"))).ToString("D"));
                 reason.Set(ctx, EmergencyRollback.CleanReason(ReleaseWorkflow.ReadString(ctx.GetInput<object?>("reason"))));
                 targetRef.Set(ctx, ReleaseWorkflow.ReadString(ctx.GetInput<object?>("targetRef")).Trim());
-                fromRef.Set(ctx, ReleaseWorkflow.ReadString(ctx.GetInput<object?>("badRef")));
+                fromRef.Set(ctx, ReleaseWorkflow.ReadString(ctx.GetInput<object?>("badRef")).Trim());
                 var corr = ReleaseWorkflow.ReadString(ctx.GetInput<object?>("correlationId"));
                 correlationId.Set(ctx, corr.Length > 0 ? corr : ctx.GetWorkflowExecutionContext().Id);
                 return (object)ReleaseWorkflow.ReadString(ctx.GetInput<object?>("repository"));
@@ -144,13 +144,15 @@ public class EmergencyRollbackWorkflow : WorkflowBase
         }
 
         // ── 1. Target ──
-        // The target goes into a tool-enabled prompt: a value that is not a commit SHA or tag
-        // name ends the run here, before the gate, the approval or the rollback.
-        var targetRefValid = new FlowDecision(ctx => EmergencyRollback.IsValidTargetRef(targetRef.Get(ctx)))
+        // The target and the bad release (badRef) both go into a tool-enabled prompt: a value
+        // that is not a commit SHA or tag name ends the run here, before the gate, the approval
+        // or the rollback.
+        var targetRefValid = new FlowDecision(ctx =>
+            EmergencyRollback.IsValidTargetRef(targetRef.Get(ctx)) && EmergencyRollback.IsValidTargetRef(fromRef.Get(ctx)))
         { Id = "TargetRefValid", Name = "Target Is A Ref?" };
         targetRefValid.SetDisplayText("Target Is A Ref?");
         var setInvalidTarget = Assign(rejectReason,
-            _ => "targetRef is not a commit SHA or tag name; nothing was rolled back", "SetInvalidTarget", "Target Not A Ref");
+            _ => "targetRef or badRef is not a commit SHA or tag name; nothing was rolled back", "SetInvalidTarget", "Target Not A Ref");
         var setInvalidTargetStatus = Assign(status, _ => EmergencyRollback.Status.Failed, "SetInvalidTargetStatus", "Status = failed");
 
         var hasExplicitTarget = new FlowDecision(ctx => !string.IsNullOrWhiteSpace(targetRef.Get(ctx)))

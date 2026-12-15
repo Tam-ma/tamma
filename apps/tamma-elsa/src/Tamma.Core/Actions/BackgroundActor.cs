@@ -214,6 +214,12 @@ public enum BackgroundActor
     /// deleted. A connection that only receives never calls a hub method, so the
     /// per-call account check never runs for it.</summary>
     [Wire("live-connection-guard")] LiveConnectionGuard,
+
+    /// <summary><c>Tamma.ElsaServer.BrainCell.BrainCellParkedRunService</c> — 2026-12-14:
+    /// every enabled cell, whatever its pool. Ends a bridge run parked at a client step with
+    /// nothing in it updated for <c>BrainCell:ParkedRunHours</c> (default 24): its children
+    /// end, then the run ends <c>run_expired</c>.</summary>
+    [Wire("brain-cell-parked-run-service")] BrainCellParkedRunService,
 }
 
 /// <summary><see cref="BackgroundActor"/> wire helper.</summary>

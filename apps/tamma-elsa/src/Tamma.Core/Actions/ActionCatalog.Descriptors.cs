@@ -1081,6 +1081,10 @@ public static partial class ActionCatalog
         // reconnect, and the reconnect is checked like any other request.
         Automation(BackgroundActor.LiveConnectionGuard, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Live connection guard", "Closes the open live connections of accounts that have been deactivated or deleted.",
             "Tamma.Api.Auth.LiveConnectionGuard"),
+        // Mutating + irreversible: it ends runs (cancels the instances and their children) that
+        // no client came back to. It deletes nothing; the ended run stays readable.
+        Automation(BackgroundActor.BrainCellParkedRunService, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Parked run deadline", "Ends brain-cell runs parked at a client step with no activity past the deadline (default 24 hours), with their child runs.",
+            "Tamma.ElsaServer.BrainCell.BrainCellParkedRunService", reversible: false),
 
         // ── platform-task (8) — all platform-automation ──────────────────────
 
