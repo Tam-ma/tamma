@@ -49,10 +49,11 @@ public class DesktopCycleInitActivity : CodeActivity
         var timeoutSeconds = DefaultHumanWaitTimeoutSeconds.GetOrDefault(context);
 
         var initial = DesktopCyclePolicy.Initial(issueJson, isChild, timeoutSeconds, protocolVersion, acceptanceSupported,
-            MaxReviewRounds.GetOrDefault(context));
+            MaxReviewRounds.GetOrDefault(context), DesktopFileIssue.IsSupported(context));
         CycleStateJson.Set(context, DesktopCyclePolicy.Serialize(initial));
 
         RunContextRules.RecordStart(context, initial.Stage);
+        if (!isChild) DesktopFileIssue.RecordFollowUpStart(context, DesktopCyclePolicy.RootWorkflowId);
 
         DesktopEventLedger.Append(
             context,
@@ -182,9 +183,11 @@ public class DesktopCycleAdvanceActivity : CodeActivity
         var receipt = ReceiptJson.GetOrDefault(context);
 
         var next = DesktopCyclePolicy.Advance(current, outcome, receipt, ChildResultsJson.GetOrDefault(context));
+        next = next with { ChildDeferrals = DesktopFileIssue.Carry(next.ChildDeferrals, ChildResultsJson.GetOrDefault(context)) };
         NextCycleStateJson.Set(context, DesktopCyclePolicy.Serialize(next));
         DesktopSettleEvents.RecordRound(context, DesktopCyclePolicy.RootWorkflowId, DesktopCyclePolicy.Review, current.ReviewLoop, next.ReviewLoop);
         DesktopSettleEvents.Record(context, DesktopCyclePolicy.RootWorkflowId, current.Settle, next.Settle);
+        DesktopFileIssue.Record(context, DesktopCyclePolicy.RootWorkflowId, DesktopCyclePolicy.FileIssue, current.Filing, next.Filing);
 
         // The client cannot report acceptance, so the cell skipped accept: say so in the run's events.
         if (DesktopCyclePolicy.SkippedAcceptance(current, next))
@@ -248,6 +251,7 @@ public class DesktopCycleApplyHumanResponseActivity : CodeActivity
         var next = DesktopCyclePolicy.ApplyHumanResponse(current, timedOut, choice, answer);
         NextCycleStateJson.Set(context, DesktopCyclePolicy.Serialize(next));
         DesktopSettleEvents.Record(context, DesktopCyclePolicy.RootWorkflowId, current.Settle, next.Settle);
+        DesktopFileIssue.Record(context, DesktopCyclePolicy.RootWorkflowId, DesktopCyclePolicy.FileIssue, current.Filing, next.Filing);
 
         // A deferral that skipped accept (the client cannot judge it) says so, like a passed review.
         if (DesktopCyclePolicy.SkippedAcceptance(current, next))
@@ -291,6 +295,10 @@ public class DesktopCycleFinishActivity : CodeActivity
     {
         var final = DesktopCyclePolicy.Deserialize(CycleStateJson.Get(context));
         var directive = DesktopCyclePolicy.TerminalDirective(final);
+        // Follow-ups only once delivered: a run that ends not delivered reports its deferrals, schedules nothing.
+        if (final.Stage is DesktopCyclePolicy.Complete or DesktopCyclePolicy.NotDelivered)
+            directive = DesktopFileIssue.Finish(context, DesktopCyclePolicy.RootWorkflowId, directive, final.Filing, final.ChildDeferrals,
+                runDone: final.Stage == DesktopCyclePolicy.Complete);
         var childOutcome = DesktopCyclePolicy.ChildOutcomeOf(final);
         var runOutcome = DesktopCyclePolicy.RunOutcomeOf(final);
 

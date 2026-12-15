@@ -342,7 +342,7 @@ public class DesktopReviewProgressOtherFlowsTests
         => C.Initial("""{"title":"Add CSV export","labels":["tamma:docs"]}""", false, protocolVersion: "v2", acceptanceSupported: acceptance);
 
     /// <summary>The same finding three review rounds in a row (a different approach in between): stuck.</summary>
-    private static DesktopCycleState StuckCycle(bool acceptance = false)
+    internal static DesktopCycleState StuckCycle(bool acceptance = false)
     {
         var s = Cycle(acceptance);
         for (var i = 0; i < 3; i++)
@@ -366,7 +366,7 @@ public class DesktopReviewProgressOtherFlowsTests
         }) ?? throw new AssertionException("the receipt was refused");
 
     /// <summary>The same fix-review finding three rounds in a row (a different approach in between): stuck.</summary>
-    private static DesktopDebugState StuckDebug(string id = "leak", string severity = "major", string category = "plan")
+    internal static DesktopDebugState StuckDebug(string id = "leak", string severity = "major", string category = "plan")
     {
         var s = DesktopDebugPolicyTestsAccess.AtVerify();
         for (var i = 0; i < 3; i++)
@@ -379,7 +379,7 @@ public class DesktopReviewProgressOtherFlowsTests
         return s;
     }
 
-    private static DesktopDebugState DebugDecide(
+    internal static DesktopDebugState DebugDecide(
         DesktopDebugState s, string decision, FindingAssessmentReceipt assessment,
         string? direction = null, string? when = null, string? fix = null)
     {
@@ -401,7 +401,7 @@ public class DesktopReviewProgressOtherFlowsTests
         ImpactReason = "why impact", ProbabilityReason = "why probability", SeverityReason = "why severity",
     };
 
-    private static DesktopCycleState CycleDecide(
+    internal static DesktopCycleState CycleDecide(
         DesktopCycleState s, string decision, FindingAssessmentReceipt assessment,
         string? direction = null, string? when = null, string? fix = null)
     {

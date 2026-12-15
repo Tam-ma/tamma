@@ -482,7 +482,7 @@ public class DesktopReviewProgressTests
     private static DesktopCodingState Start(bool isChild = false) => P.Initial(Issue(), isChild, "v2");
 
     /// <summary>The same blocking finding three rounds in a row (with a different approach in between): stuck.</summary>
-    private static DesktopCodingState Stuck(bool isChild = false, string category = "acceptance", string severity = "major")
+    internal static DesktopCodingState Stuck(bool isChild = false, string category = "acceptance", string severity = "major")
         => RepeatTwice(AtSelfReview(Start(isChild)), category, severity: severity);
 
     private static DesktopCodingState StuckOn(string id, string severity, string category)
@@ -499,13 +499,13 @@ public class DesktopReviewProgressTests
         return s;
     }
 
-    private static FindingAssessmentReceipt Assess(string id, string impact, string probability, string severity) => new()
+    internal static FindingAssessmentReceipt Assess(string id, string impact, string probability, string severity) => new()
     {
         Id = id, Impact = impact, Probability = probability, Severity = severity, Workaround = false,
         ImpactReason = "why impact", ProbabilityReason = "why probability", SeverityReason = "why severity",
     };
 
-    private static DesktopCodingState Decide(
+    internal static DesktopCodingState Decide(
         DesktopCodingState s, string decision, FindingAssessmentReceipt assessment,
         string? direction = null, string? when = null, string? fix = null, string? rationale = "the reason")
     {
