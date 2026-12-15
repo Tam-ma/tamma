@@ -178,6 +178,8 @@ public static partial class ActionCatalog
         Agent(AgentAction.QueryData, ActionGroup.CommandExecution, ActionRisk.Command, "Run a database step", "Read, dry-run, run a checked write or apply migrations on a project's database from its runner (the environment gate is effect:db.*).", min: 40),
         Agent(AgentAction.WriteMigration, ActionGroup.Authoring, ActionRisk.Mutating, "Write a migration", "Write a migration with its down step in the project's migration tool and test it on a throwaway database.", min: 25),
         Agent(AgentAction.ReviewMigration, ActionGroup.ReviewAndAcceptance, ActionRisk.Mutating, "Migration data-loss review", "Verdict on whether a migration can lose data or break a running app.", min: 40),
+        // Story 41-17A — the diff-review producer.
+        Agent(AgentAction.ReviewDiff, ActionGroup.ReviewAndAcceptance, ActionRisk.Mutating, "Diff review", "Review of a diff as a typed Review document (decision, issues, fixes).", min: 40),
         Agent(AgentAction.SelfReview, ActionGroup.ReviewAndAcceptance, ActionRisk.Mutating, "Self review", "The author's own pre-submission review verdict.", min: 40),
         Agent(AgentAction.ReviewFeasibility, ActionGroup.ReviewAndAcceptance, ActionRisk.Mutating, "Feasibility review", "Verdict on whether a plan is feasible as written.", min: 40),
         Agent(AgentAction.TriageContextScan, ActionGroup.PlanningAndAnalysis, ActionRisk.ReadOnly, "Triage context scan", "The Findings-producing triage context scan (document contract; Story 39-15 D5).", min: 5),

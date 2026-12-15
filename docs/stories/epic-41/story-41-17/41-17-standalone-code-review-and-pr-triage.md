@@ -1,11 +1,48 @@
 # Story 41-17: Standalone Code Review & PR Triage Workflow
 
-Status: **SPLIT — schedule as two stories.** `41-17A` (diff-review) is drafted and startable;
-`41-17B` (pr-triage-sweep) is drafted and blocked. See the Amendment block below.
+Status: **SPLIT — two stories.** `41-17A` (diff-review) is **in review (2026-12-15)**, built on a new
+cell `(senior_developer, review-diff)` — see Amendment A7, which replaces A4's decision. `41-17B`
+(pr-triage-sweep) is drafted and blocked.
 
 ---
 
 ## AMENDMENT LOG
+
+> **Amendment A7 (2026-12-15) — build notes for 41-17A. A4's decision is replaced; A4's premise was
+> already fixed.** Checked against the tree on 2026-12-15, before building:
+>
+> - **A4's premise no longer holds.** The 2026-12 prompt audit (#621, #629, #659) fixed the blind call
+>   A4 describes: `CodeReviewWorkflow` now fetches the real branch diff (`FetchBranchDiffActivity`);
+>   `senior_developer/code-review.md` (v4) declares `prDescription, reviewCommentsJson, diff,
+>   conventions`; `mentor-feedback.md` declares `analysis, skillLevel, helpStyle`. There is no
+>   mentor-feedback bug left to file.
+> - **A4's fix would now break working callers.** `(senior_developer, code-review)` is read on the
+>   runner verdict wire (`issues` + `summary{decision,…}`) by `code-review-panel`, `CodeReviewWorkflow`,
+>   `AddLoggingWorkflow`, the desktop debug and coding policies, `ResolveReviewPromptActivity` and the
+>   reviewer-selection diff roster. Rewriting that template to the `Review` wire would break all of them.
+>   One cell cannot answer both shapes (same reason `review-prose` sits beside `review-docs`).
+> - **What 41-17A builds instead.** A new cell **`(senior_developer, review-diff)`** with its own
+>   `Review`-wire template (`Prompts/senior_developer/review-diff.md`). `diff-review` produces through
+>   it. `code-review`, its template and the incumbent workflow are **not changed**: `code-review` stays
+>   in `IntentionallyUnbound`, and the incumbent is not repointed to `summarize-technical`.
+>   `(senior_developer, review-diff)` is in `ContractBindingTests.Bindings` with authority
+>   `ReviewDocumentType.Validate`. The action count pins move 110 → 111 and the catalog 332 → 333.
+> - **So these ACs change:** AC6 — the new cell is bound, not `code-review`; the `summarize-technical`
+>   repoint is dropped. AC6b — already true on `main` (the audit made both templates declare what their
+>   callers send); nothing to carve out. AC8 — met by `review-diff.md`, whose worked example validates
+>   as a `review` document; `code-review.md` keeps its legacy classification.
+> - **New check: the review must be of the change it was given.** `ReviewDocumentType.ValidateWithContext`
+>   compares the reply's `subject` with the change under review (repository, pull request number,
+>   commit) and fails with `SUBJECT_MISMATCH` otherwise; the lifecycle sends that back to the model to
+>   fix. Without it a reply about another pull request would be accepted.
+> - **Events.** `DIFF_REVIEW.STARTED/VERDICT/FAILED` break the event-name rule (three parts:
+>   `AGGREGATE.ACTION.STATUS`, `EventTypeNamingRatchetTests`). Built as
+>   **`DIFF_REVIEW.RUN.STARTED` / `.VERDICT` / `.FAILED`** (same shape as `REVIEW_FEEDBACK.RUN.STARTED`).
+> - **Pins.** `WorkflowInterfaceGraphTests.Declared_edge_count_is_pinned` is now `HaveCount(25)`; it stays
+>   25 (the `code-review` row is replaced by `diff-review`, which consumes acceptance criteria and plan).
+>   `"diff-review"` is added to the `reconciled` array.
+> - **Input.** `diff-review` reviews the diff it is given; it does not fetch one. A run without a
+>   repository, a pull request number or commit, or the diff fails before any model call.
 
 > **Amendment (2026-08-01) — verification pass against the tree. Six corrections, one of which
 > changes what gets built.** The story was drafted against a snapshot that has since moved, and two
