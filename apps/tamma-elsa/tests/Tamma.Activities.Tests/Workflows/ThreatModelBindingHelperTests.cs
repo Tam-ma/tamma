@@ -90,6 +90,42 @@ public class ThreatModelBindingHelperTests
     }
 
     [Test]
+    public void ReadableBodies_AreMarkedReadable_InBothEvents()
+    {
+        foreach (var json in new[]
+                 {
+                     ThreatModelBindingHelper.BuildDraftedDataJson("plan-1", "", OpenHighRisk),
+                     ThreatModelBindingHelper.BuildAcceptedDataJson(AllMitigated),
+                 })
+        {
+            using var doc = JsonDocument.Parse(json);
+            doc.RootElement.GetProperty("unreadable").GetBoolean().Should().BeFalse();
+            doc.RootElement.TryGetProperty("unreadableReason", out _).Should().BeFalse();
+        }
+    }
+
+    // An unreadable body has no open threats to list, but that must not read as "all mitigated":
+    // both events say the body could not be evaluated, and why.
+    [TestCase(null, "no body")]
+    [TestCase("not json", "not a JSON object")]
+    [TestCase("{}", "no threat list")]
+    [TestCase("""{"threats":[{"id":"T1","residualRisk":"severe","mitigation":"m"}]}""", "residual risk 'severe'")]
+    public void UnreadableBodies_AreFlagged_InBothEvents(string? body, string reasonPart)
+    {
+        foreach (var json in new[]
+                 {
+                     ThreatModelBindingHelper.BuildDraftedDataJson("plan-1", "", body),
+                     ThreatModelBindingHelper.BuildAcceptedDataJson(body),
+                 })
+        {
+            using var doc = JsonDocument.Parse(json);
+            doc.RootElement.GetProperty("unreadable").GetBoolean().Should().BeTrue();
+            doc.RootElement.GetProperty("unreadableReason").GetString().Should().Contain(reasonPart);
+            doc.RootElement.GetProperty("openHighRiskCount").GetInt32().Should().Be(0);
+        }
+    }
+
+    [Test]
     public void ReadFailure_NamesEachFailedRead_AndAbsenceIsNotAFailure()
     {
         ThreatModelBindingHelper.DescribeReadFailure(false, null, false, null).Should().BeEmpty();

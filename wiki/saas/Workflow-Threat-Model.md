@@ -14,7 +14,7 @@ Line references without a path point into the source file above.
 
 Writes the threat model for an issue's planned change, as a `threat-model` document: the assets the change puts at risk, the threats against each (with a STRIDE category), the mitigation the plan contains, and the risk left after that mitigation. It uses the issue's accepted plan (what is modelled) and accepted design when they exist.
 
-**Only a person may accept open high risk.** If any threat has high or critical risk left, or has no mitigation, neither the orchestrator nor the API can accept the model, whatever the autonomy level. A note in the model saying who the risk goes to does not count as a mitigation. The rule belongs to the document type and is enforced by the lifecycle's guardrails, so this workflow adds no branch of its own (see *Documents only a person may accept* in [Document Lifecycle](Workflow-Document-Lifecycle)). A fully mitigated model can be accepted automatically.
+**Only a person may accept open high risk.** If any threat has high or critical risk left, or has no mitigation, neither the orchestrator nor the API can accept the model, whatever the autonomy level. A note in the model saying who the risk goes to does not count as a mitigation. The rule belongs to the document type and is enforced by the lifecycle's guardrails, so this workflow adds no branch of its own (see *Documents only a person may accept* in [Document Lifecycle](Workflow-Document-Lifecycle)). A fully mitigated model can be accepted automatically only at autonomy 45 or above. Below 45 the acceptance rules say a person accepts every threat model (`acceptorRequirement: human`, the shipped floor), so the orchestrator hands it to `security` too. A tenant's own threat-model rule is used as written and can change this.
 
 **Tools off.** The template (`security/threat-model.md`) declares `enableTools: false` and this binding does not opt in to producer tools. The model may credit only the mitigations the plan contains; reading the code would let it credit ones the plan does not, and hide open risk from the person who must accept it.
 
@@ -57,7 +57,7 @@ Writes the threat model for an issue's planned change, as a `threat-model` docum
 | `documentId` | Document id |
 | `parentDocumentId` | Plan or design id used as parent |
 | `threatModelJson` | The threat model |
-| `openHighRiskCount` | Threats with high or critical risk left, or no mitigation |
+| `openHighRiskCount` | Threats with high or critical risk left, or no mitigation. 0 also when the body could not be read; the events' `unreadable` flag tells the two apart |
 | `error` | Failure detail |
 
 ## Dispatches
@@ -70,7 +70,7 @@ Reviewed by a single `security` reviewer (the type's acceptance row).
 
 ## Events
 
-`THREAT_MODEL.AUTHORING.STARTED`, `THREAT_MODEL.AUTHORING.DRAFTED` (consumed ids, threat count, open high-risk count), `THREAT_MODEL.AUTHORING.ACCEPTED` (threat count and the open high-risk ids; above zero means a person accepted), `THREAT_MODEL.AUTHORING.FAILED` (an error event), plus the lifecycle's `DOCUMENT.*` events.
+`THREAT_MODEL.AUTHORING.STARTED`, `THREAT_MODEL.AUTHORING.DRAFTED` (consumed ids, threat count, open high-risk count), `THREAT_MODEL.AUTHORING.ACCEPTED` (threat count and the open high-risk ids; above zero means a person accepted). Both carry `unreadable`: when it is `true` the body could not be checked against the rule, `unreadableReason` says why, and the counts of zero mean "not known", not "nothing open", `THREAT_MODEL.AUTHORING.FAILED` (an error event), plus the lifecycle's `DOCUMENT.*` events.
 
 ## Known gaps
 

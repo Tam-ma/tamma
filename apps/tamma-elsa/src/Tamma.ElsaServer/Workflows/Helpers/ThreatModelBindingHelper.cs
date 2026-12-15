@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Json;
 using Tamma.Core.Documents;
 using Tamma.Core.Documents.Policy;
+using Tamma.Core.Documents.Types;
 
 namespace Tamma.ElsaServer.Workflows.Helpers;
 
@@ -53,24 +54,30 @@ public static class ThreatModelBindingHelper
         var design = designDocumentId?.Trim() ?? "";
         if (plan.Length > 0) consumed["plan"] = plan;
         if (design.Length > 0) consumed["design"] = design;
-        return JsonSerializer.Serialize(new Dictionary<string, object>
+        var verdict = EvaluateBody(threatModelJson);
+        var data = new Dictionary<string, object>
         {
             ["consumedDocumentIds"] = consumed,
             ["threatCount"] = CountThreats(threatModelJson),
-            ["openHighRiskCount"] = OpenHighRiskThreatIds(threatModelJson).Count,
-        });
+            ["openHighRiskCount"] = OpenIds(verdict).Count,
+        };
+        AddReadability(data, verdict);
+        return JsonSerializer.Serialize(data);
     }
 
     /// <summary>The <c>ACCEPTED</c> payload: the threat count and the open high-risk ids.</summary>
     public static string BuildAcceptedDataJson(string? threatModelJson)
     {
-        var open = OpenHighRiskThreatIds(threatModelJson);
-        return JsonSerializer.Serialize(new Dictionary<string, object>
+        var verdict = EvaluateBody(threatModelJson);
+        var open = OpenIds(verdict);
+        var data = new Dictionary<string, object>
         {
             ["threatCount"] = CountThreats(threatModelJson),
             ["openHighRiskCount"] = open.Count,
             ["openHighRiskThreatIds"] = open,
-        });
+        };
+        AddReadability(data, verdict);
+        return JsonSerializer.Serialize(data);
     }
 
     /// <summary>The threat model as a JSON object's raw text; <c>"{}"</c> when unreadable.</summary>
@@ -111,21 +118,47 @@ public static class ThreatModelBindingHelper
     /// an empty list: this is a report, and the guard itself fails closed on its own.
     /// </summary>
     public static IReadOnlyList<string> OpenHighRiskThreatIds(string? documentJson)
+        => OpenIds(EvaluateBody(documentJson));
+
+    /// <summary>
+    /// The person-required verdict over the stored body. A missing body, or one that is not a JSON
+    /// object, is an unreadable verdict too, so the events can tell it from a model with nothing open.
+    /// </summary>
+    private static HumanAcceptanceVerdict EvaluateBody(string? documentJson)
     {
-        var text = ProjectThreatModel(documentJson);
-        if (text == "{}")
-            return Array.Empty<string>();
+        if (string.IsNullOrWhiteSpace(documentJson))
+            return HumanAcceptanceVerdict.Unreadable(ThreatModelRole, "no body");
+        JsonElement root;
         try
         {
-            using var doc = JsonDocument.Parse(text);
-            var verdict = HumanAcceptance.Evaluate(DocumentTypeKey.ThreatModel, doc.RootElement.Clone());
-            return verdict.Required ? verdict.Ids : Array.Empty<string>();
+            using var doc = JsonDocument.Parse(documentJson);
+            root = doc.RootElement.Clone();
         }
         catch (JsonException)
         {
-            return Array.Empty<string>();
+            return HumanAcceptanceVerdict.Unreadable(ThreatModelRole, "not a JSON object");
         }
+        return root.ValueKind == JsonValueKind.Object
+            ? HumanAcceptance.Evaluate(DocumentTypeKey.ThreatModel, root)
+            : HumanAcceptanceVerdict.Unreadable(ThreatModelRole, "not a JSON object");
     }
+
+    private static IReadOnlyList<string> OpenIds(HumanAcceptanceVerdict verdict)
+        => verdict.Required && !verdict.IsUnreadable ? verdict.Ids : Array.Empty<string>();
+
+    /// <summary>
+    /// <c>unreadable</c> is always present; when true, <c>unreadableReason</c> says why. An unreadable
+    /// body lists no open threats, and without the flag that would read as "nothing open".
+    /// </summary>
+    private static void AddReadability(Dictionary<string, object> data, HumanAcceptanceVerdict verdict)
+    {
+        data["unreadable"] = verdict.IsUnreadable;
+        if (verdict.IsUnreadable)
+            data["unreadableReason"] = verdict.Reason;
+    }
+
+    // The rule's own role, so the unreadable verdicts here route where the type says.
+    private static readonly string ThreatModelRole = new ThreatModelDocumentType().HumanAcceptorRoleWire;
 
     /// <summary>
     /// Why the consumed documents could not be read, or <c>""</c> when both reads worked (an absent

@@ -171,4 +171,12 @@ public class HumanAcceptanceTests
         AcceptanceGuardrails.Clamp(new AcceptanceDecision.RequestRevision("tighten T2"), Ctx(ApprovalChannel.Orchestrator, verdict))
             .Should().BeOfType<AcceptanceDecision.RequestRevision>("only an automated accept is refused");
     }
+
+    [Test]
+    public void An_unreadable_verdict_says_so_and_a_readable_one_does_not()
+    {
+        HumanAcceptance.Evaluate(DocumentTypeKey.ThreatModel, Json("{}")).IsUnreadable.Should().BeTrue();
+        HumanAcceptance.Evaluate(DocumentTypeKey.ThreatModel, Json(Unmitigated)).IsUnreadable.Should().BeFalse();
+        HumanAcceptance.Evaluate(DocumentTypeKey.ThreatModel, Json(Mitigated)).IsUnreadable.Should().BeFalse();
+    }
 }

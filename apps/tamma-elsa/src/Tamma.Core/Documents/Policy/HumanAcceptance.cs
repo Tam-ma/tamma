@@ -17,13 +17,23 @@ public sealed record HumanAcceptanceVerdict(bool Required, IReadOnlyList<string>
     /// </summary>
     public string Code { get; init; } = HumanAcceptance.DocumentRuleCode;
 
+    /// <summary>
+    /// The body could not be read for the rule, so the verdict is "a person decides" without
+    /// naming any part of the body. Reports use it to tell an unreadable body from one with
+    /// nothing open.
+    /// </summary>
+    public bool IsUnreadable { get; init; }
+
     /// <summary>No rule applies, or the rule does not hold.</summary>
     public static readonly HumanAcceptanceVerdict NotRequired = new(false, Array.Empty<string>(), null, "");
 
     /// <summary>The body could not be read for the rule, so a person decides.</summary>
     public static HumanAcceptanceVerdict Unreadable(string roleWire, string why) =>
         new(true, Array.Empty<string>(), roleWire,
-            $"The document body could not be read for the person-required rule ({why}), so a person must decide.");
+            $"The document body could not be read for the person-required rule ({why}), so a person must decide.")
+        {
+            IsUnreadable = true,
+        };
 }
 
 /// <summary>
