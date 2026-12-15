@@ -34,7 +34,7 @@ public class DesktopReviewSettleTests
             }
         }
         D.CappedReviewStages.Should().BeEquivalentTo(new[] { D.RootCauseReview, D.Review });
-        C.CappedReviewStages.Should().BeEquivalentTo(new[] { C.RedReview });
+        C.CappedReviewStages.Should().BeEquivalentTo(new[] { C.RedReview, C.SelfReview });
     }
 
     [Test]
@@ -543,11 +543,13 @@ public class DesktopReviewSettleTests
             Status = ReceiptStatus.Succeeded, ReviewApproved = false, ReviewIssues = issues.ToList(),
         }) ?? throw new AssertionException("the receipt was refused");
 
-    /// <summary>Fix → verify → review, rejected by review (or verify) one more time than the cap allows.</summary>
+    /// <summary>Fix → verify → review, rejected by verify one more time than the cap allows, or by review
+    /// with the same finding until the review loop is stuck (a first round, then no progress twice).</summary>
     private static DesktopDebugState AtFixReviewCap(string rejectWith = "review")
     {
         var s = DesktopDebugPolicyTestsAccess.AtVerify();
-        for (var i = 0; i <= D.DefaultMaxFixRounds; i++)
+        var rounds = rejectWith == "verify" ? D.DefaultMaxFixRounds + 1 : 3;
+        for (var i = 0; i < rounds; i++)
         {
             if (rejectWith == "verify")
             {
@@ -559,7 +561,7 @@ public class DesktopReviewSettleTests
                 s.Stage.Should().Be(D.Review);
                 s = D.Advance(s, Ok, ReviewRejected(D.ReceiptJsonFor, Issue("i1", "minor", "style")));
             }
-            if (i < D.DefaultMaxFixRounds)
+            if (i < rounds - 1)
             {
                 s.Stage.Should().Be(D.Fix);
                 s = D.Advance(s, Ok, DesktopDebugPolicyTests.FixReceipt());

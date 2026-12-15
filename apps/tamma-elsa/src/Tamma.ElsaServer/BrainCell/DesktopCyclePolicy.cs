@@ -130,6 +130,31 @@ public sealed record DesktopCycleState
     /// <summary>True once <c>open_pull_request</c> succeeded, so a later denied <c>merge</c> still finishes as delivered.</summary>
     public bool DeliveredViaPr { get; init; }
 
+    /// <summary>The review→implement loop (progress rule, <see cref="DesktopReviewProgress"/>): a review
+    /// with finding ids that sends progressing work back spends no review attempt.</summary>
+    public ReviewLoop? ReviewLoop { get; init; }
+
+    /// <summary>The runaway guard for that loop (config; a last resort, not the normal stop).</summary>
+    public int MaxReviewRounds { get; init; } = DesktopReviewProgress.DefaultMaxRounds;
+
+    /// <summary>The open settle of a stuck review loop (v2 root), or the last one; null when none ran.</summary>
+    public ReviewSettle? Settle { get; init; }
+
+    /// <summary>Directions the Orchestrator gave at a stuck review loop (it may give one; then done or the person).</summary>
+    public int SettleExtraRounds { get; init; }
+
+    /// <summary>The direction the stuck review loop carries on with (Orchestrator or person), kept in later briefs.</summary>
+    public string? LoopDirection { get; init; }
+
+    /// <summary>The review's open findings were deferred: known_issue | tech_debt (null when not).</summary>
+    public string? DeferredAs { get; init; }
+
+    /// <summary>With <see cref="DeferredAs"/>: backlog | fix_next.</summary>
+    public string? FixWhen { get; init; }
+
+    /// <summary>With <see cref="DeferredAs"/>: orchestrator | person.</summary>
+    public string? DeferredBy { get; init; }
+
     public string? ReasonCode { get; init; }
     public string? Message { get; init; }
 
@@ -173,6 +198,12 @@ public sealed record DesktopCycleState
 ///     again with the answer. A failed fan-in with no escalated child implements again (same ladder);
 ///     a halted child (the person cancelled it) still ends the parent with child_not_completed
 ///   no step cap, and a question waits until answered (no timeout unless one was set)
+/// review → implement is a progress loop (<see cref="DesktopReviewProgress"/>): it carries on while
+///   each round clears findings; the first round without progress tries a different approach; stuck
+///   (or the runaway guard) goes to settle_orchestrator: the Orchestrator gives a direction (implement),
+///   re-plans (plan), defers the findings as a known issue or tech debt (then accept / delivery), or
+///   asks the person. Its choice runs as an action_approval at review.settle.*, so the run's dial
+///   decides whether it has the authority; otherwise the person chooses.
 /// v1 clients cannot be asked: they keep the old ends (retries_exhausted, step_failed, blocked,
 ///   child_not_completed, step_budget_exhausted). A desktop-subtask child also still ends when it
 ///   is out of attempts or blocked; its parent carries on from there.
@@ -200,6 +231,9 @@ public static class DesktopCyclePolicy
     public const string OpenPr = "open_pull_request";
     public const string Merge = "merge";
 
+    /// <summary>The Orchestrator decides how a stuck review loop goes on (v2 root only).</summary>
+    public const string SettleOrchestrator = DesktopReviewSettle.OrchestratorStage;
+
     public const string Complete = "@complete";
     public const string NotDelivered = "@not_delivered";
     public const string Escalate = "@escalate";
@@ -222,7 +256,8 @@ public static class DesktopCyclePolicy
         bool isChild,
         int defaultHumanWaitTimeoutSeconds = WaitForHumanResponseActivity.NoTimeout,
         string? protocolVersion = null,
-        bool acceptanceSupported = false)
+        bool acceptanceSupported = false,
+        int maxReviewRounds = DesktopReviewProgress.DefaultMaxRounds)
     {
         var issue = ParseIssue(issueJson);
         var defaultTimeout = defaultHumanWaitTimeoutSeconds > 0
@@ -243,6 +278,7 @@ public static class DesktopCyclePolicy
             HumanWaitTimeoutSeconds = labelTimeout ?? defaultTimeout,
             ProtocolVersion = normalizedProtocol,
             AcceptanceSupported = acceptanceSupported,
+            MaxReviewRounds = DesktopReviewProgress.ClampMaxRounds(maxReviewRounds),
         };
     }
 
@@ -370,6 +406,8 @@ public static class DesktopCyclePolicy
 
     public static InternalStep StepFor(DesktopCycleState s)
     {
+        if (s.Stage == SettleOrchestrator && s.Settle is { } settle)
+            return DesktopReviewSettle.StepFor("Issue cycle", s.Stage, settle, ReviewLabel, 1);
         var issue = ParseIssue(s.IssueJson);
         var attempt = s.IsRevision
             ? Math.Max(1, s.Attempts.Values.DefaultIfEmpty(0).Max())
@@ -525,6 +563,15 @@ public static class DesktopCyclePolicy
             return Terminal(next, Halt, s.IsV2 ? "wait_expired" : "run_expired",
                 "Client suspension window expired before resume.");
 
+        if (s.Stage == SettleOrchestrator)
+        {
+            if (s.Settle is null)
+                return Terminal(next, Escalate, "unknown_stage", "No settle is open.");
+            // A receipt that is not a usable answer (failed, blocked, malformed) goes to the person by rule.
+            var answer = outcome == WaitForDesktopStepActivity.OutcomeSucceeded ? SettleOf(receiptJson) : null;
+            return LoopSettleWait(next, DesktopReviewSettle.DecideLoop(s.Settle, answer), string.Empty);
+        }
+
         if (wasFanOut)
         {
             if (outcome == WaitForDesktopStepActivity.OutcomeSucceeded)
@@ -665,6 +712,10 @@ public static class DesktopCyclePolicy
                     originalReason: "blocked");
             }
 
+            case WaitForDesktopStepActivity.OutcomeNeedsRevision
+                when s.Stage == Review && ReviewIssuesOf(receiptJson) is { } reviewIssues:
+                return ReviewRejected(s, next, reviewIssues, TestsPassedOf(receiptJson) != false);
+
             default: // NeedsRevision, Failed (and anything unknown, fail-closed)
                 return NotDone(s, next,
                     outcome == WaitForDesktopStepActivity.OutcomeFailed ? "step_failed" : "retries_exhausted",
@@ -710,6 +761,157 @@ public static class DesktopCyclePolicy
                 _ => s.Stage,
             },
         };
+    }
+
+    /// <summary>
+    /// The review sent the work back with finding ids: a round of the review→implement loop
+    /// (<see cref="DesktopReviewProgress"/>). Progress, or a first round without it (told to take a
+    /// different approach), goes back to implement without spending a review attempt. Stuck, or
+    /// past the runaway guard: the Orchestrator settles it (v2 root); v1 and a child keep the
+    /// out-of-attempts end. A review without finding ids keeps the review budget.
+    /// </summary>
+    private static DesktopCycleState ReviewRejected(DesktopCycleState s, DesktopCycleState next, IReadOnlyList<SettleIssue> issues, bool testsGreen)
+    {
+        var ids = issues.Select(i => i.Id).ToList();
+        var (verdict, loop) = DesktopReviewProgress.Judge(s.ReviewLoop, ids, testsGreen, testsTotal: null, changeSha256: null, s.MaxReviewRounds);
+        var looped = next with { ReviewLoop = loop, LastResultCode = $"{Review}|review_" + (loop.LastReason ?? "changes"), AnsweredResultCode = null };
+        if (verdict is ReviewRoundVerdict.Stuck or ReviewRoundVerdict.CapReached)
+        {
+            var trigger = verdict == ReviewRoundVerdict.Stuck ? DesktopReviewProgress.StuckReason : DesktopReviewProgress.RoundCapReason;
+            if (!s.IsV2 || s.IsChild)
+                return OutOfAttempts(s, looped, trigger, loop.Rounds);
+            var settle = DesktopReviewSettle.Begin(
+                (s.Settle?.Seq ?? 0) + 1, Review, DesktopReviewSettle.Orchestrator, issues, reviewers: 1, s.SettleExtraRounds, documentSha256: null)
+                with { Trigger = trigger };
+            return looped with { Settle = settle, Stage = SettleOrchestrator, IsRevision = false };
+        }
+        var prefix = verdict == ReviewRoundVerdict.TryDifferent ? DesktopReviewProgress.DifferentApproachNote(loop) + " " : string.Empty;
+        return looped with
+        {
+            IsRevision = true,
+            Stage = Implement,
+            LastNotes = Truncate(prefix + FixWholeClassNote
+                                 + (string.IsNullOrWhiteSpace(s.LoopDirection) ? string.Empty : " Keep to this direction: " + s.LoopDirection)
+                                 + (string.IsNullOrWhiteSpace(next.LastNotes) ? string.Empty : " " + next.LastNotes), 2_000),
+        };
+    }
+
+    private const string ReviewLabel = "review";
+
+    private const string FixWholeClassNote =
+        "Fix each review finding everywhere the same pattern occurs, not only the line named, and add a test for each place you fix.";
+
+    /// <summary>The review's findings (the open ones, or all when none is open), or null when it has no usable list.</summary>
+    private static IReadOnlyList<SettleIssue>? ReviewIssuesOf(string? receiptJson)
+    {
+        if (string.IsNullOrWhiteSpace(receiptJson)) return null;
+        try
+        {
+            var receipt = BrainCellWire.Deserialize<StepReceipt>(receiptJson);
+            var issues = DesktopReviewSettle.ReadIssues(receipt?.ReviewIssues);
+            if (issues is null || issues.Count == 0) return null;
+            var open = issues.Where(i => DesktopReviewSettle.IsOpen(i.Severity)).ToList();
+            return open.Count > 0 ? open : issues;
+        }
+        catch (JsonException) { return null; }
+    }
+
+    /// <summary>The settle answer of a settle_orchestrator receipt, bounded and redacted; null when unusable.</summary>
+    private static SettleReceipt? SettleOf(string? receiptJson)
+    {
+        if (string.IsNullOrWhiteSpace(receiptJson)) return null;
+        try
+        {
+            var receipt = BrainCellWire.Deserialize<StepReceipt>(receiptJson);
+            return receipt is null || !DesktopReviewSettle.IsValidWire(receipt) ? null : DesktopReviewSettle.Filter(receipt.Settle);
+        }
+        catch (JsonException) { return null; }
+    }
+
+    // ── A stuck review loop: the Orchestrator first, the person without its authority ──
+
+    private static string LoopStopMessage(DesktopCycleState s, string trigger)
+        => trigger == DesktopReviewProgress.RoundCapReason
+            ? $"The review loop reached its runaway guard ({s.MaxReviewRounds.ToString(CultureInfo.InvariantCulture)} rounds) while still progressing."
+            : "The review loop is stuck: " + (s.ReviewLoop is { } l ? DesktopReviewProgress.Explain(l) : "no progress") + ", also after a different approach.";
+
+    /// <summary>The wait for a decided loop settle (<see cref="DesktopLoopSettle.WaitFor"/>).</summary>
+    private static DesktopCycleState LoopSettleWait(DesktopCycleState s, ReviewSettle settle, string prefix)
+    {
+        var tried = s.ReviewLoop is { } l
+            ? $" Tried: {l.Rounds.ToString(CultureInfo.InvariantCulture)} review round(s), then a different approach; last result: {DesktopReviewProgress.Explain(l)}."
+            : null;
+        var seq = s.WaitSeq + 1;
+        return s with
+        {
+            Settle = settle,
+            WaitSeq = seq,
+            PendingWait = DesktopLoopSettle.WaitFor(settle, s.Stage, seq, s.HumanWaitTimeoutSeconds, LoopStopMessage(s, settle.Trigger!), tried, prefix),
+        };
+    }
+
+    /// <summary>The answer to a stuck review loop's wait.</summary>
+    private static DesktopCycleState AfterLoopSettleAnswer(DesktopCycleState s, ReviewSettle settle, PendingHumanWait wait, string choice, string? answer)
+        => DesktopLoopSettle.Answer(settle, wait, choice, answer) switch
+        {
+            LoopAnswer.Continue c => ContinueWithDirection(s, c),
+            LoopAnswer.Defer d => DeferFindings(s, d),
+            LoopAnswer.AskAgain a => LoopSettleWait(s, a.Settle, a.Prefix),
+            LoopAnswer.Cancel x => Terminal(s with { Settle = x.Settle },
+                Halt, "cancelled", "The person cancelled the run when the review loop could not go on by itself."),
+            _ => throw new InvalidOperationException("unknown loop answer"),
+        };
+
+    /// <summary>Carry on with a direction: back to implement, or to plan for a re-plan; fresh rounds and attempts.</summary>
+    private static DesktopCycleState ContinueWithDirection(DesktopCycleState s, LoopAnswer.Continue c)
+    {
+        var who = c.By == DesktopLoopSettle.ByOrchestrator ? "Orchestrator" : "person";
+        var open = c.Settle.Issues is { Count: > 0 } issues
+            ? " Open findings: " + string.Join(", ", issues.Select(i => $"{i.Id} ({i.Severity}, {i.Category})")) + "."
+            : string.Empty;
+        return s with
+        {
+            Settle = DesktopLoopSettle.Resolved(c),
+            SettleExtraRounds = s.SettleExtraRounds + (c.By == DesktopLoopSettle.ByOrchestrator ? 1 : 0),
+            ReviewLoop = DesktopReviewProgress.AfterDirection(s.ReviewLoop),
+            LoopDirection = c.Direction,
+            Attempts = new Dictionary<string, int>(),
+            Stage = c.Replan ? Plan : Implement,
+            Replanned = s.Replanned || c.Replan,
+            PlanApproved = c.Replan ? false : s.PlanApproved,
+            IsRevision = true,
+            LastNotes = Truncate(
+                $"The review loop was stuck. Direction from the {who}: {c.Direction}.{open} "
+                + (c.Replan ? "Write a new plan that follows it; keep the work that is already good." : FixWholeClassNote),
+                2_000),
+        };
+    }
+
+    /// <summary>
+    /// The review's open findings are deferred (known issue or tech debt): the cycle goes on as if
+    /// the review passed — to accept, or straight to delivery when the client cannot judge acceptance.
+    /// </summary>
+    private static DesktopCycleState DeferFindings(DesktopCycleState s, LoopAnswer.Defer d)
+    {
+        var skipsAccept = !s.AcceptanceSupported;
+        return s with
+        {
+            Settle = DesktopLoopSettle.Resolved(d),
+            DeferredAs = d.Kind,
+            FixWhen = d.When,
+            DeferredBy = d.By,
+            IsRevision = false,
+            LastNotes = null,
+            Stage = skipsAccept ? NextStageAfterSuccess(Accept, s.IsChild, s.IsV2) : Accept,
+            Acceptance = skipsAccept && !s.IsChild ? AcceptanceNotJudged : s.Acceptance,
+        };
+    }
+
+    private static bool? TestsPassedOf(string? receiptJson)
+    {
+        if (string.IsNullOrWhiteSpace(receiptJson)) return null;
+        try { return BrainCellWire.Deserialize<StepReceipt>(receiptJson)?.TestsPassed; }
+        catch (JsonException) { return null; }
     }
 
     /// <summary>
@@ -828,6 +1030,10 @@ public static class DesktopCyclePolicy
 
         var normalized = (choice ?? string.Empty).Trim().ToLowerInvariant();
 
+        // A stuck review loop's settle: its own answers (the Orchestrator's choice, a direction, a deferral).
+        if (s.Stage == SettleOrchestrator && s.Settle is { Trigger: not null } loopSettle)
+            return AfterLoopSettleAnswer(s with { PendingWait = null }, loopSettle, wait, normalized, answer);
+
         switch (wait.Kind)
         {
             case "action_approval":
@@ -938,7 +1144,7 @@ public static class DesktopCyclePolicy
     /// acceptance capability (review succeeded and went straight to delivery, or complete on v1).
     /// </summary>
     public static bool SkippedAcceptance(DesktopCycleState before, DesktopCycleState after)
-        => before.Stage == Review && !before.IsChild && !before.AcceptanceSupported
+        => before.Stage is Review or SettleOrchestrator && !before.IsChild && !before.AcceptanceSupported
            && after.PendingWait is null
            && after.Stage == NextStageAfterSuccess(Accept, before.IsChild, before.IsV2);
 

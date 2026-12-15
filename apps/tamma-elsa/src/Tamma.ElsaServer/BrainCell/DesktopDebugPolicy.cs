@@ -98,6 +98,13 @@ public sealed record DesktopDebugState
     /// <summary>Why the last fix was sent back (closed codes, e.g. <c>masking:catch_all</c>).</summary>
     public IReadOnlyList<string> Rejection { get; init; } = Array.Empty<string>();
 
+    /// <summary>The review→fix loop (progress rule, <see cref="DesktopReviewProgress"/>): a review that
+    /// sends a progressing fix back spends no fix round.</summary>
+    public ReviewLoop? ReviewLoop { get; init; }
+
+    /// <summary>The runaway guard for the review→fix loop (config; a last resort, not the normal stop).</summary>
+    public int MaxReviewRounds { get; init; } = DesktopReviewProgress.DefaultMaxRounds;
+
     /// <summary>
     /// The fix kept being rejected and the flow went back to hypothesize. Cleared when the person answers.
     /// While set, the fix running out of rounds again asks the person.
@@ -143,8 +150,11 @@ public sealed record DesktopDebugState
 ///   rejected → hypothesize (new round, same cap)
 /// fix (developer implement-fix) → verify → review → @complete
 ///   verify rejects a fix that masks the symptom, misses the root cause, or fails the
-///   reproduction or the suite → fix; review asks for changes → fix. After MaxFixRounds (3): verify →
-///   hypothesize again (the cause may be wrong), and the second time → WAIT: the person; review → settle.
+///   reproduction or the suite → fix. After MaxFixRounds (3) verify rejections: hypothesize again (the
+///   cause may be wrong), and the second time → WAIT: the person.
+///   review asks for changes → fix, with no round limit while each round makes progress
+///   (<see cref="DesktopReviewProgress"/>: its findings gone, tests green, a new patch). No progress once →
+///   fix with a different approach; again → settle. More than MaxReviewRounds (10) → settle (runaway guard).
 /// root_cause_review or review hits its cap and still asks for changes → settle (<see cref="SettleBy"/>,
 ///   <see cref="DesktopReviewSettle"/>): accept → fix / @complete with follow-ups | revise → one more
 ///   round | person → WAIT.
@@ -316,10 +326,12 @@ public static partial class DesktopDebugPolicy
         int maxRounds = DefaultMaxRounds,
         int maxFixRounds = DefaultMaxFixRounds,
         int waitTimeoutSeconds = DefaultWaitTimeoutSeconds,
-        int maxInstrumentRounds = DefaultMaxInstrumentRounds)
+        int maxInstrumentRounds = DefaultMaxInstrumentRounds,
+        int maxReviewRounds = DesktopReviewProgress.DefaultMaxRounds)
         => new()
         {
             Stage = Intake,
+            MaxReviewRounds = DesktopReviewProgress.ClampMaxRounds(maxReviewRounds),
             MaxInstrumentRounds = Math.Clamp(maxInstrumentRounds < 0 ? DefaultMaxInstrumentRounds : maxInstrumentRounds, 0, 5),
             MaxReproAttempts = Math.Clamp(maxReproAttempts <= 0 ? DefaultMaxReproAttempts : maxReproAttempts, 1, 5),
             MaxRounds = Math.Clamp(maxRounds <= 0 ? DefaultMaxRounds : maxRounds, 1, 10),
@@ -699,6 +711,10 @@ public static partial class DesktopDebugPolicy
         sb.Append("Report debug.repro_passed, tests_passed, the patch as one document, and the commands with their summarized output as one evidence document.");
         if (s.Rejection.Count > 0)
             sb.Append("\n\nThe last fix was sent back: ").Append(string.Join(", ", s.Rejection)).Append('.');
+        if (s.Rejection.Contains(ReviewChanges))
+            sb.Append(" Fix each review finding everywhere the same pattern occurs, not only the line named, and add a test for each place you fix.");
+        if (s.Rejection.Contains(DifferentApproach) && s.ReviewLoop is { } loop)
+            sb.Append(' ').Append(DesktopReviewProgress.DifferentApproachNote(loop));
         return sb.ToString();
     }
 
@@ -802,10 +818,7 @@ public static partial class DesktopDebugPolicy
                 return receipt?.ReviewApproved switch
                 {
                     true => Terminal(next with { Rejection = Array.Empty<string>() }, Complete, "fixed", "Root cause found and fixed."),
-                    false when next.FixRounds + 1 > next.MaxFixRounds
-                        => BeginSettle(next with { FixRounds = next.FixRounds + 1, Rejection = new[] { "review_changes" } },
-                            Review, receipt!.ReviewIssues, next.Fix?.Sha256),
-                    false => SendBackToFix(next, new[] { "review_changes" }),
+                    false => ReviewRejected(next, receipt!),
                     _ => Retry(next),
                 };
 
@@ -854,6 +867,31 @@ public static partial class DesktopDebugPolicy
         var ruledOut = s.RuledOut + s.Hypotheses.Count(h => h.Result == RuledOutResult);
         var next = s with { RuledOut = ruledOut, Hypotheses = Array.Empty<DebugHypothesis>() };
         return next.Rounds >= next.MaxRounds ? PauseNoRootCause(next) : Go(next, Hypothesize);
+    }
+
+    public const string ReviewChanges = "review_changes";
+    public const string DifferentApproach = "different_approach";
+
+    /// <summary>
+    /// The fix review asked for changes: a round of the review→fix loop. Progress spends no fix round;
+    /// no progress once sends the fix back for a different approach; stuck or past the runaway guard settles.
+    /// The review's findings are the open (major or worse) ones, or all of them when none is open.
+    /// </summary>
+    public static DesktopDebugState ReviewRejected(DesktopDebugState s, StepReceipt receipt)
+    {
+        var issues = DesktopReviewSettle.ReadIssues(receipt.ReviewIssues);
+        var open = issues?.Where(i => DesktopReviewSettle.IsOpen(i.Severity)).ToList();
+        var ids = issues is null ? null : (open is { Count: > 0 } ? open : issues).Select(i => i.Id).ToList();
+        var (verdict, loop) = DesktopReviewProgress.Judge(
+            s.ReviewLoop, ids, receipt.TestsPassed != false, testsTotal: null, s.Fix?.Sha256, s.MaxReviewRounds);
+        var next = s with { ReviewLoop = loop };
+        return verdict switch
+        {
+            ReviewRoundVerdict.Progress => Go(next with { Rejection = new[] { ReviewChanges } }, Fix),
+            ReviewRoundVerdict.TryDifferent => Go(next with { Rejection = new[] { ReviewChanges, DifferentApproach } }, Fix),
+            _ => BeginSettle(next with { FixRounds = next.FixRounds + 1, Rejection = new[] { ReviewChanges } },
+                Review, receipt.ReviewIssues, next.Fix?.Sha256),
+        };
     }
 
     /// <summary>The fix was sent back by verify or review. After <see cref="DesktopDebugState.MaxFixRounds"/> a person decides.</summary>

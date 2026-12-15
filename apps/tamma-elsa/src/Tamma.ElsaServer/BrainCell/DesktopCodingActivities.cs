@@ -17,6 +17,9 @@ public class DesktopCodingInitActivity : CodeActivity
     [Input(Description = "Green attempts (verify failures count too) before the task goes to debugging (default 3)")]
     public Input<int> MaxGreenAttempts { get; set; } = new(DesktopCodingPolicy.DefaultMaxGreenAttempts);
 
+    [Input(Description = "Runaway guard: self-review rounds before the loop stops even while each round makes progress (default 10). A last resort, not the normal stop.")]
+    public Input<int> MaxReviewRounds { get; set; } = new(DesktopReviewProgress.DefaultMaxRounds);
+
     [Input(Description = "True when the desktop-debug child workflow is registered in this cell")]
     public Input<bool> DebugWorkflowAvailable { get; set; } = new(false);
 
@@ -41,7 +44,8 @@ public class DesktopCodingInitActivity : CodeActivity
             issueJson, isChild, protocolVersion,
             DebugWorkflowAvailable.GetOrDefault(context),
             MaxGreenAttempts.GetOrDefault(context),
-            WaitTimeoutSeconds.GetOrDefault(context));
+            WaitTimeoutSeconds.GetOrDefault(context),
+            MaxReviewRounds.GetOrDefault(context));
         CodingStateJson.Set(context, DesktopCodingPolicy.Serialize(initial));
         RunContextRules.RecordStart(context, initial.Stage);
         DesktopEventLedger.Append(context, DesktopRunEventKinds.StageChanged, stageId: initial.Stage, toStage: initial.Stage);
@@ -125,6 +129,7 @@ public class DesktopCodingAdvanceActivity : CodeActivity
         var current = DesktopCodingPolicy.Deserialize(CodingStateJson.Get(context));
         var next = DesktopCodingPolicy.Advance(current, Outcome.GetOrDefault(context) ?? string.Empty, ReceiptJson.GetOrDefault(context));
         NextCodingStateJson.Set(context, DesktopCodingPolicy.Serialize(next));
+        DesktopSettleEvents.RecordRound(context, DesktopCodingPolicy.WorkflowId, DesktopCodingPolicy.SelfReview, current.SelfReviewLoop, next.SelfReviewLoop);
         DesktopSettleEvents.Record(context, DesktopCodingPolicy.WorkflowId, current.Settle, next.Settle);
         StageChanged(context, current.Stage, next);
     }
@@ -178,7 +183,8 @@ public class DesktopCodingFinishActivity : CodeActivity
         context.WorkflowExecutionContext.Properties[DesktopStepMailbox.DirectiveProperty] = DesktopStepMailbox.Serialize(directive);
         context.WorkflowExecutionContext.Output[DesktopStepMailbox.OutcomeOutput] = DesktopCodingPolicy.ChildOutcomeOf(final);
 
+        // A run done with a deferral says so (known_issue | tech_debt), not plain success.
         DesktopEventLedger.Append(context, DesktopRunEventKinds.RunFinished,
-            stageId: directive.StageId, outcome: outcome, reasonCode: directive.ReasonCode);
+            stageId: directive.StageId, outcome: outcome, reasonCode: directive.ReasonCode ?? final.DeferredAs);
     }
 }

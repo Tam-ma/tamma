@@ -239,12 +239,13 @@ public class DesktopDebugBridgeTests
         r = await NextAsync(r, P.RootCauseStage, T.RootCauseDoc());
         r = await NextAsync(r, P.RootCauseReview, T.Approved(true));
         r = await NextAsync(r, P.Fix, T.FixReceipt());
-        for (var i = 0; i <= P.DefaultMaxFixRounds; i++)
+        // The review reports no issue list: progress cannot be tracked. One different approach, then stuck.
+        for (var i = 0; i < 2; i++)
         {
             r = await NextAsync(r, P.Verify, T.VerifyReceipt());
             // The review reports no issue list: fail closed, a red flag.
             r = await NextAsync(r, P.Review, T.Approved(false));
-            if (i < P.DefaultMaxFixRounds) r = await NextAsync(r, P.Fix, T.FixReceipt());
+            if (i < 1) r = await NextAsync(r, P.Fix, T.FixReceipt());
         }
 
         Execute(r, P.Settle).ExactCalls.Should().HaveCount(3);

@@ -40,6 +40,71 @@ public sealed class SettleReceipt
     [JsonPropertyName("vote")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public JsonElement? Vote { get; init; }
+
+    /// <summary>
+    /// A stuck review loop only (<see cref="ReviewSettle.Trigger"/> set): with <c>revise</c>, the
+    /// concrete direction for the next round ("take approach X", "drop finding F as out of scope").
+    /// Kept, trimmed to <see cref="DesktopReviewSettle.MaxReasonChars"/>, because the cell writes it
+    /// into the next brief, as it does a person's answer. Never put in an event.
+    /// </summary>
+    [JsonPropertyName("direction")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Direction { get; init; }
+
+    /// <summary>A stuck loop only: the rating of every open finding (<see cref="DesktopFindingRisk"/>).</summary>
+    [JsonPropertyName("assessment")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<FindingAssessmentReceipt>? Assessment { get; init; }
+
+    /// <summary>A stuck loop only, with <c>tech_debt</c>: how the deferred fix should be done (required).</summary>
+    [JsonPropertyName("suggested_fix")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? SuggestedFix { get; init; }
+
+    /// <summary>A stuck loop only, with <c>known_issue</c> or <c>tech_debt</c>: <c>backlog</c> or <c>fix_next</c>.</summary>
+    [JsonPropertyName("when")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? When { get; init; }
+
+    /// <summary>A stuck loop only: why this decision (required when it departs from the risk guidance).
+    /// Kept as text: it goes on the person card and in the known-issue or tech-debt issue.</summary>
+    [JsonPropertyName("rationale")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Rationale { get; init; }
+}
+
+/// <summary>
+/// A stuck review loop's decision beyond the plain settle: the risk of each open finding, what the
+/// guidance recommends, what was chosen and the text that goes to the next brief, the person card
+/// and the known-issue or tech-debt issue.
+/// </summary>
+public sealed record LoopDecision
+{
+    public IReadOnlyList<FindingAssessment>? Assessment { get; init; }
+
+    /// <summary><c>revise</c> | <c>tech_debt</c> | <c>known_issue</c> from the assessment; null when it is missing.</summary>
+    public string? Recommended { get; init; }
+
+    /// <summary><c>backlog</c> | <c>fix_next</c> from the assessment; null when it is missing.</summary>
+    public string? RecommendedWhen { get; init; }
+
+    /// <summary>With accept: <c>known_issue</c> or <c>tech_debt</c>.</summary>
+    public string? DoneKind { get; init; }
+
+    /// <summary>With accept: <c>backlog</c> or <c>fix_next</c>.</summary>
+    public string? When { get; init; }
+
+    public string? Direction { get; init; }
+
+    /// <summary>With revise: the direction is to re-design (desktop-coding) or re-plan (the issue cycle) first.</summary>
+    public bool Replan { get; init; }
+
+    public string? SuggestedFix { get; init; }
+    public string? Rationale { get; init; }
+
+    /// <summary>A hint for the backlog item: <c>p0</c> … <c>p3</c>, and the worst severity.</summary>
+    public string? Priority { get; init; }
+    public string? Severity { get; init; }
 }
 
 /// <summary>
@@ -141,6 +206,22 @@ public sealed record ReviewSettle
     public string? GoverningActionKey { get; init; }
     public int? GoverningLevel { get; init; }
 
+    /// <summary>
+    /// Why a review→fix loop came here instead of a review cap: <c>stuck</c> (the agents are stuck)
+    /// or <c>round_cap_reached</c> (the runaway guard). Null for a capped review's settle.
+    /// </summary>
+    public string? Trigger { get; init; }
+
+    /// <summary>Once the loop's settle is resolved: <c>orchestrator</c> or <c>person</c>.</summary>
+    public string? ResolvedBy { get; init; }
+
+    /// <summary>Once resolved: <c>direction</c> (carry on with it), <c>known_issue</c>, <c>tech_debt</c>, <c>cancel</c>
+    /// or <c>handed_to_parent</c>.</summary>
+    public string? Resolution { get; init; }
+
+    /// <summary>A stuck loop's risk assessment and decision details (null for a capped review).</summary>
+    public LoopDecision? Loop { get; init; }
+
     [JsonIgnore] public bool IsDecided => DecidedBy is not null;
 }
 
@@ -232,6 +313,15 @@ public static partial class DesktopReviewSettle
 
     private static readonly string[] Choices = { Accept, Revise, Person };
 
+    /// <summary>A stuck loop's settle decides between these (and <c>person</c>); <c>accept</c> is not one of them.</summary>
+    private static readonly string[] LoopChoices = { Revise, Replan, DesktopFindingRisk.KnownIssue, DesktopFindingRisk.TechDebt, Person };
+
+    /// <summary>A stuck loop's settle: continue with a direction, but re-design / re-plan first.</summary>
+    public const string Replan = "replan";
+
+    /// <summary>The settle was decided by the risk guard: a critical finding cannot be accepted by the Orchestrator.</summary>
+    public const string ByRiskGuard = "risk_guard";
+
     [GeneratedRegex("^[A-Za-z0-9_-]{1,32}$")]
     private static partial Regex IssueIdPattern();
 
@@ -298,7 +388,18 @@ public static partial class DesktopReviewSettle
             if (issues.Any(i => i is null || (i.Id?.Length ?? 0) > 32 || (i.Severity?.Length ?? 0) > 32 || (i.Category?.Length ?? 0) > 32)) return false;
         }
         if (receipt.Settle is not { } st) return true;
-        if ((st.Decision?.Length ?? 0) > 32 || (st.Reason?.Length ?? 0) > MaxReasonChars * 4) return false;
+        if ((st.Decision?.Length ?? 0) > 32 || (st.Reason?.Length ?? 0) > MaxReasonChars * 4
+            || (st.Direction?.Length ?? 0) > MaxReasonChars * 4 || (st.SuggestedFix?.Length ?? 0) > MaxReasonChars * 4
+            || (st.Rationale?.Length ?? 0) > MaxReasonChars * 4 || (st.When?.Length ?? 0) > 32) return false;
+        if (st.Assessment is { } assessed)
+        {
+            if (assessed.Count > MaxIssues) return false;
+            if (assessed.Any(a => a is null || (a.Id?.Length ?? 0) > 32 || (a.Impact?.Length ?? 0) > 32
+                    || (a.Probability?.Length ?? 0) > 32 || (a.Severity?.Length ?? 0) > 32
+                    || (a.ImpactReason?.Length ?? 0) > MaxReasonChars * 4 || (a.ProbabilityReason?.Length ?? 0) > MaxReasonChars * 4
+                    || (a.SeverityReason?.Length ?? 0) > MaxReasonChars * 4))
+                return false;
+        }
         if (st.Votes is { } votes)
         {
             if (votes.Count > MaxReviewers + 2) return false;
@@ -325,6 +426,17 @@ public static partial class DesktopReviewSettle
         {
             Decision = ChoiceOrInvalid(st.Decision),
             Reason = Given(st.Reason),
+            Direction = Text(st.Direction),
+            SuggestedFix = Text(st.SuggestedFix),
+            Rationale = Text(st.Rationale),
+            When = st.When is { } w ? (DesktopFindingRisk.Whens.Contains(w.Trim().ToLowerInvariant()) ? w.Trim().ToLowerInvariant() : Invalid) : null,
+            Assessment = st.Assessment?.Select(a => new FindingAssessmentReceipt
+            {
+                Id = a.Id, Impact = a.Impact?.Trim().ToLowerInvariant(), Probability = a.Probability?.Trim().ToLowerInvariant(),
+                Severity = a.Severity?.Trim().ToLowerInvariant(), Workaround = a.Workaround, Detectable = a.Detectable,
+                Reversible = a.Reversible, ByDesign = a.ByDesign,
+                ImpactReason = Text(a.ImpactReason), ProbabilityReason = Text(a.ProbabilityReason), SeverityReason = Text(a.SeverityReason),
+            }).ToList(),
             Vote = st.Vote is { ValueKind: not JsonValueKind.Null } ? JsonSerializer.SerializeToElement(true) : null,
             Votes = st.Votes?.Select(v => new SettleVoteReceipt
             {
@@ -359,7 +471,21 @@ public static partial class DesktopReviewSettle
     {
         if (raw is null) return null;
         var c = raw.Trim().ToLowerInvariant();
-        return Choices.Contains(c) ? c : Invalid;
+        return Choices.Contains(c) || LoopChoices.Contains(c) ? c : Invalid;
+    }
+
+    private static readonly Tamma.Activities.Security.ErrorRedactor Redactor = new();
+
+    /// <summary>
+    /// Loop-settle text (direction, fix, rationale, a person's answer): redacted the way the cell
+    /// redacts error text (keys, tokens, connection strings, internal hosts), then trimmed to
+    /// <see cref="MaxReasonChars"/>.
+    /// </summary>
+    public static string? Text(string? raw, int max = MaxReasonChars)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        var t = Redactor.Redact(raw.Trim()).Trim();
+        return t.Length <= max ? t : t[..max];
     }
 
     /// <summary>
@@ -483,6 +609,52 @@ public static partial class DesktopReviewSettle
         return Decide(s, d, by);
     }
 
+    /// <summary>
+    /// The Orchestrator's answer for a stuck review loop (<see cref="ReviewSettle.Trigger"/> set).
+    /// Valid: a reason and no vote; <c>revise</c> (when allowed) with a direction; <c>known_issue</c>
+    /// or <c>tech_debt</c> with every open finding rated, <c>when</c>, and for tech debt a suggested
+    /// fix; or <c>person</c>. A decision that departs from the risk guidance needs a rationale.
+    /// Anything else goes to the person by rule. Accepting a critical finding goes to the person by
+    /// the risk guard, whatever the dial says.
+    /// </summary>
+    public static ReviewSettle DecideLoop(ReviewSettle s, SettleReceipt? answer)
+    {
+        var openIds = (s.Issues ?? Array.Empty<SettleIssue>()).Select(i => i.Id).ToList();
+        var assessment = s.Issues is null ? null : DesktopFindingRisk.Read(answer?.Assessment, openIds);
+        var loop = new LoopDecision
+        {
+            Assessment = assessment,
+            Recommended = assessment is null ? null : DesktopFindingRisk.Recommend(assessment),
+            RecommendedWhen = assessment is null ? null : DesktopFindingRisk.RecommendWhen(assessment),
+            Priority = DesktopFindingRisk.PriorityOf(assessment),
+            Severity = DesktopFindingRisk.SeverityOf(assessment),
+            Direction = answer?.Direction,
+            SuggestedFix = answer?.SuggestedFix,
+            Rationale = answer?.Rationale,
+        };
+        var with = s with { Loop = loop };
+        var by = s.Fallback ?? ByOrchestrator;
+        if (answer is null || answer.Vote is not null || answer.Votes is { Count: > 0 } || answer.Reason is null)
+            return Decide(with, Person, ByRule);
+        var d = answer.Decision;
+        if (d is null || !LoopChoices.Contains(d)) return Decide(with, Person, ByRule);
+        if (d == Person) return Decide(with, Person, by);
+        var departs = loop.Recommended is { } rec && rec != (d == Replan ? Revise : d);
+        if (departs && string.IsNullOrWhiteSpace(answer.Rationale)) return Decide(with, Person, ByRule);
+        if (d is Revise or Replan)
+            return !s.ReviseAllowed || string.IsNullOrWhiteSpace(answer.Direction)
+                ? Decide(with, Person, ByRule)
+                : Decide(with with { Loop = loop with { Replan = d == Replan } }, Revise, by);
+
+        // known_issue | tech_debt: done with the open findings. With none open the loop was stuck on
+        // failing or shrinking tests or an empty fix: that is not a finding to defer.
+        if (assessment is null || s.Issues is not { Count: > 0 }) return Decide(with, Person, ByRule);
+        if (assessment.Any(DesktopFindingRisk.IsCritical)) return Decide(with, Person, ByRiskGuard);
+        if (answer.When is not (DesktopFindingRisk.WhenBacklog or DesktopFindingRisk.WhenFixNext)) return Decide(with, Person, ByRule);
+        if (d == DesktopFindingRisk.TechDebt && string.IsNullOrWhiteSpace(answer.SuggestedFix)) return Decide(with, Person, ByRule);
+        return Decide(with with { Loop = loop with { DoneKind = d, When = answer.When } }, Accept, by);
+    }
+
     /// <summary>The action (and level) for a decision: revise 30, accept 45 / 60 / 90 by the open issues.</summary>
     public static string? ActionFor(string decision, IReadOnlyList<SettleIssue>? issues) => decision switch
     {
@@ -586,10 +758,32 @@ public static partial class DesktopReviewSettle
         var read = new[] { "read", "grep", "glob" };
         var sb = new StringBuilder();
         sb.Append("# ").Append(flow).Append(": settle the ").Append(reviewLabel).Append("\n\n");
-        sb.Append("The ").Append(reviewLabel).Append(" ran out of review rounds and the reviewer still asks for changes. ");
-        sb.Append("Decide whether the work is good enough to go on with the open issues as follow-ups (`accept`), needs one more revision round (`revise`)");
-        sb.Append(s.ReviseAllowed ? string.Empty : " — not available: the extra round is used");
-        sb.Append(", or needs the person (`person`). Read the review and the reviewed document on this computer.\n\n");
+        if (s.Trigger is null)
+        {
+            sb.Append("The ").Append(reviewLabel).Append(" ran out of review rounds and the reviewer still asks for changes. ");
+            sb.Append("Decide whether the work is good enough to go on with the open issues as follow-ups (`accept`), needs one more revision round (`revise`)");
+            sb.Append(s.ReviseAllowed ? string.Empty : " — not available: the extra round is used");
+            sb.Append(", or needs the person (`person`). Read the review and the reviewed document on this computer.\n\n");
+        }
+        else
+        {
+            sb.Append(s.Trigger == DesktopReviewProgress.RoundCapReason
+                ? "The " + reviewLabel + " loop reached its runaway guard: many rounds, still progressing, still not approved. "
+                : "The agents are stuck on the " + reviewLabel + ": the same problem came back after a different approach. ");
+            sb.Append("Read the review, the change and what was tried on this computer.\n\n");
+            sb.Append("## First rate every open finding\n\nReport settle.assessment, one per open finding: {\"id\", \"impact\": data_loss | wrong_results | broken_feature | degraded | cosmetic | internal, ");
+            sb.Append("\"probability\": common | specific_inputs | rare | theoretical, \"severity\": critical | major | minor | trivial, \"workaround\", \"detectable\", \"reversible\", ");
+            sb.Append("\"by_design\" (an accepted limitation), \"impact_reason\", \"probability_reason\", \"severity_reason\" (a short reason each)}. ");
+            sb.Append("Impact is who is hit and how badly; probability is how likely real users are to hit it; severity follows from both, a workaround, and whether it can be detected or reversed.\n\n");
+            sb.Append("## Then decide by the risk\n\n");
+            sb.Append("- High impact (data loss, wrong results, a broken feature) and likely (the common path or specific inputs), or severity critical: `revise` with settle.direction (the approach to take, or which finding to drop as out of scope and why)");
+            sb.Append(s.ReviseAllowed ? string.Empty : " — a direction was already given for this stage, so choose `person`");
+            sb.Append(". `replan` is the same with the design or plan redone first (settle.direction says how). You cannot accept a critical finding as done; only the person can.\n");
+            sb.Append("- Real impact but unlikely, or likely but low impact: `tech_debt`, with settle.suggested_fix (required).\n");
+            sb.Append("- Low impact and unlikely, or an accepted limitation by design: `known_issue`.\n");
+            sb.Append("With `tech_debt` or `known_issue`, report settle.when: `fix_next` (file it and start its fix as soon as this run is delivered; for major and likely findings) or `backlog` (file it for the tech-debt triage).\n");
+            sb.Append("You may depart from this guidance; then settle.rationale must say why. `person` hands the decision to the person.\n\n");
+        }
         sb.Append("Open issues (id, severity, category): ");
         sb.Append(s.Issues is null
             ? "the review's issue list is missing or malformed (a red flag)."
@@ -622,7 +816,9 @@ public static partial class DesktopReviewSettle
                   .Append(string.Join("; ", s.Votes.Select(v =>
                       $"{v.Slot}: {v.Vote ?? "none"}, {(v.Valid ? "valid" : "invalid")}, {(v.RedFlag ? "red flag" : "no red flag")}, [{string.Join(", ", v.Objections)}]")))
                   .Append(". The members' reasons are on this computer. ");
-            sb.Append("Report settle.decision (accept | revise | person) and settle.reason. Do not report a vote. Change no files.");
+            sb.Append(s.Trigger is null
+                ? "Report settle.decision (accept | revise | person) and settle.reason. Do not report a vote. Change no files."
+                : "Report settle.decision (revise | replan | tech_debt | known_issue | person), settle.reason and settle.rationale. Do not report a vote. Change no files.");
             calls = new List<ExactCall> { new ExactCall.ProviderTurn(BrainRole.Orchestrator, ModelTier.Frontier, read, 8) };
         }
 
@@ -681,6 +877,29 @@ public static partial class DesktopReviewSettle
         ["reviewRedFlag"] = s.ReviewRedFlag,
         ["redFlagSlots"] = s.RedFlagSlots.ToList(),
         ["redFlagIssueIds"] = s.RedFlagIssueIds.ToList(),
+        ["trigger"] = s.Trigger,
+        ["resolvedBy"] = s.ResolvedBy,
+        ["resolution"] = s.Resolution,
+        ["doneKind"] = s.Loop?.DoneKind,
+        ["when"] = s.Loop?.When,
+        ["recommended"] = s.Loop?.Recommended,
+        ["recommendedWhen"] = s.Loop?.RecommendedWhen,
+        ["priority"] = s.Loop?.Priority,
+        ["severity"] = s.Loop?.Severity,
+        ["assessment"] = s.Loop?.Assessment?.Select(a => new Dictionary<string, object?>
+        {
+            ["id"] = a.Id,
+            ["impact"] = a.Impact,
+            ["probability"] = a.Probability,
+            ["severity"] = a.Severity,
+            ["workaround"] = a.Workaround,
+            ["detectable"] = a.Detectable,
+            ["reversible"] = a.Reversible,
+            ["byDesign"] = a.ByDesign,
+            ["impactReason"] = a.ImpactReason,
+            ["probabilityReason"] = a.ProbabilityReason,
+            ["severityReason"] = a.SeverityReason,
+        }).ToList(),
         ["openIssues"] = (s.Issues ?? Array.Empty<SettleIssue>())
             .Select(i => new Dictionary<string, object?> { ["id"] = i.Id, ["severity"] = i.Severity, ["category"] = i.Category })
             .ToList(),

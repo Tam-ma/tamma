@@ -400,6 +400,18 @@ public sealed class CodingReceipt
     [JsonPropertyName("red_change_reason")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? RedChangeReason { get; init; }
+
+    /// <summary>Optional: how many tests passed in the full run this step made. Lets a review→fix
+    /// round see whether the tests shrank. Not checked when it is missing.</summary>
+    [JsonPropertyName("tests_total")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? TestsTotal { get; init; }
+
+    /// <summary>Optional: sha256 over the whole change (<c>git diff base...HEAD</c>) after this step.
+    /// Lets a review→fix round see whether the fix changed anything. Not checked when it is missing.</summary>
+    [JsonPropertyName("change_sha256")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ChangeSha256 { get; init; }
 }
 
 /// <summary>One checklist item of a <c>desktop-coding</c> stage, with its evidence.</summary>
@@ -443,6 +455,26 @@ public sealed class CodingResult
     [JsonPropertyName("review_settled")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool ReviewSettled { get; init; }
+
+    /// <summary>A stuck self-review loop was accepted as done: <c>known_issue</c> or <c>tech_debt</c>.</summary>
+    [JsonPropertyName("deferred_as")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? DeferredAs { get; init; }
+
+    /// <summary>With <see cref="DeferredAs"/>: <c>backlog</c> or <c>fix_next</c>.</summary>
+    [JsonPropertyName("fix_when")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? FixWhen { get; init; }
+
+    /// <summary>With <see cref="DeferredAs"/>: <c>orchestrator</c> or <c>person</c>.</summary>
+    [JsonPropertyName("deferred_by")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? DeferredBy { get; init; }
+
+    /// <summary>With <see cref="DeferredAs"/>: the priority hint from the risk assessment (<c>p0</c> … <c>p3</c>), when rated.</summary>
+    [JsonPropertyName("priority")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Priority { get; init; }
 }
 
 public sealed class CodingCheckResult

@@ -724,6 +724,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             DesktopCyclePolicy.Push => "Pushing",
             DesktopCyclePolicy.OpenPr => "Opening a pull request",
             DesktopCyclePolicy.Merge => "Merging",
+            DesktopCyclePolicy.SettleOrchestrator => "Deciding how the review goes on",
             _ => stageId,
         };
     }

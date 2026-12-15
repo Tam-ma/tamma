@@ -58,6 +58,7 @@ public class DesktopDebugWorkflow : WorkflowBase
             MaxReproAttempts = new Input<int>(DesktopDebugPolicy.DefaultMaxReproAttempts),
             MaxRounds = new Input<int>(DesktopDebugPolicy.DefaultMaxRounds),
             MaxFixRounds = new Input<int>(DesktopDebugPolicy.DefaultMaxFixRounds),
+            MaxReviewRounds = new Input<int>(DesktopReviewProgress.DefaultMaxRounds),
             MaxInstrumentRounds = new Input<int>(DesktopDebugPolicy.DefaultMaxInstrumentRounds),
             WaitTimeoutSeconds = new Input<int>(DesktopDebugPolicy.DefaultWaitTimeoutSeconds),
             DebugStateJson = new Output<string>(stateVar),
