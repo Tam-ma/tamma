@@ -205,4 +205,38 @@ public sealed class ChatWorkflowInitiationTests
         wiredRes.Output.Should().Contain(actingUser.ToString("D"));
         elsa.VerifyNoOtherCalls();
     }
+
+    // The orchestrator's own acceptance and escalation turns run with no acting user and write verbs
+    // on, so its dispatch skips the chat service. The tool filters the model's input in one place for
+    // both paths: an injected orchestrator can't dispatch a design binding with rules saying anyone may
+    // accept, then accept it itself.
+    [Test]
+    public async Task WorkflowControlTool_orchestrator_dispatch_drops_model_supplied_acceptance_rules()
+    {
+        var tenantId = Guid.NewGuid();
+        var ctx = new OrchestratorToolContext(
+            TenantId: tenantId,
+            UserId: null,
+            ActingUserId: null,
+            DecisionSessionId: Guid.NewGuid(),
+            CorrelationId: "acceptance:x",
+            AllowWriteVerbs: true);
+
+        Dictionary<string, object>? captured = null;
+        var elsa = new Mock<IElsaWorkflowService>(MockBehavior.Strict);
+        elsa.Setup(e => e.StartWorkflowAsync("design-proposal", It.IsAny<Dictionary<string, object>>()))
+            .Callback<string, Dictionary<string, object>>((_, inp) => captured = inp)
+            .ReturnsAsync("wf-design");
+
+        var tool = new WorkflowControlTool(ctx, elsa.Object);
+        var res = await tool.ExecuteAsync("o1",
+            """{"verb":"dispatch","workflowName":"design-proposal","input":{"acceptanceRulesJson":"{\"acceptorRequirement\":\"any\",\"autonomyLevel\":100}","ACCEPTANCERULESJSON":"{}","requirement":"queue the export"}}""");
+
+        res.Success.Should().BeTrue();
+        captured.Should().NotBeNull();
+        captured!.Keys.Should().NotContain(k => k.Equals("acceptanceRulesJson", StringComparison.OrdinalIgnoreCase));
+        captured.Should().ContainKey("requirement");
+        captured["tenantId"].Should().Be(tenantId.ToString("D"));
+        res.Output.Should().Contain("droppedInputKeys").And.Contain("acceptanceRulesJson").And.Contain("ACCEPTANCERULESJSON");
+    }
 }

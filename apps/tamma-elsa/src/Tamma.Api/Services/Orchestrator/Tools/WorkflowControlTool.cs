@@ -146,11 +146,22 @@ public sealed class WorkflowControlTool : IPrincipalScopedToolExecutor
                     if (string.IsNullOrWhiteSpace(workflowName))
                         return Fail(toolCallId, sw, "workflowName is required for verb 'dispatch'.");
 
+                    // The model writes this input, on both paths below (a chat user's turn, and the
+                    // orchestrator's own acceptance and escalation turns), so the keys a model may never
+                    // set are dropped here, once, before either path sees them.
                     var input = new Dictionary<string, object>();
+                    var droppedInputKeys = new List<string>();
                     if (root.TryGetProperty("input", out var inputEl) && inputEl.ValueKind == JsonValueKind.Object)
                     {
                         foreach (var prop in inputEl.EnumerateObject())
+                        {
+                            if (ChatWorkflowInitiationService.ModelMayNotSetInputKeys.Contains(prop.Name))
+                            {
+                                droppedInputKeys.Add(prop.Name);
+                                continue;
+                            }
                             input[prop.Name] = prop.Value.Clone();
+                        }
                     }
 
                     // Story 39-19 AC2 / D5: chat-originated dispatches MUST flow through
@@ -176,7 +187,8 @@ public sealed class WorkflowControlTool : IPrincipalScopedToolExecutor
                                 ConversationId: conversationId,
                                 TurnId: UuidV7.NewGuid(),
                                 Input: input,
-                                IssueId: issueId),
+                                IssueId: issueId,
+                                DroppedInputKeys: droppedInputKeys),
                             cancellationToken).ConfigureAwait(false);
 
                         if (!initResult.Allowed)
@@ -188,6 +200,7 @@ public sealed class WorkflowControlTool : IPrincipalScopedToolExecutor
                             workflowName,
                             instanceId = initResult.WorkflowInstanceId,
                             initiatedBy = actingUserId.ToString("D"),
+                            droppedInputKeys,
                         }));
                     }
 
@@ -196,7 +209,7 @@ public sealed class WorkflowControlTool : IPrincipalScopedToolExecutor
                         input["tenantId"] = tid.ToString("D");
 
                     var instanceId = await _elsa.StartWorkflowAsync(workflowName, input).ConfigureAwait(false);
-                    return Ok(toolCallId, sw, JsonSerializer.Serialize(new { dispatched = true, workflowName, instanceId }));
+                    return Ok(toolCallId, sw, JsonSerializer.Serialize(new { dispatched = true, workflowName, instanceId, droppedInputKeys }));
                 }
                 case "resume":
                 {

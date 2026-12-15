@@ -399,6 +399,45 @@ public class DocumentLifecycleExecutionTests
         Status(result).Should().Be(DocumentLifecycleResult.StatusAccepted);
     }
 
+    // ── supplied rules can't lower the floor ───────────────────────────
+
+    // A dispatcher (e.g. a prompt-injected orchestrator) passes rules saying anyone may accept a design
+    // at dial 10. A supplied body can't be told apart from a forged one, so the shipped floor still
+    // applies and the orchestrator's accept is escalated.
+    [Test]
+    public async Task Design_WithSuppliedRulesSayingAnyAtDial10_AnAutomatedAcceptIsEscalated()
+    {
+        ScriptedResponder.Llm.Add(ValidDesign());
+        ScriptedResponder.Reviews.Add(ApproveReviewFor("design"));
+
+        var capture = new CapturingHandler();
+        var publisher = new CapturingPublisher();
+        await using var provider = BuildProvider(capture, publisher);
+
+        var run = await RunToSuspendRunAsync(provider, publisher, DesignInput(dial: 10));
+        run.Request.Should().NotBeNull("the run must reach the decision wait");
+        var result = await ResumeAsync(provider, run.Request!.DecisionSessionId, Accept(), channel: "orchestrator");
+
+        Status(result).Should().Be(DocumentLifecycleResult.StatusEscalated,
+            "below the design's catalog level (45) a person accepts, whatever the supplied rules say");
+        CapturedTypes(capture).Should().NotContain(DocumentEvents.Accepted);
+    }
+
+    [Test]
+    public async Task Design_WithSuppliedRulesSayingAnyAtDial50_AnAutomatedAcceptGoesThrough()
+    {
+        ScriptedResponder.Llm.Add(ValidDesign());
+        ScriptedResponder.Reviews.Add(ApproveReviewFor("design"));
+
+        var capture = new CapturingHandler();
+        var publisher = new CapturingPublisher();
+        await using var provider = BuildProvider(capture, publisher);
+
+        var run = await RunToSuspendRunAsync(provider, publisher, DesignInput(dial: 50));
+        var result = await ResumeAsync(provider, run.Request!.DecisionSessionId, Accept(), channel: "orchestrator");
+        Status(result).Should().Be(DocumentLifecycleResult.StatusAccepted);
+    }
+
     // ════════════════════════════════════════════════════════════════════
     // Reusable harness
     // ════════════════════════════════════════════════════════════════════
@@ -556,6 +595,20 @@ public class DocumentLifecycleExecutionTests
         ["producerAction"] = "threat-model",
         ["documentType"] = "threat-model",
     };
+
+    private static Dictionary<string, object> DesignInput(int dial) => new()
+    {
+        ["producerRole"] = "architect",
+        ["producerAction"] = "propose-design",
+        ["documentType"] = "design",
+        ["acceptanceRulesJson"] = AcceptanceRulesJson.Serialize(AcceptanceDefaults.For(DocumentTypeKey.Design)
+            with { AcceptorRequirement = AcceptorRequirement.Any, AutonomyLevel = dial }),
+    };
+
+    private static string ValidDesign() =>
+        "{\"summary\":\"Queue the export\",\"alternatives\":[" +
+        "{\"id\":\"A1\",\"name\":\"Queue\",\"tradeoffs\":\"adds latency\"}]," +
+        "\"recommendation\":\"Use the queue\",\"recommendedAlternativeId\":\"A1\"}";
 
     private static string UnmitigatedThreatModel() =>
         "{\"assets\":[{\"id\":\"A1\",\"name\":\"export\"}],\"threats\":[" +
