@@ -958,23 +958,35 @@ public class DeploymentPipelineWorkflow : WorkflowBase
         {
             Id = id, Name = displayName,
             WorkflowDefinitionId = new("llm-call"),
-            Input = new(ctx => new Dictionary<string, object>
-            {
-                ["role"] = AgentRole.Devops.ToWire(),
-                ["action"] = (deploy ? AgentAction.Deploy : AgentAction.Rollback).ToWire(),
-                ["tenantId"] = tenantId.Get(ctx),
-                ["variables"] = StageDispatchVariables(
-                    stage, deploy, repository.Get(ctx), mergeSha.Get(ctx), issueNumber.Get(ctx),
-                    branchName.Get(ctx), completedStages.Get(ctx),
-                    rollbackTargetRef?.Get(ctx)),
-                ["enableTools"] = true,
-            }),
+            Input = new(ctx => BuildStageDeployInput(
+                stage, deploy, repository.Get(ctx), mergeSha.Get(ctx), issueNumber.Get(ctx),
+                branchName.Get(ctx), tenantId.Get(ctx), completedStages.Get(ctx),
+                rollbackTargetRef?.Get(ctx))),
             WaitForCompletion = new(true),
             Result = new(result),
         };
         dispatch.SetDisplayText(displayName);
         return dispatch;
     }
+
+    /// <summary>
+    /// The llm-call input for a deploy or rollback stage. llm-call pins its read-only repository
+    /// tool only to a top-level <c>repository</c>, so it is passed there as well as in the
+    /// prompt's <c>variables</c>. Pure — exposed for unit testing.
+    /// </summary>
+    public static Dictionary<string, object> BuildStageDeployInput(
+        string stage, bool deploy, string? repository, string? mergeSha, int issueNumber,
+        string? branchName, string? tenantId, string? completedStages, string? rollbackTargetRef)
+        => new()
+        {
+            ["role"] = AgentRole.Devops.ToWire(),
+            ["action"] = (deploy ? AgentAction.Deploy : AgentAction.Rollback).ToWire(),
+            ["tenantId"] = tenantId ?? "",
+            ["repository"] = repository ?? "",
+            ["variables"] = StageDispatchVariables(
+                stage, deploy, repository, mergeSha, issueNumber, branchName, completedStages, rollbackTargetRef),
+            ["enableTools"] = true,
+        };
 
     /// <summary>
     /// The <c>variables</c> a stage dispatch sends. A rollback (Story 41-31) also names the
