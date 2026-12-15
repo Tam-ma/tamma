@@ -27,6 +27,13 @@ namespace Tamma.Activities.Documents;
 /// <para><b>Fail-closed.</b> A null/absent service, no accepted document, or ANY exception out
 /// of the read (a store/stream disagreement <c>ReconstructAsync</c> throws, a missing tenant)
 /// yields <see cref="Found"/> = <c>false</c> — the read never throws out of the binding graph.</para>
+///
+/// <para><b>Absent vs. unreadable</b> (Story 41-13 review F2). <see cref="Found"/> = <c>false</c>
+/// alone cannot tell "there is no accepted document" from "the read failed". A binding that
+/// must fail closed on a read failure (a coverage check that would otherwise be skipped
+/// silently) reads <see cref="ReadFailed"/>: <c>true</c> when the store threw, no read service
+/// is registered, or an accepted revision has no readable body; <see cref="ReadError"/> says
+/// which. Existing callers ignore both and keep their behaviour.</para>
 /// </summary>
 [Activity(
     "Tamma.Documents",
@@ -63,6 +70,14 @@ public class FetchLatestAcceptedDocumentActivity : Activity
     [Output(Description = "Round-lineage projection JSON")]
     public Output<string> LineageJson { get; set; } = default!;
 
+    /// <summary>True when the read itself failed (as opposed to "no accepted document").</summary>
+    [Output(Description = "True when the read failed, as opposed to finding no accepted document")]
+    public Output<bool> ReadFailed { get; set; } = default!;
+
+    /// <summary>Why the read failed (empty when it did not).</summary>
+    [Output(Description = "Why the read failed (empty when it did not)")]
+    public Output<string> ReadError { get; set; } = default!;
+
     [System.Text.Json.Serialization.JsonConstructor]
     public FetchLatestAcceptedDocumentActivity() { }
 
@@ -78,12 +93,16 @@ public class FetchLatestAcceptedDocumentActivity : Activity
         context.Set(DocumentId, string.Empty);
         context.Set(DocumentJson, "{}");
         context.Set(LineageJson, "{}");
+        context.Set(ReadFailed, false);
+        context.Set(ReadError, string.Empty);
 
         var service = context.GetService<ILifecycleReEntryService>();
         if (service is null)
         {
             _logger?.LogWarning(
                 "No ILifecycleReEntryService registered; FetchLatestAcceptedDocument reports not-found (fail-closed).");
+            context.Set(ReadFailed, true);
+            context.Set(ReadError, "no document read service is registered");
             await context.CompleteActivityAsync(); // 2026-08-13 — bare Activity does NOT auto-complete
             return;
         }
@@ -117,6 +136,9 @@ public class FetchLatestAcceptedDocumentActivity : Activity
                 .ConfigureAwait(false);
             if (envelope is null)
             {
+                // The position says a revision was accepted, but its body cannot be read.
+                context.Set(ReadFailed, true);
+                context.Set(ReadError, $"the accepted {documentType} revision {docId} has no readable body");
                 await context.CompleteActivityAsync(); // 2026-08-13 — bare Activity does NOT auto-complete
                 return;
             }
@@ -141,6 +163,12 @@ public class FetchLatestAcceptedDocumentActivity : Activity
             _logger?.LogWarning(ex,
                 "FetchLatestAcceptedDocument read failed for issue {IssueId} type {DocumentType}; reporting not-found.",
                 issueId, documentType);
+            context.Set(Found, false);
+            context.Set(DocumentId, string.Empty);
+            context.Set(DocumentJson, "{}");
+            context.Set(LineageJson, "{}");
+            context.Set(ReadFailed, true);
+            context.Set(ReadError, $"{ex.GetType().Name}: {ex.Message}");
         }
         await context.CompleteActivityAsync(); // 2026-08-13 — bare Activity does NOT auto-complete (see EmitEscalationEventActivity precedent); without this the workflow hangs here forever
     }

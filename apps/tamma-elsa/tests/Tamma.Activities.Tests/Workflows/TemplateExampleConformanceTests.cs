@@ -107,9 +107,6 @@ public class TemplateExampleConformanceTests
                 "example instructs the legacy plan wire — files as {path, action} objects plus a " +
                 "\"dependencies\" key — while Plan requires per-task files: string[] + dependsOn + testing " +
                 "(MALFORMED_PAYLOAD on deserialization)"),
-            [("tester", "plan-test-strategy")] = new("test-plan", "41-13",
-                "example instructs the legacy plan wire; 41-1b mints the TestPlan document type this cell " +
-                "will produce, and 41-13 rewrites the cell when it binds"),
             [("tester", "write-regression-test")] = new("test-spec", "41-16",
                 "no JSON example at all — the template instructs file-format test output; 41-16 rewrites " +
                 "the cell as a TestSpec (bound regression case) producer"),
@@ -199,7 +196,10 @@ public class TemplateExampleConformanceTests
     /// (devops, write-postmortem) were BOUND, their templates rewritten to the Plan wire and
     /// the prose envelope (kind=postmortem, audience=engineering), and both baseline entries
     /// deleted.
-    /// 11 → 10 (2026-12-14, Story 41-14): (tester, exploratory-test) was BOUND, its template
+    /// 11 → 10 (2026-12-14, Story 41-13): (tester, plan-test-strategy) was BOUND, its template
+    /// rewritten from the legacy Plan wire to the TestPlan wire, and its baseline entry
+    /// deleted.
+    /// 10 → 9 (2026-12-14, Story 41-14): (tester, exploratory-test) was BOUND, its template
     /// rewritten from file-format test code to a Findings document (the exploratory charter), and
     /// its baseline entry deleted.</para>
     ///
@@ -214,7 +214,7 @@ public class TemplateExampleConformanceTests
     /// strictly decreasing after its one documented widening — so RAISING the pin
     /// requires appending a value that makes the fixture RED.</para>
     /// </summary>
-    private const int KnownNonConformingTemplateCount = 10;
+    private const int KnownNonConformingTemplateCount = 9;
 
     /// <summary>
     /// The pin's recorded high-water history, oldest first. Index 0 → 1 is the ONE
@@ -231,7 +231,7 @@ public class TemplateExampleConformanceTests
     /// this buys is that widening the baseline can no longer be a one-literal change
     /// that reads like routine maintenance.</para>
     /// </summary>
-    private static readonly int[] PinHistory = [11, 16, 15, 14, 13, 11, 10];
+    private static readonly int[] PinHistory = [11, 16, 15, 14, 13, 11, 10, 9];
 
     // NOTE (2026-07-29): the PlannedFutureTypeKeys escape hatch is gone — 41-1b
     // registered test-plan / acceptance-criteria / backlog-ordering and 41-1c
