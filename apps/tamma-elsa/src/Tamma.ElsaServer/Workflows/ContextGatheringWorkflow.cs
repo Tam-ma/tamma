@@ -280,6 +280,30 @@ public class ContextGatheringWorkflow : WorkflowBase
     // Helpers
     // ================================================================
 
+    /// <summary>
+    /// The llm-call input for one role's context scan. The context-scan prompts read the code, and
+    /// llm-call pins its read-only repository tool only to a top-level <c>repository</c>; the copy
+    /// in <c>variables</c> is for the prompt text. Pure — exposed for unit testing.
+    /// </summary>
+    public static Dictionary<string, object> BuildRoleScanInput(
+        AgentRole role, string? repository, string? workItemJson, string? workItemType,
+        string previousFindings, string? tenantId)
+        => new()
+        {
+            ["role"] = role.ToWire(),
+            ["action"] = AgentAction.ContextScan.ToWire(),
+            ["tenantId"] = tenantId ?? "",
+            ["repository"] = repository ?? "",
+            ["variables"] = new Dictionary<string, object>
+            {
+                ["workItemJson"] = workItemJson ?? "",
+                ["workItemType"] = workItemType ?? "",
+                ["previousFindings"] = previousFindings,
+                ["repository"] = repository ?? "",
+            },
+            ["enableTools"] = true,
+        };
+
     private static DispatchWorkflow RoleScan(
         string id, string name, AgentRole role,
         Variable<string> repository, Variable<string> workItemJson,
@@ -291,20 +315,9 @@ public class ContextGatheringWorkflow : WorkflowBase
         {
             Id = id, Name = name,
             WorkflowDefinitionId = new("llm-call"),
-            Input = new(ctx => new Dictionary<string, object>
-            {
-                ["role"] = role.ToWire(),
-                ["action"] = AgentAction.ContextScan.ToWire(),
-                ["tenantId"] = tenantId.Get(ctx),
-                ["variables"] = new Dictionary<string, object>
-                {
-                    ["workItemJson"] = workItemJson.Get(ctx),
-                    ["workItemType"] = workItemType.Get(ctx),
-                    ["previousFindings"] = previousFindings,
-                    ["repository"] = repository.Get(ctx),
-                },
-                ["enableTools"] = true,
-            }),
+            Input = new(ctx => BuildRoleScanInput(
+                role, repository.Get(ctx), workItemJson.Get(ctx), workItemType.Get(ctx),
+                previousFindings, tenantId.Get(ctx))),
             WaitForCompletion = new(true),
             Result = new(result),
         };
@@ -324,20 +337,9 @@ public class ContextGatheringWorkflow : WorkflowBase
         {
             Id = id, Name = name,
             WorkflowDefinitionId = new("llm-call"),
-            Input = new(ctx => new Dictionary<string, object>
-            {
-                ["role"] = role.ToWire(),
-                ["action"] = AgentAction.ContextScan.ToWire(),
-                ["tenantId"] = tenantId.Get(ctx),
-                ["variables"] = new Dictionary<string, object>
-                {
-                    ["workItemJson"] = workItemJson.Get(ctx),
-                    ["workItemType"] = workItemType.Get(ctx),
-                    ["previousFindings"] = previousFindingsBuilder(ctx),
-                    ["repository"] = repository.Get(ctx),
-                },
-                ["enableTools"] = true,
-            }),
+            Input = new(ctx => BuildRoleScanInput(
+                role, repository.Get(ctx), workItemJson.Get(ctx), workItemType.Get(ctx),
+                previousFindingsBuilder(ctx), tenantId.Get(ctx))),
             WaitForCompletion = new(true),
             Result = new(result),
         };
