@@ -19,6 +19,9 @@ public class RepositoryNameTests
     [TestCase("github.com/acme/widgets/", "acme/widgets")]
     [TestCase("widgets", "widgets")]
     [TestCase("http://gitea:3000/widgets", "widgets", Description = "the host is never read as an owner")]
+    [TestCase("git@[2001:db8::1]:acme/widgets", "acme/widgets", Description = "an IPv6 scp-like remote splits after the brackets")]
+    [TestCase("git.example:3000/acme/widgets@v2", "acme/widgets", Description = "a ref after @ is not part of the name")]
+    [TestCase("git@gitea:acme/widgets.git@v2", "acme/widgets")]
     [TestCase("", "")]
     [TestCase(null, "")]
     public void Normalize_yields_owner_and_repo_for_endpoint_paths_only(string? input, string expected)
@@ -45,6 +48,17 @@ public class RepositoryNameTests
     [TestCase("ssh://git@gitea:22/acme/app.git", "git@gitea:acme/app.git", true, Description = "22 is ssh's own port")]
     [TestCase("https://gitea:80/acme/app", "https://gitea/acme/app", false, Description = "80 is not https's port")]
     [TestCase("https://gitea:8443/acme/app", "https://gitea/acme/app", false)]
+    [TestCase("git://gitea:9418/acme/app", "git://gitea/acme/app", true, Description = "9418 is git's own port")]
+    [TestCase("git://gitea:9418/acme/app", "git://gitea:9419/acme/app", false)]
+    [TestCase("https://github.com:8443/acme/app", "acme/app", false, Description = "github.com on another port is another host")]
+    [TestCase("https://github.com:8443/acme/app", "https://github.com/acme/app", false)]
+    [TestCase("git@[2001:db8::1]:acme/app", "ssh://git@[2001:db8::1]:22/acme/app", true, Description = "IPv6: the scp-like and ssh:// forms are one repository")]
+    [TestCase("git@[2001:db8::1]:acme/app", "ssh://git@[2001:db8::1]/acme/app", true)]
+    [TestCase("git@[2001:db8::1]:acme/app", "ssh://git@[2001:db8::2]/acme/app", false)]
+    [TestCase("ssh://git@[2001:db8::1]:2222/acme/app", "ssh://git@[2001:db8::1]/acme/app", false)]
+    [TestCase("git.example:3000/acme/app@v2", "git.example:3000/acme/app", true, Description = "a ref after @ is dropped, never read as a user")]
+    [TestCase("git@gitea:acme/app@v2", "git@gitea:acme/app", true)]
+    [TestCase("https://gitea/acme/app@v2", "https://gitea/acme/app", true)]
     [TestCase("", "", false)]
     public void Same_never_mixes_two_repositories(string a, string b, bool same)
     {
@@ -64,4 +78,32 @@ public class RepositoryNameTests
     [TestCase("https://www.git.example/acme/app", "https://git.example/acme/app")]
     public void Key_keeps_hosts_and_nested_groups_apart(string a, string b)
         => RepositoryName.Key(a).Should().NotBe(RepositoryName.Key(b));
+
+    [TestCase("https://github.com:8443/acme/app", "github.com:8443|acme/app", Description = "a non-default port keeps github.com as a named host")]
+    [TestCase("git://gitea:9418/acme/app", "gitea|acme/app")]
+    [TestCase("git@[2001:db8::1]:acme/app", "[2001:db8::1]|acme/app")]
+    [TestCase("ssh://git@[2001:db8::1]:22/acme/app", "[2001:db8::1]|acme/app")]
+    [TestCase("ssh://git@[2001:db8::1]:2222/acme/app", "[2001:db8::1]:2222|acme/app")]
+    [TestCase("git.example:3000/acme/app@v2", "git.example:3000|acme/app")]
+    [TestCase("x.example:3000/acme/app@git.example:other/repo", "x.example:3000|acme/app", Description = "scp-like only when user@ comes before the first : and /")]
+    public void Key_reads_ports_IPv6_and_refs(string input, string expected)
+        => RepositoryName.Key(input).Should().Be(expected);
+
+    // Odd input never throws: it is read as some name or as none.
+    [TestCase("git.example:3000/acme/app@v2")]
+    [TestCase("a:b@c")]
+    [TestCase("@")]
+    [TestCase(":@")]
+    [TestCase("@:")]
+    [TestCase("git@[2001:db8::1")]
+    [TestCase("git@[2001:db8::1]")]
+    [TestCase("git@[]:")]
+    [TestCase("ssh://git@[::1")]
+    [TestCase("https://")]
+    [TestCase("://@")]
+    public void Odd_input_never_throws(string input)
+    {
+        var read = () => (RepositoryName.Key(input), RepositoryName.Normalize(input), RepositoryName.Same(input, input));
+        read.Should().NotThrow();
+    }
 }

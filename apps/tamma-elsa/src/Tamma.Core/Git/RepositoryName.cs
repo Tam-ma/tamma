@@ -22,29 +22,9 @@ public static class RepositoryName
     /// </summary>
     public static string Normalize(string? repository)
     {
-        if (string.IsNullOrWhiteSpace(repository)) return string.Empty;
-        var value = repository.Trim().TrimEnd('/');
-
-        var schemeIdx = value.IndexOf("://", StringComparison.Ordinal);
-        if (schemeIdx >= 0)
-        {
-            // Drop the scheme and the host (with any port), whatever the host looks like.
-            value = value[(schemeIdx + 3)..];
-            var firstSlash = value.IndexOf('/');
-            value = firstSlash >= 0 ? value[(firstSlash + 1)..] : value;
-        }
-        else if (value.Contains(':') && value.Contains('@'))
-        {
-            // scp-like git remote: git@host:owner/repo.git
-            value = value[(value.IndexOf(':') + 1)..];
-        }
-
-        value = value.Trim('/');
-        if (value.EndsWith(".git", StringComparison.OrdinalIgnoreCase))
-            value = value[..^4];
-
-        var segments = value.Split('/', StringSplitOptions.RemoveEmptyEntries);
-        return segments.Length >= 2 ? $"{segments[^2]}/{segments[^1]}" : value;
+        var (_, _, path) = Parse(repository);
+        var segments = path.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        return segments.Length >= 2 ? $"{segments[^2]}/{segments[^1]}" : path;
     }
 
     /// <summary>The host a bare <c>owner/repo</c> is taken to live on.</summary>
@@ -82,7 +62,19 @@ public static class RepositoryName
     /// <summary>The lower-case host (port kept unless it is the scheme's own; null when none is named) and full path.</summary>
     private static (string? Host, string Path) Identity(string? repository)
     {
-        if (string.IsNullOrWhiteSpace(repository)) return (null, "");
+        var (scheme, host, path) = Parse(repository);
+        host = string.IsNullOrWhiteSpace(host) ? null : WithoutDefaultPort(host.Trim().ToLowerInvariant(), scheme);
+        return (host, path.ToLowerInvariant());
+    }
+
+    /// <summary>
+    /// The one reading behind <see cref="Normalize"/> and <see cref="Key"/>: the scheme (lower
+    /// case; <c>ssh</c> for an scp-like remote), the host as given (null when none is named) and the
+    /// path with its case, with no <c>.git</c>, no <c>@ref</c> and no empty parts. Never throws.
+    /// </summary>
+    private static (string? Scheme, string? Host, string Path) Parse(string? repository)
+    {
+        if (string.IsNullOrWhiteSpace(repository)) return (null, null, "");
         var value = repository.Trim();
         string? host = null;
         string? scheme = null;
@@ -98,12 +90,11 @@ public static class RepositoryName
             host = slash >= 0 ? value[..slash] : value;
             value = slash >= 0 ? value[(slash + 1)..] : "";
         }
-        else if (value.Contains('@') && value.IndexOf(':') is var colon and > 0)
+        else if (TrySplitScp(value, out var scpHost, out var scpPath))
         {
-            // scp-like git remote: git@host:owner/repo.git (ssh)
             scheme = "ssh";
-            host = value[(value.IndexOf('@') + 1)..colon];
-            value = value[(colon + 1)..];
+            host = scpHost;
+            value = scpPath;
         }
         else
         {
@@ -115,11 +106,42 @@ public static class RepositoryName
                 value = parts[1];
             }
         }
+
+        // A ref after the name (owner/repo@v2) is not part of the name.
+        var refAt = value.IndexOf('@');
+        if (refAt >= 0) value = value[..refAt];
         value = value.Trim('/');
         if (value.EndsWith(".git", StringComparison.OrdinalIgnoreCase)) value = value[..^4];
-        var path = string.Join('/', value.Split('/', StringSplitOptions.RemoveEmptyEntries)).ToLowerInvariant();
-        host = string.IsNullOrWhiteSpace(host) ? null : WithoutDefaultPort(host.Trim().ToLowerInvariant(), scheme);
-        return (host, path);
+        return (scheme, host, string.Join('/', value.Split('/', StringSplitOptions.RemoveEmptyEntries)));
+    }
+
+    /// <summary>
+    /// An scp-like remote, <c>user@host:path</c>: the <c>user@</c> comes before the first <c>:</c>
+    /// and <c>/</c>, and the host ends at the next <c>:</c>, or for an IPv6 host
+    /// (<c>git@[2001:db8::1]:owner/repo</c>) at the <c>:</c> after the closing bracket.
+    /// </summary>
+    private static bool TrySplitScp(string value, out string host, out string path)
+    {
+        host = path = "";
+        var at = value.IndexOf('@');
+        if (at < 0 || value[..at].IndexOfAny([':', '/']) >= 0) return false;
+        var rest = value[(at + 1)..];
+        int sep;
+        if (rest.StartsWith('['))
+        {
+            var close = rest.IndexOf(']');
+            if (close < 0 || close + 1 >= rest.Length || rest[close + 1] != ':') return false;
+            sep = close + 1;
+        }
+        else
+        {
+            sep = rest.IndexOf(':');
+            var slash = rest.IndexOf('/');
+            if (sep <= 0 || (slash >= 0 && slash < sep)) return false;
+        }
+        host = rest[..sep];
+        path = rest[(sep + 1)..];
+        return true;
     }
 
     private static string WithoutDefaultPort(string host, string? scheme)
