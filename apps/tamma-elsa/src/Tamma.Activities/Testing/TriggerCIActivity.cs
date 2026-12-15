@@ -190,33 +190,7 @@ public class TriggerCIActivity : CodeActivity<CITriggerResult>
     /// <c>owner/repo</c> shape the mediation endpoints take as two path segments.
     /// </summary>
     public static string NormalizeRepository(string repository)
-    {
-        if (string.IsNullOrWhiteSpace(repository)) return string.Empty;
-        var value = repository.Trim().TrimEnd('/');
-
-        var schemeIdx = value.IndexOf("://", StringComparison.Ordinal);
-        if (schemeIdx >= 0)
-        {
-            value = value[(schemeIdx + 3)..];
-            var firstSlash = value.IndexOf('/');
-            value = firstSlash >= 0 ? value[(firstSlash + 1)..] : value;
-        }
-        else if (value.Contains(':') && value.Contains('@'))
-        {
-            // scp-like git remote: git@host:owner/repo.git
-            value = value[(value.IndexOf(':') + 1)..];
-        }
-
-        if (value.EndsWith(".git", StringComparison.OrdinalIgnoreCase))
-        {
-            value = value[..^4];
-        }
-
-        var segments = value.Split('/', StringSplitOptions.RemoveEmptyEntries);
-        return segments.Length >= 2
-            ? $"{segments[^2]}/{segments[^1]}"
-            : value;
-    }
+        => Tamma.Core.Git.RepositoryName.Normalize(repository);
 
     /// <summary>Ambient tenant scope — the MediatedLlmText convention (a Guid or
     /// string workflow variable; anything else ⇒ platform scope).</summary>

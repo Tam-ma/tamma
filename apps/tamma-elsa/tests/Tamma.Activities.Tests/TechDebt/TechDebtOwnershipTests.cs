@@ -24,27 +24,49 @@ public class TechDebtOwnershipTests
     public void A_waiting_run_holds_its_issue_only_up_to_the_configured_limit()
     {
         var now = DateTimeOffset.UtcNow;
-        MarkingRunHold.MaxWait(null).Should().Be(TimeSpan.FromHours(24));
+        var floor = MarkingRunHold.ItemDecisionWindow + MarkingRunHold.DecisionWindowMargin;
+        MarkingRunHold.MaxWait(null).Should().Be(floor, "by default a run is held a little past its own decision window");
         var config = new Microsoft.Extensions.Configuration.ConfigurationBuilder()
-            .AddInMemoryCollection(new Dictionary<string, string?> { ["TechDebt:MaxWaitHours"] = "2" }).Build();
+            .AddInMemoryCollection(new Dictionary<string, string?> { ["TechDebt:MaxWaitHours"] = "48" }).Build();
         var limit = MarkingRunHold.MaxWait(config);
-        limit.Should().Be(TimeSpan.FromHours(2));
+        limit.Should().Be(TimeSpan.FromHours(48));
 
-        MarkingRunHold.IsLive(WorkflowSubStatus.Suspended, now.AddHours(-1), now, limit).Should().BeTrue();
-        MarkingRunHold.IsLive(WorkflowSubStatus.Suspended, now.AddHours(-3), now, limit).Should().BeFalse();
-        MarkingRunHold.IsLive(WorkflowSubStatus.Pending, now.AddHours(-3), now, limit).Should().BeFalse();
+        MarkingRunHold.IsLive(WorkflowSubStatus.Suspended, now.AddHours(-47), now, limit).Should().BeTrue();
+        MarkingRunHold.IsLive(WorkflowSubStatus.Suspended, now.AddHours(-49), now, limit).Should().BeFalse();
+        MarkingRunHold.IsLive(WorkflowSubStatus.Pending, now.AddHours(-49), now, limit).Should().BeFalse();
         MarkingRunHold.IsLive(WorkflowSubStatus.Executing, now.AddMinutes(-10), now, limit).Should().BeTrue();
         MarkingRunHold.IsLive(WorkflowSubStatus.Executing, now.AddHours(-1), now, limit).Should().BeFalse("a run mid-step for an hour has crashed");
 
         var bad = new Microsoft.Extensions.Configuration.ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?> { ["TechDebt:MaxWaitHours"] = "0" }).Build();
-        MarkingRunHold.MaxWait(bad).Should().Be(TimeSpan.FromHours(24), "a limit of zero or less is ignored");
+        MarkingRunHold.MaxWait(bad).Should().Be(floor, "a limit of zero or less is ignored");
     }
+
+    [TestCase("2")]
+    [TestCase("24")]
+    public void A_limit_at_or_below_the_decision_window_is_raised_past_it(string hours)
+    {
+        // A run at its decision gate is saved when the gate opens and waits up to the decision
+        // window; a limit no longer than that would let a sweep take its issue while a person can
+        // still decide.
+        var config = new Microsoft.Extensions.Configuration.ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?> { ["TechDebt:MaxWaitHours"] = hours }).Build();
+        MarkingRunHold.MaxWait(config).Should().BeGreaterThan(MarkingRunHold.ItemDecisionWindow);
+        MarkingRunHold.DecisionWindowMargin.Should().BePositive();
+    }
+
+    [Test]
+    public void The_hold_knows_the_item_runs_decision_window()
+        => MarkingRunHold.ItemDecisionWindow.Should().Be(
+            TimeSpan.FromMinutes(Tamma.ElsaServer.Workflows.Helpers.LifecycleBindingHelper.DefaultDecisionExpiryMinutes),
+            "the item run's gate uses the lifecycle default decision window");
 
     [TestCase("https://github.com/Acme/App")]
     [TestCase("https://github.com/acme/app.git")]
     [TestCase("github.com/acme/app/")]
     [TestCase(" acme/app ")]
+    [TestCase("http://gitea:3000/acme/app")]
+    [TestCase("git@gitea:acme/app.git")]
     public void A_repository_url_names_the_same_run_as_owner_and_name(string repository)
     {
         MarkingRunHold.RunName("t1", repository, 7).Should().Be(MarkingRunHold.RunName("t1", "acme/app", 7));

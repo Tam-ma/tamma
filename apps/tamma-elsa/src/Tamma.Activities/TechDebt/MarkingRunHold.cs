@@ -40,13 +40,30 @@ public static class MarkingRunHold
     /// <summary>How long a waiting or not-yet-dispatched run holds its issue by default (<c>TechDebt:MaxWaitHours</c>).</summary>
     public static readonly TimeSpan DefaultMaxWait = TimeSpan.FromHours(24);
 
-    /// <summary>The configured <c>TechDebt:MaxWaitHours</c>; <see cref="DefaultMaxWait"/> when unset or not positive.</summary>
+    /// <summary>
+    /// How long an item run's decision gate waits for a person (the lifecycle default decision
+    /// window, <c>LifecycleBindingHelper.DefaultDecisionExpiryMinutes</c>; a test keeps them equal).
+    /// </summary>
+    public static readonly TimeSpan ItemDecisionWindow = TimeSpan.FromHours(24);
+
+    /// <summary>How long past <see cref="ItemDecisionWindow"/> a waiting run still holds its issue at least.</summary>
+    public static readonly TimeSpan DecisionWindowMargin = TimeSpan.FromHours(2);
+
+    /// <summary>
+    /// How long a waiting run holds its issue: the configured <c>TechDebt:MaxWaitHours</c>
+    /// (<see cref="DefaultMaxWait"/> when unset or not positive), but never less than
+    /// <see cref="ItemDecisionWindow"/> plus <see cref="DecisionWindowMargin"/>. A run at its gate
+    /// was saved when the gate opened, and a person can decide until the window ends; a shorter
+    /// limit would let a sweep take the issue while the decision is still open.
+    /// </summary>
     public static TimeSpan MaxWait(Microsoft.Extensions.Configuration.IConfiguration? configuration)
     {
         var raw = configuration?["TechDebt:MaxWaitHours"];
-        return double.TryParse(raw, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var hours) && hours > 0
+        var configured = double.TryParse(raw, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var hours) && hours > 0
             ? TimeSpan.FromHours(hours)
             : DefaultMaxWait;
+        var floor = ItemDecisionWindow + DecisionWindowMargin;
+        return configured > floor ? configured : floor;
     }
 
     /// <summary>The saved name of a sweep, so a sweep finds the other sweeps of its repository.</summary>
@@ -58,24 +75,11 @@ public static class MarkingRunHold
         => $"tech-debt-item:{tenantId.Trim().ToLowerInvariant()}:{NormalizeRepository(repository)}#{issueNumber}";
 
     /// <summary>
-    /// One spelling of a repository, so <c>Acme/App</c>, <c>https://github.com/acme/app</c> and
-    /// <c>github.com/acme/app.git</c> name the same runs: the scheme, the host, a trailing
-    /// <c>.git</c> and outer slashes are dropped, and the rest is lowercased.
+    /// One spelling of a repository, so <c>Acme/App</c>, <c>https://github.com/acme/app</c>,
+    /// <c>http://gitea:3000/acme/app</c> and <c>git@host:acme/app.git</c> name the same runs
+    /// (<see cref="Tamma.Core.Git.RepositoryName.Key"/>).
     /// </summary>
-    public static string NormalizeRepository(string? repository)
-    {
-        var s = (repository ?? "").Trim();
-        var scheme = s.IndexOf("://", StringComparison.Ordinal);
-        if (scheme >= 0) s = s[(scheme + 3)..];
-        else if (s.StartsWith("git@", StringComparison.OrdinalIgnoreCase) && s.IndexOf(':') is var colon and > 0)
-            s = s[(colon + 1)..];
-        s = s.Trim('/');
-        if (s.EndsWith(".git", StringComparison.OrdinalIgnoreCase)) s = s[..^4];
-        var parts = s.Split('/', StringSplitOptions.RemoveEmptyEntries);
-        // A first part with a dot (github.com, gitlab.example.org) is a host, not an owner.
-        if (parts.Length > 2 && parts[0].Contains('.')) parts = parts[1..];
-        return string.Join('/', parts).ToLowerInvariant();
-    }
+    public static string NormalizeRepository(string? repository) => Tamma.Core.Git.RepositoryName.Key(repository);
 
     /// <summary>The hold value for one issue.</summary>
     public static Dictionary<string, object> Hold(string tenantId, string repository, int issueNumber) => new()
@@ -155,44 +159,78 @@ public static class MarkingRunHold
     public static bool IsLive(WorkflowInstance instance, DateTimeOffset now, TimeSpan maxWait)
         => instance.Status == WorkflowStatus.Running && IsLive(instance.SubStatus, instance.UpdatedAt, now, maxWait);
 
-    /// <summary>The deepest chain of waiting runs <see cref="IsLiveAsync(IWorkflowInstanceStore, WorkflowInstance, DateTimeOffset, TimeSpan, CancellationToken)"/> follows.</summary>
-    public const int MaxChildDepth = 5;
+    /// <summary>
+    /// How deep <see cref="LiveRunsAsync"/> follows a chain of waiting runs: only a guard against a
+    /// runaway walk. Real chains are about 6 links (triage-item-cycle → AC authoring →
+    /// document-lifecycle → document-review → review-panel → review-single-reviewer → llm-call).
+    /// </summary>
+    public const int MaxChildDepth = 32;
+
+    /// <summary>What the live check needs of a run.</summary>
+    public readonly record struct RunState(string Id, WorkflowStatus Status, WorkflowSubStatus SubStatus, DateTimeOffset UpdatedAt);
 
     /// <summary>
-    /// Whether a Running run is still working, counting the runs it waits on. A run within
-    /// <see cref="IsLive(WorkflowSubStatus, DateTimeOffset, DateTimeOffset, TimeSpan)"/> is live. A
-    /// waiting run past it is still live while one of its running child runs (by parent instance
-    /// id) is live, checked the same way: an item run waits on its document lifecycle, which drafts
-    /// and reviews with no round limit before its own gate opens, and the item run is not saved in
-    /// the meantime. The age limit applies only when no child is live, so a run whose child was lost
-    /// in a restart still stops counting.
+    /// The runs among <paramref name="runs"/> still working, counting the runs they wait on. A run
+    /// within <see cref="IsLive(WorkflowSubStatus, DateTimeOffset, DateTimeOffset, TimeSpan)"/> is
+    /// live. A waiting run past it is still live while one of its running child runs (by parent
+    /// instance id) is live, checked the same way down the chain: an item run waits on its document
+    /// lifecycle, which drafts and reviews with no round limit before its own gate opens, and the
+    /// item run is not saved meanwhile. The age limit applies only when no child is live, so a run
+    /// whose child was lost in a restart still stops counting.
+    /// <para>
+    /// The chain is walked level by level: one store read per level for every waiting run at that
+    /// level (Elsa's run summaries carry no parent id, so full runs are read). Runs already seen are
+    /// skipped, and <see cref="MaxChildDepth"/> stops a runaway walk.
+    /// </para>
     /// </summary>
-    public static async Task<bool> IsLiveAsync(IWorkflowInstanceStore store, string id, WorkflowStatus status, WorkflowSubStatus subStatus,
-        DateTimeOffset updatedAt, DateTimeOffset now, TimeSpan maxWait, CancellationToken ct, int depth = 0)
+    public static async Task<IReadOnlySet<string>> LiveRunsAsync(IWorkflowInstanceStore store, IEnumerable<RunState> runs,
+        DateTimeOffset now, TimeSpan maxWait, CancellationToken ct)
     {
-        if (status != WorkflowStatus.Running) return false;
-        if (IsLive(subStatus, updatedAt, now, maxWait)) return true;
-        if (subStatus != WorkflowSubStatus.Suspended || depth >= MaxChildDepth) return false;
-        var children = await store.SummarizeManyAsync(new WorkflowInstanceFilter
+        var live = new HashSet<string>();
+        var visited = new HashSet<string>();
+        var rootOf = new Dictionary<string, string>();
+        foreach (var run in runs)
         {
-            ParentWorkflowInstanceIds = new[] { id },
-            WorkflowStatus = WorkflowStatus.Running,
-        }, ct).ConfigureAwait(false);
-        foreach (var child in children)
-            if (child.Id != id
-                && await IsLiveAsync(store, child.Id, child.Status, child.SubStatus, child.UpdatedAt ?? child.CreatedAt, now, maxWait, ct, depth + 1).ConfigureAwait(false))
-                return true;
-        return false;
+            if (run.Status != WorkflowStatus.Running || !visited.Add(run.Id)) continue;
+            if (IsLive(run.SubStatus, run.UpdatedAt, now, maxWait)) live.Add(run.Id);
+            else if (run.SubStatus == WorkflowSubStatus.Suspended) rootOf[run.Id] = run.Id;
+        }
+
+        var frontier = rootOf.Keys.ToList();
+        for (var depth = 0; frontier.Count > 0 && depth < MaxChildDepth; depth++)
+        {
+            var children = await store.FindManyAsync(new WorkflowInstanceFilter
+            {
+                ParentWorkflowInstanceIds = frontier,
+                WorkflowStatus = WorkflowStatus.Running,
+            }, ct).ConfigureAwait(false);
+            var next = new List<string>();
+            foreach (var child in children)
+            {
+                if (child.ParentWorkflowInstanceId is not { } parent || !rootOf.TryGetValue(parent, out var root)
+                    || live.Contains(root) || !visited.Add(child.Id))
+                    continue;
+                if (IsLive(child.SubStatus, child.UpdatedAt, now, maxWait)) live.Add(root);
+                else if (child.SubStatus == WorkflowSubStatus.Suspended)
+                {
+                    rootOf[child.Id] = root;
+                    next.Add(child.Id);
+                }
+            }
+            frontier = next.Where(id => !live.Contains(rootOf[id])).ToList();
+        }
+        return live;
     }
 
-    /// <summary><see cref="IsLiveAsync(IWorkflowInstanceStore, string, WorkflowStatus, WorkflowSubStatus, DateTimeOffset, DateTimeOffset, TimeSpan, CancellationToken, int)"/> for a stored run.</summary>
-    public static Task<bool> IsLiveAsync(IWorkflowInstanceStore store, WorkflowInstance instance, DateTimeOffset now, TimeSpan maxWait, CancellationToken ct)
-        => IsLiveAsync(store, instance.Id, instance.Status, instance.SubStatus, instance.UpdatedAt, now, maxWait, ct);
+    /// <summary><see cref="LiveRunsAsync"/> for one stored run.</summary>
+    public static async Task<bool> IsLiveAsync(IWorkflowInstanceStore store, WorkflowInstance instance, DateTimeOffset now, TimeSpan maxWait, CancellationToken ct)
+        => (await LiveRunsAsync(store, new[] { new RunState(instance.Id, instance.Status, instance.SubStatus, instance.UpdatedAt) }, now, maxWait, ct)
+            .ConfigureAwait(false)).Contains(instance.Id);
 
     internal static bool Same(string a, string b) => string.Equals(a.Trim(), b.Trim(), StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Whether two spellings name the same repository (<see cref="NormalizeRepository"/>).</summary>
-    public static bool SameRepository(string a, string b) => NormalizeRepository(a) == NormalizeRepository(b);
+    public static bool SameRepository(string a, string b) => Tamma.Core.Git.RepositoryName.Same(a, b);
 
     private static JsonElement? Element(IDictionary<string, object>? properties, string key)
     {
