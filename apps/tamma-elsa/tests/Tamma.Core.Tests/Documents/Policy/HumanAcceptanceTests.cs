@@ -125,8 +125,42 @@ public class HumanAcceptanceTests
 
         AcceptanceGuardrails.Clamp(new AcceptanceDecision.Accept(), Ctx(ApprovalChannel.Orchestrator, verdict))
             .Should().BeOfType<AcceptanceDecision.Accept>();
+    }
+
+    [Test]
+    public void An_automated_accept_with_no_verdict_is_clamped_for_a_type_with_a_rule()
+    {
+        // Fail closed: a caller that forgot to evaluate the rule cannot let an accept through.
         AcceptanceGuardrails.Clamp(new AcceptanceDecision.Accept(), Ctx(ApprovalChannel.Orchestrator, null))
-            .Should().BeOfType<AcceptanceDecision.Accept>("a caller that passes no verdict is unchanged");
+            .Should().BeOfType<AcceptanceDecision.Escalate>()
+            .Which.Reason.Should().Be(AcceptanceEscalationReason.HumanRequired);
+    }
+
+    [Test]
+    public void An_automated_accept_with_no_verdict_stands_for_a_type_without_a_rule()
+    {
+        var ctx = new AcceptanceGateContext(
+            DocumentTypeKey.Plan, "plan", new ReviewFacts(ReviewDecision.Approve, false), 0,
+            AcceptanceDefaults.For(DocumentTypeKey.Plan) with { AutonomyLevel = 100 }, ApprovalChannel.Orchestrator);
+
+        AcceptanceGuardrails.Clamp(new AcceptanceDecision.Accept(), ctx).Should().BeOfType<AcceptanceDecision.Accept>();
+    }
+
+    [Test]
+    public void An_api_channel_accept_is_clamped_when_a_person_is_required()
+    {
+        // The api channel is a service credential, not a person.
+        var verdict = HumanAcceptance.Evaluate(DocumentTypeKey.ThreatModel, Json(Unmitigated));
+
+        AcceptanceGuardrails.Clamp(new AcceptanceDecision.Accept(), Ctx(ApprovalChannel.Api, verdict))
+            .Should().BeOfType<AcceptanceDecision.Escalate>();
+    }
+
+    [Test]
+    public void A_threat_with_no_mitigation_needs_a_person_even_at_low_risk()
+    {
+        var body = """{"threats":[{"id":"T9","mitigation":"  ","residualRisk":"low"}]}""";
+        HumanAcceptance.Evaluate(DocumentTypeKey.ThreatModel, Json(body)).Ids.Should().Equal("T9");
     }
 
     [Test]

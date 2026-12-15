@@ -93,6 +93,9 @@ public static class HumanAcceptance
         }
     }
 
+    /// <summary>True when <paramref name="type"/> declares a person-required rule.</summary>
+    public static bool HasRule(DocumentTypeKey type) => Rule(type) is not null;
+
     private static IRequiresHumanAcceptance? Rule(DocumentTypeKey type)
     {
         try

@@ -120,12 +120,20 @@ public static class AcceptanceGuardrails
                         "Accept refused: the review is not a clean approval " +
                         $"(decision={ctx.Review.Decision.ToWire()}, hasBlockingIssues={ctx.Review.HasBlockingIssues}).");
                 }
-                if (ctx.HumanRequirement is { Required: true } human && ctx.DeciderChannel != ApprovalChannel.User)
+                if (ctx.DeciderChannel != ApprovalChannel.User)
                 {
-                    return new AcceptanceDecision.Escalate(
-                        AcceptanceEscalationReason.HumanRequired,
-                        $"Accept refused on the {ctx.DeciderChannel.ToWire()} channel: only a person may accept this " +
-                        $"document. {human.Reason}");
+                    // Fail closed: a type with a person-required rule and no verdict from the
+                    // caller is treated as required.
+                    var human = ctx.HumanRequirement ?? (HumanAcceptance.HasRule(ctx.DocumentType)
+                        ? HumanAcceptanceVerdict.Unreadable("", "the caller did not evaluate the rule")
+                        : null);
+                    if (human is { Required: true })
+                    {
+                        return new AcceptanceDecision.Escalate(
+                            AcceptanceEscalationReason.HumanRequired,
+                            $"Accept refused on the {ctx.DeciderChannel.ToWire()} channel: only a person may accept this " +
+                            $"document. {human.Reason}");
+                    }
                 }
                 return proposed;
 

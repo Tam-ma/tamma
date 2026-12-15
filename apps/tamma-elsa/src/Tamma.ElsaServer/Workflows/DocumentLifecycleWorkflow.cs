@@ -744,13 +744,19 @@ public class DocumentLifecycleWorkflow : WorkflowBase
                 var channel = ParseChannel(decisionChannel.Get(ctx));
                 var facts = new ReviewFacts(ParseReviewDecision(reviewDecisionWire.Get(ctx)), reviewHasBlocking.Get(ctx));
 
+                var typeKey = DocumentTypeKeyExtensions.Parse(state.TypeKey);
                 var gateCtx = new AcceptanceGateContext(
-                    DocumentType: DocumentTypeKeyExtensions.Parse(state.TypeKey),
+                    DocumentType: typeKey,
                     AgentActionWire: producerAction.Get(ctx),
                     Review: facts,
                     RoundsUsed: state.Round,
                     Rules: state.Rules.Rules,
-                    DeciderChannel: channel);
+                    DeciderChannel: channel)
+                {
+                    // The type's person-required rule over the document being decided: only a
+                    // person may accept when it holds, whatever the autonomy dial says.
+                    HumanRequirement = HumanAcceptance.EvaluateEnvelopeJson(typeKey, currentDocJson.Get(ctx)),
+                };
 
                 var clamped = AcceptanceGuardrails.Clamp(proposed, gateCtx);
                 switch (clamped)
