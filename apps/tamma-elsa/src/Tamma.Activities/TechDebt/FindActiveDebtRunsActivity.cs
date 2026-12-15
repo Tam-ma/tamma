@@ -78,6 +78,8 @@ public class FindActiveDebtRunsActivity : TammaAsyncActivity
 
             // The sweep's own item runs are named for their tenant, repository and issue, so only
             // this repository's marked issues are read.
+            // Known gap, accepted (no real users yet, so no migration): a run started before the
+            // strict repository key (RepositoryName.Key) carries an older name and is not found here.
             var itemRuns = await store.FindManyAsync(new WorkflowInstanceFilter
             {
                 DefinitionId = ItemDefinitionId,

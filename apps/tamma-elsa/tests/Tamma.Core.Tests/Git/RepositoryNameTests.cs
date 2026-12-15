@@ -36,6 +36,15 @@ public class RepositoryNameTests
     [TestCase("a/x/app", "b/x/app", false)]
     [TestCase("a/x/app", "x/app", false)]
     [TestCase("acme/app", "acme/other", false)]
+    [TestCase("https://git/acme/app", "git/acme/app", false, Description = "a one-label host is not a nested group")]
+    [TestCase("https://www.git.example/acme/app", "https://git.example/acme/app", false, Description = "www. is part of the host")]
+    [TestCase("https://www.github.com/acme/app", "acme/app", false, Description = "only github.com itself is the bare name's host")]
+    [TestCase("https://GIT.example/acme/app", "https://git.example/acme/app", true, Description = "hostnames compare in lower case")]
+    [TestCase("https://github.com:443/acme/app", "acme/app", true, Description = "443 is https's own port")]
+    [TestCase("http://gitea:80/acme/app", "http://gitea/acme/app", true, Description = "80 is http's own port")]
+    [TestCase("ssh://git@gitea:22/acme/app.git", "git@gitea:acme/app.git", true, Description = "22 is ssh's own port")]
+    [TestCase("https://gitea:80/acme/app", "https://gitea/acme/app", false, Description = "80 is not https's port")]
+    [TestCase("https://gitea:8443/acme/app", "https://gitea/acme/app", false)]
     [TestCase("", "", false)]
     public void Same_never_mixes_two_repositories(string a, string b, bool same)
     {
@@ -51,6 +60,8 @@ public class RepositoryNameTests
     [TestCase("a/x/app", "b/x/app")]
     [TestCase("http://gitea:3000/acme/app", "acme/app")]
     [TestCase("http://gitea:3000/acme/app", "http://gitea:4000/acme/app")]
+    [TestCase("https://git/acme/app", "git/acme/app")]
+    [TestCase("https://www.git.example/acme/app", "https://git.example/acme/app")]
     public void Key_keeps_hosts_and_nested_groups_apart(string a, string b)
         => RepositoryName.Key(a).Should().NotBe(RepositoryName.Key(b));
 }

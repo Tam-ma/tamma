@@ -51,21 +51,27 @@ public static class RepositoryName
     public const string DefaultHost = "github.com";
 
     /// <summary>
-    /// A key for names, locks and lookups: equal exactly when <see cref="Same"/> says so. The full
-    /// path is kept (nested groups don't collapse), lowercased; a host other than
-    /// <see cref="DefaultHost"/> is kept in front, with its port.
+    /// A key for names, locks and lookups: equal exactly when <see cref="Same"/> says so. It is
+    /// <c>host|path</c>: the host (lower case, as given, with a port only when it is not the
+    /// scheme's own) and the full path (nested groups don't collapse), lower case. The host part
+    /// is empty for a bare name and for <see cref="DefaultHost"/>, the one allowed alias; the
+    /// separator keeps <c>https://git/acme/app</c> apart from the bare <c>git/acme/app</c>.
     /// </summary>
     public static string Key(string? repository)
     {
         var (host, path) = Identity(repository);
-        return host is null || host == DefaultHost ? path : $"{host}/{path}";
+        if (path.Length == 0) return "";
+        return $"{(host is null || host == DefaultHost ? "" : host)}|{path}";
     }
 
     /// <summary>
     /// Whether two references are the same repository. Strict, so two repositories are never
     /// mixed (a deploy history, a sweep lock): the full path must match (any case), and so must
-    /// the host and port when both sides name one. A bare <c>owner/repo</c> matches only a bare
-    /// name or a URL on <see cref="DefaultHost"/>. Empty names nothing.
+    /// the host when both sides name one. A host is compared as given, in lower case (so
+    /// <c>www.git.example</c> is not <c>git.example</c>), and a port that is the scheme's own
+    /// (443 for https, 80 for http, 22 for ssh and scp-like remotes, 9418 for git) is dropped. A
+    /// bare <c>owner/repo</c> matches only a bare name or a URL on <see cref="DefaultHost"/>. Empty
+    /// names nothing.
     /// </summary>
     public static bool Same(string? a, string? b)
     {
@@ -73,15 +79,17 @@ public static class RepositoryName
         return x.Length > 0 && x == Key(b);
     }
 
-    /// <summary>The lowercased host (with port; null when none is named) and full path of a reference.</summary>
+    /// <summary>The lower-case host (port kept unless it is the scheme's own; null when none is named) and full path.</summary>
     private static (string? Host, string Path) Identity(string? repository)
     {
         if (string.IsNullOrWhiteSpace(repository)) return (null, "");
         var value = repository.Trim();
         string? host = null;
+        string? scheme = null;
         var schemeIdx = value.IndexOf("://", StringComparison.Ordinal);
         if (schemeIdx >= 0)
         {
+            scheme = value[..schemeIdx].ToLowerInvariant();
             value = value[(schemeIdx + 3)..];
             var at = value.IndexOf('@');
             var slash = value.IndexOf('/');
@@ -92,7 +100,8 @@ public static class RepositoryName
         }
         else if (value.Contains('@') && value.IndexOf(':') is var colon and > 0)
         {
-            // scp-like git remote: git@host:owner/repo.git
+            // scp-like git remote: git@host:owner/repo.git (ssh)
+            scheme = "ssh";
             host = value[(value.IndexOf('@') + 1)..colon];
             value = value[(colon + 1)..];
         }
@@ -109,8 +118,22 @@ public static class RepositoryName
         value = value.Trim('/');
         if (value.EndsWith(".git", StringComparison.OrdinalIgnoreCase)) value = value[..^4];
         var path = string.Join('/', value.Split('/', StringSplitOptions.RemoveEmptyEntries)).ToLowerInvariant();
-        host = string.IsNullOrWhiteSpace(host) ? null : host.Trim().ToLowerInvariant();
-        if (host is not null && host.StartsWith("www.", StringComparison.Ordinal)) host = host[4..];
+        host = string.IsNullOrWhiteSpace(host) ? null : WithoutDefaultPort(host.Trim().ToLowerInvariant(), scheme);
         return (host, path);
+    }
+
+    private static string WithoutDefaultPort(string host, string? scheme)
+    {
+        var colon = host.LastIndexOf(':');
+        if (colon <= 0 || !int.TryParse(host[(colon + 1)..], out var port)) return host;
+        var own = scheme switch
+        {
+            "https" => 443,
+            "http" => 80,
+            "ssh" or "git+ssh" or "ssh+git" => 22,
+            "git" => 9418,
+            _ => -1,
+        };
+        return port == own ? host[..colon] : host;
     }
 }
