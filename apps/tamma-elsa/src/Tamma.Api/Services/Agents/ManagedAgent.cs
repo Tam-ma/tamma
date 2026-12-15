@@ -1132,11 +1132,11 @@ public sealed class ManagedAgent : IManagedAgent
     /// providers on the roadmap (Kimi, GLM, DeepSeek) are all OpenAI-compatible.
     /// One lookup, every dialect.</para>
     ///
-    /// <para>A name with no registered executor keeps its bare entry rather than
-    /// being dropped: dropping it would silently shrink the agent's advertised
-    /// capability, which is harder to notice than a tool that fails when called.
-    /// The tool-vocabulary mismatch that makes this reachable — advertised
-    /// Claude-Code names vs registry names — is Epic 43 Story 4's subject.</para>
+    /// <para>The Claude Code names the default personas use (<c>Read</c>, <c>Bash</c>, …) are
+    /// offered as the registry names they run as (<see cref="ToolExecutionNames"/>); before,
+    /// they were offered as they were and failed with "Unknown tool" when called. A name with
+    /// no registered executor keeps its bare entry rather than being dropped, and is logged as
+    /// a warning: dropping it would silently shrink the agent's advertised capability.</para>
     /// </summary>
     private IReadOnlyList<ResolvedTool>? ToResolvedTools(
         ManagedAgentRequest request, ResolvedAgentConfig resolved)
@@ -1149,20 +1149,23 @@ public sealed class ManagedAgent : IManagedAgent
             return null;
         }
 
-        // Build the lookup from GetAll() rather than calling GetExecutor per name.
-        // GetExecutor logs a WARNING on every miss, and the advertised names are
-        // currently Claude-Code style (Read/Write/Edit/Bash/Grep/Glob — see
-        // DefaultAgentConfig) while the registry is keyed on file_read/file_write/
-        // shell_execute/…, so a per-name GetExecutor would emit six warnings on
-        // every developer-role call. The mismatch is real and worth surfacing, but
-        // once per request at Debug, not six times per request at Warning.
+        // Build the lookup from GetAll() rather than calling GetExecutor per name, which
+        // logs a warning on every miss; misses are reported once per request below.
         // Registry keys are already unique under OrdinalIgnoreCase (it drops
         // duplicates at construction), so this ToDictionary cannot throw.
         var catalogue = _toolRegistry?.GetAll()
             .ToDictionary(e => e.ToolName, e => e, StringComparer.OrdinalIgnoreCase);
 
+        // The Claude Code names the default personas use run as registry names here
+        // (ToolExecutionNames). Two names can run as one tool (Edit and Write, Grep and
+        // Glob), so each tool is offered once, in first-seen order.
+        var executorNames = names
+            .Select(ToolExecutionNames.ToExecutorName)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
         var unresolved = new List<string>();
-        var tools = names.Select(n =>
+        var tools = executorNames.Select(n =>
         {
             if (catalogue is not null && catalogue.TryGetValue(n, out var executor))
             {
@@ -1184,7 +1187,9 @@ public sealed class ManagedAgent : IManagedAgent
 
         if (unresolved.Count > 0 && catalogue is not null)
         {
-            _logger.LogDebug(
+            // The shipped personas all resolve (the boot check makes sure), so a miss is a
+            // custom agent naming a tool that cannot run: say so where someone will see it.
+            _logger.LogWarning(
                 "Advertising {UnresolvedCount} tool(s) with no registered executor, so without a "
                 + "description or schema: {UnresolvedTools}. Registered: {RegisteredTools}.",
                 unresolved.Count, string.Join(", ", unresolved), string.Join(", ", catalogue.Keys));

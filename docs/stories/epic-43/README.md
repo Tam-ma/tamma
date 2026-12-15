@@ -229,6 +229,16 @@ Mechanisms, all existing house patterns:
 > alias map is ever wired into the advertisement path). Making those names execute is a **privilege
 > expansion** — five roles' tool surfaces would go from inert to live — and is filed as a separate
 > story outside Epic 43 with its own review; it must not ride a validator or an alias map.
+>
+> **Closed (2026-12-15, its own PR).** `ManagedAgent.ToResolvedTools` now offers the registry
+> name each Claude Code name runs as (`Read`→`file_read`, `Write`/`Edit`→`file_write`,
+> `Bash`→`shell_execute`, `Grep`/`Glob`→`search_code`), with the executor's description and
+> schema, through a separate execution map, `ToolExecutionNames`. `ToolNameAliases` stays
+> policy-only and is still not on the advertisement path. `DefaultAgentConfig` is unchanged,
+> because the Claude Code runner path uses those names as they are. The autonomy gate still
+> decides every call. A new boot check, `ACTION.CATALOG.ADVERTISED_TOOL_NOT_EXECUTABLE`, refuses
+> to start when a shipped persona offers a tool that runs as no registered executor.
+> `AdvertisedToolNamesUnchangedTests` pins the new offered names.
 - **Reflection over real call sites** — the only mechanism that checks the catalog against reality
   rather than against another declaration. Covers mutating routes (including attribute-routed
   controllers and hub endpoints, which no syntax analysis can see), the mediation client's mutating

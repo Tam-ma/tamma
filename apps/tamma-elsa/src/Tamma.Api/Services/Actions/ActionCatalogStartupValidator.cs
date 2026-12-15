@@ -340,6 +340,24 @@ internal sealed class ActionCatalogStartupValidator : Microsoft.Extensions.Hosti
             }
         }
 
+        // ── Check 3b: every advertised name runs as a registered executor
+        //    (ACTION.CATALOG.ADVERTISED_TOOL_NOT_EXECUTABLE) ──
+        // A shipped persona that offers a tool the API cannot run gives the model a tool that
+        // fails with "Unknown tool" on every call. Refuse to boot instead.
+        var registered = inputs.RegistryToolNames.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var (role, name) in inputs.AdvertisedNames)
+        {
+            var executor = ToolExecutionNames.ToExecutorName(name);
+            if (!registered.Contains(executor))
+            {
+                violations.Add(new Violation(
+                    "ACTION.CATALOG.ADVERTISED_TOOL_NOT_EXECUTABLE",
+                    $"DefaultAgentConfig role '{role}' advertises tool '{name}', which runs as '{executor}', "
+                    + "but no executor is registered under that name — register it, map the name in "
+                    + "ToolExecutionNames, or stop advertising it."));
+            }
+        }
+
         var defensive = ToolCatalogAllowlists.KnownDefensiveAliases
             .Select(e => e.Key)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);

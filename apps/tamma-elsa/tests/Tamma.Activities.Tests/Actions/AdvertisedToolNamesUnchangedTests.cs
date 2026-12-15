@@ -5,15 +5,19 @@ using Tamma.Api.Services.Agents;
 namespace Tamma.Activities.Tests.Actions;
 
 /// <summary>
-/// Story 43-4 AC2 (D3) — the alias map is RESOLUTION-ONLY: the tool surface
-/// advertised to the model is byte-identical before and after this story.
+/// Story 43-4 AC2 (D3) — the policy alias map (<c>ToolNameAliases</c>) is RESOLUTION-ONLY.
 /// Pins (1) the exact <c>DefaultAgentConfig.Tools</c> arrays against hardcoded
-/// pre-story literals, (2) that <c>ManagedAgent.ToResolvedTools</c> emits its
-/// input names unchanged for a Claude-Code-named config, and (3) — the
-/// grep-shaped assertion — that <c>ToolNameAliases</c> is not referenced from
-/// any advertisement-path file. Making the Claude-Code names actually execute
-/// is a privilege expansion filed OUTSIDE Epic 43; whoever ships it updates
-/// these pins in that reviewed story, never as a drive-by.
+/// pre-story literals (the Claude Code runner path uses those names as they are),
+/// (2) what <c>ManagedAgent.ToResolvedTools</c> offers the model for a Claude-Code-named
+/// config, and (3) — the grep-shaped assertion — that <c>ToolNameAliases</c> is not
+/// referenced from any advertisement-path file.
+///
+/// <para><b>Changed deliberately (the follow-up 43-4 filed):</b> the API's own tool loop
+/// could not run the Claude-Code names, because executors are keyed on registry names, so
+/// default personas offered tools that failed with "Unknown tool". <c>ToResolvedTools</c>
+/// now offers the registry names instead, through its own execution map
+/// (<c>ToolExecutionNames</c>), not the policy map. The autonomy gate still decides
+/// every call.</para>
 /// </summary>
 [TestFixture]
 public class AdvertisedToolNamesUnchangedTests
@@ -56,14 +60,12 @@ public class AdvertisedToolNamesUnchangedTests
     }
 
     [Test]
-    public void ToResolvedTools_emits_the_input_names_unchanged()
+    public void ToResolvedTools_offers_the_executor_names_for_a_claude_code_config()
     {
         // The advertisement path: for a Claude-Code-named config,
-        // ManagedAgent.ToResolvedTools emits ResolvedTool.Name values equal to
-        // its input names (the registry catalogue cannot match them, so they
-        // pass through verbatim — and no alias map may change that). Exercised
-        // through the real private method on an uninitialized instance (null
-        // registry — the standalone-engine shape).
+        // ManagedAgent.ToResolvedTools offers the registry names those tools run as,
+        // once each, in first-seen order. Exercised through the real private method on an
+        // uninitialized instance (null registry — the standalone-engine shape).
         var method = typeof(ManagedAgent).GetMethod(
             "ToResolvedTools",
             System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
@@ -93,8 +95,8 @@ public class AdvertisedToolNamesUnchangedTests
             method!.Invoke(agent, new object?[] { request, resolved });
 
         result.Should().NotBeNull();
-        result!.Select(t => t.Name).Should().Equal(ClaudeCodeFullSet,
-            "advertised names must round-trip byte-identical through ToResolvedTools");
+        result!.Select(t => t.Name).Should().Equal(new[] { "file_read", "file_write", "shell_execute", "search_code" },
+            "Read, Write/Edit, Bash and Grep/Glob run as file_read, file_write, shell_execute and search_code");
     }
 
     [Test]

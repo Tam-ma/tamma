@@ -110,6 +110,24 @@ public class ActionCatalogStartupValidatorTests
     }
 
     [Test]
+    public void Boot_Throws_WhenAnAdvertisedToolRunsAsNoRegisteredExecutor()
+    {
+        // Drop search_code from the registry: every role that offers Grep or Glob now offers a
+        // tool that cannot run, so the boot fails instead of the call failing later.
+        var inputs = LiveInputs() with
+        {
+            RegistryToolNames = LiveInputs().RegistryToolNames.Where(n => n != "search_code").ToArray(),
+        };
+
+        var violations = ActionCatalogStartupValidator.Check(inputs)
+            .Where(v => v.Code == "ACTION.CATALOG.ADVERTISED_TOOL_NOT_EXECUTABLE").ToList();
+
+        violations.Should().NotBeEmpty();
+        violations.Should().Contain(v => v.Detail.Contains("'developer'") && v.Detail.Contains("'Grep'") && v.Detail.Contains("search_code"));
+        violations.Should().OnlyContain(v => v.Detail.Contains("'Grep'") || v.Detail.Contains("'Glob'"));
+    }
+
+    [Test]
     public void Boot_Throws_WhenCatalogToolHasNoExecutor()
     {
         // Drop git_operations from the registry: both graded catalog members
@@ -274,7 +292,7 @@ public class ActionCatalogStartupValidatorTests
     [Test]
     public void Validator_ReportsEveryViolationInOneThrow()
     {
-        // Three simultaneous faults → three violations in one result set: a
+        // Three simultaneous faults → their violations in one result set: a
         // developer who has added three tools sees three names, not one boot
         // per name.
         var live = LiveInputs();
@@ -291,6 +309,8 @@ public class ActionCatalogStartupValidatorTests
         {
             "ACTION.CATALOG.TOOL_NOT_IN_CATALOG",
             "ACTION.CATALOG.UNRESOLVABLE_TOOL_ALIAS",
+            // The advertised "Widget" also has no executor to run as.
+            "ACTION.CATALOG.ADVERTISED_TOOL_NOT_EXECUTABLE",
             "ACTION.CATALOG.EXECUTOR_TYPE_NOT_IN_CATALOG",
         });
     }

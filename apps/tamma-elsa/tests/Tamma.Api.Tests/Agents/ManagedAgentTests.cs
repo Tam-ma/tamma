@@ -1194,13 +1194,13 @@ public class ManagedAgentTests
                     return Task.FromResult(SuccessLoop(1, 1, "ok"));
                 });
 
-        // "Bash" is a Claude-Code name; no executor is keyed on it.
-        var req = Req(Guid.NewGuid(), "developer") with { Tools = new List<string> { "Bash" } };
+        // No executor is keyed on "Frobnicate", and it is not a Claude Code name that maps to one.
+        var req = Req(Guid.NewGuid(), "developer") with { Tools = new List<string> { "Frobnicate" } };
 
         await sut.RunAsync(req);
 
         advertised.Should().NotBeNull().And.HaveCount(1);
-        advertised![0].Name.Should().Be("Bash");
+        advertised![0].Name.Should().Be("Frobnicate");
     }
 
     // -------------------------------------------------------------------
