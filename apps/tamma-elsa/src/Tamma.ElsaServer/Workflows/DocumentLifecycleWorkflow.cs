@@ -128,6 +128,8 @@ public class DocumentLifecycleWorkflow : WorkflowBase
         var reviewRoute = builder.WithVariable<string>("ReviewRoute", "").Persisted();
         var clampedRoute = builder.WithVariable<string>("ClampedRoute", "").Persisted();
         var escalateOutcome = builder.WithVariable<string>("EscalateOutcome", "").Persisted();
+        var requestDelivered = builder.WithVariable<bool>("RequestDelivered", true).Persisted();
+        var requestDeliveryError = builder.WithVariable<string>("RequestDeliveryError", "").Persisted();
         var reviewDecisionWire = builder.WithVariable<string>("ReviewDecisionWire", "approve").Persisted();
         var reviewHasBlocking = builder.WithVariable<bool>("ReviewHasBlocking", false).Persisted();
 
@@ -723,6 +725,10 @@ public class DocumentLifecycleWorkflow : WorkflowBase
         {
             Id = "PublishAcceptanceRequest", Name = "Publish Acceptance Request",
             RequestJson = new(ctx => acceptanceRequestJson.Get(ctx)),
+            // The request record carries no tenant; the channel write is scoped to the run's.
+            TenantId = new(ctx => tenantId.Get(ctx)),
+            Delivered = new(requestDelivered),
+            DeliveryError = new(requestDeliveryError),
         };
         publishRequest.SetDisplayText("Publish Acceptance Request");
 
@@ -738,6 +744,9 @@ public class DocumentLifecycleWorkflow : WorkflowBase
             DocumentType = new(ctx => documentType.Get(ctx)),
             CorrelationId = new(ctx => correlationId.Get(ctx)),
             ExpireAfterMinutes = new(ctx => decisionExpiryMinutes.Get(ctx) > 0 ? decisionExpiryMinutes.Get(ctx) : (int?)null),
+            // An undelivered request escalates at once (request-undelivered) instead of waiting.
+            RequestDelivered = new(ctx => requestDelivered.Get(ctx)),
+            DeliveryError = new(ctx => requestDeliveryError.Get(ctx)),
             DecisionJson = new(decisionJson),
             Feedback = new(decisionFeedback),
             Channel = new(decisionChannel),

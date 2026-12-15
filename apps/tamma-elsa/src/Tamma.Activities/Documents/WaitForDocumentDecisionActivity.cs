@@ -96,6 +96,14 @@ public class WaitForDocumentDecisionActivity : Activity
     [Input(Description = "Minutes to wait for a decision before escalating as decision-expired (empty = wait with reminders, never expire)")]
     public Input<int?> ExpireAfterMinutes { get; set; } = new((int?)null);
 
+    /// <summary>Whether the acceptance request reached the decider (the publish step's report).
+    /// False ends the wait at once on the Escalate edge (<c>request-undelivered</c>).</summary>
+    [Input(Description = "True when the acceptance request was delivered; false escalates at once")]
+    public Input<bool> RequestDelivered { get; set; } = new(true);
+
+    [Input(Description = "Why the acceptance request was not delivered")]
+    public Input<string?> DeliveryError { get; set; } = new((string?)null);
+
     [Input(Description = "ISO-8601 UTC time the acceptance request was published (durationMs basis)")]
     public Input<string> RequestedAtUtc { get; set; } = default!;
 
@@ -153,7 +161,7 @@ public class WaitForDocumentDecisionActivity : Activity
     public static string DecisionBookmarkName(string? tenantId, Guid sessionId)
         => LifecycleBookmarks.ForDecisionSession(tenantId, sessionId);
 
-    protected override void Execute(ActivityExecutionContext context)
+    protected override async ValueTask ExecuteAsync(ActivityExecutionContext context)
     {
         var sessionId = SessionId.Get(context);
         var tenantId = TenantId.GetOrDefault(context);
@@ -169,6 +177,13 @@ public class WaitForDocumentDecisionActivity : Activity
                 new Dictionary<string, object?> { ["requestedAtUtc"] = requestedAtUtc, ["sessionId"] = sessionId },
                 retryable: false,
                 severity: TammaErrorSeverity.High);
+        }
+
+        // A request nobody received cannot be answered: escalate now, loudly, instead of waiting.
+        if (!RequestDelivered.GetOrDefault(context))
+        {
+            await OnUndeliveredAsync(context, sessionId, tenantId, requestedAtUtc);
+            return;
         }
 
         var bookmarkName = DecisionBookmarkName(tenantId, sessionId);
@@ -264,6 +279,31 @@ public class WaitForDocumentDecisionActivity : Activity
         context.Set(Channel, "orchestrator");
         context.Set(DurationMs, ComputeDurationMs(RequestedAtUtc.Get(context)));
         context.WorkflowExecutionContext.Output.Remove("pendingDecisionSessionId");
+        await context.CompleteActivityWithOutcomesAsync("Escalate");
+    }
+
+    /// <summary>The decision an undelivered request stands for: an escalation (nobody was asked).</summary>
+    public static AcceptanceDecision.Escalate UndeliveredDecision(string? detail)
+        => new(AcceptanceEscalationReason.RequestUndelivered,
+            string.IsNullOrWhiteSpace(detail) ? "the acceptance request was not delivered" : detail);
+
+    /// <summary>The request was not delivered: record it and leave on the Escalate edge.</summary>
+    private async ValueTask OnUndeliveredAsync(
+        ActivityExecutionContext context, Guid sessionId, string? tenantId, string requestedAtUtc)
+    {
+        var decision = UndeliveredDecision(DeliveryError.GetOrDefault(context));
+        TammaEventEmitter.Emit(context, this, _logger, BuildRequestFailedEvent(
+            sessionId, tenantId,
+            IssueId.GetOrDefault(context), DocumentId.GetOrDefault(context), DocumentType.GetOrDefault(context),
+            CorrelationId.GetOrDefault(context), requestedAtUtc, decision.Detail));
+        _logger?.LogError("Acceptance request for session {SessionId} was not delivered; escalating: {Detail}",
+            sessionId, decision.Detail);
+
+        context.Set(DecisionJson, JsonSerializer.Serialize<AcceptanceDecision>(decision, SerializerOptions));
+        context.Set(Feedback, decision.Detail);
+        context.Set(DeciderId, (string?)null);
+        context.Set(Channel, "orchestrator");
+        context.Set(DurationMs, 0L);
         await context.CompleteActivityWithOutcomesAsync("Escalate");
     }
 
@@ -451,6 +491,29 @@ public class WaitForDocumentDecisionActivity : Activity
         {
             EventType = ApprovalEvents.Requested,
             Status = ApprovalEvents.StatusForEvent(ApprovalEvents.Requested),
+            Tags = tags,
+            Data = data,
+        };
+    }
+
+    public static TammaEvent BuildRequestFailedEvent(
+        Guid sessionId, string? tenantId,
+        string? issueId, string? documentId, string? documentType,
+        string? correlationId, string requestedAtUtc, string? detail)
+    {
+        var tags = BuildApprovalTags(sessionId, tenantId, issueId, documentId, documentType, correlationId);
+        var data = new Dictionary<string, object?>
+        {
+            ["channel"] = "orchestrator",
+            ["status"] = "undelivered",
+            ["requestedAtUtc"] = requestedAtUtc,
+            ["outcome"] = DocumentLifecycleOutcome.RequestUndelivered.ToWire(),
+            ["detail"] = detail ?? "",
+        };
+        return new TammaEvent
+        {
+            EventType = ApprovalEvents.RequestFailed,
+            Status = ApprovalEvents.StatusForEvent(ApprovalEvents.RequestFailed),
             Tags = tags,
             Data = data,
         };

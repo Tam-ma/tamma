@@ -22,11 +22,11 @@ namespace Tamma.Activities.Documents;
 /// client per-call via <see cref="IServiceScopeFactory"/>, mirroring
 /// <see cref="Tamma.Activities.TenantLifecycle.EngineApiPlatformEventPublisher"/>.</para>
 ///
-/// <para><b>Degraded, never throws into the workflow.</b> A transport failure is
-/// logged at ERROR and swallowed — the 39-8 gate still suspends (39-6 D6's contract),
-/// and because the outbox row is the API's to mint, an unreachable API leaves the
-/// request recoverable via the suspended bookmark + a re-publish admin action, never
-/// lost work.</para>
+/// <para><b>Never throws into the workflow.</b> An acceptance request's delivery is
+/// REPORTED (<see cref="DeliverAsync"/>): a refused or failed write ends the decision wait as
+/// a <c>request-undelivered</c> escalation with an event, instead of a wait nobody can answer.
+/// Other envelopes (<see cref="PublishAsync(ChannelEnvelope, CancellationToken)"/>) still log
+/// a failure at ERROR and carry on.</para>
 /// </summary>
 public sealed class EngineChannelPublisher : IAcceptanceRequestPublisher, IEngineChannelPublisher
 {
@@ -41,32 +41,54 @@ public sealed class EngineChannelPublisher : IAcceptanceRequestPublisher, IEngin
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
+    /// <summary>
+    /// Publish with no tenant. The API cannot scope such a write and refuses it, so this is
+    /// always undelivered; the ACCEPT stage uses <see cref="DeliverAsync"/>, which reports it.
+    /// </summary>
+    public async Task PublishAsync(AcceptanceRequest request, CancellationToken ct)
+    {
+        var delivery = await DeliverAsync(request, null, ct).ConfigureAwait(false);
+        if (!delivery.Delivered)
+            throw new InvalidOperationException(delivery.Detail);
+    }
+
     /// <inheritdoc/>
-    public Task PublishAsync(AcceptanceRequest request, CancellationToken ct)
+    public async Task<AcceptanceRequestDelivery> DeliverAsync(AcceptanceRequest request, Guid? tenantId, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(request);
+        if (tenantId is not Guid tenant || tenant == Guid.Empty)
+        {
+            _logger.LogError(
+                "channel_outbox.no_tenant session={Session} — the acceptance request has no tenant; the API " +
+                "cannot scope it, so it was not sent.", request.DecisionSessionId);
+            return AcceptanceRequestDelivery.Failed(
+                "The run has no tenant, so the acceptance request could not be sent to the Orchestrator.");
+        }
 
-        // The 39-5 AcceptanceRequest carries no tenant field, so the envelope's
-        // TenantId is left empty here; the engine→API hop relies on the API to
-        // scope the write (the EngineServiceOnly endpoint trusts the envelope /
-        // X-Tenant-Id — the AppendPlatformEvents precedent). Threading the tenant
-        // through 39-6's fixed publisher signature is a documented follow-up.
+        // The 39-5 AcceptanceRequest carries no tenant field, so the run's tenant is passed in and
+        // put on the envelope; SendAsync also sends it as X-Tenant-Id.
         var envelope = new ChannelEnvelope(
             MessageId: UuidV7.NewGuid(),
-            TenantId: Guid.Empty,
+            TenantId: tenant,
             Audience: ChannelAudience.Orchestrator,
             RecipientUserId: null,
             Message: new AcceptanceRequested(request),
             CreatedAt: DateTimeOffset.UtcNow);
 
-        return PublishAsync(envelope, ct);
+        return await SendAsync(envelope, ct).ConfigureAwait(false);
     }
 
     /// <inheritdoc/>
     public async Task PublishAsync(ChannelEnvelope envelope, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(envelope);
+        // Non-acceptance envelopes: a failure is logged by SendAsync and the caller carries on.
+        await SendAsync(envelope, ct).ConfigureAwait(false);
+    }
 
+    /// <summary>POST the envelope to the outbox; never throws, says whether it was written.</summary>
+    private async Task<AcceptanceRequestDelivery> SendAsync(ChannelEnvelope envelope, CancellationToken ct)
+    {
         try
         {
             var envelopeJson = JsonSerializer.Serialize(envelope, DocumentJson.Options);
@@ -76,21 +98,20 @@ public sealed class EngineChannelPublisher : IAcceptanceRequestPublisher, IEngin
             var api = scope.ServiceProvider.GetRequiredService<TammaApiClient>();
 
             var ok = await api.PostChannelOutboxAsync(envelopeJson, tenantId, ct).ConfigureAwait(false);
-            if (!ok)
-            {
-                _logger.LogError(
-                    "channel_outbox.post_failed kind={Kind} audience={Audience} tenantId={TenantId} — " +
-                    "the gate still suspends; the request is recoverable via the suspended bookmark.",
-                    ChannelMessageKinds.KindOf(envelope.Message), envelope.Audience.ToWire(), envelope.TenantId);
-            }
+            if (ok) return AcceptanceRequestDelivery.Ok;
+
+            _logger.LogError(
+                "channel_outbox.post_failed kind={Kind} audience={Audience} tenantId={TenantId}",
+                ChannelMessageKinds.KindOf(envelope.Message), envelope.Audience.ToWire(), envelope.TenantId);
+            return AcceptanceRequestDelivery.Failed("The channel outbox refused the message.");
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
-            // Transport / serialization error — NEVER throw into the workflow.
             _logger.LogError(
                 ex,
                 "channel_outbox.publish_error audience={Audience} tenantId={TenantId}",
                 envelope.Audience.ToWire(), envelope.TenantId);
+            return AcceptanceRequestDelivery.Failed("The channel outbox could not be reached: " + ex.Message);
         }
     }
 }
