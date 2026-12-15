@@ -56,7 +56,9 @@ public class WorkflowInterfaceGraphTests
         // [diagnosis, plan] → prose). The incident-response sequencer produces nothing.
         // Story 41-13 — 22 → 23: added the test-plan-authoring edge (consumes
         // [acceptance-criteria, findings], produces test-plan). One edge, one producing workflow.
-        DocumentTypeRegistry.WorkflowInterfaces.Should().HaveCount(23);
+        // Story 41-14 — 23 → 24: added the exploratory-charter edge (consumes [test-plan,
+        // acceptance-criteria], produces findings). One edge, one producing workflow.
+        DocumentTypeRegistry.WorkflowInterfaces.Should().HaveCount(24);
     }
 
     [Test]
@@ -153,6 +155,8 @@ public class WorkflowInterfaceGraphTests
             "incident-postmortem",
             // Story 41-13 — the test-plan binding is a real document-lifecycle binding.
             "test-plan-authoring",
+            // Story 41-14 — the exploratory charter is a real document-lifecycle binding.
+            "exploratory-charter",
         };
 
         DocumentTypeRegistry.WorkflowInterfaces

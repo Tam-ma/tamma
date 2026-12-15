@@ -73,6 +73,7 @@ public class AmbiguitySignalCoverageMapTests
             ["TriageContextGatheringWorkflow"]       = (AmbiguitySignal.Threaded, "leg 1 (39-25) — keyed on the triage-context scoped anchor; honest null in practice"),
             ["TriagePODecisionWorkflow"]             = (AmbiguitySignal.Threaded, "leg 1 (39-25)"),
             ["TestPlanAuthoringWorkflow"]            = (AmbiguitySignal.Threaded, "leg 1 (39-25) — Story 41-13"),
+            ["ExploratoryCharterWorkflow"]           = (AmbiguitySignal.Threaded, "leg 1 (39-25) — Story 41-14; fetched at the BASE issue id, not the producer scope"),
         };
 
     // ====================================================================
@@ -128,7 +129,8 @@ public class AmbiguitySignalCoverageMapTests
             "without a fixture edit fails here (39-25 AC4; same pattern as 39-24 AC10)");
         // Story 41-22 — 14 → 17: the three incident stage bindings (all Threaded).
         // Story 41-13 — 17 → 18: the test-plan binding (Threaded).
-        DispatcherMap.Should().HaveCount(18, "the 39-25 dispatcher census: 14 binding workflows, plus 41-22's three incident stages and 41-13's test-plan binding");
+        // Story 41-14 — 18 → 19: the exploratory charter binding (Threaded).
+        DispatcherMap.Should().HaveCount(19, "the 39-25 dispatcher census: 14 binding workflows, plus 41-22's three incident stages, 41-13's test-plan binding and 41-14's charter");
     }
 
     [Test]
@@ -146,7 +148,7 @@ public class AmbiguitySignalCoverageMapTests
         }
 
         DispatcherMap.Values.Count(v => v.Signal == AmbiguitySignal.Threaded)
-            .Should().Be(16, "the 39-25 threading census: 12 threading sites, plus 41-22's three incident stages and 41-13's test-plan binding");
+            .Should().Be(17, "the 39-25 threading census: 12 threading sites, plus 41-22's three incident stages, 41-13's test-plan binding and 41-14's charter");
         DispatcherMap.Values.Count(v => v.Signal == AmbiguitySignal.SelfScored)
             .Should().Be(1, "exactly one self-scored type (leg 2) exists");
     }
