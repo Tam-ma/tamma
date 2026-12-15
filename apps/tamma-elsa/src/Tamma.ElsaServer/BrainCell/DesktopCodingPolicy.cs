@@ -75,6 +75,16 @@ public sealed record DesktopCodingState
     /// <summary>Extra revision rounds granted by settle, per reviewed stage (at most <see cref="DesktopReviewSettle.ExtraRounds"/>).</summary>
     public IReadOnlyDictionary<string, int> SettleExtraRounds { get; init; } = new Dictionary<string, int>();
 
+    /// <summary>The first self-review rejection's findings (ids and closed values only). Later rounds
+    /// re-check these; a new finding counts only when it blocks.</summary>
+    public IReadOnlyList<SettleIssue>? SelfReviewBaseline { get; init; }
+
+    /// <summary>Self-review findings that did not block. They go to the parent and the PR as notes.</summary>
+    public IReadOnlyList<SettleIssue> ReviewNotes { get; init; } = Array.Empty<SettleIssue>();
+
+    /// <summary>The last self-review attempt settled on findings that kept coming back with the tests green.</summary>
+    public bool ReviewSettled { get; init; }
+
     public PendingHumanWait? PendingWait { get; init; }
     public int WaitSeq { get; init; }
     public int WaitTimeoutSeconds { get; init; } = WaitForHumanResponseActivity.NoTimeout;
@@ -118,6 +128,11 @@ public sealed record DesktopCodingState
 ///   (abort, cancel), a commit the person's rules deny.
 /// A child or a v1 run cannot be asked: it keeps the old ends (retries_exhausted, needs_debug,
 ///   blocked, action_needs_approval; v1 also step_budget_exhausted). The parent issue cycle carries on.
+/// self_review blocks only on a finding (review_issues: id, severity, category) that is security,
+///   or major and tied to an acceptance criterion, the plan or a regression; other findings are kept
+///   as notes and the run completes. On its last attempt, findings that only repeat earlier ones
+///   (never acceptance or security) settle: the run completes with them noted. Failing tests, no
+///   finding list, or no review_approved: back to green as before.
 /// red_review rejects the red-test change on the last green attempt (v2) → settle (<see cref="SettleBy"/>,
 ///   <see cref="DesktopReviewSettle"/>): accept → keep the change and go on | revise → one more green
 ///   attempt | person → WAIT. A green that fails its own tests still goes to debugging: that is not a review.
@@ -357,6 +372,11 @@ public static partial class DesktopCodingPolicy
     /// evidence: missing, without evidence, <c>failed</c>, or <c>n/a</c> where it must be done.
     /// </summary>
     public static IReadOnlyList<string> EvidenceGaps(string stage, CodingReceipt? coding)
+        => EvidenceGaps(stage, coding, failedIsGap: true);
+
+    /// <summary>As above; with <paramref name="failedIsGap"/> false a <c>failed</c> item with
+    /// evidence is not a gap (a self-review whose finding list says what failed).</summary>
+    public static IReadOnlyList<string> EvidenceGaps(string stage, CodingReceipt? coding, bool failedIsGap)
     {
         var gaps = new List<string>();
         var reported = (coding?.Checks ?? new())
@@ -366,12 +386,37 @@ public static partial class DesktopCodingPolicy
         {
             if (!reported.TryGetValue(id, out var check)
                 || (check.Evidence ?? string.Empty).Trim().Length < MinEvidenceChars
-                || check.Status == StatusFailed
+                || (check.Status == StatusFailed && failedIsGap)
                 || (check.Status == StatusNotApplicable && MustBeDone(stage, id)))
                 gaps.Add(id);
         }
         return gaps;
     }
+
+    // ── Self-review findings ────────────────────────────────────────────
+
+    /// <summary>A finding in one of these categories blocks when its severity is major (open).</summary>
+    public static readonly IReadOnlySet<string> SelfReviewTiedCategories = new HashSet<string>(StringComparer.Ordinal)
+    {
+        "acceptance", "plan", "regression",
+    };
+
+    public const string SecurityCategory = "security";
+
+    /// <summary>Categories the last-attempt settle never waives, however often they repeat.</summary>
+    public static readonly IReadOnlySet<string> SelfReviewNeverSettled = new HashSet<string>(StringComparer.Ordinal)
+    {
+        "acceptance", SecurityCategory,
+    };
+
+    /// <summary>
+    /// A self-review finding blocks when it is a security finding (any severity), or when it is
+    /// major (any severity but minor, nit, suggestion, style or info, unknown included) and tied
+    /// to an acceptance criterion, the plan or a regression. Anything else is a note.
+    /// </summary>
+    public static bool IsBlockingSelfReviewFinding(SettleIssue i)
+        => i.Category == SecurityCategory
+           || (DesktopReviewSettle.IsOpen(i.Severity) && SelfReviewTiedCategories.Contains(i.Category));
 
     /// <summary>The verdict on a red receipt.</summary>
     public enum RedVerdict { Accepted, NoRunEvidence, AlreadyPassing, WrongReason }
@@ -508,7 +553,7 @@ public static partial class DesktopCodingPolicy
             SelfReview => (BrainRole.Implementer, ModelTier.Frontier, "developer", "self-review",
                 "Review the whole change (`git diff base...HEAD`) as its author against the design notes and the checklist. "
                 + "Write the diff summary and the test list to the run folder and report them as summary and test_report documents. "
-                + "Report review_approved: true when nothing is left to fix, false with the findings in notes otherwise.",
+                + SelfReviewRules + RecheckOnly(s),
                 new List<ExactCall> { new ExactCall.ProviderTurn(BrainRole.Implementer, ModelTier.Frontier, readRun, 24) }),
             _ => throw new InvalidOperationException($"Stage '{s.Stage}' has no step."),
         };
@@ -524,6 +569,24 @@ public static partial class DesktopCodingPolicy
             MaxRetries = (byte)Math.Min(byte.MaxValue, MaxRetriesFor(s, s.Stage)),
         };
     }
+
+    /// <summary>What blocks a self-review, and how to report its findings.</summary>
+    public const string SelfReviewRules =
+        "Report every finding in review_issues as {\"id\", \"severity\", \"category\"}: id is short and stable (letters, digits, _ or -; "
+        + "keep an earlier finding's id when you see it again); severity is blocking | major | minor | nit; category is acceptance "
+        + "(an acceptance criterion is not met) | plan (the design notes are not followed) | regression (existing behaviour broke) | "
+        + "security | edge_case | test | maintainability | style | documentation | performance | other. "
+        + "Only these block: a security finding, or a major or blocking finding in acceptance, plan or regression. Report "
+        + "review_approved: false only when one of those is open, with the findings in notes; otherwise report review_approved: true "
+        + "and still list the other findings: they are passed on as notes, not fixed now. Do not look for edge cases the task, its "
+        + "acceptance criteria and the design notes did not ask for. A failing test always blocks: report tests_passed: false.";
+
+    /// <summary>On a later self-review round: re-check the earlier findings only.</summary>
+    private static string RecheckOnly(DesktopCodingState s)
+        => s.SelfReviewBaseline is not { Count: > 0 } baseline
+            ? string.Empty
+            : " This is a re-check. Re-check only the earlier findings ("
+              + string.Join(", ", baseline.Select(i => i.Id)) + ") and keep their ids. Add a new finding only if it blocks.";
 
     public static int MaxRetriesFor(DesktopCodingState s, string stage) => BudgetKey(stage) switch
     {
@@ -585,7 +648,7 @@ public static partial class DesktopCodingPolicy
             {
                 Green or Verify => Revise(next, s.Stage, Green, s.Stage == Verify ? VerifyFailedNote : null),
                 RedReview => RejectRedChange(next, receipt),
-                SelfReview => Revise(next, SelfReview, Green, null),
+                SelfReview => JudgeSelfReview(s, next, receipt, outcome),
                 _ => Revise(next, s.Stage, s.Stage, null),
             };
 
@@ -691,9 +754,7 @@ public static partial class DesktopCodingPolicy
                 return Go(next, SelfReview);
 
             case SelfReview:
-                if (receipt?.ReviewApproved != true)
-                    return Revise(next, SelfReview, Green, null);
-                return Terminal(next, Complete, "completed", "The change is tested and reviewed.");
+                return JudgeSelfReview(s, next, receipt, outcome);
 
             default:
                 return Terminal(next, Escalate, "unknown_stage", $"Unknown coding stage '{s.Stage}'.");
@@ -718,6 +779,7 @@ public static partial class DesktopCodingPolicy
                 Redesigned = false,
                 DebugRounds = 0,
                 Attempts = new Dictionary<string, int>(),
+                SelfReviewBaseline = null,
                 LastNotes = string.IsNullOrWhiteSpace(answer) ? s.LastNotes : Truncate(answer.Trim(), 2_000),
                 // The answered result is kept, so the same result straight after it asks again at once.
                 AnsweredResultCode = s.PendingWait.ReasonCode is "retries_exhausted" or SameResultAfterAnswer
@@ -770,6 +832,10 @@ public static partial class DesktopCodingPolicy
             Sha256 = d.Sha256,
             ByteLen = d.ByteLen,
         }).ToList(),
+        ReviewNotes = s.ReviewNotes.Count == 0
+            ? null
+            : s.ReviewNotes.Select(i => new ReviewIssueRef { Id = i.Id, Severity = i.Severity, Category = i.Category }).ToList(),
+        ReviewSettled = s.ReviewSettled,
     };
 
     /// <summary>Wire <c>ChildOutcome</c>: a fan-in parent sees completed, escalated or halted.</summary>
@@ -896,6 +962,84 @@ public static partial class DesktopCodingPolicy
         }
     }
 
+    // ── Self-review ─────────────────────────────────────────────────────
+
+    private const string SelfReviewTestsFailedNote =
+        "Self-review found failing tests. Make the full suite pass without editing the red tests.";
+
+    /// <summary>
+    /// Where a self-review receipt leads. A succeeded receipt has had its evidence checked and its
+    /// checks merged already; a <c>needs_revision</c> one has not.
+    /// <list type="bullet">
+    ///   <item>No <c>review_approved</c>, a failed step, or <c>tests_passed: false</c>: back to green (fail closed).</item>
+    ///   <item>No readable finding list: approved completes, rejected goes back to green, as before.</item>
+    ///   <item>Nothing blocks (<see cref="IsBlockingSelfReviewFinding"/>): complete, the findings noted.</item>
+    ///   <item>The last attempt, and every blocking finding repeats an earlier one and is not acceptance
+    ///   or security: settle, complete with the findings noted.</item>
+    ///   <item>Otherwise back to green with the blocking findings named.</item>
+    /// </list>
+    /// </summary>
+    private static DesktopCodingState JudgeSelfReview(
+        DesktopCodingState s, DesktopCodingState next, StepReceipt? receipt, string outcome)
+    {
+        var succeeded = outcome == WaitForDesktopStepActivity.OutcomeSucceeded;
+        var answered = receipt is { Status: ReceiptStatus.Succeeded or ReceiptStatus.NeedsRevision, ReviewApproved: not null }
+                       && (succeeded || outcome == WaitForDesktopStepActivity.OutcomeNeedsRevision);
+        if (!answered || receipt!.TestsPassed == false)
+            return Revise(next, SelfReview, Green, receipt?.TestsPassed == false ? SelfReviewTestsFailedNote : null);
+
+        var issues = DesktopReviewSettle.ReadIssues(receipt.ReviewIssues);
+        if (issues is null)
+            return succeeded && receipt.ReviewApproved == true
+                ? Terminal(next, Complete, "completed", "The change is tested and reviewed.")
+                : Revise(next, SelfReview, Green, null);
+
+        var blocking = issues.Where(IsBlockingSelfReviewFinding).ToList();
+        if (blocking.Count == 0)
+            return CompleteSelfReview(next, receipt, succeeded, issues, settled: false);
+
+        var baseline = s.SelfReviewBaseline ?? issues;
+        var used = (s.Attempts.TryGetValue(SelfReview, out var a) ? a : 0) + 1;
+        if (used >= MaxRetriesFor(s, SelfReview)
+            && blocking.All(i => !SelfReviewNeverSettled.Contains(i.Category) && baseline.Any(b => b.Id == i.Id)))
+            return CompleteSelfReview(next, receipt, succeeded, issues, settled: true);
+
+        var notes = issues.Where(i => !IsBlockingSelfReviewFinding(i)).ToList();
+        return Revise(next with { SelfReviewBaseline = baseline, ReviewNotes = notes }, SelfReview, Green,
+            "Self-review found blocking findings: " + Describe(blocking) + ". Fix these first."
+            + (notes.Count > 0 ? " Noted, not required now: " + Describe(notes) + "." : string.Empty),
+            resultCode: "self_review_blocking");
+    }
+
+    /// <summary>The self-review passes with <paramref name="notes"/> kept for the parent and the PR.
+    /// A <c>needs_revision</c> receipt must still show evidence for its checklist (a failed item is
+    /// allowed: the finding list says what failed).</summary>
+    private static DesktopCodingState CompleteSelfReview(
+        DesktopCodingState next, StepReceipt receipt, bool succeeded, IReadOnlyList<SettleIssue> notes, bool settled)
+    {
+        if (!succeeded)
+        {
+            var gaps = EvidenceGaps(SelfReview, receipt.Coding, failedIsGap: false);
+            if (gaps.Count > 0)
+                return Revise(next, SelfReview, SelfReview,
+                    $"The receipt is missing evidence for: {string.Join(", ", gaps)}. Report each checklist item with the commands run and a summary of their output.");
+            next = next with
+            {
+                Checks = MergeChecks(next.Checks, SelfReview, receipt.Coding),
+                Documents = MergeDocuments(next.Documents, receipt),
+            };
+        }
+        return Terminal(next with { ReviewNotes = notes, ReviewSettled = settled }, Complete, "completed",
+            settled
+                ? "The change is tested. Self-review settled on its last attempt: the remaining findings repeated with the tests green and are noted."
+                : notes.Count > 0
+                    ? "The change is tested and reviewed; the self-review findings that do not block are noted."
+                    : "The change is tested and reviewed.");
+    }
+
+    private static string Describe(IEnumerable<SettleIssue> issues)
+        => string.Join(", ", issues.Select(i => $"{i.Id} ({i.Severity}, {i.Category})"));
+
     private static DesktopCodingState AfterGreen(DesktopCodingState s)
         => Go(s, s.RefactorDone ? Verify : Refactor);
 
@@ -960,6 +1104,7 @@ public static partial class DesktopCodingPolicy
                 Redesigned = true,
                 DebugRounds = 0,
                 Attempts = new Dictionary<string, int>(),
+                SelfReviewBaseline = null,
                 ProposedRedTestsSha256 = null,
                 ProposedRedChangeReason = null,
                 LastNotes = Truncate(

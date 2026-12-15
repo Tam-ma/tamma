@@ -433,6 +433,16 @@ public sealed class CodingResult
 
     /// <summary>The test report, the diff summary and the other documents the stages reported (hashes only).</summary>
     [JsonPropertyName("documents")] public List<DocumentSummary> Documents { get; init; } = new();
+
+    /// <summary>Self-review findings that did not block (ids and closed values, never text): notes for the parent and the PR.</summary>
+    [JsonPropertyName("review_notes")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<ReviewIssueRef>? ReviewNotes { get; init; }
+
+    /// <summary>True when the last self-review attempt settled on findings that repeated with the tests green.</summary>
+    [JsonPropertyName("review_settled")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ReviewSettled { get; init; }
 }
 
 public sealed class CodingCheckResult
