@@ -60,7 +60,9 @@ public class WorkflowInterfaceGraphTests
         // acceptance-criteria], produces findings). One edge, one producing workflow.
         // Story 41-11 — 24 → 25: added the tech-debt-item-triage edge (consumes nothing typed,
         // produces triage-decision). The tech-debt-triage sweep produces nothing and has no row.
-        DocumentTypeRegistry.WorkflowInterfaces.Should().HaveCount(25);
+        // Story 41-7 — 25 → 26: added the standup-synthesis edge (consumes [findings] — the previous
+        // window's digest — and produces findings). One edge, one producing workflow.
+        DocumentTypeRegistry.WorkflowInterfaces.Should().HaveCount(26);
     }
 
     [Test]
@@ -160,6 +162,8 @@ public class WorkflowInterfaceGraphTests
             // Story 41-14 — the exploratory charter is a real document-lifecycle binding.
             "exploratory-charter",
             "tech-debt-item-triage",
+            // Story 41-7 — the standup digest is a real document-lifecycle binding.
+            "standup-synthesis",
         };
 
         DocumentTypeRegistry.WorkflowInterfaces
