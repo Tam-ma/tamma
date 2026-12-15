@@ -69,7 +69,7 @@ A review never goes back to the provider that produced the work when another one
 | `feedbackVariableName` | string | Variable that carries repair and revise notes |
 | `issueId`, `correlationId` | string | Anchors for the store and events |
 | `tenantId` | string | Tenant scope |
-| `acceptanceRulesJson` | string | Optional rules; defaults when empty |
+| `acceptanceRulesJson` | string | Optional rules; defaults when empty. Always gets the shipped acceptor floor at the dial it states |
 | `ambiguityScore` | number | Optional score from an accepted ambiguity assessment |
 | `validationContextJson` | string | Optional context for cross-document checks |
 | `reviewWorkflowDefinitionId` | string | Optional; default `document-review` |
@@ -116,13 +116,13 @@ Some documents must never be accepted by an automated decider. Two things can re
    - **Threat model** (`threat-model`): a person is required when any threat has high or critical risk left after its mitigation, or has no mitigation. An escalation note in the document is not a mitigation. The rule trusts the mitigations and risk levels the body states; it does not check them against the code.
    - **Unreadable body:** if a type has a rule but its body cannot be read (no threats list, a threat with no id or risk, a risk outside low/medium/high/critical), a person is required. The guard fails closed.
    - **Other types** have no body rule.
-2. **The resolved acceptance rules' `acceptorRequirement: human`** (code `acceptor_requirement_human`). The shipped floor sets it while the dial is below the type's catalog level: below 45 for `design` and `threat-model`, below 95 for `sprint-plan`, and below each other type's level too. A per-type rule may set it explicitly. When the engine is given no rules it applies the same floor to its shipped defaults.
+2. **The resolved acceptance rules' `acceptorRequirement: human`** (code `acceptor_requirement_human`). The shipped floor sets it while the dial is below the type's catalog level: below 45 for `design` and `threat-model`, below 95 for `sprint-plan`, and below each other type's level too. A per-type rule may set it explicitly. The engine applies the same floor to every rules body: its shipped defaults at the default dial, and a supplied `acceptanceRulesJson` at the dial that body states. A supplied body arrives as workflow input, which a model can write, so it can't be told apart from a forged one. As a result, a tenant's explicit per-type `any` no longer lowers the acceptor below the catalog level.
 
 Where it is enforced:
 
 1. **The orchestrator** checks both before it asks the model anything. If a person is required, it emits `DOCUMENT.ACCEPTANCE.HUMAN_REQUIRED` (reason, `code`, threat ids, role, document id, autonomy level) and assigns the decision to a role: the type rule's role (`security` for a threat model), else the rules' reviewer role. If no one in that role can take it, it escalates with reason `human-required`.
 2. **The lifecycle's Apply Guardrails** is the backstop. An accept on the `orchestrator` or `api` channel is turned into an escalation (reason `human-required`; the run ends escalated with outcome `review-undecidable`). An accept from a person (`user` channel) goes through.
 3. **The chat assistant cannot accept.** Its `workflow_control` tool submits request-revision, reject and escalate for the user, but never accept: the model's words are not the person's action. It replies `needs_person_in_ui`, and the person accepts in the UI.
-4. **The chat assistant cannot set the rules.** A workflow started from chat drops any `acceptanceRulesJson` the model put in its input (recorded as `droppedInputKeys` on `CHAT.WORKFLOW.INITIATED`), so the lifecycle uses the system defaults with the shipped floor.
+4. **A model cannot set the rules.** The `workflow_control` tool drops any `acceptanceRulesJson` (any letter case) from a dispatch's input, for a chat user's turn and for the orchestrator's own turns alike, and lists it as `droppedInputKeys` in its result. For a chat dispatch it is also recorded on `CHAT.WORKFLOW.INITIATED`. The lifecycle then uses the system defaults with the shipped floor. The floor alone can't stop a body that also states a high dial; the input filter is what does.
 
 **The role is routing, not permission.** The role only decides who is asked. Any person's accept on the `user` channel stands; the guard does not check the decider's role.

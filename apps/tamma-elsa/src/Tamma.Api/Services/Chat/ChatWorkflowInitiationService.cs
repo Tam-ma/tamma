@@ -15,7 +15,8 @@ public sealed record ChatWorkflowInitiationRequest(
     Guid ConversationId,
     Guid TurnId,
     IReadOnlyDictionary<string, object>? Input = null,
-    string? IssueId = null);
+    string? IssueId = null,
+    IReadOnlyList<string>? DroppedInputKeys = null);
 
 /// <summary>Outcome of a chat-initiated workflow dispatch attempt.</summary>
 public sealed record ChatWorkflowInitiationResult(
@@ -59,10 +60,11 @@ public interface IChatWorkflowInitiationService
 public sealed class ChatWorkflowInitiationService : IChatWorkflowInitiationService
 {
     /// <summary>
-    /// Input keys a chat dispatch drops (any letter case). <c>acceptanceRulesJson</c> decides who may
-    /// accept the documents the workflow produces; taken from the model, a prompt-injected model
-    /// could let the orchestrator accept what a person must. Without it the document lifecycle uses
-    /// the system defaults with the shipped acceptor floor.
+    /// Input keys a model may never set (any letter case). WorkflowControlTool drops them for every
+    /// dispatch, chat or orchestrator; this service drops them again for any other caller.
+    /// <c>acceptanceRulesJson</c> decides who may accept the documents the workflow produces; taken
+    /// from the model, a prompt-injected model could let the orchestrator accept what a person must.
+    /// Without it the document lifecycle uses the system defaults with the shipped acceptor floor.
     /// </summary>
     public static readonly IReadOnlySet<string> ModelMayNotSetInputKeys =
         new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "acceptanceRulesJson" };
@@ -130,7 +132,8 @@ public sealed class ChatWorkflowInitiationService : IChatWorkflowInitiationServi
 
         // 2. Build input dictionary with server-derived provenance (never trust LLM-supplied initiatedBy).
         var workflowInput = new Dictionary<string, object>(StringComparer.Ordinal);
-        var droppedInputKeys = new List<string>();
+        // Keys the caller (WorkflowControlTool) already dropped, so the event records every drop.
+        var droppedInputKeys = new List<string>(request.DroppedInputKeys ?? Array.Empty<string>());
         if (request.Input is not null)
         {
             foreach (var kv in request.Input)
