@@ -146,6 +146,9 @@ public class DebugDiagnosisWorkflow : WorkflowBase
                     ["documentType"]          = DiagnosisDocumentType,
                     ["producerRole"]          = AgentRole.SeniorDeveloper.ToWire(),
                     ["producerAction"]        = AgentAction.DebugRootcause.ToWire(),
+                    // Producer tools on (the template must allow them too): finding a root cause means reading the failing code.
+                    // Pinned in ProducerToolsOptInTests.
+                    ["producerEnableTools"] = true,
                     // Fold the debug context into the debug-rootcause cell's DECLARED variables
                     // (errorContext / stackTrace / relevantCode / recentChanges / conventions) —
                     // an undeclared key is silently dropped at render (the render-drop lesson).

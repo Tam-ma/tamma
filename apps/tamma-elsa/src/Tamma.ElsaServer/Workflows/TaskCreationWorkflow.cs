@@ -199,6 +199,9 @@ public class TaskCreationWorkflow : WorkflowBase
                     ["documentType"]          = PlanDocumentType,
                     ["producerRole"]          = AgentRole.SeniorDeveloper.ToWire(),
                     ["producerAction"]        = AgentAction.CreateTasks.ToWire(),
+                    // Producer tools on (the template must allow them too): each task names the files it touches, so it reads the repository.
+                    // Pinned in ProducerToolsOptInTests.
+                    ["producerEnableTools"] = true,
                     ["producerVariablesJson"] = JsonSerializer.Serialize(new Dictionary<string, object>
                     {
                         ["workItemJson"] = workItemJson.Get(ctx) ?? "",

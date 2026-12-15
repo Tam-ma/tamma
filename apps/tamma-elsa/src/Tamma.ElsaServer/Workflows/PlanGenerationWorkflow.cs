@@ -207,6 +207,9 @@ public class PlanGenerationWorkflow : WorkflowBase
                     ["documentType"]          = PlanDocumentType,
                     ["producerRole"]          = AgentRole.Architect.ToWire(),
                     ["producerAction"]        = AgentAction.PlanSystemDesign.ToWire(),
+                    // Producer tools on (the template must allow them too): the plan maps onto files that must exist, so it reads the repository.
+                    // Pinned in ProducerToolsOptInTests.
+                    ["producerEnableTools"] = true,
                     ["producerVariablesJson"] = JsonSerializer.Serialize(new Dictionary<string, object>
                     {
                         ["workItemJson"] = workItemJson.Get(ctx) ?? "",
