@@ -20,14 +20,16 @@ Other workflows also produce `findings` for the issue, so this one keeps its doc
 
 ## Steps
 
-1. **Read Inputs** (line 108).
-2. **Compute Re-Entry Position** (line 140, at the scoped anchor) and **Read Position Stage** (line 152).
-3. **Fresh Run?** (line 170). A fresh run emits **EXPLORATORY.CHARTER.STARTED** (line 175), then **Fetch Accepted Test Plan** (line 187) and **Fetch Accepted Acceptance Criteria** (line 200).
-4. **Fetch Accepted Ambiguity Assessment** (line 214).
-5. **Dispatch Document Lifecycle** (line 226) with `documentType = findings`, `producerRole = tester`, `producerAction = exploratory-test`, producer variables `workItemJson`, `testTarget`, `contextFindings` (test plan and acceptance criteria) and `conventions`. Repair and revise notes go into `contextFindings`. `parentDocumentId` is the test plan id, else the acceptance criteria id, else empty. `decisionExpiryMinutes` bounds the accept decision.
-6. **Read Lifecycle Exit** (line 268).
-7. **Drafted?** (line 292) → **EXPLORATORY.CHARTER.DRAFTED** (line 301). Then **Accepted?** (line 296) → **EXPLORATORY.CHARTER.ACCEPTED** (line 316), else **EXPLORATORY.CHARTER.FAILED** (line 329).
-8. **Expose Output** (line 343).
+1. **Read Inputs** (line 118). The tenant must be a verified, non-empty id (`TenantRunScope.Require`).
+2. **Inputs Valid?** (line 160). Without a verified tenant the run ends `failed` with **EXPLORATORY.CHARTER.FAILED** before reading anything.
+3. **Compute Re-Entry Position** (line 166, at the scoped anchor) and **Read Position Stage** (line 178).
+4. **Fresh Run?** (line 196). Only a fresh run emits **EXPLORATORY.CHARTER.STARTED** (line 201). A fresh run and a re-entry both go on to **Fetch Accepted Test Plan** (line 213) and **Fetch Accepted Acceptance Criteria** (line 228). This way a revision made after a crash keeps its context and its lineage parent.
+5. **Read Consumed Context** (line 245) and **Consumed Documents Readable?** (line 262). A missing document is fine: the charter is written without it. A read that failed (the store threw, for example) ends the run `failed` with **EXPLORATORY.CHARTER.FAILED**. Its detail names the read and the reason (`Helpers/ExploratoryCharterBindingHelper.cs:111`), and no charter is written. The run fails rather than continuing because the charter cites the test plan and takes it as its lineage parent.
+6. **Fetch Accepted Ambiguity Assessment** (line 268).
+7. **Dispatch Document Lifecycle** (line 280) with `documentType = findings`, `producerRole = tester`, `producerAction = exploratory-test`, producer variables `workItemJson`, `testTarget`, `contextFindings` (test plan and acceptance criteria) and `conventions`. Repair and revise notes go into `contextFindings`. `parentDocumentId` is the test plan id, else the acceptance criteria id, else empty. `decisionExpiryMinutes` bounds the accept decision.
+8. **Read Lifecycle Exit** (line 322).
+9. **Drafted?** (line 346) → **EXPLORATORY.CHARTER.DRAFTED** (line 355). Then **Accepted?** (line 350) → **EXPLORATORY.CHARTER.ACCEPTED** (line 370), else **EXPLORATORY.CHARTER.FAILED** (line 383).
+10. **Expose Output** (line 397).
 
 ## Inputs
 
@@ -40,16 +42,16 @@ Other workflows also produce `findings` for the issue, so this one keeps its doc
 | `workItemJson` | string | The work item |
 | `testTarget` | string | What to explore (an endpoint, a screen, a component) |
 | `conventions` | string | Project conventions |
-| `tenantId` | string | Tenant scope |
+| `tenantId` | string | Required; a verified, non-empty tenant id |
 | `acceptanceRulesJson` | string | Optional rules |
-| `decisionExpiryMinutes` | int | Optional; how long the accept decision may wait. A missing, zero or negative value means 1440 (24 hours). When it runs out the charter ends `decision-expired`. |
+| `decisionExpiryMinutes` | int | Optional; how long the accept decision may wait. A number, a numeric string or a JSON number (`30.0` included). A missing, zero or negative value means 1440 (24 hours). When it runs out the charter ends `decision-expired`. |
 
 ## Outputs
 
 | Output | Description |
 |--------|-------------|
 | `sessionId` | Session id |
-| `status` | `completed` when accepted, else the lifecycle status |
+| `status` | `completed` when accepted; `failed` when the tenant is missing or a consumed document could not be read; else the lifecycle status |
 | `outcome` | Lifecycle escalation outcome, if any (for example `decision-expired`) |
 | `documentId` | Document id |
 | `parentDocumentId` | Test plan or acceptance criteria id used as parent |

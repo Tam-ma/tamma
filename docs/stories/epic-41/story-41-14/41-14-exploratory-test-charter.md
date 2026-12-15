@@ -12,7 +12,11 @@ Status: in-review (2026-12-14). **Charter half only.** Built: `exploratory-chart
 - **AC2 is readability only (plan C5 holds)**, and with no session there are no defect findings to route yet.
 - **The ambiguity score is threaded** (39-25 leg 1).
 - **Tests run in process, not on Testcontainers** (`ExploratoryCharterExecutionTests`).
-- **Pins moved:** workflow edges +1 (22 → 23 on main); ambiguity dispatcher map +1 (17 → 18, threaded 15 → 16); template baseline 11 → 10; the coverage-sweep allowlist loses `agent-action:exploratory-test`. #740 (41-13) moves the same pins, so whichever merges second adds one more to each.
+- **Review fixes (round 1).**
+  - A re-entry reads the test plan and the acceptance criteria too. Before, it skipped them, so a revision made after a crash lost its context and its lineage parent.
+  - The run requires a verified tenant (`TenantRunScope.Require`).
+  - A failed read of the test plan or the criteria ends the run failed, with `EXPLORATORY.CHARTER.FAILED` naming the read and the reason. It does not continue, because the charter cites the test plan and takes it as its lineage parent. A missing document is still fine. This uses 41-13's `ReadFailed` output on `FetchLatestAcceptedDocumentActivity`.
+- **Pins moved** (after 41-13 merged): workflow edges 23 → 24; ambiguity dispatcher map 18 → 19 (threaded 16 → 17); template baseline 10 → 9; the coverage-sweep allowlist loses `agent-action:exploratory-test`.
 
 ## User Story
 

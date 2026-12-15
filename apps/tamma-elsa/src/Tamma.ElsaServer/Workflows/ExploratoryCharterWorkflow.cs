@@ -106,6 +106,11 @@ public class ExploratoryCharterWorkflow : WorkflowBase
         var failureDetail     = builder.WithVariable<string>("FailureDetail", "").Persisted();
         var outputStatus      = builder.WithVariable<string>().Persisted();
         var inputsValid       = builder.WithVariable<bool>().Persisted();
+        var testPlanReadFailed = builder.WithVariable<bool>().Persisted();
+        var testPlanReadError = builder.WithVariable<string>("TestPlanReadError", "").Persisted();
+        var criteriaReadFailed = builder.WithVariable<bool>().Persisted();
+        var criteriaReadError = builder.WithVariable<string>("CriteriaReadError", "").Persisted();
+        var consumedReadable  = builder.WithVariable<bool>().Persisted();
 
         // ── Step 1: Read inputs ────────────────────────────────────────
         var readInputs = new SetVariable
@@ -213,6 +218,8 @@ public class ExploratoryCharterWorkflow : WorkflowBase
             DocumentId = new(testPlanDocId),
             DocumentJson = new(testPlanJson),
             LineageJson = new(testPlanLineage),
+            ReadFailed = new(testPlanReadFailed),
+            ReadError = new(testPlanReadError),
         };
         fetchTestPlan.SetDisplayText("Fetch Accepted Test Plan");
 
@@ -226,8 +233,34 @@ public class ExploratoryCharterWorkflow : WorkflowBase
             DocumentId = new(criteriaDocId),
             DocumentJson = new(criteriaJson),
             LineageJson = new(criteriaLineage),
+            ReadFailed = new(criteriaReadFailed),
+            ReadError = new(criteriaReadError),
         };
         fetchCriteria.SetDisplayText("Fetch Accepted Acceptance Criteria");
+
+        // A failed read (not an absent document) ends the run failed: the charter cites the test
+        // plan and takes it as its lineage parent.
+        var readConsumedContext = new SetVariable
+        {
+            Id = "ReadConsumedContext", Name = "Read Consumed Context",
+            Variable = consumedReadable,
+            Value = new(ctx =>
+            {
+                var detail = ExploratoryCharterBindingHelper.DescribeReadFailure(
+                    testPlanReadFailed.Get(ctx), testPlanReadError.Get(ctx),
+                    criteriaReadFailed.Get(ctx), criteriaReadError.Get(ctx));
+                if (detail.Length == 0)
+                    return true;
+                failureDetail.Set(ctx, detail);
+                outputStatus.Set(ctx, "failed");
+                return false;
+            })
+        };
+        readConsumedContext.SetDisplayText("Read Consumed Context");
+
+        var consumedReadableGate = new FlowDecision(ctx => consumedReadable.Get(ctx))
+        { Id = "ConsumedReadable", Name = "Consumed Documents Readable?" };
+        consumedReadableGate.SetDisplayText("Consumed Documents Readable?");
 
         // Story 39-25 (leg 1), at the BASE issue id: no accepted assessment ⇒ the key is omitted.
         var fetchAmbiguityAssessment = new FetchLatestAcceptedDocumentActivity
@@ -384,7 +417,8 @@ public class ExploratoryCharterWorkflow : WorkflowBase
             Activities =
             {
                 readInputs, inputsValidGate, computeReEntry, readPositionStage, freshRun,
-                emitStarted, fetchTestPlan, fetchCriteria, fetchAmbiguityAssessment,
+                emitStarted, fetchTestPlan, fetchCriteria, readConsumedContext, consumedReadableGate,
+                fetchAmbiguityAssessment,
                 dispatchLifecycle, readLifecycleExit,
                 draftedGate, emitDrafted, acceptedGate, emitAccepted, emitFailed,
                 exposeOutput,
@@ -403,7 +437,10 @@ public class ExploratoryCharterWorkflow : WorkflowBase
                 // crash loses its context and its lineage parent. Only STARTED is fresh-run only.
                 new(new FlowEndpoint(freshRun, "False"), new FlowEndpoint(fetchTestPlan)),
                 new(fetchTestPlan, fetchCriteria),
-                new(fetchCriteria, fetchAmbiguityAssessment),
+                new(fetchCriteria, readConsumedContext),
+                new(readConsumedContext, consumedReadableGate),
+                new(new FlowEndpoint(consumedReadableGate, "True"),  new FlowEndpoint(fetchAmbiguityAssessment)),
+                new(new FlowEndpoint(consumedReadableGate, "False"), new FlowEndpoint(emitFailed)),
                 new(fetchAmbiguityAssessment, dispatchLifecycle),
 
                 new(dispatchLifecycle, readLifecycleExit),

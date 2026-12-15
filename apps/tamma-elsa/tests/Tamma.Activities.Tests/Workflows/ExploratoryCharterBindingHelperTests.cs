@@ -81,4 +81,24 @@ public class ExploratoryCharterBindingHelperTests
         ExploratoryCharterBindingHelper.ProjectCharter(body).Should().Be("{}");
         ExploratoryCharterBindingHelper.CountCharterAreas(body).Should().Be(0);
     }
+
+    // ── review: a failed read is named, never silent ────────────────────
+
+    [Test]
+    public void DescribeReadFailure_NoFailure_IsEmpty()
+        => ExploratoryCharterBindingHelper.DescribeReadFailure(false, "", false, "").Should().BeEmpty();
+
+    [Test]
+    public void DescribeReadFailure_NamesEachFailedReadAndWhy()
+    {
+        var detail = ExploratoryCharterBindingHelper.DescribeReadFailure(true, "IOException: down", true, "");
+        detail.Should().Contain("The accepted test plan could not be read (IOException: down)")
+            .And.Contain("The accepted acceptance criteria could not be read (unknown read error)");
+    }
+
+    [Test]
+    public void DescribeReadFailure_OnlyTheCriteria()
+        => ExploratoryCharterBindingHelper.DescribeReadFailure(false, "", true, "timeout")
+            .Should().StartWith("The accepted acceptance criteria could not be read (timeout)")
+            .And.NotContain("test plan could not");
 }

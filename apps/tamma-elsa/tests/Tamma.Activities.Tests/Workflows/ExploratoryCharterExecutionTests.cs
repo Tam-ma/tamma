@@ -45,12 +45,16 @@ public class ExploratoryCharterExecutionTests
     private static readonly Guid ResearchId = Guid.Parse("0c0c0c0c-4114-4114-4114-000000000002");
     private static readonly Guid DraftCharterId = Guid.Parse("0c0c0c0c-4114-4114-4114-000000000003");
 
-    private enum StoreMode
+    public enum StoreMode
     {
         /// <summary>An accepted test plan; the charter starts fresh.</summary>
         Fresh,
         /// <summary>A charter draft crashed before review: the run re-enters at Review.</summary>
         ReEntryAtReview,
+        /// <summary>The test-plan read throws (the store is down).</summary>
+        TestPlanReadFails,
+        /// <summary>The acceptance-criteria read throws.</summary>
+        CriteriaReadFails,
     }
 
     private static StoreMode Mode = StoreMode.Fresh;
@@ -118,6 +122,30 @@ public class ExploratoryCharterExecutionTests
         state.Output["parentDocumentId"].Should().Be(TestPlanId.ToString(),
             "a re-entry keeps the test plan as the charter's lineage parent");
         capture.EventTypes().Should().NotContain(ExploratoryCharterEvents.Started, "a re-entry is not a new run");
+    }
+
+    // ── review: a failed read is never silent ────────────────────────
+    // The charter cites the test plan and takes it as its lineage parent, so a charter written
+    // after a failed read would rest on nothing and name the wrong parent. A failed read ends the
+    // run failed, with the reason, before any model call.
+
+    [TestCase(StoreMode.TestPlanReadFails, "test plan")]
+    [TestCase(StoreMode.CriteriaReadFails, "acceptance criteria")]
+    public async Task AFailedRead_EndsFailed_WithTheReason_WithoutWritingACharter(StoreMode mode, string what)
+    {
+        Mode = mode;
+        var capture = new CapturingHandler();
+        await using var provider = await BuildHostAsync(capture, new CapturingPublisher());
+
+        var runId = await StartAsync(provider, decisionExpiryMinutes: null);
+
+        var state = await ElsaRuntimeHarness.WaitForFinishedAsync(provider, runId, TimeSpan.FromSeconds(30));
+        state.Output["status"].Should().Be("failed");
+        ((string)state.Output["error"]).Should().Contain($"The accepted {what} could not be read")
+            .And.Contain("the document store is unreachable");
+        LlmVariables.Should().BeEmpty("no charter is written without the documents it rests on");
+        capture.EventTypes().Should().Contain(ExploratoryCharterEvents.Failed)
+            .And.NotContain(ExploratoryCharterEvents.Drafted);
     }
 
     // ── review: a run needs a verified tenant ────────────────────────
@@ -286,6 +314,9 @@ public class ExploratoryCharterExecutionTests
     {
         public Task<LifecycleResumePosition> ReconstructAsync(Guid? tenantId, string issueId, string documentTypeKey, CancellationToken ct)
         {
+            if ((Mode == StoreMode.TestPlanReadFails && documentTypeKey == "test-plan")
+                || (Mode == StoreMode.CriteriaReadFails && documentTypeKey == "acceptance-criteria"))
+                throw new InvalidOperationException("the document store is unreachable");
             if (Mode == StoreMode.ReEntryAtReview && documentTypeKey == "findings" && issueId == BaseIssueId + "#exploratory-charter")
                 return Task.FromResult(new LifecycleResumePosition
                 {

@@ -102,4 +102,23 @@ public static class ExploratoryCharterBindingHelper
         var trimmed = json?.Trim() ?? "";
         return trimmed is "" or "{}" or "[]" or "null" ? "" : trimmed;
     }
+    /// <summary>
+    /// Why the consumed documents could not be read, or <c>""</c> when both reads worked (an
+    /// absent document is not a failure). The charter cites the test plan and takes it as its
+    /// lineage parent, so the binding ends failed on a failed read rather than write a charter that
+    /// rests on nothing and names the wrong parent.
+    /// </summary>
+    public static string DescribeReadFailure(
+        bool testPlanReadFailed, string? testPlanReadError, bool criteriaReadFailed, string? criteriaReadError)
+    {
+        var reasons = new List<string>();
+        if (testPlanReadFailed)
+            reasons.Add($"The accepted test plan could not be read ({Why(testPlanReadError)}).");
+        if (criteriaReadFailed)
+            reasons.Add($"The accepted acceptance criteria could not be read ({Why(criteriaReadError)}).");
+        return reasons.Count == 0 ? "" : string.Join(" ", reasons) + " No charter was written.";
+    }
+
+    private static string Why(string? error)
+        => string.IsNullOrWhiteSpace(error) ? "unknown read error" : error.Trim();
 }

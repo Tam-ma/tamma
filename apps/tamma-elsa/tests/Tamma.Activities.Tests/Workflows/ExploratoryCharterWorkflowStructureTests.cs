@@ -135,8 +135,8 @@ public class ExploratoryCharterWorkflowStructureTests
     [Test]
     public void Workflow_RoutesOnlyTypedLifecycleValues()
         => AllActivities().OfType<FlowDecision>().Select(d => d.Id)
-            .Should().BeEquivalentTo(new[] { "DocumentDrafted", "FreshRun", "InputsValid", "LifecycleAccepted" },
-                "InputsValid routes the typed tenant check (review), not parsed output");
+            .Should().BeEquivalentTo(new[] { "ConsumedReadable", "DocumentDrafted", "FreshRun", "InputsValid", "LifecycleAccepted" },
+                "InputsValid and ConsumedReadable route typed checks (review), not parsed output");
 
     [Test]
     public void Workflow_EmitsTheCharterFamily_WithALoudFailure()
