@@ -57,4 +57,14 @@ public class EmergencyRollbackTests
         EmergencyRollback.Status.All.Should().ContainSingle(s => s == "rolled_back");
         EmergencyRollback.DefinitionId.Should().Be("emergency-rollback");
     }
+
+    [Test]
+    public void EveryStatus_IsListed_SoCallersCanReadIt()
+    {
+        var declared = typeof(EmergencyRollback.Status)
+            .GetFields(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static)
+            .Where(f => f.IsLiteral && f.FieldType == typeof(string))
+            .Select(f => (string)f.GetRawConstantValue()!);
+        EmergencyRollback.Status.All.Should().BeEquivalentTo(declared);
+    }
 }

@@ -38,7 +38,7 @@ public static class EmergencyRollback
         public const string Failed = "failed";
 
         public static readonly IReadOnlyList<string> All =
-            new[] { RolledBack, NoKnownGoodRelease, Rejected, ApprovalTimedOut, Denied, Failed };
+            new[] { RolledBack, NoKnownGoodRelease, Rejected, ApprovalTimedOut, Superseded, Denied, Failed };
     }
 
     /// <summary>The status for a target that was not resolved: an empty history is

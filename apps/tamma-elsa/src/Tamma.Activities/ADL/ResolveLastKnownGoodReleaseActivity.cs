@@ -51,6 +51,9 @@ public class ResolveLastKnownGoodReleaseActivity : Activity
     [Input(Description = "leave-live (the live release is bad) or return-to-live (a new deploy failed)")]
     public Input<string> Mode { get; set; } = new(ModeLeaveLive);
 
+    [Input(Description = "Correlation id recorded on the event (lets a caller find this run's rollback events)")]
+    public Input<string?> CorrelationId { get; set; } = new((string?)null);
+
     [Input(Description = "Which path is rolling back: pipeline or standalone (recorded on the event)")]
     public Input<string> Source { get; set; } = new(RollbackTarget.SourceStandalone);
 
@@ -93,7 +96,8 @@ public class ResolveLastKnownGoodReleaseActivity : Activity
         context.Set(Reason, resolution.Reason);
 
         TammaEventEmitter.Emit(context, this, _logger,
-            BuildEvent(resolution, repository, tenantRaw, source, explicitTarget: !string.IsNullOrWhiteSpace(requested)));
+            BuildEvent(resolution, repository, tenantRaw, source, explicitTarget: !string.IsNullOrWhiteSpace(requested),
+                correlationId: CorrelationId.GetOrDefault(context)));
         if (resolution.IsResolved)
             _logger?.LogInformation("Rollback target for {Repo} resolved to {Target}", repository, resolution.TargetRef);
         else
@@ -132,7 +136,8 @@ public class ResolveLastKnownGoodReleaseActivity : Activity
     /// <summary>The TARGET_RESOLVED / TARGET_UNRESOLVED event. Tags follow the other
     /// <c>DEPLOY.*</c> events (<c>mergeSha</c> is the release being rolled back).</summary>
     public static TammaEvent BuildEvent(
-        RollbackTargetResolution resolution, string repository, string? tenantId, string source, bool explicitTarget = false)
+        RollbackTargetResolution resolution, string repository, string? tenantId, string source, bool explicitTarget = false,
+        string? correlationId = null)
     {
         var type = resolution.IsResolved ? DeployEvents.RollbackTargetResolved : DeployEvents.RollbackTargetUnresolved;
         var tags = new Dictionary<string, object?> { ["stage"] = RollbackTarget.ProductionStage };
@@ -151,6 +156,7 @@ public class ResolveLastKnownGoodReleaseActivity : Activity
             ["explicit"] = explicitTarget,
         };
         if (!string.IsNullOrEmpty(resolution.Reason)) data["reason"] = resolution.Reason;
+        if (!string.IsNullOrWhiteSpace(correlationId)) data["correlationId"] = correlationId;
 
         return new TammaEvent
         {

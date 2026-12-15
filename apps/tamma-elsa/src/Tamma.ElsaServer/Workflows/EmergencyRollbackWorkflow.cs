@@ -171,6 +171,7 @@ public class EmergencyRollbackWorkflow : WorkflowBase
             // A given target goes through the same lookup: it is checked against the live
             // release, and the live release becomes fromRef (review H1).
             RequestedTargetRef = new Input<string?>(ctx => targetRef.Get(ctx)),
+            CorrelationId = new Input<string?>(ctx => correlationId.Get(ctx)),
             Mode = new Input<string>(ResolveLastKnownGoodReleaseActivity.ModeLeaveLive),
             Source = new Input<string>(RollbackTarget.SourceStandalone),
             Outcome = new Output<string>(resolveOutcome),
