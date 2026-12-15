@@ -93,6 +93,25 @@ public sealed class ToolDispatchRepositoryPinTests
             .Should().BeEmpty("the lifecycle forwards repository to its producer's llm-call, which reads code only with it");
     }
 
+    // The two pins above can only check a dispatch whose input they can evaluate. A dispatch whose
+    // input can't be evaluated would pass them unseen, so there must be none (or it is named here,
+    // with why it is safe).
+    private static readonly string[] InputNotEvaluable = Array.Empty<string>();
+
+    [Test]
+    public void Every_llm_call_dispatch_has_an_input_the_pin_can_check()
+        => TaxonomyDriftBuildTests.EnumerateDispatches("llm-call")
+            .Where(d => d.Input is null)
+            .Select(d => $"{d.Workflow}.{d.DispatchId}")
+            .Should().BeEquivalentTo(InputNotEvaluable, "a dispatch whose input can't be read is not checked for its repository");
+
+    [Test]
+    public void Every_lifecycle_dispatch_has_an_input_the_pin_can_check()
+        => TaxonomyDriftBuildTests.EnumerateLifecycleDispatches()
+            .Where(d => d.Input is null)
+            .Select(d => $"{d.Workflow}.{d.DispatchId}")
+            .Should().BeEquivalentTo(InputNotEvaluable, "a dispatch whose input can't be read is not checked for its repository");
+
     [Test]
     public void The_debugging_workflow_passes_the_repository_to_its_diagnosis()
     {

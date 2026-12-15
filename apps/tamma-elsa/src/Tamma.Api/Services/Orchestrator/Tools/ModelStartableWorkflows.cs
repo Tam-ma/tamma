@@ -79,6 +79,9 @@ public static class ModelStartableWorkflows
         new("labels?$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant),
     };
 
+    /// <summary>The workflows that start only with an <c>issueNumber</c>: without one, the cycle would pick its own issue.</summary>
+    public static readonly FrozenSet<string> IssueNumberRequired = Keys("single-issue-cycle");
+
     /// <summary>Whether <paramref name="input"/> is policy or identity: denied by name or by shape.</summary>
     public static bool IsPolicyInput(string input)
         => DeniedInputNames.Contains(input) || PolicyShapes.Any(p => p.IsMatch(input));
@@ -96,7 +99,9 @@ public static class ModelStartableWorkflows
     /// <summary>
     /// Check a dispatch a model wrote. Allowed only when <paramref name="workflow"/> is listed and every
     /// input key is listed for it (exact spelling) and is not policy. An <c>issueId</c> must name an
-    /// issue in <paramref name="repository"/> (<c>owner/repo#N</c>). Otherwise nothing starts: the
+    /// issue in <paramref name="repository"/> (<c>owner/repo#N</c>, N a positive whole number), an
+    /// <c>issueNumber</c> must be a positive whole number that fits an int (a JSON number, not text),
+    /// and <see cref="IssueNumberRequired"/> workflows need one. Otherwise nothing starts: the
     /// result names every refused key and what the workflow does accept.
     /// </summary>
     public static ModelStartCheck Check(string? workflow, string? repository, IReadOnlyDictionary<string, object>? input)
@@ -108,18 +113,27 @@ public static class ModelStartableWorkflows
         var rejected = new List<string>();
         foreach (var (key, value) in input ?? new Dictionary<string, object>())
         {
-            if (allowed.Contains(key) && !IsPolicyInput(key) && (key != "issueId" || IsIssueOf(value, repository)))
+            if (allowed.Contains(key) && !IsPolicyInput(key)
+                && (key != "issueId" || IsIssueOf(value, repository))
+                && (key != "issueNumber" || IsIssueNumber(value)))
                 kept[key] = value;
             else
                 rejected.Add(key);
         }
+        var numberMissing = IssueNumberRequired.Contains(workflow) && !kept.ContainsKey("issueNumber") && !rejected.Contains("issueNumber");
+        if (numberMissing)
+            rejected.Add("issueNumber");
         if (rejected.Count == 0)
             return new ModelStartCheck(true, null, Array.Empty<string>(), kept);
 
         var accepts = allowed.Count == 0 ? "no inputs" : string.Join(", ", allowed.OrderBy(k => k, StringComparer.Ordinal));
         var reason = $"'{workflow}' was not started: a model can't set {string.Join(", ", rejected)}. It accepts {accepts}.";
         if (rejected.Contains("issueId") && allowed.Contains("issueId"))
-            reason += $" An issueId must name an issue in {repository?.Trim()} ({repository?.Trim()}#N).";
+            reason += $" An issueId must name an issue in {repository?.Trim()} ({repository?.Trim()}#N, N a positive whole number).";
+        if (numberMissing)
+            reason += " An issueNumber is required.";
+        else if (rejected.Contains("issueNumber") && allowed.Contains("issueNumber"))
+            reason += " An issueNumber must be a positive whole number (a JSON number).";
         return ModelStartCheck.Refused(reason, rejected);
     }
 
@@ -132,9 +146,24 @@ public static class ModelStartableWorkflows
             _ => null,
         };
         var repo = repository?.Trim() ?? "";
-        return text is not null && repo.Length > 0
-            && text.Trim().StartsWith(repo + "#", StringComparison.OrdinalIgnoreCase);
+        if (text is null || repo.Length == 0) return false;
+        var id = text.Trim();
+        if (!id.StartsWith(repo + "#", StringComparison.OrdinalIgnoreCase)) return false;
+        var number = id[(repo.Length + 1)..];
+        return number.Length > 0 && number.All(char.IsAsciiDigit)
+            && int.TryParse(number, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var n)
+            && n > 0;
     }
+
+    /// <summary>A positive whole number that fits an int: a JSON number from the tool, or a number a caller built.</summary>
+    private static bool IsIssueNumber(object? value) => value switch
+    {
+        JsonElement { ValueKind: JsonValueKind.Number } e => e.TryGetInt32(out var n) && n > 0,
+        int n => n > 0,
+        long n => n is > 0 and <= int.MaxValue,
+        short n => n > 0,
+        _ => false,
+    };
 
     private static FrozenSet<string> Keys(params string[] keys) => keys.ToFrozenSet(StringComparer.Ordinal);
 }

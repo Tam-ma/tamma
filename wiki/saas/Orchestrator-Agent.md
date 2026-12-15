@@ -51,16 +51,18 @@ The agent records `ORCHESTRATOR.SESSION.HANDED_OFF` with `fromModel`, `toModel`,
 
 - A workflow not in the list is refused with a plain message naming the ones that can be started. A person starts others from the Tamma UI.
 - A dispatch with any input not in the list is refused whole: nothing starts, and the message names every refused input and the inputs the workflow does accept.
-- For chat, both refusals are recorded as `CHAT.WORKFLOW.REFUSED` (`reason`, and `rejectedInputKeys` for refused inputs).
+- An `input` that is there but is not a JSON object (text, a list, a number) is refused. It is never dropped, so a workflow does not start without what the model meant to pass.
+- For chat, every refusal is recorded as `CHAT.WORKFLOW.REFUSED` (`reason`, and `rejectedInputKeys` for refused inputs). This includes the early ones: no acting user, no workflow name, an `input` that is not an object, and a server without the chat start service.
 - Policy is never settable, whatever the list says: rules (`*RulesJson`, the panel and reviewer inputs), `require*Approval`, autonomy, providers and models, tool opt-ins, configuration, the lifecycle's own wiring (`documentType`, `producer*`, the review and delivery workflow ids), and identity (`sessionId`, `botAssignee`, `juniorId`).
 - `tenantId` and `repository` are set by the server. A chat dispatch uses the repository the user is checked against. The Orchestrator's own dispatch has to name one (`repo`), and its tenant must be allowed to use it.
-- An `issueId` must name an issue in that repository (`owner/repo#N`); any other is refused.
+- An `issueId` must name an issue in that repository (`owner/repo#N`, N a positive whole number); any other is refused.
+- An `issueNumber` must be a positive whole number sent as a JSON number (not text) that fits a 32-bit int. `single-issue-cycle` needs one: without it the cycle would pick its own issue.
 - A model can't hand a workflow its own copy of an issue where the workflow would trust that copy's labels as triage. `single-issue-cycle` takes only the issue number and fetches the issue itself, and `triage-item-cycle` (which takes only an item) is not on the list.
 - A model can't change which issues the autonomous loop picks up: `issueLabels` (and any `*labels` input) is the tenant's setting.
 
 | Workflow | Inputs a model may set |
 |---|---|
-| `single-issue-cycle` | `issueNumber`, `baseBranch` |
+| `single-issue-cycle` | `issueNumber` (required), `baseBranch` |
 | `issue-triage` | none |
 | `issue-decomposition` | `issueId`, `issueNumber`, `issueTitle`, `workItemJson`, `findings` |
 | `plan-generation` | `issueId`, `issueNumber`, `workItemJson`, `poSummary` |
