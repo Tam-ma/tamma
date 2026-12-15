@@ -139,7 +139,9 @@ public class RatchetDisciplineTests
             // reviewer's provider check step, same circularity argument.
             // RE-SEEDED 9 → 10 (#135, 2026-12-07): GetProviderChainAsync, llm-call's
             // provider-order check step, same circularity argument.
-            10),
+            // RE-SEEDED 10 → 11 (PR #752, 2026-12-15): GetTenantAcceptanceRulesAsync, a document
+            // lifecycle's tenant-rules check step; the rules are the governance input itself.
+            11),
     ];
 
     /// <summary>
@@ -356,7 +358,8 @@ public class RatchetDisciplineTests
                 // 7 → 8 (project-setup, 2026-12-03): ScanProjectSetupAsync admitted.
                 // 8 → 9 (PR #664, 2026-12-06): GetUsableProvidersAsync admitted.
                 // 9 → 10 (#135, 2026-12-07): GetProviderChainAsync admitted.
-                ["KnownNonEffectClientMethods.ReviewedExceptions"] = 10,
+                // 10 → 11 (PR #752, 2026-12-15): GetTenantAcceptanceRulesAsync admitted.
+                ["KnownNonEffectClientMethods.ReviewedExceptions"] = 11,
             },
             "these are the values the four pins were SEEDED at. Changing one is a re-seed and must "
             + "be argued for in the diff, never a silent literal edit.");
