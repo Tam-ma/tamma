@@ -26,13 +26,19 @@ namespace Tamma.Activities.TechDebt;
 public class FindActiveDebtRunsActivity : TammaAsyncActivity
 {
     /// <summary>The runs that mark an issue tamma:triaging.</summary>
-    public static readonly IReadOnlyList<string> MarkingDefinitionIds = new[] { "tech-debt-item-triage", "triage-item-cycle" };
+    public static readonly IReadOnlyList<string> MarkingDefinitionIds = new[] { ItemDefinitionId, CycleDefinitionId };
+
+    public const string ItemDefinitionId = "tech-debt-item-triage";
+    public const string CycleDefinitionId = "triage-item-cycle";
 
     [Input(Description = "Repository (owner/repo)")]
     public Input<string> Repository { get; set; } = default!;
 
     [Input(Description = "Tenant id")]
     public Input<string> TenantId { get; set; } = default!;
+
+    [Input(Description = "The fetched issues (JSON array of DebtIssue); only marked ones are looked up")]
+    public Input<string> CandidatesJson { get; set; } = default!;
 
     [Output(Description = "JSON array of the issue numbers a run is working on now")]
     public Output<string> ActiveIssuesJson { get; set; } = default!;
@@ -48,6 +54,16 @@ public class FindActiveDebtRunsActivity : TammaAsyncActivity
         Logger ??= context.GetService<ILogger<FindActiveDebtRunsActivity>>();
         var repository = Repository.GetOrDefault(context) ?? "";
         var tenant = TenantId.GetOrDefault(context) ?? "";
+        var marked = FetchDebtIssuesActivity.ReadIssues(CandidatesJson.GetOrDefault(context))
+            .Where(i => i.Labels.Any(l => string.Equals(l, Tamma.Core.Documents.Types.TriageLabels.Triaging, StringComparison.OrdinalIgnoreCase)))
+            .Select(i => i.Number)
+            .ToHashSet();
+        if (marked.Count == 0)
+        {
+            // Nothing is marked, so there is nothing a run could be holding.
+            Set(context, Array.Empty<int>());
+            return;
+        }
         var store = context.GetService<IWorkflowInstanceStore>();
         if (store is null)
         {
@@ -56,15 +72,39 @@ public class FindActiveDebtRunsActivity : TammaAsyncActivity
         }
         try
         {
-            var instances = await store.FindManyAsync(new WorkflowInstanceFilter
+            var now = DateTimeOffset.UtcNow;
+            var active = new SortedSet<int>();
+
+            // The sweep's own item runs are named for their tenant, repository and issue, so only
+            // this repository's marked issues are read.
+            var itemRuns = await store.FindManyAsync(new WorkflowInstanceFilter
             {
-                DefinitionIds = MarkingDefinitionIds.ToList(),
+                DefinitionId = ItemDefinitionId,
+                WorkflowStatus = WorkflowStatus.Running,
+                Names = marked.Select(n => MarkingRunHold.RunName(tenant, repository, n)).ToList(),
+            }, context.CancellationToken);
+            foreach (var run in itemRuns)
+                if (MarkingRunHold.IsLive(run, now) && MarkingRunHold.TryRead(run.WorkflowState?.Properties, repository, tenant, out var n) && marked.Contains(n))
+                    active.Add(n);
+
+            // issue-triage's runs are not named; their summaries (no state) are read first, and the
+            // full run only for the live ones.
+            var cycleSummaries = await store.SummarizeManyAsync(new WorkflowInstanceFilter
+            {
+                DefinitionId = CycleDefinitionId,
                 WorkflowStatus = WorkflowStatus.Running,
             }, context.CancellationToken);
-            var active = new SortedSet<int>();
-            foreach (var instance in instances)
-                if (MarkingRunHold.TryRead(instance.WorkflowState?.Properties, repository, tenant, out var n))
-                    active.Add(n);
+            var liveCycleIds = cycleSummaries
+                .Where(s => MarkingRunHold.IsLive(s.SubStatus, s.UpdatedAt ?? s.CreatedAt, now))
+                .Select(s => s.Id)
+                .ToList();
+            if (liveCycleIds.Count > 0)
+            {
+                var cycles = await store.FindManyAsync(new WorkflowInstanceFilter { Ids = liveCycleIds }, context.CancellationToken);
+                foreach (var run in cycles)
+                    if (MarkingRunHold.IsLive(run, now) && MarkingRunHold.TryRead(run.WorkflowState?.Properties, repository, tenant, out var n) && marked.Contains(n))
+                        active.Add(n);
+            }
             Set(context, active);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)

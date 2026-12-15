@@ -203,6 +203,10 @@ public class TechDebtItemTriageWorkflow : WorkflowBase
         { Id = "LabelsWritten", Name = "Labels Written?" };
         labelsWrittenGate.SetDisplayText("Labels Written?");
 
+        // Once the labels are written, a later fault must not mark the issue as an error.
+        var rememberLabels = new RememberLabelsWrittenActivity { Id = "RememberLabelsWritten", Name = "Remember Labels Written" };
+        rememberLabels.SetDisplayText("Remember Labels Written");
+
         var acceptedGate = new FlowDecision(ctx => accepted.Get(ctx))
         { Id = "ItemAccepted", Name = "Decision Accepted?" };
         acceptedGate.SetDisplayText("Decision Accepted?");
@@ -277,7 +281,7 @@ public class TechDebtItemTriageWorkflow : WorkflowBase
             Activities =
             {
                 readInputs, inputsPresent, setSkipped, computeReEntry, readPosition, dispatchLifecycle, readExit,
-                applyLabels, labelsWrittenGate, acceptedGate, setLabelsFailed, personDecides, emitNeedsHuman,
+                applyLabels, labelsWrittenGate, rememberLabels, acceptedGate, setLabelsFailed, personDecides, emitNeedsHuman,
                 emitItem, emitItemFailed, setOutputs,
             },
             Connections =
@@ -293,7 +297,8 @@ public class TechDebtItemTriageWorkflow : WorkflowBase
                 new(dispatchLifecycle, readExit),
                 new(readExit, applyLabels),
                 new(applyLabels, labelsWrittenGate),
-                new(new FlowEndpoint(labelsWrittenGate, "True"), new FlowEndpoint(acceptedGate)),
+                new(new FlowEndpoint(labelsWrittenGate, "True"), new FlowEndpoint(rememberLabels)),
+                new(rememberLabels, acceptedGate),
                 new(new FlowEndpoint(labelsWrittenGate, "False"), new FlowEndpoint(setLabelsFailed)),
                 new(setLabelsFailed, emitItemFailed),
                 new(new FlowEndpoint(acceptedGate, "True"), new FlowEndpoint(emitItem)),

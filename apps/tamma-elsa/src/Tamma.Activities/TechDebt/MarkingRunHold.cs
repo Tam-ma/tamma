@@ -1,66 +1,168 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
+using Elsa.Extensions;
+using Elsa.Workflows;
+using Elsa.Workflows.Attributes;
+using Elsa.Workflows.Management.Entities;
 using Elsa.Workflows.Pipelines.WorkflowExecution;
 
 namespace Tamma.Activities.TechDebt;
 
 /// <summary>
-/// Story 41-11 — the issue a marking run (<see cref="FindActiveDebtRunsActivity.MarkingDefinitionIds"/>)
-/// holds a <c>tamma:triaging</c> mark on. Elsa does not save a run's inputs, so the run records
-/// its tenant, repository and issue number in its properties when it starts
-/// (<see cref="MarkingRunHoldWorkflowMiddleware"/>), and the sweep reads them back from the store.
+/// Story 41-11 — what a tech-debt run keeps in its saved properties. Elsa keeps only declared
+/// inputs once a run suspends, and these workflows declare none, so everything the sweep and the
+/// end-of-run cleanup need to know about a run is kept here instead:
+/// <list type="bullet">
+/// <item>the issue a marking run (<see cref="FindActiveDebtRunsActivity.MarkingDefinitionIds"/>)
+/// holds a <c>tamma:triaging</c> mark on (<see cref="PropertyKey"/>). The sweep saves it on the
+/// item run before the run starts; <see cref="MarkingRunHoldWorkflowMiddleware"/> records it for
+/// any other marking run when it first executes;</item>
+/// <item>the tenant and repository a sweep works on (<see cref="SweepPropertyKey"/>);</item>
+/// <item>that an item run's labels were confirmed written (<see cref="LabelsWrittenKey"/>).</item>
+/// </list>
 /// </summary>
 public static class MarkingRunHold
 {
-    /// <summary>The workflow property that keeps the hold: <c>tenant</c>, <c>repository</c>, <c>issue</c>.</summary>
+    /// <summary>The issue a marking run holds: <c>tenant</c>, <c>repository</c>, <c>issue</c>.</summary>
     public const string PropertyKey = "tamma:triage:hold";
+
+    /// <summary>The tenant and repository a sweep works on: <c>tenant</c>, <c>repository</c>.</summary>
+    public const string SweepPropertyKey = "tamma:techdebt:sweep";
+
+    /// <summary>Set once an item run's labels were confirmed written.</summary>
+    public const string LabelsWrittenKey = "tamma:techdebt:labels-written";
+
+    /// <summary>How long a run that is neither waiting nor saved counts as working on its issue.</summary>
+    public static readonly TimeSpan ActiveWindow = TimeSpan.FromMinutes(30);
+
+    /// <summary>The saved name of an item run, so the sweep can find the runs for its own issues.</summary>
+    public static string RunName(string tenantId, string repository, int issueNumber)
+        => $"tech-debt-item:{tenantId.Trim().ToLowerInvariant()}:{repository.Trim().ToLowerInvariant()}#{issueNumber}";
+
+    /// <summary>The hold value for one issue.</summary>
+    public static Dictionary<string, object> Hold(string tenantId, string repository, int issueNumber) => new()
+    {
+        ["tenant"] = tenantId.Trim(),
+        ["repository"] = repository.Trim(),
+        ["issue"] = issueNumber,
+    };
 
     /// <summary>Record the hold of a marking run from its inputs; other runs, and a run with no issue, record nothing.</summary>
     public static void Remember(string? definitionId, IDictionary<string, object>? input, IDictionary<string, object> properties)
     {
         if (properties.ContainsKey(PropertyKey)) return;
         if (!FindActiveDebtRunsActivity.TryReadRunIssue(definitionId, input, out var repository, out var tenant, out var number)) return;
-        properties[PropertyKey] = new Dictionary<string, object>
-        {
-            ["tenant"] = tenant.Trim().ToLowerInvariant(),
-            ["repository"] = repository.Trim().ToLowerInvariant(),
-            ["issue"] = number,
-        };
+        properties[PropertyKey] = Hold(tenant, repository, number);
     }
 
-    /// <summary>The issue held for <paramref name="repository"/> and <paramref name="tenantId"/> (any case); the value may come back from the store as JSON.</summary>
+    /// <summary>Record the tenant and repository of a sweep from its inputs (when both are given).</summary>
+    public static void RememberSweep(string? definitionId, IDictionary<string, object>? input, IDictionary<string, object> properties)
+    {
+        if (definitionId != Tamma.Core.TechDebt.TechDebtTriage.SweepDefinitionId || properties.ContainsKey(SweepPropertyKey) || input is null) return;
+        var lookup = new Dictionary<string, object>(input, StringComparer.OrdinalIgnoreCase);
+        var tenant = Text(lookup, "tenantId")?.Trim();
+        var repository = Text(lookup, "repository")?.Trim();
+        if (string.IsNullOrEmpty(tenant) || string.IsNullOrEmpty(repository)) return;
+        properties[SweepPropertyKey] = new Dictionary<string, object> { ["tenant"] = tenant, ["repository"] = repository };
+    }
+
+    /// <summary>The issue held for <paramref name="repository"/> and <paramref name="tenantId"/> (any case).</summary>
     public static bool TryRead(IDictionary<string, object>? properties, string repository, string tenantId, out int issueNumber)
     {
         issueNumber = 0;
-        if (properties is null || !properties.TryGetValue(PropertyKey, out var raw) || raw is null) return false;
-        JsonElement hold;
-        try
-        {
-            hold = raw is JsonElement e ? e : JsonSerializer.SerializeToElement(raw);
-        }
-        catch (NotSupportedException)
-        {
-            return false;
-        }
-        if (hold.ValueKind != JsonValueKind.Object) return false;
-        if (!Same(hold, "tenant", tenantId) || !Same(hold, "repository", repository)) return false;
-        if (!hold.TryGetProperty("issue", out var n) || n.ValueKind != JsonValueKind.Number || !n.TryGetInt32(out var number) || number <= 0)
-            return false;
+        if (!TryRead(properties, out var heldRepository, out var heldTenant, out var number)) return false;
+        if (!Same(heldTenant, tenantId) || !Same(heldRepository, repository)) return false;
         issueNumber = number;
         return true;
     }
 
-    private static bool Same(JsonElement hold, string name, string expected)
-        => hold.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String
-           && string.Equals(v.GetString()?.Trim(), expected.Trim(), StringComparison.OrdinalIgnoreCase);
+    /// <summary>The hold a run recorded, whatever its tenant and repository; the value may come back from the store as JSON.</summary>
+    public static bool TryRead(IDictionary<string, object>? properties, out string repository, out string tenantId, out int issueNumber)
+    {
+        repository = tenantId = "";
+        issueNumber = 0;
+        if (Element(properties, PropertyKey) is not { } hold) return false;
+        if (!hold.TryGetProperty("issue", out var n) || n.ValueKind != JsonValueKind.Number || !n.TryGetInt32(out var number) || number <= 0)
+            return false;
+        if (String(hold, "tenant") is not { Length: > 0 } tenant || String(hold, "repository") is not { Length: > 0 } repo) return false;
+        (repository, tenantId, issueNumber) = (repo, tenant, number);
+        return true;
+    }
+
+    /// <summary>The tenant and repository a sweep recorded.</summary>
+    public static bool TryReadSweep(IDictionary<string, object>? properties, out string repository, out string tenantId)
+    {
+        repository = tenantId = "";
+        if (Element(properties, SweepPropertyKey) is not { } sweep) return false;
+        if (String(sweep, "tenant") is not { Length: > 0 } tenant || String(sweep, "repository") is not { Length: > 0 } repo) return false;
+        (repository, tenantId) = (repo, tenant);
+        return true;
+    }
+
+    /// <summary>Whether an item run's labels were confirmed written.</summary>
+    public static bool LabelsWritten(IDictionary<string, object>? properties)
+        => properties is not null && properties.TryGetValue(LabelsWrittenKey, out var v)
+           && v switch { bool b => b, JsonElement { ValueKind: JsonValueKind.True } => true, _ => false };
+
+    /// <summary>
+    /// Whether a Running run is still working: waiting (suspended), not yet run (pending), or saved
+    /// within <see cref="ActiveWindow"/>. A run left Running by a crash stops counting.
+    /// </summary>
+    public static bool IsLive(WorkflowSubStatus subStatus, DateTimeOffset updatedAt, DateTimeOffset now)
+        => subStatus is WorkflowSubStatus.Suspended or WorkflowSubStatus.Pending || now - updatedAt < ActiveWindow;
+
+    /// <summary><see cref="IsLive(WorkflowSubStatus, DateTimeOffset, DateTimeOffset)"/> for a stored run.</summary>
+    public static bool IsLive(WorkflowInstance instance, DateTimeOffset now)
+        => instance.Status == WorkflowStatus.Running && IsLive(instance.SubStatus, instance.UpdatedAt, now);
+
+    internal static bool Same(string a, string b) => string.Equals(a.Trim(), b.Trim(), StringComparison.OrdinalIgnoreCase);
+
+    private static JsonElement? Element(IDictionary<string, object>? properties, string key)
+    {
+        if (properties is null || !properties.TryGetValue(key, out var raw) || raw is null) return null;
+        try
+        {
+            var e = raw is JsonElement j ? j : JsonSerializer.SerializeToElement(raw);
+            return e.ValueKind == JsonValueKind.Object ? e : null;
+        }
+        catch (NotSupportedException)
+        {
+            return null;
+        }
+    }
+
+    private static string? String(JsonElement e, string name)
+        => e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString()?.Trim() : null;
+
+    private static string? Text(IDictionary<string, object> input, string key)
+        => input.TryGetValue(key, out var v) ? v switch
+        {
+            null => null,
+            JsonElement { ValueKind: JsonValueKind.String } e => e.GetString(),
+            _ => v.ToString(),
+        } : null;
 }
 
-/// <summary>Records <see cref="MarkingRunHold"/> when a marking run executes (start and every resume; the first write wins).</summary>
+/// <summary>Records <see cref="MarkingRunHold"/> when a tech-debt or marking run executes (start and every resume; the first write wins).</summary>
 public static class MarkingRunHoldWorkflowMiddleware
 {
     public static Func<WorkflowMiddlewareDelegate, WorkflowMiddlewareDelegate> Create() =>
         next => async context =>
         {
-            MarkingRunHold.Remember(context.Workflow.Identity.DefinitionId, context.Input, context.Properties);
+            var definitionId = context.Workflow.Identity.DefinitionId;
+            MarkingRunHold.Remember(definitionId, context.Input, context.Properties);
+            MarkingRunHold.RememberSweep(definitionId, context.Input, context.Properties);
             await next(context).ConfigureAwait(false);
         };
+}
+
+/// <summary>Story 41-11 — records on the item run that its labels were confirmed written (<see cref="MarkingRunHold.LabelsWrittenKey"/>).</summary>
+[Activity("Tamma.TechDebt", "Remember Labels Written", "Record that this run's triage labels were written", Kind = ActivityKind.Action)]
+public class RememberLabelsWrittenActivity : CodeActivity
+{
+    [JsonConstructor]
+    public RememberLabelsWrittenActivity() { }
+
+    protected override void Execute(ActivityExecutionContext context)
+        => context.WorkflowExecutionContext.Properties[MarkingRunHold.LabelsWrittenKey] = true;
 }

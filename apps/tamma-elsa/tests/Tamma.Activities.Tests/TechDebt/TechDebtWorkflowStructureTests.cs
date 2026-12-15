@@ -47,7 +47,11 @@ public class TechDebtWorkflowStructureTests
     {
         var g = new FlowGraph(new TechDebtItemTriageWorkflow());
 
-        g.HasEdge("LabelsWritten", "ItemAccepted", "True").Should().BeTrue();
+        // Once the labels are confirmed, the run records it, so a later fault does not mark the
+        // issue as an error on top of its labels.
+        g.HasEdge("LabelsWritten", "RememberLabelsWritten", "True").Should().BeTrue();
+        g.Activity<RememberLabelsWrittenActivity>("RememberLabelsWritten").Should().NotBeNull();
+        g.HasEdge("RememberLabelsWritten", "ItemAccepted").Should().BeTrue();
         g.HasEdge("LabelsWritten", "SetLabelsFailed", "False").Should().BeTrue();
         g.HasEdge("ItemAccepted", "EmitItem", "True").Should().BeTrue();
         g.HasEdge("ItemAccepted", "PersonDecides", "False").Should().BeTrue();
@@ -130,6 +134,19 @@ public class TechDebtWorkflowStructureTests
         var g = new FlowGraph(new TechDebtTriageWorkflow());
         g.HasEdge("FetchDebtIssues", "FindActiveRuns", "Success").Should().BeTrue();
         g.Sources("SelectItems").Should().Equal("FindActiveRuns");
+    }
+
+    [Test]
+    public void Only_one_sweep_of_a_repository_runs_at_a_time()
+    {
+        var g = new FlowGraph(new TechDebtTriageWorkflow());
+        g.Ports("ClaimSweep").Should().BeEquivalentTo("Claimed", "Busy");
+        g.HasEdge("InputsPresent", "ClaimSweep", "True").Should().BeTrue();
+        g.HasEdge("ClaimSweep", "EmitStarted", "Claimed").Should().BeTrue();
+        g.HasEdge("ClaimSweep", "SetAlreadyRunning", "Busy").Should().BeTrue();
+        g.HasEdge("SetAlreadyRunning", "EmitSweepFailed").Should().BeTrue();
+        g.Sources("EmitStarted").Should().Equal("ClaimSweep");
+        g.Reachable("ClaimSweep", "Busy").Should().NotContain(new[] { "FetchDebtIssues", "MarkTriaging" });
     }
 
     [Test]

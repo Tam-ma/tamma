@@ -476,6 +476,7 @@ public static class EventPersistencePipelineExtensions
             // Story 41-11 — a run that marks an issue tamma:triaging records which issue, so the
             // tech-debt sweep can tell a live mark from one a dead run left behind.
             pipeline.Insert(0, Tamma.Activities.TechDebt.MarkingRunHoldWorkflowMiddleware.Create());
+            pipeline.Insert(1, Tamma.Activities.TechDebt.TechDebtRunCancelledMiddleware.Create());
             pipeline.UseMiddleware<EventPersistenceWorkflowMiddleware>();
         });
         // Story 40-4 — record CYCLE.ENDED when a single-issue-cycle instance finishes normally

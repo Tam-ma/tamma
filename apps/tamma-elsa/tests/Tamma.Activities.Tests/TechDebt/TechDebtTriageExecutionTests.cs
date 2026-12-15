@@ -79,7 +79,8 @@ public class TechDebtTriageExecutionTests
         EventsOf(capture, TechDebtTriage.Events.ItemStarted).Select(e => e.GetProperty("tags").GetProperty("issueNumber").GetString())
             .Should().Equal("3", "1", "4");
         EventsOf(capture, TechDebtTriage.Events.ItemStarted)
-            .Should().OnlyContain(e => !string.IsNullOrEmpty(Data(e).GetProperty("instanceId").GetString()));
+            .Should().OnlyContain(e => !string.IsNullOrEmpty(Data(e).GetProperty("instanceId").GetString())
+                && Data(e).GetProperty("outcome").GetString() == "started");
         var completed = EventData(capture, TechDebtTriage.Events.Completed);
         completed.GetProperty("started").GetInt32().Should().Be(3);
         completed.GetProperty("staleMarks").GetInt32().Should().Be(0);
@@ -143,10 +144,13 @@ public class TechDebtTriageExecutionTests
 
         var capture = new CapturingHandler();
         await using var provider = BuildSweepProvider(capture, source);
-        await StartAndWaitAsync(provider, TechDebtItemTriageWorkflow.WorkflowDefinitionId, new Dictionary<string, object>
-        {
-            ["repository"] = Repo, ["tenantId"] = Tenant, ["debtItemJson"] = TechDebtTriage.ItemJson(Issue(2, "tech-debt")),
-        }, () => Script.StartedNumbers.Contains(2));
+        // Started the way the sweep starts it: named for its issue, with its hold saved.
+        var starter = new DispatchDebtItemRunStarter(
+            provider.GetRequiredService<Elsa.Workflows.Runtime.IWorkflowDispatcher>(),
+            provider.GetRequiredService<Elsa.Workflows.Management.IWorkflowDefinitionService>(),
+            provider.GetRequiredService<Elsa.Workflows.Runtime.IWorkflowRuntime>());
+        await starter.StartAsync(Repo, TechDebtTriage.ItemJson(Issue(2, "tech-debt")), Tenant, 2, default);
+        await ElsaRuntimeHarness.UntilAsync(() => Script.StartedNumbers.Contains(2), "item run #2 started");
         await StartAndWaitAsync(provider, "triage-item-cycle", new Dictionary<string, object>
         {
             ["repository"] = Repo, ["tenantId"] = Tenant, ["itemJson"] = "{\"Type\":\"issue\",\"Number\":3}",
@@ -378,6 +382,245 @@ public class TechDebtTriageExecutionTests
         failed.GetProperty("outcome").GetString().Should().Be("faulted");
     }
 
+    // ── round 3: runs that end badly after a resume, cancels, overlapping sweeps, stuck runs ──
+
+    [Test]
+    public async Task An_item_run_that_faults_after_it_resumed_still_clears_its_mark_and_names_its_issue()
+    {
+        // Elsa keeps only declared inputs once a run suspends, so the end-of-run cleanup must not
+        // depend on the inputs the run was started with.
+        var capture = new CapturingHandler();
+        await using var provider = BuildProvider(capture, null, elsa => elsa.AddWorkflow<StubResumeThenFaultItemWorkflow>());
+        await StartAndWaitAsync(provider, TechDebtItemTriageWorkflow.WorkflowDefinitionId, new Dictionary<string, object>
+        {
+            ["repository"] = Repo, ["tenantId"] = Tenant, ["debtItemJson"] = TechDebtTriage.ItemJson(Issue(9, "tech-debt")),
+        }, () => Script.StartedNumbers.Contains(9));
+
+        await provider.GetRequiredService<Elsa.Workflows.Runtime.IEventPublisher>()
+            .PublishAsync(StubResumeThenFaultItemWorkflow.ResumeEvent);
+
+        await ElsaRuntimeHarness.UntilAsync(() => Script.WritesFor(9).Count == 1, "the mark is cleared after the fault");
+        var write = Script.WritesFor(9).Single();
+        write.Add.Should().Equal(TriageLabels.Error);
+        write.Remove.Should().Equal(TriageLabels.Triaging);
+        await ElsaRuntimeHarness.UntilAsync(() => Events(capture).Contains(TechDebtTriage.Events.ItemFailed), "ITEM_FAILED written");
+        var failed = EventsOf(capture, TechDebtTriage.Events.ItemFailed).Single();
+        Data(failed).GetProperty("outcome").GetString().Should().Be("faulted");
+        failed.GetProperty("tags").GetProperty("issueNumber").GetString().Should().Be("9");
+        failed.GetProperty("tags").GetProperty("repository").GetString().Should().Be(Repo);
+        failed.GetProperty("tags").GetProperty("tenantId").GetString().Should().Be(Tenant);
+    }
+
+    [Test]
+    public async Task A_sweep_that_faults_after_it_resumed_records_its_repository_and_tenant()
+    {
+        var capture = new CapturingHandler();
+        var source = new FakeSource(techDebt: new[] { Issue(1, "tech-debt") }, knownIssues: Array.Empty<DebtIssue>());
+        await using var provider = BuildProvider(capture, source, elsa =>
+        {
+            elsa.AddWorkflow<TechDebtTriageWorkflow>();
+            elsa.AddWorkflow<StubItemTriageWorkflow>();
+            elsa.AddWorkflow<StubTriageItemCycleWorkflow>();
+        }, starter: new ThrowingStarter());   // throws past the start activity's catch, so the sweep faults
+
+        // The sweep suspends while it marks #1 (the label write waits), then faults on resume.
+        Script.HoldMarks = true;
+        var dispatcher = provider.GetRequiredService<Elsa.Workflows.Runtime.IWorkflowDispatcher>();
+        var versionId = await PublishedWorkflowDispatch.ResolvePublishedVersionIdAsync(
+            provider.GetRequiredService<Elsa.Workflows.Management.IWorkflowDefinitionService>(), TechDebtTriageWorkflow.WorkflowDefinitionId);
+        await dispatcher.DispatchAsync(new Elsa.Workflows.Runtime.Requests.DispatchWorkflowDefinitionRequest(versionId)
+        {
+            Input = new Dictionary<string, object> { ["repository"] = Repo, ["tenantId"] = Tenant },
+        }, default);
+        await ElsaRuntimeHarness.UntilAsync(() => Script.HeldMarks == 1, "the sweep waits on its mark");
+        await SuspendedAsync(provider, TechDebtTriageWorkflow.WorkflowDefinitionId);
+        await provider.GetRequiredService<Elsa.Workflows.Runtime.IEventPublisher>().PublishAsync(StubUpdateIssueStatusWorkflow.ReleaseEvent);
+
+        await ElsaRuntimeHarness.UntilAsync(() => Events(capture).Contains(TechDebtTriage.Events.SweepFailed), "SWEEP.FAILED written");
+        var failed = EventsOf(capture, TechDebtTriage.Events.SweepFailed).Single();
+        failed.GetProperty("tags").GetProperty("repository").GetString().Should().Be(Repo);
+        failed.GetProperty("tags").GetProperty("tenantId").GetString().Should().Be(Tenant);
+    }
+
+    [Test]
+    public async Task A_cancelled_item_run_clears_its_mark_and_is_recorded()
+    {
+        var capture = new CapturingHandler();
+        await using var provider = BuildProvider(capture, null, elsa => elsa.AddWorkflow<StubItemTriageWorkflow>());
+        await StartAndWaitAsync(provider, TechDebtItemTriageWorkflow.WorkflowDefinitionId, new Dictionary<string, object>
+        {
+            ["repository"] = Repo, ["tenantId"] = Tenant, ["debtItemJson"] = TechDebtTriage.ItemJson(Issue(6, "tech-debt")),
+        }, () => Script.StartedNumbers.Contains(6));
+        var instanceId = (await SuspendedAsync(provider, TechDebtItemTriageWorkflow.WorkflowDefinitionId)).Id;
+
+        await provider.GetRequiredService<Elsa.Workflows.Runtime.IWorkflowCancellationService>().CancelWorkflowAsync(instanceId);
+
+        await ElsaRuntimeHarness.UntilAsync(() => Script.WritesFor(6).Count == 1, "the mark is cleared after the cancel");
+        Script.WritesFor(6).Single().Remove.Should().Equal(TriageLabels.Triaging);
+        await ElsaRuntimeHarness.UntilAsync(() => Events(capture).Contains(TechDebtTriage.Events.ItemFailed), "ITEM_FAILED written");
+        Data(EventsOf(capture, TechDebtTriage.Events.ItemFailed).Single()).GetProperty("outcome").GetString().Should().Be("cancelled");
+    }
+
+    [Test]
+    public async Task A_run_that_faults_after_its_labels_were_written_keeps_them()
+    {
+        var capture = new CapturingHandler();
+        await using var provider = BuildProvider(capture, null, elsa => elsa.AddWorkflow<StubLabelsWrittenThenFaultItemWorkflow>());
+        await ElsaRuntimeHarness.RunUntilDoneAsync(provider, TechDebtItemTriageWorkflow.WorkflowDefinitionId, new Dictionary<string, object>
+        {
+            ["repository"] = Repo, ["tenantId"] = Tenant, ["debtItemJson"] = TechDebtTriage.ItemJson(Issue(8, "tech-debt")),
+        });
+
+        await ElsaRuntimeHarness.UntilAsync(() => Events(capture).Contains(TechDebtTriage.Events.ItemFailed), "ITEM_FAILED written");
+        var failed = Data(EventsOf(capture, TechDebtTriage.Events.ItemFailed).Single());
+        failed.GetProperty("outcome").GetString().Should().Be("faulted");
+        failed.GetProperty("labelsAlreadyWritten").GetBoolean().Should().BeTrue();
+        await Task.Delay(500);
+        Script.WritesFor(8).Should().BeEmpty("an issue whose labels were written is not marked as an error");
+    }
+
+    [Test]
+    public async Task A_second_sweep_for_the_same_repository_exits_while_one_is_running()
+    {
+        var capture = new CapturingHandler();
+        var gate = new TaskCompletionSource();
+        var source = new FakeSource(techDebt: new[] { Issue(1, "tech-debt") }, knownIssues: Array.Empty<DebtIssue>()) { Gate = gate.Task };
+        await using var provider = BuildSweepProvider(capture, source);
+
+        var dispatcher = provider.GetRequiredService<Elsa.Workflows.Runtime.IWorkflowDispatcher>();
+        var versionId = await PublishedWorkflowDispatch.ResolvePublishedVersionIdAsync(
+            provider.GetRequiredService<Elsa.Workflows.Management.IWorkflowDefinitionService>(), TechDebtTriageWorkflow.WorkflowDefinitionId);
+        await dispatcher.DispatchAsync(new Elsa.Workflows.Runtime.Requests.DispatchWorkflowDefinitionRequest(versionId)
+        {
+            Input = new Dictionary<string, object> { ["repository"] = Repo, ["tenantId"] = Tenant },
+        }, default);
+        await ElsaRuntimeHarness.UntilAsync(() => source.Calls >= 1, "the first sweep is reading");
+
+        // A second sweep that wrongly went on would block on the same gate; it must end on its own.
+        WorkflowState second;
+        try
+        {
+            second = await ElsaRuntimeHarness.RunUntilDoneAsync(provider, TechDebtTriageWorkflow.WorkflowDefinitionId,
+                new Dictionary<string, object> { ["repository"] = Repo.ToUpperInvariant(), ["tenantId"] = Tenant })
+                .WaitAsync(TimeSpan.FromSeconds(60));
+        }
+        catch (TimeoutException)
+        {
+            gate.TrySetResult();
+            throw new AssertionException("the second sweep did not end while the first was running");
+        }
+
+        Output(second, "outcome").Should().Be("already-running");
+        Output(second, "started").Should().Be("0");
+        source.Calls.Should().Be(1, "the second sweep reads nothing");
+        var skipped = EventsOf(capture, TechDebtTriage.Events.SweepFailed).Single();
+        Data(skipped).GetProperty("outcome").GetString().Should().Be("already-running");
+
+        gate.SetResult();
+        await ElsaRuntimeHarness.UntilAsync(() => Events(capture).Contains(TechDebtTriage.Events.Completed), "the first sweep finishes");
+        Script.MarkOrder.Should().Equal(1);
+    }
+
+    [Test]
+    public async Task A_sweep_for_another_repository_or_tenant_is_not_blocked()
+    {
+        var capture = new CapturingHandler();
+        var gate = new TaskCompletionSource();
+        var source = new FakeSource(techDebt: Array.Empty<DebtIssue>(), knownIssues: Array.Empty<DebtIssue>()) { Gate = gate.Task, AnyRepository = true };
+        await using var provider = BuildSweepProvider(capture, source);
+        var dispatcher = provider.GetRequiredService<Elsa.Workflows.Runtime.IWorkflowDispatcher>();
+        var versionId = await PublishedWorkflowDispatch.ResolvePublishedVersionIdAsync(
+            provider.GetRequiredService<Elsa.Workflows.Management.IWorkflowDefinitionService>(), TechDebtTriageWorkflow.WorkflowDefinitionId);
+        await dispatcher.DispatchAsync(new Elsa.Workflows.Runtime.Requests.DispatchWorkflowDefinitionRequest(versionId)
+        {
+            Input = new Dictionary<string, object> { ["repository"] = Repo, ["tenantId"] = Tenant },
+        }, default);
+        await ElsaRuntimeHarness.UntilAsync(() => source.Calls >= 1, "the first sweep is reading");
+
+        source.Gate = null;
+        var other = await ElsaRuntimeHarness.RunUntilDoneAsync(provider, TechDebtTriageWorkflow.WorkflowDefinitionId,
+            new Dictionary<string, object> { ["repository"] = "acme/other", ["tenantId"] = Tenant });
+        Output(other, "outcome").Should().Be("completed");
+        gate.SetResult();
+    }
+
+    [Test]
+    public async Task A_started_item_run_holds_its_issue_before_it_has_run()
+    {
+        // The stale-mark check must not take an issue whose run was just handed out but has not
+        // executed yet: the run is saved, with the issue it holds, before the start returns.
+        var capture = new CapturingHandler();
+        await using var provider = BuildProvider(capture, null, elsa => elsa.AddWorkflow<StubItemTriageWorkflow>());
+        var starter = new DispatchDebtItemRunStarter(
+            provider.GetRequiredService<Elsa.Workflows.Runtime.IWorkflowDispatcher>(),
+            provider.GetRequiredService<Elsa.Workflows.Management.IWorkflowDefinitionService>(),
+            provider.GetRequiredService<Elsa.Workflows.Runtime.IWorkflowRuntime>());
+        Script.BlockItemStart = true;
+
+        var instanceId = await starter.StartAsync(Repo, TechDebtTriage.ItemJson(Issue(12, "tech-debt")), Tenant, 12, default);
+
+        var saved = await provider.GetRequiredService<Elsa.Workflows.Management.IWorkflowInstanceStore>().FindAsync(
+            new Elsa.Workflows.Management.Filters.WorkflowInstanceFilter { Id = instanceId });
+        saved.Should().NotBeNull("the run is saved before the start returns");
+        MarkingRunHold.TryRead(saved!.WorkflowState.Properties, Repo, Tenant, out var held).Should().BeTrue();
+        held.Should().Be(12);
+        Script.BlockItemStart = false;
+        await ElsaRuntimeHarness.UntilAsync(() => Script.StartedNumbers.Contains(12), "the run then starts with its inputs");
+    }
+
+    [Test]
+    public async Task A_run_left_running_by_a_crash_does_not_hold_its_issue_for_good()
+    {
+        var source = new FakeSource(techDebt: new[] { Issue(5, "tech-debt", TriageLabels.Triaging) }, knownIssues: Array.Empty<DebtIssue>());
+        var capture = new CapturingHandler();
+        await using var provider = BuildSweepProvider(capture, source);
+        // A run that crashed mid-step: still Running, not suspended, untouched for a day.
+        var store = provider.GetRequiredService<Elsa.Workflows.Management.IWorkflowInstanceStore>();
+        var properties = new Dictionary<string, object>();
+        MarkingRunHold.Remember("tech-debt-item-triage", new Dictionary<string, object>
+        {
+            ["repository"] = Repo, ["tenantId"] = Tenant, ["debtItemJson"] = TechDebtTriage.ItemJson(Issue(5, "tech-debt")),
+        }, properties);
+        var old = DateTimeOffset.UtcNow.AddDays(-1);
+        var id = Guid.NewGuid().ToString();
+        await store.SaveAsync(new Elsa.Workflows.Management.Entities.WorkflowInstance
+        {
+            Id = id, DefinitionId = TechDebtItemTriageWorkflow.WorkflowDefinitionId, DefinitionVersionId = "v1", Version = 1,
+            Status = WorkflowStatus.Running, SubStatus = WorkflowSubStatus.Executing,
+            Name = MarkingRunHold.RunName(Tenant, Repo, 5),
+            CreatedAt = old, UpdatedAt = old,
+            WorkflowState = new WorkflowState
+            {
+                Id = id, DefinitionId = TechDebtItemTriageWorkflow.WorkflowDefinitionId, DefinitionVersionId = "v1",
+                Status = WorkflowStatus.Running, SubStatus = WorkflowSubStatus.Executing, Properties = properties,
+                CreatedAt = old, UpdatedAt = old,
+            },
+        });
+
+        var state = await ElsaRuntimeHarness.RunUntilDoneAsync(provider, TechDebtTriageWorkflow.WorkflowDefinitionId,
+            new Dictionary<string, object> { ["repository"] = Repo, ["tenantId"] = Tenant });
+
+        Output(state, "started").Should().Be("1", "a run untouched for a day and not waiting holds nothing");
+        EventData(capture, TechDebtTriage.Events.Completed).GetProperty("staleMarks").GetInt32().Should().Be(1);
+    }
+
+    private static async Task<Elsa.Workflows.Management.Entities.WorkflowInstance> SuspendedAsync(ServiceProvider provider, string definitionId)
+    {
+        var store = provider.GetRequiredService<Elsa.Workflows.Management.IWorkflowInstanceStore>();
+        for (var i = 0; i < 100; i++)
+        {
+            var found = (await store.FindManyAsync(new Elsa.Workflows.Management.Filters.WorkflowInstanceFilter
+            {
+                DefinitionId = definitionId,
+                WorkflowStatus = WorkflowStatus.Running,
+                WorkflowSubStatus = WorkflowSubStatus.Suspended,
+            })).FirstOrDefault();
+            if (found is not null) return found;
+            await Task.Delay(50);
+        }
+        throw new TimeoutException($"{definitionId} was never saved as suspended");
+    }
+
     // ── harness ──────────────────────────────────────────────────────────
 
     private static string? Output(WorkflowState state, string key)
@@ -478,20 +721,25 @@ public class TechDebtTriageExecutionTests
 
     private sealed class FakeSource(DebtIssue[] techDebt, DebtIssue[] knownIssues) : IDebtIssueSource
     {
+        /// <summary>When set, a read waits for it (a sweep that is still reading).</summary>
+        public Task? Gate { get; set; }
+        /// <summary>Accept any repository (a second sweep for another one).</summary>
+        public bool AnyRepository { get; init; }
         public string? FailWith { get; init; }
         public bool Truncated { get; init; }
         /// <summary>Throw an error the activity does not expect, so the sweep faults.</summary>
         public bool Crash { get; init; }
         public int Calls;
 
-        public Task<DebtIssueListing> ListOpenAsync(string repository, string? tenantId, string label, CancellationToken ct)
+        public async Task<DebtIssueListing> ListOpenAsync(string repository, string? tenantId, string label, CancellationToken ct)
         {
             Interlocked.Increment(ref Calls);
+            if (Gate is { } gate) await gate;
             if (Crash) throw new InvalidOperationException("unexpected");
             if (FailWith is not null) throw new DebtIssueSourceException(FailWith);
-            repository.Should().Be(Repo);
+            if (!AnyRepository) repository.Should().Be(Repo);
             tenantId.Should().Be(Tenant);
-            return Task.FromResult(new DebtIssueListing(label == TechDebtTriage.TechDebtLabel ? techDebt : knownIssues, Truncated));
+            return new DebtIssueListing(label == TechDebtTriage.TechDebtLabel ? techDebt : knownIssues, Truncated);
         }
     }
 
@@ -502,6 +750,12 @@ public class TechDebtTriageExecutionTests
         public static readonly ConcurrentBag<int> LabelWriteFails = new();
         public static readonly List<int> StartedNumbers = new();
         public static readonly List<int> CycleNumbers = new();
+        /// <summary>The label writer waits for <see cref="StubUpdateIssueStatusWorkflow.ReleaseEvent"/>.</summary>
+        public static volatile bool HoldMarks;
+        public static int HeldMarks;
+        /// <summary>The stub item run blocks its first step until <see cref="ItemGate"/> is set.</summary>
+        public static volatile bool BlockItemStart;
+        public static readonly ManualResetEventSlim ItemGate = new(true);
         private static readonly List<(int Number, string[] Add, string[] Remove)> Writes = new();
 
         public static List<int> MarkOrder
@@ -530,6 +784,10 @@ public class TechDebtTriageExecutionTests
             lock (StartedNumbers) StartedNumbers.Clear();
             lock (CycleNumbers) CycleNumbers.Clear();
             lock (Writes) Writes.Clear();
+            HoldMarks = false;
+            HeldMarks = 0;
+            BlockItemStart = false;
+            ItemGate.Set();
         }
 
         public static int NumberOf(string? itemJson)
@@ -560,6 +818,7 @@ public class TechDebtTriageExecutionTests
                 {
                     new SetOutput { Id = "OutStarted", OutputName = new("started"), OutputValue = new(ctx =>
                     {
+                        if (Script.BlockItemStart) Script.ItemGate.Wait(TimeSpan.FromSeconds(30));
                         var number = Script.NumberOf(ctx.GetInput<string>("debtItemJson"));
                         lock (Script.StartedNumbers) Script.StartedNumbers.Add(number);
                         return (object)number;
@@ -591,6 +850,55 @@ public class TechDebtTriageExecutionTests
                 },
             };
         }
+    }
+
+    /// <summary>Stub <c>tech-debt-item-triage</c>: records the item, waits to be resumed, then faults.</summary>
+    public class StubResumeThenFaultItemWorkflow : WorkflowBase
+    {
+        public const string ResumeEvent = "tech-debt-test-resume";
+
+        protected override void Build(IWorkflowBuilder builder)
+        {
+            builder.DefinitionId = TechDebtItemTriageWorkflow.WorkflowDefinitionId;
+            builder.Root = new Sequence
+            {
+                Activities =
+                {
+                    new SetOutput { Id = "OutStarted", OutputName = new("started"), OutputValue = new(ctx =>
+                    {
+                        var number = Script.NumberOf(ctx.GetInput<string>("debtItemJson"));
+                        lock (Script.StartedNumbers) Script.StartedNumbers.Add(number);
+                        return (object)number;
+                    }) },
+                    new Event(ResumeEvent) { Id = "WaitResume" },
+                    new Inline(() => throw new InvalidOperationException("failed after the resume")) { Id = "Crash" },
+                },
+            };
+        }
+    }
+
+    /// <summary>Stub <c>tech-debt-item-triage</c>: its labels are confirmed written, then it faults.</summary>
+    public class StubLabelsWrittenThenFaultItemWorkflow : WorkflowBase
+    {
+        protected override void Build(IWorkflowBuilder builder)
+        {
+            builder.DefinitionId = TechDebtItemTriageWorkflow.WorkflowDefinitionId;
+            builder.Root = new Sequence
+            {
+                Activities =
+                {
+                    new RememberLabelsWrittenActivity { Id = "LabelsWritten" },
+                    new Inline(() => throw new InvalidOperationException("failed after the labels")) { Id = "Crash" },
+                },
+            };
+        }
+    }
+
+    /// <summary>A starter whose failure the start activity does not catch, so the sweep faults.</summary>
+    private sealed class ThrowingStarter : IDebtItemRunStarter
+    {
+        public Task<string> StartAsync(string repository, string debtItemJson, string tenantId, int issueNumber, CancellationToken ct)
+            => throw new OperationCanceledException("the host is shutting down");
     }
 
     /// <summary>A starter that fails for one issue and records the others without starting anything.</summary>
@@ -646,6 +954,8 @@ public class TechDebtTriageExecutionTests
     /// <summary>Stub <c>update-issue-status</c>: records the label change; fails for scripted issues.</summary>
     public class StubUpdateIssueStatusWorkflow : WorkflowBase
     {
+        public const string ReleaseEvent = "tech-debt-test-release-mark";
+
         protected override void Build(IWorkflowBuilder builder)
         {
             builder.DefinitionId = "update-issue-status";
@@ -653,6 +963,18 @@ public class TechDebtTriageExecutionTests
             {
                 Activities =
                 {
+                    // With HoldMarks the write waits, so the sweep that started it suspends.
+                    new If(_ => Script.HoldMarks)
+                    {
+                        Then = new Sequence
+                        {
+                            Activities =
+                            {
+                                new Inline(() => Interlocked.Increment(ref Script.HeldMarks)),
+                                new Event(ReleaseEvent) { Id = "WaitRelease" },
+                            },
+                        },
+                    },
                     new SetOutput { Id = "OutSuccess", OutputName = new("success"), OutputValue = new(ctx =>
                     {
                         var number = Convert.ToInt32(ctx.GetInput<object>("issueNumber")?.ToString());

@@ -20,7 +20,9 @@ It skips an issue that is already handled:
 - it is labelled `tamma:needs-human` or `tamma:error`;
 - it is labelled `tamma:triaging` and a triage run (this one's or Issue Triage's) is working on it now.
 
-An issue labelled `tamma:triaging` with no run working on it was left behind by a run that stopped. The sweep triages it again and counts it as `staleMarks`. Each run that adds `tamma:triaging` records its issue when it starts, and the sweep checks the running ones. If the running ones can't be read, the sweep leaves every marked issue alone.
+An issue labelled `tamma:triaging` with no run working on it was left behind by a run that stopped. The sweep triages it again and counts it as `staleMarks`. Each run that adds `tamma:triaging` records its issue. The sweep records it on the triage run before that run starts, so a run that has not run yet still holds its issue. The sweep checks only the runs for its own marked issues. A run counts as working on its issue while it waits, has not started yet, or was saved in the last 30 minutes. A run left "running" by a crash stops counting after that. If the running ones can't be read, the sweep leaves every marked issue alone.
+
+Only one sweep of a tenant's repository runs at a time. A second sweep of the same repository, for example a manual start during a scheduled one, ends at once with the outcome `already-running` and writes `TECH_DEBT.SWEEP.FAILED` with that outcome. It reads and starts nothing.
 
 Issues run highest filed priority first (`tamma:p0` first, no priority last), then oldest first. By default one run starts every open issue. `maxItems` can set a lower limit; 100 is the most one run starts, as a guard against a runaway sweep. Any issues over the limit are counted as `leftForNextRun` on the completed event. They are picked up only by a later run, so with no schedule a person has to start the sweep again.
 
@@ -40,7 +42,7 @@ The issue list is read 100 at a time, up to 10 pages per label. The read stops a
 | Not accepted: rejected, or escalated to a person (no answer in time, review undecidable, too ambiguous, out of revision rounds) | `tamma:needs-human` | `tamma:triaging` |
 | The run failed: no result, drafts never valid, or delivery failed | `tamma:error` (as Issue Triage does) | `tamma:triaging` |
 
-If the triage run stops with an error or is cancelled, it never reaches its own label write. Tamma then adds `tamma:error`, removes `tamma:triaging` and writes `TECH_DEBT.SWEEP.ITEM_FAILED` (outcome `faulted` or `cancelled`) for it.
+If the triage run stops with an error or is cancelled, it never reaches its own label write. Tamma then adds `tamma:error`, removes `tamma:triaging` and writes `TECH_DEBT.SWEEP.ITEM_FAILED` (outcome `faulted` or `cancelled`) for it. This works even after the run has waited and resumed: the issue, repository and tenant are read from what the run saved, not from its start inputs, which are gone by then. If the run's labels were already written before it stopped, they stay, no `tamma:error` is added, and the event says `labelsAlreadyWritten: true`.
 
 After any of these, no later sweep picks the issue up. To retry an issue marked `tamma:error`, remove that label.
 
@@ -62,7 +64,7 @@ A model can't start either workflow from chat or through the orchestrator.
 
 ## Outputs
 
-The sweep: `outcome` (`completed` or `failed`), `started`, `failed`, `leftForNextRun`, `truncated`, `staleMarks`, `failureReason`.
+The sweep: `outcome` (`completed`, `failed` or `already-running`), `started`, `failed`, `leftForNextRun`, `truncated`, `staleMarks`, `failureReason`.
 
 The triage run: `accepted`, `status`, `outcome`, `documentId`, `documentJson`, `failureDetail`, `labelsWritten`.
 
@@ -71,12 +73,12 @@ The triage run: `accepted`, `status`, `outcome`, `documentId`, `documentJson`, `
 | Event | Written by | When | Data |
 |-------|------------|------|------|
 | `TECH_DEBT.SWEEP.STARTED` | sweep | The run starts | `maxItems` |
-| `TECH_DEBT.SWEEP.ITEM_STARTED` | sweep | An issue's triage run started | `instanceId` |
+| `TECH_DEBT.SWEEP.ITEM_STARTED` | sweep | An issue's triage run started | `outcome` (`started`), `instanceId` |
 | `TECH_DEBT.SWEEP.ITEM` | triage run | An issue was triaged and labelled | `outcome`, `documentId`, `labels`, `reused` |
 | `TECH_DEBT.SWEEP.ITEM_NEEDS_HUMAN` | triage run | The decision was not accepted; a person decides | `outcome`, `reason`, `documentId`, `labels` |
-| `TECH_DEBT.SWEEP.ITEM_FAILED` | sweep, triage run, or Tamma when a triage run stops | An issue was not marked or started, was skipped, its run failed or stopped, or its labels were not written | `outcome` (`mark-failed`, `start-failed`, `skipped`, `run-failed`, `labels-failed`, or `faulted`/`cancelled` when the run stopped), `reason`; from the sweep also `markRemoved`; from the triage run also `documentId`, `labels`, `labelsWritten` |
+| `TECH_DEBT.SWEEP.ITEM_FAILED` | sweep, triage run, or Tamma when a triage run stops | An issue was not marked or started, was skipped, its run failed or stopped, or its labels were not written | `outcome` (`mark-failed`, `start-failed`, `skipped`, `run-failed`, `labels-failed`, or `faulted`/`cancelled` when the run stopped), `reason`; from the sweep also `markRemoved`; from the triage run also `documentId`, `labels`, `labelsWritten`; from Tamma when the run stops also `labelsRequested`, `labelsAlreadyWritten` |
 | `TECH_DEBT.SWEEP.COMPLETED` | sweep | Every selected issue was started or failed | `selected`, `started`, `failed`, `alreadyHandled`, `staleMarks`, `leftForNextRun`, `truncated`, `maxItems` |
-| `TECH_DEBT.SWEEP.FAILED` | sweep, or Tamma when the sweep stops | Bad input, the read failed, or the sweep stopped with an error or was cancelled | `reason`, `outcome` |
+| `TECH_DEBT.SWEEP.FAILED` | sweep, or Tamma when the sweep stops | Bad input, the read failed, another sweep of the repository is running, or the sweep stopped with an error or was cancelled | `reason`, `outcome` (`failed`, `already-running`, `faulted`, `cancelled`) |
 
 Tags carry `repository` and `tenantId`. Item events also carry `issueNumber`. The lifecycle writes its own `DOCUMENT.*` events. The deferral events from `file_issue` (`TECH_DEBT.DEFER.*`) are separate.
 

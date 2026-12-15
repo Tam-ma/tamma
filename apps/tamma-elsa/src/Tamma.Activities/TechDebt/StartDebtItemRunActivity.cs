@@ -6,6 +6,7 @@ using Elsa.Workflows.Attributes;
 using Elsa.Workflows.Management;
 using Elsa.Workflows.Models;
 using Elsa.Workflows.Runtime;
+using Elsa.Workflows.Runtime.Messages;
 using Elsa.Workflows.Runtime.Requests;
 using Microsoft.Extensions.Logging;
 using Tamma.Activities.Core;
@@ -18,8 +19,14 @@ public interface IDebtItemRunStarter
     Task<string> StartAsync(string repository, string debtItemJson, string tenantId, int issueNumber, CancellationToken ct);
 }
 
-/// <summary><see cref="IDebtItemRunStarter"/> over Elsa's dispatcher (the published definition).</summary>
-public sealed class DispatchDebtItemRunStarter(IWorkflowDispatcher dispatcher, IWorkflowDefinitionService definitions) : IDebtItemRunStarter
+/// <summary>
+/// <see cref="IDebtItemRunStarter"/> over Elsa (the published definition). The run is saved first,
+/// named for its tenant, repository and issue and holding its issue
+/// (<see cref="MarkingRunHold"/>), and only then dispatched. So from the moment the start returns,
+/// the sweep's stale-mark check sees the issue as held, even before the run has executed.
+/// </summary>
+public sealed class DispatchDebtItemRunStarter(IWorkflowDispatcher dispatcher, IWorkflowDefinitionService definitions, IWorkflowRuntime runtime)
+    : IDebtItemRunStarter
 {
     public const string ItemDefinitionId = "tech-debt-item-triage";
 
@@ -27,16 +34,23 @@ public sealed class DispatchDebtItemRunStarter(IWorkflowDispatcher dispatcher, I
     {
         var versionId = await PublishedWorkflowDispatch.ResolvePublishedVersionIdAsync(definitions, ItemDefinitionId, ct).ConfigureAwait(false);
         var instanceId = Guid.NewGuid().ToString();
-        var response = await dispatcher.DispatchAsync(new DispatchWorkflowDefinitionRequest(versionId)
+        var client = await runtime.CreateClientAsync(instanceId, ct).ConfigureAwait(false);
+        await client.CreateInstanceAsync(new CreateWorkflowInstanceRequest
         {
-            InstanceId = instanceId,
+            WorkflowDefinitionHandle = WorkflowDefinitionHandle.ByDefinitionVersionId(versionId),
+            Name = MarkingRunHold.RunName(tenantId, repository, issueNumber),
             Input = new Dictionary<string, object>
             {
                 ["repository"] = repository,
                 ["debtItemJson"] = debtItemJson,
                 ["tenantId"] = tenantId,
             },
-        }, default).ConfigureAwait(false);
+            Properties = new Dictionary<string, object>
+            {
+                [MarkingRunHold.PropertyKey] = MarkingRunHold.Hold(tenantId, repository, issueNumber),
+            },
+        }, ct).ConfigureAwait(false);
+        var response = await dispatcher.DispatchAsync(new DispatchWorkflowInstanceRequest(instanceId), default).ConfigureAwait(false);
         if (response is { Succeeded: false })
             throw new InvalidOperationException(response.Fault?.Message ?? "the dispatcher rejected the request");
         return instanceId;
@@ -85,7 +99,8 @@ public class StartDebtItemRunActivity : TammaOutcomeActivity
             var starter = context.GetService<IDebtItemRunStarter>()
                 ?? new DispatchDebtItemRunStarter(
                     context.GetRequiredService<IWorkflowDispatcher>(),
-                    context.GetRequiredService<IWorkflowDefinitionService>());
+                    context.GetRequiredService<IWorkflowDefinitionService>(),
+                    context.GetRequiredService<IWorkflowRuntime>());
             var instanceId = await starter.StartAsync(
                 Repository.GetOrDefault(context) ?? "", DebtItemJson.GetOrDefault(context) ?? "",
                 TenantId.GetOrDefault(context) ?? "", number, context.CancellationToken);

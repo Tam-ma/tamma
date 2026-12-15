@@ -89,6 +89,8 @@ public class TechDebtTriageWorkflow : WorkflowBase
         var started = builder.WithVariable<int>("Started", 0).Persisted();
         var failed = builder.WithVariable<int>("Failed", 0).Persisted();
         var sweepFailure = builder.WithVariable<string>("SweepFailure", "").Persisted();
+        var sweepOutcome = builder.WithVariable<string>("SweepOutcome", "").Persisted();
+        var runningSweepId = builder.WithVariable<string>("RunningSweepId", "").Persisted();
 
         var currentJson = builder.WithVariable<string>("CurrentIssueJson", "{}").Persisted();
         var currentNumber = builder.WithVariable<int>("CurrentNumber", 0).Persisted();
@@ -118,6 +120,28 @@ public class TechDebtTriageWorkflow : WorkflowBase
                 ? "No repository (owner/name) was given to the sweep."
                 : "No tenant was given to the sweep.");
 
+        // One sweep per tenant and repository: a second one ends here without reading anything.
+        var claim = new ClaimDebtSweepActivity
+        {
+            Id = "ClaimSweep", Name = "Claim Sweep",
+            Repository = new(ctx => repository.Get(ctx) ?? ""),
+            TenantId = new(ctx => tenantId.Get(ctx) ?? ""),
+            RunningSweepId = new(runningSweepId),
+        };
+        claim.SetDisplayText("Claim Sweep");
+
+        var setAlreadyRunning = new SetVariable
+        {
+            Id = "SetAlreadyRunning", Name = "Set Already-Running Reason",
+            Variable = sweepFailure,
+            Value = new(ctx =>
+            {
+                sweepOutcome.Set(ctx, "already-running");
+                return (object)$"Another sweep of this repository is already running ({NonEmpty(runningSweepId.Get(ctx), "unknown")}).";
+            })
+        };
+        setAlreadyRunning.SetDisplayText("Set Already-Running Reason");
+
         var emitStarted = Emit("EmitStarted", "Emit TECH_DEBT.SWEEP.STARTED", TechDebtTriage.Events.Started,
             repository, tenantId, null, ctx => new Dictionary<string, object?> { ["maxItems"] = maxItems.Get(ctx) });
 
@@ -141,6 +165,7 @@ public class TechDebtTriageWorkflow : WorkflowBase
             Id = "FindActiveRuns", Name = "Find Active Triage Runs",
             Repository = new(ctx => repository.Get(ctx)),
             TenantId = new(ctx => tenantId.Get(ctx)),
+            CandidatesJson = new(ctx => fetchedJson.Get(ctx)),
             ActiveIssuesJson = new(activeJson),
             Known = new(activeKnown),
         };
@@ -266,7 +291,7 @@ public class TechDebtTriageWorkflow : WorkflowBase
         unmark.SetDisplayText("Remove tamma:triaging");
 
         var emitItemStarted = Emit("EmitItemStarted", "Emit TECH_DEBT.SWEEP.ITEM_STARTED", TechDebtTriage.Events.ItemStarted,
-            repository, tenantId, currentNumber, ctx => new Dictionary<string, object?> { ["instanceId"] = startedInstanceId.Get(ctx) });
+            repository, tenantId, currentNumber, ctx => new Dictionary<string, object?> { ["outcome"] = "started", ["instanceId"] = startedInstanceId.Get(ctx) });
 
         var countStarted = Count("CountStarted", "Count Started", started);
 
@@ -301,14 +326,18 @@ public class TechDebtTriageWorkflow : WorkflowBase
             });
 
         var emitSweepFailed = Emit("EmitSweepFailed", "Emit TECH_DEBT.SWEEP.FAILED", TechDebtTriage.Events.SweepFailed,
-            repository, tenantId, null, ctx => new Dictionary<string, object?> { ["reason"] = sweepFailure.Get(ctx) });
+            repository, tenantId, null, ctx => new Dictionary<string, object?>
+            {
+                ["outcome"] = NonEmpty(sweepOutcome.Get(ctx), "failed"),
+                ["reason"] = sweepFailure.Get(ctx),
+            });
 
         var setOutputs = new Sequence
         {
             Id = "SetOutputs", Name = "Set Outputs",
             Activities =
             {
-                WithLabel(new SetOutput { Id = "OutOutcome", OutputName = new("outcome"), OutputValue = new(ctx => (object)(string.IsNullOrEmpty(sweepFailure.Get(ctx)) ? "completed" : "failed")) }, "Output outcome"),
+                WithLabel(new SetOutput { Id = "OutOutcome", OutputName = new("outcome"), OutputValue = new(ctx => (object)(string.IsNullOrEmpty(sweepFailure.Get(ctx)) ? "completed" : NonEmpty(sweepOutcome.Get(ctx), "failed"))) }, "Output outcome"),
                 WithLabel(new SetOutput { Id = "OutStarted", OutputName = new("started"), OutputValue = new(ctx => (object)started.Get(ctx)) }, "Output started"),
                 WithLabel(new SetOutput { Id = "OutFailed", OutputName = new("failed"), OutputValue = new(ctx => (object)failed.Get(ctx)) }, "Output failed"),
                 WithLabel(new SetOutput { Id = "OutLeft", OutputName = new("leftForNextRun"), OutputValue = new(ctx => (object)leftForNextRun.Get(ctx)) }, "Output leftForNextRun"),
@@ -324,7 +353,7 @@ public class TechDebtTriageWorkflow : WorkflowBase
             Start = readInputs,
             Activities =
             {
-                readInputs, inputsPresent, setBadInputs, emitStarted, fetch, setFetchFailed, findActive, select, hasMore,
+                readInputs, inputsPresent, setBadInputs, claim, setAlreadyRunning, emitStarted, fetch, setFetchFailed, findActive, select, hasMore,
                 extract, markTriaging, markerAdded, setMarkFailed, startItem, countStarted, emitItemStarted,
                 setStartFailed, unmark, emitItemFailed, next,
                 emitCompleted, emitSweepFailed, setOutputs,
@@ -334,7 +363,10 @@ public class TechDebtTriageWorkflow : WorkflowBase
                 new(readInputs, inputsPresent),
                 new(new FlowEndpoint(inputsPresent, "False"), new FlowEndpoint(setBadInputs)),
                 new(setBadInputs, emitSweepFailed),
-                new(new FlowEndpoint(inputsPresent, "True"), new FlowEndpoint(emitStarted)),
+                new(new FlowEndpoint(inputsPresent, "True"), new FlowEndpoint(claim)),
+                new(new FlowEndpoint(claim, "Claimed"), new FlowEndpoint(emitStarted)),
+                new(new FlowEndpoint(claim, "Busy"), new FlowEndpoint(setAlreadyRunning)),
+                new(setAlreadyRunning, emitSweepFailed),
                 new(emitStarted, fetch),
                 new(new FlowEndpoint(fetch, "Failure"), new FlowEndpoint(setFetchFailed)),
                 new(setFetchFailed, emitSweepFailed),
