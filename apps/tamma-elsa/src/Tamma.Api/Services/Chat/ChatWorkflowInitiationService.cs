@@ -79,15 +79,32 @@ public sealed class ChatWorkflowInitiationService : IChatWorkflowInitiationServi
     {
         ArgumentNullException.ThrowIfNull(request);
 
-        if (request.UserId == Guid.Empty)
-            return ChatWorkflowInitiationResult.Refused("Acting userId is required to initiate a workflow.");
-        if (string.IsNullOrWhiteSpace(request.WorkflowName))
-            return ChatWorkflowInitiationResult.Refused("workflowName is required.");
-
         var normalizedTenantId = request.TenantId is { } tid && tid != Guid.Empty ? tid : (Guid?)null;
         var conversationId = request.ConversationId == Guid.Empty ? UuidV7.NewGuid() : request.ConversationId;
         var turnId = request.TurnId == Guid.Empty ? UuidV7.NewGuid() : request.TurnId;
         var repoFullName = request.RepoFullName?.Trim() ?? string.Empty;
+
+        // Early refusals are part of the chat audit trail too.
+        var early = request.UserId == Guid.Empty ? "Acting userId is required to initiate a workflow."
+            : string.IsNullOrWhiteSpace(request.WorkflowName) ? "workflowName is required."
+            : null;
+        if (early is not null)
+        {
+            await EmitWorkflowEventAsync(
+                ChatEvents.WorkflowRefused,
+                normalizedTenantId,
+                request.UserId,
+                conversationId,
+                turnId,
+                request.IssueId,
+                new Dictionary<string, object?>
+                {
+                    ["workflowName"] = request.WorkflowName,
+                    ["repo"] = repoFullName,
+                    ["reason"] = early,
+                }).ConfigureAwait(false);
+            return ChatWorkflowInitiationResult.Refused(early);
+        }
 
         // 0. Only the workflows in the model-startable registry may be started from chat, and only
         //    with their listed inputs (fail closed, the whole dispatch), checked before any access
@@ -185,6 +202,24 @@ public sealed class ChatWorkflowInitiationService : IChatWorkflowInitiationServi
         Guid turnId,
         string? issueId,
         Dictionary<string, object?> data)
+        => _events.AppendAsync(ChatWorkflowAudit.Event(eventType, tenantId, userId, conversationId, turnId, issueId, data));
+}
+
+/// <summary>
+/// The chat audit event for a workflow start (<see cref="ChatEvents.WorkflowInitiated"/> or
+/// <see cref="ChatEvents.WorkflowRefused"/>), shared by the initiation service and the
+/// <c>workflow_control</c> tool's own refusals on a chat turn.
+/// </summary>
+public static class ChatWorkflowAudit
+{
+    public static DomainEvent Event(
+        string eventType,
+        Guid? tenantId,
+        Guid userId,
+        Guid conversationId,
+        Guid turnId,
+        string? issueId,
+        Dictionary<string, object?> data)
     {
         var tags = new Dictionary<string, object?>
         {
@@ -200,15 +235,15 @@ public sealed class ChatWorkflowInitiationService : IChatWorkflowInitiationServi
         if (!string.IsNullOrWhiteSpace(issueId))
             tags["issueId"] = issueId.Trim();
 
-        return _events.AppendAsync(new DomainEvent
+        return new DomainEvent
         {
             Id = UuidV7.NewGuid(),
             Type = eventType,
-            TenantId = tenantId,
+            TenantId = tenantId is Guid t && t != Guid.Empty ? t : null,
             Tags = JsonSerializer.Serialize(tags),
             Metadata = """{"workflowVersion":"1.0.0","eventSource":"orchestrator-chat"}""",
             Data = JsonSerializer.Serialize(data),
             CreatedAt = DateTime.UtcNow,
-        });
+        };
     }
 }
