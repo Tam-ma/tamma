@@ -452,7 +452,7 @@ public static partial class DesktopCodingPolicy
     /// to an acceptance criterion, the plan or a regression. Anything else is a note.
     /// </summary>
     public static bool IsBlockingSelfReviewFinding(SettleIssue i)
-        => i.Category == SecurityCategory
+        => DesktopFindingRisk.IsSecurity(i.Category)
            || (DesktopReviewSettle.IsOpen(i.Severity) && SelfReviewTiedCategories.Contains(i.Category));
 
     /// <summary>The verdict on a red receipt.</summary>

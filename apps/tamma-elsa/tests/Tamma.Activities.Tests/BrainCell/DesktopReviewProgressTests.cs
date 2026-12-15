@@ -373,6 +373,32 @@ public class DesktopReviewProgressTests
         rated.SeverityReason.Should().Contain("raised from minor");
     }
 
+    [TestCase(null, "major")]
+    [TestCase("severe", "major")]
+    [TestCase("high", "major")]
+    [TestCase("blocker", "critical")]
+    [TestCase("medium", "minor")]
+    [TestCase("style", "trivial")]
+    public void An_unknown_reviewer_severity_fails_closed(string? reviewer, string expected)
+        => DesktopFindingRisk.ReviewerSeverity(reviewer).Should().Be(expected);
+
+    [TestCase("security", true)]
+    [TestCase("Security-Injection", true)]
+    [TestCase("vulnerability", true)]
+    [TestCase("appsec", true)]
+    [TestCase("correctness", false)]
+    public void Security_categories_are_recognised_by_their_name(string category, bool security)
+        => DesktopFindingRisk.IsSecurity(category).Should().Be(security);
+
+    [Test]
+    public void A_duplicate_finding_id_uses_its_most_severe_entry()
+    {
+        var floored = DesktopFindingRisk.FloorByReviewer(
+            DesktopFindingRisk.Read(new List<FindingAssessmentReceipt> { Assess("x", "internal", "rare", "minor") }, new[] { "x" })!,
+            new[] { new SettleIssue("x", "minor", "plan"), new SettleIssue("x", "critical", "plan") });
+        floored.Single().Severity.Should().Be("critical");
+    }
+
     [Test]
     public void The_orchestrator_may_rate_a_finding_higher_than_the_reviewer()
     {

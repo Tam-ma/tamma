@@ -96,7 +96,7 @@ The stuck (or capped) loop goes to `settle_orchestrator`. The Orchestrator first
 
 | Risk | Decision |
 |---|---|
-| High impact and likely, or severity critical | `revise`: continue with `settle.direction` ("take approach X", "drop finding F as out of scope"), or `replan`: the same, with the design redone first (the accepted red tests stay). The Orchestrator can never accept a critical finding as done: only a person can (the risk guard). Its rating is never below the reviewer's: per finding the higher severity counts, and a `security` finding is critical. |
+| High impact and likely, or severity critical | `revise`: continue with `settle.direction` ("take approach X", "drop finding F as out of scope"), or `replan`: the same, with the design redone first (the accepted red tests stay). The Orchestrator can never accept a critical finding as done: only a person can (the risk guard). Its rating is never below the reviewer's: per finding the higher severity counts (the most severe entry when an id is listed twice), a security finding (a category naming security, appsec or a vulnerability) is critical, and a missing or unknown reviewer severity counts as major. |
 | Real impact but unlikely, or likely but low impact | `tech_debt`: done now, the fix deferred. `settle.suggested_fix` is required. |
 | Low impact and unlikely, or a limitation by design | `known_issue`: done, an accepted limitation. |
 

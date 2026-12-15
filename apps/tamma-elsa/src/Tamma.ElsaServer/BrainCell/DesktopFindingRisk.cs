@@ -106,9 +106,9 @@ public static class DesktopFindingRisk
     /// </summary>
     public static IReadOnlyList<FindingAssessment> FloorByReviewer(IReadOnlyList<FindingAssessment> assessed, IReadOnlyList<SettleIssue> issues)
     {
-        var byId = new Dictionary<string, SettleIssue>(StringComparer.Ordinal);
-        foreach (var i in issues) byId.TryAdd(i.Id, i);
-        return assessed.Select(a => byId.TryGetValue(a.Id, out var issue) ? Floor(a, issue) : a).ToList();
+        // A finding id listed more than once: every entry is a floor, so the most severe one counts.
+        var byId = issues.GroupBy(i => i.Id, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.ToList(), StringComparer.Ordinal);
+        return assessed.Select(a => byId.TryGetValue(a.Id, out var entries) ? entries.Aggregate(a, Floor) : a).ToList();
     }
 
     private static FindingAssessment Floor(FindingAssessment a, SettleIssue issue)
@@ -120,16 +120,24 @@ public static class DesktopFindingRisk
         return a with { Severity = reviewer, SeverityReason = Short($"raised from {a.Severity}: {why}. {a.SeverityReason}") };
     }
 
-    /// <summary>A security finding: only a person can accept it as done.</summary>
-    public static bool IsSecurity(string? category) => string.Equals(category?.Trim(), "security", StringComparison.OrdinalIgnoreCase);
+    /// <summary>A security finding (security, appsec, vulnerability, …): only a person can accept it as done.</summary>
+    public static bool IsSecurity(string? category)
+        => category is not null
+           && (category.Contains("secur", StringComparison.OrdinalIgnoreCase) || category.Contains("vuln", StringComparison.OrdinalIgnoreCase)
+               || category.Contains("appsec", StringComparison.OrdinalIgnoreCase));
 
-    /// <summary>A reviewer's severity on this scale (reviewers report critical|major|minor|style or critical|high|medium|low).</summary>
+    /// <summary>
+    /// A reviewer's severity on this scale (reviewers report critical|major|minor|style or
+    /// critical|high|medium|low). Fails closed like <see cref="DesktopReviewSettle.IsOpen"/>: a
+    /// missing or unknown severity is major, never trivial.
+    /// </summary>
     public static string ReviewerSeverity(string? severity) => severity?.Trim().ToLowerInvariant() switch
     {
         "critical" or "blocker" => "critical",
         "major" or "high" => "major",
         "minor" or "medium" => "minor",
-        _ => "trivial",
+        "low" or "trivial" or "nit" or "suggestion" or "style" or "info" => "trivial",
+        _ => "major",
     };
 
     public static bool IsCritical(FindingAssessment a)
