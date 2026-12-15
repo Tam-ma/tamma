@@ -99,6 +99,10 @@ Read accepted acceptance criteria, triage decision, findings
 
 `ACCEPTANCE.CRITERIA.MISSING`, `ACCEPTANCE.VERIFIED.SUCCESS` / `ACCEPTANCE.VERIFIED.FAILED` (counts: criteria, asked, met, unmet, untested; the person's words are never in the event), `ACCEPTANCE.DECIDED.ACCEPTED` / `ACCEPTANCE.DECIDED.GAPS` / `ACCEPTANCE.DECIDED.NEEDS_HUMAN`, `ACCEPTANCE.RECORDED.SUCCESS` / `ACCEPTANCE.RECORDED.FAILED`. The verify run also records one `AGENT_RUN.EXACT_STRING.CHECKED` per exact string, by id (`ASK-2.1`), never the string: `success` when proven, `error` when not proven or not written in the added code, `partial` when the tests could not run.
 
+## Planning note
+
+Epic 41's Story 41-15 (acceptance verification) is closed as delivered by this workflow. The story planned a separate binding that rewrote the `tester` / `verify-acceptance` prompt to the `review` document format; that would have broken this workflow, which reads the prompt's met / unmet / untested reply. The story file (`docs/stories/epic-41/story-41-15/`) maps each of its acceptance criteria to the code and tests here. This workflow does not store its result as a `review` document; the events above, the issue comment and the label are the record.
+
 ---
 
 _See also: [Single Issue Cycle](Workflow-Single-Issue-Cycle) | [Desktop Issue Cycle](../desktop/Workflow-Desktop-Issue-Cycle) | [Code Review Panel](Workflow-Code-Review-Panel) | [Workflows Index](Workflows)_
