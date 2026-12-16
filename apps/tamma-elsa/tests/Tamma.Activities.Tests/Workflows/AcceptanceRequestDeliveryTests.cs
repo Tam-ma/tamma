@@ -39,7 +39,7 @@ namespace Tamma.Activities.Tests.Workflows;
 /// <summary>
 /// The accept gate's request must reach the Orchestrator for the run's tenant. The REAL
 /// <see cref="DocumentLifecycleWorkflow"/> publishes through the REAL <see cref="EngineChannelPublisher"/>,
-/// and the outbox post is answered by the REAL API handler (<see cref="ChannelEndpoints.EnqueueFromEngine"/>)
+/// and the outbox post is answered by the REAL API handler (<see cref="ChannelEndpoints.EnqueueAcceptanceRequestFromEngine"/>)
 /// and the REAL <see cref="ChannelOutboxService"/> over an in-memory outbox table. Only the model, the
 /// review, the hub transport and the other API routes are stubbed.
 ///
@@ -688,7 +688,7 @@ public class AcceptanceRequestDeliveryTests
                 new Mock<IHubContext<UserChannelHub, IUserChannelClient>> { DefaultValue = DefaultValue.Mock }.Object,
                 NullLogger<ChannelOutboxService>.Instance, Notifier);
 
-            var result = await ChannelEndpoints.EnqueueFromEngine(
+            var result = await ChannelEndpoints.EnqueueAcceptanceRequestFromEngine(
                 enqueue, service, tenantContext, _apiServices.GetRequiredService<ILoggerFactory>());
             var http = new DefaultHttpContext { RequestServices = _apiServices };
             http.Response.Body = new MemoryStream();

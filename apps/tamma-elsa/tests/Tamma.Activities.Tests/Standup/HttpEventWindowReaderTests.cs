@@ -247,6 +247,45 @@ public class HttpEventWindowReaderTests
     }
 
     [Test]
+    public async Task ARevisedDocument_AskedAgainUnderTheSameSession_IsOpenAgain()
+    {
+        // Review of #757: the lifecycle keeps the session across revise rounds. A session that was
+        // ever closed read as closed for good, so a rerun sent a second digest while the revised
+        // one was still waiting.
+        var api = new Api
+        {
+            Respond = _ => Api.Ok(Page(null,
+                Approval(1, "APPROVAL.REQUESTED", "s1"), Approval(2, "APPROVAL.PROVIDED", "s1"),
+                Approval(3, "APPROVAL.REQUESTED", "s1"))),
+        };
+
+        (await Reader(api).FindOpenDecisionAsync(Tenant, "k", CancellationToken.None)).Should().Be("s1");
+    }
+
+    [Test]
+    public async Task RevisionRounds_SplitAcrossPages_UseTheLatestRequestAndTheLatestClose()
+    {
+        // Round 1 asked and revised on page 1; round 2 asked on page 2 and answered on page 3.
+        var pages = new Queue<string>(new[]
+        {
+            Page(10, Approval(1, "APPROVAL.REQUESTED", "s1"), Approval(2, "APPROVAL.PROVIDED", "s1")),
+            Page(20, Approval(3, "APPROVAL.REQUESTED", "s1")),
+            Page(null, Approval(4, "APPROVAL.PROVIDED", "s1")),
+        });
+        var closedApi = new Api { Respond = _ => Api.Ok(pages.Dequeue()) };
+        (await Reader(closedApi).FindOpenDecisionAsync(Tenant, "k", CancellationToken.None)).Should().BeNull();
+        closedApi.Requests.Should().HaveCount(3);
+
+        var open = new Queue<string>(new[]
+        {
+            Page(10, Approval(1, "APPROVAL.REQUESTED", "s1"), Approval(2, "APPROVAL.PROVIDED", "s1")),
+            Page(null, Approval(3, "APPROVAL.REQUESTED", "s1")),
+        });
+        var openApi = new Api { Respond = _ => Api.Ok(open.Dequeue()) };
+        (await Reader(openApi).FindOpenDecisionAsync(Tenant, "k", CancellationToken.None)).Should().Be("s1");
+    }
+
+    [Test]
     public async Task AnOpenDecisionRead_ThatFails_Throws_NeverReadsAsNothingPending()
     {
         var api = new Api { Respond = _ => new HttpResponseMessage(HttpStatusCode.ServiceUnavailable) };

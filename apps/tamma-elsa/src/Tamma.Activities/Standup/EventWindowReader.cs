@@ -161,8 +161,11 @@ public sealed class HttpEventWindowReader : IEventWindowReader
                 "The open-decision read needs a verified tenant; without one the event query returns nothing.",
                 retryable: false, severity: TammaErrorSeverity.High);
 
+        // A session can be asked more than once: a revise answer closes one round and the revised
+        // document is asked again under the same session. So a session is open when its latest
+        // request comes after its latest closing event, not when it has never been closed.
         var requested = new Dictionary<string, long>(StringComparer.Ordinal);
-        var closed = new HashSet<string>(StringComparer.Ordinal);
+        var closed = new Dictionary<string, long>(StringComparer.Ordinal);
         long? cursor = null;
         for (var page = 0; page < _maxPagesPerFamily; page++)
         {
@@ -178,10 +181,11 @@ public sealed class HttpEventWindowReader : IEventWindowReader
             {
                 if (session.Length == 0) continue;
                 if (type == "APPROVAL.REQUESTED") requested[session] = Math.Max(seq, requested.GetValueOrDefault(session));
-                else if (ClosingApprovalEvents.Contains(type)) closed.Add(session);
+                else if (ClosingApprovalEvents.Contains(type)) closed[session] = Math.Max(seq, closed.GetValueOrDefault(session));
             }
             if (next is null)
-                return requested.Where(r => !closed.Contains(r.Key)).OrderByDescending(r => r.Value)
+                return requested.Where(r => !closed.TryGetValue(r.Key, out var shut) || r.Value > shut)
+                    .OrderByDescending(r => r.Value)
                     .Select(r => r.Key).FirstOrDefault();
             cursor = next;
         }
