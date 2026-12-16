@@ -44,6 +44,26 @@ cell `(senior_developer, review-diff)` — see Amendment A7, which replaces A4's
 > - **Input.** `diff-review` reviews the diff it is given; it does not fetch one. A run without a
 >   repository, a pull request number or commit, or the diff fails before any model call.
 
+> **Amendment A10 (2026-12-15) — third review of #754, fixed before merge.**
+> - **The lifecycle gets the parent the run reports.** A run that re-enters at Review, Accept or
+>   Complete now passes the stored draft's parent to the lifecycle (`DiffReviewBindingHelper.ParentFor`),
+>   so a revision made after the re-entry carries the same parent the run reports. Before, the
+>   revision carried the issue's current criteria and the report gave the old one.
+> - **The verdict follows the lifecycle's own read.** Two runs can overlap: this run reads "not
+>   started", another run accepts the review, then this run's lifecycle reads "accepted". Verdict
+>   suppression now uses the lifecycle's new `reEntryStage` output, so only the run that accepted the
+>   review emits **DIFF_REVIEW.RUN.VERDICT**.
+> - **A failed store read in the lifecycle ends `failed`, for every caller.** The lifecycle turns on
+>   `CaptureReadFailure` and ends with status `failed`, an empty outcome and the store's error in a
+>   new `error` output. Before, the read threw and the caller read the missing result as `escalated`,
+>   with the error lost. This changes the other lifecycle callers too (A9 said they were unchanged):
+>   they pass a non-accepted status through, so they now report `failed` with the cause instead of
+>   `escalated`. Tech-debt triage already classes any status other than accepted, rejected or
+>   escalated as a failed run.
+> - **Not covered.** A run whose own read says "not started" and whose lifecycle then reads
+>   "accepted" reports the issue's current criteria as the parent, because it never read the stored
+>   draft. The document id and verdict it reports are right.
+
 > **Amendment A9 (2026-12-15) — re-review of #754, fixed before merge.**
 > - **The diff digest is in every key.** Retargeting a pull request changes its diff but keeps its head
 >   commit, so a key of commit alone gave the new diff the old approval. Keys are now

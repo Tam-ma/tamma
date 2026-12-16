@@ -19,31 +19,31 @@ See [How work documents are reviewed](Document-Lifecycle) for the idea behind it
 
 ## Steps
 
-1. **Init** (line 165). Reads the inputs, resolves the acceptance rules, and starts a decision session.
-2. **Compute Re-Entry Position** (line 229) and **Apply Re-Entry** (line 241). Checks the document store for this issue and type. After a crash the run continues where it was:
+1. **Init** (line 235). Reads the inputs, resolves the acceptance rules, and starts a decision session.
+2. **Compute Re-Entry Position** (line 307), **Re-Entry Read OK?** (line 323) and **Apply Re-Entry** (line 342). Checks the document store for this issue and type. If the store cannot be read, **Record Re-Entry Read Failure** (line 328) ends the run with status `failed`, an empty outcome, and the store's error in the `error` output; nothing is produced, and nothing is escalated to a person. After a crash the run continues where it was:
    - already accepted → emit `DOCUMENT.REENTERED` and finish as accepted (no second `DOCUMENT.ACCEPTED`);
    - at review → skip to review;
    - at accept → wait for the decision again;
    - a revision to validate → validate;
    - otherwise produce.
-3. **Produce** (line 334). Dispatches [LLM Call](Workflow-LLM-Call) with `agentRole = producerRole`, `action = producerAction` and the producer variables. Tools are off by default. A binding can pass `producerEnableTools = true`; even then the producer gets tools only when its template (or the tenant's override of it) also allows them, because `llm-call` requires both. The repair and revise calls follow the same rule. Five bindings opt in, because their producer reads the repository: [Triage Context Gathering](Workflow-Triage-Context-Gathering) (`triage-context-scan`), [Debug Diagnosis](Workflow-Debug-Diagnosis) (`debug-rootcause`), [Plan Generation](Workflow-Plan-Generation) (`plan-system-design`), [Task Creation](Workflow-Task-Creation) (`create-tasks`) and [Test Case Creation](Workflow-Test-Case-Creation) (`write-tests`). `ProducerToolsOptInTests` pins that list, and reads the source so an opt-in can only be the literal `true`. With tools off the API offers the model no tools at all, so the agent's own tool list does not apply. Emits `DOCUMENT.PRODUCED.SUCCESS` or `.FAILED`.
-4. **Validate Draft** (line 349). Runs the document type's validator (with `validationContextJson` when given). A failed or unparseable produce counts as a validation failure (`PRODUCE_FAILED`). Emits `DOCUMENT.VALIDATED.*`.
-   - Invalid and repair budget left → **Dispatch Repair** (line 427, LLM Call with the violations in the feedback variable) → validate again.
+3. **Produce** (line 420). Dispatches [LLM Call](Workflow-LLM-Call) with `agentRole = producerRole`, `action = producerAction` and the producer variables. Tools are off by default. A binding can pass `producerEnableTools = true`; even then the producer gets tools only when its template (or the tenant's override of it) also allows them, because `llm-call` requires both. The repair and revise calls follow the same rule. Five bindings opt in, because their producer reads the repository: [Triage Context Gathering](Workflow-Triage-Context-Gathering) (`triage-context-scan`), [Debug Diagnosis](Workflow-Debug-Diagnosis) (`debug-rootcause`), [Plan Generation](Workflow-Plan-Generation) (`plan-system-design`), [Task Creation](Workflow-Task-Creation) (`create-tasks`) and [Test Case Creation](Workflow-Test-Case-Creation) (`write-tests`). `ProducerToolsOptInTests` pins that list, and reads the source so an opt-in can only be the literal `true`. With tools off the API offers the model no tools at all, so the agent's own tool list does not apply. Emits `DOCUMENT.PRODUCED.SUCCESS` or `.FAILED`.
+4. **Validate Draft** (line 461). Runs the document type's validator (with `validationContextJson` when given). A failed or unparseable produce counts as a validation failure (`PRODUCE_FAILED`). Emits `DOCUMENT.VALIDATED.*`.
+   - Invalid and repair budget left → **Dispatch Repair** (line 540, LLM Call with the violations in the feedback variable) → validate again.
    - Invalid and no budget left → escalate `validation-exhausted`. The invalid draft is not persisted (the store refuses an invalid document).
-5. **Ambiguity Check** (line 455). If the document is an ambiguity assessment, or the caller passed `ambiguityScore`, a score at or above the threshold (default 0.7) escalates `ambiguity-above-threshold`.
-6. **Review**. Emits `DOCUMENT.REVIEW_REQUESTED`, dispatches the review workflow (default [Document Review](Workflow-Document-Review), line 481) with the work item the producer was given (`workItemJson`, else `itemJson`; `DocumentLifecycleHelper.ReadWorkItem`), then emits `DOCUMENT.REVIEWED`. The review routes:
+5. **Ambiguity Check** (line 568). If the document is an ambiguity assessment, or the caller passed `ambiguityScore`, a score at or above the threshold (default 0.7) escalates `ambiguity-above-threshold`.
+6. **Review**. Emits `DOCUMENT.REVIEW_REQUESTED`, dispatches the review workflow (default [Document Review](Workflow-Document-Review), line 594) with the work item the producer was given (`workItemJson`, else `itemJson`; `DocumentLifecycleHelper.ReadWorkItem`), then emits `DOCUMENT.REVIEWED`. The review routes:
    - `Approve` → accept stage;
-   - `RequestChanges` or `NeedsDiscussion` with rounds left → **Revise** (emit `DOCUMENT.REVISION_STARTED`, dispatch LLM Call, line 578) → validate again;
+   - `RequestChanges` or `NeedsDiscussion` with rounds left → **Revise** (emit `DOCUMENT.REVISION_STARTED`, dispatch LLM Call, line 697) → validate again;
    - no rounds left → escalate `rounds-exhausted`;
    - unreadable review → escalate `review-undecidable`.
 7. **Accept**.
-   - **Build Acceptance Request** (line 603).
-   - When `deliveryWorkflowDefinitionId` is set and this is the first entry to accept, **Dispatch Delivery** (line 673). Only [Design Proposal Delivery](Workflow-Design-Proposal-Delivery) uses this. A failed or missing delivery result escalates as `delivery-failed` before the acceptance request is published.
-   - **Publish Acceptance Request** (line 628). Sends the request to the engine channel. A transport error is logged, not fatal.
-   - **Wait For Document Decision** (line 635). Suspends until `POST /elsa/api/documents/decision/resume` supplies a decision (`Accept`, `RequestRevision`, `Reject`, `Escalate`). The bookmark name includes the tenant, so one tenant cannot resume another's gate. The acceptance request is published one step before this gate stores its bookmark, and the Orchestrator's rule-only answers (a pre-gate escalation, the daily spend cap) can arrive in that gap. So when no gate is waiting yet, the resume endpoint waits up to 5 seconds for it before it answers 404. A 404 tells the Orchestrator the gate was already answered, and an answer dropped that way would leave the workflow waiting forever (`DocumentDecisionResumeEndpoint.GateWait`).
-   - **Apply Guardrails** (line 693). Can only pass the decision through or turn it into an escalation: accepting a review that is not `Approve` or has a blocking issue escalates; `Reject` from the orchestrator channel escalates (reject is human-only); a revision past the round budget escalates. An accept that does not come from a person (the `orchestrator` or `api` channel) escalates when the document type says only a person may accept this document, whatever the autonomy level (see *Documents only a person may accept* below).
+   - **Build Acceptance Request** (line 722).
+   - When `deliveryWorkflowDefinitionId` is set and this is the first entry to accept, **Dispatch Delivery** (line 797). Only [Design Proposal Delivery](Workflow-Design-Proposal-Delivery) uses this. A failed or missing delivery result escalates as `delivery-failed` before the acceptance request is published.
+   - **Publish Acceptance Request** (line 751). Sends the request to the engine channel. A transport error is logged, not fatal.
+   - **Wait For Document Decision** (line 758). Suspends until `POST /elsa/api/documents/decision/resume` supplies a decision (`Accept`, `RequestRevision`, `Reject`, `Escalate`). The bookmark name includes the tenant, so one tenant cannot resume another's gate. The acceptance request is published one step before this gate stores its bookmark, and the Orchestrator's rule-only answers (a pre-gate escalation, the daily spend cap) can arrive in that gap. So when no gate is waiting yet, the resume endpoint waits up to 5 seconds for it before it answers 404. A 404 tells the Orchestrator the gate was already answered, and an answer dropped that way would leave the workflow waiting forever (`DocumentDecisionResumeEndpoint.GateWait`).
+   - **Apply Guardrails** (line 824). Can only pass the decision through or turn it into an escalation: accepting a review that is not `Approve` or has a blocking issue escalates; `Reject` from the orchestrator channel escalates (reject is human-only); a revision past the round budget escalates. An accept that does not come from a person (the `orchestrator` or `api` channel) escalates when the document type says only a person may accept this document, whatever the autonomy level (see *Documents only a person may accept* below).
    - Accept → `DOCUMENT.ACCEPTED`; reject → `DOCUMENT.REJECTED`; revision → back to step 6's revise; otherwise `DOCUMENT.ESCALATED`.
-8. **Persist** the final document and **Set Outputs** (line 838).
+8. **Persist** the final document and **Set Outputs** (line 983).
 
 Defaults (`apps/tamma-elsa/src/Tamma.Core/Documents/Policy/AcceptanceDefaults.cs:36`): 2 repair attempts, 2 revision rounds, ambiguity threshold 0.7.
 
@@ -80,13 +80,15 @@ A review never goes back to the provider that produced the work when another one
 
 | Output | Description |
 |--------|-------------|
-| `status` | `pending` while waiting for a decision, then `accepted`, `rejected` or `escalated` |
+| `status` | `pending` while waiting for a decision, then `accepted`, `rejected` or `escalated`; `failed` when the document store could not be read at the start |
 | `outcome` | For `escalated`: `validation-exhausted`, `ambiguity-above-threshold`, `rounds-exhausted`, `review-undecidable` or `delivery-failed` |
 | `documentId` | Final document id |
 | `lifecycleResult` | Result with lineage (all drafts and reviews) |
 | `documentJson` | Payload of the final document |
 | `decisionNotes` | The decider's notes |
 | `sessionId` | Decision session id |
+| `error` | Why a `failed` run failed (the store's error); empty otherwise |
+| `reEntryStage` | The re-entry stage: `produce`, `validate`, `review`, `accept` or `complete`. It is `complete` only when this run's own read of the store found the document already accepted, so a caller uses it to tell a document accepted in this run from one that was already accepted. A revision re-routes it to `validate`, so the other values are not where the run started |
 
 ## Dispatches
 
