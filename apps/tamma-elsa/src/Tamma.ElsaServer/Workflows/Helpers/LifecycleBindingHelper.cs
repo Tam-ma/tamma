@@ -74,7 +74,7 @@ public static class LifecycleBindingHelper
     /// </summary>
     public sealed record LifecycleExit(
         string Status, string? Outcome, string? DocumentId, string DocumentJson, string DecisionNotes,
-        string Error = "", string ReEntryStage = "");
+        string Error = "", string ReEntryStage = "", string ParentDocumentId = "");
 
     /// <summary>
     /// Fail-closed tolerant read of the <c>DispatchWorkflow</c> result dictionary (boxed /
@@ -102,7 +102,8 @@ public static class LifecycleBindingHelper
             string.IsNullOrWhiteSpace(documentJson) ? "{}" : documentJson!,
             decisionNotes ?? "",
             ReadString(result, "error") ?? "",
-            ReadString(result, "reEntryStage") ?? "");
+            ReadString(result, "reEntryStage") ?? "",
+            ReadString(result, "parentDocumentId") ?? "");
     }
 
     /// <summary>Whether the lifecycle accepted the document (<c>status == accepted</c>).</summary>

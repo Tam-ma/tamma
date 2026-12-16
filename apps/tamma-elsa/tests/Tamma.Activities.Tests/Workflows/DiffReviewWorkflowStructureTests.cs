@@ -149,20 +149,22 @@ public class DiffReviewWorkflowStructureTests
     [Test]
     public void Workflow_RoutesOnlyTypedValues()
         => AllActivities().OfType<FlowDecision>().Select(d => d.Id)
-            .Should().BeEquivalentTo(new[] { "AlreadyAccepted", "ConsumedReadable", "FreshRun", "HasIssue", "InputsValid", "LifecycleAccepted", "ReEntryReadOk" });
+            .Should().BeEquivalentTo(new[] { "AlreadyAccepted", "ConsumedReadable", "FreshRun", "HasIssue", "InputsValid", "LifecycleAccepted", "ReEntryReadOk", "StartedThisRun" });
 
     [Test]
     public void Workflow_EmitsTheDiffReviewFamily_WithALoudFailure()
     {
         AllActivities().OfType<EmitDomainLifecycleEventActivity>().Select(a => a.Id)
-            .Should().BeEquivalentTo(new[] { "EmitDiffReviewStarted", "EmitDiffReviewVerdict", "EmitDiffReviewFailed" });
+            .Should().BeEquivalentTo(new[] { "EmitDiffReviewStarted", "EmitDiffReviewVerdict", "EmitDiffReviewReused", "EmitDiffReviewFailed" });
 
         DiffReviewEvents.Started.Should().Be("DIFF_REVIEW.RUN.STARTED");
         DiffReviewEvents.Verdict.Should().Be("DIFF_REVIEW.RUN.VERDICT");
+        DiffReviewEvents.Reused.Should().Be("DIFF_REVIEW.RUN.REUSED");
         DiffReviewEvents.Failed.Should().Be("DIFF_REVIEW.RUN.FAILED");
         EmitDomainLifecycleEventActivity.StatusForEvent(DiffReviewEvents.Failed).Should().Be("error");
         EmitDomainLifecycleEventActivity.StatusForEvent(DiffReviewEvents.Started).Should().Be("started");
         EmitDomainLifecycleEventActivity.StatusForEvent(DiffReviewEvents.Verdict).Should().Be("success");
+        EmitDomainLifecycleEventActivity.StatusForEvent(DiffReviewEvents.Reused).Should().Be("success");
         typeof(CodeReviewEvents).GetFields(BindingFlags.Public | BindingFlags.Static)
             .Select(f => f.GetValue(null) as string)
             .Should().NotContain(e => e != null && e.StartsWith("DIFF_REVIEW.", StringComparison.Ordinal),

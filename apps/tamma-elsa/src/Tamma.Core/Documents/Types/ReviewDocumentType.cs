@@ -28,6 +28,12 @@ public sealed class ReviewDocumentType : IDocumentType
     /// <summary>An issue has no category (D10 — category stays a free non-empty string).</summary>
     public const string IssueMissingCategory = "ISSUE_MISSING_CATEGORY";
 
+    /// <summary>
+    /// An issue states no severity. Without this check a missing severity reads as the enum default, and
+    /// a verdict that counts blocking issues by their written severity counts it as not blocking.
+    /// </summary>
+    public const string IssueMissingSeverity = "ISSUE_MISSING_SEVERITY";
+
     /// <summary>An issue carries no concrete suggested fix (AC2) — legacy fix-less issues fail here (D4).</summary>
     public const string IssueMissingFix = "ISSUE_MISSING_FIX";
 
@@ -164,6 +170,26 @@ public sealed class ReviewDocumentType : IDocumentType
                 violations.Add(new DocumentViolation(
                     IssueMissingFix,
                     $"Issue {label} carries no concrete suggested fix — a review issue must say how to resolve it."));
+        }
+
+        // Review of #754 round 4: every issue states its severity. The typed read turns a missing one into
+        // the enum default, so this reads the raw payload; a verdict counts blocking issues by what is written.
+        if (payload.TryGetProperty("issues", out var rawIssues) && rawIssues.ValueKind == JsonValueKind.Array)
+        {
+            var at = 0;
+            foreach (var raw in rawIssues.EnumerateArray())
+            {
+                at++;
+                if (raw.ValueKind != JsonValueKind.Object) continue;
+                if (raw.TryGetProperty("severity", out var sev) && sev.ValueKind == JsonValueKind.String
+                    && !string.IsNullOrWhiteSpace(sev.GetString()))
+                    continue;
+                var what = raw.TryGetProperty("description", out var d) && d.ValueKind == JsonValueKind.String
+                    && !string.IsNullOrWhiteSpace(d.GetString()) ? $"'{d.GetString()}'" : $"#{at}";
+                violations.Add(new DocumentViolation(
+                    IssueMissingSeverity,
+                    $"Issue {what} states no severity — every issue must say critical, major, minor or suggestion."));
+            }
         }
 
         // AC3 flagship: an approving decision may not coexist with a blocking issue.

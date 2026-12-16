@@ -200,6 +200,28 @@ public class DiffReviewExecutionTests
     }
 
     [Test]
+    public async Task AnIssueWithoutASeverity_IsRepaired_SoTheVerdictCountsItsBlockingIssues()
+    {
+        // Review of #754 round 4 (finding 4): a security issue with no severity passed validation and
+        // was counted as not blocking. It must fail validation and be repaired.
+        Llm.Enqueue(RequestChanges.Replace("\"severity\":\"critical\",", ""));
+        Llm.Enqueue(RequestChanges);
+        for (var i = 0; i < 4; i++) Reviews.Enqueue(ApproveDocumentReview);
+        var capture = new CapturingHandler();
+        var publisher = new CapturingPublisher();
+        await using var provider = await BuildHostAsync(capture, publisher, realReview: false);
+
+        var runId = await StartAsync(provider);
+        await AcceptAsync(provider, publisher);
+
+        var state = await ElsaRuntimeHarness.WaitForFinishedAsync(provider, runId, TimeSpan.FromSeconds(30));
+        state.Output["status"].Should().Be("completed");
+        LlmVariables.Should().HaveCount(2, "the draft without a severity failed validation and was repaired once");
+        LlmVariables.Last().Should().Contain("severity", "the repair notes ask for the missing severity");
+        state.Output["blockingCount"].Should().Be(1);
+    }
+
+    [Test]
     public async Task AReviewOfAnotherChange_IsRepaired_ToTheChangeAskedFor()
     {
         Llm.Enqueue(WrongPullRequest);
@@ -337,7 +359,8 @@ public class DiffReviewExecutionTests
         state.Output["decision"].Should().Be("request-changes");
         LlmVariables.Should().BeEmpty();
         capture.EventTypes().Should().NotContain(DiffReviewEvents.Started)
-            .And.NotContain(DiffReviewEvents.Verdict, "the verdict was reported when the review was accepted");
+            .And.NotContain(DiffReviewEvents.Verdict, "the verdict was reported when the review was accepted")
+            .And.NotContain(DiffReviewEvents.Reused, "this run never started, so it has nothing to close");
     }
 
     // ── review of #754: an accepted review is checked before it is reported ──
@@ -503,6 +526,42 @@ public class DiffReviewExecutionTests
         LlmVariables.Should().BeEmpty();
         capture.EventTypes().Should().NotContain(DiffReviewEvents.Verdict,
             "the run that produced and accepted the review emitted its verdict");
+    }
+
+    [Test]
+    public async Task AReviewAcceptedByAnotherRun_ReportsTheParentTheAcceptedDocumentCarries()
+    {
+        // Review of #754 round 4 (finding 2): this run never read the stored draft, so the parent must
+        // come from the lifecycle's terminal document, not the issue's current criteria.
+        Mode = StoreMode.AcceptedBetweenReads;
+        AcceptedParent = OldCriteriaId;
+        var capture = new CapturingHandler();
+        await using var provider = await BuildHostAsync(capture, new CapturingPublisher(), realReview: false);
+
+        var state = await ElsaRuntimeHarness.WaitForFinishedAsync(provider, await StartAsync(provider), TimeSpan.FromSeconds(30));
+
+        state.Output["status"].Should().Be("completed");
+        state.Output["documentId"].Should().Be(AcceptedReviewId.ToString());
+        state.Output["parentDocumentId"].Should().Be(OldCriteriaId.ToString(),
+            "the run reports the parent the accepted document carries");
+    }
+
+    [Test]
+    public async Task ARunThatStarted_AndReusedAnotherRunsReview_EndsWithAReusedEvent()
+    {
+        // Review of #754 round 4 (finding 3): a run that emitted STARTED must end with a terminal event.
+        Mode = StoreMode.AcceptedBetweenReads;
+        var capture = new CapturingHandler();
+        await using var provider = await BuildHostAsync(capture, new CapturingPublisher(), realReview: false);
+
+        var state = await ElsaRuntimeHarness.WaitForFinishedAsync(provider, await StartAsync(provider), TimeSpan.FromSeconds(30));
+
+        state.Output["status"].Should().Be("completed");
+        capture.EventTypes().Should().Contain(DiffReviewEvents.Started)
+            .And.Contain(DiffReviewEvents.Reused)
+            .And.NotContain(DiffReviewEvents.Verdict);
+        capture.Event(DiffReviewEvents.Reused).GetProperty("tags").GetProperty("documentId").GetString()
+            .Should().Be(AcceptedReviewId.ToString(), "the event names the review it reused");
     }
 
     [Test]

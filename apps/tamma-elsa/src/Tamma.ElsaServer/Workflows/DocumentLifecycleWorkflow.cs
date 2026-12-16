@@ -996,6 +996,9 @@ public class DocumentLifecycleWorkflow : WorkflowBase
                 WithLabel(new SetOutput { Id = "OutputError", OutputName = new("error"), OutputValue = new(ctx => (object)(outError.Get(ctx) ?? "")) }, "Output error"),
                 // Review of #754 round 3 — where this run re-entered (produce/validate/review/accept/complete),
                 // so a caller can tell "accepted in this run" from "already accepted" by the child's own read.
+                // Review of #754 round 4 — the parent the terminal document carries, so a caller reports
+                // the lineage of the document it got back, not the one it asked for.
+                WithLabel(new SetOutput { Id = "OutputParentDocumentId", OutputName = new("parentDocumentId"), OutputValue = new(ctx => (object)DocumentLifecycleHelper.CurrentParentId(stateJson.Get(ctx))) }, "Output parentDocumentId"),
                 WithLabel(new SetOutput { Id = "OutputReEntryStage", OutputName = new("reEntryStage"), OutputValue = new(ctx => (object)(reEntryStage.Get(ctx) ?? "")) }, "Output reEntryStage"),
             }
         };

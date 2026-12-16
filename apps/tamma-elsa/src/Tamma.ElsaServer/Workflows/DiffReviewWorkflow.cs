@@ -395,11 +395,13 @@ public class DiffReviewWorkflow : WorkflowBase
                 decision.Set(ctx, verdict.Decision);
                 issueCount.Set(ctx, verdict.IssueCount);
                 blockingCount.Set(ctx, verdict.BlockingCount);
-                // A re-entry (at Review, Accept or Complete) works on a draft that was stored before
-                // this run, so it keeps that draft's lineage: the criteria may have been revised
-                // since, and it may have had no parent at all.
-                parentDocumentId.Set(ctx, DiffReviewBindingHelper.ParentFor(
-                    positionStage.Get(ctx), reEntryDocJson.Get(ctx), criteriaDocId.Get(ctx), planDocId.Get(ctx)));
+                // An accepted review reports the parent its own document carries (review of #754 round 4):
+                // with overlapping runs this run may never have read the stored draft. Otherwise, the
+                // parent this run worked with: a re-entry keeps the stored draft's lineage.
+                parentDocumentId.Set(ctx, accepted
+                    ? exit.ParentDocumentId
+                    : DiffReviewBindingHelper.ParentFor(
+                        positionStage.Get(ctx), reEntryDocJson.Get(ctx), criteriaDocId.Get(ctx), planDocId.Get(ctx)));
 
                 return DiffReviewBindingHelper.ProjectReview(exit.DocumentJson);
             })
@@ -434,6 +436,26 @@ public class DiffReviewWorkflow : WorkflowBase
                 prNumber.Get(ctx), commitSha.Get(ctx))),
         };
         emitVerdict.SetDisplayText("Emit Diff Review Verdict");
+
+        // Review of #754 round 4: a run that emitted STARTED and then found the review already accepted
+        // by another run closes with REUSED (naming the reused review), so every STARTED has a terminal.
+        var startedThisRun = new FlowDecision(ctx => positionStage.Get(ctx) == "produce")
+        { Id = "StartedThisRun", Name = "Started By This Run?" };
+        startedThisRun.SetDisplayText("Started By This Run?");
+
+        var emitReused = new EmitDomainLifecycleEventActivity
+        {
+            Id = "EmitDiffReviewReused", Name = "Emit Diff Review Reused",
+            EventType = new(DiffReviewEvents.Reused),
+            IssueId = new(ctx => EventIssueId(issueId.Get(ctx), scopedIssueId.Get(ctx))),
+            Repository = new(ctx => repository.Get(ctx)),
+            TagsJson = new(ctx => DiffReviewBindingHelper.BuildChangeTagsJson(prNumber.Get(ctx), commitSha.Get(ctx))),
+            CorrelationId = new(ctx => scopedIssueId.Get(ctx)),
+            TenantId = new(ctx => tenantId.Get(ctx)),
+            DocumentId = new(ctx => exitDocId.Get(ctx)),
+            Detail = new(ctx => "Another run accepted this change's review first; this run reused it."),
+        };
+        emitReused.SetDisplayText("Emit Diff Review Reused");
 
         var emitFailed = new EmitDomainLifecycleEventActivity
         {
@@ -480,7 +502,7 @@ public class DiffReviewWorkflow : WorkflowBase
                 readInputs, inputsValidGate, computeReEntry, reEntryReadOk, recordReEntryReadFailure, readPositionStage, freshRun, emitStarted,
                 hasIssue, fetchCriteria, fetchPlan, readConsumedContext, consumedReadableGate,
                 dispatchLifecycle, readLifecycleExit,
-                acceptedGate, alreadyAccepted, emitVerdict, emitFailed,
+                acceptedGate, alreadyAccepted, startedThisRun, emitReused, emitVerdict, emitFailed,
                 exposeOutput,
             },
             Connections =
@@ -512,7 +534,10 @@ public class DiffReviewWorkflow : WorkflowBase
                 new(readLifecycleExit, acceptedGate),
 
                 new(new FlowEndpoint(acceptedGate, "True"),  new FlowEndpoint(alreadyAccepted)),
-                new(new FlowEndpoint(alreadyAccepted, "True"),  new FlowEndpoint(exposeOutput)),
+                new(new FlowEndpoint(alreadyAccepted, "True"),  new FlowEndpoint(startedThisRun)),
+                new(new FlowEndpoint(startedThisRun, "True"),  new FlowEndpoint(emitReused)),
+                new(new FlowEndpoint(startedThisRun, "False"), new FlowEndpoint(exposeOutput)),
+                new(emitReused, exposeOutput),
                 new(new FlowEndpoint(alreadyAccepted, "False"), new FlowEndpoint(emitVerdict)),
                 new(emitVerdict, exposeOutput),
                 new(new FlowEndpoint(acceptedGate, "False"), new FlowEndpoint(emitFailed)),

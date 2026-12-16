@@ -20,6 +20,13 @@ public static class DiffReviewEvents
     /// </summary>
     public const string Verdict = "DIFF_REVIEW.RUN.VERDICT";
 
+    /// <summary>
+    /// Success terminal for a run that emitted <see cref="Started"/> and then found the review already
+    /// accepted by another run, so it reused that review instead of writing one. The event names the
+    /// reused document. Emits no <see cref="Verdict"/>: the run that accepted the review emitted it.
+    /// </summary>
+    public const string Reused = "DIFF_REVIEW.RUN.REUSED";
+
     /// <summary>Error-status terminal: no review was accepted; the detail names why.</summary>
     public const string Failed = "DIFF_REVIEW.RUN.FAILED";
 }

@@ -145,6 +145,15 @@ public class DiffReviewBindingHelperTests
             .Should().Contain("issues list", "a null or missing list would read as zero issues");
 
     [Test]
+    public void AnAcceptedReview_WithAnIssueWithoutASeverity_IsNotReportable()
+        // Review of #754 round 4 (finding 4): the verdict counts blocking issues by severity, so an
+        // issue without one would be counted as not blocking.
+        => DiffReviewBindingHelper.DescribeAcceptedReviewProblem(Guid.NewGuid().ToString(),
+                """{"subject":{"kind":"diff","repository":"acme/shop","prNumber":42},"decision":"request-changes","summary":"one to fix","issues":[{"category":"security","description":"SQL built from input","suggestedFix":"bind it"}]}""",
+                Context)
+            .Should().Contain(ReviewDocumentType.IssueMissingSeverity);
+
+    [Test]
     public void AnAcceptedReview_OfAnotherChange_IsNotReportable()
         => DiffReviewBindingHelper.DescribeAcceptedReviewProblem(
                 Guid.NewGuid().ToString(), GoodReview.Replace("\"prNumber\":42", "\"prNumber\":41"), Context)
