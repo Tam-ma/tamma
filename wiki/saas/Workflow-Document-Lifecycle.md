@@ -6,7 +6,7 @@
 | **Class** | `DocumentLifecycleWorkflow` |
 | **Source** | `apps/tamma-elsa/src/Tamma.ElsaServer/Workflows/DocumentLifecycleWorkflow.cs` |
 | **Logic** | `apps/tamma-elsa/src/Tamma.ElsaServer/Workflows/Helpers/DocumentLifecycleHelper.cs` |
-| **Started by** | Every document-producing binding, waiting for completion: [ADR Authoring](Workflow-ADR-Authoring), [Acceptance Criteria Authoring](Workflow-Acceptance-Criteria-Authoring), [Ambiguity Scoring](Workflow-Ambiguity-Scoring), [Backlog Prioritization](Workflow-Backlog-Prioritization), [Clarifying Questions](Workflow-Clarifying-Questions) (twice), [Debug Diagnosis](Workflow-Debug-Diagnosis), [Design Proposal](Workflow-Design-Proposal), [Exploratory Test Charter](Workflow-Exploratory-Charter), [Issue Decomposition](Workflow-Issue-Decomposition), [Plan Generation](Workflow-Plan-Generation), [Research](Workflow-Research), [Task Creation](Workflow-Task-Creation), [Test Case Creation](Workflow-Test-Case-Creation), [Test Plan Authoring](Workflow-Test-Plan-Authoring), [Triage Context Gathering](Workflow-Triage-Context-Gathering), [Triage PO Decision](Workflow-Triage-PO-Decision) |
+| **Started by** | Every document-producing binding, waiting for completion: [ADR Authoring](Workflow-ADR-Authoring), [Acceptance Criteria Authoring](Workflow-Acceptance-Criteria-Authoring), [Ambiguity Scoring](Workflow-Ambiguity-Scoring), [Backlog Prioritization](Workflow-Backlog-Prioritization), [Clarifying Questions](Workflow-Clarifying-Questions) (twice), [Debug Diagnosis](Workflow-Debug-Diagnosis), [Design Proposal](Workflow-Design-Proposal), [Diff Review](Workflow-Diff-Review), [Exploratory Test Charter](Workflow-Exploratory-Charter), [Issue Decomposition](Workflow-Issue-Decomposition), [Plan Generation](Workflow-Plan-Generation), [Research](Workflow-Research), [Task Creation](Workflow-Task-Creation), [Test Case Creation](Workflow-Test-Case-Creation), [Test Plan Authoring](Workflow-Test-Plan-Authoring), [Triage Context Gathering](Workflow-Triage-Context-Gathering), [Triage PO Decision](Workflow-Triage-PO-Decision) |
 | **Waits** | `WaitForDocumentDecisionActivity` at the accept stage. No timeout. |
 
 Line references without a path point into the source file above.
@@ -19,8 +19,8 @@ See [How work documents are reviewed](Document-Lifecycle) for the idea behind it
 
 ## Steps
 
-1. **Init** (line 170). Reads the inputs, resolves the acceptance rules, and starts a decision session.
-2. **Compute Re-Entry Position** (line 234) and **Apply Re-Entry** (line 246). Checks the document store for this issue and type. After a crash the run continues where it was:
+1. **Init** (line 235). Reads the inputs, resolves the acceptance rules, and starts a decision session.
+2. **Compute Re-Entry Position** (line 307), **Re-Entry Read OK?** (line 323) and **Apply Re-Entry** (line 342). Checks the document store for this issue and type. If the store cannot be read, **Record Re-Entry Read Failure** (line 328) ends the run with status `failed`, an empty outcome, and the store's error in the `error` output; nothing is produced, and nothing is escalated to a person. After a crash the run continues where it was:
    - already accepted → emit `DOCUMENT.REENTERED` and finish as accepted (no second `DOCUMENT.ACCEPTED`);
    - at review → skip to review;
    - at accept → wait for the decision again;
@@ -35,7 +35,7 @@ See [How work documents are reviewed](Document-Lifecycle) for the idea behind it
 5. **Ambiguity Check** (line 460). If the document is an ambiguity assessment, or the caller passed `ambiguityScore`, a score at or above the threshold (default 0.7) escalates `ambiguity-above-threshold`.
 6. **Review**. Emits `DOCUMENT.REVIEW_REQUESTED`, dispatches the review workflow (default [Document Review](Workflow-Document-Review), line 481) with the work item the producer was given (`workItemJson`, else `itemJson`; `DocumentLifecycleHelper.ReadWorkItem`), then emits `DOCUMENT.REVIEWED`. The review routes:
    - `Approve` → accept stage;
-   - `RequestChanges` or `NeedsDiscussion` with rounds left → **Revise** (emit `DOCUMENT.REVISION_STARTED`, dispatch LLM Call, line 578) → validate again;
+   - `RequestChanges` or `NeedsDiscussion` with rounds left → **Revise** (emit `DOCUMENT.REVISION_STARTED`, dispatch LLM Call, line 697) → validate again;
    - no rounds left → escalate `rounds-exhausted`;
    - unreadable review → escalate `review-undecidable`.
 7. **Accept**.
@@ -90,6 +90,9 @@ A review never goes back to the provider that produced the work when another one
 | `persistError` | Empty, unless the escalated document could not be saved (the draft is still in `documentJson`) |
 | `decisionNotes` | The decider's notes |
 | `sessionId` | Decision session id |
+| `error` | Why a `failed` run failed (the store's error); empty otherwise |
+| `parentDocumentId` | The parent of the run's final document; empty when it has none or the run ended before any document |
+| `reEntryStage` | The re-entry stage: `produce`, `validate`, `review`, `accept` or `complete`. It is `complete` only when this run's own read of the store found the document already accepted, so a caller uses it to tell a document accepted in this run from one that was already accepted. A revision re-routes it to `validate`, so the other values are not where the run started |
 
 ## Dispatches
 

@@ -105,6 +105,8 @@ public class ActionGroupMembershipTests
             "agent-action:review-migration",
             // 18 → 19 (prompt audit 2026-12): + review-prose.
             "agent-action:review-prose",
+            // 19 → 20 (Story 41-17A): + review-diff.
+            "agent-action:review-diff",
             "document-type:findings", "document-type:ambiguity-assessment", "document-type:clarification",
             "document-type:decomposition", "document-type:plan", "document-type:design",
             "document-type:review", "document-type:triage-decision", "document-type:diagnosis",
@@ -480,7 +482,7 @@ public class ActionGroupMembershipTests
             [ActionGroup.PlanningAndAnalysis] = 44, // 43 → 44: + agent.ask.person
             // 24 → 25 (debug flows); 25 → 26 (db flow: + write-migration); 26 → 27 (logging flows: + add-observability).
             [ActionGroup.Authoring] = 27,
-            [ActionGroup.ReviewAndAcceptance] = 36, // 34 → 35 (db flow: + review-migration); 35 → 36 (+ review-prose)
+            [ActionGroup.ReviewAndAcceptance] = 37, // 36 → 37 (Story 41-17A: + review-diff); 34 → 35 (db flow: + review-migration); 35 → 36 (+ review-prose)
             [ActionGroup.Docs] = 13,
             [ActionGroup.CodeRead] = 13, // 12 → 13 (+ fs.read.outside, the shell reader); 10 → 12 (runner 1.21.0: + web.fetch, web.search)
             [ActionGroup.CodeWrite] = 1,
@@ -561,7 +563,7 @@ public class ActionGroupMembershipTests
         // 311 → 312: platform-automation +1 (runner.channel.open).
         // 312 → 318: the runner agent's six Claude Code tool actions (runner 1.21.0).
         // 318 → 320: + fs.write.agent-permissions, agent.ask.person.
-        counts.Values.Sum().Should().Be(333); // 332 → 333: engine.channel-outbox.acceptance-request (review of #758). 331 → 332: rollback.approval.resume (emergency rollback, Story 41-31). 330 → 331: automation:brain-cell-parked-run-service. 329 → 330: onboarding.installation-settings.set. 328 → 329: compliance.transcripts.policy.set (#440). 325 → 328: account.self.{profile.update,apikey.create,apikey.revoke} (#438). 324 → 325: account.self.erase. 320 → 324: the shell reader's shell.run, shell.invalid, shell.oversize, fs.read.outside
+        counts.Values.Sum().Should().Be(334); // 333 → 334: engine.channel-outbox.acceptance-request (review of #758). 332 → 333: agent-action:review-diff (Story 41-17A). 331 → 332: rollback.approval.resume (emergency rollback, Story 41-31). 330 → 331: automation:brain-cell-parked-run-service. 329 → 330: onboarding.installation-settings.set. 328 → 329: compliance.transcripts.policy.set (#440). 325 → 328: account.self.{profile.update,apikey.create,apikey.revoke} (#438). 324 → 325: account.self.erase. 320 → 324: the shell reader's shell.run, shell.invalid, shell.oversize, fs.read.outside
         foreach (var (group, count) in counts)
             ActionCatalog.ByGroup[group].Should().HaveCount(count, $"group '{group.ToWire()}'");
     }

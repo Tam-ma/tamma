@@ -162,6 +162,10 @@ public class DocumentLifecycleWorkflow : WorkflowBase
         var reEntryPositionJson = builder.WithVariable<string>("ReEntryPositionJson", "").Persisted();
         var reEntryDocJson = builder.WithVariable<string>("ReEntryDocumentJson", "").Persisted();
         var reEntryStage = builder.WithVariable<string>("ReEntryStage", "produce").Persisted();
+        // Review of #754 round 3 — a failed store read ends the run "failed" with the cause.
+        var reEntryReadFailed = builder.WithVariable<bool>("ReEntryReadFailed", false).Persisted();
+        var reEntryReadError = builder.WithVariable<string>("ReEntryReadError", "").Persisted();
+        var outError = builder.WithVariable<string>("OutError", "").Persisted();
 
         // ── Terminal outputs ───────────────────────────────────────────
         var outStatus = builder.WithVariable<string>("OutStatus", "").Persisted();
@@ -314,8 +318,31 @@ public class DocumentLifecycleWorkflow : WorkflowBase
             CorrelationId = new(ctx => correlationId.Get(ctx)),
             PositionJson = new(reEntryPositionJson),
             ExistingDocumentJson = new(reEntryDocJson),
+            // Review of #754 round 3: a store read that throws no longer faults the run (which left
+            // the caller to guess "escalated" and lost the error). It ends "failed" with the cause.
+            CaptureReadFailure = new(true),
+            ReadFailed = new(reEntryReadFailed),
+            ReadError = new(reEntryReadError),
         };
         computeReEntry.SetDisplayText("Compute Re-Entry Position");
+
+        var reEntryReadOk = new FlowDecision(ctx => !reEntryReadFailed.Get(ctx))
+        { Id = "ReEntryReadOk", Name = "Re-Entry Read OK?" };
+        reEntryReadOk.SetDisplayText("Re-Entry Read OK?");
+
+        var recordReEntryReadFailure = new SetVariable
+        {
+            Id = "RecordReEntryReadFailure", Name = "Record Re-Entry Read Failure",
+            Variable = outStatus,
+            Value = new(ctx =>
+            {
+                outOutcome.Set(ctx, "");
+                outError.Set(ctx, "The document's earlier progress could not be read from the document store ("
+                    + reEntryReadError.Get(ctx) + "). Nothing was produced.");
+                return DocumentLifecycleResult.StatusFailed;
+            })
+        };
+        recordReEntryReadFailure.SetDisplayText("Record Re-Entry Read Failure");
 
         var applyReEntry = new SetVariable
         {
@@ -991,6 +1018,14 @@ public class DocumentLifecycleWorkflow : WorkflowBase
                 // Story 39-13 (D6d) — the decider's notes, for a binding's legacy Detail mirror.
                 WithLabel(new SetOutput { Id = "OutputDecisionNotes", OutputName = new("decisionNotes"), OutputValue = new(ctx => (object)(decisionFeedback.Get(ctx) ?? "")) }, "Output decisionNotes"),
                 WithLabel(new SetOutput { Id = "OutputSessionId", OutputName = new("sessionId"), OutputValue = new(ctx => (object)(sessionId.Get(ctx) ?? "")) }, "Output sessionId"),
+                // Review of #754 round 3 — why a "failed" run failed; empty otherwise.
+                WithLabel(new SetOutput { Id = "OutputError", OutputName = new("error"), OutputValue = new(ctx => (object)(outError.Get(ctx) ?? "")) }, "Output error"),
+                // Review of #754 round 3 — where this run re-entered (produce/validate/review/accept/complete),
+                // so a caller can tell "accepted in this run" from "already accepted" by the child's own read.
+                // Review of #754 round 4 — the parent the terminal document carries, so a caller reports
+                // the lineage of the document it got back, not the one it asked for.
+                WithLabel(new SetOutput { Id = "OutputParentDocumentId", OutputName = new("parentDocumentId"), OutputValue = new(ctx => (object)DocumentLifecycleHelper.CurrentParentId(stateJson.Get(ctx))) }, "Output parentDocumentId"),
+                WithLabel(new SetOutput { Id = "OutputReEntryStage", OutputName = new("reEntryStage"), OutputValue = new(ctx => (object)(reEntryStage.Get(ctx) ?? "")) }, "Output reEntryStage"),
             }
         };
         setOutputs.SetDisplayText("Set Outputs");
@@ -1008,7 +1043,7 @@ public class DocumentLifecycleWorkflow : WorkflowBase
             Activities =
             {
                 resolveTenantRules, rulesFellBack, emitRulesFallback, init,
-                computeReEntry, applyReEntry,
+                computeReEntry, reEntryReadOk, recordReEntryReadFailure, applyReEntry,
                 reEntryCompleteGate, reEntryReviewGate, reEntryAcceptGate, reEntryValidateGate, finalizeReenteredComplete,
                 loopToValidate,
                 dispatchProduce, ingestProduce, emitProduced,
@@ -1037,7 +1072,10 @@ public class DocumentLifecycleWorkflow : WorkflowBase
                 ConnectOutcome(rulesFellBack, "False", init),
                 Connect(emitRulesFallback, init),
                 Connect(init, computeReEntry),
-                Connect(computeReEntry, applyReEntry),
+                Connect(computeReEntry, reEntryReadOk),
+                ConnectOutcome(reEntryReadOk, "True", applyReEntry),
+                ConnectOutcome(reEntryReadOk, "False", recordReEntryReadFailure),
+                Connect(recordReEntryReadFailure, setOutputs),
                 Connect(applyReEntry, reEntryCompleteGate),
                 ConnectOutcome(reEntryCompleteGate, "True", finalizeReenteredComplete),
                 ConnectOutcome(reEntryCompleteGate, "False", reEntryReviewGate),

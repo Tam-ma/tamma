@@ -80,7 +80,8 @@ public class RolePhaseMapTests
         // project-setup — 107 → 108: devops check-project-setup.
         // desktop-coding — 108 → 109: tester verify-change.
         // prompt audit 2026-12 — 109 → 110: tech_writer review-prose.
-        RolePhaseMap.ValidActions.Should().HaveCount(110);
+        // Story 41-17A — 110 → 111: senior_developer review-diff (the diff review, Review wire).
+        RolePhaseMap.ValidActions.Should().HaveCount(111);
     }
 
     [Test]

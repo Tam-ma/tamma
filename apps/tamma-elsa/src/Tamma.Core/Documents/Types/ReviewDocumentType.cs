@@ -28,11 +28,24 @@ public sealed class ReviewDocumentType : IDocumentType
     /// <summary>An issue has no category (D10 — category stays a free non-empty string).</summary>
     public const string IssueMissingCategory = "ISSUE_MISSING_CATEGORY";
 
+    /// <summary>
+    /// An issue states no severity. Without this check a missing severity reads as the enum default, and
+    /// a verdict that counts blocking issues by their written severity counts it as not blocking.
+    /// </summary>
+    public const string IssueMissingSeverity = "ISSUE_MISSING_SEVERITY";
+
     /// <summary>An issue carries no concrete suggested fix (AC2) — legacy fix-less issues fail here (D4).</summary>
     public const string IssueMissingFix = "ISSUE_MISSING_FIX";
 
     /// <summary>AC3 FLAGSHIP: <c>decision=approve</c> while a blocking-severity issue exists.</summary>
     public const string ApproveWithBlockingIssues = "APPROVE_WITH_BLOCKING_ISSUES";
+
+    /// <summary>
+    /// Story 41-17A — the review names another change than the one it was asked about (another
+    /// repository, pull request or commit). Checked only when the binding passes the subject it asked
+    /// for as validation context (<see cref="ValidateWithContext"/>).
+    /// </summary>
+    public const string SubjectMismatch = "SUBJECT_MISMATCH";
 
     /// <summary>Panel provenance present but empty or with duplicate ids (39-7 D7).</summary>
     public const string AggregatedFromInvalid = "AGGREGATED_FROM_INVALID";
@@ -43,6 +56,77 @@ public sealed class ReviewDocumentType : IDocumentType
 
     public DocumentValidationResult Validate(JsonElement payload) =>
         DocumentPayloadGuard.Run(payload, ValidateCore);
+
+    /// <summary>
+    /// Story 41-17A — the context-free rules plus <see cref="SubjectMismatch"/>: when the context is
+    /// <c>{"expectedSubject": {kind:"diff", repository, prNumber?, commitSha?}}</c>, the review must
+    /// name the same change. The repository compares by <see cref="Git.RepositoryName.Same"/>; a pull
+    /// request number or commit the context names must match (the commit in any case). A context
+    /// that cannot be read, or names no diff subject, turns the rule off.
+    /// </summary>
+    public DocumentValidationResult ValidateWithContext(JsonElement payload, string validationContextJson) =>
+        DocumentPayloadGuard.Run(payload, p => ValidateWithContextCore(p, validationContextJson));
+
+    private DocumentValidationResult ValidateWithContextCore(JsonElement payload, string validationContextJson)
+    {
+        var baseResult = Validate(payload);
+        if (ReadExpectedDiffSubject(validationContextJson) is not { } expected)
+            return baseResult;
+
+        ReviewSubject? actual;
+        try
+        {
+            actual = payload.Deserialize<Review>(DocumentJson.Options)?.Subject;
+        }
+        catch (JsonException)
+        {
+            return baseResult; // MALFORMED_PAYLOAD is already reported
+        }
+        if (actual is null)
+            return baseResult; // SUBJECT_INCOMPLETE is already reported
+
+        var differs = new List<string>();
+        if (actual.Kind != "diff")
+            differs.Add($"it reviews a {actual.Kind} instead of the diff");
+        else
+        {
+            if (!Git.RepositoryName.Same(actual.Repository, expected.Repository))
+                differs.Add($"repository '{actual.Repository}' instead of '{expected.Repository}'");
+            if (expected.PrNumber is int pr && actual.PrNumber != pr)
+                differs.Add($"pull request {actual.PrNumber?.ToString() ?? "(none)"} instead of {pr}");
+            if (!string.IsNullOrWhiteSpace(expected.CommitSha) &&
+                !string.Equals(actual.CommitSha?.Trim(), expected.CommitSha.Trim(), StringComparison.OrdinalIgnoreCase))
+                differs.Add($"commit '{actual.CommitSha ?? "(none)"}' instead of '{expected.CommitSha}'");
+        }
+        if (differs.Count == 0)
+            return baseResult;
+
+        var mismatch = new DocumentViolation(
+            SubjectMismatch,
+            "The review names another change than the one under review: " + string.Join("; ", differs) +
+            ". Copy the subject you were given unchanged.");
+        return DocumentValidationResult.Invalid(baseResult.Violations.Append(mismatch).ToArray());
+    }
+
+    private static ReviewSubject? ReadExpectedDiffSubject(string? validationContextJson)
+    {
+        if (string.IsNullOrWhiteSpace(validationContextJson))
+            return null;
+        try
+        {
+            using var doc = JsonDocument.Parse(validationContextJson);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object ||
+                !doc.RootElement.TryGetProperty("expectedSubject", out var subject) ||
+                subject.ValueKind != JsonValueKind.Object)
+                return null;
+            var expected = subject.Deserialize<ReviewSubject>(DocumentJson.Options);
+            return expected is { Kind: "diff" } && !string.IsNullOrWhiteSpace(expected.Repository) ? expected : null;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
 
     private DocumentValidationResult ValidateCore(JsonElement payload)
     {
@@ -86,6 +170,26 @@ public sealed class ReviewDocumentType : IDocumentType
                 violations.Add(new DocumentViolation(
                     IssueMissingFix,
                     $"Issue {label} carries no concrete suggested fix — a review issue must say how to resolve it."));
+        }
+
+        // Review of #754 round 4: every issue states its severity. The typed read turns a missing one into
+        // the enum default, so this reads the raw payload; a verdict counts blocking issues by what is written.
+        if (payload.TryGetProperty("issues", out var rawIssues) && rawIssues.ValueKind == JsonValueKind.Array)
+        {
+            var at = 0;
+            foreach (var raw in rawIssues.EnumerateArray())
+            {
+                at++;
+                if (raw.ValueKind != JsonValueKind.Object) continue;
+                if (raw.TryGetProperty("severity", out var sev) && sev.ValueKind == JsonValueKind.String
+                    && !string.IsNullOrWhiteSpace(sev.GetString()))
+                    continue;
+                var what = raw.TryGetProperty("description", out var d) && d.ValueKind == JsonValueKind.String
+                    && !string.IsNullOrWhiteSpace(d.GetString()) ? $"'{d.GetString()}'" : $"#{at}";
+                violations.Add(new DocumentViolation(
+                    IssueMissingSeverity,
+                    $"Issue {what} states no severity — every issue must say critical, major, minor or suggestion."));
+            }
         }
 
         // AC3 flagship: an approving decision may not coexist with a blocking issue.

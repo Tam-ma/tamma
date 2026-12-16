@@ -92,6 +92,25 @@ public static class DocumentLifecycleHelper
             ? (v is System.Text.Json.JsonElement { ValueKind: System.Text.Json.JsonValueKind.String } e ? e.GetString() ?? "" : v.ToString() ?? "")
             : "";
 
+    /// <summary>
+    /// The parent of the run's current (terminal) document, from the state JSON; <c>""</c> when there is
+    /// no state yet, no current document, or no parent. Never throws: it feeds an output that is also set
+    /// on runs that ended before any state existed (review of #754 round 4).
+    /// </summary>
+    public static string CurrentParentId(string? stateJson)
+    {
+        if (string.IsNullOrWhiteSpace(stateJson))
+            return "";
+        try
+        {
+            return JsonSerializer.Deserialize<LifecycleState>(stateJson, DocumentJson.Options)?.Current?.ParentDocumentId?.ToString() ?? "";
+        }
+        catch (JsonException)
+        {
+            return "";
+        }
+    }
+
     /// <summary>Serialize the state to the ONE workflow variable JSON.</summary>
     public static string Serialize(LifecycleState state) =>
         JsonSerializer.Serialize(state, DocumentJson.Options);

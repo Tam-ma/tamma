@@ -44,7 +44,7 @@ public class AmbiguitySignalCoverageMapTests
     private enum AmbiguitySignal { SelfScored, Threaded, None }
 
     // ====================================================================
-    // Fixture (a) — dispatcher map: 18 rows, one per lifecycle dispatcher
+    // Fixture (a) — dispatcher map: 21 rows, one per lifecycle dispatcher
     // ====================================================================
 
     private static readonly IReadOnlyDictionary<string, (AmbiguitySignal Signal, string Reason)> DispatcherMap =
@@ -77,6 +77,10 @@ public class AmbiguitySignalCoverageMapTests
             ["TechDebtItemTriageWorkflow"]           = (AmbiguitySignal.None,
                 "Story 41-11 — a filed tech-debt / known-issue issue is never ambiguity-scored (the sweep " +
                 "runs no ambiguity-scoring), so there is no assessment to thread; deliberate, not a gap"),
+            ["DiffReviewWorkflow"]                   = (AmbiguitySignal.None,
+                "Story 41-17A — reviews a finished change against the accepted acceptance criteria and " +
+                "plan; how ambiguous the issue was is settled before those were accepted, and the review " +
+                "is keyed on the change, not the issue; deliberate, not a gap"),
         };
 
     // ====================================================================
@@ -105,8 +109,9 @@ public class AmbiguitySignalCoverageMapTests
             [DocumentTypeKey.TestPlan]           = (AmbiguitySignal.Threaded, PanelWhereConfigured), // Story 41-13
             // The deliberate D3 narrowing: clarification is the RESOLUTION of a high score.
             [DocumentTypeKey.Clarification]      = (AmbiguitySignal.None, PanelWhereConfigured),
-            // Types with no lifecycle-binding producer today — none, STATED, not implied.
+            // Story 41-17A — diff-review produces it and deliberately threads no score (see its row).
             [DocumentTypeKey.Review]             = (AmbiguitySignal.None, PanelWhereConfigured),
+            // Types with no lifecycle-binding producer today — none, STATED, not implied.
             [DocumentTypeKey.SprintPlan]         = (AmbiguitySignal.None, PanelWhereConfigured),
             [DocumentTypeKey.ThreatModel]        = (AmbiguitySignal.None, PanelWhereConfigured),
             [DocumentTypeKey.UxSpec]             = (AmbiguitySignal.None, PanelWhereConfigured),
@@ -134,7 +139,8 @@ public class AmbiguitySignalCoverageMapTests
         // Story 41-13 — 17 → 18: the test-plan binding (Threaded).
         // Story 41-14 — 18 → 19: the exploratory charter binding (Threaded).
         // Story 41-11 — 19 → 20: the tech-debt item triage binding (None).
-        DispatcherMap.Should().HaveCount(20, "the 39-25 dispatcher census: 14 binding workflows, plus 41-22's three incident stages, 41-13's test-plan binding, 41-14's charter and 41-11's tech-debt item triage");
+        // Story 41-17A — 20 → 21: the diff-review binding (None).
+        DispatcherMap.Should().HaveCount(21, "the 39-25 dispatcher census: 14 binding workflows, plus 41-22's three incident stages, 41-13's test-plan binding, 41-14's charter, 41-11's tech-debt item triage and 41-17A's diff review");
     }
 
     [Test]

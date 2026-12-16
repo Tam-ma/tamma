@@ -57,6 +57,23 @@ public class ComputeReEntryPositionActivity : Activity
     [Output(Description = "Existing document envelope JSON when skipping produce (else empty)")]
     public Output<string> ExistingDocumentJson { get; set; } = default!;
 
+    /// <summary>
+    /// When true, a failed read of the document store (the service throws) is reported through
+    /// <see cref="ReadFailed"/> / <see cref="ReadError"/> instead of faulting the workflow, so the
+    /// caller can route it to its own terminal failure path and emit its failure event. Default
+    /// false: the read failure throws, as before. A missing service always throws.
+    /// </summary>
+    [Input(Description = "Report a store read failure on ReadFailed/ReadError instead of throwing")]
+    public Input<bool> CaptureReadFailure { get; set; } = new(false);
+
+    /// <summary>True when <see cref="CaptureReadFailure"/> is on and the store read threw.</summary>
+    [Output(Description = "True when the re-entry read failed (only with CaptureReadFailure)")]
+    public Output<bool> ReadFailed { get; set; } = default!;
+
+    /// <summary>The read failure's message, when <see cref="ReadFailed"/> is true; else empty.</summary>
+    [Output(Description = "The re-entry read failure's message (only with CaptureReadFailure)")]
+    public Output<string> ReadError { get; set; } = default!;
+
     [JsonConstructor]
     public ComputeReEntryPositionActivity() { }
 
@@ -79,23 +96,41 @@ public class ComputeReEntryPositionActivity : Activity
         var documentType = DocumentType.GetOrDefault(context) ?? "";
         var tenantId = DocumentEvents.ParseTenantId(TenantId.GetOrDefault(context));
         var correlationId = CorrelationId.GetOrDefault(context);
+        var capture = CaptureReadFailure.GetOrDefault(context);
 
-        var position = await service
-            .ReconstructAsync(tenantId, issueId, documentType, context.CancellationToken)
-            .ConfigureAwait(false);
+        LifecycleResumePosition position;
+        var existingJson = string.Empty;
+        try
+        {
+            position = await service
+                .ReconstructAsync(tenantId, issueId, documentType, context.CancellationToken)
+                .ConfigureAwait(false);
+
+            // Thread the existing body only when the position skips produce (Review/Accept/Complete).
+            if (position.ResumeAt != LifecycleResumeStage.Produce && position.ExistingDocumentId is Guid docId)
+            {
+                var envelope = await service
+                    .GetDocumentBodyAsync(tenantId, docId, context.CancellationToken)
+                    .ConfigureAwait(false);
+                if (envelope is not null)
+                    existingJson = CoreDocumentJson.Serialize(envelope);
+            }
+        }
+        catch (Exception ex) when (capture && ex is not OperationCanceledException)
+        {
+            _logger?.LogError(ex,
+                "Re-entry read failed for {DocumentType} on issue {IssueId}", documentType, issueId);
+            context.Set(PositionJson, string.Empty);
+            context.Set(ExistingDocumentJson, string.Empty);
+            context.Set(ReadFailed, true);
+            context.Set(ReadError, ex.Message);
+            await context.CompleteActivityAsync();
+            return;
+        }
+        context.Set(ReadFailed, false);
+        context.Set(ReadError, string.Empty);
 
         context.Set(PositionJson, JsonSerializer.Serialize(position, CoreDocumentJson.Options));
-
-        // Thread the existing body only when the position skips produce (Review/Accept/Complete).
-        var existingJson = string.Empty;
-        if (position.ResumeAt != LifecycleResumeStage.Produce && position.ExistingDocumentId is Guid docId)
-        {
-            var envelope = await service
-                .GetDocumentBodyAsync(tenantId, docId, context.CancellationToken)
-                .ConfigureAwait(false);
-            if (envelope is not null)
-                existingJson = CoreDocumentJson.Serialize(envelope);
-        }
         context.Set(ExistingDocumentJson, existingJson);
 
         // DOCUMENT.REENTERED — re-entry is an operation; operations emit events (D9).
