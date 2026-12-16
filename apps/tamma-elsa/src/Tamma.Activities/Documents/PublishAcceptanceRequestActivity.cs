@@ -48,6 +48,9 @@ public class PublishAcceptanceRequestActivity : Activity
     [Output(Description = "Why the acceptance request was not delivered; empty when it was")]
     public Output<string> DeliveryError { get; set; } = default!;
 
+    [Output(Description = "The kind of delivery failure (no-tenant, refused, unreachable, publisher-error); empty when delivered")]
+    public Output<string> DeliveryFailure { get; set; } = default!;
+
     [JsonConstructor]
     public PublishAcceptanceRequestActivity() { }
 
@@ -103,7 +106,7 @@ public class PublishAcceptanceRequestActivity : Activity
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            delivery = AcceptanceRequestDelivery.Failed(ex.Message);
+            delivery = AcceptanceRequestDelivery.Failed(AcceptanceDeliveryFailure.PublisherError, ex.Message);
         }
 
         if (delivery.Delivered)
@@ -115,11 +118,12 @@ public class PublishAcceptanceRequestActivity : Activity
         else
         {
             _logger?.LogError(
-                "AcceptanceRequest for session {Session} was not delivered: {Detail}. The decision wait escalates.",
-                request.DecisionSessionId, delivery.Detail);
+                "AcceptanceRequest for session {Session} was not delivered ({Failure}): {Detail}. The decision wait escalates.",
+                request.DecisionSessionId, delivery.Failure.ToWire(), delivery.Detail);
         }
         context.Set(Delivered, delivery.Delivered);
         context.Set(DeliveryError, delivery.Detail);
+        context.Set(DeliveryFailure, delivery.Failure.ToWire());
         await context.CompleteActivityAsync(); // 2026-08-13 — bare Activity does NOT auto-complete (see EmitEscalationEventActivity precedent); without this the workflow hangs here forever
     }
 }

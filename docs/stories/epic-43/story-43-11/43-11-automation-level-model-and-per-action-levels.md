@@ -1516,6 +1516,15 @@ executes an LLM decision that was never gated upstream.
 
 ---
 
+## Amendment 5 — 2026-12-15: the channel-outbox write is machinery (review of PR #758)
+
+`effect:engine.channel-outbox.enqueue` moves from the dial (75) to the machinery inventory.
+
+- **Why.** The engine writes to `POST /api/engine/channel/outbox` to *ask* for a decision (an acceptance request) or to pass a message on. It never takes the action itself. The decision is governed where it is made, by the Orchestrator's acceptance guardrails. Gating the write only stopped the question from being asked: at 75, above the shipped dial of 70, the real gate answered 409 (requires a human) for every default tenant, so every acceptance request escalated as undelivered.
+- **What still applies.** An admin can still turn the action off (`enabled = false`). The route stays engine-service-only.
+- **The line 1263 judgment** ("enqueue becomes a sent message once the sweeper drains") is withdrawn. The outbox delivers to the Orchestrator and to dashboard users inside the deployment. It is not an external message like Slack or email.
+- **Pins.** Machinery count 95 → 96; the level table and the upward-move decisions drop the row; `MachineryInventoryTests` lists it under "effects fired only by plumbing" (7 → 8).
+
 ## Execution order for the follow-up stories (from the nine implementation plans, 2026-08-03)
 
 Derived from each plan's stated dependencies; the plans are next to their

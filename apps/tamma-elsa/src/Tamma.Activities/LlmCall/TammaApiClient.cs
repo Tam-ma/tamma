@@ -1212,16 +1212,16 @@ public class TammaApiClient
     /// <c>DocumentJson.Options</c> (the server deserializes it with the same options,
     /// mints the outbox row(s), and best-effort publishes to the hub group).
     ///
-    /// <para>Best-effort like <see cref="AppendEventsAsync"/>: a non-2xx or transport
-    /// failure returns <c>false</c> (the 39-6 gate still suspends; the request is
-    /// recoverable via the suspended bookmark). It never throws — the caller
-    /// (<c>EngineChannelPublisher</c>) logs ERROR and continues.</para>
+    /// <para>Never throws; says what happened, so the caller can tell a refusal (a 4xx: sending
+    /// again will not help) from an outbox it could not reach (a 5xx or a connection failure:
+    /// worth another try). <c>EngineChannelPublisher</c> reports either as an undelivered
+    /// acceptance request.</para>
     /// </summary>
     [PerformsEffect(ExternalEffect.EngineChannelOutboxEnqueue)]
-    public virtual async Task<bool> PostChannelOutboxAsync(
+    public virtual async Task<ChannelOutboxPost> PostChannelOutboxAsync(
         string envelopeJson, string? tenantId = null, CancellationToken ct = default)
     {
-        if (string.IsNullOrWhiteSpace(envelopeJson)) return true; // nothing to enqueue.
+        if (string.IsNullOrWhiteSpace(envelopeJson)) return ChannelOutboxPost.Written; // nothing to enqueue.
 
         var url = $"{_baseUrl}/api/engine/channel/outbox";
         var body = new { envelopeJson };
@@ -1241,19 +1241,19 @@ public class TammaApiClient
             {
                 // F5 — enforced route; see AppendEventsAsync.
                 if (await TryRecordGovernanceDenialAsync(response, ct).ConfigureAwait(false))
-                    return false;
+                    return ChannelOutboxPost.Refused;
 
                 _logger.LogWarning(
                     "Tamma API POST /api/engine/channel/outbox returned {Status}", (int)response.StatusCode);
-                return false;
+                return (int)response.StatusCode >= 500 ? ChannelOutboxPost.Unreachable : ChannelOutboxPost.Refused;
             }
-            return true;
+            return ChannelOutboxPost.Written;
         }
-        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException && !ct.IsCancellationRequested)
         {
             _logger.LogWarning(ex, "Tamma API POST /api/engine/channel/outbox failed");
             await RecordHealthAsync(false, null, ex.GetType().Name, ct).ConfigureAwait(false);
-            return false;
+            return ChannelOutboxPost.Unreachable;
         }
     }
 
@@ -1565,4 +1565,15 @@ public class TammaApiClient
             : "sha256:" + Convert.ToHexString(
                 System.Security.Cryptography.SHA256.HashData(
                     System.Text.Encoding.UTF8.GetBytes(value))).ToLowerInvariant();
+}
+
+/// <summary>What <see cref="TammaApiClient.PostChannelOutboxAsync"/> saw.</summary>
+public enum ChannelOutboxPost
+{
+    /// <summary>The API stored the message (or already had it).</summary>
+    Written,
+    /// <summary>The API answered with a refusal (a 4xx, including a governance denial).</summary>
+    Refused,
+    /// <summary>The API answered 5xx or could not be reached.</summary>
+    Unreachable,
 }

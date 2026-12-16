@@ -33,12 +33,43 @@ public sealed class EngineChannelPublisher : IAcceptanceRequestPublisher, IEngin
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly ILogger<EngineChannelPublisher> _logger;
 
+    /// <summary>How many times an unreachable outbox is tried before the request is reported undelivered.</summary>
+    public const int MaxDeliveryAttempts = 3;
+
+    private readonly TimeSpan _retryDelay;
+
     public EngineChannelPublisher(
         IServiceScopeFactory scopeFactory,
-        ILogger<EngineChannelPublisher> logger)
+        ILogger<EngineChannelPublisher> logger,
+        TimeSpan? retryDelay = null)
     {
         _scopeFactory = scopeFactory ?? throw new ArgumentNullException(nameof(scopeFactory));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+        _retryDelay = retryDelay ?? TimeSpan.FromSeconds(1);
+    }
+
+    /// <summary>
+    /// The outbox message id of one acceptance request: the same tenant, decision session and
+    /// round always give the same id, so a re-entry, a retry or a resend after a lost response
+    /// is stored once (the outbox insert is idempotent on the id) and the Orchestrator is asked
+    /// once. A revision round is a new request with a new id.
+    ///
+    /// <para>The outbox replays rows in id order, so the id keeps a time prefix: the first 48 bits
+    /// of a time-ordered (UUID v7) session id, which is when the run started. The rest is a
+    /// SHA-256 hash of the three parts, with the RFC 9562 version 8 and variant bits set. A
+    /// session id that is not time-ordered gives a fully hashed id.</para>
+    /// </summary>
+    public static Guid AcceptanceRequestMessageId(Guid tenantId, Guid decisionSessionId, int round)
+    {
+        var hash = System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(
+            $"acceptance-request|{tenantId:N}|{decisionSessionId:N}|{round.ToString(System.Globalization.CultureInfo.InvariantCulture)}"));
+        var bytes = hash.AsSpan(0, 16).ToArray();
+        var session = decisionSessionId.ToByteArray(bigEndian: true);
+        if (session[6] >> 4 == 7)
+            session.AsSpan(0, 6).CopyTo(bytes);
+        bytes[6] = (byte)((bytes[6] & 0x0F) | 0x80); // version 8
+        bytes[8] = (byte)((bytes[8] & 0x3F) | 0x80); // RFC variant
+        return new Guid(bytes, bigEndian: true);
     }
 
     /// <summary>
@@ -61,21 +92,32 @@ public sealed class EngineChannelPublisher : IAcceptanceRequestPublisher, IEngin
             _logger.LogError(
                 "channel_outbox.no_tenant session={Session} — the acceptance request has no tenant; the API " +
                 "cannot scope it, so it was not sent.", request.DecisionSessionId);
-            return AcceptanceRequestDelivery.Failed(
+            return AcceptanceRequestDelivery.Failed(AcceptanceDeliveryFailure.NoTenant,
                 "The run has no tenant, so the acceptance request could not be sent to the Orchestrator.");
         }
 
         // The 39-5 AcceptanceRequest carries no tenant field, so the run's tenant is passed in and
         // put on the envelope; SendAsync also sends it as X-Tenant-Id.
         var envelope = new ChannelEnvelope(
-            MessageId: UuidV7.NewGuid(),
+            MessageId: AcceptanceRequestMessageId(tenant, request.DecisionSessionId, request.RoundsUsed),
             TenantId: tenant,
             Audience: ChannelAudience.Orchestrator,
             RecipientUserId: null,
             Message: new AcceptanceRequested(request),
             CreatedAt: DateTimeOffset.UtcNow);
 
-        return await SendAsync(envelope, ct).ConfigureAwait(false);
+        // The id is stable, so a retry cannot store the request twice: an unreachable outbox is
+        // tried again a few times before the request is reported undelivered. A refusal is final.
+        var delivery = await SendAsync(envelope, ct).ConfigureAwait(false);
+        for (var attempt = 2;
+             attempt <= MaxDeliveryAttempts && delivery.Failure == AcceptanceDeliveryFailure.Unreachable;
+             attempt++)
+        {
+            if (_retryDelay > TimeSpan.Zero)
+                await Task.Delay(_retryDelay * (attempt - 1), ct).ConfigureAwait(false);
+            delivery = await SendAsync(envelope, ct).ConfigureAwait(false);
+        }
+        return delivery;
     }
 
     /// <inheritdoc/>
@@ -97,13 +139,16 @@ public sealed class EngineChannelPublisher : IAcceptanceRequestPublisher, IEngin
             using var scope = _scopeFactory.CreateScope();
             var api = scope.ServiceProvider.GetRequiredService<TammaApiClient>();
 
-            var ok = await api.PostChannelOutboxAsync(envelopeJson, tenantId, ct).ConfigureAwait(false);
-            if (ok) return AcceptanceRequestDelivery.Ok;
+            var post = await api.PostChannelOutboxAsync(envelopeJson, tenantId, ct).ConfigureAwait(false);
+            if (post == ChannelOutboxPost.Written) return AcceptanceRequestDelivery.Ok;
 
             _logger.LogError(
-                "channel_outbox.post_failed kind={Kind} audience={Audience} tenantId={TenantId}",
-                ChannelMessageKinds.KindOf(envelope.Message), envelope.Audience.ToWire(), envelope.TenantId);
-            return AcceptanceRequestDelivery.Failed("The channel outbox refused the message.");
+                "channel_outbox.post_failed result={Result} kind={Kind} audience={Audience} tenantId={TenantId}",
+                post, ChannelMessageKinds.KindOf(envelope.Message), envelope.Audience.ToWire(), envelope.TenantId);
+            return post == ChannelOutboxPost.Refused
+                ? AcceptanceRequestDelivery.Failed(AcceptanceDeliveryFailure.Refused, "The channel outbox refused the message.")
+                : AcceptanceRequestDelivery.Failed(AcceptanceDeliveryFailure.Unreachable,
+                    "The channel outbox could not be reached (the API answered with a server error).");
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
@@ -111,7 +156,8 @@ public sealed class EngineChannelPublisher : IAcceptanceRequestPublisher, IEngin
                 ex,
                 "channel_outbox.publish_error audience={Audience} tenantId={TenantId}",
                 envelope.Audience.ToWire(), envelope.TenantId);
-            return AcceptanceRequestDelivery.Failed("The channel outbox could not be reached: " + ex.Message);
+            return AcceptanceRequestDelivery.Failed(AcceptanceDeliveryFailure.Unreachable,
+                "The channel outbox could not be reached: " + ex.Message);
         }
     }
 }

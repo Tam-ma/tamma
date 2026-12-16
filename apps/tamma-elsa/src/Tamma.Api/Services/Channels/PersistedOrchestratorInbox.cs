@@ -100,14 +100,16 @@ public sealed class PersistedOrchestratorInbox : IOrchestratorInbox, IOrchestrat
             CreatedAt = envelope.CreatedAt.UtcDateTime,
         };
 
+        bool created;
         await using (var scope = _scopeFactory.CreateAsyncScope())
         {
             scope.ServiceProvider.GetService<ITenantContext>()?.SetTenantId(item.TenantId);
             var repo = scope.ServiceProvider.GetRequiredService<IChannelOutboxRepository>();
-            await repo.EnqueueAsync(row, ct).ConfigureAwait(false);
+            created = (await repo.EnqueueOnceAsync(row, ct).ConfigureAwait(false)).Created;
         }
 
-        NotifyPersisted(item);
+        // An item id the outbox already holds was handled the first time: do not wake it again.
+        if (created) NotifyPersisted(item);
     }
 
     public void NotifyPersisted(OrchestratorInboxItem item)

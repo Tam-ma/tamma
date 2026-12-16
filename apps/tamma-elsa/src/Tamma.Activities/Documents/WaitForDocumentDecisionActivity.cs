@@ -104,6 +104,9 @@ public class WaitForDocumentDecisionActivity : Activity
     [Input(Description = "Why the acceptance request was not delivered")]
     public Input<string?> DeliveryError { get; set; } = new((string?)null);
 
+    [Input(Description = "The kind of delivery failure (no-tenant, refused, unreachable, publisher-error)")]
+    public Input<string?> DeliveryFailure { get; set; } = new((string?)null);
+
     [Input(Description = "ISO-8601 UTC time the acceptance request was published (durationMs basis)")]
     public Input<string> RequestedAtUtc { get; set; } = default!;
 
@@ -295,7 +298,7 @@ public class WaitForDocumentDecisionActivity : Activity
         TammaEventEmitter.Emit(context, this, _logger, BuildRequestFailedEvent(
             sessionId, tenantId,
             IssueId.GetOrDefault(context), DocumentId.GetOrDefault(context), DocumentType.GetOrDefault(context),
-            CorrelationId.GetOrDefault(context), requestedAtUtc, decision.Detail));
+            CorrelationId.GetOrDefault(context), requestedAtUtc, decision.Detail, DeliveryFailure.GetOrDefault(context)));
         _logger?.LogError("Acceptance request for session {SessionId} was not delivered; escalating: {Detail}",
             sessionId, decision.Detail);
 
@@ -417,6 +420,12 @@ public class WaitForDocumentDecisionActivity : Activity
             try
             {
                 var parsed = JsonSerializer.Deserialize<AcceptanceDecision>(decisionJson, SerializerOptions);
+                // Only the wait itself may say the window expired or the request never arrived (it
+                // also emits the matching event). A decider sending either reason on the resume
+                // route is read as escalating on its own judgment, as on the decision routes.
+                if (parsed is AcceptanceDecision.Escalate escalate
+                    && AcceptanceEscalationReasonExtensions.FromDeciderWire(escalate.Reason.ToWire()) != escalate.Reason)
+                    return escalate with { Reason = AcceptanceEscalationReason.AcceptorJudgment };
                 if (parsed is not null) return parsed;
             }
             catch (JsonException)
@@ -499,13 +508,15 @@ public class WaitForDocumentDecisionActivity : Activity
     public static TammaEvent BuildRequestFailedEvent(
         Guid sessionId, string? tenantId,
         string? issueId, string? documentId, string? documentType,
-        string? correlationId, string requestedAtUtc, string? detail)
+        string? correlationId, string requestedAtUtc, string? detail, string? failure = null)
     {
         var tags = BuildApprovalTags(sessionId, tenantId, issueId, documentId, documentType, correlationId);
         var data = new Dictionary<string, object?>
         {
             ["channel"] = "orchestrator",
             ["status"] = "undelivered",
+            // no-tenant / refused / unreachable / publisher-error: kept apart for diagnosis.
+            ["failure"] = string.IsNullOrWhiteSpace(failure) ? "unknown" : failure,
             ["requestedAtUtc"] = requestedAtUtc,
             ["outcome"] = DocumentLifecycleOutcome.RequestUndelivered.ToWire(),
             ["detail"] = detail ?? "",

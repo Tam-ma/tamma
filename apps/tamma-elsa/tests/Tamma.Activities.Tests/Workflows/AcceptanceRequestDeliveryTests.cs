@@ -8,28 +8,45 @@ using Elsa.Workflows.Activities;
 using Elsa.Workflows.Management.Activities.SetOutput;
 using Elsa.Workflows.Runtime;
 using FluentAssertions;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.SignalR;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using Moq;
 using NUnit.Framework;
 using Tamma.Activities.Core;
 using Tamma.Activities.Documents;
+using Tamma.Api.Endpoints;
+using Tamma.Api.Hubs;
+using Tamma.Api.Services.Access;
+using Tamma.Api.Services.Channels;
+using Tamma.Api.Services.Orchestrator;
+using Tamma.Core.Documents;
+using Tamma.Core.Documents.Channels;
+using Tamma.Core.Documents.Policy;
 using Tamma.Core.Documents.Resume;
+using Tamma.Data;
+using Tamma.Data.Entities;
+using Tamma.Data.Repositories;
+using Tamma.ElsaServer.Endpoints;
 using Tamma.ElsaServer.Workflows;
 
 namespace Tamma.Activities.Tests.Workflows;
 
 /// <summary>
 /// The accept gate's request must reach the Orchestrator for the run's tenant. The REAL
-/// <see cref="DocumentLifecycleWorkflow"/> publishes through the REAL <see cref="EngineChannelPublisher"/>;
-/// only the model, the review and the HTTP transport are stubbed.
+/// <see cref="DocumentLifecycleWorkflow"/> publishes through the REAL <see cref="EngineChannelPublisher"/>,
+/// and the outbox post is answered by the REAL API handler (<see cref="ChannelEndpoints.EnqueueFromEngine"/>)
+/// and the REAL <see cref="ChannelOutboxService"/> over an in-memory outbox table. Only the model, the
+/// review, the hub transport and the other API routes are stubbed.
 ///
-/// <para>Before this fix the publisher built the envelope with an empty tenant and sent no
-/// <c>X-Tenant-Id</c>, so <c>POST /api/engine/channel/outbox</c> answered 400 ("no tenant could be
-/// resolved") and the publisher logged and swallowed it: no acceptance request from any
-/// document-lifecycle workflow reached the Orchestrator — and the run waited for a decision nobody
-/// had been asked for. Now an undelivered request ends the wait at once: the lifecycle escalates as
-/// <c>request-undelivered</c> with an <c>APPROVAL.REQUEST.FAILED</c> event.</para>
+/// <para>Before the first fix the publisher sent no tenant, the API answered 400, and the publisher
+/// logged and swallowed it: no acceptance request reached the Orchestrator and the run waited for a
+/// decision nobody had been asked for. Now an undelivered request ends the wait at once: the lifecycle
+/// escalates as <c>request-undelivered</c> with an <c>APPROVAL.REQUEST.FAILED</c> event that says why
+/// (refused, unreachable or no tenant).</para>
 /// </summary>
 [TestFixture]
 [NonParallelizable]
@@ -46,55 +63,139 @@ public class AcceptanceRequestDeliveryTests
         """{"subject":{"kind":"document","documentId":"0192a8b0-1111-7abc-8def-000000000001","documentType":"decomposition"},"decision":"approve","summary":"good","issues":[]}""";
 
     [Test]
-    public async Task TheAcceptanceRequest_IsPostedForTheRunsTenant()
+    public async Task TheAcceptanceRequest_IsStoredForTheRunsTenant_AndTheRunResumesOnTheDecision()
     {
-        var capture = new CapturingHandler();
-        await using var provider = await BuildHostAsync(capture);
+        var api = new FakeApi();
+        await using var provider = await BuildHostAsync(api);
+
+        var instanceId = await StartAsync(provider, Tenant);
+        await ElsaRuntimeHarness.UntilAsync(() => api.Store.Rows.Any(), "the stored acceptance request", TimeSpan.FromSeconds(30));
+
+        var row = api.Store.Rows.Single();
+        row.TenantId.Should().Be(Guid.Parse(Tenant));
+        row.Audience.Should().Be("orchestrator");
+        row.Kind.Should().Be(ChannelMessageKinds.AcceptanceRequest);
+        row.DecisionSessionId.Should().NotBeNull();
+        api.TenantHeaders.Should().Equal(Tenant);
+        api.Notifier.Woken.Should().Be(1, "the Orchestrator is woken once for the stored request");
+
+        // The run waits on the decision and resumes when it arrives.
+        var session = row.DecisionSessionId!.Value;
+        await ElsaRuntimeHarness.WaitForDecisionBookmarkAsync(provider, session);
+        await DocumentDecisionResumeEndpoint.Resume(
+            new DocumentDecisionResumeEndpoint.ResumeRequest(
+                SessionId: session, TenantId: Tenant, DecisionJson: "{\"kind\":\"accept\"}", Feedback: null,
+                DeciderId: null, DeciderDisplay: null, Channel: "orchestrator", RulesReference: "system-default@1"),
+            provider.GetRequiredService<IBookmarkStore>(), provider.GetRequiredService<IWorkflowRuntime>(),
+            provider.GetRequiredService<ILoggerFactory>(), CancellationToken.None);
+
+        var state = await ElsaRuntimeHarness.WaitForFinishedAsync(provider, instanceId, TimeSpan.FromSeconds(30));
+        state.Output["status"].Should().Be(DocumentLifecycleResult.StatusAccepted);
+        api.EventTypes().Should().Contain(ApprovalEvents.Requested).And.NotContain(ApprovalEvents.RequestFailed);
+    }
+
+    [Test]
+    public async Task TheSameRequest_SentAgain_IsStoredAndWokenOnce()
+    {
+        var api = new FakeApi();
+        await using var provider = await BuildHostAsync(api);
 
         await StartAsync(provider, Tenant);
+        await ElsaRuntimeHarness.UntilAsync(() => api.Store.Rows.Any(), "the stored acceptance request", TimeSpan.FromSeconds(30));
+        var first = api.Store.Rows.Single();
 
-        await ElsaRuntimeHarness.UntilAsync(() => capture.Outbox.Any(), "the outbox post", TimeSpan.FromSeconds(30));
+        // A re-entry (or a lost response) sends the same request again.
+        var request = ((AcceptanceRequested)JsonSerializer
+            .Deserialize<ChannelEnvelope>(first.PayloadJson, DocumentJson.Options)!.Message).Request;
+        var again = await provider.GetRequiredService<IAcceptanceRequestPublisher>()
+            .DeliverAsync(request, Guid.Parse(Tenant), CancellationToken.None);
 
-        var (header, body) = capture.Outbox.Single();
-        header.Should().Be(Tenant, "the API resolves the outbox write's tenant from X-Tenant-Id or the envelope");
-        using var outer = JsonDocument.Parse(body);
-        using var envelope = JsonDocument.Parse(outer.RootElement.GetProperty("envelopeJson").GetString()!);
-        envelope.RootElement.GetProperty("tenantId").GetString().Should().Be(Tenant);
-        envelope.RootElement.GetProperty("audience").GetString().Should().Be("orchestrator");
+        again.Delivered.Should().BeTrue("the request is already stored");
+        api.PostedMessageIds.Should().HaveCount(2).And.OnlyContain(id => id == first.Id,
+            "the same request always carries the same message id");
+        api.Store.Rows.Should().ContainSingle("the outbox keeps one row per request");
+        api.Notifier.Woken.Should().Be(1, "the Orchestrator is not asked twice");
     }
 
     [Test]
     public async Task ARefusedOutboxWrite_EscalatesAsRequestUndelivered_WithAnEvent()
     {
-        var capture = new CapturingHandler { OutboxStatus = HttpStatusCode.BadRequest };
-        await using var provider = await BuildHostAsync(capture);
+        var api = new FakeApi { Outbox = OutboxMode.Refuse };
+        await using var provider = await BuildHostAsync(api);
 
         var state = await ElsaRuntimeHarness.WaitForFinishedAsync(
             provider, await StartAsync(provider, Tenant), TimeSpan.FromSeconds(30));
 
         state.Output["status"].Should().Be("escalated", "nobody can answer a request they never received");
         state.Output["outcome"].Should().Be("request-undelivered");
-        capture.EventTypes().Should().Contain(ApprovalEvents.RequestFailed)
+        state.Output["persistError"].Should().Be("", "the escalated document was saved");
+        api.EventTypes().Should().Contain(ApprovalEvents.RequestFailed)
             .And.NotContain(ApprovalEvents.Requested, "the wait never started");
-        var failed = capture.Event(ApprovalEvents.RequestFailed);
+        var failed = api.Event(ApprovalEvents.RequestFailed);
         failed.GetProperty("status").GetString().Should().Be("error");
+        failed.GetProperty("data").GetProperty("failure").GetString().Should().Be("refused");
         failed.GetProperty("data").GetProperty("detail").GetString().Should().Contain("refused");
+        api.PostedMessageIds.Should().HaveCount(1, "a refusal is not retried");
     }
 
     [Test]
-    public async Task ARunWithoutATenant_EscalatesAsRequestUndelivered_WithoutPosting()
+    public async Task AnUnreachableOutbox_IsRetried_ThenEscalatesAsUnreachable()
     {
-        var capture = new CapturingHandler();
-        await using var provider = await BuildHostAsync(capture);
+        var api = new FakeApi { Outbox = OutboxMode.Unreachable };
+        await using var provider = await BuildHostAsync(api);
+
+        var state = await ElsaRuntimeHarness.WaitForFinishedAsync(
+            provider, await StartAsync(provider, Tenant), TimeSpan.FromSeconds(30));
+
+        state.Output["outcome"].Should().Be("request-undelivered");
+        var data = api.Event(ApprovalEvents.RequestFailed).GetProperty("data");
+        data.GetProperty("failure").GetString().Should().Be("unreachable", "a connection failure is not a refusal");
+        data.GetProperty("detail").GetString().Should().Contain("could not be reached");
+        api.OutboxAttempts.Should().Be(EngineChannelPublisher.MaxDeliveryAttempts);
+    }
+
+    [Test]
+    public async Task ARunWithoutATenant_Escalates_AndKeepsItsEvidence_WhenTheDocumentCannotBeSaved()
+    {
+        // The real API refuses a tenantless document write (403), and could be down altogether.
+        var api = new FakeApi { DocumentsStatus = HttpStatusCode.Forbidden };
+        await using var provider = await BuildHostAsync(api);
 
         var state = await ElsaRuntimeHarness.WaitForFinishedAsync(
             provider, await StartAsync(provider, ""), TimeSpan.FromSeconds(30));
 
+        state.Status.Should().Be(WorkflowStatus.Finished);
+        state.SubStatus.Should().Be(WorkflowSubStatus.Finished, "the run ends with outputs instead of faulting");
         state.Output["status"].Should().Be("escalated");
         state.Output["outcome"].Should().Be("request-undelivered");
-        capture.Outbox.Should().BeEmpty("the API refuses a write it cannot scope to a tenant");
-        capture.Event(ApprovalEvents.RequestFailed).GetProperty("data").GetProperty("detail").GetString()
-            .Should().Contain("no tenant");
+        state.Output["persistError"].ToString().Should().NotBeNullOrWhiteSpace(
+            "the run says the escalated document was not saved");
+        state.Output["documentJson"].ToString().Should().Contain("Split rate limiting",
+            "the escalated draft is kept in the outputs for later saving");
+        state.Output["lifecycleResult"].ToString().Should().Contain("\"status\":\"escalated\"",
+            "the lifecycle result with its lineage is kept too");
+        api.Store.Rows.Should().BeEmpty("the API refuses a write it cannot scope to a tenant");
+        api.PostedMessageIds.Should().BeEmpty();
+        var data = api.Event(ApprovalEvents.RequestFailed).GetProperty("data");
+        data.GetProperty("failure").GetString().Should().Be("no-tenant");
+        data.GetProperty("detail").GetString().Should().Contain("no tenant");
+    }
+
+    [Test]
+    public void TheMessageId_IsStablePerRequest_AndSortsByTheRunsStart()
+    {
+        var tenant = Guid.Parse(Tenant);
+        var session = UuidV7.NewGuid(new DateTimeOffset(2026, 12, 1, 0, 0, 0, TimeSpan.Zero));
+        var later = UuidV7.NewGuid(new DateTimeOffset(2026, 12, 2, 0, 0, 0, TimeSpan.Zero));
+
+        var id = EngineChannelPublisher.AcceptanceRequestMessageId(tenant, session, 1);
+
+        EngineChannelPublisher.AcceptanceRequestMessageId(tenant, session, 1).Should().Be(id);
+        EngineChannelPublisher.AcceptanceRequestMessageId(tenant, session, 2).Should().NotBe(id, "a revision is a new request");
+        EngineChannelPublisher.AcceptanceRequestMessageId(Guid.NewGuid(), session, 1).Should().NotBe(id);
+        var laterId = EngineChannelPublisher.AcceptanceRequestMessageId(tenant, later, 1);
+        string.CompareOrdinal(id.ToString(), laterId.ToString()).Should().BeNegative(
+            "the outbox replays in id order, and a later run's request sorts after an earlier run's");
     }
 
     private static async Task<string> StartAsync(IServiceProvider provider, string tenantId)
@@ -118,12 +219,15 @@ public class AcceptanceRequestDeliveryTests
         return client.WorkflowInstanceId;
     }
 
-    private static async Task<ServiceProvider> BuildHostAsync(CapturingHandler capture)
+    private static async Task<ServiceProvider> BuildHostAsync(FakeApi api)
     {
         var services = new ServiceCollection();
         services.AddLogging();
-        // The production publisher, exactly as the engine host registers it.
-        services.AddSingleton<EngineChannelPublisher>();
+        // The production publisher, exactly as the engine host registers it, with no retry wait.
+        services.AddSingleton(sp => new EngineChannelPublisher(
+            sp.GetRequiredService<IServiceScopeFactory>(),
+            sp.GetRequiredService<ILogger<EngineChannelPublisher>>(),
+            retryDelay: TimeSpan.Zero));
         services.AddSingleton<IAcceptanceRequestPublisher>(sp => sp.GetRequiredService<EngineChannelPublisher>());
         services.AddSingleton<ILifecycleReEntryService, NullLifecycleReEntryService>();
 
@@ -146,7 +250,7 @@ public class AcceptanceRequestDeliveryTests
             .Build();
         services.AddSingleton<IConfiguration>(config);
         services.AddTransient(_ => new Tamma.Activities.LlmCall.TammaApiClient(
-            new HttpClient(capture) { BaseAddress = new Uri("http://tamma.test") },
+            new HttpClient(api) { BaseAddress = new Uri("http://tamma.test") },
             NullLogger<Tamma.Activities.LlmCall.TammaApiClient>.Instance,
             config));
 
@@ -187,14 +291,25 @@ public class AcceptanceRequestDeliveryTests
         }
     }
 
-    private sealed class CapturingHandler : HttpMessageHandler
+    private enum OutboxMode { Real, Refuse, Unreachable }
+
+    /// <summary>
+    /// The API as the engine sees it. The outbox route runs the real handler and outbox service;
+    /// <see cref="Outbox"/> can make it refuse (400) or be unreachable (a connection failure).
+    /// </summary>
+    private sealed class FakeApi : HttpMessageHandler
     {
         private readonly List<string> _bodies = new();
+        private readonly ServiceProvider _apiServices = new ServiceCollection().AddLogging().AddOptions().BuildServiceProvider();
+        private int _attempts;
 
-        public ConcurrentQueue<(string? TenantHeader, string Body)> Outbox { get; } = new();
-
-        /// <summary>What the outbox endpoint answers.</summary>
-        public HttpStatusCode OutboxStatus { get; init; } = HttpStatusCode.OK;
+        public OutboxMode Outbox { get; init; } = OutboxMode.Real;
+        public HttpStatusCode DocumentsStatus { get; init; } = HttpStatusCode.OK;
+        public MemoryOutbox Store { get; } = new();
+        public CountingNotifier Notifier { get; } = new();
+        public ConcurrentQueue<string?> TenantHeaders { get; } = new();
+        public ConcurrentQueue<Guid> PostedMessageIds { get; } = new();
+        public int OutboxAttempts => _attempts;
 
         private List<JsonElement> Events()
         {
@@ -209,24 +324,106 @@ public class AcceptanceRequestDeliveryTests
         {
             if (TenantRulesRoute.SystemDefault(request) is { } tenantRules) return tenantRules;
             var body = request.Content is not null ? await request.Content.ReadAsStringAsync(ct) : "";
-            if (request.RequestUri?.AbsolutePath == "/api/engine/channel/outbox")
-            {
-                var header = request.Headers.TryGetValues("X-Tenant-Id", out var values) ? values.FirstOrDefault() : null;
-                Outbox.Enqueue((header, body));
-                if (OutboxStatus != HttpStatusCode.OK)
-                    return new HttpResponseMessage(OutboxStatus)
-                    {
-                        Content = new StringContent("{\"error\":\"no tenant could be resolved\"}", Encoding.UTF8, "application/json"),
-                    };
-            }
-            else if (body.Length > 0)
-            {
+            var path = request.RequestUri?.AbsolutePath ?? "";
+            if (path == "/api/engine/channel/outbox")
+                return await OutboxAsync(request, body);
+            if (path == "/api/engine/documents" && DocumentsStatus != HttpStatusCode.OK)
+                return Json(DocumentsStatus, "{\"error\":\"forbidden\"}");
+            if (body.Length > 0)
                 lock (_bodies) _bodies.Add(body);
-            }
-            return new HttpResponseMessage(HttpStatusCode.OK)
-            {
-                Content = new StringContent("{\"ok\":true,\"persisted\":1}", Encoding.UTF8, "application/json"),
-            };
+            return Json(HttpStatusCode.OK, "{\"ok\":true,\"persisted\":1}");
         }
+
+        private async Task<HttpResponseMessage> OutboxAsync(HttpRequestMessage request, string body)
+        {
+            Interlocked.Increment(ref _attempts);
+            if (Outbox == OutboxMode.Unreachable)
+                throw new HttpRequestException("Connection refused (tamma.test:443)");
+
+            var header = request.Headers.TryGetValues("X-Tenant-Id", out var values) ? values.FirstOrDefault() : null;
+            TenantHeaders.Enqueue(header);
+            var enqueue = JsonSerializer.Deserialize<ChannelEndpoints.EnqueueRequest>(body)!;
+            PostedMessageIds.Enqueue(JsonSerializer.Deserialize<ChannelEnvelope>(enqueue.EnvelopeJson, DocumentJson.Options)!.MessageId);
+            if (Outbox == OutboxMode.Refuse)
+                return Json(HttpStatusCode.BadRequest, "{\"error\":\"channel_message_invalid\"}");
+
+            var tenantContext = new TenantContext();
+            if (Guid.TryParse(header, out var tenant)) tenantContext.SetTenantId(tenant);
+            var service = new ChannelOutboxService(
+                Store, new NoEvents(), Mock.Of<ITaskAudienceResolver>(),
+                new Mock<IHubContext<OrchestratorChannelHub, IOrchestratorChannelClient>> { DefaultValue = DefaultValue.Mock }.Object,
+                new Mock<IHubContext<UserChannelHub, IUserChannelClient>> { DefaultValue = DefaultValue.Mock }.Object,
+                NullLogger<ChannelOutboxService>.Instance, Notifier);
+
+            var result = await ChannelEndpoints.EnqueueFromEngine(
+                enqueue, service, tenantContext, _apiServices.GetRequiredService<ILoggerFactory>());
+            var http = new DefaultHttpContext { RequestServices = _apiServices };
+            http.Response.Body = new MemoryStream();
+            await result.ExecuteAsync(http);
+            http.Response.Body.Position = 0;
+            return Json((HttpStatusCode)http.Response.StatusCode, await new StreamReader(http.Response.Body).ReadToEndAsync());
+        }
+
+        private static HttpResponseMessage Json(HttpStatusCode status, string json) => new(status)
+        {
+            Content = new StringContent(json, Encoding.UTF8, "application/json"),
+        };
+    }
+
+    /// <summary>The outbox table: one row per message id, as the real repository keeps it.</summary>
+    private sealed class MemoryOutbox : IChannelOutboxRepository
+    {
+        private readonly ConcurrentDictionary<Guid, ChannelOutboxMessage> _rows = new();
+
+        public IReadOnlyList<ChannelOutboxMessage> Rows => _rows.Values.OrderBy(r => r.Id).ToList();
+
+        public async Task<ChannelOutboxMessage> EnqueueAsync(ChannelOutboxMessage msg, CancellationToken ct = default)
+            => (await EnqueueOnceAsync(msg, ct)).Row;
+
+        public Task<ChannelOutboxEnqueueResult> EnqueueOnceAsync(ChannelOutboxMessage msg, CancellationToken ct = default)
+        {
+            msg.Status = "pending";
+            return Task.FromResult(_rows.TryAdd(msg.Id, msg)
+                ? new ChannelOutboxEnqueueResult(msg, Created: true)
+                : new ChannelOutboxEnqueueResult(_rows[msg.Id], Created: false));
+        }
+
+        public Task<List<ChannelOutboxMessage>> ListUnackedAsync(
+            Guid tenantId, string audience, Guid? recipientUserId, int limit, CancellationToken ct = default)
+            => Task.FromResult(_rows.Values.Where(r => r.TenantId == tenantId && r.Status != "acked").ToList());
+
+        public Task MarkDeliveredAsync(Guid tenantId, Guid messageId, CancellationToken ct = default) => Task.CompletedTask;
+
+        public Task<bool> AckAsync(Guid tenantId, Guid messageId, Guid? recipientUserId, CancellationToken ct = default)
+            => Task.FromResult(false);
+
+        public Task<List<ChannelOutboxMessage>> ListStaleAsync(Guid tenantId, DateTime staleBefore, int limit, CancellationToken ct = default)
+            => Task.FromResult(new List<ChannelOutboxMessage>());
+
+        public Task<IReadOnlyList<Guid>> ListTenantsWithPendingAsync(CancellationToken ct = default)
+            => Task.FromResult((IReadOnlyList<Guid>)Array.Empty<Guid>());
+    }
+
+    private sealed class CountingNotifier : IOrchestratorInboxNotifier
+    {
+        private int _woken;
+        public int Woken => _woken;
+        public void NotifyPersisted(OrchestratorInboxItem item) => Interlocked.Increment(ref _woken);
+    }
+
+    private sealed class NoEvents : IEventRepository
+    {
+        public Task<DomainEvent> AppendAsync(DomainEvent evt) => Task.FromResult(evt);
+        public Task<DomainEvent?> GetByIdAsync(Guid id) => Task.FromResult<DomainEvent?>(null);
+        public Task<List<DomainEvent>> QueryAsync(Guid? tenantId, string? type, int? issueNumber, int limit)
+            => Task.FromResult(new List<DomainEvent>());
+        public Task<DomainEvent?> GetLastByTypeAsync(Guid tenantId, string type) => Task.FromResult<DomainEvent?>(null);
+        public Task ClearAsync(Guid tenantId) => Task.CompletedTask;
+        public Task<(IReadOnlyList<DomainEvent> Events, int Total)> QueryWithPaginationAsync(
+            Guid? tenantId, string? type, int? issueNumber, int limit, int offset)
+            => Task.FromResult<(IReadOnlyList<DomainEvent>, int)>((Array.Empty<DomainEvent>(), 0));
+        public Task<(IReadOnlyList<DomainEvent> Events, int Total)> ListByTenantAsync(
+            Guid tenantId, string? typePrefix, int limit, int offset)
+            => Task.FromResult<(IReadOnlyList<DomainEvent>, int)>((Array.Empty<DomainEvent>(), 0));
     }
 }
