@@ -38,7 +38,9 @@ namespace Tamma.Api.Tests.Channels;
 [TestFixture]
 public class AcceptanceRequestRouteHttpTests
 {
-    private const string JwtSecret = "acceptance-route-test-secret-32-chars-x";
+    // The host needs a JWT signing value to start; this test signs in with an API key, so any
+    // random value will do (made per run, so no fixed value sits in the source).
+    private static readonly string JwtSecret = Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32));
     private const string AcceptanceRoute = "/api/engine/channel/outbox/acceptance-request";
     private const string OutboxRoute = "/api/engine/channel/outbox";
 
