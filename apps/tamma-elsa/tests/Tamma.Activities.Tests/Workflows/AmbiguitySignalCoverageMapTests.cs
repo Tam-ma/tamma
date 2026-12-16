@@ -81,6 +81,9 @@ public class AmbiguitySignalCoverageMapTests
                 "Story 41-17A — reviews a finished change against the accepted acceptance criteria and " +
                 "plan; how ambiguous the issue was is settled before those were accepted, and the review " +
                 "is keyed on the change, not the issue; deliberate, not a gap"),
+            ["StandupSynthesisWorkflow"]             = (AmbiguitySignal.None,
+                "Story 41-7 — a standup digest answers no issue: its input is a window of recorded events, " +
+                "and there is no ambiguity assessment for a time window to thread; deliberate, not a gap"),
         };
 
     // ====================================================================
@@ -139,8 +142,8 @@ public class AmbiguitySignalCoverageMapTests
         // Story 41-13 — 17 → 18: the test-plan binding (Threaded).
         // Story 41-14 — 18 → 19: the exploratory charter binding (Threaded).
         // Story 41-11 — 19 → 20: the tech-debt item triage binding (None).
-        // Story 41-17A — 20 → 21: the diff-review binding (None).
-        DispatcherMap.Should().HaveCount(21, "the 39-25 dispatcher census: 14 binding workflows, plus 41-22's three incident stages, 41-13's test-plan binding, 41-14's charter, 41-11's tech-debt item triage and 41-17A's diff review");
+        // Story 41-17A — 20 → 21: the diff-review binding (None). Story 41-7 — 21 → 22: the standup digest (None).
+        DispatcherMap.Should().HaveCount(22, "the 39-25 dispatcher census: 14 binding workflows, plus 41-22's three incident stages, 41-13's test-plan binding, 41-14's charter, 41-11's tech-debt item triage, 41-17A's diff review and 41-7's standup digest");
     }
 
     [Test]

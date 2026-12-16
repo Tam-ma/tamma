@@ -383,6 +383,10 @@ else
 // tenant-scoped event query over HTTP, like the re-entry read above.
 builder.Services.AddScoped<Tamma.Activities.ADL.IDeployHistoryReader, Tamma.Activities.ADL.HttpDeployHistoryReader>();
 
+// Story 41-7 — the standup window read: one repository's team events in a time window, through
+// the same tenant-scoped event query over HTTP.
+builder.Services.AddScoped<Tamma.Activities.Standup.IEventWindowReader, Tamma.Activities.Standup.HttpEventWindowReader>();
+
 // Story 40-4 (AC6) — task-loop crash re-entry. The real read lives in Tamma.Api (tenant
 // stores + git driver); the engine asks it over HTTP. Coding:TaskReEntryDisabled defaults to
 // FALSE (re-entry ON; flipped by Story 40-7). Set it to true to switch re-entry off.

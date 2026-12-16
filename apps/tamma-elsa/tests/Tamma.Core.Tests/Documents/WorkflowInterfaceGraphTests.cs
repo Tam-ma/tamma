@@ -63,7 +63,9 @@ public class WorkflowInterfaceGraphTests
         // Story 41-17A — stays 25: the diff-review edge (consumes [acceptance-criteria, plan],
         // produces review) REPLACES the provisional code-review row, a 39-1 seed guess for a
         // workflow that produces no document. A swap, not a new edge.
-        DocumentTypeRegistry.WorkflowInterfaces.Should().HaveCount(25);
+        // Story 41-7 — 25 → 26: added the standup-synthesis edge (consumes [findings] — the previous
+        // window's digest — and produces findings). One edge, one producing workflow.
+        DocumentTypeRegistry.WorkflowInterfaces.Should().HaveCount(26);
     }
 
     [Test]
@@ -165,6 +167,8 @@ public class WorkflowInterfaceGraphTests
             "tech-debt-item-triage",
             // Story 41-17A — the diff review is a real document-lifecycle binding.
             "diff-review",
+            // Story 41-7 — the standup digest is a real document-lifecycle binding.
+            "standup-synthesis",
         };
 
         DocumentTypeRegistry.WorkflowInterfaces
