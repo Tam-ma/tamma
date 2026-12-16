@@ -49,7 +49,7 @@ run_project() {
   local name; name="$(basename "$proj")"
   echo "::group::$name"
   if dotnet test "$proj" --no-build -c Release --verbosity minimal --logger trx \
-       --blame-hang --blame-hang-timeout 8m ${coverage_args[@]+"${coverage_args[@]}"} "$@" > "$logs/$name.log" 2>&1; then
+       --blame-hang --blame-hang-timeout 4m --blame-hang-dump-type full ${coverage_args[@]+"${coverage_args[@]}"} "$@" > "$logs/$name.log" 2>&1; then
     tail -4 "$logs/$name.log"
   else
     echo "PROJECT-FAILED: $name"
