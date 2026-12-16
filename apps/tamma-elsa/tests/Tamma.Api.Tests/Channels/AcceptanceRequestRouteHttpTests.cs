@@ -154,6 +154,46 @@ public class AcceptanceRequestRouteHttpTests
         _outbox.RowsFor(_tenantId).Should().BeEmpty();
     }
 
+    /// <summary>
+    /// Review of #758 round 3 (finding 6): another message relabelled as an acceptance request. It
+    /// deserializes as an acceptance request with no request inside.
+    /// </summary>
+    private object RelabelledBody()
+    {
+        var envelope = System.Text.Json.Nodes.JsonNode.Parse(JsonSerializer.Serialize(
+            new ChannelEnvelope(Guid.NewGuid(), _tenantId, ChannelAudience.Orchestrator, null, Guidance(), DateTimeOffset.UtcNow),
+            DocumentJson.Options))!.AsObject();
+        var key = envelope.Select(p => p.Key).Single(k => string.Equals(k, "message", StringComparison.OrdinalIgnoreCase));
+        envelope[key] = new System.Text.Json.Nodes.JsonObject { ["kind"] = ChannelMessageKinds.AcceptanceRequest };
+        return new { envelopeJson = envelope.ToJsonString() };
+    }
+
+    [Test]
+    public async Task ARelabelledMessage_WithNoRequest_IsRefused_OnTheAcceptanceRoute()
+    {
+        using var client = EngineClient();
+
+        var response = await client.PostAsJsonAsync(AcceptanceRoute, RelabelledBody());
+
+        var body = await response.Content.ReadAsStringAsync();
+        response.StatusCode.Should().Be(HttpStatusCode.BadRequest, body);
+        body.Should().Contain("channel_message_invalid", "the outbox service refuses it, not a check in the route");
+        _outbox.RowsFor(_tenantId).Should().BeEmpty();
+    }
+
+    [Test]
+    public async Task ARelabelledMessage_WithNoRequest_IsRefused_OnTheGeneralOutbox()
+    {
+        // At the default policy the general outbox's autonomy gate refuses first (409). With the level
+        // granted, the outbox service refuses it (ChannelOutboxServiceTests covers that check alone).
+        using var client = EngineClient();
+
+        var response = await client.PostAsJsonAsync(OutboxRoute, RelabelledBody());
+
+        response.StatusCode.Should().BeOneOf(new[] { HttpStatusCode.Conflict, HttpStatusCode.BadRequest }, await response.Content.ReadAsStringAsync());
+        _outbox.RowsFor(_tenantId).Should().BeEmpty();
+    }
+
     [Test]
     public async Task AnotherMessage_OnTheGeneralOutbox_StillNeedsItsLevel_AtTheDefaultPolicy()
     {

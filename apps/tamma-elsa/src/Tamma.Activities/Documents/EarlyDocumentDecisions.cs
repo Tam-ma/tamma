@@ -147,16 +147,13 @@ public sealed class EarlyDocumentDecisions(IKeyValueStore store, IDistributedLoc
     }
 
     /// <summary>
-    /// The saved answer for the round <paramref name="bookmarkName"/> is waiting on, or null. An answer
-    /// saved for another round (left behind when clearing failed) is never returned, so it can never be
-    /// delivered to a later round. Reading does not remove it.
+    /// The saved answer for <paramref name="bookmarkName"/>, or null. It is always the answer for the
+    /// round the gate is waiting on: <see cref="ExpectAsync"/> removes an answer saved for another round
+    /// before it records the new round, so one left from an earlier round is never delivered to a later
+    /// one. Reading does not remove it.
     /// </summary>
     public async Task<IReadOnlyDictionary<string, string>?> FindAnswerAsync(string bookmarkName, CancellationToken ct)
-    {
-        var saved = await ReadSavedAsync(bookmarkName, ct).ConfigureAwait(false);
-        if (saved is null) return null;
-        return saved.Round == await ExpectedRoundAsync(bookmarkName, ct).ConfigureAwait(false) ? saved.Input : null;
-    }
+        => (await ReadSavedAsync(bookmarkName, ct).ConfigureAwait(false))?.Input;
 
     private async Task<Saved?> ReadSavedAsync(string bookmarkName, CancellationToken ct)
     {

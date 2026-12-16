@@ -118,6 +118,20 @@ public class ChannelOutboxServiceTests
     }
 
     [Test]
+    public async Task Enqueue_AnAcceptanceRequestWithNoRequest_IsRefused()
+    {
+        // Review of #758 round 3 (finding 6): both outbox routes reach this check.
+        var svc = Build();
+        var envelope = Envelope(new AcceptanceRequested(null!), ChannelAudience.Orchestrator);
+
+        var act = async () => await svc.EnqueueAsync(envelope);
+
+        var ex = await act.Should().ThrowAsync<TammaError>();
+        ex.Which.Code.Should().Be("CHANNEL.MESSAGE.INVALID");
+        _outbox.Verify(r => r.EnqueueOnceAsync(It.IsAny<ChannelOutboxMessage>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Test]
     public async Task Enqueue_KindAudienceMismatch_Throws()
     {
         var svc = Build();

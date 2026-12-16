@@ -52,15 +52,12 @@ public static class ChannelEndpoints
         {
             return Results.BadRequest(new { error = "envelopeJson is not a valid ChannelEnvelope" });
         }
-        if (envelope?.Message is not AcceptanceRequested acceptance)
+        if (envelope?.Message is not AcceptanceRequested)
             return Results.BadRequest(new
             {
                 error = "this route takes only an acceptance-request message; send other messages to /api/engine/channel/outbox",
             });
-        // Review of #758 round 3 (finding 6): another message relabelled as an acceptance request
-        // deserializes with no request inside.
-        if (acceptance.Request is null)
-            return Results.BadRequest(new { error = "channel_message_invalid", detail = "an acceptance-request message must carry its request" });
+        // A relabelled message with no request inside is refused by ChannelOutboxService (400).
 
         return await EnqueueFromEngine(req, service, tenantContext, loggerFactory).ConfigureAwait(false);
     }
