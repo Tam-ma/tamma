@@ -134,7 +134,7 @@ public class ActionVocabularyCountTests
         // 118 → 119 (+ effect:runner.channel.open, the runner channel's session and socket routes — machinery).
         // 119 → 125 (runner 1.21.0: + web.fetch, web.search, agent.delegate, agent.analyze, agent.mode.switch, shell.opaque).
         // 125 → 127: + fs.write.agent-permissions, agent.ask.person.
-        Enum.GetValues<ExternalEffect>().Should().HaveCount(138); // 137 → 138: rollback.approval.resume (emergency rollback, Story 41-31). 136 → 137: onboarding.installation-settings.set (Story 18-4 AC5). 135 → 136: compliance.transcripts.policy.set (#440). 132 → 135: account.self.{profile.update,apikey.create,apikey.revoke} (#438). 131 → 132: account.self.erase (self-service account deletion). 127 → 131: the shell reader's shell.run, shell.invalid, shell.oversize, fs.read.outside
+        Enum.GetValues<ExternalEffect>().Should().HaveCount(139); // 138 → 139: engine.channel-outbox.acceptance-request (review of #758). 137 → 138: rollback.approval.resume (emergency rollback, Story 41-31). 136 → 137: onboarding.installation-settings.set (Story 18-4 AC5). 135 → 136: compliance.transcripts.policy.set (#440). 132 → 135: account.self.{profile.update,apikey.create,apikey.revoke} (#438). 131 → 132: account.self.erase (self-service account deletion). 127 → 131: the shell reader's shell.run, shell.invalid, shell.oversize, fs.read.outside
     }
 
     [Test]
@@ -276,7 +276,8 @@ public class ActionVocabularyCountTests
         // 329 → 330 (+ effect:onboarding.installation-settings.set, Story 18-4 AC5).
         // 330 → 331 (2026-12-14: + automation:brain-cell-parked-run-service — machinery).
         // 331 → 332 (emergency rollback, Story 41-31: + effect:rollback.approval.resume).
-        ActionCatalog.All.Should().HaveCount(332);
-        ActionCatalog.ByKey.Should().HaveCount(332);
+        // 332 → 333 (review of #758: + effect:engine.channel-outbox.acceptance-request).
+        ActionCatalog.All.Should().HaveCount(333);
+        ActionCatalog.ByKey.Should().HaveCount(333);
     }
 }

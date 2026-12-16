@@ -173,7 +173,9 @@ public class ActionWirePinTests
             "shell.run",
             "shell.invalid",
             "shell.oversize",
-            "fs.read.outside");
+            "fs.read.outside",
+            // review of #758 — the acceptance-request write, its own route.
+            "engine.channel-outbox.acceptance-request");
     }
 
     [Test]

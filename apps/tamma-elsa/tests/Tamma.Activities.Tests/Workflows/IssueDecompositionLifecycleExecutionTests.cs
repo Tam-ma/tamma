@@ -370,8 +370,12 @@ public class IssueDecompositionLifecycleExecutionTests
         services.AddSingleton<ITenantContext>(new FixedTenantContext(Tenant));
         services.AddSingleton<ILifecycleReEntryService, LifecycleReEntryService>();
 
+        // Elsa's in-memory key-value store needs its backing store registered; production uses the
+        // runtime database's KeyValuePairs table. The decision resume endpoint keeps early answers there.
+        services.AddSingleton<Elsa.Common.Services.MemoryStore<Elsa.KeyValues.Entities.SerializedKeyValuePair>>();
         services.AddElsa(elsa =>
         {
+            elsa.Configure<Elsa.KeyValues.Features.KeyValueFeature>();
             elsa.AddActivitiesFrom<EmitDocumentEventActivity>();
             elsa.AddWorkflow<IssueDecompositionWorkflow>();
             elsa.AddWorkflow<DocumentLifecycleWorkflow>();

@@ -93,7 +93,11 @@ public class LifecycleReEntryRoundTests
         }
         var approval = new List<DomainEvent>
         {
-            Row("APPROVAL.REQUESTED", new { issueId = IssueId, sessionId = session.ToString() }),
+            // As WaitForDocumentDecisionActivity tags it: the document and its type, no round.
+            Row("APPROVAL.REQUESTED", new
+            {
+                issueId = IssueId, sessionId = session.ToString(), documentId = documentId.ToString(), documentType = Type,
+            }),
         };
 
         var events = new Mock<IEventRepository>();

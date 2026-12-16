@@ -336,10 +336,13 @@ public class AcceptanceRequestDeliveryTests
         // The production engine registration: decisions that arrive before their gate is stored.
         services.AddNotificationHandler<ReconcileEarlyDocumentDecisionHandler>();
 
+        // Elsa's in-memory key-value store needs its backing store registered; production uses the
+        // runtime database's KeyValuePairs table. The decision resume endpoint keeps early answers there.
+        services.AddSingleton<Elsa.Common.Services.MemoryStore<Elsa.KeyValues.Entities.SerializedKeyValuePair>>();
         services.AddElsa(elsa =>
         {
-            elsa.UseWorkflowRuntime();
             elsa.Configure<Elsa.KeyValues.Features.KeyValueFeature>();
+            elsa.UseWorkflowRuntime();
             elsa.AddActivitiesFrom<EmitDocumentEventActivity>();
             elsa.AddWorkflow<DocumentLifecycleWorkflow>();
             elsa.AddWorkflow<StubLlmCallWorkflow>();

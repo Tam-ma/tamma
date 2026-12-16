@@ -1070,8 +1070,8 @@ public class MediationClientEffectSweepTests
         // step. Accounted for by a tenth D17 reviewed exception.
         // 56 → 57 (PR #752, 2026-12-15): + GetTenantAcceptanceRulesAsync, a document lifecycle's
         // tenant-rules check step. Accounted for by an eleventh D17 reviewed exception.
-        discovered.Should().HaveCount(57,
-            "the mediation surface is pinned exactly: 27 effect-performing + 19 baselined "
+        discovered.Should().HaveCount(58,
+            "the mediation surface is pinned exactly: 28 effect-performing (+ PostAcceptanceRequestAsync, review of #758) + 19 baselined "
             + "non-effect + 11 reviewed-exception methods. A change here is a new (or removed) "
             + "mediation method — decide whether it is a governed effect, then move this number "
             + "in the same commit.");
@@ -1127,9 +1127,9 @@ public class MediationClientEffectSweepTests
             .Where(m => m.GetCustomAttributes<PerformsEffectAttribute>(inherit: false).Any())
             .ToList();
 
-        attributed.Should().HaveCount(27,
-            "all 27 mutating TammaApiClient methods carry [PerformsEffect] (17 + Story 31-13's 7 "
-            + "PR-lifecycle verbs + branch-sync's sync-branch + pr-review-feedback's thread reply + project-setup's bootstrap; the merge method carries three since Story 43-12's per-target "
+        attributed.Should().HaveCount(28,
+            "all 28 mutating TammaApiClient methods carry [PerformsEffect] (17 + Story 31-13's 7 "
+            + "PR-lifecycle verbs + branch-sync's sync-branch + pr-review-feedback's thread reply + project-setup's bootstrap + the acceptance-request write (review of #758); the merge method carries three since Story 43-12's per-target "
             + "split, but it is still ONE method). If this is 0 the attributes were stripped and the "
             + "agreement check below is vacuous; if it is higher, a method was attributed without a "
             + "corresponding EffectPerformingSites entry — decide which effect it performs, in the "
@@ -1165,13 +1165,14 @@ public class MediationClientEffectSweepTests
     public void MediationClientSites_countIsPinned()
     {
         EffectPerformingSites.Values.Count(s => s.Kind == SiteKind.MediationClient)
-            .Should().Be(29,
+            .Should().Be(30,
                 "17 -> 19 (Story 43-12): the coarse git.pull-request.merge (1 MediationClient entry) is "
                 + "retired and replaced by the per-target trio git.merge.{dev,qa,main} (3 entries, all "
                 + "sharing MergePullRequestAsync). 19 -> 26 (Story 31-13, step 8): the 7 PR-lifecycle "
                 + "verbs flip from RouteOnly to MediationClient as their TammaApiClient methods land. 26 -> 28: "
                 + "git.pull-request.sync-branch and git.pull-request.review-reply. 28 -> 29 (project-setup): "
-                + "git.project-setup.bootstrap (BootstrapProjectSetupAsync). A "
+                + "git.project-setup.bootstrap (BootstrapProjectSetupAsync). 29 -> 30 (review of #758): "
+                + "engine.channel-outbox.acceptance-request (PostAcceptanceRequestAsync). A "
                 + "change here means a mediation method became (or stopped being) a governed effect — "
                 + "that is a governance decision, not a refactor.");
     }
