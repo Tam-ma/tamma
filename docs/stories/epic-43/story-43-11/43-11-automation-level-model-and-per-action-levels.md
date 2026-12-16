@@ -1531,8 +1531,9 @@ Amendment 5 made the whole channel-outbox write machinery. That was too broad: t
 
 - `effect:engine.channel-outbox.enqueue` (`POST /api/engine/channel/outbox`) goes back on the dial at **75**. Amendment 5's move is withdrawn.
 - A new action, `effect:engine.channel-outbox.acceptance-request`, has its own route, `POST /api/engine/channel/outbox/acceptance-request` (engine-service-only), and its own client method, `TammaApiClient.PostAcceptanceRequestAsync`. It is **machinery**, for Amendment 5's reason: sending an acceptance request asks the Orchestrator for a decision and takes no action.
-- The new route accepts only an acceptance request. Any other message kind gets 400, so the route cannot carry other messages past the general outbox's level.
-- **Pins.** Catalog 332 → 333; `ExternalEffect` 138 → 139; machinery stays 96 (the new action replaces the general one); the dial table keeps 237 rows; platform-automation 96 → 97; live sites 89 → 90; mediation-client methods 27 → 28.
+- The new route accepts only an acceptance request. Any other message kind gets 400, so the route cannot carry other messages past the general outbox's level. An acceptance-request message with no request inside also gets 400 (round 3).
+- **Pins.** Catalog 332 → 333 (333 → 334 once main's Story 41-17A action is merged in); `ExternalEffect` 138 → 139; machinery stays 96 (the new action replaces the general one); the dial table keeps 237 rows; platform-automation 96 → 97; live sites 89 → 90; mediation-client methods 27 → 28.
+- **Endpoint sweeps (round 3).** The new route is born governed: it is bound to its action with `.Governs(...)` and enforces it, so it is not on the ungoverned baseline. The API's endpoint sweeps count it: in-scope routes 296 → 297, governed and enforcing routes 34 → 35.
 
 ## Execution order for the follow-up stories (from the nine implementation plans, 2026-08-03)
 

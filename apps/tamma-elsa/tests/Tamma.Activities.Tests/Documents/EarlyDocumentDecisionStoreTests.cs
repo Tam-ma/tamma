@@ -74,6 +74,25 @@ public class EarlyDocumentDecisionStoreTests
     }
 
     [Test]
+    public async Task AnAnswerLeftFromAnEarlierRound_IsNeverDelivered_ToTheNextRound()
+    {
+        // Security review of #758 round 3: if clearing round 0's answer failed after the gate was
+        // answered, round 1 (same gate name) must not be decided by it. It is not offered for
+        // delivery once round 1 is asked, and round 1's own first answer is saved in its place.
+        var early = new EarlyDocumentDecisions(Store());
+        await early.ExpectAsync(Gate, 0, CancellationToken.None);
+        await early.SaveFirstAnswerAsync(Gate, Answer("{\"kind\":\"request-revision\",\"notes\":\"r0\"}"), CancellationToken.None);
+        // (round 0 is answered; clearing its entries fails, so nothing is removed)
+
+        await early.ExpectAsync(Gate, 1, CancellationToken.None);
+
+        (await early.FindAnswerAsync(Gate, CancellationToken.None)).Should().BeNull("round 0's answer is not round 1's");
+        (await early.SaveFirstAnswerAsync(Gate, Answer("{\"kind\":\"accept\"}"), CancellationToken.None))
+            .Should().Be(EarlyDocumentDecisions.AnswerCheck.First);
+        (await early.FindAnswerAsync(Gate, CancellationToken.None))!["DecisionJson"].Should().Be("{\"kind\":\"accept\"}");
+    }
+
+    [Test]
     public async Task TheRoundBeingAskedAbout_IsRecorded()
     {
         var early = new EarlyDocumentDecisions(Store());

@@ -27,7 +27,8 @@ namespace Tamma.Activities.Documents;
 ///   <item><description><b>Expected</b> — written by the publish step just before it sends a request:
 ///   "an answer may arrive for this gate before the gate is stored". Writing it again (the same request
 ///   sent again) changes nothing else.</description></item>
-///   <item><description><b>Answer</b> — the first answer the resume endpoint received for the gate.
+///   <item><description><b>Answer</b> — the first answer the resume endpoint received for the round
+///   the gate is waiting on (the answer records that round, and is never offered to another).
 ///   A later answer that is the same is acknowledged again; a different one is refused. The answer is
 ///   not removed when it is delivered, only when the gate itself is answered, expires or escalates
 ///   (<see cref="ForgetAsync"/>), so a crash between saving and resuming cannot lose it: the
@@ -83,15 +84,22 @@ public sealed class EarlyDocumentDecisions(IKeyValueStore store, IDistributedLoc
 
     /// <summary>
     /// Mark <paramref name="bookmarkName"/> as about to wait for the answer to revision round
-    /// <paramref name="round"/>. A saved answer is kept: the same request sent again is the same round.
+    /// <paramref name="round"/>. An answer saved for this round is kept (the same request sent again);
+    /// one saved for another round is removed, because it can never decide this round.
     /// </summary>
-    public Task ExpectAsync(string bookmarkName, int? round, CancellationToken ct)
-        => store.SaveAsync(new SerializedKeyValuePair
+    public async Task ExpectAsync(string bookmarkName, int? round, CancellationToken ct)
+    {
+        await using var held = await LockAsync(bookmarkName, ct).ConfigureAwait(false);
+        var saved = await ReadSavedAsync(bookmarkName, ct).ConfigureAwait(false);
+        if (saved is not null && saved.Round != round)
+            await store.DeleteAsync(AnswerPrefix + bookmarkName, ct).ConfigureAwait(false);
+        await store.SaveAsync(new SerializedKeyValuePair
         {
             Key = ExpectedPrefix + bookmarkName,
             SerializedValue = JsonSerializer.Serialize(new Expected(
                 DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture), round)),
-        }, ct);
+        }, ct).ConfigureAwait(false);
+    }
 
     /// <summary>True while an answer is expected for <paramref name="bookmarkName"/> and the gate is not yet answered.</summary>
     public async Task<bool> IsExpectedAsync(string bookmarkName, CancellationToken ct)
@@ -120,29 +128,53 @@ public sealed class EarlyDocumentDecisions(IKeyValueStore store, IDistributedLoc
         [property: System.Text.Json.Serialization.JsonPropertyName("round")] int? Round);
 
     /// <summary>
-    /// Save <paramref name="input"/> as the gate's answer unless one is saved already. The caller
-    /// holds <see cref="LockAsync"/> for the gate.
+    /// Save <paramref name="input"/> as the gate's answer unless one is saved already for the round the
+    /// gate is waiting on. The caller holds <see cref="LockAsync"/> for the gate.
     /// </summary>
     public async Task<AnswerCheck> SaveFirstAnswerAsync(
         string bookmarkName, IReadOnlyDictionary<string, string> input, CancellationToken ct)
     {
-        var saved = await FindAnswerAsync(bookmarkName, ct).ConfigureAwait(false);
-        if (saved is not null)
-            return SameAnswer(saved, input) ? AnswerCheck.Same : AnswerCheck.Different;
+        var round = await ExpectedRoundAsync(bookmarkName, ct).ConfigureAwait(false);
+        var saved = await ReadSavedAsync(bookmarkName, ct).ConfigureAwait(false);
+        if (saved is not null && saved.Round == round)
+            return SameAnswer(saved.Input, input) ? AnswerCheck.Same : AnswerCheck.Different;
         await store.SaveAsync(new SerializedKeyValuePair
         {
             Key = AnswerPrefix + bookmarkName,
-            SerializedValue = JsonSerializer.Serialize(input),
+            SerializedValue = JsonSerializer.Serialize(new Saved(round, new Dictionary<string, string>(input))),
         }, ct).ConfigureAwait(false);
         return AnswerCheck.First;
     }
 
-    /// <summary>The saved answer for <paramref name="bookmarkName"/>, or null. Reading does not remove it.</summary>
+    /// <summary>
+    /// The saved answer for the round <paramref name="bookmarkName"/> is waiting on, or null. An answer
+    /// saved for another round (left behind when clearing failed) is never returned, so it can never be
+    /// delivered to a later round. Reading does not remove it.
+    /// </summary>
     public async Task<IReadOnlyDictionary<string, string>?> FindAnswerAsync(string bookmarkName, CancellationToken ct)
     {
-        var row = await store.FindAsync(new KeyValueFilter { Key = AnswerPrefix + bookmarkName }, ct).ConfigureAwait(false);
-        return row is null ? null : Parse(row.SerializedValue);
+        var saved = await ReadSavedAsync(bookmarkName, ct).ConfigureAwait(false);
+        if (saved is null) return null;
+        return saved.Round == await ExpectedRoundAsync(bookmarkName, ct).ConfigureAwait(false) ? saved.Input : null;
     }
+
+    private async Task<Saved?> ReadSavedAsync(string bookmarkName, CancellationToken ct)
+    {
+        var row = await store.FindAsync(new KeyValueFilter { Key = AnswerPrefix + bookmarkName }, ct).ConfigureAwait(false);
+        if (row is null) return null;
+        try
+        {
+            return JsonSerializer.Deserialize<Saved>(row.SerializedValue);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    private sealed record Saved(
+        [property: System.Text.Json.Serialization.JsonPropertyName("round")] int? Round,
+        [property: System.Text.Json.Serialization.JsonPropertyName("input")] Dictionary<string, string> Input);
 
     /// <summary>The gate names that have a saved answer (for the reconciler).</summary>
     public async Task<IReadOnlyList<string>> ListAnsweredAsync(CancellationToken ct)
@@ -190,9 +222,6 @@ public sealed class EarlyDocumentDecisions(IKeyValueStore store, IDistributedLoc
             return false;
         }
     }
-
-    private static IReadOnlyDictionary<string, string> Parse(string json)
-        => JsonSerializer.Deserialize<Dictionary<string, string>>(json) ?? new Dictionary<string, string>();
 
     private sealed class Release(SemaphoreSlim semaphore) : IAsyncDisposable
     {
