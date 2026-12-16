@@ -88,6 +88,7 @@ A review never goes back to the provider that produced the work when another one
 | `decisionNotes` | The decider's notes |
 | `sessionId` | Decision session id |
 | `error` | Why a `failed` run failed (the store's error); empty otherwise |
+| `parentDocumentId` | The parent of the run's final document; empty when it has none or the run ended before any document |
 | `reEntryStage` | The re-entry stage: `produce`, `validate`, `review`, `accept` or `complete`. It is `complete` only when this run's own read of the store found the document already accepted, so a caller uses it to tell a document accepted in this run from one that was already accepted. A revision re-routes it to `validate`, so the other values are not where the run started |
 
 ## Dispatches
