@@ -128,6 +128,13 @@ public class DocumentLifecycleWorkflow : WorkflowBase
         var reviewRoute = builder.WithVariable<string>("ReviewRoute", "").Persisted();
         var clampedRoute = builder.WithVariable<string>("ClampedRoute", "").Persisted();
         var escalateOutcome = builder.WithVariable<string>("EscalateOutcome", "").Persisted();
+        var requestDelivered = builder.WithVariable<bool>("RequestDelivered", true).Persisted();
+        var requestDeliveryError = builder.WithVariable<string>("RequestDeliveryError", "").Persisted();
+        var requestDeliveryFailure = builder.WithVariable<string>("RequestDeliveryFailure", "").Persisted();
+        // Set when the escalated document could not be saved (review of #758): the run still ends
+        // with its status, outcome and draft in the outputs, and says the save failed.
+        var escalatedPersistFailed = builder.WithVariable<bool>("EscalatedPersistFailed", false).Persisted();
+        var escalatedPersistError = builder.WithVariable<string>("EscalatedPersistError", "").Persisted();
         var reviewDecisionWire = builder.WithVariable<string>("ReviewDecisionWire", "approve").Persisted();
         var reviewHasBlocking = builder.WithVariable<bool>("ReviewHasBlocking", false).Persisted();
 
@@ -750,6 +757,11 @@ public class DocumentLifecycleWorkflow : WorkflowBase
         {
             Id = "PublishAcceptanceRequest", Name = "Publish Acceptance Request",
             RequestJson = new(ctx => acceptanceRequestJson.Get(ctx)),
+            // The request record carries no tenant; the channel write is scoped to the run's.
+            TenantId = new(ctx => tenantId.Get(ctx)),
+            Delivered = new(requestDelivered),
+            DeliveryError = new(requestDeliveryError),
+            DeliveryFailure = new(requestDeliveryFailure),
         };
         publishRequest.SetDisplayText("Publish Acceptance Request");
 
@@ -765,6 +777,10 @@ public class DocumentLifecycleWorkflow : WorkflowBase
             DocumentType = new(ctx => documentType.Get(ctx)),
             CorrelationId = new(ctx => correlationId.Get(ctx)),
             ExpireAfterMinutes = new(ctx => decisionExpiryMinutes.Get(ctx) > 0 ? decisionExpiryMinutes.Get(ctx) : (int?)null),
+            // An undelivered request escalates at once (request-undelivered) instead of waiting.
+            RequestDelivered = new(ctx => requestDelivered.Get(ctx)),
+            DeliveryError = new(ctx => requestDeliveryError.Get(ctx)),
+            DeliveryFailure = new(ctx => requestDeliveryFailure.Get(ctx)),
             DecisionJson = new(decisionJson),
             Feedback = new(decisionFeedback),
             Channel = new(decisionChannel),
@@ -943,6 +959,14 @@ public class DocumentLifecycleWorkflow : WorkflowBase
             currentDocJson, transitionEventId, tenantId);
         var persistEscalated = PersistDoc("PersistEscalated", "Persist Escalated",
             currentDocJson, transitionEventId, tenantId);
+        // Review of #758 — an escalation is how the run hands a problem to a person, so it must end
+        // even when the document store cannot be reached (a tenantless run gets 403; the API may be
+        // down). The escalate persist records its failure instead of faulting; the outputs keep the
+        // escalated draft and lifecycle result for a later save, and persistError says it failed.
+        // The other persists stay fail-loud.
+        persistEscalated.CaptureFailure = new(true);
+        persistEscalated.PersistFailed = new(escalatedPersistFailed);
+        persistEscalated.PersistError = new(escalatedPersistError);
 
         // An escalation can be reached with NO draft ever produced (a producer that
         // never returned a parseable payload → validation exhausted). Nothing to
@@ -989,6 +1013,8 @@ public class DocumentLifecycleWorkflow : WorkflowBase
                 WithLabel(new SetOutput { Id = "OutputLifecycleResult", OutputName = new("lifecycleResult"), OutputValue = new(ctx => (object)(outLifecycleResult.Get(ctx) ?? "{}")) }, "Output lifecycleResult"),
                 // Story 39-12 (D4) — the accepted revision's payload body, for lifecycle bindings.
                 WithLabel(new SetOutput { Id = "OutputDocumentJson", OutputName = new("documentJson"), OutputValue = new(ctx => (object)(outDocJson.Get(ctx) ?? "")) }, "Output documentJson"),
+                // Review of #758 — non-empty when the escalated document could not be saved.
+                WithLabel(new SetOutput { Id = "OutputPersistError", OutputName = new("persistError"), OutputValue = new(ctx => (object)(escalatedPersistError.Get(ctx) ?? "")) }, "Output persistError"),
                 // Story 39-13 (D6d) — the decider's notes, for a binding's legacy Detail mirror.
                 WithLabel(new SetOutput { Id = "OutputDecisionNotes", OutputName = new("decisionNotes"), OutputValue = new(ctx => (object)(decisionFeedback.Get(ctx) ?? "")) }, "Output decisionNotes"),
                 WithLabel(new SetOutput { Id = "OutputSessionId", OutputName = new("sessionId"), OutputValue = new(ctx => (object)(sessionId.Get(ctx) ?? "")) }, "Output sessionId"),

@@ -66,6 +66,8 @@ public class OrchestratorAgentInstanceTests
         rig.ResumeCalls[0].SessionId.Should().Be(req.DecisionSessionId);
         rig.ResumeCalls[0].Channel.Should().Be("orchestrator");
         rig.ResumeCalls[0].DecisionJson.Should().Contain("\"accept\"");
+        // Review of #758 round 3 (finding 1): the answer names the round it answers.
+        rig.ResumeRounds.Should().Equal(req.RoundsUsed);
 
         // Audited tool calls + ORCHESTRATOR.DECISION.MADE emitted
         rig.EmittedEvents.Count(e => e.Type == OrchestratorEvents.ToolInvoked).Should().Be(2);

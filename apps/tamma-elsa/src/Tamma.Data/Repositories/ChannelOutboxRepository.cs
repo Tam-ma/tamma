@@ -16,6 +16,14 @@ public class ChannelOutboxRepository(
     ControlPlaneDbContext cp) : IChannelOutboxRepository
 {
     public async Task<ChannelOutboxMessage> EnqueueAsync(ChannelOutboxMessage msg, CancellationToken ct = default)
+        => (await EnqueueOnceAsync(msg, ct).ConfigureAwait(false)).Row;
+
+    /// <summary>
+    /// Insert once, keyed on the message id (the table's primary key). A row already there is
+    /// returned unchanged — whatever its status, so an acked request is never re-opened — and
+    /// two racing inserts of the same id end with one row: the loser reads the winner's.
+    /// </summary>
+    public async Task<ChannelOutboxEnqueueResult> EnqueueOnceAsync(ChannelOutboxMessage msg, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(msg);
         if (msg.TenantId == Guid.Empty)
@@ -31,9 +39,23 @@ public class ChannelOutboxRepository(
         if (msg.CreatedAt == default) msg.CreatedAt = now;
 
         await using var db = await tenantDbFactory.CreateAsync(msg.TenantId, ct);
+        var existing = await db.ChannelOutbox.AsNoTracking()
+            .FirstOrDefaultAsync(m => m.TenantId == msg.TenantId && m.Id == msg.Id, ct);
+        if (existing is not null) return new ChannelOutboxEnqueueResult(existing, Created: false);
+
         db.ChannelOutbox.Add(msg);
-        await db.SaveChangesAsync(ct);
-        return msg;
+        try
+        {
+            await db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateException ex) when (ex.InnerException is Npgsql.PostgresException { SqlState: Npgsql.PostgresErrorCodes.UniqueViolation })
+        {
+            await using var reread = await tenantDbFactory.CreateAsync(msg.TenantId, ct);
+            var winner = await reread.ChannelOutbox.AsNoTracking()
+                .FirstAsync(m => m.TenantId == msg.TenantId && m.Id == msg.Id, ct);
+            return new ChannelOutboxEnqueueResult(winner, Created: false);
+        }
+        return new ChannelOutboxEnqueueResult(msg, Created: true);
     }
 
     public async Task<List<ChannelOutboxMessage>> ListUnackedAsync(

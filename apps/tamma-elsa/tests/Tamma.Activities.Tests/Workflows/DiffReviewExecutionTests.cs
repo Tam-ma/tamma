@@ -595,6 +595,7 @@ public class DiffReviewExecutionTests
             provider.GetRequiredService<IBookmarkStore>(),
             provider.GetRequiredService<IWorkflowRuntime>(),
             provider.GetRequiredService<Microsoft.Extensions.Logging.ILoggerFactory>(),
+            provider.GetRequiredService<Elsa.KeyValues.Contracts.IKeyValueStore>(),
             CancellationToken.None);
     }
 
@@ -641,6 +642,7 @@ public class DiffReviewExecutionTests
             provider.GetRequiredService<IBookmarkStore>(),
             provider.GetRequiredService<IWorkflowRuntime>(),
             provider.GetRequiredService<Microsoft.Extensions.Logging.ILoggerFactory>(),
+            provider.GetRequiredService<Elsa.KeyValues.Contracts.IKeyValueStore>(),
             CancellationToken.None);
     }
 
@@ -653,9 +655,11 @@ public class DiffReviewExecutionTests
         services.AddSingleton<IAcceptanceRequestPublisher>(publisher);
         services.AddSingleton<ILifecycleReEntryService, Store>();
 
+        services.AddSingleton<Elsa.Common.Services.MemoryStore<Elsa.KeyValues.Entities.SerializedKeyValuePair>>();
         services.AddElsa(elsa =>
         {
             elsa.UseWorkflowRuntime();
+            elsa.Configure<Elsa.KeyValues.Features.KeyValueFeature>();
             elsa.AddActivitiesFrom<EmitDocumentEventActivity>();
             elsa.AddWorkflow<DiffReviewWorkflow>();
             elsa.AddWorkflow<DocumentLifecycleWorkflow>();

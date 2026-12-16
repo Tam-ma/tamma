@@ -422,11 +422,12 @@ public class DocumentLifecycleWorkflowStructureTests
     }
 
     [Test]
-    public void DocumentLifecycleOutcome_HasExactlySixMembers()
+    public void DocumentLifecycleOutcome_HasExactlySevenMembers()
     {
         // Five since the pre-ACCEPT delivery result is checked: a failed delivery escalates
         // as delivery-failed instead of publishing a request nobody was shown. Six since a
-        // caller may bound the decision wait (Story 41-22, review M6): decision-expired.
+        // caller may bound the decision wait (Story 41-22, review M6): decision-expired. Seven
+        // since an acceptance request that was not delivered escalates: request-undelivered.
         Enum.GetValues<DocumentLifecycleOutcome>().Should().BeEquivalentTo(new[]
         {
             DocumentLifecycleOutcome.ReviewUndecidable,
@@ -435,7 +436,8 @@ public class DocumentLifecycleWorkflowStructureTests
             DocumentLifecycleOutcome.ValidationExhausted,
             DocumentLifecycleOutcome.DeliveryFailed,
             DocumentLifecycleOutcome.DecisionExpired,
-        }, "the closed outcome set is exactly six members (drift pin from the consumer side, AC3)");
+            DocumentLifecycleOutcome.RequestUndelivered,
+        }, "the closed outcome set is exactly seven members (drift pin from the consumer side, AC3)");
     }
 
     // ── helpers ────────────────────────────────────────────────────────

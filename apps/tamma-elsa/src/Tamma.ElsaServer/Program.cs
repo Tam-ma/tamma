@@ -611,6 +611,10 @@ builder.Services.AddSingleton<Tamma.Activities.ADL.PendingPrMergeBuffer>();
 // before the workflow commits its bookmark; this handler re-checks the buffer
 // once the bookmark is actually persisted and queues the resume.
 builder.Services.AddNotificationHandler<Tamma.ElsaServer.Handlers.ReconcileBufferedPrMergeHandler>();
+// Review of #758 (rounds 2 and 3): a document decision saved before its gate was stored is
+// delivered once the gate is stored; the sweep delivers it again after a restart.
+builder.Services.AddNotificationHandler<Tamma.ElsaServer.Handlers.ReconcileEarlyDocumentDecisionHandler>();
+builder.Services.AddHostedService<Tamma.ElsaServer.Handlers.EarlyDocumentDecisionSweep>();
 
 // Story 28-5 AC4 — optional pre-drop tenant backup (pg_dump). Disabled
 // by default; the DeleteTenantWorkflow's BackupTenantDatabaseActivity

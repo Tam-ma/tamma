@@ -80,6 +80,27 @@ public class ChannelOutboxRepositoryTests
     }
 
     [Test]
+    public async Task EnqueueOnce_TheSameMessageIdTwice_KeepsOneRow_AndNeverReopensAnAckedOne()
+    {
+        // Review of #758: an acceptance request carries a stable id, so a resend after a crash or a
+        // lost response must not store it twice, and must not re-open a request already handled.
+        var (repo, tenant) = await NewRepoAsync();
+        var first = Row(tenant, null, "acceptance-request", "{}");
+        var created = await repo.EnqueueOnceAsync(first);
+        created.Created.Should().BeTrue();
+        (await repo.AckAsync(tenant, first.Id, null)).Should().BeTrue();
+
+        var again = Row(tenant, null, "acceptance-request", "{\"resent\":true}");
+        again.Id = first.Id;
+        var second = await repo.EnqueueOnceAsync(again);
+
+        second.Created.Should().BeFalse("the outbox already holds this message");
+        second.Row.Status.Should().Be("acked", "a resend never re-opens a handled request");
+        var unacked = await repo.ListUnackedAsync(tenant, "orchestrator", null, 100);
+        unacked.Should().NotContain(r => r.Id == first.Id);
+    }
+
+    [Test]
     public async Task Ack_IsIdempotent_SecondAckFalse_RowUnchanged()
     {
         var (repo, tenant) = await NewRepoAsync();

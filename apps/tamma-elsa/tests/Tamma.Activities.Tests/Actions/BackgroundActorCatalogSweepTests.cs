@@ -78,7 +78,7 @@ public class BackgroundActorCatalogSweepTests
     }
 
     [Test]
-    public void The_hosted_service_count_is_pinned_at_39()
+    public void The_hosted_service_count_is_pinned_at_40()
     {
         // 33 → 35 (autonomous-loop liveness, 2026-08-18): + AdlLoopWatchdogService and
         // + OrphanedCycleRecoveryService (Tamma.ElsaServer.Workflows) — the out-of-band
@@ -113,6 +113,7 @@ public class BackgroundActorCatalogSweepTests
         // 36 → 37 (2026-12-01: + DesktopCellRetentionService (Tamma.ElsaServer.BrainCell), Desktop-pool run retention — registered only in Desktop cells.)
         // 37 → 38 (2026-12-04: + LiveConnectionGuard (Tamma.Api.Auth), closes the live connections of deactivated accounts.)
         // 38 → 39 (2026-12-14: + BrainCellParkedRunService (Tamma.ElsaServer.BrainCell), ends runs parked at a client step past the deadline — every enabled cell.)
-        HostedServiceTypes().Should().HaveCount(39);
+        // 39 → 40 (2026-12-15, review of #758: + EarlyDocumentDecisionSweep (Tamma.ElsaServer.Handlers), re-queues saved document decisions after a restart — every engine.)
+        HostedServiceTypes().Should().HaveCount(40);
     }
 }

@@ -3649,6 +3649,14 @@ engine.MapPost("/channel/outbox", ChannelEndpoints.EnqueueFromEngine)
     .RequireAuthorization("EngineServiceOnly")
     .Governs(new ActionKey(ActionNamespace.Effect, ExternalEffect.EngineChannelOutboxEnqueue.ToWire()))
     .EnforcesGovernance();
+// Review of #758: an acceptance request has its own route and action. It asks the Orchestrator
+// for a decision and takes no action, so no autonomy level blocks it (machinery); the handler
+// refuses every other message kind, so this route cannot carry a task, guidance or a question
+// past the general outbox's level.
+engine.MapPost("/channel/outbox/acceptance-request", ChannelEndpoints.EnqueueAcceptanceRequestFromEngine)
+    .RequireAuthorization("EngineServiceOnly")
+    .Governs(new ActionKey(ActionNamespace.Effect, ExternalEffect.EngineAcceptanceRequestEnqueue.ToWire()))
+    .EnforcesGovernance();
 
 // ── User dashboard: Repos & Workflow Runs (Story 21-4) ──
 // Tenant-facing read surface behind the SPA's /repos + /runs destinations.

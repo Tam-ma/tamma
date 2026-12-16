@@ -228,7 +228,7 @@ public class LifecycleReEntryIntegrationTests
                 SessionId: session, TenantId: Tenant.ToString(), DecisionJson: decisionJson,
                 Feedback: null, DeciderId: "orchestrator", DeciderDisplay: null,
                 Channel: "orchestrator", RulesReference: "system-default@1"),
-            bookmarkStore, runtime, loggerFactory, CancellationToken.None);
+            bookmarkStore, runtime, loggerFactory, provider.GetRequiredService<Elsa.KeyValues.Contracts.IKeyValueStore>(), CancellationToken.None);
 
         if (string.IsNullOrEmpty(instanceId)) return new Dictionary<string, object>();
         var state = await ElsaRuntimeHarness.WaitForFinishedAsync(provider, instanceId);
@@ -270,8 +270,12 @@ public class LifecycleReEntryIntegrationTests
         services.AddSingleton<ITenantContext>(new FixedTenantContext(Tenant));
         services.AddSingleton<ILifecycleReEntryService, LifecycleReEntryService>();
 
+        // Elsa's in-memory key-value store needs its backing store registered; production uses the
+        // runtime database's KeyValuePairs table. The decision resume endpoint keeps early answers there.
+        services.AddSingleton<Elsa.Common.Services.MemoryStore<Elsa.KeyValues.Entities.SerializedKeyValuePair>>();
         services.AddElsa(elsa =>
         {
+            elsa.Configure<Elsa.KeyValues.Features.KeyValueFeature>();
             elsa.AddActivitiesFrom<EmitDocumentEventActivity>();
             elsa.AddWorkflow<DocumentLifecycleWorkflow>();
             elsa.AddWorkflow<StubLlmCallWorkflow>();
