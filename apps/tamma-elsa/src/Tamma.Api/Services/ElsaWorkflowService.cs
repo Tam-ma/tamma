@@ -632,9 +632,22 @@ public partial class ElsaWorkflowService : IElsaWorkflowService
     /// the decision payload injected. A 404 (no gate waiting) is surfaced as
     /// <see cref="MergeApprovalResumeResult.GateNotFound"/> rather than thrown.
     /// </summary>
-    public async Task<MergeApprovalResumeResult> ResumeDocumentDecisionAsync(
+    public Task<MergeApprovalResumeResult> ResumeDocumentDecisionAsync(
         Guid sessionId, string? tenantId, string decisionJson, string? feedback,
         string? deciderId, string? deciderDisplay, string channel, string? rulesReference)
+        => ResumeDocumentDecisionCoreAsync(
+            sessionId, tenantId, decisionJson, feedback, deciderId, deciderDisplay, channel, rulesReference, round: null);
+
+    /// <inheritdoc />
+    public Task<MergeApprovalResumeResult> ResumeDocumentDecisionForRoundAsync(
+        Guid sessionId, string? tenantId, string decisionJson, string? feedback,
+        string? deciderId, string? deciderDisplay, string channel, string? rulesReference, int round)
+        => ResumeDocumentDecisionCoreAsync(
+            sessionId, tenantId, decisionJson, feedback, deciderId, deciderDisplay, channel, rulesReference, round);
+
+    private async Task<MergeApprovalResumeResult> ResumeDocumentDecisionCoreAsync(
+        Guid sessionId, string? tenantId, string decisionJson, string? feedback,
+        string? deciderId, string? deciderDisplay, string channel, string? rulesReference, int? round)
     {
         _logger.LogInformation(
             "Resuming document-decision gate for session {SessionId} (channel={Channel})", sessionId, channel);
@@ -653,6 +666,8 @@ public partial class ElsaWorkflowService : IElsaWorkflowService
             deciderDisplay,
             channel,
             rulesReference,
+            // The revision round this answers, when the caller knows it (review of #758 round 3).
+            round,
         };
 
         var response = await _httpClient.PostAsJsonAsync(
@@ -665,6 +680,19 @@ public partial class ElsaWorkflowService : IElsaWorkflowService
             return new MergeApprovalResumeResult(Resumed: false, GateNotFound: true, WorkflowInstanceId: null);
         }
 
+        // Review of #758 round 3 (finding 3): the gate already received a different answer, which
+        // decides it. Not an error: the gate is no longer waiting for this one.
+        if (response.StatusCode == System.Net.HttpStatusCode.Conflict
+            && await IsAnotherAnswerAsync(response).ConfigureAwait(false))
+        {
+            _logger.LogWarning(
+                "Document-decision gate for session {SessionId} already received a different answer", sessionId);
+            return new MergeApprovalResumeResult(Resumed: false, GateNotFound: true, WorkflowInstanceId: null)
+            {
+                AnotherAnswerReceived = true,
+            };
+        }
+
         response.EnsureSuccessStatusCode();
 
         var result = await response.Content.ReadFromJsonAsync<EngineResumeResponse>(JsonOptions);
@@ -672,6 +700,22 @@ public partial class ElsaWorkflowService : IElsaWorkflowService
             Resumed: result?.Resumed ?? true,
             GateNotFound: false,
             WorkflowInstanceId: result?.WorkflowInstanceId);
+    }
+
+    private static async Task<bool> IsAnotherAnswerAsync(HttpResponseMessage response)
+    {
+        try
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(await response.Content.ReadAsStringAsync().ConfigureAwait(false));
+            return doc.RootElement.ValueKind == System.Text.Json.JsonValueKind.Object
+                && doc.RootElement.TryGetProperty("error", out var error)
+                && error.ValueKind == System.Text.Json.JsonValueKind.String
+                && error.GetString() == "another_answer_received";
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return false;
+        }
     }
 
     private sealed class EngineResumeResponse

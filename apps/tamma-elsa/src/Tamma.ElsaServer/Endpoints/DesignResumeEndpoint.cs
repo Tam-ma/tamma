@@ -59,7 +59,8 @@ public static class DesignResumeEndpoint
         [FromServices] IWorkflowRuntime workflowRuntime,
         [FromServices] ILoggerFactory loggerFactory,
         [FromServices] IKeyValueStore keyValues,
-        CancellationToken ct)
+        CancellationToken ct,
+        [FromServices] Medallion.Threading.IDistributedLockProvider? locks = null)
     {
         // Empty-session 400 is handled by the generic endpoint (identical posture).
         var generic = new DocumentDecisionResumeEndpoint.ResumeRequest(
@@ -73,6 +74,6 @@ public static class DesignResumeEndpoint
             RulesReference: null);
 
         return DocumentDecisionResumeEndpoint.Resume(
-            generic, bookmarkStore, workflowRuntime, loggerFactory, keyValues, ct);
+            generic, bookmarkStore, workflowRuntime, loggerFactory, keyValues, ct, locks);
     }
 }

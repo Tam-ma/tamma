@@ -1262,6 +1262,19 @@ public class TammaApiClient
                     "Tamma API POST {Path} returned {Status}", path, (int)response.StatusCode);
                 return (int)response.StatusCode >= 500 ? ChannelOutboxPost.Unreachable : ChannelOutboxPost.Refused;
             }
+
+            // Review of #758 round 3 (finding 5): a success status is not proof the message was stored.
+            // Something other than the API (a proxy, a default page) can answer 200. Only the API's
+            // enqueue answer, {"ok":true,...}, counts; anything else is treated as not reaching the API,
+            // so it is retried and then reported, and the run never waits on a request nobody received.
+            var answer = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            if (!IsEnqueueAnswer(answer))
+            {
+                _logger.LogWarning(
+                    "Tamma API POST {Path} returned {Status} without the enqueue answer; treating the message as not stored",
+                    path, (int)response.StatusCode);
+                return ChannelOutboxPost.Unreachable;
+            }
             return ChannelOutboxPost.Written;
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException && !ct.IsCancellationRequested)
@@ -1269,6 +1282,23 @@ public class TammaApiClient
             _logger.LogWarning(ex, "Tamma API POST {Path} failed", path);
             await RecordHealthAsync(false, null, ex.GetType().Name, ct).ConfigureAwait(false);
             return ChannelOutboxPost.Unreachable;
+        }
+    }
+
+    /// <summary>True when <paramref name="body"/> is the outbox route's answer: a JSON object with <c>"ok": true</c>.</summary>
+    internal static bool IsEnqueueAnswer(string? body)
+    {
+        if (string.IsNullOrWhiteSpace(body)) return false;
+        try
+        {
+            using var doc = JsonDocument.Parse(body);
+            return doc.RootElement.ValueKind == JsonValueKind.Object
+                && doc.RootElement.TryGetProperty("ok", out var ok)
+                && ok.ValueKind == JsonValueKind.True;
+        }
+        catch (JsonException)
+        {
+            return false;
         }
     }
 

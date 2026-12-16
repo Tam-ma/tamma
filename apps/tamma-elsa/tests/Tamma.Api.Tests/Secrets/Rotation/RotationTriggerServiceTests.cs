@@ -188,5 +188,7 @@ public sealed class RotationTriggerServiceTests
             Task.FromResult(new MergeApprovalResumeResult(false, false, null));
         public Task<MergeApprovalResumeResult> ResumeDocumentDecisionAsync(Guid sid, string? t, string decisionJson, string? feedback, string? deciderId, string? deciderDisplay, string channel, string? rulesReference) =>
             Task.FromResult(new MergeApprovalResumeResult(false, false, null));
+        public Task<MergeApprovalResumeResult> ResumeDocumentDecisionForRoundAsync(Guid sid, string? t, string decisionJson, string? feedback, string? deciderId, string? deciderDisplay, string channel, string? rulesReference, int round) =>
+            Task.FromResult(new MergeApprovalResumeResult(false, false, null));
     }
 }

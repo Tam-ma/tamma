@@ -186,13 +186,31 @@ public interface IElsaWorkflowService
     Task<MergeApprovalResumeResult> ResumeDocumentDecisionAsync(
         Guid sessionId, string? tenantId, string decisionJson, string? feedback,
         string? deciderId, string? deciderDisplay, string channel, string? rulesReference);
+
+    /// <summary>
+    /// Review of #758 round 3 (finding 1) — <see cref="ResumeDocumentDecisionAsync"/> for a caller that
+    /// knows which revision round it is answering (<c>AcceptanceRequest.RoundsUsed</c>). The engine
+    /// refuses the answer as not waiting (<see cref="MergeApprovalResumeResult.GateNotFound"/>) when the
+    /// gate is waiting on another round, so a repeated answer to an earlier round cannot decide a later one.
+    /// </summary>
+    Task<MergeApprovalResumeResult> ResumeDocumentDecisionForRoundAsync(
+        Guid sessionId, string? tenantId, string decisionJson, string? feedback,
+        string? deciderId, string? deciderDisplay, string channel, string? rulesReference, int round);
 }
 
 /// <summary>Outcome of a merge-approval (or deploy-approval) gate resume.</summary>
 public sealed record MergeApprovalResumeResult(
     bool Resumed,
     bool GateNotFound,
-    string? WorkflowInstanceId);
+    string? WorkflowInstanceId)
+{
+    /// <summary>
+    /// Review of #758 round 3 (finding 3) — a document-decision gate already received a different
+    /// answer, which decides it. <see cref="GateNotFound"/> is also set: the gate is no longer waiting
+    /// for an answer.
+    /// </summary>
+    public bool AnotherAnswerReceived { get; init; }
+}
 
 /// <summary>
 /// Story 43-14 (D3) — the located gate: its instance id and the RUN correlation

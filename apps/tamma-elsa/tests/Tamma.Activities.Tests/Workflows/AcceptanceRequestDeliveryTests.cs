@@ -141,6 +141,28 @@ public class AcceptanceRequestDeliveryTests
         api.PostedMessageIds.Should().HaveCount(1, "a refusal is not retried");
     }
 
+    /// <summary>
+    /// Review of #758 round 3 (finding 5): a 200 that is not the API's enqueue answer (here an HTML
+    /// page, with nothing stored) is not a delivery. The run must not start waiting on a request
+    /// nobody received; it retries, then escalates as unreachable.
+    /// </summary>
+    [Test]
+    public async Task ASuccessStatus_WithoutTheEnqueueAnswer_IsNotADelivery()
+    {
+        var api = new FakeApi { Outbox = OutboxMode.HtmlPage };
+        await using var provider = await BuildHostAsync(api);
+
+        var state = await ElsaRuntimeHarness.WaitForFinishedAsync(
+            provider, await StartAsync(provider, Tenant), TimeSpan.FromSeconds(30));
+
+        api.Store.Rows.Should().BeEmpty();
+        state.Output["outcome"].Should().Be("request-undelivered");
+        api.EventTypes().Should().Contain(ApprovalEvents.RequestFailed)
+            .And.NotContain(ApprovalEvents.Requested, "nothing was stored, so nobody was asked");
+        api.Event(ApprovalEvents.RequestFailed).GetProperty("data").GetProperty("failure").GetString()
+            .Should().Be("unreachable");
+    }
+
     [Test]
     public async Task AnUnreachableOutbox_IsRetried_ThenEscalatesAsUnreachable()
     {
@@ -273,6 +295,151 @@ public class AcceptanceRequestDeliveryTests
     }
 
     [Test]
+    public async Task AnAnswerToAnEarlierRound_RepeatedDuringTheNextRound_IsRefused_AndDecidesNothing()
+    {
+        // Review of #758 round 3 (finding 1), the reviewer's case: round 0 is sent back for revision,
+        // round 1 asks again on the same gate, then round 0's answer arrives a second time (the
+        // Orchestrator redelivering it). Each answer says which round it is for, so the repeat is
+        // refused with 404 ("already answered"), no third request is made, and round 1 still waits
+        // for its own answer.
+        var api = new FakeApi();
+        await using var provider = await BuildHostAsync(api);
+        var instanceId = await StartAsync(provider, Tenant);
+        await ElsaRuntimeHarness.UntilAsync(() => api.Store.Rows.Any(), "round 0's request", TimeSpan.FromSeconds(30));
+        var round0Row = api.Store.Rows.Single();
+        var session = round0Row.DecisionSessionId!.Value;
+        var round0 = RoundOf(round0Row);
+        await ElsaRuntimeHarness.WaitForDecisionBookmarkAsync(provider, session);
+        ((IStatusCodeHttpResult)await ResumeNowAsync(provider, session, ReviseJson, round0)).StatusCode
+            .Should().Be(StatusCodes.Status200OK);
+
+        await ElsaRuntimeHarness.UntilAsync(() => api.Store.Rows.Count >= 2, "round 1's request", TimeSpan.FromSeconds(30));
+        var round1Row = api.Store.Rows.Single(r => r.Id != round0Row.Id);
+        var round1 = RoundOf(round1Row);
+        round1.Should().NotBe(round0);
+        await ElsaRuntimeHarness.WaitForDecisionBookmarkAsync(provider, session);
+
+        var gateWait = DocumentDecisionResumeEndpoint.GateWait;
+        DocumentDecisionResumeEndpoint.GateWait = TimeSpan.Zero;
+        try
+        {
+            var repeat = await ResumeNowAsync(provider, session, ReviseJson, round0);
+            ((IStatusCodeHttpResult)repeat).StatusCode.Should().Be(StatusCodes.Status404NotFound,
+                "round 0 was already answered");
+        }
+        finally
+        {
+            DocumentDecisionResumeEndpoint.GateWait = gateWait;
+        }
+
+        await Task.Delay(500);
+        api.Store.Rows.Should().HaveCount(2, "the repeat did not start another round");
+        await ElsaRuntimeHarness.WaitForDecisionBookmarkAsync(provider, session);
+        ((IStatusCodeHttpResult)await ResumeNowAsync(provider, session, AcceptJson, round1)).StatusCode
+            .Should().Be(StatusCodes.Status200OK);
+        var state = await ElsaRuntimeHarness.WaitForFinishedAsync(provider, instanceId, TimeSpan.FromSeconds(30));
+        state.Output["status"].Should().Be(DocumentLifecycleResult.StatusAccepted, "round 1 was decided by its own answer");
+    }
+
+    private static int RoundOf(ChannelOutboxMessage row)
+        => ((AcceptanceRequested)JsonSerializer.Deserialize<ChannelEnvelope>(row.PayloadJson, DocumentJson.Options)!.Message)
+            .Request.RoundsUsed;
+
+    [Test]
+    public async Task ASavedAnswer_WhoseDeliveryWasCutOff_IsDeliveredByTheSweep()
+    {
+        // Review of #758 round 3 (finding 2): an answer was saved and its gate is stored, but the
+        // process stopped before the resume was queued (here: no bookmarks-persisted handler at all).
+        // The sweep finds the saved answer and its waiting gate and resumes the run with that answer.
+        var api = new FakeApi();
+        await using var provider = await BuildHostAsync(api, earlyAnswerHandler: false);
+        var instanceId = await StartAsync(provider, Tenant);
+        await ElsaRuntimeHarness.UntilAsync(() => api.Store.Rows.Any(), "the request", TimeSpan.FromSeconds(30));
+        var session = api.Store.Rows.Single().DecisionSessionId!.Value;
+        await ElsaRuntimeHarness.WaitForDecisionBookmarkAsync(provider, session);
+        var early = new EarlyDocumentDecisions(provider.GetRequiredService<Elsa.KeyValues.Contracts.IKeyValueStore>());
+        var name = WaitForDocumentDecisionActivity.DecisionBookmarkName(Tenant, session);
+        await using (await early.LockAsync(name, CancellationToken.None))
+            (await early.SaveFirstAnswerAsync(name, new Dictionary<string, string>
+            {
+                ["DecisionJson"] = AcceptJson, ["Feedback"] = "", ["DeciderId"] = "", ["DeciderDisplay"] = "",
+                ["Channel"] = "orchestrator", ["RulesReference"] = "",
+            }, CancellationToken.None)).Should().Be(EarlyDocumentDecisions.AnswerCheck.First);
+
+        await using (var scope = provider.CreateAsyncScope())
+            (await EarlyDocumentDecisionSweep.SweepOnceAsync(scope.ServiceProvider, CancellationToken.None)).Should().Be(1);
+
+        var state = await ElsaRuntimeHarness.WaitForFinishedAsync(provider, instanceId, TimeSpan.FromSeconds(30));
+        state.Output["status"].Should().Be(DocumentLifecycleResult.StatusAccepted, "the saved answer resumed the run");
+        (await early.FindAnswerAsync(name, CancellationToken.None)).Should().BeNull("the answered gate cleared it");
+        await using (var scope = provider.CreateAsyncScope())
+            (await EarlyDocumentDecisionSweep.SweepOnceAsync(scope.ServiceProvider, CancellationToken.None)).Should().Be(0);
+    }
+
+    [Test]
+    public async Task AnEarlyAnswer_SurvivesTheSameRequestBeingSentAgain()
+    {
+        // Review of #758 round 3 (finding 2): the answer is kept (202), then the same request is
+        // published again (a re-entry, or a lost response). Sending the same request again must not
+        // throw the kept answer away: the deduplicated outbox sends no second wake-up, so nobody would
+        // answer again and the run would wait for ever.
+        var api = new FakeApi();
+        await using var provider = await BuildHostAsync(api);
+        var early = new EarlyDocumentDecisions(provider.GetRequiredService<Elsa.KeyValues.Contracts.IKeyValueStore>());
+        var session = Guid.NewGuid();
+        var name = WaitForDocumentDecisionActivity.DecisionBookmarkName(Tenant, session);
+        await early.ExpectAsync(name, 0, CancellationToken.None);
+        var gateWait = DocumentDecisionResumeEndpoint.GateWait;
+        DocumentDecisionResumeEndpoint.GateWait = TimeSpan.Zero;
+        try
+        {
+            ((IStatusCodeHttpResult)await ResumeNowAsync(provider, session)).StatusCode
+                .Should().Be(StatusCodes.Status202Accepted);
+        }
+        finally
+        {
+            DocumentDecisionResumeEndpoint.GateWait = gateWait;
+        }
+
+        await early.ExpectAsync(name, 0, CancellationToken.None); // the same request, published again
+
+        var kept = await early.FindAnswerAsync(name, CancellationToken.None);
+        kept.Should().NotBeNull("an acknowledged answer is never dropped by a repeat of the same request");
+        kept!["DecisionJson"].Should().Be(AcceptJson);
+    }
+
+    [Test]
+    public async Task ASecondDifferentEarlyAnswer_IsRefused_AndTheFirstIsKept()
+    {
+        // Review of #758 round 3 (finding 3): two different answers for one gate before it is stored.
+        // The first is kept (202); the second must not overwrite it after the first was acknowledged.
+        // The same answer sent twice is still fine (202).
+        var api = new FakeApi();
+        await using var provider = await BuildHostAsync(api);
+        var early = new EarlyDocumentDecisions(provider.GetRequiredService<Elsa.KeyValues.Contracts.IKeyValueStore>());
+        var session = Guid.NewGuid();
+        var name = WaitForDocumentDecisionActivity.DecisionBookmarkName(Tenant, session);
+        await early.ExpectAsync(name, 0, CancellationToken.None);
+        var gateWait = DocumentDecisionResumeEndpoint.GateWait;
+        DocumentDecisionResumeEndpoint.GateWait = TimeSpan.Zero;
+        try
+        {
+            ((IStatusCodeHttpResult)await ResumeNowAsync(provider, session)).StatusCode
+                .Should().Be(StatusCodes.Status202Accepted);
+            ((IStatusCodeHttpResult)await ResumeNowAsync(provider, session)).StatusCode
+                .Should().Be(StatusCodes.Status202Accepted, "the same answer again is harmless");
+            ((IStatusCodeHttpResult)await ResumeNowAsync(provider, session, ReviseJson)).StatusCode
+                .Should().Be(StatusCodes.Status409Conflict, "a different answer was already accepted for this gate");
+        }
+        finally
+        {
+            DocumentDecisionResumeEndpoint.GateWait = gateWait;
+        }
+
+        (await early.FindAnswerAsync(name, CancellationToken.None))!["DecisionJson"].Should().Be(AcceptJson);
+    }
+
+    [Test]
     public async Task ARunWithoutATenant_UnderTheHttpReEntry_EndsLikeItDoesWithoutReEntry()
     {
         // Review of #758 round 2 (finding 3): production uses the HTTP re-entry read. With no tenant the
@@ -295,11 +462,16 @@ public class AcceptanceRequestDeliveryTests
     private static async Task ResumeAsync(IServiceProvider provider, Guid session)
         => await ResumeNowAsync(provider, session);
 
-    private static Task<IResult> ResumeNowAsync(IServiceProvider provider, Guid session)
+    private const string AcceptJson = "{\"kind\":\"accept\"}";
+    private const string ReviseJson = "{\"kind\":\"request-revision\",\"notes\":\"split the middleware\"}";
+
+    private static Task<IResult> ResumeNowAsync(
+        IServiceProvider provider, Guid session, string decisionJson = AcceptJson, int? round = null)
         => DocumentDecisionResumeEndpoint.Resume(
             new DocumentDecisionResumeEndpoint.ResumeRequest(
-                SessionId: session, TenantId: Tenant, DecisionJson: "{\"kind\":\"accept\"}", Feedback: null,
-                DeciderId: null, DeciderDisplay: null, Channel: "orchestrator", RulesReference: "system-default@1"),
+                SessionId: session, TenantId: Tenant, DecisionJson: decisionJson, Feedback: null,
+                DeciderId: null, DeciderDisplay: null, Channel: "orchestrator", RulesReference: "system-default@1",
+                Round: round),
             provider.GetRequiredService<IBookmarkStore>(), provider.GetRequiredService<IWorkflowRuntime>(),
             provider.GetRequiredService<ILoggerFactory>(), provider.GetRequiredService<Elsa.KeyValues.Contracts.IKeyValueStore>(), CancellationToken.None);
 
@@ -341,7 +513,7 @@ public class AcceptanceRequestDeliveryTests
         return client.WorkflowInstanceId;
     }
 
-    private static async Task<ServiceProvider> BuildHostAsync(FakeApi api, bool httpReEntry = false)
+    private static async Task<ServiceProvider> BuildHostAsync(FakeApi api, bool httpReEntry = false, bool earlyAnswerHandler = true)
     {
         var services = new ServiceCollection();
         services.AddLogging();
@@ -362,7 +534,8 @@ public class AcceptanceRequestDeliveryTests
             services.AddSingleton<ILifecycleReEntryService, NullLifecycleReEntryService>();
         }
         // The production engine registration: decisions that arrive before their gate is stored.
-        services.AddNotificationHandler<ReconcileEarlyDocumentDecisionHandler>();
+        if (earlyAnswerHandler)
+            services.AddNotificationHandler<ReconcileEarlyDocumentDecisionHandler>();
 
         // Elsa's in-memory key-value store needs its backing store registered; production uses the
         // runtime database's KeyValuePairs table. The decision resume endpoint keeps early answers there.
@@ -428,7 +601,7 @@ public class AcceptanceRequestDeliveryTests
         }
     }
 
-    private enum OutboxMode { Real, Refuse, Unreachable, CommitThenLoseResponse }
+    private enum OutboxMode { Real, Refuse, Unreachable, CommitThenLoseResponse, HtmlPage }
 
     private sealed class SingleHandlerFactory(HttpMessageHandler handler) : IHttpClientFactory
     {
@@ -498,6 +671,12 @@ public class AcceptanceRequestDeliveryTests
             PostedMessageIds.Enqueue(JsonSerializer.Deserialize<ChannelEnvelope>(enqueue.EnvelopeJson, DocumentJson.Options)!.MessageId);
             if (Outbox == OutboxMode.Refuse)
                 return Json(HttpStatusCode.BadRequest, "{\"error\":\"channel_message_invalid\"}");
+            // Something other than the API answered (a proxy or a default page): 200, nothing stored.
+            if (Outbox == OutboxMode.HtmlPage)
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("<html><body>Welcome</body></html>", Encoding.UTF8, "text/html"),
+                };
 
             var tenantContext = new TenantContext();
             if (Guid.TryParse(header, out var tenant)) tenantContext.SetTenantId(tenant);

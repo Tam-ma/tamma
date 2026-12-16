@@ -63,7 +63,14 @@ public sealed class ChannelOutboxService
         if (envelope.TenantId == Guid.Empty)
             throw Invalid("tenant", "A channel message requires a non-empty tenant id (server-derived).");
 
+        if (envelope.Message is null)
+            throw Invalid("message", "A channel message is required.");
         var kind = ChannelMessageKinds.KindOf(envelope.Message);
+
+        // Review of #758 round 3 (finding 6): a message relabelled as an acceptance request
+        // deserializes with no request inside; refuse it instead of failing on it later.
+        if (envelope.Message is AcceptanceRequested { Request: null })
+            throw Invalid(kind, "An acceptance-request message must carry its request.");
 
         // D8 — conversation kinds are minted ONLY by 39-19's chat service (which has
         // already recorded them). A direct conversation enqueue is refused so nothing

@@ -1,4 +1,5 @@
 using Elsa.KeyValues.Contracts;
+using Medallion.Threading;
 using Elsa.Workflows.Runtime;
 using Elsa.Workflows.Runtime.Filters;
 using Elsa.Workflows.Runtime.Messages;
@@ -62,7 +63,12 @@ public static class DocumentDecisionResumeEndpoint
         // The server-derived transport channel (orchestrator|user|api) — D6, never body-trusted.
         string Channel,
         // The resolved-rules reference the decision was made under (server-stamped).
-        string? RulesReference);
+        string? RulesReference,
+        // Review of #758 round 3 (finding 1): the revision round of the request this answers
+        // (AcceptanceRequest.RoundsUsed). When given, an answer for a round the gate is not waiting
+        // on is refused (404), so a repeated answer to an earlier round cannot decide a later one.
+        // Callers that do not know the round leave it out and are not checked.
+        int? Round = null);
 
     /// <summary>Bookmark name the gate registers — delegates to the SINGLE canonical builder
     /// shared with <see cref="WaitForDocumentDecisionActivity"/> so suspend-side and resume-side
@@ -105,7 +111,10 @@ public static class DocumentDecisionResumeEndpoint
         [FromServices] IWorkflowRuntime workflowRuntime,
         [FromServices] ILoggerFactory loggerFactory,
         [FromServices] IKeyValueStore keyValues,
-        CancellationToken ct)
+        CancellationToken ct,
+        // The engine's distributed lock (PostgreSQL advisory locks in production); a lock in this
+        // process when none is registered.
+        [FromServices] IDistributedLockProvider? locks = null)
     {
         var logger = loggerFactory.CreateLogger("Tamma.ElsaServer.DocumentDecisionResume");
 
@@ -148,42 +157,19 @@ public static class DocumentDecisionResumeEndpoint
             ["RulesReference"] = request.RulesReference ?? string.Empty,
         };
 
-        if (bookmarks.Count == 0)
-        {
-            // Review of #758 round 2 (finding 1): the run published its request and is about to store
-            // the gate, so this decision is early, not late. Keep it; the gate takes it when stored
-            // (ReconcileEarlyDocumentDecisionHandler). If the gate was stored while this ran, take it
-            // back here and resume now — whichever side takes the entry first delivers it, once.
-            var early = new EarlyDocumentDecisions(keyValues);
-            var expectedName = await early.IsExpectedAsync(name, ct).ConfigureAwait(false)
-                ? name
-                : !string.IsNullOrWhiteSpace(request.TenantId)
-                  && WaitForDocumentDecisionActivity.DecisionBookmarkName(null, request.SessionId) is var tenantless
-                  && await early.IsExpectedAsync(tenantless, ct).ConfigureAwait(false)
-                    ? tenantless
-                    : null;
-            if (expectedName is not null)
-            {
-                await early.RecordAsync(expectedName, input, ct).ConfigureAwait(false);
-                (bookmarks, foundName) = await FindGateAsync(bookmarkStore, request, name, ct).ConfigureAwait(false);
-                if (bookmarks.Count == 0 || await early.TakeAsync(expectedName, ct).ConfigureAwait(false) is null)
-                {
-                    logger.LogInformation(
-                        "Document-decision gate {Bookmark} is not stored yet; the decision is kept and delivered when it is",
-                        expectedName);
-                    return Results.Accepted(value: new
-                    {
-                        resumed = false,
-                        kept = true,
-                        bookmark = expectedName,
-                        detail = "The gate is about to wait; the decision is kept and delivered when it does.",
-                    });
-                }
-                name = foundName;
-            }
-        }
+        // The name is unique per tenant+session; >1 match is an integrity violation, not a
+        // "pick the first" situation. REFUSE rather than resume an arbitrary instance.
+        if (bookmarks.Count > 1)
+            return Ambiguous(logger, name, bookmarks.Count);
 
-        if (bookmarks.Count == 0)
+        // Review of #758 (rounds 2 and 3): the first answer for a gate is saved before anything resumes
+        // it, under the gate's lock, and only that saved answer is delivered. A repeat of it is
+        // acknowledged again; a different answer is refused (409). A gate that is not stored yet but is
+        // expected (its request was just published) keeps the answer, and the gate takes it when it is
+        // stored (ReconcileEarlyDocumentDecisionHandler, or EarlyDocumentDecisionSweep after a restart).
+        var early = new EarlyDocumentDecisions(keyValues, locks);
+        var gateName = bookmarks.Count == 1 ? name : await ExpectedNameAsync(early, request, name, ct).ConfigureAwait(false);
+        if (gateName is null)
         {
             logger.LogWarning(
                 "No suspended document-decision bookmark {Bookmark} — gate not waiting (already decided/advanced, wrong session, or wrong tenant)",
@@ -196,20 +182,67 @@ public static class DocumentDecisionResumeEndpoint
             });
         }
 
-        // The name is unique per tenant+session; >1 match is an integrity violation, not a
-        // "pick the first" situation. REFUSE rather than resume an arbitrary instance.
-        if (bookmarks.Count > 1)
+        await using (await early.LockAsync(gateName, ct).ConfigureAwait(false))
         {
-            logger.LogError(
-                "Ambiguous document-decision bookmark {Bookmark}: {Count} live instances — refusing to resume an arbitrary one",
-                name, bookmarks.Count);
-            return Results.Conflict(new
+            if (request.Round is int answeredRound
+                && await early.ExpectedRoundAsync(gateName, ct).ConfigureAwait(false) is int waitingRound
+                && waitingRound != answeredRound)
             {
-                error = "ambiguous_bookmark",
-                bookmark = name,
-                count = bookmarks.Count,
-                detail = "Multiple workflow instances are waiting on this decision bookmark; refusing to resume an arbitrary one.",
-            });
+                logger.LogWarning(
+                    "An answer for round {AnsweredRound} of document-decision gate {Bookmark} was refused: the gate is waiting on round {WaitingRound}",
+                    answeredRound, gateName, waitingRound);
+                return Results.NotFound(new
+                {
+                    error = "round_not_waiting",
+                    bookmark = gateName,
+                    detail = $"Round {answeredRound} of this decision is no longer waiting; the gate is waiting on round {waitingRound}.",
+                });
+            }
+
+            switch (await early.SaveFirstAnswerAsync(gateName, input, ct).ConfigureAwait(false))
+            {
+                case EarlyDocumentDecisions.AnswerCheck.Same:
+                    return Results.Accepted(value: new
+                    {
+                        resumed = false,
+                        kept = true,
+                        bookmark = gateName,
+                        detail = "This answer was already received for this gate; it decides the gate once.",
+                    });
+                case EarlyDocumentDecisions.AnswerCheck.Different:
+                    logger.LogWarning(
+                        "A different answer for document-decision gate {Bookmark} was refused: the first answer received decides it",
+                        gateName);
+                    return Results.Conflict(new
+                    {
+                        error = "another_answer_received",
+                        bookmark = gateName,
+                        detail = "A different answer was already received for this gate; only the first answer decides it.",
+                    });
+            }
+
+            if (bookmarks.Count == 0)
+            {
+                // The gate may have been stored while this answer was being saved; if the handler ran
+                // before the answer was saved it found nothing, so resume here.
+                (bookmarks, foundName) = await FindGateAsync(bookmarkStore, request, gateName, ct).ConfigureAwait(false);
+                if (bookmarks.Count == 0)
+                {
+                    logger.LogInformation(
+                        "Document-decision gate {Bookmark} is not stored yet; the decision is kept and delivered when it is",
+                        gateName);
+                    return Results.Accepted(value: new
+                    {
+                        resumed = false,
+                        kept = true,
+                        bookmark = gateName,
+                        detail = "The gate is about to wait; the decision is kept and delivered when it does.",
+                    });
+                }
+                if (bookmarks.Count > 1)
+                    return Ambiguous(logger, foundName, bookmarks.Count);
+            }
+            name = gateName;
         }
 
         var bookmark = bookmarks[0];
@@ -226,7 +259,8 @@ public static class DocumentDecisionResumeEndpoint
             new RunWorkflowInstanceRequest
             {
                 BookmarkId = bookmark.Id,
-                Input = input.ToDictionary(kv => kv.Key, kv => (object)kv.Value, StringComparer.Ordinal),
+                // This request's answer is the gate's saved first answer (checked above).
+                Input = EarlyDocumentDecisions.AsInput(input),
             },
             ct).ConfigureAwait(false);
 
@@ -239,6 +273,31 @@ public static class DocumentDecisionResumeEndpoint
             resumed = true,
             bookmark = name,
             workflowInstanceId = bookmark.WorkflowInstanceId,
+        });
+    }
+
+    private static async Task<string?> ExpectedNameAsync(
+        EarlyDocumentDecisions early, ResumeRequest request, string name, CancellationToken ct)
+    {
+        if (await early.IsExpectedAsync(name, ct).ConfigureAwait(false))
+            return name;
+        if (string.IsNullOrWhiteSpace(request.TenantId))
+            return null;
+        var tenantless = WaitForDocumentDecisionActivity.DecisionBookmarkName(null, request.SessionId);
+        return await early.IsExpectedAsync(tenantless, ct).ConfigureAwait(false) ? tenantless : null;
+    }
+
+    private static IResult Ambiguous(ILogger logger, string name, int count)
+    {
+        logger.LogError(
+            "Ambiguous document-decision bookmark {Bookmark}: {Count} live instances — refusing to resume an arbitrary one",
+            name, count);
+        return Results.Conflict(new
+        {
+            error = "ambiguous_bookmark",
+            bookmark = name,
+            count,
+            detail = "Multiple workflow instances are waiting on this decision bookmark; refusing to resume an arbitrary one.",
         });
     }
 }

@@ -265,14 +265,16 @@ public class WaitForDocumentDecisionActivity : Activity
         => new(AcceptanceEscalationReason.DecisionExpired,
             $"no decision within {expireAfterMinutes} minutes");
 
-    /// <summary>Review of #758 round 2 (finding 1): the gate is answered, expired or never waited, so
-    /// no answer is expected any more; a late duplicate then gets the usual 404.</summary>
+    /// <summary>Review of #758 (rounds 2 and 3): the gate is answered, expired or never waited, so no
+    /// answer is expected any more and the saved first answer is cleared; a late duplicate then gets
+    /// the usual 404.</summary>
     private async ValueTask ForgetEarlyDecisionAsync(ActivityExecutionContext context, string? tenantId, Guid sessionId)
     {
         var name = DecisionBookmarkName(tenantId, sessionId);
         try
         {
-            await new EarlyDocumentDecisions(context.GetRequiredService<IKeyValueStore>())
+            await new EarlyDocumentDecisions(
+                    context.GetRequiredService<IKeyValueStore>(), context.GetService<Medallion.Threading.IDistributedLockProvider>())
                 .ForgetAsync(name, context.CancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)

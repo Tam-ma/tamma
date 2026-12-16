@@ -46,7 +46,33 @@ public class AcceptanceRequestRouteTests
         store.VerifyNoOtherCalls();
     }
 
-    private static async Task<(int Status, string Body)> Post(IChannelOutboxRepository store, ChannelEnvelope envelope)
+    /// <summary>
+    /// Review of #758 round 3 (finding 6): a guidance message with its <c>kind</c> changed to
+    /// <c>acceptance-request</c> deserializes as an acceptance request with no request inside. Both
+    /// routes refuse it with 400 and store nothing, instead of throwing a NullReferenceException.
+    /// </summary>
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task AnAcceptanceRequest_WithNoRequestInside_IsRefused(bool acceptanceRoute)
+    {
+        var store = new Mock<IChannelOutboxRepository>(MockBehavior.Strict);
+        var guidance = new ChannelEnvelope(
+            UuidV7.NewGuid(), Tenant, ChannelAudience.Orchestrator, null,
+            new GuidanceQuery(Guid.NewGuid(), "acme/shop#7", "Which store?", null), DateTimeOffset.UtcNow);
+        var json = JsonSerializer.Serialize(guidance, DocumentJson.Options);
+        var relabelled = json.Replace("\"kind\":\"guidance-query\"", "\"kind\":\"acceptance-request\"");
+        relabelled.Should().NotBe(json, "the test must really change the message kind");
+
+        var (status, body) = await PostJson(store.Object, relabelled, acceptanceRoute);
+
+        status.Should().Be(StatusCodes.Status400BadRequest, body);
+        store.VerifyNoOtherCalls();
+    }
+
+    private static Task<(int Status, string Body)> Post(IChannelOutboxRepository store, ChannelEnvelope envelope)
+        => PostJson(store, JsonSerializer.Serialize(envelope, DocumentJson.Options), acceptanceRoute: true);
+
+    private static async Task<(int Status, string Body)> PostJson(IChannelOutboxRepository store, string envelopeJson, bool acceptanceRoute)
     {
         var services = new ServiceCollection().AddLogging().AddOptions().BuildServiceProvider();
         var tenantContext = new TenantContext();
@@ -57,9 +83,11 @@ public class AcceptanceRequestRouteTests
             new Mock<IHubContext<UserChannelHub, IUserChannelClient>> { DefaultValue = DefaultValue.Mock }.Object,
             NullLogger<ChannelOutboxService>.Instance, Mock.Of<IOrchestratorInboxNotifier>());
 
-        var result = await ChannelEndpoints.EnqueueAcceptanceRequestFromEngine(
-            new ChannelEndpoints.EnqueueRequest(JsonSerializer.Serialize(envelope, DocumentJson.Options)),
-            service, tenantContext, services.GetRequiredService<ILoggerFactory>());
+        var request = new ChannelEndpoints.EnqueueRequest(envelopeJson);
+        var loggers = services.GetRequiredService<ILoggerFactory>();
+        var result = acceptanceRoute
+            ? await ChannelEndpoints.EnqueueAcceptanceRequestFromEngine(request, service, tenantContext, loggers)
+            : await ChannelEndpoints.EnqueueFromEngine(request, service, tenantContext, loggers);
         var http = new DefaultHttpContext { RequestServices = services, Response = { Body = new MemoryStream() } };
         await result.ExecuteAsync(http);
         http.Response.Body.Position = 0;

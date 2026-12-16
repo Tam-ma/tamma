@@ -60,13 +60,14 @@ public class PublishAcceptanceRequestActivity : Activity
         _logger = logger;
     }
 
-    private async Task ExpectDecisionAsync(ActivityExecutionContext context, Guid sessionId)
+    private async Task ExpectDecisionAsync(ActivityExecutionContext context, Guid sessionId, int round)
     {
         var name = WaitForDocumentDecisionActivity.DecisionBookmarkName(TenantId.GetOrDefault(context), sessionId);
         try
         {
-            await new EarlyDocumentDecisions(context.GetRequiredService<IKeyValueStore>())
-                .ExpectAsync(name, context.CancellationToken).ConfigureAwait(false);
+            await new EarlyDocumentDecisions(
+                    context.GetRequiredService<IKeyValueStore>(), context.GetService<Medallion.Threading.IDistributedLockProvider>())
+                .ExpectAsync(name, round, context.CancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -120,7 +121,7 @@ public class PublishAcceptanceRequestActivity : Activity
         // Review of #758 round 2 (finding 1): the answer can arrive before the wait stores its gate.
         // Mark the gate as expected first, so the resume endpoint keeps such an answer instead of
         // refusing it. This also clears an answer kept from an earlier round of the same session.
-        await ExpectDecisionAsync(context, request.DecisionSessionId).ConfigureAwait(false);
+        await ExpectDecisionAsync(context, request.DecisionSessionId, request.RoundsUsed).ConfigureAwait(false);
 
         AcceptanceRequestDelivery delivery;
         try

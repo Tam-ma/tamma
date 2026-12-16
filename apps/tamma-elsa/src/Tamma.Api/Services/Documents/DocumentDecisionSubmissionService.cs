@@ -76,7 +76,7 @@ public sealed class DocumentDecisionSubmissionService
         var decision = BuildDecision(req);
         var decisionJson = SerializeDecision(decision);
         var kind = req.Kind.Trim().ToLowerInvariant();
-        return ResumeAsync(sessionId, decisionJson, req.Feedback, tenantId, deciderId, channel, kind);
+        return ResumeAsync(sessionId, decisionJson, req.Feedback, tenantId, deciderId, channel, kind, req.Round);
     }
 
     /// <summary>
@@ -86,16 +86,24 @@ public sealed class DocumentDecisionSubmissionService
     /// which builds it. Returns the resume result verbatim (incl. the 404/409
     /// gate-not-waiting discipline) so the caller can surface idempotency outcomes.
     /// </summary>
+    /// <param name="round">The revision round being answered (<c>AcceptanceRequest.RoundsUsed</c>), when
+    /// the caller knows it. The engine then refuses an answer for a round the gate is not waiting on
+    /// (review of #758 round 3, finding 1).</param>
     public async Task<DecisionSubmitResult> ResumeAsync(
         Guid sessionId, string decisionJson, string? feedback,
-        Guid? tenantId, string deciderId, ApprovalChannel channel, string kind)
+        Guid? tenantId, string deciderId, ApprovalChannel channel, string kind, int? round = null)
     {
-        var result = await _elsa.ResumeDocumentDecisionAsync(
-            sessionId, tenantId?.ToString(), decisionJson, feedback,
-            deciderId, deciderId, channel.ToWire(), rulesReference: null);
+        var result = round is int answeredRound
+            ? await _elsa.ResumeDocumentDecisionForRoundAsync(
+                sessionId, tenantId?.ToString(), decisionJson, feedback,
+                deciderId, deciderId, channel.ToWire(), rulesReference: null, answeredRound)
+            : await _elsa.ResumeDocumentDecisionAsync(
+                sessionId, tenantId?.ToString(), decisionJson, feedback,
+                deciderId, deciderId, channel.ToWire(), rulesReference: null);
 
         return new DecisionSubmitResult(
-            result.Resumed, result.GateNotFound, result.WorkflowInstanceId, kind, channel.ToWire());
+            result.Resumed, result.GateNotFound, result.WorkflowInstanceId, kind, channel.ToWire(),
+            result.AnotherAnswerReceived);
     }
 
     // A person may not claim the decision window expired (Story 41-22, review F2).
@@ -108,4 +116,5 @@ public sealed class DocumentDecisionSubmissionService
 /// resume outcome plus the server-derived kind/channel for the caller's response.
 /// </summary>
 public sealed record DecisionSubmitResult(
-    bool Resumed, bool GateNotFound, string? WorkflowInstanceId, string Kind, string Channel);
+    bool Resumed, bool GateNotFound, string? WorkflowInstanceId, string Kind, string Channel,
+    bool AnotherAnswerReceived = false);
