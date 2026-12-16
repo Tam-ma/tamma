@@ -392,6 +392,17 @@ public class ContractBindingTests
                 One("\"overallConfidence\""),
             ]),
 
+            // Story 41-17A — DiffReviewWorkflow binds (senior_developer, review-diff) as the produce
+            // step of its document-lifecycle binding; shape authority is ReviewDocumentType.Validate
+            // (plus ValidateWithContext's SUBJECT_MISMATCH, which the binding turns on). A cell of its
+            // own: (senior_developer, code-review) stays IntentionallyUnbound on the runner verdict
+            // wire that the code-review panel, CodeReviewWorkflow and the Desktop policies parse.
+            [("senior_developer", "review-diff")] = new("ReviewDocumentType.Validate",
+            [
+                One("\"subject\""), One("\"kind\""), One("\"decision\""), One("\"summary\""),
+                One("\"issues\""), One("\"severity\""), One("\"category\""), One("\"suggestedFix\""),
+            ]),
+
             // DeploymentPipelineWorkflow.ParseStageStatus (DeploymentPipelineWorkflow.cs
             // ~l.669-702): FAIL-CLOSED — a stage only succeeds on an explicit
             // status:"success"; a reply with no "status" field is a failed deploy.

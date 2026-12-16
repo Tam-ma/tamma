@@ -24,7 +24,7 @@ public class ActionVocabularyCountTests
     }
 
     [Test]
-    public void AgentAction_plane_has_110_members()
+    public void AgentAction_plane_has_111_members()
     {
         // Derivation: grep -c '\[Wire(' src/Tamma.Core/Agents/AgentAction.cs → 96.
         // 80 → 96 (Story 41-1a): the 16 Epic 41 tokens (incl. the 41-8 Phase B
@@ -38,7 +38,8 @@ public class ActionVocabularyCountTests
         // 107 → 108 (project-setup): + devops check-project-setup.
         // 108 → 109 (desktop-coding): + tester verify-change.
         // 109 → 110 (prompt audit 2026-12): + tech_writer review-prose.
-        Enum.GetValues<AgentAction>().Should().HaveCount(110);
+        // 110 → 111 (Story 41-17A): + senior_developer review-diff.
+        Enum.GetValues<AgentAction>().Should().HaveCount(111);
     }
 
     [Test]
@@ -276,7 +277,8 @@ public class ActionVocabularyCountTests
         // 329 → 330 (+ effect:onboarding.installation-settings.set, Story 18-4 AC5).
         // 330 → 331 (2026-12-14: + automation:brain-cell-parked-run-service — machinery).
         // 331 → 332 (emergency rollback, Story 41-31: + effect:rollback.approval.resume).
-        ActionCatalog.All.Should().HaveCount(332);
-        ActionCatalog.ByKey.Should().HaveCount(332);
+        // 332 → 333 (Story 41-17A: + agent-action:review-diff).
+        ActionCatalog.All.Should().HaveCount(333);
+        ActionCatalog.ByKey.Should().HaveCount(333);
     }
 }

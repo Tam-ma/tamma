@@ -116,6 +116,7 @@ Each page below was checked against the C# source. A page says who starts the wo
 | 71 | **Test Plan Authoring** | `test-plan-authoring` | Writes the test plan for an issue: ranked risks, a strategy line per risk with its coverage, environments, entry and exit criteria; every accepted acceptance criterion must be tested by a line | [Details](Workflow-Test-Plan-Authoring) |
 | 72 | **Exploratory Test Charter** | `exploratory-charter` | Writes the charter for an exploratory testing session (mission, areas to explore, each citing what it rests on); charter only, the session waits for Epic 42 | [Details](Workflow-Exploratory-Charter) |
 | 73 | **Tech-Debt Triage** | `tech-debt-triage` | Scheduled or on command: marks each open `tech-debt` and `known-issue` issue `tamma:triaging` and starts a triage run for it without waiting; each run (`tech-debt-item-triage`) makes one reviewed triage decision and writes the labels | [Details](Workflow-Tech-Debt-Triage) |
+| 74 | **Diff Review** | `diff-review` | Reviews a diff it is given and writes a `review` document (decision, issues, suggested fixes), checked against the issue's acceptance criteria and plan; separate from Code Review | [Details](Workflow-Diff-Review) |
 
 ## Who starts what
 

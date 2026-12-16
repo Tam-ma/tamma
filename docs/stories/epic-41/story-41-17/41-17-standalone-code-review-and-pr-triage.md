@@ -1,11 +1,118 @@
 # Story 41-17: Standalone Code Review & PR Triage Workflow
 
-Status: **SPLIT — schedule as two stories.** `41-17A` (diff-review) is drafted and startable;
-`41-17B` (pr-triage-sweep) is drafted and blocked. See the Amendment block below.
+Status: **SPLIT — two stories.** `41-17A` (diff-review) is **in review (2026-12-15)**, built on a new
+cell `(senior_developer, review-diff)` — see Amendment A7, which replaces A4's decision. `41-17B`
+(pr-triage-sweep) is drafted and blocked.
 
 ---
 
 ## AMENDMENT LOG
+
+> **Amendment A7 (2026-12-15) — build notes for 41-17A. A4's decision is replaced; A4's premise was
+> already fixed.** Checked against the tree on 2026-12-15, before building:
+>
+> - **A4's premise no longer holds.** The 2026-12 prompt audit (#621, #629, #659) fixed the blind call
+>   A4 describes: `CodeReviewWorkflow` now fetches the real branch diff (`FetchBranchDiffActivity`);
+>   `senior_developer/code-review.md` (v4) declares `prDescription, reviewCommentsJson, diff,
+>   conventions`; `mentor-feedback.md` declares `analysis, skillLevel, helpStyle`. There is no
+>   mentor-feedback bug left to file.
+> - **A4's fix would now break working callers.** `(senior_developer, code-review)` is read on the
+>   runner verdict wire (`issues` + `summary{decision,…}`) by `code-review-panel`, `CodeReviewWorkflow`,
+>   `AddLoggingWorkflow`, the desktop debug and coding policies, `ResolveReviewPromptActivity` and the
+>   reviewer-selection diff roster. Rewriting that template to the `Review` wire would break all of them.
+>   One cell cannot answer both shapes (same reason `review-prose` sits beside `review-docs`).
+> - **What 41-17A builds instead.** A new cell **`(senior_developer, review-diff)`** with its own
+>   `Review`-wire template (`Prompts/senior_developer/review-diff.md`). `diff-review` produces through
+>   it. `code-review`, its template and the incumbent workflow are **not changed**: `code-review` stays
+>   in `IntentionallyUnbound`, and the incumbent is not repointed to `summarize-technical`.
+>   `(senior_developer, review-diff)` is in `ContractBindingTests.Bindings` with authority
+>   `ReviewDocumentType.Validate`. The action count pins move 110 → 111 and the catalog 332 → 333.
+> - **So these ACs change:** AC6 — the new cell is bound, not `code-review`; the `summarize-technical`
+>   repoint is dropped. AC6b — already true on `main` (the audit made both templates declare what their
+>   callers send); nothing to carve out. AC8 — met by `review-diff.md`, whose worked example validates
+>   as a `review` document; `code-review.md` keeps its legacy classification.
+> - **New check: the review must be of the change it was given.** `ReviewDocumentType.ValidateWithContext`
+>   compares the reply's `subject` with the change under review (repository, pull request number,
+>   commit) and fails with `SUBJECT_MISMATCH` otherwise; the lifecycle sends that back to the model to
+>   fix. Without it a reply about another pull request would be accepted.
+> - **Events.** `DIFF_REVIEW.STARTED/VERDICT/FAILED` break the event-name rule (three parts:
+>   `AGGREGATE.ACTION.STATUS`, `EventTypeNamingRatchetTests`). Built as
+>   **`DIFF_REVIEW.RUN.STARTED` / `.VERDICT` / `.FAILED`** (same shape as `REVIEW_FEEDBACK.RUN.STARTED`).
+> - **Pins.** `WorkflowInterfaceGraphTests.Declared_edge_count_is_pinned` is now `HaveCount(25)`; it stays
+>   25 (the `code-review` row is replaced by `diff-review`, which consumes acceptance criteria and plan).
+>   `"diff-review"` is added to the `reconciled` array.
+> - **Input.** `diff-review` reviews the diff it is given; it does not fetch one. A run without a
+>   repository, a pull request number or commit, or the diff fails before any model call.
+
+> **Amendment A11 (2026-12-15) — fourth review of #754, fixed before merge.**
+> - **An accepted review reports the parent its own document carries.** The lifecycle has a new
+>   `parentDocumentId` output, read from its terminal document. Diff review reports it whenever the
+>   review is accepted, so a run that reused another run's review reports that review's lineage.
+> - **Every STARTED has a terminal event.** A run that emitted **DIFF_REVIEW.RUN.STARTED** and then
+>   found the review already accepted by another run ends with **DIFF_REVIEW.RUN.REUSED** (a success
+>   event naming the reused document). A plain re-entry that emitted no STARTED still emits nothing.
+> - **A review issue must state its severity.** A missing severity read as the enum default, passed
+>   validation, and the verdict counted the issue as not blocking. `ReviewDocumentType` now reports
+>   `ISSUE_MISSING_SEVERITY`, so the lifecycle sends the draft back for repair. This applies to every
+>   review document, not only diff review.
+> - **A10 corrected:** see the note on error propagation there.
+> - **Known gap, not in this story.** Two fresh runs of the same change can both reach acceptance
+>   before either one saves: the document store accepts an independent first revision for each run,
+>   for every document type. That is a property of the lifecycle store, tracked separately.
+
+> **Amendment A10 (2026-12-15) — third review of #754, fixed before merge.**
+> - **The lifecycle gets the parent the run reports.** A run that re-enters at Review, Accept or
+>   Complete now passes the stored draft's parent to the lifecycle (`DiffReviewBindingHelper.ParentFor`),
+>   so a revision made after the re-entry carries the same parent the run reports. Before, the
+>   revision carried the issue's current criteria and the report gave the old one.
+> - **The verdict follows the lifecycle's own read.** Two runs can overlap: this run reads "not
+>   started", another run accepts the review, then this run's lifecycle reads "accepted". Verdict
+>   suppression now uses the lifecycle's new `reEntryStage` output, so only the run that accepted the
+>   review emits **DIFF_REVIEW.RUN.VERDICT**.
+> - **A failed store read in the lifecycle ends `failed`, for every caller.** The lifecycle turns on
+>   `CaptureReadFailure` and ends with status `failed`, an empty outcome and the store's error in a
+>   new `error` output. Before, the read threw and the caller read the missing result as `escalated`,
+>   with the error lost. This changes the other lifecycle callers too (A9 said they were unchanged):
+>   they pass a non-accepted status through, so they now report `failed` instead of `escalated`.
+>   Tech-debt triage already classes any status other than accepted, rejected or escalated as a
+>   failed run. *Corrected in A11:* only diff review passes the store's error on. The other callers
+>   do not read the lifecycle's `error` output: plan generation reports a generic "Plan lifecycle
+>   exited 'failed' without acceptance." (`PlanBindingHelper.BuildFailureDetail`), and issue
+>   decomposition's reader drops the error (`DecompositionBindingHelper.ReadLifecycleResult`). The
+>   error is still on the lifecycle run's own `error` output.
+> - **Not covered (fixed in A11).** A run whose own read says "not started" and whose lifecycle then
+>   reads "accepted" reported the issue's current criteria as the parent, because it never read the
+>   stored draft.
+
+> **Amendment A9 (2026-12-15) — re-review of #754, fixed before merge.**
+> - **The diff digest is in every key.** Retargeting a pull request changes its diff but keeps its head
+>   commit, so a key of commit alone gave the new diff the old approval. Keys are now
+>   `repo#pr-N@sha@diff-<16 hex>#diff-review` (and `repo@sha@diff-…`, `repo#pr-N@diff-…`).
+> - **An accepted review needs a real `issues` list.** `"issues": null` (or a missing list) read as zero
+>   issues and reported an approval; it now ends `failed`.
+> - **Lineage on every re-entry.** A run that resumes at Review or Accept, not only Complete, reports
+>   the parent the stored draft was saved with.
+> - **A failed re-entry read is a failed run.** The store read threw out of `ComputeReEntryPositionActivity`
+>   and faulted the run with no event. The activity gained an opt-in `CaptureReadFailure` input
+>   (default off, so other workflows are unchanged); diff-review routes the failure to
+>   `DIFF_REVIEW.RUN.FAILED`.
+
+> **Amendment A8 (2026-12-15) — review of #754, fixed before merge.**
+> - **Resume key without a commit.** A pull request given without `commitSha` was keyed `repo#pr-N`, so
+>   a changed diff re-read the earlier verdict with no model call. Without a commit the key now ends in a
+>   digest of the diff: `repo#pr-N@diff-<16 hex>#diff-review` (`DiffReviewBindingHelper.DiffDigest`).
+> - **An accepted review is checked before it is reported.** The lifecycle's `accepted` status alone was
+>   trusted, so a missing stored review (id `Guid.Empty`) or an empty body reported `completed` with an
+>   empty decision. Now the id must be real, the body a non-empty object, and the review must still
+>   validate against the change (`SUBJECT_MISMATCH` included); otherwise the run ends `failed` with
+>   `DIFF_REVIEW.RUN.FAILED` (`DescribeAcceptedReviewProblem`).
+> - **Lineage on re-entry.** A review accepted before the run now reports the parent stored on its
+>   envelope, not the issue's current criteria (`ReadStoredParent`).
+> - **Pull request as a tag.** `DIFF_REVIEW.RUN.STARTED`, `.VERDICT` and `.FAILED` carry `prNumber` and
+>   `commitSha` tags next to `repository`, through a new optional `TagsJson` input on the shared
+>   `EmitDomainLifecycleEventActivity` (extra tags never replace a lineage tag).
+> - **Wiki.** The decision values are `approve`, `request-changes`, `needs-discussion` (it said `comment`).
+> - **AC6b** is pinned as the exact key set each of `CodeReviewWorkflow`'s two `llm-call` dispatches sends.
 
 > **Amendment (2026-08-01) — verification pass against the tree. Six corrections, one of which
 > changes what gets built.** The story was drafted against a snapshot that has since moved, and two

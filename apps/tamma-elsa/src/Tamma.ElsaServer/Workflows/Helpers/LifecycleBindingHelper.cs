@@ -73,7 +73,8 @@ public static class LifecycleBindingHelper
     /// notes (the 39-13 D6d hook), <c>""</c> when absent.
     /// </summary>
     public sealed record LifecycleExit(
-        string Status, string? Outcome, string? DocumentId, string DocumentJson, string DecisionNotes);
+        string Status, string? Outcome, string? DocumentId, string DocumentJson, string DecisionNotes,
+        string Error = "", string ReEntryStage = "", string ParentDocumentId = "");
 
     /// <summary>
     /// Fail-closed tolerant read of the <c>DispatchWorkflow</c> result dictionary (boxed /
@@ -99,7 +100,10 @@ public static class LifecycleBindingHelper
             string.IsNullOrWhiteSpace(outcome) ? null : outcome,
             string.IsNullOrWhiteSpace(documentId) ? null : documentId,
             string.IsNullOrWhiteSpace(documentJson) ? "{}" : documentJson!,
-            decisionNotes ?? "");
+            decisionNotes ?? "",
+            ReadString(result, "error") ?? "",
+            ReadString(result, "reEntryStage") ?? "",
+            ReadString(result, "parentDocumentId") ?? "");
     }
 
     /// <summary>Whether the lifecycle accepted the document (<c>status == accepted</c>).</summary>
