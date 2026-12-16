@@ -1,6 +1,6 @@
 # Story 41-11: Tech-Debt & Technical-Risk Triage Workflow
 
-Status: drafted
+Status: done (2026-12-15). Built as `tech-debt-sweep`, merged in #750; follow-ups merged in #753.
 
 ## User Story
 

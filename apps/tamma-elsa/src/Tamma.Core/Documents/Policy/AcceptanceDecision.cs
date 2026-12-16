@@ -63,6 +63,10 @@ public enum AcceptanceEscalationReason
     /// <summary>The document type's person-required rule holds for this body (or the body
     /// could not be read for it), so an automated accept was refused.</summary>
     [Wire("human-required")]            HumanRequired,
+
+    /// <summary>The acceptance request could not be delivered to the decider, so the decision
+    /// wait ended at once instead of waiting for an answer that cannot come.</summary>
+    [Wire("request-undelivered")]       RequestUndelivered,
 }
 
 /// <summary><see cref="AcceptanceEscalationReason"/> wire + lifecycle-outcome mapping (D10).</summary>
@@ -78,7 +82,8 @@ public static class AcceptanceEscalationReasonExtensions
     /// reads as <see cref="AcceptanceEscalationReason.AcceptorJudgment"/>. So does
     /// <see cref="AcceptanceEscalationReason.DecisionExpired"/>: only the decision wait's own
     /// timer may say the window expired, because only it also emits
-    /// <c>APPROVAL.DECISION.EXPIRED</c>.
+    /// <c>APPROVAL.DECISION.EXPIRED</c>. Likewise <see cref="AcceptanceEscalationReason.RequestUndelivered"/>:
+    /// only the wait itself knows the request was never delivered.
     /// </summary>
     public static AcceptanceEscalationReason FromDeciderWire(string? wire)
     {
@@ -86,6 +91,7 @@ public static class AcceptanceEscalationReasonExtensions
         {
             foreach (var r in Enum.GetValues<AcceptanceEscalationReason>())
                 if (r != AcceptanceEscalationReason.DecisionExpired
+                    && r != AcceptanceEscalationReason.RequestUndelivered
                     && string.Equals(r.ToWire(), wire.Trim(), StringComparison.OrdinalIgnoreCase))
                     return r;
         }
@@ -100,6 +106,7 @@ public static class AcceptanceEscalationReasonExtensions
     /// <item><c>RoundsExhausted</c> → <see cref="DocumentLifecycleOutcome.RoundsExhausted"/></item>
     /// <item><c>AmbiguityAboveThreshold</c> → <see cref="DocumentLifecycleOutcome.AmbiguityAboveThreshold"/></item>
     /// <item><c>DecisionExpired</c> → <see cref="DocumentLifecycleOutcome.DecisionExpired"/></item>
+    /// <item><c>RequestUndelivered</c> → <see cref="DocumentLifecycleOutcome.RequestUndelivered"/></item>
     /// <item><c>AlwaysEscalateClass</c> / <c>BlockingReviewViolation</c> /
     ///   <c>AcceptorJudgment</c> / <c>RejectRequiresHuman</c> → <c>null</c></item>
     /// </list>
@@ -110,6 +117,7 @@ public static class AcceptanceEscalationReasonExtensions
             AcceptanceEscalationReason.RoundsExhausted => DocumentLifecycleOutcome.RoundsExhausted,
             AcceptanceEscalationReason.AmbiguityAboveThreshold => DocumentLifecycleOutcome.AmbiguityAboveThreshold,
             AcceptanceEscalationReason.DecisionExpired => DocumentLifecycleOutcome.DecisionExpired,
+            AcceptanceEscalationReason.RequestUndelivered => DocumentLifecycleOutcome.RequestUndelivered,
             _ => null,
         };
 }

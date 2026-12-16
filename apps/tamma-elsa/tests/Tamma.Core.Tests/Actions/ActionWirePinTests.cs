@@ -173,7 +173,9 @@ public class ActionWirePinTests
             "shell.run",
             "shell.invalid",
             "shell.oversize",
-            "fs.read.outside");
+            "fs.read.outside",
+            // review of #758 — the acceptance-request write, its own route.
+            "engine.channel-outbox.acceptance-request");
     }
 
     [Test]
@@ -220,7 +222,9 @@ public class ActionWirePinTests
             // 2026-12-04 — closes the live connections of deactivated accounts.
             "live-connection-guard",
             // 2026-12-14 — ends brain-cell runs parked at a client step past the deadline.
-            "brain-cell-parked-run-service");
+            "brain-cell-parked-run-service",
+            // 2026-12-15 (review of #758) — re-queues saved document decisions after a restart.
+            "early-document-decision-sweep");
     }
 
     [Test]

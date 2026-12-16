@@ -220,6 +220,12 @@ public enum BackgroundActor
     /// nothing in it updated for <c>BrainCell:ParkedRunHours</c> (default 24): its children
     /// end, then the run ends <c>run_expired</c>.</summary>
     [Wire("brain-cell-parked-run-service")] BrainCellParkedRunService,
+
+    /// <summary><c>Tamma.ElsaServer.Handlers.EarlyDocumentDecisionSweep</c> — 2026-12-15 (review of
+    /// #758): every minute, queues again the resume of any document-decision gate that is stored and
+    /// waiting and already has a saved answer. Covers an engine process that stopped after saving an
+    /// answer and before resuming the gate with it.</summary>
+    [Wire("early-document-decision-sweep")] EarlyDocumentDecisionSweep,
 }
 
 /// <summary><see cref="BackgroundActor"/> wire helper.</summary>

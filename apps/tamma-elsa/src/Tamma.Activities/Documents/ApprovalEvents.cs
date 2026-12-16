@@ -58,6 +58,10 @@ public static class ApprovalEvents
     /// escalates as <c>decision-expired</c>.</summary>
     public const string DecisionExpired = "APPROVAL.DECISION.EXPIRED";
 
+    /// <summary>The acceptance request never reached the decider; the lifecycle escalates as
+    /// <c>request-undelivered</c> instead of waiting.</summary>
+    public const string RequestFailed = "APPROVAL.REQUEST.FAILED";
+
     // The exception surface. TRIGGERED is a LOUD (error-status) row.
     public const string EscalationTriggered = "ESCALATION.TRIGGERED";
     public const string EscalationResolved = "ESCALATION.RESOLVED";
@@ -85,6 +89,7 @@ public static class ApprovalEvents
         Requested => "started",
         ReminderSent => "started",
         DecisionExpired => "error",
+        RequestFailed => "error",
         _ => "success",
     };
 }

@@ -66,6 +66,10 @@ public enum AgentAction
     [Wire("triage-pr")] TriagePr,
     // db flow — the data-loss review of a migration.
     [Wire("review-migration")] ReviewMigration,
+    // Story 41-17A — the diff-review producer: a Review document for a diff. code-review stays the
+    // runner-verdict diff review that the code-review panel, the code-review workflow and the
+    // Desktop policies parse; one cell cannot answer both shapes.
+    [Wire("review-diff")] ReviewDiff,
 
     // developer
     [Wire("plan-fix")] PlanFix,

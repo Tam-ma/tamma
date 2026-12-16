@@ -245,10 +245,11 @@ public class AcceptanceRulesModelTests
     }
 
     [Test]
-    public void AcceptanceEscalationReason_has_exactly_eight_members() =>
+    public void AcceptanceEscalationReason_has_exactly_nine_members() =>
         // Seven since Story 41-22: decision-expired (a caller's decision window ended).
         // Eight since human-required: the document's own body says only a person may accept it.
-        Enum.GetValues<AcceptanceEscalationReason>().Length.Should().Be(8);
+        // Nine since request-undelivered: the acceptance request never reached the decider.
+        Enum.GetValues<AcceptanceEscalationReason>().Length.Should().Be(9);
 
     [TestCase(AcceptanceEscalationReason.RoundsExhausted, "rounds-exhausted")]
     [TestCase(AcceptanceEscalationReason.AlwaysEscalateClass, "always-escalate-class")]
@@ -258,10 +259,12 @@ public class AcceptanceRulesModelTests
     [TestCase(AcceptanceEscalationReason.RejectRequiresHuman, "reject-requires-human")]
     [TestCase(AcceptanceEscalationReason.DecisionExpired, "decision-expired")]
     [TestCase(AcceptanceEscalationReason.HumanRequired, "human-required")]
+    [TestCase(AcceptanceEscalationReason.RequestUndelivered, "request-undelivered")]
     public void AcceptanceEscalationReason_wire_roundtrip(AcceptanceEscalationReason r, string wire) =>
         r.ToWire().Should().Be(wire);
 
     [TestCase("decision-expired")]
+    [TestCase("request-undelivered")]
     [TestCase("DECISION-EXPIRED")]
     [TestCase(" decision-expired ")]
     public void FromDeciderWire_never_gives_decision_expired(string wire)
@@ -282,7 +285,7 @@ public class AcceptanceRulesModelTests
         => AcceptanceEscalationReasonExtensions.FromDeciderWire(wire).Should().Be(expected);
 
     [Test]
-    public void ToLifecycleOutcome_maps_three_reasons_and_nulls_the_other_four()
+    public void ToLifecycleOutcome_maps_four_reasons_and_nulls_the_others()
     {
         AcceptanceEscalationReason.RoundsExhausted.ToLifecycleOutcome()
             .Should().Be(DocumentLifecycleOutcome.RoundsExhausted);
@@ -290,6 +293,8 @@ public class AcceptanceRulesModelTests
             .Should().Be(DocumentLifecycleOutcome.AmbiguityAboveThreshold);
         AcceptanceEscalationReason.DecisionExpired.ToLifecycleOutcome()
             .Should().Be(DocumentLifecycleOutcome.DecisionExpired);
+        AcceptanceEscalationReason.RequestUndelivered.ToLifecycleOutcome()
+            .Should().Be(DocumentLifecycleOutcome.RequestUndelivered);
 
         AcceptanceEscalationReason.AlwaysEscalateClass.ToLifecycleOutcome().Should().BeNull();
         AcceptanceEscalationReason.BlockingReviewViolation.ToLifecycleOutcome().Should().BeNull();

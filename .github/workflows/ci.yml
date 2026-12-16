@@ -314,7 +314,10 @@ jobs:
     runs-on: ubuntu-latest
     # Hang guard, not the target: a healthy slice finishes in ~5 min. cycle-reentry is
     # one fixture that cannot be split (~6 min of tests, ~8 with coverage), so it gets more.
-    timeout-minutes: ${{ matrix.slice == 'cycle-reentry' && 20 || 12 }}
+    # workflow-exec gets the same: its tests alone now take 7-9.7 min with coverage
+    # (388 tests; main took 9.0 min on 2026-12-16), so at 12 the job was cancelled
+    # after every test had passed. Splitting it is the lasting fix.
+    timeout-minutes: ${{ (matrix.slice == 'cycle-reentry' || matrix.slice == 'workflow-exec') && 20 || 12 }}
     permissions:
       contents: read
     strategy:

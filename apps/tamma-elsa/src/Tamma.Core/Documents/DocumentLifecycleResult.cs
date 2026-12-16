@@ -58,4 +58,11 @@ public sealed record DocumentLifecycleResult(
 
     /// <summary>The <c>escalated</c> status wire string.</summary>
     public const string StatusEscalated = "escalated";
+
+    /// <summary>
+    /// The <c>failed</c> status wire string: the lifecycle could not run at all (its document-store
+    /// read failed), so nothing was produced and nothing was escalated to anyone. The workflow's
+    /// <c>error</c> output says why.
+    /// </summary>
+    public const string StatusFailed = "failed";
 }

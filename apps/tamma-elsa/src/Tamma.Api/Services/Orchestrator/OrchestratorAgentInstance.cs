@@ -306,7 +306,7 @@ public sealed class OrchestratorAgentInstance
             if (AcceptanceGuardrails.TryPreGate(gateCtx, out var preGateEsc))
             {
                 var preResume = await SubmitDecisionAsync(
-                    request.DecisionSessionId, preGateEsc, preGateEsc.Detail, ct).ConfigureAwait(false);
+                    request, preGateEsc, preGateEsc.Detail, ct).ConfigureAwait(false);
                 if (!preResume.GateNotFound)
                 {
                     await EmitDecisionMadeAsync(
@@ -350,7 +350,7 @@ public sealed class OrchestratorAgentInstance
                     AcceptanceEscalationReason.AcceptorJudgment,
                     $"Orchestrator daily spend cap (${config.MaxUsdPerDay:F2}) reached; escalating for human decision.");
                 var spendResume = await SubmitDecisionAsync(
-                    request.DecisionSessionId, spendEsc, spendEsc.Detail, ct).ConfigureAwait(false);
+                    request, spendEsc, spendEsc.Detail, ct).ConfigureAwait(false);
                 if (!spendResume.GateNotFound)
                 {
                     await EmitDecisionMadeAsync(
@@ -487,7 +487,7 @@ public sealed class OrchestratorAgentInstance
             var wasClamped = !ReferenceEquals(clampedDecision, decideSelf.Decision);
 
             var resume = await SubmitDecisionAsync(
-                request.DecisionSessionId, clampedDecision, decideSelf.ReasoningSummary, ct).ConfigureAwait(false);
+                request, clampedDecision, decideSelf.ReasoningSummary, ct).ConfigureAwait(false);
 
             // Idempotency on restart redelivery: if the gate is already answered (GateNotFound),
             // do NOT emit a duplicate decision event — ack and drop cleanly (AC1 / AC7).
@@ -1236,8 +1236,10 @@ public sealed class OrchestratorAgentInstance
 
     private void TouchActivity() => _lastActivityUtc = _timeProvider.GetUtcNow();
 
+    // Review of #758 round 3 (finding 1): the answer names the round of the request it answers, so a
+    // redelivered request from an earlier round cannot decide the round the gate is waiting on now.
     private Task<DecisionSubmitResult> SubmitDecisionAsync(
-        Guid sessionId,
+        AcceptanceRequest request,
         AcceptanceDecision decision,
         string? feedback,
         CancellationToken ct)
@@ -1245,13 +1247,14 @@ public sealed class OrchestratorAgentInstance
         var decisionJson = DocumentDecisionSubmissionService.SerializeDecision(decision);
         var kind = DecisionKindWire(decision);
         return _decisionSubmission.ResumeAsync(
-            sessionId,
+            request.DecisionSessionId,
             decisionJson,
             feedback,
             _tenantId,
             ApprovalChannels.OrchestratorPrincipalType,
             ApprovalChannel.Orchestrator,
-            kind);
+            kind,
+            request.RoundsUsed);
     }
 
     /// <summary>
@@ -1326,7 +1329,7 @@ public sealed class OrchestratorAgentInstance
             AcceptanceEscalationReason.HumanRequired,
             $"{verdict.Reason} No one in role '{role}' could take it: {assignResult.RefusalReason}");
         var resume = await SubmitDecisionAsync(
-            request.DecisionSessionId, escalation, escalation.Detail, ct).ConfigureAwait(false);
+            request, escalation, escalation.Detail, ct).ConfigureAwait(false);
         if (!resume.GateNotFound)
         {
             await EmitDecisionMadeAsync(

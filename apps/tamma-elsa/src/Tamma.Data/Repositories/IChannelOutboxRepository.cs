@@ -24,6 +24,15 @@ public interface IChannelOutboxRepository
     Task<ChannelOutboxMessage> EnqueueAsync(ChannelOutboxMessage msg, CancellationToken ct = default);
 
     /// <summary>
+    /// Insert the message once: if the tenant's outbox already holds a row with this message id,
+    /// return that row with <c>Created = false</c> and write nothing. A sender that retries, or
+    /// resends after a crash or a lost response, keeps the same id, so the Orchestrator never sees
+    /// the same message twice.
+    /// </summary>
+    async Task<ChannelOutboxEnqueueResult> EnqueueOnceAsync(ChannelOutboxMessage msg, CancellationToken ct = default)
+        => new(await EnqueueAsync(msg, ct).ConfigureAwait(false), Created: true);
+
+    /// <summary>
     /// List a consumer's unacked rows (<c>pending</c> or <c>delivered</c>) ordered by
     /// <see cref="ChannelOutboxMessage.Id"/> (UUID v7 = time order) — the connect-time
     /// replay set. Scoped to (<paramref name="tenantId"/>, <paramref name="audience"/>,
@@ -66,3 +75,6 @@ public interface IChannelOutboxRepository
     /// </summary>
     Task<IReadOnlyList<Guid>> ListTenantsWithPendingAsync(CancellationToken ct = default);
 }
+
+/// <summary>The stored row, and whether this call created it (false: it was already there).</summary>
+public sealed record ChannelOutboxEnqueueResult(ChannelOutboxMessage Row, bool Created);

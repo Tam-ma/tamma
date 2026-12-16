@@ -106,6 +106,9 @@ public class BackgroundActorRegistrationSweepTests
             // 2026-12-14 — parked-run deadline, registered in Tamma.ElsaServer/Program.cs in
             // every enabled cell.
             BackgroundActor.BrainCellParkedRunService,
+            // 2026-12-15 (review of #758) — re-queues saved document decisions after a restart,
+            // registered in Tamma.ElsaServer/Program.cs on every engine.
+            BackgroundActor.EarlyDocumentDecisionSweep,
         };
 
     /// <summary>
@@ -330,8 +333,9 @@ public class BackgroundActorRegistrationSweepTests
         // the autonomous-loop liveness pair, registered next to the analytics scheduler.
         // 8 → 9 (2026-12-01): + DesktopCellRetentionService (Desktop pool only).
         // 9 → 10 (2026-12-14): + BrainCellParkedRunService (every enabled cell).
-        ActorsRegisteredInTheElsaServerHostOnly.Should().HaveCount(10,
-            "Tamma.ElsaServer/Program.cs has exactly ten AddHostedService lines. A change means "
+        // 10 → 11 (2026-12-15): + EarlyDocumentDecisionSweep (every engine; review of #758).
+        ActorsRegisteredInTheElsaServerHostOnly.Should().HaveCount(11,
+            "Tamma.ElsaServer/Program.cs has exactly eleven AddHostedService lines. A change means "
             + "the un-swept blind spot grew or shrank — say so explicitly rather than letting it "
             + "drift.");
     }

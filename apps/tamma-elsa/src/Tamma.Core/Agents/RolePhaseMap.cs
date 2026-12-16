@@ -97,7 +97,9 @@ public static class RolePhaseMap
                 // Story 41-1a — 41-17's PR-triage queue cell.
                 AgentAction.TriagePr,
                 // db flow — the data-loss review of a migration.
-                AgentAction.ReviewMigration),
+                AgentAction.ReviewMigration,
+                // Story 41-17A — the diff-review producer (a Review document for a diff).
+                AgentAction.ReviewDiff),
 
             // developer — implementation
             [AgentRole.Developer] = FreezeSet(
