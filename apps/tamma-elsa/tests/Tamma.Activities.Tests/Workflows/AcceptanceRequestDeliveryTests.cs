@@ -245,6 +245,34 @@ public class AcceptanceRequestDeliveryTests
     }
 
     [Test]
+    public async Task ASecondAnswer_AfterTheGateWasAnswered_IsRefused_NotKept()
+    {
+        // Review of #758 round 2 (finding 1): only a gate that is about to wait keeps an early answer.
+        // Once the gate is answered nothing is expected, so a repeat answer still gets the 404 the
+        // Orchestrator reads as "already answered", and no stray answer is left for a later round.
+        var api = new FakeApi();
+        await using var provider = await BuildHostAsync(api);
+        var instanceId = await StartAsync(provider, Tenant);
+        await ElsaRuntimeHarness.UntilAsync(() => api.Store.Rows.Any(), "the stored acceptance request", TimeSpan.FromSeconds(30));
+        var session = api.Store.Rows.Single().DecisionSessionId!.Value;
+        await ElsaRuntimeHarness.WaitForDecisionBookmarkAsync(provider, session);
+        await ResumeAsync(provider, session);
+        await ElsaRuntimeHarness.WaitForFinishedAsync(provider, instanceId, TimeSpan.FromSeconds(30));
+
+        var gateWait = DocumentDecisionResumeEndpoint.GateWait;
+        DocumentDecisionResumeEndpoint.GateWait = TimeSpan.Zero;
+        try
+        {
+            var repeat = await ResumeNowAsync(provider, session);
+            ((IStatusCodeHttpResult)repeat).StatusCode.Should().Be(StatusCodes.Status404NotFound);
+        }
+        finally
+        {
+            DocumentDecisionResumeEndpoint.GateWait = gateWait;
+        }
+    }
+
+    [Test]
     public async Task ARunWithoutATenant_UnderTheHttpReEntry_EndsLikeItDoesWithoutReEntry()
     {
         // Review of #758 round 2 (finding 3): production uses the HTTP re-entry read. With no tenant the
