@@ -247,7 +247,8 @@ public class ActionEnforcementSitesTests
         // 84 → 85 (+ PUT /api/v1/compliance/transcripts/policy, #440, born .Governs-bound).
         // 85 → 86 (+ PUT /api/v1/onboarding/installations/{installationId:long}/settings, Story 18-4 AC5, born .Governs-bound).
         // 86 → 87 (emergency rollback, Story 41-31: + POST /api/adl/rollback-approval/resume, born .Governs-bound).
-        bound.Count.Should().Be(87);
+        // 87 → 88 (review of #758: + POST /api/engine/channel/outbox/acceptance-request, born .Governs-bound).
+        bound.Count.Should().Be(88);
 
         // Story 43-9 D17, 2026-08-01 — `baselined` is now the UNION of two
         // separately-pinned collections, so it can no longer equal PinnedCount
