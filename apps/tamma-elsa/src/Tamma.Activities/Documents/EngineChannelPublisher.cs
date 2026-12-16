@@ -139,7 +139,11 @@ public sealed class EngineChannelPublisher : IAcceptanceRequestPublisher, IEngin
             using var scope = _scopeFactory.CreateScope();
             var api = scope.ServiceProvider.GetRequiredService<TammaApiClient>();
 
-            var post = await api.PostChannelOutboxAsync(envelopeJson, tenantId, ct).ConfigureAwait(false);
+            // An acceptance request has its own route (it only asks for a decision, so no autonomy
+            // level blocks it); every other message keeps the general outbox route and its level.
+            var post = envelope.Message is AcceptanceRequested
+                ? await api.PostAcceptanceRequestAsync(envelopeJson, tenantId, ct).ConfigureAwait(false)
+                : await api.PostChannelOutboxAsync(envelopeJson, tenantId, ct).ConfigureAwait(false);
             if (post == ChannelOutboxPost.Written) return AcceptanceRequestDelivery.Ok;
 
             _logger.LogError(

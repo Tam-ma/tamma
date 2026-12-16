@@ -25,6 +25,42 @@ public static class ChannelEndpoints
     // POST /api/engine/channel/outbox   (EngineServiceOnly)
     // ================================================================
 
+    // ================================================================
+    // POST /api/engine/channel/outbox/acceptance-request   (EngineServiceOnly)
+    // ================================================================
+
+    /// <summary>
+    /// The acceptance-request write. Its action never needs a human (it only asks the Orchestrator
+    /// for a decision), so this route takes an acceptance request and nothing else: any other kind
+    /// gets 400 and must use the general outbox route, which keeps its autonomy level.
+    /// </summary>
+    public static async Task<IResult> EnqueueAcceptanceRequestFromEngine(
+        [FromBody] EnqueueRequest req,
+        [FromServices] ChannelOutboxService service,
+        [FromServices] ITenantContext tenantContext,
+        [FromServices] ILoggerFactory loggerFactory)
+    {
+        if (req is null || string.IsNullOrWhiteSpace(req.EnvelopeJson))
+            return Results.BadRequest(new { error = "envelopeJson is required" });
+
+        ChannelEnvelope? envelope;
+        try
+        {
+            envelope = JsonSerializer.Deserialize<ChannelEnvelope>(req.EnvelopeJson, DocumentJson.Options);
+        }
+        catch (JsonException)
+        {
+            return Results.BadRequest(new { error = "envelopeJson is not a valid ChannelEnvelope" });
+        }
+        if (envelope?.Message is not AcceptanceRequested)
+            return Results.BadRequest(new
+            {
+                error = "this route takes only an acceptance-request message; send other messages to /api/engine/channel/outbox",
+            });
+
+        return await EnqueueFromEngine(req, service, tenantContext, loggerFactory).ConfigureAwait(false);
+    }
+
     public static async Task<IResult> EnqueueFromEngine(
         [FromBody] EnqueueRequest req,
         [FromServices] ChannelOutboxService service,

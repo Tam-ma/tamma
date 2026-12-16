@@ -257,7 +257,7 @@ public class AmbiguityThreadingExecutionTests
                 SessionId: session, TenantId: Tenant.ToString(), DecisionJson: decisionJson,
                 Feedback: null, DeciderId: "orchestrator", DeciderDisplay: null,
                 Channel: "orchestrator", RulesReference: "system-default@1"),
-            bookmarkStore, runtime, loggerFactory, CancellationToken.None);
+            bookmarkStore, runtime, loggerFactory, provider.GetRequiredService<Elsa.KeyValues.Contracts.IKeyValueStore>(), CancellationToken.None);
 
         return await AwaitParentOutputAsync(provider, parentInstanceId);
     }

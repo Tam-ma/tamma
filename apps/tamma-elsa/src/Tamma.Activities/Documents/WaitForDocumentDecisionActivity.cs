@@ -1,3 +1,4 @@
+using Elsa.KeyValues.Contracts;
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -264,9 +265,26 @@ public class WaitForDocumentDecisionActivity : Activity
         => new(AcceptanceEscalationReason.DecisionExpired,
             $"no decision within {expireAfterMinutes} minutes");
 
+    /// <summary>Review of #758 round 2 (finding 1): the gate is answered, expired or never waited, so
+    /// no answer is expected any more; a late duplicate then gets the usual 404.</summary>
+    private async ValueTask ForgetEarlyDecisionAsync(ActivityExecutionContext context, string? tenantId, Guid sessionId)
+    {
+        var name = DecisionBookmarkName(tenantId, sessionId);
+        try
+        {
+            await new EarlyDocumentDecisions(context.GetRequiredService<IKeyValueStore>())
+                .ForgetAsync(name, context.CancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger?.LogWarning(ex, "Could not clear the expected-decision mark for gate {Bookmark}", name);
+        }
+    }
+
     /// <summary>The window ended: record it and leave on the Escalate edge (decision-expired).</summary>
     private async ValueTask OnExpiredAsync(ActivityExecutionContext context)
     {
+        await ForgetEarlyDecisionAsync(context, TenantId.GetOrDefault(context), SessionId.Get(context));
         var window = ExpireAfterMinutes.GetOrDefault(context) ?? 0;
         var sessionId = SessionId.Get(context);
         TammaEventEmitter.Emit(context, this, _logger, BuildExpiredEvent(
@@ -294,6 +312,7 @@ public class WaitForDocumentDecisionActivity : Activity
     private async ValueTask OnUndeliveredAsync(
         ActivityExecutionContext context, Guid sessionId, string? tenantId, string requestedAtUtc)
     {
+        await ForgetEarlyDecisionAsync(context, tenantId, sessionId);
         var decision = UndeliveredDecision(DeliveryError.GetOrDefault(context));
         TammaEventEmitter.Emit(context, this, _logger, BuildRequestFailedEvent(
             sessionId, tenantId,
@@ -342,6 +361,7 @@ public class WaitForDocumentDecisionActivity : Activity
     /// outcome.</summary>
     private async ValueTask OnDecisionReceivedAsync(ActivityExecutionContext context)
     {
+        await ForgetEarlyDecisionAsync(context, TenantId.GetOrDefault(context), SessionId.Get(context));
         var read = ReadDecision(context.WorkflowInput);
 
         var requestedAtUtc = RequestedAtUtc.Get(context);

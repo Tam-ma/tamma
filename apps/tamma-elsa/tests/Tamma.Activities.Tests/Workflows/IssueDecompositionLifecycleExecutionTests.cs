@@ -297,7 +297,7 @@ public class IssueDecompositionLifecycleExecutionTests
                 SessionId: session, TenantId: tenantId, DecisionJson: decisionJson,
                 Feedback: null, DeciderId: "orchestrator", DeciderDisplay: null,
                 Channel: "orchestrator", RulesReference: "system-default@1"),
-            bookmarkStore, runtime, loggerFactory, CancellationToken.None);
+            bookmarkStore, runtime, loggerFactory, provider.GetRequiredService<Elsa.KeyValues.Contracts.IKeyValueStore>(), CancellationToken.None);
     }
 
     private static Dictionary<string, object> DecompositionInput() => new()

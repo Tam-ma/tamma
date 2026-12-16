@@ -351,8 +351,8 @@ public class ActionPolicyEndpointsTests
     public async Task AMidRangeGroupWrite_IsLegal_WhenTheGroupHasDialMembers()
     {
         // Story 43-13 D7 — the group rule rewrite. platform-automation contains
-        // machinery rows AND three dial rows (schedule.create/update/delete;
-        // engine.channel-outbox.enqueue became machinery in the review of #758); a group threshold is provably inert
+        // 39 machinery rows AND four dial rows (engine.channel-outbox.enqueue,
+        // schedule.create/update/delete); a group threshold is provably inert
         // for the machinery members (the evaluator never reads it), so the old
         // mid-range 400 policed nothing and is removed. Red state before
         // 43-13: this write was a 400 naming the automation members.

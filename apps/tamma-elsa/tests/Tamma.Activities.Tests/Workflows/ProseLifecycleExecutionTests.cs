@@ -253,7 +253,7 @@ public class ProseLifecycleExecutionTests
                 DeciderDisplay: null,
                 Channel: "orchestrator",
                 RulesReference: "system-default@1"),
-            bookmarkStore, runtime, loggerFactory, CancellationToken.None);
+            bookmarkStore, runtime, loggerFactory, provider.GetRequiredService<Elsa.KeyValues.Contracts.IKeyValueStore>(), CancellationToken.None);
 
         if (string.IsNullOrEmpty(instanceId)) return new Dictionary<string, object>();
         var state = await ElsaRuntimeHarness.WaitForFinishedAsync(provider, instanceId);

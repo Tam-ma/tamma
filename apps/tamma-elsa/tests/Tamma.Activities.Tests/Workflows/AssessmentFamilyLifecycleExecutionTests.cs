@@ -201,7 +201,7 @@ public class AssessmentFamilyLifecycleExecutionTests
             new DesignResumeEndpoint.ResumeRequest(request!.DecisionSessionId, Tenant.ToString(), true, "ship it", "rev@x.test"),
             provider.GetRequiredService<IBookmarkStore>(),
             provider.GetRequiredService<IWorkflowRuntime>(),
-            provider.GetRequiredService<Microsoft.Extensions.Logging.ILoggerFactory>(), CancellationToken.None);
+            provider.GetRequiredService<Microsoft.Extensions.Logging.ILoggerFactory>(), provider.GetRequiredService<Elsa.KeyValues.Contracts.IKeyValueStore>(), CancellationToken.None);
         StatusCode(approve).Should().Be(200);
 
         var result = await ReadParentAsync(provider, instanceId);
@@ -247,7 +247,7 @@ public class AssessmentFamilyLifecycleExecutionTests
             provider.GetRequiredService<IBookmarkStore>(),
             provider.GetRequiredService<IWorkflowRuntime>(),
             provider.GetRequiredService<Microsoft.Extensions.Logging.ILoggerFactory>(),
-            CancellationToken.None);
+            provider.GetRequiredService<Elsa.KeyValues.Contracts.IKeyValueStore>(), CancellationToken.None);
 
         var runtime = provider.GetRequiredService<IWorkflowRuntime>();
         var client = await runtime.CreateClientAsync();
@@ -277,7 +277,7 @@ public class AssessmentFamilyLifecycleExecutionTests
             new DesignResumeEndpoint.ResumeRequest(request!.DecisionSessionId, Tenant.ToString(), false, "revise the data model", "rev@x.test"),
             provider.GetRequiredService<IBookmarkStore>(),
             provider.GetRequiredService<IWorkflowRuntime>(),
-            provider.GetRequiredService<Microsoft.Extensions.Logging.ILoggerFactory>(), CancellationToken.None);
+            provider.GetRequiredService<Microsoft.Extensions.Logging.ILoggerFactory>(), provider.GetRequiredService<Elsa.KeyValues.Contracts.IKeyValueStore>(), CancellationToken.None);
         StatusCode(reject).Should().Be(200);
 
         var result = await ReadParentAsync(provider, instanceId);
@@ -348,7 +348,7 @@ public class AssessmentFamilyLifecycleExecutionTests
             provider.GetRequiredService<IBookmarkStore>(),
             provider.GetRequiredService<IWorkflowRuntime>(),
             provider.GetRequiredService<Microsoft.Extensions.Logging.ILoggerFactory>(),
-            CancellationToken.None);
+            provider.GetRequiredService<Elsa.KeyValues.Contracts.IKeyValueStore>(), CancellationToken.None);
     }
 
     private static Guid SessionIdOf(Dictionary<string, object> input)

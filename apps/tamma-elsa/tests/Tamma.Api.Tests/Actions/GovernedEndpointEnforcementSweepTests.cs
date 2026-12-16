@@ -81,6 +81,7 @@ public class GovernedEndpointEnforcementSweepTests
             "POST /api/engine/documents",
             "POST /api/engine/documents/{documentId:guid}/status",
             "POST /api/engine/channel/outbox",
+            "POST /api/engine/channel/outbox/acceptance-request",
             // git platform mediation
             "POST /api/v1/git/{owner}/{repo}/branches",
             "DELETE /api/v1/git/{owner}/{repo}/branches",

@@ -1,3 +1,4 @@
+using Elsa.KeyValues.Contracts;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Elsa.Extensions;
@@ -59,6 +60,24 @@ public class PublishAcceptanceRequestActivity : Activity
         _logger = logger;
     }
 
+    private async Task ExpectDecisionAsync(ActivityExecutionContext context, Guid sessionId)
+    {
+        var name = WaitForDocumentDecisionActivity.DecisionBookmarkName(TenantId.GetOrDefault(context), sessionId);
+        try
+        {
+            await new EarlyDocumentDecisions(context.GetRequiredService<IKeyValueStore>())
+                .ExpectAsync(name, context.CancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // Without the mark an answer that beats the gate is refused (404) as before; the request
+            // still goes out and a later answer still lands. Say so rather than fail the run.
+            _logger?.LogWarning(ex,
+                "Could not mark decision gate {Bookmark} as expected; an answer that arrives before the gate is stored will be refused",
+                name);
+        }
+    }
+
     protected override async ValueTask ExecuteAsync(ActivityExecutionContext context)
     {
         var publisher = context.GetService<IAcceptanceRequestPublisher>();
@@ -97,6 +116,11 @@ public class PublishAcceptanceRequestActivity : Activity
                 retryable: false,
                 severity: TammaErrorSeverity.High);
         }
+
+        // Review of #758 round 2 (finding 1): the answer can arrive before the wait stores its gate.
+        // Mark the gate as expected first, so the resume endpoint keeps such an answer instead of
+        // refusing it. This also clears an answer kept from an earlier round of the same session.
+        await ExpectDecisionAsync(context, request.DecisionSessionId).ConfigureAwait(false);
 
         AcceptanceRequestDelivery delivery;
         try

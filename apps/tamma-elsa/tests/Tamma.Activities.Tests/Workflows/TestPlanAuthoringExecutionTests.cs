@@ -294,7 +294,7 @@ public class TestPlanAuthoringExecutionTests
             provider.GetRequiredService<IBookmarkStore>(),
             provider.GetRequiredService<IWorkflowRuntime>(),
             provider.GetRequiredService<Microsoft.Extensions.Logging.ILoggerFactory>(),
-            CancellationToken.None);
+            provider.GetRequiredService<Elsa.KeyValues.Contracts.IKeyValueStore>(), CancellationToken.None);
     }
 
     private static async Task<ServiceProvider> BuildHostAsync(CapturingHandler capture, CapturingPublisher publisher)

@@ -159,6 +159,8 @@ public class MediationClientEffectSweepTests
                 "engine-mediated document write"),
             [ExternalEffect.EngineChannelOutboxEnqueue] = new(SiteKind.MediationClient, "PostChannelOutboxAsync",
                 "engine-mediated channel write"),
+            [ExternalEffect.EngineAcceptanceRequestEnqueue] = new(SiteKind.MediationClient, "PostAcceptanceRequestAsync",
+                "engine-mediated channel write: an acceptance request (review of #758)"),
 
             // ── Route-only: performed by a human-facing caller, never by the engine ──
             [ExternalEffect.SecretReveal] = new(SiteKind.RouteOnly, null,

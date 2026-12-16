@@ -398,14 +398,19 @@ public static partial class ActionCatalog
         // the six tracker SiteKeys corrected in wave 4 (adversarial review MODERATE-5).
         Effect(ExternalEffect.EngineDocumentSetStatus, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Set document status", "Engine transitions a document's lifecycle status.",
             "POST /api/engine/documents/{documentId:guid}/status — DocumentEndpoints.SetStatusFromEngine", machinery: true),
-        // Machinery since the review of #758: the engine writes here to ASK for a decision (an
-        // acceptance request) or to pass a message on — it never takes the action itself. The
-        // decision is governed where it is made, by the Orchestrator's acceptance guardrails, so
-        // gating the ask would only stop the question being asked: at the old level (75, above the
-        // shipped dial of 70) every default tenant's acceptance request was refused with 409 and
-        // escalated as undelivered. The admin's enabled=false off-switch still applies.
+        // Every other engine outbox message (a task assignment, guidance, an agent question) still
+        // needs its level.
         Effect(ExternalEffect.EngineChannelOutboxEnqueue, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Enqueue channel message", "Engine enqueues an outbound channel message.",
-            "POST /api/engine/channel/outbox — ChannelEndpoints.EnqueueFromEngine", machinery: true),
+            "POST /api/engine/channel/outbox — ChannelEndpoints.EnqueueFromEngine", min: 75),
+        // Review of #758: an acceptance request has its own route, and that route accepts nothing
+        // else. Sending it asks the Orchestrator for a decision; it takes no action. The decision is
+        // governed where it is made, by the Orchestrator's acceptance guardrails, so gating the ask
+        // would only stop the question being asked: under the general outbox level (75, above the
+        // shipped dial of 70) every default tenant's acceptance request was refused with 409 and
+        // escalated as undelivered. Machinery, so no dial blocks it; the admin's enabled=false
+        // off-switch still applies.
+        Effect(ExternalEffect.EngineAcceptanceRequestEnqueue, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Send acceptance request", "Engine asks the Orchestrator to decide on a document.",
+            "POST /api/engine/channel/outbox/acceptance-request — ChannelEndpoints.EnqueueAcceptanceRequestFromEngine", machinery: true),
         Effect(ExternalEffect.LlmCall, ActionGroup.ModelInvocation, ActionRisk.Mutating, "LLM call", "Dispatch an LLM call (Seam A observes and never blocks — epic decision D1: 44 of 45 calling workflows have no human route).",
             "POST /api/v1/llm/call — LlmCallEndpoints.CallLlm", reversible: false, min: 20),
         Effect(ExternalEffect.GitBranchCreate, ActionGroup.SourceControlWrite, ActionRisk.Mutating, "Create branch", "Create a branch on the git platform.",

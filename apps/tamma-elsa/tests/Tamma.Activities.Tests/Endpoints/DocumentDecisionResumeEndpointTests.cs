@@ -69,7 +69,7 @@ public class DocumentDecisionResumeEndpointTests
 
     private Task<IResult> Invoke(DocumentDecisionResumeEndpoint.ResumeRequest req)
         => DocumentDecisionResumeEndpoint.Resume(
-            req, _bookmarks.Object, _runtime.Object, NullLoggerFactory.Instance, CancellationToken.None);
+            req, _bookmarks.Object, _runtime.Object, NullLoggerFactory.Instance, Moq.Mock.Of<Elsa.KeyValues.Contracts.IKeyValueStore>(), CancellationToken.None);
 
     private static int? StatusCodeOf(IResult result)
         => (result as IStatusCodeHttpResult)?.StatusCode;

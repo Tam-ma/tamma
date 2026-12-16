@@ -1218,12 +1218,27 @@ public class TammaApiClient
     /// acceptance request.</para>
     /// </summary>
     [PerformsEffect(ExternalEffect.EngineChannelOutboxEnqueue)]
-    public virtual async Task<ChannelOutboxPost> PostChannelOutboxAsync(
+    public virtual Task<ChannelOutboxPost> PostChannelOutboxAsync(
         string envelopeJson, string? tenantId = null, CancellationToken ct = default)
+        => PostOutboxAsync("/api/engine/channel/outbox", envelopeJson, tenantId, ct);
+
+    /// <summary>
+    /// Review of #758 — send an acceptance request to its own route,
+    /// <c>POST /api/engine/channel/outbox/acceptance-request</c>. Asking the Orchestrator for a
+    /// decision never needs a human, so that route's action is machinery; it accepts no other
+    /// message kind. Same results as <see cref="PostChannelOutboxAsync"/>.
+    /// </summary>
+    [PerformsEffect(ExternalEffect.EngineAcceptanceRequestEnqueue)]
+    public virtual Task<ChannelOutboxPost> PostAcceptanceRequestAsync(
+        string envelopeJson, string? tenantId = null, CancellationToken ct = default)
+        => PostOutboxAsync("/api/engine/channel/outbox/acceptance-request", envelopeJson, tenantId, ct);
+
+    private async Task<ChannelOutboxPost> PostOutboxAsync(
+        string path, string envelopeJson, string? tenantId, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(envelopeJson)) return ChannelOutboxPost.Written; // nothing to enqueue.
 
-        var url = $"{_baseUrl}/api/engine/channel/outbox";
+        var url = $"{_baseUrl}{path}";
         var body = new { envelopeJson };
         BeginRequest();
         try
@@ -1244,14 +1259,14 @@ public class TammaApiClient
                     return ChannelOutboxPost.Refused;
 
                 _logger.LogWarning(
-                    "Tamma API POST /api/engine/channel/outbox returned {Status}", (int)response.StatusCode);
+                    "Tamma API POST {Path} returned {Status}", path, (int)response.StatusCode);
                 return (int)response.StatusCode >= 500 ? ChannelOutboxPost.Unreachable : ChannelOutboxPost.Refused;
             }
             return ChannelOutboxPost.Written;
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException && !ct.IsCancellationRequested)
         {
-            _logger.LogWarning(ex, "Tamma API POST /api/engine/channel/outbox failed");
+            _logger.LogWarning(ex, "Tamma API POST {Path} failed", path);
             await RecordHealthAsync(false, null, ex.GetType().Name, ct).ConfigureAwait(false);
             return ChannelOutboxPost.Unreachable;
         }

@@ -1,3 +1,4 @@
+using Elsa.KeyValues.Contracts;
 using Elsa.Workflows.Runtime;
 using Elsa.Workflows.Runtime.Filters;
 using Elsa.Workflows.Runtime.Messages;
@@ -103,6 +104,7 @@ public static class DocumentDecisionResumeEndpoint
         [FromServices] IBookmarkStore bookmarkStore,
         [FromServices] IWorkflowRuntime workflowRuntime,
         [FromServices] ILoggerFactory loggerFactory,
+        [FromServices] IKeyValueStore keyValues,
         CancellationToken ct)
     {
         var logger = loggerFactory.CreateLogger("Tamma.ElsaServer.DocumentDecisionResume");
@@ -132,6 +134,53 @@ public static class DocumentDecisionResumeEndpoint
                 "({Tenantless}) — single-user gate dispatched without a tenant scope",
                 foundName);
             name = foundName;
+        }
+
+        // Inject the payload using the EXACT keys the suspend-side callback reads
+        // (WaitForDocumentDecisionActivity.ReadDecision).
+        var input = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["DecisionJson"] = request.DecisionJson ?? string.Empty,
+            ["Feedback"] = request.Feedback ?? string.Empty,
+            ["DeciderId"] = request.DeciderId ?? string.Empty,
+            ["DeciderDisplay"] = request.DeciderDisplay ?? string.Empty,
+            ["Channel"] = request.Channel ?? string.Empty,
+            ["RulesReference"] = request.RulesReference ?? string.Empty,
+        };
+
+        if (bookmarks.Count == 0)
+        {
+            // Review of #758 round 2 (finding 1): the run published its request and is about to store
+            // the gate, so this decision is early, not late. Keep it; the gate takes it when stored
+            // (ReconcileEarlyDocumentDecisionHandler). If the gate was stored while this ran, take it
+            // back here and resume now — whichever side takes the entry first delivers it, once.
+            var early = new EarlyDocumentDecisions(keyValues);
+            var expectedName = await early.IsExpectedAsync(name, ct).ConfigureAwait(false)
+                ? name
+                : !string.IsNullOrWhiteSpace(request.TenantId)
+                  && WaitForDocumentDecisionActivity.DecisionBookmarkName(null, request.SessionId) is var tenantless
+                  && await early.IsExpectedAsync(tenantless, ct).ConfigureAwait(false)
+                    ? tenantless
+                    : null;
+            if (expectedName is not null)
+            {
+                await early.RecordAsync(expectedName, input, ct).ConfigureAwait(false);
+                (bookmarks, foundName) = await FindGateAsync(bookmarkStore, request, name, ct).ConfigureAwait(false);
+                if (bookmarks.Count == 0 || await early.TakeAsync(expectedName, ct).ConfigureAwait(false) is null)
+                {
+                    logger.LogInformation(
+                        "Document-decision gate {Bookmark} is not stored yet; the decision is kept and delivered when it is",
+                        expectedName);
+                    return Results.Accepted(value: new
+                    {
+                        resumed = false,
+                        kept = true,
+                        bookmark = expectedName,
+                        detail = "The gate is about to wait; the decision is kept and delivered when it does.",
+                    });
+                }
+                name = foundName;
+            }
         }
 
         if (bookmarks.Count == 0)
@@ -165,18 +214,6 @@ public static class DocumentDecisionResumeEndpoint
 
         var bookmark = bookmarks[0];
 
-        // Inject the payload using the EXACT keys the suspend-side callback reads
-        // (WaitForDocumentDecisionActivity.ReadDecision).
-        var input = new Dictionary<string, object>
-        {
-            ["DecisionJson"] = request.DecisionJson ?? string.Empty,
-            ["Feedback"] = request.Feedback ?? string.Empty,
-            ["DeciderId"] = request.DeciderId ?? string.Empty,
-            ["DeciderDisplay"] = request.DeciderDisplay ?? string.Empty,
-            ["Channel"] = request.Channel ?? string.Empty,
-            ["RulesReference"] = request.RulesReference ?? string.Empty,
-        };
-
         var client = await workflowRuntime
             .CreateClientAsync(bookmark.WorkflowInstanceId, ct)
             .ConfigureAwait(false);
@@ -189,7 +226,7 @@ public static class DocumentDecisionResumeEndpoint
             new RunWorkflowInstanceRequest
             {
                 BookmarkId = bookmark.Id,
-                Input = input,
+                Input = input.ToDictionary(kv => kv.Key, kv => (object)kv.Value, StringComparer.Ordinal),
             },
             ct).ConfigureAwait(false);
 

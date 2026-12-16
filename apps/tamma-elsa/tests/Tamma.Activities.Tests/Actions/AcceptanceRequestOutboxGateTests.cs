@@ -35,14 +35,24 @@ public class AcceptanceRequestOutboxGateTests
     private static readonly ActionKey Outbox =
         new(ActionNamespace.Effect, ExternalEffect.EngineChannelOutboxEnqueue.ToWire());
 
+    // Review of #758 round 2 (finding 4): the exemption covers acceptance requests only.
+    private static readonly ActionKey AcceptanceRequest =
+        new(ActionNamespace.Effect, ExternalEffect.EngineAcceptanceRequestEnqueue.ToWire());
+
     [Test]
-    public void TheOutboxWrite_IsBoundToTheEngineRoute()
-        => ActionCatalog.ByKey[Outbox].SiteKey.Should().StartWith("POST /api/engine/channel/outbox ");
+    public void TheAcceptanceRequestWrite_HasItsOwnRoute_AndAction()
+    {
+        ActionCatalog.ByKey[AcceptanceRequest].SiteKey
+            .Should().StartWith("POST /api/engine/channel/outbox/acceptance-request ");
+        ActionCatalog.ByKey[AcceptanceRequest].IsMachinery.Should().BeTrue();
+        ActionCatalog.ByKey[Outbox].SiteKey.Should().StartWith("POST /api/engine/channel/outbox ");
+        ActionCatalog.ByKey[Outbox].IsMachinery.Should().BeFalse("other outbox messages keep the normal gate");
+    }
 
     [Test]
     public async Task TheEngine_WritesAnAcceptanceRequest_AtTheDefaultAutonomy()
     {
-        var (status, handlerRan) = await PostAsEngine(AcceptanceDefaults.Rules.AutonomyLevel);
+        var (status, handlerRan) = await PostAsEngine(AcceptanceDefaults.Rules.AutonomyLevel, AcceptanceRequest);
 
         status.Should().Be(StatusCodes.Status200OK, "asking for a decision never needs a human");
         handlerRan.Should().BeTrue();
@@ -54,14 +64,25 @@ public class AcceptanceRequestOutboxGateTests
         var blocked = new List<int>();
         for (var dial = AutonomyDial.Min; dial <= AutonomyDial.Max; dial++)
         {
-            var (_, handlerRan) = await PostAsEngine(dial);
+            var (_, handlerRan) = await PostAsEngine(dial, AcceptanceRequest);
             if (!handlerRan) blocked.Add(dial);
         }
 
-        blocked.Should().BeEmpty("the outbox write is plumbing for a decision, not a decision");
+        blocked.Should().BeEmpty("the acceptance-request write is plumbing for a decision, not a decision");
     }
 
-    private static async Task<(int Status, bool HandlerRan)> PostAsEngine(int dial)
+    [Test]
+    public async Task OtherOutboxMessages_StayUnderTheGate()
+    {
+        var (status, handlerRan) = await PostAsEngine(AcceptanceDefaults.Rules.AutonomyLevel, Outbox);
+        handlerRan.Should().BeFalse("a task assignment, guidance or agent question still needs its level");
+        status.Should().Be(StatusCodes.Status409Conflict);
+
+        (await PostAsEngine(ActionCatalog.ByKey[Outbox].DefaultMinAutonomy, Outbox)).HandlerRan
+            .Should().BeTrue("at its level the gate lets it through");
+    }
+
+    private static async Task<(int Status, bool HandlerRan)> PostAsEngine(int dial, ActionKey action)
     {
         var services = new ServiceCollection();
         services.AddLogging();
@@ -88,7 +109,7 @@ public class AcceptanceRequestOutboxGateTests
         {
             Endpoint = new Endpoint(
                 _ => Task.CompletedTask,
-                new EndpointMetadataCollection(new GovernanceEnforcementMetadata(), new ActionGateMetadata(Outbox)),
+                new EndpointMetadataCollection(new GovernanceEnforcementMetadata(), new ActionGateMetadata(action)),
                 "acceptance-request-outbox"),
         });
 

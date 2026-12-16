@@ -31,6 +31,7 @@ using Tamma.Data;
 using Tamma.Data.Entities;
 using Tamma.Data.Repositories;
 using Tamma.ElsaServer.Endpoints;
+using Tamma.ElsaServer.Handlers;
 using Tamma.ElsaServer.Workflows;
 
 namespace Tamma.Activities.Tests.Workflows;
@@ -88,7 +89,7 @@ public class AcceptanceRequestDeliveryTests
                 SessionId: session, TenantId: Tenant, DecisionJson: "{\"kind\":\"accept\"}", Feedback: null,
                 DeciderId: null, DeciderDisplay: null, Channel: "orchestrator", RulesReference: "system-default@1"),
             provider.GetRequiredService<IBookmarkStore>(), provider.GetRequiredService<IWorkflowRuntime>(),
-            provider.GetRequiredService<ILoggerFactory>(), CancellationToken.None);
+            provider.GetRequiredService<ILoggerFactory>(), provider.GetRequiredService<Elsa.KeyValues.Contracts.IKeyValueStore>(), CancellationToken.None);
 
         var state = await ElsaRuntimeHarness.WaitForFinishedAsync(provider, instanceId, TimeSpan.FromSeconds(30));
         state.Output["status"].Should().Be(DocumentLifecycleResult.StatusAccepted);
@@ -184,6 +185,97 @@ public class AcceptanceRequestDeliveryTests
     }
 
     [Test]
+    public async Task ACommittedWrite_WhoseResponseIsLost_IsStoredOnce_AndWakesTheOrchestratorOnce()
+    {
+        // Review of #758 round 2 (finding 6): the first write is stored but its answer never comes back,
+        // so the publisher sends again. The retry must carry the same message id, so the outbox keeps one
+        // row and the Orchestrator is woken once.
+        var api = new FakeApi { Outbox = OutboxMode.CommitThenLoseResponse };
+        await using var provider = await BuildHostAsync(api);
+
+        var instanceId = await StartAsync(provider, Tenant);
+        await ElsaRuntimeHarness.UntilAsync(() => api.OutboxAttempts >= 2, "the retried write", TimeSpan.FromSeconds(30));
+        var session = api.Store.Rows.Single().DecisionSessionId!.Value;
+        await ElsaRuntimeHarness.WaitForDecisionBookmarkAsync(provider, session);
+
+        api.OutboxAttempts.Should().Be(2, "the lost answer is retried once, and the retry succeeds");
+        api.PostedMessageIds.Distinct().Should().ContainSingle("a retry is the same message, not a new one");
+        api.Store.Rows.Should().ContainSingle("the outbox keeps one row per request");
+        api.Notifier.Woken.Should().Be(1, "the Orchestrator is asked once");
+
+        await ResumeAsync(provider, session);
+        var state = await ElsaRuntimeHarness.WaitForFinishedAsync(provider, instanceId, TimeSpan.FromSeconds(30));
+        state.Output["status"].Should().Be(DocumentLifecycleResult.StatusAccepted);
+    }
+
+    [Test]
+    public async Task ADecisionThatArrivesBeforeTheGateIsStored_IsKept_AndResumesTheRun()
+    {
+        // Review of #758 round 2 (finding 1), the exact interleaving: the first write is stored, the
+        // Orchestrator answers at once through the real resume endpoint while the run is still publishing
+        // (no gate stored yet), then the write's lost answer is retried. Before the fix the resume
+        // answered 404 and the decision was dropped; the retry matched the stored row without waking the
+        // Orchestrator again, and the run waited for ever.
+        var api = new FakeApi { Outbox = OutboxMode.CommitThenLoseResponse };
+        await using var provider = await BuildHostAsync(api);
+        IResult? answer = null;
+        api.Notifier.OnWake = () =>
+        {
+            var session = api.Store.Rows.Single().DecisionSessionId!.Value;
+            answer = ResumeNowAsync(provider, session).GetAwaiter().GetResult();
+        };
+        var gateWait = DocumentDecisionResumeEndpoint.GateWait;
+        DocumentDecisionResumeEndpoint.GateWait = TimeSpan.Zero; // the gate is stored later than any wait for it
+        try
+        {
+            var instanceId = await StartAsync(provider, Tenant);
+            await ElsaRuntimeHarness.UntilAsync(() => answer is not null, "the early answer", TimeSpan.FromSeconds(30));
+
+            ((IStatusCodeHttpResult)answer!).StatusCode.Should().NotBe(StatusCodes.Status404NotFound,
+                "a decision for a gate that is about to wait is kept, not refused as already answered");
+            var state = await ElsaRuntimeHarness.WaitForFinishedAsync(provider, instanceId, TimeSpan.FromSeconds(30));
+            state.Output["status"].Should().Be(DocumentLifecycleResult.StatusAccepted, "the kept decision resumed the run");
+            api.Store.Rows.Should().ContainSingle();
+            api.Notifier.Woken.Should().Be(1);
+        }
+        finally
+        {
+            DocumentDecisionResumeEndpoint.GateWait = gateWait;
+        }
+    }
+
+    [Test]
+    public async Task ARunWithoutATenant_UnderTheHttpReEntry_EndsLikeItDoesWithoutReEntry()
+    {
+        // Review of #758 round 2 (finding 3): production uses the HTTP re-entry read. With no tenant the
+        // API refuses that read; the run must still reach the same terminal escalation with its evidence,
+        // not fault with empty outputs before it publishes.
+        var api = new FakeApi { DocumentsStatus = HttpStatusCode.Forbidden };
+        await using var provider = await BuildHostAsync(api, httpReEntry: true);
+
+        var state = await ElsaRuntimeHarness.WaitForFinishedAsync(
+            provider, await StartAsync(provider, ""), TimeSpan.FromSeconds(30));
+
+        api.LatestReads.Should().BeGreaterThan(0, "the HTTP re-entry read ran");
+        state.SubStatus.Should().Be(WorkflowSubStatus.Finished, "the run ends with outputs instead of faulting");
+        state.Output["status"].Should().Be("escalated");
+        state.Output["outcome"].Should().Be("request-undelivered");
+        state.Output["documentJson"].ToString().Should().Contain("Split rate limiting");
+        api.Event(ApprovalEvents.RequestFailed).GetProperty("data").GetProperty("failure").GetString().Should().Be("no-tenant");
+    }
+
+    private static async Task ResumeAsync(IServiceProvider provider, Guid session)
+        => await ResumeNowAsync(provider, session);
+
+    private static Task<IResult> ResumeNowAsync(IServiceProvider provider, Guid session)
+        => DocumentDecisionResumeEndpoint.Resume(
+            new DocumentDecisionResumeEndpoint.ResumeRequest(
+                SessionId: session, TenantId: Tenant, DecisionJson: "{\"kind\":\"accept\"}", Feedback: null,
+                DeciderId: null, DeciderDisplay: null, Channel: "orchestrator", RulesReference: "system-default@1"),
+            provider.GetRequiredService<IBookmarkStore>(), provider.GetRequiredService<IWorkflowRuntime>(),
+            provider.GetRequiredService<ILoggerFactory>(), provider.GetRequiredService<Elsa.KeyValues.Contracts.IKeyValueStore>(), CancellationToken.None);
+
+    [Test]
     public void TheMessageId_IsStablePerRequest_AndSortsByTheRunsStart()
     {
         var tenant = Guid.Parse(Tenant);
@@ -221,7 +313,7 @@ public class AcceptanceRequestDeliveryTests
         return client.WorkflowInstanceId;
     }
 
-    private static async Task<ServiceProvider> BuildHostAsync(FakeApi api)
+    private static async Task<ServiceProvider> BuildHostAsync(FakeApi api, bool httpReEntry = false)
     {
         var services = new ServiceCollection();
         services.AddLogging();
@@ -231,11 +323,23 @@ public class AcceptanceRequestDeliveryTests
             sp.GetRequiredService<ILogger<EngineChannelPublisher>>(),
             retryDelay: TimeSpan.Zero));
         services.AddSingleton<IAcceptanceRequestPublisher>(sp => sp.GetRequiredService<EngineChannelPublisher>());
-        services.AddSingleton<ILifecycleReEntryService, NullLifecycleReEntryService>();
+        if (httpReEntry)
+        {
+            // The production engine registration (Program.cs): the HTTP read of the API's documents.
+            services.AddSingleton<IHttpClientFactory>(new SingleHandlerFactory(api));
+            services.AddScoped<ILifecycleReEntryService, HttpLifecycleReEntryService>();
+        }
+        else
+        {
+            services.AddSingleton<ILifecycleReEntryService, NullLifecycleReEntryService>();
+        }
+        // The production engine registration: decisions that arrive before their gate is stored.
+        services.AddNotificationHandler<ReconcileEarlyDocumentDecisionHandler>();
 
         services.AddElsa(elsa =>
         {
             elsa.UseWorkflowRuntime();
+            elsa.Configure<Elsa.KeyValues.Features.KeyValueFeature>();
             elsa.AddActivitiesFrom<EmitDocumentEventActivity>();
             elsa.AddWorkflow<DocumentLifecycleWorkflow>();
             elsa.AddWorkflow<StubLlmCallWorkflow>();
@@ -293,7 +397,12 @@ public class AcceptanceRequestDeliveryTests
         }
     }
 
-    private enum OutboxMode { Real, Refuse, Unreachable }
+    private enum OutboxMode { Real, Refuse, Unreachable, CommitThenLoseResponse }
+
+    private sealed class SingleHandlerFactory(HttpMessageHandler handler) : IHttpClientFactory
+    {
+        public HttpClient CreateClient(string name) => new(handler, disposeHandler: false);
+    }
 
     /// <summary>
     /// The API as the engine sees it. The outbox route runs the real handler and outbox service;
@@ -304,6 +413,7 @@ public class AcceptanceRequestDeliveryTests
         private readonly List<string> _bodies = new();
         private readonly ServiceProvider _apiServices = new ServiceCollection().AddLogging().AddOptions().BuildServiceProvider();
         private int _attempts;
+        private int _lostOnce;
 
         public OutboxMode Outbox { get; init; } = OutboxMode.Real;
         public HttpStatusCode DocumentsStatus { get; init; } = HttpStatusCode.OK;
@@ -312,6 +422,8 @@ public class AcceptanceRequestDeliveryTests
         public ConcurrentQueue<string?> TenantHeaders { get; } = new();
         public ConcurrentQueue<Guid> PostedMessageIds { get; } = new();
         public int OutboxAttempts => _attempts;
+        private int _latestReads;
+        public int LatestReads => _latestReads;
 
         private List<JsonElement> Events()
         {
@@ -327,10 +439,17 @@ public class AcceptanceRequestDeliveryTests
             if (TenantRulesRoute.SystemDefault(request) is { } tenantRules) return tenantRules;
             var body = request.Content is not null ? await request.Content.ReadAsStringAsync(ct) : "";
             var path = request.RequestUri?.AbsolutePath ?? "";
-            if (path == "/api/engine/channel/outbox")
+            if (path == "/api/engine/channel/outbox/acceptance-request")
                 return await OutboxAsync(request, body);
             if (path == "/api/engine/documents" && DocumentsStatus != HttpStatusCode.OK)
                 return Json(DocumentsStatus, "{\"error\":\"forbidden\"}");
+            if (path.StartsWith("/api/documents/issues/", StringComparison.Ordinal))
+            {
+                Interlocked.Increment(ref _latestReads);
+                return DocumentsStatus != HttpStatusCode.OK
+                    ? Json(DocumentsStatus, "{\"error\":\"forbidden\"}")
+                    : Json(HttpStatusCode.OK, "{\"issueId\":\"acme/shop#7\",\"documents\":[]}");
+            }
             if (body.Length > 0)
                 lock (_bodies) _bodies.Add(body);
             return Json(HttpStatusCode.OK, "{\"ok\":true,\"persisted\":1}");
@@ -362,6 +481,9 @@ public class AcceptanceRequestDeliveryTests
             var http = new DefaultHttpContext { RequestServices = _apiServices };
             http.Response.Body = new MemoryStream();
             await result.ExecuteAsync(http);
+            // The write is stored, but its answer is lost on the way back: the publisher must retry.
+            if (Outbox == OutboxMode.CommitThenLoseResponse && Interlocked.CompareExchange(ref _lostOnce, 1, 0) == 0)
+                throw new HttpRequestException("The response was lost after the write was stored.");
             http.Response.Body.Position = 0;
             return Json((HttpStatusCode)http.Response.StatusCode, await new StreamReader(http.Response.Body).ReadToEndAsync());
         }
@@ -410,7 +532,13 @@ public class AcceptanceRequestDeliveryTests
     {
         private int _woken;
         public int Woken => _woken;
-        public void NotifyPersisted(OrchestratorInboxItem item) => Interlocked.Increment(ref _woken);
+        /// <summary>Runs on each wake-up, as the Orchestrator would on a new request.</summary>
+        public Action? OnWake { get; set; }
+        public void NotifyPersisted(OrchestratorInboxItem item)
+        {
+            Interlocked.Increment(ref _woken);
+            OnWake?.Invoke();
+        }
     }
 
     private sealed class NoEvents : IEventRepository

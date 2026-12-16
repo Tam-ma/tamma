@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Elsa.KeyValues.Contracts;
 using Elsa.Workflows.Runtime;
 using Microsoft.AspNetCore.Mvc;
 using Tamma.Activities.Documents;
@@ -57,6 +58,7 @@ public static class DesignResumeEndpoint
         [FromServices] IBookmarkStore bookmarkStore,
         [FromServices] IWorkflowRuntime workflowRuntime,
         [FromServices] ILoggerFactory loggerFactory,
+        [FromServices] IKeyValueStore keyValues,
         CancellationToken ct)
     {
         // Empty-session 400 is handled by the generic endpoint (identical posture).
@@ -71,6 +73,6 @@ public static class DesignResumeEndpoint
             RulesReference: null);
 
         return DocumentDecisionResumeEndpoint.Resume(
-            generic, bookmarkStore, workflowRuntime, loggerFactory, ct);
+            generic, bookmarkStore, workflowRuntime, loggerFactory, keyValues, ct);
     }
 }
