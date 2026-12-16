@@ -77,7 +77,8 @@ public class AcceptanceRequestDeliveryTests
         row.Kind.Should().Be(ChannelMessageKinds.AcceptanceRequest);
         row.DecisionSessionId.Should().NotBeNull();
         api.TenantHeaders.Should().Equal(Tenant);
-        api.Notifier.Woken.Should().Be(1, "the Orchestrator is woken once for the stored request");
+        // The row is stored first, then the Orchestrator is woken.
+        await ElsaRuntimeHarness.UntilAsync(() => api.Notifier.Woken > 0, "the Orchestrator wake-up", TimeSpan.FromSeconds(30));
 
         // The run waits on the decision and resumes when it arrives.
         var session = row.DecisionSessionId!.Value;
@@ -92,6 +93,7 @@ public class AcceptanceRequestDeliveryTests
         var state = await ElsaRuntimeHarness.WaitForFinishedAsync(provider, instanceId, TimeSpan.FromSeconds(30));
         state.Output["status"].Should().Be(DocumentLifecycleResult.StatusAccepted);
         api.EventTypes().Should().Contain(ApprovalEvents.Requested).And.NotContain(ApprovalEvents.RequestFailed);
+        api.Notifier.Woken.Should().Be(1, "the Orchestrator is woken once for the stored request");
     }
 
     [Test]
@@ -101,7 +103,7 @@ public class AcceptanceRequestDeliveryTests
         await using var provider = await BuildHostAsync(api);
 
         await StartAsync(provider, Tenant);
-        await ElsaRuntimeHarness.UntilAsync(() => api.Store.Rows.Any(), "the stored acceptance request", TimeSpan.FromSeconds(30));
+        await ElsaRuntimeHarness.UntilAsync(() => api.Notifier.Woken > 0, "the stored request and its wake-up", TimeSpan.FromSeconds(30));
         var first = api.Store.Rows.Single();
 
         // A re-entry (or a lost response) sends the same request again.
