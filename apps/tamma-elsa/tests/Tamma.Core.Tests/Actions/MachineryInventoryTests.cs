@@ -161,6 +161,8 @@ public class MachineryInventoryTests
         "automation:live-connection-guard",
         // 2026-12-14: ends brain-cell runs parked at a client step past the deadline, no human in the loop.
         "automation:brain-cell-parked-run-service",
+        // 2026-12-15 (review of #758, 43-11 Amendment 6): re-queues saved document decisions after a restart, no human in the loop.
+        "automation:early-document-decision-sweep",
 
         // ── Task handlers — all 10 platform-task:* ─────────────────────────
         "platform-task:RETIRE_SECRET_VERSION",
@@ -214,7 +216,7 @@ public class MachineryInventoryTests
             .ToHashSet(StringComparer.Ordinal);
         var fixture = MachineryInventory.ToHashSet(StringComparer.Ordinal);
 
-        MachineryInventory.Should().HaveCount(96, "76 after Story 47-8 removed the local-startup actor, + the Desktop-cell retention service (2026-12-01) = 77, + effect:release.run.start (release) = 78, + effect:db.approval.resume (db flow) = 79, + effect:access.request.decide (access flows) = 80, + effect:workflow.tenant.start = 81, + effect:project.setup.{start,conventions} (project-setup) = 83, + the live connection guard (2026-12-04) = 84, + effect:governance.approval-memory.remove = 85, + effect:agent_run.rerun = 86, + effect:runner.channel.open = 87, + effect:account.self.erase = 88, + effect:account.self.{profile.update,apikey.create,apikey.revoke} (#438) = 91, + effect:compliance.transcripts.policy.set (#440) = 92, + effect:onboarding.installation-settings.set = 93, + the brain-cell parked-run service (2026-12-14) = 94, + effect:rollback.approval.resume (emergency rollback, Story 41-31) = 95, + effect:engine.channel-outbox.acceptance-request (review of #758, 43-11 Amendment 5) = 96");
+        MachineryInventory.Should().HaveCount(97, "76 after Story 47-8 removed the local-startup actor, + the Desktop-cell retention service (2026-12-01) = 77, + effect:release.run.start (release) = 78, + effect:db.approval.resume (db flow) = 79, + effect:access.request.decide (access flows) = 80, + effect:workflow.tenant.start = 81, + effect:project.setup.{start,conventions} (project-setup) = 83, + the live connection guard (2026-12-04) = 84, + effect:governance.approval-memory.remove = 85, + effect:agent_run.rerun = 86, + effect:runner.channel.open = 87, + effect:account.self.erase = 88, + effect:account.self.{profile.update,apikey.create,apikey.revoke} (#438) = 91, + effect:compliance.transcripts.policy.set (#440) = 92, + effect:onboarding.installation-settings.set = 93, + the brain-cell parked-run service (2026-12-14) = 94, + effect:rollback.approval.resume (emergency rollback, Story 41-31) = 95, + effect:engine.channel-outbox.acceptance-request (review of #758, 43-11 Amendment 5) = 96, + the early document-decision sweep (review of #758 round 3) = 97");
         MachineryInventory.Should().OnlyHaveUniqueItems();
 
         flagged.Except(fixture).Should().BeEmpty(

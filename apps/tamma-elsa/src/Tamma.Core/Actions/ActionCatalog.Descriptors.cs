@@ -1098,6 +1098,10 @@ public static partial class ActionCatalog
         // no client came back to. It deletes nothing; the ended run stays readable.
         Automation(BackgroundActor.BrainCellParkedRunService, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Parked run deadline", "Ends brain-cell runs parked at a client step with no activity past the deadline (default 24 hours), with their child runs.",
             "Tamma.ElsaServer.BrainCell.BrainCellParkedRunService", reversible: false),
+        // Mutating + irreversible: it resumes waiting document-decision gates, but only with an
+        // answer a decider already gave (and the gate accepted as its first answer).
+        Automation(BackgroundActor.EarlyDocumentDecisionSweep, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Saved decision delivery", "Resumes a waiting document-decision gate with the answer already saved for it, when an engine process stopped before resuming it.",
+            "Tamma.ElsaServer.Handlers.EarlyDocumentDecisionSweep", reversible: false),
 
         // ── platform-task (8) — all platform-automation ──────────────────────
 

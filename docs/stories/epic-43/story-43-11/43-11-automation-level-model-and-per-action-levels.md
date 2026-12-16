@@ -1535,6 +1535,12 @@ Amendment 5 made the whole channel-outbox write machinery. That was too broad: t
 - **Pins.** Catalog 332 → 333 (333 → 334 once main's Story 41-17A action is merged in); `ExternalEffect` 138 → 139; machinery stays 96 (the new action replaces the general one); the dial table keeps 237 rows; platform-automation 96 → 97; live sites 89 → 90; mediation-client methods 27 → 28.
 - **Endpoint sweeps (round 3).** The new route is born governed: it is bound to its action with `.Governs(...)` and enforces it, so it is not on the ungoverned baseline. The API's endpoint sweeps count it: in-scope routes 296 → 297, governed and enforcing routes 34 → 35.
 
+## Amendment 7 — 2026-12-15: the saved-decision sweep is machinery (review of PR #758, round 3)
+
+- A new hosted service, `Tamma.ElsaServer.Handlers.EarlyDocumentDecisionSweep`, is catalogued as `automation:early-document-decision-sweep` (platform automation, mutating, not reversible) and is **machinery**, like every hosted service.
+- **Why machinery.** It decides nothing. It resumes a waiting document-decision gate only with the answer a decider already gave and the gate accepted as its first answer, when an engine process stopped before resuming the gate with it. The decision itself was governed when it was made.
+- **Pins.** Catalog 334 → 335; `BackgroundActor` 39 → 40; machinery 96 → 97; platform-automation 97 → 98; hosted services 39 → 40; engine-host-only hosted services 10 → 11.
+
 ## Execution order for the follow-up stories (from the nine implementation plans, 2026-08-03)
 
 Derived from each plan's stated dependencies; the plans are next to their
