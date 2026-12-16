@@ -601,7 +601,7 @@ public class AcceptanceRequestDeliveryTests
         }
     }
 
-    private enum OutboxMode { Real, Refuse, Unreachable, CommitThenLoseResponse, HtmlPage }
+    internal enum OutboxMode { Real, Refuse, Unreachable, CommitThenLoseResponse, HtmlPage }
 
     private sealed class SingleHandlerFactory(HttpMessageHandler handler) : IHttpClientFactory
     {
@@ -612,7 +612,9 @@ public class AcceptanceRequestDeliveryTests
     /// The API as the engine sees it. The outbox route runs the real handler and outbox service;
     /// <see cref="Outbox"/> can make it refuse (400) or be unreachable (a connection failure).
     /// </summary>
-    private sealed class FakeApi : HttpMessageHandler
+    /// <summary>The Tamma API as the engine sees it; the outbox route runs the real engine endpoint. Also used by
+    /// <see cref="StandupSynthesisExecutionTests"/> (Story 41-7, review finding 7).</summary>
+    internal sealed class FakeApi : HttpMessageHandler
     {
         private readonly List<string> _bodies = new();
         private readonly ServiceProvider _apiServices = new ServiceCollection().AddLogging().AddOptions().BuildServiceProvider();
@@ -705,7 +707,7 @@ public class AcceptanceRequestDeliveryTests
     }
 
     /// <summary>The outbox table: one row per message id, as the real repository keeps it.</summary>
-    private sealed class MemoryOutbox : IChannelOutboxRepository
+    internal sealed class MemoryOutbox : IChannelOutboxRepository
     {
         private readonly ConcurrentDictionary<Guid, ChannelOutboxMessage> _rows = new();
 
@@ -738,7 +740,7 @@ public class AcceptanceRequestDeliveryTests
             => Task.FromResult((IReadOnlyList<Guid>)Array.Empty<Guid>());
     }
 
-    private sealed class CountingNotifier : IOrchestratorInboxNotifier
+    internal sealed class CountingNotifier : IOrchestratorInboxNotifier
     {
         private int _woken;
         public int Woken => _woken;
@@ -751,7 +753,7 @@ public class AcceptanceRequestDeliveryTests
         }
     }
 
-    private sealed class NoEvents : IEventRepository
+    internal sealed class NoEvents : IEventRepository
     {
         public Task<DomainEvent> AppendAsync(DomainEvent evt) => Task.FromResult(evt);
         public Task<DomainEvent?> GetByIdAsync(Guid id) => Task.FromResult<DomainEvent?>(null);

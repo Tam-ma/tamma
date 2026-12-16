@@ -10,12 +10,14 @@ using Elsa.Workflows.Runtime;
 using FluentAssertions;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using NUnit.Framework;
 using Tamma.Activities.Core;
 using Tamma.Activities.Documents;
 using Tamma.Activities.Standup;
 using Tamma.Core.Documents;
+using Tamma.Core.Documents.Channels;
 using Tamma.Core.Documents.Policy;
 using Tamma.Core.Documents.Resume;
 using Tamma.ElsaServer.Endpoints;
@@ -121,6 +123,39 @@ public class StandupSynthesisExecutionTests
         events.Select(e => e.Type).Should().NotContain(StandupEvents.Failed);
         var blocker = events.Single(e => e.Type == StandupEvents.BlockerFlagged).Body;
         blocker.Should().Contain("\"developer\"").And.Contain(Ev2).And.Contain("acme/shop#7");
+    }
+
+    /// <summary>
+    /// Review finding 7 (AC4b) — the digest's acceptance request goes through the REAL publisher and the
+    /// REAL engine outbox route, and is stored for the run's tenant, so the Orchestrator of that tenant
+    /// gets it. Accepting it finishes the run.
+    /// </summary>
+    [Test]
+    public async Task TheDigestAcceptanceRequest_IsStoredForTheRunsTenant_AndItsDecisionFinishesTheRun()
+    {
+        Llm.Enqueue(Digest);
+        for (var i = 0; i < 2; i++) Reviews.Enqueue(ApproveReview);
+        var api = new AcceptanceRequestDeliveryTests.FakeApi();
+        await using var provider = await BuildHostAsync(api, publisher: null);
+
+        var runId = await StartAsync(provider);
+        await ElsaRuntimeHarness.UntilAsync(() => api.Store.Rows.Any(), "the stored digest acceptance request", TimeSpan.FromSeconds(30));
+
+        var row = api.Store.Rows.Single();
+        row.TenantId.Should().Be(Guid.Parse(Tenant), "the request is stored for the run's tenant");
+        row.Audience.Should().Be("orchestrator");
+        row.Kind.Should().Be(ChannelMessageKinds.AcceptanceRequest);
+        api.TenantHeaders.Should().Equal(Tenant);
+        await ElsaRuntimeHarness.UntilAsync(() => api.Notifier.Woken > 0, "the Orchestrator wake-up", TimeSpan.FromSeconds(30));
+
+        await DecideAsync(provider, row.DecisionSessionId!.Value, """{"kind":"accept"}""");
+
+        var state = await ElsaRuntimeHarness.WaitForFinishedAsync(provider, runId, TimeSpan.FromSeconds(30));
+        state.Output["status"].Should().Be("completed");
+        state.Output["blockerCount"].Should().Be(1);
+        api.EventTypes().Should().Contain(ApprovalEvents.Requested).And.Contain(StandupEvents.Digest)
+            .And.NotContain(ApprovalEvents.RequestFailed).And.NotContain(StandupEvents.Failed);
+        api.Notifier.Woken.Should().Be(1, "the Orchestrator is asked once");
     }
 
     [Test]
@@ -339,20 +374,37 @@ public class StandupSynthesisExecutionTests
             provider.GetRequiredService<IBookmarkStore>(),
             provider.GetRequiredService<IWorkflowRuntime>(),
             provider.GetRequiredService<Microsoft.Extensions.Logging.ILoggerFactory>(),
+            provider.GetRequiredService<Elsa.KeyValues.Contracts.IKeyValueStore>(),
             CancellationToken.None);
     }
 
-    private static async Task<ServiceProvider> BuildHostAsync(CapturingHandler capture, CapturingPublisher publisher)
+    /// <param name="publisher">A fake publisher, or null for the production one (it posts to <paramref name="capture"/>).</param>
+    private static async Task<ServiceProvider> BuildHostAsync(HttpMessageHandler capture, CapturingPublisher? publisher)
     {
         var services = new ServiceCollection();
         services.AddLogging();
-        services.AddSingleton(publisher);
-        services.AddSingleton<IAcceptanceRequestPublisher>(publisher);
+        if (publisher is not null)
+        {
+            services.AddSingleton(publisher);
+            services.AddSingleton<IAcceptanceRequestPublisher>(publisher);
+        }
+        else
+        {
+            // The production publisher, as the engine host registers it, with no retry wait.
+            services.AddSingleton(sp => new EngineChannelPublisher(
+                sp.GetRequiredService<IServiceScopeFactory>(),
+                sp.GetRequiredService<ILogger<EngineChannelPublisher>>(),
+                retryDelay: TimeSpan.Zero));
+            services.AddSingleton<IAcceptanceRequestPublisher>(sp => sp.GetRequiredService<EngineChannelPublisher>());
+        }
         services.AddSingleton<ILifecycleReEntryService, Store>();
         services.AddSingleton<IEventWindowReader, StubWindow>();
 
+        // The decision resume endpoint keeps early answers in Elsa's key-value store; in memory here.
+        services.AddSingleton<Elsa.Common.Services.MemoryStore<Elsa.KeyValues.Entities.SerializedKeyValuePair>>();
         services.AddElsa(elsa =>
         {
+            elsa.Configure<Elsa.KeyValues.Features.KeyValueFeature>();
             elsa.UseWorkflowRuntime();
             elsa.AddActivitiesFrom<EmitDocumentEventActivity>();
             elsa.AddWorkflow<StandupSynthesisWorkflow>();
