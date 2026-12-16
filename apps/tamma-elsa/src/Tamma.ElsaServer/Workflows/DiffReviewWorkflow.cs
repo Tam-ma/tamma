@@ -40,8 +40,8 @@ namespace Tamma.ElsaServer.Workflows;
 /// one that approves while a critical issue stands (<c>APPROVE_WITH_BLOCKING_ISSUES</c>).</para>
 ///
 /// <para><b>Keyed on the change.</b> The lifecycle's issue id is
-/// <c>{repo}#pr-{n}[@{sha}]#diff-review</c> (<see cref="DiffReviewBindingHelper.LifecycleIssueId"/>):
-/// a new push with a new head commit is a new review. When an issue is named, its accepted acceptance
+/// <c>{repo}[#pr-{n}][@{sha}]@{diffDigest}#diff-review</c> (<see cref="DiffReviewBindingHelper.LifecycleIssueId"/>):
+/// a new head commit, or a different diff at the same commit, is a new review. When an issue is named, its accepted acceptance
 /// criteria and plan are read at the issue id as context, and the criteria (else the plan) are the
 /// review's lineage parent.</para>
 ///
@@ -110,6 +110,8 @@ public class DiffReviewWorkflow : WorkflowBase
         var lifecycleResult   = builder.WithVariable<IDictionary<string, object>?>().Persisted();
         var lifecycleAccepted = builder.WithVariable<bool>().Persisted();
         var exitOutcome       = builder.WithVariable<string>("ExitOutcome", "").Persisted();
+        // Review of #754 round 3 — where the lifecycle child itself re-entered.
+        var childReEntryStage = builder.WithVariable<string>("ChildReEntryStage", "").Persisted();
         var exitDocId         = builder.WithVariable<string>("ExitDocId", "").Persisted();
         var reviewJson        = builder.WithVariable<string>("ReviewJson", "{}").Persisted();
         var decision          = builder.WithVariable<string>("Decision", "").Persisted();
@@ -336,7 +338,10 @@ public class DiffReviewWorkflow : WorkflowBase
                 ["validationContextJson"] = DiffReviewBindingHelper.BuildValidationContext(
                     repository.Get(ctx), prNumber.Get(ctx), commitSha.Get(ctx)),
                 ["sessionId"]             = sessionId.Get(ctx),
-                ["parentDocumentId"]      = DiffReviewBindingHelper.ChooseParentDocumentId(
+                // Review of #754 round 3: a re-entry keeps the stored draft's lineage, so a revision
+                // made after the re-entry carries the same parent the run reports.
+                ["parentDocumentId"]      = DiffReviewBindingHelper.ParentFor(
+                                                positionStage.Get(ctx), reEntryDocJson.Get(ctx),
                                                 criteriaDocId.Get(ctx), planDocId.Get(ctx)),
                 ["issueId"]               = scopedIssueId.Get(ctx) ?? "",
                 ["correlationId"]         = scopedIssueId.Get(ctx) ?? "",
@@ -360,7 +365,11 @@ public class DiffReviewWorkflow : WorkflowBase
             {
                 var exit = LifecycleBindingHelper.ReadLifecycleResult(lifecycleResult.Get(ctx));
                 var accepted = LifecycleBindingHelper.IsAccepted(exit);
-                var failure = CreationBindingHelper.BuildFailureDetail(exit);
+                // A child that could not read the store says why (review of #754 round 3).
+                var failure = exit.Status == Tamma.Core.Documents.DocumentLifecycleResult.StatusFailed && exit.Error.Length > 0
+                    ? exit.Error
+                    : CreationBindingHelper.BuildFailureDetail(exit);
+                childReEntryStage.Set(ctx, exit.ReEntryStage);
 
                 // Review of #754: "accepted" is only reported for a review that is really there — a
                 // real id, a non-empty body, and the change this run asked about. A missing or
@@ -389,9 +398,8 @@ public class DiffReviewWorkflow : WorkflowBase
                 // A re-entry (at Review, Accept or Complete) works on a draft that was stored before
                 // this run, so it keeps that draft's lineage: the criteria may have been revised
                 // since, and it may have had no parent at all.
-                parentDocumentId.Set(ctx, positionStage.Get(ctx) != "produce"
-                    ? DiffReviewBindingHelper.ReadStoredParent(reEntryDocJson.Get(ctx))
-                    : DiffReviewBindingHelper.ChooseParentDocumentId(criteriaDocId.Get(ctx), planDocId.Get(ctx)));
+                parentDocumentId.Set(ctx, DiffReviewBindingHelper.ParentFor(
+                    positionStage.Get(ctx), reEntryDocJson.Get(ctx), criteriaDocId.Get(ctx), planDocId.Get(ctx)));
 
                 return DiffReviewBindingHelper.ProjectReview(exit.DocumentJson);
             })
@@ -403,8 +411,10 @@ public class DiffReviewWorkflow : WorkflowBase
         { Id = "LifecycleAccepted", Name = "Accepted?" };
         acceptedGate.SetDisplayText("Accepted?");
 
-        // A re-entry after acceptance reports the review; its verdict was emitted when it was accepted.
-        var alreadyAccepted = new FlowDecision(ctx => positionStage.Get(ctx) == "complete")
+        // A review accepted before this run's lifecycle read the store is reported, not announced: its
+        // verdict was emitted when it was accepted. Decided by the child's own read, which comes last —
+        // with overlapping runs the parent can read "produce" and the child "complete" (review of #754 round 3).
+        var alreadyAccepted = new FlowDecision(ctx => childReEntryStage.Get(ctx) == "complete")
         { Id = "AlreadyAccepted", Name = "Accepted Before This Run?" };
         alreadyAccepted.SetDisplayText("Accepted Before This Run?");
 

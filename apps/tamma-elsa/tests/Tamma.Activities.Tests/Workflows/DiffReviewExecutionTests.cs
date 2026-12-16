@@ -75,7 +75,18 @@ public class DiffReviewExecutionTests
         PendingAccept,
         /// <summary>The review's own re-entry read throws (the store is down).</summary>
         ReviewReadFails,
+        /// <summary>This change's draft was written against <see cref="OldCriteriaId"/> and stored before a
+        /// crash, unreviewed: the run re-enters at Review. The issue's criteria are now <see cref="CriteriaId"/>.</summary>
+        StoredDraftAwaitingReview,
+        /// <summary>Overlapping runs: this run's read finds nothing, then another run's review of the same
+        /// change is accepted before the lifecycle child reads, so the child re-enters at Complete.</summary>
+        AcceptedBetweenReads,
+        /// <summary>Only the lifecycle child's re-entry read throws (the store went down after the parent's read).</summary>
+        ChildReviewReadFails,
     }
+
+    /// <summary>How many times the review's re-entry position has been read.</summary>
+    private static int ReviewReads;
 
     /// <summary>The parent the accepted review was stored with (AlreadyAccepted).</summary>
     private static Guid? AcceptedParent;
@@ -119,6 +130,7 @@ public class DiffReviewExecutionTests
         Reviews.Clear();
         Mode = StoreMode.Fresh;
         AcceptedParent = CriteriaId;
+        ReviewReads = 0;
     }
 
     // ── AC1/AC2: the review is the review the rules allow ────────────
@@ -447,7 +459,85 @@ public class DiffReviewExecutionTests
         LlmVariables.Should().BeEmpty();
     }
 
+    [Test]
+    public async Task AReEntryAtReview_ThenARevision_ReportsTheParentTheAcceptedDocumentCarries()
+    {
+        // Review of #754 round 3 (finding 1): the run re-enters at Review on a draft written against
+        // the old criteria, a revision is asked for, then the revision is accepted. The revision must
+        // carry the same parent the run reports.
+        Mode = StoreMode.StoredDraftAwaitingReview;
+        AcceptedParent = OldCriteriaId;
+        Llm.Enqueue(RequestChanges); // the revision
+        for (var i = 0; i < 8; i++) Reviews.Enqueue(ApproveDocumentReview);
+        var capture = new CapturingHandler();
+        var publisher = new CapturingPublisher();
+        await using var provider = await BuildHostAsync(capture, publisher, realReview: false);
+
+        var runId = await StartAsync(provider);
+        await DecideAsync(provider, publisher, """{"kind":"request-revision","notes":"name the file"}""", requests: 1);
+        await DecideAsync(provider, publisher, """{"kind":"accept"}""", requests: 2);
+
+        var state = await ElsaRuntimeHarness.WaitForFinishedAsync(provider, runId, TimeSpan.FromSeconds(30));
+        state.Output["status"].Should().Be("completed");
+        LlmVariables.Should().HaveCount(1, "only the revision calls the model");
+        var stored = capture.PersistedDocument(Guid.Parse((string)state.Output["documentId"]));
+        stored.GetProperty("parentDocumentId").GetString().Should().Be(OldCriteriaId.ToString(),
+            "a re-entry keeps the stored draft's lineage, revisions included");
+        state.Output["parentDocumentId"].Should().Be(OldCriteriaId.ToString(),
+            "the run reports the parent the accepted document carries");
+    }
+
+    [Test]
+    public async Task AReviewAcceptedByAnotherRun_BetweenTheReads_EmitsNoSecondVerdict()
+    {
+        // Review of #754 round 3 (finding 2): this run reads Produce, another run accepts the same
+        // change's review, then the lifecycle child reads Complete. No model call ran here, so no
+        // verdict is emitted; the other run emitted it.
+        Mode = StoreMode.AcceptedBetweenReads;
+        var capture = new CapturingHandler();
+        await using var provider = await BuildHostAsync(capture, new CapturingPublisher(), realReview: false);
+
+        var state = await ElsaRuntimeHarness.WaitForFinishedAsync(provider, await StartAsync(provider), TimeSpan.FromSeconds(30));
+
+        state.Output["status"].Should().Be("completed");
+        LlmVariables.Should().BeEmpty();
+        capture.EventTypes().Should().NotContain(DiffReviewEvents.Verdict,
+            "the run that produced and accepted the review emitted its verdict");
+    }
+
+    [Test]
+    public async Task AFailedReadInTheLifecycleChild_EndsFailed_WithTheStoreError()
+    {
+        // Review of #754 round 3 (finding 3): the parent's read works, the child's throws.
+        Mode = StoreMode.ChildReviewReadFails;
+        var capture = new CapturingHandler();
+        await using var provider = await BuildHostAsync(capture, new CapturingPublisher(), realReview: false);
+
+        var state = await ElsaRuntimeHarness.WaitForFinishedAsync(provider, await StartAsync(provider), TimeSpan.FromSeconds(30));
+
+        state.Output["status"].Should().Be("failed", "the review never ran; nothing was escalated to anyone");
+        ((string)state.Output["error"]).Should().Contain("child review read HTTP 503");
+        capture.EventTypes().Should().Contain(DiffReviewEvents.Failed).And.NotContain(DiffReviewEvents.Verdict);
+        LlmVariables.Should().BeEmpty();
+    }
+
     // ── harness ──────────────────────────────────────────────────────
+
+    /// <summary>Answers the <paramref name="requests"/>-th acceptance request with <paramref name="decisionJson"/>.</summary>
+    private static async Task DecideAsync(IServiceProvider provider, CapturingPublisher publisher, string decisionJson, int requests)
+    {
+        await ElsaRuntimeHarness.UntilAsync(() => publisher.Count >= requests, $"acceptance request {requests}", TimeSpan.FromSeconds(30));
+        var session = publisher.Last!.DecisionSessionId;
+        await ElsaRuntimeHarness.WaitForDecisionBookmarkAsync(provider, session);
+        await DocumentDecisionResumeEndpoint.Resume(
+            new DocumentDecisionResumeEndpoint.ResumeRequest(
+                SessionId: session, TenantId: Tenant, DecisionJson: decisionJson, Feedback: null,
+                DeciderId: null, DeciderDisplay: null, Channel: "orchestrator", RulesReference: "system-default@1"),
+            provider.GetRequiredService<IBookmarkStore>(),
+            provider.GetRequiredService<IWorkflowRuntime>(),
+            provider.GetRequiredService<Microsoft.Extensions.Logging.ILoggerFactory>(),
+            CancellationToken.None);
+    }
 
     private static async Task<string> StartAsync(
         IServiceProvider provider, string rulesJson = "", Dictionary<string, object>? overrides = null)
@@ -549,6 +639,17 @@ public class DiffReviewExecutionTests
         {
             if (Mode == StoreMode.ReviewReadFails && documentTypeKey == "review")
                 throw new InvalidOperationException("review read HTTP 503");
+            var reviewRead = documentTypeKey == "review" && issueId == ScopedId ? Interlocked.Increment(ref ReviewReads) : 0;
+            if (Mode == StoreMode.ChildReviewReadFails && reviewRead == 2)
+                throw new InvalidOperationException("child review read HTTP 503");
+            if (Mode == StoreMode.AcceptedBetweenReads && reviewRead == 2)
+                return Task.FromResult(Complete(documentTypeKey, AcceptedReviewId));
+            if (Mode == StoreMode.StoredDraftAwaitingReview && reviewRead > 0)
+                return Task.FromResult(new LifecycleResumePosition
+                {
+                    DocumentTypeKey = documentTypeKey, ResumeAt = LifecycleResumeStage.Review,
+                    ExistingDocumentId = AcceptedReviewId, Basis = "validated draft",
+                });
             if (Mode is StoreMode.ApprovedBefore or StoreMode.AcceptedWithNullIssues
                 && documentTypeKey == "review" && issueId == ScopedId)
                 return Task.FromResult(Complete(documentTypeKey, AcceptedReviewId));
@@ -597,7 +698,10 @@ public class DiffReviewExecutionTests
                 CorrelationId = type == "review" ? ScopedId : BaseIssueId,
                 ParentDocumentId = type == "review" ? AcceptedParent : null,
                 ProducedBy = DocumentProducer.Create("senior_developer", "review-diff", "diff-review"),
-                State = Mode == StoreMode.PendingAccept && type == "review" ? DocumentState.Reviewed : DocumentState.Accepted,
+                State = type != "review" ? DocumentState.Accepted
+                    : Mode == StoreMode.PendingAccept ? DocumentState.Reviewed
+                    : Mode == StoreMode.StoredDraftAwaitingReview ? DocumentState.Validated
+                    : DocumentState.Accepted,
                 CreatedAt = DateTimeOffset.UtcNow,
                 UpdatedAt = DateTimeOffset.UtcNow,
                 Payload = JsonDocument.Parse(json).RootElement.Clone(),
@@ -656,6 +760,7 @@ public class DiffReviewExecutionTests
     {
         private readonly ConcurrentQueue<AcceptanceRequest> _requests = new();
         public AcceptanceRequest? Last => _requests.LastOrDefault();
+        public int Count => _requests.Count;
 
         public Task PublishAsync(AcceptanceRequest request, CancellationToken ct)
         {
@@ -676,6 +781,25 @@ public class DiffReviewExecutionTests
         public List<string?> EventTypes() => Events().Select(e => e.GetProperty("eventType").GetString()).ToList();
 
         public JsonElement Event(string type) => Events().Single(e => e.GetProperty("eventType").GetString() == type);
+
+        /// <summary>The last stored envelope with this id (POST /api/engine/documents).</summary>
+        public JsonElement PersistedDocument(Guid id)
+        {
+            lock (_bodies)
+            {
+                foreach (var body in Enumerable.Reverse(_bodies))
+                {
+                    using var outer = JsonDocument.Parse(body);
+                    if (outer.RootElement.ValueKind != JsonValueKind.Object
+                        || !outer.RootElement.TryGetProperty("envelopeJson", out var env) || env.ValueKind != JsonValueKind.String)
+                        continue;
+                    using var envelope = JsonDocument.Parse(env.GetString()!);
+                    if (envelope.RootElement.TryGetProperty("id", out var eid) && eid.GetString() == id.ToString())
+                        return envelope.RootElement.Clone();
+                }
+            }
+            throw new InvalidOperationException($"no stored document {id}");
+        }
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {

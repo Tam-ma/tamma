@@ -156,6 +156,17 @@ public static class DiffReviewBindingHelper
         return sb.ToString();
     }
 
+    /// <summary>
+    /// The review's lineage parent, the same for the dispatch and the report (review of #754 round 3).
+    /// A fresh run uses the criteria, else the plan. A re-entry (at review, accept or complete) works
+    /// on a draft stored before this run, so it keeps that draft's stored parent — revisions included.
+    /// </summary>
+    public static string ParentFor(string? positionStage, string? storedEnvelopeJson,
+        string? acceptanceCriteriaDocumentId, string? planDocumentId)
+        => !string.IsNullOrEmpty(positionStage) && positionStage != "produce"
+            ? ReadStoredParent(storedEnvelopeJson)
+            : ChooseParentDocumentId(acceptanceCriteriaDocumentId, planDocumentId);
+
     /// <summary>Single-parent lineage: the accepted acceptance criteria, else the plan, else <c>""</c>.</summary>
     public static string ChooseParentDocumentId(string? acceptanceCriteriaDocumentId, string? planDocumentId)
     {
