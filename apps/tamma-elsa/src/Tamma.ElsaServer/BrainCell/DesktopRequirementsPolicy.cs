@@ -128,6 +128,8 @@ public static partial class DesktopRequirementsPolicy
     public const string ChoiceApprove = "approve";
     public const string ChoiceChange = "change";
 
+    public const string ApproveActionKey = "doc.accept.acceptance_criteria";
+
     public static readonly JsonSerializerOptions StateJson = new(JsonSerializerDefaults.Web);
 
     public static bool IsTerminalStage(string stage) => stage is Complete or Escalate or Halt;
@@ -492,6 +494,7 @@ public static partial class DesktopRequirementsPolicy
                 WaitId = $"wait-{Approve}-{seq}",
                 Kind = "plan_decision",
                 ReasonCode = "requirements_review",
+                ActionKey = ApproveActionKey,
                 Question = "Approve these requirements, or ask for a change.",
                 Options = new[]
                 {

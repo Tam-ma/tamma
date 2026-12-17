@@ -31,6 +31,7 @@ public class DesktopRequirementsPolicyTests
         s.Stage.Should().Be(P.Ask);
         s.Rounds.Should().Be(1);
         var wait = s.PendingWait!;
+        wait.ActionKey.Should().BeNull();
         wait.Options.Select(o => o.Id).Should().Equal(P.ChoiceAnswer, P.ChoiceProceed, P.ChoiceEscalate);
         wait.Questions!.Select(q => q.Text).Should().Equal("Which users?", "What happens on error?");
         wait.Questions![0].Options.Should().Equal("Admins", "Everyone");
@@ -151,6 +152,7 @@ public class DesktopRequirementsPolicyTests
     {
         var s = AtApproval();
         s.Stage.Should().Be(P.Approve);
+        s.PendingWait!.ActionKey.Should().Be("doc.accept.acceptance_criteria");
         s.PendingWait!.Options.Select(o => o.Id).Should().Equal(P.ChoiceApprove, P.ChoiceChange);
 
         s = P.ApplyHumanResponse(s, false, P.ChoiceApprove);

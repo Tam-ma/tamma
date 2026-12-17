@@ -108,6 +108,7 @@ public class DesktopRequirementsBridgeTests
         r = await NextAsync(r, P.Assess, Verdict(P.VerdictClarify));
         r = await NextAsync(r, P.Ask, Questions(("Which users can export?", new[] { "Admins", "Everyone" })));
         var asked = r.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        asked.ActionKey.Should().BeNull();
         asked.Questions!.Should().ContainSingle().Which.Options.Should().Equal("Admins", "Everyone");
 
         // The Desktop app restarts: a fresh client, same seat, knows only its device and thread.
@@ -151,6 +152,12 @@ public class DesktopRequirementsBridgeTests
         });
         var approve = r.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
         approve.StageId.Should().Be(P.Approve);
+        approve.ActionKey.Should().Be("doc.accept.acceptance_criteria");
+        BrainCellWire.Serialize(r).Should().Contain("\"action_key\":\"doc.accept.acceptance_criteria\"");
+
+        var activeApprove = (await ActiveAsync(Caller(), deviceId: "dev-1", threadId: "thread-7")).Runs.Should().ContainSingle().Subject;
+        activeApprove.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait.ActionKey
+            .Should().Be("doc.accept.acceptance_criteria");
 
         r = await RespondAsync(r, approve.WaitId, P.ChoiceApprove);
         var body = r.Decision.Should().BeOfType<InternalCellDecision.Complete>().Subject.Body!;
