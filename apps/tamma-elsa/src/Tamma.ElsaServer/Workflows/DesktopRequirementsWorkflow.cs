@@ -47,6 +47,8 @@ public class DesktopRequirementsWorkflow : WorkflowBase
         var waitQuestionsVar = builder.WithVariable<string?>("PendingWaitQuestionsJson", null).Persisted();
         var waitTimeoutVar = builder.WithVariable<int>("PendingWaitTimeoutSeconds", DesktopRequirementsPolicy.DefaultWaitTimeoutSeconds).Persisted();
         var waitActionKeyVar = builder.WithVariable<string?>("PendingWaitActionKey", null).Persisted();
+        var waitAssumedVar = builder.WithVariable<bool?>("PendingWaitAssumed", null).Persisted();
+        var waitAssumptionReasonVar = builder.WithVariable<string?>("PendingWaitAssumptionReason", null).Persisted();
         var humanChoiceVar = builder.WithVariable<string?>("LastHumanChoice", null).Persisted();
         var humanTimedOutVar = builder.WithVariable<bool>("LastHumanTimedOut", false).Persisted();
 
@@ -72,6 +74,8 @@ public class DesktopRequirementsWorkflow : WorkflowBase
             WaitQuestionsJson = new Output<string?>(waitQuestionsVar),
             WaitTimeoutSeconds = new Output<int>(waitTimeoutVar),
             WaitActionKey = new Output<string?>(waitActionKeyVar),
+            WaitAssumed = new Output<bool?>(waitAssumedVar),
+            WaitAssumptionReason = new Output<string?>(waitAssumptionReasonVar),
         };
 
         var waitStep = new WaitForDesktopStepActivity
@@ -107,6 +111,8 @@ public class DesktopRequirementsWorkflow : WorkflowBase
             QuestionsJson = new Input<string?>(waitQuestionsVar),
             TimeoutSeconds = new Input<int>(waitTimeoutVar),
             ActionKey = new Input<string?>(waitActionKeyVar),
+            Assumed = new Input<bool?>(waitAssumedVar),
+            AssumptionReason = new Input<string?>(waitAssumptionReasonVar),
             Choice = new Output<string?>(humanChoiceVar),
             TimedOut = new Output<bool>(humanTimedOutVar),
         };

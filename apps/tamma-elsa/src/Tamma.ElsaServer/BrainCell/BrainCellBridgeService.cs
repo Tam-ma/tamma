@@ -1095,6 +1095,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 .Select(o => new WaitOption { Id = o.Id, Label = o.Label })
                 .ToList() ?? new List<WaitOption>(),
             ActionKey = directive.ActionKey,
+            Assumed = directive.Assumed == true ? true : null,
+            AssumptionReason = directive.Assumed == true ? directive.AssumptionReason : null,
             ExpiresAtMs = directive.ExpiresAtMs ?? 0,
             Questions = directive.Questions is { Count: > 0 } qs
                 ? qs.Select(q => new WaitQuestion { Id = q.Id, Text = q.Text, Options = q.Options.ToList() }).ToList()

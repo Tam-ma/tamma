@@ -495,6 +495,8 @@ public static partial class DesktopRequirementsPolicy
                 Kind = "plan_decision",
                 ReasonCode = "requirements_review",
                 ActionKey = ApproveActionKey,
+                Assumed = s.Assumed ? true : null,
+                AssumptionReason = s.Assumed ? s.AssumptionReason : null,
                 Question = "Approve these requirements, or ask for a change.",
                 Options = new[]
                 {

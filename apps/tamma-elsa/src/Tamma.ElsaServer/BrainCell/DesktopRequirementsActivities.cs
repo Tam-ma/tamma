@@ -56,6 +56,8 @@ public class DesktopRequirementsPrepareStepActivity : Activity
     [Output] public Output<string?> WaitQuestionsJson { get; set; } = default!;
     [Output] public Output<int> WaitTimeoutSeconds { get; set; } = default!;
     [Output] public Output<string?> WaitActionKey { get; set; } = default!;
+    [Output] public Output<bool?> WaitAssumed { get; set; } = default!;
+    [Output] public Output<string?> WaitAssumptionReason { get; set; } = default!;
 
     [JsonConstructor]
     public DesktopRequirementsPrepareStepActivity() { }
@@ -84,6 +86,8 @@ public class DesktopRequirementsPrepareStepActivity : Activity
             WaitQuestionsJson.Set(context, wait.Questions is { Count: > 0 } q ? JsonSerializer.Serialize(q, DesktopStepMailbox.Json) : null);
             WaitTimeoutSeconds.Set(context, wait.TimeoutSeconds);
             WaitActionKey.Set(context, wait.ActionKey);
+            WaitAssumed.Set(context, wait.Assumed);
+            WaitAssumptionReason.Set(context, wait.AssumptionReason);
             await context.CompleteActivityWithOutcomesAsync(OutcomeAwaitHuman);
             return;
         }
