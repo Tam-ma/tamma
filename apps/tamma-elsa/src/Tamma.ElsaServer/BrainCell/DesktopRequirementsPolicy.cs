@@ -208,7 +208,7 @@ public static partial class DesktopRequirementsPolicy
     public static InternalStep StepFor(DesktopRequirementsState s)
     {
         var read = new[] { "read", "grep", "glob" };
-        var (tier, prompt, goal, check, turns) = s.Stage switch
+        var (tier, prompt, goal, check) = s.Stage switch
         {
             Assess => (ModelTier.Balanced, "score-ambiguity",
                 "Decide whether the request is clear enough to write requirements for. Report requirements.verdict: "
@@ -216,24 +216,24 @@ public static partial class DesktopRequirementsPolicy
                 + "or `escalate` (a person must decide: the request conflicts with itself or with the project, or is not something Tamma should do). "
                 + "Also report requirements.cause_unknown = true when the request is a bug report whose cause is not known "
                 + "(something is broken and nobody knows why), false otherwise.",
-                "requirements.verdict reported", (ushort)8),
+                "requirements.verdict reported"),
             Ask => (ModelTier.Balanced, "clarify-requirements",
                 $"Write 1 to {MaxQuestions} plain questions that remove the guesswork. Each question asks one thing. "
                 + $"Give each question up to {MaxOptions - 1} short suggested answers the user can pick. Do not ask a question that was already asked. "
                 + "Report them as requirements.questions ([{\"text\": \"...\", \"options\": [\"...\"]}]).",
-                "1 or more questions reported", (ushort)8),
+                "1 or more questions reported"),
             Incorporate => (ModelTier.Balanced, "incorporate-answers",
                 (s.IsChange
                     ? "Apply the change the user asked for (kept on this computer) to the clarified requirement."
                     : "Fold the user's answers (kept on this computer) into the clarified requirement.")
                 + " Report requirements.new_questions = true only when the answers open a real new question that was not asked before.",
-                "clarified requirement written; requirements.new_questions reported", (ushort)8),
+                "clarified requirement written; requirements.new_questions reported"),
             Write => (ModelTier.Frontier, "define-acceptance-criteria",
                 "Write the requirements document from the clarified requirement: what is being built, the acceptance criteria "
                 + "(testable, one per line), what is out of scope, and the assumptions"
                 + (s.Assumed ? " (state every assumption you made where a question was not answered)" : string.Empty)
                 + ". Keep it on this computer and report it as one document with its sha256.",
-                "requirements document reported", (ushort)16),
+                "requirements document reported"),
             _ => throw new InvalidOperationException($"Stage '{s.Stage}' has no step."),
         };
 
@@ -244,7 +244,7 @@ public static partial class DesktopRequirementsPolicy
             RecommendedTier = tier,
             Brief = Brief(s, prompt, goal),
             AcceptanceChecks = new List<string> { check },
-            ExactCalls = new List<ExactCall> { new ExactCall.ProviderTurn(BrainRole.Planner, tier, read, turns) },
+            ExactCalls = new List<ExactCall> { new ExactCall.ProviderTurn(BrainRole.Planner, tier, read) },
             MaxRetries = MaxRetries,
         };
     }

@@ -199,6 +199,42 @@ public class BrainCellWireFormatTests
     }
 
     [Test]
+    public void ProviderTurn_MaxTurnsIsOptionalOnWire_AndDefaultPoliciesOmitIt()
+    {
+        // Omitted max_turns serializes without the field and deserializes as null.
+        var noLimit = new ExactCall.ProviderTurn(BrainRole.Planner, ModelTier.Frontier, new[] { "read", "grep", "glob" });
+        var jsonNoLimit = BrainCellWire.Serialize<ExactCall>(noLimit);
+        jsonNoLimit.Should().NotContain("max_turns");
+        var backNoLimit = BrainCellWire.Deserialize<ExactCall>(jsonNoLimit).Should().BeOfType<ExactCall.ProviderTurn>().Subject;
+        backNoLimit.MaxTurns.Should().BeNull();
+        ExactCall.SameAs(noLimit, backNoLimit).Should().BeTrue();
+
+        // Explicit max_turns still round-trips for future history-/setting-based caps.
+        var withLimit = new ExactCall.ProviderTurn(BrainRole.Planner, ModelTier.Frontier, new[] { "read" }, 12);
+        var jsonWithLimit = BrainCellWire.Serialize<ExactCall>(withLimit);
+        jsonWithLimit.Should().Contain("\"max_turns\":12");
+        var backWithLimit = BrainCellWire.Deserialize<ExactCall>(jsonWithLimit).Should().BeOfType<ExactCall.ProviderTurn>().Subject;
+        backWithLimit.MaxTurns.Should().Be(12);
+        ExactCall.SameAs(withLimit, backWithLimit).Should().BeTrue();
+
+        // Coding and Cycle policies do not attach fixed default max_turns.
+        var codingState = DesktopCodingPolicy.Initial("{\"title\":\"Fix bug\"}", isChild: false);
+        foreach (var stage in new[] { DesktopCodingPolicy.Design, DesktopCodingPolicy.Red, DesktopCodingPolicy.Green, DesktopCodingPolicy.Refactor, DesktopCodingPolicy.Verify, DesktopCodingPolicy.SelfReview })
+        {
+            var step = DesktopCodingPolicy.StepFor(codingState with { Stage = stage });
+            foreach (var pt in step.ExactCalls.OfType<ExactCall.ProviderTurn>())
+                pt.MaxTurns.Should().BeNull($"coding stage {stage} should not set a fixed turn limit");
+        }
+        var cycleState = DesktopCyclePolicy.Initial("{\"title\":\"Fix bug\"}", isChild: false);
+        foreach (var stage in new[] { DesktopCyclePolicy.Plan, DesktopCyclePolicy.Implement, DesktopCyclePolicy.Repair, DesktopCyclePolicy.Sync, DesktopCyclePolicy.Review, DesktopCyclePolicy.Accept })
+        {
+            var step = DesktopCyclePolicy.StepFor(cycleState with { Stage = stage });
+            foreach (var pt in step.ExactCalls.OfType<ExactCall.ProviderTurn>())
+                pt.MaxTurns.Should().BeNull($"cycle stage {stage} should not set a fixed turn limit");
+        }
+    }
+
+    [Test]
     public void Requests_MissingARequiredField_DoNotDeserialize()
     {
         var act = () => BrainCellWire.Deserialize<InternalCellStartRequest>(

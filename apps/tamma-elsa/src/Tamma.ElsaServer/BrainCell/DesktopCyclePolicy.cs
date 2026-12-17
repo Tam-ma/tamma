@@ -437,7 +437,7 @@ public static class DesktopCyclePolicy
                 new List<string> { "plan lists every file to change", "plan names the tests that prove the change" },
                 new List<ExactCall>
                 {
-                    new ExactCall.ProviderTurn(BrainRole.Planner, ModelTier.Frontier, new[] { "read", "grep", "glob" }, 24),
+                    new ExactCall.ProviderTurn(BrainRole.Planner, ModelTier.Frontier, new[] { "read", "grep", "glob" }),
                 }),
             Implement => (BrainRole.Implementer, ModelTier.Balanced, (byte)3,
                 s.IsChild
@@ -447,7 +447,7 @@ public static class DesktopCyclePolicy
                 new List<ExactCall>
                 {
                     new ExactCall.ProviderTurn(BrainRole.Implementer, ModelTier.Balanced,
-                        new[] { "read", "grep", "glob", "edit", "write", "bash" }, 60),
+                        new[] { "read", "grep", "glob", "edit", "write", "bash" }),
                     new ExactCall.GitAction("commit"),
                 }),
             Verify => (BrainRole.Tester, ModelTier.Balanced, (byte)3,
@@ -460,7 +460,7 @@ public static class DesktopCyclePolicy
                 new List<ExactCall>
                 {
                     new ExactCall.ProviderTurn(BrainRole.Repairer, ModelTier.Balanced,
-                        new[] { "read", "grep", "glob", "edit", "write", "bash" }, 40),
+                        new[] { "read", "grep", "glob", "edit", "write", "bash" }),
                     new ExactCall.GitAction("commit"),
                 }),
             Sync => (BrainRole.Implementer, ModelTier.Balanced, (byte)2,
@@ -472,14 +472,14 @@ public static class DesktopCyclePolicy
                 new List<ExactCall>
                 {
                     new ExactCall.ProviderTurn(BrainRole.Implementer, ModelTier.Balanced,
-                        new[] { "read", "grep", "glob", "edit", "write", "bash" }, 40),
+                        new[] { "read", "grep", "glob", "edit", "write", "bash" }),
                 }),
             Review => (BrainRole.Reviewer, ModelTier.Frontier, (byte)2,
                 "Review the change against the issue and the plan. Approve it, or list the changes it needs.",
                 new List<string> { "every requirement of the issue is met", "review_approved is reported" },
                 new List<ExactCall>
                 {
-                    new ExactCall.ProviderTurn(BrainRole.Reviewer, ModelTier.Frontier, new[] { "read", "grep", "glob" }, 24),
+                    new ExactCall.ProviderTurn(BrainRole.Reviewer, ModelTier.Frontier, new[] { "read", "grep", "glob" }),
                 }),
             Accept => (BrainRole.Reviewer, ModelTier.Frontier, (byte)2,
                 AcceptGoal,
@@ -492,8 +492,8 @@ public static class DesktopCyclePolicy
                 },
                 new List<ExactCall>
                 {
-                    new ExactCall.ProviderTurn(BrainRole.Tester, ModelTier.Balanced, new[] { "read", "grep", "glob" }, 24),
-                    new ExactCall.ProviderTurn(BrainRole.Reviewer, ModelTier.Frontier, new[] { "read", "grep", "glob" }, 12),
+                    new ExactCall.ProviderTurn(BrainRole.Tester, ModelTier.Balanced, new[] { "read", "grep", "glob" }),
+                    new ExactCall.ProviderTurn(BrainRole.Reviewer, ModelTier.Frontier, new[] { "read", "grep", "glob" }),
                 }),
             Push => (BrainRole.Orchestrator, ModelTier.Fast, (byte)1,
                 "Push the branch according to the user's automation level, and report done, needs_approval, or denied.",

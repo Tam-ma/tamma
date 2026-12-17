@@ -59,7 +59,6 @@
           "type": "object",
           "required": [
             "allowed_tools",
-            "max_turns",
             "role",
             "tier",
             "type"
