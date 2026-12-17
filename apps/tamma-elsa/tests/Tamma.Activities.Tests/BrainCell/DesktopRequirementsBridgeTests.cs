@@ -250,6 +250,37 @@ public class DesktopRequirementsBridgeTests
     }
 
     [Test]
+    public async Task Automated_proceed_is_refused_on_requirements_ask_wait()
+    {
+        var r = await StartAsync(Context());
+        r = await NextAsync(r, P.Assess, Verdict(P.VerdictClarify));
+        r = await NextAsync(r, P.Ask, Questions(("Which output format?", new[] { "CSV", "JSON" })));
+        var askWait = r.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+
+        // Automation / orchestrator must not skip questions and grant itself user_skipped.
+        var autoProceed = await Bridge(b => b.RespondAsync(new InternalCellRespondRequest
+        {
+            RunId = "run", Caller = Caller(), ElsaInstanceId = r.ElsaInstanceId, BookmarkToken = r.BookmarkToken,
+            WaitId = askWait.WaitId, Choice = P.ChoiceProceed, AnsweredBy = AnsweredBy.Auto,
+        }, default));
+        autoProceed.Ok.Should().BeFalse();
+        autoProceed.StatusCode.Should().Be(400);
+        autoProceed.Error.Should().Be("proceed_requires_user");
+
+        // The wait stays open for the person, who can still choose proceed and get user_skipped.
+        r = await RespondAsync(r, askWait.WaitId, P.ChoiceProceed, AnsweredBy.User);
+        Execute(r, P.Write);
+        r = await NextAsync(r, P.Write, new StepReceipt
+        {
+            Status = ReceiptStatus.Succeeded,
+            Documents = new() { new DocumentSummary { Kind = DocumentKind.Plan, Sha256 = new string('c', 64), ByteLen = 512 } },
+        });
+        var approveWait = r.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        approveWait.Assumed.Should().BeTrue();
+        approveWait.AssumptionReason.Should().Be("user_skipped");
+    }
+
+    [Test]
     public async Task Cancel_ends_the_run_for_the_owning_seat_only()
     {
         var r = await StartAsync(Context());

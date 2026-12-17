@@ -509,6 +509,12 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             if (directive.StageId == DesktopCyclePolicy.Accept && choice == "accept" && request.AnsweredBy != AnsweredBy.User)
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "accept_requires_user");
 
+            var workflowId = PropString(state, PropWorkflowId) ?? string.Empty;
+            if (workflowId == DesktopRequirementsPolicy.WorkflowId
+                && choice == DesktopRequirementsPolicy.ChoiceProceed
+                && request.AnsweredBy == AnsweredBy.Auto)
+                return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "proceed_requires_user");
+
             var input = new Dictionary<string, object>
             {
                 [DesktopStepMailbox.InputHumanWaitId] = request.WaitId!,
@@ -517,7 +523,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             };
             // Triage, requirements and debug answers stay on the computer; the cell keeps only the choice.
             if (directive.StageId != DesktopCyclePolicy.Accept && request.Answer is not null
-                && !RequestOnDeviceRoots.Contains(PropString(state, PropWorkflowId) ?? string.Empty))
+                && !RequestOnDeviceRoots.Contains(workflowId))
                 input[DesktopStepMailbox.InputHumanAnswer] = request.Answer;
 
             var resumed = await ResumeAsync(client!, state, directive.BookmarkId, input, ct).ConfigureAwait(false);
