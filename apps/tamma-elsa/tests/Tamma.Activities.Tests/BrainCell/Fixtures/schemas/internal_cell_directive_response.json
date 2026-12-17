@@ -71,7 +71,10 @@
               }
             },
             "max_turns": {
-              "type": "integer",
+              "type": [
+                "integer",
+                "null"
+              ],
               "format": "uint16",
               "minimum": 0.0
             },
