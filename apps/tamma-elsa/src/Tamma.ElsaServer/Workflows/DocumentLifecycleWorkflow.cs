@@ -128,6 +128,13 @@ public class DocumentLifecycleWorkflow : WorkflowBase
         var reviewRoute = builder.WithVariable<string>("ReviewRoute", "").Persisted();
         var clampedRoute = builder.WithVariable<string>("ClampedRoute", "").Persisted();
         var escalateOutcome = builder.WithVariable<string>("EscalateOutcome", "").Persisted();
+        var requestDelivered = builder.WithVariable<bool>("RequestDelivered", true).Persisted();
+        var requestDeliveryError = builder.WithVariable<string>("RequestDeliveryError", "").Persisted();
+        var requestDeliveryFailure = builder.WithVariable<string>("RequestDeliveryFailure", "").Persisted();
+        // Set when the escalated document could not be saved (review of #758): the run still ends
+        // with its status, outcome and draft in the outputs, and says the save failed.
+        var escalatedPersistFailed = builder.WithVariable<bool>("EscalatedPersistFailed", false).Persisted();
+        var escalatedPersistError = builder.WithVariable<string>("EscalatedPersistError", "").Persisted();
         var reviewDecisionWire = builder.WithVariable<string>("ReviewDecisionWire", "approve").Persisted();
         var reviewHasBlocking = builder.WithVariable<bool>("ReviewHasBlocking", false).Persisted();
 
@@ -155,6 +162,10 @@ public class DocumentLifecycleWorkflow : WorkflowBase
         var reEntryPositionJson = builder.WithVariable<string>("ReEntryPositionJson", "").Persisted();
         var reEntryDocJson = builder.WithVariable<string>("ReEntryDocumentJson", "").Persisted();
         var reEntryStage = builder.WithVariable<string>("ReEntryStage", "produce").Persisted();
+        // Review of #754 round 3 — a failed store read ends the run "failed" with the cause.
+        var reEntryReadFailed = builder.WithVariable<bool>("ReEntryReadFailed", false).Persisted();
+        var reEntryReadError = builder.WithVariable<string>("ReEntryReadError", "").Persisted();
+        var outError = builder.WithVariable<string>("OutError", "").Persisted();
 
         // ── Terminal outputs ───────────────────────────────────────────
         var outStatus = builder.WithVariable<string>("OutStatus", "").Persisted();
@@ -166,6 +177,62 @@ public class DocumentLifecycleWorkflow : WorkflowBase
         // project its own domain output (subtask count, decomposition JSON); the lineage on
         // lifecycleResult only carries id+state. Empty when no draft was ever produced.
         var outDocJson = builder.WithVariable<string>("OutDocJson", "").Persisted();
+
+        // ================================================================
+        // ResolveTenantRules — a lifecycle started without rules uses the tenant's own rules
+        // for its document type, whatever started it (an incident stage, chat, another
+        // workflow). Given rules still win; see DocumentLifecycleHelper.ResolveRulesAsync.
+        // ================================================================
+        var resolvedRulesJson = builder.WithVariable<string>("ResolvedRulesJson", "").Persisted();
+        var resolveTenantRules = new SetVariable
+        {
+            Id = "ResolveTenantRules", Name = "Resolve Tenant Rules",
+            Variable = resolvedRulesJson,
+            Value = new Input<object?>(async ctx =>
+            {
+                var typeKey = ctx.GetInput<string>("documentType") ?? "";
+                // An unknown type is left to Init, which refuses it loudly.
+                if (!DocumentTypeKeyExtensions.TryParse(typeKey, out _)) return "";
+                var services = ctx.ServiceProvider;
+                var logger = Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions
+                    .GetService<Microsoft.Extensions.Logging.ILogger<DocumentLifecycleWorkflow>>(services);
+                var resolved = await DocumentLifecycleHelper.ResolveRulesAsync(
+                    ctx.GetInput<string>("acceptanceRulesJson"), typeKey, ctx.GetInput<string>("tenantId"),
+                    Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetService<Tamma.Activities.LlmCall.TammaApiClient>(services),
+                    DateTimeOffset.UtcNow, logger, ctx.CancellationToken,
+                    RulesReadRetry.FromConfiguration(Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions
+                        .GetService<Microsoft.Extensions.Configuration.IConfiguration>(services)));
+                return JsonSerializer.Serialize(resolved, DocumentJson.Options);
+            }),
+        };
+        resolveTenantRules.SetDisplayText("Resolve Tenant Rules");
+
+        // A lifecycle that runs without its tenant's rules is recorded, in its own step after the
+        // rules are kept, so a crash inside ResolveTenantRules can't record it twice.
+        static ResolvedAcceptanceRules? ReadResolved(string json)
+            => string.IsNullOrEmpty(json) ? null : JsonSerializer.Deserialize<ResolvedAcceptanceRules>(json, DocumentJson.Options);
+        var rulesFellBack = new FlowDecision(ctx => ReadResolved(resolvedRulesJson.Get(ctx)) is { Source: AcceptanceRulesSource.Fallback })
+        {
+            Id = "RulesFellBack", Name = "Rules Fell Back?",
+        };
+        rulesFellBack.SetDisplayText("Rules Fell Back?");
+        var emitRulesFallback = new EmitDocumentEventActivity
+        {
+            Id = "EmitRulesFallback", Name = "Emit Rules Fallback",
+            EventType = new(DocumentEvents.RulesFallback),
+            DocumentType = new(ctx => ReadResolved(resolvedRulesJson.Get(ctx))?.DocumentTypeKey ?? ""),
+            IssueId = new(ctx => ctx.GetInput<string>("issueId") ?? ""),
+            CorrelationId = new(ctx => ctx.GetInput<string>("correlationId") ?? ""),
+            TenantId = new(ctx => ctx.GetInput<string>("tenantId") ?? ""),
+            Detail = new(ctx => ReadResolved(resolvedRulesJson.Get(ctx))?.FallbackReason ?? ""),
+            DataJson = new(ctx => JsonSerializer.Serialize(new
+            {
+                tenantId = ctx.GetInput<string>("tenantId"),
+                documentType = ReadResolved(resolvedRulesJson.Get(ctx))?.DocumentTypeKey,
+                reason = ReadResolved(resolvedRulesJson.Get(ctx))?.FallbackReason,
+            })),
+        };
+        emitRulesFallback.SetDisplayText("Emit Rules Fallback");
 
         // ================================================================
         // Init — read + validate inputs (D2/D4), mint session, seed state
@@ -202,7 +269,10 @@ public class DocumentLifecycleWorkflow : WorkflowBase
                 var parentDocId = DocumentLifecycleHelper.ParseParentDocumentId(
                     ctx.GetInput<object>("parentDocumentId")?.ToString());
 
-                var rules = DocumentLifecycleHelper.ResolveRules(rulesInput, typeKey, DateTimeOffset.UtcNow);
+                var resolvedJson = resolvedRulesJson.Get(ctx);
+                var rules = string.IsNullOrEmpty(resolvedJson)
+                    ? DocumentLifecycleHelper.ResolveRules(rulesInput, typeKey, DateTimeOffset.UtcNow)
+                    : JsonSerializer.Deserialize<ResolvedAcceptanceRules>(resolvedJson, DocumentJson.Options)!;
 
                 // Fail-loud producer spec + type key validation (D2/AC1).
                 var state = DocumentLifecycleHelper.Init(
@@ -248,8 +318,31 @@ public class DocumentLifecycleWorkflow : WorkflowBase
             CorrelationId = new(ctx => correlationId.Get(ctx)),
             PositionJson = new(reEntryPositionJson),
             ExistingDocumentJson = new(reEntryDocJson),
+            // Review of #754 round 3: a store read that throws no longer faults the run (which left
+            // the caller to guess "escalated" and lost the error). It ends "failed" with the cause.
+            CaptureReadFailure = new(true),
+            ReadFailed = new(reEntryReadFailed),
+            ReadError = new(reEntryReadError),
         };
         computeReEntry.SetDisplayText("Compute Re-Entry Position");
+
+        var reEntryReadOk = new FlowDecision(ctx => !reEntryReadFailed.Get(ctx))
+        { Id = "ReEntryReadOk", Name = "Re-Entry Read OK?" };
+        reEntryReadOk.SetDisplayText("Re-Entry Read OK?");
+
+        var recordReEntryReadFailure = new SetVariable
+        {
+            Id = "RecordReEntryReadFailure", Name = "Record Re-Entry Read Failure",
+            Variable = outStatus,
+            Value = new(ctx =>
+            {
+                outOutcome.Set(ctx, "");
+                outError.Set(ctx, "The document's earlier progress could not be read from the document store ("
+                    + reEntryReadError.Get(ctx) + "). Nothing was produced.");
+                return DocumentLifecycleResult.StatusFailed;
+            })
+        };
+        recordReEntryReadFailure.SetDisplayText("Record Re-Entry Read Failure");
 
         var applyReEntry = new SetVariable
         {
@@ -664,6 +757,11 @@ public class DocumentLifecycleWorkflow : WorkflowBase
         {
             Id = "PublishAcceptanceRequest", Name = "Publish Acceptance Request",
             RequestJson = new(ctx => acceptanceRequestJson.Get(ctx)),
+            // The request record carries no tenant; the channel write is scoped to the run's.
+            TenantId = new(ctx => tenantId.Get(ctx)),
+            Delivered = new(requestDelivered),
+            DeliveryError = new(requestDeliveryError),
+            DeliveryFailure = new(requestDeliveryFailure),
         };
         publishRequest.SetDisplayText("Publish Acceptance Request");
 
@@ -679,6 +777,10 @@ public class DocumentLifecycleWorkflow : WorkflowBase
             DocumentType = new(ctx => documentType.Get(ctx)),
             CorrelationId = new(ctx => correlationId.Get(ctx)),
             ExpireAfterMinutes = new(ctx => decisionExpiryMinutes.Get(ctx) > 0 ? decisionExpiryMinutes.Get(ctx) : (int?)null),
+            // An undelivered request escalates at once (request-undelivered) instead of waiting.
+            RequestDelivered = new(ctx => requestDelivered.Get(ctx)),
+            DeliveryError = new(ctx => requestDeliveryError.Get(ctx)),
+            DeliveryFailure = new(ctx => requestDeliveryFailure.Get(ctx)),
             DecisionJson = new(decisionJson),
             Feedback = new(decisionFeedback),
             Channel = new(decisionChannel),
@@ -857,6 +959,14 @@ public class DocumentLifecycleWorkflow : WorkflowBase
             currentDocJson, transitionEventId, tenantId);
         var persistEscalated = PersistDoc("PersistEscalated", "Persist Escalated",
             currentDocJson, transitionEventId, tenantId);
+        // Review of #758 — an escalation is how the run hands a problem to a person, so it must end
+        // even when the document store cannot be reached (a tenantless run gets 403; the API may be
+        // down). The escalate persist records its failure instead of faulting; the outputs keep the
+        // escalated draft and lifecycle result for a later save, and persistError says it failed.
+        // The other persists stay fail-loud.
+        persistEscalated.CaptureFailure = new(true);
+        persistEscalated.PersistFailed = new(escalatedPersistFailed);
+        persistEscalated.PersistError = new(escalatedPersistError);
 
         // An escalation can be reached with NO draft ever produced (a producer that
         // never returned a parseable payload → validation exhausted). Nothing to
@@ -903,9 +1013,19 @@ public class DocumentLifecycleWorkflow : WorkflowBase
                 WithLabel(new SetOutput { Id = "OutputLifecycleResult", OutputName = new("lifecycleResult"), OutputValue = new(ctx => (object)(outLifecycleResult.Get(ctx) ?? "{}")) }, "Output lifecycleResult"),
                 // Story 39-12 (D4) — the accepted revision's payload body, for lifecycle bindings.
                 WithLabel(new SetOutput { Id = "OutputDocumentJson", OutputName = new("documentJson"), OutputValue = new(ctx => (object)(outDocJson.Get(ctx) ?? "")) }, "Output documentJson"),
+                // Review of #758 — non-empty when the escalated document could not be saved.
+                WithLabel(new SetOutput { Id = "OutputPersistError", OutputName = new("persistError"), OutputValue = new(ctx => (object)(escalatedPersistError.Get(ctx) ?? "")) }, "Output persistError"),
                 // Story 39-13 (D6d) — the decider's notes, for a binding's legacy Detail mirror.
                 WithLabel(new SetOutput { Id = "OutputDecisionNotes", OutputName = new("decisionNotes"), OutputValue = new(ctx => (object)(decisionFeedback.Get(ctx) ?? "")) }, "Output decisionNotes"),
                 WithLabel(new SetOutput { Id = "OutputSessionId", OutputName = new("sessionId"), OutputValue = new(ctx => (object)(sessionId.Get(ctx) ?? "")) }, "Output sessionId"),
+                // Review of #754 round 3 — why a "failed" run failed; empty otherwise.
+                WithLabel(new SetOutput { Id = "OutputError", OutputName = new("error"), OutputValue = new(ctx => (object)(outError.Get(ctx) ?? "")) }, "Output error"),
+                // Review of #754 round 3 — where this run re-entered (produce/validate/review/accept/complete),
+                // so a caller can tell "accepted in this run" from "already accepted" by the child's own read.
+                // Review of #754 round 4 — the parent the terminal document carries, so a caller reports
+                // the lineage of the document it got back, not the one it asked for.
+                WithLabel(new SetOutput { Id = "OutputParentDocumentId", OutputName = new("parentDocumentId"), OutputValue = new(ctx => (object)DocumentLifecycleHelper.CurrentParentId(stateJson.Get(ctx))) }, "Output parentDocumentId"),
+                WithLabel(new SetOutput { Id = "OutputReEntryStage", OutputName = new("reEntryStage"), OutputValue = new(ctx => (object)(reEntryStage.Get(ctx) ?? "")) }, "Output reEntryStage"),
             }
         };
         setOutputs.SetDisplayText("Set Outputs");
@@ -919,11 +1039,11 @@ public class DocumentLifecycleWorkflow : WorkflowBase
         var flowchart = new Flowchart
         {
             Id = "DocumentLifecycleFlowchart",
-            Start = init,
+            Start = resolveTenantRules,
             Activities =
             {
-                init,
-                computeReEntry, applyReEntry,
+                resolveTenantRules, rulesFellBack, emitRulesFallback, init,
+                computeReEntry, reEntryReadOk, recordReEntryReadFailure, applyReEntry,
                 reEntryCompleteGate, reEntryReviewGate, reEntryAcceptGate, reEntryValidateGate, finalizeReenteredComplete,
                 loopToValidate,
                 dispatchProduce, ingestProduce, emitProduced,
@@ -947,8 +1067,15 @@ public class DocumentLifecycleWorkflow : WorkflowBase
             Connections =
             {
                 // 39-10 re-entry gate chain (D6): Init → compute → apply → guards.
+                Connect(resolveTenantRules, rulesFellBack),
+                ConnectOutcome(rulesFellBack, "True", emitRulesFallback),
+                ConnectOutcome(rulesFellBack, "False", init),
+                Connect(emitRulesFallback, init),
                 Connect(init, computeReEntry),
-                Connect(computeReEntry, applyReEntry),
+                Connect(computeReEntry, reEntryReadOk),
+                ConnectOutcome(reEntryReadOk, "True", applyReEntry),
+                ConnectOutcome(reEntryReadOk, "False", recordReEntryReadFailure),
+                Connect(recordReEntryReadFailure, setOutputs),
                 Connect(applyReEntry, reEntryCompleteGate),
                 ConnectOutcome(reEntryCompleteGate, "True", finalizeReenteredComplete),
                 ConnectOutcome(reEntryCompleteGate, "False", reEntryReviewGate),

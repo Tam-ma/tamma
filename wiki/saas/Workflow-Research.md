@@ -38,7 +38,7 @@ Investigates an issue or topic and produces a `findings` document: ranked findin
 | `issueNumber` | int | Issue number |
 | `workItemJson` | string | Optional work item; wins over `topic` |
 | `tenantId` | string | Tenant scope |
-| `acceptanceRulesJson` | string | Optional rules |
+| `acceptanceRulesJson` | string | Optional rules. From the tenant start route the server passes the tenant's own `findings` rules; a person can't set them |
 
 ## Outputs
 

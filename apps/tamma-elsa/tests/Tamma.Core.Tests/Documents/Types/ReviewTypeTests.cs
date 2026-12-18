@@ -177,6 +177,24 @@ public class ReviewTypeTests
     }
 
     [Test]
+    public void Issue_without_a_severity_is_reported()
+    {
+        // Review of #754 round 4: a missing severity read as the enum default, so it passed and a
+        // verdict counted it as not blocking. It must be stated.
+        var r = Validate(
+            """
+            {
+              "subject": { "kind": "diff", "repository": "meywd/tamma", "prNumber": 1 },
+              "decision": "request-changes",
+              "summary": "s",
+              "issues": [ { "category": "security", "description": "SQL built from input", "suggestedFix": "bind it" } ]
+            }
+            """);
+
+        Codes(r).Should().Contain(ReviewDocumentType.IssueMissingSeverity);
+    }
+
+    [Test]
     public void Issue_missing_category_and_fix_are_reported_per_issue()
     {
         var r = Validate(

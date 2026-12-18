@@ -744,6 +744,11 @@ public enum ExternalEffect
     /// Level 90, as Desktop.</summary>
     [Wire("fs.read.outside")] FsReadOutside,
 
+    /// <summary><c>POST /api/engine/channel/outbox/acceptance-request</c> —
+    /// <c>ChannelEndpoints.EnqueueAcceptanceRequestFromEngine</c>. Asking the Orchestrator for a
+    /// decision on a document; the route refuses every other message kind (review of #758 round 2).</summary>
+    [Wire("engine.channel-outbox.acceptance-request")] EngineAcceptanceRequestEnqueue,
+
 }
 
 /// <summary><see cref="ExternalEffect"/> wire helper.</summary>

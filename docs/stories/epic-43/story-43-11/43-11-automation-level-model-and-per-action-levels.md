@@ -1516,6 +1516,31 @@ executes an LLM decision that was never gated upstream.
 
 ---
 
+## Amendment 5 — 2026-12-15: the channel-outbox write is machinery (review of PR #758)
+
+`effect:engine.channel-outbox.enqueue` moves from the dial (75) to the machinery inventory.
+
+- **Why.** The engine writes to `POST /api/engine/channel/outbox` to *ask* for a decision (an acceptance request) or to pass a message on. It never takes the action itself. The decision is governed where it is made, by the Orchestrator's acceptance guardrails. Gating the write only stopped the question from being asked: at 75, above the shipped dial of 70, the real gate answered 409 (requires a human) for every default tenant, so every acceptance request escalated as undelivered.
+- **What still applies.** An admin can still turn the action off (`enabled = false`). The route stays engine-service-only.
+- **The line 1263 judgment** ("enqueue becomes a sent message once the sweeper drains") is withdrawn. The outbox delivers to the Orchestrator and to dashboard users inside the deployment. It is not an external message like Slack or email.
+- **Pins.** Machinery count 95 → 96; the level table and the upward-move decisions drop the row; `MachineryInventoryTests` lists it under "effects fired only by plumbing" (7 → 8).
+
+## Amendment 6 — 2026-12-15: only the acceptance request is machinery (review of PR #758, round 2)
+
+Amendment 5 made the whole channel-outbox write machinery. That was too broad: the same route also carries task assignments, guidance and agent questions, which still need their level. This amendment narrows it.
+
+- `effect:engine.channel-outbox.enqueue` (`POST /api/engine/channel/outbox`) goes back on the dial at **75**. Amendment 5's move is withdrawn.
+- A new action, `effect:engine.channel-outbox.acceptance-request`, has its own route, `POST /api/engine/channel/outbox/acceptance-request` (engine-service-only), and its own client method, `TammaApiClient.PostAcceptanceRequestAsync`. It is **machinery**, for Amendment 5's reason: sending an acceptance request asks the Orchestrator for a decision and takes no action.
+- The new route accepts only an acceptance request. Any other message kind gets 400, so the route cannot carry other messages past the general outbox's level. An acceptance-request message with no request inside also gets 400 (round 3).
+- **Pins.** Catalog 332 → 333 (333 → 334 once main's Story 41-17A action is merged in); `ExternalEffect` 138 → 139; machinery stays 96 (the new action replaces the general one); the dial table keeps 237 rows; platform-automation 96 → 97; live sites 89 → 90; mediation-client methods 27 → 28.
+- **Endpoint sweeps (round 3).** The new route is born governed: it is bound to its action with `.Governs(...)` and enforces it, so it is not on the ungoverned baseline. The API's endpoint sweeps count it: in-scope routes 296 → 297, governed and enforcing routes 34 → 35.
+
+## Amendment 7 — 2026-12-15: the saved-decision sweep is machinery (review of PR #758, round 3)
+
+- A new hosted service, `Tamma.ElsaServer.Handlers.EarlyDocumentDecisionSweep`, is catalogued as `automation:early-document-decision-sweep` (platform automation, mutating, not reversible) and is **machinery**, like every hosted service.
+- **Why machinery.** It decides nothing. It resumes a waiting document-decision gate only with the answer a decider already gave and the gate accepted as its first answer, when an engine process stopped before resuming the gate with it. The decision itself was governed when it was made.
+- **Pins.** Catalog 334 → 335; `BackgroundActor` 39 → 40; machinery 96 → 97; platform-automation 97 → 98; hosted services 39 → 40; engine-host-only hosted services 10 → 11.
+
 ## Execution order for the follow-up stories (from the nine implementation plans, 2026-08-03)
 
 Derived from each plan's stated dependencies; the plans are next to their

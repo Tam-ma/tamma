@@ -71,6 +71,11 @@ public class EmitBlockerEventActivity : Activity
     [Input(Description = "Total resolution time in seconds (terminal events)")]
     public Input<double> ResolutionTimeSeconds { get; set; } = new(0d);
 
+    /// <summary>The repository the blocked story is in; tagged so a repository's blocker events can be
+    /// read (the standup digest reads its window by repository).</summary>
+    [Input(Description = "Repository the blocked story is in (repository tag)")]
+    public Input<string?> Repository { get; set; } = new((string?)null);
+
     [JsonConstructor]
     public EmitBlockerEventActivity() { }
 
@@ -103,7 +108,7 @@ public class EmitBlockerEventActivity : Activity
 
         var evt = BuildTammaEvent(
             type, sessionId, storyId, juniorId, tenantId, blockerType, severity,
-            level, attempt, confidence, progressType, resolutionSeconds);
+            level, attempt, confidence, progressType, resolutionSeconds, Repository.GetOrDefault(context));
         TammaEventEmitter.Emit(context, this, _logger, evt);
 
         _logger?.LogInformation(
@@ -157,7 +162,8 @@ public class EmitBlockerEventActivity : Activity
         int attempt,
         double confidence,
         string? progressType,
-        double resolutionTimeSeconds)
+        double resolutionTimeSeconds,
+        string? repository = null)
     {
         var tags = new Dictionary<string, object?>();
         if (!string.IsNullOrWhiteSpace(sessionId)) tags["sessionId"] = sessionId;
@@ -167,6 +173,7 @@ public class EmitBlockerEventActivity : Activity
         if (!string.IsNullOrWhiteSpace(blockerType)) tags["blockerType"] = blockerType;
         if (!string.IsNullOrWhiteSpace(severity)) tags["severity"] = severity;
         if (tenantId is not null) tags["tenantId"] = tenantId.Value.ToString("D");
+        if (!string.IsNullOrWhiteSpace(repository)) tags["repository"] = repository.Trim();
 
         var data = new Dictionary<string, object?>();
         if (attempt > 0) data["attempt"] = attempt;

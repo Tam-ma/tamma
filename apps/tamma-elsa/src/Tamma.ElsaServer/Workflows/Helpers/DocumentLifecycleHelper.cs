@@ -92,6 +92,25 @@ public static class DocumentLifecycleHelper
             ? (v is System.Text.Json.JsonElement { ValueKind: System.Text.Json.JsonValueKind.String } e ? e.GetString() ?? "" : v.ToString() ?? "")
             : "";
 
+    /// <summary>
+    /// The parent of the run's current (terminal) document, from the state JSON; <c>""</c> when there is
+    /// no state yet, no current document, or no parent. Never throws: it feeds an output that is also set
+    /// on runs that ended before any state existed (review of #754 round 4).
+    /// </summary>
+    public static string CurrentParentId(string? stateJson)
+    {
+        if (string.IsNullOrWhiteSpace(stateJson))
+            return "";
+        try
+        {
+            return JsonSerializer.Deserialize<LifecycleState>(stateJson, DocumentJson.Options)?.Current?.ParentDocumentId?.ToString() ?? "";
+        }
+        catch (JsonException)
+        {
+            return "";
+        }
+    }
+
     /// <summary>Serialize the state to the ONE workflow variable JSON.</summary>
     public static string Serialize(LifecycleState state) =>
         JsonSerializer.Serialize(state, DocumentJson.Options);
@@ -216,6 +235,128 @@ public static class DocumentLifecycleHelper
     /// body in a <see cref="ResolvedAcceptanceRules"/> stamped <c>SystemDefault</c>.
     /// </summary>
     public static ResolvedAcceptanceRules ResolveRules(string? rulesJson, string typeKey, DateTimeOffset now)
+        => ResolveRules(rulesJson, typeKey, now, AcceptanceRulesSource.PrincipalDefault);
+
+    /// <summary>
+    /// <see cref="ResolveRules(string?, string, DateTimeOffset)"/>, except that a lifecycle started
+    /// without rules uses the tenant's own rules for its document type, read from the API. So every
+    /// start path (an incident stage, chat, another workflow) gets the tenant's rules, not only the
+    /// tenant start endpoint. Given rules still win; a start with no tenant uses the shipped default.
+    /// <para>
+    /// The lifecycle never stalls on the read (an incident must go on), and never quietly weakens
+    /// the tenant's rules either. A failed read that a retry could fix (a server error, 408, 429,
+    /// no answer, a transport failure) is retried with a growing delay until <paramref name="retry"/>'s
+    /// short time budget is spent; each attempt is cut off where the budget ends. A lasting failure
+    /// (any other 4xx, an answer without rules) is not retried. If the tenant's rules still can't be
+    /// applied (the read failed, the tenant id is not valid, there is no API client, the source is
+    /// unknown, the body is unusable), the shipped default applies with a person accepting, stamped
+    /// <see cref="AcceptanceRulesSource.Fallback"/> with the reason, which the acceptor is shown in
+    /// the decision guidance. The workflow records <c>DOCUMENT.RULES.FALLBACK</c> in its own step.
+    /// </para>
+    /// </summary>
+    public static async Task<ResolvedAcceptanceRules> ResolveRulesAsync(
+        string? rulesJson, string typeKey, string? tenantId, Tamma.Activities.LlmCall.TammaApiClient? api,
+        DateTimeOffset now, Microsoft.Extensions.Logging.ILogger? logger, CancellationToken ct, RulesReadRetry? retry = null)
+    {
+        // Only an absent tenant means "no tenant rules to apply"; a tenant id that is there but not
+        // valid is a tenant whose rules can't be read.
+        if (!string.IsNullOrWhiteSpace(rulesJson) || string.IsNullOrWhiteSpace(tenantId))
+            return ResolveRules(rulesJson, typeKey, now);
+        var log = logger ?? Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance;
+        if (!Guid.TryParse(tenantId.Trim(), out var tenant) || tenant == Guid.Empty)
+            return Fallback(typeKey, now, "the tenant id is not valid", log);
+        if (api is null)
+            return Fallback(typeKey, now, "the engine has no API client to read them", log);
+
+        // The wait runs inside the step, on an Elsa worker, so it is kept short (RulesReadRetry.Default)
+        // and each attempt is cut off where the budget ends rather than at HttpClient's own timeout.
+        retry ??= RulesReadRetry.Default;
+        var key = DocumentTypeKeyExtensions.Parse(typeKey);
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        var delay = retry.FirstDelay;
+        Tamma.Activities.LlmCall.TammaApiClient.TenantAcceptanceRulesRead? read = null;
+        while (true)
+        {
+            // The first read always happens, given at least RulesReadRetry.MinAttemptTimeout; a budget
+            // of 0 means "no retries", never "no read".
+            var remaining = retry.Budget - watch.Elapsed;
+            if (read is not null && remaining <= TimeSpan.Zero) break;
+            if (read is null && remaining < RulesReadRetry.MinAttemptTimeout) remaining = RulesReadRetry.MinAttemptTimeout;
+            using (var attempt = CancellationTokenSource.CreateLinkedTokenSource(ct))
+            {
+                attempt.CancelAfter(remaining);
+                try
+                {
+                    read = await api.GetTenantAcceptanceRulesAsync(tenant.ToString("D"), key.ToWire(), attempt.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                {
+                    read = Tamma.Activities.LlmCall.TammaApiClient.TenantAcceptanceRulesRead.Failed(
+                        $"no answer within {remaining.TotalSeconds:0.#}s", lasting: false);
+                }
+            }
+            if (read.Rules is not null || read.Lasting || watch.Elapsed + delay >= retry.Budget) break;
+            Microsoft.Extensions.Logging.LoggerExtensions.LogWarning(log,
+                "The tenant's acceptance rules for {Type} could not be read ({Failure}); retrying in {DelayMs}ms",
+                key.ToWire(), read.Failure, (int)delay.TotalMilliseconds);
+            await Task.Delay(delay, ct).ConfigureAwait(false);
+            delay = TimeSpan.FromTicks(Math.Min(delay.Ticks * 2, retry.MaxDelay.Ticks));
+        }
+        if (read?.Rules is not { } tenantRules)
+        {
+            var why = read?.Failure ?? "no time was left to read them";
+            return Fallback(typeKey, now, read is { Lasting: true }
+                ? $"they could not be read: {why}"
+                : $"they could not be read within {retry.Budget.TotalSeconds:0.#}s: {why}", log);
+        }
+        if (!Tamma.Api.Services.Agents.EnumWire<AcceptanceRulesSource>.TryParse(tenantRules.Source!, out var source)
+            || source == AcceptanceRulesSource.Fallback)
+            return Fallback(typeKey, now, $"the API named an unknown rules source '{tenantRules.Source}'", log);
+        if (source == AcceptanceRulesSource.SystemDefault)
+            return ResolveRules(null, typeKey, now);
+        if (string.IsNullOrWhiteSpace(tenantRules.RulesJson))
+            return Fallback(typeKey, now, $"the API's {source.ToWire()} rules could not be used: the body was empty", log);
+        try
+        {
+            return ResolveRules(tenantRules.RulesJson, typeKey, now, source);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return Fallback(typeKey, now, $"the API's {source.ToWire()} rules could not be used: {ex.Message}", log);
+        }
+    }
+
+    /// <summary>The opening of the decision guidance when the tenant's rules were not applied.</summary>
+    public const string FallbackNoticeStart = "The tenant's own acceptance rules were not applied";
+
+    /// <summary>
+    /// The shipped default for <paramref name="typeKey"/>, with a person accepting, stamped
+    /// <see cref="AcceptanceRulesSource.Fallback"/>, and the reason put first in the decision
+    /// guidance so the acceptor sees it at the gate.
+    /// </summary>
+    public static ResolvedAcceptanceRules Fallback(string typeKey, DateTimeOffset now, string reason, Microsoft.Extensions.Logging.ILogger? logger = null)
+    {
+        Microsoft.Extensions.Logging.LoggerExtensions.LogWarning(logger ?? Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance,
+            "The tenant's acceptance rules for {Type} were not applied ({Reason}); the shipped default applies and a person must accept",
+            typeKey, reason);
+        var shipped = ResolveRules(null, typeKey, now);
+        var notice = $"{FallbackNoticeStart} ({reason}). The shipped default rules apply instead, and a person must accept. "
+            + "Check this document against the tenant's own rules before accepting.";
+        return shipped with
+        {
+            Source = AcceptanceRulesSource.Fallback,
+            FallbackReason = reason,
+            Rules = shipped.Rules with
+            {
+                AcceptorRequirement = AcceptorRequirement.Human,
+                DecisionGuidance = string.IsNullOrWhiteSpace(shipped.Rules.DecisionGuidance)
+                    ? notice
+                    : notice + "\n\n" + shipped.Rules.DecisionGuidance,
+            },
+        };
+    }
+
+    private static ResolvedAcceptanceRules ResolveRules(string? rulesJson, string typeKey, DateTimeOffset now, AcceptanceRulesSource suppliedSource)
     {
         var key = DocumentTypeKeyExtensions.Parse(typeKey);
         AcceptanceRules rules;
@@ -230,7 +371,7 @@ public static class DocumentLifecycleHelper
             rules = AcceptanceRulesJson.Deserialize(rulesJson);
             // The engine never resolves per-principal storage itself (D4); a supplied
             // body is treated as the server-resolved effective rules.
-            source = AcceptanceRulesSource.PrincipalDefault;
+            source = suppliedSource;
         }
 
         var resolved = new ResolvedAcceptanceRules(rules, source, Version: 1, DocumentTypeKey: key.ToWire(), ResolvedAt: now);
@@ -745,4 +886,30 @@ public static class DocumentLifecycleHelper
         $"The document-lifecycle state could not be read: {detail}.",
         retryable: false,
         severity: TammaErrorSeverity.High);
+}
+
+/// <summary>
+/// How long a lifecycle keeps retrying the read of its tenant's acceptance rules before it falls
+/// back (<see cref="DocumentLifecycleHelper.ResolveRulesAsync"/>): a time budget, not a count. The
+/// delay starts at <see cref="FirstDelay"/> and doubles up to <see cref="MaxDelay"/>.
+/// </summary>
+public sealed record RulesReadRetry(TimeSpan Budget, TimeSpan FirstDelay, TimeSpan MaxDelay)
+{
+    /// <summary>
+    /// 5 seconds, starting at a quarter second, at most 2 seconds apart. Short on purpose: the wait
+    /// holds one of Elsa's few command workers until the lifecycle first suspends.
+    /// </summary>
+    public static readonly RulesReadRetry Default = new(TimeSpan.FromSeconds(5), TimeSpan.FromMilliseconds(250), TimeSpan.FromSeconds(2));
+
+    /// <summary>The least time the first read gets, whatever the budget (a budget of 0 still reads once).</summary>
+    public static readonly TimeSpan MinAttemptTimeout = TimeSpan.FromSeconds(1);
+
+    /// <summary><see cref="Default"/> with its budget from <c>Documents:RulesReadBudgetSeconds</c> (0 or more), when set.</summary>
+    public static RulesReadRetry FromConfiguration(Microsoft.Extensions.Configuration.IConfiguration? configuration)
+    {
+        var raw = configuration?["Documents:RulesReadBudgetSeconds"];
+        return double.TryParse(raw, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var seconds) && seconds >= 0
+            ? Default with { Budget = TimeSpan.FromSeconds(seconds) }
+            : Default;
+    }
 }

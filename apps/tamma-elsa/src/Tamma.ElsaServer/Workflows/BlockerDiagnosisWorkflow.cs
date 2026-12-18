@@ -274,6 +274,7 @@ public class BlockerDiagnosisWorkflow : WorkflowBase
             StoryId = new(context => storyId.Get(context) ?? ""),
             JuniorId = new(context => juniorId.Get(context) ?? ""),
             TenantId = new(context => tenantId.Get(context) ?? ""),
+            Repository = new(context => repository.Get(context) ?? ""),
             BlockerType = new(context => diagnosisResult.Get(context)?.BlockerType.ToString() ?? ""),
             Severity = new(context => diagnosisResult.Get(context)?.Severity.ToString() ?? ""),
             Confidence = new(context => diagnosisResult.Get(context)?.Confidence ?? 0d)
@@ -302,7 +303,7 @@ public class BlockerDiagnosisWorkflow : WorkflowBase
             Name = "Level 1: Hint",
             Activities =
             {
-                BuildHintLevel(sessionId, storyId, juniorId, tenantId, skillLevel, diagnosisResult,
+                BuildHintLevel(sessionId, storyId, juniorId, tenantId, repository, skillLevel, diagnosisResult,
                     currentLevel, attempts, feedbackProvided, isResolved, progressDetected,
                     progressTimedOut, progressResult, helpResult)
             }
@@ -316,7 +317,7 @@ public class BlockerDiagnosisWorkflow : WorkflowBase
             Name = "Level 2: Guidance",
             Activities =
             {
-                BuildGuidanceLevel(sessionId, storyId, juniorId, tenantId, skillLevel, diagnosisResult,
+                BuildGuidanceLevel(sessionId, storyId, juniorId, tenantId, repository, skillLevel, diagnosisResult,
                     currentLevel, attempts, feedbackProvided, isResolved, progressDetected,
                     progressTimedOut, progressResult, helpResult)
             }
@@ -330,7 +331,7 @@ public class BlockerDiagnosisWorkflow : WorkflowBase
             Name = "Level 3: Assistance",
             Activities =
             {
-                BuildAssistanceLevel(sessionId, storyId, juniorId, tenantId, skillLevel, diagnosisResult,
+                BuildAssistanceLevel(sessionId, storyId, juniorId, tenantId, repository, skillLevel, diagnosisResult,
                     currentLevel, attempts, feedbackProvided, isResolved, progressDetected,
                     progressTimedOut, progressResult, helpResult)
             }
@@ -344,7 +345,7 @@ public class BlockerDiagnosisWorkflow : WorkflowBase
             Name = "Level 4: Escalation",
             Activities =
             {
-                BuildEscalationLevel(sessionId, storyId, juniorId, tenantId, diagnosisResult,
+                BuildEscalationLevel(sessionId, storyId, juniorId, tenantId, repository, diagnosisResult,
                     aggregatedSignals, currentLevel, attempts, feedbackProvided, isResolved, timedOut)
             }
         };
@@ -360,6 +361,7 @@ public class BlockerDiagnosisWorkflow : WorkflowBase
             StoryId = new(context => storyId.Get(context) ?? ""),
             JuniorId = new(context => juniorId.Get(context) ?? ""),
             TenantId = new(context => tenantId.Get(context) ?? ""),
+            Repository = new(context => repository.Get(context) ?? ""),
             BlockerType = new(context => diagnosisResult.Get(context)?.BlockerType.ToString() ?? ""),
             Severity = new(context => diagnosisResult.Get(context)?.Severity.ToString() ?? ""),
             Level = new(context => currentLevel.Get(context) ?? ""),
@@ -478,6 +480,7 @@ public class BlockerDiagnosisWorkflow : WorkflowBase
         Variable<string> storyId,
         Variable<string> juniorId,
         Variable<string> tenantId,
+        Variable<string> repository,
         Variable<BlockerDiagnosisResult> diagnosisResult,
         Variable<int> attempts)
         => new()
@@ -489,6 +492,7 @@ public class BlockerDiagnosisWorkflow : WorkflowBase
             StoryId = new(context => storyId.Get(context) ?? ""),
             JuniorId = new(context => juniorId.Get(context) ?? ""),
             TenantId = new(context => tenantId.Get(context) ?? ""),
+            Repository = new(context => repository.Get(context) ?? ""),
             BlockerType = new(context => diagnosisResult.Get(context)?.BlockerType.ToString() ?? ""),
             Severity = new(context => diagnosisResult.Get(context)?.Severity.ToString() ?? ""),
             Level = new(level),
@@ -507,6 +511,7 @@ public class BlockerDiagnosisWorkflow : WorkflowBase
         Variable<string> storyId,
         Variable<string> juniorId,
         Variable<string> tenantId,
+        Variable<string> repository,
         Variable<BlockerDiagnosisResult> diagnosisResult,
         Variable<bool> progressDetected,
         Variable<ProgressDetectionResult> progressResult)
@@ -521,6 +526,7 @@ public class BlockerDiagnosisWorkflow : WorkflowBase
             StoryId = new(context => storyId.Get(context) ?? ""),
             JuniorId = new(context => juniorId.Get(context) ?? ""),
             TenantId = new(context => tenantId.Get(context) ?? ""),
+            Repository = new(context => repository.Get(context) ?? ""),
             BlockerType = new(context => diagnosisResult.Get(context)?.BlockerType.ToString() ?? ""),
             Level = new(level),
             ProgressType = new(context => progressResult.Get(context)?.ProgressType ?? "")
@@ -535,6 +541,7 @@ public class BlockerDiagnosisWorkflow : WorkflowBase
         Variable<string> storyId,
         Variable<string> juniorId,
         Variable<string> tenantId,
+        Variable<string> repository,
         Variable<int> skillLevel,
         Variable<BlockerDiagnosisResult> diagnosisResult,
         Variable<string> currentLevel,
@@ -569,7 +576,7 @@ public class BlockerDiagnosisWorkflow : WorkflowBase
                         })
                     }, "Record Hint Feedback"),
 
-                    WithLabel(BuildResolutionAttemptedEmit("Hint", "Hint", sessionId, storyId, juniorId, tenantId, diagnosisResult, attempts),
+                    WithLabel(BuildResolutionAttemptedEmit("Hint", "Hint", sessionId, storyId, juniorId, tenantId, repository, diagnosisResult, attempts),
                         "Emit: Hint Attempt"),
 
                     // Durable wait: bookmark + scheduled timeout (WaitTimeMinutes=0 → config/defaults).
@@ -601,7 +608,7 @@ public class BlockerDiagnosisWorkflow : WorkflowBase
                         })
                     }, "Hint: Check Progress"),
 
-                    WithLabel(BuildProgressEmit("Hint", "Hint", sessionId, storyId, juniorId, tenantId, diagnosisResult, progressDetected, progressResult),
+                    WithLabel(BuildProgressEmit("Hint", "Hint", sessionId, storyId, juniorId, tenantId, repository, diagnosisResult, progressDetected, progressResult),
                         "Emit: Hint Progress")
                 }
             }, "Hint Body");
@@ -626,6 +633,7 @@ public class BlockerDiagnosisWorkflow : WorkflowBase
         Variable<string> storyId,
         Variable<string> juniorId,
         Variable<string> tenantId,
+        Variable<string> repository,
         Variable<int> skillLevel,
         Variable<BlockerDiagnosisResult> diagnosisResult,
         Variable<string> currentLevel,
@@ -668,7 +676,7 @@ public class BlockerDiagnosisWorkflow : WorkflowBase
                         })
                     }, "Record Guidance Feedback"),
 
-                    WithLabel(BuildResolutionAttemptedEmit("Guidance", "Guidance", sessionId, storyId, juniorId, tenantId, diagnosisResult, attempts),
+                    WithLabel(BuildResolutionAttemptedEmit("Guidance", "Guidance", sessionId, storyId, juniorId, tenantId, repository, diagnosisResult, attempts),
                         "Emit: Guidance Attempt"),
 
                     WithLabel(new DetectProgressActivity
@@ -699,7 +707,7 @@ public class BlockerDiagnosisWorkflow : WorkflowBase
                         })
                     }, "Guidance: Check Progress"),
 
-                    WithLabel(BuildProgressEmit("Guidance", "Guidance", sessionId, storyId, juniorId, tenantId, diagnosisResult, progressDetected, progressResult),
+                    WithLabel(BuildProgressEmit("Guidance", "Guidance", sessionId, storyId, juniorId, tenantId, repository, diagnosisResult, progressDetected, progressResult),
                         "Emit: Guidance Progress")
                 }
             }, "Guidance Body");
@@ -724,6 +732,7 @@ public class BlockerDiagnosisWorkflow : WorkflowBase
         Variable<string> storyId,
         Variable<string> juniorId,
         Variable<string> tenantId,
+        Variable<string> repository,
         Variable<int> skillLevel,
         Variable<BlockerDiagnosisResult> diagnosisResult,
         Variable<string> currentLevel,
@@ -766,7 +775,7 @@ public class BlockerDiagnosisWorkflow : WorkflowBase
                         })
                     }, "Record Assistance Feedback"),
 
-                    WithLabel(BuildResolutionAttemptedEmit("Assistance", "Assistance", sessionId, storyId, juniorId, tenantId, diagnosisResult, attempts),
+                    WithLabel(BuildResolutionAttemptedEmit("Assistance", "Assistance", sessionId, storyId, juniorId, tenantId, repository, diagnosisResult, attempts),
                         "Emit: Assistance Attempt"),
 
                     WithLabel(new DetectProgressActivity
@@ -797,7 +806,7 @@ public class BlockerDiagnosisWorkflow : WorkflowBase
                         })
                     }, "Assistance: Check Progress"),
 
-                    WithLabel(BuildProgressEmit("Assistance", "Assistance", sessionId, storyId, juniorId, tenantId, diagnosisResult, progressDetected, progressResult),
+                    WithLabel(BuildProgressEmit("Assistance", "Assistance", sessionId, storyId, juniorId, tenantId, repository, diagnosisResult, progressDetected, progressResult),
                         "Emit: Assistance Progress")
                 }
             }, "Assistance Body");
@@ -824,6 +833,7 @@ public class BlockerDiagnosisWorkflow : WorkflowBase
         Variable<string> storyId,
         Variable<string> juniorId,
         Variable<string> tenantId,
+        Variable<string> repository,
         Variable<BlockerDiagnosisResult> diagnosisResult,
         Variable<AggregatedSignals> aggregatedSignals,
         Variable<string> currentLevel,
@@ -851,7 +861,7 @@ public class BlockerDiagnosisWorkflow : WorkflowBase
                         Value = new(context => "Escalation")
                     }, "Set Level: Escalation"),
 
-                    WithLabel(BuildResolutionAttemptedEmit("Escalation", "Escalation", sessionId, storyId, juniorId, tenantId, diagnosisResult, attempts),
+                    WithLabel(BuildResolutionAttemptedEmit("Escalation", "Escalation", sessionId, storyId, juniorId, tenantId, repository, diagnosisResult, attempts),
                         "Emit: Escalation Attempt"),
 
                     // Emit BLOCKER.ESCALATED before the (suspending) wait so the audit row
@@ -865,6 +875,7 @@ public class BlockerDiagnosisWorkflow : WorkflowBase
                         StoryId = new(context => storyId.Get(context) ?? ""),
                         JuniorId = new(context => juniorId.Get(context) ?? ""),
                         TenantId = new(context => tenantId.Get(context) ?? ""),
+                        Repository = new(context => repository.Get(context) ?? ""),
                         BlockerType = new(context => diagnosisResult.Get(context)?.BlockerType.ToString() ?? ""),
                         Severity = new(context => diagnosisResult.Get(context)?.Severity.ToString() ?? ""),
                         Level = new("Escalation")

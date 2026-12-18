@@ -91,6 +91,34 @@ public class HttpLifecycleReEntryServiceTests
             .Which.Code.Should().Be("DOCUMENT.REENTRY.HTTP_READ_FAILED");
     }
 
+    // Review of #758 round 2 (finding 3): a run with no tenant cannot read the document store (the API
+    // answers 403, or 404 no_active_tenant). Nothing can have been accepted for it either, so the run goes
+    // on as it does without re-entry and ends on the same escalation, with its evidence, when it cannot
+    // deliver or save. Before the fix the read threw and the run faulted with empty outputs.
+    [TestCase(HttpStatusCode.Forbidden, """{"error":"forbidden"}""")]
+    [TestCase(HttpStatusCode.NotFound, """{"error":"no_active_tenant"}""")]
+    public async Task Reconstruct_WithoutATenant_ARefusedRead_IsFresh(HttpStatusCode status, string body)
+    {
+        var handler = new StubHandler((_, _) => Json(status, body));
+
+        var position = await Service(handler).ReconstructAsync(null, "i-1", "plan", CancellationToken.None);
+
+        position.ResumeAt.Should().Be(LifecycleResumeStage.Produce);
+        position.Basis.Should().Contain("no tenant");
+    }
+
+    [TestCase(HttpStatusCode.Forbidden)]
+    [TestCase(HttpStatusCode.NotFound)]
+    public async Task Reconstruct_WithATenant_ARefusedRead_StillThrows(HttpStatusCode status)
+    {
+        var handler = new StubHandler((_, _) => Json(status, "{}"));
+
+        var act = () => Service(handler).ReconstructAsync(Guid.NewGuid(), "i-1", "plan", CancellationToken.None);
+
+        (await act.Should().ThrowAsync<TammaError>("a tenant run that cannot read its store must not re-produce"))
+            .Which.Code.Should().Be("DOCUMENT.REENTRY.HTTP_READ_FAILED");
+    }
+
     [Test]
     public async Task Reconstruct_TransportFailure_ThrowsRetryable()
     {

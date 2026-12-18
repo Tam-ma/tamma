@@ -201,7 +201,7 @@ public class AssessmentFamilyLifecycleExecutionTests
             new DesignResumeEndpoint.ResumeRequest(request!.DecisionSessionId, Tenant.ToString(), true, "ship it", "rev@x.test"),
             provider.GetRequiredService<IBookmarkStore>(),
             provider.GetRequiredService<IWorkflowRuntime>(),
-            provider.GetRequiredService<Microsoft.Extensions.Logging.ILoggerFactory>(), CancellationToken.None);
+            provider.GetRequiredService<Microsoft.Extensions.Logging.ILoggerFactory>(), provider.GetRequiredService<Elsa.KeyValues.Contracts.IKeyValueStore>(), CancellationToken.None);
         StatusCode(approve).Should().Be(200);
 
         var result = await ReadParentAsync(provider, instanceId);
@@ -247,7 +247,7 @@ public class AssessmentFamilyLifecycleExecutionTests
             provider.GetRequiredService<IBookmarkStore>(),
             provider.GetRequiredService<IWorkflowRuntime>(),
             provider.GetRequiredService<Microsoft.Extensions.Logging.ILoggerFactory>(),
-            CancellationToken.None);
+            provider.GetRequiredService<Elsa.KeyValues.Contracts.IKeyValueStore>(), CancellationToken.None);
 
         var runtime = provider.GetRequiredService<IWorkflowRuntime>();
         var client = await runtime.CreateClientAsync();
@@ -277,7 +277,7 @@ public class AssessmentFamilyLifecycleExecutionTests
             new DesignResumeEndpoint.ResumeRequest(request!.DecisionSessionId, Tenant.ToString(), false, "revise the data model", "rev@x.test"),
             provider.GetRequiredService<IBookmarkStore>(),
             provider.GetRequiredService<IWorkflowRuntime>(),
-            provider.GetRequiredService<Microsoft.Extensions.Logging.ILoggerFactory>(), CancellationToken.None);
+            provider.GetRequiredService<Microsoft.Extensions.Logging.ILoggerFactory>(), provider.GetRequiredService<Elsa.KeyValues.Contracts.IKeyValueStore>(), CancellationToken.None);
         StatusCode(reject).Should().Be(200);
 
         var result = await ReadParentAsync(provider, instanceId);
@@ -348,7 +348,7 @@ public class AssessmentFamilyLifecycleExecutionTests
             provider.GetRequiredService<IBookmarkStore>(),
             provider.GetRequiredService<IWorkflowRuntime>(),
             provider.GetRequiredService<Microsoft.Extensions.Logging.ILoggerFactory>(),
-            CancellationToken.None);
+            provider.GetRequiredService<Elsa.KeyValues.Contracts.IKeyValueStore>(), CancellationToken.None);
     }
 
     private static Guid SessionIdOf(Dictionary<string, object> input)
@@ -406,8 +406,12 @@ public class AssessmentFamilyLifecycleExecutionTests
         services.AddSingleton<ITenantContext>(new FixedTenantContext(Tenant));
         services.AddSingleton<ILifecycleReEntryService, LifecycleReEntryService>();
 
+        // Elsa's in-memory key-value store needs its backing store registered; production uses the
+        // runtime database's KeyValuePairs table. The decision resume endpoint keeps early answers there.
+        services.AddSingleton<Elsa.Common.Services.MemoryStore<Elsa.KeyValues.Entities.SerializedKeyValuePair>>();
         services.AddElsa(elsa =>
         {
+            elsa.Configure<Elsa.KeyValues.Features.KeyValueFeature>();
             elsa.AddActivitiesFrom<EmitDocumentEventActivity>();
             elsa.AddWorkflow<ResearchWorkflow>();
             elsa.AddWorkflow<AmbiguityScoringWorkflow>();
@@ -557,6 +561,7 @@ public class AssessmentFamilyLifecycleExecutionTests
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
+            if (Tamma.Activities.Tests.Workflows.TenantRulesRoute.SystemDefault(request) is { } tenantRules) return tenantRules;
             if (request.Content is not null)
                 Bodies.Add(await request.Content.ReadAsStringAsync(ct));
             var isIssuePatch = request.Method == HttpMethod.Patch

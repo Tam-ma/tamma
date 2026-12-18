@@ -207,6 +207,15 @@ public class ContractBindingTests
                 One("\"automation\""), One("\"reasoning\""),
             ]),
 
+            // TechDebtItemTriageWorkflow (Story 41-11) binds the (architect, triage-tech-debt) cell
+            // as the produce step of its document-lifecycle binding; the same TriageDecision
+            // validator and the same five fields as triage-intake.
+            [("architect", "triage-tech-debt")] = new("TriageDecisionDocumentType.Validate",
+            [
+                One("\"kind\""), One("\"priority\""), One("\"complexity\""),
+                One("\"automation\""), One("\"reasoning\""),
+            ]),
+
             // TriageContextGatheringWorkflow (Story 39-15 D5) binds the SPLIT
             // (developer, triage-context-scan) cell as the produce step of its document-lifecycle
             // binding; the shape authority is FindingsDocumentType.Validate (the 39-13 Research
@@ -393,6 +402,28 @@ public class ContractBindingTests
                 One("\"assets\""), One("\"threats\""), One("\"id\""), One("\"assetRef\""),
                 One("\"category\""), One("\"description\""), One("\"mitigation\""),
                 One("\"residualRisk\""), One("\"escalation\""),
+            ]),
+
+            // Story 41-17A — DiffReviewWorkflow binds (senior_developer, review-diff) as the produce
+            // step of its document-lifecycle binding; shape authority is ReviewDocumentType.Validate
+            // (plus ValidateWithContext's SUBJECT_MISMATCH, which the binding turns on). A cell of its
+            // own: (senior_developer, code-review) stays IntentionallyUnbound on the runner verdict
+            // wire that the code-review panel, CodeReviewWorkflow and the Desktop policies parse.
+            [("senior_developer", "review-diff")] = new("ReviewDocumentType.Validate",
+            [
+                One("\"subject\""), One("\"kind\""), One("\"decision\""), One("\"summary\""),
+                One("\"issues\""), One("\"severity\""), One("\"category\""), One("\"suggestedFix\""),
+            ]),
+
+            // StandupSynthesisWorkflow (Story 41-7) binds the (scrum_master, synthesize-standup) cell
+            // as the produce step of its document-lifecycle binding. The shape authority is
+            // FindingsDocumentType.Validate (its ValidateWithContext adds that each finding cites an
+            // event in the window); "blocker" is the optional field the digest adds for a blocked item.
+            [("scrum_master", "synthesize-standup")] = new("FindingsDocumentType.Validate",
+            [
+                One("\"summary\""), One("\"findings\""), One("\"title\""),
+                One("\"relevance\""), One("\"confidence\""), One("\"citations\""),
+                One("\"overallConfidence\""), One("\"blocker\""), One("\"owningRole\""),
             ]),
 
             // DeploymentPipelineWorkflow.ParseStageStatus (DeploymentPipelineWorkflow.cs

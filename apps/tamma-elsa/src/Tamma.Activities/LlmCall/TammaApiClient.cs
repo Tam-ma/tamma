@@ -968,6 +968,56 @@ public class TammaApiClient
     private sealed record UsableProvidersResponse(List<string>? Providers);
 
     /// <summary>
+    /// The tenant's own acceptance rules for one document type
+    /// (<c>GET /api/engine/acceptance-rules/{documentType}</c>). When the API cannot say, the result
+    /// carries why, and whether a retry could help: a client error other than 408/429, or an answer
+    /// without rules, will not change; a server error, a timeout or a transport failure may. A
+    /// cancelled <paramref name="ct"/> (the caller's own per-attempt timeout too) is rethrown.
+    /// </summary>
+    public virtual async Task<TenantAcceptanceRulesRead> GetTenantAcceptanceRulesAsync(
+        string? tenantId, string documentType, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(tenantId)) return TenantAcceptanceRulesRead.Failed("no tenant id", lasting: true);
+        var url = $"{_baseUrl}/api/engine/acceptance-rules/{Uri.EscapeDataString(documentType ?? "")}";
+        BeginRequest();
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, url);
+            AddTenantHeader(request, tenantId);
+            AddCorrelationHeader(request);
+            using var response = await _httpClient.SendAsync(request, ct).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode)
+            {
+                var status = (int)response.StatusCode;
+                _logger.LogWarning("Tamma API GET /api/engine/acceptance-rules/{Type} returned {Status}", documentType, status);
+                return TenantAcceptanceRulesRead.Failed($"the API answered {status}",
+                    lasting: status is >= 400 and < 500 and not 408 and not 429);
+            }
+            var body = await response.Content.ReadFromJsonAsync<TenantAcceptanceRules>(JsonOpts, ct).ConfigureAwait(false);
+            return body is { Source.Length: > 0, RulesJson.Length: > 0 }
+                ? new TenantAcceptanceRulesRead(body, null, false)
+                : TenantAcceptanceRulesRead.Failed("the API's answer had no source or no rules", lasting: true);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Tamma API GET /api/engine/acceptance-rules/{Type} failed", documentType);
+            return TenantAcceptanceRulesRead.Failed(ex.Message, lasting: false);
+        }
+    }
+
+    /// <summary>One read of a tenant's rules: the rules, or why not and whether that will last.</summary>
+    public sealed record TenantAcceptanceRulesRead(TenantAcceptanceRules? Rules, string? Failure, bool Lasting)
+    {
+        public static TenantAcceptanceRulesRead Failed(string failure, bool lasting) => new(null, failure, lasting);
+    }
+
+    public sealed record TenantAcceptanceRules(string? Source, string? RulesJson);
+
+    /// <summary>
     /// Story 2-12 (#135) — the ordered providers for one step
     /// (<c>GET /api/engine/llm/provider-chain</c>), or null when the API cannot say.
     /// </summary>
@@ -1162,18 +1212,33 @@ public class TammaApiClient
     /// <c>DocumentJson.Options</c> (the server deserializes it with the same options,
     /// mints the outbox row(s), and best-effort publishes to the hub group).
     ///
-    /// <para>Best-effort like <see cref="AppendEventsAsync"/>: a non-2xx or transport
-    /// failure returns <c>false</c> (the 39-6 gate still suspends; the request is
-    /// recoverable via the suspended bookmark). It never throws — the caller
-    /// (<c>EngineChannelPublisher</c>) logs ERROR and continues.</para>
+    /// <para>Never throws; says what happened, so the caller can tell a refusal (a 4xx: sending
+    /// again will not help) from an outbox it could not reach (a 5xx or a connection failure:
+    /// worth another try). <c>EngineChannelPublisher</c> reports either as an undelivered
+    /// acceptance request.</para>
     /// </summary>
     [PerformsEffect(ExternalEffect.EngineChannelOutboxEnqueue)]
-    public virtual async Task<bool> PostChannelOutboxAsync(
+    public virtual Task<ChannelOutboxPost> PostChannelOutboxAsync(
         string envelopeJson, string? tenantId = null, CancellationToken ct = default)
-    {
-        if (string.IsNullOrWhiteSpace(envelopeJson)) return true; // nothing to enqueue.
+        => PostOutboxAsync("/api/engine/channel/outbox", envelopeJson, tenantId, ct);
 
-        var url = $"{_baseUrl}/api/engine/channel/outbox";
+    /// <summary>
+    /// Review of #758 — send an acceptance request to its own route,
+    /// <c>POST /api/engine/channel/outbox/acceptance-request</c>. Asking the Orchestrator for a
+    /// decision never needs a human, so that route's action is machinery; it accepts no other
+    /// message kind. Same results as <see cref="PostChannelOutboxAsync"/>.
+    /// </summary>
+    [PerformsEffect(ExternalEffect.EngineAcceptanceRequestEnqueue)]
+    public virtual Task<ChannelOutboxPost> PostAcceptanceRequestAsync(
+        string envelopeJson, string? tenantId = null, CancellationToken ct = default)
+        => PostOutboxAsync("/api/engine/channel/outbox/acceptance-request", envelopeJson, tenantId, ct);
+
+    private async Task<ChannelOutboxPost> PostOutboxAsync(
+        string path, string envelopeJson, string? tenantId, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(envelopeJson)) return ChannelOutboxPost.Written; // nothing to enqueue.
+
+        var url = $"{_baseUrl}{path}";
         var body = new { envelopeJson };
         BeginRequest();
         try
@@ -1191,18 +1256,48 @@ public class TammaApiClient
             {
                 // F5 — enforced route; see AppendEventsAsync.
                 if (await TryRecordGovernanceDenialAsync(response, ct).ConfigureAwait(false))
-                    return false;
+                    return ChannelOutboxPost.Refused;
 
                 _logger.LogWarning(
-                    "Tamma API POST /api/engine/channel/outbox returned {Status}", (int)response.StatusCode);
-                return false;
+                    "Tamma API POST {Path} returned {Status}", path, (int)response.StatusCode);
+                return (int)response.StatusCode >= 500 ? ChannelOutboxPost.Unreachable : ChannelOutboxPost.Refused;
             }
-            return true;
+
+            // Review of #758 round 3 (finding 5): a success status is not proof the message was stored.
+            // Something other than the API (a proxy, a default page) can answer 200. Only the API's
+            // enqueue answer, {"ok":true,...}, counts; anything else is treated as not reaching the API,
+            // so it is retried and then reported, and the run never waits on a request nobody received.
+            var answer = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            if (!IsEnqueueAnswer(answer))
+            {
+                _logger.LogWarning(
+                    "Tamma API POST {Path} returned {Status} without the enqueue answer; treating the message as not stored",
+                    path, (int)response.StatusCode);
+                return ChannelOutboxPost.Unreachable;
+            }
+            return ChannelOutboxPost.Written;
         }
-        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException && !ct.IsCancellationRequested)
         {
-            _logger.LogWarning(ex, "Tamma API POST /api/engine/channel/outbox failed");
+            _logger.LogWarning(ex, "Tamma API POST {Path} failed", path);
             await RecordHealthAsync(false, null, ex.GetType().Name, ct).ConfigureAwait(false);
+            return ChannelOutboxPost.Unreachable;
+        }
+    }
+
+    /// <summary>True when <paramref name="body"/> is the outbox route's answer: a JSON object with <c>"ok": true</c>.</summary>
+    internal static bool IsEnqueueAnswer(string? body)
+    {
+        if (string.IsNullOrWhiteSpace(body)) return false;
+        try
+        {
+            using var doc = JsonDocument.Parse(body);
+            return doc.RootElement.ValueKind == JsonValueKind.Object
+                && doc.RootElement.TryGetProperty("ok", out var ok)
+                && ok.ValueKind == JsonValueKind.True;
+        }
+        catch (JsonException)
+        {
             return false;
         }
     }
@@ -1515,4 +1610,15 @@ public class TammaApiClient
             : "sha256:" + Convert.ToHexString(
                 System.Security.Cryptography.SHA256.HashData(
                     System.Text.Encoding.UTF8.GetBytes(value))).ToLowerInvariant();
+}
+
+/// <summary>What <see cref="TammaApiClient.PostChannelOutboxAsync"/> saw.</summary>
+public enum ChannelOutboxPost
+{
+    /// <summary>The API stored the message (or already had it).</summary>
+    Written,
+    /// <summary>The API answered with a refusal (a 4xx, including a governance denial).</summary>
+    Refused,
+    /// <summary>The API answered 5xx or could not be reached.</summary>
+    Unreachable,
 }

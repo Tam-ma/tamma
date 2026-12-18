@@ -142,6 +142,9 @@ public class TaxonomyDriftBuildTests
         "TestPlanAuthoringWorkflow",     // Story 41-13: the (tester, plan-test-strategy) pair via its document-lifecycle binding
         "ExploratoryCharterWorkflow",    // Story 41-14: the (tester, exploratory-test) pair via its document-lifecycle binding
         "ThreatModelWorkflow",           // Story 41-19: the (security, threat-model) pair via its document-lifecycle binding
+        "DiffReviewWorkflow",            // Story 41-17A: the (senior_developer, review-diff) pair via its document-lifecycle binding
+        "StandupSynthesisWorkflow",      // Story 41-7: the (scrum_master, synthesize-standup) pair via its document-lifecycle binding
+        "TechDebtItemTriageWorkflow",    // Story 41-11: the (architect, triage-tech-debt) pair via its document-lifecycle binding
         "EmergencyRollbackWorkflow",     // Story 41-31: dispatches the existing (devops, rollback) execution cell — the pipeline's cell, no new pair
         "IssueDecompositionWorkflow",   // Story 39-12: the pair is now dispatched via its document-lifecycle binding (producerRole/producerAction inputs), discovered by the lifecycle-binding walk (D5)
         // MentorshipWorkflow left this set: its plan now goes through plan-generation (the

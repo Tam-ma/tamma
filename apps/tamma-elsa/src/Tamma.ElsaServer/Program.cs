@@ -383,6 +383,10 @@ else
 // tenant-scoped event query over HTTP, like the re-entry read above.
 builder.Services.AddScoped<Tamma.Activities.ADL.IDeployHistoryReader, Tamma.Activities.ADL.HttpDeployHistoryReader>();
 
+// Story 41-7 — the standup window read: one repository's team events in a time window, through
+// the same tenant-scoped event query over HTTP.
+builder.Services.AddScoped<Tamma.Activities.Standup.IEventWindowReader, Tamma.Activities.Standup.HttpEventWindowReader>();
+
 // Story 40-4 (AC6) — task-loop crash re-entry. The real read lives in Tamma.Api (tenant
 // stores + git driver); the engine asks it over HTTP. Coding:TaskReEntryDisabled defaults to
 // FALSE (re-entry ON; flipped by Story 40-7). Set it to true to switch re-entry off.
@@ -444,6 +448,9 @@ if (!desktopCell && !string.IsNullOrWhiteSpace(cpConnection))
                 .GetSection(Tamma.ElsaServer.Workflows.TenantScheduledTriggerOptions.SectionName)
                 .Bind(opts));
     builder.Services.AddHostedService<Tamma.ElsaServer.Workflows.TenantScheduledTriggerService>();
+    // Story 41-11 — issue-triage leaves debt issues to the tech-debt sweep only where it is scheduled.
+    builder.Services.AddSingleton<Tamma.Activities.TechDebt.IDebtSweepScheduleLookup,
+        Tamma.ElsaServer.Workflows.ScheduledDebtSweepLookup>();
 }
 
 // CORS for Tamma API and Dashboard
@@ -608,6 +615,10 @@ builder.Services.AddSingleton<Tamma.Activities.ADL.PendingPrMergeBuffer>();
 // before the workflow commits its bookmark; this handler re-checks the buffer
 // once the bookmark is actually persisted and queues the resume.
 builder.Services.AddNotificationHandler<Tamma.ElsaServer.Handlers.ReconcileBufferedPrMergeHandler>();
+// Review of #758 (rounds 2 and 3): a document decision saved before its gate was stored is
+// delivered once the gate is stored; the sweep delivers it again after a restart.
+builder.Services.AddNotificationHandler<Tamma.ElsaServer.Handlers.ReconcileEarlyDocumentDecisionHandler>();
+builder.Services.AddHostedService<Tamma.ElsaServer.Handlers.EarlyDocumentDecisionSweep>();
 
 // Story 28-5 AC4 — optional pre-drop tenant backup (pg_dump). Disabled
 // by default; the DeleteTenantWorkflow's BackupTenantDatabaseActivity

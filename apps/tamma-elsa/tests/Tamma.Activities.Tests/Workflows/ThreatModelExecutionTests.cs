@@ -280,6 +280,7 @@ public class ThreatModelExecutionTests
             provider.GetRequiredService<IBookmarkStore>(),
             provider.GetRequiredService<IWorkflowRuntime>(),
             provider.GetRequiredService<Microsoft.Extensions.Logging.ILoggerFactory>(),
+            provider.GetRequiredService<Elsa.KeyValues.Contracts.IKeyValueStore>(),
             CancellationToken.None);
     }
 
@@ -291,8 +292,12 @@ public class ThreatModelExecutionTests
         services.AddSingleton<IAcceptanceRequestPublisher>(publisher);
         services.AddSingleton<ILifecycleReEntryService, Store>();
 
+        // Elsa's in-memory key-value store needs its backing store registered; production uses the
+        // runtime database's KeyValuePairs table. The decision resume endpoint keeps early answers there.
+        services.AddSingleton<Elsa.Common.Services.MemoryStore<Elsa.KeyValues.Entities.SerializedKeyValuePair>>();
         services.AddElsa(elsa =>
         {
+            elsa.Configure<Elsa.KeyValues.Features.KeyValueFeature>();
             elsa.UseWorkflowRuntime();
             elsa.AddActivitiesFrom<EmitDocumentEventActivity>();
             elsa.AddWorkflow<ThreatModelWorkflow>();
@@ -428,6 +433,7 @@ public class ThreatModelExecutionTests
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
+            if (TenantRulesRoute.SystemDefault(request) is { } tenantRules) return tenantRules;
             var body = request.Content is not null ? await request.Content.ReadAsStringAsync(ct) : "";
             if (body.Length > 0) lock (_bodies) _bodies.Add(body);
             return new HttpResponseMessage(HttpStatusCode.Created)

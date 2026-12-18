@@ -178,6 +178,8 @@ public static partial class ActionCatalog
         Agent(AgentAction.QueryData, ActionGroup.CommandExecution, ActionRisk.Command, "Run a database step", "Read, dry-run, run a checked write or apply migrations on a project's database from its runner (the environment gate is effect:db.*).", min: 40),
         Agent(AgentAction.WriteMigration, ActionGroup.Authoring, ActionRisk.Mutating, "Write a migration", "Write a migration with its down step in the project's migration tool and test it on a throwaway database.", min: 25),
         Agent(AgentAction.ReviewMigration, ActionGroup.ReviewAndAcceptance, ActionRisk.Mutating, "Migration data-loss review", "Verdict on whether a migration can lose data or break a running app.", min: 40),
+        // Story 41-17A — the diff-review producer.
+        Agent(AgentAction.ReviewDiff, ActionGroup.ReviewAndAcceptance, ActionRisk.Mutating, "Diff review", "Review of a diff as a typed Review document (decision, issues, fixes).", min: 40),
         Agent(AgentAction.SelfReview, ActionGroup.ReviewAndAcceptance, ActionRisk.Mutating, "Self review", "The author's own pre-submission review verdict.", min: 40),
         Agent(AgentAction.ReviewFeasibility, ActionGroup.ReviewAndAcceptance, ActionRisk.Mutating, "Feasibility review", "Verdict on whether a plan is feasible as written.", min: 40),
         Agent(AgentAction.TriageContextScan, ActionGroup.PlanningAndAnalysis, ActionRisk.ReadOnly, "Triage context scan", "The Findings-producing triage context scan (document contract; Story 39-15 D5).", min: 5),
@@ -398,8 +400,19 @@ public static partial class ActionCatalog
         // the six tracker SiteKeys corrected in wave 4 (adversarial review MODERATE-5).
         Effect(ExternalEffect.EngineDocumentSetStatus, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Set document status", "Engine transitions a document's lifecycle status.",
             "POST /api/engine/documents/{documentId:guid}/status — DocumentEndpoints.SetStatusFromEngine", machinery: true),
+        // Every other engine outbox message (a task assignment, guidance, an agent question) still
+        // needs its level.
         Effect(ExternalEffect.EngineChannelOutboxEnqueue, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Enqueue channel message", "Engine enqueues an outbound channel message.",
             "POST /api/engine/channel/outbox — ChannelEndpoints.EnqueueFromEngine", min: 75),
+        // Review of #758: an acceptance request has its own route, and that route accepts nothing
+        // else. Sending it asks the Orchestrator for a decision; it takes no action. The decision is
+        // governed where it is made, by the Orchestrator's acceptance guardrails, so gating the ask
+        // would only stop the question being asked: under the general outbox level (75, above the
+        // shipped dial of 70) every default tenant's acceptance request was refused with 409 and
+        // escalated as undelivered. Machinery, so no dial blocks it; the admin's enabled=false
+        // off-switch still applies.
+        Effect(ExternalEffect.EngineAcceptanceRequestEnqueue, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Send acceptance request", "Engine asks the Orchestrator to decide on a document.",
+            "POST /api/engine/channel/outbox/acceptance-request — ChannelEndpoints.EnqueueAcceptanceRequestFromEngine", machinery: true),
         Effect(ExternalEffect.LlmCall, ActionGroup.ModelInvocation, ActionRisk.Mutating, "LLM call", "Dispatch an LLM call (Seam A observes and never blocks — epic decision D1: 44 of 45 calling workflows have no human route).",
             "POST /api/v1/llm/call — LlmCallEndpoints.CallLlm", reversible: false, min: 20),
         Effect(ExternalEffect.GitBranchCreate, ActionGroup.SourceControlWrite, ActionRisk.Mutating, "Create branch", "Create a branch on the git platform.",
@@ -1085,6 +1098,10 @@ public static partial class ActionCatalog
         // no client came back to. It deletes nothing; the ended run stays readable.
         Automation(BackgroundActor.BrainCellParkedRunService, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Parked run deadline", "Ends brain-cell runs parked at a client step with no activity past the deadline (default 24 hours), with their child runs.",
             "Tamma.ElsaServer.BrainCell.BrainCellParkedRunService", reversible: false),
+        // Mutating + irreversible: it resumes waiting document-decision gates, but only with an
+        // answer a decider already gave (and the gate accepted as its first answer).
+        Automation(BackgroundActor.EarlyDocumentDecisionSweep, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Saved decision delivery", "Resumes a waiting document-decision gate with the answer already saved for it, when an engine process stopped before resuming it.",
+            "Tamma.ElsaServer.Handlers.EarlyDocumentDecisionSweep", reversible: false),
 
         // ── platform-task (8) — all platform-automation ──────────────────────
 

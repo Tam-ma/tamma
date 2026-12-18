@@ -20,6 +20,9 @@ namespace Tamma.Core.Documents;
 /// document reached the decider (fires from Accept, before the request is published).</item>
 /// <item><c>DecisionExpired</c> — the caller bounded the decision wait and nobody decided in
 /// time (fires from Accept; opt-in, Story 41-22).</item>
+/// <item><c>RequestUndelivered</c> — the acceptance request never reached the decider (the
+/// channel write failed, or the run had no tenant to scope it to), so nobody could decide
+/// (fires from Accept, instead of a wait nobody would answer).</item>
 /// </list>
 /// Shipped here in <c>Tamma.Core/Documents</c> so 39-6 has a compile-time target;
 /// pinned by a drift test.
@@ -32,6 +35,7 @@ public enum DocumentLifecycleOutcome
     [Wire("validation-exhausted")]      ValidationExhausted,
     [Wire("delivery-failed")]           DeliveryFailed,
     [Wire("decision-expired")]          DecisionExpired,
+    [Wire("request-undelivered")]       RequestUndelivered,
 }
 
 public static class DocumentLifecycleOutcomeExtensions

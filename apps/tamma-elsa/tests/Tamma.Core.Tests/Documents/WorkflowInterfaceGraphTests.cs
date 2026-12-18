@@ -58,9 +58,16 @@ public class WorkflowInterfaceGraphTests
         // [acceptance-criteria, findings], produces test-plan). One edge, one producing workflow.
         // Story 41-14 — 23 → 24: added the exploratory-charter edge (consumes [test-plan,
         // acceptance-criteria], produces findings). One edge, one producing workflow.
-        // Story 41-19 — 24 → 25: added the threat-model edge (consumes [plan, design], produces
+        // Story 41-11 — 24 → 25: added the tech-debt-item-triage edge (consumes nothing typed,
+        // produces triage-decision). The tech-debt-triage sweep produces nothing and has no row.
+        // Story 41-17A — stays 25: the diff-review edge (consumes [acceptance-criteria, plan],
+        // produces review) REPLACES the provisional code-review row, a 39-1 seed guess for a
+        // workflow that produces no document. A swap, not a new edge.
+        // Story 41-7 — 25 → 26: added the standup-synthesis edge (consumes [findings] — the previous
+        // window's digest — and produces findings). One edge, one producing workflow.
+        // Story 41-19 — 26 → 27: added the threat-model edge (consumes [plan, design], produces
         // threat-model). One edge, one producing workflow.
-        DocumentTypeRegistry.WorkflowInterfaces.Should().HaveCount(25);
+        DocumentTypeRegistry.WorkflowInterfaces.Should().HaveCount(27);
     }
 
     [Test]
@@ -161,6 +168,11 @@ public class WorkflowInterfaceGraphTests
             "exploratory-charter",
             // Story 41-19 — the threat model is a real document-lifecycle binding.
             "threat-model",
+            "tech-debt-item-triage",
+            // Story 41-17A — the diff review is a real document-lifecycle binding.
+            "diff-review",
+            // Story 41-7 — the standup digest is a real document-lifecycle binding.
+            "standup-synthesis",
         };
 
         DocumentTypeRegistry.WorkflowInterfaces

@@ -110,9 +110,10 @@ public class TemplateExampleConformanceTests
             [("tester", "write-regression-test")] = new("test-spec", "41-16",
                 "no JSON example at all — the template instructs file-format test output; 41-16 rewrites " +
                 "the cell as a TestSpec (bound regression case) producer"),
-            [("tester", "verify-acceptance")] = new("review", "41-15",
-                "example instructs an {issues, summary: {decision, ...}} shape; Review requires root-level " +
-                "subject/decision/summary (summary is a string, not an object) — MALFORMED_PAYLOAD"),
+            // (tester, verify-acceptance) REMOVED (Story 41-15 closed, 2026-12-15): the cell is not
+            // going to be rewritten to the Review wire. final-acceptance reads it on the runner
+            // verdict wire (met | unmet | untested per criterion), so it moved to
+            // IntentionallyUnboundCells. Pin 9 → 8.
             // (product_owner, define-acceptance-criteria) REMOVED (Story 41-2, 2026-07-29):
             // AcceptanceCriteriaAuthoringWorkflow binds the cell, so it moved to
             // ContractBindingTests.Bindings and test 1 now owns it. Its template was rewritten
@@ -214,7 +215,7 @@ public class TemplateExampleConformanceTests
     /// strictly decreasing after its one documented widening — so RAISING the pin
     /// requires appending a value that makes the fixture RED.</para>
     /// </summary>
-    private const int KnownNonConformingTemplateCount = 9;
+    private const int KnownNonConformingTemplateCount = 8;
 
     /// <summary>
     /// The pin's recorded high-water history, oldest first. Index 0 → 1 is the ONE
@@ -231,7 +232,7 @@ public class TemplateExampleConformanceTests
     /// this buys is that widening the baseline can no longer be a one-literal change
     /// that reads like routine maintenance.</para>
     /// </summary>
-    private static readonly int[] PinHistory = [11, 16, 15, 14, 13, 11, 10, 9];
+    private static readonly int[] PinHistory = [11, 16, 15, 14, 13, 11, 10, 9, 8];
 
     // NOTE (2026-07-29): the PlannedFutureTypeKeys escape hatch is gone — 41-1b
     // registered test-plan / acceptance-criteria / backlog-ordering and 41-1c
@@ -294,11 +295,12 @@ public class TemplateExampleConformanceTests
             [("scrum_master", "write-retro-narrative")] = "prose",
 
             // ---- demonstrated intent: the template instructs a discriminating wire --
-            // The three scrum_master reporting cells instruct the Findings wire verbatim
+            // The two remaining scrum_master reporting cells instruct the Findings wire verbatim
             // (topic/summary/findings[title,summary,relevance,confidence,citations]/
             // overallConfidence). FindingsDocumentType requires all of it, so acceptance
             // is not an accident — these were written to the wire on purpose.
-            [("scrum_master", "synthesize-standup")] = "findings",
+            // (scrum_master, synthesize-standup) REMOVED (Story 41-7): StandupSynthesisWorkflow
+            // binds it, so it moved to ContractBindingTests.Bindings.
             [("scrum_master", "facilitate-retro")] = "findings",
             [("scrum_master", "track-impediments")] = "findings",
             // The two ux_designer critique cells instruct the CANONICAL Review wire
@@ -330,8 +332,8 @@ public class TemplateExampleConformanceTests
             // The Epic 41 triage cells instruct the 26-1 TriageDecision wire
             // (priority/type/complexity/automation closed enums + required reasoning) —
             // the same wire (product_owner, triage-intake) is BOUND to. Closed enums plus a
-            // required field make acceptance discriminating. 41-11 / 41-16 bind them.
-            [("architect", "triage-tech-debt")] = "triage-decision",
+            // required field make acceptance discriminating. 41-16 binds the second; 41-11 bound
+            // (architect, triage-tech-debt) (ContractBindingTests).
             [("tester", "manage-regression")] = "triage-decision",
         };
 
@@ -426,6 +428,7 @@ public class TemplateExampleConformanceTests
             // CodeReviewWorkflow.StoreAnalysis keeps the raw text.
             [("developer", "code-review")] = "diff review on the runner verdict wire; raw text kept by CodeReviewWorkflow.StoreAnalysis",
             [("senior_developer", "code-review")] = "diff review on the runner verdict wire; raw text kept by CodeReviewWorkflow.StoreAnalysis",
+            [("tester", "verify-acceptance")] = "per-criterion acceptance check on the runner verdict wire (met | unmet | untested); read by FinalAcceptance.ReadVerification (Story 41-15 closed as delivered by final-acceptance)",
             [("architect", "code-review-architecture")] = "diff review on the runner verdict wire",
             [("security", "code-review-security")] = "diff review on the runner verdict wire",
             [("tester", "code-review-coverage")] = "diff review on the runner verdict wire",

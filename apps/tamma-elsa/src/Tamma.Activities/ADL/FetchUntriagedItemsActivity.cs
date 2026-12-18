@@ -20,7 +20,10 @@ namespace Tamma.Activities.ADL;
 /// An issue is "untriaged" unless it has a <c>tamma:</c> kind and a <c>tamma:</c>
 /// automation label, or triage is running on it / handed it to a person / failed on it
 /// (<see cref="Tamma.Core.Documents.Types.TriageLabels.SkipTriage"/>). Labels people set
-/// are hints only and never mark an issue as triaged.
+/// are hints only and never mark an issue as triaged. An issue labelled <c>tech-debt</c> or
+/// <c>known-issue</c> is left to the tech-debt sweep (<c>tech-debt-triage</c>) only where that
+/// sweep is scheduled for the repository (<see cref="Tamma.Activities.TechDebt.IDebtSweepScheduleLookup"/>);
+/// otherwise it is triaged here, so it is never left untriaged.
 /// </summary>
 [Activity(
     "Tamma.ADL",
@@ -61,6 +64,22 @@ public partial class FetchUntriagedItemsActivity : TammaAsyncActivity
         _configuration = configuration;
     }
 
+    /// <summary>Whether the tech-debt sweep owns this repository's debt issues. False when unknown.</summary>
+    private async Task<bool> IsDebtSweepScheduledAsync(ActivityExecutionContext context, string? tenant, string repo)
+    {
+        var lookup = context.GetService<Tamma.Activities.TechDebt.IDebtSweepScheduleLookup>();
+        if (lookup is null || string.IsNullOrEmpty(tenant)) return false;
+        try
+        {
+            return await lookup.HasActiveSweepAsync(tenant, repo, context.CancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Logger?.LogWarning(ex, "Could not read the tech-debt sweep schedule for {Repo}; its debt issues are triaged here", repo);
+            return false;
+        }
+    }
+
     protected override async Task RunAsync(ActivityExecutionContext context)
     {
         var repo = Repository.Get(context);
@@ -82,8 +101,10 @@ public partial class FetchUntriagedItemsActivity : TammaAsyncActivity
         else if (!string.IsNullOrEmpty(callbackUrl) && httpClientFactory != null)
         {
             var httpClient = httpClientFactory.CreateClient("tamma-engine");
-            if (CreateBranchActivity.NormalizeTenant(TenantId.GetOrDefault(context)) is { } tenant)
+            var tenantHeader = CreateBranchActivity.NormalizeTenant(TenantId.GetOrDefault(context));
+            if (tenantHeader is { } tenant)
                 httpClient.DefaultRequestHeaders.Add("X-Tenant-Id", tenant);
+            var debtSweepScheduled = await IsDebtSweepScheduledAsync(context, tenantHeader, repo);
 
             // Fetch open issues
             try
@@ -99,7 +120,10 @@ public partial class FetchUntriagedItemsActivity : TammaAsyncActivity
                     {
                         foreach (var issue in issues)
                         {
-                            if (!Tamma.Core.Documents.Types.TriageLabels.SkipTriage(issue.Labels))
+                            // Where the tech-debt sweep is scheduled, it owns the debt issues (it marks
+                            // and labels them); triaging them here too would triage them twice.
+                            if (!Tamma.Core.Documents.Types.TriageLabels.SkipTriage(issue.Labels)
+                                && !(debtSweepScheduled && Tamma.Core.TechDebt.TechDebtTriage.IsDebtIssue(issue.Labels)))
                             {
                                 items.Add(new TriageItem
                                 {

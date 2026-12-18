@@ -73,7 +73,7 @@ public class DesignResumeEndpointTests
 
     private Task<IResult> Invoke(DesignResumeEndpoint.ResumeRequest req)
         => DesignResumeEndpoint.Resume(
-            req, _bookmarks.Object, _runtime.Object, NullLoggerFactory.Instance, CancellationToken.None);
+            req, _bookmarks.Object, _runtime.Object, NullLoggerFactory.Instance, Moq.Mock.Of<Elsa.KeyValues.Contracts.IKeyValueStore>(), CancellationToken.None);
 
     private static int? StatusCodeOf(IResult result)
         => (result as IStatusCodeHttpResult)?.StatusCode;

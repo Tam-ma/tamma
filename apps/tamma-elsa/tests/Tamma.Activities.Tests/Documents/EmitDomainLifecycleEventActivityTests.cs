@@ -108,4 +108,28 @@ public class EmitDomainLifecycleEventActivityTests
         evt.Status.Should().Be("error",
             "a degraded exit is an error row whether or not the binding managed to describe it");
     }
+
+    [Test]
+    public void BuildTammaEvent_AddsExtraTags_ButNeverOverwritesTheLineageTags()
+    {
+        // Story 41-17A review: a pull request must be a queryable tag, not only a payload field.
+        var evt = EmitDomainLifecycleEventActivity.BuildTammaEvent(
+            "DIFF_REVIEW.RUN.STARTED", "issue-1", "acme/shop", "corr", null, null, null, null,
+            """{"prNumber":"42","commitSha":"9f2c1ab","repository":"evil/other","issueId":"x","blank":"  ","n":5}""");
+
+        evt.Tags["prNumber"].Should().Be("42");
+        evt.Tags["commitSha"].Should().Be("9f2c1ab");
+        evt.Tags["repository"].Should().Be("acme/shop", "an extra tag never replaces a lineage tag");
+        evt.Tags["issueId"].Should().Be("issue-1");
+        evt.Tags.Keys.Should().NotContain(new[] { "blank", "n" }, "only non-empty string tags are added");
+    }
+
+    [TestCase(null)]
+    [TestCase("")]
+    [TestCase("not json")]
+    [TestCase("[1]")]
+    public void BuildTammaEvent_IgnoresUnreadableExtraTags(string? tagsJson)
+        => EmitDomainLifecycleEventActivity.BuildTammaEvent(
+                "DIFF_REVIEW.RUN.STARTED", "issue-1", null, null, null, null, null, null, tagsJson)
+            .Tags.Keys.Should().BeEquivalentTo(new[] { "issueId" });
 }

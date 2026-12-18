@@ -297,7 +297,7 @@ public class IssueDecompositionLifecycleExecutionTests
                 SessionId: session, TenantId: tenantId, DecisionJson: decisionJson,
                 Feedback: null, DeciderId: "orchestrator", DeciderDisplay: null,
                 Channel: "orchestrator", RulesReference: "system-default@1"),
-            bookmarkStore, runtime, loggerFactory, CancellationToken.None);
+            bookmarkStore, runtime, loggerFactory, provider.GetRequiredService<Elsa.KeyValues.Contracts.IKeyValueStore>(), CancellationToken.None);
     }
 
     private static Dictionary<string, object> DecompositionInput() => new()
@@ -370,8 +370,12 @@ public class IssueDecompositionLifecycleExecutionTests
         services.AddSingleton<ITenantContext>(new FixedTenantContext(Tenant));
         services.AddSingleton<ILifecycleReEntryService, LifecycleReEntryService>();
 
+        // Elsa's in-memory key-value store needs its backing store registered; production uses the
+        // runtime database's KeyValuePairs table. The decision resume endpoint keeps early answers there.
+        services.AddSingleton<Elsa.Common.Services.MemoryStore<Elsa.KeyValues.Entities.SerializedKeyValuePair>>();
         services.AddElsa(elsa =>
         {
+            elsa.Configure<Elsa.KeyValues.Features.KeyValueFeature>();
             elsa.AddActivitiesFrom<EmitDocumentEventActivity>();
             elsa.AddWorkflow<IssueDecompositionWorkflow>();
             elsa.AddWorkflow<DocumentLifecycleWorkflow>();
@@ -520,6 +524,7 @@ public class IssueDecompositionLifecycleExecutionTests
         public List<string> Bodies { get; } = new();
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
+            if (Tamma.Activities.Tests.Workflows.TenantRulesRoute.SystemDefault(request) is { } tenantRules) return tenantRules;
             if (request.Content is not null)
                 Bodies.Add(await request.Content.ReadAsStringAsync(ct));
             return new HttpResponseMessage(HttpStatusCode.Created)

@@ -48,7 +48,8 @@ public class AgentActionTests
         // project-setup — 107 → 108: devops check-project-setup.
         // desktop-coding — 108 → 109: tester verify-change.
         // prompt audit 2026-12 — 109 → 110: tech_writer review-prose.
-        Enum.GetValues<AgentAction>().Length.Should().Be(110);
+        // Story 41-17A — 110 → 111: senior_developer review-diff (the diff review, Review wire).
+        Enum.GetValues<AgentAction>().Length.Should().Be(111);
     }
 
     [TestCase("context-scan", AgentAction.ContextScan)]

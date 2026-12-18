@@ -1,11 +1,17 @@
+using System.Collections.Frozen;
 using System.Security.Claims;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.Mvc;
 using Tamma.Api.Auth;
 using Tamma.Api.Services;
 using Tamma.Api.Services.Access;
+using Tamma.Core;
 using Tamma.Core.Deploy;
+using Tamma.Core.Documents;
+using Tamma.Core.Documents.Policy;
 using Tamma.Data;
+using Tamma.Data.Entities;
 using Tamma.Data.Repositories;
 
 namespace Tamma.Api.Endpoints;
@@ -42,7 +48,73 @@ public static class TenantStartableWorkflows
         // plan asks for one (through emergency-rollback, which always waits for a person), and
         // a postmortem.
         "incident-response",
+        // Story 41-11 — triage the repository's open tech-debt and known-issue issues now,
+        // instead of waiting for the scheduled run.
+        "tech-debt-triage",
     };
+}
+
+/// <summary>
+/// What a tenant member may not set when starting a run (<see cref="TenantWorkflowStartEndpoints"/>):
+/// policy, which owners and admins set through the policy and config endpoints, never per run, and
+/// identity the server sets. The rules a run uses are resolved on the server
+/// (<see cref="RulesDocumentType"/>).
+/// </summary>
+public static class TenantStartPolicy
+{
+    /// <summary>Policy and identity inputs, refused by name (any letter case).</summary>
+    public static readonly FrozenSet<string> PolicyInputNames = new[]
+    {
+        // who accepts and how documents are reviewed
+        "acceptanceRulesJson", "panelRulesJson", "panelDecisionRule", "reviewersJson", "reviewerIds",
+        "reviewerRole", "reviewWorkflowDefinitionId", "deliveryWorkflowDefinitionId", "decisionExpiryMinutes",
+        // approvals, autonomy, providers, tools
+        "requireDevApproval", "requireStagingApproval", "requireProdApproval",
+        "autonomyLevel", "dial", "providerChain", "allowedProviders", "provider", "model",
+        "enableTools", "producerEnableTools", "tools", "allowedTools",
+        // the autonomous loop's configuration: which issues it picks up and who it assigns them to
+        "configJson", "issueLabels", "autoLabels", "labels", "botAssignee",
+        // retry budgets
+        "maxBasicRetries", "maxDebugRetries",
+        // identity and the lifecycle's own wiring, set by the server or the workflow
+        "sessionId", "initiatedBy", "conversationId", "chatTurnId", "correlationId",
+        "documentType", "producerRole", "producerAction", "producerVariablesJson", "feedbackVariableName",
+        "validationContextJson", "parentDocumentId", "contextIds", "skillLevel",
+    }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
+
+    // Names shaped like policy, so a new policy input is refused before it is listed above.
+    private static readonly Regex[] PolicyShapes =
+    {
+        new("rules?(json)?$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant),
+        new("^require.*approval$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant),
+        new("autonom", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant),
+        new("provider|model", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant),
+        new("tools?$|enabletools", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant),
+        new("config", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant),
+        new("approv|reviewer|decider|acceptor", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant),
+        new("definitionid$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant),
+        new("expir|retr(y|ies)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant),
+        new("labels?$|assignee", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant),
+    };
+
+    /// <summary>Whether a start input is policy or identity a tenant member may not set.</summary>
+    public static bool IsPolicyInput(string key)
+        => PolicyInputNames.Contains(key) || PolicyShapes.Any(p => p.IsMatch(key));
+
+    /// <summary>
+    /// The workflows that read <c>acceptanceRulesJson</c>, and the document type their rules are for.
+    /// The server resolves the tenant's rules for that type and passes them to the run.
+    /// </summary>
+    public static readonly FrozenDictionary<string, DocumentTypeKey> RulesDocumentType =
+        new Dictionary<string, DocumentTypeKey>(StringComparer.Ordinal)
+        {
+            ["issue-decomposition"] = DocumentTypeKey.Decomposition,
+            ["plan-generation"] = DocumentTypeKey.Plan,
+            ["research"] = DocumentTypeKey.Findings,
+            ["design-proposal"] = DocumentTypeKey.Design,
+            ["adr-authoring"] = DocumentTypeKey.Prose,
+            ["backlog-prioritization"] = DocumentTypeKey.BacklogOrdering,
+        }.ToFrozenDictionary(StringComparer.Ordinal);
 }
 
 public sealed record TenantWorkflowStartRequest(Dictionary<string, JsonElement>? Input);
@@ -66,6 +138,15 @@ public sealed record TenantWorkflowStartResponse(string InstanceId);
 ///     check chat-started workflows use) ⇒ otherwise 403.
 ///     <c>repositoryUrl</c> is refused so a second repository can't ride
 ///     along.</item>
+///   <item>Policy and identity inputs (<see cref="TenantStartPolicy"/>: acceptance rules,
+///     approvals, the loop's configuration, labels and assignee, retry budgets, the decision
+///     expiry, session and correlation ids) ⇒ 403 naming every one, recorded as
+///     <see cref="StartRefusedEvent"/>, and nothing starts. Owners and admins set policy through
+///     the policy and config endpoints, never per run.</item>
+///   <item>A workflow that reads acceptance rules gets the tenant's own rules for its document
+///     type (<see cref="TenantStartPolicy.RulesDocumentType"/>), resolved on the server. With no
+///     tenant rule the workflow keeps its own default; if the rules can't be read ⇒ 503 and
+///     nothing starts, never the shipped default in their place.</item>
 /// </list>
 /// </summary>
 public static class TenantWorkflowStartEndpoints
@@ -78,6 +159,10 @@ public static class TenantWorkflowStartEndpoints
     private const string TargetRefKey = "targetRef";
     private const string BadRefKey = "badRef";
     private const string IncidentResponseDefinitionId = "incident-response";
+    private const string AcceptanceRulesKey = "acceptanceRulesJson";
+
+    /// <summary>A tenant start refused because its input set policy.</summary>
+    public const string StartRefusedEvent = "WORKFLOW.START.REFUSED";
 
     public static async Task<IResult> Start(
         string definitionId,
@@ -87,7 +172,10 @@ public static class TenantWorkflowStartEndpoints
         IWorkflowInitiationAuthorizer authorizer,
         IElsaWorkflowService elsa,
         IInstallationRepository installations,
-        CancellationToken ct)
+        IAcceptanceRulesResolver acceptanceRules,
+        IEventRepository events,
+        CancellationToken ct,
+        ILoggerFactory? loggers = null)
     {
         if (tenantContext.TenantId is not Guid tenantId || tenantId == Guid.Empty)
             return Forbidden("tenant_required");
@@ -146,8 +234,71 @@ public static class TenantWorkflowStartEndpoints
         if (!decision.Allowed)
             return Forbidden("repository_not_authorized");
 
+        // Policy is never set per run: refuse the whole start, naming every policy input. Checked
+        // after authorization, so only a caller allowed to use the repository writes a refusal under it.
+        var policyKeys = input.Keys.Where(TenantStartPolicy.IsPolicyInput).ToList();
+        if (policyKeys.Count > 0)
+        {
+            var message = $"'{definitionId}' was not started: {string.Join(", ", policyKeys)} "
+                + (policyKeys.Count == 1 ? "is" : "are")
+                + " policy, which owners and admins set through the policy and config endpoints, not per run.";
+            try
+            {
+                await events.AppendAsync(new DomainEvent
+                {
+                    Id = UuidV7.NewGuid(),
+                    Type = StartRefusedEvent,
+                    TenantId = tenantId,
+                    Tags = JsonSerializer.Serialize(new Dictionary<string, string>
+                    {
+                        ["tenantId"] = tenantId.ToString("D"),
+                        ["userId"] = userId.ToString("D"),
+                        ["repository"] = repository,
+                    }),
+                    Metadata = """{"workflowVersion":"1.0.0","eventSource":"tenant-workflow-start"}""",
+                    Data = JsonSerializer.Serialize(new Dictionary<string, object>
+                    {
+                        ["definitionId"] = definitionId,
+                        ["repository"] = repository,
+                        ["rejectedInputKeys"] = policyKeys,
+                        ["reason"] = message,
+                    }),
+                    CreatedAt = DateTime.UtcNow,
+                }).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                // The refusal stands even when it can't be recorded.
+                loggers?.CreateLogger(typeof(TenantWorkflowStartEndpoints)).LogError(ex,
+                    "Could not record the refused start of {Definition} on {Repo}", definitionId, repository);
+            }
+            return Results.Json(
+                new { error = "policy_input_not_allowed", rejectedInputKeys = policyKeys, message },
+                statusCode: StatusCodes.Status403Forbidden);
+        }
+
         input[TenantIdKey] = tenantId.ToString("D");
         input[RepositoryKey] = repository;
+
+        // The tenant's own acceptance rules for the run's document type. A tenant with no rule of
+        // its own (the shipped default wins) passes none, so the workflow keeps its own default, as
+        // for every other start. Rules that can't be read stop the start.
+        if (TenantStartPolicy.RulesDocumentType.TryGetValue(definitionId, out var documentType))
+        {
+            ResolvedAcceptanceRules resolved;
+            try
+            {
+                resolved = await acceptanceRules.ResolveForTenantAsync(tenantId, documentType, ct).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                return Results.Json(
+                    new { error = "acceptance_rules_unavailable", message = $"The tenant's acceptance rules for {documentType.ToWire()} could not be read, so '{definitionId}' was not started." },
+                    statusCode: StatusCodes.Status503ServiceUnavailable);
+            }
+            if (resolved.Source != AcceptanceRulesSource.SystemDefault)
+                input[AcceptanceRulesKey] = AcceptanceRulesJson.Serialize(resolved.Rules);
+        }
 
         // Story 18-4 AC5: a single-issue run started without a base branch (the onboarding
         // first run, a manual start) uses the installation's default branch. The ADL loop

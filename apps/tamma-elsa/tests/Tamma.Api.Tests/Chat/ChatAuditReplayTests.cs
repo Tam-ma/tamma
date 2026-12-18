@@ -44,23 +44,23 @@ public sealed class ChatAuditReplayTests
         await recorder.RecordAgentReplyAsync(
             ctx,
             turn1,
-            "I will start investigate-issue for acme/web#42. Please confirm.");
+            "I will start research for acme/web#42. Please confirm.");
 
         // 2. Alice confirms and orchestrator initiates workflow via ChatWorkflowInitiationService.
         var turn2 = await recorder.RecordUserTurnAsync(ctx, "Confirmed, go ahead.");
         var authz = new Mock<IWorkflowInitiationAuthorizer>();
-        authz.Setup(a => a.AuthorizeAsync(alice, tenantId, "acme/web", "investigate-issue", It.IsAny<CancellationToken>()))
+        authz.Setup(a => a.AuthorizeAsync(alice, tenantId, "acme/web", "research", It.IsAny<CancellationToken>()))
             .ReturnsAsync(WorkflowInitiationDecision.Allow());
         var elsa = new Mock<IElsaWorkflowService>();
-        elsa.Setup(e => e.StartWorkflowAsync("investigate-issue", It.IsAny<Dictionary<string, object>>()))
-            .ReturnsAsync("wf-investigate-42");
+        elsa.Setup(e => e.StartWorkflowAsync("research", It.IsAny<Dictionary<string, object>>()))
+            .ReturnsAsync("wf-research-42");
 
         var initiation = new ChatWorkflowInitiationService(authz.Object, elsa.Object, events.Object);
         var initRes = await initiation.InitiateAsync(new ChatWorkflowInitiationRequest(
-            tenantId, alice, "investigate-issue", "acme/web", convId, turn2, IssueId: "acme/web#42"));
+            tenantId, alice, "research", "acme/web", convId, turn2, IssueId: "acme/web#42"));
         initRes.Allowed.Should().BeTrue();
 
-        await recorder.RecordAgentReplyAsync(ctx, turn2, "Started workflow wf-investigate-42 for acme/web#42.");
+        await recorder.RecordAgentReplyAsync(ctx, turn2, "Started workflow wf-research-42 for acme/web#42.");
 
         // 3. Workflow reaches acceptance gate, assigns task, and Alice approves.
         stream.Add(new DomainEvent
@@ -69,7 +69,7 @@ public sealed class ChatAuditReplayTests
             SequenceNumber = ++seq,
             Type = ApprovalEvents.Requested,
             TenantId = tenantId,
-            Tags = JsonSerializer.Serialize(new { sessionId = sessionId.ToString("D"), issueId = "acme/web#42", correlationId = "wf-investigate-42" }),
+            Tags = JsonSerializer.Serialize(new { sessionId = sessionId.ToString("D"), issueId = "acme/web#42", correlationId = "wf-research-42" }),
             Data = JsonSerializer.Serialize(new { channel = "orchestrator", requestedAtUtc = DateTime.UtcNow.ToString("O") }),
             CreatedAt = DateTime.UtcNow,
         });
@@ -109,14 +109,14 @@ public sealed class ChatAuditReplayTests
             .ToList();
         chatMessages.Should().HaveCount(4);
 
-        // (c) CHAT.WORKFLOW.INITIATED correlates back to turn2, convId, and wf-investigate-42.
+        // (c) CHAT.WORKFLOW.INITIATED correlates back to turn2, convId, and wf-research-42.
         var initiatedEvt = stream.Single(e => e.Type == ChatEvents.WorkflowInitiated);
         using var initTags = JsonDocument.Parse(initiatedEvt.Tags);
         using var initData = JsonDocument.Parse(initiatedEvt.Data);
         initTags.RootElement.GetProperty("turnId").GetString().Should().Be(turn2.ToString("D"));
         initTags.RootElement.GetProperty("conversationId").GetString().Should().Be(convId.ToString("D"));
         initTags.RootElement.GetProperty("initiatedBy").GetString().Should().Be(alice.ToString("D"));
-        initData.RootElement.GetProperty("workflowInstanceId").GetString().Should().Be("wf-investigate-42");
+        initData.RootElement.GetProperty("workflowInstanceId").GetString().Should().Be("wf-research-42");
 
         // (d) Task assignment + decision correlate via issueId & workflowInstanceId.
         var approvalProvided = stream.Single(e => e.Type == ApprovalEvents.Provided);

@@ -194,7 +194,9 @@ public class DeploymentPipelineWorkflow : WorkflowBase
                 issueNumber.Set(ctx, ctx.GetInput<int>("issueNumber"));
                 branchName.Set(ctx, ctx.GetInput<string>("branchName") ?? "");
                 tenantId.Set(ctx, Tamma.Activities.Core.TenantRunScope.Require(ctx.GetInput<string>("tenantId")).ToString("D"));
-                requireProdApproval.Set(ctx, ctx.GetInput<bool>("requireProdApproval"));
+                requireProdApproval.Set(ctx, Tamma.Activities.ADL.ProdApprovalPolicy.Required(
+                    ctx.GetInput<bool>("requireProdApproval"),
+                    Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetService<Microsoft.Extensions.Configuration.IConfiguration>(ctx.ServiceProvider)));
                 requireDevApproval.Set(ctx, ctx.GetInput<bool>("requireDevApproval"));
                 requireStagingApproval.Set(ctx, ctx.GetInput<bool>("requireStagingApproval"));
                 givenReleaseTag.Set(ctx, (ctx.GetInput<string>("releaseTag") ?? "").Trim());

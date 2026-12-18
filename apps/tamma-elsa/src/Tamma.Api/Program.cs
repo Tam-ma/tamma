@@ -3624,6 +3624,8 @@ engine.MapGet("/agent-available", EngineEndpoints.AgentAvailable);
 // document reviewer's llm-call. Engine-only, like /events; tenant from X-Tenant-Id.
 engine.MapGet("/llm/usable-providers", EngineEndpoints.UsableProviders).RequireAuthorization("EngineServiceOnly");
 engine.MapGet("/llm/provider-chain", EngineEndpoints.ProviderChain).RequireAuthorization("EngineServiceOnly");
+// A document lifecycle started without rules reads the tenant's own rules for its type.
+engine.MapGet("/acceptance-rules/{documentType}", EngineEndpoints.AcceptanceRulesForType).RequireAuthorization("EngineServiceOnly");
 
 // ── Story 39-11: engine→API document store write seam (D6) ──
 // The lifecycle engine (Tamma.ElsaServer) registers no repository, so it persists
@@ -3646,6 +3648,14 @@ engine.MapPost("/documents/{documentId:guid}/status", DocumentEndpoints.SetStatu
 engine.MapPost("/channel/outbox", ChannelEndpoints.EnqueueFromEngine)
     .RequireAuthorization("EngineServiceOnly")
     .Governs(new ActionKey(ActionNamespace.Effect, ExternalEffect.EngineChannelOutboxEnqueue.ToWire()))
+    .EnforcesGovernance();
+// Review of #758: an acceptance request has its own route and action. It asks the Orchestrator
+// for a decision and takes no action, so no autonomy level blocks it (machinery); the handler
+// refuses every other message kind, so this route cannot carry a task, guidance or a question
+// past the general outbox's level.
+engine.MapPost("/channel/outbox/acceptance-request", ChannelEndpoints.EnqueueAcceptanceRequestFromEngine)
+    .RequireAuthorization("EngineServiceOnly")
+    .Governs(new ActionKey(ActionNamespace.Effect, ExternalEffect.EngineAcceptanceRequestEnqueue.ToWire()))
     .EnforcesGovernance();
 
 // ── User dashboard: Repos & Workflow Runs (Story 21-4) ──

@@ -63,7 +63,14 @@ public sealed class ChannelOutboxService
         if (envelope.TenantId == Guid.Empty)
             throw Invalid("tenant", "A channel message requires a non-empty tenant id (server-derived).");
 
+        if (envelope.Message is null)
+            throw Invalid("message", "A channel message is required.");
         var kind = ChannelMessageKinds.KindOf(envelope.Message);
+
+        // Review of #758 round 3 (finding 6): a message relabelled as an acceptance request
+        // deserializes with no request inside; refuse it instead of failing on it later.
+        if (envelope.Message is AcceptanceRequested { Request: null })
+            throw Invalid(kind, "An acceptance-request message must carry its request.");
 
         // D8 — conversation kinds are minted ONLY by 39-19's chat service (which has
         // already recorded them). A direct conversation enqueue is refused so nothing
@@ -79,19 +86,29 @@ public sealed class ChannelOutboxService
             throw Invalid(kind,
                 $"kind '{kind}' must travel on the '{canonical.ToWire()}' channel, not '{envelope.Audience.ToWire()}'.");
 
-        var rows = envelope.Audience == ChannelAudience.User
+        var results = envelope.Audience == ChannelAudience.User
             ? await PersistUserFanOutAsync(envelope, kind, ct)
             : new[] { await PersistSingleAsync(envelope, kind, envelope.RecipientUserId, ct) };
+
+        // A message id the outbox already holds (a sender's retry or resend) was handled the
+        // first time: no second event and no second wake-up, so the consumer sees it once.
+        var created = results.Where(r => r.Created).Select(r => r.Row).ToArray();
+        if (results.Length > 0 && created.Length == 0)
+        {
+            _logger.LogInformation("channel_outbox: message {MessageId} ({Kind}) is already stored; not sent again",
+                envelope.MessageId, kind);
+            return results.Select(r => r.Row).ToArray();
+        }
 
         // GUIDANCE.* is THIS story's only event family (D8) — fail-loud (the event IS
         // part of the operation), appended AFTER the row persists, BEFORE publish.
         await MaybeEmitGuidanceAsync(envelope, kind);
 
         // Best-effort hub publish — never throws into the caller (degraded = the row waits).
-        foreach (var row in rows)
+        foreach (var row in created)
             await PublishBestEffortAsync(row, envelope, ct);
 
-        return rows;
+        return results.Select(r => r.Row).ToArray();
     }
 
     /// <summary>
@@ -118,7 +135,7 @@ public sealed class ChannelOutboxService
 
     // ── persistence ─────────────────────────────────────────────────────────
 
-    private async Task<ChannelOutboxMessage> PersistSingleAsync(
+    private async Task<ChannelOutboxEnqueueResult> PersistSingleAsync(
         ChannelEnvelope envelope, string kind, Guid? recipientUserId, CancellationToken ct)
     {
         var perRecipient = envelope with { RecipientUserId = recipientUserId };
@@ -133,10 +150,10 @@ public sealed class ChannelOutboxService
             DecisionSessionId = DecisionSessionIdOf(envelope.Message),
             CreatedAt = envelope.CreatedAt.UtcDateTime,
         };
-        return await _outbox.EnqueueAsync(row, ct);
+        return await _outbox.EnqueueOnceAsync(row, ct);
     }
 
-    private async Task<ChannelOutboxMessage[]> PersistUserFanOutAsync(
+    private async Task<ChannelOutboxEnqueueResult[]> PersistUserFanOutAsync(
         ChannelEnvelope envelope, string kind, CancellationToken ct)
     {
         // Only role-addressed task messages fan out; any other user-audience kind is a
@@ -153,7 +170,7 @@ public sealed class ChannelOutboxService
             DocumentId: task.DocumentId);
         var members = await _audience.EligibleAudienceAsync(taskRef, task.AssignedRole);
 
-        var rows = new List<ChannelOutboxMessage>(members.Count);
+        var rows = new List<ChannelOutboxEnqueueResult>(members.Count);
         var seen = new HashSet<Guid>();
         foreach (var member in members)
         {
@@ -172,7 +189,7 @@ public sealed class ChannelOutboxService
                 DecisionSessionId = task.DecisionSessionId,
                 CreatedAt = envelope.CreatedAt.UtcDateTime,
             };
-            rows.Add(await _outbox.EnqueueAsync(row, ct));
+            rows.Add(await _outbox.EnqueueOnceAsync(row, ct));
         }
 
         if (rows.Count == 0)

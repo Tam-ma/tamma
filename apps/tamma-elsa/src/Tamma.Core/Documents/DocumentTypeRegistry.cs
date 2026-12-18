@@ -169,7 +169,13 @@ public static class DocumentTypeRegistry
             new WorkflowDocumentInterface("design-proposal",    empty, DocumentTypeKey.Design,              false),
             new WorkflowDocumentInterface("plan-review",        new[] { DocumentTypeKey.Plan },          null,                 false),
             new WorkflowDocumentInterface("task-review",        empty, DocumentTypeKey.Review,              true),
-            new WorkflowDocumentInterface("code-review",        empty, DocumentTypeKey.Review,              true),
+            // Story 41-17A — diff-review PRODUCES a typed Review of a diff and CONSUMES the issue's
+            // accepted AcceptanceCriteria and Plan (both optional reads). It replaces the provisional
+            // ("code-review" → review) seed row: the incumbent code-review workflow produces no
+            // document. Real lifecycle binding ⇒ non-provisional.
+            new WorkflowDocumentInterface("diff-review",
+                new[] { DocumentTypeKey.AcceptanceCriteria, DocumentTypeKey.Plan },
+                DocumentTypeKey.Review, false),
             // Story 39-15 (D5) — triage-context-gathering PRODUCES a Findings document (the 39-13
             // Research recipe on the split (developer, triage-context-scan) cell); triage-po-decision
             // CONSUMES that Findings context and PRODUCES a reviewed TriageDecision (the 4-role panel
@@ -241,6 +247,17 @@ public static class DocumentTypeRegistry
             new WorkflowDocumentInterface("threat-model",
                 new[] { DocumentTypeKey.Plan, DocumentTypeKey.Design },
                 DocumentTypeKey.ThreatModel, false),
+            // Story 41-11 — tech-debt-item-triage PRODUCES one TriageDecision per open tech-debt
+            // or known-issue issue; its input is the issue itself, so it consumes nothing typed.
+            // The tech-debt-triage sweep that dispatches it produces nothing and has no row.
+            new WorkflowDocumentInterface("tech-debt-item-triage", empty, DocumentTypeKey.TriageDecision, false),
+            // Story 41-7 — standup-synthesis reads the team's events in a window (not a document) and,
+            // optionally, the previous window's accepted digest (Findings), and PRODUCES the digest as
+            // a Findings document under {repo}#standup@{start}..{end}. Real lifecycle binding ⇒
+            // non-provisional.
+            new WorkflowDocumentInterface("standup-synthesis",
+                new[] { DocumentTypeKey.Findings },
+                DocumentTypeKey.Findings, false),
         };
     }
 }

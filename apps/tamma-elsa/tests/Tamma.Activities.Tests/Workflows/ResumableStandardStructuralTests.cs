@@ -92,6 +92,7 @@ public class ResumableStandardStructuralTests
             // (rebuilt as a document-lifecycle binding producing a typed task-breakdown Plan).
             ["TaskReviewWorkflow"] = "task-review panel, runs to completion (burn-down: 39-13+).",
             ["TddWithDebugRetryWorkflow"] = "TDD retry loop, no human suspend gate (burn-down: 39-15+).",
+            ["TechDebtTriageWorkflow"] = "41-11 sweep: marks each debt issue tamma:triaging and starts its item run without waiting; holds no document, a re-run skips marked or triaged issues by label, and each item run declares its own re-entry (burn-down: when a label-state re-entry node joins the registry).",
             ["TddWorkflow"] = "TDD cycle composite, delegates to sub-workflows (burn-down: 39-15+).",
             // TestCaseCreationWorkflow burned down in Story 39-15 — it now declares
             // [ResumeBehavior(LatestStateReEntry)] with the ComputeReEntryPositionActivity gate

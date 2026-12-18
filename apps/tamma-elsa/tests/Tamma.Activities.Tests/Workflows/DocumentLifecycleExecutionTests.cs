@@ -504,7 +504,7 @@ public class DocumentLifecycleExecutionTests
                 DeciderDisplay: null,
                 Channel: channel,
                 RulesReference: "system-default@1"),
-            bookmarkStore, runtime, loggerFactory, CancellationToken.None);
+            bookmarkStore, runtime, loggerFactory, provider.GetRequiredService<Elsa.KeyValues.Contracts.IKeyValueStore>(), CancellationToken.None);
 
         if (string.IsNullOrEmpty(instanceId)) return new Dictionary<string, object>();
         var state = await ElsaRuntimeHarness.WaitForFinishedAsync(provider, instanceId);
@@ -545,8 +545,12 @@ public class DocumentLifecycleExecutionTests
         // the pre-39-10 behaviour. LifecycleReEntryIntegrationTests wires the real service.
         services.AddSingleton<ILifecycleReEntryService, NullLifecycleReEntryService>();
 
+        // Elsa's in-memory key-value store needs its backing store registered; production uses the
+        // runtime database's KeyValuePairs table. The decision resume endpoint keeps early answers there.
+        services.AddSingleton<Elsa.Common.Services.MemoryStore<Elsa.KeyValues.Entities.SerializedKeyValuePair>>();
         services.AddElsa(elsa =>
         {
+            elsa.Configure<Elsa.KeyValues.Features.KeyValueFeature>();
             elsa.AddActivitiesFrom<EmitDocumentEventActivity>();
             elsa.AddWorkflow<DocumentLifecycleWorkflow>();
             elsa.AddWorkflow<StubLlmCallWorkflow>();
@@ -733,6 +737,7 @@ public class DocumentLifecycleExecutionTests
             HttpRequestMessage request, CancellationToken cancellationToken)
         {
             lock (Paths) Paths.Add(request.RequestUri?.AbsolutePath ?? "");
+            if (Tamma.Activities.Tests.Workflows.TenantRulesRoute.SystemDefault(request) is { } tenantRules) return tenantRules;
             if (request.Content is not null)
                 Bodies.Add(await request.Content.ReadAsStringAsync(cancellationToken));
             return new HttpResponseMessage(HttpStatusCode.Created)

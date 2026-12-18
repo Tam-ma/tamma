@@ -5,10 +5,13 @@ using Tamma.Activities.LlmCall.Tools;
 using Tamma.Api.Endpoints;
 using Tamma.Api.Services.Access;
 using Tamma.Api.Services.Chat;
+using Tamma.Api.Services.Git;
 using Tamma.Api.Services.Documents;
 using Tamma.Api.Services.Tasks;
 using Tamma.Core;
 using Tamma.Core.Documents;
+using Tamma.Data.Entities;
+using Tamma.Data.Repositories;
 
 namespace Tamma.Api.Services.Orchestrator.Tools;
 
@@ -44,8 +47,11 @@ public sealed class WorkflowControlTool : IPrincipalScopedToolExecutor
     private readonly IElsaWorkflowService _elsa;
     private readonly IChatWorkflowInitiationService? _chatInitiation;
     private readonly DocumentDecisionSubmissionService? _decisionSubmission;
+    private readonly IGitRepoAuthorizer? _repoAuthorizer;
     private readonly ITaskAudienceResolver? _audienceResolver;
     private readonly ITaskAssignmentService? _taskAssignment;
+    private readonly IEventRepository? _events;
+    private readonly Microsoft.Extensions.Logging.ILogger? _logger;
 
     public WorkflowControlTool(
         OrchestratorToolContext ctx,
@@ -53,21 +59,27 @@ public sealed class WorkflowControlTool : IPrincipalScopedToolExecutor
         IChatWorkflowInitiationService? chatInitiation = null,
         DocumentDecisionSubmissionService? decisionSubmission = null,
         ITaskAudienceResolver? audienceResolver = null,
-        ITaskAssignmentService? taskAssignment = null)
+        ITaskAssignmentService? taskAssignment = null,
+        IGitRepoAuthorizer? repoAuthorizer = null,
+        IEventRepository? events = null,
+        Microsoft.Extensions.Logging.ILogger? logger = null)
     {
+        _logger = logger;
         _ctx = ctx ?? throw new ArgumentNullException(nameof(ctx));
         _elsa = elsa ?? throw new ArgumentNullException(nameof(elsa));
         _chatInitiation = chatInitiation;
         _decisionSubmission = decisionSubmission;
         _audienceResolver = audienceResolver;
         _taskAssignment = taskAssignment;
+        _repoAuthorizer = repoAuthorizer;
+        _events = events;
     }
 
     public string ToolName => "workflow_control";
     public ToolDescriptor Descriptor => ToolDescriptor.Default;
     public string Description =>
         "Inspect or control Elsa workflows. Read verb: 'inspect' (instanceId). " +
-        "Individually allowlisted write verbs (require write permission): 'dispatch' (workflowName, repo, input), " +
+        "Individually allowlisted write verbs (require write permission): 'dispatch' (workflowName, repo, input; only the workflows and inputs in the model-startable list; a dispatch with anything else is refused and the refusal names it), " +
         "'resume' (instanceId or sessionId+decisionKind; accept is never submitted from chat, the person accepts in the UI; or, for a person's answer to an agent run that waits on them, " +
         "agentRun {repository, branchName, sessionId} + answer reply|stop + note), 'cancel' (instanceId).";
 
@@ -146,37 +158,37 @@ public sealed class WorkflowControlTool : IPrincipalScopedToolExecutor
                     if (string.IsNullOrWhiteSpace(workflowName))
                         return Fail(toolCallId, sw, "workflowName is required for verb 'dispatch'.");
 
-                    // The model writes this input, on both paths below (a chat user's turn, and the
-                    // orchestrator's own acceptance and escalation turns), so the keys a model may never
-                    // set are dropped here, once, before either path sees them.
-                    var input = new Dictionary<string, object>();
-                    var droppedInputKeys = new List<string>();
-                    if (root.TryGetProperty("input", out var inputEl) && inputEl.ValueKind == JsonValueKind.Object)
+                    // The model writes this dispatch on both paths below (a chat user's turn, and the
+                    // orchestrator's own acceptance and escalation turns). Both apply
+                    // ModelStartableWorkflows.Check: only listed workflows start, and a dispatch with any
+                    // unlisted input is refused whole. A chat turn's check runs in the chat service, so
+                    // its refusals are written to the chat audit trail.
+                    var repo = (GetString(root, "repo") ?? GetString(root, "repository") ?? string.Empty).Trim();
+                    var chatUserId = _ctx.ActingUserId is { } acting && acting != Guid.Empty ? acting : (Guid?)null;
+                    var conversationId = ParseChatConversationId(_ctx.CorrelationId);
+                    var issueId = GetString(root, "issueId") ?? _ctx.IssueId;
+
+                    // An input that is there but is not an object is refused, never dropped: the
+                    // workflow would otherwise start without what the model meant to pass.
+                    var rawInput = new Dictionary<string, object>();
+                    if (root.TryGetProperty("input", out var inputEl) && inputEl.ValueKind != JsonValueKind.Null)
                     {
+                        if (inputEl.ValueKind != JsonValueKind.Object)
+                            return await RefuseAsync(toolCallId, sw, chatUserId, conversationId, workflowName, repo, issueId,
+                                $"'{workflowName}' was not started: input must be a JSON object of named inputs, not {inputEl.ValueKind.ToString().ToLowerInvariant()}.")
+                                .ConfigureAwait(false);
                         foreach (var prop in inputEl.EnumerateObject())
-                        {
-                            if (ChatWorkflowInitiationService.ModelMayNotSetInputKeys.Contains(prop.Name))
-                            {
-                                droppedInputKeys.Add(prop.Name);
-                                continue;
-                            }
-                            input[prop.Name] = prop.Value.Clone();
-                        }
+                            rawInput[prop.Name] = prop.Value.Clone();
                     }
 
                     // Story 39-19 AC2 / D5: chat-originated dispatches MUST flow through
                     // IChatWorkflowInitiationService (authorizer + server-derived initiatedBy + audit).
-                    if (_ctx.ActingUserId is { } actingUserId && actingUserId != Guid.Empty)
+                    if (chatUserId is { } actingUserId)
                     {
                         if (_chatInitiation is null)
-                            return Fail(toolCallId, sw, "Chat workflow initiation service is not configured; refusing un-authorized chat dispatch.");
-
-                        var repo = GetString(root, "repo")
-                            ?? GetString(root, "repository")
-                            ?? (input.TryGetValue("repository", out var rObj) ? rObj.ToString() : null)
-                            ?? string.Empty;
-                        var conversationId = ParseChatConversationId(_ctx.CorrelationId);
-                        var issueId = GetString(root, "issueId") ?? _ctx.IssueId;
+                            return await RefuseAsync(toolCallId, sw, chatUserId, conversationId, workflowName, repo, issueId,
+                                "Chat workflow initiation service is not configured; refusing un-authorized chat dispatch.")
+                                .ConfigureAwait(false);
 
                         var initResult = await _chatInitiation.InitiateAsync(
                             new ChatWorkflowInitiationRequest(
@@ -186,9 +198,8 @@ public sealed class WorkflowControlTool : IPrincipalScopedToolExecutor
                                 RepoFullName: repo,
                                 ConversationId: conversationId,
                                 TurnId: UuidV7.NewGuid(),
-                                Input: input,
-                                IssueId: issueId,
-                                DroppedInputKeys: droppedInputKeys),
+                                Input: rawInput,
+                                IssueId: issueId),
                             cancellationToken).ConfigureAwait(false);
 
                         if (!initResult.Allowed)
@@ -200,16 +211,32 @@ public sealed class WorkflowControlTool : IPrincipalScopedToolExecutor
                             workflowName,
                             instanceId = initResult.WorkflowInstanceId,
                             initiatedBy = actingUserId.ToString("D"),
-                            droppedInputKeys,
                         }));
                     }
 
-                    // Orchestrator autonomous dispatch: stamp server-derived tenantId.
-                    if (_ctx.TenantId is { } tid && tid != Guid.Empty)
-                        input["tenantId"] = tid.ToString("D");
+                    // The orchestrator's own dispatch: no acting user, so no user-access check. It may
+                    // name only a repository its tenant may use (the tenant-boundary fence), and the
+                    // server sets the tenant and repository inputs.
+                    // Each refusal is recorded (WORKFLOW.START.REFUSED, source orchestrator).
+                    var check = ModelStartableWorkflows.Check(workflowName, repo, rawInput);
+                    if (!check.Allowed)
+                        return await RefuseAsync(toolCallId, sw, null, conversationId, workflowName, repo, issueId, check.Reason!).ConfigureAwait(false);
+                    var input = check.Input;
+                    if (string.IsNullOrEmpty(repo))
+                        return await RefuseAsync(toolCallId, sw, null, conversationId, workflowName, repo, issueId, "repo is required for verb 'dispatch' (owner/name).").ConfigureAwait(false);
+                    if (_ctx.TenantId is not { } tid || tid == Guid.Empty)
+                        return Fail(toolCallId, sw, "A tenant is required to dispatch a workflow.");
+                    if (_repoAuthorizer is null)
+                        return await RefuseAsync(toolCallId, sw, null, conversationId, workflowName, repo, issueId, "Repository authorization is not configured; refusing the dispatch.").ConfigureAwait(false);
+                    var repoDecision = await _repoAuthorizer.AuthorizeAsync(tid, repo, cancellationToken).ConfigureAwait(false);
+                    if (!repoDecision.Allowed)
+                        return await RefuseAsync(toolCallId, sw, null, conversationId, workflowName, repo, issueId, $"Dispatch refused: {repoDecision.Reason ?? $"the tenant may not use '{repo}'"}").ConfigureAwait(false);
+
+                    input["tenantId"] = tid.ToString("D");
+                    input["repository"] = repo;
 
                     var instanceId = await _elsa.StartWorkflowAsync(workflowName, input).ConfigureAwait(false);
-                    return Ok(toolCallId, sw, JsonSerializer.Serialize(new { dispatched = true, workflowName, instanceId, droppedInputKeys }));
+                    return Ok(toolCallId, sw, JsonSerializer.Serialize(new { dispatched = true, workflowName, instanceId }));
                 }
                 case "resume":
                 {
@@ -384,6 +411,75 @@ public sealed class WorkflowControlTool : IPrincipalScopedToolExecutor
             answer,
             requestedBy = actingUserId.ToString("D"),
         }));
+    }
+
+    /// <summary>
+    /// Refuse a dispatch, and record it. On a chat user's turn the refusal goes to the chat audit
+    /// trail (<see cref="ChatEvents.WorkflowRefused"/>), as the initiation service does for its own
+    /// refusals. On the orchestrator's own turn (no acting user) it is written as
+    /// <see cref="Tamma.Api.Endpoints.TenantWorkflowStartEndpoints.StartRefusedEvent"/> with source
+    /// <c>orchestrator</c>. A record that can't be written never turns the refusal into an error.
+    /// </summary>
+    private async Task<ToolExecutionResult> RefuseAsync(string toolCallId, Stopwatch sw, Guid? chatUserId, Guid conversationId,
+        string workflowName, string repo, string? issueId, string reason)
+    {
+        try
+        {
+            await RecordRefusalAsync(chatUserId, conversationId, workflowName, repo, issueId, reason).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // The refusal stands; only its record is lost, which is logged.
+            if (_logger is not null)
+                Microsoft.Extensions.Logging.LoggerExtensions.LogWarning(_logger, ex,
+                    "The refusal to start {Workflow} could not be recorded; the start is still refused", workflowName);
+        }
+        return Fail(toolCallId, sw, reason);
+    }
+
+    private async Task RecordRefusalAsync(Guid? chatUserId, Guid conversationId, string workflowName, string repo, string? issueId, string reason)
+    {
+        if (_events is null) return;
+        if (chatUserId is null)
+        {
+            if (_ctx.TenantId is not { } tenant || tenant == Guid.Empty) return;
+            var tags = new Dictionary<string, string> { ["tenantId"] = tenant.ToString("D"), ["source"] = "orchestrator" };
+            if (!string.IsNullOrWhiteSpace(repo)) tags["repository"] = repo;
+            if (!string.IsNullOrWhiteSpace(issueId)) tags["issueId"] = issueId.Trim();
+            if (!string.IsNullOrWhiteSpace(_ctx.CorrelationId)) tags["correlationId"] = _ctx.CorrelationId!;
+            await _events.AppendAsync(new DomainEvent
+            {
+                Id = UuidV7.NewGuid(),
+                Type = Tamma.Api.Endpoints.TenantWorkflowStartEndpoints.StartRefusedEvent,
+                TenantId = tenant,
+                Tags = JsonSerializer.Serialize(tags),
+                Metadata = """{"workflowVersion":"1.0.0","eventSource":"orchestrator"}""",
+                Data = JsonSerializer.Serialize(new Dictionary<string, object?>
+                {
+                    ["definitionId"] = workflowName,
+                    ["repository"] = repo,
+                    ["reason"] = reason,
+                }),
+                CreatedAt = DateTime.UtcNow,
+            }).ConfigureAwait(false);
+            return;
+        }
+        {
+            var userId = chatUserId.Value;
+            await _events.AppendAsync(ChatWorkflowAudit.Event(
+                ChatEvents.WorkflowRefused,
+                _ctx.TenantId,
+                userId,
+                conversationId,
+                UuidV7.NewGuid(),
+                issueId,
+                new Dictionary<string, object?>
+                {
+                    ["workflowName"] = workflowName,
+                    ["repo"] = repo,
+                    ["reason"] = reason,
+                })).ConfigureAwait(false);
+        }
     }
 
     private static Guid ParseChatConversationId(string? correlationId)
