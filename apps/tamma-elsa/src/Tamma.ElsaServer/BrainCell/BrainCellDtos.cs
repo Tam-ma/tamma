@@ -901,7 +901,7 @@ public sealed class InternalCellOrcRequest
 [JsonConverter(typeof(ExactCallConverter))]
 public abstract record ExactCall
 {
-    public sealed record ProviderTurn(BrainRole Role, ModelTier Tier, IReadOnlyList<string> AllowedTools, ushort MaxTurns) : ExactCall;
+    public sealed record ProviderTurn(BrainRole Role, ModelTier Tier, IReadOnlyList<string> AllowedTools, ushort? MaxTurns = null) : ExactCall;
     public sealed record VerifyGate(string GateId, IReadOnlyList<string> RequiredChecks) : ExactCall;
     public sealed record GitAction(string ActionKey) : ExactCall;
     public sealed record McpTool(string Server, string Tool, string ArgsSchemaRef) : ExactCall;
@@ -948,11 +948,14 @@ public sealed class ExactCallConverter : JsonConverter<ExactCall>
         {
             case "provider_turn":
                 allowed = new[] { "type", "role", "tier", "allowed_tools", "max_turns" };
+                ushort? maxTurns = o.TryGetProperty("max_turns", out var mt) && mt.ValueKind != JsonValueKind.Null
+                    ? mt.GetUInt16()
+                    : null;
                 call = new ExactCall.ProviderTurn(
                     Enum<BrainRole>(o, "role", options),
                     Enum<ModelTier>(o, "tier", options),
                     StrList(o, "allowed_tools"),
-                    Req(o, "max_turns").GetUInt16());
+                    maxTurns);
                 break;
             case "verify_gate":
                 allowed = new[] { "type", "gate_id", "required_checks" };
@@ -1001,7 +1004,8 @@ public sealed class ExactCallConverter : JsonConverter<ExactCall>
                 writer.WritePropertyName("tier");
                 JsonSerializer.Serialize(writer, p.Tier, options);
                 WriteList(writer, "allowed_tools", p.AllowedTools);
-                writer.WriteNumber("max_turns", p.MaxTurns);
+                if (p.MaxTurns is ushort turns)
+                    writer.WriteNumber("max_turns", turns);
                 break;
             case ExactCall.VerifyGate g:
                 writer.WriteString("type", "verify_gate");

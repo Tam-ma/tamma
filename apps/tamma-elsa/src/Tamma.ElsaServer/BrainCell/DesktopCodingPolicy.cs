@@ -554,7 +554,7 @@ public static partial class DesktopCodingPolicy
                 "Write the design notes for this task before any code: read the surrounding code and the project's conventions, then decide "
                 + "the error handling, the logging, the observability and the data handling. Keep the notes in the run folder (design.md) "
                 + "and report them as a plan document with its sha256. Change no files.",
-                new List<ExactCall> { new ExactCall.ProviderTurn(BrainRole.Planner, ModelTier.Frontier, read, 24) }),
+                new List<ExactCall> { new ExactCall.ProviderTurn(BrainRole.Planner, ModelTier.Frontier, read) }),
             Red => (BrainRole.Tester, ModelTier.Balanced, "tester", "write-tests",
                 "Write the failing tests for this task from the design notes: the acceptance tests, the edge cases, invalid input, "
                 + "the failure paths (the error handling actually works) and the logs and traces emitted where the project tests them. "
@@ -570,7 +570,7 @@ public static partial class DesktopCodingPolicy
                     : string.Empty),
                 new List<ExactCall>
                 {
-                    new ExactCall.ProviderTurn(BrainRole.Tester, ModelTier.Balanced, write, 40),
+                    new ExactCall.ProviderTurn(BrainRole.Tester, ModelTier.Balanced, write),
                     new ExactCall.GitAction("commit"),
                 }),
             Green => (BrainRole.Implementer, GreenTier(s), "developer", s.IsBug ? "implement-fix" : "implement-feature",
@@ -579,20 +579,20 @@ public static partial class DesktopCodingPolicy
                 + "say why in coding.red_change_reason; a reviewer decides. Report tests_passed from the run.",
                 new List<ExactCall>
                 {
-                    new ExactCall.ProviderTurn(BrainRole.Implementer, GreenTier(s), write, 60),
+                    new ExactCall.ProviderTurn(BrainRole.Implementer, GreenTier(s), write),
                     new ExactCall.GitAction("commit"),
                 }),
             RedReview => (BrainRole.Reviewer, ModelTier.Frontier, "senior_developer", "code-review",
                 $"The implementation changed the red tests (sha256 {s.RedTestsSha256} → {s.ProposedRedTestsSha256}) and gave this reason: \"{s.ProposedRedChangeReason}\". Review only that change: "
                 + "accept it (review_approved: true) when the test was wrong and the change keeps testing the acceptance criteria; "
                 + "otherwise reject it (review_approved: false). Change no files.",
-                new List<ExactCall> { new ExactCall.ProviderTurn(BrainRole.Reviewer, ModelTier.Frontier, read, 16) }),
+                new List<ExactCall> { new ExactCall.ProviderTurn(BrainRole.Reviewer, ModelTier.Frontier, read) }),
             Refactor => (BrainRole.Implementer, ModelTier.Balanced, "developer", "refactor",
                 "Refactor the new code for clarity without changing behaviour. Keep every test green and leave the red tests "
                 + "unchanged (report coding.red_tests_sha256). Report tests_passed from the full run.",
                 new List<ExactCall>
                 {
-                    new ExactCall.ProviderTurn(BrainRole.Implementer, ModelTier.Balanced, write, 40),
+                    new ExactCall.ProviderTurn(BrainRole.Implementer, ModelTier.Balanced, write),
                     new ExactCall.GitAction("commit"),
                 }),
             Verify => (BrainRole.Tester, ModelTier.Balanced, "tester", "verify-change",
@@ -602,13 +602,13 @@ public static partial class DesktopCodingPolicy
                 new List<ExactCall>
                 {
                     new ExactCall.VerifyGate("verify", new[] { "build", "test", "lint" }),
-                    new ExactCall.ProviderTurn(BrainRole.Tester, ModelTier.Balanced, readRun, 24),
+                    new ExactCall.ProviderTurn(BrainRole.Tester, ModelTier.Balanced, readRun),
                 }),
             SelfReview => (BrainRole.Implementer, ModelTier.Frontier, "developer", "self-review",
                 "Review the whole change (`git diff base...HEAD`) as its author against the design notes and the checklist. "
                 + "Write the diff summary and the test list to the run folder and report them as summary and test_report documents. "
                 + SelfReviewRules + RecheckOnly(s) + DirectionForReview(s),
-                new List<ExactCall> { new ExactCall.ProviderTurn(BrainRole.Implementer, ModelTier.Frontier, readRun, 24) }),
+                new List<ExactCall> { new ExactCall.ProviderTurn(BrainRole.Implementer, ModelTier.Frontier, readRun) }),
             _ => throw new InvalidOperationException($"Stage '{s.Stage}' has no step."),
         };
 

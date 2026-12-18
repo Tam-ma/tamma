@@ -806,7 +806,7 @@ public static partial class DesktopReviewSettle
             sb.Append("\"vote\": accept | revise | person, \"reason\", \"red_flag\" (true only for an open issue that must not ship), ");
             sb.Append("\"objections\" (the open issue ids the red flag names, at most ")
               .Append(MaxObjections.ToString(CultureInfo.InvariantCulture)).Append(")}. Change no files.");
-            calls = s.Slots.Select(slot => (ExactCall)new ExactCall.ProviderTurn(RoleOf(slot), ModelTier.Frontier, read, 8)).ToList();
+            calls = s.Slots.Select(slot => (ExactCall)new ExactCall.ProviderTurn(RoleOf(slot), ModelTier.Frontier, read)).ToList();
         }
         else
         {
@@ -825,7 +825,7 @@ public static partial class DesktopReviewSettle
             sb.Append(s.Trigger is null
                 ? "Report settle.decision (accept | revise | person) and settle.reason. Do not report a vote. Change no files."
                 : "Report settle.decision (revise | replan | tech_debt | known_issue | person), settle.reason and settle.rationale. Do not report a vote. Change no files.");
-            calls = new List<ExactCall> { new ExactCall.ProviderTurn(BrainRole.Orchestrator, ModelTier.Frontier, read, 8) };
+            calls = new List<ExactCall> { new ExactCall.ProviderTurn(BrainRole.Orchestrator, ModelTier.Frontier, read) };
         }
 
         return new InternalStep
