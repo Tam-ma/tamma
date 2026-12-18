@@ -48,6 +48,7 @@ public class BrainCellWireFormatTests
     public void OrcRequest_RoundTripsByteForByte() => RoundTrips<InternalCellOrcRequest>("orc_request");
 
     [TestCase("directive_execute")]
+    [TestCase("directive_execute_no_max_turns")]
     [TestCase("directive_complete")]
     [TestCase("directive_escalate")]
     [TestCase("directive_halt")]
@@ -70,6 +71,7 @@ public class BrainCellWireFormatTests
     [TestCase("evaluate_request", "internal_cell_evaluate_request")]
     [TestCase("orc_request", "internal_cell_orc_request")]
     [TestCase("directive_execute", "internal_cell_directive_response")]
+    [TestCase("directive_execute_no_max_turns", "internal_cell_directive_response")]
     [TestCase("directive_complete", "internal_cell_directive_response")]
     [TestCase("directive_escalate", "internal_cell_directive_response")]
     [TestCase("directive_halt", "internal_cell_directive_response")]
@@ -232,6 +234,33 @@ public class BrainCellWireFormatTests
             foreach (var pt in step.ExactCalls.OfType<ExactCall.ProviderTurn>())
                 pt.MaxTurns.Should().BeNull($"cycle stage {stage} should not set a fixed turn limit");
         }
+
+        // Debug, Triage, Requirements and the review-settle steps do not either.
+        var debugState = DesktopDebugPolicy.Initial();
+        foreach (var stage in new[] { DesktopDebugPolicy.Intake, DesktopDebugPolicy.Gather, DesktopDebugPolicy.Instrument, DesktopDebugPolicy.Reproduce, DesktopDebugPolicy.Hypothesize, DesktopDebugPolicy.Experiment, DesktopDebugPolicy.RootCauseStage, DesktopDebugPolicy.RootCauseReview, DesktopDebugPolicy.Fix, DesktopDebugPolicy.Verify, DesktopDebugPolicy.Review })
+            NoProviderTurnSetsMaxTurns(DesktopDebugPolicy.StepFor(debugState with { Stage = stage }), $"debug stage {stage}");
+
+        var triageState = DesktopTriagePolicy.Initial("{\"title\":\"Fix bug\"}");
+        foreach (var stage in new[] { DesktopTriagePolicy.Mark, DesktopTriagePolicy.Context, DesktopTriagePolicy.Score, DesktopTriagePolicy.Ask, DesktopTriagePolicy.Fold, DesktopTriagePolicy.Criteria, DesktopTriagePolicy.Draft, "decision.review.developer", DesktopTriagePolicy.Decompose, DesktopTriagePolicy.CreateChildren, DesktopTriagePolicy.WriteLabels, DesktopTriagePolicy.Unmark })
+            NoProviderTurnSetsMaxTurns(DesktopTriagePolicy.StepFor(triageState with { Stage = stage }), $"triage stage {stage}");
+
+        var requirementsState = DesktopRequirementsPolicy.Initial();
+        foreach (var stage in new[] { DesktopRequirementsPolicy.Assess, DesktopRequirementsPolicy.Ask, DesktopRequirementsPolicy.Incorporate, DesktopRequirementsPolicy.Write })
+            NoProviderTurnSetsMaxTurns(DesktopRequirementsPolicy.StepFor(requirementsState with { Stage = stage }), $"requirements stage {stage}");
+
+        var issues = new[] { new SettleIssue("i1", "major", "correctness") };
+        var team = DesktopReviewSettle.Begin(1, "review", DesktopReviewSettle.Team, issues, reviewers: 2, extraRoundsUsed: 0, documentSha256: null);
+        NoProviderTurnSetsMaxTurns(DesktopReviewSettle.StepFor("Coding", DesktopReviewSettle.TeamStage, team, "code review", 2), "settle team step");
+        var orchestrator = DesktopReviewSettle.Begin(1, "review", DesktopReviewSettle.Orchestrator, issues, reviewers: 2, extraRoundsUsed: 0, documentSha256: null);
+        NoProviderTurnSetsMaxTurns(DesktopReviewSettle.StepFor("Coding", DesktopReviewSettle.OrchestratorStage, orchestrator, "code review", 2), "settle orchestrator step");
+    }
+
+    private static void NoProviderTurnSetsMaxTurns(InternalStep step, string what)
+    {
+        var turns = step.ExactCalls.OfType<ExactCall.ProviderTurn>().ToList();
+        foreach (var pt in turns)
+            pt.MaxTurns.Should().BeNull($"{what} should not set a fixed turn limit");
+        BrainCellWire.Serialize(step).Should().NotContain("max_turns", $"{what} must omit max_turns on the wire");
     }
 
     [Test]
