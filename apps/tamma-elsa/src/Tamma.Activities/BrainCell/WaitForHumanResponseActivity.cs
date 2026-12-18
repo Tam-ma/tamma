@@ -68,6 +68,12 @@ public class WaitForHumanResponseActivity : Activity
     [Input(Description = "Optional action key when pausing for per-action approval")]
     public Input<string?> ActionKey { get; set; } = new((string?)null);
 
+    [Input(Description = "Optional flag indicating the document went ahead on stated assumptions")]
+    public Input<bool?> Assumed { get; set; } = new((bool?)null);
+
+    [Input(Description = "Optional reason why the document went ahead on stated assumptions")]
+    public Input<string?> AssumptionReason { get; set; } = new((string?)null);
+
     [Input(Description = "Wait timeout in seconds before automatic expiry (default 3600)")]
     public Input<int> TimeoutSeconds { get; set; } = new(DefaultTimeoutSeconds);
 
@@ -106,6 +112,8 @@ public class WaitForHumanResponseActivity : Activity
         var reasonCode = ReasonCode.GetOrDefault(context);
         var options = ParseOptions(OptionsJson.GetOrDefault(context));
         var actionKey = ActionKey.GetOrDefault(context);
+        var assumed = Assumed.GetOrDefault(context);
+        var assumptionReason = AssumptionReason.GetOrDefault(context);
         var questions = ParseQuestions(QuestionsJson.GetOrDefault(context));
 
         var timeoutSeconds = TimeoutSeconds.GetOrDefault(context);
@@ -143,6 +151,8 @@ public class WaitForHumanResponseActivity : Activity
             Question = question,
             Options = options,
             ActionKey = string.IsNullOrWhiteSpace(actionKey) ? null : actionKey,
+            Assumed = assumed == true ? true : null,
+            AssumptionReason = assumed == true && !string.IsNullOrWhiteSpace(assumptionReason) ? assumptionReason : null,
             ExpiresAtMs = noTimeout ? null : expiresAtMs,
             Questions = questions.Count > 0 ? questions : null,
         };

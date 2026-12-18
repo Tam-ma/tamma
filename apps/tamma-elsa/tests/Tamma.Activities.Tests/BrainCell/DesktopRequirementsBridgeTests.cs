@@ -108,6 +108,7 @@ public class DesktopRequirementsBridgeTests
         r = await NextAsync(r, P.Assess, Verdict(P.VerdictClarify));
         r = await NextAsync(r, P.Ask, Questions(("Which users can export?", new[] { "Admins", "Everyone" })));
         var asked = r.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        asked.ActionKey.Should().BeNull();
         asked.Questions!.Should().ContainSingle().Which.Options.Should().Equal("Admins", "Everyone");
 
         // The Desktop app restarts: a fresh client, same seat, knows only its device and thread.
@@ -151,6 +152,19 @@ public class DesktopRequirementsBridgeTests
         });
         var approve = r.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
         approve.StageId.Should().Be(P.Approve);
+        approve.ActionKey.Should().Be("doc.accept.acceptance_criteria");
+        approve.Assumed.Should().BeTrue();
+        approve.AssumptionReason.Should().Be("no_new_questions");
+        var approveWire = BrainCellWire.Serialize(r);
+        approveWire.Should().Contain("\"action_key\":\"doc.accept.acceptance_criteria\"");
+        approveWire.Should().Contain("\"assumed\":true");
+        approveWire.Should().Contain("\"assumption_reason\":\"no_new_questions\"");
+
+        var activeApprove = (await ActiveAsync(Caller(), deviceId: "dev-1", threadId: "thread-7")).Runs.Should().ContainSingle().Subject;
+        var activeWait = activeApprove.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        activeWait.ActionKey.Should().Be("doc.accept.acceptance_criteria");
+        activeWait.Assumed.Should().BeTrue();
+        activeWait.AssumptionReason.Should().Be("no_new_questions");
 
         r = await RespondAsync(r, approve.WaitId, P.ChoiceApprove);
         var body = r.Decision.Should().BeOfType<InternalCellDecision.Complete>().Subject.Body!;
@@ -164,12 +178,106 @@ public class DesktopRequirementsBridgeTests
     }
 
     [Test]
+    public async Task Approve_answered_by_auto_records_auto_in_run_events()
+    {
+        var r = await StartAsync(Context(thread: "thread-auto"));
+        r = await NextAsync(r, P.Assess, Verdict(P.VerdictProceed));
+        r = await NextAsync(r, P.Write, new StepReceipt
+        {
+            Status = ReceiptStatus.Succeeded,
+            Documents = new() { new DocumentSummary { Kind = DocumentKind.Summary, Sha256 = new string('a', 64), ByteLen = 42 } },
+        });
+        var approve = r.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        approve.StageId.Should().Be(P.Approve);
+        approve.ActionKey.Should().Be("doc.accept.acceptance_criteria");
+        approve.Assumed.Should().BeNull();
+        approve.AssumptionReason.Should().BeNull();
+
+        r = await RespondAsync(r, approve.WaitId, P.ChoiceApprove, AnsweredBy.Auto);
+        r.Decision.Should().BeOfType<InternalCellDecision.Complete>();
+
+        var events = await Bridge(b => b.EventsAsync(new InternalCellEventsRequest
+        {
+            RunId = "run", Caller = Caller(), ElsaInstanceId = r.ElsaInstanceId,
+        }, default));
+        events.Ok.Should().BeTrue(events.Error);
+        var resumed = events.Value!.Events.Single(e => e.Kind == DesktopRunEventKinds.Resumed);
+        resumed.Choice.Should().Be(P.ChoiceApprove);
+        resumed.AnsweredBy.Should().Be(AnsweredBy.Auto);
+    }
+
+    [Test]
+    public async Task Escalate_with_no_rounds_left_marks_approve_wait_as_assumed_on_wire_and_active()
+    {
+        var r = await StartAsync(Context(thread: "thread-esc"));
+        for (var round = 1; round <= P.DefaultMaxRounds; round++)
+        {
+            r = await NextAsync(r, P.Assess, Verdict(P.VerdictClarify));
+            r = await NextAsync(r, P.Ask, Questions(($"Question {round}?", new[] { "A", "B" })));
+            var asked = r.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+            r = await RespondAsync(r, asked.WaitId, P.ChoiceAnswer);
+            r = await NextAsync(r, P.Incorporate, NewQuestions(true));
+        }
+
+        // Round cap reached: VerdictEscalate routes to write on stated assumptions.
+        r = await NextAsync(r, P.Assess, Verdict(P.VerdictEscalate));
+        Execute(r, P.Write).Brief.Should().Contain("assumption");
+        r = await NextAsync(r, P.Write, new StepReceipt
+        {
+            Status = ReceiptStatus.Succeeded,
+            Documents = new() { new DocumentSummary { Kind = DocumentKind.Summary, Sha256 = new string('e', 64), ByteLen = 50 } },
+        });
+
+        var approve = r.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        approve.StageId.Should().Be(P.Approve);
+        approve.ActionKey.Should().Be("doc.accept.acceptance_criteria");
+        approve.Assumed.Should().BeTrue();
+        approve.AssumptionReason.Should().Be("round_cap");
+
+        var active = (await ActiveAsync(Caller(), deviceId: "dev-1", threadId: "thread-esc")).Runs.Should().ContainSingle().Subject;
+        var activeWait = active.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        activeWait.Assumed.Should().BeTrue();
+        activeWait.AssumptionReason.Should().Be("round_cap");
+    }
+
+    [Test]
     public async Task Active_from_another_seat_or_tenant_gets_nothing()
     {
         await StartAsync(Context());
         (await ActiveAsync(Caller())).Runs.Should().ContainSingle();
         (await ActiveAsync(Caller(seat: "seat-2"))).Runs.Should().BeEmpty();
         (await ActiveAsync(Caller(tenant: "tenant-b"))).Runs.Should().BeEmpty();
+    }
+
+    [Test]
+    public async Task Automated_proceed_is_refused_on_requirements_ask_wait()
+    {
+        var r = await StartAsync(Context());
+        r = await NextAsync(r, P.Assess, Verdict(P.VerdictClarify));
+        r = await NextAsync(r, P.Ask, Questions(("Which output format?", new[] { "CSV", "JSON" })));
+        var askWait = r.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+
+        // Automation / orchestrator must not skip questions and grant itself user_skipped.
+        var autoProceed = await Bridge(b => b.RespondAsync(new InternalCellRespondRequest
+        {
+            RunId = "run", Caller = Caller(), ElsaInstanceId = r.ElsaInstanceId, BookmarkToken = r.BookmarkToken,
+            WaitId = askWait.WaitId, Choice = P.ChoiceProceed, AnsweredBy = AnsweredBy.Auto,
+        }, default));
+        autoProceed.Ok.Should().BeFalse();
+        autoProceed.StatusCode.Should().Be(400);
+        autoProceed.Error.Should().Be("proceed_requires_user");
+
+        // The wait stays open for the person, who can still choose proceed and get user_skipped.
+        r = await RespondAsync(r, askWait.WaitId, P.ChoiceProceed, AnsweredBy.User);
+        Execute(r, P.Write);
+        r = await NextAsync(r, P.Write, new StepReceipt
+        {
+            Status = ReceiptStatus.Succeeded,
+            Documents = new() { new DocumentSummary { Kind = DocumentKind.Plan, Sha256 = new string('c', 64), ByteLen = 512 } },
+        });
+        var approveWait = r.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        approveWait.Assumed.Should().BeTrue();
+        approveWait.AssumptionReason.Should().Be("user_skipped");
     }
 
     [Test]
@@ -343,12 +451,13 @@ public class DesktopRequirementsBridgeTests
         return result.Value!;
     }
 
-    private async Task<InternalCellDirectiveResponse> RespondAsync(InternalCellDirectiveResponse current, string waitId, string choice)
+    private async Task<InternalCellDirectiveResponse> RespondAsync(
+        InternalCellDirectiveResponse current, string waitId, string choice, AnsweredBy answeredBy = AnsweredBy.User)
     {
         var result = await Bridge(b => b.RespondAsync(new InternalCellRespondRequest
         {
             RunId = "run", Caller = Caller(), ElsaInstanceId = current.ElsaInstanceId, BookmarkToken = current.BookmarkToken,
-            WaitId = waitId, Choice = choice, AnsweredBy = AnsweredBy.User,
+            WaitId = waitId, Choice = choice, AnsweredBy = answeredBy,
         }, default));
         result.Ok.Should().BeTrue($"respond failed: {result.StatusCode} {result.Error}");
         return result.Value!;
