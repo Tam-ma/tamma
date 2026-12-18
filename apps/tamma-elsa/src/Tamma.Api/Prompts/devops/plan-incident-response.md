@@ -2,7 +2,7 @@
 variables: workItemJson, contextFindings, conventions
 enableTools: false
 maxTokens: 8192
-version: 4
+version: 5
 ---
 Plan the response to the incident in the work item as ordered steps.
 
@@ -67,3 +67,5 @@ Field rules, which the reply is validated against:
 - The root `files` is the union of every step's `files`.
 
 If the inputs are not enough to plan from, return a single step with `"id": "BLOCKED"` whose `description` says what is missing, with `"files": ["ops://incident"]` and a `testing` that names the information needed.
+
+You are done when the steps stabilise the impact of the incident in `[work_item]` before any root-cause work, include verification and stakeholder communication, each step's `dependsOn` names only other steps in this plan, and the root `files` is the union of every step's `files`.

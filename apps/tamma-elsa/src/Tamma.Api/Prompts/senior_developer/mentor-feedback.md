@@ -2,7 +2,7 @@
 variables: analysis, skillLevel, helpStyle
 enableTools: false
 maxTokens: 4096
-version: 3
+version: 4
 ---
 Turn the analysis below into mentoring feedback for the developer. The analysis is either a review of the developer's change or a diagnosis of what is blocking them.
 
@@ -26,3 +26,5 @@ For each problem in the analysis, explain why it matters and which practice or p
 - `example`: state the cause and show a short code example of the approach, with an explanation. Keep it an example to learn from, not a finished change to paste.
 
 Reply in plain text addressed to the developer: one short paragraph per problem, then one sentence on what the change did well if the analysis shows it. If the analysis reports no problems, say so in one or two sentences.
+
+You are done when each problem in `[analysis]` has its own paragraph that explains why it matters and gives the help `[help_style]` calls for.

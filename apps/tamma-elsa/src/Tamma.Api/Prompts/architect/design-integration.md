@@ -2,7 +2,7 @@
 variables: workItemJson, contextFindings, conventions
 enableTools: true
 maxTokens: 8192
-version: 2
+version: 3
 ---
 Plan the integration between systems or services that the work item needs, as ordered tasks.
 
@@ -43,3 +43,5 @@ Field rules:
 - Each `id` is unique. `dependencies` lists the ids of tasks that have to finish first, and tasks appear after the tasks they depend on.
 - `files` may be `[]` for a task that changes no file.
 - If the inputs are not enough to plan from, return a single task with `"id": "BLOCKED"` whose `description` says what is missing.
+
+You are done when each system or service the work item connects has a task covering its contract and data mapping, its authentication, and its timeouts, retries and idempotency.

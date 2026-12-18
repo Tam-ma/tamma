@@ -2,7 +2,7 @@
 variables: workItemJson, contextFindings, conventions
 enableTools: false
 maxTokens: 4096
-version: 3
+version: 4
 ---
 Rewrite the requirement in the work item below so that it includes the stakeholder's answers to the clarifying questions.
 
@@ -34,3 +34,5 @@ Field rules, which the reply is validated against:
 - `clarifiedRequirement` is not empty and is the whole requirement, not only the changed parts.
 - `remainingAmbiguities` may be empty; each entry is a non-empty string.
 - `resolved` is a boolean: `true` only when nothing in `remainingAmbiguities` would change how the requirement is implemented.
+
+You are done when every answer in `[context_findings]` is a concrete statement in `clarifiedRequirement`, and every point the answers left open is in `remainingAmbiguities`.

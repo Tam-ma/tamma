@@ -2,7 +2,7 @@
 variables: workItemJson, findings, conventions
 enableTools: false
 maxTokens: 4096
-version: 2
+version: 3
 ---
 Write a research report on the work item below from the gathered context: ranked findings with confidence scores, for the engineering team.
 
@@ -43,3 +43,5 @@ Field rules, which the reply is validated against:
 - `relevance`, `confidence` and `overallConfidence` are decimals from 0.0 to 1.0. `overallConfidence` is your confidence across all the findings.
 - `findings` is ordered by `relevance` descending, then `confidence` descending.
 - `citations` lists sources that appear in the gathered context.
+
+You are done when every finding cites a source from `[gathered_context]`, and `summary` answers the work item's question as far as that context allows and names what it could not establish.

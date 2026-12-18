@@ -2,7 +2,7 @@
 variables: workItemJson, contextFindings, acceptanceCriteriaJson, conventions
 enableTools: false
 maxTokens: 8192
-version: 2
+version: 3
 ---
 Draft the user flows for the feature in the work item below: the screens a user moves through, the states each screen can be in, and the transitions between them. The draft is reviewed before anything is built.
 
@@ -54,3 +54,5 @@ Field rules:
 - Every flow has at least one screen, and every screen has a non-empty `purpose` and `states`.
 - `from` and `to` in every transition are ids of screens listed in the same flow.
 - `openQuestions` is `[]` when nothing is undecided.
+
+You are done when every user task in `[work_item]` has a flow, every screen has its states and accessibility requirements, every transition names its trigger, and every point left undecided is in `openQuestions`.

@@ -2,7 +2,7 @@
 variables: workItemJson, baseBranch, conflicts, conventions
 enableTools: true
 maxTokens: 16384
-version: 2
+version: 3
 ---
 Finish the merge of the base branch `{{baseBranch}}` into this pull request branch. Some files conflict. The branch has to keep both changes: what the base branch changed, and what this branch did for the work item below.
 
@@ -36,3 +36,5 @@ Write your report to `.tamma/conflicts.json`, with one entry for every conflicte
 ```
 
 `status` is `resolved` or `unsure`, and an `unsure` entry carries a `reason`. A missing report, a file left out of it, or a file that still holds conflict markers is treated as `unsure`.
+
+You are done when every file in `[conflicted_files]` has an entry in `.tamma/conflicts.json` and no file marked `resolved` still holds a conflict marker.

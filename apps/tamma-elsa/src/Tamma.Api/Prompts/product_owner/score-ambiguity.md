@@ -2,7 +2,7 @@
 variables: workItemJson, contextFindings, conventions
 enableTools: false
 maxTokens: 2048
-version: 2
+version: 3
 ---
 Score how ambiguous or underspecified the requirement in the work item below is. The team uses the score to decide whether to ask clarifying questions before work starts.
 
@@ -42,3 +42,5 @@ Field rules, which the reply is validated against:
 - `score` and `confidence` are decimals from 0.0 to 1.0. `confidence` is how sure you are of the score.
 - `rationale` is not empty.
 - `ambiguities` may be empty. Each entry has a non-empty `description` and a `type` from the four above.
+
+You are done when every vague, missing, contradictory or implicit point in the requirement is in `ambiguities`, and `score` and `rationale` follow from that list.

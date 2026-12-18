@@ -2,7 +2,7 @@
 variables: issueJson, repoContext
 enableTools: false
 maxTokens: 2048
-version: 2
+version: 3
 ---
 Classify the issue or alert below by its technical and architectural impact.
 
@@ -32,3 +32,5 @@ Reply with one JSON object of this shape:
 }
 ```
 `relatedIssues` lists only issues named in the inputs.
+
+You are done when every field is set from evidence in `[issue]` or `[repository_context]`, and `reasoning` says how far the problem reaches across services or contracts and what was missing for any field you set cautiously.

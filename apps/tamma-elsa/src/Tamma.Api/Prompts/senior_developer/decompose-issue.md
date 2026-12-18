@@ -2,7 +2,7 @@
 variables: workItemJson, findings, conventions
 enableTools: false
 maxTokens: 4096
-version: 3
+version: 4
 ---
 Break the issue below into an ordered set of smaller sub-tasks that can each be implemented and merged on their own.
 
@@ -53,3 +53,5 @@ Field rules, which the reply is validated against:
 - `complexity` is `low`, `medium` or `high`.
 - Every entry in `dependsOn` is the `id` of another sub-task in this reply.
 - `subtasks` is ordered so that each sub-task comes after the ones it depends on.
+
+You are done when every part of the issue in `[work_item]` is covered by a sub-task with its own `acceptanceCriteria`, and no sub-task adds work the issue does not ask for.

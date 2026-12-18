@@ -2,7 +2,7 @@
 variables: subjectJson, planJson, workItemJson, a11yStandard, conventions, repairNotes
 enableTools: false
 maxTokens: 4096
-version: 3
+version: 4
 ---
 Audit the design document below (a UI spec or a description of a UI change) against the accessibility standard.
 
@@ -63,3 +63,5 @@ Field rules, which the reply is validated against:
 - When you find nothing, return `"issues": []` with `approve`.
 
 `[validation_feedback]` is empty on a first attempt.
+
+You are done when every surface in `[document]` has been checked for semantics, keyboard, focus, contrast and announcements, and each failure is an issue whose `category` names the clause it breaks.

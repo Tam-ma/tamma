@@ -2,7 +2,7 @@
 variables: workItemJson, contextFindings, conventions
 enableTools: true
 maxTokens: 8192
-version: 2
+version: 3
 ---
 Plan the API contract for the work item as ordered tasks.
 
@@ -43,3 +43,5 @@ Field rules:
 - Each `id` is unique. `dependencies` lists the ids of tasks that have to finish first, and tasks appear after the tasks they depend on.
 - `files` may be `[]` for a task that changes no file.
 - If the inputs are not enough to plan from, return a single task with `"id": "BLOCKED"` whose `description` says what is missing.
+
+You are done when every endpoint or operation the work item needs has a task that fixes its request and response schemas, its errors and its versioning, and every task that breaks an existing consumer says so in its `description`.

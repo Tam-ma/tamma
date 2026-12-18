@@ -2,7 +2,7 @@
 variables: workItemJson, contextFindings, conventions
 enableTools: true
 maxTokens: 8192
-version: 2
+version: 3
 ---
 Plan the refactoring in the work item as ordered tasks.
 
@@ -43,3 +43,5 @@ Field rules:
 - Each `id` is unique. `dependencies` lists the ids of tasks that have to finish first, and tasks appear after the tasks they depend on.
 - `files` may be `[]` for a task that changes no file.
 - If the inputs are not enough to plan from, return a single task with `"id": "BLOCKED"` whose `description` says what is missing.
+
+You are done when every task preserves behaviour and leaves the tests passing, characterization tests come before any task that changes thinly covered code, and each file's `action` matches whether that file exists.

@@ -2,7 +2,7 @@
 variables: testTarget, tasksJson, contextIds, repository, branchName, conventions
 enableTools: true
 maxTokens: 8192
-version: 5
+version: 6
 ---
 Write the test cases for the implementation tasks below, before the implementation exists. The tests are expected to fail until the tasks are implemented.
 
@@ -56,3 +56,5 @@ Field rules, which the reply is validated against:
 - Each case has a non-empty `taskId` naming the task it covers, and a non-empty `behavior` stating one expected behaviour.
 - No two cases state the same `behavior` for the same `taskId`.
 - `testCode` is the test's code as a JSON string, not a fenced block.
+
+You are done when every task in `[tasks]` has test cases for its normal path, error paths and edge cases, and each new test you ran failed because the behaviour is missing.

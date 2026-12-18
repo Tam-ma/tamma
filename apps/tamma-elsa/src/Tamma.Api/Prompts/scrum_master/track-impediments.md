@@ -2,7 +2,7 @@
 variables: eventWindowJson, openImpedimentsJson, sprintPlanJson
 enableTools: false
 maxTokens: 4096
-version: 2
+version: 3
 ---
 Build the impediment register for the period below from the team's recorded events: each blocker or standing source of friction, its impact, and who should own removing it.
 
@@ -41,3 +41,5 @@ Field rules, which the reply is validated against:
 - `summary` is not empty, and `findings` has at least one entry. When there are no impediments, return one finding that says so and cites the window.
 - Every finding cites at least one source in `citations`: an event id, issue, pull request or document from the inputs.
 - `relevance`, `confidence` and `overallConfidence` are each from 0 to 1.
+
+You are done when every item in `[open_impediments]` and every new blocker in `[events]` has a finding marked `open:`, `new:` or `resolved:`, and each one still open names a proposed owner.

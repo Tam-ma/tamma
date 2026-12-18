@@ -2,7 +2,7 @@
 variables: workItemJson, currentTask, conventions
 enableTools: true
 maxTokens: 16384
-version: 3
+version: 4
 ---
 Write API reference documentation for the change on this branch.
 
@@ -27,3 +27,5 @@ Read the change on this branch and the documentation that already exists. Cover 
 - Document only behaviour the change has. If you cannot tell from the code how something behaves, leave it out and say so in your report.
 
 End with a short plain-text report: the files you changed, and the result of any check you ran.
+
+You are done when every endpoint, command or public signature the change adds or alters is documented with its parameters, results, errors and an example, and your report lists the files you changed and the result of any check.

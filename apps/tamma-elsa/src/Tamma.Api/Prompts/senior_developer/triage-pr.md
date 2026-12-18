@@ -2,7 +2,7 @@
 variables: repository, prNumber, threadsJson
 enableTools: false
 maxTokens: 4096
-version: 3
+version: 4
 ---
 Decide what to do with each open review thread on pull request {{prNumber}} in {{repository}}. Each thread is an unresolved comment from a reviewer: a person with write access or a review bot.
 
@@ -30,3 +30,5 @@ Field rules:
 - `threadId` is copied exactly from `[threads]`.
 - `decision` is `fix`, `answer`, `decline` or `needs-human`. A missing or unclear entry is treated as `needs-human`.
 - `reply` is required for `answer`, `decline` and `needs-human`. Keep it short and plain; it is posted on the thread as written.
+
+You are done when every thread in `[threads]` has exactly one entry, and every `answer`, `decline` or `needs-human` entry has a `reply`.

@@ -2,7 +2,7 @@
 variables: workItemJson, planJson, conventions
 enableTools: true
 maxTokens: 8192
-version: 3
+version: 4
 ---
 Rebuild the path of a production failure from redacted telemetry, so that the failure can be reproduced locally without production data. This is a read-only task: change no file in the repository.
 
@@ -38,3 +38,5 @@ Write the result to `.tamma/report.json` as JSON and nothing else:
 }
 ```
 `enoughSignal` is a boolean. The report is unreadable without it.
+
+You are done when `.tamma/report.json` traces the failure in `[plan]` through `path`, `requestSequence` and `dataShape` with no copied values, or has `enoughSignal` set to `false` and `missingSignal` naming what would have shown the cause.

@@ -189,7 +189,7 @@ public class TestPlanAuthoringWorkflowStructureTests
         var template = Tamma.Api.Auth.SystemPrompts.GetRoleAction("tester", "plan-test-strategy");
         template.Should().NotBeNull();
         template!.EnableTools.Should().BeFalse();
-        template.Version.Should().Be(4);
+        template.Version.Should().Be(5);
     }
 
     [Test]

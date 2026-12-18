@@ -2,7 +2,7 @@
 variables: workItemJson, findings, audience
 enableTools: false
 maxTokens: 4096
-version: 3
+version: 4
 ---
 Write a blameless postmortem for the incident below.
 
@@ -41,3 +41,5 @@ Field rules, which the reply is validated against:
 - `audience` is one of `engineering`, `developer`, `user`, `ops`, `stakeholder`, `team`, in lowercase. Use the value in `[audience]`; when it is empty, use `engineering`.
 - `title` is not empty and names the incident.
 - `body` is not empty.
+
+You are done when `body` gives the impact and timeline, and every root cause and follow-up in `[findings]` appears under Root cause or Action items.

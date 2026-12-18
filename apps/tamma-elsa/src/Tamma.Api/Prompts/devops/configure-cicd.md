@@ -2,7 +2,7 @@
 variables: workItemJson, currentTask, conventions
 enableTools: true
 maxTokens: 16384
-version: 2
+version: 3
 ---
 Make the CI/CD pipeline change in the current task below.
 
@@ -27,3 +27,5 @@ Do not commit, push or open a pull request, and do not print secrets or environm
 End with a short plain-text report: the files you changed, the commands you ran, and their results.
 
 When the task or the instructions after it ask for a report file such as `.tamma/report.json`, also write that file in exactly the shape they give. The caller reads that file, not your reply.
+
+You are done when the change in `[current_task]` is made, the project's build and tests pass with the existing pipeline jobs still valid, and your report lists the files you changed and the commands you ran.

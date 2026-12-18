@@ -2,7 +2,7 @@
 variables: request, acceptanceCriteria, testResults, diff, conventions
 enableTools: false
 maxTokens: 8192
-version: 4
+version: 5
 ---
 Do the final acceptance check: decide, criterion by criterion, whether the delivered change does what the issue asked. You judge only; you change nothing.
 
@@ -59,3 +59,5 @@ Reply with one JSON object of this shape (the values are illustrative):
   "summary": {"decision": "REQUEST_CHANGES", "text": "AC-1 is met. AC-2 has no test. ASK-1 is not built.", "filesReviewed": 0, "issuesBySeverity": {"critical": 0, "major": 0, "minor": 0, "style": 0}}
 }
 ```
+
+You are done when every entry in `[acceptance_criteria]` has exactly one result in `issues` with its evidence, and `summary.decision` is `APPROVE` only if all of them are `met`.

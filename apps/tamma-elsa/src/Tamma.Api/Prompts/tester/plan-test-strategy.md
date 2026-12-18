@@ -2,7 +2,7 @@
 variables: workItemJson, contextFindings, conventions
 enableTools: false
 maxTokens: 8192
-version: 4
+version: 5
 ---
 Write the test plan for the work item below: what testing covers, which risks matter most, how each risk is tested, where, and when testing starts and ends. This is the strategy above the test cases, not the cases themselves; name no test files and write no test code.
 
@@ -62,3 +62,5 @@ Field rules, which the reply is validated against:
 - `acceptanceCriteriaRefs` holds criterion ids from the accepted acceptance criteria. When criteria are given, a line may cite only ids that exist, and every criterion id must be cited by at least one line.
 - `environments` lists where the tests run.
 - `entryCriteria` and `exitCriteria` each hold at least one non-empty entry.
+
+You are done when every acceptance criterion id in `[context_findings]` is cited by at least one strategy line, every risk area has a line with a coverage target, and the ranks run 1, 2, 3 with no gaps or ties.

@@ -2,7 +2,7 @@
 variables: eventWindowJson, sprintPlanJson, previousDigest, repairNotes
 enableTools: false
 maxTokens: 4096
-version: 3
+version: 4
 ---
 Write a standup digest from the team's recorded events for the last working day: what moved, what is blocked, and what is at risk.
 
@@ -47,3 +47,5 @@ Field rules, which the reply is validated against:
 - Every finding cites, in `citations`, the `eventId` of at least one event in `[events]`. A finding that cites no event from `[events]` is rejected. You may also cite issues or pull requests.
 - `blocker` is only for a finding that blocks work; leave it out otherwise. `owningRole` is the role that must act to unblock it, one of: developer, senior_developer, tester, security, devops, architect, product_owner, tech_writer, scrum_master, project_manager, ux_designer. `issueId` is the blocked issue, when the events name one.
 - `relevance`, `confidence` and `overallConfidence` are each from 0 to 1.
+
+You are done when every blocker and every status change in `[events]` is in `findings`, blockers first, each citing the events it rests on.

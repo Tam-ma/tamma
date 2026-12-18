@@ -2,7 +2,7 @@
 variables: workItemJson, contextFindings, acceptanceCriteriaJson, repository, conventions
 enableTools: false
 maxTokens: 8192
-version: 2
+version: 3
 ---
 Write the system design for the feature in the work item below: its API contract, its data model and its integration points, with the alternatives you weighed. The design is reviewed and accepted before implementation is planned.
 
@@ -53,3 +53,5 @@ Field rules, which the reply is validated against:
 - `summary`, `recommendation` and `constraintEvaluation` are non-empty.
 - `alternatives` has at least two entries, each with a unique `id` and non-empty `name` and `tradeoffs`.
 - `recommendedAlternativeId` is the `id` of one listed alternative.
+
+You are done when the recommended alternative covers every API, data and integration surface the work item touches, and `constraintEvaluation` addresses each constraint in the inputs and each criterion in `[acceptance_criteria]`, or names it as an open question.

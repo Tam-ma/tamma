@@ -2,7 +2,7 @@
 variables: eventWindowJson, sprintPlanJson, blockersJson, audience
 enableTools: false
 maxTokens: 4096
-version: 2
+version: 3
 ---
 Write a status report on progress against commitments for the period below, from the recorded events.
 
@@ -46,3 +46,5 @@ Field rules, which the reply is validated against:
 - `kind` is `status-update`.
 - `audience` is one of `engineering`, `developer`, `user`, `ops`, `stakeholder`, `team`, in lowercase. Use the value in `[audience]`; when it is empty, use `stakeholder`.
 - `title` and `body` are not empty.
+
+You are done when every item completed in `[events]` is under Delivered and every open item in `[blockers]` is under Risks & Blockers, each naming the event, issue or pull request it rests on.

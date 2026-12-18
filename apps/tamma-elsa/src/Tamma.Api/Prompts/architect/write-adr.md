@@ -2,7 +2,7 @@
 variables: workItemJson, findings, audience
 enableTools: false
 maxTokens: 4096
-version: 3
+version: 4
 ---
 Write an Architecture Decision Record (ADR) for the one significant technical decision the inputs describe: what was decided, why, what it costs, and what was rejected.
 
@@ -42,3 +42,5 @@ Field rules, which the reply is validated against:
 - `audience` is one of `engineering`, `developer`, `user`, `ops`, `stakeholder`, `team`, in lowercase. Use the value in `[audience]`; when it is empty, use `engineering`.
 - `title` is not empty and names the decision, not the work item.
 - `body` is not empty.
+
+You are done when `body` states the decision in the past tense, names each alternative from the inputs with the reason it was rejected, and lists the accepted costs, or says plainly what the inputs did not show.

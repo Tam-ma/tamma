@@ -2,7 +2,7 @@
 variables: workItemJson, contextFindings, conventions
 enableTools: true
 maxTokens: 8192
-version: 4
+version: 5
 ---
 Plan the work item below as ordered tasks, with the design decisions made in the plan.
 
@@ -60,3 +60,5 @@ Field rules, which the reply is validated against:
 - The root `files` is the union of every task's `files`.
 
 Add a `docs` task when the change alters a public API, a command-line interface, configuration or operational behaviour. A `docs` task may carry `docType`: `user` (the default), `api` or `runbook`. Its `files` are documentation files where the project already keeps its docs.
+
+You are done when every requirement in `[work_item]` is delivered by a task, each task's `description` settles its design choice, and every path in `files` was checked with your tools.

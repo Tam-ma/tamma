@@ -2,7 +2,7 @@
 variables: workItemJson, planJson, conventions
 enableTools: true
 maxTokens: 8192
-version: 2
+version: 3
 ---
 Collect the logs, metrics and traces that explain a bug in one environment. This is a read-only task: change no file, restart nothing, open no shell on a server, and write to no system.
 
@@ -39,3 +39,5 @@ Field rules:
 - `telemetry` is `available`, `missing` or `unredacted`.
 - `evidence` is not empty when `telemetry` is `available`. Include only what you read from the environment.
 - `attached` is `true` only if you attached a debugger.
+
+You are done when `.tamma/report.json` holds the redacted evidence that bears on the symptom in `[plan]` and names any `missingSignal`, or reports `telemetry` as `missing` or `unredacted`.

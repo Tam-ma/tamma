@@ -2,7 +2,7 @@
 variables: incidentJson, telemetryContext, recentChanges, conventions
 enableTools: false
 maxTokens: 8192
-version: 3
+version: 4
 ---
 Analyse the root cause of the operational incident below and report ranked hypotheses. The incident response and the postmortem are built on this analysis; they are separate tasks, so do not write response steps or a postmortem here.
 
@@ -50,3 +50,5 @@ Field rules, which the reply is validated against:
 - Each `confidence` is from 0 to 1. `rank` values are unique, and rank 1 has the highest confidence.
 - A non-empty `suggestedFix` names at least one file or system part in `affectedFiles`. Leave both empty when you have no concrete fix.
 - `analysisSummary` is not empty.
+
+You are done when every cause that `[telemetry]` and `[recent_changes]` support is ranked in `hypotheses` with its evidence, or `hypotheses` is empty and `analysisSummary` names the missing signal.

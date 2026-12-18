@@ -2,7 +2,7 @@
 variables: workItemJson, contextFindings, conventions
 enableTools: true
 maxTokens: 8192
-version: 4
+version: 5
 ---
 Write the implementation plan for the work item as ordered tasks.
 
@@ -58,3 +58,5 @@ Field rules:
 - `files` may be `[]` for a task that changes no file.
 - Every `design` field is filled in. Write "none" with the reason when an item does not apply.
 - If the inputs are not enough to plan from, return a single task with `"id": "BLOCKED"` whose `description` says what is missing.
+
+You are done when every requirement and acceptance criterion in `[work_item]` is delivered by a task in `tasks`, every path in `files` has the right `create` or `modify` action, and every `design` field is filled in.

@@ -2,7 +2,7 @@
 variables: workItemJson, planJson, conventions
 enableTools: true
 maxTokens: 8192
-version: 3
+version: 4
 ---
 Plan where and how this project is hosted. This step plans only: change no file and nothing outside the repository.
 
@@ -45,3 +45,5 @@ Field rules, which the report is read against:
 - No field carries a secret value, a token, a password, a connection string or personal data. A report that does is discarded.
 
 If the repository does not show enough to choose a host or the environments, write no report and say what is missing.
+
+You are done when `.tamma/report.json` names a host and every environment the project needs with its secret names, and `missing` lists each of backup, logging and CI the project lacks; or, when the repository does not show enough, you wrote no report and said what is missing.

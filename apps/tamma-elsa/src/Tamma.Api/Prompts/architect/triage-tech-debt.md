@@ -2,7 +2,7 @@
 variables: debtItemJson, contextFindings, repository
 enableTools: false
 maxTokens: 2048
-version: 2
+version: 3
 ---
 Draft a triage decision for the technical-debt or standing-risk item below, which a scheduled scan of the codebase reported. Reviewers check the draft before it is accepted.
 
@@ -40,3 +40,5 @@ Field rules, which the reply is validated against:
 - `automation`: `auto` when the work is safe to do end to end without a person; `assist` when it can be done but a person should steer; `needs-human` when a person has to decide.
 - `split` is `true` only when the work has two or more parts that can each be built and reviewed on their own, and always when `complexity` is `epic`. `splitReason` is required when `split` is `true`.
 - `needs-human` applies when fixing the debt requires an architectural decision.
+
+You are done when `reasoning` states how far the debt's damage reaches and how fast it grows, with the evidence for each from `[debt_item]` or `[context_findings]`, and names any input that was missing.

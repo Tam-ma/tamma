@@ -2,7 +2,7 @@
 variables: errorContext, stackTrace, relevantCode, recentChanges, conventions
 enableTools: true
 maxTokens: 8192
-version: 3
+version: 4
 ---
 Diagnose the failure below and specify its fix.
 
@@ -49,3 +49,5 @@ Reply with one JSON object of this shape:
 }
 ```
 `verification` lists commands to run; do not present them as already run unless you ran them. When the inputs do not let you find the root cause, set `confidence` to `low`, leave `fix.files` empty, and say in `fixStrategy` what you need to see.
+
+You are done when `diagnosis.rootCause` names the file and line that cause the failure in `[error_context]` and `verification.commands` would show the fix works, or when `confidence` is `low` and `fixStrategy` says what you need to see.

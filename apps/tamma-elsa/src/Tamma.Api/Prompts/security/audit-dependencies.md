@@ -2,7 +2,7 @@
 variables: workItemJson, planJson, conventions
 enableTools: true
 maxTokens: 16384
-version: 3
+version: 4
 ---
 Audit the repository's dependencies: find what can be updated and what is vulnerable. A later step applies the updates you approve, so change no file in the repository other than the report.
 
@@ -48,3 +48,5 @@ Write the result to `.tamma/report.json` as JSON and nothing else:
 }
 ```
 An empty `candidates` list means every dependency is current.
+
+You are done when `.tamma/report.json` lists every update your tools reported, and every major version in it has a `verdict` and a `reason`.

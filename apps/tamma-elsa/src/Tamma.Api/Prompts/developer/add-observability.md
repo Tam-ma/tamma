@@ -2,7 +2,7 @@
 variables: workItemJson, currentTask, conventions
 enableTools: true
 maxTokens: 16384
-version: 3
+version: 4
 ---
 Add the missing log line, trace span or metric described in the current task below, at a place where debugging found a blind spot.
 
@@ -30,3 +30,5 @@ Add the missing log line, trace span or metric described in the current task bel
 Work in the checkout: read the code with your tools, edit the files in place, and run the project's build and tests. Do not commit, push or open a pull request, and do not print secrets or environment variables. When the gap cannot be closed without logging something the data rules forbid, stop and say why instead of logging it.
 
 End with a short plain-text report: the files you changed, the event name you added, the commands you ran, and their results.
+
+You are done when the gap in `[current_task]` emits an event with a stable name and no forbidden data, a test shows it is emitted (unless the addition is temporary), and your report names the event and the commands you ran.

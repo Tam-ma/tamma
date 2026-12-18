@@ -2,7 +2,7 @@
 variables: workItemJson, planJson, conventions
 enableTools: true
 maxTokens: 8192
-version: 2
+version: 3
 ---
 Review a database migration for data loss before it is merged. You review only: change no file.
 
@@ -34,3 +34,5 @@ Field rules, which the report is read against:
 - `decision` is `approve` or `concerns`.
 - Use `approve` only when `concerns` is `[]`. An approval that lists a concern is not counted as an approval.
 - If `files` is empty, or you cannot read the migration files, decide `concerns` and say that in `concerns`.
+
+You are done when you have read every file named in `files` and checked each step against the four questions above, and `.tamma/report.json` holds a `decision` with a `concerns` entry for every problem you found.

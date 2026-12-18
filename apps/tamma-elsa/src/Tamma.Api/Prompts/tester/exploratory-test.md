@@ -2,7 +2,7 @@
 variables: workItemJson, testTarget, contextFindings, conventions
 enableTools: false
 maxTokens: 8192
-version: 3
+version: 4
 ---
 Write the charter for an exploratory testing session on the test target below: the mission, and the areas a tester should explore to find behaviour the authors did not intend. This is the charter only. No session has been run and you cannot run one here: do not report results, observations or defects, and do not write test code.
 
@@ -55,3 +55,5 @@ Field rules, which the reply is validated against:
 - There is at least one area in `findings`. Each has a `title` or a `summary` (give both), and at least one entry in `citations`.
 - `relevance` and `confidence` (on each area and `overallConfidence`) are between 0 and 1. `relevance` is how much the area matters; `confidence` is how likely you think it is to turn up a defect.
 - Areas are ranked by list order. If you add `rank`, give every area a different one.
+
+You are done when every area cites what it rests on in the inputs above, the most valuable area comes first, and `summary` gives the scope, what is out of scope, the time-box and the charter-only sentence.

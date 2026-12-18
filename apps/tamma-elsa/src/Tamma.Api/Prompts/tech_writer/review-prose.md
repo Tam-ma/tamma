@@ -2,7 +2,7 @@
 variables: subjectJson, planJson, workItemJson, conventions, repairNotes
 enableTools: false
 maxTokens: 4096
-version: 1
+version: 2
 ---
 Review the prose document below for whether its readers can rely on it and act on it.
 
@@ -59,3 +59,5 @@ Field rules, which the reply is validated against:
 - When you find nothing, return `"issues": []` with `approve`.
 
 `[validation_feedback]` is empty on a first attempt.
+
+You are done when every section of the document has been checked against its sources and `[work_item]`, and every problem a reader would hit is in `issues`.

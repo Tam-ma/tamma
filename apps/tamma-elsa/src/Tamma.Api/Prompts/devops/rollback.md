@@ -2,7 +2,7 @@
 variables: stage, operation, repository, mergeSha, issueNumber, branchName, completedStages, targetRef, targetTag, reason, conventions
 enableTools: true
 maxTokens: 16384
-version: 5
+version: 6
 ---
 Roll the {{stage}} environment back to the known-good release named in `[target]`.
 
@@ -54,3 +54,5 @@ Field rules:
 - `status` is `success` or `failed`. The rollback is recorded as done only on `success`. Any other value, or a missing one, is treated as failed.
 - Report `success` only when your checks show the environment is back on the release in `[target]` (or, when that is empty, on the known-good release you identified). If you could not verify it, report `failed` and say why in `reason`.
 - List every file you changed in `filesChanged`, and do not output file contents.
+
+You are done when your checks afterwards show this stage back on the release in `[target]`, or a step failed, and `status`, `reason` and `verification` say which.

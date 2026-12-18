@@ -2,7 +2,7 @@
 variables: subjectJson, prDescription, diff, contextDocuments, conventions, repairNotes
 enableTools: false
 maxTokens: 8192
-version: 1
+version: 2
 ---
 Review the change below as the senior reviewer whose decision settles the review.
 
@@ -71,3 +71,5 @@ Field rules, which the reply is validated against:
 - When you find nothing, return `"issues": []` with `approve`, and say in `summary` what you checked.
 
 `[validation_feedback]` is empty on a first attempt. When it is not, it holds what was wrong with your last reply, or a reviewer's notes on it: address each point and reply again in full.
+
+You are done when every file in `[diff]` has been read, every critical or major problem is in `issues` with a `suggestedFix`, and `decision` follows from the issues you list.

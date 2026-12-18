@@ -2,7 +2,7 @@
 variables: storyContext, skillLevel, questionCount, previousGaps
 enableTools: false
 maxTokens: 2048
-version: 2
+version: 3
 ---
 Write assessment questions that show whether a developer understands the story below well enough to implement it.
 
@@ -25,3 +25,5 @@ Reply with a JSON array of question strings and no wrapper object:
 ["First question?", "Second question?"]
 ```
 Put no numbering or explanation in the strings.
+
+You are done when the array holds the requested number of questions, each tied to this story, and none returns to a topic in `[previous_gaps]`.

@@ -2,7 +2,7 @@
 variables: workItemJson, contextFindings, conventions
 enableTools: true
 maxTokens: 8192
-version: 2
+version: 3
 ---
 Plan the fix for the defect in the work item as ordered tasks.
 
@@ -18,7 +18,7 @@ Plan the fix for the defect in the work item as ordered tasks.
 {{conventions}}
 [/conventions]
 
-Limit the tasks to the defect and its regression test. Leave unrelated cleanup out.
+Limit the tasks to the defect and its regression test. Leave unrelated cleanup out, because it makes the fix harder to review and to revert.
 
 Plan only; change no files. Check the paths you name with your tools: use `"action": "modify"` for a file that exists and `"action": "create"` for one that does not. Add no task the work item does not call for.
 
@@ -43,3 +43,5 @@ Field rules:
 - Each `id` is unique. `dependencies` lists the ids of tasks that have to finish first, and tasks appear after the tasks they depend on.
 - `files` may be `[]` for a task that changes no file.
 - If the inputs are not enough to plan from, return a single task with `"id": "BLOCKED"` whose `description` says what is missing.
+
+You are done when doing `tasks` in order fixes the defect in `[work_item]` and adds its regression test, and every path in `files` has the right `create` or `modify` action.

@@ -2,7 +2,7 @@
 variables: prDescription, reviewCommentsJson, diff, conventions
 enableTools: false
 maxTokens: 8192
-version: 4
+version: 5
 ---
 Review the pull request below as the senior reviewer whose decision settles the review.
 
@@ -55,3 +55,5 @@ Reply with one JSON object of this shape:
 }
 ```
 When you find nothing, return `"issues": []` and say in `summary.text` what you checked. `filesReviewed` and `issuesBySeverity` are counts that match the rest of the reply.
+
+You are done when each changed file in `[diff]` has been read, each comment in `[review_comments]` has been confirmed or disputed, and every critical or major problem you found, including swallowed errors, is in `issues`.

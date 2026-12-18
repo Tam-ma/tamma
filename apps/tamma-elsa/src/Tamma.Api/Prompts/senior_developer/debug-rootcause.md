@@ -2,7 +2,7 @@
 variables: errorContext, stackTrace, relevantCode, recentChanges, conventions
 enableTools: true
 maxTokens: 8192
-version: 3
+version: 4
 ---
 Find the root cause of the failure below and report ranked hypotheses.
 
@@ -46,3 +46,5 @@ Reply with one JSON object of this shape (the values are illustrative):
 Field rules, which the reply is validated against:
 - Each `confidence` is from 0 to 1. `rank` values are unique, and rank 1 has the highest confidence.
 - A non-empty `suggestedFix` names at least one file in `affectedFiles`. Leave both empty when you have no concrete fix.
+
+You are done when the rank 1 hypothesis explains the failure in `[error_context]` and `[stack_trace]` as a root cause rather than a secondary failure and names a fix and its files, or `hypotheses` is empty and `analysisSummary` says what evidence is missing.

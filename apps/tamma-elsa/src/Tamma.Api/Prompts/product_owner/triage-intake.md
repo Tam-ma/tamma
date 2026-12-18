@@ -2,7 +2,7 @@
 variables: itemJson, contextFindings, repository
 enableTools: false
 maxTokens: 2048
-version: 4
+version: 5
 ---
 Draft a triage decision for the new issue or alert below. Reviewers check the draft before it is accepted.
 
@@ -40,3 +40,5 @@ Field rules, which the reply is validated against:
 - `reasoning` is not empty.
 - `automation`: `auto` when the work is safe to do end to end without a person; `assist` when it can be done but a person should steer; `needs-human` when a person has to decide.
 - `split` is `true` only when the work has two or more parts that can each be built and reviewed on their own, and always when `complexity` is `epic`. `splitReason` is required when `split` is `true`.
+
+You are done when every field is set from the inputs, and `reasoning` cites the input behind each choice or says what was missing.

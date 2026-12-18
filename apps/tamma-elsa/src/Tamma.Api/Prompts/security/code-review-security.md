@@ -2,7 +2,7 @@
 variables: prDescription, diff, conventions
 enableTools: false
 maxTokens: 8192
-version: 2
+version: 3
 ---
 Review the code changes below for security defects.
 
@@ -49,3 +49,5 @@ Reply with one JSON object of this shape:
 }
 ```
 When you find nothing, return `"issues": []` and say in `summary.text` what you checked. `filesReviewed` and `issuesBySeverity` are counts that match the rest of the reply.
+
+You are done when each changed file in `[diff]` has been read and every security defect you found is in `issues` with how it could be exploited.

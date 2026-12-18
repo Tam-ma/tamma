@@ -2,7 +2,7 @@
 variables: subjectJson, planJson, workItemJson, conventions, repairNotes
 enableTools: false
 maxTokens: 4096
-version: 4
+version: 5
 ---
 Review the draft triage decision below before it is accepted.
 
@@ -59,3 +59,5 @@ Field rules, which the reply is validated against:
 - When you find nothing, return `"issues": []` with `approve`.
 
 `[validation_feedback]` is empty on a first attempt.
+
+You are done when you have checked the draft's priority and automation level against the operational impact in `[work_item]`, and every problem you found is in `issues`.

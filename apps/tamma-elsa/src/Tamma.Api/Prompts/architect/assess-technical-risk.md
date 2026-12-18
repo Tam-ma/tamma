@@ -2,7 +2,7 @@
 variables: subjectJson, planJson, workItemJson, conventions, repairNotes
 enableTools: false
 maxTokens: 4096
-version: 3
+version: 4
 ---
 Assess the technical risk carried by the planning document below.
 
@@ -59,3 +59,5 @@ Field rules, which the reply is validated against:
 - When you find nothing, return `"issues": []` with `approve`.
 
 `[validation_feedback]` is empty on a first attempt.
+
+You are done when each irreversible step, external dependency and unknown you found in `[document]` is either listed in `issues` with a mitigation or investigation in `suggestedFix`, or named in `summary` as checked and safe.

@@ -2,7 +2,7 @@
 variables: workItemType, workItemJson, repository, previousFindings
 enableTools: true
 maxTokens: 4096
-version: 2
+version: 3
 ---
 Gather the context needed to triage the {{workItemType}} work item below, and report it as ranked findings with confidence scores. The triage reviewers and the product owner decide from your report.
 
@@ -43,3 +43,5 @@ Field rules, which the reply is validated against:
 - `relevance`, `confidence` and `overallConfidence` are decimals from 0.0 to 1.0. `overallConfidence` is your confidence across all the findings.
 - `findings` is ordered by `relevance` descending, then `confidence` descending.
 - `citations` lists the sources a finding rests on: file paths, URLs or identifiers that appear in the inputs or that you read.
+
+You are done when `findings` show where the code uses the affected package or module and what a fix or upgrade involves, with the advisory details for a security alert, or when `summary` says what you could not find.

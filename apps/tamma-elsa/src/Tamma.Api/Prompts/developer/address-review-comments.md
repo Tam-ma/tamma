@@ -2,7 +2,7 @@
 variables: workItemJson, currentTask, conventions
 enableTools: true
 maxTokens: 16384
-version: 2
+version: 3
 ---
 Revise the pull request to resolve the review comments in the current task below.
 
@@ -27,3 +27,5 @@ Do not commit, push or open a pull request, and do not print secrets or environm
 End with a short plain-text report: the files you changed, the commands you ran, and their results.
 
 When the task or the instructions after it ask for a report file such as `.tamma/report.json`, also write that file in exactly the shape they give. The caller reads that file, not your reply.
+
+You are done when every comment listed in `[current_task]` is either resolved by a change or named in your report as left for a person, and the report gives the build and test commands you ran with their results.

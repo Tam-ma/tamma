@@ -2,7 +2,7 @@
 variables: prDescription, diff, conventions
 enableTools: false
 maxTokens: 8192
-version: 3
+version: 4
 ---
 Audit the code changes below for exposed secrets.
 
@@ -51,3 +51,5 @@ Reply with one JSON object of this shape:
 }
 ```
 When you find nothing, return `"issues": []` and say in `summary.text` what you checked. `filesReviewed` and `issuesBySeverity` are counts that match the rest of the reply.
+
+You are done when every added or changed line in `[diff]`, including each log line, trace attribute and metric label, has been checked, and every secret or personal data exposure you found is in `issues`.

@@ -2,7 +2,7 @@
 variables: subjectJson, planJson, workItemJson, conventions, repairNotes
 enableTools: false
 maxTokens: 4096
-version: 3
+version: 4
 ---
 Review the design document below (a UI spec, user flow or design proposal) for usability.
 
@@ -59,3 +59,5 @@ Field rules, which the reply is validated against:
 - When you find nothing, return `"issues": []` with `approve`.
 
 `[validation_feedback]` is empty on a first attempt.
+
+You are done when `[document]` has been checked against each of the five heuristics, every issue names the heuristic it breaks, and `decision` follows from the issues.

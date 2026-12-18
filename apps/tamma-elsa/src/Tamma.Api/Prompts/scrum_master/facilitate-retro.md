@@ -2,7 +2,7 @@
 variables: sprintPlanJson, sprintEventsJson, standupDigests, conventions
 enableTools: false
 maxTokens: 4096
-version: 2
+version: 3
 ---
 Assemble the retrospective for the sprint below from its recorded history: what went well, what hurt, and the action items that follow.
 
@@ -45,3 +45,5 @@ Field rules, which the reply is validated against:
 - `summary` is not empty, and `findings` has at least one entry.
 - Every finding cites at least one source in `citations`: an event id, issue, pull request or document from the inputs.
 - `relevance`, `confidence` and `overallConfidence` are each from 0 to 1.
+
+You are done when every difference between the commitment in `[sprint_plan]` and what the events show is covered by a finding, and each `hurt:` finding has an `action:` finding that addresses it.

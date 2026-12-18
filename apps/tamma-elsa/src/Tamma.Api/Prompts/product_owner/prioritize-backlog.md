@@ -2,7 +2,7 @@
 variables: itemsJson, repoContext, evidence
 enableTools: false
 maxTokens: 8192
-version: 3
+version: 4
 ---
 Rank the whole set of backlog items below into one order, first to last, and justify each position. This is the order in which the set is worked; it is not a severity or priority label for a single issue.
 
@@ -55,3 +55,5 @@ Field rules, which the reply is validated against:
 - `rank` is an integer, and the ranks are 1 to N with no ties and no gaps.
 - Every item has a non-empty `rationale` that says why it sits at that position, not what the item is.
 - Every item has a non-empty `value` and a non-empty `effort`. Use one unit for each across the whole ordering (for example high/medium/low, story points, or days).
+
+You are done when every item in `[items]` appears once in `items`, with a rank from 1 to N and a `rationale` that explains its position against its neighbours.

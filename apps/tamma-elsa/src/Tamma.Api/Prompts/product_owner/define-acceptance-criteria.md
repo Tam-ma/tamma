@@ -2,7 +2,7 @@
 variables: workItemJson, contextFindings, conventions
 enableTools: true
 maxTokens: 8192
-version: 3
+version: 4
 ---
 Write the acceptance criteria for the work item below: the testable conditions that define when the work is done. The criteria are checked before merge and again at final acceptance. This is not a task breakdown; say when the work is done, not how to do it.
 
@@ -54,3 +54,5 @@ Field rules, which the reply is validated against:
 - A `given-when-then` criterion has non-empty `given`, `when` and `then`. A `checklist` criterion has a non-empty `statement`.
 - Every criterion carries `"verifiable": true`. That is your statement that it can be checked on its own; rewrite a criterion until that is true.
 - `scopeRef` is optional. Include it only to name a planned subtask id that appears in the context; a `scopeRef` naming a subtask that is not there is rejected.
+
+You are done when every behaviour the work item asks for, and every point the clarification settled, is covered by a criterion in `criteria` that someone can check on its own.

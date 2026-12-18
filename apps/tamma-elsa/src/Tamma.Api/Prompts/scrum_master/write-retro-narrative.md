@@ -2,7 +2,7 @@
 variables: retroFindingsJson, sprintPlanJson, audience
 enableTools: false
 maxTokens: 4096
-version: 2
+version: 3
 ---
 Write the narrative of a retrospective that has already been held, from its accepted findings.
 
@@ -41,3 +41,5 @@ Field rules, which the reply is validated against:
 - `kind` is `retro-narrative`.
 - `audience` is one of `engineering`, `developer`, `user`, `ops`, `stakeholder`, `team`, in lowercase. Use the value in `[audience]`; when it is empty, use `team`.
 - `title` and `body` are not empty.
+
+You are done when every finding in `[retro_findings]` is reflected in `body`, and every action item appears there word for word.
