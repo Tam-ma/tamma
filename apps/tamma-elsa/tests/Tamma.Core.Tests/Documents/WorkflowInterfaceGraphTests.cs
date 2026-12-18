@@ -65,7 +65,9 @@ public class WorkflowInterfaceGraphTests
         // workflow that produces no document. A swap, not a new edge.
         // Story 41-7 — 25 → 26: added the standup-synthesis edge (consumes [findings] — the previous
         // window's digest — and produces findings). One edge, one producing workflow.
-        DocumentTypeRegistry.WorkflowInterfaces.Should().HaveCount(26);
+        // Story 41-19 — 26 → 27: added the threat-model edge (consumes [plan, design], produces
+        // threat-model). One edge, one producing workflow.
+        DocumentTypeRegistry.WorkflowInterfaces.Should().HaveCount(27);
     }
 
     [Test]
@@ -164,6 +166,8 @@ public class WorkflowInterfaceGraphTests
             "test-plan-authoring",
             // Story 41-14 — the exploratory charter is a real document-lifecycle binding.
             "exploratory-charter",
+            // Story 41-19 — the threat model is a real document-lifecycle binding.
+            "threat-model",
             "tech-debt-item-triage",
             // Story 41-17A — the diff review is a real document-lifecycle binding.
             "diff-review",

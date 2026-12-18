@@ -118,6 +118,7 @@ Each page below was checked against the C# source. A page says who starts the wo
 | 73 | **Tech-Debt Triage** | `tech-debt-triage` | Scheduled or on command: marks each open `tech-debt` and `known-issue` issue `tamma:triaging` and starts a triage run for it without waiting; each run (`tech-debt-item-triage`) makes one reviewed triage decision and writes the labels | [Details](Workflow-Tech-Debt-Triage) |
 | 74 | **Diff Review** | `diff-review` | Reviews a diff it is given and writes a `review` document (decision, issues, suggested fixes), checked against the issue's acceptance criteria and plan; separate from Code Review | [Details](Workflow-Diff-Review) |
 | 75 | **Standup Synthesis** | `standup-synthesis` | Writes a standup digest for one repository from the team's events in a time window; every finding cites an event, each blocker names the role that owns it and becomes a `STANDUP.BLOCKER.FLAGGED` event; an empty window is skipped | [Details](Workflow-Standup-Synthesis) |
+| 76 | **Threat Modeling** | `threat-model` | Writes the threat model for an issue's planned change: assets, threats, the plan's mitigations and the risk left; only a person may accept a model with high or critical risk left | [Details](Workflow-Threat-Model) |
 
 ## Who starts what
 
