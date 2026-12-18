@@ -28,6 +28,12 @@ public sealed record PendingHumanWait
     /// <summary>The open questions shown with the wait (<c>desktop-requirements</c> only).</summary>
     public IReadOnlyList<DesktopWaitQuestion>? Questions { get; init; }
 
+    /// <summary>True when the requirements document went ahead on stated assumptions (<c>desktop-requirements</c> <c>approve</c>).</summary>
+    public bool? Assumed { get; init; }
+
+    /// <summary>Why the document went ahead on stated assumptions (<c>round_cap</c> | <c>no_new_questions</c> | <c>user_skipped</c>).</summary>
+    public string? AssumptionReason { get; init; }
+
     /// <summary>Reason code to use if the user chooses <c>abort</c>.</summary>
     public string? OriginalReasonCode { get; init; }
 }

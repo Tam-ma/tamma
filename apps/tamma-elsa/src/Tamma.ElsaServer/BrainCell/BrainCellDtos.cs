@@ -1134,6 +1134,16 @@ public sealed class InternalAwaitHuman
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ActionKey { get; init; }
 
+    /// <summary>True when the requirements document went ahead on stated assumptions (<c>desktop-requirements</c> <c>approve</c>).</summary>
+    [JsonPropertyName("assumed")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? Assumed { get; init; }
+
+    /// <summary>Why the document went ahead on stated assumptions (<c>round_cap</c> | <c>no_new_questions</c> | <c>user_skipped</c>).</summary>
+    [JsonPropertyName("assumption_reason")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? AssumptionReason { get; init; }
+
     [JsonPropertyName("expires_at_ms")] public required long ExpiresAtMs { get; init; }
 
     /// <summary>The open questions, each with suggested answers (<c>desktop-requirements</c> <c>ask</c>).</summary>
