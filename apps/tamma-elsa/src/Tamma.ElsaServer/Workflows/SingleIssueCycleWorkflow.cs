@@ -165,7 +165,9 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 baseBranch.Set(ctx, ctx.GetInput<string>("baseBranch") ?? "main");
                 issueNumber.Set(ctx, ctx.GetInput<int>("issueNumber"));
                 tenantId.Set(ctx, TenantRunScope.Require(ctx.GetInput<string>("tenantId")).ToString("D"));
-                requireProdApproval.Set(ctx, ctx.GetInput<bool>("requireProdApproval"));
+                requireProdApproval.Set(ctx, Tamma.Activities.ADL.ProdApprovalPolicy.Required(
+                    ctx.GetInput<bool>("requireProdApproval"),
+                    Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetService<Microsoft.Extensions.Configuration.IConfiguration>(ctx.ServiceProvider)));
                 return (object)repo;
             }),
         };

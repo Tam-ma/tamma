@@ -1,6 +1,29 @@
 # Story 41-22: Incident Response & Postmortem Workflow
 
-Status: drafted
+Status: done (merged in #738, 2026-12-15). Was in review 2026-12-14. Built: `incident-response` (a sequencer) and three thin bindings — `incident-diagnosis` `(devops, incident-rootcause)` → Diagnosis, `incident-response-plan` `(devops, plan-incident-response)` → Plan, `incident-postmortem` `(devops, write-postmortem)` → prose (kind `postmortem`, audience `engineering`) — sharing one builder (`IncidentStageBinding`) in the 41-9 shape. Where the code disagreed with this story or its plan, the code won:
+- **Rollback is a dispatch, not an escalation (plan D6 superseded).** D6 escalated because `deployment-pipeline` had no standalone rollback entry. 41-31 added one, so a plan step whose `files` is `ops://deploy/rollback` makes the run start `emergency-rollback`, which resolves the target, checks the gate and always waits for a tenant owner or admin. The run never calls `(devops, rollback)` and never starts `deployment-pipeline` (pinned). A re-entered run checks the deploy history for any `DEPLOY.ROLLBACK.*` event with this incident's correlation id (done, still waiting, refused or failed) and does not ask for a second one; it records that rollback's state instead. If the history cannot be read, it asks for nothing and ends `failed`. A rejected or failed rollback is recorded in `rollbackDisposition` and still gets a postmortem; the run then ends `resolved_without_recovery`, not `resolved`. The rollback reason carries only the plan step's id, not its model-written description. No `ESCALATION.TRIGGERED` / `INCIDENT.ROLLBACK_REQUIRED`; the events are `INCIDENT.ROLLBACK.REQUESTED` / `.SKIPPED`.
+- **The postmortem cell is BOUND, not `IntentionallyUnbound` (AC1).** 41-9 since showed a prose cell binds to `ProseDocumentType.Validate` (an unbound entry would let a template edit drop `audience` unnoticed). All three cells are in `ContractBindingTests.Bindings`; `(devops, rollback)` and `(devops, diagnose-incident)` are untouched.
+- **`incident-rootcause.md` was not rewritten (plan D4).** It already instructed the Diagnosis wire with variables `incidentJson, telemetryContext, recentChanges, conventions`; the feedback variable is `telemetryContext`. `plan-incident-response.md` (v3, Plan wire with the D5 target convention) and `write-postmortem.md` (v3, prose envelope) were rewritten; both template baselines were deleted (ratchet 13 → 11).
+- **Event names follow the 44-5 naming rule** (`AGGREGATE.SUB.ACTION`): `INCIDENT.DIAGNOSIS.*`, `INCIDENT.PLAN.*`, `INCIDENT.POSTMORTEM.*` (started / drafted / accepted / failed, emitted by each stage) and `INCIDENT.RESPONSE.STARTED/RESOLVED/FAILED`. Plan D7's `EmitIncidentEventActivity` was not added; the shared `EmitDomainLifecycleEventActivity` does it.
+- **Pins moved:** registry rows 19 → 22 (the sequencer produces nothing and has no row); ambiguity dispatcher map 14 → 17 (all three Threaded, 12 → 15).
+- **Review fixes (2026-12-14):**
+  - Without an explicit `incidentId`, every run is a new incident, keyed by its anchor (issue or alert) and its run id. A second incident on the same issue or alert never reuses the first one's documents or rollback. Pass the `incidentId` output back in to resume one.
+  - The run ends `resolved` only when there was no rollback to do, or it happened. Otherwise it ends `resolved_without_recovery`, with `INCIDENT.RESPONSE.RESOLVED_WITHOUT_RECOVERY`.
+  - Each document waits at most `decisionExpiryMinutes` (default 1440, a day) for a decision. When that time runs out, the wait emits `APPROVAL.DECISION.EXPIRED` and escalates with the new lifecycle outcome `decision-expired`. The stage, and so the run, ends `failed`. Nothing parks forever. The window is an optional `document-lifecycle` input; other callers leave it unset and keep the old, reminder-only wait.
+  - Tools are off for `(devops, plan-incident-response)` (v4). The plan needs none.
+  - The run requires a verified tenant (`TenantRunScope.Require`). It continues with incidents, so a faulted stage reads as not accepted and ends in `INCIDENT.RESPONSE.FAILED`.
+  - The start route checks `badRef` for `incident-response` the same way it does for `emergency-rollback`.
+- **Second review fixes (2026-12-14):**
+  - The lifecycle reads a `decisionExpiryMinutes` sent as JSON (a number or a numeric string), as the HTTP API, chat and a serialized dispatch send it. Before, it was dropped and the wait had no end.
+  - A person or the orchestrator agent can no longer give the reason `decision-expired`; it reads as their own judgment (`acceptor-judgment`). Only the wait's timer says a window expired, and it also emits `APPROVAL.DECISION.EXPIRED`.
+  - When emergency-rollback refuses a target because a ref read back from the history is not a ref, it now ends with `DEPLOY.ROLLBACK.TARGET_REFUSED`. Before, its last event was `TARGET_RESOLVED`, which an incident looking it up read as still waiting.
+  - A lifecycle that re-enters at Accept keeps the original request time, so its decision window does not restart. Its acceptance request now also names the recovered decision session, the one the wait is on. Before, it named a new session nobody was waiting on.
+- **Known limits (fail-safe, by design):**
+  - An earlier rollback that is still waiting is recorded as `rollback_pending`, and the run ends `resolved_without_recovery`. The incident does not follow it up; the rollback's own run still ends on its own (approved, rejected or timed out), and its events say how.
+  - `resolved` with `rollbackDisposition` `none` means the plan asked for no rollback; it does not say production recovered on its own.
+  - A fault in one of the incident workflow's own steps (not a stage) ends the run `failed` (the status defaults to failed) without `INCIDENT.RESPONSE.FAILED`; the fault is recorded as an Elsa incident on the run.
+- **Not done here:** AC3's autonomy-100 half is policy the caller passes (`acceptanceRulesJson`, plan D8), not compiled in; AC4 (postmortem action items to role-scoped Task View entries) stays blocked on 39-20; the reactive trigger is 41-32. `incident-response` is startable by a tenant member (`POST /api/workflows/definitions/incident-response/start`).
+
 
 ## User Story
 
@@ -25,8 +48,9 @@ short sequence:
 
 `consumes: [alert, DCB deployment/health events, affected service context]`.
 
-**Executing** a rollback is out of scope: this story **dispatches the landed `deployment-pipeline`**
-workflow, it does not build or re-bind rollback.
+**Executing** a rollback is out of scope: this story **dispatches `emergency-rollback`** (Story 41-31),
+it does not build or re-bind rollback. *(Corrected: this said `deployment-pipeline`; 41-31 added the
+standalone rollback entry.)*
 
 > **Corrected — this story listed `(devops, rollback)` as a second `Plan` produce cell, and the epic
 > matrix listed rollback as missing. Both were wrong; rollback is landed and already executed.**
@@ -101,8 +125,9 @@ to owning roles and can dispatch 41-26.
    ordering ⇒ `CYCLIC_DEPENDS_ON` (`Plan.cs:53-71`) — one fixture per rule.
 3. An active incident is an always-escalate class: an integration test at autonomy 100 still routes the
    response-plan accept decision to a human, and a response classified destructive/prod-rollback never
-   self-accepts. A rollback is performed by dispatching `deployment-pipeline` — an assertion that no
-   `(devops, rollback)` llm-call is issued directly by this workflow.
+   self-accepts. A rollback is performed by dispatching `emergency-rollback` (Story 41-31), which always
+   waits for a tenant owner or admin — an assertion that no `(devops, rollback)` llm-call is issued
+   directly by this workflow and that `deployment-pipeline` is never started.
 4. Postmortem action items produce role-scoped Task View entries. **Blocked on 39-20**: today
    `ITaskAudienceResolver` is stubbed fail-closed by `InitiatorOnlyTaskAudienceResolver`
    (`Program.cs:445-447`), so only the issue initiator is admitted — this AC is testable only once

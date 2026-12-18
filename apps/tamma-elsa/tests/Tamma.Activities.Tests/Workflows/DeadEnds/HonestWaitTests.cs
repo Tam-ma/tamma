@@ -5,6 +5,8 @@ using Tamma.Activities.ADL;
 using Tamma.Activities.Assessment;
 using Tamma.Activities.Core;
 using Tamma.Activities.Documents;
+using Tamma.Core.Documents;
+using Tamma.Core.Documents.Policy;
 using Tamma.ElsaServer.Workflows;
 
 namespace Tamma.Activities.Tests.Workflows.DeadEnds;
@@ -100,6 +102,29 @@ public class HonestWaitTests
         WaitForDocumentDecisionActivity.ReminderDelayMinutes(null, 0).Should().Be(1440);
         WaitForDocumentDecisionActivity.ReminderDelayMinutes(1, 0).Should().Be(60, "an hour floor");
         WaitForDocumentDecisionActivity.ReminderDelayMinutes(null, 1).Should().Be(2880, "reminders back off");
+    }
+
+    // Story 41-22 (review M6) — an opt-in end to the wait. Without one, nothing changes.
+    [TestCase(1440, null, 0.0, 1440, false)]
+    [TestCase(1440, 60, 0.0, 60, true)]
+    [TestCase(60, 1000, 0.0, 60, false)]
+    [TestCase(60, 1000, 990.0, 10, true)]
+    [TestCase(60, 1000, 5000.0, 1, true)]
+    public void TheNextWake_IsTheReminder_OrTheEndOfTheWindow_WhicheverIsFirst(
+        int reminder, int? expiry, double elapsed, int minutes, bool isExpiry)
+        => WaitForDocumentDecisionActivity.NextWake(reminder, expiry, elapsed).Should().Be((minutes, isExpiry));
+
+    [Test]
+    public void AnExpiredDecision_IsAnEscalation_WithItsOwnReason_AndItsOwnEvent()
+    {
+        var decision = WaitForDocumentDecisionActivity.ExpiredDecision(60);
+        decision.Reason.Should().Be(AcceptanceEscalationReason.DecisionExpired);
+        decision.Reason.ToLifecycleOutcome().Should().Be(DocumentLifecycleOutcome.DecisionExpired);
+
+        var expired = WaitForDocumentDecisionActivity.BuildExpiredEvent(
+            Guid.NewGuid(), null, "i-1", "d-1", "plan", "c-1", "2026-11-30T00:00:00.000Z", 60);
+        expired.EventType.Should().Be(ApprovalEvents.DecisionExpired);
+        expired.Data["expireAfterMinutes"].Should().Be(60);
     }
 
     private static string ReadSource(params string[] parts)

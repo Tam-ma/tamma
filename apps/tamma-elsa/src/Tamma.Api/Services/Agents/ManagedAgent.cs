@@ -106,8 +106,15 @@ public sealed class ManagedAgent : IManagedAgent
         IOptions<RepairRingOptions>? repairOptions = null,
         Tamma.Activities.LlmCall.Tools.IToolExecutorRegistry? toolRegistry = null,
         Tamma.Api.Services.Providers.IProviderSettingsStore? providerSettings = null,
-        Tamma.Api.Services.Compliance.ITranscriptStore? transcripts = null)
+        Tamma.Api.Services.Compliance.ITranscriptStore? transcripts = null,
+        IRepoReadToolFactory? repoRead = null,
+        Microsoft.Extensions.Configuration.IConfiguration? configuration = null)
     {
+        // Optional: builds the tenant's read-only repository tool (git_read). Absent ⇒ Read
+        // runs as nothing. Host-local tools need ToolExecution:WorkspaceRoot from configuration;
+        // absent ⇒ they never run (fail closed).
+        _repoRead = repoRead;
+        _workspaceRoot = configuration?["ToolExecution:WorkspaceRoot"];
         // Optional (issue #440): compliance storage of masked prompts/responses, off unless
         // the tenant switched it on. Absent ⇒ nothing is stored.
         _transcripts = transcripts;
@@ -139,7 +146,7 @@ public sealed class ManagedAgent : IManagedAgent
         // The tool catalogue. Optional trailing arg (null ⇒ name-only tools, the
         // pre-fix behaviour) so existing unit-test ctors are unchanged; DI-registered
         // in the API host so production always resolves real schemas. See
-        // ToResolvedTools for why the absence of this was a live defect.
+        // BuildToolSet: a tool offered without its schema gives the model nothing to call against.
         _toolRegistry = toolRegistry;
         // Optional (port of Desktop #540): tells whether the tenant named the model for
         // the provider. Absent ⇒ only a model the call asked for counts as named.
@@ -148,6 +155,8 @@ public sealed class ManagedAgent : IManagedAgent
 
     private readonly Tamma.Api.Services.Providers.IProviderSettingsStore? _providerSettings;
     private readonly Tamma.Api.Services.Compliance.ITranscriptStore? _transcripts;
+    private readonly IRepoReadToolFactory? _repoRead;
+    private readonly string? _workspaceRoot;
 
     /// <inheritdoc />
     public async Task<AgentRunResult> RunAsync(ManagedAgentRequest request, CancellationToken ct = default)
@@ -369,10 +378,35 @@ public sealed class ManagedAgent : IManagedAgent
                     _repairOptions.IsEnabledFor(request.DocumentValidation.DocumentTypeKey),
                     _repairOptions.EffectiveMaxRepairTurns);
 
+            // A tools-on call runs against a registry built for it, holding only the tools it
+            // offers. Host-local tools are refused for tenants (and without a safe workspace),
+            // and each refusal is recorded.
+            var toolSet = request.EnableToolLoop ? BuildToolSet(request, resolved) : null;
+            if (toolSet is not null)
+            {
+                await EmitToolRefusalsAsync(ctx, toolSet, ct).ConfigureAwait(false);
+            }
+
             InlineToolLoopResult loop;
             try
             {
-                loop = await _runner.RunAsync(
+                loop = toolSet is not null
+                    ? await _runner.RunWithToolsAsync(
+                        provider: ctx.Provider,
+                        providerConfig: providerConfig,
+                        model: ctx.Model,
+                        systemPrompt: systemPrompt,
+                        userPrompt: userPrompt,
+                        maxTokens: request.Params.MaxTokens,
+                        temperature: request.Params.Temperature,
+                        tools: toolSet.Offered.Count > 0 ? toolSet.Offered : null,
+                        registry: toolSet.Registry,
+                        loopConfig: request.ToolLoopConfig ?? new ToolLoopConfig(),
+                        correlationId: request.CorrelationId,
+                        repair: repairPlan,
+                        trailContext: ToTrailContext(ctx, iteration: 0),
+                        ct).ConfigureAwait(false)
+                    : await _runner.RunAsync(
                     provider: ctx.Provider,
                     providerConfig: providerConfig,
                     model: ctx.Model,
@@ -380,8 +414,9 @@ public sealed class ManagedAgent : IManagedAgent
                     userPrompt: userPrompt,
                     maxTokens: request.Params.MaxTokens,
                     temperature: request.Params.Temperature,
-                    tools: ToResolvedTools(request, resolved),
-                    enableToolLoop: request.EnableToolLoop,
+                    // A call that asks for no tools is offered none, whatever the agent has.
+                    tools: null,
+                    enableToolLoop: false,
                     loopConfig: request.ToolLoopConfig ?? new ToolLoopConfig(),
                     correlationId: request.CorrelationId,
                     repair: repairPlan,
@@ -1112,85 +1147,55 @@ public sealed class ManagedAgent : IManagedAgent
     }
 
     /// <summary>
-    /// Build the tool set advertised to the model, resolving each name against the
-    /// tool catalogue for its description and JSON Schema.
+    /// Build the tools one tools-on call offers, and the registry its tool calls run against
+    /// (<see cref="AgentToolSet"/>). Each offered tool carries its executor's description and
+    /// JSON Schema: a tool offered with no schema gives the model no signature to call against,
+    /// on every provider dialect.
     ///
-    /// <para><b>This is the provider-agnostic layer, and that is the point.</b> The
-    /// comment here used to claim "descriptions/schemas come from the existing
-    /// built-in catalog at runtime" while the code returned
-    /// <c>new ResolvedTool { Name = n }</c> — description <c>""</c>, schema
-    /// <c>null</c>. No later code did that lookup. Both wire dialects write the null
-    /// straight through — <c>input_schema</c> for the Anthropic shape and
-    /// <c>parameters</c> for the OpenAI-compatible shape — so every managed-agent
-    /// call advertised tools the model had no signature for, on every provider. It
-    /// would either decline to use them or guess at arguments, and
-    /// <c>ToolCallValidator</c> never checks arguments against the schema either, so
-    /// a wrong guess surfaced as a property-access throw inside the tool.</para>
-    ///
-    /// <para>Fixing it HERE rather than in a body builder is deliberate: a builder
-    /// fix would repair one wire format and leave the other broken, and the next
-    /// providers on the roadmap (Kimi, GLM, DeepSeek) are all OpenAI-compatible.
-    /// One lookup, every dialect.</para>
-    ///
-    /// <para>A name with no registered executor keeps its bare entry rather than
-    /// being dropped: dropping it would silently shrink the agent's advertised
-    /// capability, which is harder to notice than a tool that fails when called.
-    /// The tool-vocabulary mismatch that makes this reachable — advertised
-    /// Claude-Code names vs registry names — is Epic 43 Story 4's subject.</para>
+    /// <para>The request's tool list, else the agent's, is mapped by
+    /// <see cref="ToolExecutionNames"/>: <c>Read</c> runs as the tenant's read-only
+    /// <c>git_read</c>. Host-local tools (the API host's files, shell, git, tests) are refused for
+    /// any tenant's agent and whenever no safe workspace is configured
+    /// (<see cref="HostToolAccess"/>). A name nothing can run keeps a bare entry and is logged.</para>
     /// </summary>
-    private IReadOnlyList<ResolvedTool>? ToResolvedTools(
-        ManagedAgentRequest request, ResolvedAgentConfig resolved)
+    private AgentToolSet BuildToolSet(ManagedAgentRequest request, ResolvedAgentConfig resolved)
     {
-        // The request's tool allow-list (else the agent's resolved default set)
-        // becomes the resolved-tool set passed to the runner.
         var names = request.Tools is { Count: > 0 } ? request.Tools : resolved.Tools;
-        if (names is not { Count: > 0 })
+        var set = AgentToolSet.Build(
+            names ?? Array.Empty<string>(),
+            request.TenantId,
+            request.CorrelationId,
+            request.IssueId,
+            request.Repository,
+            _toolRegistry,
+            _repoRead,
+            _workspaceRoot,
+            HostToolAccess.CurrentAppDirectories());
+
+        if (set.Unbacked.Count > 0)
         {
-            return null;
+            _logger.LogWarning(
+                "Agent names {UnbackedCount} tool(s) nothing in the API can run: {UnbackedTools}. "
+                + "correlationId={CorrelationId}",
+                set.Unbacked.Count, string.Join(", ", set.Unbacked), request.CorrelationId);
         }
+        return set;
+    }
 
-        // Build the lookup from GetAll() rather than calling GetExecutor per name.
-        // GetExecutor logs a WARNING on every miss, and the advertised names are
-        // currently Claude-Code style (Read/Write/Edit/Bash/Grep/Glob — see
-        // DefaultAgentConfig) while the registry is keyed on file_read/file_write/
-        // shell_execute/…, so a per-name GetExecutor would emit six warnings on
-        // every developer-role call. The mismatch is real and worth surfacing, but
-        // once per request at Debug, not six times per request at Warning.
-        // Registry keys are already unique under OrdinalIgnoreCase (it drops
-        // duplicates at construction), so this ToDictionary cannot throw.
-        var catalogue = _toolRegistry?.GetAll()
-            .ToDictionary(e => e.ToolName, e => e, StringComparer.OrdinalIgnoreCase);
-
-        var unresolved = new List<string>();
-        var tools = names.Select(n =>
+    /// <summary>Record each refused tool, loudly: an error log and an
+    /// <see cref="AgentRunEventTypes.ToolRefused"/> event.</summary>
+    private async Task EmitToolRefusalsAsync(RunContext ctx, AgentToolSet set, CancellationToken ct)
+    {
+        foreach (var refused in set.Refused)
         {
-            if (catalogue is not null && catalogue.TryGetValue(n, out var executor))
-            {
-                return new ResolvedTool
-                {
-                    // The registry's canonical spelling, not the requested casing.
-                    // Every downstream comparison — the registry lookup, IsAllowed,
-                    // and ToolCallValidator's allowlist check — is OrdinalIgnoreCase,
-                    // so canonicalising cannot desync an allowlist match.
-                    Name = executor.ToolName,
-                    Description = executor.Description,
-                    InputSchema = executor.InputSchema,
-                };
-            }
-
-            unresolved.Add(n);
-            return new ResolvedTool { Name = n };
-        }).ToList();
-
-        if (unresolved.Count > 0 && catalogue is not null)
-        {
-            _logger.LogDebug(
-                "Advertising {UnresolvedCount} tool(s) with no registered executor, so without a "
-                + "description or schema: {UnresolvedTools}. Registered: {RegisteredTools}.",
-                unresolved.Count, string.Join(", ", unresolved), string.Join(", ", catalogue.Keys));
+            _logger.LogError(
+                "Refused tool '{Tool}' (runs as '{RunsAs}' on the API host): {Reason}. "
+                + "role={Role}, agentId={AgentId}, correlationId={CorrelationId}, tenantId={TenantId}",
+                refused.Name, refused.RunsAs, refused.Reason, ctx.Role, ctx.AgentId, ctx.CorrelationId, ctx.TenantId);
+            await EmitAsync(AgentRunEventTypes.ToolRefused, ctx, failureCode: null, ct,
+                JsonSerializer.Serialize(new { tool = refused.Name, runsAs = refused.RunsAs, reason = refused.Reason }))
+                .ConfigureAwait(false);
         }
-
-        return tools;
     }
 
     /// <summary>Mutable carrier for the identity stamped as composition advances

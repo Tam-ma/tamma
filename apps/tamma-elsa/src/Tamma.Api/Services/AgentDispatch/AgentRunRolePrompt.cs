@@ -20,23 +20,36 @@ public interface IAgentRunPromptRenderer
         IReadOnlyDictionary<string, string> variables, CancellationToken ct);
 }
 
-/// <summary>The prompt store implementation: tenant override first, then the system default.</summary>
+/// <summary>
+/// The SaaS implementation. The system part comes from the agent the tenant chose for the role
+/// (a custom agent's own prompt, or a persona's role prompt from the prompt store), exactly as
+/// on a model call (<see cref="ManagedAgent"/>), so a coding run and a model call for the same
+/// role answer with the same identity and rules. The task part is the role+action template from
+/// the prompt store (tenant override, else the shipped file), rendered with the run's variables.
+/// </summary>
 public sealed class PromptStoreAgentRunPromptRenderer : IAgentRunPromptRenderer
 {
     private readonly PromptStoreService _store;
+    private readonly IAgentResolverService _agents;
 
-    public PromptStoreAgentRunPromptRenderer(PromptStoreService store)
-        => _store = store ?? throw new ArgumentNullException(nameof(store));
+    public PromptStoreAgentRunPromptRenderer(PromptStoreService store, IAgentResolverService agents)
+    {
+        _store = store ?? throw new ArgumentNullException(nameof(store));
+        _agents = agents ?? throw new ArgumentNullException(nameof(agents));
+    }
 
     public async Task<string> RenderAsync(
         Guid tenantId, string role, string action,
         IReadOnlyDictionary<string, string> variables, CancellationToken ct)
     {
+        // Fails loud (AGENT.RESOLVE.*) when the tenant has no usable agent for the role,
+        // the same as a model call; the caller refuses the dispatch.
+        var agent = await _agents.ResolveForRoleAsync(role, action, ct).ConfigureAwait(false);
         var (_, rendered) = await _store.RenderRoleActionAsync(null, tenantId, role, action, variables)
             .ConfigureAwait(false);
-        return string.IsNullOrWhiteSpace(rendered.SystemPrompt)
+        return string.IsNullOrWhiteSpace(agent.SystemPrompt)
             ? rendered.UserPrompt
-            : $"{rendered.SystemPrompt}\n\n{rendered.UserPrompt}";
+            : $"{agent.SystemPrompt}\n\n{rendered.UserPrompt}";
     }
 }
 

@@ -50,6 +50,25 @@ public class DocumentDecisionReadBackTests
             .Which.Notes.Should().Be("tighten the data model");
     }
 
+    /// <summary>
+    /// Review of #758 (finding 4) — only the wait itself may say the request was never delivered or
+    /// the window expired. The resume route passes a decider's raw decision, so a decider sending one
+    /// of those reasons is read as escalating on its own judgment, with its detail kept.
+    /// </summary>
+    [TestCase("request-undelivered")]
+    [TestCase("decision-expired")]
+    public void ReadDecision_AReservedReasonFromADecider_IsReadAsTheirOwnJudgment(string reason)
+    {
+        var read = WaitForDocumentDecisionActivity.ReadDecision(
+            Input(("DecisionJson", $"{{\"kind\":\"escalate\",\"reason\":\"{reason}\",\"detail\":\"says so\"}}")));
+
+        read.Outcome.Should().Be("Escalate");
+        var escalate = read.Decision.Should().BeOfType<AcceptanceDecision.Escalate>().Which;
+        escalate.Reason.Should().Be(AcceptanceEscalationReason.AcceptorJudgment);
+        escalate.Detail.Should().Be("says so");
+        read.DecisionJson.Should().NotContain("request-undelivered").And.NotContain("decision-expired");
+    }
+
     [Test]
     public void ReadDecision_Reject_MapsToRejectOutcome()
     {

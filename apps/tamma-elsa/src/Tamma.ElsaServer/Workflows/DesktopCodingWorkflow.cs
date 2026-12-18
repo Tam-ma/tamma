@@ -56,6 +56,7 @@ public class DesktopCodingWorkflow : WorkflowBase
         {
             Id = "InitCoding", Name = "Init Coding",
             MaxGreenAttempts = new Input<int>(DesktopCodingPolicy.DefaultMaxGreenAttempts),
+            MaxReviewRounds = new Input<int>(DesktopReviewProgress.DefaultMaxRounds),
             DebugWorkflowAvailable = new Input<bool>(ElsaBrainCellBridgeService.ChildWorkflows.ContainsKey(DesktopCodingPolicy.DebugWorkflowId)),
             WaitTimeoutSeconds = new Input<int>(WaitForHumanResponseActivity.NoTimeout),
             CodingStateJson = new Output<string>(stateVar),
@@ -95,6 +96,7 @@ public class DesktopCodingWorkflow : WorkflowBase
             CodingStateJson = new Input<string>(stateVar),
             Outcome = new Input<string>(outcomeVar),
             ReceiptJson = new Input<string?>(receiptVar),
+            ChildResultsJson = new Input<string?>(childResultsVar),
             NextCodingStateJson = new Output<string>(stateVar),
         };
 

@@ -481,6 +481,8 @@ public class DebuggingWorkflow : WorkflowBase
                 ["previousContext"] = iterationContextJson.Get(ctx) ?? "",
                 ["supersedesDocumentId"] = priorDiagnosisId.Get(ctx) ?? "",
                 ["tenantId"] = tenantId.Get(ctx) ?? "",
+                // The diagnosis reads the failing code; its producer's read tool needs the repository.
+                ["repository"] = repositoryUrl.Get(ctx) ?? "",
             }),
             WaitForCompletion = new(true),
             Result = new(diagnosisLifecycleResult)

@@ -47,6 +47,20 @@ public class PersistDocumentInstanceActivity : Activity
     [Input(Description = "Tenant id (X-Tenant-Id) the store row is scoped to")]
     public Input<string?> TenantId { get; set; } = new((string?)null);
 
+    /// <summary>
+    /// Opt-in (default false): a store failure sets <see cref="PersistFailed"/> and <see cref="PersistError"/> and
+    /// completes, instead of faulting the run. Only for a terminal write whose run must still end
+    /// with its outputs (the escalate persist); every other persist stays fail-loud.
+    /// </summary>
+    [Input(Description = "When true, a store failure is reported in PersistFailed/PersistError instead of faulting")]
+    public Input<bool> CaptureFailure { get; set; } = new(false);
+
+    [Output(Description = "True when CaptureFailure is on and the document could not be saved")]
+    public Output<bool> PersistFailed { get; set; } = default!;
+
+    [Output(Description = "Why the document could not be saved; empty when it was")]
+    public Output<string> PersistError { get; set; } = default!;
+
     [JsonConstructor]
     public PersistDocumentInstanceActivity() { }
 
@@ -77,6 +91,16 @@ public class PersistDocumentInstanceActivity : Activity
                     context.CancellationToken)
                 .ConfigureAwait(false);
         }
+        catch (Exception ex) when (CaptureFailure.GetOrDefault(context)
+                                   && !(ex is OperationCanceledException && context.CancellationToken.IsCancellationRequested))
+        {
+            _logger?.LogError(ex,
+                "Could not save the document (tenant {Tenant}); the run ends with the document in its outputs", tenantId);
+            context.Set(PersistFailed, true);
+            context.Set(PersistError, $"The document could not be saved: {ex.Message}");
+            await context.CompleteActivityAsync();
+            return;
+        }
         catch (TammaError)
         {
             throw; // already the fail-loud shape — never re-wrap/swallow.
@@ -87,6 +111,8 @@ public class PersistDocumentInstanceActivity : Activity
         }
 
         _logger?.LogInformation("Persisted document instance (tenant {Tenant})", tenantId);
+        context.Set(PersistFailed, false);
+        context.Set(PersistError, "");
         await context.CompleteActivityAsync(); // 2026-08-13 — bare Activity does NOT auto-complete (see EmitEscalationEventActivity precedent); without this the workflow hangs here forever
     }
 

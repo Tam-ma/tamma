@@ -124,6 +124,18 @@ public class BlockerDiagnosisWorkflowStructureTests
     }
 
     [Test]
+    public void EveryBlockerEmit_TagsTheRepository()
+    {
+        // Review of #757: the standup digest reads a repository's events by tags.repository, and no
+        // blocker event carried one. The bound input is an expression (a lambda); an unbound one is
+        // the null-literal default.
+        var emits = Flatten(BuildFlowchart()).OfType<EmitBlockerEventActivity>().ToList();
+        emits.Should().NotBeEmpty();
+        emits.Should().OnlyContain(e => e.Repository.Expression != null && e.Repository.Expression.Type != "Literal",
+            "every BLOCKER.* event carries the repository the story is in");
+    }
+
+    [Test]
     public void Workflow_EmitsDiagnosedAndTerminalBlockerEvents()
     {
         var fc = BuildFlowchart();

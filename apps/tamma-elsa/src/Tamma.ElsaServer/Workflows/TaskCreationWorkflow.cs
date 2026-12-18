@@ -199,6 +199,9 @@ public class TaskCreationWorkflow : WorkflowBase
                     ["documentType"]          = PlanDocumentType,
                     ["producerRole"]          = AgentRole.SeniorDeveloper.ToWire(),
                     ["producerAction"]        = AgentAction.CreateTasks.ToWire(),
+                    // Producer tools on (the template must allow them too): each task names the files it touches, so it reads the repository.
+                    // Pinned in ProducerToolsOptInTests.
+                    ["producerEnableTools"] = true,
                     ["producerVariablesJson"] = JsonSerializer.Serialize(new Dictionary<string, object>
                     {
                         ["workItemJson"] = workItemJson.Get(ctx) ?? "",
@@ -216,6 +219,8 @@ public class TaskCreationWorkflow : WorkflowBase
                     ["issueId"]             = scopedIssueId.Get(ctx) ?? "",
                     ["correlationId"]       = scopedIssueId.Get(ctx) ?? "",
                     ["tenantId"]            = tenantId.Get(ctx) ?? "",
+                    // The producer opts into tools; llm-call offers its read tool only for this repository.
+                    ["repository"]          = repository.Get(ctx) ?? "",
                     ["acceptanceRulesJson"] = acceptanceRulesJson.Get(ctx) ?? "",
                 };
                 // 39-25 — thread the accepted assessment's score; ABSENT when none (null stays null).

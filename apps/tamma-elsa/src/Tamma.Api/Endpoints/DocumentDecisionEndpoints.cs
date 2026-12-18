@@ -35,7 +35,8 @@ public static class DocumentDecisionEndpoints
         string? Notes,      // request-revision notes
         string? Reason,     // reject reason / escalate reason wire
         string? Detail,     // escalate detail
-        string? Feedback);  // free-text feedback captured on the trail
+        string? Feedback,   // free-text feedback captured on the trail
+        int? Round = null); // the revision round answered (AcceptanceRequest.RoundsUsed); optional
 
     /// <summary>Public disposition request for an escalation.</summary>
     public sealed record DispositionRequest(
@@ -75,6 +76,15 @@ public static class DocumentDecisionEndpoints
         try
         {
             var result = await submission.SubmitAsync(sessionId, req, tenantId, deciderId, channel);
+
+            if (result.AnotherAnswerReceived)
+            {
+                return Results.Conflict(new
+                {
+                    error = "another_answer_received",
+                    detail = "A different answer was already received for this decision; only the first answer decides it.",
+                });
+            }
 
             if (result.GateNotFound)
             {

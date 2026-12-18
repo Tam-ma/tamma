@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Tamma.Api.Services.Access;
+using Tamma.Api.Services.Orchestrator.Tools;
 using Tamma.Core.Documents;
 using Tamma.Data.Entities;
 using Tamma.Data.Repositories;
@@ -41,7 +42,8 @@ public sealed record ChatWorkflowInitiationResult(
 ///     emits <see cref="ChatEvents.WorkflowRefused"/> and never touches Elsa.</item>
 ///   <item>Stamps server-derived <c>initiatedBy</c>, <c>conversationId</c>, and
 ///     <c>chatTurnId</c> (plus <c>tenantId</c> when set) into the workflow input,
-///     unconditionally overwriting any caller/LLM-supplied values.</item>
+///     unconditionally overwriting any caller/LLM-supplied values. Only workflows in
+///     <see cref="ModelStartableWorkflows"/> start, with only their listed inputs.</item>
 ///   <item>Starts the workflow via <see cref="IElsaWorkflowService.StartWorkflowAsync"/>
 ///     and appends <see cref="ChatEvents.WorkflowInitiated"/> fail-loud so the
 ///     resulting workflow correlates back to the exact originating chat turn.</item>
@@ -77,15 +79,56 @@ public sealed class ChatWorkflowInitiationService : IChatWorkflowInitiationServi
     {
         ArgumentNullException.ThrowIfNull(request);
 
-        if (request.UserId == Guid.Empty)
-            return ChatWorkflowInitiationResult.Refused("Acting userId is required to initiate a workflow.");
-        if (string.IsNullOrWhiteSpace(request.WorkflowName))
-            return ChatWorkflowInitiationResult.Refused("workflowName is required.");
-
         var normalizedTenantId = request.TenantId is { } tid && tid != Guid.Empty ? tid : (Guid?)null;
         var conversationId = request.ConversationId == Guid.Empty ? UuidV7.NewGuid() : request.ConversationId;
         var turnId = request.TurnId == Guid.Empty ? UuidV7.NewGuid() : request.TurnId;
         var repoFullName = request.RepoFullName?.Trim() ?? string.Empty;
+
+        // Early refusals are part of the chat audit trail too.
+        var early = request.UserId == Guid.Empty ? "Acting userId is required to initiate a workflow."
+            : string.IsNullOrWhiteSpace(request.WorkflowName) ? "workflowName is required."
+            : null;
+        if (early is not null)
+        {
+            await EmitWorkflowEventAsync(
+                ChatEvents.WorkflowRefused,
+                normalizedTenantId,
+                request.UserId,
+                conversationId,
+                turnId,
+                request.IssueId,
+                new Dictionary<string, object?>
+                {
+                    ["workflowName"] = request.WorkflowName,
+                    ["repo"] = repoFullName,
+                    ["reason"] = early,
+                }).ConfigureAwait(false);
+            return ChatWorkflowInitiationResult.Refused(early);
+        }
+
+        // 0. Only the workflows in the model-startable registry may be started from chat, and only
+        //    with their listed inputs (fail closed, the whole dispatch), checked before any access
+        //    check so nothing else is touched.
+        var check = ModelStartableWorkflows.Check(request.WorkflowName, repoFullName, request.Input);
+        if (!check.Allowed)
+        {
+            var reason = check.Reason!;
+            await EmitWorkflowEventAsync(
+                ChatEvents.WorkflowRefused,
+                normalizedTenantId,
+                request.UserId,
+                conversationId,
+                turnId,
+                request.IssueId,
+                new Dictionary<string, object?>
+                {
+                    ["workflowName"] = request.WorkflowName,
+                    ["repo"] = repoFullName,
+                    ["reason"] = reason,
+                    ["rejectedInputKeys"] = check.RejectedKeys,
+                }).ConfigureAwait(false);
+            return ChatWorkflowInitiationResult.Refused(reason);
+        }
 
         // 1. In SaaS mode (tenantId present), enforce 39-20's initiation authorizer.
         if (normalizedTenantId is Guid saasTenantId)
@@ -118,13 +161,9 @@ public sealed class ChatWorkflowInitiationService : IChatWorkflowInitiationServi
             }
         }
 
-        // 2. Build input dictionary with server-derived provenance (never trust LLM-supplied initiatedBy).
-        var workflowInput = new Dictionary<string, object>(StringComparer.Ordinal);
-        if (request.Input is not null)
-        {
-            foreach (var kv in request.Input)
-                workflowInput[kv.Key] = kv.Value;
-        }
+        // 2. Build the input from the checked keys plus server-derived provenance (the model never
+        // sets initiatedBy, the tenant or the repository).
+        var workflowInput = check.Input;
 
         workflowInput["initiatedBy"] = request.UserId.ToString("D");
         workflowInput["conversationId"] = conversationId.ToString("D");
@@ -163,6 +202,24 @@ public sealed class ChatWorkflowInitiationService : IChatWorkflowInitiationServi
         Guid turnId,
         string? issueId,
         Dictionary<string, object?> data)
+        => _events.AppendAsync(ChatWorkflowAudit.Event(eventType, tenantId, userId, conversationId, turnId, issueId, data));
+}
+
+/// <summary>
+/// The chat audit event for a workflow start (<see cref="ChatEvents.WorkflowInitiated"/> or
+/// <see cref="ChatEvents.WorkflowRefused"/>), shared by the initiation service and the
+/// <c>workflow_control</c> tool's own refusals on a chat turn.
+/// </summary>
+public static class ChatWorkflowAudit
+{
+    public static DomainEvent Event(
+        string eventType,
+        Guid? tenantId,
+        Guid userId,
+        Guid conversationId,
+        Guid turnId,
+        string? issueId,
+        Dictionary<string, object?> data)
     {
         var tags = new Dictionary<string, object?>
         {
@@ -178,15 +235,15 @@ public sealed class ChatWorkflowInitiationService : IChatWorkflowInitiationServi
         if (!string.IsNullOrWhiteSpace(issueId))
             tags["issueId"] = issueId.Trim();
 
-        return _events.AppendAsync(new DomainEvent
+        return new DomainEvent
         {
             Id = UuidV7.NewGuid(),
             Type = eventType,
-            TenantId = tenantId,
+            TenantId = tenantId is Guid t && t != Guid.Empty ? t : null,
             Tags = JsonSerializer.Serialize(tags),
             Metadata = """{"workflowVersion":"1.0.0","eventSource":"orchestrator-chat"}""",
             Data = JsonSerializer.Serialize(data),
             CreatedAt = DateTime.UtcNow,
-        });
+        };
     }
 }

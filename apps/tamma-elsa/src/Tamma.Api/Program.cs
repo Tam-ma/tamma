@@ -1001,6 +1001,11 @@ else
 builder.Services.AddScoped<
     Tamma.Platforms.Abstractions.IPlatformResolver,
     Tamma.Platforms.PlatformResolver>();
+// Default personas' Read runs as the tenant's read-only git_read (its repository through the
+// platform API), built per call by ManagedAgent. Never the API host's filesystem.
+builder.Services.AddScoped<
+    Tamma.Api.Services.Agents.IRepoReadToolFactory,
+    Tamma.Api.Services.Agents.GitReadToolFactory>();
 // Epic 31 P2 — the emitter's post-append hook publishes each installation
 // lifecycle event onto the in-process platform event bus so the driver-cache
 // invalidator (below) evicts immediately instead of waiting out the TTL.
@@ -3619,6 +3624,8 @@ engine.MapGet("/agent-available", EngineEndpoints.AgentAvailable);
 // document reviewer's llm-call. Engine-only, like /events; tenant from X-Tenant-Id.
 engine.MapGet("/llm/usable-providers", EngineEndpoints.UsableProviders).RequireAuthorization("EngineServiceOnly");
 engine.MapGet("/llm/provider-chain", EngineEndpoints.ProviderChain).RequireAuthorization("EngineServiceOnly");
+// A document lifecycle started without rules reads the tenant's own rules for its type.
+engine.MapGet("/acceptance-rules/{documentType}", EngineEndpoints.AcceptanceRulesForType).RequireAuthorization("EngineServiceOnly");
 
 // ── Story 39-11: engine→API document store write seam (D6) ──
 // The lifecycle engine (Tamma.ElsaServer) registers no repository, so it persists
@@ -3641,6 +3648,14 @@ engine.MapPost("/documents/{documentId:guid}/status", DocumentEndpoints.SetStatu
 engine.MapPost("/channel/outbox", ChannelEndpoints.EnqueueFromEngine)
     .RequireAuthorization("EngineServiceOnly")
     .Governs(new ActionKey(ActionNamespace.Effect, ExternalEffect.EngineChannelOutboxEnqueue.ToWire()))
+    .EnforcesGovernance();
+// Review of #758: an acceptance request has its own route and action. It asks the Orchestrator
+// for a decision and takes no action, so no autonomy level blocks it (machinery); the handler
+// refuses every other message kind, so this route cannot carry a task, guidance or a question
+// past the general outbox's level.
+engine.MapPost("/channel/outbox/acceptance-request", ChannelEndpoints.EnqueueAcceptanceRequestFromEngine)
+    .RequireAuthorization("EngineServiceOnly")
+    .Governs(new ActionKey(ActionNamespace.Effect, ExternalEffect.EngineAcceptanceRequestEnqueue.ToWire()))
     .EnforcesGovernance();
 
 // ── User dashboard: Repos & Workflow Runs (Story 21-4) ──
@@ -3732,6 +3747,11 @@ adl.MapPost("/deploy-approval/resume", AdlEndpoints.ResumeDeploymentApproval);
 // tenant+repo+issue-scoped db-approval-… bookmark; approver derived server-side (I2).
 adl.MapPost("/db-approval/resume", AdlEndpoints.ResumeDbApproval)
     .Governs(new ActionKey(ActionNamespace.Effect, ExternalEffect.DbApprovalResume.ToWire()));
+// emergency-rollback (Story 41-31) — approve or reject rolling production back. Resumes the
+// tenant-folded adl-rollback-approval-{tenant}-{approvalId} bookmark; owner/admin only, approver
+// derived server-side (I2).
+adl.MapPost("/rollback-approval/resume", RollbackEndpoints.ResumeApproval)
+    .Governs(new ActionKey(ActionNamespace.Effect, ExternalEffect.RollbackApprovalResume.ToWire()));
 // Blocker-diagnosis progressive-resolution ladder (follow-up #15). Resumes the
 // session-scoped blocker-progress-{session}-{level} / blocker-escalation-{session}
 // bookmark so a run can reach the Resolved terminal. WorkflowsManage = tenant

@@ -19,8 +19,11 @@ public class DesktopDebugInitActivity : CodeActivity
     [Input(Description = "Hypothesis rounds before the user is asked (default 4)")]
     public Input<int> MaxRounds { get; set; } = new(DesktopDebugPolicy.DefaultMaxRounds);
 
-    [Input(Description = "Times verify or review may send the fix back before a person decides (default 3)")]
+    [Input(Description = "Times verify may send the fix back before the cause is looked at again (default 3). A review that sends back a progressing fix does not count.")]
     public Input<int> MaxFixRounds { get; set; } = new(DesktopDebugPolicy.DefaultMaxFixRounds);
+
+    [Input(Description = "Runaway guard: fix review rounds before the loop settles even while each round makes progress (default 10). A last resort, not the normal stop.")]
+    public Input<int> MaxReviewRounds { get; set; } = new(DesktopReviewProgress.DefaultMaxRounds);
 
     [Input(Description = "Instrumentation rounds when the gathered evidence is thin (default 2; 0 = never instrument)")]
     public Input<int> MaxInstrumentRounds { get; set; } = new(DesktopDebugPolicy.DefaultMaxInstrumentRounds);
@@ -38,9 +41,11 @@ public class DesktopDebugInitActivity : CodeActivity
     {
         var initial = DesktopDebugPolicy.Initial(
             MaxReproAttempts.GetOrDefault(context), MaxRounds.GetOrDefault(context), MaxFixRounds.GetOrDefault(context),
-            WaitTimeoutSeconds.GetOrDefault(context), MaxInstrumentRounds.GetOrDefault(context));
+            WaitTimeoutSeconds.GetOrDefault(context), MaxInstrumentRounds.GetOrDefault(context), MaxReviewRounds.GetOrDefault(context),
+            DesktopFileIssue.IsSupported(context));
         DebugStateJson.Set(context, DesktopDebugPolicy.Serialize(initial));
         RunContextRules.RecordStart(context, initial.Stage);
+        DesktopFileIssue.RecordFollowUpStart(context, DesktopDebugPolicy.WorkflowId);
         DesktopEventLedger.Append(context, DesktopRunEventKinds.StageChanged, stageId: initial.Stage, toStage: initial.Stage);
     }
 }
@@ -121,7 +126,9 @@ public class DesktopDebugAdvanceActivity : CodeActivity
         var current = DesktopDebugPolicy.Deserialize(DebugStateJson.Get(context));
         var next = DesktopDebugPolicy.Advance(current, Outcome.GetOrDefault(context) ?? string.Empty, ReceiptJson.GetOrDefault(context));
         NextDebugStateJson.Set(context, DesktopDebugPolicy.Serialize(next));
+        DesktopSettleEvents.RecordRound(context, DesktopDebugPolicy.WorkflowId, DesktopDebugPolicy.Review, current.ReviewLoop, next.ReviewLoop);
         DesktopSettleEvents.Record(context, DesktopDebugPolicy.WorkflowId, current.Settle, next.Settle);
+        DesktopFileIssue.Record(context, DesktopDebugPolicy.WorkflowId, DesktopDebugPolicy.FileIssue, current.Filing, next.Filing);
         StageChanged(context, current.Stage, next);
     }
 
@@ -139,6 +146,8 @@ public class DesktopDebugApplyHumanResponseActivity : CodeActivity
     [Input] public Input<string> DebugStateJson { get; set; } = new(string.Empty);
     [Input] public Input<bool> TimedOut { get; set; } = new(false);
     [Input] public Input<string?> Choice { get; set; } = new((string?)null);
+    [Input(Description = "Optional answer text: the person's direction at a stuck fix-review loop")]
+    public Input<string?> Answer { get; set; } = new((string?)null);
     [Output] public Output<string> NextDebugStateJson { get; set; } = default!;
 
     [JsonConstructor]
@@ -147,9 +156,10 @@ public class DesktopDebugApplyHumanResponseActivity : CodeActivity
     protected override void Execute(ActivityExecutionContext context)
     {
         var current = DesktopDebugPolicy.Deserialize(DebugStateJson.Get(context));
-        var next = DesktopDebugPolicy.ApplyHumanResponse(current, TimedOut.GetOrDefault(context), Choice.GetOrDefault(context));
+        var next = DesktopDebugPolicy.ApplyHumanResponse(current, TimedOut.GetOrDefault(context), Choice.GetOrDefault(context), Answer.GetOrDefault(context));
         NextDebugStateJson.Set(context, DesktopDebugPolicy.Serialize(next));
         DesktopSettleEvents.Record(context, DesktopDebugPolicy.WorkflowId, current.Settle, next.Settle);
+        DesktopFileIssue.Record(context, DesktopDebugPolicy.WorkflowId, DesktopDebugPolicy.FileIssue, current.Filing, next.Filing);
         DesktopDebugAdvanceActivity.StageChanged(context, current.Stage, next);
     }
 }
@@ -167,12 +177,16 @@ public class DesktopDebugFinishActivity : CodeActivity
     {
         var final = DesktopDebugPolicy.Deserialize(DebugStateJson.Get(context));
         var directive = DesktopDebugPolicy.TerminalDirective(final);
+        if (final.Stage == DesktopDebugPolicy.Complete)
+            directive = DesktopFileIssue.Finish(context, DesktopDebugPolicy.WorkflowId, directive, final.Filing,
+                Array.Empty<DeferralResult>(), runDone: true);
         var outcome = DesktopDebugPolicy.RunOutcomeOf(final);
 
         context.WorkflowExecutionContext.Properties[DesktopStepMailbox.DirectiveProperty] = DesktopStepMailbox.Serialize(directive);
         context.WorkflowExecutionContext.Output[DesktopStepMailbox.OutcomeOutput] = outcome;
 
         DesktopEventLedger.Append(context, DesktopRunEventKinds.RunFinished,
-            stageId: directive.StageId, outcome: outcome, reasonCode: directive.ReasonCode);
+            // A fix done with deferred review findings says so (known_issue | tech_debt).
+            stageId: directive.StageId, outcome: outcome, reasonCode: directive.ReasonCode ?? final.DeferredAs);
     }
 }

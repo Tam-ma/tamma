@@ -174,6 +174,9 @@ public class TriageContextGatheringWorkflow : WorkflowBase
                     ["documentType"] = FindingsDocumentType,
                     ["producerRole"] = AgentRole.Developer.ToWire(),
                     ["producerAction"] = AgentAction.TriageContextScan.ToWire(),
+                    // Producer tools on (the template must allow them too): it gathers the triage context from the repository itself.
+                    // Pinned in ProducerToolsOptInTests.
+                    ["producerEnableTools"] = true,
                     ["producerVariablesJson"] = JsonSerializer.Serialize(new Dictionary<string, object>
                     {
                         ["workItemJson"] = itemJson.Get(ctx) ?? "",
@@ -185,6 +188,8 @@ public class TriageContextGatheringWorkflow : WorkflowBase
                     ["issueId"] = issueId.Get(ctx) ?? "",
                     ["correlationId"] = issueId.Get(ctx) ?? "",
                     ["tenantId"] = tenantId.Get(ctx) ?? "",
+                    // The producer opts into tools; llm-call offers its read tool only for this repository.
+                    ["repository"] = repository.Get(ctx) ?? "",
                     ["acceptanceRulesJson"] = acceptanceRulesJson.Get(ctx) ?? "",
                 };
                 // 39-25 — thread the accepted assessment's score; ABSENT when none (null stays null).

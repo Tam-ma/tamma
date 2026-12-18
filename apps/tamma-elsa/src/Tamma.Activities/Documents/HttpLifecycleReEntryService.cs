@@ -83,7 +83,19 @@ public sealed class HttpLifecycleReEntryService : ILifecycleReEntryService
         var url = $"{_baseUrl}/api/documents/issues/{Uri.EscapeDataString(issueId)}/latest";
         using var response = await SendAsync(url, tenantId, ct).ConfigureAwait(false);
         if (!response.IsSuccessStatusCode)
+        {
+            // A run with no tenant cannot read the document store: the API refuses it (403, or 404
+            // no_active_tenant). Nothing can have been accepted for it, so it runs fresh and ends on
+            // the same no-tenant escalation as a run without re-entry. A tenant run still fails loud.
+            if (tenantId is not Guid t || t == Guid.Empty)
+            {
+                if (response.StatusCode is HttpStatusCode.Forbidden or HttpStatusCode.NotFound)
+                    return LifecycleResumePosition.Fresh(
+                        documentTypeKey,
+                        $"The run has no tenant, so the document store refused the read ({(int)response.StatusCode}); running fresh.");
+            }
             throw ReadFailed(url, response.StatusCode);
+        }
 
         var latest = await response.Content
             .ReadFromJsonAsync<LatestAcceptedDocuments>(DocumentJson.Options, ct)

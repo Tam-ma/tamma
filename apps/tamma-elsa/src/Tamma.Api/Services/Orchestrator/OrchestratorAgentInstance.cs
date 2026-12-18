@@ -288,19 +288,25 @@ public sealed class OrchestratorAgentInstance
                 ? parsedType
                 : DocumentTypeKey.Review;
             var reviewFacts = ExtractReviewFacts(request.Review);
+            // The person-required verdict: the type's rule over the body, else the resolved rules'
+            // AcceptorRequirement.Human (acceptor_requirement_human). Either one means no LLM turn.
+            var humanRequirement = HumanAcceptance.ForAcceptance(docType, request.Document.Payload, request.Rules.Rules);
             var gateCtx = new AcceptanceGateContext(
                 docType,
                 request.Document.ProducedBy?.Action,
                 reviewFacts,
                 request.RoundsUsed,
                 request.Rules.Rules,
-                ApprovalChannel.Orchestrator);
+                ApprovalChannel.Orchestrator)
+            {
+                HumanRequirement = humanRequirement,
+            };
 
             // 1. Deterministic pre-gate BEFORE any LLM call (AC3 / AC7).
             if (AcceptanceGuardrails.TryPreGate(gateCtx, out var preGateEsc))
             {
                 var preResume = await SubmitDecisionAsync(
-                    request.DecisionSessionId, preGateEsc, preGateEsc.Detail, ct).ConfigureAwait(false);
+                    request, preGateEsc, preGateEsc.Detail, ct).ConfigureAwait(false);
                 if (!preResume.GateNotFound)
                 {
                     await EmitDecisionMadeAsync(
@@ -327,6 +333,14 @@ public sealed class OrchestratorAgentInstance
                     ReasoningSummary: preGateEsc.Detail);
             }
 
+            // 1b. Only a person may accept this document (the type's rule holds, or its body
+            // could not be read for it): hand it to a person without asking the model, whatever
+            // the autonomy dial says. The clamp below refuses an orchestrator Accept as well.
+            if (humanRequirement.Required)
+            {
+                return await HandOffToPersonAsync(request, docType, humanRequirement, ct).ConfigureAwait(false);
+            }
+
             // 2. Load tenant config & enforce daily spend cap.
             var config = (await ResolveConfigAsync(ct).ConfigureAwait(false)).Config;
 
@@ -336,7 +350,7 @@ public sealed class OrchestratorAgentInstance
                     AcceptanceEscalationReason.AcceptorJudgment,
                     $"Orchestrator daily spend cap (${config.MaxUsdPerDay:F2}) reached; escalating for human decision.");
                 var spendResume = await SubmitDecisionAsync(
-                    request.DecisionSessionId, spendEsc, spendEsc.Detail, ct).ConfigureAwait(false);
+                    request, spendEsc, spendEsc.Detail, ct).ConfigureAwait(false);
                 if (!spendResume.GateNotFound)
                 {
                     await EmitDecisionMadeAsync(
@@ -473,7 +487,7 @@ public sealed class OrchestratorAgentInstance
             var wasClamped = !ReferenceEquals(clampedDecision, decideSelf.Decision);
 
             var resume = await SubmitDecisionAsync(
-                request.DecisionSessionId, clampedDecision, decideSelf.ReasoningSummary, ct).ConfigureAwait(false);
+                request, clampedDecision, decideSelf.ReasoningSummary, ct).ConfigureAwait(false);
 
             // Idempotency on restart redelivery: if the gate is already answered (GateNotFound),
             // do NOT emit a duplicate decision event — ack and drop cleanly (AC1 / AC7).
@@ -1222,8 +1236,10 @@ public sealed class OrchestratorAgentInstance
 
     private void TouchActivity() => _lastActivityUtc = _timeProvider.GetUtcNow();
 
+    // Review of #758 round 3 (finding 1): the answer names the round of the request it answers, so a
+    // redelivered request from an earlier round cannot decide the round the gate is waiting on now.
     private Task<DecisionSubmitResult> SubmitDecisionAsync(
-        Guid sessionId,
+        AcceptanceRequest request,
         AcceptanceDecision decision,
         string? feedback,
         CancellationToken ct)
@@ -1231,13 +1247,102 @@ public sealed class OrchestratorAgentInstance
         var decisionJson = DocumentDecisionSubmissionService.SerializeDecision(decision);
         var kind = DecisionKindWire(decision);
         return _decisionSubmission.ResumeAsync(
-            sessionId,
+            request.DecisionSessionId,
             decisionJson,
             feedback,
             _tenantId,
             ApprovalChannels.OrchestratorPrincipalType,
             ApprovalChannel.Orchestrator,
-            kind);
+            kind,
+            request.RoundsUsed);
+    }
+
+    /// <summary>
+    /// The person-required path: record <c>DOCUMENT.ACCEPTANCE.HUMAN_REQUIRED</c>, then assign
+    /// the decision to the rule's role. If no one can take it, escalate with
+    /// <see cref="AcceptanceEscalationReason.HumanRequired"/>; never accept.
+    /// </summary>
+    private async Task<OrchestratorAcceptanceResult> HandOffToPersonAsync(
+        AcceptanceRequest request, DocumentTypeKey docType, HumanAcceptanceVerdict verdict, CancellationToken ct)
+    {
+        var correlationId = request.DecisionSessionId.ToString("D");
+        var role = string.IsNullOrWhiteSpace(verdict.RoleWire) ? "security" : verdict.RoleWire;
+        _logger.LogWarning(
+            "Acceptance of {DocumentType} {DocumentId} needs a person ({Ids}); assigning to {Role}. tenant {TenantId}",
+            docType.ToWire(), request.Document.Id, string.Join(", ", verdict.Ids), role, _tenantId);
+
+        await _events.AppendAsync(new DomainEvent
+        {
+            Type = Tamma.Activities.Documents.DocumentEvents.AcceptanceHumanRequired,
+            TenantId = _tenantId,
+            Tags = JsonSerializer.Serialize(new Dictionary<string, object?>
+            {
+                ["tenantId"] = _tenantId.ToString("D"),
+                ["correlationId"] = correlationId,
+                ["decisionSessionId"] = correlationId,
+                ["documentId"] = request.Document.Id.ToString(),
+                ["issueId"] = request.IssueId,
+            }),
+            Metadata = """{"workflowVersion":"1.0.0","eventSource":"orchestrator-agent"}""",
+            Data = JsonSerializer.Serialize(new Dictionary<string, object?>
+            {
+                ["reason"] = AcceptanceEscalationReason.HumanRequired.ToWire(),
+                ["code"] = verdict.Code,
+                ["detail"] = Bounded(verdict.Reason, 1024),
+                ["ids"] = verdict.Ids,
+                ["role"] = role,
+                ["documentId"] = request.Document.Id.ToString(),
+                ["documentType"] = docType.ToWire(),
+                ["decisionSessionId"] = correlationId,
+                ["autonomyLevel"] = request.Rules.Rules.AutonomyLevel,
+            }),
+        }).ConfigureAwait(false);
+
+        var assignResult = await _taskAssignment.AssignAsync(
+            _tenantId,
+            new TaskRef(
+                _tenantId,
+                InitiatorUserId: _ownerUserId,
+                RepoKey: ExtractRepoKey(request.IssueId),
+                IssueId: request.IssueId,
+                DocumentId: request.Document.Id),
+            role,
+            AssignmentBasis.RepoAccess.ToWire(),
+            autonomyContextRef: $"autonomy={request.Rules.Rules.AutonomyLevel};rulesV={request.Rules.Version};human-required",
+            ct).ConfigureAwait(false);
+
+        if (assignResult.IsAccepted)
+        {
+            await EmitDecisionMadeAsync(
+                kind: "acceptance", routing: "assign-to-role", decisionKind: null,
+                reasoningSummary: verdict.Reason, rulesVersion: request.Rules.Version,
+                decisionSessionId: request.DecisionSessionId, issueId: request.IssueId,
+                correlationId: correlationId, assignedRole: assignResult.RoleWire,
+                preGated: true, clamped: false).ConfigureAwait(false);
+            return new OrchestratorAcceptanceResult(
+                Routing: "assign-to-role", Decision: null, AssignedRole: assignResult.RoleWire,
+                AlreadyAnswered: false, PreGated: true, Clamped: false,
+                ReasoningSummary: verdict.Reason, AssignedAudienceCount: assignResult.Audience.Count);
+        }
+
+        var escalation = new AcceptanceDecision.Escalate(
+            AcceptanceEscalationReason.HumanRequired,
+            $"{verdict.Reason} No one in role '{role}' could take it: {assignResult.RefusalReason}");
+        var resume = await SubmitDecisionAsync(
+            request, escalation, escalation.Detail, ct).ConfigureAwait(false);
+        if (!resume.GateNotFound)
+        {
+            await EmitDecisionMadeAsync(
+                kind: "acceptance", routing: "decide-self", decisionKind: "escalate",
+                reasoningSummary: escalation.Detail, rulesVersion: request.Rules.Version,
+                decisionSessionId: request.DecisionSessionId, issueId: request.IssueId,
+                correlationId: correlationId, assignedRole: null,
+                preGated: true, clamped: false).ConfigureAwait(false);
+        }
+        return new OrchestratorAcceptanceResult(
+            Routing: "decide-self", Decision: escalation, AssignedRole: null,
+            AlreadyAnswered: resume.GateNotFound, PreGated: true, Clamped: false,
+            ReasoningSummary: escalation.Detail);
     }
 
     private async Task EmitDecisionMadeAsync(

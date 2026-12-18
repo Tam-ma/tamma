@@ -162,14 +162,23 @@ public sealed record DesktopStepDirective
     /// <summary>Complete: the accepted document (<c>desktop-requirements</c>), or the root-cause document (<c>desktop-debug</c>).</summary>
     public DesktopDocumentRef? Document { get; init; }
 
-    /// <summary>Complete: the document went ahead on stated assumptions.</summary>
+    /// <summary>Complete or AwaitHuman: the document went ahead on stated assumptions.</summary>
     public bool? Assumed { get; init; }
+
+    /// <summary>AwaitHuman: why the document went ahead on stated assumptions.</summary>
+    public string? AssumptionReason { get; init; }
 
     /// <summary>Complete: the workflow the client should start next with the document.</summary>
     public string? NextWorkflowId { get; init; }
 
     /// <summary>Complete: the wire <c>CodingResult</c> JSON (<c>desktop-coding</c>).</summary>
     public string? CodingResultJson { get; init; }
+
+    /// <summary>Complete: the wire <c>DeferralResult</c> JSON when the run deferred review findings.</summary>
+    public string? DeferralJson { get; init; }
+
+    /// <summary>Complete: the wire <c>DeferralResult</c> list JSON of deferrals carried up from child runs.</summary>
+    public string? ChildDeferralsJson { get; init; }
     /// <summary>Complete (<c>desktop-debug</c>): the fix.</summary>
     public DesktopDocumentRef? Fix { get; init; }
 
@@ -186,8 +195,19 @@ public sealed record DesktopStepDirective
 /// <summary>A child sub-workflow the parent asks the bridge to start at fan-out.</summary>
 public sealed record DesktopChildRequest(string WorkflowId, string Role, string IssueJson);
 
-/// <summary>A verified child completion delivered at fan-in.</summary>
-public sealed record DesktopChildResult(string InstanceId, string Outcome);
+/// <summary>
+/// A verified child completion delivered at fan-in. For an escalated child the bridge also copies
+/// the reason from the child's own terminal directive (the cell's record, not the client's claim):
+/// its reason code, message and the stage it stopped at. All three are absent for other outcomes
+/// and in results stored before they existed.
+/// </summary>
+public sealed record DesktopChildResult(
+    string InstanceId,
+    string Outcome,
+    string? ReasonCode = null,
+    string? Message = null,
+    string? StageId = null,
+    string? DeferralsJson = null);
 
 /// <summary>
 /// One lifecycle or stage event persisted inside the cell's workflow instance state
@@ -243,6 +263,14 @@ public sealed record DesktopRunEvent
     [JsonPropertyName("origin")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Origin { get; init; }
+
+    /// <summary>
+    /// <c>run.finished</c> of a Desktop issue cycle: how the change was accepted
+    /// (<c>judged</c> | <c>accepted_by_person</c> | <c>not_judged</c>); absent when it never was.
+    /// </summary>
+    [JsonPropertyName("acceptance")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Acceptance { get; init; }
 }
 
 /// <summary>Canonical event kind codes for Desktop Brain runs.</summary>
@@ -261,6 +289,19 @@ public static class DesktopRunEventKinds
 
     /// <summary>The owning seat cancelled the run.</summary>
     public const string Cancelled = "run.cancelled";
+
+    /// <summary>
+    /// The cell closed a run no client came back to within <c>BrainCell:ParkedRunHours</c>
+    /// (<c>cell_deadline</c> on the root, <c>parent_expired</c> on its children). Distinct from
+    /// <see cref="HumanWaitExpired"/>: no person's question expired here.
+    /// </summary>
+    public const string ParkedExpired = "run.parked_expired";
+
+    /// <summary>
+    /// The cell skipped the <c>accept</c> stage because the client did not declare the
+    /// <c>acceptance</c> capability: the change was not judged against its acceptance criteria.
+    /// </summary>
+    public const string AcceptanceNotJudged = "acceptance.not_judged";
 }
 
 /// <summary>
@@ -291,7 +332,8 @@ public static class DesktopEventLedger
         string? outcome = null,
         string? reasonCode = null,
         string? origin = null,
-        long? waitedMs = null)
+        long? waitedMs = null,
+        string? acceptance = null)
     {
         var time = context.GetService<TimeProvider>() ?? TimeProvider.System;
         var now = time.GetUtcNow();
@@ -310,6 +352,7 @@ public static class DesktopEventLedger
             Outcome = outcome,
             ReasonCode = reasonCode,
             Origin = origin,
+            Acceptance = acceptance,
         });
 
         // Mirror into tamma:events so SaaS cells also drain to DCB via EventPersistenceMiddleware.
@@ -325,6 +368,7 @@ public static class DesktopEventLedger
         if (outcome is not null) data["outcome"] = outcome;
         if (reasonCode is not null) data["reasonCode"] = reasonCode;
         if (origin is not null) data["origin"] = origin;
+        if (acceptance is not null) data["acceptance"] = acceptance;
         // How long the wait lasted: the event stream only (the Desktop ledger shape is unchanged).
         if (waitedMs is not null) data["waitedMs"] = waitedMs;
 

@@ -41,7 +41,7 @@ The plan's validator also bounds its size (port of tamma-desktop #509): a plan o
 | `reviewNotes` | string | Notes from an earlier review |
 | `revisionNumber` | int | Revision count from the caller |
 | `tenantId` | string | Tenant scope |
-| `acceptanceRulesJson` | string | Optional rules |
+| `acceptanceRulesJson` | string | Optional rules. From the tenant start route the server passes the tenant's own `plan` rules; a person can't set them |
 
 ## Outputs
 

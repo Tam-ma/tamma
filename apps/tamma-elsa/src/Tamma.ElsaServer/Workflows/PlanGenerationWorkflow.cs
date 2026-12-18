@@ -207,6 +207,9 @@ public class PlanGenerationWorkflow : WorkflowBase
                     ["documentType"]          = PlanDocumentType,
                     ["producerRole"]          = AgentRole.Architect.ToWire(),
                     ["producerAction"]        = AgentAction.PlanSystemDesign.ToWire(),
+                    // Producer tools on (the template must allow them too): the plan maps onto files that must exist, so it reads the repository.
+                    // Pinned in ProducerToolsOptInTests.
+                    ["producerEnableTools"] = true,
                     ["producerVariablesJson"] = JsonSerializer.Serialize(new Dictionary<string, object>
                     {
                         ["workItemJson"] = workItemJson.Get(ctx) ?? "",
@@ -225,6 +228,8 @@ public class PlanGenerationWorkflow : WorkflowBase
                     ["issueId"]             = issueId.Get(ctx) ?? "",
                     ["correlationId"]       = issueId.Get(ctx) ?? "",
                     ["tenantId"]            = tenantId.Get(ctx) ?? "",
+                    // The producer opts into tools; llm-call offers its read tool only for this repository.
+                    ["repository"]          = repository.Get(ctx) ?? "",
                     // D3 — behavior-preserving default rules (rounds 3 / repair 2 / 7-role panel) unless
                     // the caller/store passes an explicit override.
                     ["acceptanceRulesJson"] = string.IsNullOrWhiteSpace(acceptanceRulesJson.Get(ctx))

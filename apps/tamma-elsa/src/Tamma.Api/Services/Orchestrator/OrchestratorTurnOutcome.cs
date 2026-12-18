@@ -163,16 +163,9 @@ public static class OrchestratorOutcomeParser
         };
     }
 
+    // The agent may not claim the decision window expired (Story 41-22, review F2).
     private static AcceptanceEscalationReason ParseEscalationReason(string? wire)
-    {
-        if (!string.IsNullOrWhiteSpace(wire))
-        {
-            foreach (var r in Enum.GetValues<AcceptanceEscalationReason>())
-                if (string.Equals(r.ToWire(), wire.Trim(), StringComparison.OrdinalIgnoreCase))
-                    return r;
-        }
-        return AcceptanceEscalationReason.AcceptorJudgment;
-    }
+        => AcceptanceEscalationReasonExtensions.FromDeciderWire(wire);
 
     private static OrchestratorTurnOutcome.DecideSelf FailClosedEscalate(string detail) =>
         new(new AcceptanceDecision.Escalate(AcceptanceEscalationReason.AcceptorJudgment, detail), detail);

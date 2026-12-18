@@ -75,6 +75,52 @@ public sealed record DesktopCodingState
     /// <summary>Extra revision rounds granted by settle, per reviewed stage (at most <see cref="DesktopReviewSettle.ExtraRounds"/>).</summary>
     public IReadOnlyDictionary<string, int> SettleExtraRounds { get; init; } = new Dictionary<string, int>();
 
+    /// <summary>The self-review→fix loop: rounds, strikes, the ids sent back and seen, and the last
+    /// counts (ids, counts and hashes only). Progress keeps it going; see <see cref="DesktopReviewProgress"/>.</summary>
+    public ReviewLoop? SelfReviewLoop { get; init; }
+
+    /// <summary>The runaway guard: self-review rounds before the loop stops even while it progresses.
+    /// Config (<c>MaxReviewRounds</c>); a last resort, not the normal stop.</summary>
+    public int MaxReviewRounds { get; init; } = DesktopReviewProgress.DefaultMaxRounds;
+
+    /// <summary>The next green is the different approach after a round without progress: it is told
+    /// why the last fix was rejected and runs on the frontier tier.</summary>
+    public bool AlternativeAttempt { get; init; }
+
+    /// <summary>The latest passing-test count a receipt reported (<c>coding.tests_total</c>).</summary>
+    public int? TestsTotal { get; init; }
+
+    /// <summary>The latest change hash a receipt reported (<c>coding.change_sha256</c>).</summary>
+    public string? ChangeSha256 { get; init; }
+
+    /// <summary>A stuck self-review loop was accepted as done: <c>known_issue</c> or <c>tech_debt</c>, with
+    /// when the fix happens (<c>backlog</c> | <c>fix_next</c>) and who chose it (<c>orchestrator</c> | <c>person</c>).</summary>
+    public string? DeferredAs { get; init; }
+    public string? FixWhen { get; init; }
+    public string? DeferredBy { get; init; }
+
+    /// <summary>The client declared the <c>file_issue</c> capability (v2 only): a deferral is filed as a tracker issue.</summary>
+    public bool FileIssueSupported { get; init; }
+
+    /// <summary>The deferral's tracker issue: planned, filed or not filed (<see cref="DesktopFileIssue"/>).</summary>
+    public DesktopFiling? Filing { get; init; }
+
+    /// <summary>The completion message while the <c>file_issue</c> step is out.</summary>
+    public string? DeferMessage { get; init; }
+
+    /// <summary>Deferrals carried up from finished child runs (the cell's record, read at fan-in).</summary>
+    public IReadOnlyList<DeferralResult> ChildDeferrals { get; init; } = Array.Empty<DeferralResult>();
+
+    /// <summary>The direction the self-review loop carries on with (the Orchestrator's or the person's),
+    /// shown to the coder and to the reviewer.</summary>
+    public string? LoopDirection { get; init; }
+
+    /// <summary>Self-review findings that did not block. They go to the parent and the PR as notes.</summary>
+    public IReadOnlyList<SettleIssue> ReviewNotes { get; init; } = Array.Empty<SettleIssue>();
+
+    /// <summary>The last self-review attempt settled on findings that kept coming back with the tests green.</summary>
+    public bool ReviewSettled { get; init; }
+
     public PendingHumanWait? PendingWait { get; init; }
     public int WaitSeq { get; init; }
     public int WaitTimeoutSeconds { get; init; } = WaitForHumanResponseActivity.NoTimeout;
@@ -118,6 +164,22 @@ public sealed record DesktopCodingState
 ///   (abort, cancel), a commit the person's rules deny.
 /// A child or a v1 run cannot be asked: it keeps the old ends (retries_exhausted, needs_debug,
 ///   blocked, action_needs_approval; v1 also step_budget_exhausted). The parent issue cycle carries on.
+/// self_review blocks only on a finding (review_issues: id, severity, category) that is security,
+///   or major and tied to an acceptance criterion, the plan or a regression; other findings are kept
+///   as notes and the run completes. A blocking round goes back to green with no round limit while
+///   each round makes progress (<see cref="DesktopReviewProgress"/>: the findings it was given are gone,
+///   tests green and not shrinking, a real change). No progress once → green is told why and to take a
+///   different approach, on the frontier tier. No progress again → stuck: settle_orchestrator rates each
+///   open finding (impact, probability, severity) and decides by the risk (<see cref="DesktopFindingRisk"/>):
+///   revise with settle.direction → green with it | tech_debt or known_issue, backlog or fix_next →
+///   @complete with the deferral on the result | person. A critical finding is never accepted by the
+///   Orchestrator (the risk guard). The decision is an action_approval at review.settle.*, so the
+///   run's dial decides whether the Orchestrator has the authority; the person can approve it, give
+///   their own direction, defer as a known issue or tech debt, or cancel. A person decision asks the
+///   person (root) or escalates stuck (child).
+///   More than MaxReviewRounds (10, config) rounds → the same route with round_cap_reached: a runaway
+///   guard, not the normal stop. A receipt with no review_approved or a failed step: back to green
+///   on the self_review budget (3) as before.
 /// red_review rejects the red-test change on the last green attempt (v2) → settle (<see cref="SettleBy"/>,
 ///   <see cref="DesktopReviewSettle"/>): accept → keep the change and go on | revise → one more green
 ///   attempt | person → WAIT. A green that fails its own tests still goes to debugging: that is not a review.
@@ -143,16 +205,19 @@ public static partial class DesktopCodingPolicy
     public const string Verify = "verify";
     public const string SelfReview = "self_review";
     public const string Debug = "debug";
+    public const string FileIssue = DesktopFileIssue.Stage;
     public const string Settle = DesktopReviewSettle.TeamStage;
     public const string SettleOrchestrator = DesktopReviewSettle.OrchestratorStage;
 
-    /// <summary>The stages whose review has a round cap: red_review spends the green budget.</summary>
-    public static readonly IReadOnlySet<string> CappedReviewStages = new HashSet<string>(StringComparer.Ordinal) { RedReview };
+    /// <summary>The stages whose review can settle: red_review (it spends the green budget) and
+    /// self_review (stuck, or at its runaway guard).</summary>
+    public static readonly IReadOnlySet<string> CappedReviewStages = new HashSet<string>(StringComparer.Ordinal) { RedReview, SelfReview };
 
     /// <summary>Who settles each capped review (<c>team</c> | <c>orchestrator</c>). A test fails when a capped stage has none.</summary>
     public static readonly IReadOnlyDictionary<string, string> SettleBy = new Dictionary<string, string>(StringComparer.Ordinal)
     {
         [RedReview] = DesktopReviewSettle.Team,
+        [SelfReview] = DesktopReviewSettle.Orchestrator,
     };
 
     public const string Complete = DesktopCyclePolicy.Complete;
@@ -280,7 +345,9 @@ public static partial class DesktopCodingPolicy
         string? protocolVersion = null,
         bool debugAvailable = false,
         int maxGreenAttempts = DefaultMaxGreenAttempts,
-        int waitTimeoutSeconds = WaitForHumanResponseActivity.NoTimeout)
+        int waitTimeoutSeconds = WaitForHumanResponseActivity.NoTimeout,
+        int maxReviewRounds = DesktopReviewProgress.DefaultMaxRounds,
+        bool fileIssueSupported = false)
     {
         var issue = DesktopCyclePolicy.ParseIssue(issueJson);
         return new DesktopCodingState
@@ -292,7 +359,9 @@ public static partial class DesktopCodingPolicy
             IsBug = IsBugTask(issue.Labels),
             IsRevisionRun = issue.Labels.Any(l => string.Equals(l.Trim(), RevisionLabel, StringComparison.OrdinalIgnoreCase)),
             DebugAvailable = debugAvailable,
+            FileIssueSupported = fileIssueSupported,
             MaxGreenAttempts = Math.Clamp(maxGreenAttempts <= 0 ? DefaultMaxGreenAttempts : maxGreenAttempts, 1, 10),
+            MaxReviewRounds = DesktopReviewProgress.ClampMaxRounds(maxReviewRounds),
             WaitTimeoutSeconds = waitTimeoutSeconds > 0
                 ? Math.Clamp(waitTimeoutSeconds, 1, WaitForHumanResponseActivity.MaxTimeoutSeconds)
                 : WaitForHumanResponseActivity.NoTimeout,
@@ -322,6 +391,8 @@ public static partial class DesktopCodingPolicy
             if (c.FailReason is { } r && r is not (FailAssertion or FailMissingCode or FailTestError or FailEnvironment)) return null;
             if (c.RedTestsSha256 is { } h && !IsSha256(h)) return null;
             if ((c.RedChangeReason?.Length ?? 0) > MaxReasonChars) return null;
+            if (c.TestsTotal is < 0 or > MaxCount) return null;
+            if (c.ChangeSha256 is { } ch && !IsSha256(ch)) return null;
         }
         var documents = receipt.Documents ?? new();
         if (documents.Any(d => d is null || !IsSha256(d.Sha256))) return null;
@@ -340,6 +411,7 @@ public static partial class DesktopCodingPolicy
             LintPassed = receipt.LintPassed,
             ReviewApproved = receipt.ReviewApproved,
             Notes = receipt.Notes is { } n ? Truncate(n, 2_000) : null,
+            FiledIssue = stageId == FileIssue ? receipt.FiledIssue : null,
             Coding = c is null ? null : new CodingReceipt
             {
                 Checks = c.Checks?.Select(x => new CodingCheck { Id = x.Id, Status = x.Status, Evidence = (x.Evidence ?? string.Empty).Trim() }).ToList(),
@@ -348,6 +420,8 @@ public static partial class DesktopCodingPolicy
                 FailReason = c.FailReason,
                 RedTestsSha256 = c.RedTestsSha256?.ToLowerInvariant(),
                 RedChangeReason = c.RedChangeReason?.Trim(),
+                TestsTotal = c.TestsTotal,
+                ChangeSha256 = c.ChangeSha256?.ToLowerInvariant(),
             },
         });
     }
@@ -357,6 +431,11 @@ public static partial class DesktopCodingPolicy
     /// evidence: missing, without evidence, <c>failed</c>, or <c>n/a</c> where it must be done.
     /// </summary>
     public static IReadOnlyList<string> EvidenceGaps(string stage, CodingReceipt? coding)
+        => EvidenceGaps(stage, coding, failedIsGap: true);
+
+    /// <summary>As above; with <paramref name="failedIsGap"/> false a <c>failed</c> item with
+    /// evidence is not a gap (a self-review whose finding list says what failed).</summary>
+    public static IReadOnlyList<string> EvidenceGaps(string stage, CodingReceipt? coding, bool failedIsGap)
     {
         var gaps = new List<string>();
         var reported = (coding?.Checks ?? new())
@@ -366,12 +445,31 @@ public static partial class DesktopCodingPolicy
         {
             if (!reported.TryGetValue(id, out var check)
                 || (check.Evidence ?? string.Empty).Trim().Length < MinEvidenceChars
-                || check.Status == StatusFailed
+                || (check.Status == StatusFailed && failedIsGap)
                 || (check.Status == StatusNotApplicable && MustBeDone(stage, id)))
                 gaps.Add(id);
         }
         return gaps;
     }
+
+    // ── Self-review findings ────────────────────────────────────────────
+
+    /// <summary>A finding in one of these categories blocks when its severity is major (open).</summary>
+    public static readonly IReadOnlySet<string> SelfReviewTiedCategories = new HashSet<string>(StringComparer.Ordinal)
+    {
+        "acceptance", "plan", "regression",
+    };
+
+    public const string SecurityCategory = "security";
+
+    /// <summary>
+    /// A self-review finding blocks when it is a security finding (any severity), or when it is
+    /// major (any severity but minor, nit, suggestion, style or info, unknown included) and tied
+    /// to an acceptance criterion, the plan or a regression. Anything else is a note.
+    /// </summary>
+    public static bool IsBlockingSelfReviewFinding(SettleIssue i)
+        => DesktopFindingRisk.IsSecurity(i.Category)
+           || (DesktopReviewSettle.IsOpen(i.Severity) && SelfReviewTiedCategories.Contains(i.Category));
 
     /// <summary>The verdict on a red receipt.</summary>
     public enum RedVerdict { Accepted, NoRunEvidence, AlreadyPassing, WrongReason }
@@ -444,8 +542,9 @@ public static partial class DesktopCodingPolicy
 
     public static InternalStep StepFor(DesktopCodingState s)
     {
+        if (s.Stage == FileIssue && s.Filing is { } filing) return DesktopFileIssue.StepFor(filing);
         if (DesktopReviewSettle.IsSettleStage(s.Stage) && s.Settle is { } settle)
-            return DesktopReviewSettle.StepFor("Coding", s.Stage, settle, RedReviewLabel, (byte)MaxRetriesFor(s, s.Stage));
+            return DesktopReviewSettle.StepFor("Coding", s.Stage, settle, LabelFor(settle), (byte)MaxRetriesFor(s, s.Stage));
         var read = new[] { "read", "grep", "glob" };
         var readRun = new[] { "read", "grep", "glob", "bash" };
         var write = new[] { "read", "grep", "glob", "edit", "write", "bash" };
@@ -474,13 +573,13 @@ public static partial class DesktopCodingPolicy
                     new ExactCall.ProviderTurn(BrainRole.Tester, ModelTier.Balanced, write, 40),
                     new ExactCall.GitAction("commit"),
                 }),
-            Green => (BrainRole.Implementer, ModelTier.Balanced, "developer", s.IsBug ? "implement-fix" : "implement-feature",
+            Green => (BrainRole.Implementer, GreenTier(s), "developer", s.IsBug ? "implement-fix" : "implement-feature",
                 "Make the red tests pass by implementing the task against the design notes. Do not edit the red tests: report "
                 + "coding.red_tests_sha256 computed the same way as at red. If a red test is wrong and must change, change it, and "
                 + "say why in coding.red_change_reason; a reviewer decides. Report tests_passed from the run.",
                 new List<ExactCall>
                 {
-                    new ExactCall.ProviderTurn(BrainRole.Implementer, ModelTier.Balanced, write, 60),
+                    new ExactCall.ProviderTurn(BrainRole.Implementer, GreenTier(s), write, 60),
                     new ExactCall.GitAction("commit"),
                 }),
             RedReview => (BrainRole.Reviewer, ModelTier.Frontier, "senior_developer", "code-review",
@@ -508,7 +607,7 @@ public static partial class DesktopCodingPolicy
             SelfReview => (BrainRole.Implementer, ModelTier.Frontier, "developer", "self-review",
                 "Review the whole change (`git diff base...HEAD`) as its author against the design notes and the checklist. "
                 + "Write the diff summary and the test list to the run folder and report them as summary and test_report documents. "
-                + "Report review_approved: true when nothing is left to fix, false with the findings in notes otherwise.",
+                + SelfReviewRules + RecheckOnly(s) + DirectionForReview(s),
                 new List<ExactCall> { new ExactCall.ProviderTurn(BrainRole.Implementer, ModelTier.Frontier, readRun, 24) }),
             _ => throw new InvalidOperationException($"Stage '{s.Stage}' has no step."),
         };
@@ -524,6 +623,38 @@ public static partial class DesktopCodingPolicy
             MaxRetries = (byte)Math.Min(byte.MaxValue, MaxRetriesFor(s, s.Stage)),
         };
     }
+
+    /// <summary>What blocks a self-review, and how to report its findings.</summary>
+    public const string SelfReviewRules =
+        "Report every finding in review_issues as {\"id\", \"severity\", \"category\"}: id is short and stable (letters, digits, _ or -); "
+        + "a new finding gets an id not used before in this run, and an earlier finding keeps its id when you see it again; severity is blocking | major | minor | nit; category is acceptance "
+        + "(an acceptance criterion is not met) | plan (the design notes are not followed) | regression (existing behaviour broke) | "
+        + "security | edge_case | test | maintainability | style | documentation | performance | other. "
+        + "Only these block: a security finding, or a major or blocking finding in acceptance, plan or regression. Report "
+        + "review_approved: false only when one of those is open, with the findings in notes; otherwise report review_approved: true "
+        + "and still list the other findings: they are passed on as notes, not fixed now. Do not look for edge cases the task, its "
+        + "acceptance criteria and the design notes did not ask for. A failing test always blocks: report tests_passed: false. "
+        + "Report everything at once: when you find a problem, look for every other place with the same pattern (the sibling "
+        + "function, the other branch, the other direction) and report each instance now, not in a later round. "
+        + "Report coding.tests_total (tests passing in the full run) and coding.change_sha256 (sha256 of `git diff base...HEAD`).";
+
+    /// <summary>On a later self-review round: re-check the earlier findings and what the latest fix touched.</summary>
+    private static string RecheckOnly(DesktopCodingState s)
+        => s.SelfReviewLoop is not { SeenIds.Count: > 0 } loop
+            ? string.Empty
+            : " This is a re-check. Re-check every earlier finding ("
+              + string.Join(", ", loop.SeenIds) + ") and keep their ids, and review everything the latest fix touched for the "
+              + "same kind of problem. Add a new finding only if it blocks.";
+
+    /// <summary>The direction the loop carries on with, for the reviewer too.</summary>
+    private static string DirectionForReview(DesktopCodingState s)
+        => string.IsNullOrWhiteSpace(s.LoopDirection)
+            ? string.Empty
+            : " The work carries on under this direction; judge it by it (a finding it drops as out of scope does not block): \""
+              + s.LoopDirection + "\".";
+
+    /// <summary>A different approach after a round without progress runs on the frontier tier.</summary>
+    private static ModelTier GreenTier(DesktopCodingState s) => s.AlternativeAttempt ? ModelTier.Frontier : ModelTier.Balanced;
 
     public static int MaxRetriesFor(DesktopCodingState s, string stage) => BudgetKey(stage) switch
     {
@@ -551,7 +682,13 @@ public static partial class DesktopCodingPolicy
             Steps = s.Steps + 1,
             PendingWait = null,
             LastNotes = receipt?.Notes is { Length: > 0 } n ? Truncate(n, 2_000) : s.LastNotes,
+            TestsTotal = receipt?.Coding?.TestsTotal ?? s.TestsTotal,
+            ChangeSha256 = receipt?.Coding?.ChangeSha256 ?? s.ChangeSha256,
         };
+
+        // The file_issue step decides only whether the deferral was filed: the change is done either way.
+        if (s.Stage == FileIssue && s.Filing is { } filing)
+            return AfterFiling(next, filing, outcome, receipt);
 
         if (outcome == WaitForDesktopStepActivity.OutcomeExpired)
             return Terminal(next, Halt, s.IsV2 ? "wait_expired" : "run_expired", "The step was not finished in time.");
@@ -585,7 +722,7 @@ public static partial class DesktopCodingPolicy
             {
                 Green or Verify => Revise(next, s.Stage, Green, s.Stage == Verify ? VerifyFailedNote : null),
                 RedReview => RejectRedChange(next, receipt),
-                SelfReview => Revise(next, SelfReview, Green, null),
+                SelfReview => JudgeSelfReview(s, next, receipt, outcome),
                 _ => Revise(next, s.Stage, s.Stage, null),
             };
 
@@ -675,6 +812,8 @@ public static partial class DesktopCodingPolicy
 
             case SettleOrchestrator:
                 if (s.Settle is null) return Terminal(next, Escalate, "unknown_stage", "No settle is open.");
+                if (s.Settle.Trigger is not null)
+                    return AfterTally(next, DesktopReviewSettle.DecideLoop(s.Settle, receipt?.Settle));
                 return AfterTally(next, DesktopReviewSettle.DecideByOrchestrator(s.Settle, receipt?.Settle));
 
             case Refactor:
@@ -691,9 +830,7 @@ public static partial class DesktopCodingPolicy
                 return Go(next, SelfReview);
 
             case SelfReview:
-                if (receipt?.ReviewApproved != true)
-                    return Revise(next, SelfReview, Green, null);
-                return Terminal(next, Complete, "completed", "The change is tested and reviewed.");
+                return JudgeSelfReview(s, next, receipt, outcome);
 
             default:
                 return Terminal(next, Escalate, "unknown_stage", $"Unknown coding stage '{s.Stage}'.");
@@ -704,12 +841,28 @@ public static partial class DesktopCodingPolicy
     public static DesktopCodingState ApplyHumanResponse(DesktopCodingState s, bool timedOut, string? choice, string? answer)
     {
         if (s.IsTerminal) return s;
+        if (s.Stage == FileIssue && s.Filing is { } filing && DesktopFileIssue.IsApprovalWait(s.PendingWait))
+        {
+            var (after, wait, done) = DesktopFileIssue.Answer(filing, timedOut, choice, FileIssue, s.WaitSeq + 1, s.WaitTimeoutSeconds);
+            var answered = s with { PendingWait = wait, WaitSeq = wait is null ? s.WaitSeq : s.WaitSeq + 1, Filing = after };
+            return done ? FinishFiling(answered) : answered;
+        }
         var cleared = s with { PendingWait = null };
         if (timedOut)
-            return Terminal(cleared, Halt, "wait_expired", "Nobody answered the debug hand-off in time.");
+            return Terminal(cleared, Halt, "wait_expired", s.PendingWait?.ReasonCode switch
+            {
+                "needs_debug" => "Nobody answered the debug hand-off in time.",
+                _ when DesktopReviewSettle.IsSettleStage(s.Stage) && s.Settle?.Trigger is { } trigger
+                    => $"Nobody decided in time how the self-review loop goes on ({trigger}).",
+                _ when DesktopReviewSettle.IsSettleStage(s.Stage) => "Nobody settled the review in time.",
+                _ => "Nobody answered in time.",
+            });
         if (s.PendingWait is null)
             return Terminal(cleared, Escalate, "unexpected_response", "The run was not waiting for an answer.");
         var c = (choice ?? string.Empty).Trim().ToLowerInvariant();
+        if (DesktopReviewSettle.IsSettleStage(s.Stage) && s.Settle is { Trigger: not null } loopSettle
+            && DesktopLoopSettle.IsLoopWait(loopSettle, s.PendingWait))
+            return AfterLoopSettleAnswer(cleared, loopSettle, s.PendingWait, c, answer);
         if (c == "retry" && s.PendingWait.ReasonCode != "needs_debug")
             // The person answered a "not done" question: the counters start over and the run carries on.
             return cleared with
@@ -718,6 +871,8 @@ public static partial class DesktopCodingPolicy
                 Redesigned = false,
                 DebugRounds = 0,
                 Attempts = new Dictionary<string, int>(),
+                SelfReviewLoop = null,
+                AlternativeAttempt = false,
                 LastNotes = string.IsNullOrWhiteSpace(answer) ? s.LastNotes : Truncate(answer.Trim(), 2_000),
                 // The answered result is kept, so the same result straight after it asks again at once.
                 AnsweredResultCode = s.PendingWait.ReasonCode is "retries_exhausted" or SameResultAfterAnswer
@@ -770,6 +925,14 @@ public static partial class DesktopCodingPolicy
             Sha256 = d.Sha256,
             ByteLen = d.ByteLen,
         }).ToList(),
+        ReviewNotes = s.ReviewNotes.Count == 0
+            ? null
+            : s.ReviewNotes.Select(i => new ReviewIssueRef { Id = i.Id, Severity = i.Severity, Category = i.Category }).ToList(),
+        ReviewSettled = s.ReviewSettled,
+        DeferredAs = s.DeferredAs,
+        FixWhen = s.FixWhen,
+        DeferredBy = s.DeferredBy,
+        Priority = s.DeferredAs is null ? null : s.Settle?.Loop?.Priority,
     };
 
     /// <summary>Wire <c>ChildOutcome</c>: a fan-in parent sees completed, escalated or halted.</summary>
@@ -785,6 +948,8 @@ public static partial class DesktopCodingPolicy
     /// <summary>A short label for the stage, for the client's thread view.</summary>
     public static string StageLabel(string stageId, bool waitingForHuman) => stageId switch
     {
+        FileIssue when waitingForHuman => "Filing the deferred issue: waiting for you",
+        FileIssue => "Filing the deferred issue",
         Settle or SettleOrchestrator when waitingForHuman => "Settling the review: waiting for you",
         _ when waitingForHuman => "Waiting for a root cause",
         Settle => "Settling the review: team vote",
@@ -856,6 +1021,7 @@ public static partial class DesktopCodingPolicy
     {
         var next = s with { Settle = settle };
         if (!settle.IsDecided) return Go(next, SettleOrchestrator);
+        if (settle.Trigger is not null) return LoopSettleWait(next, settle, prefix: string.Empty);
         var seq = s.WaitSeq + 1;
         return next with
         {
@@ -863,6 +1029,8 @@ public static partial class DesktopCodingPolicy
             PendingWait = DesktopReviewSettle.WaitFor(settle, s.Stage, seq, s.WaitTimeoutSeconds, RedReviewLabel),
         };
     }
+
+    private static string LabelFor(ReviewSettle settle) => settle.ReviewStage == SelfReview ? SelfReviewLabel : RedReviewLabel;
 
     private static DesktopCodingState AfterSettleAnswer(DesktopCodingState s, ReviewSettle settle, PendingHumanWait wait, string? choice)
     {
@@ -895,6 +1063,242 @@ public static partial class DesktopCodingPolicy
                     "The review of the red-test change ran out of rounds and was not settled; a person needs to look.");
         }
     }
+
+    // ── Self-review ─────────────────────────────────────────────────────
+
+    private const string SelfReviewLabel = "self-review";
+
+    private const string SelfReviewTestsFailedNote =
+        "Self-review found failing tests. Make the full suite pass without editing the red tests.";
+
+    private const string FixWholeClassNote =
+        " Fix each finding everywhere the same pattern occurs (for example the same bug in a sibling function), "
+        + "not only the line named, and add a test for each place you fix.";
+
+    /// <summary>
+    /// Where a self-review receipt leads. A succeeded receipt has had its evidence checked and its
+    /// checks merged already; a <c>needs_revision</c> one has not.
+    /// <list type="bullet">
+    ///   <item>No <c>review_approved</c>, or a failed step: back to green on the self_review budget (fail closed).</item>
+    ///   <item>Nothing blocks (<see cref="IsBlockingSelfReviewFinding"/>), tests green: complete, the findings noted.
+    ///   Approved with no finding list: complete as before.</item>
+    ///   <item>Otherwise a round of the loop (<see cref="DesktopReviewProgress.Judge"/>): progress → green with the
+    ///   findings; no progress once → green with a different approach; stuck or at the runaway guard → settle.</item>
+    /// </list>
+    /// </summary>
+    private static DesktopCodingState JudgeSelfReview(
+        DesktopCodingState s, DesktopCodingState next, StepReceipt? receipt, string outcome)
+    {
+        var succeeded = outcome == WaitForDesktopStepActivity.OutcomeSucceeded;
+        var answered = receipt is { Status: ReceiptStatus.Succeeded or ReceiptStatus.NeedsRevision, ReviewApproved: not null }
+                       && (succeeded || outcome == WaitForDesktopStepActivity.OutcomeNeedsRevision);
+        if (!answered)
+            return Revise(next, SelfReview, Green, null);
+
+        var testsGreen = receipt!.TestsPassed != false;
+        var issues = DesktopReviewSettle.ReadIssues(receipt.ReviewIssues);
+        var blocking = issues?.Where(IsBlockingSelfReviewFinding).ToList();
+        if (testsGreen)
+        {
+            if (issues is null && succeeded && receipt.ReviewApproved == true)
+                return Terminal(next, Complete, "completed", "The change is tested and reviewed.");
+            if (blocking is { Count: 0 })
+                return CompleteSelfReview(next, receipt, succeeded, issues!, settled: false);
+        }
+
+        var notes = issues is null ? next.ReviewNotes : issues.Where(i => !IsBlockingSelfReviewFinding(i)).ToList();
+        var (verdict, loop) = DesktopReviewProgress.Judge(
+            s.SelfReviewLoop, blocking?.Select(i => i.Id).ToList(), testsGreen, next.TestsTotal, next.ChangeSha256, s.MaxReviewRounds);
+        var looped = next with
+        {
+            SelfReviewLoop = loop,
+            ReviewNotes = notes,
+            AlternativeAttempt = verdict == ReviewRoundVerdict.TryDifferent,
+            // The round is judged: the next one reports its own count and change hash (none carried over).
+            TestsTotal = null,
+            ChangeSha256 = null,
+        };
+
+        if (verdict is ReviewRoundVerdict.Stuck or ReviewRoundVerdict.CapReached)
+        {
+            var trigger = verdict == ReviewRoundVerdict.Stuck ? DesktopReviewProgress.StuckReason : DesktopReviewProgress.RoundCapReason;
+            if (!s.IsV2)
+                return Terminal(looped, Escalate, trigger, LoopStopMessage(looped, trigger));
+            return BeginLoopSettle(looped with { AlternativeAttempt = false }, blocking, trigger);
+        }
+
+        var findings = blocking is { Count: > 0 }
+            ? "Self-review found blocking findings: " + Describe(blocking) + ". Fix these first." + FixWholeClassNote
+            : !testsGreen ? SelfReviewTestsFailedNote
+            : "Self-review rejected the change without a finding list. Read its notes on this computer and fix what it found." + FixWholeClassNote;
+        var note = (verdict == ReviewRoundVerdict.TryDifferent ? DesktopReviewProgress.DifferentApproachNote(loop) + " " : string.Empty)
+                   + findings
+                   + (notes.Count > 0 ? " Noted, not required now: " + Describe(notes) + "." : string.Empty)
+                   + (string.IsNullOrWhiteSpace(s.LoopDirection) ? string.Empty : " Keep to this direction: " + s.LoopDirection);
+        return looped with
+        {
+            Stage = Green,
+            IsRevision = true,
+            LastNotes = Truncate(note, 2_000),
+            LastResultCode = $"{SelfReview}|{Green}|self_review_" + (loop.LastReason ?? "blocking"),
+            AnsweredResultCode = null,
+        };
+    }
+
+    private static string LoopStopMessage(DesktopCodingState s, string trigger)
+        => trigger == DesktopReviewProgress.RoundCapReason
+            ? $"The self-review loop reached its runaway guard ({s.MaxReviewRounds.ToString(CultureInfo.InvariantCulture)} rounds) while still progressing."
+            : "The self-review loop is stuck: " + DesktopReviewProgress.Explain(s.SelfReviewLoop!) + ", also after a different approach.";
+
+    /// <summary>The loop cannot go on by itself: the Orchestrator decides first.</summary>
+    private static DesktopCodingState BeginLoopSettle(DesktopCodingState s, IReadOnlyList<SettleIssue>? blocking, string trigger)
+    {
+        var extra = s.SettleExtraRounds.TryGetValue(SelfReview, out var u) ? u : 0;
+        var settle = DesktopReviewSettle.Begin(
+            (s.Settle?.Seq ?? 0) + 1, SelfReview, SettleBy[SelfReview], blocking, reviewers: 1, extra, s.SelfReviewLoop?.ChangeSha256) with { Trigger = trigger };
+        return Go(s with { Settle = settle }, DesktopReviewSettle.NextStage(settle));
+    }
+
+    public const string ChoiceKnownIssue = DesktopLoopSettle.ChoiceKnownIssue;
+    public const string ChoiceKnownIssueFixNext = DesktopLoopSettle.ChoiceKnownIssueFixNext;
+    public const string ChoiceTechDebt = DesktopLoopSettle.ChoiceTechDebt;
+    public const string ChoiceTechDebtFixNext = DesktopLoopSettle.ChoiceTechDebtFixNext;
+
+    /// <summary>The wait for a decided loop settle (<see cref="DesktopLoopSettle.WaitFor"/>). A person decision
+    /// in a child run hands back to the parent.</summary>
+    private static DesktopCodingState LoopSettleWait(DesktopCodingState s, ReviewSettle settle, string prefix)
+    {
+        var trigger = settle.Trigger!;
+        if (settle.Decision == DesktopReviewSettle.Person && s.IsChild)
+            return Terminal(s with { Settle = settle with { ResolvedBy = DesktopLoopSettle.ByPerson, Resolution = "handed_to_parent" } },
+                Escalate, trigger, LoopStopMessage(s, trigger) + " " + DesktopLoopSettle.WhyPerson(settle));
+        var tried = s.SelfReviewLoop is { } l
+            ? $" Tried: {l.Rounds.ToString(CultureInfo.InvariantCulture)} fix round(s), then a different approach on the frontier tier; last result: {DesktopReviewProgress.Explain(l)}."
+            : null;
+        var seq = s.WaitSeq + 1;
+        return s with
+        {
+            Settle = settle,
+            WaitSeq = seq,
+            PendingWait = DesktopLoopSettle.WaitFor(settle, s.Stage, seq, s.WaitTimeoutSeconds, LoopStopMessage(s, trigger), tried, prefix),
+        };
+    }
+
+    /// <summary>The answer to a loop settle's wait: the Orchestrator's choice approved, the person's own
+    /// direction, a known issue or tech debt (backlog or fix next), or cancel.</summary>
+    private static DesktopCodingState AfterLoopSettleAnswer(
+        DesktopCodingState s, ReviewSettle settle, PendingHumanWait wait, string choice, string? answer)
+        => DesktopLoopSettle.Answer(settle, wait, choice, answer) switch
+        {
+            LoopAnswer.Continue c => ContinueWithDirection(s, c),
+            LoopAnswer.Defer d => Defer(s, d),
+            LoopAnswer.AskAgain a => LoopSettleWait(s, a.Settle, a.Prefix),
+            LoopAnswer.Cancel x => Terminal(s with { Settle = x.Settle },
+                Halt, "cancelled", "The person cancelled the run when the self-review loop could not go on by itself."),
+            _ => throw new InvalidOperationException("unknown loop answer"),
+        };
+
+    /// <summary>The loop carries on with a direction: fresh strikes and rounds, the direction in the next
+    /// briefs. A replan goes back to design first (the accepted red tests stay).</summary>
+    private static DesktopCodingState ContinueWithDirection(DesktopCodingState s, LoopAnswer.Continue c)
+    {
+        var settle = c.Settle;
+        var open = settle.Issues is { Count: > 0 } issues ? " Open findings: " + Describe(issues) + "." : string.Empty;
+        var who = c.By == DesktopLoopSettle.ByOrchestrator ? "Orchestrator" : "person";
+        return s with
+        {
+            Settle = DesktopLoopSettle.Resolved(c),
+            SettleExtraRounds = c.By == DesktopLoopSettle.ByOrchestrator
+                ? new Dictionary<string, int>(s.SettleExtraRounds) { [SelfReview] = (s.SettleExtraRounds.TryGetValue(SelfReview, out var u) ? u : 0) + 1 }
+                : s.SettleExtraRounds,
+            SelfReviewLoop = DesktopReviewProgress.AfterDirection(s.SelfReviewLoop),
+            AlternativeAttempt = false,
+            LoopDirection = c.Direction,
+            Stage = c.Replan ? Design : Green,
+            IsRevision = true,
+            LastNotes = Truncate(
+                $"The self-review loop was stuck. Direction from the {who}: {c.Direction}.{open}"
+                + (c.Replan ? " Write new design notes that follow it; keep the red tests." : FixWholeClassNote), 2_000),
+        };
+    }
+
+    /// <summary>
+    /// Done with open findings, deferred as a known issue or tech debt: the run completes with the
+    /// findings noted, the review marked settled, and the deferral (kind, when, who) on its result.
+    /// </summary>
+    private static DesktopCodingState Defer(DesktopCodingState s, LoopAnswer.Defer d)
+    {
+        var settle = d.Settle;
+        var open = (settle.Issues ?? Array.Empty<SettleIssue>())
+            .Concat(s.ReviewNotes.Where(n => settle.Issues?.All(i => i.Id != n.Id) ?? true))
+            .ToList();
+        var deferred = s with
+        {
+            Settle = DesktopLoopSettle.Resolved(d),
+            ReviewNotes = open,
+            ReviewSettled = true,
+            DeferredAs = d.Kind,
+            FixWhen = d.When,
+            DeferredBy = d.By,
+        };
+        var message = $"The change is tested. The self-review loop could not go on by itself ({settle.Trigger}); the "
+            + (d.By == DesktopLoopSettle.ByOrchestrator ? "Orchestrator" : "person")
+            + (d.Kind == DesktopFindingRisk.TechDebt ? " deferred the open findings as tech debt" : " accepted the open findings as a known issue")
+            + (d.When == DesktopFindingRisk.WhenFixNext ? " (fix queued next)." : " (backlog).");
+        var tried = s.SelfReviewLoop is { } l
+            ? $"{l.Rounds.ToString(CultureInfo.InvariantCulture)} self-review fix round(s), then a different approach on the frontier tier; last result: {DesktopReviewProgress.Explain(l)}."
+            : null;
+        var filing = DesktopFileIssue.Plan(WorkflowId, "self-review", settle, d.Kind, d.When, d.By, d.SuggestedFix,
+            DesktopCyclePolicy.ParseIssue(s.IssueJson).Title, tried);
+        return s.IsV2 && s.FileIssueSupported
+            ? Go(deferred with { Filing = filing, DeferMessage = message }, FileIssue)
+            : FinishFiling(deferred with { Filing = DesktopFileIssue.NotFiledAs(filing, DesktopFileIssue.Unsupported), DeferMessage = message });
+    }
+
+    /// <summary>The <c>file_issue</c> receipt: filed or not, the run completes; a client that asks first
+    /// asks the person (a child cannot ask: not filed).</summary>
+    private static DesktopCodingState AfterFiling(DesktopCodingState next, DesktopFiling filing, string outcome, StepReceipt? receipt)
+    {
+        var (f, needsApproval) = DesktopFileIssue.Apply(filing, outcome, receipt);
+        if (!needsApproval) return FinishFiling(next with { Filing = f });
+        if (!CanAsk(next)) return FinishFiling(next with { Filing = DesktopFileIssue.NotFiledAs(f, DesktopFileIssue.CannotAsk) });
+        var seq = next.WaitSeq + 1;
+        return next with { Filing = f, WaitSeq = seq, PendingWait = DesktopFileIssue.ApprovalWait(f, FileIssue, seq, next.WaitTimeoutSeconds) };
+    }
+
+    /// <summary>Done with the deferral recorded: filed (#N) or, loudly, not filed and why.</summary>
+    private static DesktopCodingState FinishFiling(DesktopCodingState s)
+        => Terminal(s, Complete, "completed",
+            ((s.DeferMessage ?? "The change is tested.") + " " + DesktopFileIssue.Summary(s.Filing!)).Trim());
+
+    /// <summary>The self-review passes with <paramref name="notes"/> kept for the parent and the PR.
+    /// A <c>needs_revision</c> receipt must still show evidence for its checklist (a failed item is
+    /// allowed: the finding list says what failed).</summary>
+    private static DesktopCodingState CompleteSelfReview(
+        DesktopCodingState next, StepReceipt receipt, bool succeeded, IReadOnlyList<SettleIssue> notes, bool settled)
+    {
+        if (!succeeded)
+        {
+            var gaps = EvidenceGaps(SelfReview, receipt.Coding, failedIsGap: false);
+            if (gaps.Count > 0)
+                return Revise(next, SelfReview, SelfReview,
+                    $"The receipt is missing evidence for: {string.Join(", ", gaps)}. Report each checklist item with the commands run and a summary of their output.");
+            next = next with
+            {
+                Checks = MergeChecks(next.Checks, SelfReview, receipt.Coding),
+                Documents = MergeDocuments(next.Documents, receipt),
+            };
+        }
+        return Terminal(next with { ReviewNotes = notes, ReviewSettled = settled }, Complete, "completed",
+            settled
+                ? "The change is tested. Self-review settled on its last attempt: the remaining findings repeated with the tests green and are noted."
+                : notes.Count > 0
+                    ? "The change is tested and reviewed; the self-review findings that do not block are noted."
+                    : "The change is tested and reviewed.");
+    }
+
+    private static string Describe(IEnumerable<SettleIssue> issues)
+        => string.Join(", ", issues.Select(i => $"{i.Id} ({i.Severity}, {i.Category})"));
 
     private static DesktopCodingState AfterGreen(DesktopCodingState s)
         => Go(s, s.RefactorDone ? Verify : Refactor);
@@ -960,6 +1364,8 @@ public static partial class DesktopCodingPolicy
                 Redesigned = true,
                 DebugRounds = 0,
                 Attempts = new Dictionary<string, int>(),
+                SelfReviewLoop = null,
+                AlternativeAttempt = false,
                 ProposedRedTestsSha256 = null,
                 ProposedRedChangeReason = null,
                 LastNotes = Truncate(

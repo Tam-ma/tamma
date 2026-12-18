@@ -105,10 +105,8 @@ public class ActionPerformerCoverageSweepTests
                 "Story 42-6 Part A retired the ungoverned POST /api/kb/mcp/tools/invoke proxy; governed MCP tool invocation awaits Story 42-6 Part B.",
                 "42-6"),
 
-            // ── Document types awaiting their producer workflow (4 — mirrors ContractBindingTests.PendingProducerCells) ──
-            ["document-type:test-plan"] = new(
-                "No workflow dispatches its producer cell (tester, plan-test-strategy) yet.",
-                "41-13"),
+            // ── Document types awaiting their producer workflow (3 — mirrors ContractBindingTests.PendingProducerCells;
+            //    test-plan left with Story 41-13) ──
             ["document-type:threat-model"] = new(
                 "No workflow dispatches its producer cell (security, threat-model) yet.",
                 "41-19"),
@@ -133,15 +131,11 @@ public class ActionPerformerCoverageSweepTests
             ["agent-action:design-system"] = new("Awaiting system design workflow.", "41-10"),
             ["agent-action:diagnose-incident"] = new("Awaiting incident diagnosis workflow.", "41-22"),
             ["agent-action:draft-user-flow"] = new("Awaiting UX user-flow workflow.", "41-27"),
-            ["agent-action:exploratory-test"] = new("Awaiting exploratory testing workflow.", "41-14"),
             ["agent-action:facilitate-retro"] = new("Awaiting retrospective facilitation workflow (Phase A).", "41-8"),
-            ["agent-action:incident-rootcause"] = new("Awaiting incident root-cause workflow.", "41-22"),
             ["agent-action:manage-regression"] = new("Awaiting regression management workflow.", "41-16"),
-            ["agent-action:plan-incident-response"] = new("Awaiting incident response planning workflow.", "41-22"),
             ["agent-action:plan-migration-strategy"] = new("Awaiting migration strategy workflow.", "41-12"),
             ["agent-action:plan-roadmap"] = new("Awaiting roadmap planning workflow.", "41-4"),
             ["agent-action:plan-sprint"] = new("Awaiting sprint planning workflow.", "41-6"),
-            ["agent-action:plan-test-strategy"] = new("Awaiting test-plan authoring workflow.", "41-13"),
             ["agent-action:report-status"] = new("Awaiting status reporting workflow.", "41-5"),
             ["agent-action:review-design"] = new("Awaiting design review workflow.", "41-28"),
             ["agent-action:review-docs"] = new("Awaiting docs review workflow (tech_writer reviewer arm).", "41-24/41-25"),
@@ -150,13 +144,10 @@ public class ActionPerformerCoverageSweepTests
             ["agent-action:review-feasibility"] = new("Performed through review-single-reviewer (TaskReviewWorkflow developer review); role-selected action.", "task-review"),
             ["agent-action:review-testability"] = new("Performed through review-single-reviewer (TaskReviewWorkflow tester review); role-selected action.", "task-review"),
             ["agent-action:review-operability"] = new("Awaiting runbook/operability review workflow.", "41-26"),
-            ["agent-action:synthesize-standup"] = new("Awaiting standup synthesis workflow.", "41-7"),
             ["agent-action:threat-model"] = new("Awaiting threat modeling workflow.", "41-19"),
             ["agent-action:track-impediments"] = new("Awaiting sprint impediment tracking workflow.", "41-6"),
-            ["agent-action:triage-tech-debt"] = new("Awaiting tech-debt triage workflow.", "41-11"),
-            ["agent-action:verify-acceptance"] = new("Awaiting acceptance verification workflow.", "41-15"),
+            ["agent-action:verify-acceptance"] = new("Performed by final-acceptance's read-only review run (WaitForAgentRunActivity names the action), which this sweep does not walk; Story 41-15 closed as delivered by it.", "final-acceptance"),
             ["agent-action:write-api-docs"] = new("Awaiting API docs authoring workflow.", "41-25"),
-            ["agent-action:write-postmortem"] = new("Awaiting postmortem authoring workflow.", "41-22"),
             ["agent-action:write-retro-narrative"] = new("Awaiting retrospective narrative workflow (Phase B).", "41-8"),
             ["agent-action:write-runbook"] = new("Awaiting runbook authoring workflow.", "41-26"),
             ["agent-action:write-user-docs"] = new("Awaiting user docs authoring workflow.", "41-25"),

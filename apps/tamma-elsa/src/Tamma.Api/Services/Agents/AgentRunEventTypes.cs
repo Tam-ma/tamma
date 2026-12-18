@@ -32,6 +32,12 @@ public static class AgentRunEventTypes
     /// <see cref="Failed"/>; emitted just before it.</summary>
     public const string FailoverHeld = "AGENT.FAILOVER.HELD";
 
+    /// <summary>A tool the agent or the call named was refused before the run: a host-local
+    /// tool (the API host's files, shell, git or tests) for a tenant's agent, or with no safe
+    /// workspace. <c>data</c>: <c>tool</c>, <c>runsAs</c>, <c>reason</c>. Same tags as
+    /// <see cref="Started"/>; the run goes on without the tool.</summary>
+    public const string ToolRefused = "AGENT.TOOL.REFUSED";
+
     /// <summary>Port of tamma-desktop #621 — a failed run whose tools changed only the
     /// workspace, stopped by a used-up limit or an unavailable model, is handed to the next
     /// provider with a record of its steps. <c>data</c>: <c>failureCode</c>,

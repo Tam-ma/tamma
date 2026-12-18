@@ -181,6 +181,74 @@ public class DesktopCycleKeepGoingTests
         P.FanOutJsonFor(s).Should().Contain(DesktopCodingPolicy.WorkflowId).And.Contain(DesktopCodingPolicy.RevisionLabel);
     }
 
+    // ── An escalated child pauses the parent with the child's reason ──
+
+    private static string Children(params DesktopChildResult[] children)
+        => System.Text.Json.JsonSerializer.Serialize(children, DesktopStepMailbox.Json);
+
+    private static readonly DesktopChildResult EscalatedAtGreen = new(
+        "child-1", "escalated", ReasonCode: "blocked", Message: "The green step reported it is blocked.", StageId: "green");
+
+    [Test]
+    public void An_escalated_coding_child_pauses_the_parent_with_its_reason_instead_of_a_new_child_from_design()
+    {
+        var code = At(P.Implement, labels: "[]");
+        code.DelegatesCoding.Should().BeTrue();
+
+        var s = P.Advance(code, W.OutcomeFailed, null,
+            Children(EscalatedAtGreen, new DesktopChildResult("child-2", "completed")));
+
+        s.IsTerminal.Should().BeFalse();
+        P.IsFanOutStage(s).Should().BeFalse("a paused parent spawns no new child until the person answers");
+        P.FanOutJsonFor(s).Should().BeNull();
+        s.PendingWait.Should().NotBeNull();
+        s.PendingWait!.Kind.Should().Be("escalation");
+        s.PendingWait.ReasonCode.Should().Be("child_escalated");
+        s.PendingWait.Question.Should().Contain("green").And.Contain("blocked")
+            .And.Contain("The green step reported it is blocked.");
+        s.PendingWait.Options.Select(o => o.Id).Should().BeEquivalentTo("retry", "abort");
+    }
+
+    [Test]
+    public void An_escalated_fan_out_child_pauses_the_parent_and_the_answer_goes_into_the_next_implement()
+    {
+        var s = P.Advance(At(P.Implement, labels: """["tamma:docs","fanout"]"""), W.OutcomeFailed, null,
+            Children(EscalatedAtGreen));
+        s.PendingWait!.ReasonCode.Should().Be("child_escalated");
+
+        s = P.ApplyHumanResponse(s, false, "retry", "the check needs the local database; skip it");
+        s.Stage.Should().Be(P.Implement);
+        s.PendingWait.Should().BeNull();
+        P.StepFor(s).Brief.Should().Contain("the check needs the local database; skip it");
+
+        var stopped = P.ApplyHumanResponse(
+            P.Advance(At(P.Implement, labels: "[]"), W.OutcomeFailed, null, Children(EscalatedAtGreen)), false, "abort", null);
+        stopped.Stage.Should().Be(P.Escalate);
+        stopped.ReasonCode.Should().Be("child_not_completed");
+    }
+
+    [Test]
+    public void A_fan_in_that_failed_with_no_escalated_child_keeps_implementing_again()
+    {
+        // Every child completed but the parent's own receipt failed: not an escalated child.
+        var s = P.Advance(At(P.Implement, labels: "[]"), W.OutcomeFailed, null,
+            Children(new DesktopChildResult("child-1", "completed")));
+        s.PendingWait.Should().BeNull();
+        s.Stage.Should().Be(P.Implement);
+        s.Attempts[P.Implement].Should().Be(1);
+        P.FanOutJsonFor(s).Should().Contain(DesktopCodingPolicy.RevisionLabel);
+    }
+
+    [Test]
+    public void V1_still_ends_on_an_escalated_child()
+    {
+        var s = P.Advance(At(P.Implement, "v1", labels: """["tamma:docs","fanout"]"""), W.OutcomeFailed, null,
+            Children(EscalatedAtGreen));
+        s.Stage.Should().Be(P.Escalate);
+        s.ReasonCode.Should().Be("child_not_completed");
+        s.PendingWait.Should().BeNull();
+    }
+
     [Test]
     public void A_halted_fan_out_child_still_ends_the_parent_because_the_person_cancelled_it()
     {
@@ -262,7 +330,7 @@ public class DesktopCycleKeepGoingTests
         var spent = Fail(At(P.Verify, isChild: true), P.Verify, P.MaxRetriesFor(P.Verify) + 1);
         spent.Stage.Should().Be(P.Escalate);
         spent.ReasonCode.Should().Be("retries_exhausted");
-        P.ChildOutcomeOf(spent).Should().Be("escalated", "the parent reads this as a part that gave up and implements again");
+        P.ChildOutcomeOf(spent).Should().Be("escalated", "the parent reads this as an escalated part and asks the person with its reason");
         P.Advance(At(P.Implement, isChild: true), W.OutcomeBlocked, null).ReasonCode.Should().Be("blocked");
     }
 }

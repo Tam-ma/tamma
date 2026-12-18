@@ -68,16 +68,19 @@ public class LifecycleBookmarksAgentRunTests
     }
 
     [Test]
-    public void CanonicalSuspendActivities_HasExactlyFourEntries()
+    public void CanonicalSuspendActivities_HasExactlyFiveEntries()
     {
-        // A conscious count: a fifth suspend point must be a visible edit here.
-        // Wave 15A added the tamma-brain cell's per-step client wait.
+        // A conscious count: a sixth suspend point must be a visible edit here.
+        // Wave 15A added the tamma-brain cell's per-step client wait. Story 41-31 added the
+        // emergency rollback's approval wait: emergency-rollback runs its rollback through
+        // llm-call, not an agent run, so its own bounded wait is its canonical suspend point.
         LifecycleBookmarks.CanonicalSuspendActivities.Keys.Should().BeEquivalentTo(new[]
         {
             typeof(WaitForDocumentDecisionActivity),
             typeof(WaitForDocumentInputActivity),
             typeof(WaitForAgentRunActivity),
             typeof(Tamma.Activities.BrainCell.WaitForDesktopStepActivity),
+            typeof(Tamma.Activities.ADL.WaitForRollbackApprovalActivity),
         });
     }
 

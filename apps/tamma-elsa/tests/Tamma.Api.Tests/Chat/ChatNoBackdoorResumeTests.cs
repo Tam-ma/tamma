@@ -74,11 +74,11 @@ public sealed class ChatNoBackdoorResumeTests
             {
                 "verb": "resume",
                 "sessionId": "{{sessionId:D}}",
-                "decisionKind": "accept",
+                "decisionKind": "request-revision",
                 "deciderId": "{{spoofedUser:D}}",
                 "channel": "orchestrator",
                 "repo": "acme/web",
-                "feedback": "Looks good"
+                "feedback": "Name the export job's ownership check"
             }
             """);
 
@@ -90,6 +90,38 @@ public sealed class ChatNoBackdoorResumeTests
         taskAssignment.Verify(
             t => t.CompleteAsync(tenantId, It.IsAny<TaskRef>(), actingUser, TaskEvents.SurfaceChat, It.IsAny<CancellationToken>()),
             Times.Once);
+    }
+
+    [Test]
+    public async Task A_chat_accept_is_never_submitted_by_the_tool_the_person_accepts_in_the_UI()
+    {
+        // The chat agent's tool call is the model's words, not the person's action: a prompt-injected
+        // model could "accept" on the user channel. No confirmation step exists that the model cannot
+        // fake, so the tool does not submit accept at all. It tells the user to accept in the UI.
+        var tenantId = Guid.NewGuid();
+        var actingUser = Guid.NewGuid();
+        var sessionId = Guid.NewGuid();
+
+        var elsa = new Mock<IElsaWorkflowService>(MockBehavior.Strict);
+        var audience = new Mock<ITaskAudienceResolver>(MockBehavior.Strict);
+        audience.Setup(a => a.CanSeeAsync(actingUser, It.IsAny<TaskRef>())).ReturnsAsync(true);
+        var taskAssignment = new Mock<ITaskAssignmentService>(MockBehavior.Strict);
+
+        var tool = new WorkflowControlTool(
+            new OrchestratorToolContext(tenantId, null, actingUser, null, $"chat:{Guid.NewGuid():D}", AllowWriteVerbs: true),
+            elsa.Object,
+            chatInitiation: null,
+            decisionSubmission: new DocumentDecisionSubmissionService(elsa.Object),
+            audienceResolver: audience.Object,
+            taskAssignment: taskAssignment.Object);
+
+        var res = await tool.ExecuteAsync("c1", $$"""
+            {"verb":"resume","sessionId":"{{sessionId:D}}","decisionKind":"accept","repo":"acme/web"}
+            """);
+
+        res.Output.Should().Contain("needs_person_in_ui").And.Contain("\"submitted\":false");
+        elsa.VerifyNoOtherCalls();
+        taskAssignment.VerifyNoOtherCalls();
     }
 
     [Test]

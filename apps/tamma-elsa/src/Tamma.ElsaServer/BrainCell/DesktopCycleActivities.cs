@@ -28,6 +28,9 @@ public class DesktopCycleInitActivity : CodeActivity
     public Input<int> DefaultHumanWaitTimeoutSeconds { get; set; } =
         new(WaitForHumanResponseActivity.NoTimeout);
 
+    [Input(Description = "Runaway guard: review rounds before the loop stops even while each round makes progress (default 10). A last resort, not the normal stop.")]
+    public Input<int> MaxReviewRounds { get; set; } = new(DesktopReviewProgress.DefaultMaxRounds);
+
     [Output(Description = "Serialized DesktopCycleState JSON")]
     public Output<string> CycleStateJson { get; set; } = default!;
 
@@ -40,13 +43,17 @@ public class DesktopCycleInitActivity : CodeActivity
         var protocolVersion = context.TryGetWorkflowInput<string>(DesktopCycleWorkflowBase.InputProtocolVersion, out var pv)
             ? pv
             : BrainCellWire.ProtocolVersion;
+        var acceptanceSupported = context.TryGetWorkflowInput<bool>(DesktopCycleWorkflowBase.InputAcceptanceSupported, out var acceptance)
+                                  && acceptance;
         var isChild = IsChild.GetOrDefault(context);
         var timeoutSeconds = DefaultHumanWaitTimeoutSeconds.GetOrDefault(context);
 
-        var initial = DesktopCyclePolicy.Initial(issueJson, isChild, timeoutSeconds, protocolVersion);
+        var initial = DesktopCyclePolicy.Initial(issueJson, isChild, timeoutSeconds, protocolVersion, acceptanceSupported,
+            MaxReviewRounds.GetOrDefault(context), DesktopFileIssue.IsSupported(context));
         CycleStateJson.Set(context, DesktopCyclePolicy.Serialize(initial));
 
         RunContextRules.RecordStart(context, initial.Stage);
+        if (!isChild) DesktopFileIssue.RecordFollowUpStart(context, DesktopCyclePolicy.RootWorkflowId);
 
         DesktopEventLedger.Append(
             context,
@@ -160,6 +167,9 @@ public class DesktopCycleAdvanceActivity : CodeActivity
     [Input(Description = "Raw wire receipt JSON delivered on resume")]
     public Input<string?> ReceiptJson { get; set; } = new((string?)null);
 
+    [Input(Description = "JSON array of DesktopChildResult delivered at fan-in (null for a plain step)")]
+    public Input<string?> ChildResultsJson { get; set; } = new((string?)null);
+
     [Output(Description = "Updated serialized DesktopCycleState JSON")]
     public Output<string> NextCycleStateJson { get; set; } = default!;
 
@@ -172,8 +182,24 @@ public class DesktopCycleAdvanceActivity : CodeActivity
         var outcome = Outcome.GetOrDefault(context) ?? string.Empty;
         var receipt = ReceiptJson.GetOrDefault(context);
 
-        var next = DesktopCyclePolicy.Advance(current, outcome, receipt);
+        var next = DesktopCyclePolicy.Advance(current, outcome, receipt, ChildResultsJson.GetOrDefault(context));
+        next = next with { ChildDeferrals = DesktopFileIssue.Carry(next.ChildDeferrals, ChildResultsJson.GetOrDefault(context)) };
         NextCycleStateJson.Set(context, DesktopCyclePolicy.Serialize(next));
+        DesktopSettleEvents.RecordRound(context, DesktopCyclePolicy.RootWorkflowId, DesktopCyclePolicy.Review, current.ReviewLoop, next.ReviewLoop);
+        DesktopSettleEvents.Record(context, DesktopCyclePolicy.RootWorkflowId, current.Settle, next.Settle);
+        DesktopFileIssue.Record(context, DesktopCyclePolicy.RootWorkflowId, DesktopCyclePolicy.FileIssue, current.Filing, next.Filing);
+
+        // The client cannot report acceptance, so the cell skipped accept: say so in the run's events.
+        if (DesktopCyclePolicy.SkippedAcceptance(current, next))
+        {
+            DesktopEventLedger.Append(
+                context,
+                DesktopRunEventKinds.AcceptanceNotJudged,
+                stageId: DesktopCyclePolicy.Accept,
+                fromStage: current.Stage,
+                toStage: next.Stage,
+                reasonCode: DesktopCyclePolicy.AcceptanceNotJudgedReason);
+        }
 
         if (!next.IsTerminal && !string.Equals(next.Stage, current.Stage, StringComparison.Ordinal))
         {
@@ -224,6 +250,18 @@ public class DesktopCycleApplyHumanResponseActivity : CodeActivity
 
         var next = DesktopCyclePolicy.ApplyHumanResponse(current, timedOut, choice, answer);
         NextCycleStateJson.Set(context, DesktopCyclePolicy.Serialize(next));
+        DesktopSettleEvents.Record(context, DesktopCyclePolicy.RootWorkflowId, current.Settle, next.Settle);
+        DesktopFileIssue.Record(context, DesktopCyclePolicy.RootWorkflowId, DesktopCyclePolicy.FileIssue, current.Filing, next.Filing);
+
+        // A deferral that skipped accept (the client cannot judge it) says so, like a passed review.
+        if (DesktopCyclePolicy.SkippedAcceptance(current, next))
+            DesktopEventLedger.Append(
+                context,
+                DesktopRunEventKinds.AcceptanceNotJudged,
+                stageId: DesktopCyclePolicy.Accept,
+                fromStage: current.Stage,
+                toStage: next.Stage,
+                reasonCode: DesktopCyclePolicy.AcceptanceNotJudgedReason);
 
         if (!next.IsTerminal && !string.Equals(next.Stage, current.Stage, StringComparison.Ordinal))
         {
@@ -257,6 +295,10 @@ public class DesktopCycleFinishActivity : CodeActivity
     {
         var final = DesktopCyclePolicy.Deserialize(CycleStateJson.Get(context));
         var directive = DesktopCyclePolicy.TerminalDirective(final);
+        // Follow-ups only once delivered: a run that ends not delivered reports its deferrals, schedules nothing.
+        if (final.Stage is DesktopCyclePolicy.Complete or DesktopCyclePolicy.NotDelivered)
+            directive = DesktopFileIssue.Finish(context, DesktopCyclePolicy.RootWorkflowId, directive, final.Filing, final.ChildDeferrals,
+                runDone: final.Stage == DesktopCyclePolicy.Complete);
         var childOutcome = DesktopCyclePolicy.ChildOutcomeOf(final);
         var runOutcome = DesktopCyclePolicy.RunOutcomeOf(final);
 
@@ -269,6 +311,8 @@ public class DesktopCycleFinishActivity : CodeActivity
             DesktopRunEventKinds.RunFinished,
             stageId: directive.StageId,
             outcome: runOutcome,
-            reasonCode: directive.ReasonCode);
+            // A run done with deferred review findings says so (known_issue | tech_debt).
+            reasonCode: directive.ReasonCode ?? final.DeferredAs,
+            acceptance: final.IsChild ? null : final.Acceptance);
     }
 }

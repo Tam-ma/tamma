@@ -94,6 +94,9 @@ internal static class OrchestratorTestHarness
         public ScriptedTurnRunner Runner { get; } = new();
         public List<DomainEvent> EmittedEvents { get; } = new();
         public List<(Guid SessionId, string DecisionJson, string Channel)> ResumeCalls { get; } = new();
+
+        /// <summary>The revision round each resume named (null = none named). Review of #758 round 3.</summary>
+        public List<int?> ResumeRounds { get; } = new();
         public List<(Guid TenantId, GuidanceReply Reply)> GuidanceReplies { get; } = new();
         public List<(Guid TenantId, AgentConversationMessage Message)> SentToUsers { get; } = new();
 
@@ -106,6 +109,7 @@ internal static class OrchestratorTestHarness
         public Mock<ITaskAssignmentService> TaskAssignment { get; } = new();
         public Mock<ITaskAudienceResolver> AudienceResolver { get; } = new();
         public Mock<IRepoAccessEvaluator> RepoAccess { get; } = new();
+        public Mock<Tamma.Api.Services.Git.IGitRepoAuthorizer> RepoAuthorizer { get; } = new();
 
         public OrchestratorAgentInstance Instance { get; }
 
@@ -135,6 +139,17 @@ internal static class OrchestratorTestHarness
                 .ReturnsAsync((Guid dsid, string? _, string decisionJson, string? _, string? _, string? _, string channel, string? _) =>
                 {
                     ResumeCalls.Add((dsid, decisionJson, channel));
+                    ResumeRounds.Add(null);
+                    return new MergeApprovalResumeResult(!gateNotFound, gateNotFound, gateNotFound ? null : "wf-1");
+                });
+            Elsa.Setup(e => e.ResumeDocumentDecisionForRoundAsync(
+                    It.IsAny<Guid>(), It.IsAny<string?>(), It.IsAny<string>(),
+                    It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(),
+                    It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<int>()))
+                .ReturnsAsync((Guid dsid, string? _, string decisionJson, string? _, string? _, string? _, string channel, string? _, int round) =>
+                {
+                    ResumeCalls.Add((dsid, decisionJson, channel));
+                    ResumeRounds.Add(round);
                     return new MergeApprovalResumeResult(!gateNotFound, gateNotFound, gateNotFound ? null : "wf-1");
                 });
 
@@ -153,6 +168,8 @@ internal static class OrchestratorTestHarness
                     AssignmentResult.Accepted(role, new[] { new AudienceMember(Guid.NewGuid(), role) }));
 
             var rulesFactory = new GetAcceptanceRulesToolFactory(RulesResolver.Object);
+            RepoAuthorizer.Setup(a => a.AuthorizeAsync(It.IsAny<Guid?>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync(Tamma.Api.Services.Git.GitRepoAuthorization.Allow());
             var toolDeps = new OrchestratorToolDependencies(
                 Events.Object,
                 Elsa.Object,
@@ -161,7 +178,8 @@ internal static class OrchestratorTestHarness
                 rulesFactory,
                 Diagnostics: null,
                 AudienceResolver: AudienceResolver.Object,
-                RepoAccessEvaluator: RepoAccess.Object);
+                RepoAccessEvaluator: RepoAccess.Object,
+                RepoAuthorizer: RepoAuthorizer.Object);
 
             Instance = new OrchestratorAgentInstance(
                 TenantId,

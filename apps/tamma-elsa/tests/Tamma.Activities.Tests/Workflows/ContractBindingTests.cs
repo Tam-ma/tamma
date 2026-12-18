@@ -207,6 +207,15 @@ public class ContractBindingTests
                 One("\"automation\""), One("\"reasoning\""),
             ]),
 
+            // TechDebtItemTriageWorkflow (Story 41-11) binds the (architect, triage-tech-debt) cell
+            // as the produce step of its document-lifecycle binding; the same TriageDecision
+            // validator and the same five fields as triage-intake.
+            [("architect", "triage-tech-debt")] = new("TriageDecisionDocumentType.Validate",
+            [
+                One("\"kind\""), One("\"priority\""), One("\"complexity\""),
+                One("\"automation\""), One("\"reasoning\""),
+            ]),
+
             // TriageContextGatheringWorkflow (Story 39-15 D5) binds the SPLIT
             // (developer, triage-context-scan) cell as the produce step of its document-lifecycle
             // binding; the shape authority is FindingsDocumentType.Validate (the 39-13 Research
@@ -293,6 +302,43 @@ public class ContractBindingTests
                 One("\"kind\""), One("\"audience\""), One("\"title\""), One("\"body\""),
             ]),
 
+            // Story 41-22 — the three incident stage bindings (IncidentStageBinding), each the
+            // produce step of its own document-lifecycle binding.
+            //
+            // IncidentDiagnosisWorkflow binds (devops, incident-rootcause), the cell 41-1a minted
+            // for it; the shape authority is DiagnosisDocumentType.Validate, token-for-token the
+            // (senior_developer, debug-rootcause) entry. The template already instructed the
+            // Diagnosis wire, so it is unchanged; its TemplateExampleConformanceTests pending
+            // entry moved here.
+            [("devops", "incident-rootcause")] = new("DiagnosisDocumentType.Validate",
+            [
+                One("\"analysisSummary\""), One("\"hypotheses\""), One("\"rank\""),
+                One("\"description\""), One("\"confidence\""), One("\"suggestedFix\""),
+                One("\"affectedFiles\""),
+            ]),
+            // IncidentResponsePlanWorkflow binds (devops, plan-incident-response); the shape
+            // authority is PlanDocumentType.Validate, with the same token groups as the other
+            // Plan producers. The template was rewritten from the legacy wire (files as
+            // {path, action} objects plus "dependencies") to the Plan wire (version 2 → 3),
+            // with each step's files naming what it acts on (a path or an ops:// target), and
+            // its KnownNonConformingTemplates baseline deleted.
+            [("devops", "plan-incident-response")] = new("PlanDocumentType.Validate",
+            [
+                AnyOf("\"tasks\"", "\"steps\""),
+                AnyOf("\"fileMap\"", "\"files\"", "\"filesToModify\""),
+            ]),
+            // IncidentPostmortemWorkflow binds (devops, write-postmortem); the shape authority
+            // is 41-1c's ProseDocumentType.Validate with kind=postmortem, audience=engineering —
+            // the 41-9 envelope tokens. The story's AC1 placed this cell in IntentionallyUnbound;
+            // 41-9 since showed a prose cell is BOUND to its envelope (an unbound entry would
+            // let a template edit drop "audience" unnoticed), so it is bound here. The template
+            // was rewritten from a markdown issue comment to the prose envelope (version 2 → 3)
+            // and its KnownNonConformingTemplates baseline deleted.
+            [("devops", "write-postmortem")] = new("ProseDocumentType.Validate",
+            [
+                One("\"kind\""), One("\"audience\""), One("\"title\""), One("\"body\""),
+            ]),
+
             // BacklogPrioritizationWorkflow (Story 41-3) binds the
             // (product_owner, prioritize-backlog) cell as the produce step of its
             // document-lifecycle binding. The shape authority is the typed validator
@@ -312,6 +358,60 @@ public class ContractBindingTests
             [
                 One("\"items\""), One("\"itemId\""), One("\"rank\""),
                 One("\"rationale\""), One("\"value\""), One("\"effort\""),
+            ]),
+
+            // TestPlanAuthoringWorkflow (Story 41-13) binds the (tester, plan-test-strategy) cell
+            // as the produce step of its document-lifecycle binding. The shape authority is the
+            // typed validator Tamma.Core/Documents/Types/TestPlan.cs
+            // (TestPlanDocumentType.Validate, plus ValidateWithContext for the criteria trace).
+            // The token groups are 41-1b's PendingProducerCells entry plus
+            // "acceptanceCriteriaRefs", which 41-13 added for AC2; RenderContractTokenTests
+            // .TestPlanTokens holds the same 13. The shipped template instructed the legacy Plan
+            // wire (tasks/files/complexity) and carried none of the TestPlan fields; it was
+            // REWRITTEN to this wire in the same change (version 2 → 3), and its
+            // KnownNonConformingTemplates baseline deleted.
+            [("tester", "plan-test-strategy")] = new("TestPlanDocumentType.Validate",
+            [
+                One("\"scope\""), One("\"riskAreas\""), One("\"name\""), One("\"rank\""),
+                One("\"rationale\""), One("\"strategyLines\""), One("\"description\""),
+                One("\"coverageTarget\""), One("\"riskAreaRef\""), One("\"acceptanceCriteriaRefs\""),
+                One("\"environments\""), One("\"entryCriteria\""), One("\"exitCriteria\""),
+            ]),
+
+            // ExploratoryCharterWorkflow (Story 41-14) binds the (tester, exploratory-test) cell as
+            // the produce step of its document-lifecycle binding. The shape authority is the typed
+            // validator Tamma.Core/Documents/Types/Findings.cs (FindingsDocumentType.Validate); the
+            // token groups are (product_owner, research)'s, unchanged, since both produce findings.
+            // The shipped template instructed the model to WRITE TEST FILES (no JSON at all); it was
+            // rewritten to the Findings wire as an exploratory charter (version 2 → 3), and its
+            // KnownNonConformingTemplates baseline deleted.
+            [("tester", "exploratory-test")] = new("FindingsDocumentType.Validate",
+            [
+                One("\"summary\""), One("\"findings\""), One("\"title\""),
+                One("\"relevance\""), One("\"confidence\""), One("\"citations\""),
+                One("\"overallConfidence\""),
+            ]),
+
+            // Story 41-17A — DiffReviewWorkflow binds (senior_developer, review-diff) as the produce
+            // step of its document-lifecycle binding; shape authority is ReviewDocumentType.Validate
+            // (plus ValidateWithContext's SUBJECT_MISMATCH, which the binding turns on). A cell of its
+            // own: (senior_developer, code-review) stays IntentionallyUnbound on the runner verdict
+            // wire that the code-review panel, CodeReviewWorkflow and the Desktop policies parse.
+            [("senior_developer", "review-diff")] = new("ReviewDocumentType.Validate",
+            [
+                One("\"subject\""), One("\"kind\""), One("\"decision\""), One("\"summary\""),
+                One("\"issues\""), One("\"severity\""), One("\"category\""), One("\"suggestedFix\""),
+            ]),
+
+            // StandupSynthesisWorkflow (Story 41-7) binds the (scrum_master, synthesize-standup) cell
+            // as the produce step of its document-lifecycle binding. The shape authority is
+            // FindingsDocumentType.Validate (its ValidateWithContext adds that each finding cites an
+            // event in the window); "blocker" is the optional field the digest adds for a blocked item.
+            [("scrum_master", "synthesize-standup")] = new("FindingsDocumentType.Validate",
+            [
+                One("\"summary\""), One("\"findings\""), One("\"title\""),
+                One("\"relevance\""), One("\"confidence\""), One("\"citations\""),
+                One("\"overallConfidence\""), One("\"blocker\""), One("\"owningRole\""),
             ]),
 
             // DeploymentPipelineWorkflow.ParseStageStatus (DeploymentPipelineWorkflow.cs
@@ -793,19 +893,10 @@ public class ContractBindingTests
             // moved VERBATIM into Bindings above, and the template-token gate plus the
             // example-conformance gate now own the cell. 5 entries → 4.
 
-            // TestPlan.cs "Producing cell (41-1b D4)". Template rewrite is 41-13's job
-            // (it still instructs the legacy plan wire — baselined).
-            [("tester", "plan-test-strategy")] = new(
-                new CellContract("TestPlanDocumentType.Validate",
-                [
-                    One("\"scope\""), One("\"riskAreas\""), One("\"name\""), One("\"rank\""),
-                    One("\"rationale\""), One("\"strategyLines\""), One("\"description\""),
-                    One("\"coverageTarget\""), One("\"riskAreaRef\""), One("\"environments\""),
-                    One("\"entryCriteria\""), One("\"exitCriteria\""),
-                ]),
-                "41-13 (test-plan authoring)",
-                "no compiled dispatch site exists until 41-13 lands its workflow; the shape authority " +
-                "is typed (TestPlan.cs)"),
+            // GRADUATED (Story 41-13, 2026-12-14): (tester, plan-test-strategy).
+            // TestPlanAuthoringWorkflow now dispatches the pair. Its IntendedContract moved into
+            // Bindings above, plus one token ("acceptanceCriteriaRefs", the AC2 trace field), and
+            // the template-token and example-conformance gates now own the cell. 4 entries → 3.
 
             // ThreatModel.cs "Producing cell (41-1b D4)". Prompts/security/threat-model.md
             // instructed a REVIEW shape ({issues, verdict}) that could never validate as a
@@ -984,6 +1075,18 @@ public class ContractBindingTests
             ("devops", "deploy"),
             ("devops", "rollback"),
         };
+
+    /// <summary>Story 41-31 AC7: emergency-rollback reuses the (devops, rollback) execution cell. It
+    /// adds variables to its prompt (targetRef, targetTag, reason) but leaves the cell's contract alone:
+    /// still parsed by the pipeline's fail-closed stage-status parser, still a non-document residual.</summary>
+    [Test]
+    public void RollbackCell_KeepsItsStageStatusContract_AfterEmergencyRollbackReusesIt()
+    {
+        var rollback = Bindings[("devops", "rollback")];
+        rollback.Parser.Should().Be("DeploymentPipelineWorkflow.ParseStageStatus");
+        rollback.RequiredTokenGroups.Should().ContainSingle().Which.Should().Equal("\"status\"");
+        NonDocumentTypeResidual.Should().Contain(("devops", "rollback"));
+    }
 
     [Test]
     public void UniversalPin_EveryBindingAuthority_IsDocumentTypeValidate_OrDocumentedResidual()

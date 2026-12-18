@@ -73,8 +73,63 @@ public sealed record ThreatModel
 /// — the load-bearing rule — a residual high/critical threat with no escalation
 /// block is rejected.
 /// </summary>
-public sealed class ThreatModelDocumentType : IDocumentType
+public sealed class ThreatModelDocumentType : IDocumentType, Tamma.Core.Documents.Policy.IRequiresHumanAcceptance
 {
+    /// <summary>A person-required threat model goes to the security role.</summary>
+    public string HumanAcceptorRoleWire => "security";
+
+    /// <summary>
+    /// Only a person may accept a threat model with a threat that is not mitigated: its
+    /// residual risk (the risk left after the stated mitigation) is high or critical, or it
+    /// states no mitigation at all. The document's escalation statement does not count as a
+    /// mitigation. Reads the body directly rather than through <see cref="Validate"/>, so a
+    /// body it cannot read for the rule (no threat list, a threat with no id, a risk outside
+    /// the vocabulary) fails closed.
+    /// </summary>
+    public Tamma.Core.Documents.Policy.HumanAcceptanceVerdict EvaluateHumanRequirement(JsonElement payload)
+    {
+        if (payload.ValueKind != JsonValueKind.Object
+            || !payload.TryGetProperty("threats", out var threats)
+            || threats.ValueKind != JsonValueKind.Array)
+        {
+            return Tamma.Core.Documents.Policy.HumanAcceptanceVerdict.Unreadable(HumanAcceptorRoleWire, "no threat list");
+        }
+
+        var ids = new List<string>();
+        foreach (var threat in threats.EnumerateArray())
+        {
+            if (threat.ValueKind != JsonValueKind.Object
+                || !threat.TryGetProperty("id", out var idEl) || idEl.ValueKind != JsonValueKind.String
+                || string.IsNullOrWhiteSpace(idEl.GetString())
+                || !threat.TryGetProperty("residualRisk", out var riskEl) || riskEl.ValueKind != JsonValueKind.String)
+            {
+                return Tamma.Core.Documents.Policy.HumanAcceptanceVerdict.Unreadable(HumanAcceptorRoleWire, "a threat with no id or residual risk");
+            }
+
+            var risk = riskEl.GetString()!.Trim();
+            if (!Enum.GetValues<RiskLevel>().Any(r => string.Equals(EnumWire<RiskLevel>.ToWire(r), risk, StringComparison.OrdinalIgnoreCase)))
+            {
+                return Tamma.Core.Documents.Policy.HumanAcceptanceVerdict.Unreadable(HumanAcceptorRoleWire, $"residual risk '{risk}' is not low, medium, high or critical");
+            }
+
+            var mitigated = threat.TryGetProperty("mitigation", out var mitEl)
+                && mitEl.ValueKind == JsonValueKind.String
+                && !string.IsNullOrWhiteSpace(mitEl.GetString());
+            var high = string.Equals(risk, "high", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(risk, "critical", StringComparison.OrdinalIgnoreCase);
+            if (high || !mitigated)
+            {
+                ids.Add(idEl.GetString()!);
+            }
+        }
+
+        return ids.Count == 0
+            ? Tamma.Core.Documents.Policy.HumanAcceptanceVerdict.NotRequired
+            : new Tamma.Core.Documents.Policy.HumanAcceptanceVerdict(true, ids, HumanAcceptorRoleWire,
+                $"Threat(s) {string.Join(", ", ids)} are not mitigated (residual risk high or critical, or no " +
+                "mitigation); an escalation statement is not a mitigation, so only a person may accept this threat model.");
+    }
+
     /// <summary>Payload could not be deserialized into the typed shape.</summary>
     public const string MalformedPayload = "MALFORMED_PAYLOAD";
 

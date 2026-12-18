@@ -150,6 +150,9 @@ public class DeploymentPipelineWorkflow : WorkflowBase
         var stageResult = builder.WithVariable<string>("StageResult", "").Persisted();
         var stageError = builder.WithVariable<string>("StageError", "").Persisted();
         var rollbackStatus = builder.WithVariable<string>("RollbackStatus", "").Persisted();
+        // Story 41-31 — the release the rollback returns to (the one live before this deploy),
+        // found in the deploy history. Empty when none is found: the rollback still runs.
+        var rollbackTargetRef = builder.WithVariable<string>("RollbackTargetRef", "").Persisted();
         var releaseTag = builder.WithVariable<string>("ReleaseTag", "").Persisted();
         // Epic 38 follow-up #21 — the real release-step outputs (was the hardcoded
         // "deferred"). CreateReleaseActivity sets these on its outcome.
@@ -191,7 +194,9 @@ public class DeploymentPipelineWorkflow : WorkflowBase
                 issueNumber.Set(ctx, ctx.GetInput<int>("issueNumber"));
                 branchName.Set(ctx, ctx.GetInput<string>("branchName") ?? "");
                 tenantId.Set(ctx, Tamma.Activities.Core.TenantRunScope.Require(ctx.GetInput<string>("tenantId")).ToString("D"));
-                requireProdApproval.Set(ctx, ctx.GetInput<bool>("requireProdApproval"));
+                requireProdApproval.Set(ctx, Tamma.Activities.ADL.ProdApprovalPolicy.Required(
+                    ctx.GetInput<bool>("requireProdApproval"),
+                    Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetService<Microsoft.Extensions.Configuration.IConfiguration>(ctx.ServiceProvider)));
                 requireDevApproval.Set(ctx, ctx.GetInput<bool>("requireDevApproval"));
                 requireStagingApproval.Set(ctx, ctx.GetInput<bool>("requireStagingApproval"));
                 givenReleaseTag.Set(ctx, (ctx.GetInput<string>("releaseTag") ?? "").Trim());
@@ -561,16 +566,33 @@ public class DeploymentPipelineWorkflow : WorkflowBase
         // ================================================================
         // Rollback emits source their `status` from rollbackStatus (NOT stageResult,
         // which in this branch is still the stale prod "failed"). isRollback=true.
+        // Story 41-31 — find the release that was live before this deploy, so the rollback is
+        // told what to return to. Total and single-exit: a failed lookup records a loud
+        // TARGET_UNRESOLVED and the rollback still runs without a target, exactly as before —
+        // this branch is already in a failure path and must not become less available.
+        var resolveRollbackTarget = new ResolveLastKnownGoodReleaseActivity
+        {
+            Id = "ResolveRollbackTarget", Name = "Find Release To Return To",
+            Repository = new Input<string>(ctx => repository.Get(ctx)),
+            TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
+            BadRef = new Input<string?>(ctx => mergeSha.Get(ctx)),
+            Mode = new Input<string>(ResolveLastKnownGoodReleaseActivity.ModeReturnToLive),
+            Source = new Input<string>(Tamma.Core.Deploy.RollbackTarget.SourcePipeline),
+            TargetRef = new Output<string>(rollbackTargetRef),
+        };
+        resolveRollbackTarget.SetDisplayText("Find Release To Return To");
+
         var emitRollbackStarted = EmitDeployEvent("EmitRollbackStarted", "Emit ROLLBACK.STARTED",
             DeployEvents.RollbackStarted, "production",
             repository, mergeSha, issueNumber, tenantId, stageResult, stageError, completedStages, rollbackStatus,
-            isRollback: true);
+            isRollback: true, rollbackTargetRef: rollbackTargetRef);
 
         // Rollback dispatches the mediated llm-call with the `rollback` action —
         // it does NOT call a provider directly (mediation rule). Reverts prod to
-        // the previous release.
+        // the release resolved above (Story 41-31: the dispatch now names it).
         var rollbackCall = StageDeployDispatch("RollbackProd", "Rollback Prod", "production", deploy: false,
-            repository, mergeSha, issueNumber, branchName, tenantId, completedStages, llmResult);
+            repository, mergeSha, issueNumber, branchName, tenantId, completedStages, llmResult,
+            rollbackTargetRef: rollbackTargetRef);
 
         var extractRollbackResult = ExtractRollbackResult("ExtractRollback", "Extract Rollback Result",
             rollbackStatus, llmResult);
@@ -582,12 +604,12 @@ public class DeploymentPipelineWorkflow : WorkflowBase
         var emitRollbackSuccess = EmitDeployEvent("EmitRollbackSuccess", "Emit ROLLBACK.SUCCESS",
             DeployEvents.RollbackSuccess, "production",
             repository, mergeSha, issueNumber, tenantId, stageResult, stageError, completedStages, rollbackStatus,
-            isRollback: true);
+            isRollback: true, rollbackTargetRef: rollbackTargetRef);
 
         var emitRollbackFailed = EmitDeployEvent("EmitRollbackFailed", "Emit ROLLBACK.FAILED",
             DeployEvents.RollbackFailed, "production",
             repository, mergeSha, issueNumber, tenantId, stageResult, stageError, completedStages, rollbackStatus,
-            isRollback: true);
+            isRollback: true, rollbackTargetRef: rollbackTargetRef);
 
         // ================================================================
         // 7. Success terminal — compute the release tag, CUT the real release
@@ -763,7 +785,7 @@ public class DeploymentPipelineWorkflow : WorkflowBase
                 emitProdStarted, prodDeployCall, extractProdResult, prodOk, emitProdSuccess,
                 prodRetryCheck, prodIncrement, emitProdFailed,
                 // Rollback
-                emitRollbackStarted, rollbackCall, extractRollbackResult, rollbackOk,
+                resolveRollbackTarget, emitRollbackStarted, rollbackCall, extractRollbackResult, rollbackOk,
                 emitRollbackSuccess, emitRollbackFailed,
                 // Success terminal (+ Epic 38 follow-up #21 release step)
                 setReleaseTag, releaseHandledElsewhere, setReleaseSkipped, createRelease, setReleaseCreated, setReleaseFailed,
@@ -869,7 +891,8 @@ public class DeploymentPipelineWorkflow : WorkflowBase
                 ConnectOutcome(prodRetryCheck, "False", emitProdFailed),
 
                 // ── Rollback on prod failure (P0 item 4) ──
-                Connect(emitProdFailed, emitRollbackStarted),
+                Connect(emitProdFailed, resolveRollbackTarget),
+                ConnectOutcome(resolveRollbackTarget, ResolveLastKnownGoodReleaseActivity.OutcomeDone, emitRollbackStarted),
                 Connect(emitRollbackStarted, rollbackCall),
                 Connect(rollbackCall, extractRollbackResult),
                 Connect(extractRollbackResult, rollbackOk),
@@ -930,34 +953,69 @@ public class DeploymentPipelineWorkflow : WorkflowBase
         Variable<string> repository, Variable<string> mergeSha,
         Variable<int> issueNumber, Variable<string> branchName,
         Variable<string> tenantId, Variable<string> completedStages,
-        Variable<IDictionary<string, object>?> result)
+        Variable<IDictionary<string, object>?> result,
+        Variable<string>? rollbackTargetRef = null)
     {
         var dispatch = new DispatchWorkflow
         {
             Id = id, Name = displayName,
             WorkflowDefinitionId = new("llm-call"),
-            Input = new(ctx => new Dictionary<string, object>
-            {
-                ["role"] = AgentRole.Devops.ToWire(),
-                ["action"] = (deploy ? AgentAction.Deploy : AgentAction.Rollback).ToWire(),
-                ["tenantId"] = tenantId.Get(ctx),
-                ["variables"] = new Dictionary<string, object>
-                {
-                    ["stage"] = stage,
-                    ["operation"] = deploy ? "deploy" : "rollback",
-                    ["repository"] = repository.Get(ctx),
-                    ["mergeSha"] = mergeSha.Get(ctx),
-                    ["issueNumber"] = issueNumber.Get(ctx),
-                    ["branchName"] = branchName.Get(ctx),
-                    ["completedStages"] = completedStages.Get(ctx),
-                },
-                ["enableTools"] = true,
-            }),
+            Input = new(ctx => BuildStageDeployInput(
+                stage, deploy, repository.Get(ctx), mergeSha.Get(ctx), issueNumber.Get(ctx),
+                branchName.Get(ctx), tenantId.Get(ctx), completedStages.Get(ctx),
+                rollbackTargetRef?.Get(ctx))),
             WaitForCompletion = new(true),
             Result = new(result),
         };
         dispatch.SetDisplayText(displayName);
         return dispatch;
+    }
+
+    /// <summary>
+    /// The llm-call input for a deploy or rollback stage. llm-call pins its read-only repository
+    /// tool only to a top-level <c>repository</c>, so it is passed there as well as in the
+    /// prompt's <c>variables</c>. Pure — exposed for unit testing.
+    /// </summary>
+    public static Dictionary<string, object> BuildStageDeployInput(
+        string stage, bool deploy, string? repository, string? mergeSha, int issueNumber,
+        string? branchName, string? tenantId, string? completedStages, string? rollbackTargetRef)
+        => new()
+        {
+            ["role"] = AgentRole.Devops.ToWire(),
+            ["action"] = (deploy ? AgentAction.Deploy : AgentAction.Rollback).ToWire(),
+            ["tenantId"] = tenantId ?? "",
+            ["repository"] = repository ?? "",
+            ["variables"] = StageDispatchVariables(
+                stage, deploy, repository, mergeSha, issueNumber, branchName, completedStages, rollbackTargetRef),
+            ["enableTools"] = true,
+        };
+
+    /// <summary>
+    /// The <c>variables</c> a stage dispatch sends. A rollback (Story 41-31) also names the
+    /// release to return to (<c>targetRef</c>, empty when none was found) and why it runs.
+    /// Pure — exposed for unit testing.
+    /// </summary>
+    public static Dictionary<string, object> StageDispatchVariables(
+        string stage, bool deploy, string? repository, string? mergeSha, int issueNumber,
+        string? branchName, string? completedStages, string? rollbackTargetRef)
+    {
+        var vars = new Dictionary<string, object>
+        {
+            ["stage"] = stage,
+            ["operation"] = deploy ? "deploy" : "rollback",
+            ["repository"] = repository ?? "",
+            ["mergeSha"] = mergeSha ?? "",
+            ["issueNumber"] = issueNumber,
+            ["branchName"] = branchName ?? "",
+            ["completedStages"] = completedStages ?? "[]",
+        };
+        if (!deploy)
+        {
+            vars["targetRef"] = rollbackTargetRef ?? "";
+            vars["targetTag"] = "";
+            vars["reason"] = $"the {stage} deploy of this change failed";
+        }
+        return vars;
     }
 
     /// <summary>
@@ -1233,7 +1291,8 @@ public class DeploymentPipelineWorkflow : WorkflowBase
         Variable<string> completedStages, Variable<string> rollbackStatus,
         Variable<string>? approver = null, Variable<string>? feedback = null,
         Variable<string>? releaseTag = null, Variable<string>? releaseStatus = null,
-        Variable<string>? releaseUrl = null, bool isRollback = false)
+        Variable<string>? releaseUrl = null, bool isRollback = false,
+        Variable<string>? rollbackTargetRef = null)
     {
         var emit = new EmitDeploymentEventActivity
         {
@@ -1263,6 +1322,13 @@ public class DeploymentPipelineWorkflow : WorkflowBase
                     releaseTag: releaseTag != null ? releaseTag.Get(ctx) : null,
                     releaseStatus: releaseStatus != null ? releaseStatus.Get(ctx) : null,
                     releaseUrl: releaseUrl != null ? releaseUrl.Get(ctx) : null);
+                // Story 41-31 — rollback events say which path rolled back and to what, so the
+                // deploy history can tell what is live (RollbackTarget).
+                if (isRollback)
+                {
+                    data["source"] = Tamma.Core.Deploy.RollbackTarget.SourcePipeline;
+                    data["targetRef"] = rollbackTargetRef?.Get(ctx) ?? "";
+                }
                 return JsonSerializer.Serialize(data);
             }),
         };

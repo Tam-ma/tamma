@@ -81,6 +81,8 @@ public class LlmCallWorkflow : WorkflowBase
         // LLM.* event tags; contentValidation surfaces the wire block back to callers.
         var documentTypeVar = builder.WithVariable<string>("DocumentType", "").Persisted();
         var issueIdVar = builder.WithVariable<string>("IssueId", "").Persisted();
+        // The run's repository (owner/repo): the API pins the read-only repository tool to it.
+        var repositoryVar = builder.WithVariable<string>("Repository", "").Persisted();
         var contentValidationVar = builder.WithVariable<string>("ContentValidationJson", "").Persisted();
 
         // Legacy input support
@@ -116,6 +118,10 @@ public class LlmCallWorkflow : WorkflowBase
 
         // Tool loop variables
         var enableToolLoopVar = builder.WithVariable<bool>("EnableToolLoop", false).Persisted();
+        // The caller's own enableTools ("true" / "false" / "" = not given). Kept apart from
+        // EnableToolLoop because the resolved prompt writes that one: a caller's false must
+        // survive the prompt's setting (ResolvePromptFromRegistryActivity.EffectiveEnableTools).
+        var callerEnableToolsVar = builder.WithVariable<string>("CallerEnableTools", "").Persisted();
         var toolLoopConfigJsonVar = builder.WithVariable<string>("ToolLoopConfigJson", "").Persisted();
         var toolLoopTokensVar = builder.WithVariable<int>("ToolLoopTokens", 0).Persisted();
         var toolLoopTurnsVar = builder.WithVariable<int>("ToolLoopTurns", 0).Persisted();
@@ -154,8 +160,9 @@ public class LlmCallWorkflow : WorkflowBase
                 }
 
                 // Enable tools from input
-                var enableTools = context.GetInput<bool?>("enableTools") ?? false;
-                enableToolLoopVar.Set(context, enableTools);
+                var callerEnableTools = context.GetInput<bool?>("enableTools");
+                callerEnableToolsVar.Set(context, callerEnableTools switch { true => "true", false => "false", _ => "" });
+                enableToolLoopVar.Set(context, callerEnableTools ?? false);
 
                 // Tenant ID for tenant-scoped prompt resolution (Story 27-6)
                 tenantIdVar.Set(context, context.GetInput<string>("tenantId") ?? "");
@@ -165,6 +172,7 @@ public class LlmCallWorkflow : WorkflowBase
                 // carry them; empty ⇒ no validation (the default).
                 documentTypeVar.Set(context, context.GetInput<string>("documentType") ?? "");
                 issueIdVar.Set(context, context.GetInput<string>("issueId") ?? "");
+                repositoryVar.Set(context, context.GetInput<string>("repository") ?? "");
 
                 var role = context.GetInput<string>("agentRole") ?? context.GetInput<string>("role");
                 if (!string.IsNullOrWhiteSpace(role))
@@ -190,8 +198,12 @@ public class LlmCallWorkflow : WorkflowBase
                 sessionIdVar.Set(context, input.CorrelationId ?? "");
                 systemPromptOverrideVar.Set(context, input.SystemPromptOverride ?? "");
 
-                // Tool loop config from legacy input
-                enableToolLoopVar.Set(context, input.EnableToolLoop);
+                // Tool loop config from legacy input. Its enableToolLoop is the caller's say, so it
+                // is recorded as the caller's value too: a prompt with tools on cannot overrule a
+                // no. A top-level enableTools: false still wins over the InputJson's true.
+                var legacyCallerTools = callerEnableTools != false && input.EnableToolLoop;
+                callerEnableToolsVar.Set(context, legacyCallerTools ? "true" : "false");
+                enableToolLoopVar.Set(context, legacyCallerTools);
                 if (input.ToolLoopConfig != null)
                     toolLoopConfigJsonVar.Set(context, JsonSerializer.Serialize(input.ToolLoopConfig));
 
@@ -294,6 +306,12 @@ public class LlmCallWorkflow : WorkflowBase
             TenantId = new Input<string>(ctx => tenantIdVar.Get(ctx)),
             ResolvedPrompt = new Output<string>(taskPromptVar), // overrides taskPrompt with rendered template
             ResolvedSystemPrompt = new Output<string>(resolvedSystemPromptVar),
+            CallerEnableTools = new Input<bool?>(ctx => callerEnableToolsVar.Get(ctx) switch
+            {
+                "true" => true,
+                "false" => false,
+                _ => null,
+            }),
             EnableTools = new Output<bool>(enableToolLoopVar),
             MaxTokens = new Output<int>(registryMaxTokensVar),
         };
@@ -612,6 +630,7 @@ public class LlmCallWorkflow : WorkflowBase
                                                             tenantIdVar,
                                                             documentTypeVar,
                                                             issueIdVar,
+                                                            repositoryVar,
                                                             providerChainVar)
                                                     }
                                                 }, "Budget OK")
@@ -876,6 +895,7 @@ public class LlmCallWorkflow : WorkflowBase
         Variable<string> tenantIdVar,
         Variable<string> documentTypeVar,
         Variable<string> issueIdVar,
+        Variable<string> repositoryVar,
         Variable<object> providerChainVar)
     {
         var whileLoop = new While((string?)null);
@@ -1036,7 +1056,8 @@ public class LlmCallWorkflow : WorkflowBase
                     RegistryMaxTokensProp = new(context => registryMaxTokensVar.Get(context)),
                     // Story 39-9 (D10) — thread the additive/optional repair-ring inputs.
                     DocumentTypeProp = new(context => documentTypeVar.Get(context)),
-                    IssueIdProp = new(context => issueIdVar.Get(context))
+                    IssueIdProp = new(context => issueIdVar.Get(context)),
+                    RepositoryProp = new(context => repositoryVar.Get(context))
                 }, "Call LLM"),
                 WithLabel(new RecordDiagnosticsInlineActivity
                 {

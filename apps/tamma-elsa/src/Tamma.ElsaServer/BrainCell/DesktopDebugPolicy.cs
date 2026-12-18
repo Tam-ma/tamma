@@ -98,6 +98,13 @@ public sealed record DesktopDebugState
     /// <summary>Why the last fix was sent back (closed codes, e.g. <c>masking:catch_all</c>).</summary>
     public IReadOnlyList<string> Rejection { get; init; } = Array.Empty<string>();
 
+    /// <summary>The review→fix loop (progress rule, <see cref="DesktopReviewProgress"/>): a review that
+    /// sends a progressing fix back spends no fix round.</summary>
+    public ReviewLoop? ReviewLoop { get; init; }
+
+    /// <summary>The runaway guard for the review→fix loop (config; a last resort, not the normal stop).</summary>
+    public int MaxReviewRounds { get; init; } = DesktopReviewProgress.DefaultMaxRounds;
+
     /// <summary>
     /// The fix kept being rejected and the flow went back to hypothesize. Cleared when the person answers.
     /// While set, the fix running out of rounds again asks the person.
@@ -110,6 +117,27 @@ public sealed record DesktopDebugState
 
     /// <summary>Extra revision rounds granted by settle, per reviewed stage (at most <see cref="DesktopReviewSettle.ExtraRounds"/>).</summary>
     public IReadOnlyDictionary<string, int> SettleExtraRounds { get; init; } = new Dictionary<string, int>();
+
+    /// <summary>The direction a stuck fix-review loop carries on with (Orchestrator or person), kept in later fix briefs.</summary>
+    public string? LoopDirection { get; init; }
+
+    /// <summary>The fix review's open findings were deferred: known_issue | tech_debt (null when not).</summary>
+    public string? DeferredAs { get; init; }
+
+    /// <summary>With <see cref="DeferredAs"/>: backlog | fix_next.</summary>
+    public string? FixWhen { get; init; }
+
+    /// <summary>With <see cref="DeferredAs"/>: orchestrator | person.</summary>
+    public string? DeferredBy { get; init; }
+
+    /// <summary>The client declared the <c>file_issue</c> capability: a deferral is filed as a tracker issue.</summary>
+    public bool FileIssueSupported { get; init; }
+
+    /// <summary>The deferral's tracker issue: planned, filed or not filed (<see cref="DesktopFileIssue"/>).</summary>
+    public DesktopFiling? Filing { get; init; }
+
+    /// <summary>The completion message while the <c>file_issue</c> step is out.</summary>
+    public string? DeferMessage { get; init; }
 
     public PendingHumanWait? PendingWait { get; init; }
     public int WaitSeq { get; init; }
@@ -143,8 +171,11 @@ public sealed record DesktopDebugState
 ///   rejected → hypothesize (new round, same cap)
 /// fix (developer implement-fix) → verify → review → @complete
 ///   verify rejects a fix that masks the symptom, misses the root cause, or fails the
-///   reproduction or the suite → fix; review asks for changes → fix. After MaxFixRounds (3): verify →
-///   hypothesize again (the cause may be wrong), and the second time → WAIT: the person; review → settle.
+///   reproduction or the suite → fix. After MaxFixRounds (3) verify rejections: hypothesize again (the
+///   cause may be wrong), and the second time → WAIT: the person.
+///   review asks for changes → fix, with no round limit while each round makes progress
+///   (<see cref="DesktopReviewProgress"/>: its findings gone, tests green, a new patch). No progress once →
+///   fix with a different approach; again → settle. More than MaxReviewRounds (10) → settle (runaway guard).
 /// root_cause_review or review hits its cap and still asks for changes → settle (<see cref="SettleBy"/>,
 ///   <see cref="DesktopReviewSettle"/>): accept → fix / @complete with follow-ups | revise → one more
 ///   round | person → WAIT.
@@ -173,6 +204,7 @@ public static partial class DesktopDebugPolicy
     public const string RootCauseStage = "root_cause";
     public const string RootCauseReview = "root_cause_review";
     public const string Fix = "fix";
+    public const string FileIssue = DesktopFileIssue.Stage;
     public const string Verify = "verify";
     public const string Review = "review";
     public const string Settle = DesktopReviewSettle.TeamStage;
@@ -316,10 +348,14 @@ public static partial class DesktopDebugPolicy
         int maxRounds = DefaultMaxRounds,
         int maxFixRounds = DefaultMaxFixRounds,
         int waitTimeoutSeconds = DefaultWaitTimeoutSeconds,
-        int maxInstrumentRounds = DefaultMaxInstrumentRounds)
+        int maxInstrumentRounds = DefaultMaxInstrumentRounds,
+        int maxReviewRounds = DesktopReviewProgress.DefaultMaxRounds,
+        bool fileIssueSupported = false)
         => new()
         {
             Stage = Intake,
+            FileIssueSupported = fileIssueSupported,
+            MaxReviewRounds = DesktopReviewProgress.ClampMaxRounds(maxReviewRounds),
             MaxInstrumentRounds = Math.Clamp(maxInstrumentRounds < 0 ? DefaultMaxInstrumentRounds : maxInstrumentRounds, 0, 5),
             MaxReproAttempts = Math.Clamp(maxReproAttempts <= 0 ? DefaultMaxReproAttempts : maxReproAttempts, 1, 5),
             MaxRounds = Math.Clamp(maxRounds <= 0 ? DefaultMaxRounds : maxRounds, 1, 10),
@@ -338,7 +374,10 @@ public static partial class DesktopDebugPolicy
     /// The receipt fields this flow reads, and nothing else (no notes, no document summaries).
     /// Null when the receipt breaks the limits or uses an unknown value: the bridge refuses it (400).
     /// </summary>
-    public static string? ReceiptJsonFor(StepReceipt receipt)
+    public static string? ReceiptJsonFor(StepReceipt receipt) => ReceiptJsonFor(receipt, null);
+
+    /// <summary>As above, for the step at <paramref name="stageId"/>: only <c>file_issue</c> keeps its action outcome and issue.</summary>
+    public static string? ReceiptJsonFor(StepReceipt receipt, string? stageId)
     {
         var d = receipt.Debug;
         if (d is not null)
@@ -383,6 +422,9 @@ public static partial class DesktopDebugPolicy
             TestsPassed = receipt.TestsPassed,
             LintPassed = receipt.LintPassed,
             ReviewApproved = receipt.ReviewApproved,
+            // Only the file_issue step reports an action outcome (done | needs_approval | denied) and its issue.
+            ActionOutcome = stageId == FileIssue ? receipt.ActionOutcome : null,
+            FiledIssue = stageId == FileIssue ? receipt.FiledIssue : null,
             Documents = receipt.Documents
                 .Select(doc => new DocumentSummary { Kind = doc.Kind, Sha256 = doc.Sha256.ToLowerInvariant(), ByteLen = doc.ByteLen })
                 .ToList(),
@@ -531,6 +573,7 @@ public static partial class DesktopDebugPolicy
 
     public static InternalStep StepFor(DesktopDebugState s)
     {
+        if (s.Stage == FileIssue && s.Filing is { } filing) return DesktopFileIssue.StepFor(filing);
         if (DesktopReviewSettle.IsSettleStage(s.Stage) && s.Settle is { } settle)
             return DesktopReviewSettle.StepFor("Debug", s.Stage, settle, ReviewLabel(settle.ReviewStage), MaxRetries);
         var read = new[] { "read", "grep", "glob" };
@@ -647,8 +690,9 @@ public static partial class DesktopDebugPolicy
                     new ExactCall.ProviderTurn(BrainRole.Tester, ModelTier.Balanced, run, 24),
                 }),
             Review => (BrainRole.Reviewer, ModelTier.Frontier,
-                "Review the fix against the root-cause document and the regression test. Approve it, or list the changes it needs.",
-                new List<string> { "the fix removes the documented cause", "review_approved reported" },
+                "Review the fix against the root-cause document and the regression test. Approve it, or list the changes it needs. "
+                + FixReviewRules + RecheckOnly(s),
+                new List<string> { "the fix removes the documented cause", "review_approved reported", "every finding in review_issues with a stable id" },
                 new List<ExactCall> { new ExactCall.ProviderTurn(BrainRole.Reviewer, ModelTier.Frontier, read, 24) }),
             _ => throw new InvalidOperationException($"Stage '{s.Stage}' has no step."),
         };
@@ -664,6 +708,21 @@ public static partial class DesktopDebugPolicy
             MaxRetries = MaxRetries,
         };
     }
+
+    /// <summary>How the fix review reports its findings, so the review→fix loop can track progress by id.</summary>
+    public const string FixReviewRules =
+        "Report every finding in review_issues as {\"id\", \"severity\", \"category\"}: id is short and stable (letters, digits, _ or -); "
+        + "a new finding gets an id not used before in this run, and an earlier finding keeps its id when you see it again; "
+        + "severity is critical | blocking | major | minor | nit; category is correctness | regression | security | edge_case | test | "
+        + "maintainability | style | documentation | performance | other. Report everything at once: when you find a problem, look for "
+        + "every other place with the same pattern and report each instance now, not in a later round.";
+
+    /// <summary>On a later fix-review round: re-check the earlier findings and what the latest fix touched.</summary>
+    private static string RecheckOnly(DesktopDebugState s)
+        => s.ReviewLoop is not { SeenIds.Count: > 0 } loop
+            ? string.Empty
+            : " This is a re-check. Re-check every earlier finding (" + string.Join(", ", loop.SeenIds)
+              + ") and keep their ids, and review everything the latest fix touched for the same kind of problem.";
 
     private static string ReproduceGoal(DesktopDebugState s)
     {
@@ -699,6 +758,12 @@ public static partial class DesktopDebugPolicy
         sb.Append("Report debug.repro_passed, tests_passed, the patch as one document, and the commands with their summarized output as one evidence document.");
         if (s.Rejection.Count > 0)
             sb.Append("\n\nThe last fix was sent back: ").Append(string.Join(", ", s.Rejection)).Append('.');
+        if (s.Rejection.Contains(ReviewChanges))
+            sb.Append(" Fix each review finding everywhere the same pattern occurs, not only the line named, and add a test for each place you fix.");
+        if (s.Rejection.Contains(DifferentApproach) && s.ReviewLoop is { } loop)
+            sb.Append(' ').Append(DesktopReviewProgress.DifferentApproachNote(loop));
+        if (s.Rejection.Contains(ReviewChanges) && !string.IsNullOrWhiteSpace(s.LoopDirection))
+            sb.Append(" Keep to this direction: ").Append(s.LoopDirection);
         return sb.ToString();
     }
 
@@ -708,6 +773,15 @@ public static partial class DesktopDebugPolicy
     {
         if (s.IsTerminal) return s;
         var next = s with { Steps = s.Steps + 1, PendingWait = null, IsRevision = false };
+
+        // The file_issue step decides only whether the deferral was filed: the fix is done either way.
+        if (s.Stage == FileIssue && s.Filing is { } filing)
+        {
+            var (f, needsApproval) = DesktopFileIssue.Apply(filing, outcome, Read(receiptJson));
+            if (!needsApproval) return FinishFiling(next with { Filing = f });
+            var seq = next.WaitSeq + 1;
+            return next with { Filing = f, WaitSeq = seq, PendingWait = DesktopFileIssue.ApprovalWait(f, FileIssue, seq, next.WaitTimeoutSeconds) };
+        }
 
         if (outcome == WaitForDesktopStepActivity.OutcomeExpired)
             return Terminal(next, Halt, "wait_expired", "The step was not finished in time.");
@@ -802,10 +876,7 @@ public static partial class DesktopDebugPolicy
                 return receipt?.ReviewApproved switch
                 {
                     true => Terminal(next with { Rejection = Array.Empty<string>() }, Complete, "fixed", "Root cause found and fixed."),
-                    false when next.FixRounds + 1 > next.MaxFixRounds
-                        => BeginSettle(next with { FixRounds = next.FixRounds + 1, Rejection = new[] { "review_changes" } },
-                            Review, receipt!.ReviewIssues, next.Fix?.Sha256),
-                    false => SendBackToFix(next, new[] { "review_changes" }),
+                    false => ReviewRejected(next, receipt!),
                     _ => Retry(next),
                 };
 
@@ -815,6 +886,8 @@ public static partial class DesktopDebugPolicy
 
             case SettleOrchestrator:
                 if (s.Settle is null) return Retry(next);
+                if (s.Settle.Trigger is not null)
+                    return LoopSettleWait(next, DesktopReviewSettle.DecideLoop(s.Settle, receipt?.Settle), string.Empty);
                 return AfterTally(next, DesktopReviewSettle.DecideByOrchestrator(s.Settle, receipt?.Settle));
 
             default:
@@ -856,6 +929,134 @@ public static partial class DesktopDebugPolicy
         return next.Rounds >= next.MaxRounds ? PauseNoRootCause(next) : Go(next, Hypothesize);
     }
 
+    public const string ReviewChanges = "review_changes";
+    public const string DifferentApproach = "different_approach";
+
+    /// <summary>
+    /// The fix review asked for changes: a round of the review→fix loop. Progress spends no fix round;
+    /// no progress once sends the fix back for a different approach; stuck or past the runaway guard settles.
+    /// The review's findings are the open (major or worse) ones, or all of them when none is open.
+    /// </summary>
+    public static DesktopDebugState ReviewRejected(DesktopDebugState s, StepReceipt receipt)
+    {
+        var issues = DesktopReviewSettle.ReadIssues(receipt.ReviewIssues);
+        if (issues is not { Count: > 0 })
+        {
+            // No finding ids: progress cannot be tracked, so the review keeps the fix-round budget
+            // (as the issue cycle does); out of it, the Orchestrator settles (never accepted without ids).
+            var spent = s with { FixRounds = s.FixRounds + 1, Rejection = new[] { ReviewChanges } };
+            return spent.FixRounds > s.MaxFixRounds
+                ? BeginLoopSettle(spent, null, DesktopReviewProgress.StuckReason)
+                : Go(spent, Fix);
+        }
+        var open = issues.Where(i => DesktopReviewSettle.IsOpen(i.Severity)).ToList();
+        var ids = (open.Count > 0 ? open : issues).Select(i => i.Id).ToList();
+        var (verdict, loop) = DesktopReviewProgress.Judge(
+            s.ReviewLoop, ids, receipt.TestsPassed != false, testsTotal: null, s.Fix?.Sha256, s.MaxReviewRounds);
+        var next = s with { ReviewLoop = loop };
+        return verdict switch
+        {
+            ReviewRoundVerdict.Progress => Go(next with { Rejection = new[] { ReviewChanges } }, Fix),
+            ReviewRoundVerdict.TryDifferent => Go(next with { Rejection = new[] { ReviewChanges, DifferentApproach } }, Fix),
+            _ => BeginLoopSettle(next with { Rejection = new[] { ReviewChanges } },
+                open.Count > 0 ? open : issues,
+                verdict == ReviewRoundVerdict.Stuck ? DesktopReviewProgress.StuckReason : DesktopReviewProgress.RoundCapReason),
+        };
+    }
+
+    // ── A stuck fix-review loop: the Orchestrator first, the person without its authority ──
+
+    /// <summary>The loop cannot go on by itself: the Orchestrator rates the open findings and decides.</summary>
+    private static DesktopDebugState BeginLoopSettle(DesktopDebugState s, IReadOnlyList<SettleIssue>? issues, string trigger)
+    {
+        var used = s.SettleExtraRounds.TryGetValue(Review, out var u) ? u : 0;
+        var settle = DesktopReviewSettle.Begin(
+            (s.Settle?.Seq ?? 0) + 1, Review, DesktopReviewSettle.Orchestrator, issues, reviewers: 1, used, s.Fix?.Sha256) with { Trigger = trigger };
+        return Go(s with { Settle = settle }, SettleOrchestrator);
+    }
+
+    private static string LoopStopMessage(DesktopDebugState s, string trigger)
+        => trigger == DesktopReviewProgress.RoundCapReason
+            ? $"The fix review loop reached its runaway guard ({s.MaxReviewRounds.ToString(CultureInfo.InvariantCulture)} rounds) while still progressing."
+            : "The fix review loop is stuck: " + (s.ReviewLoop is { } l ? DesktopReviewProgress.Explain(l) : "no progress") + ", also after a different approach.";
+
+    /// <summary>The wait for a decided loop settle (<see cref="DesktopLoopSettle.WaitFor"/>).</summary>
+    private static DesktopDebugState LoopSettleWait(DesktopDebugState s, ReviewSettle settle, string prefix)
+    {
+        var tried = s.ReviewLoop is { } l
+            ? $" Tried: {l.Rounds.ToString(CultureInfo.InvariantCulture)} fix review round(s), then a different approach; last result: {DesktopReviewProgress.Explain(l)}."
+            : null;
+        var seq = s.WaitSeq + 1;
+        return s with
+        {
+            Settle = settle,
+            WaitSeq = seq,
+            PendingWait = DesktopLoopSettle.WaitFor(settle, s.Stage, seq, s.WaitTimeoutSeconds, LoopStopMessage(s, settle.Trigger!), tried, prefix),
+        };
+    }
+
+    /// <summary>
+    /// The answer to a stuck fix-review loop's wait: a direction (back to fix), a re-plan (the cause may
+    /// be wrong: a new hypothesis round), a deferral (complete, the findings deferred), or cancel.
+    /// </summary>
+    private static DesktopDebugState AfterLoopSettleAnswer(DesktopDebugState s, ReviewSettle settle, PendingHumanWait wait, string choice, string? answer)
+    {
+        switch (DesktopLoopSettle.Answer(settle, wait, choice, answer))
+        {
+            case LoopAnswer.Continue c:
+            {
+                var extra = c.By == DesktopLoopSettle.ByOrchestrator
+                    ? new Dictionary<string, int>(s.SettleExtraRounds) { [Review] = (s.SettleExtraRounds.TryGetValue(Review, out var u) ? u : 0) + 1 }
+                    : s.SettleExtraRounds;
+                var next = s with
+                {
+                    Settle = DesktopLoopSettle.Resolved(c),
+                    SettleExtraRounds = extra,
+                    ReviewLoop = DesktopReviewProgress.AfterDirection(s.ReviewLoop),
+                    LoopDirection = c.Direction,
+                    Rejection = new[] { ReviewChanges },
+                };
+                if (!c.Replan) return Go(next, Fix);
+                var ruledOut = next.RuledOut + next.Hypotheses.Count(h => h.Result == RuledOutResult);
+                return Go(next with
+                {
+                    RootCauseRejected = true, RootCause = null, ConfirmedId = null, RuledOut = ruledOut, Fix = null, FixRounds = 0,
+                    Hypotheses = Array.Empty<DebugHypothesis>(), MaxRounds = next.Rounds + 1,
+                }, Hypothesize);
+            }
+            case LoopAnswer.Defer d:
+            {
+                var deferred = s with
+                {
+                    Settle = DesktopLoopSettle.Resolved(d),
+                    Rejection = Array.Empty<string>(),
+                    DeferredAs = d.Kind,
+                    FixWhen = d.When,
+                    DeferredBy = d.By,
+                    DeferMessage = "Root cause found and fixed; the "
+                        + (d.By == DesktopLoopSettle.ByOrchestrator ? "Orchestrator" : "person")
+                        + (d.Kind == DesktopFindingRisk.TechDebt ? " deferred the review's open findings as tech debt" : " accepted the review's open findings as a known issue")
+                        + (d.When == DesktopFindingRisk.WhenFixNext ? " (fix queued next)." : " (backlog)."),
+                };
+                var tried = s.ReviewLoop is { } l
+                    ? $"{l.Rounds.ToString(CultureInfo.InvariantCulture)} fix review round(s); last result: {DesktopReviewProgress.Explain(l)}."
+                    : null;
+                var filing = DesktopFileIssue.Plan(WorkflowId, ReviewLabel(d.Settle.ReviewStage), d.Settle, d.Kind, d.When, d.By,
+                    d.SuggestedFix, subject: null, tried);
+                return deferred.FileIssueSupported
+                    ? Go(deferred with { Filing = filing }, FileIssue)
+                    : FinishFiling(deferred with { Filing = DesktopFileIssue.NotFiledAs(filing, DesktopFileIssue.Unsupported) });
+            }
+            case LoopAnswer.AskAgain a:
+                return LoopSettleWait(s, a.Settle, a.Prefix);
+            case LoopAnswer.Cancel x:
+                return Terminal(s with { Settle = x.Settle }, Halt, "cancelled",
+                    "The person cancelled the run when the fix review loop could not go on by itself.");
+            default:
+                throw new InvalidOperationException("unknown loop answer");
+        }
+    }
+
     /// <summary>The fix was sent back by verify or review. After <see cref="DesktopDebugState.MaxFixRounds"/> a person decides.</summary>
     public static DesktopDebugState SendBackToFix(DesktopDebugState s, IReadOnlyList<string> reasons)
     {
@@ -893,16 +1094,29 @@ public static partial class DesktopDebugPolicy
     }
 
     /// <summary>The user's choice at a wait, or the wait's expiry.</summary>
-    public static DesktopDebugState ApplyHumanResponse(DesktopDebugState s, bool timedOut, string? choice)
+    public static DesktopDebugState ApplyHumanResponse(DesktopDebugState s, bool timedOut, string? choice, string? answer = null)
     {
         if (s.IsTerminal) return s;
+        if (s.Stage == FileIssue && s.Filing is { } filing && DesktopFileIssue.IsApprovalWait(s.PendingWait))
+        {
+            var (after, wait, done) = DesktopFileIssue.Answer(filing, timedOut, choice, FileIssue, s.WaitSeq + 1, s.WaitTimeoutSeconds);
+            var answered = s with { PendingWait = wait, WaitSeq = wait is null ? s.WaitSeq : s.WaitSeq + 1, Filing = after };
+            return done ? FinishFiling(answered) : answered;
+        }
         var cleared = s with { PendingWait = null };
         if (timedOut)
-            return Terminal(cleared, Halt, "wait_expired", "Nobody answered in time.");
+            return Terminal(cleared, Halt, "wait_expired",
+                DesktopReviewSettle.IsSettleStage(s.Stage) && s.Settle?.Trigger is { } trigger
+                    ? $"Nobody decided in time how the fix review loop goes on ({trigger})."
+                    : "Nobody answered in time.");
         if (s.PendingWait is null)
             return Terminal(cleared, Escalate, "unexpected_response", "The run was not waiting for an answer.");
 
         var c = (choice ?? string.Empty).Trim().ToLowerInvariant();
+        // A stuck loop's settle first: its "retry" is the person's direction, not a "not done" answer.
+        if (DesktopReviewSettle.IsSettleStage(s.Stage) && s.Settle is { Trigger: not null } loopSettle
+            && DesktopLoopSettle.IsLoopWait(loopSettle, s.PendingWait))
+            return AfterLoopSettleAnswer(cleared, loopSettle, s.PendingWait, c, answer);
         if (c == ChoiceRetry)
             // The person answered a "not done" question: the counters start over and the flow carries on.
             // The answered result is kept, so the same result straight after it asks again at once.
@@ -964,6 +1178,7 @@ public static partial class DesktopDebugPolicy
     public static string StageLabel(string stageId, bool waitingForHuman) => stageId switch
     {
         Intake => waitingForHuman ? "Waiting for your answers" : "Reading the bug report",
+        FileIssue => waitingForHuman ? "Filing the deferred issue: waiting for you" : "Filing the deferred issue",
         Gather => "Checking logs, data and config",
         Instrument => "Adding temporary tracing",
         Reproduce => waitingForHuman ? "Could not reproduce: waiting for you" : "Reproducing the bug",
@@ -1227,6 +1442,11 @@ public static partial class DesktopDebugPolicy
                     "The review ran out of rounds and was not settled; a person needs to look.");
         }
     }
+
+    /// <summary>Done with the deferral recorded: filed (#N) or, loudly, not filed and why.</summary>
+    private static DesktopDebugState FinishFiling(DesktopDebugState s)
+        => Terminal(s, Complete, s.DeferredAs ?? "completed",
+            ((s.DeferMessage ?? "Root cause found and fixed.") + " " + DesktopFileIssue.Summary(s.Filing!)).Trim());
 
     private static DesktopDebugState Terminal(DesktopDebugState s, string stage, string reason, string message)
         => s with { Stage = stage, ReasonCode = reason, Message = message, LastStage = s.Stage, PendingWait = null };

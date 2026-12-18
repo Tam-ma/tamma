@@ -7,6 +7,7 @@ using Elsa.Workflows.Runtime.Activities;
 using System.Text;
 using System.Text.Json;
 using Tamma.Activities.Documents;
+using Tamma.Activities.Testing;
 using Tamma.Api.Services.Agents;
 using Tamma.Core.Documents.Resume;
 using Tamma.ElsaServer.Workflows.Helpers;
@@ -61,6 +62,7 @@ public class DebugDiagnosisWorkflow : WorkflowBase
         var previousContext = builder.WithVariable<string>("PreviousContext", "").Persisted();
         var supersedesDocId = builder.WithVariable<string>("SupersedesDocumentId", "").Persisted();
         var tenantId        = builder.WithVariable<string>("TenantId", "").Persisted();
+        var repository      = builder.WithVariable<string>("Repository", "").Persisted();
         var acceptanceRulesJson = builder.WithVariable<string>("AcceptanceRulesJson", "").Persisted();
 
         // ── Story 39-25 — threaded ambiguity score (leg 1) ─────────────
@@ -97,6 +99,8 @@ public class DebugDiagnosisWorkflow : WorkflowBase
                 previousContext.Set(ctx, ctx.GetInput<string>("previousContext") ?? "");
                 supersedesDocId.Set(ctx, ctx.GetInput<string>("supersedesDocumentId") ?? "");
                 tenantId.Set(ctx, ctx.GetInput<string>("tenantId") ?? "");
+                // owner/repo for the producer's read tool; a URL or git remote is normalized.
+                repository.Set(ctx, TriggerCIActivity.NormalizeRepository(ctx.GetInput<string>("repository") ?? ""));
                 acceptanceRulesJson.Set(ctx, ctx.GetInput<string>("acceptanceRulesJson") ?? "");
 
                 var explicitIssueId = ctx.GetInput<string>("issueId") ?? "";
@@ -146,6 +150,9 @@ public class DebugDiagnosisWorkflow : WorkflowBase
                     ["documentType"]          = DiagnosisDocumentType,
                     ["producerRole"]          = AgentRole.SeniorDeveloper.ToWire(),
                     ["producerAction"]        = AgentAction.DebugRootcause.ToWire(),
+                    // Producer tools on (the template must allow them too): finding a root cause means reading the failing code.
+                    // Pinned in ProducerToolsOptInTests.
+                    ["producerEnableTools"] = true,
                     // Fold the debug context into the debug-rootcause cell's DECLARED variables
                     // (errorContext / stackTrace / relevantCode / recentChanges / conventions) —
                     // an undeclared key is silently dropped at render (the render-drop lesson).
@@ -162,6 +169,8 @@ public class DebugDiagnosisWorkflow : WorkflowBase
                     ["issueId"]             = issueId.Get(ctx) ?? "",
                     ["correlationId"]       = issueId.Get(ctx) ?? "",
                     ["tenantId"]            = tenantId.Get(ctx) ?? "",
+                    // Producer tools are on; llm-call offers its read tool only for this repository.
+                    ["repository"]          = repository.Get(ctx) ?? "",
                     ["acceptanceRulesJson"] = acceptanceRulesJson.Get(ctx) ?? "",
                 };
                 // 39-25 — thread the accepted assessment's score; ABSENT when none (null stays null).

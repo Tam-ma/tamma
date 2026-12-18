@@ -82,6 +82,39 @@ public class DocumentLifecycleExecutionTests
         CapturedTypes(capture).Should().Contain(DocumentEvents.Accepted);
     }
 
+    // ── producer tools: off unless the binding opts in ─────────────────
+
+    [Test]
+    public async Task EveryProducerCall_HasToolsOff_WhenTheBindingDoesNotOptIn()
+    {
+        ScriptedResponder.Llm.AddRange(new[] { InvalidDecomposition(), ValidDecomposition(), ValidDecomposition() });
+        ScriptedResponder.Reviews.AddRange(new[] { ConcernsReview(), ApproveReview() });
+        await using var provider = BuildProvider(new CapturingHandler(), new CapturingPublisher());
+
+        (await RunToSuspendAsync(provider)).Should().NotBeNull();
+
+        lock (ScriptedResponder.ToolsSeen)
+            ScriptedResponder.ToolsSeen.Should().Equal(new[] { "False", "False", "False" },
+                "produce, repair and revise all ask llm-call for no tools by default");
+    }
+
+    [Test]
+    public async Task EveryProducerCall_AllowsTools_WhenTheBindingOptsIn()
+    {
+        ScriptedResponder.Llm.AddRange(new[] { InvalidDecomposition(), ValidDecomposition(), ValidDecomposition() });
+        ScriptedResponder.Reviews.AddRange(new[] { ConcernsReview(), ApproveReview() });
+        var publisher = new CapturingPublisher();
+        await using var provider = BuildProvider(new CapturingHandler(), publisher);
+
+        var run = await RunToSuspendRunAsync(provider, publisher,
+            new Dictionary<string, object> { ["producerEnableTools"] = true });
+        run.Request.Should().NotBeNull();
+
+        lock (ScriptedResponder.ToolsSeen)
+            ScriptedResponder.ToolsSeen.Should().Equal(new[] { "True", "True", "True" },
+                "an opted-in binding lets the template decide on produce, repair and revise alike");
+    }
+
     [Test]
     public async Task EachReview_AvoidsTheProviderOfTheDraftItReviews_NotTheFirstDraftsProvider()
     {
@@ -134,6 +167,72 @@ public class DocumentLifecycleExecutionTests
 
         var result = await ResumeAsync(provider, session, Accept(), channel: "orchestrator");
         Status(result).Should().Be(DocumentLifecycleResult.StatusAccepted);
+    }
+
+    [Test]
+    public async Task ADecisionWindow_WhenItEnds_EscalatesAsDecisionExpired()
+    {
+        // Story 41-22 (review M6) — a caller may bound the wait. The window (60 min) is shorter
+        // than the first reminder (24 h), so the first timer is the end of the window.
+        ScriptedResponder.Llm.Add(ValidDecomposition());
+        ScriptedResponder.Reviews.Add(ApproveReview());
+
+        var capture = new CapturingHandler();
+        var publisher = new CapturingPublisher();
+        await using var provider = BuildProvider(capture, publisher);
+
+        var run = await RunToSuspendRunAsync(provider, publisher,
+            new Dictionary<string, object> { ["decisionExpiryMinutes"] = 60 });
+        run.Request.Should().NotBeNull("the run must reach the decision wait");
+        await ElsaRuntimeHarness.FireTimerAsync(provider, run.InstanceId);
+        var state = await ElsaRuntimeHarness.WaitForFinishedAsync(provider, run.InstanceId);
+
+        Status(state.Output).Should().Be(DocumentLifecycleResult.StatusEscalated);
+        Outcome(state.Output).Should().Be(DocumentLifecycleOutcome.DecisionExpired.ToWire());
+        CapturedTypes(capture).Should().Contain(ApprovalEvents.DecisionExpired)
+            .And.NotContain(ApprovalEvents.ReminderSent);
+    }
+
+    [Test]
+    public async Task ADecisionWindow_SentAsJson_IsStillUsed()
+    {
+        // Review F1 — the HTTP API, chat and a serialized dispatch hand inputs over as
+        // JsonElement. A window sent that way must still bound the wait.
+        ScriptedResponder.Llm.Add(ValidDecomposition());
+        ScriptedResponder.Reviews.Add(ApproveReview());
+
+        var capture = new CapturingHandler();
+        var publisher = new CapturingPublisher();
+        await using var provider = BuildProvider(capture, publisher);
+
+        var run = await RunToSuspendRunAsync(provider, publisher,
+            new Dictionary<string, object> { ["decisionExpiryMinutes"] = JsonSerializer.SerializeToElement(60) });
+        run.Request.Should().NotBeNull("the run must reach the decision wait");
+        await ElsaRuntimeHarness.FireTimerAsync(provider, run.InstanceId);
+        var state = await ElsaRuntimeHarness.WaitForFinishedAsync(provider, run.InstanceId);
+
+        Outcome(state.Output).Should().Be(DocumentLifecycleOutcome.DecisionExpired.ToWire());
+        CapturedTypes(capture).Should().Contain(ApprovalEvents.DecisionExpired);
+    }
+
+    [TestCase("60")]
+    [TestCase("60.0")]
+    public async Task ADecisionWindow_SentAsAJsonString_IsStillUsed(string text)
+    {
+        ScriptedResponder.Llm.Add(ValidDecomposition());
+        ScriptedResponder.Reviews.Add(ApproveReview());
+
+        var capture = new CapturingHandler();
+        var publisher = new CapturingPublisher();
+        await using var provider = BuildProvider(capture, publisher);
+
+        var run = await RunToSuspendRunAsync(provider, publisher,
+            new Dictionary<string, object> { ["decisionExpiryMinutes"] = JsonSerializer.SerializeToElement(text) });
+        run.Request.Should().NotBeNull();
+        await ElsaRuntimeHarness.FireTimerAsync(provider, run.InstanceId);
+        var state = await ElsaRuntimeHarness.WaitForFinishedAsync(provider, run.InstanceId);
+
+        Outcome(state.Output).Should().Be(DocumentLifecycleOutcome.DecisionExpired.ToWire());
     }
 
     [Test]
@@ -248,20 +347,114 @@ public class DocumentLifecycleExecutionTests
         Status(result).Should().Be(DocumentLifecycleResult.StatusEscalated);
     }
 
+    // ── person-required guard: a threat model with open high risk ─────
+
+    [Test]
+    public async Task ThreatModel_WithOpenHighRisk_AnAutomatedAcceptIsEscalated()
+    {
+        ScriptedResponder.Llm.Add(UnmitigatedThreatModel());
+        ScriptedResponder.Reviews.Add(ApproveReviewFor("threat-model"));
+
+        var capture = new CapturingHandler();
+        var publisher = new CapturingPublisher();
+        await using var provider = BuildProvider(capture, publisher);
+
+        var run = await RunToSuspendRunAsync(provider, publisher, ThreatModelInput());
+        run.Request.Should().NotBeNull("the run must reach the decision wait");
+        var result = await ResumeAsync(provider, run.Request!.DecisionSessionId, Accept(), channel: "orchestrator");
+
+        Status(result).Should().Be(DocumentLifecycleResult.StatusEscalated,
+            "only a person may accept a threat model with high or critical risk left");
+        CapturedTypes(capture).Should().NotContain(DocumentEvents.Accepted);
+    }
+
+    [Test]
+    public async Task ThreatModel_WithOpenHighRisk_APersonMayStillAccept()
+    {
+        ScriptedResponder.Llm.Add(UnmitigatedThreatModel());
+        ScriptedResponder.Reviews.Add(ApproveReviewFor("threat-model"));
+
+        var capture = new CapturingHandler();
+        var publisher = new CapturingPublisher();
+        await using var provider = BuildProvider(capture, publisher);
+
+        var run = await RunToSuspendRunAsync(provider, publisher, ThreatModelInput());
+        var result = await ResumeAsync(provider, run.Request!.DecisionSessionId, Accept(),
+            channel: "user", deciderId: "security@x.test");
+        Status(result).Should().Be(DocumentLifecycleResult.StatusAccepted);
+    }
+
+    [Test]
+    public async Task ThreatModel_AllMitigated_AnAutomatedAcceptGoesThrough()
+    {
+        ScriptedResponder.Llm.Add(MitigatedThreatModel());
+        ScriptedResponder.Reviews.Add(ApproveReviewFor("threat-model"));
+
+        var capture = new CapturingHandler();
+        var publisher = new CapturingPublisher();
+        await using var provider = BuildProvider(capture, publisher);
+
+        var run = await RunToSuspendRunAsync(provider, publisher, ThreatModelInput());
+        var result = await ResumeAsync(provider, run.Request!.DecisionSessionId, Accept(), channel: "orchestrator");
+        Status(result).Should().Be(DocumentLifecycleResult.StatusAccepted);
+    }
+
+    // ── supplied rules can't lower the floor ───────────────────────────
+
+    // A dispatcher (e.g. a prompt-injected orchestrator) passes rules saying anyone may accept a design
+    // at dial 10. A supplied body can't be told apart from a forged one, so the shipped floor still
+    // applies and the orchestrator's accept is escalated.
+    [Test]
+    public async Task Design_WithSuppliedRulesSayingAnyAtDial10_AnAutomatedAcceptIsEscalated()
+    {
+        ScriptedResponder.Llm.Add(ValidDesign());
+        ScriptedResponder.Reviews.Add(ApproveReviewFor("design"));
+
+        var capture = new CapturingHandler();
+        var publisher = new CapturingPublisher();
+        await using var provider = BuildProvider(capture, publisher);
+
+        var run = await RunToSuspendRunAsync(provider, publisher, DesignInput(dial: 10));
+        run.Request.Should().NotBeNull("the run must reach the decision wait");
+        var result = await ResumeAsync(provider, run.Request!.DecisionSessionId, Accept(), channel: "orchestrator");
+
+        Status(result).Should().Be(DocumentLifecycleResult.StatusEscalated,
+            "below the design's catalog level (45) a person accepts, whatever the supplied rules say");
+        CapturedTypes(capture).Should().NotContain(DocumentEvents.Accepted);
+    }
+
+    [Test]
+    public async Task Design_WithSuppliedRulesSayingAnyAtDial50_AnAutomatedAcceptGoesThrough()
+    {
+        ScriptedResponder.Llm.Add(ValidDesign());
+        ScriptedResponder.Reviews.Add(ApproveReviewFor("design"));
+
+        var capture = new CapturingHandler();
+        var publisher = new CapturingPublisher();
+        await using var provider = BuildProvider(capture, publisher);
+
+        var run = await RunToSuspendRunAsync(provider, publisher, DesignInput(dial: 50));
+        var result = await ResumeAsync(provider, run.Request!.DecisionSessionId, Accept(), channel: "orchestrator");
+        Status(result).Should().Be(DocumentLifecycleResult.StatusAccepted);
+    }
+
     // ════════════════════════════════════════════════════════════════════
     // Reusable harness
     // ════════════════════════════════════════════════════════════════════
 
     private sealed record SuspendedRun(string InstanceId, AcceptanceRequest? Request);
 
-    private static async Task<SuspendedRun> RunToSuspendRunAsync(IServiceProvider provider, CapturingPublisher publisher)
+    private static async Task<SuspendedRun> RunToSuspendRunAsync(
+        IServiceProvider provider, CapturingPublisher publisher, IDictionary<string, object>? extra = null)
     {
+        var input = LifecycleInput();
+        foreach (var (k, v) in extra ?? new Dictionary<string, object>()) input[k] = v;
         var runtime = provider.GetRequiredService<IWorkflowRuntime>();
         var client = await runtime.CreateClientAsync();
         var response = await client.CreateAndRunInstanceAsync(new CreateAndRunWorkflowInstanceRequest
         {
             WorkflowDefinitionHandle = WorkflowDefinitionHandle.ByDefinitionId("document-lifecycle"),
-            Input = LifecycleInput(),
+            Input = input,
         });
         // The producer/reviewer children run on the background dispatcher: wait until
         // the gate request is published (or the run ends without one).
@@ -311,7 +504,7 @@ public class DocumentLifecycleExecutionTests
                 DeciderDisplay: null,
                 Channel: channel,
                 RulesReference: "system-default@1"),
-            bookmarkStore, runtime, loggerFactory, CancellationToken.None);
+            bookmarkStore, runtime, loggerFactory, provider.GetRequiredService<Elsa.KeyValues.Contracts.IKeyValueStore>(), CancellationToken.None);
 
         if (string.IsNullOrEmpty(instanceId)) return new Dictionary<string, object>();
         var state = await ElsaRuntimeHarness.WaitForFinishedAsync(provider, instanceId);
@@ -352,8 +545,12 @@ public class DocumentLifecycleExecutionTests
         // the pre-39-10 behaviour. LifecycleReEntryIntegrationTests wires the real service.
         services.AddSingleton<ILifecycleReEntryService, NullLifecycleReEntryService>();
 
+        // Elsa's in-memory key-value store needs its backing store registered; production uses the
+        // runtime database's KeyValuePairs table. The decision resume endpoint keeps early answers there.
+        services.AddSingleton<Elsa.Common.Services.MemoryStore<Elsa.KeyValues.Entities.SerializedKeyValuePair>>();
         services.AddElsa(elsa =>
         {
+            elsa.Configure<Elsa.KeyValues.Features.KeyValueFeature>();
             elsa.AddActivitiesFrom<EmitDocumentEventActivity>();
             elsa.AddWorkflow<DocumentLifecycleWorkflow>();
             elsa.AddWorkflow<StubLlmCallWorkflow>();
@@ -396,6 +593,42 @@ public class DocumentLifecycleExecutionTests
         "\"decision\":\"request-changes\",\"summary\":\"please revise\",\"issues\":[" +
         "{\"severity\":\"major\",\"category\":\"clarity\",\"description\":\"unclear\",\"suggestedFix\":\"clarify\"}]}";
 
+    private static Dictionary<string, object> ThreatModelInput() => new()
+    {
+        ["producerRole"] = "security",
+        ["producerAction"] = "threat-model",
+        ["documentType"] = "threat-model",
+    };
+
+    private static Dictionary<string, object> DesignInput(int dial) => new()
+    {
+        ["producerRole"] = "architect",
+        ["producerAction"] = "propose-design",
+        ["documentType"] = "design",
+        ["acceptanceRulesJson"] = AcceptanceRulesJson.Serialize(AcceptanceDefaults.For(DocumentTypeKey.Design)
+            with { AcceptorRequirement = AcceptorRequirement.Any, AutonomyLevel = dial }),
+    };
+
+    private static string ValidDesign() =>
+        "{\"summary\":\"Queue the export\",\"alternatives\":[" +
+        "{\"id\":\"A1\",\"name\":\"Queue\",\"tradeoffs\":\"adds latency\"}]," +
+        "\"recommendation\":\"Use the queue\",\"recommendedAlternativeId\":\"A1\"}";
+
+    private static string UnmitigatedThreatModel() =>
+        "{\"assets\":[{\"id\":\"A1\",\"name\":\"export\"}],\"threats\":[" +
+        "{\"id\":\"T1\",\"assetRef\":\"A1\",\"category\":\"elevation-of-privilege\",\"description\":\"d\"," +
+        "\"mitigation\":\"handler check only\",\"residualRisk\":\"high\"}]," +
+        "\"escalation\":\"T1 goes to the security owner.\"}";
+
+    private static string MitigatedThreatModel() =>
+        "{\"assets\":[{\"id\":\"A1\",\"name\":\"tokens\"}],\"threats\":[" +
+        "{\"id\":\"T1\",\"assetRef\":\"A1\",\"category\":\"information-disclosure\",\"description\":\"d\"," +
+        "\"mitigation\":\"stripped from logs\",\"residualRisk\":\"low\"}]}";
+
+    private static string ApproveReviewFor(string documentType) =>
+        "{\"subject\":{\"kind\":\"document\",\"documentId\":\"0192a8b0-1111-7abc-8def-000000000001\",\"documentType\":\"" +
+        documentType + "\"},\"decision\":\"approve\",\"summary\":\"looks good\",\"issues\":[]}";
+
     private static string ApproveWithBlockingReview() =>
         "{\"subject\":{\"kind\":\"document\",\"documentId\":\"0192a8b0-1111-7abc-8def-000000000001\",\"documentType\":\"decomposition\"}," +
         "\"decision\":\"approve\",\"summary\":\"approving despite blocker\",\"issues\":[" +
@@ -410,6 +643,8 @@ public class DocumentLifecycleExecutionTests
         public static readonly List<string> Reviews = new();
         public static readonly List<string> Providers = new();
         public static readonly List<string> AvoidSeen = new();
+        /// <summary>The enableTools each producer call (produce, repair, revise) was sent with.</summary>
+        public static readonly List<string> ToolsSeen = new();
         private static int s_llm;
         private static int s_review;
 
@@ -417,6 +652,7 @@ public class DocumentLifecycleExecutionTests
         {
             Llm.Clear(); Reviews.Clear(); Providers.Clear(); s_llm = 0; s_review = 0;
             lock (AvoidSeen) AvoidSeen.Clear();
+            lock (ToolsSeen) ToolsSeen.Clear();
         }
 
         /// <summary>The provider of the call last answered by <see cref="NextLlm"/>; "" when none is scripted.</summary>
@@ -444,7 +680,12 @@ public class DocumentLifecycleExecutionTests
             {
                 Activities =
                 {
-                    new SetOutput { Id = "OutSuccess", OutputName = new("success"), OutputValue = new(_ => (object)true) },
+                    new SetOutput { Id = "OutSuccess", OutputName = new("success"), OutputValue = new(ctx =>
+                    {
+                        lock (ScriptedResponder.ToolsSeen)
+                            ScriptedResponder.ToolsSeen.Add(ctx.GetInput<object>("enableTools")?.ToString() ?? "<absent>");
+                        return (object)true;
+                    }) },
                     new SetOutput { Id = "OutResponse", OutputName = new("llmResponse"), OutputValue = new(_ => (object)ScriptedResponder.NextLlm()) },
                     new SetOutput { Id = "OutProvider", OutputName = new("providerUsed"), OutputValue = new(_ => (object)ScriptedResponder.CurrentProvider()) },
                 },
@@ -496,6 +737,7 @@ public class DocumentLifecycleExecutionTests
             HttpRequestMessage request, CancellationToken cancellationToken)
         {
             lock (Paths) Paths.Add(request.RequestUri?.AbsolutePath ?? "");
+            if (Tamma.Activities.Tests.Workflows.TenantRulesRoute.SystemDefault(request) is { } tenantRules) return tenantRules;
             if (request.Content is not null)
                 Bodies.Add(await request.Content.ReadAsStringAsync(cancellationToken));
             return new HttpResponseMessage(HttpStatusCode.Created)

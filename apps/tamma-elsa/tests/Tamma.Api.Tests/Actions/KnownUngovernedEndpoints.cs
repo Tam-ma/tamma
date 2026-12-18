@@ -348,7 +348,15 @@ internal static class KnownUngovernedEndpoints
     // Installation settings (Story 18-4 AC5) — 294 → 295: PUT
     // /api/v1/onboarding/installations/{installationId:long}/settings, born .Governs-bound to
     // machinery member effect:onboarding.installation-settings.set.
-    internal const int PinnedInScopeCount = 295;
+    // Emergency rollback (Story 41-31) — 295 → 296: POST /api/adl/rollback-approval/resume, born
+    // .Governs-bound to machinery member effect:rollback.approval.resume — PinnedCount and
+    // PinHistory are unmodified.
+    // Acceptance requests (review of #758) — 296 → 297: POST
+    // /api/engine/channel/outbox/acceptance-request is a NEW in-scope mutating endpoint, BORN
+    // .Governs-bound to machinery member effect:engine.channel-outbox.acceptance-request and
+    // opted into enforcement (so an admin's enabled=false still stops it) — PinnedCount and
+    // PinHistory are unmodified: it is governed, not baselined.
+    internal const int PinnedInScopeCount = 297;
 
     // =======================================================================
     // Story 43-9 DECISION D17 — the NAMED, DATED, REVIEWED exception set

@@ -51,7 +51,21 @@ public class WorkflowInterfaceGraphTests
         // produces prose). Same lockstep, same reason: one conscious edit per producing workflow.
         // Story 41-3 — 18 → 19: added the backlog-prioritization edge (consumes
         // [triage-decision, findings], produces backlog-ordering). Same lockstep.
-        DocumentTypeRegistry.WorkflowInterfaces.Should().HaveCount(19);
+        // Story 41-22 — 19 → 22: three producing workflows, three edges (incident-diagnosis →
+        // diagnosis; incident-response-plan [diagnosis] → plan; incident-postmortem
+        // [diagnosis, plan] → prose). The incident-response sequencer produces nothing.
+        // Story 41-13 — 22 → 23: added the test-plan-authoring edge (consumes
+        // [acceptance-criteria, findings], produces test-plan). One edge, one producing workflow.
+        // Story 41-14 — 23 → 24: added the exploratory-charter edge (consumes [test-plan,
+        // acceptance-criteria], produces findings). One edge, one producing workflow.
+        // Story 41-11 — 24 → 25: added the tech-debt-item-triage edge (consumes nothing typed,
+        // produces triage-decision). The tech-debt-triage sweep produces nothing and has no row.
+        // Story 41-17A — stays 25: the diff-review edge (consumes [acceptance-criteria, plan],
+        // produces review) REPLACES the provisional code-review row, a 39-1 seed guess for a
+        // workflow that produces no document. A swap, not a new edge.
+        // Story 41-7 — 25 → 26: added the standup-synthesis edge (consumes [findings] — the previous
+        // window's digest — and produces findings). One edge, one producing workflow.
+        DocumentTypeRegistry.WorkflowInterfaces.Should().HaveCount(26);
     }
 
     [Test]
@@ -142,6 +156,19 @@ public class WorkflowInterfaceGraphTests
             // document-lifecycle binding ⇒ non-provisional. Omitting it here while the seed row
             // says Provisional=false fails the bidirectional half of this assertion.
             "backlog-prioritization",
+            // Story 41-22 — the three incident stages are real document-lifecycle bindings.
+            "incident-diagnosis",
+            "incident-response-plan",
+            "incident-postmortem",
+            // Story 41-13 — the test-plan binding is a real document-lifecycle binding.
+            "test-plan-authoring",
+            // Story 41-14 — the exploratory charter is a real document-lifecycle binding.
+            "exploratory-charter",
+            "tech-debt-item-triage",
+            // Story 41-17A — the diff review is a real document-lifecycle binding.
+            "diff-review",
+            // Story 41-7 — the standup digest is a real document-lifecycle binding.
+            "standup-synthesis",
         };
 
         DocumentTypeRegistry.WorkflowInterfaces

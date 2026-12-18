@@ -1,6 +1,22 @@
 # Story 41-14: Exploratory Test Charter Workflow
 
-Status: drafted
+Status: done (merged in #741, 2026-12-15). Was in review 2026-12-14. **Charter half only.** Built: `exploratory-charter` (`ExploratoryCharterWorkflow`), a thin binding over `document-lifecycle` producing the charter as a `findings` document from `(tester, exploratory-test)`. The session half (running the exploration and recording what it found) is NOT built and waits for Epic 42. Where the code disagreed with this story or its plan, the code won:
+- **The limit is stronger than the caveat below says.** The cell runs with tools off because `exploratory-test.md` declares `enableTools: false`, so through this binding the agent cannot run even the six coding tools. (Correction: an earlier version of this line said the lifecycle turns tools off for every producer. It does not. `DocumentLifecycleWorkflow` passes `enableTools = false`, but `llm-call` replaces it with the template's setting, and a tenant prompt override can turn tools on. A later fix made the caller's `false` binding, and producer tools are now opt-in per binding; this binding does not opt in.) Any "session observations" it returned would be made up. So the document is the charter only: `topic` is the mission, `summary` the scope and time-box (and says "Charter only: no session has been run."), and each `findings[]` entry is an area to explore, citing what it rests on (a test-plan line, an acceptance criterion id, or something the inputs name). The prompt forbids reporting results; a test pins that wording and that the cell declares no tools.
+- **The prompt wrote test files.** `Prompts/tester/exploratory-test.md` (version 2, not 1) told the model to write and run exploratory test code. It is rewritten to the Findings wire as a charter, version 3, `enableTools: false`, declaring `workItemJson, testTarget, contextFindings, conventions`. Its conformance baseline entry is gone (11 → 10).
+- **AC1 (as restated by the plan) holds:** an empty `findings[]` still fails `EMPTY_FINDINGS` and the lifecycle repairs it (tested end to end). "Nothing found" does not arise, because no session is reported.
+- **Producer-scoped id (plan D2).** `findings` already has other producers and the accepted read has no producer filter, so the charter's re-entry read and lifecycle use `{issueId}#exploratory-charter`; the test plan, acceptance criteria and ambiguity assessment are read at the base id. Tested: an accepted research report under the bare id does not stand in for the charter.
+- **Events.** `EXPLORATORY.CHARTER.STARTED / DRAFTED / ACCEPTED / FAILED`. The story's `.FINDINGS` on acceptance would claim session findings that do not exist, so acceptance is `.ACCEPTED`; `.FAILED` (an error event) covers every ending without acceptance. The shared `EmitDomainLifecycleEventActivity` emits them (no new emitter, contrary to plan D7).
+- **Consumes test plan and acceptance criteria**, both optional; the registry row is `exploratory-charter: [test-plan, acceptance-criteria] → findings` (the plan's D10 left `consumes` empty; 41-2 and 41-13 list their optional reads, so this does too).
+- **Bounded wait.** `decisionExpiryMinutes` (caller's value, else 24 hours) bounds the accept decision; an unanswered charter ends `decision-expired`. The shared default is on `LifecycleBindingHelper` (the same change as #740).
+- **Reviewer.** `findings` falls through to the single-architect default; changing it would also change `research` and `triage-context-gathering`, so it is unchanged. Pass `acceptanceRulesJson` for a tester reviewer.
+- **AC2 is readability only (plan C5 holds)**, and with no session there are no defect findings to route yet.
+- **The ambiguity score is threaded** (39-25 leg 1).
+- **Tests run in process, not on Testcontainers** (`ExploratoryCharterExecutionTests`).
+- **Review fixes (round 1).**
+  - A re-entry reads the test plan and the acceptance criteria too. Before, it skipped them, so a revision made after a crash lost its context and its lineage parent.
+  - The run requires a verified tenant (`TenantRunScope.Require`).
+  - A failed read of the test plan or the criteria ends the run failed, with `EXPLORATORY.CHARTER.FAILED` naming the read and the reason. It does not continue, because the charter cites the test plan and takes it as its lineage parent. A missing document is still fine. This uses 41-13's `ReadFailed` output on `FetchLatestAcceptedDocumentActivity`.
+- **Pins moved** (after 41-13 merged): workflow edges 23 → 24; ambiguity dispatcher map 18 → 19 (threaded 16 → 17); template baseline 10 → 9; the coverage-sweep allowlist loses `agent-action:exploratory-test`.
 
 ## User Story
 

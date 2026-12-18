@@ -107,18 +107,13 @@ public class TemplateExampleConformanceTests
                 "example instructs the legacy plan wire — files as {path, action} objects plus a " +
                 "\"dependencies\" key — while Plan requires per-task files: string[] + dependsOn + testing " +
                 "(MALFORMED_PAYLOAD on deserialization)"),
-            [("tester", "plan-test-strategy")] = new("test-plan", "41-13",
-                "example instructs the legacy plan wire; 41-1b mints the TestPlan document type this cell " +
-                "will produce, and 41-13 rewrites the cell when it binds"),
-            [("tester", "exploratory-test")] = new("findings", "41-14",
-                "no JSON example at all — the template instructs file-format test output; 41-14 rewrites " +
-                "the cell as a Findings (exploratory charter) producer"),
             [("tester", "write-regression-test")] = new("test-spec", "41-16",
                 "no JSON example at all — the template instructs file-format test output; 41-16 rewrites " +
                 "the cell as a TestSpec (bound regression case) producer"),
-            [("tester", "verify-acceptance")] = new("review", "41-15",
-                "example instructs an {issues, summary: {decision, ...}} shape; Review requires root-level " +
-                "subject/decision/summary (summary is a string, not an object) — MALFORMED_PAYLOAD"),
+            // (tester, verify-acceptance) REMOVED (Story 41-15 closed, 2026-12-15): the cell is not
+            // going to be rewritten to the Review wire. final-acceptance reads it on the runner
+            // verdict wire (met | unmet | untested per criterion), so it moved to
+            // IntentionallyUnboundCells. Pin 9 → 8.
             // (product_owner, define-acceptance-criteria) REMOVED (Story 41-2, 2026-07-29):
             // AcceptanceCriteriaAuthoringWorkflow binds the cell, so it moved to
             // ContractBindingTests.Bindings and test 1 now owns it. Its template was rewritten
@@ -133,12 +128,11 @@ public class TemplateExampleConformanceTests
             // from the single-item P0-P3 / severity / ownerRole triage vocabulary to the
             // backlog-ordering wire (a total order over the referenced set) in the same change —
             // a bound cell may never be baselined here (test 3). Pin 14 → 13.
-            [("devops", "plan-incident-response")] = new("plan", "41-22",
-                "example instructs the legacy plan wire — files as {path, action} objects plus a " +
-                "\"dependencies\" key — MALFORMED_PAYLOAD against Plan"),
-            [("devops", "write-postmortem")] = new("prose", "41-22",
-                "no JSON example — the template instructs a markdown issue-comment format; becomes " +
-                "prose (postmortem, audience=engineering) once 41-1c lands"),
+            // (devops, plan-incident-response) and (devops, write-postmortem) REMOVED (Story 41-22,
+            // 2026-12-14): the incident stage bindings bind both cells, so they moved to
+            // ContractBindingTests.Bindings and test 1 now owns them. Their templates were
+            // rewritten to the Plan wire and the prose envelope (kind=postmortem) in the same
+            // change. Pin 13 → 11.
             [("tech_writer", "update-changelog")] = new("prose", "41-24",
                 "no JSON example — the template instructs a markdown issue-comment format; becomes " +
                 "prose (release-notes/changelog) once 41-1c lands"),
@@ -198,7 +192,17 @@ public class TemplateExampleConformanceTests
     /// 14 → 13 (2026-08-01, Story 41-3): (product_owner, prioritize-backlog) was BOUND, its
     /// template rewritten from the single-item P0-P3 / ownerRole triage vocabulary to the
     /// backlog-ordering wire (a total order over the referenced item set), and its baseline
-    /// entry deleted.</para>
+    /// entry deleted.
+    /// 13 → 11 (2026-12-14, Story 41-22): (devops, plan-incident-response) and
+    /// (devops, write-postmortem) were BOUND, their templates rewritten to the Plan wire and
+    /// the prose envelope (kind=postmortem, audience=engineering), and both baseline entries
+    /// deleted.
+    /// 11 → 10 (2026-12-14, Story 41-13): (tester, plan-test-strategy) was BOUND, its template
+    /// rewritten from the legacy Plan wire to the TestPlan wire, and its baseline entry
+    /// deleted.
+    /// 10 → 9 (2026-12-14, Story 41-14): (tester, exploratory-test) was BOUND, its template
+    /// rewritten from file-format test code to a Findings document (the exploratory charter), and
+    /// its baseline entry deleted.</para>
     ///
     /// <para><b>The direction rule is now ASSERTED, not only written</b> (43-8
     /// follow-up F2, 2026-07-29). Until this change the shrink-only property was
@@ -211,7 +215,7 @@ public class TemplateExampleConformanceTests
     /// strictly decreasing after its one documented widening — so RAISING the pin
     /// requires appending a value that makes the fixture RED.</para>
     /// </summary>
-    private const int KnownNonConformingTemplateCount = 13;
+    private const int KnownNonConformingTemplateCount = 8;
 
     /// <summary>
     /// The pin's recorded high-water history, oldest first. Index 0 → 1 is the ONE
@@ -228,7 +232,7 @@ public class TemplateExampleConformanceTests
     /// this buys is that widening the baseline can no longer be a one-literal change
     /// that reads like routine maintenance.</para>
     /// </summary>
-    private static readonly int[] PinHistory = [11, 16, 15, 14, 13];
+    private static readonly int[] PinHistory = [11, 16, 15, 14, 13, 11, 10, 9, 8];
 
     // NOTE (2026-07-29): the PlannedFutureTypeKeys escape hatch is gone — 41-1b
     // registered test-plan / acceptance-criteria / backlog-ordering and 41-1c
@@ -282,10 +286,9 @@ public class TemplateExampleConformanceTests
             // wire (summary / recommendation / recommendedAlternativeId /
             // constraintEvaluation / alternatives[id,name,tradeoffs]) and validates.
             [("architect", "design-system")] = "design",
-            // RolePhaseMap: "41-22's Diagnosis producer (diagnose-incident stays the
-            // triage-panel review lens)". The template instructs the canonical Diagnosis
-            // wire (analysisSummary / ranked hypotheses with confidence + affectedFiles).
-            [("devops", "incident-rootcause")] = "diagnosis",
+            // (devops, incident-rootcause) REMOVED (Story 41-22, 2026-12-14): IncidentDiagnosisWorkflow
+            // binds it, so it moved to ContractBindingTests.Bindings (an entry here may never
+            // name a bound cell).
 
             // ---- declared intent: Prose.cs kind→story seed -------------------------
             // Prompts/project_manager/report-status.md instructs prose (kind status-update) — 41-5 binds it.
@@ -294,11 +297,12 @@ public class TemplateExampleConformanceTests
             [("scrum_master", "write-retro-narrative")] = "prose",
 
             // ---- demonstrated intent: the template instructs a discriminating wire --
-            // The three scrum_master reporting cells instruct the Findings wire verbatim
+            // The two remaining scrum_master reporting cells instruct the Findings wire verbatim
             // (topic/summary/findings[title,summary,relevance,confidence,citations]/
             // overallConfidence). FindingsDocumentType requires all of it, so acceptance
             // is not an accident — these were written to the wire on purpose.
-            [("scrum_master", "synthesize-standup")] = "findings",
+            // (scrum_master, synthesize-standup) REMOVED (Story 41-7): StandupSynthesisWorkflow
+            // binds it, so it moved to ContractBindingTests.Bindings.
             [("scrum_master", "facilitate-retro")] = "findings",
             [("scrum_master", "track-impediments")] = "findings",
             // The two ux_designer critique cells instruct the CANONICAL Review wire
@@ -330,8 +334,8 @@ public class TemplateExampleConformanceTests
             // The Epic 41 triage cells instruct the 26-1 TriageDecision wire
             // (priority/type/complexity/automation closed enums + required reasoning) —
             // the same wire (product_owner, triage-intake) is BOUND to. Closed enums plus a
-            // required field make acceptance discriminating. 41-11 / 41-16 bind them.
-            [("architect", "triage-tech-debt")] = "triage-decision",
+            // required field make acceptance discriminating. 41-16 binds the second; 41-11 bound
+            // (architect, triage-tech-debt) (ContractBindingTests).
             [("tester", "manage-regression")] = "triage-decision",
         };
 
@@ -426,6 +430,7 @@ public class TemplateExampleConformanceTests
             // CodeReviewWorkflow.StoreAnalysis keeps the raw text.
             [("developer", "code-review")] = "diff review on the runner verdict wire; raw text kept by CodeReviewWorkflow.StoreAnalysis",
             [("senior_developer", "code-review")] = "diff review on the runner verdict wire; raw text kept by CodeReviewWorkflow.StoreAnalysis",
+            [("tester", "verify-acceptance")] = "per-criterion acceptance check on the runner verdict wire (met | unmet | untested); read by FinalAcceptance.ReadVerification (Story 41-15 closed as delivered by final-acceptance)",
             [("architect", "code-review-architecture")] = "diff review on the runner verdict wire",
             [("security", "code-review-security")] = "diff review on the runner verdict wire",
             [("tester", "code-review-coverage")] = "diff review on the runner verdict wire",

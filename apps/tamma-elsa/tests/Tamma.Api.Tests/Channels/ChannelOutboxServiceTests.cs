@@ -35,8 +35,9 @@ public class ChannelOutboxServiceTests
     public void SetUp()
     {
         _outbox = new Mock<IChannelOutboxRepository>();
-        _outbox.Setup(r => r.EnqueueAsync(It.IsAny<ChannelOutboxMessage>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync((ChannelOutboxMessage m, CancellationToken _) => m);
+        // The service stores each message id once (EnqueueOnceAsync, review of #758).
+        _outbox.Setup(r => r.EnqueueOnceAsync(It.IsAny<ChannelOutboxMessage>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((ChannelOutboxMessage m, CancellationToken _) => new ChannelOutboxEnqueueResult(m, Created: true));
         _events = new Mock<IEventRepository>();
         _events.Setup(e => e.AppendAsync(It.IsAny<DomainEvent>()))
             .ReturnsAsync((DomainEvent e) => e);
@@ -75,7 +76,7 @@ public class ChannelOutboxServiceTests
         var act = async () => await svc.EnqueueAsync(envelope);
 
         await act.Should().NotThrowAsync("a hub publish failure never throws into the caller");
-        _outbox.Verify(r => r.EnqueueAsync(It.IsAny<ChannelOutboxMessage>(), It.IsAny<CancellationToken>()), Times.Once, "persist happens BEFORE publish");
+        _outbox.Verify(r => r.EnqueueOnceAsync(It.IsAny<ChannelOutboxMessage>(), It.IsAny<CancellationToken>()), Times.Once, "persist happens BEFORE publish");
         _outbox.Verify(r => r.MarkDeliveredAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never, "publish threw before delivered was marked — the row stays pending");
     }
 
@@ -113,7 +114,21 @@ public class ChannelOutboxServiceTests
 
         var ex = await act.Should().ThrowAsync<TammaError>();
         ex.Which.Code.Should().Be("CHANNEL.MESSAGE.INVALID");
-        _outbox.Verify(r => r.EnqueueAsync(It.IsAny<ChannelOutboxMessage>(), It.IsAny<CancellationToken>()), Times.Never);
+        _outbox.Verify(r => r.EnqueueOnceAsync(It.IsAny<ChannelOutboxMessage>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Test]
+    public async Task Enqueue_AnAcceptanceRequestWithNoRequest_IsRefused()
+    {
+        // Review of #758 round 3 (finding 6): both outbox routes reach this check.
+        var svc = Build();
+        var envelope = Envelope(new AcceptanceRequested(null!), ChannelAudience.Orchestrator);
+
+        var act = async () => await svc.EnqueueAsync(envelope);
+
+        var ex = await act.Should().ThrowAsync<TammaError>();
+        ex.Which.Code.Should().Be("CHANNEL.MESSAGE.INVALID");
+        _outbox.Verify(r => r.EnqueueOnceAsync(It.IsAny<ChannelOutboxMessage>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Test]
@@ -142,11 +157,11 @@ public class ChannelOutboxServiceTests
 
         await svc.EnqueueAsync(envelope);
 
-        _outbox.Verify(r => r.EnqueueAsync(
+        _outbox.Verify(r => r.EnqueueOnceAsync(
             It.Is<ChannelOutboxMessage>(m => m.RecipientUserId == userA), It.IsAny<CancellationToken>()), Times.Once);
-        _outbox.Verify(r => r.EnqueueAsync(
+        _outbox.Verify(r => r.EnqueueOnceAsync(
             It.Is<ChannelOutboxMessage>(m => m.RecipientUserId == userB), It.IsAny<CancellationToken>()), Times.Once);
-        _outbox.Verify(r => r.EnqueueAsync(It.IsAny<ChannelOutboxMessage>(), It.IsAny<CancellationToken>()), Times.Exactly(2));
+        _outbox.Verify(r => r.EnqueueOnceAsync(It.IsAny<ChannelOutboxMessage>(), It.IsAny<CancellationToken>()), Times.Exactly(2));
     }
 
     [Test]
@@ -159,7 +174,7 @@ public class ChannelOutboxServiceTests
 
         await svc.EnqueueAsync(envelope);
 
-        _outbox.Verify(r => r.EnqueueAsync(It.IsAny<ChannelOutboxMessage>(), It.IsAny<CancellationToken>()), Times.Never);
+        _outbox.Verify(r => r.EnqueueOnceAsync(It.IsAny<ChannelOutboxMessage>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     private sealed class FakeAudienceResolver : ITaskAudienceResolver

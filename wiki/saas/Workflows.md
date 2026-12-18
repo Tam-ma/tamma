@@ -111,6 +111,13 @@ Each page below was checked against the C# source. A page says who starts the wo
 | 66 | **User Data Access** | `user-data-access` | Break-glass: approved, scoped, short-lived access to real user data in staging or prod; a person always approves, counts only come back | [Details](Workflow-User-Data-Access) |
 | 67 | **Hosting** | `hosting` | Plans hosting, writes it as code and a deploy-target record, opens a PR a person merges, checks secrets by name, then deploys with a person at every stage and checks DNS, TLS and health | [Details](Workflow-Hosting) |
 | 68 | **Project Setup** | `project-setup` | Gets an existing repository ready: a person picks the conventions and environments, one bootstrap PR adds `.tamma/config.json` and the agent runner, a person merges it, then a read-only check files issues for missing CI or `.gitignore` | [Details](Workflow-Project-Setup) |
+| 69 | **Emergency Rollback** | `emergency-rollback` | Puts production back on the last release that worked after a deploy that already succeeded; finds the target in Tamma's deploy history, a person approves (2-hour window), every ending is a named status | [Details](Workflow-Emergency-Rollback) |
+| 70 | **Incident Response** | `incident-response` | Runs an incident: a root-cause diagnosis, a response plan, an approved rollback through Emergency Rollback when the plan asks for one, and a blameless postmortem; each document goes through the document lifecycle | [Details](Workflow-Incident-Response) |
+| 71 | **Test Plan Authoring** | `test-plan-authoring` | Writes the test plan for an issue: ranked risks, a strategy line per risk with its coverage, environments, entry and exit criteria; every accepted acceptance criterion must be tested by a line | [Details](Workflow-Test-Plan-Authoring) |
+| 72 | **Exploratory Test Charter** | `exploratory-charter` | Writes the charter for an exploratory testing session (mission, areas to explore, each citing what it rests on); charter only, the session waits for Epic 42 | [Details](Workflow-Exploratory-Charter) |
+| 73 | **Tech-Debt Triage** | `tech-debt-triage` | Scheduled or on command: marks each open `tech-debt` and `known-issue` issue `tamma:triaging` and starts a triage run for it without waiting; each run (`tech-debt-item-triage`) makes one reviewed triage decision and writes the labels | [Details](Workflow-Tech-Debt-Triage) |
+| 74 | **Diff Review** | `diff-review` | Reviews a diff it is given and writes a `review` document (decision, issues, suggested fixes), checked against the issue's acceptance criteria and plan; separate from Code Review | [Details](Workflow-Diff-Review) |
+| 75 | **Standup Synthesis** | `standup-synthesis` | Writes a standup digest for one repository from the team's events in a time window; every finding cites an event, each blocker names the role that owns it and becomes a `STANDUP.BLOCKER.FLAGGED` event; an empty window is skipped | [Details](Workflow-Standup-Synthesis) |
 
 ## Who starts what
 
@@ -151,11 +158,16 @@ Mentorship (no in-repo caller) → Context Gathering, Assessment, Plan Generatio
 Started by hosted services or API endpoints: Delete Tenant,
 Clean Up Failed Tenant, Rotate Secret, Hourly Analytics Rollup
 Started by a tenant schedule: Branch Cleanup, Dependency Updates, Release, Production Logging Setup (check)
+Started on command or by a tenant schedule: Tech-Debt Triage → Update Issue Status (mark), Tech-Debt Item Triage (→ Document Lifecycle, Update Issue Status)
 Started on command or by a tenant schedule: Release → CI With Debug Retry, Deployment Pipeline
 Database (no in-repo starter yet) → Branch Creation, Create Issues, Pull Request, CI With Debug Retry, Merge Approval
 Started on command: Add Logging → Pull Request, CI With Debug Retry, Deployment Pipeline;
   Production Logging Setup → Pull Request, CI With Debug Retry, Deployment Pipeline
 Started on command (dashboard "add project"): Project Setup → Create Issues
+Started on command, from chat or by Incident Response: Emergency Rollback → LLM Call
+  (an owner or admin always approves)
+Started on command: Incident Response → Incident Diagnosis, Incident Response Plan,
+  Emergency Rollback (when the plan asks), Incident Postmortem (each stage → Document Lifecycle)
 Create Tenant has no in-repo starter.
 Debug By Environment (no in-repo starter yet) → Branch Creation, Debug Without Data, Debugging
 Server Access, User Data Access (no in-repo starter yet; a person answers the approval through the API)

@@ -14,6 +14,13 @@ public enum AcceptanceRulesSource
     [Wire("system-default")]    SystemDefault,
     [Wire("principal-default")] PrincipalDefault,
     [Wire("type-override")]     TypeOverride,
+
+    /// <summary>
+    /// The engine could not apply the tenant's own rules (the read failed, no API client, an
+    /// unknown source, an unusable body), so the shipped default applies with a person accepting.
+    /// Stamped by the engine only; never a stored tier. See <see cref="ResolvedAcceptanceRules.FallbackReason"/>.
+    /// </summary>
+    [Wire("fallback")]          Fallback,
 }
 
 /// <summary><see cref="AcceptanceRulesSource"/> wire helper.</summary>
@@ -48,4 +55,12 @@ public sealed record ResolvedAcceptanceRules(
     /// </summary>
     [JsonPropertyName("acceptorRequirementFloored")]
     public bool AcceptorRequirementFloored { get; init; }
+
+    /// <summary>
+    /// Why the tenant's own rules were not applied, when <see cref="Source"/> is
+    /// <see cref="AcceptanceRulesSource.Fallback"/>; null otherwise. Additive on the wire.
+    /// </summary>
+    [JsonPropertyName("fallbackReason")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? FallbackReason { get; init; }
 }

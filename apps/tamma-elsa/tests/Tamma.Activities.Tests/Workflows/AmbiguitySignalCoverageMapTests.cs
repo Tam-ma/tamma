@@ -44,7 +44,7 @@ public class AmbiguitySignalCoverageMapTests
     private enum AmbiguitySignal { SelfScored, Threaded, None }
 
     // ====================================================================
-    // Fixture (a) — dispatcher map: 14 rows, one per lifecycle dispatcher
+    // Fixture (a) — dispatcher map: 21 rows, one per lifecycle dispatcher
     // ====================================================================
 
     private static readonly IReadOnlyDictionary<string, (AmbiguitySignal Signal, string Reason)> DispatcherMap =
@@ -66,9 +66,24 @@ public class AmbiguitySignalCoverageMapTests
             ["DesignProposalWorkflow"]               = (AmbiguitySignal.Threaded, "leg 1 (39-25)"),
             ["AdrAuthoringWorkflow"]                 = (AmbiguitySignal.Threaded, "leg 1 (39-25) — fetched at the BASE issue id, not the prose producer scope"),
             ["AcceptanceCriteriaAuthoringWorkflow"]  = (AmbiguitySignal.Threaded, "leg 1 (39-25)"),
+            ["IncidentDiagnosisWorkflow"]            = (AmbiguitySignal.Threaded, "leg 1 (39-25) — fetched at the BASE incident id, not the stage scope"),
+            ["IncidentResponsePlanWorkflow"]         = (AmbiguitySignal.Threaded, "leg 1 (39-25) — fetched at the BASE incident id, not the stage scope"),
+            ["IncidentPostmortemWorkflow"]           = (AmbiguitySignal.Threaded, "leg 1 (39-25) — fetched at the BASE incident id, not the stage scope"),
             ["BacklogPrioritizationWorkflow"]        = (AmbiguitySignal.Threaded, "leg 1 (39-25) — run-scoped on the backlog anchor; honest null in practice"),
             ["TriageContextGatheringWorkflow"]       = (AmbiguitySignal.Threaded, "leg 1 (39-25) — keyed on the triage-context scoped anchor; honest null in practice"),
             ["TriagePODecisionWorkflow"]             = (AmbiguitySignal.Threaded, "leg 1 (39-25)"),
+            ["TestPlanAuthoringWorkflow"]            = (AmbiguitySignal.Threaded, "leg 1 (39-25) — Story 41-13"),
+            ["ExploratoryCharterWorkflow"]           = (AmbiguitySignal.Threaded, "leg 1 (39-25) — Story 41-14; fetched at the BASE issue id, not the producer scope"),
+            ["TechDebtItemTriageWorkflow"]           = (AmbiguitySignal.None,
+                "Story 41-11 — a filed tech-debt / known-issue issue is never ambiguity-scored (the sweep " +
+                "runs no ambiguity-scoring), so there is no assessment to thread; deliberate, not a gap"),
+            ["DiffReviewWorkflow"]                   = (AmbiguitySignal.None,
+                "Story 41-17A — reviews a finished change against the accepted acceptance criteria and " +
+                "plan; how ambiguous the issue was is settled before those were accepted, and the review " +
+                "is keyed on the change, not the issue; deliberate, not a gap"),
+            ["StandupSynthesisWorkflow"]             = (AmbiguitySignal.None,
+                "Story 41-7 — a standup digest answers no issue: its input is a window of recorded events, " +
+                "and there is no ambiguity assessment for a time window to thread; deliberate, not a gap"),
         };
 
     // ====================================================================
@@ -94,12 +109,13 @@ public class AmbiguitySignalCoverageMapTests
             [DocumentTypeKey.AcceptanceCriteria] = (AmbiguitySignal.Threaded, PanelWhereConfigured),
             [DocumentTypeKey.BacklogOrdering]    = (AmbiguitySignal.Threaded, PanelWhereConfigured),
             [DocumentTypeKey.Prose]              = (AmbiguitySignal.Threaded, PanelWhereConfigured),
+            [DocumentTypeKey.TestPlan]           = (AmbiguitySignal.Threaded, PanelWhereConfigured), // Story 41-13
             // The deliberate D3 narrowing: clarification is the RESOLUTION of a high score.
             [DocumentTypeKey.Clarification]      = (AmbiguitySignal.None, PanelWhereConfigured),
-            // Types with no lifecycle-binding producer today — none, STATED, not implied.
+            // Story 41-17A — diff-review produces it and deliberately threads no score (see its row).
             [DocumentTypeKey.Review]             = (AmbiguitySignal.None, PanelWhereConfigured),
+            // Types with no lifecycle-binding producer today — none, STATED, not implied.
             [DocumentTypeKey.SprintPlan]         = (AmbiguitySignal.None, PanelWhereConfigured),
-            [DocumentTypeKey.TestPlan]           = (AmbiguitySignal.None, PanelWhereConfigured),
             [DocumentTypeKey.ThreatModel]        = (AmbiguitySignal.None, PanelWhereConfigured),
             [DocumentTypeKey.UxSpec]             = (AmbiguitySignal.None, PanelWhereConfigured),
         };
@@ -122,7 +138,12 @@ public class AmbiguitySignalCoverageMapTests
             "every workflow dispatching document-lifecycle must carry a coverage-map row, and every " +
             "row must correspond to a real dispatcher — a dispatcher appearing or disappearing " +
             "without a fixture edit fails here (39-25 AC4; same pattern as 39-24 AC10)");
-        DispatcherMap.Should().HaveCount(14, "the 39-25 dispatcher census: 14 binding workflows");
+        // Story 41-22 — 14 → 17: the three incident stage bindings (all Threaded).
+        // Story 41-13 — 17 → 18: the test-plan binding (Threaded).
+        // Story 41-14 — 18 → 19: the exploratory charter binding (Threaded).
+        // Story 41-11 — 19 → 20: the tech-debt item triage binding (None).
+        // Story 41-17A — 20 → 21: the diff-review binding (None). Story 41-7 — 21 → 22: the standup digest (None).
+        DispatcherMap.Should().HaveCount(22, "the 39-25 dispatcher census: 14 binding workflows, plus 41-22's three incident stages, 41-13's test-plan binding, 41-14's charter, 41-11's tech-debt item triage, 41-17A's diff review and 41-7's standup digest");
     }
 
     [Test]
@@ -140,7 +161,7 @@ public class AmbiguitySignalCoverageMapTests
         }
 
         DispatcherMap.Values.Count(v => v.Signal == AmbiguitySignal.Threaded)
-            .Should().Be(12, "the 39-25 threading census: 12 threading sites");
+            .Should().Be(17, "the 39-25 threading census: 12 threading sites, plus 41-22's three incident stages, 41-13's test-plan binding and 41-14's charter");
         DispatcherMap.Values.Count(v => v.Signal == AmbiguitySignal.SelfScored)
             .Should().Be(1, "exactly one self-scored type (leg 2) exists");
     }
@@ -234,7 +255,7 @@ public class AmbiguitySignalCoverageMapTests
     // ====================================================================
 
     [Test]
-    public void OutcomeVocabulary_IsExactlyFive()
+    public void OutcomeVocabulary_IsExactlySeven()
         => Enum.GetValues<DocumentLifecycleOutcome>().Should().BeEquivalentTo(
             new[]
             {
@@ -245,8 +266,15 @@ public class AmbiguitySignalCoverageMapTests
                 // Not an ambiguity signal: a failed pre-ACCEPT delivery. It fires from the
                 // delivery gate, never from the ambiguity score, so the map above is unchanged.
                 DocumentLifecycleOutcome.DeliveryFailed,
+                // Not an ambiguity signal either (Story 41-22): a caller's decision window ended
+                // with no decision. It fires from the decision wait's timer, never from the
+                // ambiguity score, so the map above is unchanged.
+                DocumentLifecycleOutcome.DecisionExpired,
+                // Not an ambiguity signal: the acceptance request was not delivered. It fires
+                // from the decision wait, never from the ambiguity score.
+                DocumentLifecycleOutcome.RequestUndelivered,
             },
-            "the lifecycle's escalation-signal vocabulary is pinned at 5 — a new signal (a 6th " +
+            "the lifecycle's escalation-signal vocabulary is pinned at 7 — a new signal (an 8th " +
             "member) must update this coverage map before it can land (39-25 AC4)");
 
     // ====================================================================

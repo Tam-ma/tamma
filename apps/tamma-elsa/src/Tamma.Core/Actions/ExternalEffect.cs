@@ -620,6 +620,9 @@ public enum ExternalEffect
     // ── db flow — a person answers a database step's approval wait (machinery) ──
     /// <summary><c>POST /api/adl/db-approval/resume</c> — <c>AdlEndpoints.ResumeDbApproval</c>.</summary>
     [Wire("db.approval.resume")] DbApprovalResume,
+    // ── emergency-rollback (Story 41-31) — a person answers the rollback's approval wait (machinery) ──
+    /// <summary><c>POST /api/adl/rollback-approval/resume</c> — <c>RollbackEndpoints.ResumeApproval</c>.</summary>
+    [Wire("rollback.approval.resume")] RollbackApprovalResume,
     // ── agent-run re-run — a person re-runs a run held after model_unavailable (machinery) ──
     /// <summary><c>POST /api/adl/agent-run/rerun</c> — <c>AdlEndpoints.RerunAgentRun</c>.</summary>
     [Wire("agent_run.rerun")] AgentRunRerun,
@@ -740,6 +743,11 @@ public enum ExternalEffect
     /// reader reads it (an unknown value in a read's argument counts: it can name any file).
     /// Level 90, as Desktop.</summary>
     [Wire("fs.read.outside")] FsReadOutside,
+
+    /// <summary><c>POST /api/engine/channel/outbox/acceptance-request</c> —
+    /// <c>ChannelEndpoints.EnqueueAcceptanceRequestFromEngine</c>. Asking the Orchestrator for a
+    /// decision on a document; the route refuses every other message kind (review of #758 round 2).</summary>
+    [Wire("engine.channel-outbox.acceptance-request")] EngineAcceptanceRequestEnqueue,
 
 }
 

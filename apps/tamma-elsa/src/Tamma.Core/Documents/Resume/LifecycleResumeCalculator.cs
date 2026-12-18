@@ -80,6 +80,7 @@ public static class LifecycleResumeCalculator
         int? latestRevision = null;
         var reviewReady = false;               // last validation was SUCCESS with no later REVIEWED/REVISION_STARTED
         Guid? pendingApprovalSession = null;   // unanswered APPROVAL.REQUESTED session
+        DateTime? pendingApprovalAt = null;    // when that request was made
 
         foreach (var e in slice)
         {
@@ -102,9 +103,11 @@ public static class LifecycleResumeCalculator
                     break;
                 case ApprovalRequested:
                     pendingApprovalSession = e.SessionId;
+                    pendingApprovalAt = e.CreatedAtUtc;
                     break;
                 case ApprovalProvided:
                     pendingApprovalSession = null;
+                    pendingApprovalAt = null;
                     break;
                 case ProducedSuccess:
                     // Validation follows; readiness is driven off the validation row.
@@ -122,6 +125,7 @@ public static class LifecycleResumeCalculator
                 ExistingDocumentId = latestDocId,
                 ExistingRevision = latestRevision,
                 PendingDecisionSessionId = session,
+                PendingDecisionRequestedAtUtc = pendingApprovalAt,
                 Basis = $"{documentTypeKey} awaiting an undecided acceptance (session {session}); re-suspend on the recovered gate.",
             };
         }

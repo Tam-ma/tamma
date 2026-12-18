@@ -136,6 +136,15 @@ public class TaxonomyDriftBuildTests
         // DebuggingWorkflow left this set: its regression test and fix are runner runs
         // (WaitForAgentRunActivity) that commit to the branch, not llm-call dispatches.
         "DeploymentPipelineWorkflow",
+        "IncidentDiagnosisWorkflow",     // Story 41-22: the (devops, incident-rootcause) pair via its document-lifecycle binding, discovered by the lifecycle-binding walk
+        "IncidentResponsePlanWorkflow",  // Story 41-22: the (devops, plan-incident-response) pair via its document-lifecycle binding
+        "IncidentPostmortemWorkflow",    // Story 41-22: the (devops, write-postmortem) pair via its document-lifecycle prose binding
+        "TestPlanAuthoringWorkflow",     // Story 41-13: the (tester, plan-test-strategy) pair via its document-lifecycle binding
+        "ExploratoryCharterWorkflow",    // Story 41-14: the (tester, exploratory-test) pair via its document-lifecycle binding
+        "DiffReviewWorkflow",            // Story 41-17A: the (senior_developer, review-diff) pair via its document-lifecycle binding
+        "StandupSynthesisWorkflow",      // Story 41-7: the (scrum_master, synthesize-standup) pair via its document-lifecycle binding
+        "TechDebtItemTriageWorkflow",    // Story 41-11: the (architect, triage-tech-debt) pair via its document-lifecycle binding
+        "EmergencyRollbackWorkflow",     // Story 41-31: dispatches the existing (devops, rollback) execution cell — the pipeline's cell, no new pair
         "IssueDecompositionWorkflow",   // Story 39-12: the pair is now dispatched via its document-lifecycle binding (producerRole/producerAction inputs), discovered by the lifecycle-binding walk (D5)
         // MentorshipWorkflow left this set: its plan now goes through plan-generation (the
         // document lifecycle and its acceptance decision), not a direct llm-call.
@@ -532,6 +541,34 @@ public class TaxonomyDriftBuildTests
             }
         }
         return null;
+    }
+
+    /// <summary>
+    /// Every <c>document-lifecycle</c> dispatch in the assembly, with its materialised Input
+    /// (<c>null</c> when it cannot be materialised). Used by <c>ProducerToolsOptInTests</c> to pin
+    /// which bindings let their producer use tools.
+    /// </summary>
+    internal static IReadOnlyList<(string Workflow, string DispatchId, IDictionary<string, object>? Input)> EnumerateLifecycleDispatches()
+        => EnumerateDispatches("document-lifecycle");
+
+    /// <summary>Every dispatch of <paramref name="definitionId"/> in every workflow, with its input
+    /// evaluated against empty variables (<c>null</c> when it can't be evaluated).</summary>
+    internal static IReadOnlyList<(string Workflow, string DispatchId, IDictionary<string, object>? Input)> EnumerateDispatches(string definitionId)
+    {
+        var found = new List<(string, string, IDictionary<string, object>?)>();
+        foreach (var workflow in DiscoverWorkflows())
+        {
+            var builder = WorkflowTestHelper.BuildWorkflow(workflow);
+            var root = builder.Object.Root;
+            if (root == null) continue;
+            foreach (var dispatch in CollectDispatchWorkflows(root))
+            {
+                if (ReadWorkflowDefinitionId(dispatch) != definitionId) continue;
+                found.Add((workflow.GetType().Name, dispatch.Id ?? "<no-id>",
+                    TryMaterializeInputDictionary(dispatch, out var input) ? input : null));
+            }
+        }
+        return found;
     }
 
     private sealed record DispatchRef(string Workflow, string DispatchId);

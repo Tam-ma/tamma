@@ -34,12 +34,17 @@ public class MachineryInventoryTests
     /// </summary>
     private static readonly string[] MachineryInventory =
     {
-        // ── Effects fired only by plumbing (7) ─────────────────────────────
+        // ── Effects fired only by plumbing (8) ─────────────────────────────
         "effect:secret.reveal",
         "effect:engine.events.append",
         "effect:engine.platform-events.append",
         "effect:engine.document.persist",
         "effect:engine.document.set-status",
+        // Review of #758 (2026-12-15, Story 43-11 amendment): the acceptance-request write asks the
+        // Orchestrator for a decision; it is not the decision. Under the general outbox level (75,
+        // above the shipped 70) it refused every default tenant's acceptance request. Its route takes
+        // no other message kind; the general outbox stays on the dial at 75.
+        "effect:engine.channel-outbox.acceptance-request",
         // Epic 31 P4 M3 (2026-08-08): git.webhook.register RESERVED → LIVE.
         // Its first caller is provisioning plumbing (the server-initiated
         // WebhookRegistrationService at platform connect / single-user
@@ -80,6 +85,8 @@ public class MachineryInventoryTests
         "effect:access.request.decide",
         // db flow: resume a database step's human approval (machinery).
         "effect:db.approval.resume",
+        // emergency rollback (Story 41-31): answer a rollback approval (machinery).
+        "effect:rollback.approval.resume",
         // agent-run re-run: a person re-runs a run held after model_unavailable (machinery).
         "effect:agent_run.rerun",
         // project-setup: start setup, answer its conventions wait (machinery).
@@ -152,6 +159,10 @@ public class MachineryInventoryTests
         "automation:desktop-cell-retention-service",
         // 2026-12-04: closes the live connections of deactivated accounts, no human in the loop.
         "automation:live-connection-guard",
+        // 2026-12-14: ends brain-cell runs parked at a client step past the deadline, no human in the loop.
+        "automation:brain-cell-parked-run-service",
+        // 2026-12-15 (review of #758, 43-11 Amendment 6): re-queues saved document decisions after a restart, no human in the loop.
+        "automation:early-document-decision-sweep",
 
         // ── Task handlers — all 10 platform-task:* ─────────────────────────
         "platform-task:RETIRE_SECRET_VERSION",
@@ -205,7 +216,7 @@ public class MachineryInventoryTests
             .ToHashSet(StringComparer.Ordinal);
         var fixture = MachineryInventory.ToHashSet(StringComparer.Ordinal);
 
-        MachineryInventory.Should().HaveCount(93, "76 after Story 47-8 removed the local-startup actor, + the Desktop-cell retention service (2026-12-01) = 77, + effect:release.run.start (release) = 78, + effect:db.approval.resume (db flow) = 79, + effect:access.request.decide (access flows) = 80, + effect:workflow.tenant.start = 81, + effect:project.setup.{start,conventions} (project-setup) = 83, + the live connection guard (2026-12-04) = 84, + effect:governance.approval-memory.remove = 85, + effect:agent_run.rerun = 86, + effect:runner.channel.open = 87, + effect:account.self.erase = 88, + effect:account.self.{profile.update,apikey.create,apikey.revoke} (#438) = 91, + effect:compliance.transcripts.policy.set (#440) = 92, + effect:onboarding.installation-settings.set = 93");
+        MachineryInventory.Should().HaveCount(97, "76 after Story 47-8 removed the local-startup actor, + the Desktop-cell retention service (2026-12-01) = 77, + effect:release.run.start (release) = 78, + effect:db.approval.resume (db flow) = 79, + effect:access.request.decide (access flows) = 80, + effect:workflow.tenant.start = 81, + effect:project.setup.{start,conventions} (project-setup) = 83, + the live connection guard (2026-12-04) = 84, + effect:governance.approval-memory.remove = 85, + effect:agent_run.rerun = 86, + effect:runner.channel.open = 87, + effect:account.self.erase = 88, + effect:account.self.{profile.update,apikey.create,apikey.revoke} (#438) = 91, + effect:compliance.transcripts.policy.set (#440) = 92, + effect:onboarding.installation-settings.set = 93, + the brain-cell parked-run service (2026-12-14) = 94, + effect:rollback.approval.resume (emergency rollback, Story 41-31) = 95, + effect:engine.channel-outbox.acceptance-request (review of #758, 43-11 Amendment 5) = 96, + the early document-decision sweep (review of #758 round 3) = 97");
         MachineryInventory.Should().OnlyHaveUniqueItems();
 
         flagged.Except(fixture).Should().BeEmpty(

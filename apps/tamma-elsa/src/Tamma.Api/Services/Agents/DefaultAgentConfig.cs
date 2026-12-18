@@ -34,6 +34,17 @@ public static class DefaultAgentConfig
     /// <summary>Default tools enabled for a role (empty = provider-default).</summary>
     public static readonly IReadOnlyList<string> DefaultTools = Array.Empty<string>();
 
+    /// <summary>
+    /// The tools a code-reading default persona offers: <c>Read</c> only, which the API runs as
+    /// the tenant's read-only <c>git_read</c> (its repository through the platform API, never the
+    /// API host). Default personas serve tenants, so they offer nothing that writes, runs
+    /// commands, or touches the host: code is written in the customer's GitHub Actions run.
+    /// <c>Grep</c> and <c>Glob</c> are not offered: there is no mediated search yet.
+    /// The startup check refuses to boot if a persona offers a host-local or unbacked tool.
+    /// Declared before the per-role table, which reads it during static initialisation.
+    /// </summary>
+    private static readonly string[] ReadOnlyRepoTools = { "Read" };
+
     // -----------------------------------------------------------------------
     // Per-role overrides of the platform defaults above
     // -----------------------------------------------------------------------
@@ -50,7 +61,7 @@ public static class DefaultAgentConfig
                 Temperature = 0.2,
                 MaxTokens = 4096,
                 TokenBudget = 16000,
-                Tools = new[] { "Read", "Write", "Edit", "Bash", "Grep", "Glob" },
+                Tools = ReadOnlyRepoTools,
                 SystemPrompt =
                     "You are an expert software developer working on the Tamma project. " +
                     "You write production-quality TypeScript/C# code that passes strict " +
@@ -67,7 +78,7 @@ public static class DefaultAgentConfig
                 Temperature = 0.2,
                 MaxTokens = 4096,
                 TokenBudget = 16000,
-                Tools = new[] { "Read", "Write", "Edit", "Bash", "Grep", "Glob" },
+                Tools = ReadOnlyRepoTools,
                 SystemPrompt =
                     "You are a testing specialist for the Tamma project. You write thorough, " +
                     "maintainable tests using Vitest / NUnit with colocated test files.",
@@ -82,7 +93,7 @@ public static class DefaultAgentConfig
                 Temperature = 0.1,
                 MaxTokens = 4096,
                 TokenBudget = 16000,
-                Tools = new[] { "Read", "Grep", "Glob" },
+                Tools = ReadOnlyRepoTools,
                 SystemPrompt =
                     "You are a security engineer specializing in application security for " +
                     "TypeScript/Node.js / .NET systems. You identify vulnerabilities (OWASP " +
@@ -99,7 +110,7 @@ public static class DefaultAgentConfig
                 Temperature = 0.2,
                 MaxTokens = 4096,
                 TokenBudget = 16000,
-                Tools = new[] { "Read", "Write", "Edit", "Bash", "Grep", "Glob" },
+                Tools = ReadOnlyRepoTools,
                 SystemPrompt =
                     "You are a DevOps engineer specializing in CI/CD pipelines, Docker " +
                     "containerization, Kubernetes orchestration, and infrastructure " +
@@ -115,7 +126,7 @@ public static class DefaultAgentConfig
                 Temperature = 0.3,
                 MaxTokens = 8192,
                 TokenBudget = 32000,
-                Tools = new[] { "Read", "Grep", "Glob" },
+                Tools = ReadOnlyRepoTools,
                 SystemPrompt =
                     "You are a software architect specializing in distributed systems, " +
                     "microservices, and event-driven architectures. You have deep knowledge " +
@@ -146,7 +157,7 @@ public static class DefaultAgentConfig
                 Temperature = 0.2,
                 MaxTokens = 8192,
                 TokenBudget = 32000,
-                Tools = new[] { "Read", "Write", "Edit", "Bash", "Grep", "Glob" },
+                Tools = ReadOnlyRepoTools,
                 SystemPrompt =
                     "You are a senior developer and technical lead on the Tamma project. " +
                     "You create detailed implementation plans, decompose complex tasks, " +
@@ -162,7 +173,7 @@ public static class DefaultAgentConfig
                 Temperature = 0.3,
                 MaxTokens = 4096,
                 TokenBudget = 16000,
-                Tools = new[] { "Read", "Grep", "Glob" },
+                Tools = ReadOnlyRepoTools,
                 SystemPrompt =
                     "You are a technical writer who produces clear, concise documentation " +
                     "for developer audiences.",

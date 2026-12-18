@@ -114,7 +114,9 @@ public sealed class LifecycleReEntryService : ILifecycleReEntryService
         DocumentId: ReadGuidTag(tags, "documentId"),
         DocumentTypeKey: ReadTag(tags, "documentType"),
         SessionId: ReadGuidTag(tags, "sessionId"),
-        Revision: ReadIntTag(tags, "round"));
+        // The "round" tag counts from zero (round 0 is the first draft); a revision counts from one.
+        // Convert here, once, so ApplyReEntry's revision-to-round step lands on the same round.
+        Revision: ReadIntTag(tags, "round") is int round ? round + 1 : null);
 
     private static JsonElement ParseTags(string? tagsJson)
     {

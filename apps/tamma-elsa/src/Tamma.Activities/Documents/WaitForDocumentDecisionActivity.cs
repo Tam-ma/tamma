@@ -1,3 +1,4 @@
+using Elsa.KeyValues.Contracts;
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -10,6 +11,7 @@ using Microsoft.Extensions.Logging;
 using Tamma.Activities.ADL;
 using Tamma.Activities.Core;
 using Tamma.Core;
+using Tamma.Core.Documents;
 using Tamma.Core.Documents.Policy;
 
 namespace Tamma.Activities.Documents;
@@ -92,6 +94,20 @@ public class WaitForDocumentDecisionActivity : Activity
     /// <summary>D4 — ISO-8601 timestamp the accept stage stamped when it built the request;
     /// REQUIRED. The callback runs on a rehydrated activity (Execute-time locals are gone),
     /// so <c>durationMs</c> is computed off this re-read input, not activity-instance state.</summary>
+    [Input(Description = "Minutes to wait for a decision before escalating as decision-expired (empty = wait with reminders, never expire)")]
+    public Input<int?> ExpireAfterMinutes { get; set; } = new((int?)null);
+
+    /// <summary>Whether the acceptance request reached the decider (the publish step's report).
+    /// False ends the wait at once on the Escalate edge (<c>request-undelivered</c>).</summary>
+    [Input(Description = "True when the acceptance request was delivered; false escalates at once")]
+    public Input<bool> RequestDelivered { get; set; } = new(true);
+
+    [Input(Description = "Why the acceptance request was not delivered")]
+    public Input<string?> DeliveryError { get; set; } = new((string?)null);
+
+    [Input(Description = "The kind of delivery failure (no-tenant, refused, unreachable, publisher-error)")]
+    public Input<string?> DeliveryFailure { get; set; } = new((string?)null);
+
     [Input(Description = "ISO-8601 UTC time the acceptance request was published (durationMs basis)")]
     public Input<string> RequestedAtUtc { get; set; } = default!;
 
@@ -149,7 +165,7 @@ public class WaitForDocumentDecisionActivity : Activity
     public static string DecisionBookmarkName(string? tenantId, Guid sessionId)
         => LifecycleBookmarks.ForDecisionSession(tenantId, sessionId);
 
-    protected override void Execute(ActivityExecutionContext context)
+    protected override async ValueTask ExecuteAsync(ActivityExecutionContext context)
     {
         var sessionId = SessionId.Get(context);
         var tenantId = TenantId.GetOrDefault(context);
@@ -165,6 +181,13 @@ public class WaitForDocumentDecisionActivity : Activity
                 new Dictionary<string, object?> { ["requestedAtUtc"] = requestedAtUtc, ["sessionId"] = sessionId },
                 retryable: false,
                 severity: TammaErrorSeverity.High);
+        }
+
+        // A request nobody received cannot be answered: escalate now, loudly, instead of waiting.
+        if (!RequestDelivered.GetOrDefault(context))
+        {
+            await OnUndeliveredAsync(context, sessionId, tenantId, requestedAtUtc);
+            return;
         }
 
         var bookmarkName = DecisionBookmarkName(tenantId, sessionId);
@@ -207,12 +230,105 @@ public class WaitForDocumentDecisionActivity : Activity
         output["pendingDecisionSessionId"] = sessionId.ToString();
     }
 
+    private const string ExpiryWakeKey = "tamma:wait:expiryWake";
+
     private void ArmReminder(ActivityExecutionContext context)
     {
         var configuration = context.GetService<Microsoft.Extensions.Configuration.IConfiguration>();
         var raw = configuration?[ReminderConfigKey];
-        var minutes = ReminderDelayMinutes(int.TryParse(raw, out var m) ? m : null, WaitReminders.Sent(context));
+        var reminder = ReminderDelayMinutes(int.TryParse(raw, out var m) ? m : null, WaitReminders.Sent(context));
+        var elapsed = TryParseIso(RequestedAtUtc.Get(context), out var requestedAt)
+            ? Math.Max(0, (DateTimeOffset.UtcNow - requestedAt).TotalMinutes) : 0;
+        var (minutes, isExpiry) = NextWake(reminder, ExpireAfterMinutes.GetOrDefault(context), elapsed);
+        // The timer that fires next is either a reminder or the end of the window; record which,
+        // so the end is not lost to clock skew between scheduling and firing.
+        context.Properties[ExpiryWakeKey] = isExpiry;
         context.DelayFor(TimeSpan.FromMinutes(minutes), OnReminderAsync);
+    }
+
+    /// <summary>
+    /// Story 41-22 (review M6) — minutes to the next timer and whether it is the end of the
+    /// decision window: the next reminder, or the end of an <paramref name="expireAfterMinutes"/>
+    /// window if that comes first (at least a minute). No window → always the reminder.
+    /// </summary>
+    public static (int Minutes, bool IsExpiry) NextWake(int reminderMinutes, int? expireAfterMinutes, double elapsedMinutes)
+    {
+        if (expireAfterMinutes is not int window || window <= 0)
+            return (reminderMinutes, false);
+        var remaining = (int)Math.Ceiling(window - elapsedMinutes);
+        return remaining <= reminderMinutes ? (Math.Max(1, remaining), true) : (reminderMinutes, false);
+    }
+
+    /// <summary>The decision an expired window stands for: an escalation, never an accept or a
+    /// reject (nobody decided).</summary>
+    public static AcceptanceDecision.Escalate ExpiredDecision(int expireAfterMinutes)
+        => new(AcceptanceEscalationReason.DecisionExpired,
+            $"no decision within {expireAfterMinutes} minutes");
+
+    /// <summary>Review of #758 (rounds 2 and 3): the gate is answered, expired or never waited, so no
+    /// answer is expected any more and the saved first answer is cleared; a late duplicate then gets
+    /// the usual 404.</summary>
+    private async ValueTask ForgetEarlyDecisionAsync(ActivityExecutionContext context, string? tenantId, Guid sessionId)
+    {
+        var name = DecisionBookmarkName(tenantId, sessionId);
+        try
+        {
+            await new EarlyDocumentDecisions(
+                    context.GetRequiredService<IKeyValueStore>(), context.GetService<Medallion.Threading.IDistributedLockProvider>())
+                .ForgetAsync(name, context.CancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger?.LogWarning(ex, "Could not clear the expected-decision mark for gate {Bookmark}", name);
+        }
+    }
+
+    /// <summary>The window ended: record it and leave on the Escalate edge (decision-expired).</summary>
+    private async ValueTask OnExpiredAsync(ActivityExecutionContext context)
+    {
+        await ForgetEarlyDecisionAsync(context, TenantId.GetOrDefault(context), SessionId.Get(context));
+        var window = ExpireAfterMinutes.GetOrDefault(context) ?? 0;
+        var sessionId = SessionId.Get(context);
+        TammaEventEmitter.Emit(context, this, _logger, BuildExpiredEvent(
+            sessionId, TenantId.GetOrDefault(context),
+            IssueId.GetOrDefault(context), DocumentId.GetOrDefault(context), DocumentType.GetOrDefault(context),
+            CorrelationId.GetOrDefault(context), RequestedAtUtc.Get(context), window));
+        _logger?.LogWarning("Document decision for session {SessionId} expired after {Minutes} minutes", sessionId, window);
+
+        var decision = ExpiredDecision(window);
+        context.Set(DecisionJson, JsonSerializer.Serialize<AcceptanceDecision>(decision, SerializerOptions));
+        context.Set(Feedback, decision.Detail);
+        context.Set(DeciderId, (string?)null);
+        context.Set(Channel, "orchestrator");
+        context.Set(DurationMs, ComputeDurationMs(RequestedAtUtc.Get(context)));
+        context.WorkflowExecutionContext.Output.Remove("pendingDecisionSessionId");
+        await context.CompleteActivityWithOutcomesAsync("Escalate");
+    }
+
+    /// <summary>The decision an undelivered request stands for: an escalation (nobody was asked).</summary>
+    public static AcceptanceDecision.Escalate UndeliveredDecision(string? detail)
+        => new(AcceptanceEscalationReason.RequestUndelivered,
+            string.IsNullOrWhiteSpace(detail) ? "the acceptance request was not delivered" : detail);
+
+    /// <summary>The request was not delivered: record it and leave on the Escalate edge.</summary>
+    private async ValueTask OnUndeliveredAsync(
+        ActivityExecutionContext context, Guid sessionId, string? tenantId, string requestedAtUtc)
+    {
+        await ForgetEarlyDecisionAsync(context, tenantId, sessionId);
+        var decision = UndeliveredDecision(DeliveryError.GetOrDefault(context));
+        TammaEventEmitter.Emit(context, this, _logger, BuildRequestFailedEvent(
+            sessionId, tenantId,
+            IssueId.GetOrDefault(context), DocumentId.GetOrDefault(context), DocumentType.GetOrDefault(context),
+            CorrelationId.GetOrDefault(context), requestedAtUtc, decision.Detail, DeliveryFailure.GetOrDefault(context)));
+        _logger?.LogError("Acceptance request for session {SessionId} was not delivered; escalating: {Detail}",
+            sessionId, decision.Detail);
+
+        context.Set(DecisionJson, JsonSerializer.Serialize<AcceptanceDecision>(decision, SerializerOptions));
+        context.Set(Feedback, decision.Detail);
+        context.Set(DeciderId, (string?)null);
+        context.Set(Channel, "orchestrator");
+        context.Set(DurationMs, 0L);
+        await context.CompleteActivityWithOutcomesAsync("Escalate");
     }
 
     /// <summary>
@@ -221,6 +337,9 @@ public class WaitForDocumentDecisionActivity : Activity
     /// </summary>
     private ValueTask OnReminderAsync(ActivityExecutionContext context)
     {
+        if (context.Properties.TryGetValue(ExpiryWakeKey, out var expiry) && expiry is true)
+            return OnExpiredAsync(context);
+
         var sessionId = SessionId.Get(context);
         var tenantId = TenantId.GetOrDefault(context);
         WaitReminders.MarkSent(context);
@@ -244,6 +363,7 @@ public class WaitForDocumentDecisionActivity : Activity
     /// outcome.</summary>
     private async ValueTask OnDecisionReceivedAsync(ActivityExecutionContext context)
     {
+        await ForgetEarlyDecisionAsync(context, TenantId.GetOrDefault(context), SessionId.Get(context));
         var read = ReadDecision(context.WorkflowInput);
 
         var requestedAtUtc = RequestedAtUtc.Get(context);
@@ -322,6 +442,12 @@ public class WaitForDocumentDecisionActivity : Activity
             try
             {
                 var parsed = JsonSerializer.Deserialize<AcceptanceDecision>(decisionJson, SerializerOptions);
+                // Only the wait itself may say the window expired or the request never arrived (it
+                // also emits the matching event). A decider sending either reason on the resume
+                // route is read as escalating on its own judgment, as on the decision routes.
+                if (parsed is AcceptanceDecision.Escalate escalate
+                    && AcceptanceEscalationReasonExtensions.FromDeciderWire(escalate.Reason.ToWire()) != escalate.Reason)
+                    return escalate with { Reason = AcceptanceEscalationReason.AcceptorJudgment };
                 if (parsed is not null) return parsed;
             }
             catch (JsonException)
@@ -401,6 +527,31 @@ public class WaitForDocumentDecisionActivity : Activity
         };
     }
 
+    public static TammaEvent BuildRequestFailedEvent(
+        Guid sessionId, string? tenantId,
+        string? issueId, string? documentId, string? documentType,
+        string? correlationId, string requestedAtUtc, string? detail, string? failure = null)
+    {
+        var tags = BuildApprovalTags(sessionId, tenantId, issueId, documentId, documentType, correlationId);
+        var data = new Dictionary<string, object?>
+        {
+            ["channel"] = "orchestrator",
+            ["status"] = "undelivered",
+            // no-tenant / refused / unreachable / publisher-error: kept apart for diagnosis.
+            ["failure"] = string.IsNullOrWhiteSpace(failure) ? "unknown" : failure,
+            ["requestedAtUtc"] = requestedAtUtc,
+            ["outcome"] = DocumentLifecycleOutcome.RequestUndelivered.ToWire(),
+            ["detail"] = detail ?? "",
+        };
+        return new TammaEvent
+        {
+            EventType = ApprovalEvents.RequestFailed,
+            Status = ApprovalEvents.StatusForEvent(ApprovalEvents.RequestFailed),
+            Tags = tags,
+            Data = data,
+        };
+    }
+
     public static TammaEvent BuildReminderEvent(
         Guid sessionId, string? tenantId,
         string? issueId, string? documentId, string? documentType,
@@ -418,6 +569,28 @@ public class WaitForDocumentDecisionActivity : Activity
         {
             EventType = ApprovalEvents.ReminderSent,
             Status = ApprovalEvents.StatusForEvent(ApprovalEvents.ReminderSent),
+            Tags = tags,
+            Data = data,
+        };
+    }
+
+    public static TammaEvent BuildExpiredEvent(
+        Guid sessionId, string? tenantId,
+        string? issueId, string? documentId, string? documentType,
+        string? correlationId, string requestedAtUtc, int expireAfterMinutes)
+    {
+        var tags = BuildApprovalTags(sessionId, tenantId, issueId, documentId, documentType, correlationId);
+        var data = new Dictionary<string, object?>
+        {
+            ["status"] = "expired",
+            ["requestedAtUtc"] = requestedAtUtc,
+            ["expireAfterMinutes"] = expireAfterMinutes,
+            ["outcome"] = DocumentLifecycleOutcome.DecisionExpired.ToWire(),
+        };
+        return new TammaEvent
+        {
+            EventType = ApprovalEvents.DecisionExpired,
+            Status = ApprovalEvents.StatusForEvent(ApprovalEvents.DecisionExpired),
             Tags = tags,
             Data = data,
         };

@@ -214,6 +214,18 @@ public enum BackgroundActor
     /// deleted. A connection that only receives never calls a hub method, so the
     /// per-call account check never runs for it.</summary>
     [Wire("live-connection-guard")] LiveConnectionGuard,
+
+    /// <summary><c>Tamma.ElsaServer.BrainCell.BrainCellParkedRunService</c> — 2026-12-14:
+    /// every enabled cell, whatever its pool. Ends a bridge run parked at a client step with
+    /// nothing in it updated for <c>BrainCell:ParkedRunHours</c> (default 24): its children
+    /// end, then the run ends <c>run_expired</c>.</summary>
+    [Wire("brain-cell-parked-run-service")] BrainCellParkedRunService,
+
+    /// <summary><c>Tamma.ElsaServer.Handlers.EarlyDocumentDecisionSweep</c> — 2026-12-15 (review of
+    /// #758): every minute, queues again the resume of any document-decision gate that is stored and
+    /// waiting and already has a saved answer. Covers an engine process that stopped after saving an
+    /// answer and before resuming the gate with it.</summary>
+    [Wire("early-document-decision-sweep")] EarlyDocumentDecisionSweep,
 }
 
 /// <summary><see cref="BackgroundActor"/> wire helper.</summary>

@@ -25,7 +25,7 @@ Promotes a merged change through dev, staging and production, then cuts a releas
 4. **Production.**
    - **Check Prod Deploy Gate** (line 434, `effect:deploy.prod`). `Denied` → `DEPLOY.PRODUCTION.REJECTED` → fail.
    - Approval needed when `requireProdApproval` is set or the gate does not automate (line 463). Then `DEPLOY.PRODUCTION.APPROVAL_REQUESTED` → **Wait Prod Approval** (line 485) → `APPROVED` or `REJECTED`.
-   - **Prod Deploy** (line 514). Failure after retries → `DEPLOY.ROLLBACK.STARTED` → **Rollback** (line 547) → `DEPLOY.ROLLBACK.SUCCESS/FAILED` → fail.
+   - **Prod Deploy** (line 514). Failure after retries → **find the release to return to** (the release that was live before this deploy, from Tamma's deploy history; `DEPLOY.ROLLBACK.TARGET_RESOLVED/UNRESOLVED`) → `DEPLOY.ROLLBACK.STARTED` → **Rollback** → `DEPLOY.ROLLBACK.SUCCESS/FAILED` → fail. The rollback is told that release as `targetRef`. If the lookup fails, the rollback still runs with an empty target, and the agent works it out from the project's records. The rollback events carry `source: "pipeline"`.
 5. **Release.** Tag `deploy-{first 7 of mergeSha}` (line 573) → **Create Release** (line 593) through the Tamma API. A release failure sets `releaseStatus = failed` but does not undo the deploy.
 6. **Success** (line 644): `deploymentStatus = success` → `DEPLOY.PIPELINE.SUCCESS`. Failure paths end with `DEPLOY.PIPELINE.FAILED`.
 
@@ -81,6 +81,8 @@ Give one or the other, not both: a release request with `mergeSha` or a nonzero 
 
 - Approval waits stay open. After `Deployment:ApprovalEscalationMinutes` (24 hours by default), the wait emits an escalation event and continues waiting for a decision.
 - A post-deploy health check, per-stage timeouts and notifications are listed as follow-ups in the class comment.
+- When a stage fails every retry, the run ends without its outputs (`deploymentStatus`, `rollbackStatus`). The events, including the rollback's, are still sent. Elsa 3.5 skips the final joins after a retry loop; see issue #734.
+- This pipeline rolls back only while its own production deploy is failing. To roll back a release that already shipped, use [Emergency Rollback](Workflow-Emergency-Rollback).
 
 ---
 

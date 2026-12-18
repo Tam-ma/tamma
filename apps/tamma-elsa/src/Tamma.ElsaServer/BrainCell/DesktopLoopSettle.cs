@@ -1,0 +1,192 @@
+using System.Globalization;
+using Tamma.Activities.BrainCell;
+
+namespace Tamma.ElsaServer.BrainCell;
+
+/// <summary>What the answer to a stuck loop's wait leads to, for every flow that uses the loop settle.</summary>
+public abstract record LoopAnswer
+{
+    /// <summary>Carry on with <paramref name="Direction"/>; <paramref name="Replan"/>: re-design / re-plan first.</summary>
+    public sealed record Continue(ReviewSettle Settle, string Direction, bool Replan, string By) : LoopAnswer;
+
+    /// <summary>Done with the open findings, deferred as a known issue or tech debt.</summary>
+    public sealed record Defer(ReviewSettle Settle, string Kind, string When, string By, string? SuggestedFix) : LoopAnswer;
+
+    /// <summary>Ask again (a stricter action to approve, or a direction without text).</summary>
+    public sealed record AskAgain(ReviewSettle Settle, string Prefix) : LoopAnswer;
+
+    /// <summary>The person cancelled the run.</summary>
+    public sealed record Cancel(ReviewSettle Settle) : LoopAnswer;
+}
+
+/// <summary>
+/// The person-facing side of a stuck (or capped) review loop's settle, shared by desktop-coding
+/// (self_review) and desktop-issue-cycle (review): the wait, its options and the answer.
+/// The decision itself is <see cref="DesktopReviewSettle.DecideLoop"/>. Pure.
+/// </summary>
+public static class DesktopLoopSettle
+{
+    public const string ChoiceRetry = "retry";
+    public const string ChoiceAbort = "abort";
+    public const string ChoiceKnownIssue = DesktopFindingRisk.KnownIssue;
+    public const string ChoiceKnownIssueFixNext = DesktopFindingRisk.KnownIssue + "_" + DesktopFindingRisk.WhenFixNext;
+    public const string ChoiceTechDebt = DesktopFindingRisk.TechDebt;
+    public const string ChoiceTechDebtFixNext = DesktopFindingRisk.TechDebt + "_" + DesktopFindingRisk.WhenFixNext;
+
+    public const string ByOrchestrator = "orchestrator";
+    public const string ByPerson = "person";
+
+    /// <summary>
+    /// The wait for a decided loop settle. continue / replan / known issue / tech debt: an
+    /// <c>action_approval</c> at the settle's action, so the run's dial decides whether the
+    /// Orchestrator has the authority (the client approves on its own within it). person, the risk
+    /// guard, or an unusable answer: an escalation the person answers.
+    /// </summary>
+    public static PendingHumanWait WaitFor(ReviewSettle settle, string stage, int seq, int timeoutSeconds, string stopMessage, string? tried, string prefix)
+    {
+        var loop = settle.Loop;
+        var open = settle.Issues is null
+            ? " The review gave no finding ids."
+            : " Open findings: " + (settle.Issues.Count == 0 ? "none" : string.Join(", ", settle.Issues.Select(i => $"{i.Id} ({i.Severity}, {i.Category})"))) + ".";
+        var risk = loop?.Assessment is { Count: > 0 } assessed
+            ? " Risk: " + string.Join("; ", assessed.Select(DesktopFindingRisk.Describe))
+              + $". Recommended: {OptionLabel(loop.Recommended)}, {loop.RecommendedWhen ?? DesktopFindingRisk.WhenBacklog}."
+            : " The findings were not rated.";
+        var rationale = string.IsNullOrWhiteSpace(loop?.Rationale) ? string.Empty : $" The Orchestrator's reason: \"{loop!.Rationale}\".";
+        var question = prefix + stopMessage + open + risk + (tried ?? string.Empty);
+        var id = $"wait-{stage}-{seq.ToString(CultureInfo.InvariantCulture)}";
+
+        if (settle.Decision == DesktopReviewSettle.Person)
+            return new PendingHumanWait
+            {
+                WaitId = id,
+                Kind = "escalation",
+                ReasonCode = settle.Trigger,
+                Question = question + " " + WhyPerson(settle) + rationale
+                           + " Give the agents a direction, record it as a known issue, or defer it as tech debt?",
+                Options = PersonOptions(loop?.Recommended, loop?.RecommendedWhen),
+                TimeoutSeconds = timeoutSeconds,
+                OriginalReasonCode = settle.Trigger,
+            };
+
+        var chose = settle.Decision == DesktopReviewSettle.Revise
+            ? $" The Orchestrator chose to {(loop?.Replan == true ? "re-plan" : "carry on")} with a direction: \"{loop?.Direction}\""
+            : $" The Orchestrator chose to {OptionLabel(loop?.DoneKind)} ({loop?.When})"
+              + (loop?.DoneKind == DesktopFindingRisk.TechDebt ? $", suggested fix: \"{loop.SuggestedFix}\"" : string.Empty);
+        var options = new List<DesktopWaitOption> { new(DesktopReviewSettle.ChoiceApprove, "Go with the Orchestrator's choice") };
+        options.AddRange(PersonOptions(loop?.Recommended, loop?.RecommendedWhen));
+        return new PendingHumanWait
+        {
+            WaitId = id,
+            Kind = "action_approval",
+            ReasonCode = DesktopReviewSettle.ReasonApproval,
+            ActionKey = settle.ActionKey,
+            Question = question + chose + $" ({settle.ActionKey}, level {settle.Level?.ToString(CultureInfo.InvariantCulture)})." + rationale,
+            Options = options,
+            TimeoutSeconds = timeoutSeconds,
+            OriginalReasonCode = settle.Trigger,
+        };
+    }
+
+    /// <summary>
+    /// True when <paramref name="wait"/> is this loop settle's own wait (<see cref="WaitFor"/>), not
+    /// another question asked at the settle stage (a blocked settle step asks the usual question,
+    /// whose retry runs the settle step again).
+    /// </summary>
+    public static bool IsLoopWait(ReviewSettle settle, PendingHumanWait wait)
+        => settle.Trigger is { } trigger
+           && (wait.ReasonCode == trigger
+               || (wait.ReasonCode == DesktopReviewSettle.ReasonApproval && wait.OriginalReasonCode == trigger));
+
+    /// <summary>The answer to a loop settle's wait.</summary>
+    public static LoopAnswer Answer(ReviewSettle settle, PendingHumanWait wait, string? choice, string? answer)
+    {
+        var c = (choice ?? string.Empty).Trim().ToLowerInvariant();
+        switch (c)
+        {
+            case DesktopReviewSettle.ChoiceApprove when wait.Kind == "action_approval":
+            {
+                var (outcome, updated) = DesktopReviewSettle.Respond(settle, wait, c);
+                return outcome switch
+                {
+                    SettleOutcome.Accept when updated.Loop?.DoneKind is { } kind
+                        => new LoopAnswer.Defer(updated, kind, updated.Loop.When ?? DesktopFindingRisk.WhenBacklog, ByOrchestrator, updated.Loop.SuggestedFix),
+                    SettleOutcome.Revise when !string.IsNullOrWhiteSpace(updated.Loop?.Direction)
+                        => new LoopAnswer.Continue(updated, updated.Loop!.Direction!, updated.Loop.Replan, ByOrchestrator),
+                    SettleOutcome.AskAgain => new LoopAnswer.AskAgain(updated, string.Empty),
+                    _ => new LoopAnswer.AskAgain(updated with { Decision = DesktopReviewSettle.Person }, string.Empty),
+                };
+            }
+            case ChoiceRetry when DesktopReviewSettle.Text(answer) is { } direction:
+                return new LoopAnswer.Continue(settle, direction, Replan: false, ByPerson);
+            case ChoiceRetry:
+                return new LoopAnswer.AskAgain(settle with { Decision = DesktopReviewSettle.Person }, "A direction needs text: write it as the answer. ");
+            case ChoiceKnownIssue or ChoiceKnownIssueFixNext or ChoiceTechDebt or ChoiceTechDebtFixNext:
+                return new LoopAnswer.Defer(settle,
+                    c.StartsWith(DesktopFindingRisk.TechDebt, StringComparison.Ordinal) ? DesktopFindingRisk.TechDebt : DesktopFindingRisk.KnownIssue,
+                    c.EndsWith(DesktopFindingRisk.WhenFixNext, StringComparison.Ordinal) ? DesktopFindingRisk.WhenFixNext : DesktopFindingRisk.WhenBacklog,
+                    ByPerson, DesktopReviewSettle.Text(answer) ?? settle.Loop?.SuggestedFix);
+            case ChoiceAbort:
+                return new LoopAnswer.Cancel(settle with { ResolvedBy = ByPerson, Resolution = "cancel" });
+            default:
+                // Only an explicit abort cancels. A typo, an empty answer or an option this card does
+                // not offer (approve on a person card) asks again; nothing is decided for the person.
+                return new LoopAnswer.AskAgain(settle,
+                    c.Length == 0
+                        ? "No option was chosen. "
+                        : $"\"{DesktopReviewSettle.Text(c, 40)}\" is not one of the options. ");
+        }
+    }
+
+    /// <summary>The settle as resolved by a direction.</summary>
+    public static ReviewSettle Resolved(LoopAnswer.Continue c) => c.Settle with { ResolvedBy = c.By, Resolution = c.Replan ? "replan" : "direction" };
+
+    /// <summary>The settle as resolved by a deferral.</summary>
+    public static ReviewSettle Resolved(LoopAnswer.Defer d)
+        => d.Settle with
+        {
+            ResolvedBy = d.By,
+            Resolution = d.Kind,
+            Loop = (d.Settle.Loop ?? new LoopDecision()) with { DoneKind = d.Kind, When = d.When, SuggestedFix = d.SuggestedFix },
+        };
+
+    public static string WhyPerson(ReviewSettle settle) => settle.DecidedBy switch
+    {
+        DesktopReviewSettle.ByRiskGuard => "A finding is critical, so only a person can accept the work as done.",
+        DesktopReviewSettle.ByRule => "The Orchestrator's answer could not be used, so a person decides.",
+        _ => "The Orchestrator asks a person to decide.",
+    };
+
+    public static string OptionLabel(string? option) => option switch
+    {
+        DesktopReviewSettle.Revise => "continue with a direction",
+        DesktopFindingRisk.TechDebt => "defer as tech debt",
+        DesktopFindingRisk.KnownIssue => "record as a known issue",
+        _ => "no recommendation",
+    };
+
+    /// <summary>The person's four choices (continue, known issue, tech debt, cancel), the recommended one first;
+    /// known issue and tech debt each with "backlog" and "fix next".</summary>
+    public static List<DesktopWaitOption> PersonOptions(string? recommended, string? recommendedWhen)
+    {
+        var next = recommendedWhen == DesktopFindingRisk.WhenFixNext;
+        var groups = new Dictionary<string, List<DesktopWaitOption>>(StringComparer.Ordinal)
+        {
+            [DesktopReviewSettle.Revise] = new() { new(ChoiceRetry, "Continue with my direction (write it as the answer)") },
+            [DesktopFindingRisk.TechDebt] = Pair(
+                new(ChoiceTechDebt, "Done, defer as tech debt (backlog)"),
+                new(ChoiceTechDebtFixNext, "Done, defer as tech debt and fix it next"), next),
+            [DesktopFindingRisk.KnownIssue] = Pair(
+                new(ChoiceKnownIssue, "Done with a known issue (backlog)"),
+                new(ChoiceKnownIssueFixNext, "Done with a known issue and fix it next"), next),
+        };
+        var order = new[] { recommended ?? DesktopReviewSettle.Revise, DesktopReviewSettle.Revise, DesktopFindingRisk.TechDebt, DesktopFindingRisk.KnownIssue }
+            .Distinct(StringComparer.Ordinal);
+        var options = order.Where(groups.ContainsKey).SelectMany(k => groups[k]).ToList();
+        options.Add(new DesktopWaitOption(ChoiceAbort, "Cancel the run"));
+        return options;
+
+        static List<DesktopWaitOption> Pair(DesktopWaitOption backlog, DesktopWaitOption fixNext, bool fixNextFirst)
+            => fixNextFirst ? new() { fixNext, backlog } : new() { backlog, fixNext };
+    }
+}

@@ -181,6 +181,8 @@ public static class LifecycleBookmarks
             // Wave 15A — the tamma-brain cell's per-step client wait. Its bookmark is
             // resumed by id (the sealed bookmark_token), never by a recomputed name.
             [typeof(WaitForDesktopStepActivity)] = BrainStepGate,
+            // Story 41-31 — emergency-rollback's human gate (bounded by a durable timeout).
+            [typeof(Tamma.Activities.ADL.WaitForRollbackApprovalActivity)] = Tamma.Activities.ADL.WaitForRollbackApprovalActivity.Gate,
         };
 
     /// <summary>Wave 15A — the gate prefix of <see cref="WaitForDesktopStepActivity"/>.</summary>

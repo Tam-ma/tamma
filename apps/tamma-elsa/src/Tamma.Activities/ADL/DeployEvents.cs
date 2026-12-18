@@ -88,6 +88,39 @@ public static class DeployEvents
     public const string RollbackFailed = "DEPLOY.ROLLBACK.FAILED";
 
     /// <summary>
+    /// Story 41-31 — the rollback target was found in the deploy history (data: <c>targetRef</c>,
+    /// <c>targetTag</c>, <c>resolvedFromEventId</c>, <c>fromRef</c>, <c>source</c>).
+    /// </summary>
+    public const string RollbackTargetResolved = "DEPLOY.ROLLBACK.TARGET_RESOLVED";
+
+    /// <summary>
+    /// Story 41-31 — no known-good release could be found, or the history could not be read.
+    /// Loud (error-status). <c>emergency-rollback</c> stops here; the pipeline's in-flight
+    /// rollback still runs without a target, as it did before.
+    /// </summary>
+    public const string RollbackTargetUnresolved = "DEPLOY.ROLLBACK.TARGET_UNRESOLVED";
+
+    /// <summary>
+    /// Story 41-22 (review F4) — the target was found, but a release name read back from the
+    /// history is not a commit SHA, tag or branch name, so nothing was rolled back. Ends the run
+    /// after <see cref="RollbackTargetResolved"/>, so a caller looking up the rollback reads it as
+    /// ended, not still waiting. Loud (error-status).
+    /// </summary>
+    public const string RollbackTargetRefused = "DEPLOY.ROLLBACK.TARGET_REFUSED";
+
+    /// <summary>Story 41-31 — <c>emergency-rollback</c> is waiting for a person to approve.</summary>
+    public const string RollbackApprovalRequested = "DEPLOY.ROLLBACK.APPROVAL_REQUESTED";
+
+    /// <summary>Story 41-31 — a person approved the rollback.</summary>
+    public const string RollbackApproved = "DEPLOY.ROLLBACK.APPROVED";
+
+    /// <summary>
+    /// Story 41-31 — the rollback did not run: a person rejected it, the action gate refused it,
+    /// or nobody answered in time (data <c>reason</c>). Loud (error-status).
+    /// </summary>
+    public const string RollbackRejected = "DEPLOY.ROLLBACK.REJECTED";
+
+    /// <summary>
     /// Epic 38 follow-up #21 — a git-platform release/tag was created for the
     /// shipped version (the deployment-pipeline release step). Emitted by
     /// <see cref="CreateReleaseActivity"/> after a successful production deploy.
@@ -109,7 +142,8 @@ public static class DeployEvents
     /// success (no-silent-failure rule).
     /// </summary>
     public static bool IsFailureType(string type)
-        => type is StageFailed or StageRejected or PipelineFailed or ProductionRejected or RollbackFailed or ReleaseCreatedFailed;
+        => type is StageFailed or StageRejected or PipelineFailed or ProductionRejected or RollbackFailed or ReleaseCreatedFailed
+            or RollbackTargetUnresolved or RollbackTargetRefused or RollbackRejected;
 
     /// <summary>
     /// Parse a tenant id from the loose string form threaded through the workflow

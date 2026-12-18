@@ -5,96 +5,62 @@ using Tamma.Api.Services.Agents;
 namespace Tamma.Activities.Tests.Actions;
 
 /// <summary>
-/// Story 43-4 AC2 (D3) — the alias map is RESOLUTION-ONLY: the tool surface
-/// advertised to the model is byte-identical before and after this story.
-/// Pins (1) the exact <c>DefaultAgentConfig.Tools</c> arrays against hardcoded
-/// pre-story literals, (2) that <c>ManagedAgent.ToResolvedTools</c> emits its
-/// input names unchanged for a Claude-Code-named config, and (3) — the
-/// grep-shaped assertion — that <c>ToolNameAliases</c> is not referenced from
-/// any advertisement-path file. Making the Claude-Code names actually execute
-/// is a privilege expansion filed OUTSIDE Epic 43; whoever ships it updates
-/// these pins in that reviewed story, never as a drive-by.
+/// Story 43-4 AC2 (D3) — the policy alias map (<c>ToolNameAliases</c>) is RESOLUTION-ONLY.
+/// Pins (1) the exact <c>DefaultAgentConfig.Tools</c> arrays, (2) what the API's tool loop
+/// runs a Claude-Code-named config as, and (3) — the grep-shaped assertion — that
+/// <c>ToolNameAliases</c> is not referenced from any advertisement-path file.
+///
+/// <para><b>Changed deliberately (review of #744, critical):</b> the arrays were the Claude
+/// Code full set (<c>Read, Write, Edit, Bash, Grep, Glob</c>) for the code roles. In the API
+/// they ran as the host's own file, shell and search tools, on the app's directory, for a
+/// tenant's model. Default personas now offer <c>Read</c> only, which runs as the tenant's
+/// read-only <c>git_read</c>; Grep and Glob have no mediated equivalent and are not offered.</para>
 /// </summary>
 [TestFixture]
 public class AdvertisedToolNamesUnchangedTests
 {
-    private static readonly string[] ClaudeCodeFullSet = { "Read", "Write", "Edit", "Bash", "Grep", "Glob" };
-    private static readonly string[] ClaudeCodeReadOnlySet = { "Read", "Grep", "Glob" };
+    private static readonly string[] ReadOnlyRepo = { "Read" };
 
-    // The eight seeded roles' advertised arrays, EXACTLY as they shipped before
-    // Story 43-4 (DefaultAgentConfig.cs) — order-sensitive, byte-identical.
+    // The eight seeded roles' arrays — order-sensitive.
     private static readonly IReadOnlyDictionary<string, string[]> ExpectedAdvertisedTools =
         new Dictionary<string, string[]>
         {
-            ["developer"] = ClaudeCodeFullSet,
-            ["tester"] = ClaudeCodeFullSet,
-            ["security"] = ClaudeCodeReadOnlySet,
-            ["devops"] = ClaudeCodeFullSet,
-            ["architect"] = ClaudeCodeReadOnlySet,
+            ["developer"] = ReadOnlyRepo,
+            ["tester"] = ReadOnlyRepo,
+            ["security"] = ReadOnlyRepo,
+            ["devops"] = ReadOnlyRepo,
+            ["architect"] = ReadOnlyRepo,
             ["product_owner"] = Array.Empty<string>(),
-            ["senior_developer"] = ClaudeCodeFullSet,
-            ["tech_writer"] = ClaudeCodeReadOnlySet,
+            ["senior_developer"] = ReadOnlyRepo,
+            ["tech_writer"] = ReadOnlyRepo,
         };
 
     [Test]
-    public void The_default_agent_config_arrays_are_byte_identical_to_the_pre_story_values()
+    public void The_default_agent_config_arrays_are_pinned()
     {
-        // The eight roles that existed when 43-4 landed must be pinned exactly.
-        // Roles other stories add later are not this pin's concern PROVIDED
-        // their advertised names resolve — which the startup validator's
-        // UNRESOLVABLE_TOOL_ALIAS check enforces for every role, present and
-        // future.
+        // Roles other stories add later are not this pin's concern PROVIDED their names are
+        // backed and not host-local — which the startup validator enforces for every role.
         RolePhaseMap.ValidRoles.Should().Contain(ExpectedAdvertisedTools.Keys,
-            "a pre-43-4 role was removed or renamed — update this pin deliberately");
+            "a seeded role was removed or renamed — update this pin deliberately");
 
         foreach (var (role, expected) in ExpectedAdvertisedTools)
         {
             DefaultAgentConfig.ForRole(role).Tools.Should().Equal(expected,
-                $"role '{role}' must advertise exactly its pre-43-4 tool names, in order — "
-                + "the alias map is resolution-only and must not leak into advertisement");
+                $"role '{role}' must offer exactly its pinned tool names, in order");
         }
     }
 
     [Test]
-    public void ToResolvedTools_emits_the_input_names_unchanged()
+    public void The_claude_code_names_run_as_the_mediated_read_or_the_refused_host_tools()
     {
-        // The advertisement path: for a Claude-Code-named config,
-        // ManagedAgent.ToResolvedTools emits ResolvedTool.Name values equal to
-        // its input names (the registry catalogue cannot match them, so they
-        // pass through verbatim — and no alias map may change that). Exercised
-        // through the real private method on an uninitialized instance (null
-        // registry — the standalone-engine shape).
-        var method = typeof(ManagedAgent).GetMethod(
-            "ToResolvedTools",
-            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
-
-        method.Should().NotBeNull(
-            "ManagedAgent.ToResolvedTools moved — re-point this advertisement pin at its successor");
-
-        var agent = (ManagedAgent)System.Runtime.CompilerServices.RuntimeHelpers
-            .GetUninitializedObject(typeof(ManagedAgent));
-        var request = new ManagedAgentRequest
+        ToolExecutionNames.ToApiTool("Read").Should().Be("git_read");
+        ToolExecutionNames.ToApiTool("Grep").Should().BeNull("there is no mediated search");
+        ToolExecutionNames.ToApiTool("Glob").Should().BeNull("there is no mediated search");
+        // Write/Edit/Bash map to the host tools they ran as, so naming one is refused and recorded.
+        foreach (var name in new[] { "Write", "Edit", "Bash" })
         {
-            Role = "developer",
-            Prompt = "pin",
-            CorrelationId = "pin",
-            Tools = ClaudeCodeFullSet,
-        };
-        var resolved = new ResolvedAgentConfig
-        {
-            Role = "developer",
-            Handle = "tamma-developer",
-            Provider = "claude-code",
-            Model = "pin",
-            Tools = ClaudeCodeFullSet,
-        };
-
-        var result = (IReadOnlyList<Tamma.Activities.LlmCall.Models.ResolvedTool>?)
-            method!.Invoke(agent, new object?[] { request, resolved });
-
-        result.Should().NotBeNull();
-        result!.Select(t => t.Name).Should().Equal(ClaudeCodeFullSet,
-            "advertised names must round-trip byte-identical through ToResolvedTools");
+            ToolExecutionNames.IsHostLocal(ToolExecutionNames.ToApiTool(name)!).Should().BeTrue(name);
+        }
     }
 
     [Test]

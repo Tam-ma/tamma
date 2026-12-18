@@ -5,6 +5,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using NUnit.Framework;
 using Tamma.Api.Services.AgentDispatch;
+using Tamma.Api.Services.Agents;
 using Tamma.Api.Services.Git;
 using Tamma.Api.Services.PromptStore;
 using Tamma.Data.Entities;
@@ -1411,6 +1412,21 @@ public class AgentDispatchMediationServiceTests
         _actions.DispatchCalls.Should().BeEmpty();
     }
 
+    private static Mock<IAgentResolverService> AgentWithSystemPrompt(string systemPrompt)
+    {
+        var agents = new Mock<IAgentResolverService>(MockBehavior.Strict);
+        agents.Setup(a => a.ResolveForRoleAsync("developer", "implement-feature", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ResolvedAgentConfig
+            {
+                Role = "developer",
+                Handle = "dev",
+                Provider = "anthropic",
+                Model = "m",
+                SystemPrompt = systemPrompt,
+            });
+        return agents;
+    }
+
     [Test]
     public async Task PromptRenderer_UsesOnlyTheActingTenantsOverride()
     {
@@ -1422,14 +1438,49 @@ public class AgentDispatchMediationServiceTests
             .ReturnsAsync((PromptOverride?)null);
         repo.Setup(r => r.GetByTenantAsync(tenantWithoutOverride, "role-system", "developer", null))
             .ReturnsAsync((PromptOverride?)null);
-        var renderer = new PromptStoreAgentRunPromptRenderer(new PromptStoreService(repo.Object));
+        var renderer = new PromptStoreAgentRunPromptRenderer(
+            new PromptStoreService(repo.Object), AgentWithSystemPrompt("Agent preamble.").Object);
         var variables = AgentRunRolePrompt.Variables("developer", null, null);
 
         var own = await renderer.RenderAsync(_tenant, "developer", "implement-feature", variables, default);
         var other = await renderer.RenderAsync(tenantWithoutOverride, "developer", "implement-feature", variables, default);
 
-        own.Should().Be("Tenant preamble.\n\nTenant override for developer.");
-        other.Should().NotContain("Tenant override").And.NotContain("Tenant preamble.").And.Contain("developer");
+        own.Should().Be("Agent preamble.\n\nTenant override for developer.");
+        other.Should().StartWith("Agent preamble.\n\nImplement the current task").And.NotContain("Tenant override");
+    }
+
+    [Test]
+    public async Task PromptRenderer_TakesTheSystemPartFromTheTenantsChosenAgent()
+    {
+        // A coding run answers with the same identity as a model call for the role: the
+        // chosen agent's prompt, not the store's role prompt beside the task template.
+        var repo = new Mock<IPromptRepository>(MockBehavior.Strict);
+        repo.Setup(r => r.GetByTenantAsync(_tenant, "role-action", "developer", "implement-feature"))
+            .ReturnsAsync((PromptOverride?)null);
+        repo.Setup(r => r.GetByTenantAsync(_tenant, "role-system", "developer", null))
+            .ReturnsAsync(new PromptOverride { Template = "Store role prompt." });
+        var renderer = new PromptStoreAgentRunPromptRenderer(
+            new PromptStoreService(repo.Object), AgentWithSystemPrompt("Custom agent prompt.").Object);
+
+        var prompt = await renderer.RenderAsync(
+            _tenant, "developer", "implement-feature", AgentRunRolePrompt.Variables("developer", null, null), default);
+
+        prompt.Should().StartWith("Custom agent prompt.\n\n").And.NotContain("Store role prompt.");
+    }
+
+    [Test]
+    public async Task PromptRenderer_FailsWhenTheTenantHasNoAgentForTheRole()
+    {
+        var agents = new Mock<IAgentResolverService>(MockBehavior.Strict);
+        agents.Setup(a => a.ResolveForRoleAsync("developer", "implement-feature", It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new Tamma.Core.TammaError("AGENT.RESOLVE.NO_ENABLED_DEFAULT", "no agent"));
+        var renderer = new PromptStoreAgentRunPromptRenderer(
+            new PromptStoreService(new Mock<IPromptRepository>(MockBehavior.Strict).Object), agents.Object);
+
+        var act = () => renderer.RenderAsync(
+            _tenant, "developer", "implement-feature", AgentRunRolePrompt.Variables("developer", null, null), default);
+
+        await act.Should().ThrowAsync<Tamma.Core.TammaError>();
     }
 
     [TestCase("[1,2]")]

@@ -154,6 +154,9 @@ public class TestCaseCreationWorkflow : WorkflowBase
                     ["documentType"]          = TestSpecDocumentType,
                     ["producerRole"]          = AgentRole.Tester.ToWire(),
                     ["producerAction"]        = AgentAction.WriteTests.ToWire(),
+                    // Producer tools on (the template must allow them too): test cases need the code under test and the project's test layout.
+                    // Pinned in ProducerToolsOptInTests.
+                    ["producerEnableTools"] = true,
                     ["producerVariablesJson"] = JsonSerializer.Serialize(new Dictionary<string, object>
                     {
                         ["tasksJson"]  = tasksJson.Get(ctx) ?? "[]",
@@ -170,6 +173,8 @@ public class TestCaseCreationWorkflow : WorkflowBase
                     ["issueId"]             = issueId.Get(ctx) ?? "",
                     ["correlationId"]       = issueId.Get(ctx) ?? "",
                     ["tenantId"]            = tenantId.Get(ctx) ?? "",
+                    // The producer opts into tools; llm-call offers its read tool only for this repository.
+                    ["repository"]          = repository.Get(ctx) ?? "",
                     ["acceptanceRulesJson"] = acceptanceRulesJson.Get(ctx) ?? "",
                 };
                 // 39-25 — thread the accepted assessment's score; ABSENT when none (null stays null).
