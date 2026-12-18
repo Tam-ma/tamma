@@ -588,7 +588,7 @@ public static partial class DesktopDebugPolicy
                 + $"or `clarify` with 1 to {DesktopRequirementsPolicy.MaxQuestions} plain questions in debug.questions when the report is too thin "
                 + "to reproduce. Keep the report on this computer and report it as one document.",
                 new List<string> { "debug.verdict and debug.environment reported", "bug report document reported" },
-                new List<ExactCall> { new ExactCall.ProviderTurn(BrainRole.Planner, ModelTier.Balanced, read, 12) }),
+                new List<ExactCall> { new ExactCall.ProviderTurn(BrainRole.Planner, ModelTier.Balanced, read) }),
             Gather => (BrainRole.Tester, ModelTier.Balanced,
                 "Gather the evidence before any hypothesis, in the environment where the bug shows, using the project's own tools and the "
                 + "runtime's (for Cloudflare Workers, the `wrangler dev` / workerd output). Change no application code. Check, and report each "
@@ -602,14 +602,14 @@ public static partial class DesktopDebugPolicy
                 + "summary of their output to one evidence document. Report debug.evidence = `enough`, or `thin` when the logs and traces "
                 + "do not show the failing path.",
                 new List<string> { "logs and changes checked with commands", "every check reported", "evidence document reported", "debug.evidence reported" },
-                new List<ExactCall> { new ExactCall.ProviderTurn(BrainRole.Tester, ModelTier.Balanced, run, 32) }),
+                new List<ExactCall> { new ExactCall.ProviderTurn(BrainRole.Tester, ModelTier.Balanced, run) }),
             Instrument => (BrainRole.Implementer, ModelTier.Balanced,
                 "The evidence is thin. Add temporary instrumentation with the project's own logging and tracing: traces or log lines at the "
                 + "suspect boundaries, and request ids to correlate them. Log no user data or secret. Mark each addition as temporary for the "
                 + "hunt; the fix decides later whether it is removed or kept as permanent observability. Report debug.instrumentation_added, "
                 + "the checks `instrumentation` and `request_ids`, and the evidence document (what you added, where, and the commands).",
                 new List<string> { "instrumentation added at the suspect boundaries", "evidence document reported" },
-                new List<ExactCall> { new ExactCall.ProviderTurn(BrainRole.Implementer, ModelTier.Balanced, edit, 32) }),
+                new List<ExactCall> { new ExactCall.ProviderTurn(BrainRole.Implementer, ModelTier.Balanced, edit) }),
             Reproduce => (BrainRole.Tester, ModelTier.Balanced,
                 ReproduceGoal(s),
                 new List<string>
@@ -618,14 +618,14 @@ public static partial class DesktopDebugPolicy
                     "debug.reproduced and the `repro` check reported",
                     "when reproduced: one test_report document with the reproduction command and its failing output summary",
                 },
-                new List<ExactCall> { new ExactCall.ProviderTurn(BrainRole.Tester, ModelTier.Balanced, edit, 40) }),
+                new List<ExactCall> { new ExactCall.ProviderTurn(BrainRole.Tester, ModelTier.Balanced, edit) }),
             Hypothesize => (BrainRole.Planner, ModelTier.Frontier,
                 "From the bug report, the reproduction and every experiment so far, write ranked hypotheses for the root cause (most likely first, "
                 + $"at most {MaxHypotheses}). For each one give the evidence for it, the evidence against it, and one cheap experiment that would confirm "
                 + "or rule it out. Do not repeat a hypothesis already ruled out. Change no file. Keep the hypotheses on this computer and report "
                 + "their ids and ranks as debug.hypotheses ([{\"id\": \"h1\", \"rank\": 1}]).",
                 new List<string> { "debug.hypotheses reported with unique ids and ranks", "each hypothesis has a cheap experiment" },
-                new List<ExactCall> { new ExactCall.ProviderTurn(BrainRole.Planner, ModelTier.Frontier, read, 24) }),
+                new List<ExactCall> { new ExactCall.ProviderTurn(BrainRole.Planner, ModelTier.Frontier, read) }),
             Experiment => (BrainRole.Implementer, ModelTier.Balanced,
                 "Run the experiments, one hypothesis at a time in rank order: instrumentation, bisect or narrowing the input. "
                 + "Change one variable per experiment, and write down its prediction before you run it. Record each result as `confirmed`, "
@@ -640,7 +640,7 @@ public static partial class DesktopDebugPolicy
                     "each experiment changed one variable and had a prediction written first",
                     "a confirmed result has its evidence in the experiment log",
                 },
-                new List<ExactCall> { new ExactCall.ProviderTurn(BrainRole.Implementer, ModelTier.Balanced, edit, 40) }),
+                new List<ExactCall> { new ExactCall.ProviderTurn(BrainRole.Implementer, ModelTier.Balanced, edit) }),
             RootCauseStage => (BrainRole.Planner, ModelTier.Frontier,
                 "Write the root-cause document, short, with these sections, and report their codes as debug.sections: "
                 + "`cause` (file and line), `evidence` (the log excerpts and data samples that confirm it, redacted), `ruled_out` (what was "
@@ -648,12 +648,12 @@ public static partial class DesktopDebugPolicy
                 + "`observability_followups` (the logs, traces or metrics that would have shown this bug sooner). Keep it on this computer "
                 + "and report it as one document.",
                 new List<string> { "root-cause document reported", "every section reported in debug.sections" },
-                new List<ExactCall> { new ExactCall.ProviderTurn(BrainRole.Planner, ModelTier.Frontier, read, 12) }),
+                new List<ExactCall> { new ExactCall.ProviderTurn(BrainRole.Planner, ModelTier.Frontier, read) }),
             RootCauseReview => (BrainRole.Reviewer, ModelTier.Frontier,
                 "Review the root-cause document independently. Approve it only when the evidence confirms the cause and rules out the "
                 + "alternatives; otherwise list what is not shown. Report review_approved.",
                 new List<string> { "review_approved reported" },
-                new List<ExactCall> { new ExactCall.ProviderTurn(BrainRole.Reviewer, ModelTier.Frontier, read, 16) }),
+                new List<ExactCall> { new ExactCall.ProviderTurn(BrainRole.Reviewer, ModelTier.Frontier, read) }),
             Fix => (BrainRole.Implementer, ModelTier.Balanced,
                 FixGoal(s),
                 new List<string>
@@ -667,7 +667,7 @@ public static partial class DesktopDebugPolicy
                 },
                 new List<ExactCall>
                 {
-                    new ExactCall.ProviderTurn(BrainRole.Implementer, ModelTier.Balanced, edit, 60),
+                    new ExactCall.ProviderTurn(BrainRole.Implementer, ModelTier.Balanced, edit),
                     new ExactCall.GitAction("commit"),
                 }),
             Verify => (BrainRole.Tester, ModelTier.Balanced,
@@ -687,13 +687,13 @@ public static partial class DesktopDebugPolicy
                 new List<ExactCall>
                 {
                     new ExactCall.VerifyGate("verify", new[] { "build", "test", "lint" }),
-                    new ExactCall.ProviderTurn(BrainRole.Tester, ModelTier.Balanced, run, 24),
+                    new ExactCall.ProviderTurn(BrainRole.Tester, ModelTier.Balanced, run),
                 }),
             Review => (BrainRole.Reviewer, ModelTier.Frontier,
                 "Review the fix against the root-cause document and the regression test. Approve it, or list the changes it needs. "
                 + FixReviewRules + RecheckOnly(s),
                 new List<string> { "the fix removes the documented cause", "review_approved reported", "every finding in review_issues with a stable id" },
-                new List<ExactCall> { new ExactCall.ProviderTurn(BrainRole.Reviewer, ModelTier.Frontier, read, 24) }),
+                new List<ExactCall> { new ExactCall.ProviderTurn(BrainRole.Reviewer, ModelTier.Frontier, read) }),
             _ => throw new InvalidOperationException($"Stage '{s.Stage}' has no step."),
         };
 

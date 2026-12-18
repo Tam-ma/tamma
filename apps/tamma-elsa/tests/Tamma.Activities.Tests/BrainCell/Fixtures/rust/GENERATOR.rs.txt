@@ -12,7 +12,7 @@ fn step() -> InternalStep {
         brief: "# Plan\n\nWrite a plan.\n".into(),
         acceptance_checks: vec!["plan documented".into()],
         exact_calls: vec![
-            ExactCall::ProviderTurn { role: Role::Planner, tier: ModelTier::Frontier, allowed_tools: vec!["read".into(), "grep".into()], max_turns: 12 },
+            ExactCall::ProviderTurn { role: Role::Planner, tier: ModelTier::Frontier, allowed_tools: vec!["read".into(), "grep".into()], max_turns: Some(12) },
             ExactCall::VerifyGate { gate_id: "build".into(), required_checks: vec!["compile".into()] },
             ExactCall::GitAction { action_key: "commit".into() },
             ExactCall::McpTool { server: "fs".into(), tool: "read".into(), args_schema_ref: "schemas/fs-read.json".into() },
@@ -44,6 +44,10 @@ fn main() {
         budget: Some(BudgetHint::Economy), previous_provider: Some("anthropic".into()) });
     let env = |d: InternalCellDecision| InternalCellDirectiveResponse { elsa_instance_id: "inst-1".into(), bookmark_token: "bm-1".into(), workflow_version: "desktop-issue-cycle@7".into(), pack_version: "tamma-elsa@1.0.0".into(), decision: d };
     out("directive_execute", env(InternalCellDecision::Execute(step())));
+    // max_turns is Option<u16> with skip_serializing_if = "Option::is_none": None omits the field.
+    out("directive_execute_no_max_turns", env(InternalCellDecision::Execute(InternalStep {
+        exact_calls: vec![ExactCall::ProviderTurn { role: Role::Planner, tier: ModelTier::Frontier, allowed_tools: vec!["read".into(), "grep".into()], max_turns: None }],
+        ..step() })));
     out("directive_complete", env(InternalCellDecision::Complete));
     out("directive_escalate", env(InternalCellDecision::Escalate(EscalationDirective { stage_id: "review".into(), reason_code: "retries_exhausted".into(), message: "gave up".into() })));
     out("directive_halt", env(InternalCellDecision::Halt(HaltReason { code: HaltCode::StepBudgetExhausted, message: "too many".into() })));
