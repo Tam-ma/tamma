@@ -162,8 +162,11 @@ public sealed record DesktopStepDirective
     /// <summary>Complete: the accepted document (<c>desktop-requirements</c>), or the root-cause document (<c>desktop-debug</c>).</summary>
     public DesktopDocumentRef? Document { get; init; }
 
-    /// <summary>Complete: the document went ahead on stated assumptions.</summary>
+    /// <summary>Complete or AwaitHuman: the document went ahead on stated assumptions.</summary>
     public bool? Assumed { get; init; }
+
+    /// <summary>AwaitHuman: why the document went ahead on stated assumptions.</summary>
+    public string? AssumptionReason { get; init; }
 
     /// <summary>Complete: the workflow the client should start next with the document.</summary>
     public string? NextWorkflowId { get; init; }
