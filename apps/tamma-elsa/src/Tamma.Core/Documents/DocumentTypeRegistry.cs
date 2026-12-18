@@ -241,6 +241,12 @@ public static class DocumentTypeRegistry
             new WorkflowDocumentInterface("exploratory-charter",
                 new[] { DocumentTypeKey.TestPlan, DocumentTypeKey.AcceptanceCriteria },
                 DocumentTypeKey.Findings, false),
+            // Story 41-19 — threat-model CONSUMES the accepted Plan (what is modelled) and Design
+            // (both optional reads) and PRODUCES the ThreatModel at the plain issue id (its only
+            // producer). Real lifecycle binding ⇒ non-provisional.
+            new WorkflowDocumentInterface("threat-model",
+                new[] { DocumentTypeKey.Plan, DocumentTypeKey.Design },
+                DocumentTypeKey.ThreatModel, false),
             // Story 41-11 — tech-debt-item-triage PRODUCES one TriageDecision per open tech-debt
             // or known-issue issue; its input is the issue itself, so it consumes nothing typed.
             // The tech-debt-triage sweep that dispatches it produces nothing and has no row.

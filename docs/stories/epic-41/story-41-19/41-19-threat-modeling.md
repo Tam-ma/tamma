@@ -1,6 +1,15 @@
 # Story 41-19: Threat Modeling Workflow
 
-Status: drafted
+Status: in-review (2026-12-15). Built: `threat-model` (`ThreatModelWorkflow`), a thin binding over `document-lifecycle` producing a `ThreatModel` from `(security, threat-model)`. Where the code disagreed with this story or its plan, the code won:
+
+- **AC2 is enforced by a person-required acceptance guard, not by `Validate`** (plan D2 is superseded). The plan made an unmitigated high-risk model fail validation. That would stop a person from ever accepting a model whose risk they have chosen to carry. Instead, the `threat-model` type declares a rule (`IRequiresHumanAcceptance`): any threat with high or critical risk left, or no mitigation, means only a person may accept. An escalation note is not a mitigation. `AcceptanceGuardrails.Clamp` refuses an orchestrator or API accept of such a model at any autonomy level (escalation reason `human-required`), and the orchestrator hands it to the `security` role before asking the model anything (`DOCUMENT.ACCEPTANCE.HUMAN_REQUIRED`). An unreadable body fails closed. Shipped separately (PR #746).
+- **Consumes the accepted `plan` as well as the optional `design`.** The template models "the implementation plan below" (`planJson`), so the plan is the main input and the lineage parent. Both reads are optional; a failed read ends the run failed with `THREAT_MODEL.AUTHORING.FAILED`. The context-scan and data-flow inputs named in Scope have no document type and are not read.
+- **Tools off.** The template declares `enableTools: false` and the binding does not opt in; the model must credit only the plan's mitigations. Recorded in `ProducerToolsOptInTests`.
+- **Template v3 → v4** adds the declared `contextFindings` carrier (the design and the repair/revise notes) and says what to do with no plan.
+- **Reviewer:** a single `security` reviewer (the type's existing acceptance row), not the security + architect panel in plan D3.
+- **Events:** `THREAT_MODEL.AUTHORING.STARTED/DRAFTED/ACCEPTED` plus a loud `THREAT_MODEL.AUTHORING.FAILED`. The story's `THREATMODEL.*` names have two parts; the event-name rule needs three (`AGGREGATE.ACTION.STATUS`), as `TEST_PLAN.AUTHORING.*` does.
+- **Resume:** `[ResumeBehavior(LatestStateReEntry)]` (AC4 says so already); the plain issue id is used, since `threat-model` has one producer.
+- **Not built:** seeding security tasks from open threats (needs the orchestrator's task seeding), and Plan Generation reading the accepted model (AC3 is met by the document store's read by issue id).
 
 ## User Story
 

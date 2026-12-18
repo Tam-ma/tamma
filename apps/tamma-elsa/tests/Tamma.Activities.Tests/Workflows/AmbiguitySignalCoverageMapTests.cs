@@ -74,6 +74,7 @@ public class AmbiguitySignalCoverageMapTests
             ["TriagePODecisionWorkflow"]             = (AmbiguitySignal.Threaded, "leg 1 (39-25)"),
             ["TestPlanAuthoringWorkflow"]            = (AmbiguitySignal.Threaded, "leg 1 (39-25) — Story 41-13"),
             ["ExploratoryCharterWorkflow"]           = (AmbiguitySignal.Threaded, "leg 1 (39-25) — Story 41-14; fetched at the BASE issue id, not the producer scope"),
+            ["ThreatModelWorkflow"]                  = (AmbiguitySignal.Threaded, "leg 1 (39-25) — Story 41-19"),
             ["TechDebtItemTriageWorkflow"]           = (AmbiguitySignal.None,
                 "Story 41-11 — a filed tech-debt / known-issue issue is never ambiguity-scored (the sweep " +
                 "runs no ambiguity-scoring), so there is no assessment to thread; deliberate, not a gap"),
@@ -110,13 +111,13 @@ public class AmbiguitySignalCoverageMapTests
             [DocumentTypeKey.BacklogOrdering]    = (AmbiguitySignal.Threaded, PanelWhereConfigured),
             [DocumentTypeKey.Prose]              = (AmbiguitySignal.Threaded, PanelWhereConfigured),
             [DocumentTypeKey.TestPlan]           = (AmbiguitySignal.Threaded, PanelWhereConfigured), // Story 41-13
+            [DocumentTypeKey.ThreatModel]        = (AmbiguitySignal.Threaded, PanelWhereConfigured), // Story 41-19
             // The deliberate D3 narrowing: clarification is the RESOLUTION of a high score.
             [DocumentTypeKey.Clarification]      = (AmbiguitySignal.None, PanelWhereConfigured),
             // Story 41-17A — diff-review produces it and deliberately threads no score (see its row).
             [DocumentTypeKey.Review]             = (AmbiguitySignal.None, PanelWhereConfigured),
             // Types with no lifecycle-binding producer today — none, STATED, not implied.
             [DocumentTypeKey.SprintPlan]         = (AmbiguitySignal.None, PanelWhereConfigured),
-            [DocumentTypeKey.ThreatModel]        = (AmbiguitySignal.None, PanelWhereConfigured),
             [DocumentTypeKey.UxSpec]             = (AmbiguitySignal.None, PanelWhereConfigured),
         };
 
@@ -143,7 +144,8 @@ public class AmbiguitySignalCoverageMapTests
         // Story 41-14 — 18 → 19: the exploratory charter binding (Threaded).
         // Story 41-11 — 19 → 20: the tech-debt item triage binding (None).
         // Story 41-17A — 20 → 21: the diff-review binding (None). Story 41-7 — 21 → 22: the standup digest (None).
-        DispatcherMap.Should().HaveCount(22, "the 39-25 dispatcher census: 14 binding workflows, plus 41-22's three incident stages, 41-13's test-plan binding, 41-14's charter, 41-11's tech-debt item triage, 41-17A's diff review and 41-7's standup digest");
+        // Story 41-19 — 22 → 23: the threat-model binding (Threaded).
+        DispatcherMap.Should().HaveCount(23, "the 39-25 dispatcher census: 14 binding workflows, plus 41-22's three incident stages, 41-13's test-plan binding, 41-14's charter, 41-11's tech-debt item triage, 41-17A's diff review, 41-7's standup digest and 41-19's threat model");
     }
 
     [Test]
@@ -161,7 +163,7 @@ public class AmbiguitySignalCoverageMapTests
         }
 
         DispatcherMap.Values.Count(v => v.Signal == AmbiguitySignal.Threaded)
-            .Should().Be(17, "the 39-25 threading census: 12 threading sites, plus 41-22's three incident stages, 41-13's test-plan binding and 41-14's charter");
+            .Should().Be(18, "the 39-25 threading census: 12 threading sites, plus 41-22's three incident stages, 41-13's test-plan binding, 41-14's charter and 41-19's threat model");
         DispatcherMap.Values.Count(v => v.Signal == AmbiguitySignal.SelfScored)
             .Should().Be(1, "exactly one self-scored type (leg 2) exists");
     }
