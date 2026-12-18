@@ -54,4 +54,4 @@ Reply with one JSON object of this shape:
 ```
 When you find nothing, return `"issues": []` and say in `summary.text` what you checked. `filesReviewed` and `issuesBySeverity` are counts that match the rest of the reply.
 
-You are done when each of the four points (wiring, alerts, redaction test, retention) is either confirmed in `summary.text` or reported in `issues`.
+You are done when each point you checked (wiring, alerts, redaction test, retention; or only the missing setup) is either confirmed in `summary.text` or reported in `issues`.

@@ -2,7 +2,7 @@
 variables: workItemJson, planJson, contextFindings, conventions
 enableTools: false
 maxTokens: 8192
-version: 4
+version: 5
 ---
 Write the threat model for the implementation plan below: the assets the planned changes put at risk, the threats against each asset, the mitigation the plan contains, and the risk that remains.
 

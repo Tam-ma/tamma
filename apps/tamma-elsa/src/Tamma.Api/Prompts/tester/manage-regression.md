@@ -38,4 +38,4 @@ Field rules, which the reply is validated against:
 - `labels` holds exactly one of `regression`, `flaky`, `environmental`.
 - `automation`: `auto` when the follow-up is safe to do end to end without a person; `assist` when a person should steer; `needs-human` when a person has to decide.
 
-You are done when `labels` holds one verdict and `reasoning` ties it to the failure pattern in `[ci_history]`, or when `automation` is `needs-human` because the history is too short to tell.
+You are done when `labels` holds exactly one verdict and `reasoning` ties it to the failure pattern in `[ci_history]`. When the history is too short to tell, still pick the most likely verdict and set `automation` to `needs-human`.
