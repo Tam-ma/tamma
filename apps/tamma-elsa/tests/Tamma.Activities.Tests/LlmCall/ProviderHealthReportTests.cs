@@ -75,4 +75,99 @@ public class ProviderHealthReportTests
         RecordDiagnosticsInlineActivity.SuccessReported(key, now.AddSeconds(21), delivered: true);
         RecordDiagnosticsInlineActivity.ShouldReportSuccess(key, now.AddSeconds(22)).Should().BeFalse();
     }
+
+    private const string PastDue = "PROVIDER_ERROR: Claude Code can't use your Claude subscription, usually because a payment is past due · Pay or renew at https://claude.ai/settings/billing";
+
+    [TestCase(PastDue, 403, true)]
+    [TestCase("PROVIDER_ERROR: Not logged in · Please run /login", 400, true)]
+    [TestCase("ERROR: Your account has been suspended.", 500, true)]
+    [TestCase("TENANT_NOT_ENTITLED: payment is past due on the Tamma plan", 403, false)]
+    [TestCase("QUOTA_EXHAUSTED: You've hit your usage limit", 402, false)]
+    [TestCase("PROVIDER_ERROR: 503 upstream", 503, false)]
+    public void AnAccountRefusal_OpensTheBreakerAtOnce_ForABoundedTime(string error, int status, bool refused)
+    {
+        var states = new Dictionary<string, CircuitBreakerState>();
+        var diag = new ProviderAttemptDiagnostic
+        {
+            ProviderName = "anthropic", Succeeded = false, ErrorMessage = error, FailureCode = "transport", HttpStatusCode = status,
+        };
+
+        states = RecordDiagnosticsInlineActivity.RecordAttempt(states, "anthropic", diag);
+
+        if (refused)
+        {
+            var st = states["anthropic"];
+            st.Status.Should().Be(CircuitBreakerStatus.Open, "the same account only fails again");
+            st.HoldUntilUtc.Should().BeCloseTo(DateTime.UtcNow + Tamma.Core.Text.AccountRefusal.Hold, TimeSpan.FromSeconds(5));
+            // Through the workflow's own gate (LlmCallWorkflow's "Circuit Breaker Open?").
+            var json = CheckCircuitBreakerActivity.SerializeStates(states);
+            Tamma.ElsaServer.Workflows.LlmCallWorkflow.IsCircuitBreakerOpen("anthropic", json, DateTime.UtcNow.AddMinutes(6))
+                .Should().BeTrue("the hold is 30 minutes, not the 5-minute cooldown");
+            Tamma.ElsaServer.Workflows.LlmCallWorkflow.IsCircuitBreakerOpen("anthropic", json, DateTime.UtcNow.AddMinutes(29)).Should().BeTrue();
+            Tamma.ElsaServer.Workflows.LlmCallWorkflow.IsCircuitBreakerOpen("anthropic", json, DateTime.UtcNow.AddMinutes(31))
+                .Should().BeFalse("it is tried again once the hold is over");
+        }
+        else
+        {
+            states["anthropic"].Status.Should().Be(CircuitBreakerStatus.Closed, "one ordinary failure does not open it");
+        }
+    }
+
+    [Test]
+    public void AProviderSetAsideForARefusal_IsNotTheNextProvider()
+    {
+        var states = RecordDiagnosticsInlineActivity.RecordAttempt(new Dictionary<string, CircuitBreakerState>(), "openai",
+            new ProviderAttemptDiagnostic { ProviderName = "openai", Succeeded = false, ErrorMessage = PastDue, FailureCode = "transport" });
+
+        RecordDiagnosticsInlineActivity.NextProvider(new[] { "anthropic", "openai", "google" }, "anthropic", states)
+            .Should().Be("google");
+    }
+
+    [Test]
+    public void APlainKeyRefusal_OpensTheBreakerAtOnce()
+    {
+        var states = RecordDiagnosticsInlineActivity.RecordAttempt(new Dictionary<string, CircuitBreakerState>(), "anthropic",
+            new ProviderAttemptDiagnostic
+            {
+                ProviderName = "anthropic", Succeeded = false, HttpStatusCode = 401,
+                ErrorMessage = "PROVIDER_ERROR: {\"error\":{\"type\":\"authentication_error\",\"message\":\"invalid x-api-key\"}}",
+            });
+
+        states["anthropic"].Status.Should().Be(CircuitBreakerStatus.Open);
+    }
+
+    [Test]
+    public void TheHold_DoesNotStickAsTheCooldown()
+    {
+        var states = RecordDiagnosticsInlineActivity.RecordAttempt(new Dictionary<string, CircuitBreakerState>(), "anthropic",
+            new ProviderAttemptDiagnostic { ProviderName = "anthropic", Succeeded = false, ErrorMessage = PastDue, FailureCode = "transport" });
+        states["anthropic"].CooldownPeriod.Should().Be(TimeSpan.FromSeconds(300), "the normal cooldown is kept");
+
+        states = CheckCircuitBreakerActivity.RecordSuccess(states, "anthropic");
+        states["anthropic"].HoldUntilUtc.Should().BeNull("the account worked again");
+        for (var i = 0; i < 5; i++)
+            states = CheckCircuitBreakerActivity.RecordFailure(states, "anthropic");
+        var json = CheckCircuitBreakerActivity.SerializeStates(states);
+        Tamma.ElsaServer.Workflows.LlmCallWorkflow.IsCircuitBreakerOpen("anthropic", json, DateTime.UtcNow.AddSeconds(240))
+            .Should().BeTrue("an ordinary trip is open for its cooldown");
+        Tamma.ElsaServer.Workflows.LlmCallWorkflow.IsCircuitBreakerOpen("anthropic", json, DateTime.UtcNow.AddSeconds(301))
+            .Should().BeFalse("an ordinary trip waits the normal cooldown, not the hold");
+    }
+
+    [Test]
+    public void TheNextProvider_ReadsTheBreakerAsTheLiveGateDoes()
+    {
+        var chain = new[] { "google", "anthropic", "openai" };
+        var cooledDown = new Dictionary<string, CircuitBreakerState>
+        {
+            ["anthropic"] = new() { ProviderName = "anthropic", Status = CircuitBreakerStatus.Open, OpenedAtUtc = DateTime.UtcNow.AddMinutes(-6) },
+        };
+        RecordDiagnosticsInlineActivity.NextProvider(chain, "google", cooledDown)
+            .Should().Be("anthropic", "its cooldown has passed, so the gate lets it through");
+
+        var held = CheckCircuitBreakerActivity.OpenFor(new Dictionary<string, CircuitBreakerState>(), "anthropic", Tamma.Core.Text.AccountRefusal.Hold);
+        held["anthropic"].OpenedAtUtc = DateTime.UtcNow.AddMinutes(-6);
+        RecordDiagnosticsInlineActivity.NextProvider(chain, "google", held)
+            .Should().Be("openai", "a refusal's hold lasts 30 minutes");
+    }
 }

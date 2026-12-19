@@ -31,6 +31,8 @@ public class AgentRunRerunEndpointTests
     private Mock<IWorkflowClient> _client = null!;
     private RunWorkflowInstanceRequest? _ran;
     private readonly List<string> _stored = new();
+    // The callback each stored hold resumes (the hold's kind).
+    private readonly Dictionary<string, string> _callbacks = new();
 
     private static string Name(string? tenant = Tenant) =>
         LifecycleBookmarks.ForAgentRunRerun(tenant, Repo, Branch, Session);
@@ -39,6 +41,7 @@ public class AgentRunRerunEndpointTests
     public void SetUp()
     {
         _stored.Clear();
+        _callbacks.Clear();
         _bookmarks = new Mock<IBookmarkStore>();
         _runtime = new Mock<IWorkflowRuntime>();
         _client = new Mock<IWorkflowClient>();
@@ -49,7 +52,8 @@ public class AgentRunRerunEndpointTests
             var state = new Elsa.Workflows.State.WorkflowState();
             foreach (var id in _stored)
             {
-                state.Bookmarks.Add(new Elsa.Workflows.Models.Bookmark(id, "n", "h", null, "a", "node", "ai-" + id, DateTimeOffset.UtcNow));
+                state.Bookmarks.Add(new Elsa.Workflows.Models.Bookmark(id, "n", "h", null, "a", "node", "ai-" + id, DateTimeOffset.UtcNow,
+                    true, _callbacks.TryGetValue(id, out var cb) ? cb : null, false, null));
                 state.ActivityExecutionContexts.Add(new Elsa.Workflows.State.ActivityExecutionContextState { Id = "ai-" + id });
             }
             return state;
@@ -95,6 +99,26 @@ public class AgentRunRerunEndpointTests
         _ran.Input!["requestedBy"].Should().Be("user-7");
         _bookmarks.Verify(b => b.DeleteAsync(It.Is<BookmarkFilter>(f => f.BookmarkId == "bm-1"), It.IsAny<CancellationToken>()),
             Times.Once, "the held run is claimed before it runs, so two requests dispatch once");
+    }
+
+    // tamma-desktop #897: the API lifts the tenant's refusal holds only for a run held for its
+    // provider, so the engine says which hold the re-run answered (one bookmark name serves all).
+    [TestCase(Tamma.Activities.AgentDispatch.WaitForAgentRunActivity.ProviderHoldCallback, Tamma.Core.AgentDispatch.AgentRunHolds.ProviderLimit)]
+    [TestCase(Tamma.Activities.AgentDispatch.WaitForAgentRunActivity.MissingToolCallback, Tamma.Core.AgentDispatch.AgentRunHolds.MissingTool)]
+    [TestCase(Tamma.Activities.AgentDispatch.WaitForAgentRunActivity.QuestionCallback, Tamma.Core.AgentDispatch.AgentRunHolds.Question)]
+    [TestCase("SomethingElseAsync", null)]
+    public async Task The_answer_says_which_hold_the_rerun_answered(string callback, string? heldFor)
+    {
+        Held(Name(), "bm-1");
+        _callbacks["bm-1"] = callback;
+
+        var result = await Call();
+
+        StatusOf(result).Should().Be(200);
+        var body = System.Text.Json.JsonSerializer.SerializeToElement((result as IValueHttpResult)!.Value);
+        var actual = body.GetProperty("heldFor");
+        if (heldFor is null) actual.ValueKind.Should().Be(System.Text.Json.JsonValueKind.Null);
+        else actual.GetString().Should().Be(heldFor);
     }
 
     [Test]

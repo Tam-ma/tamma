@@ -150,7 +150,9 @@ public static class ProviderEndpoints
         [property: System.Text.Json.Serialization.JsonPropertyName("error")] string? Error,
         [property: System.Text.Json.Serialization.JsonPropertyName("failureCode")] string? FailureCode,
         [property: System.Text.Json.Serialization.JsonPropertyName("httpStatus")] int? HttpStatus,
-        [property: System.Text.Json.Serialization.JsonPropertyName("fallback")] string? Fallback);
+        [property: System.Text.Json.Serialization.JsonPropertyName("fallback")] string? Fallback,
+        [property: System.Text.Json.Serialization.JsonPropertyName("held")] bool? Held = null,
+        [property: System.Text.Json.Serialization.JsonPropertyName("chain")] string[]? Chain = null);
 
     public static async Task<IResult> RecordFailure(
         string key,
@@ -160,13 +162,22 @@ public static class ProviderEndpoints
         [FromServices] ProviderProblemReporter? problems = null)
     {
         if (!IsValidProviderKey(key, out var err)) return Results.BadRequest(new { error = err });
-        var s = await breaker.RecordFailureAsync(key, tc.TenantId);
+        var fallback = body?.Fallback is { } f && IsValidProviderKey(f, out _) ? f : null;
+        var chain = body?.Chain?.Where(c => IsValidProviderKey(c, out _)).Take(32).ToArray();
+        var report = new ProviderFailureReport(
+            body?.FailureCode, body?.HttpStatus, body?.Error, fallback, body?.Held ?? false, chain);
+        // Port of tamma-desktop #897: a provider that refused the account (a payment past due,
+        // an unusable subscription, a lost sign-in, its key) fails every call the same way, so
+        // it is out of rotation at once, for a bounded time. After the hold the breaker is
+        // half-open: calls reach the provider again, and a refused one holds it again at once.
+        var s = ProviderProblemReporter.IsAccountRefusal(report)
+            ? await breaker.OpenForAsync(key, tc.TenantId, Tamma.Core.Text.AccountRefusal.Hold)
+            : await breaker.RecordFailureAsync(key, tc.TenantId);
         // Port of tamma-desktop #630: a problem is told by the Orchestrator in the chat.
         if (problems is not null && tc.TenantId is { } tenantId)
         {
-            var fallback = body?.Fallback is { } f && IsValidProviderKey(f, out _) ? f : null;
-            await problems.ReportFailureAsync(tenantId, key,
-                new ProviderFailureReport(body?.FailureCode, body?.HttpStatus, body?.Error, fallback), s);
+            await problems.ReportFailureAsync(tenantId, key, report, s,
+                health: ct => breaker.ListAsync(tenantId, ct));
         }
         return Results.Ok(new
         {

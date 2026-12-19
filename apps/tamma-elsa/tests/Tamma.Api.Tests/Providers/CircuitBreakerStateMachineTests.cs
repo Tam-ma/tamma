@@ -48,6 +48,80 @@ public class CircuitBreakerStateMachineTests
         (await _sut.RecordSuccessAsync("anthropic", null)).FailedSinceSuccess.Should().BeFalse("only the first success after it");
     }
 
+    // ── An account refusal (tamma-desktop #897): out of rotation for a bounded time ─
+
+    [Test]
+    public async Task OpenFor_OpensAtOnce_ThenLetsOneCallThroughAfterTheHold()
+    {
+        var s = await _sut.OpenForAsync("anthropic", null, TimeSpan.FromMinutes(30));
+        s.State.Should().Be(CircuitBreakerState.Open, "a refused account only fails again");
+        s.CircuitOpenUntil.Should().Be(Start.AddMinutes(30));
+
+        _clock.Advance(TimeSpan.FromMinutes(29));
+        (await _sut.GetStateAsync("anthropic", null)).State.Should().Be(CircuitBreakerState.Open);
+        _clock.Advance(TimeSpan.FromMinutes(1));
+        (await _sut.GetStateAsync("anthropic", null)).State.Should().Be(CircuitBreakerState.HalfOpen, "after the hold the provider is tried again");
+        (await _sut.TryProbeAsync("anthropic", null)).Should().BeTrue();
+
+        (await _sut.OpenForAsync("anthropic", null, TimeSpan.FromMinutes(30))).CircuitOpenUntil
+            .Should().Be(Start.AddMinutes(60), "refused again, it is held again");
+    }
+
+    [TestCase(0)]
+    [TestCase(-5)]
+    public async Task OpenFor_NeedsAHold(int minutes)
+    {
+        var open = () => _sut.OpenForAsync("anthropic", null, TimeSpan.FromMinutes(minutes));
+        await open.Should().ThrowAsync<ArgumentOutOfRangeException>();
+    }
+
+    [Test]
+    public async Task LiftHold_LiftsARefusalHold_AtOnce()
+    {
+        await _sut.OpenForAsync("anthropic", null, TimeSpan.FromMinutes(30));
+
+        (await _sut.LiftHoldAsync("anthropic", null)).Should().BeTrue();
+        (await _sut.GetStateAsync("anthropic", null)).State.Should().Be(CircuitBreakerState.Closed);
+    }
+
+    [Test]
+    public async Task LiftHold_LeavesABreakerOpenForOrdinaryFailures()
+    {
+        for (var i = 0; i < 5; i++)
+            await _sut.RecordFailureAsync("anthropic", null);
+        (await _sut.GetStateAsync("anthropic", null)).State.Should().Be(CircuitBreakerState.Open);
+
+        (await _sut.LiftHoldAsync("anthropic", null)).Should().BeFalse();
+        (await _sut.GetStateAsync("anthropic", null)).State.Should().Be(CircuitBreakerState.Open);
+    }
+
+    [Test]
+    public async Task LiftHold_LeavesAHoldThatAnOrdinaryTripReplaced()
+    {
+        await _sut.OpenForAsync("anthropic", null, TimeSpan.FromMinutes(30));
+        _clock.Advance(TimeSpan.FromMinutes(30));
+        await _sut.RecordFailureAsync("anthropic", null); // the call let through fails, not refused
+
+        (await _sut.LiftHoldAsync("anthropic", null)).Should().BeFalse();
+    }
+
+    [Test]
+    public async Task AFailureDuringTheHold_NeitherShortensItNorHidesIt()
+    {
+        await _sut.OpenForAsync("anthropic", null, TimeSpan.FromMinutes(30));
+        for (var i = 0; i < 5; i++)
+            await _sut.RecordFailureAsync("anthropic", null);
+
+        (await _sut.GetStateAsync("anthropic", null)).CircuitOpenUntil.Should().Be(Start.AddMinutes(30));
+        (await _sut.LiftHoldAsync("anthropic", null)).Should().BeTrue("it is still the refusal's hold");
+    }
+
+    [Test]
+    public async Task LiftHold_DoesNothingToAClosedBreaker()
+    {
+        (await _sut.LiftHoldAsync("anthropic", null)).Should().BeFalse();
+    }
+
     // ── Closed → Open ────────────────────────────────────────────────────────
 
     [Test]

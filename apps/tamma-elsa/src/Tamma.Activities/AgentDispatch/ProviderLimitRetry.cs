@@ -84,6 +84,13 @@ public static class ProviderLimitRetry
             $"{provider} stopped at {failureKind}; no other provider is set up, so the same provider runs again after the wait.");
     }
 
+    /// <summary>
+    /// When the run's error says the provider's limit resets, if it does and that is after
+    /// <paramref name="now"/> (<see cref="Tamma.Core.Text.ProviderReset"/>).
+    /// </summary>
+    public static DateTimeOffset? ResetAt(string? error, DateTimeOffset now) =>
+        Tamma.Core.Text.ProviderReset.From(error, now);
+
     /// <summary><see cref="FirstWait"/> doubled per earlier wait, capped at <see cref="MaxWait"/>.</summary>
     public static TimeSpan Backoff(int waits)
     {

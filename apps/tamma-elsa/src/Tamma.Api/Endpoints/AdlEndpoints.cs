@@ -572,7 +572,9 @@ public static class AdlEndpoints
         [FromServices] IElsaWorkflowService elsa,
         [FromServices] ITenantContext tenantContext,
         ClaimsPrincipal principal,
-        [FromServices] ILoggerFactory loggerFactory)
+        [FromServices] ILoggerFactory loggerFactory,
+        [FromServices] Tamma.Api.Services.Providers.ICircuitBreakerService? breaker = null,
+        [FromServices] Tamma.Api.Services.Providers.ProviderProblemReporter? problems = null)
     {
         var logger = loggerFactory.CreateLogger("Tamma.Api.AdlEndpoints");
 
@@ -603,6 +605,27 @@ public static class AdlEndpoints
 
             logger.LogInformation("Re-ran held agent run for session {SessionId} (requested by {RequestedBy})",
                 LogSanitizer.Clean(req.SessionId), LogSanitizer.Clean(requestedBy));
+
+            // The re-run is the SaaS's Continue (tamma-desktop #897): a provider held because it
+            // refused the account is reached again at once. Only when the engine had a held run
+            // for this session (a 404 lifts nothing), and only one held for its provider: the
+            // same bookmark holds a run for a missing program or the agent's question, and an
+            // answer to those has nothing to do with a provider. An engine that can't say which
+            // hold it was (HeldFor null) lifts nothing.
+            // Lifting after the engine has resumed the run is safe ONLY because the resumed
+            // segment (WaitForAgentRunActivity.OnRerunAsync) re-dispatches the same agent provider
+            // and reads no tenant breaker; were it to pick a provider from the tenant's chain, the
+            // lift would have to come first. The next refusal holds the provider again.
+            if (result.HeldFor == Tamma.Core.AgentDispatch.AgentRunHolds.ProviderLimit
+                && answer != "stop" && breaker is not null && problems is not null)
+            {
+                // The audit names the person by user id, never by email.
+                var liftedBy = Tamma.Api.Auth.ClaimsPrincipalExtensions.GetUserIdString(principal);
+                var lifted = await problems.LiftRefusalHoldsAsync(tenantContext.TenantId, breaker, liftedBy).ConfigureAwait(false);
+                if (lifted.Count > 0)
+                    logger.LogInformation("Re-run lifted the refusal hold on {Providers} (user {UserId})",
+                        string.Join(", ", lifted), LogSanitizer.Clean(liftedBy));
+            }
             return Results.Ok(new { resumed = result.Resumed, workflowInstanceId = result.WorkflowInstanceId });
         }
         catch (Exception ex)

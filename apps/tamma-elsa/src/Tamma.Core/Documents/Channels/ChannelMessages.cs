@@ -135,13 +135,22 @@ public sealed record AgentQuestionAsked(
 /// says what it does about it; nothing here changes which provider runs.
 /// <see cref="Problem"/> is one of <see cref="ProviderProblems"/>; <see cref="Fallback"/> is the
 /// provider the work moves to, or null when none is ready; <see cref="Until"/> is when the
-/// provider is expected back, when known.
+/// provider is expected back, when known. <see cref="Down"/> lists every provider that can't take
+/// work, this one included, when no provider is left and others have problems too (so the chat
+/// says each one and why); null otherwise.
 /// </summary>
 public sealed record ProviderProblem(
     [property: JsonPropertyName("provider")] string Provider,
     [property: JsonPropertyName("problem")] string Problem,
     [property: JsonPropertyName("fallback")] string? Fallback,
-    [property: JsonPropertyName("until")] DateTimeOffset? Until) : ChannelMessage;
+    [property: JsonPropertyName("until")] DateTimeOffset? Until,
+    [property: JsonPropertyName("down")] IReadOnlyList<ProviderDown>? Down = null) : ChannelMessage;
+
+/// <summary>One provider that can't take work, in <see cref="ProviderProblem.Down"/>.</summary>
+public sealed record ProviderDown(
+    [property: JsonPropertyName("provider")] string Provider,
+    [property: JsonPropertyName("problem")] string Problem,
+    [property: JsonPropertyName("until")] DateTimeOffset? Until);
 
 /// <summary>The closed <see cref="ProviderProblem.Problem"/> vocabulary.</summary>
 public static class ProviderProblems
@@ -152,11 +161,16 @@ public static class ProviderProblems
     public const string NeedsKey = "needs_key";
     /// <summary>The provider failed often enough that its breaker opened.</summary>
     public const string NotResponding = "not_responding";
+    /// <summary>The provider refused the account because a payment is past due or was declined.</summary>
+    public const string PaymentDue = "payment_due";
+    /// <summary>The provider refused the account's subscription or plan (expired, cancelled,
+    /// inactive, or the workspace or organization is disabled).</summary>
+    public const string SubscriptionUnusable = "subscription_unusable";
     /// <summary>The provider worked again after a reported problem.</summary>
     public const string Back = "back";
 
     public static bool IsKnown(string? problem) =>
-        problem is OutOfUsage or NeedsKey or NotResponding or Back;
+        problem is OutOfUsage or NeedsKey or NotResponding or PaymentDue or SubscriptionUnusable or Back;
 }
 
 /// <summary>

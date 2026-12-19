@@ -473,7 +473,8 @@ public sealed class ManagedAgent : IManagedAgent
                 return await FailTerminalAsync(ctx, sw, AgentRunFailureCodes.ProviderError,
                     loop.Response.ErrorMessage ?? "provider call failed",
                     httpStatus: loop.Response.HttpStatusCode,
-                    inTok, outTok, toolLoopTokens, loop.Turns, loop.Exhausted, ct, changedTools: loop.ChangedTools, attempt: loop.Attempt)
+                    inTok, outTok, toolLoopTokens, loop.Turns, loop.Exhausted, ct, changedTools: loop.ChangedTools, attempt: loop.Attempt,
+                    fromProvider: true)
                     .ConfigureAwait(false);
             }
 
@@ -631,24 +632,46 @@ public sealed class ManagedAgent : IManagedAgent
         IReadOnlyList<RepairTurnRecord>? repairHistory = null,
         IReadOnlyList<DocumentViolation>? contentViolations = null,
         IReadOnlyList<string>? changedTools = null,
-        ToolAttempt? attempt = null)
+        ToolAttempt? attempt = null,
+        bool fromProvider = false)
     {
         var changed = changedTools is { Count: > 0 };
         // Port of tamma-desktop #621: tools that changed only the workspace do not stop the
         // call when the provider ran out (a used-up limit, or the model is gone): the next
         // provider carries on from the record. Anything that may have reached outside, an
         // unrecorded attempt, or any other failure stays held (#598).
+        // A provider that refused the account (a payment past due, an unusable subscription, a
+        // lost sign-in; tamma-desktop #897) fails every call the same way, like a used-up limit,
+        // so the next provider carries on too. Read from the provider's own error only
+        // (fromProvider: the provider's response, not a resolution failure or a runner throw),
+        // and never from Tamma's own failure that quotes a tool's output (ProviderWire): a tool
+        // error that mentions billing or a login is not the account being refused.
+        var refused = fromProvider
+            && failureCode == AgentRunFailureCodes.ProviderError
+            && Tamma.Core.Text.ProviderWire.IsProvidersOwn(reason)
+            && Tamma.Core.Text.AccountRefusal.Classify(reason) != Tamma.Core.Text.AccountRefusalKind.None;
+        // A refusal that came with a status RetryCheck retries is not retried on the same
+        // account (as a used-up limit carries 402).
+        // The provider's own status is kept (logged, and on the result) for diagnostics.
+        int? originalHttpStatus = null;
+        if (refused && httpStatus is null or 0 or 429 or (>= 500 and <= 599))
+        {
+            originalHttpStatus = httpStatus;
+            httpStatus = AgentRunFailureCodes.AccountRefusedHttpStatus;
+        }
         var handover = changed && attempt is { ReachedOutside: false }
-            && (failureCode == AgentRunFailureCodes.QuotaExhausted || httpStatus == 404)
+            && (failureCode == AgentRunFailureCodes.QuotaExhausted || httpStatus == 404 || refused)
             ? attempt.Record(failureCode == AgentRunFailureCodes.QuotaExhausted
                 ? "its provider's usage limit was used up"
-                : "its model was not available")
+                : refused
+                    ? "its provider refused the account"
+                    : "its model was not available")
             : null;
         var held = changed && handover is null;
         _logger.LogWarning(
-            "Managed run failed: failureCode={FailureCode}, httpStatus={HttpStatus}, "
+            "Managed run failed: failureCode={FailureCode}, httpStatus={HttpStatus}, originalHttpStatus={OriginalHttpStatus}, "
             + "provider={Provider}, role={Role}, correlationId={CorrelationId}, tenantId={TenantId}",
-            failureCode, httpStatus, ctx.Provider, ctx.Role, ctx.CorrelationId, ctx.TenantId);
+            failureCode, httpStatus, originalHttpStatus, ctx.Provider, ctx.Role, ctx.CorrelationId, ctx.TenantId);
 
         var result = new AgentRunResult
         {
@@ -672,6 +695,7 @@ public sealed class ManagedAgent : IManagedAgent
             FailureCode = failureCode,
             FailureReason = reason,
             HttpStatusCode = httpStatus,
+            OriginalHttpStatusCode = originalHttpStatus,
             // Story 39-9 — additive; set only on the CONTENT_VALIDATION_FAILED path.
             ContentValid = contentValid,
             RepairTurns = repairTurns,
