@@ -53,8 +53,9 @@ the 5 are the ResolveAgent, ResolveForPhase and ValidateConfig 500s that also fa
 
 ## What we learned
 
-Review ran two rounds (round 1 by Claude Opus 5.5) and the second one, REQUEST CHANGES, found
-the larger mistakes:
+Released Desktops (`triage.rs`) accept a vote only on
+`decision.review.{developer,tester,security,devops}` and know no split review, so any new stage
+id must stay behind the v3 gate. Review ran two rounds (round 1 by Claude Opus 5.5):
 
 - Round 1 found specialist seats not avoiding the work provider, v1/v2 clients getting the new
   roles, intervene skipping the `full_v3` check and `project_ids: null` giving a 500.
@@ -68,7 +69,6 @@ the larger mistakes:
   `decision.review.developer` or `.tester` finishes on the released ids.
 - Each stage gets a fresh retry budget whenever it is entered anew, such as the same seat in a
   later round. The per-round retry budget was fixed in round 2.
-- The unused `TryMapLegacyAlias`, `ToCanonical`, `IsCanonical` and `IsSupported` were removed.
 
 ## Keep doing
 

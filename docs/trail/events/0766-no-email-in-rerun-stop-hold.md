@@ -36,7 +36,7 @@ Follow-up to #765, from its final review. Three defects:
   `requestedBy` = the user id). This is what the engine already did for "stop" on a
   missing-program or agent question. The API still lifts nothing on "stop".
 
-Tests were each written first and failed before their fix: `WaitForAgentRunActivityTests`
+Tests were each written first and failed before their fix, except the failed-`CLEARED` append test (see below): `WaitForAgentRunActivityTests`
 ("stop" in three spellings, no `@` in any of the three events, `Actor`),
 `AgentRunRerunEndpointTests` (an email sent to the engine never reaches the workflow input),
 `AgentRunRerunApiTests` (the engine gets the user id or `unknown`; no log line, event or tag
