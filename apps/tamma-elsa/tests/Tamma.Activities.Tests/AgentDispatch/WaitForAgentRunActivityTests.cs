@@ -595,8 +595,11 @@ public class WaitForAgentRunActivityTests
         Output(done, "success").Should().Be("True");
     }
 
-    [Test]
-    public async Task Stop_OnAHeldTask_EndsItAsFailedNow_WithNoNewRun()
+    [TestCase("stop", "user-7", "user-7")]
+    [TestCase("Stop", "user-7", "user-7")]
+    [TestCase(" stop ", "user-7", "user-7")]
+    [TestCase("stop", "alice@example.com", "unknown")]
+    public async Task Stop_OnAHeldTask_EndsItAsFailedNow_WithNoNewRun(string answer, string requestedBy, string recorded)
     {
         CollectFailureKindOnFailure(AgentFailureKinds.ModelUnavailable);
         await using var sp = BuildProvider("github_actions");
@@ -604,7 +607,13 @@ public class WaitForAgentRunActivityTests
         var held = await ResumeAsync(sp, wf, s0.WorkflowState, ResultBookmarkId(s0), Completion(330, "failure"));
 
         var stopped = await ResumeAsync(sp, wf, held.WorkflowState, RerunBookmarkId(held),
-            new Dictionary<string, object> { ["requestedBy"] = "user-7", ["answer"] = "stop" });
+            new Dictionary<string, object> { ["requestedBy"] = requestedBy, ["answer"] = answer });
+
+        // Who stopped it is recorded, as the other holds' ANSWERED events record an answer.
+        var answered = PostedEvents(ProviderLimitEventTypes.Answered).Should().ContainSingle().Subject;
+        answered.GetProperty("data").GetProperty("answer").GetString().Should().Be("stop");
+        answered.GetProperty("data").GetProperty("requestedBy").GetString().Should().Be(recorded);
+        answered.GetProperty("status").GetString().Should().Be("success");
 
         Terminal(stopped).Should().Be("Received");
         Output(stopped, "success").Should().Be("False");

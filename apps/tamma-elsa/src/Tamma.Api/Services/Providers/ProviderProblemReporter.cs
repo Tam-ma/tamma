@@ -340,7 +340,8 @@ public sealed class ProviderProblemReporter(
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 // The problem stays listed until the provider works again (the stale check ends it).
-                logger.LogWarning(ex, "The end of provider {Provider}'s problem in tenant {TenantId} was not recorded", listed.Provider, tenantId);
+                logger.LogWarning(ex, "The end of provider {Provider}'s problem in tenant {TenantId} was not recorded (lifted by {LiftedBy})",
+                    listed.Provider, tenantId, string.IsNullOrWhiteSpace(liftedBy) ? "unknown" : liftedBy);
             }
             await TryAppendLiftedAsync(tenantId, listed.Provider, listed.Problem, liftedBy).ConfigureAwait(false);
             return true;
@@ -363,7 +364,8 @@ public sealed class ProviderProblemReporter(
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            logger.LogWarning(ex, "The lift of provider {Provider}'s hold in tenant {TenantId} was not recorded", provider, tenantId);
+            logger.LogWarning(ex, "The lift of provider {Provider}'s hold in tenant {TenantId} was not recorded (lifted by {LiftedBy})",
+                provider, tenantId, string.IsNullOrWhiteSpace(liftedBy) ? "unknown" : liftedBy);
         }
     }
 

@@ -38,6 +38,9 @@ public class ProviderProblemReporterTests
     /// <summary>The provider whose audit row (PROVIDER.HOLD.LIFTED) fails to be written.</summary>
     private string? _failLiftedFor;
 
+    /// <summary>The provider whose problem's end (PROVIDER.PROBLEM.CLEARED) fails to be written.</summary>
+    private string? _failClearedFor;
+
     /// <summary>An out-of-usage error that says when the usage comes back (Friday 19:00 UTC).</summary>
     private static ProviderFailureReport OutUntilFriday(string? fallback) =>
         new("quota", 429, "QUOTA_EXHAUSTED: You've hit your usage limit · resets at 2026-12-18T19:00:00Z", fallback);
@@ -54,6 +57,7 @@ public class ProviderProblemReporterTests
         _stream = new();
         _told = new();
         _failLiftedFor = null;
+        _failClearedFor = null;
         var events = new Mock<IEventRepository>();
         long seq = 0;
         events.Setup(e => e.AppendAsync(It.IsAny<DomainEvent>()))
@@ -61,6 +65,8 @@ public class ProviderProblemReporterTests
             {
                 if (_failLiftedFor is { } fail && e.Type == ProviderHoldEventTypes.Lifted && e.Data!.Contains(fail))
                     throw new InvalidOperationException("the audit write failed");
+                if (_failClearedFor is { } gone && e.Type == ProviderProblemEventTypes.Cleared && e.Data!.Contains(gone))
+                    throw new InvalidOperationException("the problem's end was not written");
                 lock (_stream) { e.SequenceNumber = ++seq; e.CreatedAt = DateTime.UtcNow; _stream.Add(e); }
                 return e;
             });
@@ -639,5 +645,23 @@ public class ProviderProblemReporterTests
 
         var e = _stream.Single(x => x.Type == ProviderHoldEventTypes.Lifted);
         JsonDocument.Parse(e.Data!).RootElement.GetProperty("liftedBy").GetString().Should().Be("unknown");
+    }
+
+    [Test]
+    public async Task AFailedEndOfTheProblem_StopsNoLift()
+    {
+        await _sut.ReportFailureAsync(Tenant, "anthropic", new ProviderFailureReport(null, 403, PastDue, "openai"), Open());
+        await _sut.ReportFailureAsync(Tenant, "openai", new ProviderFailureReport(null, 401, "PROVIDER_ERROR: Not logged in · Please run /login", null), Open("openai"));
+        _failClearedFor = "anthropic";
+        var breaker = Breaker(Open(), Open("openai"));
+
+        var lifted = await _sut.LiftRefusalHoldsAsync(Tenant, breaker.Object, "user-7");
+
+        lifted.Should().BeEquivalentTo(new[] { "anthropic", "openai" }, "every hold is lifted, whatever was lost in the record");
+        breaker.Verify(b => b.LiftHoldAsync("anthropic", Tenant, It.IsAny<CancellationToken>()), Times.Once);
+        breaker.Verify(b => b.LiftHoldAsync("openai", Tenant, It.IsAny<CancellationToken>()), Times.Once);
+        _stream.Where(e => e.Type == ProviderHoldEventTypes.Lifted).Should().HaveCount(2, "the lift itself is still audited");
+        (await _sut.OpenProblemsAsync(Tenant)).Keys.Should().Equal(new[] { "anthropic" },
+            "its end was lost, so it stays listed until the provider works again");
     }
 }

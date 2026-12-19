@@ -141,7 +141,12 @@ public static class ProviderLimitEventTypes
     /// </summary>
     public const string Escalated = "AGENT_RUN.PROVIDER_LIMIT.ESCALATED";
 
-    public static readonly IReadOnlyList<string> All = new[] { Waiting, Redispatched, Escalated };
+    /// <summary>A person answered a held task without running it again: <c>data.answer</c> is
+    /// <c>stop</c> (the task ends as failed), with <c>data.requestedBy</c> (a user id, never an
+    /// email).</summary>
+    public const string Answered = "AGENT_RUN.PROVIDER_LIMIT.ANSWERED";
+
+    public static readonly IReadOnlyList<string> All = new[] { Waiting, Redispatched, Escalated, Answered };
 
     public static string StatusFor(string type) => type switch
     {

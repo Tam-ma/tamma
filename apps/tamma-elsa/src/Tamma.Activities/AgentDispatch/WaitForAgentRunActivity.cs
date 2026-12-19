@@ -663,8 +663,18 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
             var failed = AgentExecutionResult.Failed($"{reason} The person stopped the task.",
                     stopped.AgentProvider, ExecutionModeNames.GitHubActions)
                 with { FailureKind = AgentFailureKinds.ModelUnavailable };
+            var stoppedBy = Actor(context.WorkflowInput.TryGetValue("requestedBy", out var who) ? who?.ToString() : null);
+            // Who stopped it, as the other holds' ANSWERED events record an answer.
+            EmitWait(context, ProviderLimitEventTypes.Answered, new()
+            {
+                ["step"] = ProviderLimitRetry.Rerun,
+                ["failureKind"] = AgentFailureKinds.ModelUnavailable,
+                ["answer"] = "stop",
+                ["requestedBy"] = stoppedBy,
+                ["agentProvider"] = stopped.AgentProvider,
+            });
             _logger?.LogInformation("Held session {SessionId} was stopped by {RequestedBy}", stopped.SessionId,
-                Actor(context.WorkflowInput.TryGetValue("requestedBy", out var who) ? who?.ToString() : null) ?? "<unknown>");
+                stoppedBy ?? "<unknown>");
             SetResult(context, failed);
             EmitEnd(context, failed, Elapsed(context));
             await context.CompleteActivityWithOutcomesAsync(OutcomeReceived);
