@@ -32,6 +32,10 @@ public class AccountRefusalTests
     [TestCase("Login required. Please sign in to continue.", AccountRefusalKind.NotSignedIn)]
     [TestCase("Your authentication token has been invalidated. Please try signing in again.", AccountRefusalKind.SignInExpired)]
     [TestCase("unexpected status 401 Unauthorized: Missing bearer or basic authentication in header", AccountRefusalKind.NotSignedIn)]
+    // Gemini answers a bad or expired key with HTTP 400 INVALID_ARGUMENT (reason API_KEY_INVALID).
+    [TestCase("{\"error\":{\"code\":400,\"message\":\"API key not valid. Please pass a valid API key.\",\"status\":\"INVALID_ARGUMENT\",\"details\":[{\"@type\":\"type.googleapis.com/google.rpc.ErrorInfo\",\"reason\":\"API_KEY_INVALID\",\"domain\":\"googleapis.com\",\"metadata\":{\"service\":\"generativelanguage.googleapis.com\"}}]}}", AccountRefusalKind.NotSignedIn)]
+    [TestCase("{\"error\":{\"code\":400,\"message\":\"API key expired. Please renew the API key.\",\"status\":\"INVALID_ARGUMENT\",\"details\":[{\"@type\":\"type.googleapis.com/google.rpc.ErrorInfo\",\"reason\":\"API_KEY_INVALID\",\"domain\":\"googleapis.com\",\"metadata\":{\"service\":\"generativelanguage.googleapis.com\"}}]}}", AccountRefusalKind.SignInExpired)]
+    [TestCase("[GoogleGenerativeAI Error]: Error fetching from https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:generateContent: [400 Bad Request] API key not valid. Please pass a valid API key. [{\"@type\":\"type.googleapis.com/google.rpc.ErrorInfo\",\"reason\":\"API_KEY_INVALID\",\"domain\":\"googleapis.com\"}]", AccountRefusalKind.NotSignedIn)]
     public void A_billing_or_sign_in_refusal_is_read_as_one(string text, AccountRefusalKind kind)
         => AccountRefusal.Classify(text).Should().Be(kind);
 
@@ -45,6 +49,8 @@ public class AccountRefusalTests
     [TestCase("token invalid")]
     [TestCase("SyntaxError: Unexpected token invalid in JSON at position 0")]
     [TestCase("connection reset by peer")]
+    [TestCase("{\"error\":{\"code\":400,\"message\":\"Request contains an invalid argument.\",\"status\":\"INVALID_ARGUMENT\"}}")]
+    [TestCase("Invalid argument: the api key field is missing a value for the tool config")]
     [TestCase("")]
     [TestCase(null)]
     public void Running_out_or_any_other_failure_is_no_refusal(string? text)

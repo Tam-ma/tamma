@@ -65,7 +65,9 @@ public static class AccountRefusal
         @"\bcould not be refreshed\b|\brefresh_token_reused\b|\binvalid_grant\b",
         @"\b(?:sign|log) (?:out and (?:sign|log) )?in again\b|\bre-?authenticate\b",
         // Codex: "Your authentication token has been invalidated. Please try signing in again."
-        @"\btoken (?:has been |was )?invalidated\b|\b(?:signing|logging) in again\b"), Options, Timeout);
+        @"\btoken (?:has been |was )?invalidated\b|\b(?:signing|logging) in again\b",
+        // Gemini, with HTTP 400: "API key expired. Please renew the API key." (these exact words).
+        @"\bapi key expired\b"), Options, Timeout);
 
     private static readonly Regex SignedOut = new(string.Join("|",
         @"\bnot (?:logged|signed) in\b",
@@ -74,7 +76,10 @@ public static class AccountRefusal
         @"\bno (?:auth(?:entication)? )?credentials (?:found|configured)\b",
         @"\binvalid api key\b|\bproviderautherror\b",
         // A bare 401: "Missing bearer or basic authentication in header".
-        @"\bmissing bearer (?:or basic )?authentication\b"), Options, Timeout);
+        @"\bmissing bearer (?:or basic )?authentication\b",
+        // Gemini, with HTTP 400 INVALID_ARGUMENT: "API key not valid. Please pass a valid API
+        // key." (reason API_KEY_INVALID). Only these exact words: a 400 is otherwise a bad request.
+        @"\bapi key not valid\b|\bapi_key_invalid\b"), Options, Timeout);
 
     /// <summary>The refusal an error text shows, or <see cref="AccountRefusalKind.None"/>.</summary>
     public static AccountRefusalKind Classify(string? text)

@@ -210,6 +210,14 @@ public sealed record MergeApprovalResumeResult(
     /// for an answer.
     /// </summary>
     public bool AnotherAnswerReceived { get; init; }
+
+    /// <summary>
+    /// For an agent-run re-run: which hold the re-run answered
+    /// (<see cref="Tamma.Core.AgentDispatch.AgentRunHolds"/>), or null when the engine could not
+    /// tell. One bookmark name serves a run held for its provider, for a missing program and for
+    /// the agent's question.
+    /// </summary>
+    public string? HeldFor { get; init; }
 }
 
 /// <summary>

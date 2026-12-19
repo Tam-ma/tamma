@@ -153,4 +153,21 @@ public class ProviderHealthReportTests
         Tamma.ElsaServer.Workflows.LlmCallWorkflow.IsCircuitBreakerOpen("anthropic", json, DateTime.UtcNow.AddSeconds(301))
             .Should().BeFalse("an ordinary trip waits the normal cooldown, not the hold");
     }
+
+    [Test]
+    public void TheNextProvider_ReadsTheBreakerAsTheLiveGateDoes()
+    {
+        var chain = new[] { "google", "anthropic", "openai" };
+        var cooledDown = new Dictionary<string, CircuitBreakerState>
+        {
+            ["anthropic"] = new() { ProviderName = "anthropic", Status = CircuitBreakerStatus.Open, OpenedAtUtc = DateTime.UtcNow.AddMinutes(-6) },
+        };
+        RecordDiagnosticsInlineActivity.NextProvider(chain, "google", cooledDown)
+            .Should().Be("anthropic", "its cooldown has passed, so the gate lets it through");
+
+        var held = CheckCircuitBreakerActivity.OpenFor(new Dictionary<string, CircuitBreakerState>(), "anthropic", Tamma.Core.Text.AccountRefusal.Hold);
+        held["anthropic"].OpenedAtUtc = DateTime.UtcNow.AddMinutes(-6);
+        RecordDiagnosticsInlineActivity.NextProvider(chain, "google", held)
+            .Should().Be("openai", "a refusal's hold lasts 30 minutes");
+    }
 }

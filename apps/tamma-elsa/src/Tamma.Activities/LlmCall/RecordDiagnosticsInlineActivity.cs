@@ -249,6 +249,7 @@ public class RecordDiagnosticsInlineActivity : CodeActivity
         if (at < 0) return null;
         return names.Skip(at + 1).FirstOrDefault(n =>
             !string.Equals(n, current, StringComparison.OrdinalIgnoreCase)
-            && !(cbStates.TryGetValue(n, out var st) && st.Status == CircuitBreakerStatus.Open));
+            // The live gate's own check: a refusal's hold, or an ordinary trip's cooldown.
+            && !(cbStates.TryGetValue(n, out var st) && CheckCircuitBreakerActivity.IsOpen(st, DateTime.UtcNow)));
     }
 }

@@ -1187,7 +1187,7 @@ public class LlmCallWorkflow : WorkflowBase
         }
     }
 
-    private static bool IsBudgetExhausted(string? budgetJson)
+    internal static bool IsBudgetExhausted(string? budgetJson)
     {
         if (string.IsNullOrWhiteSpace(budgetJson)) return false;
 

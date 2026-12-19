@@ -560,4 +560,34 @@ public class ProviderProblemReporterTests
         breaker.Verify(b => b.LiftHoldAsync(It.IsAny<string>(), It.IsAny<Guid?>(), It.IsAny<CancellationToken>()), Times.Never);
         (await _sut.OpenProblemsAsync(Tenant))["anthropic"].Problem.Should().Be(ProviderProblems.NeedsKey);
     }
+
+
+    [Test]
+    public async Task AGeminiBadKey_IsARefusedKey_AndHeld()
+    {
+        var report = new ProviderFailureReport(null, 400,
+            "PROVIDER_ERROR: {\"error\":{\"code\":400,\"message\":\"API key not valid. Please pass a valid API key.\",\"status\":\"INVALID_ARGUMENT\",\"details\":[{\"@type\":\"type.googleapis.com/google.rpc.ErrorInfo\",\"reason\":\"API_KEY_INVALID\"}]}}", "anthropic");
+
+        await _sut.ReportFailureAsync(Tenant, "google", report, Closed("google"));
+
+        _told.Should().ContainSingle().Which.Should().Be(new ProviderProblem("google", ProviderProblems.NeedsKey, "anthropic", null));
+        ProviderProblemReporter.IsAccountRefusal(report).Should().BeTrue("a bad key fails every call the same way");
+    }
+
+    [Test]
+    public async Task ASelfHostedLift_IsAudited_Too()
+    {
+        var breaker = new Mock<ICircuitBreakerService>();
+        breaker.Setup(b => b.ListAsync(null, It.IsAny<CancellationToken>())).ReturnsAsync(new[] { Open() });
+        breaker.Setup(b => b.LiftHoldAsync("anthropic", null, It.IsAny<CancellationToken>())).ReturnsAsync(true);
+
+        var lifted = await _sut.LiftRefusalHoldsAsync(null, breaker.Object, "user-7");
+
+        lifted.Should().Equal("anthropic");
+        var e = _stream.Should().ContainSingle(x => x.Type == ProviderHoldEventTypes.Lifted).Subject;
+        e.TenantId.Should().BeNull();
+        var data = JsonDocument.Parse(e.Data!).RootElement;
+        data.GetProperty("provider").GetString().Should().Be("anthropic");
+        data.GetProperty("liftedBy").GetString().Should().Be("user-7");
+    }
 }

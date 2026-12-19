@@ -1300,6 +1300,18 @@ builder.Services.AddRateLimiter(options =>
                 Window = TimeSpan.FromMinutes(1),
                 QueueLimit = 0,
             }));
+    // The agent-run re-run, which also lifts a tenant's provider refusal holds
+    // (tamma-desktop #897): partitioned by tenant, so another tenant's burst never answers a
+    // person's re-run with 429 (the shared ConfigWrite window is one for every tenant).
+    options.AddPolicy("AgentRunRerun", http =>
+        System.Threading.RateLimiting.RateLimitPartition.GetFixedWindowLimiter(
+            Tamma.Api.Middleware.TenantRateLimitPartition.KeyFor(http),
+            _ => new System.Threading.RateLimiting.FixedWindowRateLimiterOptions
+            {
+                PermitLimit = builder.Configuration.GetValue("RateLimits:AgentRunRerun", 30),
+                Window = TimeSpan.FromMinutes(1),
+                QueueLimit = 0,
+            }));
     options.AddFixedWindowLimiter("ProviderIngest", o =>
     {
         o.PermitLimit = builder.Configuration.GetValue("RateLimits:ProviderIngest", 500);
@@ -3769,11 +3781,11 @@ adl.MapPost("/clarify/resume", AdlEndpoints.ResumeClarify);
 // to the key (no other provider could take it) is dispatched again once the person has fixed
 // the key or the model. Resumes the tenant-folded agent-rerun-{tenant}-{repo}-{branch}-{session}
 // bookmark; WorkflowsManage = tenant owner/admin; the person who asked is derived server-side.
-// It also lifts the tenant's provider refusal holds (tamma-desktop #897), so it rides the same
-// ConfigWrite limiter as the owner's breaker reset.
+// It also lifts the tenant's provider refusal holds (tamma-desktop #897), so it is rate
+// limited, per tenant (AgentRunRerun: 30 a minute for each tenant).
 adl.MapPost("/agent-run/rerun", AdlEndpoints.RerunAgentRun)
     .Governs(new ActionKey(ActionNamespace.Effect, ExternalEffect.AgentRunRerun.ToWire()))
-    .RequireRateLimiting("ConfigWrite");
+    .RequireRateLimiting("AgentRunRerun");
 // Design-proposal review gate (Story 3.7). Resumes the tenant+session-scoped
 // design-approval-{tenant}-{session} bookmark with the reviewer's approve/reject
 // decision so the workflow can finalise (approved → implementation, rejected →

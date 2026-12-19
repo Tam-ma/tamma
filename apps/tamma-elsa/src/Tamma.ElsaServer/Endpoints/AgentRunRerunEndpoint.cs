@@ -69,6 +69,11 @@ public static class AgentRunRerunEndpoint
         if (!await ResumeGuard.WaitUntilResumableAsync(client, bookmark.Id, ct).ConfigureAwait(false))
             return ResumeGuard.NotReady(name);
 
+        // Which hold the re-run answers (one bookmark name serves all three), read from the
+        // held bookmark's callback before it is claimed: the API lifts the tenant's provider
+        // refusal holds only for a run held for its provider (tamma-desktop #897).
+        var heldFor = await HeldForAsync(client, bookmark.Id, ct).ConfigureAwait(false);
+
         // Atomic claim: two re-run requests at once dispatch once.
         var claimed = (await bookmarkStore
             .DeleteAsync(new BookmarkFilter { BookmarkId = bookmark.Id }, ct)
@@ -94,6 +99,26 @@ public static class AgentRunRerunEndpoint
         }
 
         logger.LogInformation("Re-ran held agent run {Bookmark} (instance {InstanceId})", name, bookmark.WorkflowInstanceId);
-        return Results.Ok(new { resumed = true, bookmark = name, workflowInstanceId = bookmark.WorkflowInstanceId });
+        return Results.Ok(new { resumed = true, bookmark = name, workflowInstanceId = bookmark.WorkflowInstanceId, heldFor });
+    }
+
+    /// <summary>The hold the bookmark resumes, by its callback; null when it can't be told.</summary>
+    private static async Task<string?> HeldForAsync(IWorkflowClient client, string bookmarkId, CancellationToken ct)
+    {
+        try
+        {
+            var state = await client.ExportStateAsync(ct).ConfigureAwait(false);
+            return state.Bookmarks.FirstOrDefault(b => b.Id == bookmarkId)?.CallbackMethodName switch
+            {
+                Tamma.Activities.AgentDispatch.WaitForAgentRunActivity.ProviderHoldCallback => Tamma.Core.AgentDispatch.AgentRunHolds.ProviderLimit,
+                Tamma.Activities.AgentDispatch.WaitForAgentRunActivity.MissingToolCallback => Tamma.Core.AgentDispatch.AgentRunHolds.MissingTool,
+                Tamma.Activities.AgentDispatch.WaitForAgentRunActivity.QuestionCallback => Tamma.Core.AgentDispatch.AgentRunHolds.Question,
+                _ => null,
+            };
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return null;
+        }
     }
 }

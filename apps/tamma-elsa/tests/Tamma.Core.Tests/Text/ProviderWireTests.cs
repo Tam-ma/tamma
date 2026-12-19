@@ -38,6 +38,11 @@ public class ProviderWireTests
     [TestCase("PROVIDER_ERROR: Invalid API key", 403, true)]
     [TestCase("PROVIDER_ERROR: {\"error\":{\"type\":\"authentication_error\",\"message\":\"invalid x-api-key\"}}", 403, true)]
     [TestCase("PROVIDER_ERROR: no access to model claude-opus-4", 401, true)]
+    // Gemini's bad or expired key comes with 400; only these exact phrases count at 400.
+    [TestCase("PROVIDER_ERROR: {\"error\":{\"code\":400,\"message\":\"API key not valid. Please pass a valid API key.\",\"status\":\"INVALID_ARGUMENT\",\"details\":[{\"@type\":\"type.googleapis.com/google.rpc.ErrorInfo\",\"reason\":\"API_KEY_INVALID\",\"domain\":\"googleapis.com\",\"metadata\":{\"service\":\"generativelanguage.googleapis.com\"}}]}}", 400, true)]
+    [TestCase("PROVIDER_ERROR: {\"error\":{\"code\":400,\"message\":\"API key expired. Please renew the API key.\",\"status\":\"INVALID_ARGUMENT\",\"details\":[{\"@type\":\"type.googleapis.com/google.rpc.ErrorInfo\",\"reason\":\"API_KEY_INVALID\",\"domain\":\"googleapis.com\",\"metadata\":{\"service\":\"generativelanguage.googleapis.com\"}}]}}", 400, true)]
+    [TestCase("PROVIDER_ERROR: {\"error\":{\"code\":400,\"message\":\"Request contains an invalid argument.\",\"status\":\"INVALID_ARGUMENT\"}}", 400, false)]
+    [TestCase("PROVIDER_ERROR: invalid x-api-key", 400, false)]
     // A 403 is a refused key only when it says so: model access, a region or a policy is an
     // ordinary failure of that call, and the rest of the provider keeps working.
     [TestCase("PROVIDER_ERROR: forbidden", 403, false)]

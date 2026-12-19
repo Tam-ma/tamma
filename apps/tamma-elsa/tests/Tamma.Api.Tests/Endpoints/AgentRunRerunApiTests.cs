@@ -8,6 +8,7 @@ using NUnit.Framework;
 using Tamma.Api.Endpoints;
 using Tamma.Api.Services;
 using Tamma.Api.Services.Providers;
+using Tamma.Core.AgentDispatch;
 using Tamma.Core.Documents.Channels;
 using Tamma.Data;
 using Tamma.Data.Entities;
@@ -39,6 +40,14 @@ public class AgentRunRerunApiTests
 
     private static ClaimsPrincipal Principal(string email)
         => new(new ClaimsIdentity(new[] { new Claim(JwtRegisteredClaimNames.Email, email) }, "test"));
+
+    private static readonly Guid AliceId = Guid.Parse("0f8fad5b-d9cb-469f-a165-70867728950e");
+
+    private static ClaimsPrincipal PrincipalWithId(string email, Guid userId)
+        => new(new ClaimsIdentity(new[]
+        {
+            new Claim(JwtRegisteredClaimNames.Email, email), new Claim(JwtRegisteredClaimNames.Sub, userId.ToString()),
+        }, "test"));
 
     private static int? StatusOf(IResult result) => (result as IStatusCodeHttpResult)?.StatusCode;
 
@@ -191,17 +200,17 @@ public class AgentRunRerunApiTests
         return breaker;
     }
 
-    private void SetupRerun(List<string> calls, bool held = true) =>
+    private void SetupRerun(List<string> calls, bool held = true, string? heldFor = AgentRunHolds.ProviderLimit) =>
         _elsa.Setup(s => s.RerunAgentRunAsync(It.IsAny<string?>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>()))
             .Callback(() => calls.Add("rerun"))
             .ReturnsAsync(held
-                ? new MergeApprovalResumeResult(Resumed: true, GateNotFound: false, WorkflowInstanceId: "wf-1")
+                ? new MergeApprovalResumeResult(Resumed: true, GateNotFound: false, WorkflowInstanceId: "wf-1") { HeldFor = heldFor }
                 : new MergeApprovalResumeResult(Resumed: false, GateNotFound: true, WorkflowInstanceId: null));
 
-    [TestCase(null)]
-    [TestCase("reply")]
-    public async Task A_rerun_of_a_held_run_lifts_the_refusal_hold(string? answer)
+    [Test]
+    public async Task A_rerun_of_a_run_held_for_its_provider_lifts_the_refusal_hold()
     {
+        string? answer = null;
         var tenant = Guid.NewGuid();
         var calls = new List<string>();
         var breaker = HeldBreaker(tenant, "anthropic", calls);
@@ -209,8 +218,8 @@ public class AgentRunRerunApiTests
         SetupRerun(calls);
 
         var result = await AdlEndpoints.RerunAgentRun(
-            Request(answer: answer, note: answer is null ? null : "Carry on."), _elsa.Object, TenantContext(tenant),
-            Principal("alice@example.com"), NullLoggerFactory.Instance, breaker.Object, stream.Reporter);
+            Request(answer: answer), _elsa.Object, TenantContext(tenant),
+            PrincipalWithId("alice@example.com", AliceId), NullLoggerFactory.Instance, breaker.Object, stream.Reporter);
 
         StatusOf(result).Should().Be(StatusCodes.Status200OK);
         // The re-run dispatches the same agent provider again and reads no tenant breaker, so
@@ -219,7 +228,31 @@ public class AgentRunRerunApiTests
         (await stream.Reporter.OpenProblemsAsync(tenant)).Should().BeEmpty();
         var lifted = stream.Events.Should().ContainSingle(e => e.Type == ProviderHoldEventTypes.Lifted).Subject;
         lifted.TenantId.Should().Be(tenant);
-        System.Text.Json.JsonDocument.Parse(lifted.Data!).RootElement.GetProperty("liftedBy").GetString().Should().Be("alice@example.com");
+        System.Text.Json.JsonDocument.Parse(lifted.Data!).RootElement.GetProperty("liftedBy").GetString().Should().Be(AliceId.ToString(), "the audit names the user by id, not by email");
+    }
+
+    // The same bookmark holds a run for a missing program and for the agent's question: an
+    // answer to those has nothing to do with a provider, and lifts nothing.
+    [TestCase(AgentRunHolds.MissingTool, "skip")]
+    [TestCase(AgentRunHolds.MissingTool, "alternative")]
+    [TestCase(AgentRunHolds.MissingTool, null)]
+    [TestCase(AgentRunHolds.Question, "reply")]
+    [TestCase(null, null)]
+    public async Task An_answer_to_a_hold_that_is_not_the_providers_lifts_nothing(string? heldFor, string? answer)
+    {
+        var tenant = Guid.NewGuid();
+        var calls = new List<string>();
+        var breaker = HeldBreaker(tenant, "anthropic", calls);
+        var stream = await StreamWithRefusals("anthropic", tenant);
+        SetupRerun(calls, heldFor: heldFor);
+
+        var result = await AdlEndpoints.RerunAgentRun(
+            Request(answer: answer, note: answer is null ? null : "Use miniflare."), _elsa.Object, TenantContext(tenant),
+            PrincipalWithId("alice@example.com", AliceId), NullLoggerFactory.Instance, breaker.Object, stream.Reporter);
+
+        StatusOf(result).Should().Be(StatusCodes.Status200OK);
+        calls.Should().Equal("rerun");
+        (await stream.Reporter.OpenProblemsAsync(tenant)).Keys.Should().Equal("anthropic");
     }
 
     [Test]

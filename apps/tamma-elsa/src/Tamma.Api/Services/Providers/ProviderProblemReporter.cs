@@ -267,7 +267,8 @@ public sealed class ProviderProblemReporter(
     /// of usage or not responding stays as it is. Its open problem ends without a chat notice
     /// (the person did it), and the lift is recorded (<see cref="ProviderHoldEventTypes.Lifted"/>).
     /// The next refusal holds the provider again. A self-hosted install (no tenant) has no
-    /// problem stream: its system-wide breakers held for a refusal are lifted. Returns the
+    /// problem stream: its system-wide breakers held for a refusal are lifted, and each lift is
+    /// recorded the same way (with no tenant). Returns the
     /// providers lifted. Never throws.
     /// </summary>
     public async Task<IReadOnlyList<string>> LiftRefusalHoldsAsync(
@@ -281,7 +282,10 @@ public sealed class ProviderProblemReporter(
                 foreach (var h in await breaker.ListAsync(null, ct).ConfigureAwait(false))
                     if (h.State == CircuitBreakerState.Open
                         && await breaker.LiftHoldAsync(h.ProviderKey, null, ct).ConfigureAwait(false))
+                    {
                         lifted.Add(h.ProviderKey);
+                        await AppendLiftedAsync(null, h.ProviderKey, null, liftedBy).ConfigureAwait(false);
+                    }
                 return lifted;
             }
 
@@ -328,24 +332,7 @@ public sealed class ProviderProblemReporter(
             if (!open.TryGetValue(listed.Provider, out var current) || current.Sequence != listed.Sequence) return false;
             if (!await breaker.LiftHoldAsync(listed.Provider, tenantId, ct).ConfigureAwait(false)) return false;
             await AppendAsync(tenantId, ProviderProblemEventTypes.Cleared, listed.Provider, ProviderProblems.Back, null, null).ConfigureAwait(false);
-            await events.AppendAsync(new DomainEvent
-            {
-                Type = ProviderHoldEventTypes.Lifted,
-                TenantId = tenantId,
-                Tags = JsonSerializer.Serialize(new Dictionary<string, string?>
-                {
-                    ["tenantId"] = tenantId.ToString("D"),
-                    ["provider"] = listed.Provider,
-                }),
-                Metadata = """{"workflowVersion":"1.0.0","eventSource":"system"}""",
-                Data = JsonSerializer.Serialize(new Dictionary<string, string?>
-                {
-                    ["provider"] = listed.Provider,
-                    ["problem"] = listed.Problem,
-                    ["liftedBy"] = liftedBy,
-                    ["reason"] = "agent_run_rerun",
-                }, Json),
-            }).ConfigureAwait(false);
+            await AppendLiftedAsync(tenantId, listed.Provider, listed.Problem, liftedBy).ConfigureAwait(false);
             return true;
         }
         finally
@@ -353,6 +340,28 @@ public sealed class ProviderProblemReporter(
             gate.Release();
         }
     }
+
+    /// <summary>Record a person's lift (an audit row): who, which provider, why. A self-hosted
+    /// install (no tenant) is recorded too, with no tenant and no problem.</summary>
+    private Task AppendLiftedAsync(Guid? tenantId, string provider, string? problem, string? liftedBy) =>
+        events.AppendAsync(new DomainEvent
+        {
+            Type = ProviderHoldEventTypes.Lifted,
+            TenantId = tenantId,
+            Tags = JsonSerializer.Serialize(new Dictionary<string, string?>
+            {
+                ["tenantId"] = tenantId?.ToString("D"),
+                ["provider"] = provider,
+            }),
+            Metadata = """{"workflowVersion":"1.0.0","eventSource":"system"}""",
+            Data = JsonSerializer.Serialize(new Dictionary<string, string?>
+            {
+                ["provider"] = provider,
+                ["problem"] = problem,
+                ["liftedBy"] = liftedBy,
+                ["reason"] = "agent_run_rerun",
+            }, Json),
+        });
 
     /// <summary>The problems a refused account shows (see <see cref="Classify"/>).</summary>
     private static readonly HashSet<string> RefusalProblems = new(StringComparer.Ordinal)

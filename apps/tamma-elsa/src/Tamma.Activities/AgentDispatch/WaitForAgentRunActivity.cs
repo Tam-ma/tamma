@@ -55,6 +55,17 @@ namespace Tamma.Activities.AgentDispatch;
 [FlowNode(OutcomeReceived, OutcomeTimeout, OutcomeFailed)]
 public class WaitForAgentRunActivity : Activity, ITammaActivity
 {
+    /// <summary>The callback each kind of re-run hold resumes. The engine's re-run endpoint reads
+    /// the held bookmark's callback to say which hold a person's re-run answered (one bookmark
+    /// name serves all three).</summary>
+    public const string ProviderHoldCallback = nameof(OnRerunAsync);
+
+    /// <inheritdoc cref="ProviderHoldCallback"/>
+    public const string MissingToolCallback = nameof(OnMissingToolAnswerAsync);
+
+    /// <inheritdoc cref="ProviderHoldCallback"/>
+    public const string QuestionCallback = nameof(OnAgentQuestionAnswerAsync);
+
     public const string OutcomeReceived = "Received";
     public const string OutcomeTimeout = "Timeout";
     public const string OutcomeFailed = "Failed";
@@ -630,6 +641,9 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
     /// <summary>A person asked for a re-run: dispatch the task again on the same provider, from the pushed work.</summary>
     private async ValueTask OnRerunAsync(ActivityExecutionContext context)
     {
+        // Reads no tenant provider breaker: it re-dispatches the same agent provider. The API's
+        // rerun route relies on that to lift the tenant's refusal holds after this runs
+        // (tamma-desktop #897, AdlEndpoints.RerunAgentRun); keep it so, or move that lift first.
         DropRunBookmarks(context);
         context.SetProperty(LimitTriedProperty, "");
         var request = BuildRequest(context);
