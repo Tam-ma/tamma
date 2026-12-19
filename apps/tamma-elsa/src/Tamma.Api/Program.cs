@@ -1445,7 +1445,12 @@ builder.Services.AddHealthChecks()
     .AddCheck<Tamma.Api.Services.Secrets.DbRoleLeastPrivilegeCheck>(
         name: "db-role-least-privilege",
         failureStatus: Microsoft.Extensions.Diagnostics.HealthChecks.HealthStatus.Unhealthy,
-        tags: new[] { "ready" });
+        tags: new[] { "ready" })
+    // Unhealthy on /health while runner tool approvals are refused because their records
+    // cannot be saved (not on /health/ready: the database is the cause, not this pod).
+    .AddCheck<Tamma.Api.Services.RunnerChannel.RunnerApprovalRecordsHealthCheck>(
+        name: "runner-approval-records",
+        failureStatus: Microsoft.Extensions.Diagnostics.HealthChecks.HealthStatus.Unhealthy);
 
 // Admin health aggregator (per-service ping fan-out for the dashboard).
 // Mirrors the TS /api/admin/health behavior.

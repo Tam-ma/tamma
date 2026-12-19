@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json.Nodes;
 using FluentAssertions;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Logging.Abstractions;
 using NUnit.Framework;
 using Tamma.Api.Services.AgentDispatch;
@@ -405,6 +406,8 @@ public class RunnerChannelSocketTests
     public async Task ARecordThatCannotBeSaved_StopsClearAllows_UntilARecordIsSavedAgain()
     {
         using var socket = await ConnectAsync(Token());
+        var health = new RunnerApprovalRecordsHealthCheck(_host);
+        (await health.CheckHealthAsync(new HealthCheckContext())).Status.Should().Be(HealthStatus.Healthy);
         var failing = true;
         _events.Before = e => failing && e.Type == RunnerChannelEventTypes.MessageReceived
             ? Task.FromException(new InvalidOperationException("event store down"))
@@ -414,6 +417,13 @@ public class RunnerChannelSocketTests
         await SendAsync(socket, "c1", "clear.allow");
         (await ReceiveAsync(socket))!["type"]!.GetValue<string>().Should().Be("allowed");
         await WaitForAsync(() => _host.RecordsFailing);
+
+        // Monitoring sees the outage: the API's health is unhealthy, naming no tenant or session.
+        var down = await health.CheckHealthAsync(new HealthCheckContext());
+        down.Status.Should().Be(HealthStatus.Unhealthy);
+        down.Description.Should().Contain("refused");
+        var shown = down.Description + string.Join(",", down.Data.Select(d => $"{d.Key}={d.Value}"));
+        shown.Should().NotContain(Tenant.ToString()).And.NotContain("sess-1").And.NotContain("acme/app");
 
         // Every later clear allow is refused while its record cannot be saved (the runner's hook
         // allows only a decision of allow), and none is kept, so a resend is decided again.
@@ -431,6 +441,7 @@ public class RunnerChannelSocketTests
         await SendAsync(socket, "c4", "clear.allow");
         (await ReceiveAsync(socket))!["type"]!.GetValue<string>().Should().Be("allowed");
         _host.RecordsFailing.Should().BeFalse("a saved record ends the outage");
+        (await health.CheckHealthAsync(new HealthCheckContext())).Status.Should().Be(HealthStatus.Healthy, "healthy again on recovery");
         _clearAllow.AfterReplies.Should().Be(1);
 
         // And clear allows are answered first again.
