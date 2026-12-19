@@ -16,6 +16,11 @@ namespace Tamma.Activities.LlmCall;
 ///   "Closed"   — provider is healthy, proceed with the call.
 ///   "HalfOpen" — cooldown elapsed, allow one probe request.
 ///   "Open"     — provider is tripped, skip to next provider.
+/// <para>No workflow uses this activity: LlmCallWorkflow checks the run's breaker with its own
+/// "Circuit Breaker Open?" gate, which calls <see cref="IsOpen"/>. The activity's API-first
+/// lookup (Story 9-11) therefore runs nowhere. Its static helpers (<see cref="RecordSuccess"/>,
+/// <see cref="RecordFailure"/>, <see cref="OpenFor"/>, <see cref="IsOpen"/>) are what the live
+/// path uses.</para>
 /// </summary>
 [Activity(
     "Tamma.LlmCall",
@@ -171,8 +176,16 @@ public class CheckCircuitBreakerActivity : Activity
         return "Closed";
     }
 
+    /// <summary>
+    /// The run's breaker check, shared by LlmCallWorkflow's live "Circuit Breaker Open?" gate:
+    /// true while the provider is open and neither its hold (an account refusal, 30 minutes)
+    /// nor, with no hold, its cooldown has passed.
+    /// </summary>
+    public static bool IsOpen(CircuitBreakerState state, DateTime nowUtc) =>
+        state.Status == CircuitBreakerStatus.Open && !CooldownElapsed(state, nowUtc);
+
     /// <summary>True once an open breaker may let a call through: after the hold, if any, else the cooldown.</summary>
-    internal static bool CooldownElapsed(CircuitBreakerState state, DateTime nowUtc)
+    public static bool CooldownElapsed(CircuitBreakerState state, DateTime nowUtc)
     {
         if (state.HoldUntilUtc is { } hold) return nowUtc >= hold;
         return state.OpenedAtUtc.HasValue && nowUtc - state.OpenedAtUtc.Value >= state.CooldownPeriod;
@@ -235,8 +248,9 @@ public class CheckCircuitBreakerActivity : Activity
 
     /// <summary>
     /// Opens the provider's breaker at once for <paramref name="hold"/> (an account refusal:
-    /// every call would fail the same way). After the hold it goes HalfOpen, so one call is
-    /// tried again. The hold is kept apart from <see cref="CircuitBreakerState.CooldownPeriod"/>.
+    /// every call would fail the same way). After the hold the provider is tried again: the
+    /// calls that reach it then are let through, and the first that is refused holds it again.
+    /// The hold is kept apart from <see cref="CircuitBreakerState.CooldownPeriod"/>.
     /// </summary>
     public static Dictionary<string, CircuitBreakerState> OpenFor(
         Dictionary<string, CircuitBreakerState> states, string providerName, TimeSpan hold)

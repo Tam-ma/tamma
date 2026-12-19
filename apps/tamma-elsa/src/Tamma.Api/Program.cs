@@ -3769,8 +3769,11 @@ adl.MapPost("/clarify/resume", AdlEndpoints.ResumeClarify);
 // to the key (no other provider could take it) is dispatched again once the person has fixed
 // the key or the model. Resumes the tenant-folded agent-rerun-{tenant}-{repo}-{branch}-{session}
 // bookmark; WorkflowsManage = tenant owner/admin; the person who asked is derived server-side.
+// It also lifts the tenant's provider refusal holds (tamma-desktop #897), so it rides the same
+// ConfigWrite limiter as the owner's breaker reset.
 adl.MapPost("/agent-run/rerun", AdlEndpoints.RerunAgentRun)
-    .Governs(new ActionKey(ActionNamespace.Effect, ExternalEffect.AgentRunRerun.ToWire()));
+    .Governs(new ActionKey(ActionNamespace.Effect, ExternalEffect.AgentRunRerun.ToWire()))
+    .RequireRateLimiting("ConfigWrite");
 // Design-proposal review gate (Story 3.7). Resumes the tenant+session-scoped
 // design-approval-{tenant}-{session} bookmark with the reviewer's approve/reject
 // decision so the workflow can finalise (approved → implementation, rejected →

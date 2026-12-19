@@ -34,6 +34,15 @@ public interface ICircuitBreakerService
     Task<CircuitBreakerStatus> OpenForAsync(string providerKey, Guid? tenantId, TimeSpan hold, CancellationToken ct = default)
         => RecordFailureAsync(providerKey, tenantId, ct);
 
+    /// <summary>
+    /// Lift a refusal hold (<see cref="OpenForAsync"/>) at once: the person asked to carry on
+    /// (tamma-desktop #897's Continue). Resets the breaker only when it is still open because of
+    /// a refusal; a breaker open for ordinary failures, or closed, is left alone. True when it
+    /// was lifted. An implementation that can't tell the two apart lifts nothing.
+    /// </summary>
+    Task<bool> LiftHoldAsync(string providerKey, Guid? tenantId, CancellationToken ct = default)
+        => Task.FromResult(false);
+
     /// <summary>Reset state to Closed with zero failures.</summary>
     Task<CircuitBreakerStatus> ResetAsync(string providerKey, Guid? tenantId, CancellationToken ct = default);
 

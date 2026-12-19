@@ -151,59 +151,128 @@ public class AgentRunRerunApiTests
 
     private const string PastDue = "PROVIDER_ERROR: Claude Code can't use your Claude subscription, usually because a payment is past due · Pay or renew at https://claude.ai/settings/billing";
 
-    /// <summary>A reporter on an in-memory event stream, with the given provider's account refused.</summary>
-    private static async Task<ProviderProblemReporter> ReporterWithRefusal(Guid tenant, string provider)
+    private sealed class Stream
     {
-        var stream = new List<DomainEvent>();
+        public readonly List<DomainEvent> Events = new();
+        public ProviderProblemReporter Reporter = null!;
+    }
+
+    /// <summary>A reporter on an in-memory event stream (every tenant), with the given tenants' provider accounts refused.</summary>
+    private static async Task<Stream> StreamWithRefusals(string provider, params Guid[] tenants)
+    {
+        var stream = new Stream();
         var events = new Mock<IEventRepository>();
         long seq = 0;
         events.Setup(e => e.AppendAsync(It.IsAny<DomainEvent>()))
-            .ReturnsAsync((DomainEvent e) => { e.SequenceNumber = ++seq; e.CreatedAt = DateTime.UtcNow; stream.Add(e); return e; });
-        events.Setup(e => e.ListByTenantAsync(tenant, ProviderProblemEventTypes.Prefix, It.IsAny<int>(), 0))
-            .ReturnsAsync((Guid _, string? prefix, int limit, int _) =>
+            .ReturnsAsync((DomainEvent e) => { e.SequenceNumber = ++seq; e.CreatedAt = DateTime.UtcNow; stream.Events.Add(e); return e; });
+        events.Setup(e => e.ListByTenantAsync(It.IsAny<Guid>(), It.IsAny<string?>(), It.IsAny<int>(), 0))
+            .ReturnsAsync((Guid tenant, string? prefix, int limit, int _) =>
             {
-                var hits = stream.Where(e => e.Type.StartsWith(prefix!, StringComparison.Ordinal))
+                var hits = stream.Events.Where(e => e.TenantId == tenant && e.Type.StartsWith(prefix!, StringComparison.Ordinal))
                     .OrderByDescending(e => e.SequenceNumber).Take(limit).ToList();
                 return ((IReadOnlyList<DomainEvent>)hits, hits.Count);
             });
-        var reporter = new ProviderProblemReporter(events.Object, Mock.Of<IProviderProblemPublisher>(), NullLogger<ProviderProblemReporter>.Instance);
-        await reporter.ReportFailureAsync(tenant, provider, new ProviderFailureReport(null, 403, PastDue, null),
-            new CircuitBreakerStatus(provider, CircuitBreakerState.Open, 1, null, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow.AddMinutes(30), false));
-        return reporter;
+        stream.Reporter = new ProviderProblemReporter(events.Object, Mock.Of<IProviderProblemPublisher>(), NullLogger<ProviderProblemReporter>.Instance);
+        foreach (var tenant in tenants)
+            await stream.Reporter.ReportFailureAsync(tenant, provider, new ProviderFailureReport(null, 403, PastDue, null), Held(provider));
+        return stream;
     }
 
-    private static Mock<ICircuitBreakerService> HeldBreaker(Guid tenant, string provider, List<string> calls)
+    private static CircuitBreakerStatus Held(string provider) =>
+        new(provider, CircuitBreakerState.Open, 1, null, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow.AddMinutes(30), false);
+
+    private static Mock<ICircuitBreakerService> HeldBreaker(Guid? tenant, string provider, List<string> calls)
     {
         var breaker = new Mock<ICircuitBreakerService>();
-        breaker.Setup(b => b.ListAsync(tenant, It.IsAny<CancellationToken>())).ReturnsAsync(new[]
-        {
-            new CircuitBreakerStatus(provider, CircuitBreakerState.Open, 1, null, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow.AddMinutes(30), false),
-        });
-        breaker.Setup(b => b.ResetAsync(provider, tenant, It.IsAny<CancellationToken>()))
-            .Callback(() => calls.Add("reset " + provider))
-            .ReturnsAsync(new CircuitBreakerStatus(provider, CircuitBreakerState.Closed, 0, null, null, null, false));
+        breaker.Setup(b => b.ListAsync(tenant, It.IsAny<CancellationToken>())).ReturnsAsync(new[] { Held(provider) });
+        breaker.Setup(b => b.LiftHoldAsync(provider, tenant, It.IsAny<CancellationToken>()))
+            .Callback(() => calls.Add("lift " + provider))
+            .ReturnsAsync(true);
         return breaker;
     }
 
+    private void SetupRerun(List<string> calls, bool held = true) =>
+        _elsa.Setup(s => s.RerunAgentRunAsync(It.IsAny<string?>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>()))
+            .Callback(() => calls.Add("rerun"))
+            .ReturnsAsync(held
+                ? new MergeApprovalResumeResult(Resumed: true, GateNotFound: false, WorkflowInstanceId: "wf-1")
+                : new MergeApprovalResumeResult(Resumed: false, GateNotFound: true, WorkflowInstanceId: null));
+
     [TestCase(null)]
     [TestCase("reply")]
-    public async Task A_rerun_lifts_the_refusal_hold_before_the_run_carries_on(string? answer)
+    public async Task A_rerun_of_a_held_run_lifts_the_refusal_hold(string? answer)
     {
         var tenant = Guid.NewGuid();
         var calls = new List<string>();
         var breaker = HeldBreaker(tenant, "anthropic", calls);
-        var problems = await ReporterWithRefusal(tenant, "anthropic");
-        _elsa.Setup(s => s.RerunAgentRunAsync(It.IsAny<string?>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>()))
-            .Callback(() => calls.Add("rerun"))
-            .ReturnsAsync(new MergeApprovalResumeResult(Resumed: true, GateNotFound: false, WorkflowInstanceId: "wf-1"));
+        var stream = await StreamWithRefusals("anthropic", tenant);
+        SetupRerun(calls);
 
         var result = await AdlEndpoints.RerunAgentRun(
             Request(answer: answer, note: answer is null ? null : "Carry on."), _elsa.Object, TenantContext(tenant),
-            Principal("alice@example.com"), NullLoggerFactory.Instance, breaker.Object, problems);
+            Principal("alice@example.com"), NullLoggerFactory.Instance, breaker.Object, stream.Reporter);
 
         StatusOf(result).Should().Be(StatusCodes.Status200OK);
-        calls.Should().Equal("reset anthropic", "rerun");
-        (await problems.OpenProblemsAsync(tenant)).Should().BeEmpty();
+        // The re-run dispatches the same agent provider again and reads no tenant breaker, so
+        // the hold is lifted once the engine has the held run.
+        calls.Should().Equal("rerun", "lift anthropic");
+        (await stream.Reporter.OpenProblemsAsync(tenant)).Should().BeEmpty();
+        var lifted = stream.Events.Should().ContainSingle(e => e.Type == ProviderHoldEventTypes.Lifted).Subject;
+        lifted.TenantId.Should().Be(tenant);
+        System.Text.Json.JsonDocument.Parse(lifted.Data!).RootElement.GetProperty("liftedBy").GetString().Should().Be("alice@example.com");
+    }
+
+    [Test]
+    public async Task A_rerun_with_no_held_run_lifts_nothing()
+    {
+        var tenant = Guid.NewGuid();
+        var calls = new List<string>();
+        var breaker = HeldBreaker(tenant, "anthropic", calls);
+        var stream = await StreamWithRefusals("anthropic", tenant);
+        SetupRerun(calls, held: false);
+
+        var result = await AdlEndpoints.RerunAgentRun(
+            Request(session: "no-such-session"), _elsa.Object, TenantContext(tenant),
+            Principal("mallory@example.com"), NullLoggerFactory.Instance, breaker.Object, stream.Reporter);
+
+        StatusOf(result).Should().Be(StatusCodes.Status404NotFound);
+        calls.Should().Equal("rerun");
+        (await stream.Reporter.OpenProblemsAsync(tenant)).Keys.Should().Equal("anthropic");
+    }
+
+    [Test]
+    public async Task A_rerun_leaves_another_tenants_hold()
+    {
+        var tenant = Guid.NewGuid();
+        var other = Guid.NewGuid();
+        var calls = new List<string>();
+        var breaker = HeldBreaker(other, "anthropic", calls);
+        var stream = await StreamWithRefusals("anthropic", other);
+        SetupRerun(calls);
+
+        var result = await AdlEndpoints.RerunAgentRun(
+            Request(), _elsa.Object, TenantContext(tenant),
+            Principal("alice@example.com"), NullLoggerFactory.Instance, breaker.Object, stream.Reporter);
+
+        StatusOf(result).Should().Be(StatusCodes.Status200OK);
+        breaker.Verify(b => b.LiftHoldAsync(It.IsAny<string>(), other, It.IsAny<CancellationToken>()), Times.Never);
+        (await stream.Reporter.OpenProblemsAsync(other)).Keys.Should().Equal("anthropic");
+    }
+
+    [Test]
+    public async Task A_self_hosted_rerun_lifts_the_system_wide_hold()
+    {
+        var calls = new List<string>();
+        var breaker = HeldBreaker(null, "anthropic", calls);
+        var stream = await StreamWithRefusals("anthropic");
+        SetupRerun(calls);
+
+        var result = await AdlEndpoints.RerunAgentRun(
+            Request(), _elsa.Object, TenantContext(null),
+            Principal("alice@example.com"), NullLoggerFactory.Instance, breaker.Object, stream.Reporter);
+
+        StatusOf(result).Should().Be(StatusCodes.Status200OK);
+        calls.Should().Equal("rerun", "lift anthropic");
     }
 
     [Test]
@@ -212,16 +281,15 @@ public class AgentRunRerunApiTests
         var tenant = Guid.NewGuid();
         var calls = new List<string>();
         var breaker = HeldBreaker(tenant, "anthropic", calls);
-        var problems = await ReporterWithRefusal(tenant, "anthropic");
-        _elsa.Setup(s => s.RerunAgentRunAsync(It.IsAny<string?>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>()))
-            .ReturnsAsync(new MergeApprovalResumeResult(Resumed: true, GateNotFound: false, WorkflowInstanceId: "wf-1"));
+        var stream = await StreamWithRefusals("anthropic", tenant);
+        SetupRerun(calls);
 
         var result = await AdlEndpoints.RerunAgentRun(
             Request(answer: "stop"), _elsa.Object, TenantContext(tenant),
-            Principal("alice@example.com"), NullLoggerFactory.Instance, breaker.Object, problems);
+            Principal("alice@example.com"), NullLoggerFactory.Instance, breaker.Object, stream.Reporter);
 
         StatusOf(result).Should().Be(StatusCodes.Status200OK);
-        breaker.Verify(b => b.ResetAsync(It.IsAny<string>(), It.IsAny<Guid?>(), It.IsAny<CancellationToken>()), Times.Never);
+        breaker.Verify(b => b.LiftHoldAsync(It.IsAny<string>(), It.IsAny<Guid?>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Test]
@@ -229,13 +297,13 @@ public class AgentRunRerunApiTests
     {
         var tenant = Guid.NewGuid();
         var breaker = HeldBreaker(tenant, "anthropic", new List<string>());
-        var problems = await ReporterWithRefusal(tenant, "anthropic");
+        var stream = await StreamWithRefusals("anthropic", tenant);
 
         var result = await AdlEndpoints.RerunAgentRun(
             Request(answer: "maybe"), _elsa.Object, TenantContext(tenant),
-            Principal("alice@example.com"), NullLoggerFactory.Instance, breaker.Object, problems);
+            Principal("alice@example.com"), NullLoggerFactory.Instance, breaker.Object, stream.Reporter);
 
         StatusOf(result).Should().Be(StatusCodes.Status400BadRequest);
-        breaker.Verify(b => b.ResetAsync(It.IsAny<string>(), It.IsAny<Guid?>(), It.IsAny<CancellationToken>()), Times.Never);
+        breaker.Verify(b => b.LiftHoldAsync(It.IsAny<string>(), It.IsAny<Guid?>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 }

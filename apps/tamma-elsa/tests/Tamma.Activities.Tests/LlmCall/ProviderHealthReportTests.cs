@@ -99,8 +99,13 @@ public class ProviderHealthReportTests
             var st = states["anthropic"];
             st.Status.Should().Be(CircuitBreakerStatus.Open, "the same account only fails again");
             st.HoldUntilUtc.Should().BeCloseTo(DateTime.UtcNow + Tamma.Core.Text.AccountRefusal.Hold, TimeSpan.FromSeconds(5));
-            CheckCircuitBreakerActivity.CooldownElapsed(st, DateTime.UtcNow.AddMinutes(29)).Should().BeFalse();
-            CheckCircuitBreakerActivity.CooldownElapsed(st, DateTime.UtcNow.AddMinutes(31)).Should().BeTrue("it is tried again once the hold is over");
+            // Through the workflow's own gate (LlmCallWorkflow's "Circuit Breaker Open?").
+            var json = CheckCircuitBreakerActivity.SerializeStates(states);
+            Tamma.ElsaServer.Workflows.LlmCallWorkflow.IsCircuitBreakerOpen("anthropic", json, DateTime.UtcNow.AddMinutes(6))
+                .Should().BeTrue("the hold is 30 minutes, not the 5-minute cooldown");
+            Tamma.ElsaServer.Workflows.LlmCallWorkflow.IsCircuitBreakerOpen("anthropic", json, DateTime.UtcNow.AddMinutes(29)).Should().BeTrue();
+            Tamma.ElsaServer.Workflows.LlmCallWorkflow.IsCircuitBreakerOpen("anthropic", json, DateTime.UtcNow.AddMinutes(31))
+                .Should().BeFalse("it is tried again once the hold is over");
         }
         else
         {
@@ -142,7 +147,10 @@ public class ProviderHealthReportTests
         states["anthropic"].HoldUntilUtc.Should().BeNull("the account worked again");
         for (var i = 0; i < 5; i++)
             states = CheckCircuitBreakerActivity.RecordFailure(states, "anthropic");
-        CheckCircuitBreakerActivity.CooldownElapsed(states["anthropic"], DateTime.UtcNow.AddSeconds(301))
-            .Should().BeTrue("an ordinary trip waits the normal cooldown, not the hold");
+        var json = CheckCircuitBreakerActivity.SerializeStates(states);
+        Tamma.ElsaServer.Workflows.LlmCallWorkflow.IsCircuitBreakerOpen("anthropic", json, DateTime.UtcNow.AddSeconds(240))
+            .Should().BeTrue("an ordinary trip is open for its cooldown");
+        Tamma.ElsaServer.Workflows.LlmCallWorkflow.IsCircuitBreakerOpen("anthropic", json, DateTime.UtcNow.AddSeconds(301))
+            .Should().BeFalse("an ordinary trip waits the normal cooldown, not the hold");
     }
 }

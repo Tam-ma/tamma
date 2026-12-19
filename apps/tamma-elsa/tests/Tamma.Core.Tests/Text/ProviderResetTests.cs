@@ -33,6 +33,7 @@ public class ProviderResetTests
         yield return new TestCaseData("5-hour limit reached ∙ resets 3pm", Utc(12, 17, 15)).SetName("a clock time later today");
         yield return new TestCaseData("5-hour limit reached ∙ resets 9:30am (UTC)", Utc(12, 18, 9, 30)).SetName("a clock time already past today is tomorrow");
         yield return new TestCaseData("Weekly limit reached, resets at 2026-12-18 19:00 ESTimated", Utc(12, 18, 19)).SetName("a zone name is a whole word");
+        yield return new TestCaseData("Monthly limit reached. Resets at 2027-01-17T10:00:00Z.", Utc(1, 17, 10, year: 2027)).SetName("up to 31 days ahead");
     }
 
     [TestCaseSource(nameof(Resets))]
@@ -50,6 +51,9 @@ public class ProviderResetTests
     [TestCase("Usage limit reached, resets at 2026-12-18 19:00 +1430")]
     [TestCase("You've hit your limit · resets Dec 18, 2pm (Mars/Olympus)")]
     [TestCase("Usage limit reached, resets at 2026-12-18 19:00 (Mars/Olympus)")]
+    [TestCase("Usage limit reached. Resets at 2200-01-01T00:00:00Z.")]
+    [TestCase("Usage limit reached. Resets at 2027-01-18T10:00:01Z.")]
+    [TestCase("Quota exceeded. Please retry after 9999999 seconds.")]
     [TestCase("")]
     [TestCase(null)]
     public void An_error_with_no_future_reset_time_or_one_it_cant_read_gives_none(string? text)

@@ -68,6 +68,9 @@ public sealed class CircuitBreakerService : ICircuitBreakerService
         var now = _clock.UtcNow.UtcDateTime;
 
         var wasHalfOpen = EffectiveStateNoWrite(health, now) == CircuitBreakerState.HalfOpen;
+        // A failure while a refusal holds the provider (a call already in flight) neither
+        // shortens the hold to the cooldown nor hides that it is a refusal's hold.
+        var held = IsRefusalHold(health, now);
 
         // Slide the failure window if expired or absent.
         if (health.FailureWindowStart is null ||
@@ -83,7 +86,11 @@ public sealed class CircuitBreakerService : ICircuitBreakerService
 
         // A HalfOpen probe that fails re-opens the circuit immediately, regardless
         // of window failure count.
-        if (wasHalfOpen)
+        if (held)
+        {
+            // Stays as OpenForAsync left it.
+        }
+        else if (wasHalfOpen)
         {
             OpenCircuit(health, now);
         }
@@ -116,11 +123,44 @@ public sealed class CircuitBreakerService : ICircuitBreakerService
         health.UpdatedAt = now;
         health.CircuitOpenUntil = now.Add(hold);
         health.HalfOpenInProgress = false;
-        health.Status = "down";
+        health.Status = HeldStatus;
 
         await _repo.SaveChangesAsync();
         return ToStatus(health, now);
     }
+
+    public async Task<bool> LiftHoldAsync(
+        string providerKey, Guid? tenantId, CancellationToken ct = default)
+    {
+        ValidateKey(providerKey);
+
+        var existing = await _repo.GetStatusAsync(providerKey, tenantId);
+        if (existing is null) return false;
+        var health = await _repo.GetOrCreateAsync(providerKey, tenantId);
+        var now = _clock.UtcNow.UtcDateTime;
+        if (!IsRefusalHold(health, now)) return false;
+
+        health.Status = "unknown";
+        health.FailureCount = 0;
+        health.FailureWindowStart = null;
+        health.CircuitOpenUntil = null;
+        health.HalfOpenInProgress = false;
+        health.UpdatedAt = now;
+
+        await _repo.SaveChangesAsync();
+        return true;
+    }
+
+    /// <summary>
+    /// The row status <see cref="OpenForAsync"/> leaves: the circuit is open because the
+    /// provider refused the account, so <see cref="LiftHoldAsync"/> may lift it. An ordinary trip
+    /// sets "down", which it never lifts.
+    /// </summary>
+    internal const string HeldStatus = "held";
+
+    private static bool IsRefusalHold(ProviderHealth health, DateTime now) =>
+        string.Equals(health.Status, HeldStatus, StringComparison.Ordinal)
+        && EffectiveStateNoWrite(health, now) == CircuitBreakerState.Open;
 
     public async Task<CircuitBreakerStatus> GetStateAsync(
         string providerKey, Guid? tenantId, CancellationToken ct = default)

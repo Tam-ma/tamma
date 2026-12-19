@@ -34,7 +34,8 @@ public static class ProviderWire
     /// <summary>
     /// True when the provider refused the account itself, so every call fails the same way and
     /// it is held out of rotation for <see cref="AccountRefusal.Hold"/>: a billing or sign-in
-    /// refusal (<see cref="AccountRefusal"/>), or the provider refusing the key (HTTP 401/403).
+    /// refusal (<see cref="AccountRefusal"/>), or the provider refusing the key (HTTP 401, or a
+    /// 403 that says the key, authentication or billing; not one about a model, region or policy).
     /// Never for Tamma's own refusals, nor for Tamma having no key
     /// (<see cref="CredentialUnavailable"/>: no provider call was made, and a key added in
     /// Settings must work at once).
@@ -48,8 +49,30 @@ public static class ProviderWire
         if (text.StartsWith(CredentialUnavailable, StringComparison.Ordinal)
             || text.StartsWith(QuotaExhausted, StringComparison.Ordinal))
             return false;
-        return httpStatus is 401 or 403;
+        return RefusesKey(text, httpStatus);
     }
+
+    /// <summary>
+    /// The provider refused the key: any 401 (authentication), but a 403 only when it says so
+    /// (the key, authentication or billing). A 403 about one model's access, a region or a
+    /// content policy is an ordinary failure of that call: the key works for the rest.
+    /// </summary>
+    private static bool RefusesKey(string text, int? httpStatus) => httpStatus switch
+    {
+        401 => true,
+        403 => KeyWording.IsMatch(text) && !ScopedWording.IsMatch(text),
+        _ => false,
+    };
+
+    private static readonly System.Text.RegularExpressions.Regex KeyWording = new(
+        @"api[ _-]?key|x-api-key|authenticat|unauthori[sz]ed|invalid[ _-]?(?:key|token)|credential|billing|payment",
+        System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant,
+        TimeSpan.FromMilliseconds(100));
+
+    private static readonly System.Text.RegularExpressions.Regex ScopedWording = new(
+        @"\bmodels?\b|\bregion\b|\bcountry\b|territor|\bpolicy\b|\bpolicies\b",
+        System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant,
+        TimeSpan.FromMilliseconds(100));
 
     private static bool IsCodeChar(char c) => c is >= 'A' and <= 'Z' or >= '0' and <= '9' or '_';
 }

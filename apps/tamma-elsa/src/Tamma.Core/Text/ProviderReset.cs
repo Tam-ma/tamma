@@ -6,7 +6,8 @@ namespace Tamma.Core.Text;
 /// <summary>
 /// Reads when a provider's usage comes back out of its limit error (port of tamma-desktop
 /// <c>limits::reset_from_text</c>), so "out of usage" can say until when. Only a time in the
-/// future counts: a stale or misread time must never look like "back now".
+/// future, at most <see cref="Horizon"/> (31 days) ahead, counts: a stale or misread time must
+/// never look like "back now", nor like "out for years".
 ///
 /// Understood shapes (case-insensitive):
 /// <list type="bullet">
@@ -77,7 +78,7 @@ public static class ProviderReset
         if (string.IsNullOrWhiteSpace(text)) return null;
         try
         {
-            return Parse(text, now) is { } at && at > now ? at : null;
+            return Parse(text, now) is { } at && at > now && at <= now + Horizon ? at : null;
         }
         catch (Exception ex) when (ex is RegexMatchTimeoutException or UnreadableZoneException
             or ArgumentException or FormatException or OverflowException)
@@ -87,6 +88,12 @@ public static class ProviderReset
             return null;
         }
     }
+
+    /// <summary>
+    /// The furthest a reset time may be: a provider's longest usage window is a month, so a time
+    /// further out (2200, a wait of months) is a misread, and gives no time.
+    /// </summary>
+    public static readonly TimeSpan Horizon = TimeSpan.FromDays(31);
 
     /// <summary>A zone in the text that can't be read: the time it qualifies is no time.</summary>
     private sealed class UnreadableZoneException : Exception;

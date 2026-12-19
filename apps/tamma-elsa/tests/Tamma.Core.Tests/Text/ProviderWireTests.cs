@@ -35,7 +35,16 @@ public class ProviderWireTests
     [TestCase("ERROR: Your account has been suspended.", 500, true)]
     [TestCase("PROVIDER_ERROR: {\"error\":{\"type\":\"authentication_error\",\"message\":\"invalid x-api-key\"}}", 401, true)]
     [TestCase("PROVIDER_ERROR: Incorrect API key provided: sk-...abcd.", 401, true)]
-    [TestCase("PROVIDER_ERROR: forbidden", 403, true)]
+    [TestCase("PROVIDER_ERROR: Invalid API key", 403, true)]
+    [TestCase("PROVIDER_ERROR: {\"error\":{\"type\":\"authentication_error\",\"message\":\"invalid x-api-key\"}}", 403, true)]
+    [TestCase("PROVIDER_ERROR: no access to model claude-opus-4", 401, true)]
+    // A 403 is a refused key only when it says so: model access, a region or a policy is an
+    // ordinary failure of that call, and the rest of the provider keeps working.
+    [TestCase("PROVIDER_ERROR: forbidden", 403, false)]
+    [TestCase("PROVIDER_ERROR: {\"error\":{\"type\":\"permission_error\",\"message\":\"Your API key does not have access to model claude-opus-4\"}}", 403, false)]
+    [TestCase("PROVIDER_ERROR: The model `gpt-5` does not exist or you do not have access to it.", 403, false)]
+    [TestCase("PROVIDER_ERROR: unsupported_country_region_territory: Country, region, or territory not supported", 403, false)]
+    [TestCase("PROVIDER_ERROR: The request was blocked by the content policy.", 403, false)]
     [TestCase("TENANT_NOT_ENTITLED: payment is past due on the Tamma plan", 403, false)]
     [TestCase("PROVIDER_CREDENTIAL_UNAVAILABLE: no key", 401, false)]
     [TestCase("PROVIDER_ERROR: 503 upstream", 503, false)]

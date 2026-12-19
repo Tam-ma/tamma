@@ -652,8 +652,13 @@ public sealed class ManagedAgent : IManagedAgent
             && Tamma.Core.Text.AccountRefusal.Classify(reason) != Tamma.Core.Text.AccountRefusalKind.None;
         // A refusal that came with a status RetryCheck retries is not retried on the same
         // account (as a used-up limit carries 402).
+        // The provider's own status is kept (logged, and on the result) for diagnostics.
+        int? originalHttpStatus = null;
         if (refused && httpStatus is null or 0 or 429 or (>= 500 and <= 599))
+        {
+            originalHttpStatus = httpStatus;
             httpStatus = AgentRunFailureCodes.AccountRefusedHttpStatus;
+        }
         var handover = changed && attempt is { ReachedOutside: false }
             && (failureCode == AgentRunFailureCodes.QuotaExhausted || httpStatus == 404 || refused)
             ? attempt.Record(failureCode == AgentRunFailureCodes.QuotaExhausted
@@ -664,9 +669,9 @@ public sealed class ManagedAgent : IManagedAgent
             : null;
         var held = changed && handover is null;
         _logger.LogWarning(
-            "Managed run failed: failureCode={FailureCode}, httpStatus={HttpStatus}, "
+            "Managed run failed: failureCode={FailureCode}, httpStatus={HttpStatus}, originalHttpStatus={OriginalHttpStatus}, "
             + "provider={Provider}, role={Role}, correlationId={CorrelationId}, tenantId={TenantId}",
-            failureCode, httpStatus, ctx.Provider, ctx.Role, ctx.CorrelationId, ctx.TenantId);
+            failureCode, httpStatus, originalHttpStatus, ctx.Provider, ctx.Role, ctx.CorrelationId, ctx.TenantId);
 
         var result = new AgentRunResult
         {
@@ -690,6 +695,7 @@ public sealed class ManagedAgent : IManagedAgent
             FailureCode = failureCode,
             FailureReason = reason,
             HttpStatusCode = httpStatus,
+            OriginalHttpStatusCode = originalHttpStatus,
             // Story 39-9 — additive; set only on the CONTENT_VALIDATION_FAILED path.
             ContentValid = contentValid,
             RepairTurns = repairTurns,

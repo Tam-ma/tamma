@@ -75,6 +75,53 @@ public class CircuitBreakerStateMachineTests
         await open.Should().ThrowAsync<ArgumentOutOfRangeException>();
     }
 
+    [Test]
+    public async Task LiftHold_LiftsARefusalHold_AtOnce()
+    {
+        await _sut.OpenForAsync("anthropic", null, TimeSpan.FromMinutes(30));
+
+        (await _sut.LiftHoldAsync("anthropic", null)).Should().BeTrue();
+        (await _sut.GetStateAsync("anthropic", null)).State.Should().Be(CircuitBreakerState.Closed);
+    }
+
+    [Test]
+    public async Task LiftHold_LeavesABreakerOpenForOrdinaryFailures()
+    {
+        for (var i = 0; i < 5; i++)
+            await _sut.RecordFailureAsync("anthropic", null);
+        (await _sut.GetStateAsync("anthropic", null)).State.Should().Be(CircuitBreakerState.Open);
+
+        (await _sut.LiftHoldAsync("anthropic", null)).Should().BeFalse();
+        (await _sut.GetStateAsync("anthropic", null)).State.Should().Be(CircuitBreakerState.Open);
+    }
+
+    [Test]
+    public async Task LiftHold_LeavesAHoldThatAnOrdinaryTripReplaced()
+    {
+        await _sut.OpenForAsync("anthropic", null, TimeSpan.FromMinutes(30));
+        _clock.Advance(TimeSpan.FromMinutes(30));
+        await _sut.RecordFailureAsync("anthropic", null); // the call let through fails, not refused
+
+        (await _sut.LiftHoldAsync("anthropic", null)).Should().BeFalse();
+    }
+
+    [Test]
+    public async Task AFailureDuringTheHold_NeitherShortensItNorHidesIt()
+    {
+        await _sut.OpenForAsync("anthropic", null, TimeSpan.FromMinutes(30));
+        for (var i = 0; i < 5; i++)
+            await _sut.RecordFailureAsync("anthropic", null);
+
+        (await _sut.GetStateAsync("anthropic", null)).CircuitOpenUntil.Should().Be(Start.AddMinutes(30));
+        (await _sut.LiftHoldAsync("anthropic", null)).Should().BeTrue("it is still the refusal's hold");
+    }
+
+    [Test]
+    public async Task LiftHold_DoesNothingToAClosedBreaker()
+    {
+        (await _sut.LiftHoldAsync("anthropic", null)).Should().BeFalse();
+    }
+
     // ── Closed → Open ────────────────────────────────────────────────────────
 
     [Test]

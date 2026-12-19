@@ -881,7 +881,7 @@ public static partial class ActionCatalog
         // agent-run re-run — a tenant owner/admin re-runs an agent run held because the model
         // was not available to the key. Machinery: a person's own command; the agent work
         // itself is gated where the run was first dispatched.
-        Effect(ExternalEffect.AgentRunRerun, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Re-run a held agent run", "Dispatch again an agent run held because the model was not available to the key.",
+        Effect(ExternalEffect.AgentRunRerun, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Re-run a held agent run", "Dispatch again an agent run held because the model was not available to the key. Also lifts the tenant's provider breakers held because the provider refused the account (tamma-desktop #897).",
             "POST /api/adl/agent-run/rerun — AdlEndpoints.RerunAgentRun", machinery: true),
 
         // project-setup flow — a tenant owner/admin starts setup and answers its conventions

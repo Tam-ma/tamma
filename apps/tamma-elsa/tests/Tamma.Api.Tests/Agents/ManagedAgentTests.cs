@@ -809,6 +809,7 @@ public class ManagedAgentTests
         run.HttpStatusCode.Should().Be(AgentRunFailureCodes.AccountRefusedHttpStatus,
             "the same account only fails again, so the engine moves to the next provider");
         new[] { 0, 429, 502, 503, 504 }.Should().NotContain(run.HttpStatusCode!.Value);
+        run.OriginalHttpStatusCode.Should().Be(status, "the provider's own status is kept for diagnostics");
     }
 
     // Only the provider's own error text can be a refusal: a tool's output, or Tamma's own
@@ -828,6 +829,7 @@ public class ManagedAgentTests
         run.FailureCode.Should().Be("PROVIDER_ERROR");
         run.HttpStatusCode.Should().Be(0, "the status is the call's own, not a refusal's");
         run.Handover.Should().BeNull("the account was not refused, so the changed workspace is held");
+        run.OriginalHttpStatusCode.Should().BeNull("nothing was remapped");
         run.NoFailover.Should().BeTrue();
     }
 

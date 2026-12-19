@@ -20,6 +20,13 @@ public static class ProviderProblemEventTypes
     public const string Prefix = "PROVIDER.PROBLEM.";
 }
 
+/// <summary>Event types for a person lifting a provider's refusal hold (tamma-desktop #897).</summary>
+public static class ProviderHoldEventTypes
+{
+    /// <summary>A person's re-run lifted a provider's refusal hold: who, which provider, why.</summary>
+    public const string Lifted = "PROVIDER.HOLD.LIFTED";
+}
+
 /// <summary>
 /// What the engine says about a failed provider call (all optional). <see cref="Held"/> is a
 /// failure that runs on no other provider (#598): the work waits for this one, so no list of
@@ -101,13 +108,14 @@ public sealed class ProviderProblemReporter(
             }
         }
         if (string.Equals(report.FailureCode, "quota", StringComparison.Ordinal)
-            || (report.Error?.StartsWith("QUOTA_EXHAUSTED", StringComparison.Ordinal) ?? false))
+            || (report.Error?.TrimStart().StartsWith(Tamma.Core.Text.ProviderWire.QuotaExhausted, StringComparison.Ordinal) ?? false))
             return ProviderProblems.OutOfUsage;
         if (report.Error?.TrimStart().StartsWith(Tamma.Core.Text.ProviderWire.CredentialUnavailable, StringComparison.Ordinal) ?? false)
             return ProviderProblems.NeedsKey;
         // A 401/403 is the provider refusing the key only when no Tamma gate answered it
-        // (TENANT_NOT_ENTITLED is a 403 from Tamma itself, with no provider call).
-        if (report.HttpStatus is 401 or 403 && IsProviderWire(report.Error))
+        // (TENANT_NOT_ENTITLED is a 403 from Tamma itself, with no provider call), and a 403 only
+        // when it says so: one about a model's access, a region or a policy is no refused key.
+        if (report.HttpStatus is 401 or 403 && Tamma.Core.Text.ProviderWire.RefusesAccount(report.Error, report.HttpStatus))
             return ProviderProblems.NeedsKey;
         if (!IsProviderWire(report.Error)) return null;
         if (after.State == CircuitBreakerState.Open)
@@ -254,29 +262,40 @@ public sealed class ProviderProblemReporter(
     /// The person asked to carry on (a re-run of a held agent run, the SaaS's Continue;
     /// tamma-desktop #897): every provider held because it refused the account (a payment past
     /// due, an unusable subscription, a lost sign-in or key) is reached again at once, as the
-    /// Desktop's Continue lifts the hold. Its breaker is reset and its open problem ends without
-    /// a chat notice (the person did it); the next refusal holds it again. A provider out of
-    /// usage or not responding stays held. Returns the providers lifted. Never throws.
+    /// Desktop's Continue lifts the hold. Only a breaker still held for a refusal is lifted
+    /// (<see cref="ICircuitBreakerService.LiftHoldAsync"/>); one open for ordinary failures, out
+    /// of usage or not responding stays as it is. Its open problem ends without a chat notice
+    /// (the person did it), and the lift is recorded (<see cref="ProviderHoldEventTypes.Lifted"/>).
+    /// The next refusal holds the provider again. A self-hosted install (no tenant) has no
+    /// problem stream: its system-wide breakers held for a refusal are lifted. Returns the
+    /// providers lifted. Never throws.
     /// </summary>
     public async Task<IReadOnlyList<string>> LiftRefusalHoldsAsync(
-        Guid tenantId, ICircuitBreakerService breaker, CancellationToken ct = default)
+        Guid? tenantId, ICircuitBreakerService breaker, string? liftedBy = null, CancellationToken ct = default)
     {
-        if (tenantId == Guid.Empty) return Array.Empty<string>();
         var lifted = new List<string>();
         try
         {
-            var open = await OpenProblemsAsync(tenantId).ConfigureAwait(false);
+            if (tenantId is not { } tenant || tenant == Guid.Empty)
+            {
+                foreach (var h in await breaker.ListAsync(null, ct).ConfigureAwait(false))
+                    if (h.State == CircuitBreakerState.Open
+                        && await breaker.LiftHoldAsync(h.ProviderKey, null, ct).ConfigureAwait(false))
+                        lifted.Add(h.ProviderKey);
+                return lifted;
+            }
+
+            var open = await OpenProblemsAsync(tenant).ConfigureAwait(false);
             var refused = open.Values.Where(p => RefusalProblems.Contains(p.Problem)).ToList();
             if (refused.Count == 0) return lifted;
-            var health = await breaker.ListAsync(tenantId, ct).ConfigureAwait(false);
+            var health = await breaker.ListAsync(tenant, ct).ConfigureAwait(false);
             foreach (var problem in refused)
             {
-                var held = health.Any(h => string.Equals(h.ProviderKey, problem.Provider, StringComparison.OrdinalIgnoreCase)
-                    && h.State != CircuitBreakerState.Closed);
-                if (!held) continue;
-                await breaker.ResetAsync(problem.Provider, tenantId, ct).ConfigureAwait(false);
-                await EndProblemAsync(tenantId, problem.Provider, tell: false, ct).ConfigureAwait(false);
-                lifted.Add(problem.Provider);
+                if (!health.Any(h => string.Equals(h.ProviderKey, problem.Provider, StringComparison.OrdinalIgnoreCase)
+                        && h.State != CircuitBreakerState.Closed))
+                    continue;
+                if (await LiftAsync(tenant, problem, breaker, liftedBy, ct).ConfigureAwait(false))
+                    lifted.Add(problem.Provider);
             }
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -284,6 +303,55 @@ public sealed class ProviderProblemReporter(
             logger.LogWarning(ex, "Refusal holds for tenant {TenantId} could not be lifted", tenantId);
         }
         return lifted;
+    }
+
+    /// <summary>
+    /// Lift one provider's hold under its gate, so a refusal told meanwhile waits and is told
+    /// again after the lift (never lost). Only the very problem that was listed is ended: one
+    /// told after the list was read (a new event) is left open, and its breaker held.
+    /// </summary>
+    private async Task<bool> LiftAsync(
+        Guid tenantId, OpenProblem listed, ICircuitBreakerService breaker, string? liftedBy, CancellationToken ct)
+    {
+        var gate = GateFor(tenantId, listed.Provider);
+        try
+        {
+            await gate.WaitAsync(ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return false;
+        }
+        try
+        {
+            var open = await OpenProblemsAsync(tenantId).ConfigureAwait(false);
+            if (!open.TryGetValue(listed.Provider, out var current) || current.Sequence != listed.Sequence) return false;
+            if (!await breaker.LiftHoldAsync(listed.Provider, tenantId, ct).ConfigureAwait(false)) return false;
+            await AppendAsync(tenantId, ProviderProblemEventTypes.Cleared, listed.Provider, ProviderProblems.Back, null, null).ConfigureAwait(false);
+            await events.AppendAsync(new DomainEvent
+            {
+                Type = ProviderHoldEventTypes.Lifted,
+                TenantId = tenantId,
+                Tags = JsonSerializer.Serialize(new Dictionary<string, string?>
+                {
+                    ["tenantId"] = tenantId.ToString("D"),
+                    ["provider"] = listed.Provider,
+                }),
+                Metadata = """{"workflowVersion":"1.0.0","eventSource":"system"}""",
+                Data = JsonSerializer.Serialize(new Dictionary<string, string?>
+                {
+                    ["provider"] = listed.Provider,
+                    ["problem"] = listed.Problem,
+                    ["liftedBy"] = liftedBy,
+                    ["reason"] = "agent_run_rerun",
+                }, Json),
+            }).ConfigureAwait(false);
+            return true;
+        }
+        finally
+        {
+            gate.Release();
+        }
     }
 
     /// <summary>The problems a refused account shows (see <see cref="Classify"/>).</summary>
@@ -389,7 +457,9 @@ public sealed class ProviderProblemReporter(
     }
 
     /// <summary>An open problem: the latest problem event for its provider is a report.</summary>
-    public sealed record OpenProblem(string Provider, string Problem, string? Fallback, DateTimeOffset? Until, DateTimeOffset Since);
+    /// <param name="Sequence">The reporting event's place in the stream: two problems told in
+    /// the same instant still differ.</param>
+    public sealed record OpenProblem(string Provider, string Problem, string? Fallback, DateTimeOffset? Until, DateTimeOffset Since, long Sequence = 0);
 
     /// <summary>The tenant's open provider problems, by provider.</summary>
     public async Task<IReadOnlyDictionary<string, OpenProblem>> OpenProblemsAsync(Guid tenantId)
@@ -406,7 +476,7 @@ public sealed class ProviderProblemReporter(
             {
                 open[data.Provider] = new OpenProblem(
                     data.Provider, data.Problem, data.Fallback, data.Until,
-                    new DateTimeOffset(DateTime.SpecifyKind(e.CreatedAt, DateTimeKind.Utc)));
+                    new DateTimeOffset(DateTime.SpecifyKind(e.CreatedAt, DateTimeKind.Utc)), e.SequenceNumber);
             }
         }
         return open;

@@ -92,6 +92,26 @@ public class ProviderProblemReporterTests
         _told.Should().ContainSingle().Which.Should().Be(new ProviderProblem("openai", ProviderProblems.NeedsKey, null, null));
     }
 
+    [Test]
+    public async Task AQuotaErrorWithLeadingSpace_IsOutOfUsage()
+    {
+        await _sut.ReportFailureAsync(Tenant, "anthropic", new ProviderFailureReport(null, 402, "  QUOTA_EXHAUSTED: credits used up", null), Closed());
+
+        _told.Should().ContainSingle().Which.Problem.Should().Be(ProviderProblems.OutOfUsage);
+    }
+
+    [Test]
+    public async Task AModelAccess403_IsNoRefusedKey_AndIsNotHeld()
+    {
+        var report = new ProviderFailureReport(null, 403,
+            "PROVIDER_ERROR: {\"error\":{\"type\":\"permission_error\",\"message\":\"Your API key does not have access to model claude-opus-4\"}}", "openai");
+
+        await _sut.ReportFailureAsync(Tenant, "anthropic", report, Closed());
+
+        _told.Should().BeEmpty("the key works for the provider's other models");
+        ProviderProblemReporter.IsAccountRefusal(report).Should().BeFalse();
+    }
+
     private const string PastDue = "PROVIDER_ERROR: Claude Code can't use your Claude subscription, usually because a payment is past due · Pay or renew at https://claude.ai/settings/billing";
 
     [TestCase(402, PastDue, ProviderProblems.PaymentDue)]
@@ -433,8 +453,7 @@ public class ProviderProblemReporterTests
     {
         var breaker = new Mock<ICircuitBreakerService>();
         breaker.Setup(b => b.ListAsync(Tenant, It.IsAny<CancellationToken>())).ReturnsAsync(health);
-        breaker.Setup(b => b.ResetAsync(It.IsAny<string>(), Tenant, It.IsAny<CancellationToken>()))
-            .ReturnsAsync((string k, Guid? _, CancellationToken _) => Closed(k));
+        breaker.Setup(b => b.LiftHoldAsync(It.IsAny<string>(), Tenant, It.IsAny<CancellationToken>())).ReturnsAsync(true);
         return breaker;
     }
 
@@ -448,7 +467,7 @@ public class ProviderProblemReporterTests
         var lifted = await _sut.LiftRefusalHoldsAsync(Tenant, breaker.Object);
 
         lifted.Should().Equal("anthropic");
-        breaker.Verify(b => b.ResetAsync("anthropic", Tenant, It.IsAny<CancellationToken>()), Times.Once);
+        breaker.Verify(b => b.LiftHoldAsync("anthropic", Tenant, It.IsAny<CancellationToken>()), Times.Once);
         (await _sut.OpenProblemsAsync(Tenant)).Should().BeEmpty();
         _told.Should().BeEmpty("the person lifted it, so the chat is not told it is back");
     }
@@ -463,7 +482,20 @@ public class ProviderProblemReporterTests
         var lifted = await _sut.LiftRefusalHoldsAsync(Tenant, breaker.Object);
 
         lifted.Should().Equal("openai");
-        breaker.Verify(b => b.ResetAsync("anthropic", It.IsAny<Guid?>(), It.IsAny<CancellationToken>()), Times.Never);
+        breaker.Verify(b => b.LiftHoldAsync("anthropic", It.IsAny<Guid?>(), It.IsAny<CancellationToken>()), Times.Never);
+        (await _sut.OpenProblemsAsync(Tenant)).Keys.Should().Equal("anthropic");
+    }
+
+    [Test]
+    public async Task Continue_LeavesABreakerOpenForOrdinaryFailures_AndItsProblem()
+    {
+        await _sut.ReportFailureAsync(Tenant, "anthropic", new ProviderFailureReport(null, 403, PastDue, "openai"), Open());
+        var breaker = Breaker(Open());
+        breaker.Setup(b => b.LiftHoldAsync("anthropic", Tenant, It.IsAny<CancellationToken>())).ReturnsAsync(false);
+
+        var lifted = await _sut.LiftRefusalHoldsAsync(Tenant, breaker.Object);
+
+        lifted.Should().BeEmpty();
         (await _sut.OpenProblemsAsync(Tenant)).Keys.Should().Equal("anthropic");
     }
 
@@ -476,7 +508,7 @@ public class ProviderProblemReporterTests
         var lifted = await _sut.LiftRefusalHoldsAsync(Tenant, breaker.Object);
 
         lifted.Should().BeEmpty();
-        breaker.Verify(b => b.ResetAsync(It.IsAny<string>(), It.IsAny<Guid?>(), It.IsAny<CancellationToken>()), Times.Never);
+        breaker.Verify(b => b.LiftHoldAsync(It.IsAny<string>(), It.IsAny<Guid?>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Test]
@@ -489,5 +521,43 @@ public class ProviderProblemReporterTests
         var act = () => _sut.LiftRefusalHoldsAsync(Tenant, breaker.Object);
 
         (await act.Should().NotThrowAsync()).Which.Should().BeEmpty();
+    }
+
+
+    [Test]
+    public async Task Continue_ARefusalThatComesInDuringTheLift_IsToldAgain_NotLost()
+    {
+        await _sut.ReportFailureAsync(Tenant, "anthropic", new ProviderFailureReport(null, 403, PastDue, "openai"), Open());
+        _told.Clear();
+        var breaker = Breaker(Open());
+        Task? refusedAgain = null;
+        // The account is refused again just after its breaker was reset by the lift.
+        breaker.Setup(b => b.LiftHoldAsync("anthropic", Tenant, It.IsAny<CancellationToken>()))
+            .Callback(() => refusedAgain = _sut.ReportFailureAsync(Tenant, "anthropic", new ProviderFailureReport(null, 403, PastDue, "openai"), Open()))
+            .ReturnsAsync(true);
+
+        await _sut.LiftRefusalHoldsAsync(Tenant, breaker.Object);
+        await refusedAgain!;
+
+        (await _sut.OpenProblemsAsync(Tenant)).Keys.Should().Equal(new[] { "anthropic" }, "the breaker is held again, so its problem is open");
+        _told.Should().ContainSingle().Which.Problem.Should().Be(ProviderProblems.PaymentDue);
+    }
+
+    [Test]
+    public async Task Continue_AProblemToldAfterTheListWasRead_IsNotEnded()
+    {
+        await _sut.ReportFailureAsync(Tenant, "anthropic", new ProviderFailureReport(null, 403, PastDue, "openai"), Open());
+        var breaker = Breaker(Open());
+        // While the lift reads the breakers, a fresh refusal of another kind is told.
+        breaker.Setup(b => b.ListAsync(Tenant, It.IsAny<CancellationToken>()))
+            .Callback(() => _sut.ReportFailureAsync(Tenant, "anthropic",
+                new ProviderFailureReport(null, 400, "PROVIDER_ERROR: Not logged in · Please run /login", "openai"), Open()).GetAwaiter().GetResult())
+            .ReturnsAsync(new[] { Open() });
+
+        var lifted = await _sut.LiftRefusalHoldsAsync(Tenant, breaker.Object);
+
+        lifted.Should().BeEmpty();
+        breaker.Verify(b => b.LiftHoldAsync(It.IsAny<string>(), It.IsAny<Guid?>(), It.IsAny<CancellationToken>()), Times.Never);
+        (await _sut.OpenProblemsAsync(Tenant))["anthropic"].Problem.Should().Be(ProviderProblems.NeedsKey);
     }
 }
