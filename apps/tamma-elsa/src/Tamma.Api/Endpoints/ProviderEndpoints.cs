@@ -167,8 +167,9 @@ public static class ProviderEndpoints
         var report = new ProviderFailureReport(
             body?.FailureCode, body?.HttpStatus, body?.Error, fallback, body?.Held ?? false, chain);
         // Port of tamma-desktop #897: a provider that refused the account (a payment past due,
-        // an unusable subscription, a lost sign-in) fails every call the same way, so it is out
-        // of rotation at once, for a bounded time, then one call is let through again.
+        // an unusable subscription, a lost sign-in, its key) fails every call the same way, so
+        // it is out of rotation at once, for a bounded time. After the hold the breaker is
+        // half-open: calls reach the provider again, and a refused one holds it again at once.
         var s = ProviderProblemReporter.IsAccountRefusal(report)
             ? await breaker.OpenForAsync(key, tc.TenantId, Tamma.Core.Text.AccountRefusal.Hold)
             : await breaker.RecordFailureAsync(key, tc.TenantId);

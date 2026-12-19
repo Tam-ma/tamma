@@ -165,7 +165,20 @@ public class ProviderHealthEndpointsIntegrationTests
 
         _clock.Advance(Tamma.Core.Text.AccountRefusal.Hold);
         (await GetStateAsync("anthropic")).RootElement.GetProperty("state").GetString()
-            .Should().Be("HalfOpen", "once the hold is over one call is let through, in case the bill was paid");
+            .Should().Be("HalfOpen", "once the hold is over the provider is tried again, in case the bill was paid");
+    }
+
+    [Test]
+    public async Task AKeyRefusal_TakesTheProviderOutOfRotationAtOnce()
+    {
+        var resp = await _client.PostAsJsonAsync("/api/providers/health/providers/anthropic/failure", new
+        {
+            error = "PROVIDER_ERROR: {\"error\":{\"type\":\"authentication_error\",\"message\":\"invalid x-api-key\"}}",
+            httpStatus = 401,
+        });
+        resp.EnsureSuccessStatusCode();
+
+        (await GetStateAsync("anthropic")).RootElement.GetProperty("state").GetString().Should().Be("Open");
     }
 
     [Test]

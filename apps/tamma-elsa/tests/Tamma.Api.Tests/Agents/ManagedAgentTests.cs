@@ -792,6 +792,25 @@ public class ManagedAgentTests
         AssertExactlyOneTerminalFailed();
     }
 
+    [TestCase(429)]
+    [TestCase(0)]
+    [TestCase(503)]
+    public async Task RunAsync_ARefusalWithARetryableStatus_IsNotRetriedOnTheSameProvider(int status)
+    {
+        SetupResolve(Guid.NewGuid(), "anthropic", "claude-sonnet-4");
+        SetupGateAllow();
+        SetupBudgetWithin();
+        SetupCredential(CredentialSource.Platform);
+        SetupRunnerReturns(status, "Claude Code can't use your Claude subscription, usually because a payment is past due", WorkspaceOnly());
+
+        var run = await _sut.RunAsync(Req(Guid.NewGuid(), "developer"));
+
+        run.FailureCode.Should().Be("PROVIDER_ERROR");
+        run.HttpStatusCode.Should().Be(AgentRunFailureCodes.AccountRefusedHttpStatus,
+            "the same account only fails again, so the engine moves to the next provider");
+        new[] { 0, 429, 502, 503, 504 }.Should().NotContain(run.HttpStatusCode!.Value);
+    }
+
     [TestCase("git_operations", "{\"subcommand\":\"push\"}")]
     [TestCase("shell_execute", "{\"command\":\"ls\"}")]
     [TestCase("some_mcp_tool", "{}")]

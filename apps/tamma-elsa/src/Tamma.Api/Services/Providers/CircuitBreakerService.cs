@@ -105,6 +105,8 @@ public sealed class CircuitBreakerService : ICircuitBreakerService
         string providerKey, Guid? tenantId, TimeSpan hold, CancellationToken ct = default)
     {
         ValidateKey(providerKey);
+        if (hold <= TimeSpan.Zero)
+            throw new ArgumentOutOfRangeException(nameof(hold), hold, "A hold must be longer than zero.");
 
         var health = await _repo.GetOrCreateAsync(providerKey, tenantId);
         var now = _clock.UtcNow.UtcDateTime;

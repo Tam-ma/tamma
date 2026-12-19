@@ -141,10 +141,14 @@ public class RecordDiagnosticsInlineActivity : CodeActivity
         return CheckCircuitBreakerActivity.RecordFailure(cbStates, providerName);
     }
 
-    /// <summary>The provider refused the account itself, read from its own error message only.</summary>
+    /// <summary>
+    /// The provider refused the account itself (a billing or sign-in refusal, or its key: HTTP
+    /// 401/403), read from its own error message and status only; the API reads the same rule
+    /// (<see cref="Tamma.Core.Text.ProviderWire.RefusesAccount"/>).
+    /// </summary>
     internal static bool IsAccountRefusal(ProviderAttemptDiagnostic d) =>
-        IsProvidersOwnFailure(d)
-        && Tamma.Core.Text.AccountRefusal.Classify(d.ErrorMessage) != Tamma.Core.Text.AccountRefusalKind.None;
+        !d.Succeeded && DiagnosticFailureCodes.CountsAsProviderFailure(d) && d.FailureCode != DiagnosticFailureCodes.Budget
+        && Tamma.Core.Text.ProviderWire.RefusesAccount(d.ErrorMessage, d.HttpStatusCode);
 
     /// <summary>How often a provider's ordinary successes are reported, per tenant.</summary>
     internal static readonly TimeSpan SuccessReportInterval = TimeSpan.FromMinutes(1);
@@ -172,22 +176,15 @@ public class RecordDiagnosticsInlineActivity : CodeActivity
     internal static void FailureReported(string key) => FailedSinceReport[key] = 0;
 
     /// <summary>
-    /// Wire codes for failures Tamma decided itself (entitlement, spend cap, config, loop limit,
-    /// empty or invalid output): the provider was fine, so they are neither reported nor told.
+    /// A failure that is the provider's own (port of tamma-desktop #630): not one Tamma decided
+    /// itself (entitlement, spend cap, config, loop limit, empty or invalid output). The API's
+    /// reporter reads the same rule (<see cref="Tamma.Core.Text.ProviderWire.IsProvidersOwn"/>).
     /// </summary>
-    private static readonly string[] TammaOwnCodes =
-    {
-        "TENANT_NOT_ENTITLED", "SAAS_PROVIDER_NOT_ALLOWED", "BUDGET_EXCEEDED", "AGENT_UNRESOLVED",
-        "LOOP_EXHAUSTED", "EMPTY_REPLY", "CONTENT_VALIDATION_FAILED",
-    };
-
-    /// <summary>A failure that is the provider's own (port of tamma-desktop #630).</summary>
     internal static bool IsProvidersOwnFailure(ProviderAttemptDiagnostic d)
     {
         if (d.Succeeded || !DiagnosticFailureCodes.CountsAsProviderFailure(d)) return false;
         if (d.FailureCode == DiagnosticFailureCodes.Budget) return false;
-        var message = d.ErrorMessage ?? "";
-        return !TammaOwnCodes.Any(c => message.StartsWith(c, StringComparison.Ordinal));
+        return Tamma.Core.Text.ProviderWire.IsProvidersOwn(d.ErrorMessage);
     }
 
     private async Task ReportProviderHealthAsync(

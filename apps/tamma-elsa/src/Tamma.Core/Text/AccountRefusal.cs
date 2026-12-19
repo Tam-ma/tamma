@@ -43,7 +43,10 @@ public static class AccountRefusal
 
     private static readonly Regex Unusable = new(string.Join("|",
         @"\b(?:can't|can’t|cannot|can not|unable to) use your [\w .()-]{0,40}\b(?:subscription|plan)\b",
-        @"\b(?:subscription|membership|plan) (?:has |is |was )?(?:expired|ended|cancell?ed|inactive|not active|suspended|paused)\b",
+        // "ended" only when the sentence ends there: "your plan has ended its monthly allotment"
+        // is a used-up limit, not a refusal.
+        @"\b(?:subscription|membership|plan) (?:has been |has |is |was )?(?:expired|cancell?ed|inactive|not active|suspended|paused)\b",
+        @"\b(?:subscription|membership|plan) (?:has |is |was )?ended(?=\s*(?:[.!;,]|$))",
         @"\bno active (?:subscription|plan|membership)\b",
         @"\b(?:does not|doesn't|doesn’t) have an active (?:subscription|plan|membership)\b",
         @"\b(?:account|workspace|organization|organisation) (?:has been |is |was )?(?:suspended|disabled|deactivated|banned)\b",
@@ -52,7 +55,11 @@ public static class AccountRefusal
         @"\bto use codex with your chatgpt plan\b"), Options, Timeout);
 
     private static readonly Regex Expired = new(string.Join("|",
-        @"\b(?:oauth |access |auth |refresh |id )?token (?:has |is )?(?:expired|revoked|invalid)\b",
+        // A sign-in token said to be expired, revoked or invalid: a qualified token ("access
+        // token expired"), or one with a verb ("token has expired", "token is invalid"). A
+        // bare "token invalid" is too loose (a JSON parser's "Unexpected token invalid").
+        @"\b(?:oauth|access|auth|authentication|refresh|id|bearer) token (?:has |is |was )?(?:expired|revoked|invalid)\b",
+        @"\btoken (?:has |is |was )(?:been )?(?:expired|revoked|invalid)\b",
         @"\bexpired (?:oauth |access |auth )?token\b",
         @"\b(?:sign-in|login|credentials?) (?:has |have )?expired\b",
         @"\bcould not be refreshed\b|\brefresh_token_reused\b|\binvalid_grant\b",
@@ -88,9 +95,11 @@ public static class AccountRefusal
     }
 
     /// <summary>
-    /// How long a refused account is out of rotation before one call is let through again, in
-    /// case the bill was paid or the sign-in renewed meanwhile (tamma-desktop #897: refused
-    /// accounts expire after a bounded time).
+    /// How long a refused account is out of rotation before it is tried again, in case the bill
+    /// was paid or the sign-in renewed meanwhile (tamma-desktop #897: refused accounts expire
+    /// after a bounded time). The provider's breaker then goes half-open: the calls in flight at
+    /// that moment reach it (the SaaS does not limit them to one), and the next refusal holds it
+    /// again at once.
     /// </summary>
     public static readonly TimeSpan Hold = TimeSpan.FromMinutes(30);
 

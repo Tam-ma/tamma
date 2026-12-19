@@ -79,6 +79,11 @@ public static class AgentRunFailureCodes
 
     /// <summary>The non-transient body status of a <see cref="QuotaExhausted"/> failure.</summary>
     public const int QuotaExhaustedHttpStatus = 402;
+    /// <summary>Port of tamma-desktop #897 — the non-transient body status of a provider error
+    /// that refused the account (a payment past due, an unusable subscription, a lost
+    /// sign-in) but came with a status RetryCheck retries (0, 429, 5xx). Asking the same
+    /// account again only fails again, so the engine moves to the next provider.</summary>
+    public const int AccountRefusedHttpStatus = 403;
     /// <summary>Port of tamma-desktop #540 — the provider finished with nothing to read
     /// (blank, an empty JSON value, empty fences or think blocks) and no tool ran, so the
     /// call did no work. It fails instead of passing as a success. The body carries

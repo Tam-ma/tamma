@@ -60,11 +60,19 @@ public class CircuitBreakerStateMachineTests
         _clock.Advance(TimeSpan.FromMinutes(29));
         (await _sut.GetStateAsync("anthropic", null)).State.Should().Be(CircuitBreakerState.Open);
         _clock.Advance(TimeSpan.FromMinutes(1));
-        (await _sut.GetStateAsync("anthropic", null)).State.Should().Be(CircuitBreakerState.HalfOpen, "after the hold one call is let through");
+        (await _sut.GetStateAsync("anthropic", null)).State.Should().Be(CircuitBreakerState.HalfOpen, "after the hold the provider is tried again");
         (await _sut.TryProbeAsync("anthropic", null)).Should().BeTrue();
 
         (await _sut.OpenForAsync("anthropic", null, TimeSpan.FromMinutes(30))).CircuitOpenUntil
             .Should().Be(Start.AddMinutes(60), "refused again, it is held again");
+    }
+
+    [TestCase(0)]
+    [TestCase(-5)]
+    public async Task OpenFor_NeedsAHold(int minutes)
+    {
+        var open = () => _sut.OpenForAsync("anthropic", null, TimeSpan.FromMinutes(minutes));
+        await open.Should().ThrowAsync<ArgumentOutOfRangeException>();
     }
 
     // ── Closed → Open ────────────────────────────────────────────────────────

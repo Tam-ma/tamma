@@ -18,7 +18,9 @@ namespace Tamma.Core.Text;
 ///   <item><c>resets 3pm</c>, <c>resets 9:30am (UTC)</c>: the next such clock time.</item>
 /// </list>
 /// A time with no zone is UTC: unlike the desktop app, which reads it as the machine's own
-/// time, the SaaS runs its tools on servers kept in UTC.
+/// time, the SaaS runs its tools on servers kept in UTC. A time in a zone that can't be read
+/// (an offset beyond ±14:00, an unknown zone name such as "(Mars/Olympus)") gives no time:
+/// guessing UTC could say the provider is back hours early or late.
 /// </summary>
 public static class ProviderReset
 {
@@ -28,7 +30,7 @@ public static class ProviderReset
     // An optional zone after a time: Z, UTC, GMT, an offset, a US abbreviation, or a zone
     // name in brackets ("(America/New_York)", "(UTC)").
     private const string Zone =
-        @"(?:\s*(?<zone>Z|UTC|GMT|[+-]\d{2}:?\d{2}|EST|EDT|CST|CDT|MST|MDT|PST|PDT|\([A-Za-z_]+(?:/[A-Za-z_+-]+)*\)))?";
+        @"(?:\s*(?<zone>(?:Z|UTC|GMT|EST|EDT|CST|CDT|MST|MDT|PST|PDT)\b|[+-]\d{2}:?\d{2}\b|\([A-Za-z_]+(?:/[A-Za-z_+-]+)*\)))?";
 
     private const string Month = @"(?<month>jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?";
 
@@ -77,12 +79,17 @@ public static class ProviderReset
         {
             return Parse(text, now) is { } at && at > now ? at : null;
         }
-        catch (RegexMatchTimeoutException)
+        catch (Exception ex) when (ex is RegexMatchTimeoutException or UnreadableZoneException
+            or ArgumentException or FormatException or OverflowException)
         {
-            // Too odd to read quickly: no time.
+            // Too odd to read quickly, a zone it can't read, or no real time: no time. Never
+            // throws, so a caller never loses the problem it was telling.
             return null;
         }
     }
+
+    /// <summary>A zone in the text that can't be read: the time it qualifies is no time.</summary>
+    private sealed class UnreadableZoneException : Exception;
 
     private static DateTimeOffset? Parse(string text, DateTimeOffset now)
     {
@@ -178,7 +185,11 @@ public static class ProviderReset
         _ => null,
     };
 
-    /// <summary>The zone a match names, or null for UTC. An unknown zone name counts as none.</summary>
+    /// <summary>
+    /// The zone a match names, or null for UTC (or no zone at all). Throws
+    /// <see cref="UnreadableZoneException"/> for an offset beyond ±14:00 or a zone name the
+    /// server does not know.
+    /// </summary>
     private static TimeZoneInfo? Zoned(Match m)
     {
         var z = m.Groups["zone"].Value.Trim();
@@ -195,8 +206,11 @@ public static class ProviderReset
         if (z[0] is '+' or '-')
         {
             var digits = z[1..].Replace(":", "", StringComparison.Ordinal);
-            var offset = new TimeSpan(int.Parse(digits[..2], CultureInfo.InvariantCulture), int.Parse(digits[2..], CultureInfo.InvariantCulture), 0);
-            return Fixed(z[0] == '-' ? -offset : offset);
+            var hh = int.Parse(digits[..2], CultureInfo.InvariantCulture);
+            var mm = int.Parse(digits[2..], CultureInfo.InvariantCulture);
+            if (mm > 59 || hh > 14 || (hh == 14 && mm > 0)) throw new UnreadableZoneException();
+            var offset = new TimeSpan(hh, mm, 0);
+            return offset == TimeSpan.Zero ? null : Fixed(z[0] == '-' ? -offset : offset);
         }
         try
         {
@@ -204,7 +218,7 @@ public static class ProviderReset
         }
         catch (Exception ex) when (ex is TimeZoneNotFoundException or InvalidTimeZoneException)
         {
-            return null;
+            throw new UnreadableZoneException();
         }
     }
 

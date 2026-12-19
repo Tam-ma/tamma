@@ -78,25 +78,29 @@ public class ProviderHealthReportTests
 
     private const string PastDue = "PROVIDER_ERROR: Claude Code can't use your Claude subscription, usually because a payment is past due · Pay or renew at https://claude.ai/settings/billing";
 
-    [TestCase(PastDue, true)]
-    [TestCase("PROVIDER_ERROR: Not logged in · Please run /login", true)]
-    [TestCase("TENANT_NOT_ENTITLED: payment is past due on the Tamma plan", false)]
-    [TestCase("QUOTA_EXHAUSTED: You've hit your usage limit", false)]
-    [TestCase("PROVIDER_ERROR: 503 upstream", false)]
-    public void AnAccountRefusal_OpensTheBreakerAtOnce_ForABoundedTime(string error, bool refused)
+    [TestCase(PastDue, 403, true)]
+    [TestCase("PROVIDER_ERROR: Not logged in · Please run /login", 400, true)]
+    [TestCase("ERROR: Your account has been suspended.", 500, true)]
+    [TestCase("TENANT_NOT_ENTITLED: payment is past due on the Tamma plan", 403, false)]
+    [TestCase("QUOTA_EXHAUSTED: You've hit your usage limit", 402, false)]
+    [TestCase("PROVIDER_ERROR: 503 upstream", 503, false)]
+    public void AnAccountRefusal_OpensTheBreakerAtOnce_ForABoundedTime(string error, int status, bool refused)
     {
         var states = new Dictionary<string, CircuitBreakerState>();
         var diag = new ProviderAttemptDiagnostic
         {
-            ProviderName = "anthropic", Succeeded = false, ErrorMessage = error, FailureCode = "transport", HttpStatusCode = 403,
+            ProviderName = "anthropic", Succeeded = false, ErrorMessage = error, FailureCode = "transport", HttpStatusCode = status,
         };
 
         states = RecordDiagnosticsInlineActivity.RecordAttempt(states, "anthropic", diag);
 
         if (refused)
         {
-            states["anthropic"].Status.Should().Be(CircuitBreakerStatus.Open, "the same account only fails again");
-            states["anthropic"].CooldownPeriod.Should().Be(Tamma.Core.Text.AccountRefusal.Hold, "it is tried again once the hold is over");
+            var st = states["anthropic"];
+            st.Status.Should().Be(CircuitBreakerStatus.Open, "the same account only fails again");
+            st.HoldUntilUtc.Should().BeCloseTo(DateTime.UtcNow + Tamma.Core.Text.AccountRefusal.Hold, TimeSpan.FromSeconds(5));
+            CheckCircuitBreakerActivity.CooldownElapsed(st, DateTime.UtcNow.AddMinutes(29)).Should().BeFalse();
+            CheckCircuitBreakerActivity.CooldownElapsed(st, DateTime.UtcNow.AddMinutes(31)).Should().BeTrue("it is tried again once the hold is over");
         }
         else
         {
@@ -112,5 +116,33 @@ public class ProviderHealthReportTests
 
         RecordDiagnosticsInlineActivity.NextProvider(new[] { "anthropic", "openai", "google" }, "anthropic", states)
             .Should().Be("google");
+    }
+
+    [Test]
+    public void APlainKeyRefusal_OpensTheBreakerAtOnce()
+    {
+        var states = RecordDiagnosticsInlineActivity.RecordAttempt(new Dictionary<string, CircuitBreakerState>(), "anthropic",
+            new ProviderAttemptDiagnostic
+            {
+                ProviderName = "anthropic", Succeeded = false, HttpStatusCode = 401,
+                ErrorMessage = "PROVIDER_ERROR: {\"error\":{\"type\":\"authentication_error\",\"message\":\"invalid x-api-key\"}}",
+            });
+
+        states["anthropic"].Status.Should().Be(CircuitBreakerStatus.Open);
+    }
+
+    [Test]
+    public void TheHold_DoesNotStickAsTheCooldown()
+    {
+        var states = RecordDiagnosticsInlineActivity.RecordAttempt(new Dictionary<string, CircuitBreakerState>(), "anthropic",
+            new ProviderAttemptDiagnostic { ProviderName = "anthropic", Succeeded = false, ErrorMessage = PastDue, FailureCode = "transport" });
+        states["anthropic"].CooldownPeriod.Should().Be(TimeSpan.FromSeconds(300), "the normal cooldown is kept");
+
+        states = CheckCircuitBreakerActivity.RecordSuccess(states, "anthropic");
+        states["anthropic"].HoldUntilUtc.Should().BeNull("the account worked again");
+        for (var i = 0; i < 5; i++)
+            states = CheckCircuitBreakerActivity.RecordFailure(states, "anthropic");
+        CheckCircuitBreakerActivity.CooldownElapsed(states["anthropic"], DateTime.UtcNow.AddSeconds(301))
+            .Should().BeTrue("an ordinary trip waits the normal cooldown, not the hold");
     }
 }

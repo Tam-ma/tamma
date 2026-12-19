@@ -643,6 +643,10 @@ public sealed class ManagedAgent : IManagedAgent
         // so the next provider carries on too. Read from the provider's own error only.
         var refused = failureCode == AgentRunFailureCodes.ProviderError
             && Tamma.Core.Text.AccountRefusal.Classify(reason) != Tamma.Core.Text.AccountRefusalKind.None;
+        // A refusal that came with a status RetryCheck retries is not retried on the same
+        // account (as a used-up limit carries 402).
+        if (refused && httpStatus is null or 0 or 429 or (>= 500 and <= 599))
+            httpStatus = AgentRunFailureCodes.AccountRefusedHttpStatus;
         var handover = changed && attempt is { ReachedOutside: false }
             && (failureCode == AgentRunFailureCodes.QuotaExhausted || httpStatus == 404 || refused)
             ? attempt.Record(failureCode == AgentRunFailureCodes.QuotaExhausted

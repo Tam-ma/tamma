@@ -28,8 +28,8 @@ public interface ICircuitBreakerService
     /// <summary>
     /// Open the circuit at once for <paramref name="hold"/>, counted as a failure: the provider
     /// refused the account, so every call would fail the same way. After the hold it goes
-    /// HalfOpen like any open circuit, so one call is let through. An implementation that
-    /// can't hold records an ordinary failure.
+    /// HalfOpen like any open circuit: callers reach the provider again, and the next refusal
+    /// holds it again at once. An implementation that can't hold records an ordinary failure.
     /// </summary>
     Task<CircuitBreakerStatus> OpenForAsync(string providerKey, Guid? tenantId, TimeSpan hold, CancellationToken ct = default)
         => RecordFailureAsync(providerKey, tenantId, ct);

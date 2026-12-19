@@ -29,8 +29,11 @@ public class ProviderProblemReporterTests
 
     private sealed class FixedClock(DateTimeOffset now) : TimeProvider
     {
-        public override DateTimeOffset GetUtcNow() => now;
+        public DateTimeOffset Now { get; set; } = now;
+        public override DateTimeOffset GetUtcNow() => Now;
     }
+
+    private FixedClock _clock = null!;
 
     /// <summary>An out-of-usage error that says when the usage comes back (Friday 19:00 UTC).</summary>
     private static ProviderFailureReport OutUntilFriday(string? fallback) =>
@@ -64,7 +67,7 @@ public class ProviderProblemReporterTests
         publisher.Setup(p => p.PublishAsync(Tenant, It.IsAny<ProviderProblem>(), It.IsAny<CancellationToken>()))
             .Callback((Guid _, ProviderProblem p, CancellationToken _) => { lock (_told) _told.Add(p); })
             .Returns(Task.CompletedTask);
-        _sut = new ProviderProblemReporter(events.Object, publisher.Object, NullLogger<ProviderProblemReporter>.Instance, new FixedClock(Now));
+        _sut = new ProviderProblemReporter(events.Object, publisher.Object, NullLogger<ProviderProblemReporter>.Instance, _clock = new FixedClock(Now));
     }
 
     [Test]
@@ -209,6 +212,87 @@ public class ProviderProblemReporterTests
         last.Provider.Should().Be("anthropic");
         last.Fallback.Should().Be("openai");
         last.Down.Should().BeNull();
+    }
+
+    [Test]
+    public async Task AProviderWhoseResetTimeHasPassed_IsTheFallback_AndNotListed()
+    {
+        _clock.Now = new DateTimeOffset(2026, 12, 17, 9, 0, 0, TimeSpan.Zero);
+        await _sut.ReportFailureAsync(Tenant, "openai",
+            new ProviderFailureReport("quota", 429, "QUOTA_EXHAUSTED: usage limit reached · resets at 2026-12-17T10:00:00Z", null), Closed("openai"));
+        _told.Single().Until.Should().Be(new DateTimeOffset(2026, 12, 17, 10, 0, 0, TimeSpan.Zero));
+
+        _clock.Now = new DateTimeOffset(2026, 12, 17, 14, 0, 0, TimeSpan.Zero);
+        await _sut.ReportFailureAsync(Tenant, "anthropic", new ProviderFailureReport(null, 402, PastDue, "openai"), Closed());
+
+        var last = _told.Last();
+        last.Fallback.Should().Be("openai", "its usage came back at 10:00");
+        last.Down.Should().BeNull();
+    }
+
+    [Test]
+    public async Task AProviderNotRespondingPastItsTime_IsNotListed()
+    {
+        var past = new CircuitBreakerStatus("google", CircuitBreakerState.Open, 5, null, DateTimeOffset.UtcNow, Now.AddMinutes(-5), false);
+        await _sut.ReportFailureAsync(Tenant, "google", new ProviderFailureReport(null, 503, "PROVIDER_ERROR: 503", null), past);
+        await _sut.ReportFailureAsync(Tenant, "openai", OutUntilFriday(null), Closed("openai"));
+        await _sut.ReportFailureAsync(Tenant, "anthropic", new ProviderFailureReport(null, 402, PastDue, null), Closed());
+
+        _told.Last().Down!.Select(d => d.Provider).Should().Equal("anthropic", "openai");
+    }
+
+    [Test]
+    public async Task TheList_IsInTheChainsOrder()
+    {
+        await _sut.ReportFailureAsync(Tenant, "openai", OutUntilFriday(null), Closed("openai"));
+        await _sut.ReportFailureAsync(Tenant, "anthropic",
+            new ProviderFailureReport(null, 402, PastDue, null, Chain: new[] { "openai", "anthropic" }), Closed());
+
+        _told.Last().Down!.Select(d => d.Provider).Should().Equal("openai", "anthropic");
+    }
+
+    [Test]
+    public async Task AFallbackIsMatchedWhateverItsCase()
+    {
+        await _sut.ReportFailureAsync(Tenant, "openai", OutUntilFriday(null), Closed("openai"));
+        await _sut.ReportFailureAsync(Tenant, "anthropic", new ProviderFailureReport(null, 402, PastDue, "OpenAI"), Closed());
+
+        _told.Last().Fallback.Should().BeNull("OpenAI is openai, which is out of usage");
+        _told.Last().Down!.Select(d => d.Provider).Should().Equal("anthropic", "openai");
+    }
+
+    [Test]
+    public async Task AProviderErrorWithAnErrorPrefix_IsStillTheProviders()
+    {
+        await _sut.ReportFailureAsync(Tenant, "anthropic",
+            new ProviderFailureReport(null, 500, "ERROR: Your account has been suspended.", null), Closed());
+
+        _told.Should().ContainSingle().Which.Problem.Should().Be(ProviderProblems.SubscriptionUnusable);
+    }
+
+    [Test]
+    public async Task AFreshProblem_IsNotEndedByASuccessSeenBeforeIt()
+    {
+        await _sut.ReportFailureAsync(Tenant, "openai", OutUntilFriday(null), Closed("openai"));
+        async Task<IReadOnlyList<CircuitBreakerStatus>> Health(CancellationToken ct)
+        {
+            // openai worked (its notice ended) and then ran out again, after this snapshot.
+            IReadOnlyList<CircuitBreakerStatus> snapshot = new[]
+            {
+                new CircuitBreakerStatus("openai", CircuitBreakerState.Closed, 0, DateTimeOffset.UtcNow, null, null, false),
+            };
+            await Task.Delay(20, ct);
+            await _sut.ReportSuccessAsync(Tenant, "openai", failedSinceSuccess: true, ct);
+            await Task.Delay(20, ct);
+            await _sut.ReportFailureAsync(Tenant, "openai", OutUntilFriday(null), Closed("openai"), ct);
+            return snapshot;
+        }
+
+        await _sut.ReportFailureAsync(Tenant, "anthropic", new ProviderFailureReport(null, 402, PastDue, null), Closed(), health: Health);
+
+        _told.Count(t => t.Provider == "openai" && t.Problem == ProviderProblems.Back).Should().Be(1, "only the real success ended it");
+        (await _sut.OpenProblemsAsync(Tenant)).Should().ContainKey("openai", "its fresh problem is still open");
+        _told.Last().Down!.Select(d => d.Provider).Should().Equal("anthropic", "openai");
     }
 
     [Test]

@@ -64,22 +64,11 @@ public class CheckCircuitBreakerActivity : Activity
                 try
                 {
                     var tenantId = context.GetVariable<string>("TenantId");
-                    var health = await apiClient
-                        .GetProviderHealthAsync(providerName, tenantId, context.CancellationToken)
+                    var outcome = await OutcomeFromApiAsync(apiClient, providerName, tenantId, context.CancellationToken)
                         .ConfigureAwait(false);
-                    if (health is not null)
+                    if (outcome is not null)
                     {
-                        if (health.HalfOpen)
-                        {
-                            await context.CompleteActivityWithOutcomesAsync("HalfOpen");
-                            return;
-                        }
-                        if (health.CircuitOpen || !health.Healthy)
-                        {
-                            await context.CompleteActivityWithOutcomesAsync("Open");
-                            return;
-                        }
-                        await context.CompleteActivityWithOutcomesAsync("Closed");
+                        await context.CompleteActivityWithOutcomesAsync(outcome);
                         return;
                     }
                 }
@@ -115,9 +104,8 @@ public class CheckCircuitBreakerActivity : Activity
                     break;
 
                 case CircuitBreakerStatus.Open:
-                    // Check if cooldown has elapsed
-                    if (state.OpenedAtUtc.HasValue &&
-                        DateTime.UtcNow - state.OpenedAtUtc.Value >= state.CooldownPeriod)
+                    // Check if cooldown (or an account refusal's hold) has elapsed
+                    if (CooldownElapsed(state, DateTime.UtcNow))
                     {
                         _logger?.LogInformation(
                             "Circuit breaker for {Provider} cooldown elapsed, transitioning to HalfOpen",
@@ -132,9 +120,11 @@ public class CheckCircuitBreakerActivity : Activity
                     }
                     else
                     {
-                        var remaining = state.OpenedAtUtc.HasValue
-                            ? state.CooldownPeriod - (DateTime.UtcNow - state.OpenedAtUtc.Value)
-                            : state.CooldownPeriod;
+                        var remaining = state.HoldUntilUtc is { } hold
+                            ? hold - DateTime.UtcNow
+                            : state.OpenedAtUtc.HasValue
+                                ? state.CooldownPeriod - (DateTime.UtcNow - state.OpenedAtUtc.Value)
+                                : state.CooldownPeriod;
 
                         _logger?.LogWarning(
                             "Circuit breaker for {Provider} is Open, {Remaining}s remaining",
@@ -168,6 +158,27 @@ public class CheckCircuitBreakerActivity : Activity
     }
 
     /// <summary>
+    /// The outcome the Tamma API gives for a provider, or null when it gives none (the local
+    /// state decides).
+    /// </summary>
+    internal static async Task<string?> OutcomeFromApiAsync(
+        TammaApiClient api, string providerName, string? tenantId, CancellationToken ct)
+    {
+        var health = await api.GetProviderHealthAsync(providerName, tenantId, ct).ConfigureAwait(false);
+        if (health is null) return null;
+        if (health.HalfOpen) return "HalfOpen";
+        if (health.CircuitOpen || !health.Healthy) return "Open";
+        return "Closed";
+    }
+
+    /// <summary>True once an open breaker may let a call through: after the hold, if any, else the cooldown.</summary>
+    internal static bool CooldownElapsed(CircuitBreakerState state, DateTime nowUtc)
+    {
+        if (state.HoldUntilUtc is { } hold) return nowUtc >= hold;
+        return state.OpenedAtUtc.HasValue && nowUtc - state.OpenedAtUtc.Value >= state.CooldownPeriod;
+    }
+
+    /// <summary>
     /// Records a success for the given provider, resetting the breaker to Closed.
     /// Call this static helper from RecordDiagnosticsActivity after a successful call.
     /// </summary>
@@ -181,6 +192,7 @@ public class CheckCircuitBreakerActivity : Activity
             state.ConsecutiveFailures = 0;
             state.LastSuccessAtUtc = DateTime.UtcNow;
             state.OpenedAtUtc = null;
+            state.HoldUntilUtc = null;
         }
 
         return states;
@@ -214,6 +226,8 @@ public class CheckCircuitBreakerActivity : Activity
         {
             state.Status = CircuitBreakerStatus.Open;
             state.OpenedAtUtc = DateTime.UtcNow;
+            // An ordinary trip waits the normal cooldown, not an earlier refusal's hold.
+            state.HoldUntilUtc = null;
         }
 
         return states;
@@ -222,7 +236,7 @@ public class CheckCircuitBreakerActivity : Activity
     /// <summary>
     /// Opens the provider's breaker at once for <paramref name="hold"/> (an account refusal:
     /// every call would fail the same way). After the hold it goes HalfOpen, so one call is
-    /// let through again.
+    /// tried again. The hold is kept apart from <see cref="CircuitBreakerState.CooldownPeriod"/>.
     /// </summary>
     public static Dictionary<string, CircuitBreakerState> OpenFor(
         Dictionary<string, CircuitBreakerState> states, string providerName, TimeSpan hold)
@@ -235,7 +249,7 @@ public class CheckCircuitBreakerActivity : Activity
         var now = DateTime.UtcNow;
         state.ConsecutiveFailures++;
         state.LastFailureAtUtc = now;
-        state.CooldownPeriod = hold;
+        state.HoldUntilUtc = now + hold;
         state.Status = CircuitBreakerStatus.Open;
         state.OpenedAtUtc = now;
         return states;

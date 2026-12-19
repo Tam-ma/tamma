@@ -32,6 +32,7 @@ public class ProviderResetTests
         yield return new TestCaseData("Quota exceeded. Please retry after 86400 seconds.", Now.AddDays(1)).SetName("a wait in seconds");
         yield return new TestCaseData("5-hour limit reached ∙ resets 3pm", Utc(12, 17, 15)).SetName("a clock time later today");
         yield return new TestCaseData("5-hour limit reached ∙ resets 9:30am (UTC)", Utc(12, 18, 9, 30)).SetName("a clock time already past today is tomorrow");
+        yield return new TestCaseData("Weekly limit reached, resets at 2026-12-18 19:00 ESTimated", Utc(12, 18, 19)).SetName("a zone name is a whole word");
     }
 
     [TestCaseSource(nameof(Resets))]
@@ -44,8 +45,13 @@ public class ProviderResetTests
     [TestCase("Usage limit reached. Resets at 2026-12-16T19:00:00Z.")]
     [TestCase("Usage limit reached|1600000000")]
     [TestCase("Released 2026-12-18 19:00, see notes")]
+    [TestCase("Usage limit reached, resets at 2026-12-18 19:00 -2000")]
+    [TestCase("Usage limit reached, resets at 2026-12-18 19:00 +9999")]
+    [TestCase("Usage limit reached, resets at 2026-12-18 19:00 +1430")]
+    [TestCase("You've hit your limit · resets Dec 18, 2pm (Mars/Olympus)")]
+    [TestCase("Usage limit reached, resets at 2026-12-18 19:00 (Mars/Olympus)")]
     [TestCase("")]
     [TestCase(null)]
-    public void An_error_with_no_future_reset_time_gives_none(string? text)
+    public void An_error_with_no_future_reset_time_or_one_it_cant_read_gives_none(string? text)
         => ProviderReset.From(text, Now).Should().BeNull();
 }
