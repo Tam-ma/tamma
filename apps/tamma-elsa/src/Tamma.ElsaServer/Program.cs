@@ -387,6 +387,14 @@ builder.Services.AddScoped<Tamma.Activities.ADL.IDeployHistoryReader, Tamma.Acti
 // the same tenant-scoped event query over HTTP.
 builder.Services.AddScoped<Tamma.Activities.Standup.IEventWindowReader, Tamma.Activities.Standup.HttpEventWindowReader>();
 
+// Story D15-26 — StatusAnswerWorkflow's gather and fix-stale steps, through the API's
+// tenant-scoped /api/engine/status-answer/* (the engine has no database of its own).
+builder.Services.AddScoped<Tamma.Activities.StatusAnswer.HttpStatusAnswerPorts>();
+builder.Services.AddScoped<Tamma.Activities.StatusAnswer.IStatusAnswerGatherPort>(
+    sp => sp.GetRequiredService<Tamma.Activities.StatusAnswer.HttpStatusAnswerPorts>());
+builder.Services.AddScoped<Tamma.Activities.StatusAnswer.IStatusAnswerStaleFixPort>(
+    sp => sp.GetRequiredService<Tamma.Activities.StatusAnswer.HttpStatusAnswerPorts>());
+
 // Story 40-4 (AC6) — task-loop crash re-entry. The real read lives in Tamma.Api (tenant
 // stores + git driver); the engine asks it over HTTP. Coding:TaskReEntryDisabled defaults to
 // FALSE (re-entry ON; flipped by Story 40-7). Set it to true to switch re-entry off.

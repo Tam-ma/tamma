@@ -8,6 +8,7 @@ using Tamma.Api.Services.Chat;
 using Tamma.Api.Services.Diagnostics;
 using Tamma.Api.Services.Documents;
 using Tamma.Api.Services.Orchestrator.Tools;
+using Tamma.Api.Services.StatusAnswer;
 using Tamma.Data.Entities;
 using Tamma.Data.Repositories;
 using Tamma.Platforms.Abstractions;
@@ -148,7 +149,8 @@ public sealed class OrchestratorAgentRegistry : IOrchestratorAgentRegistry, IAsy
                 onGuidanceReply: null,
                 // Resolved at the call: the chat relay itself resolves this registry.
                 sendToUser: (tenant, message, token) => sp.GetRequiredService<Tamma.Api.Services.Channels.IOrchestratorChatRelay>()
-                    .RelayAgentReplyAsync(tenant, message, token));
+                    .RelayAgentReplyAsync(tenant, message, token),
+                statusAnswer: sp.GetService<IStatusAnswerService>());
 
             await instance.StartOrRehydrateAsync(ct).ConfigureAwait(false);
 
