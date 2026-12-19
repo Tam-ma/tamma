@@ -269,6 +269,13 @@ public class CircuitBreakerState
     /// <summary>How long the breaker stays open before moving to HalfOpen.</summary>
     public TimeSpan CooldownPeriod { get; set; } = TimeSpan.FromSeconds(300);
 
+    /// <summary>
+    /// When an account refusal holds the breaker open until (UTC), instead of
+    /// <see cref="CooldownPeriod"/> (tamma-desktop #897). Kept apart so the hold never becomes
+    /// the cooldown of a later ordinary trip. Null when no hold.
+    /// </summary>
+    public DateTime? HoldUntilUtc { get; set; }
+
     /// <summary>Timestamp of the most recent failure (UTC).</summary>
     public DateTime? LastFailureAtUtc { get; set; }
 

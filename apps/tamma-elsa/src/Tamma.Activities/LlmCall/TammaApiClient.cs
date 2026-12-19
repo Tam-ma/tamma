@@ -823,10 +823,12 @@ public class TammaApiClient
         CancellationToken ct = default,
         string? failureCode = null,
         int? httpStatus = null,
-        string? fallback = null)
+        string? fallback = null,
+        bool held = false,
+        IReadOnlyList<string>? chain = null)
     {
         var url = $"{_baseUrl}/api/providers/health/providers/{Uri.EscapeDataString(providerKey)}/failure";
-        return PostVoidAsync(url, new { error, failureCode, httpStatus, fallback }, tenantId, ct);
+        return PostVoidAsync(url, new { error, failureCode, httpStatus, fallback, held, chain }, tenantId, ct);
     }
 
     public virtual Task<bool> RecordProviderSuccessAsync(

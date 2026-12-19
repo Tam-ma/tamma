@@ -86,4 +86,17 @@ public class ProviderLimitRetryTests
     public void EventNames_HaveTheCanonicalShape()
         => ProviderLimitEventTypes.All.Should().OnlyContain(t =>
             System.Text.RegularExpressions.Regex.IsMatch(t, @"^[A-Z][A-Z0-9_]*(\.[A-Z][A-Z0-9_]*){2,3}$"));
+
+    [Test]
+    public void AResetTimeInTheRunsError_IsWhatTheWaitIsBasedOn()
+    {
+        var resetAt = ProviderLimitRetry.ResetAt("Claude AI usage limit reached · resets in 3h 20m", Now);
+        resetAt.Should().Be(Now.AddHours(3).AddMinutes(20));
+
+        var step = ProviderLimitRetry.Decide(AgentFailureKinds.QuotaExhausted, "claude-code", None, 0, TimeSpan.Zero, resetAt, Now)!;
+        step.Basis.Should().Be("reset_time");
+        step.Delay.Should().Be(TimeSpan.FromHours(3) + TimeSpan.FromMinutes(20) + TimeSpan.FromSeconds(30));
+
+        ProviderLimitRetry.ResetAt("Claude AI usage limit reached", Now).Should().BeNull("the error says no time");
+    }
 }

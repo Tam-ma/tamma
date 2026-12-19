@@ -577,7 +577,11 @@ public partial class ElsaWorkflowService : IElsaWorkflowService
         return new MergeApprovalResumeResult(
             Resumed: result?.Resumed ?? true,
             GateNotFound: false,
-            WorkflowInstanceId: result?.WorkflowInstanceId);
+            WorkflowInstanceId: result?.WorkflowInstanceId)
+        {
+            // Which hold the re-run answered (tamma-desktop #897), when the engine says.
+            HeldFor = result?.HeldFor,
+        };
     }
 
     /// <summary>
@@ -722,6 +726,7 @@ public partial class ElsaWorkflowService : IElsaWorkflowService
     {
         public bool Resumed { get; set; }
         public string? WorkflowInstanceId { get; set; }
+        public string? HeldFor { get; set; }
     }
 
     private sealed class EngineLocateResponse

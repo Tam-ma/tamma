@@ -595,6 +595,57 @@ public class WaitForAgentRunActivityTests
         Output(done, "success").Should().Be("True");
     }
 
+    [TestCase("stop", "user-7", "user-7")]
+    [TestCase("Stop", "user-7", "user-7")]
+    [TestCase(" stop ", "user-7", "user-7")]
+    [TestCase("stop", "alice@example.com", "unknown")]
+    public async Task Stop_OnAHeldTask_EndsItAsFailedNow_WithNoNewRun(string answer, string requestedBy, string recorded)
+    {
+        CollectFailureKindOnFailure(AgentFailureKinds.ModelUnavailable);
+        await using var sp = BuildProvider("github_actions");
+        var (s0, wf) = await RunAsync(sp);
+        var held = await ResumeAsync(sp, wf, s0.WorkflowState, ResultBookmarkId(s0), Completion(330, "failure"));
+
+        var stopped = await ResumeAsync(sp, wf, held.WorkflowState, RerunBookmarkId(held),
+            new Dictionary<string, object> { ["requestedBy"] = requestedBy, ["answer"] = answer });
+
+        // Who stopped it is recorded, as the other holds' ANSWERED events record an answer.
+        var answered = PostedEvents(ProviderLimitEventTypes.Answered).Should().ContainSingle().Subject;
+        answered.GetProperty("data").GetProperty("answer").GetString().Should().Be("stop");
+        answered.GetProperty("data").GetProperty("requestedBy").GetString().Should().Be(recorded);
+        answered.GetProperty("status").GetString().Should().Be("success");
+
+        Terminal(stopped).Should().Be("Received");
+        Output(stopped, "success").Should().Be("False");
+        stopped.WorkflowState.Bookmarks.Should().BeEmpty("the hold and its deadline are over");
+        _dispatch.Verify(d => d.DispatchAsync(It.IsAny<AgentExecutionRequest>(), It.IsAny<CancellationToken>()), Times.Once,
+            "the person stopped it, so it is not run again");
+        PostedEvents(ProviderLimitEventTypes.Redispatched).Should().BeEmpty();
+    }
+
+    // The person who asked is recorded and logged by user id: an email (sent by an older API)
+    // never reaches the task's events or the engine's log.
+    [TestCase("alice@example.com", "unknown")]
+    [TestCase("0f8fad5b-d9cb-469f-a165-70867728950e", "0f8fad5b-d9cb-469f-a165-70867728950e")]
+    [TestCase(null, null)]
+    public void The_person_who_asked_is_never_an_email(string? given, string? recorded)
+        => WaitForAgentRunActivity.Actor(given).Should().Be(recorded);
+
+    [Test]
+    public async Task A_rerun_asked_by_email_records_no_email()
+    {
+        CollectFailureKindOnFailure(AgentFailureKinds.ModelUnavailable);
+        await using var sp = BuildProvider("github_actions");
+        var (s0, wf) = await RunAsync(sp);
+        var held = await ResumeAsync(sp, wf, s0.WorkflowState, ResultBookmarkId(s0), Completion(331, "failure"));
+
+        await ResumeAsync(sp, wf, held.WorkflowState, RerunBookmarkId(held),
+            new Dictionary<string, object> { ["requestedBy"] = "alice@example.com" });
+
+        PostedEvents(ProviderLimitEventTypes.Redispatched).Should().ContainSingle()
+            .Which.GetRawText().Should().NotContain("@");
+    }
+
     [Test]
     public async Task AHeldTask_WithNoRerunBeforeTheDeadline_EndsAsFailed()
     {
@@ -689,9 +740,9 @@ public class WaitForAgentRunActivityTests
                 m.Conclusion == "success" ? Collected(r, m)
                 : Collected(r, m) with { FailureKind = AgentFailureKinds.MissingTool, ErrorMessage = errorMessage });
 
-    private static Dictionary<string, object> Answer(string answer, string? note = null)
+    private static Dictionary<string, object> Answer(string answer, string? note = null, string requestedBy = "user-7")
     {
-        var input = new Dictionary<string, object> { ["requestedBy"] = "user-7", ["answer"] = answer };
+        var input = new Dictionary<string, object> { ["requestedBy"] = requestedBy, ["answer"] = answer };
         if (note is not null) input["note"] = note;
         return input;
     }
@@ -871,6 +922,34 @@ public class WaitForAgentRunActivityTests
         q.Question.Should().Be("Which store should the session cache use: Redis or Postgres?");
         q.SessionId.Should().Be(Dispatched()[0].SessionId);
         q.BranchName.Should().Be(Dispatched()[0].BranchName);
+    }
+
+    [Test]
+    public async Task A_reply_by_email_records_no_email()
+    {
+        CollectQuestionOnFailure();
+        await using var sp = BuildProvider("github_actions");
+        var (s0, wf) = await RunAsync(sp);
+        var held = await ResumeAsync(sp, wf, s0.WorkflowState, ResultBookmarkId(s0), Completion(404, "failure"));
+
+        await ResumeAsync(sp, wf, held.WorkflowState, RerunBookmarkId(held), Answer("reply", "Redis.", requestedBy: "alice@example.com"));
+
+        PostedEvents(AgentQuestionEventTypes.Answered).Should().ContainSingle()
+            .Which.GetRawText().Should().NotContain("@");
+    }
+
+    [Test]
+    public async Task An_answer_about_a_missing_program_by_email_records_no_email()
+    {
+        CollectMissingToolOnFailure();
+        await using var sp = BuildProvider("github_actions");
+        var (s0, wf) = await RunAsync(sp);
+        var held = await ResumeAsync(sp, wf, s0.WorkflowState, ResultBookmarkId(s0), Completion(405, "failure"));
+
+        await ResumeAsync(sp, wf, held.WorkflowState, RerunBookmarkId(held), Answer("skip", requestedBy: "alice@example.com"));
+
+        PostedEvents(MissingToolEventTypes.Answered).Should().ContainSingle()
+            .Which.GetRawText().Should().NotContain("@");
     }
 
     [Test]

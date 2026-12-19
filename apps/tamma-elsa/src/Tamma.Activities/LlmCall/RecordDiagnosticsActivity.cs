@@ -103,6 +103,11 @@ public class RecordDiagnosticsActivity : CodeActivity<string>
         {
             cbStates = CheckCircuitBreakerActivity.RecordSuccess(cbStates, providerName);
         }
+        else if (RecordDiagnosticsInlineActivity.IsAccountRefusal(diagnostic))
+        {
+            // Port of tamma-desktop #897: a refused account only fails again: out at once.
+            cbStates = CheckCircuitBreakerActivity.OpenFor(cbStates, providerName, Tamma.Core.Text.AccountRefusal.Hold);
+        }
         else if (DiagnosticFailureCodes.CountsAsProviderFailure(diagnostic))
         {
             var config = LoadProviderConfig(providerName);
@@ -196,8 +201,10 @@ public class RecordDiagnosticsActivity : CodeActivity<string>
                 }
                 else if (DiagnosticFailureCodes.CountsAsProviderFailure(diagnostic))
                 {
+                    // The status and code let the API hold a refused account (tamma-desktop #897).
                     await apiClient.RecordProviderFailureAsync(
-                        providerName, diagnostic.ErrorMessage, accountId, context.CancellationToken)
+                        providerName, diagnostic.ErrorMessage, accountId, context.CancellationToken,
+                        diagnostic.FailureCode, diagnostic.HttpStatusCode)
                         .ConfigureAwait(false);
                 }
                 // Story 39-9 (AC5, D6) — else: a content_validation failure is NEVER

@@ -37,6 +37,19 @@ public class ChannelMessageContractTests
         yield return new TestCaseData(new ProviderProblem("anthropic", ProviderProblems.OutOfUsage, "openai", new DateTimeOffset(2026, 12, 18, 19, 0, 0, TimeSpan.Zero)), "provider-problem");
     }
 
+    [Test]
+    public void AProviderProblem_WithEveryProviderDown_RoundTripsTheList()
+    {
+        var until = new DateTimeOffset(2026, 12, 18, 19, 0, 0, TimeSpan.Zero);
+        ChannelMessage message = new ProviderProblem("anthropic", ProviderProblems.PaymentDue, null, null,
+            new[] { new ProviderDown("anthropic", ProviderProblems.PaymentDue, null), new ProviderDown("openai", ProviderProblems.OutOfUsage, until) });
+
+        var json = JsonSerializer.Serialize(message, Options);
+        JsonNode.Parse(json)!["down"]![1]!["problem"]!.GetValue<string>().Should().Be("out_of_usage");
+        var back = (ProviderProblem)JsonSerializer.Deserialize<ChannelMessage>(json, Options)!;
+        back.Down.Should().BeEquivalentTo(((ProviderProblem)message).Down, o => o.WithStrictOrdering());
+    }
+
     [TestCaseSource(nameof(Kinds))]
     public void Message_RoundTrips_WithPinnedKind(ChannelMessage message, string expectedKind)
     {
