@@ -20,7 +20,10 @@ public sealed record DebugHypothesis(string Id, int Rank, string? Result = null)
 public sealed record DesktopDebugState
 {
     public required string Stage { get; init; }
-    public string ProtocolVersion { get; init; } = "v2";
+    public string ProtocolVersion { get; init; } = BrainCellProtocolVersion.V2;
+
+    [JsonIgnore] public bool IsAtLeastV2 => BrainCellProtocolVersion.IsAtLeastV2(ProtocolVersion);
+    [JsonIgnore] public bool IsV3 => BrainCellProtocolVersion.IsAtLeastV3(ProtocolVersion);
 
     public int Steps { get; init; }
 
@@ -350,10 +353,12 @@ public static partial class DesktopDebugPolicy
         int waitTimeoutSeconds = DefaultWaitTimeoutSeconds,
         int maxInstrumentRounds = DefaultMaxInstrumentRounds,
         int maxReviewRounds = DesktopReviewProgress.DefaultMaxRounds,
-        bool fileIssueSupported = false)
+        bool fileIssueSupported = false,
+        string? protocolVersion = null)
         => new()
         {
             Stage = Intake,
+            ProtocolVersion = BrainCellProtocolVersion.Normalize(protocolVersion ?? BrainCellProtocolVersion.V2),
             FileIssueSupported = fileIssueSupported,
             MaxReviewRounds = DesktopReviewProgress.ClampMaxRounds(maxReviewRounds),
             MaxInstrumentRounds = Math.Clamp(maxInstrumentRounds < 0 ? DefaultMaxInstrumentRounds : maxInstrumentRounds, 0, 5),

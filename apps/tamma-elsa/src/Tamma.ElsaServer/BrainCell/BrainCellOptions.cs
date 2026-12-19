@@ -86,8 +86,16 @@ public sealed class BrainCellOptions
     /// </summary>
     public int ParkedRunHours { get; set; } = DefaultParkedRunHours;
 
+    /// <summary>
+    /// Rollout gate for Protocol v3 Brain-driven flows (Story D14-1). Default <c>false</c>:
+    /// v1/v2 clients and existing workflows stay unaffected; v3-only endpoints (<c>/triggers/*</c>,
+    /// <c>/workflows/intervene</c>) and preflight <c>await_human</c> on start activate only when
+    /// enabled here and advertised via <see cref="BrainCellCapabilities.FullV3"/>.
+    /// </summary>
+    public bool EnableFullV3 { get; set; }
+
     /// <summary>Hides the key from accidental <c>ToString()</c> logging.</summary>
-    public override string ToString() => $"BrainCellOptions(Enabled={Enabled}, Pool={Pool.ToWire()}, CellId={CellId})";
+    public override string ToString() => $"BrainCellOptions(Enabled={Enabled}, Pool={Pool.ToWire()}, CellId={CellId}, EnableFullV3={EnableFullV3})";
 
     /// <summary>
     /// Builds the options from configuration. Throws <see cref="InvalidOperationException"/>
@@ -179,6 +187,10 @@ public sealed class BrainCellOptions
             DefaultParkedRunHours, MaxRunRetentionHours,
             "TAMMA_BRAIN_CELL_PARKED_RUN_HOURS (BrainCell:ParkedRunHours)");
 
+        var rawEnableFullV3 = Pick("TAMMA_BRAIN_CELL_ENABLE_FULL_V3", "EnableFullV3");
+        if (!string.IsNullOrWhiteSpace(rawEnableFullV3))
+            options.EnableFullV3 = ParseBool(rawEnableFullV3, "TAMMA_BRAIN_CELL_ENABLE_FULL_V3");
+
         return options;
     }
 
@@ -195,11 +207,11 @@ public sealed class BrainCellOptions
         => !string.IsNullOrEmpty(s) && s.Length <= 128
            && s.All(c => c < 0x80 && (char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.' or ':'));
 
-    private static bool ParseBool(string raw) => raw.Trim().ToLowerInvariant() switch
+    private static bool ParseBool(string raw, string name = "TAMMA_BRAIN_CELL_ENABLED") => raw.Trim().ToLowerInvariant() switch
     {
         "1" or "true" or "yes" or "on" => true,
         "0" or "false" or "no" or "off" => false,
-        _ => throw new InvalidOperationException("TAMMA_BRAIN_CELL_ENABLED must be true/false."),
+        _ => throw new InvalidOperationException($"{name} must be true/false."),
     };
 
     /// <summary>Decodes base64url (padding optional). Also accepts standard base64.</summary>

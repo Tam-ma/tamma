@@ -30,8 +30,133 @@ public enum CellPool { Desktop, Saas }
 [JsonConverter(typeof(SnakeCaseEnumConverter<SeatTier>))]
 public enum SeatTier { Free, Pro, Team, Enterprise }
 
-[JsonConverter(typeof(SnakeCaseEnumConverter<BrainRole>))]
-public enum BrainRole { Planner, Implementer, Tester, Repairer, Reviewer, Orchestrator }
+[JsonConverter(typeof(BrainRoleJsonConverter))]
+public enum BrainRole
+{
+    // 15 canonical roles (Story D15-1)
+    Orchestrator,
+    ProductOwner,
+    Developer,
+    Devops,
+    Sre,
+    Tester,
+    Architect,
+    Reviewer,
+    Pentester,
+    TechWriter,
+    UxDesigner,
+    Researcher,
+    Dba,
+    ScrumMaster,
+    Support,
+
+    // Legacy v1/v2 wire roles kept for backward compatibility with existing v1/v2 workflows & fixtures
+    Planner,
+    Implementer,
+    Repairer,
+}
+
+/// <summary>
+/// Serializes and deserializes <see cref="BrainRole"/> as canonical snake_case wire strings.
+/// Supports the 15 canonical roles plus the 3 legacy v1/v2 wire roles (<c>planner</c>,
+/// <c>implementer</c>, <c>repairer</c>), and explicitly rejects <c>"triager"</c> and unknown values.
+/// </summary>
+public sealed class BrainRoleJsonConverter : JsonConverter<BrainRole>
+{
+    public override BrainRole Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        if (reader.TokenType != JsonTokenType.String)
+            throw new JsonException("role must be a string");
+        var raw = reader.GetString();
+        if (BrainRoles.TryParseWire(raw, out var role))
+            return role;
+        throw new JsonException($"invalid or unsupported role '{raw}'");
+    }
+
+    public override void Write(Utf8JsonWriter writer, BrainRole value, JsonSerializerOptions options)
+        => writer.WriteStringValue(value.ToWire());
+}
+
+/// <summary>Canonical 15-role catalog and wire names for <see cref="BrainRole"/> (D15-1).</summary>
+public static class BrainRoles
+{
+    /// <summary>The 15 canonical roles in specification order.</summary>
+    public static readonly IReadOnlyList<BrainRole> Canonical = new[]
+    {
+        BrainRole.Orchestrator,
+        BrainRole.ProductOwner,
+        BrainRole.Developer,
+        BrainRole.Devops,
+        BrainRole.Sre,
+        BrainRole.Tester,
+        BrainRole.Architect,
+        BrainRole.Reviewer,
+        BrainRole.Pentester,
+        BrainRole.TechWriter,
+        BrainRole.UxDesigner,
+        BrainRole.Researcher,
+        BrainRole.Dba,
+        BrainRole.ScrumMaster,
+        BrainRole.Support,
+    };
+
+    public static string ToWire(this BrainRole role) => role switch
+    {
+        BrainRole.Orchestrator => "orchestrator",
+        BrainRole.ProductOwner => "product_owner",
+        BrainRole.Developer => "developer",
+        BrainRole.Devops => "devops",
+        BrainRole.Sre => "sre",
+        BrainRole.Tester => "tester",
+        BrainRole.Architect => "architect",
+        BrainRole.Reviewer => "reviewer",
+        BrainRole.Pentester => "pentester",
+        BrainRole.TechWriter => "tech_writer",
+        BrainRole.UxDesigner => "ux_designer",
+        BrainRole.Researcher => "researcher",
+        BrainRole.Dba => "dba",
+        BrainRole.ScrumMaster => "scrum_master",
+        BrainRole.Support => "support",
+        BrainRole.Planner => "planner",
+        BrainRole.Implementer => "implementer",
+        BrainRole.Repairer => "repairer",
+        _ => throw new ArgumentOutOfRangeException(nameof(role), role, "Unknown BrainRole"),
+    };
+
+    /// <summary>
+    /// Parses an active wire role string (canonical 15 roles + legacy v1/v2 wire roles
+    /// <c>planner</c>, <c>implementer</c>, <c>repairer</c>). Explicitly rejects <c>"triager"</c>
+    /// and any unknown role string.
+    /// </summary>
+    public static bool TryParseWire(string? raw, out BrainRole role)
+    {
+        switch (raw?.Trim())
+        {
+            case "orchestrator": role = BrainRole.Orchestrator; return true;
+            case "product_owner": role = BrainRole.ProductOwner; return true;
+            case "developer": role = BrainRole.Developer; return true;
+            case "devops": role = BrainRole.Devops; return true;
+            case "sre": role = BrainRole.Sre; return true;
+            case "tester": role = BrainRole.Tester; return true;
+            case "architect": role = BrainRole.Architect; return true;
+            case "reviewer": role = BrainRole.Reviewer; return true;
+            case "pentester": role = BrainRole.Pentester; return true;
+            case "tech_writer": role = BrainRole.TechWriter; return true;
+            case "ux_designer": role = BrainRole.UxDesigner; return true;
+            case "researcher": role = BrainRole.Researcher; return true;
+            case "dba": role = BrainRole.Dba; return true;
+            case "scrum_master": role = BrainRole.ScrumMaster; return true;
+            case "support": role = BrainRole.Support; return true;
+            // Legacy v1/v2 wire roles:
+            case "planner": role = BrainRole.Planner; return true;
+            case "implementer": role = BrainRole.Implementer; return true;
+            case "repairer": role = BrainRole.Repairer; return true;
+            default:
+                role = default;
+                return false;
+        }
+    }
+}
 
 [JsonConverter(typeof(SnakeCaseEnumConverter<ModelTier>))]
 public enum ModelTier { Fast, Balanced, Frontier }
@@ -75,6 +200,170 @@ public enum BudgetHint { Economy, Standard, Premium }
 /// <summary>Where a Desktop run's work request came from.</summary>
 [JsonConverter(typeof(SnakeCaseEnumConverter<RunOrigin>))]
 public enum RunOrigin { Chat, Issue, Connector }
+
+// ─── Protocol v3 Enums (D14-1) ──────────────────────────────────────────────
+
+[JsonConverter(typeof(SnakeCaseEnumConverter<TriggerKind>))]
+public enum TriggerKind
+{
+    ProjectAdded,
+    ProjectOpened,
+    ProjectRemoved,
+    RepoPulled,
+    IssueQueued,
+    ManualProjectCheck,
+    QueuedWorkReady,
+}
+
+[JsonConverter(typeof(SnakeCaseEnumConverter<PullSource>))]
+public enum PullSource { LivePull, OnProjectOpen }
+
+[JsonConverter(typeof(SnakeCaseEnumConverter<PendingTriggerKind>))]
+public enum PendingTriggerKind { QueuedWork, PullHygieneFollowUp }
+
+[JsonConverter(typeof(SnakeCaseEnumConverter<CallerKind>))]
+public enum CallerKind { Person, Agent, Unattended }
+
+[JsonConverter(typeof(SnakeCaseEnumConverter<StepKind>))]
+public enum StepKind
+{
+    ProviderTurn,
+    VerifyGate,
+    GitAction,
+    McpTool,
+    ProjectProbe,
+    HygieneAction,
+    DoneFacts,
+    TrackerAction,
+    ComposeInstructions,
+}
+
+[JsonConverter(typeof(SnakeCaseEnumConverter<ImportanceLevel>))]
+public enum ImportanceLevel { Normal, Important, Critical }
+
+[JsonConverter(typeof(SnakeCaseEnumConverter<StepApprovalMode>))]
+public enum StepApprovalMode { Auto, AlwaysAsk }
+
+[JsonConverter(typeof(SnakeCaseEnumConverter<CheckSource>))]
+public enum CheckSource { Confirmed, ManifestDiscovered, Declared }
+
+[JsonConverter(typeof(SnakeCaseEnumConverter<ProjectProbeKind>))]
+public enum ProjectProbeKind
+{
+    GitStatus,
+    GitRemote,
+    ProjectType,
+    AgentInstructions,
+    CheckDiscovery,
+    HygieneScan,
+}
+
+[JsonConverter(typeof(SnakeCaseEnumConverter<HygieneOp>))]
+public enum HygieneOp { Scan, Propose, Apply }
+
+[JsonConverter(typeof(SnakeCaseEnumConverter<InterventionKind>))]
+public enum InterventionKind { Steer, SkipStep, Replan, SwitchFlow }
+
+[JsonConverter(typeof(SnakeCaseEnumConverter<ProjectType>))]
+public enum ProjectType
+{
+    CodeSingle,
+    CodeMonorepo,
+    DocsOnly,
+    ConfigOnly,
+    Empty,
+    Unknown,
+}
+
+[JsonConverter(typeof(SnakeCaseEnumConverter<ReviewVerdict>))]
+public enum ReviewVerdict { Approved, ChangesRequested, NeedsDiscussion, Rejected, Unclear }
+
+[JsonConverter(typeof(SnakeCaseEnumConverter<CheckOutcomeStatus>))]
+public enum CheckOutcomeStatus { Passed, Failed, TimedOut, Skipped, Missing }
+
+[JsonConverter(typeof(SnakeCaseEnumConverter<DoneGateStatus>))]
+public enum DoneGateStatus { Passed, Failed, Skipped, NotApplicable }
+
+/// <summary>
+/// Strict JSON converter for <c>autonomy_dial</c> (<c>0..=100</c>). Rejects <c>101..=255</c>
+/// (and negative or out-of-range integers) with <see cref="JsonException"/> — NEVER clamps.
+/// </summary>
+public sealed class AutonomyDialJsonConverter : JsonConverter<byte?>
+{
+    public override byte? Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        if (reader.TokenType == JsonTokenType.Null)
+            return null;
+        if (reader.TokenType != JsonTokenType.Number || !reader.TryGetInt32(out var raw))
+            throw new JsonException("autonomy_dial must be an integer in 0..=100");
+        if (raw is < 0 or > BrainCellValidation.MaxAutonomyDial)
+            throw new JsonException($"autonomy_dial must be in 0..={BrainCellValidation.MaxAutonomyDial}, got {raw}");
+        return (byte)raw;
+    }
+
+    public override void Write(Utf8JsonWriter writer, byte? value, JsonSerializerOptions options)
+    {
+        if (value is null)
+        {
+            writer.WriteNullValue();
+            return;
+        }
+        if (value.Value > BrainCellValidation.MaxAutonomyDial)
+            throw new JsonException($"autonomy_dial must be in 0..={BrainCellValidation.MaxAutonomyDial}, got {value.Value}");
+        writer.WriteNumberValue(value.Value);
+    }
+}
+
+/// <summary>Shared strict validators for v3 wire requests and facts (never clamping).</summary>
+public static class BrainCellValidation
+{
+    public const byte MaxAutonomyDial = 100;
+    public const uint MaxHygieneCount = 100_000;
+    public const int MaxClientRequestIdLength = 128;
+    /// <summary>Most project ids one <c>/triggers/pending</c> poll may name (the gateway's and Desktop's limit).</summary>
+    public const int MaxProjectIds = 128;
+
+    public static bool IsValidAutonomyDial(byte? dial) => dial is null or <= MaxAutonomyDial;
+
+    /// <summary>
+    /// A client request id as Desktop and the gateway check it: not blank, at most
+    /// <see cref="MaxClientRequestIdLength"/> UTF-8 bytes, and no control character.
+    /// </summary>
+    public static bool IsValidClientRequestId(string? id)
+        => !string.IsNullOrWhiteSpace(id)
+           && System.Text.Encoding.UTF8.GetByteCount(id) <= MaxClientRequestIdLength
+           && !id.Any(char.IsControl);
+
+    /// <summary>Validates a <see cref="FireTriggerRequest"/> or returns a log-safe error code.</summary>
+    public static string? ValidateFireTrigger(TriggerKind trigger, string? clientRequestId, PullFacts? pullFacts, ClientStartFacts? clientFacts)
+    {
+        if (!IsValidClientRequestId(clientRequestId))
+            return "invalid_client_request_id";
+        if (trigger == TriggerKind.RepoPulled && pullFacts is null)
+            return "pull_facts_required";
+        if (trigger != TriggerKind.RepoPulled && pullFacts is not null)
+            return "pull_facts_forbidden";
+        if (!IsValidAutonomyDial(clientFacts?.AutonomyDial))
+            return "invalid_autonomy_dial";
+        return null;
+    }
+
+    public static string? ValidateFireTrigger(FireTriggerRequest request)
+        => ValidateFireTrigger(request.Trigger, request.ClientRequestId, request.PullFacts, request.ClientFacts);
+
+    public static string? ValidateFireTrigger(InternalCellFireTriggerRequest request)
+        => ValidateFireTrigger(request.Trigger, request.ClientRequestId, request.PullFacts, request.ClientFacts);
+
+    public static string? ValidateHygieneCounts(HygieneReceiptDto? hygiene)
+    {
+        if (hygiene is null) return null;
+        if (hygiene.Counts is { } c && (c.Secret > MaxHygieneCount || c.Generated > MaxHygieneCount || c.Local > MaxHygieneCount))
+            return "hygiene_count_out_of_range";
+        if (hygiene.RulesAdded is > MaxHygieneCount || hygiene.FilesUntracked is > MaxHygieneCount)
+            return "hygiene_count_out_of_range";
+        return null;
+    }
+}
 
 /// <summary>Wire spellings of <see cref="CellPool"/> (header + config values).</summary>
 public static class CellPoolNames
@@ -251,6 +540,64 @@ public sealed class StepReceipt
     [JsonPropertyName("settle")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public SettleReceipt? Settle { get; init; }
+
+    /// <summary>D15-1/D15-2: canonical role admitted on the real AI turn dispatch path; omitted (<c>null</c>) on bookkeeping steps.</summary>
+    [JsonPropertyName("executed_role")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public BrainRole? ExecutedRole { get; init; }
+
+    // ─── Protocol v3 fact-reporting extensions (D14-1) ──────────────────
+
+    [JsonPropertyName("project_facts")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ProjectFacts? ProjectFacts { get; init; }
+
+    [JsonPropertyName("check_facts")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ProjectCheckFacts? CheckFacts { get; init; }
+
+    [JsonPropertyName("check_results")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<CheckResultFact>? CheckResults { get; init; }
+
+    [JsonPropertyName("done_checks")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<DoneCheckFact>? DoneChecks { get; init; }
+
+    [JsonPropertyName("premerge_facts")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public PreMergeFacts? PreMergeFacts { get; init; }
+
+    /// <summary>Nested hygiene receipt for <c>new-project</c> hygiene stages.</summary>
+    [JsonPropertyName("hygiene")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public HygieneReceiptDto? Hygiene { get; init; }
+
+    [JsonPropertyName("review_verdict")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ReviewVerdict? ReviewVerdict { get; init; }
+
+    [JsonPropertyName("unsupported_tools")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? UnsupportedTools { get; init; }
+
+    [JsonPropertyName("interrupted")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? Interrupted { get; init; }
+
+    [JsonPropertyName("timed_out")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? TimedOut { get; init; }
+
+    [JsonPropertyName("attempts_used")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public byte? AttemptsUsed { get; init; }
+
+    /// <summary>Current user autonomy dial (<c>0..=100</c>), strictly validated and never clamped.</summary>
+    [JsonPropertyName("autonomy_dial")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    [JsonConverter(typeof(AutonomyDialJsonConverter))]
+    public byte? AutonomyDial { get; init; }
 }
 
 /// <summary>
@@ -615,6 +962,11 @@ public sealed class InternalCellStartRequest
     [JsonPropertyName("run_context")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public RunContext? RunContext { get; init; }
+
+    /// <summary>Protocol v3 closed client start facts (zero source code or paths).</summary>
+    [JsonPropertyName("client_facts")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ClientStartFacts? ClientFacts { get; init; }
 }
 
 public sealed class InternalChildResult
@@ -766,6 +1118,11 @@ public sealed class InternalCellCancelRequest
     [JsonPropertyName("run_id")] public required string RunId { get; init; }
     [JsonPropertyName("caller")] public required InternalCaller Caller { get; init; }
     [JsonPropertyName("elsa_instance_id")] public required string ElsaInstanceId { get; init; }
+
+    /// <summary>Protocol v3: checkout-local monotonic hygiene counter captured when stopping hygiene/onboarding.</summary>
+    [JsonPropertyName("stopped_hygiene_seq")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ulong? StoppedHygieneSeq { get; init; }
 }
 
 public sealed class RunEventDto
@@ -901,9 +1258,13 @@ public sealed class InternalCellOrcRequest
 [JsonConverter(typeof(ExactCallConverter))]
 public abstract record ExactCall
 {
-    public sealed record ProviderTurn(BrainRole Role, ModelTier Tier, IReadOnlyList<string> AllowedTools, ushort? MaxTurns = null) : ExactCall;
-    public sealed record VerifyGate(string GateId, IReadOnlyList<string> RequiredChecks) : ExactCall;
-    public sealed record GitAction(string ActionKey) : ExactCall;
+    public sealed record ProviderTurn(
+        BrainRole Role, ModelTier Tier, IReadOnlyList<string> AllowedTools, ushort? MaxTurns = null,
+        ulong? TimeoutMs = null, string? Skill = null) : ExactCall;
+    public sealed record VerifyGate(
+        string GateId, IReadOnlyList<string> RequiredChecks, IReadOnlyList<CheckSpec>? Checks = null) : ExactCall;
+    public sealed record GitAction(
+        string ActionKey, string? BaseRef = null, bool? AllowDetached = null) : ExactCall;
     public sealed record McpTool(string Server, string Tool, string ArgsSchemaRef) : ExactCall;
 
     /// <summary>
@@ -915,16 +1276,27 @@ public abstract record ExactCall
         string Kind, string Title, string Body, IReadOnlyList<string> Labels, string DocLocationHint,
         FileIssueCodeComment CodeComment, string When, IReadOnlyList<string> FindingIds) : ExactCall;
 
+    // Protocol v3 ExactCall variants (D14-1)
+    public sealed record ProjectProbe(IReadOnlyList<ProjectProbeKind> Probes) : ExactCall;
+    public sealed record HygieneAction(HygieneOp Action) : ExactCall;
+    public sealed record DoneFacts(IReadOnlyList<string> Checks) : ExactCall;
+    public sealed record TrackerAction(string Action) : ExactCall;
+
     /// <summary>Structural equality over the list fields (records compare lists by reference).</summary>
     public static bool SameAs(ExactCall a, ExactCall b) => (a, b) switch
     {
         (ProviderTurn x, ProviderTurn y) => x.Role == y.Role && x.Tier == y.Tier && x.MaxTurns == y.MaxTurns
+                                            && x.TimeoutMs == y.TimeoutMs && x.Skill == y.Skill
                                             && x.AllowedTools.SequenceEqual(y.AllowedTools),
-        (VerifyGate x, VerifyGate y) => x.GateId == y.GateId && x.RequiredChecks.SequenceEqual(y.RequiredChecks),
+        (VerifyGate x, VerifyGate y) => x.GateId == y.GateId && x.RequiredChecks.SequenceEqual(y.RequiredChecks)
+                                        && (x.Checks ?? Array.Empty<CheckSpec>()).SequenceEqual(y.Checks ?? Array.Empty<CheckSpec>()),
+        (GitAction x, GitAction y) => x.ActionKey == y.ActionKey && x.BaseRef == y.BaseRef && x.AllowDetached == y.AllowDetached,
         (FileIssue x, FileIssue y) => x.Kind == y.Kind && x.Title == y.Title && x.Body == y.Body && x.When == y.When
                                       && x.DocLocationHint == y.DocLocationHint && x.Labels.SequenceEqual(y.Labels)
                                       && x.FindingIds.SequenceEqual(y.FindingIds)
                                       && x.CodeComment.Prefix == y.CodeComment.Prefix && x.CodeComment.Sites.SequenceEqual(y.CodeComment.Sites),
+        (ProjectProbe x, ProjectProbe y) => x.Probes.SequenceEqual(y.Probes),
+        (DoneFacts x, DoneFacts y) => x.Checks.SequenceEqual(y.Checks),
         _ => a.Equals(b),
     };
 }
@@ -947,23 +1319,36 @@ public sealed class ExactCallConverter : JsonConverter<ExactCall>
         switch (type)
         {
             case "provider_turn":
-                allowed = new[] { "type", "role", "tier", "allowed_tools", "max_turns" };
+                allowed = new[] { "type", "role", "tier", "allowed_tools", "max_turns", "timeout_ms", "skill" };
                 ushort? maxTurns = o.TryGetProperty("max_turns", out var mt) && mt.ValueKind != JsonValueKind.Null
                     ? mt.GetUInt16()
                     : null;
+                ulong? timeoutMs = o.TryGetProperty("timeout_ms", out var tm) && tm.ValueKind != JsonValueKind.Null
+                    ? tm.GetUInt64()
+                    : null;
+                string? skill = OptStr(o, "skill");
                 call = new ExactCall.ProviderTurn(
                     Enum<BrainRole>(o, "role", options),
                     Enum<ModelTier>(o, "tier", options),
                     StrList(o, "allowed_tools"),
-                    maxTurns);
+                    maxTurns,
+                    timeoutMs,
+                    skill);
                 break;
             case "verify_gate":
-                allowed = new[] { "type", "gate_id", "required_checks" };
-                call = new ExactCall.VerifyGate(Str(o, "gate_id"), StrList(o, "required_checks"));
+                allowed = new[] { "type", "gate_id", "required_checks", "checks" };
+                IReadOnlyList<CheckSpec>? checks = null;
+                if (o.TryGetProperty("checks", out var ch) && ch.ValueKind != JsonValueKind.Null)
+                {
+                    if (ch.ValueKind != JsonValueKind.Array) throw new JsonException("'checks' must be an array");
+                    var parsed = ch.Deserialize<List<CheckSpec>>(options) ?? new List<CheckSpec>();
+                    if (parsed.Count > 0) checks = parsed;
+                }
+                call = new ExactCall.VerifyGate(Str(o, "gate_id"), StrList(o, "required_checks"), checks);
                 break;
             case "git_action":
-                allowed = new[] { "type", "action_key" };
-                call = new ExactCall.GitAction(Str(o, "action_key"));
+                allowed = new[] { "type", "action_key", "base_ref", "allow_detached" };
+                call = new ExactCall.GitAction(Str(o, "action_key"), OptStr(o, "base_ref"), OptBool(o, "allow_detached"));
                 break;
             case "mcp_tool":
                 allowed = new[] { "type", "server", "tool", "args_schema_ref" };
@@ -982,6 +1367,25 @@ public sealed class ExactCallConverter : JsonConverter<ExactCall>
                     Str(o, "when"), StrList(o, "finding_ids"));
                 break;
             }
+            case "project_probe":
+                allowed = new[] { "type", "probes" };
+                var probesEl = Req(o, "probes");
+                if (probesEl.ValueKind != JsonValueKind.Array) throw new JsonException("'probes' must be an array");
+                call = new ExactCall.ProjectProbe(
+                    probesEl.Deserialize<List<ProjectProbeKind>>(options) ?? throw new JsonException("'probes' is null"));
+                break;
+            case "hygiene_action":
+                allowed = new[] { "type", "action" };
+                call = new ExactCall.HygieneAction(Enum<HygieneOp>(o, "action", options));
+                break;
+            case "done_facts":
+                allowed = new[] { "type", "checks" };
+                call = new ExactCall.DoneFacts(StrList(o, "checks"));
+                break;
+            case "tracker_action":
+                allowed = new[] { "type", "action" };
+                call = new ExactCall.TrackerAction(Str(o, "action"));
+                break;
             default:
                 throw new JsonException("unknown exact_call type");
         }
@@ -1006,15 +1410,28 @@ public sealed class ExactCallConverter : JsonConverter<ExactCall>
                 WriteList(writer, "allowed_tools", p.AllowedTools);
                 if (p.MaxTurns is ushort turns)
                     writer.WriteNumber("max_turns", turns);
+                if (p.TimeoutMs is ulong timeoutMs)
+                    writer.WriteNumber("timeout_ms", timeoutMs);
+                if (p.Skill is not null)
+                    writer.WriteString("skill", p.Skill);
                 break;
             case ExactCall.VerifyGate g:
                 writer.WriteString("type", "verify_gate");
                 writer.WriteString("gate_id", g.GateId);
                 WriteList(writer, "required_checks", g.RequiredChecks);
+                if (g.Checks is { Count: > 0 })
+                {
+                    writer.WritePropertyName("checks");
+                    JsonSerializer.Serialize(writer, g.Checks, options);
+                }
                 break;
             case ExactCall.GitAction a:
                 writer.WriteString("type", "git_action");
                 writer.WriteString("action_key", a.ActionKey);
+                if (a.BaseRef is not null)
+                    writer.WriteString("base_ref", a.BaseRef);
+                if (a.AllowDetached is bool allowDetached)
+                    writer.WriteBoolean("allow_detached", allowDetached);
                 break;
             case ExactCall.McpTool m:
                 writer.WriteString("type", "mcp_tool");
@@ -1036,6 +1453,24 @@ public sealed class ExactCallConverter : JsonConverter<ExactCall>
                 writer.WriteString("when", f.When);
                 WriteList(writer, "finding_ids", f.FindingIds);
                 break;
+            case ExactCall.ProjectProbe pp:
+                writer.WriteString("type", "project_probe");
+                writer.WritePropertyName("probes");
+                JsonSerializer.Serialize(writer, pp.Probes, options);
+                break;
+            case ExactCall.HygieneAction h:
+                writer.WriteString("type", "hygiene_action");
+                writer.WritePropertyName("action");
+                JsonSerializer.Serialize(writer, h.Action, options);
+                break;
+            case ExactCall.DoneFacts df:
+                writer.WriteString("type", "done_facts");
+                WriteList(writer, "checks", df.Checks);
+                break;
+            case ExactCall.TrackerAction ta:
+                writer.WriteString("type", "tracker_action");
+                writer.WriteString("action", ta.Action);
+                break;
             default:
                 throw new JsonException("unknown exact_call variant");
         }
@@ -1056,6 +1491,20 @@ public sealed class ExactCallConverter : JsonConverter<ExactCall>
     {
         var v = Req(o, name);
         return v.ValueKind == JsonValueKind.String ? v.GetString()! : throw new JsonException($"'{name}' must be a string");
+    }
+
+    private static string? OptStr(JsonElement o, string name)
+    {
+        if (!o.TryGetProperty(name, out var v) || v.ValueKind == JsonValueKind.Null) return null;
+        return v.ValueKind == JsonValueKind.String ? v.GetString() : throw new JsonException($"'{name}' must be a string");
+    }
+
+    private static bool? OptBool(JsonElement o, string name)
+    {
+        if (!o.TryGetProperty(name, out var v) || v.ValueKind == JsonValueKind.Null) return null;
+        return v.ValueKind is JsonValueKind.True or JsonValueKind.False
+            ? v.GetBoolean()
+            : throw new JsonException($"'{name}' must be a boolean");
     }
 
     private static List<string> StrList(JsonElement o, string name)
@@ -1080,6 +1529,42 @@ public sealed class InternalStep
     [JsonPropertyName("acceptance_checks")] public List<string> AcceptanceChecks { get; init; } = new();
     [JsonPropertyName("exact_calls")] public List<ExactCall> ExactCalls { get; init; } = new();
     [JsonPropertyName("max_retries")] public byte MaxRetries { get; init; }
+
+    // Protocol v3 & D15-2 optional fields (omitted when null so v1/v2 wire snapshots stay identical).
+
+    [JsonPropertyName("step_kind")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public StepKind? StepKind { get; init; }
+
+    [JsonPropertyName("narration")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public NarrationCue? Narration { get; init; }
+
+    [JsonPropertyName("timeout_ms")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ulong? TimeoutMs { get; init; }
+
+    [JsonPropertyName("poll_interval_ms")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ulong? PollIntervalMs { get; init; }
+
+    [JsonPropertyName("retry_policy")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public StepRetryPolicy? RetryPolicy { get; init; }
+
+    [JsonPropertyName("approval_policy")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public StepApprovalPolicy? ApprovalPolicy { get; init; }
+
+    /// <summary>Structured output schema identifier (e.g. <c>"review_vote"</c>, <c>"review_findings"</c>).</summary>
+    [JsonPropertyName("output_schema")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? OutputSchema { get; init; }
+
+    /// <summary>D15-2: explicit review-vote operation flag so any specialist role extracts <c>review_approved</c>.</summary>
+    [JsonPropertyName("review_vote")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? ReviewVote { get; init; }
 }
 
 public sealed class InternalChildSpawn
@@ -1102,6 +1587,10 @@ public sealed class HaltReason
 {
     [JsonPropertyName("code")] public required HaltCode Code { get; init; }
     [JsonPropertyName("message")] public required string Message { get; init; }
+
+    [JsonPropertyName("remaining_stages")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<StageRef>? RemainingStages { get; init; }
 }
 
 public sealed class SpawnSubWorkflowsBody
@@ -1150,6 +1639,29 @@ public sealed class InternalAwaitHuman
     [JsonPropertyName("questions")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<WaitQuestion>? Questions { get; init; }
+
+    // Protocol v3 fields (D14-1; omitted when default/null for v1/v2 compatibility).
+
+    [JsonPropertyName("allow_auto_answer")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool AllowAutoAnswer { get; init; }
+
+    /// <summary>When true, Desktop keeps free-text answers local and sends only <c>choice</c>.</summary>
+    [JsonPropertyName("answer_stays_local")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool AnswerStaysLocal { get; init; }
+
+    [JsonPropertyName("insistence")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public InsistenceContext? Insistence { get; init; }
+
+    [JsonPropertyName("narration")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public NarrationCue? Narration { get; init; }
+
+    [JsonPropertyName("poll_interval_ms")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ulong? PollIntervalMs { get; init; }
 }
 
 /// <summary>
@@ -1199,6 +1711,14 @@ public sealed class CompleteBody
     [JsonPropertyName("regression_test")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public DocumentSummary? RegressionTest { get; init; }
+
+    [JsonPropertyName("assumption_reason")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? AssumptionReason { get; init; }
+
+    [JsonPropertyName("narration")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public NarrationCue? Narration { get; init; }
 }
 
 // ─── InternalCellDecision (adjacently tagged: kind + body) ──────────────────
@@ -1332,6 +1852,23 @@ public sealed class InternalCellDirectiveResponse
     [JsonPropertyName("run_context")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public RunContext? RunContext { get; init; }
+
+    /// <summary>Protocol v3: resolved concrete workflow ID (never <c>"auto"</c>).</summary>
+    [JsonPropertyName("workflow_id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? WorkflowId { get; init; }
+
+    [JsonPropertyName("remaining_stages")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<StageRef>? RemainingStages { get; init; }
+
+    [JsonPropertyName("skipped_stage")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public StageRef? SkippedStage { get; init; }
+
+    [JsonPropertyName("narration")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public NarrationCue? Narration { get; init; }
 }
 
 public sealed class Finding
@@ -1375,6 +1912,14 @@ public sealed class OrcDecideResponse
 /// <summary>Client capabilities a start request can declare in <c>capabilities</c>.</summary>
 public static class BrainCellCapabilities
 {
+    /// <summary>Master activation flag for Full-mode Protocol v3 Brain-driven flows (D14-1).</summary>
+    public const string FullV3 = "full_v3";
+    public const string Narration = "narration";
+    public const string Intervene = "intervene";
+    public const string DoneFacts = "done_facts";
+    public const string ProjectProbe = "project_probe";
+    public const string NewProject = "new_project";
+
     /// <summary>
     /// The client runs the <c>accept</c> stage itself and reports
     /// <c>acceptance {criteria, met, unmet, untested}</c> on its receipt. Without it,
@@ -1397,6 +1942,8 @@ public static class BrainCellCapabilities
 public static class BrainCellWire
 {
     public const string ProtocolVersion = "v1";
+    public const string ProtocolVersionV2 = "v2";
+    public const string ProtocolVersionV3 = "v3";
 
     public const string PathPrefix = "/internal/brain/v1";
     public const string PathStart = "/internal/brain/v1/workflows/start";
@@ -1406,9 +1953,16 @@ public static class BrainCellWire
     public const string PathEvaluate = "/internal/brain/v1/workflows/evaluate";
     public const string PathActive = "/internal/brain/v1/workflows/active";
     public const string PathCancel = "/internal/brain/v1/workflows/cancel";
+    public const string PathIntervene = "/internal/brain/v1/workflows/intervene";
+    public const string PathTriggersFire = "/internal/brain/v1/triggers/fire";
+    public const string PathTriggersPending = "/internal/brain/v1/triggers/pending";
     public const string PathEraseSeat = "/internal/brain/v1/seats/erase";
     public const string PathOrcDecide = "/internal/brain/v1/orc/decide";
     public const string PathHealth = "/internal/brain/v1/health";
+
+    /// <summary>Protocol v3 allowlisted receipt reasons for VerifyGate safety refusals.</summary>
+    public const string ReceiptReasonVerifyGatePinBroken = "verify_gate.pin_broken";
+    public const string ReceiptReasonVerifyGateConfinementFailed = "verify_gate.confinement_failed";
 
     public const string HeaderSig = "X-Tamma-Brain-Sig";
     public const string HeaderTs = "X-Tamma-Brain-Ts";
@@ -1522,4 +2076,541 @@ public sealed class DeferralResult
     [JsonPropertyName("follow_up")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public FollowUp? FollowUp { get; init; }
+}
+
+
+// ─── Protocol v3 Wire DTOs (Story D14-1) ────────────────────────────────────
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed class OpenInterruptionRef
+{
+    [JsonPropertyName("workflow_id")] public required string WorkflowId { get; init; }
+    [JsonPropertyName("stage_id")] public required string StageId { get; init; }
+    [JsonPropertyName("action")] public required string Action { get; init; }
+    [JsonPropertyName("occurred_at_ms")] public required ulong OccurredAtMs { get; init; }
+}
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed class ProjectFacts
+{
+    [JsonPropertyName("project_type")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ProjectType? ProjectType { get; init; }
+
+    [JsonPropertyName("is_git_repo")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? IsGitRepo { get; init; }
+
+    [JsonPropertyName("has_remote")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? HasRemote { get; init; }
+
+    [JsonPropertyName("default_branch_present")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? DefaultBranchPresent { get; init; }
+
+    [JsonPropertyName("head_detached")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? HeadDetached { get; init; }
+
+    [JsonPropertyName("has_agent_instructions")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? HasAgentInstructions { get; init; }
+
+    [JsonPropertyName("instruction_kinds")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? InstructionKinds { get; init; }
+
+    [JsonPropertyName("languages")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? Languages { get; init; }
+}
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed class ProjectCheckFacts
+{
+    [JsonPropertyName("has_confirmed_test")] public bool HasConfirmedTest { get; init; }
+    [JsonPropertyName("test_candidate_count")] public byte TestCandidateCount { get; init; }
+    [JsonPropertyName("test_unambiguous")] public bool TestUnambiguous { get; init; }
+    [JsonPropertyName("test_pin_eligible")] public bool TestPinEligible { get; init; }
+    [JsonPropertyName("has_confirmed_lint")] public bool HasConfirmedLint { get; init; }
+    [JsonPropertyName("lint_candidate_count")] public byte LintCandidateCount { get; init; }
+    [JsonPropertyName("lint_unambiguous")] public bool LintUnambiguous { get; init; }
+    [JsonPropertyName("lint_pin_eligible")] public bool LintPinEligible { get; init; }
+    [JsonPropertyName("pin_intact")] public bool PinIntact { get; init; }
+}
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed class CheckResultFact
+{
+    [JsonPropertyName("check_id")] public required string CheckId { get; init; }
+    [JsonPropertyName("status")] public required CheckOutcomeStatus Status { get; init; }
+    [JsonPropertyName("duration_ms")] public required ulong DurationMs { get; init; }
+    [JsonPropertyName("timed_out")] public bool TimedOut { get; init; }
+}
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed class DoneCheckFact
+{
+    [JsonPropertyName("gate_id")] public required string GateId { get; init; }
+    [JsonPropertyName("status")] public required DoneGateStatus Status { get; init; }
+
+    [JsonPropertyName("reason_code")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ReasonCode { get; init; }
+}
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed class PreMergeFacts
+{
+    [JsonPropertyName("checked_tree_matches")] public bool CheckedTreeMatches { get; init; }
+    [JsonPropertyName("secret_scan_clean")] public bool SecretScanClean { get; init; }
+    [JsonPropertyName("base_current")] public bool BaseCurrent { get; init; }
+    [JsonPropertyName("remote_exists")] public bool RemoteExists { get; init; }
+    [JsonPropertyName("head_detached")] public bool HeadDetached { get; init; }
+}
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed class HygieneCountsDto
+{
+    [JsonPropertyName("secret")] public uint Secret { get; init; }
+    [JsonPropertyName("generated")] public uint Generated { get; init; }
+    [JsonPropertyName("local")] public uint Local { get; init; }
+}
+
+/// <summary>Nested hygiene receipt carried on <see cref="StepReceipt.Hygiene"/> for <c>new-project</c> stages.</summary>
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed class HygieneReceiptDto
+{
+    [JsonPropertyName("run_id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? RunId { get; init; }
+
+    [JsonPropertyName("outcome")] public required string Outcome { get; init; }
+
+    [JsonPropertyName("counts")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public HygieneCountsDto? Counts { get; init; }
+
+    [JsonPropertyName("rules_added")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public uint? RulesAdded { get; init; }
+
+    [JsonPropertyName("files_untracked")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public uint? FilesUntracked { get; init; }
+}
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed class ClientStartFacts
+{
+    [JsonPropertyName("caller_kind")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public CallerKind? CallerKind { get; init; }
+
+    [JsonPropertyName("tutorial_completed")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? TutorialCompleted { get; init; }
+
+    /// <summary>Current local autonomy dial (<c>0..=100</c>), strictly validated and never clamped.</summary>
+    [JsonPropertyName("autonomy_dial")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    [JsonConverter(typeof(AutonomyDialJsonConverter))]
+    public byte? AutonomyDial { get; init; }
+
+    [JsonPropertyName("request_held_locally")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? RequestHeldLocally { get; init; }
+
+    [JsonPropertyName("request_char_len")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public uint? RequestCharLen { get; init; }
+
+    [JsonPropertyName("chat_settled_count")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ushort? ChatSettledCount { get; init; }
+
+    [JsonPropertyName("provider_offers")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<ProviderOffer>? ProviderOffers { get; init; }
+
+    [JsonPropertyName("supported_tools")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? SupportedTools { get; init; }
+
+    [JsonPropertyName("project_facts")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ProjectFacts? ProjectFacts { get; init; }
+
+    [JsonPropertyName("check_facts")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ProjectCheckFacts? CheckFacts { get; init; }
+
+    [JsonPropertyName("active_runs_on_project")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ushort? ActiveRunsOnProject { get; init; }
+
+    [JsonPropertyName("active_runs_total")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ushort? ActiveRunsTotal { get; init; }
+
+    [JsonPropertyName("open_interruptions")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<OpenInterruptionRef>? OpenInterruptions { get; init; }
+}
+
+public sealed class NarrationCue
+{
+    [JsonPropertyName("label")] public required string Label { get; init; }
+    [JsonPropertyName("message")] public required string Message { get; init; }
+
+    [JsonPropertyName("why")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Why { get; init; }
+
+    [JsonPropertyName("importance")] public ImportanceLevel Importance { get; init; } = ImportanceLevel.Normal;
+}
+
+public sealed class StepRetryPolicy
+{
+    [JsonPropertyName("max_retries")] public byte MaxRetries { get; init; }
+    [JsonPropertyName("backoff_base_ms")] public ulong BackoffBaseMs { get; init; }
+    [JsonPropertyName("backoff_max_ms")] public ulong BackoffMaxMs { get; init; }
+    [JsonPropertyName("max_turn_resumes")] public byte MaxTurnResumes { get; init; }
+}
+
+public sealed class StepApprovalPolicy
+{
+    [JsonPropertyName("mode")] public required StepApprovalMode Mode { get; init; }
+
+    [JsonPropertyName("action_id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ActionId { get; init; }
+
+    [JsonPropertyName("action_level")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public byte? ActionLevel { get; init; }
+}
+
+public sealed class InsistenceContext
+{
+    [JsonPropertyName("level")] public required ImportanceLevel Level { get; init; }
+    [JsonPropertyName("why")] public required string Why { get; init; }
+    [JsonPropertyName("risk_summary")] public required string RiskSummary { get; init; }
+    [JsonPropertyName("is_follow_up")] public bool IsFollowUp { get; init; }
+}
+
+public sealed class StageRef
+{
+    [JsonPropertyName("stage_id")] public required string StageId { get; init; }
+    [JsonPropertyName("label")] public required string Label { get; init; }
+}
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed record CheckSpec
+{
+    [JsonPropertyName("check_id")] public required string CheckId { get; init; }
+    [JsonPropertyName("source")] public required CheckSource Source { get; init; }
+    [JsonPropertyName("required")] public required bool Required { get; init; }
+
+    [JsonPropertyName("timeout_ms")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ulong? TimeoutMs { get; init; }
+}
+
+/// <summary>
+/// Closed, fact-only summary of incoming commits from a pull (never paths, filenames, or diffs).
+/// Required iff <see cref="TriggerKind.RepoPulled"/>; forbidden for every other trigger.
+/// </summary>
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed class PullFacts
+{
+    [JsonPropertyName("source")] public required PullSource Source { get; init; }
+    [JsonPropertyName("commits_received")] public required uint CommitsReceived { get; init; }
+    [JsonPropertyName("files_changed")] public required uint FilesChanged { get; init; }
+    [JsonPropertyName("ignore_files_changed")] public required bool IgnoreFilesChanged { get; init; }
+    [JsonPropertyName("hygiene_relevant_files_changed")] public required bool HygieneRelevantFilesChanged { get; init; }
+    [JsonPropertyName("tracked_files_added")] public required bool TrackedFilesAdded { get; init; }
+    [JsonPropertyName("hygiene_seq")] public required ulong HygieneSeq { get; init; }
+}
+
+/// <summary>Public-shape mirror of Rust <c>FireTriggerRequest</c> (D14-1).</summary>
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed class FireTriggerRequest
+{
+    [JsonPropertyName("trigger")] public required TriggerKind Trigger { get; init; }
+    [JsonPropertyName("run_context")] public required RunContext RunContext { get; init; }
+
+    [JsonPropertyName("trigger_fire_id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? TriggerFireId { get; init; }
+
+    [JsonPropertyName("queue_id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? QueueId { get; init; }
+
+    [JsonPropertyName("pull_facts")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public PullFacts? PullFacts { get; init; }
+
+    [JsonPropertyName("client_request_id")] public required string ClientRequestId { get; init; }
+
+    [JsonPropertyName("capabilities")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? Capabilities { get; init; }
+
+    [JsonPropertyName("client_facts")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ClientStartFacts? ClientFacts { get; init; }
+}
+
+/// <summary><c>POST /internal/brain/v1/triggers/fire</c> (gateway → cell hop).</summary>
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed class InternalCellFireTriggerRequest
+{
+    [JsonPropertyName("caller")] public required InternalCaller Caller { get; init; }
+    [JsonPropertyName("trigger")] public required TriggerKind Trigger { get; init; }
+    [JsonPropertyName("run_context")] public required RunContext RunContext { get; init; }
+
+    [JsonPropertyName("trigger_fire_id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? TriggerFireId { get; init; }
+
+    [JsonPropertyName("queue_id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? QueueId { get; init; }
+
+    [JsonPropertyName("pull_facts")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public PullFacts? PullFacts { get; init; }
+
+    [JsonPropertyName("client_request_id")] public required string ClientRequestId { get; init; }
+
+    [JsonPropertyName("protocol_version")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ProtocolVersion { get; init; }
+
+    [JsonPropertyName("capabilities")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? Capabilities { get; init; }
+
+    [JsonPropertyName("client_facts")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ClientStartFacts? ClientFacts { get; init; }
+}
+
+[JsonConverter(typeof(InternalCellTriggerDecisionConverter))]
+public abstract record InternalCellTriggerDecision
+{
+    public const string KindStartRun = "start_run";
+    public const string KindAttachExisting = "attach_existing";
+    public const string KindQueued = "queued";
+    public const string KindDeferred = "deferred";
+    public const string KindNoOp = "no_op";
+
+    [JsonIgnore] public abstract string Kind { get; }
+
+    public sealed record StartRun(InternalCellDirectiveResponse Response) : InternalCellTriggerDecision
+    {
+        public override string Kind => KindStartRun;
+    }
+
+    public sealed record AttachExisting(string RunId, string WorkflowId, NarrationCue? Narration = null) : InternalCellTriggerDecision
+    {
+        public override string Kind => KindAttachExisting;
+    }
+
+    public sealed record Queued(string QueueId, string WorkflowId, ushort Position, NarrationCue? Narration = null) : InternalCellTriggerDecision
+    {
+        public override string Kind => KindQueued;
+    }
+
+    public sealed record Deferred(ulong RetryAfterMs, string ReasonCode, NarrationCue? Narration = null) : InternalCellTriggerDecision
+    {
+        public override string Kind => KindDeferred;
+    }
+
+    public sealed record NoOp(string ReasonCode, NarrationCue? Narration = null) : InternalCellTriggerDecision
+    {
+        public override string Kind => KindNoOp;
+    }
+}
+
+public sealed class InternalCellTriggerDecisionConverter : JsonConverter<InternalCellTriggerDecision>
+{
+    public override InternalCellTriggerDecision Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        using var doc = JsonDocument.ParseValue(ref reader);
+        var o = doc.RootElement;
+        if (o.ValueKind != JsonValueKind.Object || !o.TryGetProperty("kind", out var k) || k.ValueKind != JsonValueKind.String)
+            throw new JsonException("trigger decision must be an object with a string 'kind'");
+        if (!o.TryGetProperty("body", out var body) || body.ValueKind != JsonValueKind.Object)
+            throw new JsonException("trigger decision requires an object 'body'");
+
+        var kind = k.GetString();
+        static string Str(JsonElement e, string name) =>
+            e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String
+                ? v.GetString()!
+                : throw new JsonException($"missing string '{name}'");
+        static NarrationCue? Narration(JsonElement e, JsonSerializerOptions opts) =>
+            e.TryGetProperty("narration", out var n) && n.ValueKind != JsonValueKind.Null
+                ? n.Deserialize<NarrationCue>(opts)
+                : null;
+
+        return kind switch
+        {
+            InternalCellTriggerDecision.KindStartRun => new InternalCellTriggerDecision.StartRun(
+                body.Deserialize<InternalCellDirectiveResponse>(options) ?? throw new JsonException("start_run body is null")),
+            InternalCellTriggerDecision.KindAttachExisting => new InternalCellTriggerDecision.AttachExisting(
+                Str(body, "run_id"), Str(body, "workflow_id"), Narration(body, options)),
+            InternalCellTriggerDecision.KindQueued => new InternalCellTriggerDecision.Queued(
+                Str(body, "queue_id"), Str(body, "workflow_id"),
+                body.TryGetProperty("position", out var pos) ? pos.GetUInt16() : throw new JsonException("missing 'position'"),
+                Narration(body, options)),
+            InternalCellTriggerDecision.KindDeferred => new InternalCellTriggerDecision.Deferred(
+                body.TryGetProperty("retry_after_ms", out var ra) ? ra.GetUInt64() : throw new JsonException("missing 'retry_after_ms'"),
+                Str(body, "reason_code"), Narration(body, options)),
+            InternalCellTriggerDecision.KindNoOp => new InternalCellTriggerDecision.NoOp(
+                Str(body, "reason_code"), Narration(body, options)),
+            _ => throw new JsonException($"unknown trigger decision kind '{kind}'"),
+        };
+    }
+
+    public override void Write(Utf8JsonWriter writer, InternalCellTriggerDecision value, JsonSerializerOptions options)
+    {
+        writer.WriteStartObject();
+        writer.WriteString("kind", value.Kind);
+        writer.WritePropertyName("body");
+        switch (value)
+        {
+            case InternalCellTriggerDecision.StartRun sr:
+                JsonSerializer.Serialize(writer, sr.Response, options);
+                break;
+            case InternalCellTriggerDecision.AttachExisting ae:
+                writer.WriteStartObject();
+                writer.WriteString("run_id", ae.RunId);
+                writer.WriteString("workflow_id", ae.WorkflowId);
+                if (ae.Narration is not null)
+                {
+                    writer.WritePropertyName("narration");
+                    JsonSerializer.Serialize(writer, ae.Narration, options);
+                }
+                writer.WriteEndObject();
+                break;
+            case InternalCellTriggerDecision.Queued q:
+                writer.WriteStartObject();
+                writer.WriteString("queue_id", q.QueueId);
+                writer.WriteString("workflow_id", q.WorkflowId);
+                writer.WriteNumber("position", q.Position);
+                if (q.Narration is not null)
+                {
+                    writer.WritePropertyName("narration");
+                    JsonSerializer.Serialize(writer, q.Narration, options);
+                }
+                writer.WriteEndObject();
+                break;
+            case InternalCellTriggerDecision.Deferred d:
+                writer.WriteStartObject();
+                writer.WriteNumber("retry_after_ms", d.RetryAfterMs);
+                writer.WriteString("reason_code", d.ReasonCode);
+                if (d.Narration is not null)
+                {
+                    writer.WritePropertyName("narration");
+                    JsonSerializer.Serialize(writer, d.Narration, options);
+                }
+                writer.WriteEndObject();
+                break;
+            case InternalCellTriggerDecision.NoOp n:
+                writer.WriteStartObject();
+                writer.WriteString("reason_code", n.ReasonCode);
+                if (n.Narration is not null)
+                {
+                    writer.WritePropertyName("narration");
+                    JsonSerializer.Serialize(writer, n.Narration, options);
+                }
+                writer.WriteEndObject();
+                break;
+            default:
+                throw new JsonException("unknown trigger decision variant");
+        }
+        writer.WriteEndObject();
+    }
+}
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed class PendingTriggersRequest
+{
+    [JsonPropertyName("device_id")] public required string DeviceId { get; init; }
+    [JsonPropertyName("project_ids")] public required List<string> ProjectIds { get; init; }
+}
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed class InternalCellPendingTriggersRequest
+{
+    [JsonPropertyName("caller")] public required InternalCaller Caller { get; init; }
+    [JsonPropertyName("device_id")] public required string DeviceId { get; init; }
+    [JsonPropertyName("project_ids")] public required List<string> ProjectIds { get; init; }
+}
+
+public sealed class DueTrigger
+{
+    [JsonPropertyName("kind")] public required PendingTriggerKind Kind { get; init; }
+    [JsonPropertyName("trigger_fire_id")] public required string TriggerFireId { get; init; }
+    [JsonPropertyName("project_id")] public required string ProjectId { get; init; }
+    [JsonPropertyName("workflow_id")] public required string WorkflowId { get; init; }
+
+    [JsonPropertyName("queue_id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? QueueId { get; init; }
+
+    [JsonPropertyName("narration")] public required NarrationCue Narration { get; init; }
+}
+
+public sealed class PendingTriggersResponse
+{
+    [JsonPropertyName("protocol_version")] public string ProtocolVersion { get; init; } = BrainCellWire.ProtocolVersionV3;
+    [JsonPropertyName("due")] public List<DueTrigger> Due { get; init; } = new();
+    [JsonPropertyName("next_poll_ms")] public ulong NextPollMs { get; init; }
+}
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed class InterveneRequest
+{
+    [JsonPropertyName("run_token")] public required string RunToken { get; init; }
+    [JsonPropertyName("kind")] public required InterventionKind Kind { get; init; }
+    [JsonPropertyName("instruction")] public required string Instruction { get; init; }
+
+    [JsonPropertyName("client_request_id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ClientRequestId { get; init; }
+}
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed class InternalCellInterveneRequest
+{
+    [JsonPropertyName("run_id")] public required string RunId { get; init; }
+    [JsonPropertyName("caller")] public required InternalCaller Caller { get; init; }
+    [JsonPropertyName("elsa_instance_id")] public required string ElsaInstanceId { get; init; }
+    [JsonPropertyName("bookmark_token")] public required string BookmarkToken { get; init; }
+    [JsonPropertyName("kind")] public required InterventionKind Kind { get; init; }
+    [JsonPropertyName("instruction")] public required string Instruction { get; init; }
+
+    [JsonPropertyName("client_request_id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ClientRequestId { get; init; }
+}
+
+public sealed class InterveneResponse
+{
+    [JsonPropertyName("protocol_version")] public string ProtocolVersion { get; init; } = BrainCellWire.ProtocolVersionV3;
+    [JsonPropertyName("run_token")] public required string RunToken { get; init; }
+    [JsonPropertyName("decision")] public required InternalCellDecision Decision { get; init; }
+
+    [JsonPropertyName("narration")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public NarrationCue? Narration { get; init; }
+
+    [JsonPropertyName("remaining_stages")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<StageRef>? RemainingStages { get; init; }
 }

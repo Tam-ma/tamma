@@ -261,6 +261,75 @@ public class BrainCellAuthTests
         => BrainCellOptions.FromConfiguration(Config(("TAMMA_BRAIN_CELL_ENABLED", "false"),
             ("TAMMA_BRAIN_CELL_KEY", Base64Url(Key)))).Enabled.Should().BeFalse();
 
+    [Test]
+    public void Config_EnableFullV3_DefaultsFalse_AndReadsEnvOrSection()
+    {
+        var defaultOpts = BrainCellOptions.FromConfiguration(Config(
+            ("CELL_POOL", "desktop"), ("CELL_ID", "c1"), ("TAMMA_BRAIN_CELL_KEY", Base64Url(Key))));
+        defaultOpts.EnableFullV3.Should().BeFalse();
+
+        var enabledOpts = BrainCellOptions.FromConfiguration(Config(
+            ("CELL_POOL", "desktop"), ("CELL_ID", "c1"), ("TAMMA_BRAIN_CELL_KEY", Base64Url(Key)),
+            ("TAMMA_BRAIN_CELL_ENABLE_FULL_V3", "true")));
+        enabledOpts.EnableFullV3.Should().BeTrue();
+
+        var badOpts = () => BrainCellOptions.FromConfiguration(Config(
+            ("CELL_POOL", "desktop"), ("CELL_ID", "c1"), ("TAMMA_BRAIN_CELL_KEY", Base64Url(Key)),
+            ("TAMMA_BRAIN_CELL_ENABLE_FULL_V3", "maybe")));
+        badOpts.Should().Throw<InvalidOperationException>();
+    }
+
+    // ── Protocol v3 signed routes (D14-1) ───────────────────────────────
+
+    [Test]
+    public async Task Pipeline_V3Routes_EnforceAuthAndCallerChecks()
+    {
+        var bridge = new RecordingBridge();
+
+        // /internal/brain/v1/triggers/fire
+        var fireBody = Encoding.UTF8.GetBytes(
+            "{\"caller\":{\"tenant_id\":\"" + Tenant + "\",\"seat_id\":\"s\",\"seat_tier\":\"pro\",\"pool\":\"desktop\"}," +
+            "\"trigger\":\"project_opened\",\"run_context\":{\"device_id\":\"dev-1\",\"thread_id\":\"th-1\",\"origin\":\"chat\"}," +
+            "\"client_request_id\":\"req-1\"}");
+        (await RunPipelineAsync(fireBody, SignedHeaders(fireBody, path: BrainCellWire.PathTriggersFire), bridge,
+            BrainCellWire.PathTriggersFire, BrainCellEndpoints.FireTrigger)).Status.Should().Be(200);
+        (await RunPipelineAsync(fireBody, SignedHeaders(fireBody, path: BrainCellWire.PathTriggersFire) with { Sig = new string('0', 64) }, bridge,
+            BrainCellWire.PathTriggersFire, BrainCellEndpoints.FireTrigger)).Status.Should().Be(401);
+        (await RunPipelineAsync(fireBody, SignedHeaders(fireBody, path: BrainCellWire.PathTriggersFire) with { Pool = "saas" }, bridge,
+            BrainCellWire.PathTriggersFire, BrainCellEndpoints.FireTrigger)).Status.Should().Be(403);
+        var badTenantFire = Encoding.UTF8.GetBytes(
+            "{\"caller\":{\"tenant_id\":\"tenant-b\",\"seat_id\":\"s\",\"seat_tier\":\"pro\",\"pool\":\"desktop\"}," +
+            "\"trigger\":\"project_opened\",\"run_context\":{\"device_id\":\"dev-1\",\"thread_id\":\"th-1\",\"origin\":\"chat\"}," +
+            "\"client_request_id\":\"req-1\"}");
+        (await RunPipelineAsync(badTenantFire, SignedHeaders(badTenantFire, path: BrainCellWire.PathTriggersFire), bridge,
+            BrainCellWire.PathTriggersFire, BrainCellEndpoints.FireTrigger)).Status.Should().Be(400);
+        bridge.FireTriggers.Should().ContainSingle();
+
+        // /internal/brain/v1/triggers/pending
+        var pendingBody = Encoding.UTF8.GetBytes(
+            "{\"caller\":{\"tenant_id\":\"" + Tenant + "\",\"seat_id\":\"s\",\"seat_tier\":\"pro\",\"pool\":\"desktop\"}," +
+            "\"device_id\":\"dev-1\",\"project_ids\":[\"proj_1\"]}");
+        (await RunPipelineAsync(pendingBody, SignedHeaders(pendingBody, path: BrainCellWire.PathTriggersPending), bridge,
+            BrainCellWire.PathTriggersPending, BrainCellEndpoints.PendingTriggers)).Status.Should().Be(200);
+        (await RunPipelineAsync(pendingBody, SignedHeaders(pendingBody, path: BrainCellWire.PathTriggersPending) with { Sig = new string('0', 64) }, bridge,
+            BrainCellWire.PathTriggersPending, BrainCellEndpoints.PendingTriggers)).Status.Should().Be(401);
+        (await RunPipelineAsync(pendingBody, SignedHeaders(pendingBody, path: BrainCellWire.PathTriggersPending) with { CellId = "wrong-cell" }, bridge,
+            BrainCellWire.PathTriggersPending, BrainCellEndpoints.PendingTriggers)).Status.Should().Be(403);
+        bridge.PendingTriggers.Should().ContainSingle();
+
+        // /internal/brain/v1/workflows/intervene
+        var interveneBody = Encoding.UTF8.GetBytes(
+            "{\"run_id\":\"run-1\",\"caller\":{\"tenant_id\":\"" + Tenant + "\",\"seat_id\":\"s\",\"seat_tier\":\"pro\",\"pool\":\"desktop\"}," +
+            "\"elsa_instance_id\":\"inst-1\",\"bookmark_token\":\"bm-1\",\"kind\":\"steer\",\"instruction\":\"skip docs\"}");
+        (await RunPipelineAsync(interveneBody, SignedHeaders(interveneBody, path: BrainCellWire.PathIntervene), bridge,
+            BrainCellWire.PathIntervene, BrainCellEndpoints.Intervene)).Status.Should().Be(200);
+        (await RunPipelineAsync(interveneBody, SignedHeaders(interveneBody, path: BrainCellWire.PathIntervene) with { Sig = new string('0', 64) }, bridge,
+            BrainCellWire.PathIntervene, BrainCellEndpoints.Intervene)).Status.Should().Be(401);
+        (await RunPipelineAsync(interveneBody, SignedHeaders(interveneBody, path: BrainCellWire.PathIntervene) with { Pool = "saas" }, bridge,
+            BrainCellWire.PathIntervene, BrainCellEndpoints.Intervene)).Status.Should().Be(403);
+        bridge.Interventions.Should().ContainSingle();
+    }
+
     // ── helpers ─────────────────────────────────────────────────────────
 
     private static readonly byte[] Body = "{\"a\":1}"u8.ToArray();
@@ -281,11 +350,16 @@ public class BrainCellAuthTests
         "{\"run_id\":\"run-1\",\"caller\":{\"tenant_id\":\"" + tenant + "\",\"seat_id\":\"s\",\"seat_tier\":\"pro\",\"pool\":\"" + pool +
         "\"},\"workflow_id\":\"desktop-issue-cycle\",\"issue\":{\"title\":\"x\"}}");
 
-    private static async Task<(int Status, string Body)> RunPipelineAsync(byte[] body, Headers h, RecordingBridge bridge)
+    private static Task<(int Status, string Body)> RunPipelineAsync(byte[] body, Headers h, RecordingBridge bridge)
+        => RunPipelineAsync(body, h, bridge, StartPath, BrainCellEndpoints.Start);
+
+    private static async Task<(int Status, string Body)> RunPipelineAsync(
+        byte[] body, Headers h, RecordingBridge bridge, string path,
+        Func<HttpContext, IBrainCellBridgeService, BrainCellOptions, CancellationToken, Task<IResult>> handler)
     {
         var http = new DefaultHttpContext();
         http.Request.Method = "POST";
-        http.Request.Path = StartPath;
+        http.Request.Path = path;
         http.Request.Body = new MemoryStream(body);
         http.Request.ContentLength = body.Length;
         if (h.Pool is not null) http.Request.Headers[BrainCellWire.HeaderPool] = h.Pool;
@@ -301,7 +375,7 @@ public class BrainCellAuthTests
         var options = Options();
         var result = await filter.InvokeAsync(
             new DefaultEndpointFilterInvocationContext(http),
-            async _ => await BrainCellEndpoints.Start(http, bridge, options, CancellationToken.None));
+            async _ => await handler(http, bridge, options, CancellationToken.None));
 
         await ((IResult)result!).ExecuteAsync(http);
         http.Response.Body.Position = 0;
@@ -324,6 +398,9 @@ public class BrainCellAuthTests
     private sealed class RecordingBridge : IBrainCellBridgeService
     {
         public List<InternalCellStartRequest> Starts { get; } = new();
+        public List<InternalCellFireTriggerRequest> FireTriggers { get; } = new();
+        public List<InternalCellPendingTriggersRequest> PendingTriggers { get; } = new();
+        public List<InternalCellInterveneRequest> Interventions { get; } = new();
 
         public Task<BrainCellResult<InternalCellDirectiveResponse>> StartAsync(InternalCellStartRequest request, CancellationToken ct)
         {
@@ -349,5 +426,32 @@ public class BrainCellAuthTests
             => throw new NotSupportedException();
         public Task<BrainCellResult<InternalCellDirectiveResponse>> CancelAsync(InternalCellCancelRequest r, CancellationToken ct)
             => throw new NotSupportedException();
+
+        public Task<BrainCellResult<InternalCellTriggerDecision>> FireTriggerAsync(InternalCellFireTriggerRequest r, CancellationToken ct)
+        {
+            FireTriggers.Add(r);
+            return Task.FromResult(BrainCellResult<InternalCellTriggerDecision>.Success(
+                new InternalCellTriggerDecision.NoOp("recorded")));
+        }
+
+        public Task<BrainCellResult<PendingTriggersResponse>> PendingTriggersAsync(InternalCellPendingTriggersRequest r, CancellationToken ct)
+        {
+            PendingTriggers.Add(r);
+            return Task.FromResult(BrainCellResult<PendingTriggersResponse>.Success(new PendingTriggersResponse
+            {
+                ProtocolVersion = BrainCellProtocolVersion.V3, Due = new(), NextPollMs = 30_000,
+            }));
+        }
+
+        public Task<BrainCellResult<InternalCellDirectiveResponse>> InterveneAsync(InternalCellInterveneRequest r, CancellationToken ct)
+        {
+            Interventions.Add(r);
+            return Task.FromResult(BrainCellResult<InternalCellDirectiveResponse>.Success(new InternalCellDirectiveResponse
+            {
+                ElsaInstanceId = r.ElsaInstanceId, BookmarkToken = r.BookmarkToken,
+                WorkflowVersion = "w@1", PackVersion = "p@1",
+                Decision = new InternalCellDecision.Complete(),
+            }));
+        }
     }
 }
