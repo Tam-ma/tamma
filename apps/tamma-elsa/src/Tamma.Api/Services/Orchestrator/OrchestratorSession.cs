@@ -23,6 +23,10 @@ public sealed class OrchestratorSession
         "  {\"routing\":\"decide-self\",\"decision\":{\"kind\":\"accept\"|\"request-revision\"|\"escalate\",...},\"reasoningSummary\":\"...\"}\n" +
         "or\n" +
         "  {\"routing\":\"assign-to-role\",\"roleWire\":\"<role>\",\"basis\":\"initiator\"|\"repo-access\",\"reasoningSummary\":\"...\"}\n" +
+        "Flow-selection rule (D15-26): Any status-shaped question about the state of work (e.g., \"is X done?\", " +
+        "\"what's waiting on me?\", \"did we decide Y?\", \"why did the run stop?\") MUST route to the live " +
+        "`status-answer` flow — never answer status questions directly from memory or stale PR bodies, and never " +
+        "invoke `agent.ask.person` during `status-answer`.\n" +
         "Never fabricate tool outputs, never bypass server guardrails, and respect the configured autonomy level.";
 
     private readonly object _gate = new();

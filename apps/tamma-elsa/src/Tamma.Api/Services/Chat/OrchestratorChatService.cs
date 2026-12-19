@@ -2,8 +2,10 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Tamma.Api.Services.Channels;
 using Tamma.Api.Services.Orchestrator;
+using Tamma.Api.Services.StatusAnswer;
 using Tamma.Core.Documents;
 using Tamma.Core.Documents.Channels;
+using Tamma.Core.StatusAnswer;
 
 namespace Tamma.Api.Services.Chat;
 
@@ -34,6 +36,7 @@ public sealed class OrchestratorChatService : IOrchestratorChatRelay
     private readonly IChatTranscriptRecorder _recorder;
     private readonly IUserChannelSender _userChannel;
     private readonly OrchestratorHostOptions _hostOptions;
+    private readonly IStatusAnswerService? _statusAnswer;
     private readonly ILogger<OrchestratorChatService> _logger;
 
     public OrchestratorChatService(
@@ -41,13 +44,15 @@ public sealed class OrchestratorChatService : IOrchestratorChatRelay
         IChatTranscriptRecorder recorder,
         IUserChannelSender userChannel,
         IOptions<OrchestratorHostOptions> hostOptions,
-        ILogger<OrchestratorChatService> logger)
+        ILogger<OrchestratorChatService> logger,
+        IStatusAnswerService? statusAnswer = null)
     {
         _agents = agents ?? throw new ArgumentNullException(nameof(agents));
         _recorder = recorder ?? throw new ArgumentNullException(nameof(recorder));
         _userChannel = userChannel ?? throw new ArgumentNullException(nameof(userChannel));
         _hostOptions = hostOptions?.Value ?? new OrchestratorHostOptions();
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+        _statusAnswer = statusAnswer;
     }
 
     /// <inheritdoc />
@@ -85,21 +90,55 @@ public sealed class OrchestratorChatService : IOrchestratorChatRelay
             Direction = "user->agent",
         };
 
-        // 2. Fail-loud CHAT.MESSAGE.RECEIVED BEFORE invoking the agent.
+        // 2. Fail-loud CHAT.MESSAGE.RECEIVED BEFORE invoking the agent or status-answer flow.
         await _recorder.RecordReceivedAsync(tenantId, userId, stampedInbound, ct).ConfigureAwait(false);
 
-        // 3. Execute the per-user attenuated agent turn (AC1 / AC2 / AC5).
-        //    Pass recorder: null because OrchestratorChatService owns recording on both legs.
-        //    AllowWriteVerbs: true lets WorkflowControlTool gate chat dispatch through
-        //    IChatWorkflowInitiationService (39-20 authorizer + initiatedBy) and chat decision
-        //    resume through 39-8 DocumentDecisionSubmissionService (server-derived user identity),
-        //    while refusing raw cancel.
-        var reply = await instance.HandleConversationAsync(
-            userId,
-            stampedInbound,
-            allowWriteVerbs: true,
-            recorder: null,
-            ct).ConfigureAwait(false);
+        // 3. Story D15-26 flow-selection rule: any status-shaped question asked over SaaS
+        //    WebSocket chat MUST route to the live `status-answer` job — never a direct
+        //    orchestrator reply from cached memory or stale PR bodies.
+        AgentConversationMessage reply;
+        if (_statusAnswer is not null && StatusAnswerFlowSelector.IsStatusQuestion(stampedInbound.Text))
+        {
+            string replyText;
+            try
+            {
+                var statusResult = await _statusAnswer.AnswerAsync(
+                    new StatusAnswerRequest(
+                        TenantId: tenantId,
+                        ActingUserId: userId,
+                        ConversationId: conversationId,
+                        Question: stampedInbound.Text),
+                    ct).ConfigureAwait(false);
+                replyText = statusResult.Answer.RenderedReply;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                // The received message is already recorded: the person always gets a reply.
+                _logger.LogError(ex, "status-answer failed for tenant {TenantId} conversation {ConversationId}", tenantId, conversationId);
+                replyText = StatusAnswerService.FailedReply;
+            }
+
+            reply = new AgentConversationMessage(
+                ConversationId: conversationId,
+                UserId: userId,
+                Direction: "agent->user",
+                Text: replyText);
+        }
+        else
+        {
+            // Execute the per-user attenuated agent turn (AC1 / AC2 / AC5).
+            // Pass recorder: null because OrchestratorChatService owns recording on both legs.
+            // AllowWriteVerbs: true lets WorkflowControlTool gate chat dispatch through
+            // IChatWorkflowInitiationService (39-20 authorizer + initiatedBy) and chat decision
+            // resume through 39-8 DocumentDecisionSubmissionService (server-derived user identity),
+            // while refusing raw cancel.
+            reply = await instance.HandleConversationAsync(
+                userId,
+                stampedInbound,
+                allowWriteVerbs: true,
+                recorder: null,
+                ct).ConfigureAwait(false);
+        }
 
         // 4. Record CHAT.MESSAGE.SENT (fail-loud) and push to the user's SignalR group.
         var replyResult = await RelayAgentReplyAsync(tenantId, reply, ct).ConfigureAwait(false);

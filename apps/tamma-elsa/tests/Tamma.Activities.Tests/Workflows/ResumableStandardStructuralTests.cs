@@ -106,6 +106,7 @@ public class ResumableStandardStructuralTests
             // apply-idempotence gate). TriagePanelReviewWorkflow was DELETED (its 4-role panel is the
             // lifecycle REVIEW stage now).
             ["UpdateIssueStatusWorkflow"] = "issue-status side-effect leaf, no suspend/re-entry (burn-down: 39-15+).",
+            ["StatusAnswerWorkflow"] = "D15-26 read-only live status-answer query; runs to completion with zero human-wait bookmarks (agent.ask.person is forbidden) and produces no document.",
         };
 
     private static IReadOnlyList<Type> ConcreteWorkflows() =>

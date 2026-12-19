@@ -117,7 +117,7 @@ public sealed class ModelStartableWorkflowsTests
             new[]
             {
                 "single-issue-cycle", "issue-triage", "issue-decomposition", "plan-generation", "research",
-                "design-proposal", "adr-authoring", "backlog-prioritization", "adl-orchestrator",
+                "design-proposal", "adr-authoring", "backlog-prioritization", "adl-orchestrator", "status-answer",
             },
             "adding a model-startable workflow is a security decision: change this list on purpose");
 
