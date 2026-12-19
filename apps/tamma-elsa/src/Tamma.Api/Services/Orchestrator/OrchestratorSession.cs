@@ -23,6 +23,9 @@ public sealed class OrchestratorSession
         "  {\"routing\":\"decide-self\",\"decision\":{\"kind\":\"accept\"|\"request-revision\"|\"escalate\",...},\"reasoningSummary\":\"...\"}\n" +
         "or\n" +
         "  {\"routing\":\"assign-to-role\",\"roleWire\":\"<role>\",\"basis\":\"initiator\"|\"repo-access\",\"reasoningSummary\":\"...\"}\n" +
+        "Status-shaped questions in chat (\"is X done?\", \"what's waiting on me?\", \"did we decide Y?\", \"why did the run stop?\") " +
+        "are answered by the status-answer job from live records with a source link on every claim; never answer one " +
+        "yourself from memory, a PR body or a doc.\n" +
         "Never fabricate tool outputs, never bypass server guardrails, and respect the configured autonomy level.";
 
     private readonly object _gate = new();

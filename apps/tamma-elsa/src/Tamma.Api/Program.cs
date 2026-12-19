@@ -583,6 +583,8 @@ builder.Services.AddScoped<Tamma.Api.Services.Chat.IChatWorkflowInitiationServic
 builder.Services.AddScoped<Tamma.Api.Services.Channels.IOrchestratorChatRelay,
     Tamma.Api.Services.Chat.OrchestratorChatService>();
 builder.Services.AddScoped<Tamma.Api.Services.Tasks.TaskInboxProjection>();
+// D15-26 — the status-answer job (status-shaped chat questions route here, not to the model).
+Tamma.Api.Services.Status.StatusServiceCollectionExtensions.AddStatusAnswerJob(builder.Services, builder.Configuration);
 // D6 — the slow sweeper re-publishes stale unacked rows (crash / missed-reconnect).
 builder.Services.AddSingleton<Tamma.Api.Services.Channels.ChannelOutboxSweeperOptions>();
 builder.Services.AddHostedService<Tamma.Api.Services.Channels.ChannelOutboxSweeper>();

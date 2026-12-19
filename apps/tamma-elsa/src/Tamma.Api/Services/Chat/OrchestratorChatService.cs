@@ -2,8 +2,10 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Tamma.Api.Services.Channels;
 using Tamma.Api.Services.Orchestrator;
+using Tamma.Api.Services.Status;
 using Tamma.Core.Documents;
 using Tamma.Core.Documents.Channels;
+using Tamma.Core.Status;
 
 namespace Tamma.Api.Services.Chat;
 
@@ -17,6 +19,12 @@ namespace Tamma.Api.Services.Chat;
 /// <see cref="ChatRelayResult.Offline"/> without recording any <c>CHAT.*</c> event
 /// and without touching the user channel — offline chat fails loudly and never
 /// forges history or silently queues turns.</para>
+///
+/// <para><b>Status questions (D15-26):</b> a status-shaped message — English or Arabic, see
+/// <see cref="StatusQuestionRouter"/> — never reaches the orchestrator model. It goes to the
+/// <see cref="IStatusAnswerJob"/>, which answers from live, tenant-scoped records with a source
+/// link on every claim. That route needs no orchestrator agent (it calls no model), and records
+/// <c>CHAT.MESSAGE.RECEIVED</c> then <c>CHAT.MESSAGE.SENT</c> like any other turn.</para>
 ///
 /// <para><b>Ordering invariant:</b>
 /// <list type="number">
@@ -35,19 +43,26 @@ public sealed class OrchestratorChatService : IOrchestratorChatRelay
     private readonly IUserChannelSender _userChannel;
     private readonly OrchestratorHostOptions _hostOptions;
     private readonly ILogger<OrchestratorChatService> _logger;
+    private readonly IStatusAnswerJob? _statusJob;
+
+    /// <summary>The reply when the status job fails: it says so and asks nothing.</summary>
+    internal const string StatusFailureReply =
+        "Could not finish the status check; nothing was changed. Ask again in a moment.";
 
     public OrchestratorChatService(
         IOrchestratorAgentRegistry agents,
         IChatTranscriptRecorder recorder,
         IUserChannelSender userChannel,
         IOptions<OrchestratorHostOptions> hostOptions,
-        ILogger<OrchestratorChatService> logger)
+        ILogger<OrchestratorChatService> logger,
+        IStatusAnswerJob? statusJob = null)
     {
         _agents = agents ?? throw new ArgumentNullException(nameof(agents));
         _recorder = recorder ?? throw new ArgumentNullException(nameof(recorder));
         _userChannel = userChannel ?? throw new ArgumentNullException(nameof(userChannel));
         _hostOptions = hostOptions?.Value ?? new OrchestratorHostOptions();
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+        _statusJob = statusJob;
     }
 
     /// <inheritdoc />
@@ -63,6 +78,12 @@ public sealed class OrchestratorChatService : IOrchestratorChatRelay
 
         if (string.IsNullOrWhiteSpace(message.Text))
             return new ChatRelayResult(false, "empty-message: message text is required.");
+
+        // D15-26 flow-selection rule: a status-shaped question ALWAYS goes to the status-answer
+        // job, never to a direct model reply. It needs no orchestrator agent, so it is routed
+        // before the availability check.
+        if (_statusJob is not null && StatusQuestionRouter.IsStatusQuestion(message.Text))
+            return await RelayStatusAnswerAsync(tenantId, userId, message, ct).ConfigureAwait(false);
 
         // 1. Availability check BEFORE recording any event (D4).
         var instance = await TryResolveAgentAsync(tenantId, ct).ConfigureAwait(false);
@@ -138,6 +159,49 @@ public sealed class OrchestratorChatService : IOrchestratorChatRelay
 
         await _userChannel.SendToUserAsync(tenantId, stampedReply.UserId, envelope, ct).ConfigureAwait(false);
         return new ChatRelayResult(true, null);
+    }
+
+    private async Task<ChatRelayResult> RelayStatusAnswerAsync(
+        Guid tenantId,
+        Guid userId,
+        AgentConversationMessage message,
+        CancellationToken ct)
+    {
+        var conversationId = message.ConversationId == Guid.Empty
+            ? UuidV7.NewGuid()
+            : message.ConversationId;
+        var stampedInbound = message with
+        {
+            ConversationId = conversationId,
+            UserId = userId,
+            Direction = "user->agent",
+        };
+
+        // Fail-loud RECEIVED before any read, like every other chat turn.
+        await _recorder.RecordReceivedAsync(tenantId, userId, stampedInbound, ct).ConfigureAwait(false);
+
+        string text;
+        try
+        {
+            var result = await _statusJob!
+                .RunAsync(tenantId, userId, conversationId, stampedInbound.Text, ct)
+                .ConfigureAwait(false);
+            text = result.Reply;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // The job never asks the person: if it could not finish, the reply says so. Ids and the
+            // exception type only: the exception text and the question are never logged.
+            _logger.LogWarning(
+                "status-answer failed for tenant {TenantId} user {UserId}: {ExceptionType}",
+                tenantId, userId, ex.GetType().Name);
+            text = StatusFailureReply;
+        }
+
+        return await RelayAgentReplyAsync(
+            tenantId,
+            new AgentConversationMessage(conversationId, userId, "agent->user", text),
+            ct).ConfigureAwait(false);
     }
 
     private async Task<OrchestratorAgentInstance?> TryResolveAgentAsync(Guid tenantId, CancellationToken ct)
