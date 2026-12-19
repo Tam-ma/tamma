@@ -1057,6 +1057,70 @@ public class BrainCellBridgeExecutionTests
         noReceipt.StatusCode.Should().Be(400);
     }
 
+    // ── Protocol v3 (D14-1) ─────────────────────────────────────────────
+
+    private static InternalCellFireTriggerRequest FireRequest(
+        TriggerKind trigger, string clientRequestId = "req-1", PullFacts? pull = null) => new()
+    {
+        Caller = Caller(),
+        Trigger = trigger,
+        RunContext = new RunContext { DeviceId = "dev-1", ThreadId = "th-1", Origin = RunOrigin.Chat },
+        ClientRequestId = clientRequestId,
+        PullFacts = pull,
+        Capabilities = [BrainCellCapabilities.FullV3],
+        ProtocolVersion = "v3",
+    };
+
+    [Test]
+    public async Task FireTrigger_rejects_bad_requests_with_400_before_anything_else()
+    {
+        (await Bridge(b => b.FireTriggerAsync(FireRequest(TriggerKind.ProjectOpened, clientRequestId: " "), default)))
+            .Should().BeEquivalentTo(new { Ok = false, StatusCode = 400, Error = "invalid_client_request_id" });
+        (await Bridge(b => b.FireTriggerAsync(FireRequest(TriggerKind.RepoPulled), default)))
+            .Should().BeEquivalentTo(new { Ok = false, StatusCode = 400, Error = "pull_facts_required" });
+        var pull = new PullFacts
+        {
+            Source = PullSource.LivePull, CommitsReceived = 1, FilesChanged = 1, IgnoreFilesChanged = true,
+            HygieneRelevantFilesChanged = false, TrackedFilesAdded = false, HygieneSeq = 1,
+        };
+        (await Bridge(b => b.FireTriggerAsync(FireRequest(TriggerKind.ProjectOpened, pull: pull), default)))
+            .Should().BeEquivalentTo(new { Ok = false, StatusCode = 400, Error = "pull_facts_forbidden" });
+    }
+
+    [Test]
+    public async Task V3_routes_are_off_unless_full_v3_is_enabled()
+    {
+        (await Bridge(b => b.FireTriggerAsync(FireRequest(TriggerKind.ProjectOpened), default)))
+            .Should().BeEquivalentTo(new { Ok = false, StatusCode = 422, Error = "full_v3_disabled" });
+        (await Bridge(b => b.PendingTriggersAsync(new InternalCellPendingTriggersRequest
+            {
+                Caller = Caller(), DeviceId = "dev-1", ProjectIds = ["prj-1"],
+            }, default)))
+            .Should().BeEquivalentTo(new { Ok = false, StatusCode = 422, Error = "full_v3_disabled" });
+    }
+
+    [Test]
+    public async Task Start_with_v3_keeps_v2_behaviour_and_is_not_downgraded()
+    {
+        var start = await StartAsync("Fix the login button", protocolVersion: "v3");
+        start.Decision.Should().BeOfType<InternalCellDecision.Execute>();
+        start.WorkflowId.Should().Be(DesktopCyclePolicy.RootWorkflowId);
+    }
+
+    [Test]
+    public async Task Start_rejects_an_autonomy_dial_over_100()
+    {
+        var request = StartRequest("Fix the login button");
+        var bad = new InternalCellStartRequest
+        {
+            RunId = request.RunId, Caller = request.Caller, WorkflowId = request.WorkflowId, Issue = request.Issue,
+            ProtocolVersion = request.ProtocolVersion, Capabilities = request.Capabilities,
+            ClientFacts = new ClientStartFacts { AutonomyDial = 101 },
+        };
+        (await Bridge(b => b.StartAsync(bad, default)))
+            .Should().BeEquivalentTo(new { Ok = false, StatusCode = 400, Error = "invalid_autonomy_dial" });
+    }
+
     // ── helpers ─────────────────────────────────────────────────────────
 
     private WorkflowSeeder CreateSeeder() => new(

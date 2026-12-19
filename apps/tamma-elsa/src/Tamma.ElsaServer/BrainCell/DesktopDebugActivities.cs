@@ -39,10 +39,13 @@ public class DesktopDebugInitActivity : CodeActivity
 
     protected override void Execute(ActivityExecutionContext context)
     {
+        var protocolVersion = context.TryGetWorkflowInput<string>(Workflows.DesktopCycleWorkflowBase.InputProtocolVersion, out var pv)
+            ? pv
+            : BrainCellProtocolVersion.V2;
         var initial = DesktopDebugPolicy.Initial(
             MaxReproAttempts.GetOrDefault(context), MaxRounds.GetOrDefault(context), MaxFixRounds.GetOrDefault(context),
             WaitTimeoutSeconds.GetOrDefault(context), MaxInstrumentRounds.GetOrDefault(context), MaxReviewRounds.GetOrDefault(context),
-            DesktopFileIssue.IsSupported(context));
+            DesktopFileIssue.IsSupported(context), protocolVersion);
         DebugStateJson.Set(context, DesktopDebugPolicy.Serialize(initial));
         RunContextRules.RecordStart(context, initial.Stage);
         DesktopFileIssue.RecordFollowUpStart(context, DesktopDebugPolicy.WorkflowId);

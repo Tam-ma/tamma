@@ -27,7 +27,13 @@ public class DesktopRequirementsInitActivity : CodeActivity
 
     protected override void Execute(ActivityExecutionContext context)
     {
-        var initial = DesktopRequirementsPolicy.Initial(MaxRounds.GetOrDefault(context), WaitTimeoutSeconds.GetOrDefault(context));
+        var protocolVersion = context.TryGetWorkflowInput<string>(Workflows.DesktopCycleWorkflowBase.InputProtocolVersion, out var pv)
+            ? pv
+            : BrainCellProtocolVersion.V2;
+        var initial = DesktopRequirementsPolicy.Initial(
+            MaxRounds.GetOrDefault(context),
+            WaitTimeoutSeconds.GetOrDefault(context),
+            protocolVersion);
         RequirementsStateJson.Set(context, DesktopRequirementsPolicy.Serialize(initial));
         RunContextRules.RecordStart(context, initial.Stage);
         DesktopEventLedger.Append(context, DesktopRunEventKinds.StageChanged, stageId: initial.Stage, toStage: initial.Stage);

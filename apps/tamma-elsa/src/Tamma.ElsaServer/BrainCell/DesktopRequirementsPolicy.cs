@@ -62,6 +62,8 @@ public sealed record DesktopRequirementsState
     public string? Message { get; init; }
 
     [JsonIgnore] public bool IsTerminal => DesktopRequirementsPolicy.IsTerminalStage(Stage);
+    [JsonIgnore] public bool IsAtLeastV2 => BrainCellProtocolVersion.IsAtLeastV2(ProtocolVersion);
+    [JsonIgnore] public bool IsV3 => BrainCellProtocolVersion.IsAtLeastV3(ProtocolVersion);
 }
 
 /// <summary>
@@ -142,10 +144,14 @@ public static partial class DesktopRequirementsPolicy
 
     // ── Start ───────────────────────────────────────────────────────────
 
-    public static DesktopRequirementsState Initial(int maxRounds = DefaultMaxRounds, int waitTimeoutSeconds = DefaultWaitTimeoutSeconds)
+    public static DesktopRequirementsState Initial(
+        int maxRounds = DefaultMaxRounds,
+        int waitTimeoutSeconds = DefaultWaitTimeoutSeconds,
+        string? protocolVersion = null)
         => new()
         {
             Stage = Assess,
+            ProtocolVersion = BrainCellProtocolVersion.Normalize(protocolVersion ?? BrainCellProtocolVersion.V2),
             MaxRounds = Math.Clamp(maxRounds <= 0 ? DefaultMaxRounds : maxRounds, 1, 10),
             WaitTimeoutSeconds = waitTimeoutSeconds is WaitForHumanResponseActivity.NoTimeout
                 ? WaitForHumanResponseActivity.NoTimeout

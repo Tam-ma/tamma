@@ -159,6 +159,17 @@ public sealed record DesktopStepDirective
     public long? ExpiresAtMs { get; init; }
     public IReadOnlyList<DesktopWaitQuestion>? Questions { get; init; }
 
+    /// <summary>AwaitHuman (v3): when true, Desktop keeps free-text answers local and sends only <c>choice</c>.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool AnswerStaysLocal { get; init; }
+
+    /// <summary>AwaitHuman (v3): when true, Desktop may auto-answer this wait.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool AllowAutoAnswer { get; init; }
+
+    /// <summary>AwaitHuman (v3): Brain-controlled wait poll interval in milliseconds.</summary>
+    public ulong? PollIntervalMs { get; init; }
+
     /// <summary>Complete: the accepted document (<c>desktop-requirements</c>), or the root-cause document (<c>desktop-debug</c>).</summary>
     public DesktopDocumentRef? Document { get; init; }
 
@@ -302,6 +313,13 @@ public static class DesktopRunEventKinds
     /// <c>acceptance</c> capability: the change was not judged against its acceptance criteria.
     /// </summary>
     public const string AcceptanceNotJudged = "acceptance.not_judged";
+
+    // Protocol v3 event kinds (D14-1).
+    public const string Narration = "narration";
+    public const string InterventionApplied = "intervention.applied";
+    public const string InsistAcknowledged = "insist.acknowledged";
+    public const string RunInterrupted = "run.interrupted";
+    public const string StepSkipped = "step.skipped";
 }
 
 /// <summary>

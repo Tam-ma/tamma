@@ -177,13 +177,14 @@ public static class BrainCellOrc
 
     public static OrcDecideResponse Decide(
         string stageId, BrainRole role, ModelTier stepTier, IReadOnlyList<ProviderOffer> providers,
-        BudgetHint? budget, string? previousProvider)
+        BudgetHint? budget, string? previousProvider, bool reviewVote = false)
     {
         var tier = AdjustTier(stepTier, budget);
         var healthy = providers.Where(p => p.Healthy && p.Models.Count > 0).ToList();
 
         var rationale = "tier_match";
-        if (role == BrainRole.Reviewer && !string.IsNullOrWhiteSpace(previousProvider))
+        // A review is the reviewer role or any specialist seat casting a review vote (D15-2).
+        if ((role == BrainRole.Reviewer || reviewVote) && !string.IsNullOrWhiteSpace(previousProvider))
         {
             var others = healthy
                 .Where(p => !string.Equals(p.Provider, previousProvider, StringComparison.OrdinalIgnoreCase))

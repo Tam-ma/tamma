@@ -130,7 +130,8 @@ public sealed record DesktopCodingState
     public string? Message { get; init; }
 
     [JsonIgnore] public bool IsTerminal => DesktopCodingPolicy.IsTerminalStage(Stage);
-    [JsonIgnore] public bool IsV2 => string.Equals(ProtocolVersion, "v2", StringComparison.OrdinalIgnoreCase);
+    [JsonIgnore] public bool IsAtLeastV2 => BrainCellProtocolVersion.IsAtLeastV2(ProtocolVersion);
+    [JsonIgnore] public bool IsV3 => BrainCellProtocolVersion.IsAtLeastV3(ProtocolVersion);
 }
 
 /// <summary>
@@ -355,7 +356,7 @@ public static partial class DesktopCodingPolicy
             Stage = Design,
             IsChild = isChild,
             IssueJson = BrainCellWire.Serialize(issue),
-            ProtocolVersion = string.Equals(protocolVersion, "v2", StringComparison.OrdinalIgnoreCase) ? "v2" : BrainCellWire.ProtocolVersion,
+            ProtocolVersion = BrainCellProtocolVersion.Normalize(protocolVersion),
             IsBug = IsBugTask(issue.Labels),
             IsRevisionRun = issue.Labels.Any(l => string.Equals(l.Trim(), RevisionLabel, StringComparison.OrdinalIgnoreCase)),
             DebugAvailable = debugAvailable,
@@ -691,15 +692,15 @@ public static partial class DesktopCodingPolicy
             return AfterFiling(next, filing, outcome, receipt);
 
         if (outcome == WaitForDesktopStepActivity.OutcomeExpired)
-            return Terminal(next, Halt, s.IsV2 ? "wait_expired" : "run_expired", "The step was not finished in time.");
-        if (!s.IsV2 && next.Steps > MaxSteps)
+            return Terminal(next, Halt, s.IsAtLeastV2 ? "wait_expired" : "run_expired", "The step was not finished in time.");
+        if (!s.IsAtLeastV2 && next.Steps > MaxSteps)
             return Terminal(next, Halt, "step_budget_exhausted", $"More than {MaxSteps} steps without finishing.");
 
         if (wasDebug)
         {
             if (outcome == WaitForDesktopStepActivity.OutcomeSucceeded)
                 return RetryGreenWithRootCause(next, DebugNote);
-            if (!s.IsV2)
+            if (!s.IsAtLeastV2)
                 return Terminal(next, Escalate, "debug_failed", "The debug run did not find the root cause.");
             // The debug child did not complete: that spends a debug round, and debugging runs again.
             // Its result is its own, so a question it leads to never remembers an older green result.
@@ -1006,7 +1007,7 @@ public static partial class DesktopCodingPolicy
     {
         var reviewerAsked = receipt is { Status: ReceiptStatus.Succeeded, ReviewApproved: false };
         var used = (s.Attempts.TryGetValue(Green, out var a) ? a : 0) + 1;
-        if (!reviewerAsked || !s.IsV2 || used < MaxRetriesFor(s, RedReview))
+        if (!reviewerAsked || !s.IsAtLeastV2 || used < MaxRetriesFor(s, RedReview))
             return Revise(s, RedReview, Green, RedChangeRejectedNote, keepProposal: false);
 
         var extra = s.SettleExtraRounds.TryGetValue(RedReview, out var u) ? u : 0;
@@ -1122,7 +1123,7 @@ public static partial class DesktopCodingPolicy
         if (verdict is ReviewRoundVerdict.Stuck or ReviewRoundVerdict.CapReached)
         {
             var trigger = verdict == ReviewRoundVerdict.Stuck ? DesktopReviewProgress.StuckReason : DesktopReviewProgress.RoundCapReason;
-            if (!s.IsV2)
+            if (!s.IsAtLeastV2)
                 return Terminal(looped, Escalate, trigger, LoopStopMessage(looped, trigger));
             return BeginLoopSettle(looped with { AlternativeAttempt = false }, blocking, trigger);
         }
@@ -1250,7 +1251,7 @@ public static partial class DesktopCodingPolicy
             : null;
         var filing = DesktopFileIssue.Plan(WorkflowId, "self-review", settle, d.Kind, d.When, d.By, d.SuggestedFix,
             DesktopCyclePolicy.ParseIssue(s.IssueJson).Title, tried);
-        return s.IsV2 && s.FileIssueSupported
+        return s.IsAtLeastV2 && s.FileIssueSupported
             ? Go(deferred with { Filing = filing, DeferMessage = message }, FileIssue)
             : FinishFiling(deferred with { Filing = DesktopFileIssue.NotFiledAs(filing, DesktopFileIssue.Unsupported), DeferMessage = message });
     }
@@ -1345,7 +1346,7 @@ public static partial class DesktopCodingPolicy
     }
 
     /// <summary>A v2 root run can ask its person. A child hands back to its parent; v1 cannot be asked.</summary>
-    private static bool CanAsk(DesktopCodingState s) => s.IsV2 && !s.IsChild;
+    private static bool CanAsk(DesktopCodingState s) => s.IsAtLeastV2 && !s.IsChild;
 
     /// <summary>
     /// A stage kept failing (no progress). v2 root: back to design with the failure history; if a
@@ -1412,7 +1413,7 @@ public static partial class DesktopCodingPolicy
                 $"The implementation still fails after {s.DebugRounds.ToString(CultureInfo.InvariantCulture)} debug rounds.");
         if (s.DebugAvailable && !s.IsChild)
             return s with { Stage = Debug, IsRevision = false };
-        if (!s.IsV2 || s.IsChild)
+        if (!s.IsAtLeastV2 || s.IsChild)
             return Terminal(s, Escalate, "needs_debug",
                 $"The implementation failed {s.MaxGreenAttempts.ToString(CultureInfo.InvariantCulture)} times; it needs debugging.");
         return NeedsDebugWait(s, string.Empty);
