@@ -3547,11 +3547,11 @@ engine.MapGet("/runs/{correlationId}/replay", EngineEndpoints.ReplayRun);
 // Story 40-4 — where a restarted cycle's task loop resumes (git + AGENT_RUN.* events +
 // the accepted task list). Read-only; inherits WorkflowsView; tenant-scoped.
 engine.MapGet("/issues/{issueNumber:int}/task-resume", TaskResumeEndpoints.GetTaskResume);
-// Story D15-26 — the engine's StatusAnswerWorkflow reads live sources (read-only, WorkflowsView)
-// and fixes stale PR bodies/doc labels (WorkflowsManage) through the same services as chat.
-engine.MapPost("/status-answer/gather", Tamma.Api.Endpoints.StatusAnswerEngineEndpoints.Gather);
-engine.MapPost("/status-answer/fix-stale", Tamma.Api.Endpoints.StatusAnswerEngineEndpoints.FixStale)
-    .RequireAuthorization("WorkflowsManage");
+// Story D15-26 — the engine's StatusAnswerWorkflow reads live sources through the same gatherer as
+// chat. Read-only. Engine-only: the caller names the acting user, so a person's token must never
+// reach it (one member could read another's threads and approvals).
+engine.MapGet("/status-answer/gather", Tamma.Api.Endpoints.StatusAnswerEngineEndpoints.Gather)
+    .RequireAuthorization("EngineServiceOnly");
 engine.MapGet("/events/state", EngineEndpoints.GetEventsState);
 engine.MapGet("/events/logs", EngineEndpoints.GetEventsLogs);
 engine.MapPost("/store-context", EngineEndpoints.StoreContext).RequireAuthorization("WorkflowsManage");

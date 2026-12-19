@@ -1,4 +1,3 @@
-using System.Text.Json;
 using Tamma.Activities.StatusAnswer;
 using Tamma.Api.Services.StatusAnswer;
 using Tamma.Core.StatusAnswer;
@@ -7,80 +6,52 @@ using Tamma.Data;
 namespace Tamma.Api.Endpoints;
 
 /// <summary>
-/// Story D15-26 — the engine's <see cref="HttpStatusAnswerPorts"/> calls these so
-/// <c>StatusAnswerWorkflow</c> reads the same live sources, and fixes the same stale artifacts,
-/// as the chat path's <see cref="StatusAnswerService"/>. Both are tenant-scoped through the
-/// engine group's tenant context.
-/// <list type="bullet">
-///   <item><c>POST /api/engine/status-answer/gather</c> — read-only (inherits <c>WorkflowsView</c>).</item>
-///   <item><c>POST /api/engine/status-answer/fix-stale</c> — bookkeeping writes (<c>WorkflowsManage</c>).</item>
-/// </list>
+/// Story D15-26 — <c>GET /api/engine/status-answer/gather</c>. The engine's
+/// <see cref="HttpStatusAnswerPorts"/> calls it so <c>StatusAnswerWorkflow</c> reads the same live
+/// sources as the chat path's <see cref="StatusAnswerService"/>. Read-only; engine-only
+/// (<c>EngineServiceOnly</c>), because the acting user is named by the caller; tenant-scoped through
+/// the engine group's tenant context. The classification is rebuilt here from the question, never
+/// taken from the caller.
 /// </summary>
 public static class StatusAnswerEngineEndpoints
 {
     public static async Task<IResult> Gather(
-        HttpRequest http,
+        Guid runId,
+        Guid? actingUserId,
+        string? question,
+        string? repository,
+        string? issueId,
+        string? workflowInstanceId,
+        int? attempt,
+        string? additionalSources,
         IStatusAnswerSourceGatherer gatherer,
         ITenantContext tenant,
         CancellationToken ct)
     {
         if (tenant.TenantId is not { } tenantId || tenantId == Guid.Empty)
             return Results.NotFound();
+        if (runId == Guid.Empty || string.IsNullOrWhiteSpace(question))
+            return Results.BadRequest(new { error = "runId and question are required" });
 
-        var body = await ReadAsync<StatusAnswerGatherRequestBody>(http, ct).ConfigureAwait(false);
-        if (body?.Classification is null || body.RunId == Guid.Empty)
-            return Results.BadRequest(new { error = "runId and classification are required" });
-
+        var classification = StatusAnswerFlowSelector.Classify(question, repository, issueId, workflowInstanceId);
         var request = new StatusAnswerRequest(
             TenantId: tenantId,
-            ActingUserId: body.ActingUserId,
+            ActingUserId: actingUserId ?? Guid.Empty,
             ConversationId: Guid.Empty,
-            Question: body.Classification.Question,
-            Repository: body.Classification.Repository,
-            IssueId: body.Classification.IssueId,
-            WorkflowInstanceId: body.Classification.WorkflowInstanceId);
+            Question: question,
+            Repository: classification.Repository,
+            IssueId: classification.IssueId,
+            WorkflowInstanceId: classification.WorkflowInstanceId);
+
+        var extra = (additionalSources ?? string.Empty)
+            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(s => Enum.TryParse<StatusSourceKind>(s, ignoreCase: true, out var k) ? k : (StatusSourceKind?)null)
+            .OfType<StatusSourceKind>()
+            .ToList();
 
         var (sources, checkedKinds) = await gatherer.GatherAsync(
-            body.RunId, request, body.Classification, body.AdditionalSources, Math.Max(1, body.Attempt), ct)
-            .ConfigureAwait(false);
+            runId, request, classification, extra, Math.Max(1, attempt ?? 1), ct).ConfigureAwait(false);
 
         return Results.Json(new StatusAnswerGatherResponseBody(sources, checkedKinds), StatusAnswerJson.Options);
-    }
-
-    public static async Task<IResult> FixStale(
-        HttpRequest http,
-        IStatusAnswerStaleFixer fixer,
-        ITenantContext tenant,
-        CancellationToken ct)
-    {
-        if (tenant.TenantId is not { } tenantId || tenantId == Guid.Empty)
-            return Results.NotFound();
-
-        var body = await ReadAsync<StatusAnswerFixStaleRequestBody>(http, ct).ConfigureAwait(false);
-        if (body is null || body.RunId == Guid.Empty)
-            return Results.BadRequest(new { error = "runId is required" });
-
-        var request = new StatusAnswerRequest(
-            TenantId: tenantId,
-            ActingUserId: body.ActingUserId,
-            ConversationId: body.ConversationId,
-            Question: string.Empty);
-
-        var fixes = await fixer.FixStaleAsync(
-            body.RunId, request, body.StaleArtifacts ?? Array.Empty<StaleArtifact>(), ct).ConfigureAwait(false);
-
-        return Results.Json(fixes, StatusAnswerJson.Options);
-    }
-
-    private static async Task<T?> ReadAsync<T>(HttpRequest http, CancellationToken ct)
-    {
-        try
-        {
-            return await JsonSerializer.DeserializeAsync<T>(http.Body, StatusAnswerJson.Options, ct).ConfigureAwait(false);
-        }
-        catch (JsonException)
-        {
-            return default;
-        }
     }
 }

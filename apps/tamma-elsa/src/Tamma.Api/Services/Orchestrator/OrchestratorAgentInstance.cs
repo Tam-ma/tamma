@@ -738,19 +738,31 @@ public sealed class OrchestratorAgentInstance
             // (live sources read in this turn), never a direct reply from cached session memory.
             if (_statusAnswer is not null && StatusAnswerFlowSelector.IsStatusQuestion(message.Text))
             {
-                var statusResult = await _statusAnswer.AnswerAsync(
-                    new StatusAnswerRequest(
-                        TenantId: _tenantId,
-                        ActingUserId: userId,
-                        ConversationId: message.ConversationId,
-                        Question: message.Text),
-                    ct).ConfigureAwait(false);
+                string statusText;
+                string? statusIssueId = null;
+                try
+                {
+                    var statusResult = await _statusAnswer.AnswerAsync(
+                        new StatusAnswerRequest(
+                            TenantId: _tenantId,
+                            ActingUserId: userId,
+                            ConversationId: message.ConversationId,
+                            Question: message.Text),
+                        ct).ConfigureAwait(false);
+                    statusText = statusResult.Answer.RenderedReply;
+                    statusIssueId = statusResult.Classification.IssueId;
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    _logger.LogError(ex, "status-answer failed for tenant {TenantId}", _tenantId);
+                    statusText = StatusAnswerService.FailedReply;
+                }
 
                 var statusReply = new AgentConversationMessage(
                     message.ConversationId,
                     userId,
                     Direction: "agent->user",
-                    Text: statusResult.Answer.RenderedReply);
+                    Text: statusText);
 
                 if (recorder is not null)
                     await recorder.RecordSentAsync(_tenantId, userId, statusReply, ct).ConfigureAwait(false);
@@ -762,7 +774,7 @@ public sealed class OrchestratorAgentInstance
                     reasoningSummary: Bounded(statusReply.Text, 512),
                     rulesVersion: null,
                     decisionSessionId: null,
-                    issueId: statusResult.Classification.IssueId,
+                    issueId: statusIssueId,
                     correlationId: correlationId,
                     assignedRole: null,
                     preGated: true,

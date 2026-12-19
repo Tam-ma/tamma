@@ -20,6 +20,27 @@ public static partial class StatusAnswerFlowSelector
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex ImperativeCommandRegex();
 
+    // A request for work anywhere in the message ("..., can you fix them?", "take a look",
+    // "is there a way to ..."): the person wants something done, not a status read.
+    [GeneratedRegex(
+        @"\b(?:(?:can|could|would|will)\s+you\s+(?:please\s+)?(?:fix|add|write|implement|build|create|close|open|run|change|update|make|refactor|delete|remove|merge|deploy|start|review|look|retry|rerun|restart|cancel|stop|approve|reject|move|rename|redo|try)\b|"
+        + @"take\s+a\s+look\b|have\s+a\s+look\b|is\s+there\s+(?:a|any)\s+way\b|how\s+(?:do|can|should|would)\s+(?:i|we|you)\b|"
+        + @"(?:,|\band\b|\bthen\b)\s*(?:please\s+)?(?:fix|add|write|implement|build|create|close|open|run|merge|deploy|review|refactor|delete|remove)\b)",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex WorkRequestRegex();
+
+    // The question shape: a trailing '?', or a status question word opening the message.
+    [GeneratedRegex(
+        @"(?:\?\s*$|^\s*(?:is|are|was|were|has|have|did|does|do|what|what's|whats|who|who's|why|where|when|which|how's|status)\b)",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex QuestionShapeRegex();
+
+    // A whole-message status request phrased as a command ("give me a status", "show me the status of X").
+    [GeneratedRegex(
+        @"^\s*(?:please\s+)?(?:give|show|tell)\s+me\s+(?:a\s+|the\s+)?(?:current\s+|live\s+|quick\s+)?status\b",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex StatusCommandRegex();
+
     // Completion / done checks ("is X done?", "has PR #42 merged?", "did #12 finish?", "are the checks passing?")
     [GeneratedRegex(
         @"\b(?:(?:is|are|was|were)\b[^?]{0,100}\b(?:done|finished|complete|completed|merged|closed|shipped|deployed|ready|live|passing|green|red|failing|failed|blocked|stuck|pending|waiting|running|stopped|paused|suspended|approved|decided|accepted|resolved)\b|"
@@ -87,6 +108,11 @@ public static partial class StatusAnswerFlowSelector
     [GeneratedRegex(@"\b(?:wf-[A-Za-z0-9_-]+|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\b", RegexOptions.CultureInvariant)]
     private static partial Regex WorkflowIdRegex();
 
+    private static readonly HashSet<string> NotRepositories = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "and/or", "CI/CD", "either/or", "on/off", "yes/no", "read/write", "input/output", "client/server", "front/back",
+    };
+
     /// <summary>
     /// Flow-selection rule: returns <c>true</c> iff <paramref name="messageText"/> is a status-shaped
     /// question that MUST route to <c>status-answer</c> rather than a direct orchestrator reply.
@@ -100,13 +126,18 @@ public static partial class StatusAnswerFlowSelector
         if (trimmed.Length < 4)
             return false;
 
-        // Explicit imperative work/action commands do NOT route to status-answer,
-        // EXCEPT "give me a status ..." which is an explicit status query.
-        if (ImperativeCommandRegex().IsMatch(trimmed)
-            && !GeneralStatusRegex().IsMatch(trimmed))
-        {
+        // "give me / show me the status ..." is a status request even though it is phrased as a command.
+        if (StatusCommandRegex().IsMatch(trimmed))
+            return !WorkRequestRegex().IsMatch(trimmed);
+
+        // A command ("run the tests and tell me what's next", "add a status update endpoint"), or a
+        // request for work anywhere in the message, stays with the orchestrator.
+        if (ImperativeCommandRegex().IsMatch(trimmed) || WorkRequestRegex().IsMatch(trimmed))
             return false;
-        }
+
+        // Statements that describe a state ("the form is stuck") are not questions.
+        if (!QuestionShapeRegex().IsMatch(trimmed))
+            return false;
 
         return TryDetectIntent(trimmed) is not null;
     }
@@ -135,6 +166,9 @@ public static partial class StatusAnswerFlowSelector
             var repo = m.Groups[1].Value;
             // Skip URL path segments like "https://..." or "http://..."
             if (repo.StartsWith("http", StringComparison.OrdinalIgnoreCase)) continue;
+            if (m.Index > 0 && text[m.Index - 1] is '/' or '.' or ':') continue;
+            if (NotRepositories.Contains(repo)) continue;
+            if (repo.Contains(".com/", StringComparison.OrdinalIgnoreCase) || repo.Contains(".org/", StringComparison.OrdinalIgnoreCase)) continue;
             repository ??= repo;
             hints.Add(repo);
             if (m.Groups[2].Success && int.TryParse(m.Groups[2].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var num) && num > 0)

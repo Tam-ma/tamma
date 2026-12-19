@@ -15,6 +15,9 @@ namespace Tamma.Core.StatusAnswer;
 /// </summary>
 public static class StatusAnswerFormatter
 {
+    /// <summary>Most facts one reply lists.</summary>
+    public const int MaxFacts = 20;
+
     public static StatusAnswerDraft BuildDraft(
         Guid runId,
         StatusClassification classification,
@@ -48,7 +51,13 @@ public static class StatusAnswerFormatter
                 RenderedReply: RenderReply(claims, reconciliation.StaleArtifacts, staleFixes: null));
         }
 
-        foreach (var fact in reconciliation.Facts)
+        // Keep the reply readable: what is waiting first, then the newest, at most MaxFacts.
+        var shown = reconciliation.Facts
+            .OrderBy(f => f.Section == "waiting" ? 0 : f.Section == "done" ? 1 : 2)
+            .ThenByDescending(f => f.WinningSource.ObservedAt)
+            .Take(MaxFacts);
+
+        foreach (var fact in shown)
         {
             var src = fact.WinningSource;
             var waitingSuffix = !string.IsNullOrWhiteSpace(fact.WaitingOn)

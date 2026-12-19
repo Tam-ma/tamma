@@ -135,7 +135,7 @@ public sealed record ReconciledFact(
 public sealed record ReconcileResult(
     IReadOnlyList<ReconciledFact> Facts,
     IReadOnlyList<StaleArtifact> StaleArtifacts,
-    IReadOnlySet<string> ReadSourceIds,
+    IReadOnlyList<string> ReadSourceIds,
     IReadOnlyList<StatusSourceKind> CheckedSourceKinds);
 
 /// <summary>One state claim emitted in Step 4 (<c>answer</c>, <c>orchestrator</c>).</summary>

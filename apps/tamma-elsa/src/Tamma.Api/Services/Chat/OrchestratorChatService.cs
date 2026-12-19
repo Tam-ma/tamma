@@ -99,19 +99,30 @@ public sealed class OrchestratorChatService : IOrchestratorChatRelay
         AgentConversationMessage reply;
         if (_statusAnswer is not null && StatusAnswerFlowSelector.IsStatusQuestion(stampedInbound.Text))
         {
-            var statusResult = await _statusAnswer.AnswerAsync(
-                new StatusAnswerRequest(
-                    TenantId: tenantId,
-                    ActingUserId: userId,
-                    ConversationId: conversationId,
-                    Question: stampedInbound.Text),
-                ct).ConfigureAwait(false);
+            string replyText;
+            try
+            {
+                var statusResult = await _statusAnswer.AnswerAsync(
+                    new StatusAnswerRequest(
+                        TenantId: tenantId,
+                        ActingUserId: userId,
+                        ConversationId: conversationId,
+                        Question: stampedInbound.Text),
+                    ct).ConfigureAwait(false);
+                replyText = statusResult.Answer.RenderedReply;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                // The received message is already recorded: the person always gets a reply.
+                _logger.LogError(ex, "status-answer failed for tenant {TenantId} conversation {ConversationId}", tenantId, conversationId);
+                replyText = StatusAnswerService.FailedReply;
+            }
 
             reply = new AgentConversationMessage(
                 ConversationId: conversationId,
                 UserId: userId,
                 Direction: "agent->user",
-                Text: statusResult.Answer.RenderedReply);
+                Text: replyText);
         }
         else
         {

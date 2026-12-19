@@ -202,6 +202,7 @@ public sealed class StatusAnswerWorkflow : WorkflowBase
             ActingUserId = new(ctx => actingUserId.Get(ctx) ?? string.Empty),
             ConversationId = new(ctx => conversationId.Get(ctx) ?? string.Empty),
             StaleArtifactsJson = new(ctx => staleArtifactsJson.Get(ctx) ?? "[]"),
+            ClassificationJson = new(ctx => classificationJson.Get(ctx) ?? "{}"),
             AnswerDraftJson = new(ctx => answerDraftJson.Get(ctx) ?? "{}"),
             StaleFixesJson = new(staleFixesJson),
             FinalReply = new(finalReply),

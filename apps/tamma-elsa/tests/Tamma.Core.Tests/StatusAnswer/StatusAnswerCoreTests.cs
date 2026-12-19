@@ -24,6 +24,8 @@ public sealed class StatusAnswerCoreTests
     [TestCase("where are we on epic D15?")]
     [TestCase("was the ADR approved?")]
     [TestCase("Give me a status update on TAM-42")]
+    [TestCase("Can you check whether PR #42 is merged?")]
+    [TestCase("Has acme/shop#12 been merged")]
     public void FlowSelector_RoutesAllStatusShapedQuestions_ToStatusAnswer(string question)
     {
         StatusAnswerFlowSelector.IsStatusQuestion(question)
@@ -40,6 +42,16 @@ public sealed class StatusAnswerCoreTests
     [TestCase("Create an ADR for Postgres partitioning")]
     [TestCase("Show me the secret plan.")]
     [TestCase("Postgres; we already run it.")]
+    [TestCase("please run the tests")]
+    [TestCase("close issue 5")]
+    [TestCase("The tests are failing on main, can you fix them?")]
+    [TestCase("This PR is ready for review, take a look")]
+    [TestCase("Is there a way to make the button green?")]
+    [TestCase("Can you close issue 5 now that it is done?")]
+    [TestCase("I think the login page is broken and the form is stuck")]
+    [TestCase("Add a status update endpoint to the API")]
+    [TestCase("Write a status report generator")]
+    [TestCase("Run the tests and tell me what's next")]
     [TestCase("")]
     [TestCase("   ")]
     public void FlowSelector_DoesNotRouteNonStatusMessages_ToStatusAnswer(string message)
@@ -279,5 +291,50 @@ public sealed class StatusAnswerCoreTests
         draft.RenderedReply.Should().Contain("no live source could be read");
         draft.RenderedReply.Should().NotContain("not found in");
         check.Passed.Should().BeFalse("an answer may only say 'not found in X' for sources it actually read");
+    }
+
+    [Test]
+    public void An_open_PR_whose_body_says_waiting_for_review_is_not_stale()
+    {
+        var runId = Guid.NewGuid();
+        var now = DateTimeOffset.UtcNow;
+        var sources = new[]
+        {
+            new StatusSourceRecord("pr:acme/shop#7", StatusSourceKind.PullRequest, "PR #7", "https://github.com/acme/shop/pull/7",
+                "pr:acme/shop#7", "open", "open", now, runId),
+            new StatusSourceRecord("pr-body:acme/shop#7", StatusSourceKind.DocOrPrBody, "PR #7 body", "https://github.com/acme/shop/pull/7",
+                "pr:acme/shop#7", "awaiting_approval", "Waiting for review", now.AddDays(-1), runId, ArtifactKind: "pr-body"),
+        };
+
+        StatusAnswerReconciler.Reconcile(sources, new[] { StatusSourceKind.PullRequest })
+            .StaleArtifacts.Should().BeEmpty();
+    }
+
+    [Test]
+    public void Every_model_the_workflow_stores_survives_a_JSON_round_trip()
+    {
+        var options = new System.Text.Json.JsonSerializerOptions
+        {
+            PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase,
+            PropertyNameCaseInsensitive = true,
+            Converters = { new System.Text.Json.Serialization.JsonStringEnumConverter(System.Text.Json.JsonNamingPolicy.CamelCase) },
+        };
+        var runId = Guid.NewGuid();
+        var classification = StatusAnswerFlowSelector.Classify("is acme/shop PR #42 merged?");
+        var sources = new[]
+        {
+            new StatusSourceRecord("pr:acme/shop#42", StatusSourceKind.PullRequest, "PR #42", "https://github.com/acme/shop/pull/42",
+                "pr:acme/shop#42", "merged", "merged", DateTimeOffset.UtcNow, runId),
+        };
+        var reconciliation = StatusAnswerReconciler.Reconcile(sources, new[] { StatusSourceKind.PullRequest });
+        var draft = StatusAnswerFormatter.BuildDraft(runId, classification, reconciliation);
+
+        T RoundTrip<T>(T value) => System.Text.Json.JsonSerializer.Deserialize<T>(
+            System.Text.Json.JsonSerializer.Serialize(value, options), options)!;
+
+        RoundTrip(classification).Question.Should().Be(classification.Question);
+        RoundTrip(reconciliation).Facts.Should().ContainSingle();
+        RoundTrip(reconciliation).ReadSourceIds.Should().Equal("pr:acme/shop#42");
+        RoundTrip(draft).Claims.Should().NotBeEmpty();
     }
 }

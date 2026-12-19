@@ -83,4 +83,23 @@ public sealed class StatusAnswerWorkflowTests
                 .Should().ContainSingle($"{t.Name} must declare [Activity] directly");
         }
     }
+
+    [Test]
+    public void The_engine_gather_call_carries_the_question_and_never_a_client_built_classification()
+    {
+        var runId = Guid.NewGuid();
+        var user = Guid.NewGuid();
+        var classification = StatusAnswerFlowSelector.Classify("is acme/shop PR #42 merged & green?");
+
+        var url = HttpStatusAnswerPorts.BuildGatherUrl("https://api.example", runId, user.ToString("D"), classification,
+            new[] { StatusSourceKind.DecisionBoard, StatusSourceKind.PullRequest }, attempt: 2);
+
+        url.Should().StartWith("https://api.example/api/engine/status-answer/gather?");
+        url.Should().Contain($"runId={runId:D}")
+            .And.Contain($"actingUserId={user:D}")
+            .And.Contain("question=is%20acme%2Fshop%20PR%20%2342%20merged%20%26%20green%3F")
+            .And.Contain("repository=acme%2Fshop")
+            .And.Contain("attempt=2")
+            .And.Contain("additionalSources=DecisionBoard%2CPullRequest");
+    }
 }

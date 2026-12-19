@@ -154,7 +154,7 @@ public sealed class GatherLiveStatusSourcesActivity : CodeActivity
     {
         if (string.IsNullOrWhiteSpace(json)) return default;
         try { return JsonSerializer.Deserialize<T>(json, StatusAnswerJson.Options); }
-        catch (JsonException) { return default; }
+        catch (Exception ex) when (ex is JsonException or NotSupportedException) { return default; }
     }
 }
 
@@ -197,7 +197,7 @@ public sealed class ReconcileStatusSourcesActivity : CodeActivity
     {
         if (string.IsNullOrWhiteSpace(json)) return default;
         try { return JsonSerializer.Deserialize<T>(json, StatusAnswerJson.Options); }
-        catch (JsonException) { return default; }
+        catch (Exception ex) when (ex is JsonException or NotSupportedException) { return default; }
     }
 }
 
@@ -243,7 +243,7 @@ public sealed class ComposeStatusAnswerActivity : CodeActivity
             ?? new ReconcileResult(
                 Array.Empty<ReconciledFact>(),
                 Array.Empty<StaleArtifact>(),
-                new HashSet<string>(StringComparer.Ordinal),
+                Array.Empty<string>(),
                 classification.TargetSources);
         var forceDeterministic = ForceDeterministic.GetOrDefault(context);
         var attempt = Math.Max(1, Attempt.GetOrDefault(context));
@@ -261,7 +261,7 @@ public sealed class ComposeStatusAnswerActivity : CodeActivity
     {
         if (string.IsNullOrWhiteSpace(json)) return default;
         try { return JsonSerializer.Deserialize<T>(json, StatusAnswerJson.Options); }
-        catch (JsonException) { return default; }
+        catch (Exception ex) when (ex is JsonException or NotSupportedException) { return default; }
     }
 }
 
@@ -304,7 +304,7 @@ public sealed class VerifyStatusAnswerClaimsActivity : CodeActivity
             ?? new ReconcileResult(
                 Array.Empty<ReconciledFact>(),
                 Array.Empty<StaleArtifact>(),
-                new HashSet<string>(StringComparer.Ordinal),
+                Array.Empty<string>(),
                 Array.Empty<StatusSourceKind>());
 
         var check = StatusAnswerClaimChecker.Verify(draft, sources, reconcile);
@@ -318,7 +318,7 @@ public sealed class VerifyStatusAnswerClaimsActivity : CodeActivity
     {
         if (string.IsNullOrWhiteSpace(json)) return default;
         try { return JsonSerializer.Deserialize<T>(json, StatusAnswerJson.Options); }
-        catch (JsonException) { return default; }
+        catch (Exception ex) when (ex is JsonException or NotSupportedException) { return default; }
     }
 }
 
@@ -343,6 +343,9 @@ public sealed class FixStaleStatusArtifactsActivity : CodeActivity
 
     [Input(Description = "Serialized list of StaleArtifact JSON")]
     public Input<string> StaleArtifactsJson { get; set; } = new("[]");
+
+    [Input(Description = "Step 1 classification (JSON); the API re-reads sources for it before any fix.")]
+    public Input<string> ClassificationJson { get; set; } = new("{}");
 
     [Input(Description = "Serialized StatusAnswerDraft JSON")]
     public Input<string> AnswerDraftJson { get; set; } = new("{}");
@@ -372,7 +375,9 @@ public sealed class FixStaleStatusArtifactsActivity : CodeActivity
         var port = context.GetService<IStatusAnswerStaleFixPort>();
         if (port is not null && stale.Count > 0)
         {
-            fixes = await port.FixStaleAsync(runId, tenantId, actingUserId, conversationId, stale, context.CancellationToken)
+            var classification = Deserialize<StatusClassification>(ClassificationJson.GetOrDefault(context))
+                ?? StatusAnswerFlowSelector.Classify(string.Empty);
+            fixes = await port.FixStaleAsync(runId, tenantId, actingUserId, conversationId, classification, stale, context.CancellationToken)
                 .ConfigureAwait(false);
         }
         else
@@ -399,6 +404,6 @@ public sealed class FixStaleStatusArtifactsActivity : CodeActivity
     {
         if (string.IsNullOrWhiteSpace(json)) return default;
         try { return JsonSerializer.Deserialize<T>(json, StatusAnswerJson.Options); }
-        catch (JsonException) { return default; }
+        catch (Exception ex) when (ex is JsonException or NotSupportedException) { return default; }
     }
 }

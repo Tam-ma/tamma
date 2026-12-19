@@ -218,6 +218,9 @@ public sealed partial class LiveStatusAnswerSourceGatherer : IStatusAnswerSource
                         ?? ChatHistoryProjection.TryGetString(data, "repo");
                     var issueId = ChatHistoryProjection.TryGetString(tags, "issueId")
                         ?? ChatHistoryProjection.TryGetString(data, "issueId");
+                    if (!MatchesSubject(classification, repo, issueId))
+                        continue;
+
                     var subjectKey = BuildEventSubjectKey(evt, tags, data, repo, issueId);
 
                     var kind = evt.Type.StartsWith("DECISION.", StringComparison.OrdinalIgnoreCase)
@@ -265,8 +268,10 @@ public sealed partial class LiveStatusAnswerSourceGatherer : IStatusAnswerSource
         CancellationToken ct)
     {
         var ok = true;
+        var readAny = false;
         if (_decisionBoard is not null)
         {
+            readAny = true;
             try
             {
                 var liveDecisions = await _decisionBoard.ReadLiveDecisionsAsync(
@@ -282,6 +287,7 @@ public sealed partial class LiveStatusAnswerSourceGatherer : IStatusAnswerSource
 
         if (!string.IsNullOrWhiteSpace(classification.IssueId))
         {
+            readAny = true;
             try
             {
                 var docs = await _documents.ListByIssueAsync(
@@ -326,7 +332,7 @@ public sealed partial class LiveStatusAnswerSourceGatherer : IStatusAnswerSource
                 _logger.LogWarning(ex, "status-answer gather: document lineage read failed for issue {IssueId}", classification.IssueId);
             }
         }
-        return ok;
+        return ok && readAny;
     }
 
     private async Task<bool> GatherWorkflowRunsAsync(
@@ -503,10 +509,18 @@ public sealed partial class LiveStatusAnswerSourceGatherer : IStatusAnswerSource
 
         if (_repoAccess is not null && request.ActingUserId != Guid.Empty)
         {
-            var level = await _repoAccess.GetEffectiveAccessLevelAsync(
-                request.ActingUserId, request.TenantId, null, repoFullName, ct).ConfigureAwait(false);
-            if (string.IsNullOrEmpty(level))
+            try
+            {
+                var level = await _repoAccess.GetEffectiveAccessLevelAsync(
+                    request.ActingUserId, request.TenantId, null, repoFullName, ct).ConfigureAwait(false);
+                if (string.IsNullOrEmpty(level))
+                    return false;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _logger.LogWarning(ex, "status-answer gather: access check failed for {Repo}", repoFullName);
                 return false;
+            }
         }
 
         IGitPlatformDriver? driver;
@@ -712,6 +726,22 @@ public sealed partial class LiveStatusAnswerSourceGatherer : IStatusAnswerSource
         return $"{_linkBase}/api/engine/events/query?type={Uri.EscapeDataString(evt.Type)}&from={at}&to={at}";
     }
 
+    /// <summary>When the question names a repository or issue, an event about a different one is
+    /// not about this question. Events that do not say are kept.</summary>
+    private static bool MatchesSubject(StatusClassification classification, string? repo, string? issueId)
+    {
+        if (!string.IsNullOrWhiteSpace(classification.Repository) && !string.IsNullOrWhiteSpace(repo)
+            && !string.Equals(classification.Repository, repo, StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        if (!string.IsNullOrWhiteSpace(classification.IssueId) && !string.IsNullOrWhiteSpace(issueId)
+            && !classification.IssueId.EndsWith(issueId.TrimStart('#'), StringComparison.OrdinalIgnoreCase)
+            && !issueId.EndsWith(classification.IssueId.TrimStart('#'), StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        return true;
+    }
+
     private string Absolute(string link) =>
         link.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || link.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
             ? link
@@ -753,15 +783,29 @@ public sealed partial class LiveStatusAnswerSourceGatherer : IStatusAnswerSource
             ?? ChatHistoryProjection.TryGetString(data, "repository")
             ?? ChatHistoryProjection.TryGetString(data, "repo");
 
-        if (!string.IsNullOrWhiteSpace(repo) && _repoAccess is not null)
+        // An event that belongs to one person (a chat turn, an orchestrator reply) is theirs alone:
+        // another member never sees it, whatever repository it names (39-17).
+        var ownerTag = ChatHistoryProjection.TryGetString(tags, "userId")
+            ?? ChatHistoryProjection.TryGetString(tags, "actingUserId")
+            ?? ChatHistoryProjection.TryGetString(data, "initiatedBy");
+        if (!string.IsNullOrWhiteSpace(ownerTag))
+            return Guid.TryParse(ownerTag, out var owner) && owner == request.ActingUserId;
+
+        // Otherwise the event must name a repository the person can read; with neither, deny.
+        if (string.IsNullOrWhiteSpace(repo) || _repoAccess is null)
+            return false;
+
+        try
         {
             var level = await _repoAccess.GetEffectiveAccessLevelAsync(
                 request.ActingUserId, request.TenantId, null, repo!, ct).ConfigureAwait(false);
-            if (string.IsNullOrEmpty(level))
-                return false;
+            return !string.IsNullOrEmpty(level);
         }
-
-        return true;
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex, "status-answer gather: access check failed for {Repo}; event skipped", repo);
+            return false;
+        }
     }
 
     private static string BuildEventSubjectKey(

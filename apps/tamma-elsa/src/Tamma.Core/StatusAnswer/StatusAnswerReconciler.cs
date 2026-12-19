@@ -38,7 +38,8 @@ public static class StatusAnswerReconciler
         var readIds = gatheredSources
             .Where(s => !string.IsNullOrWhiteSpace(s.SourceId))
             .Select(s => s.SourceId)
-            .ToHashSet(StringComparer.Ordinal);
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
 
         var facts = new List<ReconciledFact>();
         var staleArtifacts = new List<StaleArtifact>();
@@ -85,8 +86,10 @@ public static class StatusAnswerReconciler
                 WaitingOn: waitingOn,
                 NextAction: nextAction));
 
-            // Rule 3: Any doc, PR body, or label whose state disagrees with the winning live source is stale.
-            if (winner.IsAuthoritativeLiveSource)
+            // Rule 3: a doc, PR body, or label is stale only when the live source has reached a final
+            // state (merged, decided, closed, failed...) that it disagrees with. An open PR whose body
+            // says "waiting for review" is accurate, not stale.
+            if (winner.IsAuthoritativeLiveSource && StateFinalityRank(winner.State) == 2)
             {
                 foreach (var secondary in secondarySources)
                 {

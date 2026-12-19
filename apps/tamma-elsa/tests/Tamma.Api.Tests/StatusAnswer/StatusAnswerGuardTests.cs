@@ -100,6 +100,35 @@ public sealed class StatusAnswerGuardTests
             && s.Link.StartsWith("https://", StringComparison.Ordinal));
     }
 
+    [Test]
+    public async Task Another_members_events_and_untagged_events_are_never_read()
+    {
+        var other = Guid.NewGuid();
+        DomainEvent Evt(string tags) => new()
+        {
+            Id = Guid.NewGuid(), Type = "ORCHESTRATOR.DECISION.MADE", TenantId = TenantId,
+            Tags = tags, Data = "{\"reasoningSummary\":\"private reply\"}", CreatedAt = DateTime.UtcNow,
+        };
+        var mine = Evt($"{{\"userId\":\"{UserId:D}\"}}");
+        var theirs = Evt($"{{\"userId\":\"{other:D}\",\"repository\":\"acme/shop\"}}");
+        var untagged = Evt("{}");
+
+        var events = Events();
+        events.Setup(e => e.QueryEventsAsync(
+                It.IsAny<Guid>(), "ORCHESTRATOR.", true, It.IsAny<string?>(), It.IsAny<string?>(),
+                It.IsAny<DateTimeOffset?>(), It.IsAny<DateTimeOffset?>(), It.IsAny<long?>(), It.IsAny<int>(), It.IsAny<bool>()))
+            .ReturnsAsync(((IReadOnlyList<DomainEvent>)new[] { mine, theirs, untagged }, (int?)null));
+        var gatherer = Gatherer(events, new Mock<IElsaWorkflowService>(), new Mock<IPlatformResolver>());
+        var question = "what's the status?";
+
+        var (sources, _) = await gatherer.GatherAsync(
+            Guid.NewGuid(), Request(question), StatusAnswerFlowSelector.Classify(question), null, attempt: 1);
+
+        sources.Select(s => s.SourceId).Should().Contain($"event:{mine.Id:D}")
+            .And.NotContain($"event:{theirs.Id:D}")
+            .And.NotContain($"event:{untagged.Id:D}");
+    }
+
     [TestCase("view", false)]
     [TestCase(null, false)]
     [TestCase("contribute", true)]

@@ -46,6 +46,7 @@ public interface IStatusAnswerStaleFixPort
         string tenantId,
         string actingUserId,
         string conversationId,
+        StatusClassification classification,
         IReadOnlyList<StaleArtifact> staleArtifacts,
         CancellationToken ct = default);
 }

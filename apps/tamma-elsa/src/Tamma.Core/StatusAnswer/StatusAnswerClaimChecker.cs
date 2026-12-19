@@ -35,6 +35,14 @@ public static class StatusAnswerClaimChecker
 
         var checkedKinds = reconciliation.CheckedSourceKinds.ToHashSet();
 
+        // A source that lost to a newer or live source for its subject is not a basis for a claim.
+        var winnerIds = reconciliation.Facts.Select(f => f.WinningSource.SourceId).ToHashSet(StringComparer.Ordinal);
+        var supersededIds = reconciliation.Facts
+            .SelectMany(f => f.SupersededSources)
+            .Select(s => s.SourceId)
+            .Where(id => !winnerIds.Contains(id))
+            .ToHashSet(StringComparer.Ordinal);
+
         if (draft.Claims.Count == 0)
         {
             violations.Add(new StatusClaimViolation(
@@ -89,6 +97,17 @@ public static class StatusAnswerClaimChecker
                     Reason: $"Claim cites source '{claim.SourceId}', which was NOT read in gather during run '{draft.RunId}'.",
                     SuggestedSource: suggested));
                 missingSources.Add(suggested);
+                continue;
+            }
+
+            if (supersededIds.Contains(claim.SourceId) && !staleArtifactIds.Contains(claim.SourceId))
+            {
+                violations.Add(new StatusClaimViolation(
+                    ClaimIndex: i,
+                    Statement: claim.Statement,
+                    Reason: $"Claim cites '{claim.SourceId}', which a newer or live source replaced for the same subject.",
+                    SuggestedSource: matchedSource.Kind));
+                missingSources.Add(matchedSource.Kind);
                 continue;
             }
 

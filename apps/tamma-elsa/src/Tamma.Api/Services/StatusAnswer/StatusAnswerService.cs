@@ -24,6 +24,11 @@ public sealed class StatusAnswerService : IStatusAnswerService
 {
     public const int MaxGatherAttempts = 3;
 
+    /// <summary>The chat reply when the status-answer job itself fails. It never falls back to an
+    /// answer from memory: the person is told plainly that the live sources could not be read.</summary>
+    public const string FailedReply =
+        "I could not read the live sources to answer this status question right now, so I won't guess. Please ask again in a moment.";
+
     private readonly IStatusAnswerSourceGatherer _gatherer;
     private readonly IStatusAnswerStaleFixer _staleFixer;
     private readonly IEventRepository _events;
@@ -77,7 +82,7 @@ public sealed class StatusAnswerService : IStatusAnswerService
         ReconcileResult reconciliation = new(
             Array.Empty<ReconciledFact>(),
             Array.Empty<StaleArtifact>(),
-            new HashSet<string>(StringComparer.Ordinal),
+            Array.Empty<string>(),
             Array.Empty<StatusSourceKind>());
         StatusAnswerDraft draft = new(runId, Array.Empty<StatusClaim>(), string.Empty);
         ClaimCheckResult claimCheck = new(false, Array.Empty<StatusClaimViolation>(), Array.Empty<StatusSourceKind>());
