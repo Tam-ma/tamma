@@ -47,8 +47,9 @@ public sealed class OutboxProviderProblemPublisher(ChannelOutboxService outbox) 
 /// and successful provider call to the breaker endpoints; this decides which of them is news.
 ///
 /// <list type="bullet">
-///   <item>Out of usage (<c>quota</c>) and a refused key (HTTP 401/403, or no usable key) are
-///     news at once.</item>
+///   <item>Out of usage (<c>quota</c>), a refused key (HTTP 401/403, or no usable key) and a
+///     billing or sign-in refusal (a payment past due, an unusable subscription) are news at
+///     once.</item>
 ///   <item>Any other failure is news only when it opens the provider's breaker
 ///     (not responding).</item>
 ///   <item>A success is news only when the provider's latest reported problem is still open.</item>
@@ -70,6 +71,21 @@ public sealed class ProviderProblemReporter(
     /// <summary>The problem a failed call shows, or null when it is not news by itself.</summary>
     public static string? Classify(ProviderFailureReport report, CircuitBreakerStatus after)
     {
+        // A billing or sign-in refusal from the provider fails on every call, so it is news at
+        // once, and before the limit words (a past-due text links to ".../billing").
+        if (IsProviderWire(report.Error))
+        {
+            switch (Tamma.Core.Text.AccountRefusal.Classify(report.Error))
+            {
+                case Tamma.Core.Text.AccountRefusalKind.BillingPastDue:
+                    return ProviderProblems.PaymentDue;
+                case Tamma.Core.Text.AccountRefusalKind.SubscriptionUnusable:
+                    return ProviderProblems.SubscriptionUnusable;
+                case Tamma.Core.Text.AccountRefusalKind.SignInExpired:
+                case Tamma.Core.Text.AccountRefusalKind.NotSignedIn:
+                    return ProviderProblems.NeedsKey;
+            }
+        }
         if (string.Equals(report.FailureCode, "quota", StringComparison.Ordinal)
             || (report.Error?.StartsWith("QUOTA_EXHAUSTED", StringComparison.Ordinal) ?? false))
             return ProviderProblems.OutOfUsage;
@@ -130,8 +146,18 @@ public sealed class ProviderProblemReporter(
                 ? null
                 : report.Fallback.Trim();
             var until = problem == ProviderProblems.NotResponding ? after.CircuitOpenUntil : null;
+            // No provider left: when others can't take work either, the chat lists each one.
+            IReadOnlyList<ProviderDown>? down = null;
+            if (fallback is null)
+            {
+                var others = open.Values.Where(p => !string.Equals(p.Provider, provider, StringComparison.Ordinal))
+                    .OrderBy(p => p.Provider, StringComparer.Ordinal)
+                    .Select(p => new ProviderDown(p.Provider, p.Problem, p.Until)).ToList();
+                if (others.Count > 0)
+                    down = others.Prepend(new ProviderDown(provider, problem, until)).ToList();
+            }
             // Told first, recorded second: a lost record repeats a notice, never loses one.
-            await publisher.PublishAsync(tenantId, new ProviderProblem(provider, problem, fallback, until), ct).ConfigureAwait(false);
+            await publisher.PublishAsync(tenantId, new ProviderProblem(provider, problem, fallback, until, down), ct).ConfigureAwait(false);
             await AppendAsync(tenantId, ProviderProblemEventTypes.Reported, provider, problem, fallback, until).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)

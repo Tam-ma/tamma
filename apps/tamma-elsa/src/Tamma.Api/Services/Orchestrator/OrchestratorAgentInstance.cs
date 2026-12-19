@@ -921,21 +921,48 @@ public sealed class OrchestratorAgentInstance
     /// <summary>What the person reads in the main chat about a provider (tamma-desktop #630 wording).</summary>
     internal static string ProviderProblemChatText(ProviderProblem p)
     {
-        var until = p.Until is { } u ? $" until {u.UtcDateTime.ToString("ddd d MMM HH:mm", System.Globalization.CultureInfo.InvariantCulture)} UTC" : "";
         var what = p.Problem switch
         {
-            ProviderProblems.OutOfUsage => $"{p.Provider} is out of usage{until}",
+            ProviderProblems.OutOfUsage => $"{p.Provider} is out of usage{Until(p.Until)}",
             ProviderProblems.NeedsKey => $"{p.Provider} refused its key",
             ProviderProblems.NotResponding => $"{p.Provider} isn't responding",
+            ProviderProblems.PaymentDue => $"{p.Provider} can't run: a payment is past due",
+            ProviderProblems.SubscriptionUnusable => $"{p.Provider} can't use its subscription",
             ProviderProblems.Back => null,
             _ => $"{p.Provider} has a problem",
         };
         if (what is null) return $"{p.Provider} is back and ready again.";
         if (!string.IsNullOrWhiteSpace(p.Fallback)) return $"{what}; I'll use {p.Fallback} meanwhile.";
-        return p.Problem == ProviderProblems.NeedsKey
-            ? $"{what}, and no other provider in the chain is ready, so work waits until its key is renewed in Settings → Providers."
-            : $"{what}, and no other provider in the chain is ready, so work waits until it's back. You can add another provider in Settings → Providers.";
+        if (p.Down is { Count: > 1 } down)
+        {
+            var lines = down.Select(d => $"- {d.Provider}: {DownWords(d)}");
+            return "No provider can take work right now:\n" + string.Join("\n", lines)
+                + "\nWork waits until one is back. You can fix or add a provider in Settings → Providers.";
+        }
+        return p.Problem switch
+        {
+            ProviderProblems.NeedsKey =>
+                $"{what}, and no other provider in the chain is ready, so work waits until its key is renewed in Settings → Providers.",
+            ProviderProblems.PaymentDue or ProviderProblems.SubscriptionUnusable =>
+                $"{what}, and no other provider in the chain is ready, so work waits until its billing is fixed. You can add another provider in Settings → Providers.",
+            _ =>
+                $"{what}, and no other provider in the chain is ready, so work waits until it's back. You can add another provider in Settings → Providers.",
+        };
     }
+
+    private static string Until(DateTimeOffset? until) =>
+        until is { } u ? $" until {u.UtcDateTime.ToString("ddd d MMM HH:mm", System.Globalization.CultureInfo.InvariantCulture)} UTC" : "";
+
+    /// <summary>Why one provider can't take work, for the list of every provider.</summary>
+    private static string DownWords(ProviderDown d) => d.Problem switch
+    {
+        ProviderProblems.OutOfUsage => $"out of usage{Until(d.Until)}",
+        ProviderProblems.NeedsKey => "key refused",
+        ProviderProblems.NotResponding => $"not responding{Until(d.Until)}",
+        ProviderProblems.PaymentDue => "payment past due",
+        ProviderProblems.SubscriptionUnusable => "subscription can't be used",
+        _ => "not available",
+    };
 
     /// <summary>One conversation per person for provider news.</summary>
     internal static Guid ProviderNewsConversationId(Guid tenantId, Guid userId)

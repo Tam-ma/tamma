@@ -72,6 +72,20 @@ describe('ProviderHealthControl', () => {
     expect(screen.getByRole('link', { name: 'Provider settings' }).getAttribute('href')).toBe('/settings/models');
   });
 
+  it('shows a billing refusal as its own state, counted as an issue', async () => {
+    fetchProviderHealth.mockResolvedValue([
+      row('anthropic', { problem: { kind: 'payment_due', fallback: null, until: null, since: '2026-12-07T10:00:00Z' } }),
+      row('openai', { problem: { kind: 'subscription_unusable', fallback: null, until: null, since: '2026-12-07T10:00:00Z' } }),
+    ]);
+    renderControl();
+    const button = await screen.findByRole('button', { name: /2 providers can't take work/i });
+    fireEvent.click(button);
+    const dialog = screen.getByRole('dialog', { name: 'Provider health' });
+    expect(dialog.textContent).toContain('Payment past due');
+    expect(dialog.textContent).toContain("Subscription can't be used");
+    expect(dialog.textContent).not.toContain('Ready');
+  });
+
   it('closes on Escape and gives focus back to the control', async () => {
     fetchProviderHealth.mockResolvedValue([row('anthropic')]);
     renderControl();

@@ -58,6 +58,9 @@ public class OrchestratorProviderProblemTests
     [TestCase(ProviderProblems.NotResponding, "openai", "anthropic isn't responding; I'll use openai meanwhile.")]
     [TestCase(ProviderProblems.OutOfUsage, null, "anthropic is out of usage, and no other provider in the chain is ready, so work waits until it's back. You can add another provider in Settings → Providers.")]
     [TestCase(ProviderProblems.NeedsKey, null, "anthropic refused its key, and no other provider in the chain is ready, so work waits until its key is renewed in Settings → Providers.")]
+    [TestCase(ProviderProblems.PaymentDue, "openai", "anthropic can't run: a payment is past due; I'll use openai meanwhile.")]
+    [TestCase(ProviderProblems.SubscriptionUnusable, "openai", "anthropic can't use its subscription; I'll use openai meanwhile.")]
+    [TestCase(ProviderProblems.PaymentDue, null, "anthropic can't run: a payment is past due, and no other provider in the chain is ready, so work waits until its billing is fixed. You can add another provider in Settings → Providers.")]
     [TestCase(ProviderProblems.Back, null, "anthropic is back and ready again.")]
     public void TheText_SaysWhatTammaDoesAboutIt(string problem, string? fallback, string expected)
     {
@@ -72,5 +75,22 @@ public class OrchestratorProviderProblemTests
             .Should().Be("anthropic isn't responding; I'll use openai meanwhile.");
         OrchestratorAgentInstance.ProviderProblemChatText(new ProviderProblem("anthropic", ProviderProblems.OutOfUsage, "openai", Friday))
             .Should().Be("anthropic is out of usage until Fri 18 Dec 19:00 UTC; I'll use openai meanwhile.");
+    }
+
+    [Test]
+    public void WithNoProviderLeft_EveryProviderIsListedWithWhy()
+    {
+        var down = new[]
+        {
+            new ProviderDown("anthropic", ProviderProblems.PaymentDue, null),
+            new ProviderDown("google", ProviderProblems.NeedsKey, null),
+            new ProviderDown("openai", ProviderProblems.OutOfUsage, Friday),
+        };
+        OrchestratorAgentInstance.ProviderProblemChatText(new ProviderProblem("anthropic", ProviderProblems.PaymentDue, null, null, down))
+            .Should().Be("No provider can take work right now:\n"
+                + "- anthropic: payment past due\n"
+                + "- google: key refused\n"
+                + "- openai: out of usage until Fri 18 Dec 19:00 UTC\n"
+                + "Work waits until one is back. You can fix or add a provider in Settings → Providers.");
     }
 }

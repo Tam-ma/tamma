@@ -76,6 +76,55 @@ public class ProviderProblemReporterTests
         _told.Should().ContainSingle().Which.Should().Be(new ProviderProblem("openai", ProviderProblems.NeedsKey, null, null));
     }
 
+    private const string PastDue = "PROVIDER_ERROR: Claude Code can't use your Claude subscription, usually because a payment is past due · Pay or renew at https://claude.ai/settings/billing";
+
+    [TestCase(402, PastDue, ProviderProblems.PaymentDue)]
+    [TestCase(403, PastDue, ProviderProblems.PaymentDue)]
+    [TestCase(403, "{\"error\":{\"code\":\"oauth_not_allowed_for_organization\"}}", ProviderProblems.SubscriptionUnusable)]
+    [TestCase(402, "PROVIDER_ERROR: unexpected status 402 Payment Required: {\"detail\":{\"code\":\"deactivated_workspace\"}}", ProviderProblems.SubscriptionUnusable)]
+    [TestCase(400, "PROVIDER_ERROR: OAuth token has expired. Please obtain a new token.", ProviderProblems.NeedsKey)]
+    public async Task ABillingOrSignInRefusal_IsToldAtOnce_WithWhy(int status, string error, string problem)
+    {
+        await _sut.ReportFailureAsync(Tenant, "anthropic", new ProviderFailureReport(null, status, error, "openai"), Closed());
+
+        _told.Should().ContainSingle().Which.Should().Be(new ProviderProblem("anthropic", problem, "openai", null));
+    }
+
+    [Test]
+    public async Task TammasOwnRefusal_ThatMentionsBilling_IsNoProviderProblem()
+    {
+        await _sut.ReportFailureAsync(Tenant, "anthropic",
+            new ProviderFailureReport(null, 403, "TENANT_NOT_ENTITLED: payment is past due on the Tamma plan", null), Closed());
+
+        _told.Should().BeEmpty();
+    }
+
+    [Test]
+    public async Task WithNoProviderLeft_TheNoticeListsEveryProviderThatCantTakeWork()
+    {
+        var friday = new DateTimeOffset(2026, 12, 18, 19, 0, 0, TimeSpan.Zero);
+        await _sut.ReportFailureAsync(Tenant, "openai", new ProviderFailureReport("quota", 402, "QUOTA_EXHAUSTED: credits used up", "anthropic"), Closed("openai"));
+        _stream[0].Data = _stream[0].Data.Replace("\"until\":null", $"\"until\":\"{friday:O}\"", StringComparison.Ordinal);
+        await _sut.ReportFailureAsync(Tenant, "anthropic", new ProviderFailureReport(null, 402, PastDue, null), Closed());
+
+        var last = _told.Last();
+        last.Problem.Should().Be(ProviderProblems.PaymentDue);
+        last.Fallback.Should().BeNull();
+        last.Down.Should().BeEquivalentTo(new[]
+        {
+            new ProviderDown("anthropic", ProviderProblems.PaymentDue, null),
+            new ProviderDown("openai", ProviderProblems.OutOfUsage, friday),
+        }, o => o.WithStrictOrdering());
+    }
+
+    [Test]
+    public async Task WithNoProviderLeft_AndNoOtherProblem_TheNoticeHasNoList()
+    {
+        await _sut.ReportFailureAsync(Tenant, "anthropic", new ProviderFailureReport(null, 402, PastDue, null), Closed());
+
+        _told.Should().ContainSingle().Which.Down.Should().BeNull();
+    }
+
     [Test]
     public async Task AnOrdinaryFailure_IsNews_OnlyWhenTheBreakerOpens()
     {

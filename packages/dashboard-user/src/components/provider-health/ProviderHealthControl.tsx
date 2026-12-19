@@ -29,6 +29,8 @@ const LOOK: Record<ProviderStatus, { icon: string; colour: string; label: string
   out_of_usage: { icon: '◷', colour: 'text-red-600', label: 'Out of usage' },
   needs_key: { icon: '⚿', colour: 'text-amber-600', label: 'Key refused' },
   not_responding: { icon: '⚡', colour: 'text-blue-600', label: 'Not responding' },
+  payment_due: { icon: '$', colour: 'text-red-600', label: 'Payment past due' },
+  subscription_unusable: { icon: '⊘', colour: 'text-red-600', label: "Subscription can't be used" },
   recovering: { icon: '↻', colour: 'text-amber-600', label: 'Trying again' },
   ready: { icon: '✓', colour: 'text-green-600', label: 'Ready' },
 };
