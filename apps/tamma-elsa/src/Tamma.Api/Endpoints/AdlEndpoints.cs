@@ -572,7 +572,9 @@ public static class AdlEndpoints
         [FromServices] IElsaWorkflowService elsa,
         [FromServices] ITenantContext tenantContext,
         ClaimsPrincipal principal,
-        [FromServices] ILoggerFactory loggerFactory)
+        [FromServices] ILoggerFactory loggerFactory,
+        [FromServices] Tamma.Api.Services.Providers.ICircuitBreakerService? breaker = null,
+        [FromServices] Tamma.Api.Services.Providers.ProviderProblemReporter? problems = null)
     {
         var logger = loggerFactory.CreateLogger("Tamma.Api.AdlEndpoints");
 
@@ -589,6 +591,17 @@ public static class AdlEndpoints
 
         var tenantId = tenantContext.TenantId?.ToString();
         var requestedBy = ResolveApprover(principal);
+
+        // The re-run is the SaaS's Continue (tamma-desktop #897): a provider held because it
+        // refused the account is reached again at once, before the run carries on (the engine
+        // runs the continuation inside this call). Stopping the run lifts nothing. The next
+        // refusal holds the provider again.
+        if (answer != "stop" && breaker is not null && problems is not null && tenantContext.TenantId is { } liftTenant)
+        {
+            var lifted = await problems.LiftRefusalHoldsAsync(liftTenant, breaker).ConfigureAwait(false);
+            if (lifted.Count > 0)
+                logger.LogInformation("Re-run lifted the refusal hold on {Providers}", string.Join(", ", lifted));
+        }
 
         try
         {

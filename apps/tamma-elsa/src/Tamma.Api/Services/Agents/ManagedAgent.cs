@@ -473,7 +473,8 @@ public sealed class ManagedAgent : IManagedAgent
                 return await FailTerminalAsync(ctx, sw, AgentRunFailureCodes.ProviderError,
                     loop.Response.ErrorMessage ?? "provider call failed",
                     httpStatus: loop.Response.HttpStatusCode,
-                    inTok, outTok, toolLoopTokens, loop.Turns, loop.Exhausted, ct, changedTools: loop.ChangedTools, attempt: loop.Attempt)
+                    inTok, outTok, toolLoopTokens, loop.Turns, loop.Exhausted, ct, changedTools: loop.ChangedTools, attempt: loop.Attempt,
+                    fromProvider: true)
                     .ConfigureAwait(false);
             }
 
@@ -631,7 +632,8 @@ public sealed class ManagedAgent : IManagedAgent
         IReadOnlyList<RepairTurnRecord>? repairHistory = null,
         IReadOnlyList<DocumentViolation>? contentViolations = null,
         IReadOnlyList<string>? changedTools = null,
-        ToolAttempt? attempt = null)
+        ToolAttempt? attempt = null,
+        bool fromProvider = false)
     {
         var changed = changedTools is { Count: > 0 };
         // Port of tamma-desktop #621: tools that changed only the workspace do not stop the
@@ -640,8 +642,13 @@ public sealed class ManagedAgent : IManagedAgent
         // unrecorded attempt, or any other failure stays held (#598).
         // A provider that refused the account (a payment past due, an unusable subscription, a
         // lost sign-in; tamma-desktop #897) fails every call the same way, like a used-up limit,
-        // so the next provider carries on too. Read from the provider's own error only.
-        var refused = failureCode == AgentRunFailureCodes.ProviderError
+        // so the next provider carries on too. Read from the provider's own error only
+        // (fromProvider: the provider's response, not a resolution failure or a runner throw),
+        // and never from Tamma's own failure that quotes a tool's output (ProviderWire): a tool
+        // error that mentions billing or a login is not the account being refused.
+        var refused = fromProvider
+            && failureCode == AgentRunFailureCodes.ProviderError
+            && Tamma.Core.Text.ProviderWire.IsProvidersOwn(reason)
             && Tamma.Core.Text.AccountRefusal.Classify(reason) != Tamma.Core.Text.AccountRefusalKind.None;
         // A refusal that came with a status RetryCheck retries is not retried on the same
         // account (as a used-up limit carries 402).

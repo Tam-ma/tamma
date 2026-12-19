@@ -7,7 +7,11 @@ using Moq;
 using NUnit.Framework;
 using Tamma.Api.Endpoints;
 using Tamma.Api.Services;
+using Tamma.Api.Services.Providers;
+using Tamma.Core.Documents.Channels;
 using Tamma.Data;
+using Tamma.Data.Entities;
+using Tamma.Data.Repositories;
 
 namespace Tamma.Api.Tests.Endpoints;
 
@@ -140,5 +144,98 @@ public class AgentRunRerunApiTests
             Request(), _elsa.Object, TenantContext(Guid.NewGuid()), Principal("a@b.c"), NullLoggerFactory.Instance);
 
         StatusOf(result).Should().Be(StatusCodes.Status502BadGateway);
+    }
+
+
+    // ── tamma-desktop #897: the person's re-run is the SaaS's Continue, and lifts the hold ──
+
+    private const string PastDue = "PROVIDER_ERROR: Claude Code can't use your Claude subscription, usually because a payment is past due · Pay or renew at https://claude.ai/settings/billing";
+
+    /// <summary>A reporter on an in-memory event stream, with the given provider's account refused.</summary>
+    private static async Task<ProviderProblemReporter> ReporterWithRefusal(Guid tenant, string provider)
+    {
+        var stream = new List<DomainEvent>();
+        var events = new Mock<IEventRepository>();
+        long seq = 0;
+        events.Setup(e => e.AppendAsync(It.IsAny<DomainEvent>()))
+            .ReturnsAsync((DomainEvent e) => { e.SequenceNumber = ++seq; e.CreatedAt = DateTime.UtcNow; stream.Add(e); return e; });
+        events.Setup(e => e.ListByTenantAsync(tenant, ProviderProblemEventTypes.Prefix, It.IsAny<int>(), 0))
+            .ReturnsAsync((Guid _, string? prefix, int limit, int _) =>
+            {
+                var hits = stream.Where(e => e.Type.StartsWith(prefix!, StringComparison.Ordinal))
+                    .OrderByDescending(e => e.SequenceNumber).Take(limit).ToList();
+                return ((IReadOnlyList<DomainEvent>)hits, hits.Count);
+            });
+        var reporter = new ProviderProblemReporter(events.Object, Mock.Of<IProviderProblemPublisher>(), NullLogger<ProviderProblemReporter>.Instance);
+        await reporter.ReportFailureAsync(tenant, provider, new ProviderFailureReport(null, 403, PastDue, null),
+            new CircuitBreakerStatus(provider, CircuitBreakerState.Open, 1, null, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow.AddMinutes(30), false));
+        return reporter;
+    }
+
+    private static Mock<ICircuitBreakerService> HeldBreaker(Guid tenant, string provider, List<string> calls)
+    {
+        var breaker = new Mock<ICircuitBreakerService>();
+        breaker.Setup(b => b.ListAsync(tenant, It.IsAny<CancellationToken>())).ReturnsAsync(new[]
+        {
+            new CircuitBreakerStatus(provider, CircuitBreakerState.Open, 1, null, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow.AddMinutes(30), false),
+        });
+        breaker.Setup(b => b.ResetAsync(provider, tenant, It.IsAny<CancellationToken>()))
+            .Callback(() => calls.Add("reset " + provider))
+            .ReturnsAsync(new CircuitBreakerStatus(provider, CircuitBreakerState.Closed, 0, null, null, null, false));
+        return breaker;
+    }
+
+    [TestCase(null)]
+    [TestCase("reply")]
+    public async Task A_rerun_lifts_the_refusal_hold_before_the_run_carries_on(string? answer)
+    {
+        var tenant = Guid.NewGuid();
+        var calls = new List<string>();
+        var breaker = HeldBreaker(tenant, "anthropic", calls);
+        var problems = await ReporterWithRefusal(tenant, "anthropic");
+        _elsa.Setup(s => s.RerunAgentRunAsync(It.IsAny<string?>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>()))
+            .Callback(() => calls.Add("rerun"))
+            .ReturnsAsync(new MergeApprovalResumeResult(Resumed: true, GateNotFound: false, WorkflowInstanceId: "wf-1"));
+
+        var result = await AdlEndpoints.RerunAgentRun(
+            Request(answer: answer, note: answer is null ? null : "Carry on."), _elsa.Object, TenantContext(tenant),
+            Principal("alice@example.com"), NullLoggerFactory.Instance, breaker.Object, problems);
+
+        StatusOf(result).Should().Be(StatusCodes.Status200OK);
+        calls.Should().Equal("reset anthropic", "rerun");
+        (await problems.OpenProblemsAsync(tenant)).Should().BeEmpty();
+    }
+
+    [Test]
+    public async Task Stopping_the_run_leaves_the_hold()
+    {
+        var tenant = Guid.NewGuid();
+        var calls = new List<string>();
+        var breaker = HeldBreaker(tenant, "anthropic", calls);
+        var problems = await ReporterWithRefusal(tenant, "anthropic");
+        _elsa.Setup(s => s.RerunAgentRunAsync(It.IsAny<string?>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>()))
+            .ReturnsAsync(new MergeApprovalResumeResult(Resumed: true, GateNotFound: false, WorkflowInstanceId: "wf-1"));
+
+        var result = await AdlEndpoints.RerunAgentRun(
+            Request(answer: "stop"), _elsa.Object, TenantContext(tenant),
+            Principal("alice@example.com"), NullLoggerFactory.Instance, breaker.Object, problems);
+
+        StatusOf(result).Should().Be(StatusCodes.Status200OK);
+        breaker.Verify(b => b.ResetAsync(It.IsAny<string>(), It.IsAny<Guid?>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Test]
+    public async Task A_bad_request_leaves_the_hold()
+    {
+        var tenant = Guid.NewGuid();
+        var breaker = HeldBreaker(tenant, "anthropic", new List<string>());
+        var problems = await ReporterWithRefusal(tenant, "anthropic");
+
+        var result = await AdlEndpoints.RerunAgentRun(
+            Request(answer: "maybe"), _elsa.Object, TenantContext(tenant),
+            Principal("alice@example.com"), NullLoggerFactory.Instance, breaker.Object, problems);
+
+        StatusOf(result).Should().Be(StatusCodes.Status400BadRequest);
+        breaker.Verify(b => b.ResetAsync(It.IsAny<string>(), It.IsAny<Guid?>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 }

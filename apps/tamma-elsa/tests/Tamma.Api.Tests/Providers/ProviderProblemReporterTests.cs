@@ -425,4 +425,69 @@ public class ProviderProblemReporterTests
         var act = () => sut.ReportFailureAsync(Tenant, "anthropic", new ProviderFailureReport("quota", 402, null, null), Closed());
         await act.Should().NotThrowAsync();
     }
+
+
+    // ── tamma-desktop #897: the person's Continue (a re-run of a held run) lifts the hold ──
+
+    private static Mock<ICircuitBreakerService> Breaker(params CircuitBreakerStatus[] health)
+    {
+        var breaker = new Mock<ICircuitBreakerService>();
+        breaker.Setup(b => b.ListAsync(Tenant, It.IsAny<CancellationToken>())).ReturnsAsync(health);
+        breaker.Setup(b => b.ResetAsync(It.IsAny<string>(), Tenant, It.IsAny<CancellationToken>()))
+            .ReturnsAsync((string k, Guid? _, CancellationToken _) => Closed(k));
+        return breaker;
+    }
+
+    [Test]
+    public async Task Continue_LiftsARefusalHold_AtOnce_AndQuietly()
+    {
+        await _sut.ReportFailureAsync(Tenant, "anthropic", new ProviderFailureReport(null, 403, PastDue, "openai"), Open());
+        _told.Clear();
+        var breaker = Breaker(Open());
+
+        var lifted = await _sut.LiftRefusalHoldsAsync(Tenant, breaker.Object);
+
+        lifted.Should().Equal("anthropic");
+        breaker.Verify(b => b.ResetAsync("anthropic", Tenant, It.IsAny<CancellationToken>()), Times.Once);
+        (await _sut.OpenProblemsAsync(Tenant)).Should().BeEmpty();
+        _told.Should().BeEmpty("the person lifted it, so the chat is not told it is back");
+    }
+
+    [Test]
+    public async Task Continue_LeavesAProviderOutOfUsage_Held()
+    {
+        await _sut.ReportFailureAsync(Tenant, "anthropic", OutUntilFriday("openai"), Open());
+        await _sut.ReportFailureAsync(Tenant, "openai", new ProviderFailureReport(null, 401, "PROVIDER_ERROR: Not logged in · Please run /login", null), Open("openai"));
+        var breaker = Breaker(Open(), Open("openai"));
+
+        var lifted = await _sut.LiftRefusalHoldsAsync(Tenant, breaker.Object);
+
+        lifted.Should().Equal("openai");
+        breaker.Verify(b => b.ResetAsync("anthropic", It.IsAny<Guid?>(), It.IsAny<CancellationToken>()), Times.Never);
+        (await _sut.OpenProblemsAsync(Tenant)).Keys.Should().Equal("anthropic");
+    }
+
+    [Test]
+    public async Task Continue_LeavesARefusalWhoseBreakerIsClosed_Alone()
+    {
+        await _sut.ReportFailureAsync(Tenant, "anthropic", new ProviderFailureReport(null, 403, PastDue, "openai"), Open());
+        var breaker = Breaker(Closed());
+
+        var lifted = await _sut.LiftRefusalHoldsAsync(Tenant, breaker.Object);
+
+        lifted.Should().BeEmpty();
+        breaker.Verify(b => b.ResetAsync(It.IsAny<string>(), It.IsAny<Guid?>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Test]
+    public async Task Continue_NeverThrows()
+    {
+        await _sut.ReportFailureAsync(Tenant, "anthropic", new ProviderFailureReport(null, 403, PastDue, "openai"), Open());
+        var breaker = new Mock<ICircuitBreakerService>();
+        breaker.Setup(b => b.ListAsync(Tenant, It.IsAny<CancellationToken>())).ThrowsAsync(new InvalidOperationException("db down"));
+
+        var act = () => _sut.LiftRefusalHoldsAsync(Tenant, breaker.Object);
+
+        (await act.Should().NotThrowAsync()).Which.Should().BeEmpty();
+    }
 }

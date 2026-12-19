@@ -251,6 +251,48 @@ public sealed class ProviderProblemReporter(
         tenantId == Guid.Empty ? Task.CompletedTask : EndProblemAsync(tenantId, provider, tell: false, ct);
 
     /// <summary>
+    /// The person asked to carry on (a re-run of a held agent run, the SaaS's Continue;
+    /// tamma-desktop #897): every provider held because it refused the account (a payment past
+    /// due, an unusable subscription, a lost sign-in or key) is reached again at once, as the
+    /// Desktop's Continue lifts the hold. Its breaker is reset and its open problem ends without
+    /// a chat notice (the person did it); the next refusal holds it again. A provider out of
+    /// usage or not responding stays held. Returns the providers lifted. Never throws.
+    /// </summary>
+    public async Task<IReadOnlyList<string>> LiftRefusalHoldsAsync(
+        Guid tenantId, ICircuitBreakerService breaker, CancellationToken ct = default)
+    {
+        if (tenantId == Guid.Empty) return Array.Empty<string>();
+        var lifted = new List<string>();
+        try
+        {
+            var open = await OpenProblemsAsync(tenantId).ConfigureAwait(false);
+            var refused = open.Values.Where(p => RefusalProblems.Contains(p.Problem)).ToList();
+            if (refused.Count == 0) return lifted;
+            var health = await breaker.ListAsync(tenantId, ct).ConfigureAwait(false);
+            foreach (var problem in refused)
+            {
+                var held = health.Any(h => string.Equals(h.ProviderKey, problem.Provider, StringComparison.OrdinalIgnoreCase)
+                    && h.State != CircuitBreakerState.Closed);
+                if (!held) continue;
+                await breaker.ResetAsync(problem.Provider, tenantId, ct).ConfigureAwait(false);
+                await EndProblemAsync(tenantId, problem.Provider, tell: false, ct).ConfigureAwait(false);
+                lifted.Add(problem.Provider);
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogWarning(ex, "Refusal holds for tenant {TenantId} could not be lifted", tenantId);
+        }
+        return lifted;
+    }
+
+    /// <summary>The problems a refused account shows (see <see cref="Classify"/>).</summary>
+    private static readonly HashSet<string> RefusalProblems = new(StringComparer.Ordinal)
+    {
+        ProviderProblems.PaymentDue, ProviderProblems.SubscriptionUnusable, ProviderProblems.NeedsKey,
+    };
+
+    /// <summary>
     /// The open problems, with any whose provider has worked since it was told ended first (a
     /// success whose report was lost, so the list never shows a stale problem). Never throws:
     /// an unreadable stream lists no problems.

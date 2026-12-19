@@ -811,6 +811,39 @@ public class ManagedAgentTests
         new[] { 0, 429, 502, 503, 504 }.Should().NotContain(run.HttpStatusCode!.Value);
     }
 
+    // Only the provider's own error text can be a refusal: a tool's output, or Tamma's own
+    // failure that quotes one, may mention billing or a login without the account being refused.
+    [TestCase("LOOP_EXHAUSTED: tool shell_execute said: Claude Code can't use your Claude subscription, usually because a payment is past due")]
+    [TestCase("CONTENT_VALIDATION_FAILED: the reply quoted a tool error: Not logged in · Please run /login")]
+    public async Task RunAsync_TammasOwnFailureQuotingABillingOrLoginError_IsNoRefusal(string message)
+    {
+        SetupResolve(Guid.NewGuid(), "anthropic", "claude-sonnet-4");
+        SetupGateAllow();
+        SetupBudgetWithin();
+        SetupCredential(CredentialSource.Platform);
+        SetupRunnerReturns(0, message, WorkspaceOnly());
+
+        var run = await _sut.RunAsync(Req(Guid.NewGuid(), "developer"));
+
+        run.FailureCode.Should().Be("PROVIDER_ERROR");
+        run.HttpStatusCode.Should().Be(0, "the status is the call's own, not a refusal's");
+        run.Handover.Should().BeNull("the account was not refused, so the changed workspace is held");
+        run.NoFailover.Should().BeTrue();
+    }
+
+    [Test]
+    public async Task RunAsync_AResolutionFailureMentioningALogin_IsNoRefusal()
+    {
+        _resolver
+            .Setup(r => r.ResolveForRoleAsync("developer", It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("Not logged in · Please run /login"));
+
+        var run = await _sut.RunAsync(Req(Guid.NewGuid(), "developer"));
+
+        run.FailureCode.Should().Be(AgentRunFailureCodes.ProviderError);
+        run.HttpStatusCode.Should().BeNull("Tamma's own resolution failed; no provider refused the account");
+    }
+
     [TestCase("git_operations", "{\"subcommand\":\"push\"}")]
     [TestCase("shell_execute", "{\"command\":\"ls\"}")]
     [TestCase("some_mcp_tool", "{}")]
