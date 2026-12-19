@@ -109,6 +109,8 @@ public class DesktopTriagePolicyTests
         s = Review(s, true, true, true, false);
         s.Stage.Should().Be(P.Decompose);
         s = P.Advance(s, Ok, Triage("\"child_count\":3"));
+        s.Stage.Should().Be(P.SplitReviewStage(0));
+        s = Review(s, true, true, false, true);
         s.Stage.Should().Be(P.CreateChildren);
         P.StepFor(s).Brief.Should().Contain("tamma:backend-bug, tamma:p1, tamma:auto");
         s = P.Advance(s, Ok, Triage("\"child_count\":3"));
@@ -218,6 +220,225 @@ public class DesktopTriagePolicyTests
             Triage = new TriageReceipt { Kind = "private kind", Priority = "HIGH", Automation = "tamma-auto", Split = true }
         });
         receipt.Should().NotContain("private").And.Contain("\"priority\":\"p1\"").And.Contain("\"automation\":\"auto\"");
+    }
+
+    // ── D15-1 / D15-2: canonical roles, specialist votes, split team (CT-3) ──
+
+    private const string NeedsRevision = WaitForDesktopStepActivity.OutcomeNeedsRevision;
+    private const string ApproveReceipt = """{"status":"succeeded","review_approved":true}""";
+    private const string RejectReceipt = """{"status":"succeeded","review_approved":false}""";
+
+    private static DesktopTriageState AtReview(bool split = false)
+        => To(Start(), (Ok, null), (Ok, null), (Ok, Triage("\"clarity\":\"clear\"")), (Ok, null),
+            (Ok, Triage(split ? Draft.Replace("\"split\":false", "\"split\":true") : Draft)));
+
+    private static DesktopTriageState AtSplitReview()
+    {
+        var s = Review(AtReview(split: true), true, true, true, true);
+        s.Stage.Should().Be(P.Decompose);
+        return P.Advance(s, Ok, Triage("\"child_count\":3"));
+    }
+
+    [Test]
+    public void Every_stage_runs_under_its_canonical_role_never_planner_or_reviewer()
+    {
+        var s = Start();
+        P.StepFor(s).Role.Should().Be(BrainRole.Orchestrator);
+        P.StepFor(s).ExactCalls.Should().BeEmpty();
+
+        s = P.Advance(s, Ok, null);
+        s.Stage.Should().Be(P.Context);
+        P.StepFor(s).Role.Should().Be(BrainRole.Developer);
+
+        s = P.Advance(s, Ok, null);
+        s.Stage.Should().Be(P.Score);
+        P.StepFor(s).Role.Should().Be(BrainRole.ProductOwner);
+
+        var ask = P.Advance(s, Ok, Triage("\"clarity\":\"ambiguous\""));
+        P.StepFor(ask).Role.Should().Be(BrainRole.ProductOwner);
+        P.StepFor(P.ApplyHumanResponse(P.Advance(ask, Ok, null), false, "answer")).Role.Should().Be(BrainRole.ProductOwner);
+
+        s = P.Advance(s, Ok, Triage("\"clarity\":\"clear\""));
+        s.Stage.Should().Be(P.Criteria);
+        P.StepFor(s).Role.Should().Be(BrainRole.ProductOwner);
+        s = P.Advance(s, Ok, null);
+        P.StepFor(s).Role.Should().Be(BrainRole.ProductOwner);
+
+        s = P.Advance(s, Ok, Triage(Draft));
+        s = Review(s, true, true, true, true);
+        s.Stage.Should().Be(P.WriteLabels);
+        P.StepFor(s).Role.Should().Be(BrainRole.Orchestrator);
+        P.StepFor(s).ExactCalls.Should().BeEmpty();
+        s = P.Advance(s, Ok, null);
+        s.Stage.Should().Be(P.Unmark);
+        P.StepFor(s).Role.Should().Be(BrainRole.Orchestrator);
+        P.StepFor(s).ExactCalls.Should().BeEmpty();
+    }
+
+    [Test]
+    public void Decision_review_uses_four_specialist_seats_each_casting_its_own_vote()
+    {
+        var s = AtReview();
+        var seen = new List<(string Stage, BrainRole Role)>();
+        for (var i = 0; i < 4; i++)
+        {
+            var step = P.StepFor(s);
+            step.ReviewVote.Should().BeTrue();
+            step.OutputSchema.Should().Be(P.ReviewVoteOutputSchema);
+            step.ExactCalls.Should().ContainSingle()
+                .Which.Should().BeOfType<ExactCall.ProviderTurn>()
+                .Which.Role.Should().Be(step.Role);
+            seen.Add((s.Stage, step.Role));
+            s = P.Advance(s, Ok, ApproveReceipt);
+        }
+        seen.Should().Equal(
+            ("decision.review.developer", BrainRole.Developer),
+            ("decision.review.tester", BrainRole.Tester),
+            (P.PentesterReviewStage, BrainRole.Pentester),
+            ("decision.review.devops", BrainRole.Devops));
+        seen.Select(x => x.Role).Should().NotContain(BrainRole.Reviewer);
+    }
+
+    [Test]
+    public void Three_to_one_approves_and_a_reject_vote_through_needs_revision_is_counted()
+    {
+        // The step activity routes a succeeded review_approved:false receipt to needs_revision.
+        var s = AtReview();
+        s = P.Advance(s, Ok, ApproveReceipt);
+        s = P.Advance(s, NeedsRevision, RejectReceipt);
+        s.Stage.Should().Be(P.PentesterReviewStage);
+        s.ReviewApprovals.Should().Be(1);
+        s.Attempts.Should().BeEmpty("a reject vote is a valid answer, not a retry");
+        s = P.Advance(s, Ok, ApproveReceipt);
+        s = P.Advance(s, Ok, ApproveReceipt);
+        s.Stage.Should().Be(P.WriteLabels);
+        s.Labels.Should().Equal("tamma:backend-bug", "tamma:p1", "tamma:auto");
+    }
+
+    [Test]
+    public void Two_to_two_revises_the_draft_at_most_twice()
+    {
+        var s = AtReview();
+        for (var round = 0; round < P.MaxReviewRounds; round++)
+        {
+            s = P.Advance(s, Ok, ApproveReceipt);
+            s = P.Advance(s, NeedsRevision, RejectReceipt);
+            s = P.Advance(s, Ok, ApproveReceipt);
+            s = P.Advance(s, NeedsRevision, RejectReceipt);
+            s.Stage.Should().Be(P.Draft);
+            s.IsRevision.Should().BeTrue();
+            s = P.Advance(s, Ok, Triage(Draft));
+        }
+        s = Review(s, true, false, true, false);
+        s.Stage.Should().Be(P.WriteLabels);
+        s.Labels.Should().Equal("tamma:needs-human");
+    }
+
+    [Test]
+    public void Malformed_or_failed_vote_retries_the_same_seat_without_corrupting_the_tally()
+    {
+        var s = AtReview();
+        s = P.Advance(s, Ok, ApproveReceipt);
+        s = P.Advance(s, Ok, """{"status":"succeeded"}""");
+        s.Stage.Should().Be("decision.review.tester");
+        s.ReviewApprovals.Should().Be(1);
+        s.Attempts["decision.review.tester"].Should().Be(1);
+
+        s = P.Advance(s, Fail, """{"status":"failed","review_approved":true}""");
+        s.Stage.Should().Be("decision.review.tester");
+        s.ReviewApprovals.Should().Be(1);
+
+        s = P.Advance(s, NeedsRevision, """{"status":"failed","review_approved":false}""");
+        s.Stage.Should().Be("decision.review.tester");
+        s.ReviewApprovals.Should().Be(1);
+
+        s = P.Advance(s, Ok, ApproveReceipt);
+        s.Stage.Should().Be(P.PentesterReviewStage);
+        s.ReviewApprovals.Should().Be(2);
+    }
+
+    [Test]
+    public void Legacy_security_review_stage_is_still_accepted_for_the_pentester_seat()
+    {
+        var s = Review(AtReview(), true, true);
+        s.Stage.Should().Be(P.PentesterReviewStage);
+        var legacy = s with { Stage = P.LegacySecurityReviewStage };
+        P.StepFor(legacy).Role.Should().Be(BrainRole.Pentester);
+        P.Advance(legacy, Ok, ApproveReceipt).Stage.Should().Be("decision.review.devops");
+    }
+
+    [Test]
+    public void Split_is_drafted_by_developer_and_voted_by_four_seats_then_created_by_orchestrator()
+    {
+        var s = Review(AtReview(split: true), true, true, true, true);
+        P.StepFor(s).Role.Should().Be(BrainRole.Developer);
+        s = P.Advance(s, Ok, Triage("\"child_count\":3"));
+
+        var seats = new List<BrainRole>();
+        for (var i = 0; i < 4; i++)
+        {
+            var step = P.StepFor(s);
+            step.ReviewVote.Should().BeTrue();
+            seats.Add(step.Role);
+            s = P.Advance(s, Ok, i == 1 ? RejectReceipt : ApproveReceipt);
+        }
+        seats.Should().Equal(BrainRole.ProductOwner, BrainRole.Tester, BrainRole.Pentester, BrainRole.Devops);
+        s.Stage.Should().Be(P.CreateChildren);
+        P.StepFor(s).Role.Should().Be(BrainRole.Orchestrator);
+        s.ChildCount.Should().Be(3);
+    }
+
+    [Test]
+    public void Split_without_majority_redrafts_twice_then_the_orchestrator_decides()
+    {
+        var s = AtSplitReview();
+        for (var round = 0; round < P.MaxReviewRounds; round++)
+        {
+            s = Review(s, true, false, true, false);
+            s.Stage.Should().Be(P.Decompose);
+            s.IsRevision.Should().BeTrue();
+            s = P.Advance(s, Ok, Triage("\"child_count\":3"));
+            s.Stage.Should().Be(P.SplitReviewStage(0));
+        }
+        s = Review(s, false, false, true, true);
+        s.Stage.Should().Be(P.SplitDecide);
+        var decide = P.StepFor(s);
+        decide.Role.Should().Be(BrainRole.Orchestrator);
+        decide.ReviewVote.Should().BeTrue();
+
+        P.Advance(s, Ok, ApproveReceipt).Stage.Should().Be(P.CreateChildren);
+        var whole = P.Advance(s, NeedsRevision, RejectReceipt);
+        whole.Stage.Should().Be(P.WriteLabels);
+        whole.Labels.Should().NotContain("tamma:split");
+    }
+
+    [TestCase(P.Mark, false)]
+    [TestCase(P.CreateChildren, false)]
+    [TestCase(P.WriteLabels, false)]
+    [TestCase(P.Unmark, false)]
+    [TestCase(P.Context, true)]
+    [TestCase(P.Draft, true)]
+    [TestCase(P.PentesterReviewStage, true)]
+    [TestCase(P.Decompose, true)]
+    public void Receipt_keeps_executed_role_on_ai_turns_and_drops_it_on_bookkeeping(string stage, bool kept)
+    {
+        var json = P.ReceiptJsonFor(new StepReceipt
+        {
+            Status = ReceiptStatus.Succeeded,
+            ReviewApproved = true,
+            ExecutedRole = BrainRole.Pentester,
+        }, stage);
+        if (kept) json.Should().Contain("\"executed_role\":\"pentester\"");
+        else json.Should().NotContain("executed_role");
+    }
+
+    [Test]
+    public void V3_is_kept_as_v3_and_keeps_v2_behaviour()
+    {
+        var s = Start("v3");
+        s.ProtocolVersion.Should().Be("v3");
+        s = To(s, (Ok, null), (Ok, null), (Ok, Triage("\"clarity\":\"ambiguous\"")));
+        s.Stage.Should().Be(P.Ask);
     }
 
     [Test]

@@ -143,6 +143,9 @@ public static class BrainCellEndpoints
         signed.MapPost("/workflows/events", Events);
         signed.MapPost("/workflows/active", Active);
         signed.MapPost("/workflows/cancel", Cancel);
+        signed.MapPost("/workflows/intervene", Intervene);
+        signed.MapPost("/triggers/fire", FireTrigger);
+        signed.MapPost("/triggers/pending", PendingTriggers);
         signed.MapPost("/seats/erase", EraseSeat);
         signed.MapPost("/workflows/evaluate", Evaluate);
         signed.MapPost("/orc/decide", OrcDecide);
@@ -172,6 +175,18 @@ public static class BrainCellEndpoints
     public static Task<IResult> Cancel(HttpContext http, IBrainCellBridgeService bridge, BrainCellOptions options, CancellationToken ct)
         => Handle<InternalCellCancelRequest, InternalCellDirectiveResponse>(
             http, options, r => r.Caller, r => bridge.CancelAsync(r, ct));
+
+    public static Task<IResult> Intervene(HttpContext http, IBrainCellBridgeService bridge, BrainCellOptions options, CancellationToken ct)
+        => Handle<InternalCellInterveneRequest, InternalCellDirectiveResponse>(
+            http, options, r => r.Caller, r => bridge.InterveneAsync(r, ct));
+
+    public static Task<IResult> FireTrigger(HttpContext http, IBrainCellBridgeService bridge, BrainCellOptions options, CancellationToken ct)
+        => Handle<InternalCellFireTriggerRequest, InternalCellTriggerDecision>(
+            http, options, r => r.Caller, r => bridge.FireTriggerAsync(r, ct));
+
+    public static Task<IResult> PendingTriggers(HttpContext http, IBrainCellBridgeService bridge, BrainCellOptions options, CancellationToken ct)
+        => Handle<InternalCellPendingTriggersRequest, PendingTriggersResponse>(
+            http, options, r => r.Caller, r => bridge.PendingTriggersAsync(r, ct));
 
     public static Task<IResult> EraseSeat(HttpContext http, BrainCellSeatEraser eraser, BrainCellOptions options, CancellationToken ct)
         => Handle<InternalCellEraseSeatRequest, EraseSeatResponse>(

@@ -113,7 +113,7 @@ public sealed record DesktopCycleState
     /// <summary>Action key most recently approved via <c>/respond</c>, stamped onto the re-issued step brief.</summary>
     public string? ApprovedActionKey { get; init; }
 
-    /// <summary>Negotiated client protocol version (<c>v1</c> | <c>v2</c>). v1 never sees <c>await_human</c> or delivery stages.</summary>
+    /// <summary>Negotiated client protocol version (<c>v1</c> | <c>v2</c> | <c>v3</c>). v1 never sees <c>await_human</c> or delivery stages.</summary>
     public string ProtocolVersion { get; init; } = BrainCellWire.ProtocolVersion;
 
     /// <summary>
@@ -177,7 +177,10 @@ public sealed record DesktopCycleState
     public string? Message { get; init; }
 
     [JsonIgnore]
-    public bool IsV2 => string.Equals(ProtocolVersion, "v2", StringComparison.OrdinalIgnoreCase);
+    public bool IsAtLeastV2 => BrainCellProtocolVersion.IsAtLeastV2(ProtocolVersion);
+
+    [JsonIgnore]
+    public bool IsV3 => BrainCellProtocolVersion.IsAtLeastV3(ProtocolVersion);
 
     [JsonIgnore]
     public bool IsTerminal => DesktopCyclePolicy.IsTerminalStage(Stage);
@@ -286,9 +289,7 @@ public static class DesktopCyclePolicy
             ? Math.Clamp(defaultHumanWaitTimeoutSeconds, 1, WaitForHumanResponseActivity.MaxTimeoutSeconds)
             : WaitForHumanResponseActivity.NoTimeout;
         var labelTimeout = WaitTimeoutSecondsFor(issue.Labels);
-        var normalizedProtocol = string.Equals(protocolVersion, "v2", StringComparison.OrdinalIgnoreCase)
-            ? "v2"
-            : BrainCellWire.ProtocolVersion;
+        var normalizedProtocol = BrainCellProtocolVersion.Normalize(protocolVersion);
 
         return new DesktopCycleState
         {
@@ -582,11 +583,11 @@ public static class DesktopCyclePolicy
             PendingWait = null,
         };
 
-        if (!s.IsV2 && next.Steps > MaxSteps)
+        if (!s.IsAtLeastV2 && next.Steps > MaxSteps)
             return Terminal(next, Halt, "step_budget_exhausted", $"More than {MaxSteps} steps without finishing.");
 
         if (outcome == WaitForDesktopStepActivity.OutcomeExpired)
-            return Terminal(next, Halt, s.IsV2 ? "wait_expired" : "run_expired",
+            return Terminal(next, Halt, s.IsAtLeastV2 ? "wait_expired" : "run_expired",
                 "Client suspension window expired before resume.");
 
         if (s.Stage == SettleOrchestrator)
@@ -604,7 +605,7 @@ public static class DesktopCyclePolicy
                 return next with { Stage = Verify };
             // Blocked at fan-in means a child was halted: the person cancelled it (or its client went
             // away). That stays an end, like the old v1 behaviour for any child that did not complete.
-            if (!s.IsV2 || outcome == WaitForDesktopStepActivity.OutcomeBlocked)
+            if (!s.IsAtLeastV2 || outcome == WaitForDesktopStepActivity.OutcomeBlocked)
                 return Terminal(next, Escalate, "child_not_completed",
                     "At least one sub-workflow did not complete, so the parts cannot be merged.");
             // A child that escalated stopped for a reason (a check it could not run, a denied
@@ -621,7 +622,7 @@ public static class DesktopCyclePolicy
             case WaitForDesktopStepActivity.OutcomeSucceeded:
             {
                 var issue = ParseIssue(s.IssueJson);
-                if (s.IsV2 && !s.IsChild && s.Stage == Plan && !s.PlanApproved && RequiresPlanDecision(issue.Labels))
+                if (s.IsAtLeastV2 && !s.IsChild && s.Stage == Plan && !s.PlanApproved && RequiresPlanDecision(issue.Labels))
                 {
                     return PauseForDecision(
                         next,
@@ -650,7 +651,7 @@ public static class DesktopCyclePolicy
                         LastResultCode = baseMoved,
                         AnsweredResultCode = s.AnsweredResultCode == baseMoved ? baseMoved : null,
                     };
-                    if (s.IsV2 && !s.IsChild && s.AnsweredResultCode == baseMoved)
+                    if (s.IsAtLeastV2 && !s.IsChild && s.AnsweredResultCode == baseMoved)
                         return PauseForDecision(
                             counted,
                             kind: "escalation",
@@ -670,8 +671,8 @@ public static class DesktopCyclePolicy
                     IsRevision = false,
                     DeliveredViaPr = s.DeliveredViaPr || s.Stage == OpenPr,
                     Stage = skipsAccept
-                        ? NextStageAfterSuccess(Accept, s.IsChild, s.IsV2)
-                        : NextStageAfterSuccess(s.Stage, s.IsChild, s.IsV2),
+                        ? NextStageAfterSuccess(Accept, s.IsChild, s.IsAtLeastV2)
+                        : NextStageAfterSuccess(s.Stage, s.IsChild, s.IsAtLeastV2),
                     // Only the guard above lets a succeeded accept through, so this is a judged pass.
                     Acceptance = s.Stage == Accept ? AcceptanceJudged
                         : skipsAccept && !s.IsChild ? AcceptanceNotJudged
@@ -682,7 +683,7 @@ public static class DesktopCyclePolicy
             case WaitForDesktopStepActivity.OutcomeNeedsApproval:
             {
                 var actionKey = ActionKeyOf(receiptJson) ?? ActionKeyForStage(s.Stage) ?? s.Stage;
-                if (!s.IsV2)
+                if (!s.IsAtLeastV2)
                 {
                     return Terminal(next, Escalate, "action_approval_required",
                         $"Stage '{s.Stage}' requested approval for '{actionKey}'.");
@@ -713,14 +714,14 @@ public static class DesktopCyclePolicy
 
             case WaitForDesktopStepActivity.OutcomeExpired:
             {
-                return Terminal(next, Halt, s.IsV2 ? "wait_expired" : "run_expired",
+                return Terminal(next, Halt, s.IsAtLeastV2 ? "wait_expired" : "run_expired",
                     $"Run suspension window at stage '{s.Stage}' expired.");
             }
 
             case WaitForDesktopStepActivity.OutcomeBlocked:
             {
                 // v1 cannot be asked; a child hands back to its parent, which carries on.
-                if (!s.IsV2 || s.IsChild)
+                if (!s.IsAtLeastV2 || s.IsChild)
                     return Terminal(next, Escalate, "blocked", $"The {s.Stage} step reported it is blocked.");
 
                 return PauseForDecision(
@@ -764,7 +765,7 @@ public static class DesktopCyclePolicy
             LastResultCode = result,
             AnsweredResultCode = s.AnsweredResultCode == result ? result : null,
         };
-        if (s.IsV2 && !s.IsChild && s.AnsweredResultCode == result)
+        if (s.IsAtLeastV2 && !s.IsChild && s.AnsweredResultCode == result)
             return PauseForDecision(
                 next,
                 kind: "escalation",
@@ -804,7 +805,7 @@ public static class DesktopCyclePolicy
         if (verdict is ReviewRoundVerdict.Stuck or ReviewRoundVerdict.CapReached)
         {
             var trigger = verdict == ReviewRoundVerdict.Stuck ? DesktopReviewProgress.StuckReason : DesktopReviewProgress.RoundCapReason;
-            if (!s.IsV2 || s.IsChild)
+            if (!s.IsAtLeastV2 || s.IsChild)
                 return OutOfAttempts(s, looped, trigger, loop.Rounds);
             var settle = DesktopReviewSettle.Begin(
                 (s.Settle?.Seq ?? 0) + 1, Review, DesktopReviewSettle.Orchestrator, issues, reviewers: 1, s.SettleExtraRounds, documentSha256: null)
@@ -928,7 +929,7 @@ public static class DesktopCyclePolicy
             DeferredBy = d.By,
             IsRevision = false,
             LastNotes = null,
-            Stage = skipsAccept ? NextStageAfterSuccess(Accept, s.IsChild, s.IsV2) : Accept,
+            Stage = skipsAccept ? NextStageAfterSuccess(Accept, s.IsChild, s.IsAtLeastV2) : Accept,
             Acceptance = skipsAccept && !s.IsChild ? AcceptanceNotJudged : s.Acceptance,
         };
         var tried = s.ReviewLoop is { } l
@@ -937,7 +938,7 @@ public static class DesktopCyclePolicy
         var filing = DesktopFileIssue.Plan(RootWorkflowId, ReviewLabel, d.Settle, d.Kind, d.When, d.By, d.SuggestedFix,
             ParseIssue(s.IssueJson).Title, tried);
         // The client files the issue first, then the cycle goes on as if the review passed.
-        return s.IsV2 && s.FileIssueSupported
+        return s.IsAtLeastV2 && s.FileIssueSupported
             ? deferred with { Filing = filing, AfterFilingStage = deferred.Stage, Stage = FileIssue }
             : deferred with { Filing = DesktopFileIssue.NotFiledAs(filing, DesktopFileIssue.Unsupported) };
     }
@@ -973,7 +974,7 @@ public static class DesktopCyclePolicy
     /// </summary>
     private static DesktopCycleState OutOfAttempts(DesktopCycleState s, DesktopCycleState next, string reason, int used)
     {
-        if (!s.IsV2 || s.IsChild)
+        if (!s.IsAtLeastV2 || s.IsChild)
             return Terminal(next, Escalate, reason, $"The {s.Stage} stage did not succeed after {used} attempts.");
 
         // A new plan cannot fix a failing plan step or a failing delivery action: those ask directly.
@@ -1082,7 +1083,7 @@ public static class DesktopCyclePolicy
 
         if (timedOut || wait is null)
         {
-            return Terminal(cleared, Halt, s.IsV2 ? "wait_expired" : "run_expired",
+            return Terminal(cleared, Halt, s.IsAtLeastV2 ? "wait_expired" : "run_expired",
                 $"Decision wait at stage '{s.Stage}' expired without a response.");
         }
 
@@ -1137,7 +1138,7 @@ public static class DesktopCyclePolicy
                 if (s.Stage == Accept && normalized == "accept" && wait.Options.Any(o => o.Id == normalized))
                     return cleared with
                     {
-                        IsRevision = false, AnsweredResultCode = null, Stage = NextStageAfterSuccess(Accept, s.IsChild, s.IsV2),
+                        IsRevision = false, AnsweredResultCode = null, Stage = NextStageAfterSuccess(Accept, s.IsChild, s.IsAtLeastV2),
                         Acceptance = AcceptanceAcceptedByPerson,
                     };
                 // The person answered: the counters start over and the cycle carries on from the answer.
@@ -1204,7 +1205,7 @@ public static class DesktopCyclePolicy
     public static bool SkippedAcceptance(DesktopCycleState before, DesktopCycleState after)
         => before.Stage is Review or SettleOrchestrator or FileIssue && !before.IsChild && !before.AcceptanceSupported
            && after.PendingWait is null
-           && after.Stage == NextStageAfterSuccess(Accept, before.IsChild, before.IsV2);
+           && after.Stage == NextStageAfterSuccess(Accept, before.IsChild, before.IsAtLeastV2);
 
     private static string NextStageAfterSuccess(string stage, bool isChild, bool isV2) => stage switch
     {

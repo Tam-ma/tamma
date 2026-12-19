@@ -69,7 +69,10 @@ public abstract class RepoGitWorkflowBase : WorkflowBase
         {
             var pushOnly = ctx.WorkflowInput.TryGetValue(RepoGitPolicy.TriggerInput, out var trigger)
                 && trigger is RepoGitPolicy.AgentPushTrigger;
-            state.Set(ctx, RepoGitPolicy.Serialize(RepoGitPolicy.Initial(workflowId, pushOnly)));
+            var protocolVersion = ctx.WorkflowInput.TryGetValue(DesktopCycleWorkflowBase.InputProtocolVersion, out var pv)
+                ? pv?.ToString()
+                : BrainCellProtocolVersion.V2;
+            state.Set(ctx, RepoGitPolicy.Serialize(RepoGitPolicy.Initial(workflowId, pushOnly, protocolVersion)));
             RunContextRules.RecordBound(ctx);
         })
         {
