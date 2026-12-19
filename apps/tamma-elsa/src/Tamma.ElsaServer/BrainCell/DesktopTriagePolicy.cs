@@ -276,6 +276,17 @@ public static class DesktopTriagePolicy
             _ => throw new InvalidOperationException($"Stage '{s.Stage}' has no step."),
         };
 
+        // v1/v2 Desktop builds only know planner/reviewer/orchestrator and no review_vote or
+        // output_schema: they keep the exact v2 wire. The canonical seats go to v3 runs only.
+        if (!s.IsV3)
+        {
+            var legacy = LegacyRole(role, reviewVote == true);
+            role = legacy;
+            calls = calls.Select(c => c is ExactCall.ProviderTurn t ? t with { Role = legacy } : c).ToList();
+            reviewVote = null;
+            outputSchema = null;
+        }
+
         return new InternalStep
         {
             StageId = s.Stage,
@@ -289,6 +300,12 @@ public static class DesktopTriagePolicy
             OutputSchema = outputSchema,
         };
     }
+
+    /// <summary>The v1/v2 role for a step: bookkeeping stays orchestrator, votes are reviewer, the rest planner.</summary>
+    private static BrainRole LegacyRole(BrainRole role, bool isVote)
+        => role == BrainRole.Orchestrator && !isVote ? BrainRole.Orchestrator
+            : isVote ? BrainRole.Reviewer
+            : BrainRole.Planner;
 
     private static (BrainRole Role, ModelTier Tier, string Goal, List<string> Checks, List<ExactCall> Calls)
         BuildDecisionReviewStep(int reviewIndex, string[] readTools, out bool? reviewVote, out string? outputSchema)

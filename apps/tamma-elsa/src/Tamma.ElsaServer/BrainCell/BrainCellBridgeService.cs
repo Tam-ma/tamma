@@ -125,6 +125,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
 
     /// <summary>"true" when the client declared <c>file_issue</c>; fan-out children inherit it.</summary>
     public const string PropFileIssue = "Tamma:BrainCell:FileIssue";
+    /// <summary>Set when the run started as protocol v3 with <c>full_v3</c> granted (intervene needs it).</summary>
+    public const string PropFullV3 = "Tamma:BrainCell:FullV3";
 
     /// <summary>Most runs <c>/workflows/active</c> returns.</summary>
     public const int MaxActiveRuns = 50;
@@ -298,6 +300,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 input[DesktopStepMailbox.InputRunContext] = contextJson;
                 properties[PropRunContext] = contextJson;
             }
+            if (fullV3Active)
+                properties[PropFullV3] = "true";
             if (BrainCellCapabilities.Has(request.Capabilities, BrainCellCapabilities.Acceptance))
                 input[DesktopCycleWorkflowBase.InputAcceptanceSupported] = true;
             // file_issue is a v2+ directive: a v1 run never gets it, whatever the client declared.
@@ -625,12 +629,12 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             return BrainCellResult<OrcDecideResponse>.Fail(409, "stale_bookmark");
 
         var directive = DesktopStepMailbox.Read(Prop(state, DesktopStepMailbox.DirectiveProperty))!;
-        var (role, tier) = directive.Kind == DesktopDirectiveKinds.Execute && directive.StepJson is { } stepJson
+        var (role, tier, reviewVote) = directive.Kind == DesktopDirectiveKinds.Execute && directive.StepJson is { } stepJson
             ? StepRoleTier(stepJson)
-            : (BrainRole.Orchestrator, ModelTier.Fast);
+            : (BrainRole.Orchestrator, ModelTier.Fast, false);
 
         return BrainCellResult<OrcDecideResponse>.Success(BrainCellOrc.Decide(
-            directive.StageId, role, tier, request.Providers, request.Budget, request.PreviousProvider));
+            directive.StageId, role, tier, request.Providers, request.Budget, request.PreviousProvider, reviewVote));
     }
 
     // ── active runs (resume after a client restart) ─────────────────────
@@ -877,7 +881,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     public Task<BrainCellResult<PendingTriggersResponse>> PendingTriggersAsync(
         InternalCellPendingTriggersRequest request, CancellationToken ct)
     {
-        if (!RunContextRules.IsValidId(request.DeviceId)
+        if (request.ProjectIds is null || !RunContextRules.IsValidId(request.DeviceId)
             || request.ProjectIds.Any(p => !RunContextRules.IsValidProjectId(p)))
             return Task.FromResult(BrainCellResult<PendingTriggersResponse>.Fail(400, RunContextRules.InvalidCode));
         if (!_options.EnableFullV3)
@@ -912,6 +916,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
 
             if (!BrainCellProtocolVersion.IsAtLeastV3(PropString(state, PropProtocolVersion)))
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "protocol_v3_required");
+            if (PropString(state, PropFullV3) != "true")
+                return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "full_v3_capability_required");
 
             var directive = DesktopStepMailbox.Read(Prop(state, DesktopStepMailbox.DirectiveProperty));
             if (directive?.BookmarkId is null)
@@ -1623,10 +1629,10 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         _ => null,
     };
 
-    private static (BrainRole, ModelTier) StepRoleTier(string stepJson)
+    private static (BrainRole, ModelTier, bool) StepRoleTier(string stepJson)
     {
         var step = BrainCellWire.Deserialize<InternalStep>(stepJson);
-        return (step.Role, step.RecommendedTier);
+        return (step.Role, step.RecommendedTier, step.ReviewVote == true);
     }
 
     /// <summary>The root instance this tenant already started in this pool for <paramref name="runId"/>, if any.</summary>

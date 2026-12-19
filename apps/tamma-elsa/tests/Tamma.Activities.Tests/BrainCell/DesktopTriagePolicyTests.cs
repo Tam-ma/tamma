@@ -228,8 +228,8 @@ public class DesktopTriagePolicyTests
     private const string ApproveReceipt = """{"status":"succeeded","review_approved":true}""";
     private const string RejectReceipt = """{"status":"succeeded","review_approved":false}""";
 
-    private static DesktopTriageState AtReview(bool split = false)
-        => To(Start(), (Ok, null), (Ok, null), (Ok, Triage("\"clarity\":\"clear\"")), (Ok, null),
+    private static DesktopTriageState AtReview(bool split = false, string v = "v3")
+        => To(Start(v), (Ok, null), (Ok, null), (Ok, Triage("\"clarity\":\"clear\"")), (Ok, null),
             (Ok, Triage(split ? Draft.Replace("\"split\":false", "\"split\":true") : Draft)));
 
     private static DesktopTriageState AtSplitReview()
@@ -242,7 +242,7 @@ public class DesktopTriagePolicyTests
     [Test]
     public void Every_stage_runs_under_its_canonical_role_never_planner_or_reviewer()
     {
-        var s = Start();
+        var s = Start("v3");
         P.StepFor(s).Role.Should().Be(BrainRole.Orchestrator);
         P.StepFor(s).ExactCalls.Should().BeEmpty();
 
@@ -439,6 +439,31 @@ public class DesktopTriagePolicyTests
         s.ProtocolVersion.Should().Be("v3");
         s = To(s, (Ok, null), (Ok, null), (Ok, Triage("\"clarity\":\"ambiguous\"")));
         s.Stage.Should().Be(P.Ask);
+    }
+
+    [TestCase("v1")]
+    [TestCase("v2")]
+    public void V1_and_v2_clients_keep_the_legacy_roles_and_no_new_fields(string v)
+    {
+        var s = Start(v);
+        P.StepFor(s).Role.Should().Be(BrainRole.Orchestrator);
+        s = P.Advance(s, Ok, null);
+        var context = P.StepFor(s);
+        context.Role.Should().Be(BrainRole.Planner);
+        context.ExactCalls.OfType<ExactCall.ProviderTurn>().Single().Role.Should().Be(BrainRole.Planner);
+
+        s = AtReview(v: v);
+        for (var i = 0; i < 4; i++)
+        {
+            var step = P.StepFor(s);
+            step.Role.Should().Be(BrainRole.Reviewer);
+            step.ExactCalls.OfType<ExactCall.ProviderTurn>().Single().Role.Should().Be(BrainRole.Reviewer);
+            step.ReviewVote.Should().BeNull();
+            step.OutputSchema.Should().BeNull();
+            BrainCellWire.Serialize(step).Should().NotContain("review_vote").And.NotContain("output_schema");
+            s = P.Advance(s, Ok, ApproveReceipt);
+        }
+        s.Stage.Should().Be(P.WriteLabels);
     }
 
     [Test]
