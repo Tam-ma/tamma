@@ -133,6 +133,18 @@ public class AgentRunRerunEndpointTests
     }
 
     [Test]
+    public async Task An_email_sent_as_the_person_who_asked_never_reaches_the_workflow_input()
+    {
+        Held(Name(), "bm-1");
+
+        StatusOf(await Call(requestedBy: "alice@example.com")).Should().Be(200);
+
+        // Elsa persists the input with the instance: it holds the person's user id, or "unknown".
+        _ran!.Input!["requestedBy"].Should().Be("unknown");
+        _ran.Input.Values.Select(v => v?.ToString() ?? "").Should().OnlyContain(v => !v.Contains('@'));
+    }
+
+    [Test]
     public async Task A_plain_rerun_sends_no_answer()
     {
         Held(Name(), "bm-1");

@@ -82,7 +82,10 @@ public static class AgentRunRerunEndpoint
             return Results.NotFound(new { error = "run_not_held", bookmark = name });
 
         var input = new Dictionary<string, object>();
-        if (!string.IsNullOrWhiteSpace(request.RequestedBy)) input["requestedBy"] = request.RequestedBy!;
+        // Elsa persists the input with the instance: the person's user id, never an email (an
+        // older API sent one; it is recorded as "unknown").
+        if (!string.IsNullOrWhiteSpace(request.RequestedBy))
+            input["requestedBy"] = Tamma.Activities.AgentDispatch.WaitForAgentRunActivity.Actor(request.RequestedBy)!;
         if (!string.IsNullOrWhiteSpace(request.Answer)) input["answer"] = request.Answer!;
         if (!string.IsNullOrWhiteSpace(request.Note)) input["note"] = request.Note!;
         try

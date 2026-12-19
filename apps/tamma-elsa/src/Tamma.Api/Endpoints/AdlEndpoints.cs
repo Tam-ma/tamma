@@ -590,7 +590,11 @@ public static class AdlEndpoints
             return Results.BadRequest(new { error = $"note must be at most {MaxRerunNoteChars} characters" });
 
         var tenantId = tenantContext.TenantId?.ToString();
-        var requestedBy = ResolveApprover(principal);
+        // The person who asked, by user id: it is sent to the engine, logged, and recorded on
+        // the task's events, so never their email. A display name is resolved when read.
+        var requestedBy = Tamma.Api.Auth.ClaimsPrincipalExtensions.GetUserIdString(principal) is { Length: > 0 } userId
+            ? userId
+            : "unknown";
 
         try
         {
@@ -619,12 +623,11 @@ public static class AdlEndpoints
             if (result.HeldFor == Tamma.Core.AgentDispatch.AgentRunHolds.ProviderLimit
                 && answer != "stop" && breaker is not null && problems is not null)
             {
-                // The audit names the person by user id, never by email.
-                var liftedBy = Tamma.Api.Auth.ClaimsPrincipalExtensions.GetUserIdString(principal);
-                var lifted = await problems.LiftRefusalHoldsAsync(tenantContext.TenantId, breaker, liftedBy).ConfigureAwait(false);
+                // The audit names the person by user id ("unknown" with none), never by email.
+                var lifted = await problems.LiftRefusalHoldsAsync(tenantContext.TenantId, breaker, requestedBy).ConfigureAwait(false);
                 if (lifted.Count > 0)
                     logger.LogInformation("Re-run lifted the refusal hold on {Providers} (user {UserId})",
-                        string.Join(", ", lifted), LogSanitizer.Clean(liftedBy));
+                        string.Join(", ", lifted), LogSanitizer.Clean(requestedBy));
             }
             return Results.Ok(new { resumed = result.Resumed, workflowInstanceId = result.WorkflowInstanceId });
         }

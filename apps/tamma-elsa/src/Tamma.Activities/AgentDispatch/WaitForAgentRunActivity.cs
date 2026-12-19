@@ -66,6 +66,13 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
     /// <inheritdoc cref="ProviderHoldCallback"/>
     public const string QuestionCallback = nameof(OnAgentQuestionAnswerAsync);
 
+    /// <summary>
+    /// The person who asked, as the task's events and the engine's log record them: a user id.
+    /// An email (an older API sent one) is never recorded: it gives "unknown".
+    /// </summary>
+    public static string? Actor(string? requestedBy) =>
+        requestedBy is not null && requestedBy.Contains('@') ? "unknown" : requestedBy;
+
     public const string OutcomeReceived = "Received";
     public const string OutcomeTimeout = "Timeout";
     public const string OutcomeFailed = "Failed";
@@ -645,9 +652,37 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
         // rerun route relies on that to lift the tenant's refusal holds after this runs
         // (tamma-desktop #897, AdlEndpoints.RerunAgentRun); keep it so, or move that lift first.
         DropRunBookmarks(context);
+        // The person stopped the held task: it ends as failed now, as it would at the hold's
+        // deadline, and is not run again.
+        if (string.Equals(context.WorkflowInput.TryGetValue("answer", out var stop) ? stop?.ToString()?.Trim() : null,
+                "stop", StringComparison.OrdinalIgnoreCase))
+        {
+            var stopped = BuildRequest(context);
+            var reason = context.GetProperty<object?>(HoldReasonProperty)?.ToString()
+                         ?? "The model is not available to the key.";
+            var failed = AgentExecutionResult.Failed($"{reason} The person stopped the task.",
+                    stopped.AgentProvider, ExecutionModeNames.GitHubActions)
+                with { FailureKind = AgentFailureKinds.ModelUnavailable };
+            var stoppedBy = Actor(context.WorkflowInput.TryGetValue("requestedBy", out var who) ? who?.ToString() : null);
+            // Who stopped it, as the other holds' ANSWERED events record an answer.
+            EmitWait(context, ProviderLimitEventTypes.Answered, new()
+            {
+                ["step"] = ProviderLimitRetry.Rerun,
+                ["failureKind"] = AgentFailureKinds.ModelUnavailable,
+                ["answer"] = "stop",
+                ["requestedBy"] = stoppedBy,
+                ["agentProvider"] = stopped.AgentProvider,
+            });
+            _logger?.LogInformation("Held session {SessionId} was stopped by {RequestedBy}", stopped.SessionId,
+                stoppedBy ?? "<unknown>");
+            SetResult(context, failed);
+            EmitEnd(context, failed, Elapsed(context));
+            await context.CompleteActivityWithOutcomesAsync(OutcomeReceived);
+            return;
+        }
         context.SetProperty(LimitTriedProperty, "");
         var request = BuildRequest(context);
-        var requestedBy = context.WorkflowInput.TryGetValue("requestedBy", out var by) ? by?.ToString() : null;
+        var requestedBy = Actor(context.WorkflowInput.TryGetValue("requestedBy", out var by) ? by?.ToString() : null);
         EmitWait(context, ProviderLimitEventTypes.Redispatched, new()
         {
             ["step"] = ProviderLimitRetry.Rerun,
@@ -747,7 +782,7 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
         var program = context.GetProperty<object?>(MissingProgramProperty)?.ToString() ?? string.Empty;
         var why = context.GetProperty<object?>(MissingWhyProperty)?.ToString() ?? string.Empty;
         var input = context.WorkflowInput;
-        var requestedBy = input.TryGetValue("requestedBy", out var by) ? by?.ToString() : null;
+        var requestedBy = Actor(input.TryGetValue("requestedBy", out var by) ? by?.ToString() : null);
         var answer = MissingTool.NormalizeAnswer(input.TryGetValue("answer", out var a) ? a?.ToString() : null)
                      ?? MissingTool.Alternative;
         var note = MissingTool.OneLine(input.TryGetValue("note", out var n) ? n?.ToString() : null, MissingTool.MaxNoteChars);
@@ -896,7 +931,7 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
         var request = BuildRequest(context);
         var question = context.GetProperty<object?>(QuestionProperty)?.ToString() ?? string.Empty;
         var input = context.WorkflowInput;
-        var requestedBy = input.TryGetValue("requestedBy", out var by) ? by?.ToString() : null;
+        var requestedBy = Actor(input.TryGetValue("requestedBy", out var by) ? by?.ToString() : null);
         var answer = AgentQuestion.NormalizeAnswer(input.TryGetValue("answer", out var a) ? a?.ToString() : null)
                      ?? AgentQuestion.Reply;
         var reply = MissingTool.OneLine(input.TryGetValue("note", out var n) ? n?.ToString() : null, AgentQuestion.MaxAnswerChars);
