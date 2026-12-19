@@ -923,7 +923,9 @@ public sealed class OrchestratorAgentInstance
     {
         var what = p.Problem switch
         {
-            ProviderProblems.OutOfUsage => $"{p.Provider} is out of usage{Until(p.Until)}",
+            ProviderProblems.OutOfUsage => p.Until is null
+                ? $"{p.Provider} is out of usage and gave no reset time"
+                : $"{p.Provider} is out of usage{Until(p.Until)}",
             ProviderProblems.NeedsKey => $"{p.Provider} refused its key",
             ProviderProblems.NotResponding => $"{p.Provider} isn't responding",
             ProviderProblems.PaymentDue => $"{p.Provider} can't run: a payment is past due",
@@ -956,7 +958,7 @@ public sealed class OrchestratorAgentInstance
     /// <summary>Why one provider can't take work, for the list of every provider.</summary>
     private static string DownWords(ProviderDown d) => d.Problem switch
     {
-        ProviderProblems.OutOfUsage => $"out of usage{Until(d.Until)}",
+        ProviderProblems.OutOfUsage => d.Until is null ? "out of usage, no reset time given" : $"out of usage{Until(d.Until)}",
         ProviderProblems.NeedsKey => "key refused",
         ProviderProblems.NotResponding => $"not responding{Until(d.Until)}",
         ProviderProblems.PaymentDue => "payment past due",

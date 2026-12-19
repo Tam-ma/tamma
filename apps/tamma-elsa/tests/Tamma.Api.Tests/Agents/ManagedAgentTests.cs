@@ -759,6 +759,8 @@ public class ManagedAgentTests
 
     [TestCase(429, "Anthropic API error 429: {\"error\":{\"type\":\"insufficient_quota\"}}", "QUOTA_EXHAUSTED", "usage limit was used up")]
     [TestCase(404, "model not found", "PROVIDER_ERROR", "model was not available")]
+    [TestCase(403, "Claude Code can't use your Claude subscription, usually because a payment is past due · Pay or renew at https://claude.ai/settings/billing", "PROVIDER_ERROR", "refused the account")]
+    [TestCase(401, "Your authentication token has been invalidated. Please try signing in again.", "PROVIDER_ERROR", "refused the account")]
     public async Task RunAsync_ProviderRunsOutAfterWorkspaceOnlyChanges_IsHandedOver(int status, string message, string code, string why)
     {
         SetupResolve(Guid.NewGuid(), "anthropic", "claude-sonnet-4");

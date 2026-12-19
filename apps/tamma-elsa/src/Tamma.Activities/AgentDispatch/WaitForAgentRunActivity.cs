@@ -522,9 +522,10 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
         // never hand the task back and forth: once all are tried, the task waits.
         var tried = (context.GetProperty<object?>(LimitTriedProperty)?.ToString() ?? "")
             .Split(',', StringSplitOptions.RemoveEmptyEntries).Append(request.AgentProvider).Distinct().ToArray();
+        var now = DateTimeOffset.UtcNow;
         var step = ProviderLimitRetry.Decide(
             result.FailureKind, request.AgentProvider, RunnerAgentProviders.Untried(tried),
-            (int)waits, waited, resetAt: null, DateTimeOffset.UtcNow);
+            (int)waits, waited, ProviderLimitRetry.ResetAt(result.ErrorMessage, now), now);
         if (step is null) return false;
 
         var data = new Dictionary<string, object?>

@@ -86,18 +86,7 @@ public class RecordDiagnosticsInlineActivity : CodeActivity
         try { cbStates = JsonSerializer.Deserialize<Dictionary<string, CircuitBreakerState>>(cbStatesJson ?? "{}") ?? new(); }
         catch { cbStates = new(); }
 
-        if (diagnostic.Succeeded)
-        {
-            cbStates = CheckCircuitBreakerActivity.RecordSuccess(cbStates, providerName);
-        }
-        else if (DiagnosticFailureCodes.CountsAsProviderFailure(diagnostic))
-        {
-            cbStates = CheckCircuitBreakerActivity.RecordFailure(cbStates, providerName);
-        }
-        // Story 39-9 (AC5, D6) — else: a content_validation failure is the provider
-        // working fine on a wrong document. It records NEITHER a failure (must never
-        // open the breaker on a healthy provider) NOR a success (it did not succeed) —
-        // the breaker state is left untouched.
+        cbStates = RecordAttempt(cbStates, providerName, diagnostic);
 
         // 3. Update budget (simple cost estimate)
         BudgetState? budget;
@@ -131,6 +120,31 @@ public class RecordDiagnosticsInlineActivity : CodeActivity
         // its end in the chat. Best effort: a lost report never fails the call.
         await ReportProviderHealthAsync(context, providerName, diagnostic, cbStates).ConfigureAwait(false);
     }
+
+    /// <summary>
+    /// The run's breaker after one attempt. A success closes it; a provider failure counts
+    /// toward opening it, except an account refusal (a payment past due, an unusable
+    /// subscription, a lost sign-in; tamma-desktop #897), which opens it at once for
+    /// <see cref="Tamma.Core.Text.AccountRefusal.Hold"/> because the same account only fails again.
+    /// Story 39-9 (AC5, D6): a content_validation failure is the provider working fine on a
+    /// wrong document, so it records neither a failure nor a success.
+    /// </summary>
+    internal static Dictionary<string, CircuitBreakerState> RecordAttempt(
+        Dictionary<string, CircuitBreakerState> cbStates, string providerName, ProviderAttemptDiagnostic diagnostic)
+    {
+        if (diagnostic.Succeeded)
+            return CheckCircuitBreakerActivity.RecordSuccess(cbStates, providerName);
+        if (!DiagnosticFailureCodes.CountsAsProviderFailure(diagnostic))
+            return cbStates;
+        if (IsAccountRefusal(diagnostic))
+            return CheckCircuitBreakerActivity.OpenFor(cbStates, providerName, Tamma.Core.Text.AccountRefusal.Hold);
+        return CheckCircuitBreakerActivity.RecordFailure(cbStates, providerName);
+    }
+
+    /// <summary>The provider refused the account itself, read from its own error message only.</summary>
+    internal static bool IsAccountRefusal(ProviderAttemptDiagnostic d) =>
+        IsProvidersOwnFailure(d)
+        && Tamma.Core.Text.AccountRefusal.Classify(d.ErrorMessage) != Tamma.Core.Text.AccountRefusalKind.None;
 
     /// <summary>How often a provider's ordinary successes are reported, per tenant.</summary>
     internal static readonly TimeSpan SuccessReportInterval = TimeSpan.FromMinutes(1);
@@ -199,12 +213,12 @@ public class RecordDiagnosticsInlineActivity : CodeActivity
             }
             FailureReported(key);
             // A held failure (#598) runs on no other provider: the work waits.
-            var fallback = diagnostic.NoFailover
-                ? null
-                : NextProvider(ProviderChainProp.GetOrDefault(context), providerName, cbStates);
+            var chain = ChainNames(ProviderChainProp.GetOrDefault(context));
+            var fallback = diagnostic.NoFailover ? null : NextProvider(chain, providerName, cbStates);
             await api.RecordProviderFailureAsync(
                 providerName, diagnostic.ErrorMessage, tenantId, context.CancellationToken,
-                diagnostic.FailureCode, diagnostic.HttpStatusCode, fallback).ConfigureAwait(false);
+                diagnostic.FailureCode, diagnostic.HttpStatusCode, fallback,
+                held: diagnostic.NoFailover, chain: chain).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -213,22 +227,26 @@ public class RecordDiagnosticsInlineActivity : CodeActivity
         }
     }
 
+    /// <summary>The provider names of a chain input (a list, or a persisted JSON array), or null.</summary>
+    internal static List<string>? ChainNames(object? chain) => chain switch
+    {
+        null or string => null,
+        IEnumerable<string> list => list.ToList(),
+        JsonElement { ValueKind: JsonValueKind.Array } e =>
+            e.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.String).Select(x => x.GetString()!).ToList(),
+        System.Collections.IEnumerable items => items.Cast<object?>().Select(x => x?.ToString())
+            .Where(x => !string.IsNullOrEmpty(x)).Select(x => x!).ToList(),
+        _ => null,
+    };
+
     /// <summary>
     /// The provider after <paramref name="current"/> in the chain whose breaker is not open in
-    /// this run, or null when none is left.
+    /// this run, or null when none is left. A provider with an open problem told for another
+    /// run is ruled out by the API, which knows it.
     /// </summary>
     internal static string? NextProvider(object? chain, string current, IReadOnlyDictionary<string, CircuitBreakerState> cbStates)
     {
-        var names = chain switch
-        {
-            null or string => null,
-            IEnumerable<string> list => list.ToList(),
-            JsonElement { ValueKind: JsonValueKind.Array } e =>
-                e.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.String).Select(x => x.GetString()!).ToList(),
-            System.Collections.IEnumerable items => items.Cast<object?>().Select(x => x?.ToString())
-                .Where(x => !string.IsNullOrEmpty(x)).Select(x => x!).ToList(),
-            _ => null,
-        };
+        var names = ChainNames(chain);
         if (names is null) return null;
         var at = names.FindIndex(n => string.Equals(n, current, StringComparison.OrdinalIgnoreCase));
         if (at < 0) return null;

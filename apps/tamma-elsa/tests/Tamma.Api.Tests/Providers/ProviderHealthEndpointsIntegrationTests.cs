@@ -150,6 +150,25 @@ public class ProviderHealthEndpointsIntegrationTests
     }
 
     [Test]
+    public async Task ABillingRefusal_TakesTheProviderOutOfRotationAtOnce_ForABoundedTime()
+    {
+        var resp = await _client.PostAsJsonAsync("/api/providers/health/providers/anthropic/failure", new
+        {
+            error = "PROVIDER_ERROR: Claude Code can't use your Claude subscription, usually because a payment is past due · Pay or renew at https://claude.ai/settings/billing",
+            httpStatus = 403,
+        });
+        resp.EnsureSuccessStatusCode();
+
+        var state = await GetStateAsync("anthropic");
+        state.RootElement.GetProperty("state").GetString().Should().Be("Open", "one refusal is enough: the same account only fails again");
+        state.RootElement.GetProperty("circuitOpenUntil").GetDateTimeOffset().Should().Be(StartClock.Add(Tamma.Core.Text.AccountRefusal.Hold));
+
+        _clock.Advance(Tamma.Core.Text.AccountRefusal.Hold);
+        (await GetStateAsync("anthropic")).RootElement.GetProperty("state").GetString()
+            .Should().Be("HalfOpen", "once the hold is over one call is let through, in case the bill was paid");
+    }
+
+    [Test]
     public async Task Cooldown_PromotesOpenToHalfOpen()
     {
         for (var i = 0; i < 3; i++)

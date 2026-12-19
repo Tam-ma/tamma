@@ -48,6 +48,25 @@ public class CircuitBreakerStateMachineTests
         (await _sut.RecordSuccessAsync("anthropic", null)).FailedSinceSuccess.Should().BeFalse("only the first success after it");
     }
 
+    // ── An account refusal (tamma-desktop #897): out of rotation for a bounded time ─
+
+    [Test]
+    public async Task OpenFor_OpensAtOnce_ThenLetsOneCallThroughAfterTheHold()
+    {
+        var s = await _sut.OpenForAsync("anthropic", null, TimeSpan.FromMinutes(30));
+        s.State.Should().Be(CircuitBreakerState.Open, "a refused account only fails again");
+        s.CircuitOpenUntil.Should().Be(Start.AddMinutes(30));
+
+        _clock.Advance(TimeSpan.FromMinutes(29));
+        (await _sut.GetStateAsync("anthropic", null)).State.Should().Be(CircuitBreakerState.Open);
+        _clock.Advance(TimeSpan.FromMinutes(1));
+        (await _sut.GetStateAsync("anthropic", null)).State.Should().Be(CircuitBreakerState.HalfOpen, "after the hold one call is let through");
+        (await _sut.TryProbeAsync("anthropic", null)).Should().BeTrue();
+
+        (await _sut.OpenForAsync("anthropic", null, TimeSpan.FromMinutes(30))).CircuitOpenUntil
+            .Should().Be(Start.AddMinutes(60), "refused again, it is held again");
+    }
+
     // ── Closed → Open ────────────────────────────────────────────────────────
 
     [Test]

@@ -25,6 +25,15 @@ public interface ICircuitBreakerService
     /// </summary>
     Task<bool> TryProbeAsync(string providerKey, Guid? tenantId, CancellationToken ct = default);
 
+    /// <summary>
+    /// Open the circuit at once for <paramref name="hold"/>, counted as a failure: the provider
+    /// refused the account, so every call would fail the same way. After the hold it goes
+    /// HalfOpen like any open circuit, so one call is let through. An implementation that
+    /// can't hold records an ordinary failure.
+    /// </summary>
+    Task<CircuitBreakerStatus> OpenForAsync(string providerKey, Guid? tenantId, TimeSpan hold, CancellationToken ct = default)
+        => RecordFailureAsync(providerKey, tenantId, ct);
+
     /// <summary>Reset state to Closed with zero failures.</summary>
     Task<CircuitBreakerStatus> ResetAsync(string providerKey, Guid? tenantId, CancellationToken ct = default);
 

@@ -65,11 +65,23 @@ describe('ProviderHealthControl', () => {
 
     fireEvent.click(button);
     const dialog = screen.getByRole('dialog', { name: 'Provider health' });
-    expect(dialog.textContent).toContain('Out of usage; work moved to openai');
+    expect(dialog.textContent).toContain('Out of usage, no reset time given; work moved to openai');
     expect(dialog.textContent).toContain('Key refused');
     expect(dialog.textContent).toContain('Not responding until');
     expect(dialog.textContent).toContain('Ready');
     expect(screen.getByRole('link', { name: 'Provider settings' }).getAttribute('href')).toBe('/settings/models');
+  });
+
+  it('says when out-of-usage ends when the provider said so', async () => {
+    const until = new Date(Date.now() + 86_400_000).toISOString();
+    fetchProviderHealth.mockResolvedValue([
+      row('anthropic', { problem: { kind: 'out_of_usage', fallback: null, until, since: '2026-12-07T10:00:00Z' } }),
+    ]);
+    renderControl();
+    fireEvent.click(await screen.findByRole('button', { name: /1 provider can't take work/i }));
+    const text = screen.getByRole('dialog', { name: 'Provider health' }).textContent ?? '';
+    expect(text).toContain('Out of usage until');
+    expect(text).not.toContain('no reset time');
   });
 
   it('shows a billing refusal as its own state, counted as an issue', async () => {

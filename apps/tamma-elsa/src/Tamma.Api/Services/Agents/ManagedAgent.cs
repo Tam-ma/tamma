@@ -638,11 +638,18 @@ public sealed class ManagedAgent : IManagedAgent
         // call when the provider ran out (a used-up limit, or the model is gone): the next
         // provider carries on from the record. Anything that may have reached outside, an
         // unrecorded attempt, or any other failure stays held (#598).
+        // A provider that refused the account (a payment past due, an unusable subscription, a
+        // lost sign-in; tamma-desktop #897) fails every call the same way, like a used-up limit,
+        // so the next provider carries on too. Read from the provider's own error only.
+        var refused = failureCode == AgentRunFailureCodes.ProviderError
+            && Tamma.Core.Text.AccountRefusal.Classify(reason) != Tamma.Core.Text.AccountRefusalKind.None;
         var handover = changed && attempt is { ReachedOutside: false }
-            && (failureCode == AgentRunFailureCodes.QuotaExhausted || httpStatus == 404)
+            && (failureCode == AgentRunFailureCodes.QuotaExhausted || httpStatus == 404 || refused)
             ? attempt.Record(failureCode == AgentRunFailureCodes.QuotaExhausted
                 ? "its provider's usage limit was used up"
-                : "its model was not available")
+                : refused
+                    ? "its provider refused the account"
+                    : "its model was not available")
             : null;
         var held = changed && handover is null;
         _logger.LogWarning(

@@ -46,7 +46,9 @@ function detail(row: ProviderHealthRow, status: ProviderStatus): string {
   const untilIso = status === 'recovering' ? null : row.problem?.until ?? (status === 'not_responding' ? row.circuitOpenUntil : null);
   // A time already past says nothing.
   const until = untilIso && new Date(untilIso).getTime() > Date.now() ? when(untilIso) : null;
-  const parts = [LOOK[status].label + (until ? ` until ${until}` : '')];
+  // Out of usage with no reset time from the provider says so, as the chat does.
+  const noReset = status === 'out_of_usage' && !untilIso ? ', no reset time given' : '';
+  const parts = [LOOK[status].label + (until ? ` until ${until}` : noReset)];
   if (row.problem?.fallback) parts.push(`work moved to ${row.problem.fallback}`);
   return parts.join('; ');
 }

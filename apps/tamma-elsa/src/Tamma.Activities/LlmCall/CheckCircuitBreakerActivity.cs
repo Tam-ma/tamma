@@ -219,6 +219,28 @@ public class CheckCircuitBreakerActivity : Activity
         return states;
     }
 
+    /// <summary>
+    /// Opens the provider's breaker at once for <paramref name="hold"/> (an account refusal:
+    /// every call would fail the same way). After the hold it goes HalfOpen, so one call is
+    /// let through again.
+    /// </summary>
+    public static Dictionary<string, CircuitBreakerState> OpenFor(
+        Dictionary<string, CircuitBreakerState> states, string providerName, TimeSpan hold)
+    {
+        if (!states.TryGetValue(providerName, out var state))
+        {
+            state = new CircuitBreakerState { ProviderName = providerName };
+            states[providerName] = state;
+        }
+        var now = DateTime.UtcNow;
+        state.ConsecutiveFailures++;
+        state.LastFailureAtUtc = now;
+        state.CooldownPeriod = hold;
+        state.Status = CircuitBreakerStatus.Open;
+        state.OpenedAtUtc = now;
+        return states;
+    }
+
     private static Dictionary<string, CircuitBreakerState> DeserializeStates(string? json)
     {
         if (string.IsNullOrWhiteSpace(json))

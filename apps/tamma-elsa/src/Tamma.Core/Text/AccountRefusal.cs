@@ -56,14 +56,18 @@ public static class AccountRefusal
         @"\bexpired (?:oauth |access |auth )?token\b",
         @"\b(?:sign-in|login|credentials?) (?:has |have )?expired\b",
         @"\bcould not be refreshed\b|\brefresh_token_reused\b|\binvalid_grant\b",
-        @"\b(?:sign|log) (?:out and (?:sign|log) )?in again\b|\bre-?authenticate\b"), Options, Timeout);
+        @"\b(?:sign|log) (?:out and (?:sign|log) )?in again\b|\bre-?authenticate\b",
+        // Codex: "Your authentication token has been invalidated. Please try signing in again."
+        @"\btoken (?:has been |was )?invalidated\b|\b(?:signing|logging) in again\b"), Options, Timeout);
 
     private static readonly Regex SignedOut = new(string.Join("|",
         @"\bnot (?:logged|signed) in\b",
         @"\b(?:login|sign-in|sign in|authentication) (?:is )?required\b",
         @"\bplease (?:run /login|log ?in|sign ?in)\b|\brun /login\b",
         @"\bno (?:auth(?:entication)? )?credentials (?:found|configured)\b",
-        @"\binvalid api key\b|\bproviderautherror\b"), Options, Timeout);
+        @"\binvalid api key\b|\bproviderautherror\b",
+        // A bare 401: "Missing bearer or basic authentication in header".
+        @"\bmissing bearer (?:or basic )?authentication\b"), Options, Timeout);
 
     /// <summary>The refusal an error text shows, or <see cref="AccountRefusalKind.None"/>.</summary>
     public static AccountRefusalKind Classify(string? text)
@@ -82,6 +86,13 @@ public static class AccountRefusal
         }
         return AccountRefusalKind.None;
     }
+
+    /// <summary>
+    /// How long a refused account is out of rotation before one call is let through again, in
+    /// case the bill was paid or the sign-in renewed meanwhile (tamma-desktop #897: refused
+    /// accounts expire after a bounded time).
+    /// </summary>
+    public static readonly TimeSpan Hold = TimeSpan.FromMinutes(30);
 
     /// <summary>True for a payment or subscription refusal (not a sign-in one).</summary>
     public static bool IsBilling(AccountRefusalKind kind) =>

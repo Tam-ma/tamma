@@ -75,4 +75,42 @@ public class ProviderHealthReportTests
         RecordDiagnosticsInlineActivity.SuccessReported(key, now.AddSeconds(21), delivered: true);
         RecordDiagnosticsInlineActivity.ShouldReportSuccess(key, now.AddSeconds(22)).Should().BeFalse();
     }
+
+    private const string PastDue = "PROVIDER_ERROR: Claude Code can't use your Claude subscription, usually because a payment is past due · Pay or renew at https://claude.ai/settings/billing";
+
+    [TestCase(PastDue, true)]
+    [TestCase("PROVIDER_ERROR: Not logged in · Please run /login", true)]
+    [TestCase("TENANT_NOT_ENTITLED: payment is past due on the Tamma plan", false)]
+    [TestCase("QUOTA_EXHAUSTED: You've hit your usage limit", false)]
+    [TestCase("PROVIDER_ERROR: 503 upstream", false)]
+    public void AnAccountRefusal_OpensTheBreakerAtOnce_ForABoundedTime(string error, bool refused)
+    {
+        var states = new Dictionary<string, CircuitBreakerState>();
+        var diag = new ProviderAttemptDiagnostic
+        {
+            ProviderName = "anthropic", Succeeded = false, ErrorMessage = error, FailureCode = "transport", HttpStatusCode = 403,
+        };
+
+        states = RecordDiagnosticsInlineActivity.RecordAttempt(states, "anthropic", diag);
+
+        if (refused)
+        {
+            states["anthropic"].Status.Should().Be(CircuitBreakerStatus.Open, "the same account only fails again");
+            states["anthropic"].CooldownPeriod.Should().Be(Tamma.Core.Text.AccountRefusal.Hold, "it is tried again once the hold is over");
+        }
+        else
+        {
+            states["anthropic"].Status.Should().Be(CircuitBreakerStatus.Closed, "one ordinary failure does not open it");
+        }
+    }
+
+    [Test]
+    public void AProviderSetAsideForARefusal_IsNotTheNextProvider()
+    {
+        var states = RecordDiagnosticsInlineActivity.RecordAttempt(new Dictionary<string, CircuitBreakerState>(), "openai",
+            new ProviderAttemptDiagnostic { ProviderName = "openai", Succeeded = false, ErrorMessage = PastDue, FailureCode = "transport" });
+
+        RecordDiagnosticsInlineActivity.NextProvider(new[] { "anthropic", "openai", "google" }, "anthropic", states)
+            .Should().Be("google");
+    }
 }

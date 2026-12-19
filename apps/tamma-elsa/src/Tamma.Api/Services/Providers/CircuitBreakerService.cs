@@ -101,6 +101,25 @@ public sealed class CircuitBreakerService : ICircuitBreakerService
         return ToStatus(health, now);
     }
 
+    public async Task<CircuitBreakerStatus> OpenForAsync(
+        string providerKey, Guid? tenantId, TimeSpan hold, CancellationToken ct = default)
+    {
+        ValidateKey(providerKey);
+
+        var health = await _repo.GetOrCreateAsync(providerKey, tenantId);
+        var now = _clock.UtcNow.UtcDateTime;
+        if (health.FailureWindowStart is null) health.FailureWindowStart = now;
+        health.FailureCount++;
+        health.LastFailure = now;
+        health.UpdatedAt = now;
+        health.CircuitOpenUntil = now.Add(hold);
+        health.HalfOpenInProgress = false;
+        health.Status = "down";
+
+        await _repo.SaveChangesAsync();
+        return ToStatus(health, now);
+    }
+
     public async Task<CircuitBreakerStatus> GetStateAsync(
         string providerKey, Guid? tenantId, CancellationToken ct = default)
     {

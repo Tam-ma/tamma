@@ -28,6 +28,8 @@ public class AccountRefusalTests
     [TestCase("Not logged in · Please run /login", AccountRefusalKind.NotSignedIn)]
     [TestCase("ProviderAuthError: No credentials found for provider opencode", AccountRefusalKind.NotSignedIn)]
     [TestCase("Login required. Please sign in to continue.", AccountRefusalKind.NotSignedIn)]
+    [TestCase("Your authentication token has been invalidated. Please try signing in again.", AccountRefusalKind.SignInExpired)]
+    [TestCase("unexpected status 401 Unauthorized: Missing bearer or basic authentication in header", AccountRefusalKind.NotSignedIn)]
     public void A_billing_or_sign_in_refusal_is_read_as_one(string text, AccountRefusalKind kind)
         => AccountRefusal.Classify(text).Should().Be(kind);
 
@@ -41,6 +43,18 @@ public class AccountRefusalTests
     [TestCase("")]
     [TestCase(null)]
     public void Running_out_or_any_other_failure_is_no_refusal(string? text)
+        => AccountRefusal.Classify(text).Should().Be(AccountRefusalKind.None);
+
+    /// <summary>Every error text the limit reader is tested on (ProviderLimitTests), so a limit,
+    /// a rate limit or an ordinary failure is never read as the account being refused.</summary>
+    private static IEnumerable<string> LimitTexts() =>
+        typeof(ProviderLimitTests).GetMethods()
+            .SelectMany(m => m.GetCustomAttributes(typeof(TestCaseAttribute), false).Cast<TestCaseAttribute>())
+            .SelectMany(a => a.Arguments.OfType<string>())
+            .Distinct();
+
+    [TestCaseSource(nameof(LimitTexts))]
+    public void No_limit_error_is_a_refusal(string text)
         => AccountRefusal.Classify(text).Should().Be(AccountRefusalKind.None);
 
     [Test]
