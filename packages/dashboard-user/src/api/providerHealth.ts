@@ -9,7 +9,20 @@
 
 import { apiClient } from './client';
 
-export type ProviderProblemKind = 'out_of_usage' | 'needs_key' | 'not_responding';
+export type ProviderProblemKind =
+  | 'out_of_usage'
+  | 'needs_key'
+  | 'not_responding'
+  | 'payment_due'
+  | 'subscription_unusable';
+
+const PROBLEM_KINDS: readonly string[] = [
+  'out_of_usage',
+  'needs_key',
+  'not_responding',
+  'payment_due',
+  'subscription_unusable',
+];
 
 export interface ProviderHealthRow {
   providerKey: string;
@@ -33,7 +46,7 @@ export function providerStatus(row: ProviderHealthRow): ProviderStatus {
   const kind = row.problem?.kind;
   // A breaker past its cooldown is being tried again, whatever problem was told.
   if (row.state === 'HalfOpen') return 'recovering';
-  if (kind === 'out_of_usage' || kind === 'needs_key' || kind === 'not_responding') return kind;
+  if (kind && PROBLEM_KINDS.includes(kind)) return kind as ProviderProblemKind;
   if (row.state === 'Open') return 'not_responding';
   return 'ready';
 }

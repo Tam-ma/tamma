@@ -29,6 +29,8 @@ const LOOK: Record<ProviderStatus, { icon: string; colour: string; label: string
   out_of_usage: { icon: '◷', colour: 'text-red-600', label: 'Out of usage' },
   needs_key: { icon: '⚿', colour: 'text-amber-600', label: 'Key refused' },
   not_responding: { icon: '⚡', colour: 'text-blue-600', label: 'Not responding' },
+  payment_due: { icon: '$', colour: 'text-red-600', label: 'Payment past due' },
+  subscription_unusable: { icon: '⊘', colour: 'text-red-600', label: "Subscription can't be used" },
   recovering: { icon: '↻', colour: 'text-amber-600', label: 'Trying again' },
   ready: { icon: '✓', colour: 'text-green-600', label: 'Ready' },
 };
@@ -44,7 +46,9 @@ function detail(row: ProviderHealthRow, status: ProviderStatus): string {
   const untilIso = status === 'recovering' ? null : row.problem?.until ?? (status === 'not_responding' ? row.circuitOpenUntil : null);
   // A time already past says nothing.
   const until = untilIso && new Date(untilIso).getTime() > Date.now() ? when(untilIso) : null;
-  const parts = [LOOK[status].label + (until ? ` until ${until}` : '')];
+  // Out of usage with no reset time from the provider says so, as the chat does.
+  const noReset = status === 'out_of_usage' && !untilIso ? ', no reset time given' : '';
+  const parts = [LOOK[status].label + (until ? ` until ${until}` : noReset)];
   if (row.problem?.fallback) parts.push(`work moved to ${row.problem.fallback}`);
   return parts.join('; ');
 }

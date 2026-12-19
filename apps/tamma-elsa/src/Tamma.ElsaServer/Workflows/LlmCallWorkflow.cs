@@ -1160,7 +1160,14 @@ public class LlmCallWorkflow : WorkflowBase
         }
     }
 
-    private static bool IsCircuitBreakerOpen(string? provider, string? statesJson)
+    /// <summary>
+    /// The live "Circuit Breaker Open?" gate. Reads the run's own breaker states (they start
+    /// empty in each LlmCall instance) through <see cref="Tamma.Activities.LlmCall.CheckCircuitBreakerActivity.IsOpen"/>,
+    /// so an account refusal's 30-minute hold keeps the provider out, not only the cooldown.
+    /// The tenant's breaker (and a person's reset or re-run lifting it) is read by the API
+    /// when it builds the chain for each call (ProviderSelectionService), not here.
+    /// </summary>
+    internal static bool IsCircuitBreakerOpen(string? provider, string? statesJson, DateTime? nowUtc = null)
     {
         if (string.IsNullOrWhiteSpace(provider) || string.IsNullOrWhiteSpace(statesJson))
             return false;
@@ -1170,19 +1177,7 @@ public class LlmCallWorkflow : WorkflowBase
             var states = JsonSerializer.Deserialize<Dictionary<string, CircuitBreakerState>>(statesJson);
             if (states == null || !states.TryGetValue(provider, out var state))
                 return false;
-
-            if (state.Status == CircuitBreakerStatus.Open)
-            {
-                // Check if cooldown has elapsed
-                if (state.OpenedAtUtc.HasValue &&
-                    DateTime.UtcNow - state.OpenedAtUtc.Value >= state.CooldownPeriod)
-                {
-                    return false; // Cooldown elapsed, allow half-open probe
-                }
-                return true; // Still open
-            }
-
-            return false;
+            return Tamma.Activities.LlmCall.CheckCircuitBreakerActivity.IsOpen(state, nowUtc ?? DateTime.UtcNow);
         }
         catch
         {
@@ -1192,7 +1187,7 @@ public class LlmCallWorkflow : WorkflowBase
         }
     }
 
-    private static bool IsBudgetExhausted(string? budgetJson)
+    internal static bool IsBudgetExhausted(string? budgetJson)
     {
         if (string.IsNullOrWhiteSpace(budgetJson)) return false;
 

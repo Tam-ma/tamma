@@ -759,6 +759,8 @@ public class ManagedAgentTests
 
     [TestCase(429, "Anthropic API error 429: {\"error\":{\"type\":\"insufficient_quota\"}}", "QUOTA_EXHAUSTED", "usage limit was used up")]
     [TestCase(404, "model not found", "PROVIDER_ERROR", "model was not available")]
+    [TestCase(403, "Claude Code can't use your Claude subscription, usually because a payment is past due · Pay or renew at https://claude.ai/settings/billing", "PROVIDER_ERROR", "refused the account")]
+    [TestCase(401, "Your authentication token has been invalidated. Please try signing in again.", "PROVIDER_ERROR", "refused the account")]
     public async Task RunAsync_ProviderRunsOutAfterWorkspaceOnlyChanges_IsHandedOver(int status, string message, string code, string why)
     {
         SetupResolve(Guid.NewGuid(), "anthropic", "claude-sonnet-4");
@@ -788,6 +790,60 @@ public class ManagedAgentTests
         data.GetProperty("steps").GetInt32().Should().Be(3);
         _events.Appended.Select(e => e.Type).Should().ContainInOrder(AgentRunEventTypes.FailoverHandedOver, AgentRunEventTypes.Failed);
         AssertExactlyOneTerminalFailed();
+    }
+
+    [TestCase(429)]
+    [TestCase(0)]
+    [TestCase(503)]
+    public async Task RunAsync_ARefusalWithARetryableStatus_IsNotRetriedOnTheSameProvider(int status)
+    {
+        SetupResolve(Guid.NewGuid(), "anthropic", "claude-sonnet-4");
+        SetupGateAllow();
+        SetupBudgetWithin();
+        SetupCredential(CredentialSource.Platform);
+        SetupRunnerReturns(status, "Claude Code can't use your Claude subscription, usually because a payment is past due", WorkspaceOnly());
+
+        var run = await _sut.RunAsync(Req(Guid.NewGuid(), "developer"));
+
+        run.FailureCode.Should().Be("PROVIDER_ERROR");
+        run.HttpStatusCode.Should().Be(AgentRunFailureCodes.AccountRefusedHttpStatus,
+            "the same account only fails again, so the engine moves to the next provider");
+        new[] { 0, 429, 502, 503, 504 }.Should().NotContain(run.HttpStatusCode!.Value);
+        run.OriginalHttpStatusCode.Should().Be(status, "the provider's own status is kept for diagnostics");
+    }
+
+    // Only the provider's own error text can be a refusal: a tool's output, or Tamma's own
+    // failure that quotes one, may mention billing or a login without the account being refused.
+    [TestCase("LOOP_EXHAUSTED: tool shell_execute said: Claude Code can't use your Claude subscription, usually because a payment is past due")]
+    [TestCase("CONTENT_VALIDATION_FAILED: the reply quoted a tool error: Not logged in · Please run /login")]
+    public async Task RunAsync_TammasOwnFailureQuotingABillingOrLoginError_IsNoRefusal(string message)
+    {
+        SetupResolve(Guid.NewGuid(), "anthropic", "claude-sonnet-4");
+        SetupGateAllow();
+        SetupBudgetWithin();
+        SetupCredential(CredentialSource.Platform);
+        SetupRunnerReturns(0, message, WorkspaceOnly());
+
+        var run = await _sut.RunAsync(Req(Guid.NewGuid(), "developer"));
+
+        run.FailureCode.Should().Be("PROVIDER_ERROR");
+        run.HttpStatusCode.Should().Be(0, "the status is the call's own, not a refusal's");
+        run.Handover.Should().BeNull("the account was not refused, so the changed workspace is held");
+        run.OriginalHttpStatusCode.Should().BeNull("nothing was remapped");
+        run.NoFailover.Should().BeTrue();
+    }
+
+    [Test]
+    public async Task RunAsync_AResolutionFailureMentioningALogin_IsNoRefusal()
+    {
+        _resolver
+            .Setup(r => r.ResolveForRoleAsync("developer", It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("Not logged in · Please run /login"));
+
+        var run = await _sut.RunAsync(Req(Guid.NewGuid(), "developer"));
+
+        run.FailureCode.Should().Be(AgentRunFailureCodes.ProviderError);
+        run.HttpStatusCode.Should().BeNull("Tamma's own resolution failed; no provider refused the account");
     }
 
     [TestCase("git_operations", "{\"subcommand\":\"push\"}")]

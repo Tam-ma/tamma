@@ -55,6 +55,24 @@ namespace Tamma.Activities.AgentDispatch;
 [FlowNode(OutcomeReceived, OutcomeTimeout, OutcomeFailed)]
 public class WaitForAgentRunActivity : Activity, ITammaActivity
 {
+    /// <summary>The callback each kind of re-run hold resumes. The engine's re-run endpoint reads
+    /// the held bookmark's callback to say which hold a person's re-run answered (one bookmark
+    /// name serves all three).</summary>
+    public const string ProviderHoldCallback = nameof(OnRerunAsync);
+
+    /// <inheritdoc cref="ProviderHoldCallback"/>
+    public const string MissingToolCallback = nameof(OnMissingToolAnswerAsync);
+
+    /// <inheritdoc cref="ProviderHoldCallback"/>
+    public const string QuestionCallback = nameof(OnAgentQuestionAnswerAsync);
+
+    /// <summary>
+    /// The person who asked, as the task's events and the engine's log record them: a user id.
+    /// An email (an older API sent one) is never recorded: it gives "unknown".
+    /// </summary>
+    public static string? Actor(string? requestedBy) =>
+        requestedBy is not null && requestedBy.Contains('@') ? "unknown" : requestedBy;
+
     public const string OutcomeReceived = "Received";
     public const string OutcomeTimeout = "Timeout";
     public const string OutcomeFailed = "Failed";
@@ -522,9 +540,10 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
         // never hand the task back and forth: once all are tried, the task waits.
         var tried = (context.GetProperty<object?>(LimitTriedProperty)?.ToString() ?? "")
             .Split(',', StringSplitOptions.RemoveEmptyEntries).Append(request.AgentProvider).Distinct().ToArray();
+        var now = DateTimeOffset.UtcNow;
         var step = ProviderLimitRetry.Decide(
             result.FailureKind, request.AgentProvider, RunnerAgentProviders.Untried(tried),
-            (int)waits, waited, resetAt: null, DateTimeOffset.UtcNow);
+            (int)waits, waited, ProviderLimitRetry.ResetAt(result.ErrorMessage, now), now);
         if (step is null) return false;
 
         var data = new Dictionary<string, object?>
@@ -629,10 +648,41 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
     /// <summary>A person asked for a re-run: dispatch the task again on the same provider, from the pushed work.</summary>
     private async ValueTask OnRerunAsync(ActivityExecutionContext context)
     {
+        // Reads no tenant provider breaker: it re-dispatches the same agent provider. The API's
+        // rerun route relies on that to lift the tenant's refusal holds after this runs
+        // (tamma-desktop #897, AdlEndpoints.RerunAgentRun); keep it so, or move that lift first.
         DropRunBookmarks(context);
+        // The person stopped the held task: it ends as failed now, as it would at the hold's
+        // deadline, and is not run again.
+        if (string.Equals(context.WorkflowInput.TryGetValue("answer", out var stop) ? stop?.ToString()?.Trim() : null,
+                "stop", StringComparison.OrdinalIgnoreCase))
+        {
+            var stopped = BuildRequest(context);
+            var reason = context.GetProperty<object?>(HoldReasonProperty)?.ToString()
+                         ?? "The model is not available to the key.";
+            var failed = AgentExecutionResult.Failed($"{reason} The person stopped the task.",
+                    stopped.AgentProvider, ExecutionModeNames.GitHubActions)
+                with { FailureKind = AgentFailureKinds.ModelUnavailable };
+            var stoppedBy = Actor(context.WorkflowInput.TryGetValue("requestedBy", out var who) ? who?.ToString() : null);
+            // Who stopped it, as the other holds' ANSWERED events record an answer.
+            EmitWait(context, ProviderLimitEventTypes.Answered, new()
+            {
+                ["step"] = ProviderLimitRetry.Rerun,
+                ["failureKind"] = AgentFailureKinds.ModelUnavailable,
+                ["answer"] = "stop",
+                ["requestedBy"] = stoppedBy,
+                ["agentProvider"] = stopped.AgentProvider,
+            });
+            _logger?.LogInformation("Held session {SessionId} was stopped by {RequestedBy}", stopped.SessionId,
+                stoppedBy ?? "<unknown>");
+            SetResult(context, failed);
+            EmitEnd(context, failed, Elapsed(context));
+            await context.CompleteActivityWithOutcomesAsync(OutcomeReceived);
+            return;
+        }
         context.SetProperty(LimitTriedProperty, "");
         var request = BuildRequest(context);
-        var requestedBy = context.WorkflowInput.TryGetValue("requestedBy", out var by) ? by?.ToString() : null;
+        var requestedBy = Actor(context.WorkflowInput.TryGetValue("requestedBy", out var by) ? by?.ToString() : null);
         EmitWait(context, ProviderLimitEventTypes.Redispatched, new()
         {
             ["step"] = ProviderLimitRetry.Rerun,
@@ -732,7 +782,7 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
         var program = context.GetProperty<object?>(MissingProgramProperty)?.ToString() ?? string.Empty;
         var why = context.GetProperty<object?>(MissingWhyProperty)?.ToString() ?? string.Empty;
         var input = context.WorkflowInput;
-        var requestedBy = input.TryGetValue("requestedBy", out var by) ? by?.ToString() : null;
+        var requestedBy = Actor(input.TryGetValue("requestedBy", out var by) ? by?.ToString() : null);
         var answer = MissingTool.NormalizeAnswer(input.TryGetValue("answer", out var a) ? a?.ToString() : null)
                      ?? MissingTool.Alternative;
         var note = MissingTool.OneLine(input.TryGetValue("note", out var n) ? n?.ToString() : null, MissingTool.MaxNoteChars);
@@ -881,7 +931,7 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
         var request = BuildRequest(context);
         var question = context.GetProperty<object?>(QuestionProperty)?.ToString() ?? string.Empty;
         var input = context.WorkflowInput;
-        var requestedBy = input.TryGetValue("requestedBy", out var by) ? by?.ToString() : null;
+        var requestedBy = Actor(input.TryGetValue("requestedBy", out var by) ? by?.ToString() : null);
         var answer = AgentQuestion.NormalizeAnswer(input.TryGetValue("answer", out var a) ? a?.ToString() : null)
                      ?? AgentQuestion.Reply;
         var reply = MissingTool.OneLine(input.TryGetValue("note", out var n) ? n?.ToString() : null, AgentQuestion.MaxAnswerChars);
