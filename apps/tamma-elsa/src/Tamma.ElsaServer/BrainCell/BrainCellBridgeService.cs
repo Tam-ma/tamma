@@ -267,10 +267,14 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 return await RespondAsync(existingClient, existingState, ct).ConfigureAwait(false);
             }
 
-            var protocolVersion = BrainCellProtocolVersion.Normalize(request.ProtocolVersion);
+            // The version this run keeps (D14-1 AC5): v3 only when the cell's EnableFullV3 gate is
+            // on and the client declared full_v3; otherwise a v3 request runs exactly as v2, so the
+            // gate off means no v3 behaviour anywhere (roles, review votes, split panel, waits).
+            var requested = BrainCellProtocolVersion.Normalize(request.ProtocolVersion);
             var fullV3Active = _options.EnableFullV3
-                && BrainCellProtocolVersion.IsAtLeastV3(protocolVersion)
+                && BrainCellProtocolVersion.IsAtLeastV3(requested)
                 && BrainCellCapabilities.Has(request.Capabilities, BrainCellCapabilities.FullV3);
+            var protocolVersion = EffectiveProtocolVersion(requested, fullV3Active);
             var issueJson = request.WorkflowId switch
             {
                 DesktopTriagePolicy.WorkflowId => DesktopTriagePolicy.SafeIssueJson(request.Issue),
@@ -882,6 +886,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         InternalCellPendingTriggersRequest request, CancellationToken ct)
     {
         if (request.ProjectIds is null || !RunContextRules.IsValidId(request.DeviceId)
+            || request.ProjectIds.Count > BrainCellValidation.MaxProjectIds
             || request.ProjectIds.Any(p => !RunContextRules.IsValidProjectId(p)))
             return Task.FromResult(BrainCellResult<PendingTriggersResponse>.Fail(400, RunContextRules.InvalidCode));
         if (!_options.EnableFullV3)
@@ -895,17 +900,26 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         }));
     }
 
+    /// <summary>
+    /// <c>/workflows/intervene</c>. The request is checked in full (gate, owner, protocol v3 with
+    /// <c>full_v3</c>, the pending bookmark), but no intervention has an effect yet: the answer is
+    /// <c>422 not_implemented</c> and nothing is written, so a retry with the same
+    /// <c>client_request_id</c> gets the same answer and leaves no duplicate events. Recording
+    /// <c>intervention.applied</c> / <c>step.skipped</c> comes with the effect itself.
+    /// </summary>
     public async Task<BrainCellResult<InternalCellDirectiveResponse>> InterveneAsync(
         InternalCellInterveneRequest request, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(request.Instruction) || request.Instruction.Length > 4096)
             return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "invalid_instruction");
+        if (request.ClientRequestId is not null && !BrainCellValidation.IsValidClientRequestId(request.ClientRequestId))
+            return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "invalid_client_request_id");
         if (!_options.EnableFullV3)
             return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "full_v3_disabled");
 
         return await WithInstanceLockAsync(request.ElsaInstanceId, ct, async () =>
         {
-            var (client, state, error) = await LoadOwnedAsync(
+            var (_, state, error) = await LoadOwnedAsync(
                     request.ElsaInstanceId, request.Caller.TenantId, request.Caller.SeatId, ct)
                 .ConfigureAwait(false);
             if (error is not null)
@@ -925,27 +939,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             if (!string.Equals(directive.BookmarkId, request.BookmarkToken, StringComparison.Ordinal))
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "stale_bookmark");
 
-            var atMs = _time.GetUtcNow().ToUnixTimeMilliseconds();
-            var reasonCode = JsonSerializer.Serialize(request.Kind, BrainCellWire.Options).Trim('"');
-            DesktopEventLedger.AppendTo(state.Properties, new DesktopRunEvent
-            {
-                AtMs = atMs,
-                Kind = DesktopRunEventKinds.InterventionApplied,
-                StageId = directive.StageId,
-                ReasonCode = reasonCode,
-            });
-            if (request.Kind == InterventionKind.SkipStep)
-            {
-                DesktopEventLedger.AppendTo(state.Properties, new DesktopRunEvent
-                {
-                    AtMs = atMs,
-                    Kind = DesktopRunEventKinds.StepSkipped,
-                    StageId = directive.StageId,
-                    ReasonCode = reasonCode,
-                });
-            }
-            await client!.ImportStateAsync(state, ct).ConfigureAwait(false);
-            return await RespondAsync(client, state, ct).ConfigureAwait(false);
+            return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "not_implemented");
         }).ConfigureAwait(false);
     }
 
@@ -1314,6 +1308,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                     Properties = new Dictionary<string, object>
                     {
                         [PropFileIssue] = fileIssue ? "true" : string.Empty,
+                        // A v3 parent's children are v3 with full_v3 too (intervene checks both).
+                        [PropFullV3] = PropString(parentState, PropFullV3) == "true" ? "true" : string.Empty,
                         [PropTenant] = PropString(parentState, PropTenant)!,
                         [PropSeat] = PropString(parentState, PropSeat) ?? string.Empty,
                         [PropPool] = PropString(parentState, PropPool)!,
@@ -1628,6 +1624,14 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         "user" => AnsweredBy.User,
         _ => null,
     };
+
+    /// <summary>
+    /// The protocol version a run is stored with: a v3 request is v3 only when
+    /// <paramref name="fullV3Active"/> (gate on and <c>full_v3</c> declared), otherwise v2.
+    /// v1 and v2 are kept as they are.
+    /// </summary>
+    public static string EffectiveProtocolVersion(string requested, bool fullV3Active)
+        => requested == BrainCellProtocolVersion.V3 && !fullV3Active ? BrainCellProtocolVersion.V2 : requested;
 
     private static (BrainRole, ModelTier, bool) StepRoleTier(string stepJson)
     {

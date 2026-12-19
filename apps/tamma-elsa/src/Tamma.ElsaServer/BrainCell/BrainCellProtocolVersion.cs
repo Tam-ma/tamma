@@ -39,19 +39,4 @@ public static class BrainCellProtocolVersion
     /// <summary>True for <c>"v3"</c> (case-insensitive).</summary>
     public static bool IsAtLeastV3(string? protocolVersion)
         => string.Equals(Normalize(protocolVersion), V3, StringComparison.Ordinal);
-
-    /// <summary>
-    /// True when <paramref name="protocolVersion"/> is null/empty (defaults to v1) or explicitly
-    /// one of <c>"v1"</c>, <c>"v2"</c>, <c>"v3"</c>.
-    /// </summary>
-    public static bool IsSupported(string? protocolVersion)
-    {
-        if (string.IsNullOrWhiteSpace(protocolVersion))
-            return true;
-
-        var trimmed = protocolVersion.Trim();
-        return string.Equals(trimmed, V1, StringComparison.OrdinalIgnoreCase)
-               || string.Equals(trimmed, V2, StringComparison.OrdinalIgnoreCase)
-               || string.Equals(trimmed, V3, StringComparison.OrdinalIgnoreCase);
-    }
 }
