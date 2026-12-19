@@ -7,8 +7,8 @@ using Tamma.ElsaServer.BrainCell;
 namespace Tamma.Activities.Tests.BrainCell;
 
 /// <summary>
-/// D14-1.AC1: the protocol v3 wire fixtures shared with Desktop (<c>tamma-brain-client</c>) and
-/// TammaBrain (<c>tamma-brain-protocol</c>) parse here and serialize back to the same JSON, and
+/// D14-1.AC1: the protocol v3 wire fixtures shared with Desktop (<c>tamma-brain-client</c>), and
+/// to be shared with TammaBrain (<c>tamma-brain-protocol</c>, no parity test there yet), parse here and serialize back to the same JSON, and
 /// every body in <c>invalid/</c> is refused. The files in <c>Fixtures/protocol_v3</c> are copied
 /// unchanged from Desktop's <c>crates/tamma-brain-client/tests/fixtures/protocol_v3</c>.
 /// </summary>
@@ -71,6 +71,37 @@ public class BrainCellV3FixtureParityTests
             o.Remove("documents");
         }
         return node;
+    }
+
+    /// <summary>
+    /// <c>cancel_run_request_v3</c> is the gateway's public body (it carries the run token), so it
+    /// is gateway-only; its v3 field <c>stopped_hygiene_seq</c> reaches Elsa on the internal
+    /// cancel. That body keeps the fixture's value and writes it back unchanged.
+    /// </summary>
+    [Test]
+    public void Cancel_carries_the_fixtures_stopped_hygiene_seq_through_the_internal_body()
+    {
+        var pub = JsonNode.Parse(File.ReadAllText(Path.Combine(Dir, "cancel_run_request_v3.json")))!.AsObject();
+        var seq = pub["stopped_hygiene_seq"]!.GetValue<ulong>();
+        var caller = new InternalCaller { TenantId = "t1", SeatId = "s1", SeatTier = SeatTier.Pro, Pool = CellPool.Desktop };
+        var body = new JsonObject
+        {
+            ["run_id"] = "wf-run-1",
+            ["caller"] = JsonSerializer.SerializeToNode(caller, BrainCellWire.Options),
+            ["elsa_instance_id"] = "elsa-1",
+            ["stopped_hygiene_seq"] = seq,
+        };
+        var parsed = BrainCellWire.Deserialize<InternalCellCancelRequest>(body.ToJsonString());
+        parsed!.StoppedHygieneSeq.Should().Be(seq);
+        var back = JsonNode.Parse(JsonSerializer.Serialize(parsed, BrainCellWire.Options));
+        JsonNode.DeepEquals(back, body).Should().BeTrue($"the cancel must serialize back to itself, got {back!.ToJsonString()}");
+
+        // Absent stays absent.
+        body.Remove("stopped_hygiene_seq");
+        var plain = BrainCellWire.Deserialize<InternalCellCancelRequest>(body.ToJsonString());
+        plain!.StoppedHygieneSeq.Should().BeNull();
+        JsonNode.Parse(JsonSerializer.Serialize(plain, BrainCellWire.Options))!.AsObject()
+            .ContainsKey("stopped_hygiene_seq").Should().BeFalse();
     }
 
     [Test]
