@@ -558,6 +558,7 @@ builder.Services.AddSingleton<Tamma.Api.Services.Actions.ShellReader.ShellJudgeS
 builder.Services.AddScoped<Tamma.Api.Services.Actions.ShellReader.IShellJudgeModel,
     Tamma.Api.Services.Actions.ShellReader.OrchestratorShellJudgeModel>();
 builder.Services.AddSingleton<Tamma.Api.Services.RunnerChannel.IRunnerMessageHandler, Tamma.Api.Services.RunnerChannel.RunnerAgentQuestionHandler>();
+builder.Services.AddSingleton<Tamma.Api.Services.RunnerChannel.RunnerRecordHealth>();
 builder.Services.AddSingleton<Tamma.Api.Services.RunnerChannel.RunnerChannelSocketHost>();
 builder.Services.AddSingleton<Tamma.Api.Services.Orchestrator.IOrchestratorInbox>(sp =>
     sp.GetRequiredService<Tamma.Api.Services.Channels.PersistedOrchestratorInbox>());

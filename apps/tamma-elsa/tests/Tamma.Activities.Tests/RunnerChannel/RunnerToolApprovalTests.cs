@@ -37,6 +37,7 @@ public class RunnerToolApprovalTests
     private RunnerToolApprovalHandler _handler = null!;
     private FakeReader _reader = null!;
     private FakeModel _model = null!;
+    private RunnerRecordHealth _health = null!;
 
     [SetUp]
     public void SetUp()
@@ -49,6 +50,7 @@ public class RunnerToolApprovalTests
         _appendFails = false;
         _reader = new FakeReader();
         _model = new FakeModel();
+        _health = new RunnerRecordHealth();
         var events = new Mock<IEventRepository>();
         events.Setup(e => e.AppendAsync(It.IsAny<DomainEvent>()))
             .ReturnsAsync((DomainEvent e) =>
@@ -58,6 +60,7 @@ public class RunnerToolApprovalTests
                 return e;
             });
         var services = new ServiceCollection()
+            .AddSingleton(_health)
             .AddScoped<ITenantContext>(_ => _tenant)
             .AddScoped<IToolLoopAutonomyGate>(_ => _gate)
             .AddSingleton<IShellCommandReader>(_ => _reader)
@@ -120,6 +123,52 @@ public class RunnerToolApprovalTests
 
         await handled.AfterReply!();
         _gateEvents.Should().Contain(e => e.Type.Contains("AUTHORIZED"));
+    }
+
+    [Test]
+    public async Task WhileTheTenantsRecordsFail_AGrantIsNotSpent_AndTheResendAfterRecoveryUsesIt()
+    {
+        _gate.Next = new ToolLoopGateDecision(ToolLoopGateOutcome.Denied, Shell, 90, 70, AutonomyGateEvaluator.ReasonBelowMinAutonomy);
+        var grant = new ActionAuthorization { Id = Guid.NewGuid(), TenantId = Tenant };
+        _ledger.Setup(l => l.TryConsumeAsync(Tenant, null, "sess-1", Shell.ToWire(), It.IsAny<CancellationToken>())).ReturnsAsync(grant);
+        _health.MarkFailing(Tenant);
+
+        var refused = await _handler.HandleAsync(Session, Ask(), CancellationToken.None);
+        refused.Reply.Data["decision"]!.GetValue<string>().Should().Be("deny");
+        refused.Reply.Data["decidedBy"]!.GetValue<string>().Should().Be("failed");
+        refused.Failed.Should().BeTrue("not kept: the resend is decided again");
+        _ledger.Verify(l => l.TryConsumeAsync(It.IsAny<Guid?>(), It.IsAny<Guid?>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()),
+            Times.Never, "no grant is spent on a call that is refused");
+
+        // Another tenant's outage changes nothing here, and this one's recovery lets the grant through.
+        _health.MarkSaved(Tenant);
+        _health.MarkFailing(Guid.NewGuid());
+        var allowed = await _handler.HandleAsync(Session, Ask(), CancellationToken.None);
+        allowed.Reply.Data["decision"]!.GetValue<string>().Should().Be("allow");
+        allowed.Reply.Data["decidedBy"]!.GetValue<string>().Should().Be("grant");
+        _ledger.Verify(l => l.TryConsumeAsync(Tenant, null, "sess-1", Shell.ToWire(), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Test]
+    public async Task AnAllowThatIsNotClear_RunsOnlyOnceItsRecordIsSaved()
+    {
+        _gate.Next = new ToolLoopGateDecision(ToolLoopGateOutcome.Allowed, Shell, 10, 70, "automated");
+        (await _handler.HandleAsync(Session, Ask(), CancellationToken.None)).RequiresRecord.Should().BeFalse("a clear allow waits on no record");
+
+        _gate.Next = new ToolLoopGateDecision(ToolLoopGateOutcome.Allowed, Shell, 10, 70, AutonomyGateEvaluator.ReasonBreakGlassBypass,
+            BreakGlassState.Engaged(DateTimeOffset.UtcNow.AddHours(1), "incident"));
+        var breakGlass = await _handler.HandleAsync(Session, Ask(), CancellationToken.None);
+        breakGlass.Reply.Data["decidedBy"]!.GetValue<string>().Should().Be("break_glass");
+        breakGlass.RequiresRecord.Should().BeTrue("a break-glass allow whose record cannot be saved is refused");
+
+        _gate.Next = new ToolLoopGateDecision(ToolLoopGateOutcome.Denied, Shell, 90, 70, AutonomyGateEvaluator.ReasonBelowMinAutonomy);
+        _memory.Setup(m => m.RecallAsync(Tenant, null, It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ApprovalMemoryEntry { Id = Guid.NewGuid(), TenantId = Tenant, ShapeKey = "k", ShapeDisplay = "npm test", Decision = "allow" });
+        (await _handler.HandleAsync(Session, Ask(), CancellationToken.None)).RequiresRecord.Should().BeTrue();
+
+        _memory.Setup(m => m.RecallAsync(Tenant, null, It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ApprovalMemoryEntry { Id = Guid.NewGuid(), TenantId = Tenant, ShapeKey = "k", ShapeDisplay = "npm test", Decision = "deny" });
+        (await _handler.HandleAsync(Session, Ask(), CancellationToken.None)).RequiresRecord.Should().BeFalse("a refusal is recorded first, and sent even when that fails");
     }
 
     [Test]

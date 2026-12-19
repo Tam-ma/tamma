@@ -36,12 +36,15 @@ namespace Tamma.Api.Services.RunnerChannel;
 /// The answer is <c>{decision: allow|deny, decidedBy, reason?, authorizationId?}</c>. A
 /// failure answers <c>deny</c> (fail closed). A clear allow (by rule, or a grant for the run) is
 /// sent before its records are written (<see cref="RunnerHandled.RecordAfterReply"/>): it waits
-/// on no write. A refusal, an ask, a remembered answer and a break-glass allow are recorded first. The received event records the tool, the action,
+/// on no write. A refusal and an ask are recorded first; a remembered answer, a break-glass
+/// allow and a judged allow run only once recorded (<see cref="RunnerHandled.RequiresRecord"/>).
+/// While the tenant's records cannot be saved (<see cref="RunnerRecordHealth"/>), the host
+/// refuses every tool approval before this handler runs, so no grant is spent. The received event records the tool, the action,
 /// the decision, who decided and how long it took; never the tool's input, which can hold
 /// secrets. A failed decision is not kept, so a resend of the same ask is decided again.
 /// </summary>
 public sealed class RunnerToolApprovalHandler(IServiceScopeFactory scopes, ILogger<RunnerToolApprovalHandler> logger)
-    : IRunnerMessageHandler
+    : IRunnerRecordGatedHandler
 {
     public const string MessageType = "tool.approval";
 
@@ -113,6 +116,8 @@ public sealed class RunnerToolApprovalHandler(IServiceScopeFactory scopes, ILogg
             // Not kept: the runner's resend of this ask is decided again.
             Failed = answer.DecidedBy == "failed",
             RecordAfterReply = answer.ClearAllow,
+            // Any other allow runs only once its record is saved.
+            RequiresRecord = answer.Decision == "allow" && !answer.ClearAllow,
             AfterReply = answer.AfterReply,
         };
     }
@@ -205,6 +210,13 @@ public sealed class RunnerToolApprovalHandler(IServiceScopeFactory scopes, ILogg
         // nothing a grant, a memory or a person could allow, so no ask is minted and none is promised.
         if (actionKey is null || CatalogDefaultToolLoopAutonomyGate.IsRefusedOutright(decision.Reason))
             return new Answer("deny", "refused", actionKey, reason, null, dial);
+
+        // The tenant's records cannot be saved: no grant is spent on a call that would be refused
+        // (the host refuses these before the handler runs; this covers an outage that starts
+        // while the call is decided). Not kept, so the resend is decided again.
+        if (services.GetService<RunnerRecordHealth>() is { } health && health.IsFailing(session.TenantId))
+            return new Answer("deny", "failed", actionKey,
+                "Tool call refused: Tamma cannot save its records right now, so it allows nothing by itself until it can.", null, dial);
 
         if (broker is not null)
         {

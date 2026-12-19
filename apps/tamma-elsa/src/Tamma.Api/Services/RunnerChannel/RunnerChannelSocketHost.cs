@@ -202,6 +202,7 @@ public sealed class RunnerChannelSocketHost
     private readonly Dictionary<string, IRunnerMessageHandler> _handlers;
     private readonly RunnerChannelEvents _events;
     private readonly IRunnerRunLiveness _liveness;
+    private readonly RunnerRecordHealth _health;
     private readonly ILogger<RunnerChannelSocketHost> _logger;
 
     public RunnerChannelSocketHost(
@@ -211,6 +212,7 @@ public sealed class RunnerChannelSocketHost
         IEnumerable<IRunnerMessageHandler> handlers,
         RunnerChannelEvents events,
         IRunnerRunLiveness liveness,
+        RunnerRecordHealth health,
         ILogger<RunnerChannelSocketHost> logger)
     {
         _options = options;
@@ -219,6 +221,7 @@ public sealed class RunnerChannelSocketHost
         _handlers = handlers.ToDictionary(h => h.Type, StringComparer.Ordinal);
         _events = events;
         _liveness = liveness;
+        _health = health;
         _logger = logger;
     }
 
@@ -397,22 +400,28 @@ public sealed class RunnerChannelSocketHost
             }
 
             var (answer, started) = _registry.Replies(session).GetOrStart(message.Id, () => DecideAsync(session, message, text));
-            if (!started)
-            {
-                // A resend after a lost socket: the same answer, not decided again (it may still be on its way).
-                await _events.SessionAsync(RunnerChannelEventTypes.MessageReceived, session,
-                    new { id = message.Id, type = message.Type, bytes = text.Length, resent = true }, message.Type).ConfigureAwait(false);
-            }
             var handled = await answer.ConfigureAwait(false);
+            var sent = false;
             try
             {
-                await SendAsync(connection, handled.Reply, CancellationToken.None).ConfigureAwait(false);
+                await connection.SendAsync(handled.Reply.ToJson(), CancellationToken.None).ConfigureAwait(false);
+                sent = true;
             }
             finally
             {
-                // A clear allow's record, written after its answer, once (by the call that decided it).
-                if (started && handled.RecordAfterReply)
-                    await RecordAsync(session, message, text, handled).ConfigureAwait(false);
+                // After the answer, in the stream's order: what was received, then what was sent.
+                if (!started)
+                {
+                    // A resend after a lost socket: the same answer, not decided again.
+                    await SaveRecordAsync(session, new { id = message.Id, type = message.Type, bytes = text.Length, resent = true },
+                        message.Type, after: null).ConfigureAwait(false);
+                }
+                else if (handled.RecordAfterReply)
+                {
+                    // A clear allow's record, written after its answer, once (by the call that decided it).
+                    await SaveRecordAsync(session, ReceivedOf(message, text, handled), message.Type, handled.AfterReply).ConfigureAwait(false);
+                }
+                if (sent) await SentAsync(session, handled.Reply).ConfigureAwait(false);
             }
         }
         catch (Exception ex) when (ex is WebSocketException or ObjectDisposedException or InvalidOperationException or OperationCanceledException)
@@ -438,6 +447,15 @@ public sealed class RunnerChannelSocketHost
         {
             handled = new RunnerHandled(RunnerMessage.Error(message, "unknown_type", $"No handler for '{message.Type}'."));
         }
+        else if (handler is IRunnerRecordGatedHandler && _health.IsFailing(session.TenantId))
+        {
+            // The tenant's records cannot be saved: refused at once, without running the handler
+            // (no grant is spent, nothing waits on the store). Not kept, so a resend is decided
+            // again; its record is queued with the tenant's others.
+            handled = RecordFailed(message);
+            _ = SaveRecordAsync(session, ReceivedOf(message, text, handled), message.Type, after: null);
+            return handled;
+        }
         else
         {
             using var timeout = new CancellationTokenSource(_options.HandlerTimeout);
@@ -456,74 +474,214 @@ public sealed class RunnerChannelSocketHost
             }
         }
 
-        if (handled.RecordAfterReply)
+        // A clear allow is answered first and recorded after (HandleAsync). One decided just as
+        // the tenant's records started failing keeps its answer (a grant it used is spent); its
+        // record is queued with the tenant's others.
+        if (handled.RecordAfterReply) return handled;
+
+        if (handled.RequiresRecord)
         {
-            // A clear allow is answered first and recorded after (HandleAsync).
-            if (!RecordsFailing) return handled;
-            // Records are not being saved: this one is written before the answer, and the call is
-            // refused (the runner allows only a decision of allow) when it cannot be. Not kept, so
-            // a resend is decided again.
-            if (await RecordAsync(session, message, text, handled).ConfigureAwait(false))
-                return handled with { RecordAfterReply = false };
-            return new RunnerHandled(RunnerMessage.Error(message, RecordFailedCode,
-                "Tamma cannot save its records right now, so it allows nothing by itself until it can."))
+            // An allow that is not clear (a remembered answer, break glass, the judge) runs only
+            // once its record is saved: it is written directly, never queued, and the call is
+            // refused when it cannot be. The refusal's record is queued instead.
+            if (!_health.IsFailing(session.TenantId) && await WriteReceivedAsync(session, ReceivedOf(message, text, handled), message.Type).ConfigureAwait(false))
             {
-                Failed = true,
-            };
+                await SaveRecordAsync(session, data: null, message.Type, handled.AfterReply).ConfigureAwait(false);
+                return handled;
+            }
+            MarkFailing(session);
+            var refused = RecordFailed(message);
+            _ = SaveRecordAsync(session, ReceivedOf(message, text, refused), message.Type, after: null);
+            return refused;
         }
 
-        await RecordAsync(session, message, text, handled).ConfigureAwait(false);
+        // Anything else (a refusal, an ask) is recorded before it is answered; a record that
+        // cannot be saved is queued, and the answer goes out all the same.
+        await SaveRecordAsync(session, ReceivedOf(message, text, handled), message.Type, handled.AfterReply).ConfigureAwait(false);
         return handled;
     }
 
-    /// <summary>The error code of a clear allow refused because its record could not be saved.</summary>
+    /// <summary>The error code of a call refused because the tenant's records could not be saved.</summary>
     public const string RecordFailedCode = "record_failed";
 
-    private int _recordsFailing;
+    private static RunnerHandled RecordFailed(RunnerMessage message)
+        => new(RunnerMessage.Error(message, RecordFailedCode,
+            "Tamma cannot save its records right now, so it allows nothing by itself until it can."))
+        {
+            Failed = true,
+        };
+
+    private static object ReceivedOf(RunnerMessage message, string text, RunnerHandled handled)
+        => new { id = message.Id, type = message.Type, bytes = text.Length, record = handled.Record, failed = handled.Failed };
+
+    /// <summary>True while any tenant's records cannot be saved (<see cref="RunnerRecordHealth.AnyFailing"/>).</summary>
+    public bool RecordsFailing => _health.AnyFailing;
+
+    /// <summary>True while this tenant's records cannot be saved.</summary>
+    public bool RecordsFailingFor(Guid tenantId) => _health.IsFailing(tenantId);
+
+    /// <summary>Records a tenant's records are waiting to save, in order, retried by one drain at a time.</summary>
+    private sealed class TenantRecords
+    {
+        public readonly object Gate = new();
+        public readonly LinkedList<PendingRecord> Pending = new();
+        public bool Draining;
+        public int Dropped;
+    }
+
+    /// <summary>One record waiting: the received event (<c>Data</c>) or a handler's own records (<c>After</c>).</summary>
+    private sealed class PendingRecord(RunnerChannelSession session, string? messageType, object? data, Func<Task>? after)
+    {
+        public RunnerChannelSession Session { get; } = session;
+        public string? MessageType { get; } = messageType;
+        public object? Data { get; } = data;
+        public Func<Task>? After { get; } = after;
+        public int Failures { get; set; }
+    }
+
+    /// <summary>A handler's own record that keeps failing is dropped after this many tries (logged).</summary>
+    internal const int MaxAfterReplyAttempts = 10;
+
+    /// <summary>The most records one tenant keeps waiting; older ones are dropped (logged, counted).</summary>
+    internal const int MaxPendingPerTenant = 10_000;
+
+    private readonly ConcurrentDictionary<Guid, TenantRecords> _pending = new();
 
     /// <summary>
-    /// True from a received event that could not be saved until the next one that is. Meanwhile a
-    /// clear allow is recorded before it is answered, and refused when that fails, so no call
-    /// runs automatically without a record; nobody is asked about each call.
+    /// Saves the received event (<paramref name="data"/>, when given) and then the handler's own
+    /// records (<paramref name="after"/>). While the tenant's records are failing, or others wait
+    /// before these, they are queued behind them and retried in the background; a write that
+    /// fails starts that. True when everything was saved now.
     /// </summary>
-    public bool RecordsFailing => Volatile.Read(ref _recordsFailing) == 1;
-
-    /// <summary>Writes the received event (then, once saved, the handler's own records) and keeps
-    /// <see cref="RecordsFailing"/>: a saved event ends an outage, a failed one starts it.</summary>
-    private async Task<bool> RecordAsync(RunnerChannelSession session, RunnerMessage message, string text, RunnerHandled handled)
+    private async Task<bool> SaveRecordAsync(RunnerChannelSession session, object? data, string? messageType, Func<Task>? after)
     {
-        var saved = await _events.SessionAsync(RunnerChannelEventTypes.MessageReceived, session,
-            new { id = message.Id, type = message.Type, bytes = text.Length, record = handled.Record, failed = handled.Failed }, message.Type).ConfigureAwait(false);
-        if (!saved)
+        var items = new List<PendingRecord>(2);
+        if (data is not null) items.Add(new PendingRecord(session, messageType, data, null));
+        if (after is not null) items.Add(new PendingRecord(session, messageType, null, after));
+        if (items.Count == 0) return true;
+
+        var tenant = _pending.GetOrAdd(session.TenantId, _ => new TenantRecords());
+        lock (tenant.Gate)
         {
-            if (Interlocked.Exchange(ref _recordsFailing, 1) == 0)
-                _logger.LogError("Runner channel records cannot be saved (tenant {TenantId}, session {SessionId}): "
-                    + "clear allows are refused until one is.", session.TenantId, session.SessionId);
+            if (_health.IsFailing(session.TenantId) || tenant.Pending.Count > 0)
+            {
+                Enqueue(session, tenant, items);
+                return false;
+            }
+        }
+        for (var i = 0; i < items.Count; i++)
+        {
+            if (await TryWriteAsync(items[i]).ConfigureAwait(false)) continue;
+            // Under the tenant's lock: a call refused for this failure queues its record behind these.
+            lock (tenant.Gate)
+            {
+                MarkFailing(session);
+                Enqueue(session, tenant, items.Skip(i));
+            }
             return false;
         }
-        if (Interlocked.Exchange(ref _recordsFailing, 0) == 1)
-            _logger.LogInformation("Runner channel records are saved again: clear allows are answered first again.");
-        if (handled.AfterReply is { } after)
+        return true;
+    }
+
+    private void Enqueue(RunnerChannelSession session, TenantRecords tenant, IEnumerable<PendingRecord> items)
+    {
+        foreach (var item in items)
         {
-            try
+            tenant.Pending.AddLast(item);
+            if (tenant.Pending.Count > MaxPendingPerTenant)
             {
-                await after().ConfigureAwait(false);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "A record of a runner message could not be written (tenant {TenantId}, session {SessionId}).",
-                    session.TenantId, session.SessionId);
+                tenant.Pending.RemoveFirst();
+                tenant.Dropped++;
+                _logger.LogError("A runner channel record waiting to be saved was dropped: too many are waiting "
+                    + "(tenant {TenantId}, {Dropped} dropped so far).", session.TenantId, tenant.Dropped);
             }
         }
-        return true;
+        if (!tenant.Draining)
+        {
+            tenant.Draining = true;
+            _ = Task.Run(() => DrainAsync(session.TenantId, tenant));
+        }
+    }
+
+    /// <summary>
+    /// Retries a tenant's waiting records in order, every <see cref="RunnerChannelOptions.RecordRetryInterval"/>
+    /// while they fail; once none is left, the tenant's records are saved again.
+    /// </summary>
+    private async Task DrainAsync(Guid tenantId, TenantRecords tenant)
+    {
+        while (true)
+        {
+            PendingRecord? head;
+            lock (tenant.Gate)
+            {
+                head = tenant.Pending.First?.Value;
+                if (head is null)
+                {
+                    tenant.Draining = false;
+                    if (_health.MarkSaved(tenantId))
+                        _logger.LogInformation("Runner channel records are saved again (tenant {TenantId}): automatic approvals resume.", tenantId);
+                    return;
+                }
+            }
+            if (await TryWriteAsync(head).ConfigureAwait(false))
+            {
+                lock (tenant.Gate) if (tenant.Pending.First?.Value == head) tenant.Pending.RemoveFirst();
+                continue;
+            }
+            head.Failures++;
+            if (head.After is not null && head.Failures >= MaxAfterReplyAttempts)
+            {
+                // A handler's record that keeps failing (not the channel's own event) must not
+                // keep the tenant's approvals stopped for ever.
+                lock (tenant.Gate)
+                {
+                    if (tenant.Pending.First?.Value == head) tenant.Pending.RemoveFirst();
+                    tenant.Dropped++;
+                }
+                _logger.LogError("A record of a runner message failed {Attempts} times and was dropped (tenant {TenantId}).",
+                    MaxAfterReplyAttempts, tenantId);
+                continue;
+            }
+            await Task.Delay(_options.RecordRetryInterval).ConfigureAwait(false);
+        }
+    }
+
+    private async Task<bool> TryWriteAsync(PendingRecord item)
+    {
+        if (item.Data is not null)
+            return await WriteReceivedAsync(item.Session, item.Data, item.MessageType).ConfigureAwait(false);
+        try
+        {
+            await item.After!().ConfigureAwait(false);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "A record of a runner message could not be written (tenant {TenantId}, session {SessionId}).",
+                item.Session.TenantId, item.Session.SessionId);
+            return false;
+        }
+    }
+
+    private Task<bool> WriteReceivedAsync(RunnerChannelSession session, object data, string? messageType)
+        => _events.SessionAsync(RunnerChannelEventTypes.MessageReceived, session, data, messageType);
+
+    private void MarkFailing(RunnerChannelSession session)
+    {
+        if (_health.MarkFailing(session.TenantId))
+            _logger.LogError("Runner channel records cannot be saved (tenant {TenantId}, session {SessionId}): "
+                + "its tool calls are refused until they are.", session.TenantId, session.SessionId);
     }
 
     private async Task SendAsync(RunnerChannelConnection connection, RunnerMessage message, CancellationToken ct)
     {
         await connection.SendAsync(message.ToJson(), ct).ConfigureAwait(false);
-        await _events.SessionAsync(RunnerChannelEventTypes.MessageSent, connection.Session,
-            new { id = message.Id, type = message.Type, replyTo = message.ReplyTo }, message.Type).ConfigureAwait(false);
+        await SentAsync(connection.Session, message).ConfigureAwait(false);
     }
+
+    private Task<bool> SentAsync(RunnerChannelSession session, RunnerMessage message)
+        => _events.SessionAsync(RunnerChannelEventTypes.MessageSent, session,
+            new { id = message.Id, type = message.Type, replyTo = message.ReplyTo }, message.Type);
 
     /// <summary>The next text message, or null when the runner sent a close.</summary>
     private async Task<string?> ReceiveTextAsync(WebSocket socket, CancellationToken ct)
