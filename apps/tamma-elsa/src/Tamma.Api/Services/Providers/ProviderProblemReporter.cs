@@ -284,7 +284,7 @@ public sealed class ProviderProblemReporter(
                         && await breaker.LiftHoldAsync(h.ProviderKey, null, ct).ConfigureAwait(false))
                     {
                         lifted.Add(h.ProviderKey);
-                        await AppendLiftedAsync(null, h.ProviderKey, null, liftedBy).ConfigureAwait(false);
+                        await TryAppendLiftedAsync(null, h.ProviderKey, null, liftedBy).ConfigureAwait(false);
                     }
                 return lifted;
             }
@@ -331,8 +331,18 @@ public sealed class ProviderProblemReporter(
             var open = await OpenProblemsAsync(tenantId).ConfigureAwait(false);
             if (!open.TryGetValue(listed.Provider, out var current) || current.Sequence != listed.Sequence) return false;
             if (!await breaker.LiftHoldAsync(listed.Provider, tenantId, ct).ConfigureAwait(false)) return false;
-            await AppendAsync(tenantId, ProviderProblemEventTypes.Cleared, listed.Provider, ProviderProblems.Back, null, null).ConfigureAwait(false);
-            await AppendLiftedAsync(tenantId, listed.Provider, listed.Problem, liftedBy).ConfigureAwait(false);
+            // The hold is lifted: a lost record of it below never undoes that, nor stops the
+            // next provider's lift.
+            try
+            {
+                await AppendAsync(tenantId, ProviderProblemEventTypes.Cleared, listed.Provider, ProviderProblems.Back, null, null).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                // The problem stays listed until the provider works again (the stale check ends it).
+                logger.LogWarning(ex, "The end of provider {Provider}'s problem in tenant {TenantId} was not recorded", listed.Provider, tenantId);
+            }
+            await TryAppendLiftedAsync(tenantId, listed.Provider, listed.Problem, liftedBy).ConfigureAwait(false);
             return true;
         }
         finally
@@ -343,7 +353,21 @@ public sealed class ProviderProblemReporter(
 
     /// <summary>Record a person's lift (an audit row): who, which provider, why. A self-hosted
     /// install (no tenant) is recorded too, with no tenant and no problem.</summary>
-    private Task AppendLiftedAsync(Guid? tenantId, string provider, string? problem, string? liftedBy) =>
+    /// <remarks>Never throws: one lost audit row must not stop the other providers' lifts.
+    /// A person with no user id is recorded as "unknown".</remarks>
+    private async Task TryAppendLiftedAsync(Guid? tenantId, string provider, string? problem, string? liftedBy)
+    {
+        try
+        {
+            await AppendLiftedAsync(tenantId, provider, problem, string.IsNullOrWhiteSpace(liftedBy) ? "unknown" : liftedBy).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogWarning(ex, "The lift of provider {Provider}'s hold in tenant {TenantId} was not recorded", provider, tenantId);
+        }
+    }
+
+    private Task AppendLiftedAsync(Guid? tenantId, string provider, string? problem, string liftedBy) =>
         events.AppendAsync(new DomainEvent
         {
             Type = ProviderHoldEventTypes.Lifted,

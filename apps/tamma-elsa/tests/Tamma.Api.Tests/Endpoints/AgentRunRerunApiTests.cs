@@ -2,6 +2,7 @@ using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
 using FluentAssertions;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using NUnit.Framework;
@@ -59,14 +60,15 @@ public class AgentRunRerunApiTests
     public async Task A_held_run_is_forwarded_with_the_callers_tenant_and_the_person_who_asked()
     {
         var tenant = Guid.NewGuid();
-        _elsa.Setup(s => s.RerunAgentRunAsync(tenant.ToString(), "acme/widgets", "tamma/issue-7", "adl-7-task-0", "alice@example.com", null, null))
+        _elsa.Setup(s => s.RerunAgentRunAsync(tenant.ToString(), "acme/widgets", "tamma/issue-7", "adl-7-task-0", AliceId.ToString(), null, null))
             .ReturnsAsync(new MergeApprovalResumeResult(Resumed: true, GateNotFound: false, WorkflowInstanceId: "wf-1"));
 
         var result = await AdlEndpoints.RerunAgentRun(
-            Request(), _elsa.Object, TenantContext(tenant), Principal("alice@example.com"), NullLoggerFactory.Instance);
+            Request(), _elsa.Object, TenantContext(tenant), PrincipalWithId("alice@example.com", AliceId), NullLoggerFactory.Instance);
 
         StatusOf(result).Should().Be(StatusCodes.Status200OK);
-        _elsa.Verify(s => s.RerunAgentRunAsync(tenant.ToString(), "acme/widgets", "tamma/issue-7", "adl-7-task-0", "alice@example.com", null, null), Times.Once);
+        _elsa.Verify(s => s.RerunAgentRunAsync(tenant.ToString(), "acme/widgets", "tamma/issue-7", "adl-7-task-0", AliceId.ToString(), null, null), Times.Once,
+            "the person who asked is their user id, never their email");
     }
 
     [TestCase("skip", "skip")]
@@ -80,10 +82,10 @@ public class AgentRunRerunApiTests
             .ReturnsAsync(new MergeApprovalResumeResult(Resumed: true, GateNotFound: false, WorkflowInstanceId: "wf-1"));
 
         var result = await AdlEndpoints.RerunAgentRun(
-            Request(answer: answer, note: "Use miniflare."), _elsa.Object, TenantContext(tenant), Principal("alice@example.com"), NullLoggerFactory.Instance);
+            Request(answer: answer, note: "Use miniflare."), _elsa.Object, TenantContext(tenant), PrincipalWithId("alice@example.com", AliceId), NullLoggerFactory.Instance);
 
         StatusOf(result).Should().Be(StatusCodes.Status200OK);
-        _elsa.Verify(s => s.RerunAgentRunAsync(tenant.ToString(), "acme/widgets", "tamma/issue-7", "adl-7-task-0", "alice@example.com", forwarded, "Use miniflare."), Times.Once);
+        _elsa.Verify(s => s.RerunAgentRunAsync(tenant.ToString(), "acme/widgets", "tamma/issue-7", "adl-7-task-0", AliceId.ToString(), forwarded, "Use miniflare."), Times.Once);
     }
 
     [TestCase(null)]
@@ -338,5 +340,44 @@ public class AgentRunRerunApiTests
 
         StatusOf(result).Should().Be(StatusCodes.Status400BadRequest);
         breaker.Verify(b => b.LiftHoldAsync(It.IsAny<string>(), It.IsAny<Guid?>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    // ── Privacy: the person who asked is a user id, in what is sent, logged and recorded ──
+
+    [Test]
+    public async Task With_no_user_id_the_person_who_asked_is_unknown_never_the_email()
+    {
+        var tenant = Guid.NewGuid();
+        _elsa.Setup(s => s.RerunAgentRunAsync(It.IsAny<string?>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>()))
+            .ReturnsAsync(new MergeApprovalResumeResult(Resumed: true, GateNotFound: false, WorkflowInstanceId: "wf-1"));
+
+        await AdlEndpoints.RerunAgentRun(
+            Request(), _elsa.Object, TenantContext(tenant), Principal("alice@example.com"), NullLoggerFactory.Instance);
+
+        _elsa.Verify(s => s.RerunAgentRunAsync(tenant.ToString(), "acme/widgets", "tamma/issue-7", "adl-7-task-0", "unknown", null, null), Times.Once);
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task No_email_is_logged_or_recorded(bool withId)
+    {
+        var tenant = Guid.NewGuid();
+        var calls = new List<string>();
+        var breaker = HeldBreaker(tenant, "anthropic", calls);
+        var stream = await StreamWithRefusals("anthropic", tenant);
+        SetupRerun(calls);
+        var logs = new Tamma.Api.Tests.Infrastructure.CapturingLoggerProvider();
+        var factory = Microsoft.Extensions.Logging.LoggerFactory.Create(b => b.AddProvider(logs));
+        var principal = withId ? PrincipalWithId("alice@example.com", AliceId) : Principal("alice@example.com");
+
+        var result = await AdlEndpoints.RerunAgentRun(
+            Request(), _elsa.Object, TenantContext(tenant), principal, factory, breaker.Object, stream.Reporter);
+
+        StatusOf(result).Should().Be(StatusCodes.Status200OK);
+        logs.Messages.Should().NotBeEmpty().And.OnlyContain(m => !m.Contains('@'));
+        stream.Events.Should().OnlyContain(e => !(e.Data ?? "").Contains('@') && !(e.Tags ?? "").Contains('@'));
+        var lifted = stream.Events.Single(e => e.Type == ProviderHoldEventTypes.Lifted);
+        System.Text.Json.JsonDocument.Parse(lifted.Data!).RootElement.GetProperty("liftedBy").GetString()
+            .Should().Be(withId ? AliceId.ToString() : "unknown");
     }
 }
