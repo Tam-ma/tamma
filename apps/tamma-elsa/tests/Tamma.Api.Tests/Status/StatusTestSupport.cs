@@ -70,6 +70,27 @@ internal sealed class InMemoryTenantEventRepository : IEventRepository
         return Task.FromResult(((IReadOnlyList<DomainEvent>)page, (int?)null));
     }
 
+    /// <summary>The prefixes the last exclusion query was given.</summary>
+    public IReadOnlyList<string> LastExcludedPrefixes { get; private set; } = Array.Empty<string>();
+
+    /// <summary>Filters inside the "query" like the real repository does (rows are never read then dropped).</summary>
+    public Task<IReadOnlyList<DomainEvent>> QueryRecentExcludingTypePrefixesAsync(
+        Guid tenantId, IReadOnlyList<string> excludedTypePrefixes, int limit)
+    {
+        if (tenantId == Guid.Empty)
+            throw new NotSupportedException("empty tenant: there is no cross-tenant read path");
+        QueriedTenants.Add(tenantId);
+        LastExcludedPrefixes = excludedTypePrefixes.ToList();
+        var rows = _byTenant.TryGetValue(tenantId, out var list) ? list : new List<DomainEvent>();
+        var page = rows
+            .Where(e => e.TenantId == tenantId)
+            .Where(e => !excludedTypePrefixes.Any(p => e.Type.StartsWith(p, StringComparison.Ordinal)))
+            .OrderByDescending(e => e.SequenceNumber)
+            .Take(limit)
+            .ToList();
+        return Task.FromResult<IReadOnlyList<DomainEvent>>(page);
+    }
+
     public Task<DomainEvent?> GetByIdAsync(Guid id) => throw new NotSupportedException();
     public Task<List<DomainEvent>> QueryAsync(Guid? tenantId, string? type, int? issueNumber, int limit) => throw new NotSupportedException();
     public Task<DomainEvent?> GetLastByTypeAsync(Guid tenantId, string type) => throw new NotSupportedException();
@@ -119,7 +140,7 @@ internal sealed class FakeStatusReader : IStatusSourceReader
         Title = title,
         Summary = summary,
         WaitingOn = waitingOn,
-        Link = link ?? $"https://tamma.example/api/v1/runs/{id}",
+        Link = link ?? $"https://dash.example/events/{(uint)id.GetHashCode() % 1000 + 1}",
     };
 }
 

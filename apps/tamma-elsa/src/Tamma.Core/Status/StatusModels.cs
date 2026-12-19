@@ -23,10 +23,10 @@ public static class LiveSourceKindExtensions
     {
         LiveSourceKind.EventStore => "event store",
         LiveSourceKind.DecisionBoard => "decision board",
-        LiveSourceKind.WorkflowRuns => "workflow runs",
+        LiveSourceKind.WorkflowRuns => "workflow run events",
         LiveSourceKind.ThreadHistory => "thread history",
-        LiveSourceKind.PullRequests => "PRs & checks",
-        LiveSourceKind.TrackerIssues => "tracker issues",
+        LiveSourceKind.PullRequests => "PR and CI events",
+        LiveSourceKind.TrackerIssues => "tracker issue events",
         LiveSourceKind.Approvals => "approvals",
         _ => kind.ToString(),
     };

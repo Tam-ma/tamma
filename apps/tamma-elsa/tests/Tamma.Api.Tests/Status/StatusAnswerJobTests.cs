@@ -23,12 +23,10 @@ public sealed class StatusAnswerJobTests
     private static StatusAnswerJob NewJob(
         InMemoryTenantEventRepository events,
         IEnumerable<IStatusSourceReader> readers,
-        StatusJobTestHooks? hooks = null,
         Microsoft.Extensions.Logging.ILogger<StatusAnswerJob>? logger = null) =>
         new(readers, events,
-            Options.Create(new StatusAnswerOptions { PublicBaseUrl = "https://tamma.example" }),
-            logger ?? NullLogger<StatusAnswerJob>.Instance,
-            hooks);
+            Options.Create(new StatusAnswerOptions { DashboardBaseUrl = "https://dash.example" }),
+            logger ?? NullLogger<StatusAnswerJob>.Instance);
 
     private static FakeStatusReader DecisionReader(params GatheredSource[] sources) =>
         new("fake-board", new[] { LiveSourceKind.DecisionBoard, LiveSourceKind.Approvals }, _ => sources);
@@ -42,7 +40,7 @@ public sealed class StatusAnswerJobTests
         var events = new InMemoryTenantEventRepository();
         var board = DecisionReader(
             FakeStatusReader.Source("task:1", "task:1", LiveSourceKind.DecisionBoard, "pending", "Approve plan for D15",
-                waitingOn: "member role", link: "https://tamma.example/api/tasks/1"));
+                waitingOn: "member role", link: "https://dash.example/tasks?session=1"));
         var runs = RunReader(
             FakeStatusReader.Source("run:r1", "run:r1", LiveSourceKind.WorkflowRuns, "completed", "D15-1 (single-issue-cycle)"));
         var job = NewJob(events, new IStatusSourceReader[] { board, runs });
@@ -51,9 +49,9 @@ public sealed class StatusAnswerJobTests
 
         res.StageTrace.Should().Equal("classify", "gather", "reconcile", "answer", "fix-stale");
         res.ComputedCheckOk.Should().BeTrue();
-        res.Reply.Should().Contain("Approve plan for D15").And.Contain("[waiting on: member role]");
+        res.Reply.Should().Contain("Approve plan for D15").And.Contain("\\[waiting on: member role\\]");
         foreach (var line in res.Reply.Split('\n').Where(l => l.StartsWith("- ")))
-            line.Should().MatchRegex(@"\(source: https://\S+\)");
+            line.Should().MatchRegex(@"\(\[source\]\(https://\S+\)\)");
         board.Contexts.Single().TenantId.Should().Be(Tenant);
         board.Contexts.Single().UserId.Should().Be(User);
     }
@@ -99,7 +97,6 @@ public sealed class StatusAnswerJobTests
         var data = JsonDocument.Parse(evt.Data).RootElement;
         data.GetProperty("claims").GetInt32().Should().Be(res.Claims);
         data.GetProperty("computedCheckOk").GetBoolean().Should().BeTrue();
-        data.GetProperty("gatherLoops").GetInt32().Should().Be(1);
 
         foreach (var e in events.Appended)
         {
@@ -116,7 +113,7 @@ public sealed class StatusAnswerJobTests
             "PR #855 body", tier: SourceTier.DocOrPrBody, summary: "Awaiting owner approval token=hunter2hunter2",
             at: DateTimeOffset.Parse("2026-12-18T10:00:00Z"), link: "https://github.com/Tam-ma/tamma/pull/855");
         var live = FakeStatusReader.Source("task:9", "decision:model-routing", LiveSourceKind.DecisionBoard, "decided",
-            "model-routing", at: DateTimeOffset.Parse("2026-12-18T11:00:00Z"), link: "https://tamma.example/api/tasks/9");
+            "model-routing", at: DateTimeOffset.Parse("2026-12-18T11:00:00Z"), link: "https://dash.example/tasks?session=9");
         var job = NewJob(events, new IStatusSourceReader[]
         {
             new FakeStatusReader("docs", new[] { LiveSourceKind.DecisionBoard }, _ => new[] { doc }),
@@ -126,7 +123,7 @@ public sealed class StatusAnswerJobTests
         var res = await job.RunAsync(Tenant, User, Conversation, "Did we decide model-routing?", CancellationToken.None);
 
         res.StaleFlagged.Should().Be(1);
-        res.Reply.Should().Contain("Stale docs / PR bodies flagged").And.Contain("https://github.com/Tam-ma/tamma/pull/855");
+        res.Reply.Should().Contain("Stale docs / PR bodies flagged").And.Contain("[stale source](https://github.com/Tam-ma/tamma/pull/855)");
         res.Reply.Should().Contain("model-routing — decided");
         var stale = events.Appended.Where(e => e.Type == StatusEvents.StaleFlagged).ToList();
         stale.Should().ContainSingle();
@@ -140,60 +137,21 @@ public sealed class StatusAnswerJobTests
     }
 
     [Test]
-    public async Task An_unsourced_draft_claim_loops_back_to_gather_and_never_reaches_the_reply()
+    public async Task A_record_with_no_link_cannot_become_a_claim_so_it_is_dropped_and_said_never_shown_bare()
     {
         var events = new InMemoryTenantEventRepository();
-        var hooks = new StatusJobTestHooks
-        {
-            // Only on the first reconcile: a guessed claim no gather read backs.
-            DraftClaims = loop => loop == 1
-                ? new[]
-                {
-                    new StatusClaim
-                    {
-                        Bucket = ClaimBucket.Waiting, EntityKey = "phantom", Statement = "Unsourced guess",
-                        WaitingOn = "You", SourceId = "never-read", SourceLink = "memory", State = "waiting",
-                    },
-                }
-                : Array.Empty<StatusClaim>(),
-        };
-        var job = NewJob(events, new IStatusSourceReader[]
-        {
-            DecisionReader(FakeStatusReader.Source("task:1", "task:1", LiveSourceKind.DecisionBoard, "decided", "tamma/model-routing")),
-        }, hooks);
+        var good = FakeStatusReader.Source("task:1", "task:1", LiveSourceKind.DecisionBoard, "decided", "real decision");
+        var bare = FakeStatusReader.Source("task:2", "task:2", LiveSourceKind.DecisionBoard, "decided", "no link decision", link: "");
+        var reader = DecisionReader(good, bare);
+        var job = NewJob(events, new IStatusSourceReader[] { reader });
 
-        var res = await job.RunAsync(Tenant, User, Conversation, "Did we decide model-routing?", CancellationToken.None);
+        var res = await job.RunAsync(Tenant, User, Conversation, "Did we decide anything?", CancellationToken.None);
 
-        res.GatherLoops.Should().Be(2);
-        res.StageTrace.Should().Equal("classify", "gather", "reconcile", "answer", "gather", "reconcile", "answer", "fix-stale");
-        res.ComputedCheckOk.Should().BeTrue();
-        res.Reply.Should().Contain("tamma/model-routing").And.NotContain("Unsourced guess");
-        var data = JsonDocument.Parse(events.Appended.Single(e => e.Type == StatusEvents.AnswerCompleted).Data).RootElement;
-        data.GetProperty("gatherLoops").GetInt32().Should().Be(2);
-    }
-
-    [Test]
-    public async Task A_claim_that_stays_unsourced_after_the_retries_is_dropped_and_said()
-    {
-        var events = new InMemoryTenantEventRepository();
-        var hooks = new StatusJobTestHooks
-        {
-            DraftClaims = _ => new[]
-            {
-                new StatusClaim { Bucket = ClaimBucket.Done, EntityKey = "ghost", Statement = "Ghost done", SourceId = "never-read", SourceLink = "memory", State = "done" },
-            },
-        };
-        var job = NewJob(events, new IStatusSourceReader[]
-        {
-            DecisionReader(FakeStatusReader.Source("task:1", "task:1", LiveSourceKind.DecisionBoard, "decided", "real decision")),
-        }, hooks);
-
-        var res = await job.RunAsync(Tenant, User, Conversation, "Is D15 done?", CancellationToken.None);
-
-        res.GatherLoops.Should().Be(StatusAnswerJob.MaxGatherLoops);
-        res.Reply.Should().Contain("real decision").And.NotContain("Ghost done");
-        res.Reply.Should().Contain("Left out 1 statement(s) with no source read in this turn.");
+        res.Reply.Should().Contain("real decision").And.NotContain("no link decision");
+        res.Reply.Should().Contain("Left out 1 statement\\(s\\) with no source read in this turn.");
         res.ComputedCheckOk.Should().BeTrue("the check passes on what is actually shown");
+        res.Claims.Should().Be(1);
+        reader.Contexts.Should().ContainSingle("there is no retry loop: a model draft is the only thing a retry could fix, and the SaaS job has none");
     }
 
     [Test]
@@ -205,7 +163,7 @@ public sealed class StatusAnswerJobTests
         var res = await job.RunAsync(Tenant, User, Conversation, "What's waiting on me?", CancellationToken.None);
 
         res.Reply.Should().StartWith("Not found in ");
-        res.Reply.Should().Contain("decision board").And.Contain("workflow runs");
+        res.Reply.Should().Contain("decision board").And.Contain("workflow run events");
         res.Claims.Should().Be(0);
     }
 
@@ -252,7 +210,7 @@ public sealed class StatusAnswerJobTests
                 _ => new[] { FakeStatusReader.Source("event:1", "event-entity:7", LiveSourceKind.PullRequests, "completed", "PR #7") }),
         }).RunAsync(Tenant, User, Conversation, "What's the status of PR #7?", CancellationToken.None);
 
-        res.Reply.Should().Contain("not fetched live");
+        res.Reply.Should().Contain("recorded events only").And.Contain("not from run records or fetched live");
     }
 
     [Test]

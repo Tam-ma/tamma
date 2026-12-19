@@ -20,7 +20,7 @@ public sealed class StatusAnswerRendererTests
         State = state,
         Title = $"title {id}",
         Summary = summary ?? string.Empty,
-        Link = $"https://tamma.example/api/v1/runs/{id}",
+        Link = $"https://dash.example/events/{id.GetHashCode() & 0xff}",
     };
 
     [Test]
@@ -35,9 +35,9 @@ public sealed class StatusAnswerRendererTests
         var out_ = StatusAnswerRenderer.Render(r, "status?");
 
         out_.Should().Contain("**Done**").And.Contain("**Waiting**").And.Contain("**Next**");
-        out_.Should().Contain("[waiting on: member role]");
+        out_.Should().Contain("\\[waiting on: member role\\]");
         foreach (var line in out_.Split('\n').Where(l => l.StartsWith("- ")))
-            line.Should().MatchRegex(@"\(source: https://tamma\.example/\S+\)", "line: {0}", line);
+            line.Should().MatchRegex(@"\(\[source\]\(https://dash\.example/events/\d+\)\)", "line: {0}", line);
     }
 
     [Test]
@@ -53,7 +53,7 @@ public sealed class StatusAnswerRendererTests
 
         var all = StatusAnswerRenderer.Render(r, "status?");
         all.Should().Contain("**Other activity**").And.Contain("title d");
-        all.Should().Contain("[waiting on: not recorded]");
+        all.Should().Contain("\\[waiting on: not recorded\\]");
 
         var waiting = StatusAnswerRenderer.Render(r with { Focus = ClaimBucket.Waiting }, "What's waiting on me?");
         waiting.Should().Contain("title b").And.NotContain("title a");
@@ -99,11 +99,11 @@ public sealed class StatusAnswerRendererTests
         {
             Tier = SourceTier.DocOrPrBody, Kind = LiveSourceKind.PullRequests, Link = "https://github.com/o/r/pull/7", Title = "PR #7",
         };
-        var live = Live("live", "decision:x", "decided") with { Kind = LiveSourceKind.DecisionBoard, Link = "https://tamma.example/api/tasks/1" };
+        var live = Live("live", "decision:x", "decided") with { Kind = LiveSourceKind.DecisionBoard, Link = "https://dash.example/tasks?session=1" };
         var text = StatusAnswerRenderer.Render(StatusReconciler.Reconcile(new[] { doc, live }, new[] { "x" }), "did we decide x?");
         text.Should().Contain("**Stale docs / PR bodies flagged**")
-            .And.Contain("https://github.com/o/r/pull/7")
-            .And.Contain("https://tamma.example/api/tasks/1");
+            .And.Contain("[stale source](https://github.com/o/r/pull/7)")
+            .And.Contain("[live source](https://dash.example/tasks?session=1)");
     }
 
     [Test]
@@ -123,7 +123,7 @@ public sealed class StatusAnswerRendererTests
         }, new[] { "workflow runs" });
         var text = StatusAnswerRenderer.Render(r, "q");
         text.Should().NotContain("abcdefghijklmnop12345").And.NotContain("ghp_abcdefghijklmnop");
-        text.Should().Contain("[REDACTED]");
+        text.Should().Contain("\\[REDACTED\\]");
         text.Any(ch => ch is '‮' or '‏' or '\u0007').Should().BeFalse();
         text.Split('\n').Count(l => l.Contains("title a")).Should().Be(1, "a claim stays on one line");
     }
@@ -134,5 +134,37 @@ public sealed class StatusAnswerRendererTests
         var r = StatusReconciler.Reconcile(Array.Empty<GatheredSource>(), new[] { "event store" });
         var text = StatusAnswerRenderer.Render(r, "is D15 done? token=supersecretvalue123 ‮");
         text.Should().NotContain("supersecretvalue123").And.NotContain("‮");
+    }
+
+    [Test]
+    public void Stored_text_cannot_forge_a_link_bold_run_or_tag_in_the_reply()
+    {
+        var r = StatusReconciler.Reconcile(new[]
+        {
+            Live("a", "run:a", "failed", "[click](https://evil.example) **bold** <img src=x> `code` \\ back") with
+            {
+                Title = "[phish](https://evil.example/p) title",
+            },
+        }, new[] { "workflow run events" });
+        var text = StatusAnswerRenderer.Render(r, "[q](https://evil.example/q)?");
+
+        // Every markdown-significant character of stored text is backslash-escaped, so the only
+        // unescaped "](" in the reply is a link the job itself wrote.
+        text.Should().Contain("\\[click\\]\\(https://evil.example\\)")
+            .And.Contain("\\*\\*bold\\*\\*")
+            .And.Contain("\\<img src=x\\>")
+            .And.Contain("\\`code\\`")
+            .And.Contain("\\\\ back");
+        System.Text.RegularExpressions.Regex.Matches(text, @"(?<!\\)\]\(").Count
+            .Should().Be(text.Split('\n').Count(l => l.StartsWith("- ")),
+                "only the one job-written [source](…) link per claim line is a real link");
+        text.Should().NotContain("[phish](").And.NotContain("[q](");
+    }
+
+    [Test]
+    public void A_link_target_cannot_end_early_or_carry_markup()
+    {
+        StatusAnswerRenderer.LinkTarget("https://dash.example/a b)c(d<e>f[g]h\\i")
+            .Should().Be("https://dash.example/a%20b%29c%28d%3Ce%3Ef%5Bg%5Dh%5Ci");
     }
 }

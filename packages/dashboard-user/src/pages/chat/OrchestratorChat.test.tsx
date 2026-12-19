@@ -209,4 +209,77 @@ describe('OrchestratorChat', () => {
     });
     expect(input).toHaveValue('Keep this draft');
   });
+
+  it('renders status replies with bold and same-origin links, never foreign links or raw HTML', async () => {
+    const mock = createMockChannel('connected');
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes(`/api/chat/conversations/${CONV_ID}`)) {
+        return new Response(
+          JSON.stringify({
+            conversationId: CONV_ID,
+            messages: [
+              {
+                eventId: 'e-9',
+                sequenceNumber: 1,
+                conversationId: CONV_ID,
+                turnId: null,
+                direction: 'agent->user',
+                content:
+                  '**Live status**\n- run done — [the event](/events/7)\n- [evil](https://evil.example/x) <img src=x onerror=alert(1)>',
+                timestamp: '2026-12-01T00:00:00Z',
+              },
+            ],
+            nextCursor: null,
+            hasMore: false,
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          items: [{ conversationId: CONV_ID, lastActivityAt: '2026-12-01T00:00:00Z', lastSnippet: 's', messageCount: 1 }],
+          count: 1,
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }) as unknown as typeof fetch;
+
+    render(<OrchestratorChat channelFactory={() => mock.channel} />);
+    const msg = await screen.findByTestId('chat-msg-agent');
+    expect(msg.querySelector('strong')?.textContent).toBe('Live status');
+    expect(msg.textContent).not.toContain('**');
+    const anchors = msg.querySelectorAll('a');
+    expect(anchors).toHaveLength(1);
+    expect(anchors[0]!.getAttribute('href')).toBe('/events/7');
+    expect(msg.querySelector('img')).toBeNull();
+    expect(msg.textContent).toContain('https://evil.example/x');
+  });
+
+  it('opens the conversation named by ?conversation= even when it is not in the list', async () => {
+    const mock = createMockChannel('connected');
+    const other = '99999999-9999-4999-8999-999999999999';
+    const calls: string[] = [];
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      calls.push(url);
+      if (url.includes(`/api/chat/conversations/${other}`)) {
+        return new Response(
+          JSON.stringify({ conversationId: other, messages: [], nextCursor: null, hasMore: false }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          items: [{ conversationId: CONV_ID, lastActivityAt: '2026-12-01T00:00:00Z', lastSnippet: 's', messageCount: 1 }],
+          count: 1,
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }) as unknown as typeof fetch;
+    window.history.pushState({}, '', `/chat?conversation=${other}`);
+    render(<OrchestratorChat channelFactory={() => mock.channel} />);
+    await waitFor(() => expect(calls.some((u) => u.includes(`/api/chat/conversations/${other}`))).toBe(true));
+    window.history.pushState({}, '', '/');
+  });
 });

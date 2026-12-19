@@ -11,18 +11,20 @@ namespace Tamma.Api.Services.Status;
 /// <summary>Configuration for the status-answer job.</summary>
 public sealed class StatusAnswerOptions
 {
-    /// <summary>Config key shared with webhook registration: the public base URL of this deployment.</summary>
-    public const string PublicBaseUrlConfigKey = "Tamma:PublicBaseUrl";
+    /// <summary>
+    /// Config key of the customer dashboard's own base URL, the key every emailed customer link already
+    /// uses (see <c>DashboardUrls</c>). It is NOT <c>Tamma:PublicBaseUrl</c>, the webhook ingress base,
+    /// which serves no dashboard pages. Only this key counts here: the pre-split <c>Dashboard:Url</c>
+    /// ships as the admin app's dev port.
+    /// </summary>
+    public const string DashboardBaseUrlConfigKey = "Dashboard:CustomerUrl";
 
-    /// <summary>Base for the full links in an answer. When unset, links are rooted paths and the answer says so.</summary>
-    public string? PublicBaseUrl { get; set; }
-}
-
-/// <summary>Test seam: lets a test add a draft claim, as a model-written draft might.</summary>
-public sealed class StatusJobTestHooks
-{
-    /// <summary>Extra draft claims added at reconcile, given the 1-based gather loop.</summary>
-    public Func<int, IReadOnlyList<StatusClaim>>? DraftClaims { get; init; }
+    /// <summary>
+    /// Base for the full links in an answer: the user dashboard's origin. When no dashboard URL is
+    /// configured the links are rooted dashboard paths (<c>/events/42</c>), which the dashboard chat
+    /// resolves on its own origin, so they work without any setting.
+    /// </summary>
+    public string? DashboardBaseUrl { get; set; }
 }
 
 /// <summary>The outcome of one status-answer run.</summary>
@@ -32,7 +34,6 @@ public sealed record StatusAnswerResult(
     IReadOnlyList<string> StageTrace,
     int Claims,
     int StaleFlagged,
-    int GatherLoops,
     bool ComputedCheckOk);
 
 /// <summary>
@@ -57,41 +58,39 @@ public interface IStatusAnswerJob
 ///     event wins, every stale doc is listed.</item>
 ///   <item><b>answer</b> — <see cref="StatusAnswerRenderer"/> with a COMPUTED claim-source check
 ///     (<see cref="StatusReconciler.VerifyClaims"/>, never model-judged). A claim with no source read
-///     in this run sends the job back to gather, up to <see cref="MaxGatherLoops"/>; a claim that is
-///     still unsourced is dropped and said, never guessed. Emits <c>STATUS.ANSWER.COMPLETED</c>.</item>
+///     in this run, or with no link, is dropped and said ("Left out N statement(s)…"), never guessed.
+///     Emits <c>STATUS.ANSWER.COMPLETED</c>.</item>
 ///   <item><b>fix-stale</b> — emits <c>STATUS.STALE.FLAGGED</c> for each stale doc (flag only; it
 ///     edits nothing).</item>
 /// </list>
+/// There is no gather retry loop: Desktop retries because a MODEL writes its draft and may state a
+/// claim no source supports. Here every claim is computed from a gathered record, so the only way
+/// to get an unsourced claim is a reader returning a record with no link; that claim is dropped by
+/// the check, and re-reading the same records would not change it.
 /// The job never asks the person (it creates no task, approval or question) and never calls a
 /// model. It is scoped to one tenant: it passes the tenant id to every reader, writes events for
 /// that tenant only, and logs user and tenant ids only (never the question, an email or a token).
 /// </summary>
 public sealed class StatusAnswerJob : IStatusAnswerJob
 {
-    /// <summary>Maximum gather passes when the computed claim-source check finds unsourced claims.</summary>
-    public const int MaxGatherLoops = 3;
-
     private const string RecordedEventsNote =
-        "PRs, CI checks and tracker issues were read from this workspace's recorded events only, not fetched live.";
+        "Workflow runs, PRs, CI checks and tracker issues were read from this workspace's recorded events only, not from run records or fetched live.";
 
     private readonly IReadOnlyList<IStatusSourceReader> _readers;
     private readonly IEventRepository _events;
     private readonly StatusAnswerOptions _options;
     private readonly ILogger<StatusAnswerJob> _logger;
-    private readonly StatusJobTestHooks? _hooks;
 
     public StatusAnswerJob(
         IEnumerable<IStatusSourceReader> readers,
         IEventRepository events,
         IOptions<StatusAnswerOptions> options,
-        ILogger<StatusAnswerJob> logger,
-        StatusJobTestHooks? testHooks = null)
+        ILogger<StatusAnswerJob> logger)
     {
         _readers = (readers ?? throw new ArgumentNullException(nameof(readers))).ToList();
         _events = events ?? throw new ArgumentNullException(nameof(events));
         _options = options?.Value ?? new StatusAnswerOptions();
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
-        _hooks = testHooks;
     }
 
     public async Task<StatusAnswerResult> RunAsync(
@@ -105,36 +104,27 @@ public sealed class StatusAnswerJob : IStatusAnswerJob
 
         question ??= string.Empty;
         var runId = UuidV7.NewGuid().ToString("D");
-        var links = new StatusLinkBuilder(_options.PublicBaseUrl, tenantId);
+        var links = new StatusLinkBuilder(_options.DashboardBaseUrl);
         var trace = new List<string>();
 
         // 1. classify
         trace.Add("classify");
         var classification = StatusClassifier.Classify(question);
 
-        // 2–4. gather → reconcile → answer check, looping back to gather on an unsourced claim.
-        var loop = 0;
-        GatherOutput gathered;
-        ReconciledStatus reconciled;
-        ComputedClaimCheck check;
-        while (true)
-        {
-            loop++;
-            trace.Add("gather");
-            gathered = await GatherAsync(tenantId, userId, conversationId, runId, classification, links, ct).ConfigureAwait(false);
+        // 2. gather (read-only)
+        trace.Add("gather");
+        var gathered = await GatherAsync(tenantId, userId, conversationId, runId, classification, links, ct).ConfigureAwait(false);
 
-            trace.Add("reconcile");
-            reconciled = Reconcile(gathered, classification, loop);
+        // 3. reconcile
+        trace.Add("reconcile");
+        var reconciled = Reconcile(gathered, classification);
 
-            trace.Add("answer");
-            check = StatusReconciler.VerifyClaims(runId, reconciled.Claims, gathered.Sources);
-            if (check.Ok || loop >= MaxGatherLoops)
-                break;
-        }
-
-        // Still unsourced after the retries: drop those claims and say so, never guess.
+        // 4. answer, behind the COMPUTED claim-source check.
+        trace.Add("answer");
+        var check = StatusReconciler.VerifyClaims(runId, reconciled.Claims, gathered.Sources);
         if (!check.Ok)
         {
+            // Drop what no source read in this run supports, and say so; never guess.
             var valid = gathered.Sources.Where(g => g.ReadInRunId == runId).Select(g => g.SourceId).ToHashSet(StringComparer.Ordinal);
             reconciled = reconciled with
             {
@@ -156,7 +146,6 @@ public sealed class StatusAnswerJob : IStatusAnswerJob
             {
                 ["claims"] = reconciled.Claims.Count,
                 ["staleCount"] = reconciled.StaleItems.Count,
-                ["gatherLoops"] = loop,
                 ["computedCheckOk"] = finalCheck.Ok,
                 ["sourcesChecked"] = reconciled.SourcesChecked.Count,
                 ["sourcesUnread"] = reconciled.SourcesUnread.Count,
@@ -181,11 +170,11 @@ public sealed class StatusAnswerJob : IStatusAnswerJob
         }
 
         _logger.LogInformation(
-            "status-answer run {RunId} for tenant {TenantId} user {UserId}: claims={Claims} stale={Stale} loops={Loops} checkOk={CheckOk} unread={Unread}",
-            runId, tenantId, userId, reconciled.Claims.Count, reconciled.StaleItems.Count, loop, finalCheck.Ok, reconciled.SourcesUnread.Count);
+            "status-answer run {RunId} for tenant {TenantId} user {UserId}: claims={Claims} stale={Stale} checkOk={CheckOk} unread={Unread}",
+            runId, tenantId, userId, reconciled.Claims.Count, reconciled.StaleItems.Count, finalCheck.Ok, reconciled.SourcesUnread.Count);
 
         return new StatusAnswerResult(
-            runId, reply, trace, reconciled.Claims.Count, reconciled.StaleItems.Count, loop, finalCheck.Ok);
+            runId, reply, trace, reconciled.Claims.Count, reconciled.StaleItems.Count, finalCheck.Ok);
     }
 
     // ── gather ───────────────────────────────────────────────────────────
@@ -246,8 +235,6 @@ public sealed class StatusAnswerJob : IStatusAnswerJob
         // Say plainly what was not read live: PRs, checks and tracker issues come from recorded events.
         if (wanted.Contains(LiveSourceKind.PullRequests) || wanted.Contains(LiveSourceKind.TrackerIssues))
             notes.Add(RecordedEventsNote);
-        if (!links.IsAbsolute)
-            notes.Add("Links are relative to the Tamma API: set Tamma:PublicBaseUrl for full links.");
 
         // A label that was read by another reader is not unread.
         unread.ExceptWith(checkedLabels);
@@ -256,20 +243,14 @@ public sealed class StatusAnswerJob : IStatusAnswerJob
 
     // ── reconcile ────────────────────────────────────────────────────────
 
-    private ReconciledStatus Reconcile(GatherOutput gathered, StatusClassification classification, int loop)
-    {
-        var reconciled = StatusReconciler.Reconcile(gathered.Sources, gathered.Checked) with
+    private static ReconciledStatus Reconcile(GatherOutput gathered, StatusClassification classification) =>
+        StatusReconciler.Reconcile(gathered.Sources, gathered.Checked) with
         {
             SourcesUnread = gathered.Unread,
             Notes = gathered.Notes,
             Focus = classification.Focus,
             FailedOnly = classification.FailedOnly,
         };
-
-        if (_hooks?.DraftClaims?.Invoke(loop) is { Count: > 0 } extra)
-            reconciled = reconciled with { Claims = reconciled.Claims.Concat(extra).ToList() };
-        return reconciled;
-    }
 
     // ── events ───────────────────────────────────────────────────────────
 

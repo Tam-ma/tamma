@@ -15,6 +15,7 @@
  *                                         invitee may have no account, 45-3)
  *   /invites/pending                      public (?inviteId=; informational, 45-3)
  *   /                                     AuthGuard → AppLayout → DashboardHome
+ *   /events/:sequence                     AuthGuard → AppLayout → EventView (D15-26; members read)
  *   /alerts                               AuthGuard → AppLayout → TenantAlertFeed
  *   /settings/billing                     AuthGuard → AppLayout → PlanPricingPage
  *   /settings/models                      AuthGuard → AppLayout → ModelSettingsPage (Story 46-3;
@@ -73,6 +74,8 @@ import { ModelSettingsPage } from './pages/models/ModelSettingsPage';
 // Story 39-19 — Orchestrator Chat & Task View.
 import { OrchestratorChat } from './pages/chat/OrchestratorChat';
 import { TaskView } from './pages/tasks/TaskView';
+// D15-26 — one recorded event (status-answer source links).
+import { EventView } from './pages/events/EventView';
 import { NotFoundPage } from './pages/NotFoundPage';
 
 import type { JSX } from 'react';
@@ -96,6 +99,7 @@ export const ROUTE_PATHS: string[] = [
   '/',
   '/chat',
   '/tasks',
+  '/events/1',
   '/task-graph',
   '/logs',
   '/alerts',
@@ -164,6 +168,8 @@ export function App(): JSX.Element {
             {/* Story 39-19 — Orchestrator Chat & Task View (MemberAccess, per-user scoped). */}
             <Route path="/chat" element={<OrchestratorChat />} />
             <Route path="/tasks" element={<TaskView />} />
+            {/* D15-26 — one recorded event of the caller's tenant (MemberAccess; WorkflowsView read). */}
+            <Route path="/events/:sequence" element={<EventView />} />
             {/* Story 2-15 (#138) — task dependency graph (MemberAccess, tenant-scoped). */}
             <Route path="/task-graph" element={<TaskGraphPage />} />
             <Route

@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Options;
+using Tamma.Api.Endpoints;
 using Tamma.Api.Services.Chat;
 using Tamma.Api.Services.Tasks;
 using Tamma.Data.Repositories;
@@ -17,8 +18,13 @@ public static class StatusServiceCollectionExtensions
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(configuration);
 
+        // The customer dashboard base (Dashboard:CustomerUrl, the key every emailed link uses), only when the operator
+        // set it (never the admin-port Dashboard:Url default): with none, links are rooted dashboard paths that work on any dashboard host.
         services.Configure<StatusAnswerOptions>(o =>
-            o.PublicBaseUrl = configuration[StatusAnswerOptions.PublicBaseUrlConfigKey]);
+            o.DashboardBaseUrl = DashboardUrls.ConfiguredCustomerUrl(configuration));
+
+        // One window per process, shared by every request.
+        services.AddSingleton<IStatusAnswerThrottle>(_ => new StatusAnswerThrottle());
 
         services.AddScoped<IStatusSourceReader, EventStoreStatusReader>();
         services.AddScoped<IStatusSourceReader, TaskBoardStatusReader>();

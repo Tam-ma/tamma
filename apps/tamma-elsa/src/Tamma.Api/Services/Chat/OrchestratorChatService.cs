@@ -44,10 +44,15 @@ public sealed class OrchestratorChatService : IOrchestratorChatRelay
     private readonly OrchestratorHostOptions _hostOptions;
     private readonly ILogger<OrchestratorChatService> _logger;
     private readonly IStatusAnswerJob? _statusJob;
+    private readonly IStatusAnswerThrottle? _statusThrottle;
 
     /// <summary>The reply when the status job fails: it says so and asks nothing.</summary>
     internal const string StatusFailureReply =
         "Could not finish the status check; nothing was changed. Ask again in a moment.";
+
+    /// <summary>The reply when a user asks status questions faster than the per-user limit allows.</summary>
+    internal const string StatusThrottledReply =
+        "That is a lot of status questions in a short time. Wait a minute and ask again; nothing was changed.";
 
     public OrchestratorChatService(
         IOrchestratorAgentRegistry agents,
@@ -55,7 +60,8 @@ public sealed class OrchestratorChatService : IOrchestratorChatRelay
         IUserChannelSender userChannel,
         IOptions<OrchestratorHostOptions> hostOptions,
         ILogger<OrchestratorChatService> logger,
-        IStatusAnswerJob? statusJob = null)
+        IStatusAnswerJob? statusJob = null,
+        IStatusAnswerThrottle? statusThrottle = null)
     {
         _agents = agents ?? throw new ArgumentNullException(nameof(agents));
         _recorder = recorder ?? throw new ArgumentNullException(nameof(recorder));
@@ -63,6 +69,7 @@ public sealed class OrchestratorChatService : IOrchestratorChatRelay
         _hostOptions = hostOptions?.Value ?? new OrchestratorHostOptions();
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _statusJob = statusJob;
+        _statusThrottle = statusThrottle;
     }
 
     /// <inheritdoc />
@@ -181,6 +188,17 @@ public sealed class OrchestratorChatService : IOrchestratorChatRelay
         await _recorder.RecordReceivedAsync(tenantId, userId, stampedInbound, ct).ConfigureAwait(false);
 
         string text;
+        if (_statusThrottle is not null && !_statusThrottle.TryAcquire(tenantId, userId))
+        {
+            // Over the per-user limit: no reads at all, and the reply says why.
+            _logger.LogInformation(
+                "status-answer throttled for tenant {TenantId} user {UserId}", tenantId, userId);
+            return await RelayAgentReplyAsync(
+                tenantId,
+                new AgentConversationMessage(conversationId, userId, "agent->user", StatusThrottledReply),
+                ct).ConfigureAwait(false);
+        }
+
         try
         {
             var result = await _statusJob!

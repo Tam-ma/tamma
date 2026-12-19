@@ -1,13 +1,18 @@
+using System.Security.Claims;
 using FluentAssertions;
+using Microsoft.AspNetCore.SignalR;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Moq;
 using NUnit.Framework;
+using Tamma.Api.Hubs;
+using Tamma.Api.Services.Channels;
 using Tamma.Api.Services.Chat;
 using Tamma.Api.Services.Orchestrator;
 using Tamma.Api.Services.Status;
 using Tamma.Core.Documents.Channels;
 using Tamma.Core.Status;
+using Tamma.Data.Repositories;
 
 namespace Tamma.Api.Tests.Status;
 
@@ -35,7 +40,7 @@ public sealed class StatusChatRoutingTests
         public List<AgentConversationMessage> Sent { get; } = new();
         public bool HostEnabled { get; set; }
 
-        public Harness(string reply = "**Live status**\n- x (source: https://tamma.example/api/tasks/1)")
+        public Harness(string reply = "**Live status**\n- x ([source](/tasks?session=1))")
         {
             Recorder.Setup(r => r.RecordReceivedAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<AgentConversationMessage>(), It.IsAny<CancellationToken>()))
                 .Callback<Guid, Guid, AgentConversationMessage, CancellationToken>((_, _, m, _) => { Order.Add("received"); Received.Add(m); })
@@ -48,14 +53,17 @@ public sealed class StatusChatRoutingTests
                 .Returns(Task.CompletedTask);
             Job.Setup(j => j.RunAsync(Tenant, User, It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
                 .Callback(() => Order.Add("job"))
-                .ReturnsAsync(() => new StatusAnswerResult("run-1", reply, new[] { "classify", "gather", "reconcile", "answer", "fix-stale" }, 1, 0, 1, true));
+                .ReturnsAsync(() => new StatusAnswerResult("run-1", reply, new[] { "classify", "gather", "reconcile", "answer", "fix-stale" }, 1, 0, true));
         }
+
+        public IStatusAnswerThrottle? Throttle { get; set; }
 
         public OrchestratorChatService Service(bool withJob = true) =>
             new(Agents.Object, Recorder.Object, Sender.Object,
                 Options.Create(new OrchestratorHostOptions { Enabled = HostEnabled }),
                 NullLogger<OrchestratorChatService>.Instance,
-                withJob ? Job.Object : null);
+                withJob ? Job.Object : null,
+                Throttle);
     }
 
     [TestCase("Is D15 done?")]
@@ -170,6 +178,102 @@ public sealed class StatusChatRoutingTests
             .Accepted.Should().BeFalse();
         (await h.Service().RelayUserMessageAsync(Tenant, User, new AgentConversationMessage(Guid.NewGuid(), User, "user->agent", "  "), CancellationToken.None))
             .Accepted.Should().BeFalse();
+        h.Job.VerifyNoOtherCalls();
+        h.Recorder.VerifyNoOtherCalls();
+    }
+
+    private sealed class FixedClock : TimeProvider
+    {
+        public DateTimeOffset Now { get; set; } = DateTimeOffset.Parse("2026-12-19T12:00:00Z");
+        public override DateTimeOffset GetUtcNow() => Now;
+    }
+
+    [Test]
+    public async Task A_user_asking_status_questions_too_fast_is_throttled_without_any_read_and_told_so()
+    {
+        var clock = new FixedClock();
+        var h = new Harness { Throttle = new StatusAnswerThrottle(clock) };
+        var service = h.Service();
+        var conv = Guid.NewGuid();
+
+        for (var i = 0; i < StatusAnswerThrottle.MaxPerWindow; i++)
+            (await service.RelayUserMessageAsync(Tenant, User, new AgentConversationMessage(conv, User, "user->agent", "status?"), CancellationToken.None))
+                .Accepted.Should().BeTrue();
+        h.Job.Verify(j => j.RunAsync(Tenant, User, conv, It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Exactly(StatusAnswerThrottle.MaxPerWindow));
+
+        var over = await service.RelayUserMessageAsync(Tenant, User, new AgentConversationMessage(conv, User, "user->agent", "status?"), CancellationToken.None);
+
+        over.Accepted.Should().BeTrue("the turn is answered, just not with reads");
+        h.Job.Verify(j => j.RunAsync(Tenant, User, conv, It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Exactly(StatusAnswerThrottle.MaxPerWindow), "no further read ran");
+        h.Sent.Last().Text.Should().Be(OrchestratorChatService.StatusThrottledReply);
+        h.Sent.Count.Should().Be(StatusAnswerThrottle.MaxPerWindow + 1, "the throttled turn is still recorded and shown");
+
+        clock.Now += StatusAnswerThrottle.Window;
+        (await service.RelayUserMessageAsync(Tenant, User, new AgentConversationMessage(conv, User, "user->agent", "status?"), CancellationToken.None))
+            .Accepted.Should().BeTrue();
+        h.Sent.Last().Text.Should().NotBe(OrchestratorChatService.StatusThrottledReply, "the window has passed");
+    }
+
+    [Test]
+    public void The_throttle_is_per_user_and_per_tenant()
+    {
+        var clock = new FixedClock();
+        var t = new StatusAnswerThrottle(clock);
+        var other = Guid.NewGuid();
+        for (var i = 0; i < StatusAnswerThrottle.MaxPerWindow; i++)
+            t.TryAcquire(Tenant, User).Should().BeTrue();
+        t.TryAcquire(Tenant, User).Should().BeFalse();
+        t.TryAcquire(Tenant, other).Should().BeTrue("another user has their own window");
+        t.TryAcquire(Guid.NewGuid(), User).Should().BeTrue("the same user id in another tenant has its own window");
+    }
+
+    // ── the SignalR hub leg (UserChannelHub.SendAgentMessage → chat service → job) ──
+
+    private static UserChannelHub HubFor(OrchestratorChatService chat, Guid tenantId, Guid userId)
+    {
+        var hub = new UserChannelHub(
+            Mock.Of<IChannelOutboxRepository>(), chat, NullLogger<UserChannelHub>.Instance);
+        var principal = new ClaimsPrincipal(new ClaimsIdentity(new[]
+        {
+            new Claim("tenantId", tenantId.ToString("D")),
+            new Claim("sub", userId.ToString("D")),
+        }, "test"));
+        var ctx = new Mock<HubCallerContext>();
+        ctx.SetupGet(c => c.User).Returns(principal);
+        ctx.SetupGet(c => c.ConnectionId).Returns("conn-1");
+        ctx.SetupGet(c => c.ConnectionAborted).Returns(CancellationToken.None);
+        hub.Context = ctx.Object;
+        return hub;
+    }
+
+    [Test]
+    public async Task A_status_question_sent_over_the_hub_reaches_the_job_as_the_connected_tenant_and_user_never_the_payloads()
+    {
+        var h = new Harness();
+        var hub = HubFor(h.Service(), Tenant, User);
+        var conv = Guid.NewGuid();
+        var spoofedUser = Guid.NewGuid();
+
+        var result = await hub.SendAgentMessage(new AgentConversationMessage(conv, spoofedUser, "agent->user", "ما حالة المشروع؟"));
+
+        result.Accepted.Should().BeTrue();
+        h.Job.Verify(j => j.RunAsync(Tenant, User, conv, "ما حالة المشروع؟", It.IsAny<CancellationToken>()), Times.Once);
+        h.Job.Verify(j => j.RunAsync(It.IsAny<Guid>(), spoofedUser, It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+        h.Received.Single().UserId.Should().Be(User, "the hub stamps the user id from the claims");
+        h.Received.Single().Direction.Should().Be("user->agent");
+        h.Pushed.Single().RecipientUserId.Should().Be(User);
+        h.Agents.VerifyNoOtherCalls();
+    }
+
+    [Test]
+    public async Task A_hub_connection_with_no_tenant_claim_never_reaches_the_job()
+    {
+        var h = new Harness();
+        var hub = HubFor(h.Service(), Guid.Empty, User);
+
+        var result = await hub.SendAgentMessage(new AgentConversationMessage(Guid.NewGuid(), User, "user->agent", "status?"));
+
+        result.Accepted.Should().BeFalse();
         h.Job.VerifyNoOtherCalls();
         h.Recorder.VerifyNoOtherCalls();
     }

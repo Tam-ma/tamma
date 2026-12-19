@@ -2,23 +2,38 @@ namespace Tamma.Core.Status;
 
 /// <summary>
 /// The SaaS equivalent of Desktop's <c>desktop_link</c>: a full link for every source the job
-/// reads. Links are built from the configured public base URL (<c>Tamma:PublicBaseUrl</c>) and
-/// point at member-readable API/dashboard routes of the SAME tenant. Every path segment is
-/// escaped, so an id taken from a stored record can never add path, query or fragment parts.
-/// Without a configured absolute http(s) base the links are rooted paths and
-/// <see cref="IsAbsolute"/> is <c>false</c> (the answer then says so).
+/// reads. A link opens a page of the user dashboard (<c>packages/dashboard-user</c>) that a plain
+/// tenant member can open and that shows the thing the claim names. It is NOT a JSON API route:
+/// the API has no cookie sign-in, so a browser opening an API route gets a 401.
+///
+/// <para>The link kinds, and the dashboard route each one targets (the contract test
+/// <c>StatusLinkRoutesTests</c> pins every one against <c>App.tsx</c>, the member guards, and the
+/// API routes the page reads):
+/// <list type="bullet">
+///   <item><see cref="Task"/> → <c>/tasks?session={guid}</c> — the member's own task inbox, row highlighted.</item>
+///   <item><see cref="Conversation"/> → <c>/chat?conversation={guid}</c> — the member's own conversation.</item>
+///   <item><see cref="Event"/> → <c>/events/{sequence}</c> — one recorded event of the tenant.</item>
+/// </list></para>
+///
+/// <para>The base is the customer dashboard URL (<c>Dashboard:CustomerUrl</c>, falling back to
+/// <c>Dashboard:Url</c>), never the webhook ingress base <c>Tamma:PublicBaseUrl</c>. With no
+/// absolute base the links are rooted dashboard paths, which the dashboard chat resolves on its
+/// own origin. Every id is parsed or escaped, so a value taken from a stored record can never add
+/// path, query or fragment parts.</para>
 /// </summary>
 public sealed class StatusLinkBuilder
 {
-    private readonly string _base;
-    private readonly Guid _tenantId;
+    /// <summary>Dashboard route patterns this builder can emit (the contract test checks each).</summary>
+    public static IReadOnlyList<string> DashboardRoutePatterns { get; } =
+        ["/tasks", "/chat", "/events/:sequence"];
 
-    public StatusLinkBuilder(string? publicBaseUrl, Guid tenantId)
+    private readonly string _base;
+
+    public StatusLinkBuilder(string? dashboardBaseUrl)
     {
-        _tenantId = tenantId;
         _base = string.Empty;
-        if (!string.IsNullOrWhiteSpace(publicBaseUrl)
-            && Uri.TryCreate(publicBaseUrl.Trim(), UriKind.Absolute, out var uri)
+        if (!string.IsNullOrWhiteSpace(dashboardBaseUrl)
+            && Uri.TryCreate(dashboardBaseUrl.Trim(), UriKind.Absolute, out var uri)
             && uri.Scheme is "http" or "https")
         {
             _base = uri.GetLeftPart(UriPartial.Authority) + uri.AbsolutePath.TrimEnd('/');
@@ -29,26 +44,17 @@ public sealed class StatusLinkBuilder
     /// <summary>True when links carry scheme and host.</summary>
     public bool IsAbsolute { get; }
 
-    /// <summary>A pending or completed decision / approval card in the Task View.</summary>
-    public string Task(Guid sessionId) => $"{_base}/api/tasks/{Seg(sessionId.ToString("D"))}";
+    /// <summary>A decision / approval card in the member's Task View.</summary>
+    public string Task(Guid sessionId) => $"{_base}/tasks?session={sessionId:D}";
 
     /// <summary>One chat conversation (the caller's own).</summary>
-    public string Conversation(Guid conversationId) => $"{_base}/api/chat/conversations/{Seg(conversationId.ToString("D"))}";
+    public string Conversation(Guid conversationId) => $"{_base}/chat?conversation={conversationId:D}";
 
-    /// <summary>A workflow / agent run.</summary>
-    public string Run(string runId) => $"{_base}/api/v1/runs/{Seg(runId)}";
-
-    /// <summary>A recorded event, by type and sequence (the trail page starts just after it).</summary>
-    public string Event(string eventType, long sequence) =>
-        $"{_base}/api/v1/orgs/{_tenantId:D}/audit?action={Uri.EscapeDataString(eventType)}&cursor={sequence + 1}";
-
-    /// <summary>The user's task inbox (used when a source has no better target).</summary>
-    public string Inbox() => $"{_base}/tasks";
-
-    private static string Seg(string value)
+    /// <summary>One recorded event, by its sequence number.</summary>
+    public string Event(long sequence)
     {
-        var escaped = Uri.EscapeDataString(value ?? string.Empty);
-        // "." and ".." are unreserved, so they survive escaping and would be dot-segments.
-        return escaped is "." or ".." ? escaped.Replace(".", "%2E") : escaped;
+        if (sequence < 1)
+            throw new ArgumentOutOfRangeException(nameof(sequence), "An event sequence number is positive.");
+        return $"{_base}/events/{sequence.ToString(System.Globalization.CultureInfo.InvariantCulture)}";
     }
 }

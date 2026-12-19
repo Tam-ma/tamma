@@ -29,7 +29,7 @@ public sealed class StatusTenantIsolationTests
     private static readonly Guid UserB1 = Guid.Parse("b1b1b1b1-0000-0000-0000-000000000001");
 
     private static StatusSourceContext Ctx(Guid tenant, Guid user, params string[] tokens) =>
-        new(tenant, user, "run-1", Guid.NewGuid(), tokens, new StatusLinkBuilder("https://tamma.example", tenant));
+        new(tenant, user, "run-1", Guid.NewGuid(), tokens, new StatusLinkBuilder("https://dash.example"));
 
     private static (InMemoryTenantEventRepository Events, StatusAnswerJob Job) BuildJob(Mock<ITaskAudienceResolver>? resolver = null)
     {
@@ -42,7 +42,7 @@ public sealed class StatusTenantIsolationTests
             new ThreadHistoryStatusReader(new ChatHistoryProjection(events)),
         };
         var job = new StatusAnswerJob(readers, events,
-            Options.Create(new StatusAnswerOptions { PublicBaseUrl = "https://tamma.example" }),
+            Options.Create(new StatusAnswerOptions { DashboardBaseUrl = "https://dash.example" }),
             NullLogger<StatusAnswerJob>.Instance);
         return (events, job);
     }
@@ -99,8 +99,8 @@ public sealed class StatusTenantIsolationTests
             Data = JsonSerializer.Serialize(new { workItemId = "ALPHA-1", title = "Alpha work", to = "done" }),
             CreatedAt = DateTime.UtcNow,
         };
-        leaky.Setup(r => r.QueryEventsAsync(TenantA, null, false, null, null, null, null, null, It.IsAny<int>(), false))
-            .ReturnsAsync(((IReadOnlyList<DomainEvent>)new[] { foreign, own }, (int?)null));
+        leaky.Setup(r => r.QueryRecentExcludingTypePrefixesAsync(TenantA, It.IsAny<IReadOnlyList<string>>(), It.IsAny<int>()))
+            .ReturnsAsync((IReadOnlyList<DomainEvent>)new[] { foreign, own });
 
         var reader = new EventStoreStatusReader(leaky.Object, NullLogger<EventStoreStatusReader>.Instance);
         var read = await reader.ReadAsync(Ctx(TenantA, UserA1), CancellationToken.None);
@@ -170,7 +170,7 @@ public sealed class StatusTenantIsolationTests
         var asA1 = await reader.ReadAsync(Ctx(TenantA, UserA1), CancellationToken.None);
         asA1.Sources.Should().ContainSingle();
         asA1.Sources[0].SourceId.Should().Be($"task:{sessionA:D}");
-        asA1.Sources[0].Link.Should().Be($"https://tamma.example/api/tasks/{sessionA:D}");
+        asA1.Sources[0].Link.Should().Be($"https://dash.example/tasks?session={sessionA:D}");
         asA1.Sources[0].State.Should().Be("pending");
         asA1.Sources[0].WaitingOn.Should().Contain("member");
         asA1.Sources.Should().NotContain(s => s.Summary.Contains("beta") || s.Title.Contains("beta"));
@@ -193,12 +193,12 @@ public sealed class StatusTenantIsolationTests
 
         var reader = new ThreadHistoryStatusReader(new ChatHistoryProjection(events));
         var ctx = new StatusSourceContext(TenantA, UserA1, "run-1", convCurrent, Array.Empty<string>(),
-            new StatusLinkBuilder("https://tamma.example", TenantA));
+            new StatusLinkBuilder("https://dash.example"));
         var read = await reader.ReadAsync(ctx, CancellationToken.None);
 
         read.Sources.Should().ContainSingle();
         read.Sources[0].Summary.Should().Contain("A1 earlier chat");
-        read.Sources[0].Link.Should().Be($"https://tamma.example/api/chat/conversations/{convA1:D}");
+        read.Sources[0].Link.Should().Be($"https://dash.example/chat?conversation={convA1:D}");
         read.Sources.Should().NotContain(s => s.Summary.Contains("A2") || s.Summary.Contains("B1"));
     }
 
@@ -214,7 +214,7 @@ public sealed class StatusTenantIsolationTests
 
         a.Reply.Should().Contain("Alpha feature").And.NotContain("Beta feature");
         b.Reply.Should().Contain("Beta feature").And.NotContain("Alpha feature");
-        a.Reply.Should().Contain($"/api/v1/orgs/{TenantA}/audit").And.NotContain(TenantB.ToString());
-        b.Reply.Should().Contain($"/api/v1/orgs/{TenantB}/audit").And.NotContain(TenantA.ToString());
+        a.Reply.Should().Contain("](https://dash.example/events/").And.NotContain("/api/").And.NotContain(TenantB.ToString());
+        b.Reply.Should().Contain("](https://dash.example/events/").And.NotContain("/api/").And.NotContain(TenantA.ToString());
     }
 }

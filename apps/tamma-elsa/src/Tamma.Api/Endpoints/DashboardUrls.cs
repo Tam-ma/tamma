@@ -47,6 +47,19 @@ public static class DashboardUrls
     }
 
     /// <summary>
+    /// The customer dashboard's own base URL ONLY when the operator set <c>Dashboard:CustomerUrl</c>;
+    /// <c>null</c> otherwise. Unlike <see cref="CustomerBase"/> it ignores the pre-split
+    /// <c>Dashboard:Url</c> (which ships as <c>http://localhost:3001</c>, the ADMIN app's dev port)
+    /// and never falls back to the production host. For links that should stay relative to whatever
+    /// dashboard serves them unless the operator names the customer host (status-answer links).
+    /// </summary>
+    public static string? ConfiguredCustomerUrl(IConfiguration config)
+    {
+        var customer = config["Dashboard:CustomerUrl"];
+        return string.IsNullOrWhiteSpace(customer) ? null : customer.Trim().TrimEnd('/');
+    }
+
+    /// <summary>
     /// Hostname re-layout (2026-07-28) — the customer app legitimately serves
     /// from more than one origin (app.tamma.dev AND dash.tamma.dev in Tamma's
     /// own deploy), so the CORS list needs origins beyond the two Dashboard
