@@ -1099,12 +1099,202 @@ public class BrainCellBridgeExecutionTests
             .Should().BeEquivalentTo(new { Ok = false, StatusCode = 422, Error = "full_v3_disabled" });
     }
 
-    [Test]
-    public async Task Start_with_v3_keeps_v2_behaviour_and_is_not_downgraded()
+    private void FullV3Gate(bool on) => _provider.GetRequiredService<BrainCellOptions>().EnableFullV3 = on;
+
+    private static InternalCellStartRequest V3Start(string workflowId = DesktopTriagePolicy.WorkflowId, bool fullV3 = true)
     {
-        var start = await StartAsync("Fix the login button", protocolVersion: "v3");
+        var r = StartRequest("Fix the login button", workflowId: workflowId, protocolVersion: "v3");
+        var caps = r.Capabilities?.ToList() ?? new List<string>();
+        if (fullV3) caps.Add(BrainCellCapabilities.FullV3);
+        return new InternalCellStartRequest
+        {
+            RunId = r.RunId, Caller = r.Caller, WorkflowId = r.WorkflowId, Issue = r.Issue,
+            ProtocolVersion = r.ProtocolVersion, Capabilities = caps,
+            RunContext = new RunContext { DeviceId = "dev-1", ThreadId = "th-1", Origin = RunOrigin.Chat },
+        };
+    }
+
+    private async Task<(InternalCellDirectiveResponse Start, string StoredVersion, string? FullV3)> StartStoredAsync(InternalCellStartRequest request)
+    {
+        var start = await Bridge(b => b.StartAsync(request, default));
+        start.Ok.Should().BeTrue($"start failed: {start.StatusCode} {start.Error}");
+        var state = await StoredStateAsync(start.Value!.ElsaInstanceId);
+        state.Properties.TryGetValue(ElsaBrainCellBridgeService.PropFullV3, out var full);
+        return (start.Value!, state.Properties[ElsaBrainCellBridgeService.PropProtocolVersion].ToString()!, full?.ToString());
+    }
+
+    /// <summary>D14-1 AC5: with EnableFullV3 off a v3 request runs and is stored as v2, so no v3 behaviour applies.</summary>
+    [Test]
+    public async Task Start_with_v3_and_the_gate_off_runs_as_v2()
+    {
+        FullV3Gate(false);
+        var (start, version, full) = await StartStoredAsync(V3Start());
+        version.Should().Be("v2");
+        full.Should().BeNullOrEmpty();
+        // Triage keeps the v2 roles: the context scan is a planner step, not a developer one.
+        start = await NextAsync(start, DesktopTriagePolicy.Mark, Receipt(ReceiptStatus.Succeeded));
+        ExpectExecute(start, DesktopTriagePolicy.Context).Role.Should().Be(BrainRole.Planner);
+    }
+
+    [Test]
+    public async Task Start_with_v3_but_without_full_v3_runs_as_v2_even_with_the_gate_on()
+    {
+        FullV3Gate(true);
+        var (_, version, full) = await StartStoredAsync(V3Start(fullV3: false));
+        version.Should().Be("v2");
+        full.Should().BeNullOrEmpty();
+    }
+
+    [Test]
+    public async Task Start_with_v3_full_v3_and_the_gate_on_is_v3()
+    {
+        FullV3Gate(true);
+        var (start, version, full) = await StartStoredAsync(V3Start());
+        version.Should().Be("v3");
+        full.Should().Be("true");
+        start = await NextAsync(start, DesktopTriagePolicy.Mark, Receipt(ReceiptStatus.Succeeded));
+        ExpectExecute(start, DesktopTriagePolicy.Context).Role.Should().Be(BrainRole.Developer);
+    }
+
+    [Test]
+    public async Task Start_with_v3_on_the_general_cycle_and_the_gate_off_is_not_downgraded_to_v1()
+    {
+        FullV3Gate(false);
+        var (start, version, _) = await StartStoredAsync(V3Start(DesktopCyclePolicy.RootWorkflowId));
+        version.Should().Be("v2");
         start.Decision.Should().BeOfType<InternalCellDecision.Execute>();
         start.WorkflowId.Should().Be(DesktopCyclePolicy.RootWorkflowId);
+    }
+
+    private static InternalCellInterveneRequest Intervene(
+        InternalCellDirectiveResponse run, string tenant = Tenant, string? bookmark = null, string? clientRequestId = "iv-1") => new()
+    {
+        RunId = "run-1",
+        Caller = Caller(tenant),
+        ElsaInstanceId = run.ElsaInstanceId,
+        BookmarkToken = bookmark ?? run.BookmarkToken!,
+        Kind = InterventionKind.SkipStep,
+        Instruction = "skip this one",
+        ClientRequestId = clientRequestId,
+    };
+
+    [Test]
+    public async Task Intervene_is_refused_while_the_gate_is_off()
+    {
+        FullV3Gate(true);
+        var (start, _, _) = await StartStoredAsync(V3Start());
+        FullV3Gate(false);
+        (await Bridge(b => b.InterveneAsync(Intervene(start), default)))
+            .Should().BeEquivalentTo(new { Ok = false, StatusCode = 422, Error = "full_v3_disabled" });
+    }
+
+    [Test]
+    public async Task Intervene_needs_a_v3_run()
+    {
+        FullV3Gate(true);
+        var (start, _, _) = await StartStoredAsync(V3Start(fullV3: false));
+        (await Bridge(b => b.InterveneAsync(Intervene(start), default)))
+            .Should().BeEquivalentTo(new { Ok = false, StatusCode = 422, Error = "protocol_v3_required" });
+    }
+
+    [Test]
+    public async Task Intervene_needs_the_run_to_hold_full_v3()
+    {
+        FullV3Gate(true);
+        var (start, _, _) = await StartStoredAsync(V3Start());
+        // A run stored as v3 without the full_v3 mark (as an older cell could have left it).
+        using (var scope = _provider.CreateScope())
+        {
+            var client = await scope.ServiceProvider.GetRequiredService<IWorkflowRuntime>().CreateClientAsync(start.ElsaInstanceId);
+            var state = await client.ExportStateAsync();
+            state.Properties.Remove(ElsaBrainCellBridgeService.PropFullV3);
+            await client.ImportStateAsync(state);
+        }
+        (await Bridge(b => b.InterveneAsync(Intervene(start), default)))
+            .Should().BeEquivalentTo(new { Ok = false, StatusCode = 422, Error = "full_v3_capability_required" });
+    }
+
+    [Test]
+    public async Task Intervene_refuses_a_stale_bookmark_and_another_tenant()
+    {
+        FullV3Gate(true);
+        var (start, _, _) = await StartStoredAsync(V3Start());
+        (await Bridge(b => b.InterveneAsync(Intervene(start, bookmark: "bm-stale"), default)))
+            .Should().BeEquivalentTo(new { Ok = false, StatusCode = 409, Error = "stale_bookmark" });
+        var foreign = await Bridge(b => b.InterveneAsync(Intervene(start, tenant: "tenant-b"), default));
+        foreign.StatusCode.Should().Be(404, "another tenant must not learn the instance exists");
+    }
+
+    [Test]
+    public async Task Intervene_refuses_a_client_request_id_with_a_control_character()
+        => (await Bridge(b => b.InterveneAsync(Intervene(new InternalCellDirectiveResponse
+            {
+                ElsaInstanceId = "i-1", BookmarkToken = "bm-1", WorkflowVersion = "1", PackVersion = "p",
+                Decision = new InternalCellDecision.Complete(),
+            }, clientRequestId: "iv\n1"), default)))
+            .Should().BeEquivalentTo(new { Ok = false, StatusCode = 400, Error = "invalid_client_request_id" });
+
+    /// <summary>
+    /// No intervention has an effect yet: a valid request is answered 422 not_implemented and
+    /// writes nothing, so a retry with the same client_request_id gets the same answer and no
+    /// duplicate intervention.applied / step.skipped events.
+    /// </summary>
+    [Test]
+    public async Task Intervene_is_not_implemented_yet_writes_no_events_and_retries_the_same()
+    {
+        FullV3Gate(true);
+        var (start, _, _) = await StartStoredAsync(V3Start());
+        var before = await StoredStateAsync(start.ElsaInstanceId);
+        before.Properties.TryGetValue(DesktopStepMailbox.EventsProperty, out var eventsBefore);
+        for (var i = 0; i < 2; i++)
+        {
+            (await Bridge(b => b.InterveneAsync(Intervene(start), default)))
+                .Should().BeEquivalentTo(new { Ok = false, StatusCode = 422, Error = "not_implemented" });
+        }
+        var after = await StoredStateAsync(start.ElsaInstanceId);
+        after.Properties.TryGetValue(DesktopStepMailbox.EventsProperty, out var eventsAfter);
+        (eventsAfter?.ToString()).Should().Be(eventsBefore?.ToString());
+        (eventsAfter?.ToString() ?? string.Empty).Should().NotContain("intervention.applied").And.NotContain("step.skipped");
+        // The run is untouched: the pending step still takes its receipt.
+        ExpectExecute(await NextAsync(start, DesktopTriagePolicy.Mark, Receipt(ReceiptStatus.Succeeded)), DesktopTriagePolicy.Context);
+    }
+
+    [Test]
+    public async Task FireTrigger_needs_the_full_v3_capability_when_the_gate_is_on()
+    {
+        FullV3Gate(true);
+        var noCapability = FireRequest(TriggerKind.ProjectOpened);
+        noCapability = new InternalCellFireTriggerRequest
+        {
+            Caller = noCapability.Caller, Trigger = noCapability.Trigger, RunContext = noCapability.RunContext,
+            ClientRequestId = noCapability.ClientRequestId, Capabilities = [], ProtocolVersion = "v3",
+        };
+        (await Bridge(b => b.FireTriggerAsync(noCapability, default)))
+            .Should().BeEquivalentTo(new { Ok = false, StatusCode = 422, Error = "full_v3_capability_required" });
+        var fired = await Bridge(b => b.FireTriggerAsync(FireRequest(TriggerKind.ProjectOpened), default));
+        fired.Ok.Should().BeTrue(fired.Error);
+        fired.Value.Should().BeOfType<InternalCellTriggerDecision.NoOp>();
+        (await Bridge(b => b.FireTriggerAsync(FireRequest(TriggerKind.ProjectOpened, clientRequestId: "req\u00071"), default)))
+            .Should().BeEquivalentTo(new { Ok = false, StatusCode = 400, Error = "invalid_client_request_id" });
+    }
+
+    [Test]
+    public async Task PendingTriggers_answers_when_the_gate_is_on_and_caps_project_ids()
+    {
+        FullV3Gate(true);
+        var ok = await Bridge(b => b.PendingTriggersAsync(new InternalCellPendingTriggersRequest
+        {
+            Caller = Caller(), DeviceId = "dev-1", ProjectIds = Enumerable.Range(0, BrainCellValidation.MaxProjectIds).Select(i => $"prj-{i}").ToList(),
+        }, default));
+        ok.Ok.Should().BeTrue(ok.Error);
+        ok.Value!.ProtocolVersion.Should().Be("v3");
+        ok.Value.Due.Should().BeEmpty();
+        (await Bridge(b => b.PendingTriggersAsync(new InternalCellPendingTriggersRequest
+            {
+                Caller = Caller(), DeviceId = "dev-1",
+                ProjectIds = Enumerable.Range(0, BrainCellValidation.MaxProjectIds + 1).Select(i => $"prj-{i}").ToList(),
+            }, default)))
+            .Should().BeEquivalentTo(new { Ok = false, StatusCode = 400 });
     }
 
     [Test]

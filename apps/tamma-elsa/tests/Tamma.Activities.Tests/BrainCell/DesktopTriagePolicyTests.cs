@@ -104,7 +104,7 @@ public class DesktopTriagePolicyTests
     [Test]
     public void Split_creates_children_with_parent_labels()
     {
-        var s = To(Start(), (Ok, null), (Ok, null), (Ok, Triage("\"clarity\":\"clear\"")), (Ok, null),
+        var s = To(Start("v3"), (Ok, null), (Ok, null), (Ok, Triage("\"clarity\":\"clear\"")), (Ok, null),
             (Ok, Triage(Draft.Replace("\"split\":false", "\"split\":true"))));
         s = Review(s, true, true, true, false);
         s.Stage.Should().Be(P.Decompose);
@@ -471,5 +471,129 @@ public class DesktopTriagePolicyTests
     {
         var s = To(Start(), (Ok, null));
         P.Deserialize(P.Serialize(s)).Should().BeEquivalentTo(s);
+    }
+
+    // ── v1/v2 compatibility: released Desktops only know the old stage ids ──
+
+    /// <summary>The stage ids a released (v1/v2) Desktop's triage.rs accepts a vote on.</summary>
+    private static readonly string[] s_releasedReviewStages =
+        ["decision.review.developer", "decision.review.tester", "decision.review.security", "decision.review.devops"];
+
+    [TestCase("v1")]
+    [TestCase("v2")]
+    public void V1_and_v2_review_stages_keep_the_released_ids(string v)
+    {
+        var s = AtReview(v: v);
+        var seen = new List<string>();
+        for (var i = 0; i < 4; i++)
+        {
+            seen.Add(s.Stage);
+            P.StepFor(s).StageId.Should().Be(s.Stage);
+            s = P.Advance(s, Ok, ApproveReceipt);
+        }
+        seen.Should().Equal(s_releasedReviewStages);
+        s.Stage.Should().Be(P.WriteLabels);
+    }
+
+    [Test]
+    public void V3_review_stages_use_the_pentester_seat()
+    {
+        var s = AtReview(v: "v3");
+        var seen = new List<string>();
+        for (var i = 0; i < 4; i++)
+        {
+            seen.Add(s.Stage);
+            s = P.Advance(s, Ok, ApproveReceipt);
+        }
+        seen.Should().Equal("decision.review.developer", "decision.review.tester", P.PentesterReviewStage, "decision.review.devops");
+    }
+
+    [TestCase("v1")]
+    [TestCase("v2")]
+    public void V1_and_v2_split_goes_straight_from_decompose_to_create_children(string v)
+    {
+        var s = Review(AtReview(split: true, v: v), true, true, true, true);
+        s.Stage.Should().Be(P.Decompose);
+        s = P.Advance(s, Ok, Triage("\"child_count\":3"));
+        s.Stage.Should().Be(P.CreateChildren);
+        s.ChildCount.Should().Be(3);
+        s.Stage.Should().NotStartWith("split.review.").And.NotBe(P.SplitDecide);
+        s = P.Advance(s, Ok, Triage("\"child_count\":3"));
+        s.Stage.Should().Be(P.WriteLabels);
+        s.Labels.Should().Contain("tamma:split");
+    }
+
+    /// <summary>
+    /// A v2 run saved by the cell before this change, paused at a decision-review seat, carries
+    /// on through the released stage ids and finishes.
+    /// </summary>
+    [TestCase(1, "decision.review.developer")]
+    [TestCase(2, "decision.review.tester")]
+    public void V2_run_in_flight_at_a_review_seat_finishes_on_the_released_ids(int votesBefore, string pausedAt)
+    {
+        var running = AtReview(v: "v2");
+        for (var i = 1; i < votesBefore; i++) running = P.Advance(running, Ok, ApproveReceipt);
+        running.Stage.Should().Be(pausedAt);
+
+        // As the old cell stored it: no split-review fields.
+        var json = System.Text.Json.Nodes.JsonNode.Parse(P.Serialize(running))!.AsObject();
+        json.Remove("splitReviewRounds");
+        json.Remove("splitReviewIndex");
+        json.Remove("splitReviewApprovals");
+        var s = P.Deserialize(json.ToJsonString());
+        s.Stage.Should().Be(pausedAt);
+
+        var seen = new List<string>();
+        while (s.Stage.StartsWith("decision.review.", StringComparison.Ordinal))
+        {
+            seen.Add(s.Stage);
+            P.StepFor(s).StageId.Should().Be(s.Stage);
+            s = P.Advance(s, Ok, ApproveReceipt);
+        }
+        seen.Should().Equal(s_releasedReviewStages.Skip(votesBefore - 1));
+        s.Stage.Should().Be(P.WriteLabels);
+    }
+
+    [Test]
+    public void A_seat_gets_a_fresh_retry_budget_in_each_review_round()
+    {
+        var s = AtReview();
+        // Round 1: the tester seat spends its whole retry budget on malformed votes, then votes.
+        s = P.Advance(s, Ok, ApproveReceipt);
+        for (var i = 0; i < P.MaxRetries; i++)
+            s = P.Advance(s, Ok, """{"status":"succeeded"}""");
+        s.Attempts["decision.review.tester"].Should().Be(P.MaxRetries);
+        s = P.Advance(s, NeedsRevision, RejectReceipt);
+        s = P.Advance(s, NeedsRevision, RejectReceipt);
+        s = P.Advance(s, Ok, ApproveReceipt);
+        s.Stage.Should().Be(P.Draft);
+        s = P.Advance(s, Ok, Triage(Draft));
+
+        // Round 2: one malformed vote is a retry again, not a "step failed" question.
+        s = P.Advance(s, Ok, ApproveReceipt);
+        s.Stage.Should().Be("decision.review.tester");
+        s.Attempts.Should().NotContainKey("decision.review.tester");
+        s = P.Advance(s, Ok, """{"status":"succeeded"}""");
+        s.PendingWait.Should().BeNull();
+        s.Attempts["decision.review.tester"].Should().Be(1);
+    }
+
+    [Test]
+    public void A_v3_vote_cast_under_another_role_is_retried_not_counted()
+    {
+        var s = AtReview();
+        s = P.Advance(s, Ok, """{"status":"succeeded","review_approved":true,"executed_role":"tester"}""");
+        s.Stage.Should().Be("decision.review.developer");
+        s.ReviewApprovals.Should().Be(0);
+        s.Attempts["decision.review.developer"].Should().Be(1);
+
+        s = P.Advance(s, Ok, """{"status":"succeeded","review_approved":true,"executed_role":"developer"}""");
+        s.Stage.Should().Be("decision.review.tester");
+        s.ReviewApprovals.Should().Be(1);
+
+        // A receipt with no executed_role (an older v3 Desktop) still counts.
+        s = P.Advance(s, Ok, ApproveReceipt);
+        s.Stage.Should().Be(P.PentesterReviewStage);
+        s.ReviewApprovals.Should().Be(2);
     }
 }

@@ -1,5 +1,6 @@
 using FluentAssertions;
 using NUnit.Framework;
+using Tamma.Activities.BrainCell;
 using Tamma.ElsaServer.BrainCell;
 
 namespace Tamma.Activities.Tests.BrainCell;
@@ -31,17 +32,46 @@ public class BrainCellProtocolVersionTests
         BrainCellProtocolVersion.IsAtLeastV3(raw).Should().Be(v3);
     }
 
-    [TestCase(null, true)]
-    [TestCase("v1", true)]
-    [TestCase("v3", true)]
-    [TestCase("v9", false)]
-    public void IsSupported(string? raw, bool supported)
-        => BrainCellProtocolVersion.IsSupported(raw).Should().Be(supported);
-
     [Test]
     public void Every_desktop_policy_keeps_v3_as_v3()
     {
         DesktopTriagePolicy.Initial("""{"title":"x","labels":[]}""", "v3").ProtocolVersion.Should().Be("v3");
         DesktopTriagePolicy.Initial("""{"title":"x","labels":[]}""", "v3").IsAtLeastV2.Should().BeTrue();
     }
+
+    private const string ChoreIssue = "{\"title\":\"t\",\"labels\":[\"tamma:chore\"]}";
+
+    [TestCase("v1", "v1", "run_expired")]
+    [TestCase("v2", "v2", "wait_expired")]
+    [TestCase("v3", "v3", "wait_expired")]
+    [TestCase("v9", "v1", "run_expired")]
+    public void Cycle_policy_keeps_the_version_and_treats_v3_as_v2_or_higher(string asked, string kept, string expiry)
+    {
+        var s = DesktopCyclePolicy.Initial(ChoreIssue, isChild: false, protocolVersion: asked);
+        s.ProtocolVersion.Should().Be(kept);
+        s.IsAtLeastV2.Should().Be(kept != "v1");
+        s.IsV3.Should().Be(kept == "v3");
+        DesktopCyclePolicy.Advance(s, WaitForDesktopStepActivity.OutcomeExpired, null).ReasonCode.Should().Be(expiry);
+    }
+
+    [TestCase("v1", "v1", "run_expired")]
+    [TestCase("v2", "v2", "wait_expired")]
+    [TestCase("v3", "v3", "wait_expired")]
+    [TestCase("v9", "v1", "run_expired")]
+    public void Coding_policy_keeps_the_version_and_treats_v3_as_v2_or_higher(string asked, string kept, string expiry)
+    {
+        var s = DesktopCodingPolicy.Initial(ChoreIssue, isChild: false, protocolVersion: asked);
+        s.ProtocolVersion.Should().Be(kept);
+        s.IsAtLeastV2.Should().Be(kept != "v1");
+        s.IsV3.Should().Be(kept == "v3");
+        DesktopCodingPolicy.Advance(s, WaitForDesktopStepActivity.OutcomeExpired, null).ReasonCode.Should().Be(expiry);
+    }
+
+    [TestCase("v1", false, "v1")]
+    [TestCase("v2", false, "v2")]
+    [TestCase("v2", true, "v2")]
+    [TestCase("v3", false, "v2")]
+    [TestCase("v3", true, "v3")]
+    public void The_bridge_keeps_v3_only_when_full_v3_is_active(string requested, bool active, string effective)
+        => ElsaBrainCellBridgeService.EffectiveProtocolVersion(requested, active).Should().Be(effective);
 }

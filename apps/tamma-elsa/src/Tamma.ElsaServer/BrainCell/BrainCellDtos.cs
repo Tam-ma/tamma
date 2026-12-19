@@ -77,7 +77,7 @@ public sealed class BrainRoleJsonConverter : JsonConverter<BrainRole>
         => writer.WriteStringValue(value.ToWire());
 }
 
-/// <summary>Canonical 15-role catalog and legacy mapping helpers for <see cref="BrainRole"/> (D15-1).</summary>
+/// <summary>Canonical 15-role catalog and wire names for <see cref="BrainRole"/> (D15-1).</summary>
 public static class BrainRoles
 {
     /// <summary>The 15 canonical roles in specification order.</summary>
@@ -99,8 +99,6 @@ public static class BrainRoles
         BrainRole.ScrumMaster,
         BrainRole.Support,
     };
-
-    public static bool IsCanonical(BrainRole role) => role is not (BrainRole.Planner or BrainRole.Implementer or BrainRole.Repairer);
 
     public static string ToWire(this BrainRole role) => role switch
     {
@@ -155,64 +153,6 @@ public static class BrainRoles
             case "repairer": role = BrainRole.Repairer; return true;
             default:
                 role = default;
-                return false;
-        }
-    }
-
-    /// <summary>Maps a <see cref="BrainRole"/> (including legacy v1/v2 enum members) to its canonical role.</summary>
-    public static BrainRole ToCanonical(this BrainRole role) => role switch
-    {
-        BrainRole.Planner => BrainRole.Architect,
-        BrainRole.Implementer => BrainRole.Developer,
-        BrainRole.Repairer => BrainRole.Developer,
-        _ => role,
-    };
-
-    /// <summary>
-    /// Resolves a stored/legacy role name onto one of the 15 canonical roles (D15-1).
-    /// Note: <c>"triager"</c> is intentionally rejected on active wire parsing (<see cref="TryParseWire"/>)
-    /// and rejected here unless migrated via stored-config migration.
-    /// </summary>
-    public static bool TryMapLegacyAlias(string? raw, out BrainRole canonical)
-    {
-        var key = raw?.Trim().ToLowerInvariant();
-        if (string.IsNullOrEmpty(key) || key == "triager")
-        {
-            canonical = default;
-            return false;
-        }
-        if (TryParseWire(key, out var wireRole))
-        {
-            canonical = wireRole.ToCanonical();
-            return true;
-        }
-        switch (key)
-        {
-            case "orc":
-            case "chat":
-                canonical = BrainRole.Orchestrator;
-                return true;
-            case "analyst":
-                canonical = BrainRole.ProductOwner;
-                return true;
-            case "security":
-                canonical = BrainRole.Pentester;
-                return true;
-            case "debugger":
-            case "coder":
-            case "senior_developer":
-                canonical = BrainRole.Developer;
-                return true;
-            case "writer":
-            case "tech-writer":
-            case "documenter":
-                canonical = BrainRole.TechWriter;
-                return true;
-            case "ux-designer":
-                canonical = BrainRole.UxDesigner;
-                return true;
-            default:
-                canonical = default;
                 return false;
         }
     }
@@ -380,13 +320,24 @@ public static class BrainCellValidation
     public const byte MaxAutonomyDial = 100;
     public const uint MaxHygieneCount = 100_000;
     public const int MaxClientRequestIdLength = 128;
+    /// <summary>Most project ids one <c>/triggers/pending</c> poll may name (the gateway's and Desktop's limit).</summary>
+    public const int MaxProjectIds = 128;
 
     public static bool IsValidAutonomyDial(byte? dial) => dial is null or <= MaxAutonomyDial;
+
+    /// <summary>
+    /// A client request id as Desktop and the gateway check it: not blank, at most
+    /// <see cref="MaxClientRequestIdLength"/> UTF-8 bytes, and no control character.
+    /// </summary>
+    public static bool IsValidClientRequestId(string? id)
+        => !string.IsNullOrWhiteSpace(id)
+           && System.Text.Encoding.UTF8.GetByteCount(id) <= MaxClientRequestIdLength
+           && !id.Any(char.IsControl);
 
     /// <summary>Validates a <see cref="FireTriggerRequest"/> or returns a log-safe error code.</summary>
     public static string? ValidateFireTrigger(TriggerKind trigger, string? clientRequestId, PullFacts? pullFacts, ClientStartFacts? clientFacts)
     {
-        if (string.IsNullOrWhiteSpace(clientRequestId) || clientRequestId.Trim().Length > MaxClientRequestIdLength)
+        if (!IsValidClientRequestId(clientRequestId))
             return "invalid_client_request_id";
         if (trigger == TriggerKind.RepoPulled && pullFacts is null)
             return "pull_facts_required";

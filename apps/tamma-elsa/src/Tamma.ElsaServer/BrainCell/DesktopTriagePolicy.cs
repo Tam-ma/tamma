@@ -188,12 +188,20 @@ public static class DesktopTriagePolicy
         });
     }
 
-    public static string ReviewStage(int index) => ReviewPrefix + s_panelSeats[index].Name;
+    /// <summary>
+    /// The stage id of decision-review seat <paramref name="index"/>. v1/v2 Desktops only know
+    /// <c>decision.review.security</c> for the third seat (Desktop's triage.rs drops a vote on any
+    /// other id), so they keep it; v3 runs get the canonical <c>decision.review.pentester</c>.
+    /// </summary>
+    public static string ReviewStage(int index, bool v3)
+        => !v3 && s_panelSeats[index].Role == BrainRole.Pentester
+            ? LegacySecurityReviewStage
+            : ReviewPrefix + s_panelSeats[index].Name;
     public static string SplitReviewStage(int index) => SplitReviewPrefix + s_splitReviewSeats[index].Name;
 
     private static bool IsCurrentDecisionReviewStage(string stage, int reviewIndex)
         => reviewIndex >= 0 && reviewIndex < s_panelSeats.Length
-           && (string.Equals(stage, ReviewStage(reviewIndex), StringComparison.Ordinal)
+           && (string.Equals(stage, ReviewPrefix + s_panelSeats[reviewIndex].Name, StringComparison.Ordinal)
                || (s_panelSeats[reviewIndex].Role == BrainRole.Pentester
                    && string.Equals(stage, LegacySecurityReviewStage, StringComparison.Ordinal)));
 
@@ -253,7 +261,7 @@ public static class DesktopTriagePolicy
                 + KindList + "), triage.priority (p0..p3), triage.automation (auto | assist | needs-human), triage.split (true when the work has two or more parts that can be built and reviewed on their own) and triage.cause_unknown (true when the issue is a bug whose cause is not known). Labels people set on the issue are hints only.",
                 new List<string> { "triage.kind, triage.priority, triage.automation and triage.split reported" },
                 new List<ExactCall> { new ExactCall.ProviderTurn(BrainRole.ProductOwner, ModelTier.Frontier, read) }),
-            var stage when IsCurrentDecisionReviewStage(stage, s.ReviewIndex) => BuildDecisionReviewStep(s.ReviewIndex, read, out reviewVote, out outputSchema),
+            var stage when IsCurrentDecisionReviewStage(stage, s.ReviewIndex) => BuildDecisionReviewStep(s.ReviewIndex, s.IsV3, read, out reviewVote, out outputSchema),
             Decompose => (BrainRole.Developer, ModelTier.Frontier,
                 $"Break the issue into {TriageFlowLimits.MinChildren} to {TriageFlowLimits.MaxChildren} ordered child issues that can each be built and reviewed on their own, each with its own acceptance criteria and the children it depends on. Reuse the findings; do not gather context again. Report triage.child_count.",
                 new List<string> { "triage.child_count reported" },
@@ -308,14 +316,17 @@ public static class DesktopTriagePolicy
             : BrainRole.Planner;
 
     private static (BrainRole Role, ModelTier Tier, string Goal, List<string> Checks, List<ExactCall> Calls)
-        BuildDecisionReviewStep(int reviewIndex, string[] readTools, out bool? reviewVote, out string? outputSchema)
+        BuildDecisionReviewStep(int reviewIndex, bool v3, string[] readTools, out bool? reviewVote, out string? outputSchema)
     {
         var (seatName, seatRole) = s_panelSeats[reviewIndex];
-        var lens = TriageLensFor(seatName);
         reviewVote = true;
         outputSchema = ReviewVoteOutputSchema;
+        // v1/v2: the brief as those Desktops always had it (the seat is `security` there).
+        var goal = v3
+            ? $"Review the draft triage decision from the {seatName} perspective (`{TriageLensFor(seatName)}`). Report your own verdict as review_approved. Keep any concerns on this computer."
+            : $"Review the draft triage decision from the {(seatRole == BrainRole.Pentester ? "security" : seatName)} perspective. Report your own verdict as review_approved. Keep any concerns on this computer.";
         return (seatRole, ModelTier.Frontier,
-            $"Review the draft triage decision from the {seatName} perspective (`{lens}`). Report your own verdict as review_approved. Keep any concerns on this computer.",
+            goal,
             new List<string> { "review_approved reported" },
             new List<ExactCall> { new ExactCall.ProviderTurn(seatRole, ModelTier.Frontier, readTools) });
     }
@@ -370,6 +381,10 @@ public static class DesktopTriagePolicy
             && ReadReviewVote(receiptJson) == false;
         if (outcome != WaitForDesktopStepActivity.OutcomeSucceeded && !isValidVoteRejection)
             return Retry(next, outcome);
+        // v3: a vote cast under another seat's role is not this seat's vote.
+        if (s.IsV3 && ExpectedVoteRole(s) is { } seatRole
+            && ReadExecutedRole(receiptJson) is { } executed && executed != seatRole)
+            return Retry(next, WaitForDesktopStepActivity.OutcomeNeedsRevision);
 
         var triage = ReadTriage(receiptJson);
         switch (s.Stage)
@@ -403,7 +418,7 @@ public static class DesktopTriagePolicy
                     CauseUnknown = triage.CauseUnknown == true,
                     ReviewApprovals = 0,
                     ReviewIndex = 0,
-                }, ReviewStage(0));
+                }, ReviewStage(0, s.IsV3));
 
             case var stage when IsCurrentDecisionReviewStage(stage, s.ReviewIndex):
             {
@@ -412,7 +427,7 @@ public static class DesktopTriagePolicy
                 var approvals = next.ReviewApprovals + (vote.Value ? 1 : 0);
                 var index = next.ReviewIndex + 1;
                 if (index < s_panelSeats.Length)
-                    return Go(next with { ReviewApprovals = approvals, ReviewIndex = index }, ReviewStage(index));
+                    return Go(next with { ReviewApprovals = approvals, ReviewIndex = index }, ReviewStage(index, s.IsV3));
                 if (approvals > s_panelSeats.Length / 2)
                 {
                     var approved = next with { IsRevision = false, SplitReviewRounds = 0, SplitReviewIndex = 0, SplitReviewApprovals = 0 };
@@ -427,15 +442,19 @@ public static class DesktopTriagePolicy
 
             case Decompose:
                 // Fewer than 2 or more than 8 pieces: keep it as one issue.
-                return triage.ChildCount is >= TriageFlowLimits.MinChildren and <= TriageFlowLimits.MaxChildren
-                    ? Go(next with
+                if (triage.ChildCount is not (>= TriageFlowLimits.MinChildren and <= TriageFlowLimits.MaxChildren))
+                    return ToLabels(next with { Split = false, ChildCount = 0 }, null);
+                // v1/v2 Desktops have no split.review.* or split.decide stages: create the children
+                // straight away, as they always did. The split review panel is v3 only.
+                if (!s.IsV3)
+                    return Go(next with { ChildCount = triage.ChildCount.Value }, CreateChildren);
+                return Go(next with
                     {
                         ChildCount = triage.ChildCount.Value,
                         SplitReviewApprovals = 0,
                         SplitReviewIndex = 0,
                         IsRevision = false,
-                    }, SplitReviewStage(0))
-                    : ToLabels(next with { Split = false, ChildCount = 0 }, null);
+                    }, SplitReviewStage(0));
 
             case var stage when IsCurrentSplitReviewStage(stage, s.SplitReviewIndex):
             {
@@ -568,8 +587,25 @@ public static class DesktopTriagePolicy
 
     private const string KindList = "ui-bug | backend-bug | security-bug | feature | docs | design | test | investigation | chore | question";
 
+    /// <summary>
+    /// Moves to <paramref name="stage"/>. Entering a stage anew (the next seat, or the same seat in
+    /// a later review round) starts it with a fresh retry budget: <see cref="DesktopTriageState.Attempts"/>
+    /// is keyed by stage id, so without the reset a seat's malformed votes from an earlier round
+    /// would count against it in the next one.
+    /// </summary>
     private static DesktopTriageState Go(DesktopTriageState s, string stage)
-        => s with { Stage = stage, IsRevision = stage == s.Stage ? s.IsRevision : stage is Draft or Decompose && s.IsRevision };
+    {
+        if (stage == s.Stage)
+            return s with { Stage = stage };
+        var attempts = s.Attempts;
+        if (attempts.ContainsKey(stage))
+        {
+            var fresh = new Dictionary<string, int>(attempts);
+            fresh.Remove(stage);
+            attempts = fresh;
+        }
+        return s with { Stage = stage, Attempts = attempts, IsRevision = stage is Draft or Decompose && s.IsRevision };
+    }
 
     private static DesktopTriageState ToLabels(DesktopTriageState s, string? fallbackReason)
         => s with
@@ -685,6 +721,28 @@ public static class DesktopTriagePolicy
             return doc.RootElement.ValueKind == JsonValueKind.Object
                    && doc.RootElement.TryGetProperty("review_approved", out var r)
                    && r.ValueKind is JsonValueKind.True or JsonValueKind.False ? r.GetBoolean() : null;
+        }
+        catch (JsonException) { return null; }
+    }
+
+    /// <summary>The role the current vote stage's seat runs under, or <c>null</c> off vote stages.</summary>
+    private static BrainRole? ExpectedVoteRole(DesktopTriageState s)
+    {
+        if (IsCurrentDecisionReviewStage(s.Stage, s.ReviewIndex)) return s_panelSeats[s.ReviewIndex].Role;
+        if (IsCurrentSplitReviewStage(s.Stage, s.SplitReviewIndex)) return s_splitReviewSeats[s.SplitReviewIndex].Role;
+        return s.Stage == SplitDecide ? BrainRole.Orchestrator : null;
+    }
+
+    private static BrainRole? ReadExecutedRole(string? receiptJson)
+    {
+        if (string.IsNullOrWhiteSpace(receiptJson)) return null;
+        try
+        {
+            using var doc = JsonDocument.Parse(receiptJson);
+            return doc.RootElement.ValueKind == JsonValueKind.Object
+                   && doc.RootElement.TryGetProperty("executed_role", out var r)
+                   && r.ValueKind == JsonValueKind.String
+                   && BrainRoles.TryParseWire(r.GetString(), out var role) ? role : null;
         }
         catch (JsonException) { return null; }
     }

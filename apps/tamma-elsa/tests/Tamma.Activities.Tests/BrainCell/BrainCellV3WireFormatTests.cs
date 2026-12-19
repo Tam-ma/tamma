@@ -40,7 +40,7 @@ public class BrainCellV3WireFormatTests
     {
         BrainCellWire.Serialize(role).Should().Be($"\"{wire}\"");
         BrainCellWire.Deserialize<BrainRole>($"\"{wire}\"").Should().Be(role);
-        BrainRoles.IsCanonical(role).Should().BeTrue();
+        BrainRoles.Canonical.Should().Contain(role);
     }
 
     [Test]
