@@ -72,7 +72,7 @@ The agent in the job asks the tenant's Orchestrator before every tool call, as a
   An unknown tool is refused with nothing to grant or remember. A failure refuses (`failed`).
 - **Answer:** `decision {decision: allow|deny, decidedBy, reason?, authorizationId?}`.
 - **Shown to the person:** what the call targets, with secrets hidden: a shell call's command, a web read's URL (credentials in it hidden) or query, a skill's name, a subagent's type.
-- **Recorded:** the tool, the action, the decision, who decided, the dial and how long it took (`decisionMs`). Never the tool's input, which can hold secrets. The gate's own events (`APPROVAL_REQUESTED`, `ANSWERED_FROM_MEMORY`, `BREAK_GLASS_BYPASS`) carry `seam: runner-channel` and the tenant.
+- **Recorded:** the tool, the action, the decision, who decided, the dial and how long it took (`decisionMs`). Never the tool's input, which can hold secrets. A clear allow (`rules`, or a `grant` for the run) is sent before its `RUNNER.MESSAGE.RECEIVED` and its `AUTHORIZED` event are written, so it never waits on storage; consuming the grant stays before the answer. A refusal, an ask, a remembered answer and a `break_glass` allow are recorded before they are sent. When a record cannot be saved, clear allows are recorded first until one is saved again, and refused (`error` `record_failed`, not kept) when that fails: no call runs automatically without its record, and nobody is asked about each call. The gate's own events (`APPROVAL_REQUESTED`, `ANSWERED_FROM_MEMORY`, `BREAK_GLASS_BYPASS`) carry `seam: runner-channel` and the tenant.
 
 Judging an unclear action with the Orchestrator's model comes with the port of Desktop #587; until then an unclear action is asked of a person.
 

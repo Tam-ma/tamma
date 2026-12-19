@@ -34,7 +34,9 @@ namespace Tamma.Api.Services.RunnerChannel;
 /// A tool with no catalog action is refused with no ask: nothing a person allows could let it
 /// run. A dial that cannot be read decides nothing automatically (the answer is <c>failed</c>).
 /// The answer is <c>{decision: allow|deny, decidedBy, reason?, authorizationId?}</c>. A
-/// failure answers <c>deny</c> (fail closed). The received event records the tool, the action,
+/// failure answers <c>deny</c> (fail closed). A clear allow (by rule, or a grant for the run) is
+/// sent before its records are written (<see cref="RunnerHandled.RecordAfterReply"/>): it waits
+/// on no write. A refusal, an ask, a remembered answer and a break-glass allow are recorded first. The received event records the tool, the action,
 /// the decision, who decided and how long it took; never the tool's input, which can hold
 /// secrets. A failed decision is not kept, so a resend of the same ask is decided again.
 /// </summary>
@@ -110,6 +112,8 @@ public sealed class RunnerToolApprovalHandler(IServiceScopeFactory scopes, ILogg
         {
             // Not kept: the runner's resend of this ask is decided again.
             Failed = answer.DecidedBy == "failed",
+            RecordAfterReply = answer.ClearAllow,
+            AfterReply = answer.AfterReply,
         };
     }
 
@@ -189,7 +193,11 @@ public sealed class RunnerToolApprovalHandler(IServiceScopeFactory scopes, ILogg
             return new Answer("deny", "refused", actionKey,
                 "Question refused: it goes to the person through Tamma, not as a tool call.", null, dial);
         if (!decision.IsDenied)
-            return new Answer("allow", decision.BreakGlass is null ? "rules" : "break_glass", actionKey, null, null, dial);
+            return new Answer("allow", decision.BreakGlass is null ? "rules" : "break_glass", actionKey, null, null, dial)
+            {
+                // Break glass (an unreadable policy) is recorded before the call runs.
+                ClearAllow = decision.BreakGlass is null,
+            };
 
         var reason = InlineToolLoopRunner.ComposeDenialMessage(tool, decision);
 
@@ -200,12 +208,18 @@ public sealed class RunnerToolApprovalHandler(IServiceScopeFactory scopes, ILogg
 
         if (broker is not null)
         {
+            // Consuming a grant is its durable record, before the answer; the authorized event is
+            // written after the reply, in a scope of its own (this one is gone by then).
             var grant = await broker.TryCoverAsync(actionKey, correlation, ct).ConfigureAwait(false);
             if (grant is not null)
             {
-                if (gateEvents is not null)
-                    await gateEvents.EmitAuthorizedAsync(grant.TenantId, grant.UserId, actionKey, correlation, grant.Id).ConfigureAwait(false);
-                return new Answer("allow", "grant", actionKey, null, grant.Id, dial);
+                var (grantTenant, grantUser, grantId) = (grant.TenantId, grant.UserId, grant.Id);
+                string grantKey = actionKey;
+                return new Answer("allow", "grant", actionKey, null, grant.Id, dial)
+                {
+                    ClearAllow = true,
+                    AfterReply = gateEvents is null ? null : () => EmitAuthorizedAsync(session.TenantId, grantTenant, grantUser, grantKey, correlation, grantId),
+                };
             }
         }
 
@@ -241,8 +255,22 @@ public sealed class RunnerToolApprovalHandler(IServiceScopeFactory scopes, ILogg
             pending?.Id, dial);
     }
 
+    private async Task EmitAuthorizedAsync(Guid sessionTenant, Guid? tenantId, Guid? userId, string actionKey, string correlation, Guid grantId)
+    {
+        await using var scope = scopes.CreateAsyncScope();
+        scope.ServiceProvider.GetRequiredService<ITenantContext>().SetTenantId(sessionTenant);
+        await scope.ServiceProvider.GetRequiredService<ActionGateEventsService>()
+            .EmitAuthorizedAsync(tenantId, userId, actionKey, correlation, grantId).ConfigureAwait(false);
+    }
+
     private sealed record Answer(string Decision, string DecidedBy, string? ActionKey, string? Reason, Guid? AuthorizationId, int? Dial)
     {
+        /// <summary>Answered before its records are written (<see cref="RunnerHandled.RecordAfterReply"/>).</summary>
+        public bool ClearAllow { get; init; }
+
+        /// <summary>This answer's own records, written after the reply.</summary>
+        public Func<Task>? AfterReply { get; init; }
+
         public ShellReading? Reading { get; init; }
 
         public ShellJudgement? Judgement { get; init; }

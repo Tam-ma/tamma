@@ -109,12 +109,37 @@ public class RunnerToolApprovalTests
         var grant = new ActionAuthorization { Id = Guid.NewGuid(), TenantId = Tenant };
         _ledger.Setup(l => l.TryConsumeAsync(Tenant, null, "sess-1", Shell.ToWire(), It.IsAny<CancellationToken>())).ReturnsAsync(grant);
 
-        var (data, _) = await DecideAsync();
+        var handled = await _handler.HandleAsync(Session, Ask(), CancellationToken.None);
+        var data = handled.Reply.Data;
 
         data["decision"]!.GetValue<string>().Should().Be("allow");
         data["decidedBy"]!.GetValue<string>().Should().Be("grant");
         data["authorizationId"]!.GetValue<Guid>().Should().Be(grant.Id);
+        handled.RecordAfterReply.Should().BeTrue("a grant for the run is a clear allow: the answer waits on no record");
+        _gateEvents.Should().NotContain(e => e.Type.Contains("AUTHORIZED"), "the grant's record is written after the reply");
+
+        await handled.AfterReply!();
         _gateEvents.Should().Contain(e => e.Type.Contains("AUTHORIZED"));
+    }
+
+    [Test]
+    public async Task AnAllowByRule_IsRecordedAfterTheReply_AndEveryOtherAnswerBeforeIt()
+    {
+        _gate.Next = new ToolLoopGateDecision(ToolLoopGateOutcome.Allowed, Shell, 10, 70, "automated");
+        (await _handler.HandleAsync(Session, Ask(), CancellationToken.None)).RecordAfterReply
+            .Should().BeTrue("an allow by rule waits on no write");
+
+        // A refusal, an ask, a remembered answer and a break-glass allow are recorded first.
+        _gate.Next = new ToolLoopGateDecision(ToolLoopGateOutcome.Denied, new ActionKey(ActionNamespace.Tool, "Teleport"),
+            AutonomyDial.AlwaysHuman, 70, CatalogDefaultToolLoopAutonomyGate.ReasonUnknownTool);
+        (await _handler.HandleAsync(Session, Ask(tool: "Teleport"), CancellationToken.None)).RecordAfterReply.Should().BeFalse();
+
+        _gate.Next = new ToolLoopGateDecision(ToolLoopGateOutcome.Denied, Shell, 90, 70, AutonomyGateEvaluator.ReasonBelowMinAutonomy);
+        _memory.Setup(m => m.RecallAsync(Tenant, null, It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ApprovalMemoryEntry { Id = Guid.NewGuid(), TenantId = Tenant, ShapeKey = "k", ShapeDisplay = "npm test", Decision = "allow" });
+        var remembered = await _handler.HandleAsync(Session, Ask(), CancellationToken.None);
+        remembered.Reply.Data["decidedBy"]!.GetValue<string>().Should().Be("memory");
+        remembered.RecordAfterReply.Should().BeFalse("a remembered allow is recorded before it runs");
     }
 
     [TestCase("allow", "allow")]

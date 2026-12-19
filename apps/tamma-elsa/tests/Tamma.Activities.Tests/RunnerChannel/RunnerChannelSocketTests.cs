@@ -35,6 +35,7 @@ public class RunnerChannelSocketTests
     private FakeLiveness _liveness = null!;
     private SlowHandler _slow = null!;
     private FailsOnceHandler _failsOnce = null!;
+    private ClearAllowHandler _clearAllow = null!;
     private JsonObject? _welcome;
 
     [SetUp]
@@ -49,10 +50,11 @@ public class RunnerChannelSocketTests
         _liveness = new FakeLiveness();
         _slow = new SlowHandler();
         _failsOnce = new FailsOnceHandler();
+        _clearAllow = new ClearAllowHandler();
         _welcome = null;
         var options = new RunnerChannelOptions { PublicUrl = "https://api.tamma.test", AuthTimeout = TimeSpan.FromSeconds(1), MaxMessageBytes = 4096 };
         _host = new RunnerChannelSocketHost(options, _sessions, _registry,
-            new IRunnerMessageHandler[] { new RunnerPingHandler(), new RunnerProgressHandler(), _counting, _slow, _failsOnce },
+            new IRunnerMessageHandler[] { new RunnerPingHandler(), new RunnerProgressHandler(), _counting, _slow, _failsOnce, _clearAllow },
             _events.Channel(), _liveness, NullLogger<RunnerChannelSocketHost>.Instance);
     }
 
@@ -373,6 +375,73 @@ public class RunnerChannelSocketTests
         plain.Response.StatusCode.Should().Be(StatusCodes.Status400BadRequest);
     }
 
+    [Test]
+    public async Task AClearAllow_IsAnsweredBeforeItsRecord_AndAnyOtherAnswerAfterItsRecord()
+    {
+        using var socket = await ConnectAsync(Token());
+        var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _events.Before = e => e.Type == RunnerChannelEventTypes.MessageReceived ? hold.Task : Task.CompletedTask;
+
+        await SendAsync(socket, "c1", "clear.allow");
+        (await ReceiveAsync(socket))!["type"]!.GetValue<string>().Should().Be("allowed", "a clear allow waits on no write");
+        _events.All.Should().NotContain(e => e.Type == RunnerChannelEventTypes.MessageReceived);
+        _clearAllow.AfterReplies.Should().Be(0, "its own records follow the received event");
+
+        await SendAsync(socket, "n1", "count");
+        var counted = ReceiveAsync(socket);
+        await Task.Delay(300);
+        counted.IsCompleted.Should().BeFalse("any other answer is recorded before it is sent");
+
+        hold.SetResult();
+        (await counted)!["type"]!.GetValue<string>().Should().Be("counted");
+        await WaitForAsync(() => _events.All.Count(e => e.Type == RunnerChannelEventTypes.MessageReceived) == 2);
+        _events.All.Should().Contain(e => e.Type == RunnerChannelEventTypes.MessageReceived && e.Data.Contains("\"decision\":\"allow\""),
+            "the clear allow's record is still written, after its answer");
+        await WaitForAsync(() => _clearAllow.AfterReplies == 1);
+        _host.RecordsFailing.Should().BeFalse();
+    }
+
+    [Test]
+    public async Task ARecordThatCannotBeSaved_StopsClearAllows_UntilARecordIsSavedAgain()
+    {
+        using var socket = await ConnectAsync(Token());
+        var failing = true;
+        _events.Before = e => failing && e.Type == RunnerChannelEventTypes.MessageReceived
+            ? Task.FromException(new InvalidOperationException("event store down"))
+            : Task.CompletedTask;
+
+        // Answered before its record, which then fails: the host now records first.
+        await SendAsync(socket, "c1", "clear.allow");
+        (await ReceiveAsync(socket))!["type"]!.GetValue<string>().Should().Be("allowed");
+        await WaitForAsync(() => _host.RecordsFailing);
+
+        // Every later clear allow is refused while its record cannot be saved (the runner's hook
+        // allows only a decision of allow), and none is kept, so a resend is decided again.
+        foreach (var id in new[] { "c2", "c3", "c2" })
+        {
+            await SendAsync(socket, id, "clear.allow");
+            var refused = await ReceiveAsync(socket);
+            refused!["type"]!.GetValue<string>().Should().Be("error");
+            refused["data"]!["code"]!.GetValue<string>().Should().Be("record_failed");
+        }
+        _clearAllow.AfterReplies.Should().Be(0, "nothing is recorded for a call that was refused");
+
+        // Recovered: the next record is saved, and the allow goes through.
+        failing = false;
+        await SendAsync(socket, "c4", "clear.allow");
+        (await ReceiveAsync(socket))!["type"]!.GetValue<string>().Should().Be("allowed");
+        _host.RecordsFailing.Should().BeFalse("a saved record ends the outage");
+        _clearAllow.AfterReplies.Should().Be(1);
+
+        // And clear allows are answered first again.
+        var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _events.Before = e => e.Type == RunnerChannelEventTypes.MessageReceived ? hold.Task : Task.CompletedTask;
+        await SendAsync(socket, "c5", "clear.allow");
+        (await ReceiveAsync(socket))!["type"]!.GetValue<string>().Should().Be("allowed");
+        hold.SetResult();
+        await WaitForAsync(() => _clearAllow.AfterReplies == 2);
+    }
+
     private static async Task WaitForAsync(Func<bool> condition)
     {
         for (var i = 0; i < 100 && !condition(); i++) await Task.Delay(50);
@@ -416,6 +485,21 @@ public class RunnerChannelSocketTests
             => Interlocked.Increment(ref _calls) == 1
                 ? throw new InvalidOperationException("transient")
                 : Task.FromResult(new RunnerHandled(RunnerMessage.Reply(message, "ok")));
+    }
+
+    /// <summary>A clear allow: answered before its record is written.</summary>
+    private sealed class ClearAllowHandler : IRunnerMessageHandler
+    {
+        private int _afterReplies;
+        public int AfterReplies => Volatile.Read(ref _afterReplies);
+        public string Type => "clear.allow";
+
+        public Task<RunnerHandled> HandleAsync(RunnerChannelSession session, RunnerMessage message, CancellationToken ct)
+            => Task.FromResult(new RunnerHandled(RunnerMessage.Reply(message, "allowed"), new { decision = "allow" })
+            {
+                RecordAfterReply = true,
+                AfterReply = () => { Interlocked.Increment(ref _afterReplies); return Task.CompletedTask; },
+            });
     }
 
     private sealed class CountingHandler : IRunnerMessageHandler

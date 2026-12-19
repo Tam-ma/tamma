@@ -404,7 +404,16 @@ public sealed class RunnerChannelSocketHost
                     new { id = message.Id, type = message.Type, bytes = text.Length, resent = true }, message.Type).ConfigureAwait(false);
             }
             var handled = await answer.ConfigureAwait(false);
-            await SendAsync(connection, handled.Reply, CancellationToken.None).ConfigureAwait(false);
+            try
+            {
+                await SendAsync(connection, handled.Reply, CancellationToken.None).ConfigureAwait(false);
+            }
+            finally
+            {
+                // A clear allow's record, written after its answer, once (by the call that decided it).
+                if (started && handled.RecordAfterReply)
+                    await RecordAsync(session, message, text, handled).ConfigureAwait(false);
+            }
         }
         catch (Exception ex) when (ex is WebSocketException or ObjectDisposedException or InvalidOperationException or OperationCanceledException)
         {
@@ -447,9 +456,66 @@ public sealed class RunnerChannelSocketHost
             }
         }
 
-        await _events.SessionAsync(RunnerChannelEventTypes.MessageReceived, session,
-            new { id = message.Id, type = message.Type, bytes = text.Length, record = handled.Record, failed = handled.Failed }, message.Type).ConfigureAwait(false);
+        if (handled.RecordAfterReply)
+        {
+            // A clear allow is answered first and recorded after (HandleAsync).
+            if (!RecordsFailing) return handled;
+            // Records are not being saved: this one is written before the answer, and the call is
+            // refused (the runner allows only a decision of allow) when it cannot be. Not kept, so
+            // a resend is decided again.
+            if (await RecordAsync(session, message, text, handled).ConfigureAwait(false))
+                return handled with { RecordAfterReply = false };
+            return new RunnerHandled(RunnerMessage.Error(message, RecordFailedCode,
+                "Tamma cannot save its records right now, so it allows nothing by itself until it can."))
+            {
+                Failed = true,
+            };
+        }
+
+        await RecordAsync(session, message, text, handled).ConfigureAwait(false);
         return handled;
+    }
+
+    /// <summary>The error code of a clear allow refused because its record could not be saved.</summary>
+    public const string RecordFailedCode = "record_failed";
+
+    private int _recordsFailing;
+
+    /// <summary>
+    /// True from a received event that could not be saved until the next one that is. Meanwhile a
+    /// clear allow is recorded before it is answered, and refused when that fails, so no call
+    /// runs automatically without a record; nobody is asked about each call.
+    /// </summary>
+    public bool RecordsFailing => Volatile.Read(ref _recordsFailing) == 1;
+
+    /// <summary>Writes the received event (then, once saved, the handler's own records) and keeps
+    /// <see cref="RecordsFailing"/>: a saved event ends an outage, a failed one starts it.</summary>
+    private async Task<bool> RecordAsync(RunnerChannelSession session, RunnerMessage message, string text, RunnerHandled handled)
+    {
+        var saved = await _events.SessionAsync(RunnerChannelEventTypes.MessageReceived, session,
+            new { id = message.Id, type = message.Type, bytes = text.Length, record = handled.Record, failed = handled.Failed }, message.Type).ConfigureAwait(false);
+        if (!saved)
+        {
+            if (Interlocked.Exchange(ref _recordsFailing, 1) == 0)
+                _logger.LogError("Runner channel records cannot be saved (tenant {TenantId}, session {SessionId}): "
+                    + "clear allows are refused until one is.", session.TenantId, session.SessionId);
+            return false;
+        }
+        if (Interlocked.Exchange(ref _recordsFailing, 0) == 1)
+            _logger.LogInformation("Runner channel records are saved again: clear allows are answered first again.");
+        if (handled.AfterReply is { } after)
+        {
+            try
+            {
+                await after().ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "A record of a runner message could not be written (tenant {TenantId}, session {SessionId}).",
+                    session.TenantId, session.SessionId);
+            }
+        }
+        return true;
     }
 
     private async Task SendAsync(RunnerChannelConnection connection, RunnerMessage message, CancellationToken ct)

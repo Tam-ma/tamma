@@ -370,11 +370,19 @@ public class RunnerChannelSessionTests
 
         public DomainEvent Single(string type) => All.Should().ContainSingle(e => e.Type == type).Subject;
 
+        /// <summary>Runs before each append: it can hold the append or make it fail.</summary>
+        public Func<DomainEvent, Task>? Before { get; set; }
+
         public RunnerChannelEvents Channel()
         {
             var repo = new Mock<IEventRepository>();
             repo.Setup(r => r.AppendAsync(It.IsAny<DomainEvent>()))
-                .ReturnsAsync((DomainEvent e) => { lock (_gate) _all.Add(e); return e; });
+                .Returns(async (DomainEvent e) =>
+                {
+                    if (Before is { } before) await before(e);
+                    lock (_gate) _all.Add(e);
+                    return e;
+                });
             var services = new ServiceCollection().AddSingleton(repo.Object).BuildServiceProvider();
             return new RunnerChannelEvents(services.GetRequiredService<IServiceScopeFactory>(), NullLogger<RunnerChannelEvents>.Instance);
         }
