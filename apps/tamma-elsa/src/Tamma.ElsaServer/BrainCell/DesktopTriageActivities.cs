@@ -14,6 +14,15 @@ namespace Tamma.ElsaServer.BrainCell;
 [Activity("Tamma.BrainCell", "Init Desktop Triage", "Initialize Desktop triage state from the issue context and record run.started")]
 public class DesktopTriageInitActivity : CodeActivity
 {
+    [Input(Description = "Protocol v1 step budget: receipts before the run halts (default 30, at most 500)")]
+    public Input<int> MaxSteps { get; set; } = new(DesktopTriagePolicy.MaxSteps);
+
+    [Input(Description = "Review rounds for the decision draft and the split before triage moves on (default 2, at most 10)")]
+    public Input<int> MaxReviewRounds { get; set; } = new(DesktopTriagePolicy.MaxReviewRounds);
+
+    [Input(Description = "Retries per stage before triage asks the person (default 2, at most 10)")]
+    public Input<int> MaxRetries { get; set; } = new(DesktopTriagePolicy.MaxRetries);
+
     [Output(Description = "Serialized DesktopTriageState JSON")]
     public Output<string> TriageStateJson { get; set; } = default!;
 
@@ -27,7 +36,8 @@ public class DesktopTriageInitActivity : CodeActivity
             ? pv
             : BrainCellWire.ProtocolVersion;
 
-        var initial = DesktopTriagePolicy.Initial(issueJson, protocolVersion);
+        var initial = DesktopTriagePolicy.Initial(issueJson, protocolVersion,
+            MaxSteps.GetOrDefault(context), MaxReviewRounds.GetOrDefault(context), MaxRetries.GetOrDefault(context));
         TriageStateJson.Set(context, DesktopTriagePolicy.Serialize(initial));
 
         RunContextRules.RecordStart(context, initial.Stage);

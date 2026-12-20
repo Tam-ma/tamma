@@ -143,6 +143,15 @@ public sealed record DesktopCycleState
     /// <summary>The runaway guard for that loop (config; a last resort, not the normal stop).</summary>
     public int MaxReviewRounds { get; init; } = DesktopReviewProgress.DefaultMaxRounds;
 
+    /// <summary>v1 step budget, from the flow definition (default <see cref="DesktopCyclePolicy.MaxSteps"/>).</summary>
+    public int StepBudget { get; init; } = DesktopCyclePolicy.MaxSteps;
+
+    /// <summary>Retry budget per stage, from the flow definition; a stage not listed keeps <see cref="DesktopCyclePolicy.MaxRetriesFor(string)"/>.</summary>
+    public IReadOnlyDictionary<string, int>? StageRetries { get; init; }
+
+    /// <summary>Labels that ask for fan-out, from the flow definition; null keeps <see cref="DesktopCyclePolicy.DefaultFanOutLabels"/>.</summary>
+    public IReadOnlyList<string>? FanOutLabels { get; init; }
+
     /// <summary>The open settle of a stuck review loop (v2 root), or the last one; null when none ran.</summary>
     public ReviewSettle? Settle { get; init; }
 
@@ -209,7 +218,7 @@ public sealed record DesktopCycleState
 /// Work does not end unfinished on its own (v2 root). The only ends are complete, the person
 /// stopping it (abort at a question, or cancel), and a delivery action the person's rules deny:
 ///   step not done (needs_revision / failed) → the stage that can fix it, with what failed
-///   same stage out of attempts (<see cref="MaxRetriesFor"/>) → back to plan with the failure history
+///   same stage out of attempts (<see cref="MaxRetriesFor(DesktopCycleState, string)"/>) → back to plan with the failure history
 ///     (a plan step or a delivery action that keeps failing asks the person directly)
 ///   out of attempts again after that re-plan → ask the person (await_human); the answer goes
 ///     into the next brief, the counters start over, and the cycle carries on
@@ -269,6 +278,13 @@ public static class DesktopCyclePolicy
     public const int DefaultFanOutWidth = 2;
     public const int MaxFanOutWidth = 8; // tamma-brain MAX_PENDING_CHILDREN
 
+    /// <summary>Safety ceilings the flow definition cannot raise past.</summary>
+    public const int MaxStepBudget = 500;
+    public const int MaxStageRetries = 10;
+
+    /// <summary>Labels that ask for fan-out when the flow definition names none.</summary>
+    public static readonly IReadOnlyList<string> DefaultFanOutLabels = new[] { "fanout", "epic", "tamma:fanout" };
+
     public static readonly JsonSerializerOptions StateJson = new(JsonSerializerDefaults.Web);
 
     public static bool IsTerminalStage(string stage) => stage is Complete or NotDelivered or Escalate or Halt;
@@ -282,7 +298,11 @@ public static class DesktopCyclePolicy
         string? protocolVersion = null,
         bool acceptanceSupported = false,
         int maxReviewRounds = DesktopReviewProgress.DefaultMaxRounds,
-        bool fileIssueSupported = false)
+        bool fileIssueSupported = false,
+        int stepBudget = MaxSteps,
+        int fanOutDefaultWidth = DefaultFanOutWidth,
+        IReadOnlyList<string>? fanOutLabels = null,
+        IReadOnlyDictionary<string, int>? stageRetries = null)
     {
         var issue = ParseIssue(issueJson);
         var defaultTimeout = defaultHumanWaitTimeoutSeconds > 0
@@ -296,13 +316,16 @@ public static class DesktopCyclePolicy
             Stage = isChild ? Implement : Plan,
             IsChild = isChild,
             IssueJson = BrainCellWire.Serialize(issue),
-            FanOutWidth = isChild ? 0 : FanOutWidthFor(issue.Labels),
+            FanOutWidth = isChild ? 0 : FanOutWidthFor(issue.Labels, fanOutLabels, fanOutDefaultWidth),
             DelegatesCoding = !isChild && DesktopCodingPolicy.IsCodeTask(issue.Labels),
             HumanWaitTimeoutSeconds = labelTimeout ?? defaultTimeout,
             ProtocolVersion = normalizedProtocol,
             AcceptanceSupported = acceptanceSupported,
             FileIssueSupported = fileIssueSupported,
             MaxReviewRounds = DesktopReviewProgress.ClampMaxRounds(maxReviewRounds),
+            StepBudget = Math.Clamp(stepBudget, 1, MaxStepBudget),
+            StageRetries = stageRetries?.ToDictionary(kv => kv.Key, kv => Math.Clamp(kv.Value, 0, MaxStageRetries), StringComparer.Ordinal),
+            FanOutLabels = fanOutLabels?.Select(l => l.Trim().ToLowerInvariant()).ToList(),
         };
     }
 
@@ -311,16 +334,25 @@ public static class DesktopCyclePolicy
     /// gives <see cref="DefaultFanOutWidth"/> children; <c>fanout:N</c> asks for N (2..8).
     /// </summary>
     public static int FanOutWidthFor(IEnumerable<string> labels)
+        => FanOutWidthFor(labels, fanOutLabels: null, DefaultFanOutWidth);
+
+    /// <summary>
+    /// <see cref="FanOutWidthFor(IEnumerable{string})"/> with the flow definition's fan-out labels and
+    /// default width (clamped to 2..<see cref="MaxFanOutWidth"/>, the gateway's limit).
+    /// </summary>
+    public static int FanOutWidthFor(IEnumerable<string> labels, IReadOnlyList<string>? fanOutLabels, int defaultWidth)
     {
+        var asks = fanOutLabels ?? DefaultFanOutLabels;
+        var floor = Math.Clamp(defaultWidth, 2, MaxFanOutWidth);
         var width = 0;
         foreach (var raw in labels)
         {
             var label = raw.Trim().ToLowerInvariant();
-            if (label is "fanout" or "epic" or "tamma:fanout")
-                width = Math.Max(width, DefaultFanOutWidth);
+            if (asks.Contains(label, StringComparer.Ordinal))
+                width = Math.Max(width, floor);
             else if (label.StartsWith("fanout:", StringComparison.Ordinal)
                      && int.TryParse(label["fanout:".Length..], NumberStyles.None, CultureInfo.InvariantCulture, out var n))
-                width = Math.Max(width, Math.Clamp(n, DefaultFanOutWidth, MaxFanOutWidth));
+                width = Math.Max(width, Math.Clamp(n, DefaultFanOutWidth, MaxFanOutWidth)); // an explicit width wins over the default
         }
         return width;
     }
@@ -381,7 +413,7 @@ public static class DesktopCyclePolicy
                     $"Implement part {k} of {s.FanOutWidth} of the accepted plan for this issue. "
                     + "Change only what this part needs and keep the other parts' work intact.\n\n"
                     + issue.Summary, 4_000),
-                Labels = issue.Labels.Where(l => FanOutWidthFor(new[] { l }) == 0).ToList(),
+                Labels = issue.Labels.Where(l => FanOutWidthFor(new[] { l }, s.FanOutLabels, DefaultFanOutWidth) == 0).ToList(),
                 Language = issue.Language,
             };
             return new DesktopChildRequest(ChildWorkflowId, "implementer", BrainCellWire.Serialize(childIssue));
@@ -396,7 +428,7 @@ public static class DesktopCyclePolicy
     /// </summary>
     private static List<DesktopChildRequest> CodingRequests(DesktopCycleState s, IssueContext issue)
     {
-        var labels = issue.Labels.Where(l => FanOutWidthFor(new[] { l }) == 0).ToList();
+        var labels = issue.Labels.Where(l => FanOutWidthFor(new[] { l }, s.FanOutLabels, DefaultFanOutWidth) == 0).ToList();
         DesktopChildRequest Request(string title, string summary, bool revision = false)
             => new(DesktopCodingPolicy.WorkflowId, "planner", BrainCellWire.Serialize(new IssueContext
             {
@@ -525,9 +557,16 @@ public static class DesktopCyclePolicy
             Brief = Brief(s.Stage, issue, goal, attempt, s.LastNotes, s.ApprovedActionKey),
             AcceptanceChecks = checks,
             ExactCalls = calls,
-            MaxRetries = maxRetries,
+            // The flow definition's budget for this stage, when it sets one, is what the client is told.
+            MaxRetries = s.StageRetries is { } budgets && budgets.TryGetValue(s.Stage, out var budget)
+                ? (byte)Math.Clamp(budget, 0, byte.MaxValue)
+                : maxRetries,
         };
     }
+
+    /// <summary>The stage's retry budget: the flow definition's, else <see cref="MaxRetriesFor(string)"/>.</summary>
+    public static int MaxRetriesFor(DesktopCycleState s, string stage)
+        => s.StageRetries is { } budgets && budgets.TryGetValue(stage, out var n) ? n : MaxRetriesFor(stage);
 
     public static byte MaxRetriesFor(string stage) => stage switch
     {
@@ -583,8 +622,8 @@ public static class DesktopCyclePolicy
             PendingWait = null,
         };
 
-        if (!s.IsAtLeastV2 && next.Steps > MaxSteps)
-            return Terminal(next, Halt, "step_budget_exhausted", $"More than {MaxSteps} steps without finishing.");
+        if (!s.IsAtLeastV2 && next.Steps > s.StepBudget)
+            return Terminal(next, Halt, "step_budget_exhausted", $"More than {s.StepBudget} steps without finishing.");
 
         if (outcome == WaitForDesktopStepActivity.OutcomeExpired)
             return Terminal(next, Halt, s.IsAtLeastV2 ? "wait_expired" : "run_expired",
@@ -660,7 +699,7 @@ public static class DesktopCyclePolicy
                             question: "The base branch moved again right after your answer, so the change has to be verified again. What should Tamma do differently?",
                             options: EscalationOptionsFor(Sync),
                             originalReason: "retries_exhausted");
-                    return used > MaxRetriesFor(Verify)
+                    return used > MaxRetriesFor(s, Verify)
                         ? OutOfAttempts(s, counted, "retries_exhausted", used)
                         : counted with { Stage = Verify };
                 }
@@ -774,7 +813,7 @@ public static class DesktopCyclePolicy
                 question: $"The {s.Stage} stage came back the same right after your answer.{LastResult(next.LastNotes)} What should Tamma do differently?",
                 options: EscalationOptionsFor(s.Stage),
                 originalReason: reason);
-        if (used > MaxRetriesFor(s.Stage))
+        if (used > MaxRetriesFor(s, s.Stage))
             return OutOfAttempts(s, next, reason, used);
         return next with
         {

@@ -1,0 +1,337 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://tamma.dev/schemas/brain-flow/v1.json",
+  "title": "Tamma Brain flow definition",
+  "description": "One published version of a Brain flow: an Elsa 3 workflow definition (the shape Elsa Studio exports) whose root is a Flowchart, plus Tamma's version metadata in customProperties. File path: flows/brain/definitions/<definitionId>/<major.minor.patch>.json. Published files are immutable; a change is a new file with the semver bump its diff needs. Activity types, their inputs, outputs and outcomes are listed in flows/brain/catalog/activity-catalog.json.",
+  "type": "object",
+  "required": [
+    "definitionId",
+    "name",
+    "version",
+    "requires",
+    "customProperties",
+    "variables",
+    "root"
+  ],
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "definitionId": {
+      "description": "The flow id: the Elsa definition id and the folder name.",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$",
+      "maxLength": 64
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "description": {
+      "type": "string"
+    },
+    "version": {
+      "description": "Elsa's integer version: this file's place in the flow's history (1 for the first version). A cell's own Elsa version numbers can be higher (Studio edits).",
+      "type": "integer",
+      "minimum": 1
+    },
+    "requires": {
+      "description": "What this version needs to run.",
+      "type": "object",
+      "required": [
+        "engine"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "engine": {
+          "description": "The lowest cell engine API version that can run this version, as \">=N\" (at least the since_engine of every activity and input it uses; see the catalog's engines table).",
+          "type": "string",
+          "pattern": "^>=[1-9][0-9]*$"
+        },
+        "flows": {
+          "description": "Flows this one starts as sub-workflows, each pinned to a compatible range (^x.y.z same major, ~x.y.z same minor, or exact x.y.z). Resolved when a run starts and recorded on it.",
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$"
+          },
+          "additionalProperties": {
+            "type": "string",
+            "pattern": "^[\\^~]?(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$"
+          }
+        }
+      }
+    },
+    "customProperties": {
+      "type": "object",
+      "required": [
+        "tamma:flowVersion",
+        "tamma:pools"
+      ],
+      "properties": {
+        "tamma:flowVersion": {
+          "description": "This version: major.minor.patch. Major = contract change (inputs, outputs, outcomes, step ids); minor = compatible addition; patch = fix.",
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$"
+        },
+        "tamma:pools": {
+          "description": "Pools whose cells load this flow.",
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "desktop",
+              "saas"
+            ]
+          }
+        },
+        "tamma:rollbackOf": {
+          "description": "Set on a rollback: the earlier version whose content this version republishes (a patch bump is then enough).",
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$"
+        }
+      }
+    },
+    "variables": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/variable"
+      }
+    },
+    "inputs": {
+      "type": "array"
+    },
+    "outputs": {
+      "type": "array"
+    },
+    "outcomes": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "options": {
+      "type": "object"
+    },
+    "root": {
+      "$ref": "#/definitions/flowchart"
+    }
+  },
+  "definitions": {
+    "variable": {
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "typeName"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "typeName": {
+          "type": "string",
+          "minLength": 1
+        },
+        "isArray": {
+          "type": "boolean"
+        },
+        "value": {},
+        "storageDriverTypeName": {
+          "type": "string"
+        }
+      }
+    },
+    "flowchart": {
+      "type": "object",
+      "required": [
+        "id",
+        "type",
+        "activities",
+        "connections"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "nodeId": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "type": {
+          "enum": [
+            "Elsa.Flowchart"
+          ]
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "customProperties": {
+          "type": "object"
+        },
+        "metadata": {
+          "type": "object"
+        },
+        "variables": {
+          "type": "array"
+        },
+        "activities": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/definitions/activity"
+          }
+        },
+        "connections": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/connection"
+          }
+        }
+      }
+    },
+    "activity": {
+      "description": "One step. Every property other than the ones listed is an input (typeName + expression) or an output (typeName + memoryReference) of the activity type; see the activity catalog.",
+      "type": "object",
+      "required": [
+        "id",
+        "type"
+      ],
+      "properties": {
+        "id": {
+          "description": "The step id: unique in the flow, part of its contract (breakpoints and replays name it).",
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9_]*$"
+        },
+        "nodeId": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "minLength": 1
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "customProperties": {
+          "type": "object"
+        },
+        "metadata": {
+          "type": "object"
+        }
+      },
+      "additionalProperties": {
+        "oneOf": [
+          {
+            "type": "null"
+          },
+          {
+            "$ref": "#/definitions/input"
+          },
+          {
+            "$ref": "#/definitions/output"
+          }
+        ]
+      }
+    },
+    "input": {
+      "type": "object",
+      "required": [
+        "typeName",
+        "expression"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "typeName": {
+          "type": "string"
+        },
+        "expression": {
+          "type": "object",
+          "required": [
+            "type"
+          ],
+          "properties": {
+            "type": {
+              "enum": [
+                "Literal",
+                "Variable"
+              ]
+            },
+            "value": {}
+          }
+        }
+      }
+    },
+    "output": {
+      "type": "object",
+      "required": [
+        "typeName",
+        "memoryReference"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "typeName": {
+          "type": "string"
+        },
+        "memoryReference": {
+          "type": "object",
+          "required": [
+            "id"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      }
+    },
+    "connection": {
+      "type": "object",
+      "required": [
+        "source",
+        "target"
+      ],
+      "properties": {
+        "source": {
+          "$ref": "#/definitions/endpoint"
+        },
+        "target": {
+          "$ref": "#/definitions/endpoint"
+        },
+        "vertices": {
+          "type": "array"
+        }
+      }
+    },
+    "endpoint": {
+      "type": "object",
+      "required": [
+        "activity"
+      ],
+      "properties": {
+        "activity": {
+          "type": "string",
+          "minLength": 1
+        },
+        "port": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

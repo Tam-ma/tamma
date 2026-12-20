@@ -83,6 +83,12 @@ public sealed record DesktopCodingState
     /// Config (<c>MaxReviewRounds</c>); a last resort, not the normal stop.</summary>
     public int MaxReviewRounds { get; init; } = DesktopReviewProgress.DefaultMaxRounds;
 
+    /// <summary>v1 step budget, from the flow definition (default <see cref="DesktopCodingPolicy.MaxSteps"/>).</summary>
+    public int StepBudget { get; init; } = DesktopCodingPolicy.MaxSteps;
+
+    /// <summary>Debug rounds after the green budget is spent, from the flow definition (default <see cref="DesktopCodingPolicy.MaxDebugRounds"/>).</summary>
+    public int DebugRoundLimit { get; init; } = DesktopCodingPolicy.MaxDebugRounds;
+
     /// <summary>The next green is the different approach after a round without progress: it is told
     /// why the last fix was rejected and runs on the frontier tier.</summary>
     public bool AlternativeAttempt { get; init; }
@@ -230,6 +236,10 @@ public static partial class DesktopCodingPolicy
     public const int DefaultMaxGreenAttempts = 3;
     public const int MaxDebugRounds = 2;
 
+    /// <summary>Safety ceilings the flow definition cannot raise past.</summary>
+    public const int MaxStepBudget = 500;
+    public const int MaxDebugRoundLimit = 10;
+
     public const string StatusDone = "done";
     public const string StatusNotApplicable = "n/a";
     public const string StatusFailed = "failed";
@@ -348,7 +358,9 @@ public static partial class DesktopCodingPolicy
         int maxGreenAttempts = DefaultMaxGreenAttempts,
         int waitTimeoutSeconds = WaitForHumanResponseActivity.NoTimeout,
         int maxReviewRounds = DesktopReviewProgress.DefaultMaxRounds,
-        bool fileIssueSupported = false)
+        bool fileIssueSupported = false,
+        int stepBudget = MaxSteps,
+        int debugRoundLimit = MaxDebugRounds)
     {
         var issue = DesktopCyclePolicy.ParseIssue(issueJson);
         return new DesktopCodingState
@@ -363,6 +375,8 @@ public static partial class DesktopCodingPolicy
             FileIssueSupported = fileIssueSupported,
             MaxGreenAttempts = Math.Clamp(maxGreenAttempts <= 0 ? DefaultMaxGreenAttempts : maxGreenAttempts, 1, 10),
             MaxReviewRounds = DesktopReviewProgress.ClampMaxRounds(maxReviewRounds),
+            StepBudget = Math.Clamp(stepBudget, 1, MaxStepBudget),
+            DebugRoundLimit = Math.Clamp(debugRoundLimit, 0, MaxDebugRoundLimit),
             WaitTimeoutSeconds = waitTimeoutSeconds > 0
                 ? Math.Clamp(waitTimeoutSeconds, 1, WaitForHumanResponseActivity.MaxTimeoutSeconds)
                 : WaitForHumanResponseActivity.NoTimeout,
@@ -693,8 +707,8 @@ public static partial class DesktopCodingPolicy
 
         if (outcome == WaitForDesktopStepActivity.OutcomeExpired)
             return Terminal(next, Halt, s.IsAtLeastV2 ? "wait_expired" : "run_expired", "The step was not finished in time.");
-        if (!s.IsAtLeastV2 && next.Steps > MaxSteps)
-            return Terminal(next, Halt, "step_budget_exhausted", $"More than {MaxSteps} steps without finishing.");
+        if (!s.IsAtLeastV2 && next.Steps > s.StepBudget)
+            return Terminal(next, Halt, "step_budget_exhausted", $"More than {s.StepBudget} steps without finishing.");
 
         if (wasDebug)
         {
@@ -1408,7 +1422,7 @@ public static partial class DesktopCodingPolicy
     /// <summary>The green budget is spent: hand off to debugging, or report needs_debug.</summary>
     private static DesktopCodingState DebugHandoff(DesktopCodingState s)
     {
-        if (s.DebugRounds >= MaxDebugRounds)
+        if (s.DebugRounds >= s.DebugRoundLimit)
             return OutOfAttempts(s, Green, Green,
                 $"The implementation still fails after {s.DebugRounds.ToString(CultureInfo.InvariantCulture)} debug rounds.");
         if (s.DebugAvailable && !s.IsChild)

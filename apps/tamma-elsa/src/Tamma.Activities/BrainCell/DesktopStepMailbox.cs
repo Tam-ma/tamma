@@ -28,6 +28,12 @@ public static class DesktopStepMailbox
     /// <summary>Workflow-instance property holding the persisted run/stage event ledger (JSON array).</summary>
     public const string EventsProperty = "Tamma:BrainCell:Events";
 
+    /// <summary>Instance property: the Brain flow (definition id) the run executes; stamped on every run event.</summary>
+    public const string FlowIdProperty = "Tamma:BrainCell:FlowId";
+
+    /// <summary>Instance property: the flow version the run is pinned to (<c>major.minor.patch</c>, <c>+studio.N</c> for a Studio edit); stamped on every run event.</summary>
+    public const string FlowVersionProperty = "Tamma:BrainCell:FlowVersion";
+
     /// <summary>Workflow-instance property: the run's clarifying round (shown by <c>/workflows/active</c>).</summary>
     public const string RoundProperty = "Tamma:BrainCell:Round";
 
@@ -282,6 +288,16 @@ public sealed record DesktopRunEvent
     [JsonPropertyName("acceptance")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Acceptance { get; init; }
+
+    /// <summary>The Brain flow the run executes (absent on runs started before flow versions).</summary>
+    [JsonPropertyName("flow_id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? FlowId { get; init; }
+
+    /// <summary>The flow version the run is pinned to (absent on runs started before flow versions).</summary>
+    [JsonPropertyName("flow_version")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? FlowVersion { get; init; }
 }
 
 /// <summary>Canonical event kind codes for Desktop Brain runs.</summary>
@@ -387,6 +403,8 @@ public static class DesktopEventLedger
         if (reasonCode is not null) data["reasonCode"] = reasonCode;
         if (origin is not null) data["origin"] = origin;
         if (acceptance is not null) data["acceptance"] = acceptance;
+        if (PropertyText(context.WorkflowExecutionContext.Properties, DesktopStepMailbox.FlowIdProperty) is { } flowId) data["flowId"] = flowId;
+        if (PropertyText(context.WorkflowExecutionContext.Properties, DesktopStepMailbox.FlowVersionProperty) is { } flowVersion) data["flowVersion"] = flowVersion;
         // How long the wait lasted: the event stream only (the Desktop ledger shape is unchanged).
         if (waitedMs is not null) data["waitedMs"] = waitedMs;
 
@@ -447,13 +465,21 @@ public static class DesktopEventLedger
     /// Appends <paramref name="ev"/> (its <c>Seq</c> is assigned here) to a persisted property bag.
     /// Used directly by the bridge for events that happen outside a running activity (cancel).
     /// </summary>
+    private static string? PropertyText(IDictionary<string, object> props, string key)
+        => props.TryGetValue(key, out var raw) && DesktopStepMailbox.ExtractString(raw) is { Length: > 0 } text ? text : null;
+
     public static uint AppendTo(IDictionary<string, object> props, DesktopRunEvent ev)
     {
         var list = ReadFromProperty(props.TryGetValue(DesktopStepMailbox.EventsProperty, out var raw) ? raw : null);
         var nextSeq = list.Count == 0 ? 1u : list[^1].Seq + 1u;
         if (list.Count >= DesktopStepMailbox.MaxEventsPerRun)
             list.RemoveAt(0);
-        list.Add(ev with { Seq = nextSeq });
+        list.Add(ev with
+        {
+            Seq = nextSeq,
+            FlowId = ev.FlowId ?? PropertyText(props, DesktopStepMailbox.FlowIdProperty),
+            FlowVersion = ev.FlowVersion ?? PropertyText(props, DesktopStepMailbox.FlowVersionProperty),
+        });
         props[DesktopStepMailbox.EventsProperty] = JsonSerializer.Serialize(list, WireJson);
         return nextSeq;
     }

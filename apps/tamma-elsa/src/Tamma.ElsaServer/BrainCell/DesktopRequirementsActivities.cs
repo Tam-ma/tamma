@@ -19,6 +19,9 @@ public class DesktopRequirementsInitActivity : CodeActivity
     [Input(Description = "Seconds a question or approval wait stays open before the run halts with wait_expired (default 86400)")]
     public Input<int> WaitTimeoutSeconds { get; set; } = new(DesktopRequirementsPolicy.DefaultWaitTimeoutSeconds);
 
+    [Input(Description = "Retries per stage before the run asks the person (default 2, at most 10)")]
+    public Input<int> MaxRetries { get; set; } = new(DesktopRequirementsPolicy.MaxRetries);
+
     [Output(Description = "Serialized DesktopRequirementsState JSON")]
     public Output<string> RequirementsStateJson { get; set; } = default!;
 
@@ -33,7 +36,8 @@ public class DesktopRequirementsInitActivity : CodeActivity
         var initial = DesktopRequirementsPolicy.Initial(
             MaxRounds.GetOrDefault(context),
             WaitTimeoutSeconds.GetOrDefault(context),
-            protocolVersion);
+            protocolVersion,
+            MaxRetries.GetOrDefault(context));
         RequirementsStateJson.Set(context, DesktopRequirementsPolicy.Serialize(initial));
         RunContextRules.RecordStart(context, initial.Stage);
         DesktopEventLedger.Append(context, DesktopRunEventKinds.StageChanged, stageId: initial.Stage, toStage: initial.Stage);

@@ -4,7 +4,7 @@
 |---|---|
 | **Definition ID** | `desktop-coding` |
 | **Class** | `DesktopCodingWorkflow` |
-| **Source** | `apps/tamma-elsa/src/Tamma.ElsaServer/Workflows/DesktopCodingWorkflow.cs` |
+| **Source** | `apps/tamma-elsa/flows/brain/definitions/desktop-coding/` (one file per version; see [Brain flow files](Brain-Cell-Model#brain-flow-files)) |
 | **Rules** | `apps/tamma-elsa/src/Tamma.ElsaServer/BrainCell/DesktopCodingPolicy.cs` |
 | **Started by** | [Desktop Issue Cycle](Workflow-Desktop-Issue-Cycle) as a child, once per code task. Desktop can also start it as a root with `POST /internal/brain/v1/workflows/start`, `workflow_id = desktop-coding`, protocol v2 and a `run_context` (Desktop pool only; a SaaS cell answers `404`). |
 | **Waits** | Durable bookmarks for step receipts, the debug child, and the `needs_debug` decision. |

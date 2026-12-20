@@ -1,0 +1,834 @@
+{
+  "$schema": "../../schema/brain-flow.schema.json",
+  "definitionId": "desktop-debug",
+  "name": "Desktop Debug",
+  "description": "tamma-brain cell debugging: intake → gather ⇄ instrument → reproduce → hypothesize ⇄ experiment → root cause → review → fix → verify → review → complete, one client step at a time",
+  "version": 1,
+  "requires": {
+    "engine": ">=1"
+  },
+  "customProperties": {
+    "tamma:flowVersion": "1.0.0",
+    "tamma:pools": [
+      "desktop"
+    ]
+  },
+  "variables": [
+    {
+      "id": "debugStateJsonVariable",
+      "name": "DebugStateJson",
+      "typeName": "String",
+      "isArray": false,
+      "value": "",
+      "storageDriverTypeName": "Elsa.Workflows.WorkflowInstanceStorageDriver, Elsa.Workflows.Core"
+    },
+    {
+      "id": "currentStageIdVariable",
+      "name": "CurrentStageId",
+      "typeName": "String",
+      "isArray": false,
+      "value": "",
+      "storageDriverTypeName": "Elsa.Workflows.WorkflowInstanceStorageDriver, Elsa.Workflows.Core"
+    },
+    {
+      "id": "currentStepJsonVariable",
+      "name": "CurrentStepJson",
+      "typeName": "String",
+      "isArray": false,
+      "storageDriverTypeName": "Elsa.Workflows.WorkflowInstanceStorageDriver, Elsa.Workflows.Core"
+    },
+    {
+      "id": "lastOutcomeVariable",
+      "name": "LastOutcome",
+      "typeName": "String",
+      "isArray": false,
+      "value": "",
+      "storageDriverTypeName": "Elsa.Workflows.WorkflowInstanceStorageDriver, Elsa.Workflows.Core"
+    },
+    {
+      "id": "lastReceiptJsonVariable",
+      "name": "LastReceiptJson",
+      "typeName": "String",
+      "isArray": false,
+      "storageDriverTypeName": "Elsa.Workflows.WorkflowInstanceStorageDriver, Elsa.Workflows.Core"
+    },
+    {
+      "id": "lastChildResultsJsonVariable",
+      "name": "LastChildResultsJson",
+      "typeName": "String",
+      "isArray": false,
+      "storageDriverTypeName": "Elsa.Workflows.WorkflowInstanceStorageDriver, Elsa.Workflows.Core"
+    },
+    {
+      "id": "pendingWaitIdVariable",
+      "name": "PendingWaitId",
+      "typeName": "String",
+      "isArray": false,
+      "storageDriverTypeName": "Elsa.Workflows.WorkflowInstanceStorageDriver, Elsa.Workflows.Core"
+    },
+    {
+      "id": "pendingWaitKindVariable",
+      "name": "PendingWaitKind",
+      "typeName": "String",
+      "isArray": false,
+      "storageDriverTypeName": "Elsa.Workflows.WorkflowInstanceStorageDriver, Elsa.Workflows.Core"
+    },
+    {
+      "id": "pendingWaitReasonCodeVariable",
+      "name": "PendingWaitReasonCode",
+      "typeName": "String",
+      "isArray": false,
+      "storageDriverTypeName": "Elsa.Workflows.WorkflowInstanceStorageDriver, Elsa.Workflows.Core"
+    },
+    {
+      "id": "pendingWaitQuestionVariable",
+      "name": "PendingWaitQuestion",
+      "typeName": "String",
+      "isArray": false,
+      "storageDriverTypeName": "Elsa.Workflows.WorkflowInstanceStorageDriver, Elsa.Workflows.Core"
+    },
+    {
+      "id": "pendingWaitOptionsJsonVariable",
+      "name": "PendingWaitOptionsJson",
+      "typeName": "String",
+      "isArray": false,
+      "storageDriverTypeName": "Elsa.Workflows.WorkflowInstanceStorageDriver, Elsa.Workflows.Core"
+    },
+    {
+      "id": "pendingWaitQuestionsJsonVariable",
+      "name": "PendingWaitQuestionsJson",
+      "typeName": "String",
+      "isArray": false,
+      "storageDriverTypeName": "Elsa.Workflows.WorkflowInstanceStorageDriver, Elsa.Workflows.Core"
+    },
+    {
+      "id": "pendingWaitTimeoutSecondsVariable",
+      "name": "PendingWaitTimeoutSeconds",
+      "typeName": "Int32",
+      "isArray": false,
+      "value": "-1",
+      "storageDriverTypeName": "Elsa.Workflows.WorkflowInstanceStorageDriver, Elsa.Workflows.Core"
+    },
+    {
+      "id": "pendingWaitActionKeyVariable",
+      "name": "PendingWaitActionKey",
+      "typeName": "String",
+      "isArray": false,
+      "storageDriverTypeName": "Elsa.Workflows.WorkflowInstanceStorageDriver, Elsa.Workflows.Core"
+    },
+    {
+      "id": "lastHumanChoiceVariable",
+      "name": "LastHumanChoice",
+      "typeName": "String",
+      "isArray": false,
+      "storageDriverTypeName": "Elsa.Workflows.WorkflowInstanceStorageDriver, Elsa.Workflows.Core"
+    },
+    {
+      "id": "lastHumanAnswerVariable",
+      "name": "LastHumanAnswer",
+      "typeName": "String",
+      "isArray": false,
+      "storageDriverTypeName": "Elsa.Workflows.WorkflowInstanceStorageDriver, Elsa.Workflows.Core"
+    },
+    {
+      "id": "lastHumanTimedOutVariable",
+      "name": "LastHumanTimedOut",
+      "typeName": "Boolean",
+      "isArray": false,
+      "value": "False",
+      "storageDriverTypeName": "Elsa.Workflows.WorkflowInstanceStorageDriver, Elsa.Workflows.Core"
+    }
+  ],
+  "inputs": [],
+  "outputs": [],
+  "outcomes": [],
+  "options": {
+    "autoUpdateConsumingWorkflows": false
+  },
+  "root": {
+    "id": "DesktopDebugFlowchart",
+    "nodeId": "Workflow1:DesktopDebugFlowchart",
+    "name": "Desktop Debug",
+    "type": "Elsa.Flowchart",
+    "version": 1,
+    "customProperties": {},
+    "metadata": {},
+    "activities": [
+      {
+        "maxReproAttempts": {
+          "typeName": "Int32",
+          "expression": {
+            "type": "Literal",
+            "value": 2
+          }
+        },
+        "maxRounds": {
+          "typeName": "Int32",
+          "expression": {
+            "type": "Literal",
+            "value": 4
+          }
+        },
+        "maxFixRounds": {
+          "typeName": "Int32",
+          "expression": {
+            "type": "Literal",
+            "value": 3
+          }
+        },
+        "maxReviewRounds": {
+          "typeName": "Int32",
+          "expression": {
+            "type": "Literal",
+            "value": 10
+          }
+        },
+        "maxInstrumentRounds": {
+          "typeName": "Int32",
+          "expression": {
+            "type": "Literal",
+            "value": 2
+          }
+        },
+        "waitTimeoutSeconds": {
+          "typeName": "Int32",
+          "expression": {
+            "type": "Literal",
+            "value": -1
+          }
+        },
+        "maxIntakeRounds": {
+          "typeName": "Int32",
+          "expression": {
+            "type": "Literal",
+            "value": 2
+          }
+        },
+        "maxRetries": {
+          "typeName": "Int32",
+          "expression": {
+            "type": "Literal",
+            "value": 2
+          }
+        },
+        "debugStateJson": {
+          "typeName": "String",
+          "memoryReference": {
+            "id": "debugStateJsonVariable"
+          }
+        },
+        "id": "InitDebug",
+        "nodeId": "Workflow1:DesktopDebugFlowchart:InitDebug",
+        "name": "Init Debug",
+        "type": "Tamma.BrainCell.DesktopDebugInitActivity",
+        "version": 1,
+        "customProperties": {},
+        "metadata": {}
+      },
+      {
+        "debugStateJson": {
+          "typeName": "String",
+          "expression": {
+            "type": "Variable",
+            "value": {
+              "id": "debugStateJsonVariable",
+              "name": "DebugStateJson",
+              "typeName": "String",
+              "value": "",
+              "storageDriverTypeName": "Elsa.Workflows.WorkflowInstanceStorageDriver, Elsa.Workflows.Core"
+            }
+          }
+        },
+        "stageId": {
+          "typeName": "String",
+          "memoryReference": {
+            "id": "currentStageIdVariable"
+          }
+        },
+        "stepJson": {
+          "typeName": "String",
+          "memoryReference": {
+            "id": "currentStepJsonVariable"
+          }
+        },
+        "waitId": {
+          "typeName": "String",
+          "memoryReference": {
+            "id": "pendingWaitIdVariable"
+          }
+        },
+        "waitKind": {
+          "typeName": "String",
+          "memoryReference": {
+            "id": "pendingWaitKindVariable"
+          }
+        },
+        "waitReasonCode": {
+          "typeName": "String",
+          "memoryReference": {
+            "id": "pendingWaitReasonCodeVariable"
+          }
+        },
+        "waitQuestion": {
+          "typeName": "String",
+          "memoryReference": {
+            "id": "pendingWaitQuestionVariable"
+          }
+        },
+        "waitOptionsJson": {
+          "typeName": "String",
+          "memoryReference": {
+            "id": "pendingWaitOptionsJsonVariable"
+          }
+        },
+        "waitQuestionsJson": {
+          "typeName": "String",
+          "memoryReference": {
+            "id": "pendingWaitQuestionsJsonVariable"
+          }
+        },
+        "waitTimeoutSeconds": {
+          "typeName": "Int32",
+          "memoryReference": {
+            "id": "pendingWaitTimeoutSecondsVariable"
+          }
+        },
+        "waitActionKey": {
+          "typeName": "String",
+          "memoryReference": {
+            "id": "pendingWaitActionKeyVariable"
+          }
+        },
+        "id": "PrepareStep",
+        "nodeId": "Workflow1:DesktopDebugFlowchart:PrepareStep",
+        "name": "Prepare Step",
+        "type": "Tamma.BrainCell.DesktopDebugPrepareStepActivity",
+        "version": 1,
+        "customProperties": {},
+        "metadata": {}
+      },
+      {
+        "stageId": {
+          "typeName": "String",
+          "expression": {
+            "type": "Variable",
+            "value": {
+              "id": "currentStageIdVariable",
+              "name": "CurrentStageId",
+              "typeName": "String",
+              "value": "",
+              "storageDriverTypeName": "Elsa.Workflows.WorkflowInstanceStorageDriver, Elsa.Workflows.Core"
+            }
+          }
+        },
+        "stepJson": {
+          "typeName": "String",
+          "expression": {
+            "type": "Variable",
+            "value": {
+              "id": "currentStepJsonVariable",
+              "name": "CurrentStepJson",
+              "typeName": "String",
+              "storageDriverTypeName": "Elsa.Workflows.WorkflowInstanceStorageDriver, Elsa.Workflows.Core"
+            }
+          }
+        },
+        "fanOutJson": {
+          "typeName": "String",
+          "expression": {
+            "type": "Literal"
+          }
+        },
+        "awaitAll": {
+          "typeName": "Boolean",
+          "expression": {
+            "type": "Literal",
+            "value": true
+          }
+        },
+        "outcome": {
+          "typeName": "String",
+          "memoryReference": {
+            "id": "lastOutcomeVariable"
+          }
+        },
+        "receiptJson": {
+          "typeName": "String",
+          "memoryReference": {
+            "id": "lastReceiptJsonVariable"
+          }
+        },
+        "childResultsJson": {
+          "typeName": "String",
+          "memoryReference": {
+            "id": "lastChildResultsJsonVariable"
+          }
+        },
+        "id": "WaitForDesktopStep",
+        "nodeId": "Workflow1:DesktopDebugFlowchart:WaitForDesktopStep",
+        "name": "Wait For Desktop Step",
+        "type": "Tamma.BrainCell.WaitForDesktopStepActivity",
+        "version": 1,
+        "customProperties": {},
+        "metadata": {}
+      },
+      {
+        "debugStateJson": {
+          "typeName": "String",
+          "expression": {
+            "type": "Variable",
+            "value": {
+              "id": "debugStateJsonVariable",
+              "name": "DebugStateJson",
+              "typeName": "String",
+              "value": "",
+              "storageDriverTypeName": "Elsa.Workflows.WorkflowInstanceStorageDriver, Elsa.Workflows.Core"
+            }
+          }
+        },
+        "outcome": {
+          "typeName": "String",
+          "expression": {
+            "type": "Variable",
+            "value": {
+              "id": "lastOutcomeVariable",
+              "name": "LastOutcome",
+              "typeName": "String",
+              "value": "",
+              "storageDriverTypeName": "Elsa.Workflows.WorkflowInstanceStorageDriver, Elsa.Workflows.Core"
+            }
+          }
+        },
+        "receiptJson": {
+          "typeName": "String",
+          "expression": {
+            "type": "Variable",
+            "value": {
+              "id": "lastReceiptJsonVariable",
+              "name": "LastReceiptJson",
+              "typeName": "String",
+              "storageDriverTypeName": "Elsa.Workflows.WorkflowInstanceStorageDriver, Elsa.Workflows.Core"
+            }
+          }
+        },
+        "nextDebugStateJson": {
+          "typeName": "String",
+          "memoryReference": {
+            "id": "debugStateJsonVariable"
+          }
+        },
+        "id": "AdvanceDebug",
+        "nodeId": "Workflow1:DesktopDebugFlowchart:AdvanceDebug",
+        "name": "Advance Debug",
+        "type": "Tamma.BrainCell.DesktopDebugAdvanceActivity",
+        "version": 1,
+        "customProperties": {},
+        "metadata": {}
+      },
+      {
+        "stageId": {
+          "typeName": "String",
+          "expression": {
+            "type": "Variable",
+            "value": {
+              "id": "currentStageIdVariable",
+              "name": "CurrentStageId",
+              "typeName": "String",
+              "value": "",
+              "storageDriverTypeName": "Elsa.Workflows.WorkflowInstanceStorageDriver, Elsa.Workflows.Core"
+            }
+          }
+        },
+        "waitId": {
+          "typeName": "String",
+          "expression": {
+            "type": "Variable",
+            "value": {
+              "id": "pendingWaitIdVariable",
+              "name": "PendingWaitId",
+              "typeName": "String",
+              "storageDriverTypeName": "Elsa.Workflows.WorkflowInstanceStorageDriver, Elsa.Workflows.Core"
+            }
+          }
+        },
+        "waitKind": {
+          "typeName": "String",
+          "expression": {
+            "type": "Variable",
+            "value": {
+              "id": "pendingWaitKindVariable",
+              "name": "PendingWaitKind",
+              "typeName": "String",
+              "storageDriverTypeName": "Elsa.Workflows.WorkflowInstanceStorageDriver, Elsa.Workflows.Core"
+            }
+          }
+        },
+        "reasonCode": {
+          "typeName": "String",
+          "expression": {
+            "type": "Variable",
+            "value": {
+              "id": "pendingWaitReasonCodeVariable",
+              "name": "PendingWaitReasonCode",
+              "typeName": "String",
+              "storageDriverTypeName": "Elsa.Workflows.WorkflowInstanceStorageDriver, Elsa.Workflows.Core"
+            }
+          }
+        },
+        "question": {
+          "typeName": "String",
+          "expression": {
+            "type": "Variable",
+            "value": {
+              "id": "pendingWaitQuestionVariable",
+              "name": "PendingWaitQuestion",
+              "typeName": "String",
+              "storageDriverTypeName": "Elsa.Workflows.WorkflowInstanceStorageDriver, Elsa.Workflows.Core"
+            }
+          }
+        },
+        "optionsJson": {
+          "typeName": "String",
+          "expression": {
+            "type": "Variable",
+            "value": {
+              "id": "pendingWaitOptionsJsonVariable",
+              "name": "PendingWaitOptionsJson",
+              "typeName": "String",
+              "storageDriverTypeName": "Elsa.Workflows.WorkflowInstanceStorageDriver, Elsa.Workflows.Core"
+            }
+          }
+        },
+        "questionsJson": {
+          "typeName": "String",
+          "expression": {
+            "type": "Variable",
+            "value": {
+              "id": "pendingWaitQuestionsJsonVariable",
+              "name": "PendingWaitQuestionsJson",
+              "typeName": "String",
+              "storageDriverTypeName": "Elsa.Workflows.WorkflowInstanceStorageDriver, Elsa.Workflows.Core"
+            }
+          }
+        },
+        "actionKey": {
+          "typeName": "String",
+          "expression": {
+            "type": "Variable",
+            "value": {
+              "id": "pendingWaitActionKeyVariable",
+              "name": "PendingWaitActionKey",
+              "typeName": "String",
+              "storageDriverTypeName": "Elsa.Workflows.WorkflowInstanceStorageDriver, Elsa.Workflows.Core"
+            }
+          }
+        },
+        "assumed": {
+          "typeName": "Boolean?",
+          "expression": {
+            "type": "Literal"
+          }
+        },
+        "assumptionReason": {
+          "typeName": "String",
+          "expression": {
+            "type": "Literal"
+          }
+        },
+        "timeoutSeconds": {
+          "typeName": "Int32",
+          "expression": {
+            "type": "Variable",
+            "value": {
+              "id": "pendingWaitTimeoutSecondsVariable",
+              "name": "PendingWaitTimeoutSeconds",
+              "typeName": "Int32",
+              "value": "-1",
+              "storageDriverTypeName": "Elsa.Workflows.WorkflowInstanceStorageDriver, Elsa.Workflows.Core"
+            }
+          }
+        },
+        "choice": {
+          "typeName": "String",
+          "memoryReference": {
+            "id": "lastHumanChoiceVariable"
+          }
+        },
+        "answer": {
+          "typeName": "String",
+          "memoryReference": {
+            "id": "lastHumanAnswerVariable"
+          }
+        },
+        "timedOut": {
+          "typeName": "Boolean",
+          "memoryReference": {
+            "id": "lastHumanTimedOutVariable"
+          }
+        },
+        "id": "WaitForHumanResponse",
+        "nodeId": "Workflow1:DesktopDebugFlowchart:WaitForHumanResponse",
+        "name": "Wait For The User",
+        "type": "Tamma.BrainCell.WaitForHumanResponseActivity",
+        "version": 1,
+        "customProperties": {},
+        "metadata": {}
+      },
+      {
+        "debugStateJson": {
+          "typeName": "String",
+          "expression": {
+            "type": "Variable",
+            "value": {
+              "id": "debugStateJsonVariable",
+              "name": "DebugStateJson",
+              "typeName": "String",
+              "value": "",
+              "storageDriverTypeName": "Elsa.Workflows.WorkflowInstanceStorageDriver, Elsa.Workflows.Core"
+            }
+          }
+        },
+        "timedOut": {
+          "typeName": "Boolean",
+          "expression": {
+            "type": "Variable",
+            "value": {
+              "id": "lastHumanTimedOutVariable",
+              "name": "LastHumanTimedOut",
+              "typeName": "Boolean",
+              "value": "False",
+              "storageDriverTypeName": "Elsa.Workflows.WorkflowInstanceStorageDriver, Elsa.Workflows.Core"
+            }
+          }
+        },
+        "choice": {
+          "typeName": "String",
+          "expression": {
+            "type": "Variable",
+            "value": {
+              "id": "lastHumanChoiceVariable",
+              "name": "LastHumanChoice",
+              "typeName": "String",
+              "storageDriverTypeName": "Elsa.Workflows.WorkflowInstanceStorageDriver, Elsa.Workflows.Core"
+            }
+          }
+        },
+        "answer": {
+          "typeName": "String",
+          "expression": {
+            "type": "Variable",
+            "value": {
+              "id": "lastHumanAnswerVariable",
+              "name": "LastHumanAnswer",
+              "typeName": "String",
+              "storageDriverTypeName": "Elsa.Workflows.WorkflowInstanceStorageDriver, Elsa.Workflows.Core"
+            }
+          }
+        },
+        "nextDebugStateJson": {
+          "typeName": "String",
+          "memoryReference": {
+            "id": "debugStateJsonVariable"
+          }
+        },
+        "id": "ApplyHumanResponse",
+        "nodeId": "Workflow1:DesktopDebugFlowchart:ApplyHumanResponse",
+        "name": "Apply Answer",
+        "type": "Tamma.BrainCell.DesktopDebugApplyHumanResponseActivity",
+        "version": 1,
+        "customProperties": {},
+        "metadata": {}
+      },
+      {
+        "debugStateJson": {
+          "typeName": "String",
+          "expression": {
+            "type": "Variable",
+            "value": {
+              "id": "debugStateJsonVariable",
+              "name": "DebugStateJson",
+              "typeName": "String",
+              "value": "",
+              "storageDriverTypeName": "Elsa.Workflows.WorkflowInstanceStorageDriver, Elsa.Workflows.Core"
+            }
+          }
+        },
+        "id": "FinishDebug",
+        "nodeId": "Workflow1:DesktopDebugFlowchart:FinishDebug",
+        "name": "Finish Debug",
+        "type": "Tamma.BrainCell.DesktopDebugFinishActivity",
+        "version": 1,
+        "customProperties": {},
+        "metadata": {}
+      },
+      {
+        "id": "Done",
+        "nodeId": "Workflow1:DesktopDebugFlowchart:Done",
+        "name": "Done",
+        "type": "Elsa.Finish",
+        "version": 1,
+        "customProperties": {},
+        "metadata": {}
+      }
+    ],
+    "variables": [],
+    "connections": [
+      {
+        "source": {
+          "activity": "InitDebug"
+        },
+        "target": {
+          "activity": "PrepareStep"
+        },
+        "vertices": []
+      },
+      {
+        "source": {
+          "activity": "PrepareStep",
+          "port": "ExecuteStep"
+        },
+        "target": {
+          "activity": "WaitForDesktopStep"
+        },
+        "vertices": []
+      },
+      {
+        "source": {
+          "activity": "PrepareStep",
+          "port": "AwaitHuman"
+        },
+        "target": {
+          "activity": "WaitForHumanResponse"
+        },
+        "vertices": []
+      },
+      {
+        "source": {
+          "activity": "PrepareStep",
+          "port": "Terminal"
+        },
+        "target": {
+          "activity": "FinishDebug"
+        },
+        "vertices": []
+      },
+      {
+        "source": {
+          "activity": "WaitForDesktopStep",
+          "port": "Succeeded"
+        },
+        "target": {
+          "activity": "AdvanceDebug"
+        },
+        "vertices": []
+      },
+      {
+        "source": {
+          "activity": "WaitForDesktopStep",
+          "port": "NeedsRevision"
+        },
+        "target": {
+          "activity": "AdvanceDebug"
+        },
+        "vertices": []
+      },
+      {
+        "source": {
+          "activity": "WaitForDesktopStep",
+          "port": "Failed"
+        },
+        "target": {
+          "activity": "AdvanceDebug"
+        },
+        "vertices": []
+      },
+      {
+        "source": {
+          "activity": "WaitForDesktopStep",
+          "port": "Blocked"
+        },
+        "target": {
+          "activity": "AdvanceDebug"
+        },
+        "vertices": []
+      },
+      {
+        "source": {
+          "activity": "WaitForDesktopStep",
+          "port": "NeedsApproval"
+        },
+        "target": {
+          "activity": "AdvanceDebug"
+        },
+        "vertices": []
+      },
+      {
+        "source": {
+          "activity": "WaitForDesktopStep",
+          "port": "Denied"
+        },
+        "target": {
+          "activity": "AdvanceDebug"
+        },
+        "vertices": []
+      },
+      {
+        "source": {
+          "activity": "WaitForDesktopStep",
+          "port": "Expired"
+        },
+        "target": {
+          "activity": "AdvanceDebug"
+        },
+        "vertices": []
+      },
+      {
+        "source": {
+          "activity": "AdvanceDebug"
+        },
+        "target": {
+          "activity": "PrepareStep"
+        },
+        "vertices": []
+      },
+      {
+        "source": {
+          "activity": "WaitForHumanResponse",
+          "port": "Responded"
+        },
+        "target": {
+          "activity": "ApplyHumanResponse"
+        },
+        "vertices": []
+      },
+      {
+        "source": {
+          "activity": "WaitForHumanResponse",
+          "port": "Expired"
+        },
+        "target": {
+          "activity": "ApplyHumanResponse"
+        },
+        "vertices": []
+      },
+      {
+        "source": {
+          "activity": "ApplyHumanResponse"
+        },
+        "target": {
+          "activity": "PrepareStep"
+        },
+        "vertices": []
+      },
+      {
+        "source": {
+          "activity": "FinishDebug"
+        },
+        "target": {
+          "activity": "Done"
+        },
+        "vertices": []
+      }
+    ]
+  }
+}

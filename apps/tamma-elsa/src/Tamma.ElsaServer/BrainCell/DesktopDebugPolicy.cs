@@ -108,6 +108,12 @@ public sealed record DesktopDebugState
     /// <summary>The runaway guard for the review→fix loop (config; a last resort, not the normal stop).</summary>
     public int MaxReviewRounds { get; init; } = DesktopReviewProgress.DefaultMaxRounds;
 
+    /// <summary>Clarify rounds at intake before gathering starts anyway, from the flow definition (default <see cref="DesktopDebugPolicy.MaxIntakeRounds"/>).</summary>
+    public int IntakeRoundLimit { get; init; } = DesktopDebugPolicy.MaxIntakeRounds;
+
+    /// <summary>Retries per stage before the run asks the person, from the flow definition (default <see cref="DesktopDebugPolicy.MaxRetries"/>).</summary>
+    public int RetryLimit { get; init; } = DesktopDebugPolicy.MaxRetries;
+
     /// <summary>
     /// The fix kept being rejected and the flow went back to hypothesize. Cleared when the person answers.
     /// While set, the fix running out of rounds again asks the person.
@@ -354,10 +360,14 @@ public static partial class DesktopDebugPolicy
         int maxInstrumentRounds = DefaultMaxInstrumentRounds,
         int maxReviewRounds = DesktopReviewProgress.DefaultMaxRounds,
         bool fileIssueSupported = false,
-        string? protocolVersion = null)
+        string? protocolVersion = null,
+        int intakeRoundLimit = MaxIntakeRounds,
+        int retryLimit = MaxRetries)
         => new()
         {
             Stage = Intake,
+            IntakeRoundLimit = Math.Clamp(intakeRoundLimit, 0, 10),
+            RetryLimit = Math.Clamp(retryLimit, 0, 10),
             ProtocolVersion = BrainCellProtocolVersion.Normalize(protocolVersion ?? BrainCellProtocolVersion.V2),
             FileIssueSupported = fileIssueSupported,
             MaxReviewRounds = DesktopReviewProgress.ClampMaxRounds(maxReviewRounds),
@@ -580,7 +590,7 @@ public static partial class DesktopDebugPolicy
     {
         if (s.Stage == FileIssue && s.Filing is { } filing) return DesktopFileIssue.StepFor(filing);
         if (DesktopReviewSettle.IsSettleStage(s.Stage) && s.Settle is { } settle)
-            return DesktopReviewSettle.StepFor("Debug", s.Stage, settle, ReviewLabel(settle.ReviewStage), MaxRetries);
+            return DesktopReviewSettle.StepFor("Debug", s.Stage, settle, ReviewLabel(settle.ReviewStage), (byte)s.RetryLimit);
         var read = new[] { "read", "grep", "glob" };
         var run = new[] { "read", "grep", "glob", "bash" };
         var edit = new[] { "read", "grep", "glob", "edit", "write", "bash" };
@@ -710,7 +720,7 @@ public static partial class DesktopDebugPolicy
             Brief = Brief(s, goal),
             AcceptanceChecks = checks,
             ExactCalls = calls,
-            MaxRetries = MaxRetries,
+            MaxRetries = (byte)s.RetryLimit,
         };
     }
 
@@ -1093,7 +1103,7 @@ public static partial class DesktopDebugPolicy
 
     private static DesktopDebugState AfterClarify(DesktopDebugState s, IReadOnlyList<WaitQuestion>? asked)
     {
-        if (s.IntakeRounds >= MaxIntakeRounds) return Go(s, Gather);
+        if (s.IntakeRounds >= s.IntakeRoundLimit) return Go(s, Gather);
         var fresh = NewQuestionsOf(s, asked);
         return fresh.Count == 0 ? Go(s, Gather) : PauseForAnswers(s, fresh);
     }
@@ -1253,7 +1263,7 @@ public static partial class DesktopDebugPolicy
                 missing is { Count: > 0 }
                     ? $"The {s.Stage} step came back the same right after your answer: it still does not report {string.Join(", ", missing)}. Add what you know on this computer and continue, or stop?"
                     : $"The {s.Stage} step came back the same right after your answer: it still fails. Fix what stops it on this computer and continue, or stop?");
-        return used <= MaxRetries
+        return used <= s.RetryLimit
             ? next
             : AskPerson(next, s.Stage, missing is { Count: > 0 } ? "evidence_missing" : "step_failed",
                 missing is { Count: > 0 }

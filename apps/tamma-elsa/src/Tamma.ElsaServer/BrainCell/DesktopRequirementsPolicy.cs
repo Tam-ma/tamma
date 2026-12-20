@@ -15,6 +15,9 @@ namespace Tamma.ElsaServer.BrainCell;
 public sealed record DesktopRequirementsState
 {
     public required string Stage { get; init; }
+
+    /// <summary>Retries per stage before the run asks the person, from the flow definition (default <see cref="DesktopRequirementsPolicy.MaxRetries"/>).</summary>
+    public int RetryLimit { get; init; } = DesktopRequirementsPolicy.MaxRetries;
     public string ProtocolVersion { get; init; } = "v2";
 
     public int Steps { get; init; }
@@ -147,10 +150,12 @@ public static partial class DesktopRequirementsPolicy
     public static DesktopRequirementsState Initial(
         int maxRounds = DefaultMaxRounds,
         int waitTimeoutSeconds = DefaultWaitTimeoutSeconds,
-        string? protocolVersion = null)
+        string? protocolVersion = null,
+        int retryLimit = MaxRetries)
         => new()
         {
             Stage = Assess,
+            RetryLimit = Math.Clamp(retryLimit, 0, 10),
             ProtocolVersion = BrainCellProtocolVersion.Normalize(protocolVersion ?? BrainCellProtocolVersion.V2),
             MaxRounds = Math.Clamp(maxRounds <= 0 ? DefaultMaxRounds : maxRounds, 1, 10),
             WaitTimeoutSeconds = waitTimeoutSeconds is WaitForHumanResponseActivity.NoTimeout
@@ -253,7 +258,7 @@ public static partial class DesktopRequirementsPolicy
             Brief = Brief(s, prompt, goal),
             AcceptanceChecks = new List<string> { check },
             ExactCalls = new List<ExactCall> { new ExactCall.ProviderTurn(BrainRole.Planner, tier, read) },
-            MaxRetries = MaxRetries,
+            MaxRetries = (byte)s.RetryLimit,
         };
     }
 
@@ -422,7 +427,7 @@ public static partial class DesktopRequirementsPolicy
     {
         var used = (s.Attempts.TryGetValue(s.Stage, out var a) ? a : 0) + 1;
         var next = s with { Attempts = new Dictionary<string, int>(s.Attempts) { [s.Stage] = used }, IsRevision = true };
-        return used <= MaxRetries
+        return used <= s.RetryLimit
             ? next
             : AskPerson(next, s.Stage, "step_failed", $"The {s.Stage} step keeps failing. Fix what stops it on this computer and continue, or stop?");
     }

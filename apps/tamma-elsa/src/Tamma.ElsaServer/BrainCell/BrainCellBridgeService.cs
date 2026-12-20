@@ -1,4 +1,6 @@
+using System.Globalization;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Elsa.Workflows;
 using Elsa.Workflows.Management;
 using Elsa.Workflows.Management.Entities;
@@ -10,17 +12,21 @@ using Elsa.Workflows.Runtime.Messages;
 using Elsa.Workflows.State;
 using Medallion.Threading;
 using Tamma.Activities.BrainCell;
+using Tamma.ElsaServer.BrainFlows;
 using Tamma.ElsaServer.Endpoints;
 using Tamma.ElsaServer.Workflows;
 
 namespace Tamma.ElsaServer.BrainCell;
 
 /// <summary>A bridge result: a value, or a status code + log-safe error code.</summary>
-public sealed record BrainCellResult<T>(T? Value, int StatusCode, string? Error)
+public sealed record BrainCellResult<T>(T? Value, int StatusCode, string? Error, int? RequiredEngine = null)
 {
     public bool Ok => Value is not null;
     public static BrainCellResult<T> Success(T value) => new(value, 200, null);
     public static BrainCellResult<T> Fail(int status, string error) => new(default, status, error);
+
+    /// <summary>409 <c>needs_newer_cell</c>: the run or flow needs cell engine <paramref name="requiredEngine"/> or later.</summary>
+    public static BrainCellResult<T> NeedsNewerCell(int requiredEngine) => new(default, 409, "needs_newer_cell", requiredEngine);
 }
 
 /// <summary>The operations a tamma-brain cell serves (<c>/internal/brain/v1/*</c>).</summary>
@@ -123,6 +129,12 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     public const string PropProtocolVersion = "Tamma:BrainCell:ProtocolVersion";
     public const string PropRunContext = "Tamma:BrainCell:RunContext";
 
+    /// <summary>The cell engine API version the run's flow version needs (<see cref="BrainEngine.ApiVersion"/>).</summary>
+    public const string PropRequiresEngine = "Tamma:BrainCell:RequiresEngine";
+
+    /// <summary>Sub-flow versions resolved at start from the flow's pinned ranges: <c>{ id: { version, definition_version_id, requires_engine } }</c>.</summary>
+    public const string PropSubflows = "Tamma:BrainCell:Subflows";
+
     /// <summary>"true" when the client declared <c>file_issue</c>; fan-out children inherit it.</summary>
     public const string PropFileIssue = "Tamma:BrainCell:FileIssue";
     /// <summary>Set when the run started as protocol v3 with <c>full_v3</c> granted (intervene needs it).</summary>
@@ -175,6 +187,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     private readonly IDistributedLockProvider? _distributedLocks;
     private readonly TimeSpan _lockTimeout;
     private readonly TimeProvider _time;
+    private readonly IWorkflowDefinitionStore? _definitions;
 
     public ElsaBrainCellBridgeService(
         IWorkflowRuntime runtime,
@@ -185,9 +198,11 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         ILogger<ElsaBrainCellBridgeService> logger,
         IDistributedLockProvider? distributedLocks = null,
         Microsoft.Extensions.Options.IOptions<Elsa.Common.DistributedHosting.DistributedLockingOptions>? lockingOptions = null,
-        TimeProvider? time = null)
+        TimeProvider? time = null,
+        IWorkflowDefinitionStore? definitions = null)
     {
         _time = time ?? TimeProvider.System;
+        _definitions = definitions;
         // Unwrap DistributedLockingWorkflowRuntime: the bridge explicitly acquires
         // `workflow-instance:{id}` around every mutating operation and executes against the raw
         // runtime directly, so no ambient/AsyncLocal re-entrancy state is ever needed or leaked
@@ -318,10 +333,44 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 input[DesktopFileIssue.InputFollowUpOf] = BrainCellWire.Serialize(of);
             if (request.WorkflowId == RepoGitPolicy.GitCommitPushId)
                 input[RepoGitPolicy.TriggerInput] = request.Trigger ?? RepoGitPolicy.AgentCommitTrigger;
+            // The flow version this run keeps: the published one, or the newest this cell's engine
+            // can run; its sub-flows are pinned now, to the newest version in each declared range.
+            var flow = await ResolveFlowAsync(definitionId, range: null, ct).ConfigureAwait(false);
+            if (flow is { Row: null })
+                return BrainCellResult<InternalCellDirectiveResponse>.NeedsNewerCell(flow.RequiresEngine);
+            properties[DesktopStepMailbox.FlowIdProperty] = definitionId;
+            WorkflowDefinitionHandle handle = WorkflowDefinitionHandle.ByDefinitionId(definitionId, Elsa.Common.Models.VersionOptions.Published);
+            if (flow is { Row: { } flowRow })
+            {
+                handle = WorkflowDefinitionHandle.ByDefinitionVersionId(flowRow.Id);
+                if (flow.Version is { } flowVersion) properties[DesktopStepMailbox.FlowVersionProperty] = flowVersion;
+                properties[PropRequiresEngine] = flow.RequiresEngine.ToString(CultureInfo.InvariantCulture);
+                var subflows = new Dictionary<string, PinnedSubflow>(StringComparer.Ordinal);
+                foreach (var (subId, subRange) in DeclaredSubflows(flowRow))
+                {
+                    var sub = await ResolveFlowAsync(subId, subRange, ct).ConfigureAwait(false);
+                    if (sub is not { Row: { } subRow })
+                    {
+                        _logger.LogError("Brain cell cannot start {Flow}: no runnable {Sub} version in {Range}", definitionId, subId, subRange);
+                        return sub is { Row: null }
+                            ? BrainCellResult<InternalCellDirectiveResponse>.NeedsNewerCell(sub.RequiresEngine)
+                            : BrainCellResult<InternalCellDirectiveResponse>.Fail(503, "subflow_unavailable");
+                    }
+                    subflows[subId] = new PinnedSubflow(sub.Version, subRow.Id, sub.RequiresEngine);
+                }
+                if (subflows.Count > 0)
+                {
+                    properties[PropSubflows] = JsonSerializer.Serialize(subflows, BrainCellWire.Options);
+                    // The run needs every engine its pinned sub-flows need: an older cell must not
+                    // drive the parent into spawning a child it cannot run.
+                    properties[PropRequiresEngine] = Math.Max(flow.RequiresEngine, subflows.Values.Max(s => s.RequiresEngine))
+                        .ToString(CultureInfo.InvariantCulture);
+                }
+            }
             var client = await _runtime.CreateClientAsync(ct).ConfigureAwait(false);
             await client.CreateAndRunInstanceAsync(new CreateAndRunWorkflowInstanceRequest
             {
-                WorkflowDefinitionHandle = WorkflowDefinitionHandle.ByDefinitionId(definitionId, Elsa.Common.Models.VersionOptions.Published),
+                WorkflowDefinitionHandle = handle,
                 CorrelationId = request.RunId,
                 Input = input,
                 Properties = properties,
@@ -366,6 +415,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             var (client, state, error) = await LoadOwnedAsync(
                     request.ElsaInstanceId, request.Caller.TenantId, request.Caller.SeatId, ct)
                 .ConfigureAwait(false);
+            // A run pinned to a flow version this cell cannot run is left as it is, for a newer cell.
+            if (error is null && NeedsNewerCell(state!) is { } tooOld) return tooOld;
             if (error is not null) return BrainCellResult<InternalCellDirectiveResponse>.Fail(error.Value.Status, error.Value.Code);
 
             if (state!.Status == WorkflowStatus.Finished)
@@ -445,6 +496,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             var (client, state, error) = await LoadOwnedAsync(
                     request.ElsaInstanceId, request.Caller.TenantId, request.Caller.SeatId, ct)
                 .ConfigureAwait(false);
+            // A run pinned to a flow version this cell cannot run is left as it is, for a newer cell.
+            if (error is null && NeedsNewerCell(state!) is { } tooOld) return tooOld;
             if (error is not null) return BrainCellResult<InternalCellDirectiveResponse>.Fail(error.Value.Status, error.Value.Code);
 
             var directive = DesktopStepMailbox.Read(Prop(state!, DesktopStepMailbox.DirectiveProperty));
@@ -585,6 +638,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 ReasonCode = e.ReasonCode,
                 Origin = e.Origin,
                 Acceptance = e.Acceptance,
+                FlowId = e.FlowId,
+                FlowVersion = e.FlowVersion,
             })
             .ToList();
 
@@ -593,6 +648,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             ProtocolVersion = BrainCellWire.ProtocolVersion,
             RunId = request.RunId,
             WorkflowVersion = WorkflowVersionOf(state!),
+            FlowId = PropString(state!, DesktopStepMailbox.FlowIdProperty) is { Length: > 0 } flowId ? flowId : null,
+            FlowVersion = PropString(state!, DesktopStepMailbox.FlowVersionProperty) is { Length: > 0 } flowVersion ? flowVersion : null,
             Events = events,
             RunContext = RunContextOf(state!),
         });
@@ -733,6 +790,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             RunId = PropString(state, PropRunId) ?? instance.CorrelationId ?? string.Empty,
             ElsaInstanceId = state.Id,
             WorkflowId = workflowId,
+            FlowId = PropString(state, DesktopStepMailbox.FlowIdProperty) is { Length: > 0 } flowId ? flowId : null,
+            FlowVersion = PropString(state, DesktopStepMailbox.FlowVersionProperty) is { Length: > 0 } flowVersion ? flowVersion : null,
             WorkflowVersion = WorkflowVersionOf(state),
             StageId = directive.StageId,
             StageLabel = StageLabelOf(workflowId, directive.StageId, waitingFor == "human"),
@@ -798,6 +857,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             var (client, state, error) = await LoadOwnedAsync(
                     request.ElsaInstanceId, request.Caller.TenantId, request.Caller.SeatId, ct)
                 .ConfigureAwait(false);
+            // A run pinned to a flow version this cell cannot run is left as it is, for a newer cell.
+            if (error is null && NeedsNewerCell(state!) is { } tooOld) return tooOld;
             if (error is not null)
             {
                 _logger.LogInformation("Brain cell cancel refused: {Code}", error.Value.Code);
@@ -922,6 +983,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             var (_, state, error) = await LoadOwnedAsync(
                     request.ElsaInstanceId, request.Caller.TenantId, request.Caller.SeatId, ct)
                 .ConfigureAwait(false);
+            // A run pinned to a flow version this cell cannot run is left as it is, for a newer cell.
+            if (error is null && NeedsNewerCell(state!) is { } tooOld) return tooOld;
             if (error is not null)
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(error.Value.Status, error.Value.Code);
 
@@ -1061,7 +1124,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             if (root is null || root.Status != WorkflowStatus.Running
                 || !string.IsNullOrEmpty(root.ParentWorkflowInstanceId)
                 || !string.Equals(PropString(root.WorkflowState, PropPool), _options.Pool.ToWire(), StringComparison.Ordinal)
-                || root.UpdatedAt >= idleBefore)
+                || root.UpdatedAt >= idleBefore
+                || RequiresEngineOf(root.WorkflowState) > BrainEngine.ApiVersion)
                 return false;
             var directive = DesktopStepMailbox.Read(Prop(root.WorkflowState, DesktopStepMailbox.DirectiveProperty));
             if (directive is null
@@ -1073,6 +1137,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 ParentWorkflowInstanceIds = new List<string> { rootId },
             }, ct).ConfigureAwait(false)).ToList();
             if (children.Any(c => !IsIdleChild(c, idleBefore))) return false;
+            // A run with any part pinned to a flow version this cell cannot run waits for a newer cell.
+            if (children.Any(c => RequiresEngineOf(c.WorkflowState) > BrainEngine.ApiVersion)) return false;
             if (BeforeChildLocksForTesting is { } hook) await hook().ConfigureAwait(false);
 
             // A child's next-step and respond lock only the child, so the root's lock does not
@@ -1299,13 +1365,24 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 if (fileIssue) childInput[DesktopFileIssue.InputSupported] = true;
                 var childClient = await _runtime.CreateClientAsync(ct).ConfigureAwait(false);
                 started.Add(childClient);
+                // The child runs the sub-flow version the parent pinned at start; a parent from before
+                // flow versions (no pin) keeps the published one.
+                var pin = PinnedSubflowsOf(parentState).TryGetValue(definitionId, out var p) ? p : null;
+                var childFlow = new Dictionary<string, object> { [DesktopStepMailbox.FlowIdProperty] = definitionId };
+                if (pin is not null)
+                {
+                    if (pin.Version is { } pv) childFlow[DesktopStepMailbox.FlowVersionProperty] = pv;
+                    childFlow[PropRequiresEngine] = pin.RequiresEngine.ToString(CultureInfo.InvariantCulture);
+                }
                 await childClient.CreateAndRunInstanceAsync(new CreateAndRunWorkflowInstanceRequest
                 {
-                    WorkflowDefinitionHandle = WorkflowDefinitionHandle.ByDefinitionId(definitionId, Elsa.Common.Models.VersionOptions.Published),
+                    WorkflowDefinitionHandle = pin is not null
+                        ? WorkflowDefinitionHandle.ByDefinitionVersionId(pin.DefinitionVersionId)
+                        : WorkflowDefinitionHandle.ByDefinitionId(definitionId, Elsa.Common.Models.VersionOptions.Published),
                     ParentId = parentState.Id,
                     CorrelationId = parentState.CorrelationId,
                     Input = childInput,
-                    Properties = new Dictionary<string, object>
+                    Properties = new Dictionary<string, object>(childFlow)
                     {
                         [PropFileIssue] = fileIssue ? "true" : string.Empty,
                         // A v3 parent's children are v3 with full_v3 too (intervene checks both).
@@ -1529,6 +1606,86 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         return null;
     }
 
+    // ── flow versions ───────────────────────────────────────────────────
+
+    /// <summary>A sub-flow version a parent pinned at start.</summary>
+    private sealed record PinnedSubflow(
+        [property: JsonPropertyName("version")] string? Version,
+        [property: JsonPropertyName("definition_version_id")] string DefinitionVersionId,
+        [property: JsonPropertyName("requires_engine")] int RequiresEngine);
+
+    /// <summary>
+    /// The definition row a run of <paramref name="definitionId"/> starts on. <c>Row</c> is null
+    /// when every version in range needs a newer engine (<c>RequiresEngine</c> names the lowest);
+    /// the result is null when the store holds no version in range at all (or is not available).
+    /// </summary>
+    private sealed record ResolvedFlow(WorkflowDefinition? Row, string? Version, int RequiresEngine);
+
+    private async Task<ResolvedFlow?> ResolveFlowAsync(string definitionId, FlowVersionRange? range, CancellationToken ct)
+    {
+        if (_definitions is null) return null;
+        var rows = (await _definitions.FindManyAsync(new WorkflowDefinitionFilter { DefinitionId = definitionId }, ct)
+            .ConfigureAwait(false)).ToList();
+        // An unpublished Studio draft (the latest row, not published) never runs: it can still change.
+        var inRange = rows.Where(r => r.IsPublished || !r.IsLatest)
+            .Where(r => range is not { } want
+                || (FlowSemVer.TryParse(WorkflowSeeder.FlowVersionOf(r), out var v) && want.Matches(v)))
+            .ToList();
+        if (inRange.Count == 0) return null;
+        var runnable = inRange.Where(r => RequiresEngineOf(r) <= BrainEngine.ApiVersion).ToList();
+        if (runnable.Count == 0)
+            return new ResolvedFlow(null, null, inRange.Min(RequiresEngineOf));
+        // The published version when it is in range and runnable (Studio edits included), else the newest.
+        var row = runnable.FirstOrDefault(r => r.IsPublished) ?? runnable.MaxBy(r => r.Version)!;
+        return new ResolvedFlow(row, FlowVersionLabelOf(row), RequiresEngineOf(row));
+    }
+
+    private static int RequiresEngineOf(WorkflowDefinition row)
+        => int.TryParse(WorkflowSeeder.ReadCustomString(row.CustomProperties, BrainFlowKeys.RequiresEngine),
+            NumberStyles.None, CultureInfo.InvariantCulture, out var n) && n > 0 ? n : 1;
+
+    /// <summary><c>major.minor.patch</c>; <c>+studio.N</c> when the row was edited in Studio after seeding; null for rows not seeded from a file.</summary>
+    private static string? FlowVersionLabelOf(WorkflowDefinition row)
+    {
+        var version = WorkflowSeeder.FlowVersionOf(row);
+        if (version is null) return null;
+        var seedHash = WorkflowSeeder.ReadCustomString(row.CustomProperties, WorkflowSeeder.SeedHashPropertyKey);
+        return string.Equals(seedHash, WorkflowSeeder.ComputeSha256(row.StringData ?? string.Empty), StringComparison.Ordinal)
+            ? version
+            : $"{version}+studio.{row.Version.ToString(CultureInfo.InvariantCulture)}";
+    }
+
+    private static IEnumerable<(string Id, FlowVersionRange Range)> DeclaredSubflows(WorkflowDefinition row)
+    {
+        var json = WorkflowSeeder.ReadCustomString(row.CustomProperties, BrainFlowKeys.Subflows);
+        if (string.IsNullOrWhiteSpace(json)) yield break;
+        var map = JsonSerializer.Deserialize<Dictionary<string, string>>(json) ?? new();
+        foreach (var (id, text) in map)
+            if (FlowVersionRange.TryParse(text, out var range))
+                yield return (id, range);
+    }
+
+    private static IReadOnlyDictionary<string, PinnedSubflow> PinnedSubflowsOf(WorkflowState state)
+    {
+        var json = PropString(state, PropSubflows);
+        if (string.IsNullOrWhiteSpace(json)) return new Dictionary<string, PinnedSubflow>();
+        return JsonSerializer.Deserialize<Dictionary<string, PinnedSubflow>>(json, BrainCellWire.Options)
+               ?? new Dictionary<string, PinnedSubflow>();
+    }
+
+    /// <summary>The engine version a run needs (1 for runs started before flow versions).</summary>
+    public static int RequiresEngineOf(WorkflowState state)
+        => int.TryParse(PropString(state, PropRequiresEngine), NumberStyles.None, CultureInfo.InvariantCulture, out var n) && n > 0 ? n : 1;
+
+    /// <summary>
+    /// A run pinned to a flow version that needs a newer cell engine: refuse to touch it (409
+    /// <c>needs_newer_cell</c>, with the engine it needs) so it stays suspended for a newer cell.
+    /// </summary>
+    private static BrainCellResult<InternalCellDirectiveResponse>? NeedsNewerCell(WorkflowState state)
+        => RequiresEngineOf(state) is var required && required > BrainEngine.ApiVersion
+            ? BrainCellResult<InternalCellDirectiveResponse>.NeedsNewerCell(required)
+            : null;
+
     private async Task<(IWorkflowClient? Client, WorkflowState? State, (int Status, string Code)? Error)> LoadOwnedAsync(
         string instanceId, string tenantId, string seatId, CancellationToken ct)
     {
@@ -1579,6 +1736,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             Decision = decision,
             RunContext = RunContextOf(state),
             WorkflowId = PropString(state, PropWorkflowId) is { Length: > 0 } wfId ? wfId : null,
+            FlowId = PropString(state, DesktopStepMailbox.FlowIdProperty) is { Length: > 0 } flowId ? flowId : null,
+            FlowVersion = PropString(state, DesktopStepMailbox.FlowVersionProperty) is { Length: > 0 } flowVersion ? flowVersion : null,
         });
 
     private BrainCellResult<InternalCellDirectiveResponse> Faulted(WorkflowState state)

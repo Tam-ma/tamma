@@ -15,8 +15,9 @@ COPY ["src/Tamma.Data/Tamma.Data.csproj", "Tamma.Data/"]
 # Restore dependencies
 RUN dotnet restore "Tamma.ElsaServer/Tamma.ElsaServer.csproj"
 
-# Copy source code
+# Copy source code, and the Brain flow definition files the cell embeds (../../flows from the project)
 COPY src/ .
+COPY flows/ /flows/
 
 # Build the project
 WORKDIR "/src/Tamma.ElsaServer"

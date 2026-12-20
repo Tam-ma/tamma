@@ -288,6 +288,23 @@ public class DesktopCellRetentionExecutionTests
     }
 
     [Test]
+    public async Task Sweep_KeepsARunPinnedToAFlowVersionThatNeedsANewerCell()
+    {
+        var pinned = await StartAsync("Pinned to a newer flow");
+        using (var scope = _provider.CreateScope())
+        {
+            var store = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
+            var instance = (await store.FindAsync(new WorkflowInstanceFilter { Id = pinned.ElsaInstanceId }))!;
+            instance.WorkflowState.Properties[ElsaBrainCellBridgeService.PropRequiresEngine] = "99";
+            await store.SaveAsync(instance);
+        }
+        await BackdateAsync(pinned.ElsaInstanceId, TimeSpan.FromHours(60));
+
+        (await Sweep()).Should().Be(0, "a run a newer cell must finish is left whole for that cell");
+        (await InstanceExistsAsync(pinned.ElsaInstanceId)).Should().BeTrue();
+    }
+
+    [Test]
     public async Task Sweep_KeepsAFanOutRunWhileAChildIsRecent_ThenDeletesTheWholeRun()
     {
         var start = await StartAsync("Fan-out retention", labels: new() { "fanout:2" });

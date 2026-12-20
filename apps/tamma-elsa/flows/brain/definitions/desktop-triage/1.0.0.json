@@ -1,0 +1,738 @@
+{
+  "$schema": "../../schema/brain-flow.schema.json",
+  "definitionId": "desktop-triage",
+  "name": "Desktop Triage",
+  "description": "tamma-brain cell triage: mark → context → ambiguity (ask, no deadline) → decision (panel review) → split → tamma: labels, one client step at a time",
+  "version": 1,
+  "requires": {
+    "engine": ">=1"
+  },
+  "customProperties": {
+    "tamma:flowVersion": "1.0.0",
+    "tamma:pools": [
+      "desktop",
+      "saas"
+    ]
+  },
+  "variables": [
+    {
+      "id": "triageStateJsonVariable",
+      "name": "TriageStateJson",
+      "typeName": "String",
+      "isArray": false,
+      "value": "",
+      "storageDriverTypeName": "Elsa.Workflows.WorkflowInstanceStorageDriver, Elsa.Workflows.Core"
+    },
+    {
+      "id": "currentStageIdVariable",
+      "name": "CurrentStageId",
+      "typeName": "String",
+      "isArray": false,
+      "value": "",
+      "storageDriverTypeName": "Elsa.Workflows.WorkflowInstanceStorageDriver, Elsa.Workflows.Core"
+    },
+    {
+      "id": "currentStepJsonVariable",
+      "name": "CurrentStepJson",
+      "typeName": "String",
+      "isArray": false,
+      "storageDriverTypeName": "Elsa.Workflows.WorkflowInstanceStorageDriver, Elsa.Workflows.Core"
+    },
+    {
+      "id": "lastOutcomeVariable",
+      "name": "LastOutcome",
+      "typeName": "String",
+      "isArray": false,
+      "value": "",
+      "storageDriverTypeName": "Elsa.Workflows.WorkflowInstanceStorageDriver, Elsa.Workflows.Core"
+    },
+    {
+      "id": "lastReceiptJsonVariable",
+      "name": "LastReceiptJson",
+      "typeName": "String",
+      "isArray": false,
+      "storageDriverTypeName": "Elsa.Workflows.WorkflowInstanceStorageDriver, Elsa.Workflows.Core"
+    },
+    {
+      "id": "lastChildResultsJsonVariable",
+      "name": "LastChildResultsJson",
+      "typeName": "String",
+      "isArray": false,
+      "storageDriverTypeName": "Elsa.Workflows.WorkflowInstanceStorageDriver, Elsa.Workflows.Core"
+    },
+    {
+      "id": "pendingWaitIdVariable",
+      "name": "PendingWaitId",
+      "typeName": "String",
+      "isArray": false,
+      "storageDriverTypeName": "Elsa.Workflows.WorkflowInstanceStorageDriver, Elsa.Workflows.Core"
+    },
+    {
+      "id": "pendingWaitKindVariable",
+      "name": "PendingWaitKind",
+      "typeName": "String",
+      "isArray": false,
+      "storageDriverTypeName": "Elsa.Workflows.WorkflowInstanceStorageDriver, Elsa.Workflows.Core"
+    },
+    {
+      "id": "pendingWaitReasonCodeVariable",
+      "name": "PendingWaitReasonCode",
+      "typeName": "String",
+      "isArray": false,
+      "storageDriverTypeName": "Elsa.Workflows.WorkflowInstanceStorageDriver, Elsa.Workflows.Core"
+    },
+    {
+      "id": "pendingWaitQuestionVariable",
+      "name": "PendingWaitQuestion",
+      "typeName": "String",
+      "isArray": false,
+      "storageDriverTypeName": "Elsa.Workflows.WorkflowInstanceStorageDriver, Elsa.Workflows.Core"
+    },
+    {
+      "id": "pendingWaitOptionsJsonVariable",
+      "name": "PendingWaitOptionsJson",
+      "typeName": "String",
+      "isArray": false,
+      "storageDriverTypeName": "Elsa.Workflows.WorkflowInstanceStorageDriver, Elsa.Workflows.Core"
+    },
+    {
+      "id": "pendingWaitTimeoutSecondsVariable",
+      "name": "PendingWaitTimeoutSeconds",
+      "typeName": "Int32",
+      "isArray": false,
+      "value": "-1",
+      "storageDriverTypeName": "Elsa.Workflows.WorkflowInstanceStorageDriver, Elsa.Workflows.Core"
+    },
+    {
+      "id": "lastHumanChoiceVariable",
+      "name": "LastHumanChoice",
+      "typeName": "String",
+      "isArray": false,
+      "storageDriverTypeName": "Elsa.Workflows.WorkflowInstanceStorageDriver, Elsa.Workflows.Core"
+    },
+    {
+      "id": "lastHumanTimedOutVariable",
+      "name": "LastHumanTimedOut",
+      "typeName": "Boolean",
+      "isArray": false,
+      "value": "False",
+      "storageDriverTypeName": "Elsa.Workflows.WorkflowInstanceStorageDriver, Elsa.Workflows.Core"
+    }
+  ],
+  "inputs": [],
+  "outputs": [],
+  "outcomes": [],
+  "options": {
+    "autoUpdateConsumingWorkflows": false
+  },
+  "root": {
+    "id": "DesktopTriageFlowchart",
+    "nodeId": "Workflow1:DesktopTriageFlowchart",
+    "name": "Desktop Triage",
+    "type": "Elsa.Flowchart",
+    "version": 1,
+    "customProperties": {},
+    "metadata": {},
+    "activities": [
+      {
+        "maxSteps": {
+          "typeName": "Int32",
+          "expression": {
+            "type": "Literal",
+            "value": 30
+          }
+        },
+        "maxReviewRounds": {
+          "typeName": "Int32",
+          "expression": {
+            "type": "Literal",
+            "value": 2
+          }
+        },
+        "maxRetries": {
+          "typeName": "Int32",
+          "expression": {
+            "type": "Literal",
+            "value": 2
+          }
+        },
+        "triageStateJson": {
+          "typeName": "String",
+          "memoryReference": {
+            "id": "triageStateJsonVariable"
+          }
+        },
+        "id": "InitTriage",
+        "nodeId": "Workflow1:DesktopTriageFlowchart:InitTriage",
+        "name": "Init Triage",
+        "type": "Tamma.BrainCell.DesktopTriageInitActivity",
+        "version": 1,
+        "customProperties": {},
+        "metadata": {}
+      },
+      {
+        "triageStateJson": {
+          "typeName": "String",
+          "expression": {
+            "type": "Variable",
+            "value": {
+              "id": "triageStateJsonVariable",
+              "name": "TriageStateJson",
+              "typeName": "String",
+              "value": "",
+              "storageDriverTypeName": "Elsa.Workflows.WorkflowInstanceStorageDriver, Elsa.Workflows.Core"
+            }
+          }
+        },
+        "stageId": {
+          "typeName": "String",
+          "memoryReference": {
+            "id": "currentStageIdVariable"
+          }
+        },
+        "stepJson": {
+          "typeName": "String",
+          "memoryReference": {
+            "id": "currentStepJsonVariable"
+          }
+        },
+        "waitId": {
+          "typeName": "String",
+          "memoryReference": {
+            "id": "pendingWaitIdVariable"
+          }
+        },
+        "waitKind": {
+          "typeName": "String",
+          "memoryReference": {
+            "id": "pendingWaitKindVariable"
+          }
+        },
+        "waitReasonCode": {
+          "typeName": "String",
+          "memoryReference": {
+            "id": "pendingWaitReasonCodeVariable"
+          }
+        },
+        "waitQuestion": {
+          "typeName": "String",
+          "memoryReference": {
+            "id": "pendingWaitQuestionVariable"
+          }
+        },
+        "waitOptionsJson": {
+          "typeName": "String",
+          "memoryReference": {
+            "id": "pendingWaitOptionsJsonVariable"
+          }
+        },
+        "waitTimeoutSeconds": {
+          "typeName": "Int32",
+          "memoryReference": {
+            "id": "pendingWaitTimeoutSecondsVariable"
+          }
+        },
+        "id": "PrepareStep",
+        "nodeId": "Workflow1:DesktopTriageFlowchart:PrepareStep",
+        "name": "Prepare Step",
+        "type": "Tamma.BrainCell.DesktopTriagePrepareStepActivity",
+        "version": 1,
+        "customProperties": {},
+        "metadata": {}
+      },
+      {
+        "stageId": {
+          "typeName": "String",
+          "expression": {
+            "type": "Variable",
+            "value": {
+              "id": "currentStageIdVariable",
+              "name": "CurrentStageId",
+              "typeName": "String",
+              "value": "",
+              "storageDriverTypeName": "Elsa.Workflows.WorkflowInstanceStorageDriver, Elsa.Workflows.Core"
+            }
+          }
+        },
+        "stepJson": {
+          "typeName": "String",
+          "expression": {
+            "type": "Variable",
+            "value": {
+              "id": "currentStepJsonVariable",
+              "name": "CurrentStepJson",
+              "typeName": "String",
+              "storageDriverTypeName": "Elsa.Workflows.WorkflowInstanceStorageDriver, Elsa.Workflows.Core"
+            }
+          }
+        },
+        "fanOutJson": {
+          "typeName": "String",
+          "expression": {
+            "type": "Literal"
+          }
+        },
+        "awaitAll": {
+          "typeName": "Boolean",
+          "expression": {
+            "type": "Literal",
+            "value": true
+          }
+        },
+        "outcome": {
+          "typeName": "String",
+          "memoryReference": {
+            "id": "lastOutcomeVariable"
+          }
+        },
+        "receiptJson": {
+          "typeName": "String",
+          "memoryReference": {
+            "id": "lastReceiptJsonVariable"
+          }
+        },
+        "childResultsJson": {
+          "typeName": "String",
+          "memoryReference": {
+            "id": "lastChildResultsJsonVariable"
+          }
+        },
+        "id": "WaitForDesktopStep",
+        "nodeId": "Workflow1:DesktopTriageFlowchart:WaitForDesktopStep",
+        "name": "Wait For Desktop Step",
+        "type": "Tamma.BrainCell.WaitForDesktopStepActivity",
+        "version": 1,
+        "customProperties": {},
+        "metadata": {}
+      },
+      {
+        "triageStateJson": {
+          "typeName": "String",
+          "expression": {
+            "type": "Variable",
+            "value": {
+              "id": "triageStateJsonVariable",
+              "name": "TriageStateJson",
+              "typeName": "String",
+              "value": "",
+              "storageDriverTypeName": "Elsa.Workflows.WorkflowInstanceStorageDriver, Elsa.Workflows.Core"
+            }
+          }
+        },
+        "outcome": {
+          "typeName": "String",
+          "expression": {
+            "type": "Variable",
+            "value": {
+              "id": "lastOutcomeVariable",
+              "name": "LastOutcome",
+              "typeName": "String",
+              "value": "",
+              "storageDriverTypeName": "Elsa.Workflows.WorkflowInstanceStorageDriver, Elsa.Workflows.Core"
+            }
+          }
+        },
+        "receiptJson": {
+          "typeName": "String",
+          "expression": {
+            "type": "Variable",
+            "value": {
+              "id": "lastReceiptJsonVariable",
+              "name": "LastReceiptJson",
+              "typeName": "String",
+              "storageDriverTypeName": "Elsa.Workflows.WorkflowInstanceStorageDriver, Elsa.Workflows.Core"
+            }
+          }
+        },
+        "nextTriageStateJson": {
+          "typeName": "String",
+          "memoryReference": {
+            "id": "triageStateJsonVariable"
+          }
+        },
+        "id": "AdvanceTriage",
+        "nodeId": "Workflow1:DesktopTriageFlowchart:AdvanceTriage",
+        "name": "Advance Triage",
+        "type": "Tamma.BrainCell.DesktopTriageAdvanceActivity",
+        "version": 1,
+        "customProperties": {},
+        "metadata": {}
+      },
+      {
+        "stageId": {
+          "typeName": "String",
+          "expression": {
+            "type": "Variable",
+            "value": {
+              "id": "currentStageIdVariable",
+              "name": "CurrentStageId",
+              "typeName": "String",
+              "value": "",
+              "storageDriverTypeName": "Elsa.Workflows.WorkflowInstanceStorageDriver, Elsa.Workflows.Core"
+            }
+          }
+        },
+        "waitId": {
+          "typeName": "String",
+          "expression": {
+            "type": "Variable",
+            "value": {
+              "id": "pendingWaitIdVariable",
+              "name": "PendingWaitId",
+              "typeName": "String",
+              "storageDriverTypeName": "Elsa.Workflows.WorkflowInstanceStorageDriver, Elsa.Workflows.Core"
+            }
+          }
+        },
+        "waitKind": {
+          "typeName": "String",
+          "expression": {
+            "type": "Variable",
+            "value": {
+              "id": "pendingWaitKindVariable",
+              "name": "PendingWaitKind",
+              "typeName": "String",
+              "storageDriverTypeName": "Elsa.Workflows.WorkflowInstanceStorageDriver, Elsa.Workflows.Core"
+            }
+          }
+        },
+        "reasonCode": {
+          "typeName": "String",
+          "expression": {
+            "type": "Variable",
+            "value": {
+              "id": "pendingWaitReasonCodeVariable",
+              "name": "PendingWaitReasonCode",
+              "typeName": "String",
+              "storageDriverTypeName": "Elsa.Workflows.WorkflowInstanceStorageDriver, Elsa.Workflows.Core"
+            }
+          }
+        },
+        "question": {
+          "typeName": "String",
+          "expression": {
+            "type": "Variable",
+            "value": {
+              "id": "pendingWaitQuestionVariable",
+              "name": "PendingWaitQuestion",
+              "typeName": "String",
+              "storageDriverTypeName": "Elsa.Workflows.WorkflowInstanceStorageDriver, Elsa.Workflows.Core"
+            }
+          }
+        },
+        "optionsJson": {
+          "typeName": "String",
+          "expression": {
+            "type": "Variable",
+            "value": {
+              "id": "pendingWaitOptionsJsonVariable",
+              "name": "PendingWaitOptionsJson",
+              "typeName": "String",
+              "storageDriverTypeName": "Elsa.Workflows.WorkflowInstanceStorageDriver, Elsa.Workflows.Core"
+            }
+          }
+        },
+        "questionsJson": {
+          "typeName": "String",
+          "expression": {
+            "type": "Literal"
+          }
+        },
+        "actionKey": {
+          "typeName": "String",
+          "expression": {
+            "type": "Literal"
+          }
+        },
+        "assumed": {
+          "typeName": "Boolean?",
+          "expression": {
+            "type": "Literal"
+          }
+        },
+        "assumptionReason": {
+          "typeName": "String",
+          "expression": {
+            "type": "Literal"
+          }
+        },
+        "timeoutSeconds": {
+          "typeName": "Int32",
+          "expression": {
+            "type": "Variable",
+            "value": {
+              "id": "pendingWaitTimeoutSecondsVariable",
+              "name": "PendingWaitTimeoutSeconds",
+              "typeName": "Int32",
+              "value": "-1",
+              "storageDriverTypeName": "Elsa.Workflows.WorkflowInstanceStorageDriver, Elsa.Workflows.Core"
+            }
+          }
+        },
+        "choice": {
+          "typeName": "String",
+          "memoryReference": {
+            "id": "lastHumanChoiceVariable"
+          }
+        },
+        "answer": null,
+        "timedOut": {
+          "typeName": "Boolean",
+          "memoryReference": {
+            "id": "lastHumanTimedOutVariable"
+          }
+        },
+        "id": "WaitForHumanResponse",
+        "nodeId": "Workflow1:DesktopTriageFlowchart:WaitForHumanResponse",
+        "name": "Wait For Answers",
+        "type": "Tamma.BrainCell.WaitForHumanResponseActivity",
+        "version": 1,
+        "customProperties": {},
+        "metadata": {}
+      },
+      {
+        "triageStateJson": {
+          "typeName": "String",
+          "expression": {
+            "type": "Variable",
+            "value": {
+              "id": "triageStateJsonVariable",
+              "name": "TriageStateJson",
+              "typeName": "String",
+              "value": "",
+              "storageDriverTypeName": "Elsa.Workflows.WorkflowInstanceStorageDriver, Elsa.Workflows.Core"
+            }
+          }
+        },
+        "timedOut": {
+          "typeName": "Boolean",
+          "expression": {
+            "type": "Variable",
+            "value": {
+              "id": "lastHumanTimedOutVariable",
+              "name": "LastHumanTimedOut",
+              "typeName": "Boolean",
+              "value": "False",
+              "storageDriverTypeName": "Elsa.Workflows.WorkflowInstanceStorageDriver, Elsa.Workflows.Core"
+            }
+          }
+        },
+        "choice": {
+          "typeName": "String",
+          "expression": {
+            "type": "Variable",
+            "value": {
+              "id": "lastHumanChoiceVariable",
+              "name": "LastHumanChoice",
+              "typeName": "String",
+              "storageDriverTypeName": "Elsa.Workflows.WorkflowInstanceStorageDriver, Elsa.Workflows.Core"
+            }
+          }
+        },
+        "nextTriageStateJson": {
+          "typeName": "String",
+          "memoryReference": {
+            "id": "triageStateJsonVariable"
+          }
+        },
+        "id": "ApplyHumanResponse",
+        "nodeId": "Workflow1:DesktopTriageFlowchart:ApplyHumanResponse",
+        "name": "Apply Answer",
+        "type": "Tamma.BrainCell.DesktopTriageApplyHumanResponseActivity",
+        "version": 1,
+        "customProperties": {},
+        "metadata": {}
+      },
+      {
+        "triageStateJson": {
+          "typeName": "String",
+          "expression": {
+            "type": "Variable",
+            "value": {
+              "id": "triageStateJsonVariable",
+              "name": "TriageStateJson",
+              "typeName": "String",
+              "value": "",
+              "storageDriverTypeName": "Elsa.Workflows.WorkflowInstanceStorageDriver, Elsa.Workflows.Core"
+            }
+          }
+        },
+        "id": "FinishTriage",
+        "nodeId": "Workflow1:DesktopTriageFlowchart:FinishTriage",
+        "name": "Finish Triage",
+        "type": "Tamma.BrainCell.DesktopTriageFinishActivity",
+        "version": 1,
+        "customProperties": {},
+        "metadata": {}
+      },
+      {
+        "id": "Done",
+        "nodeId": "Workflow1:DesktopTriageFlowchart:Done",
+        "name": "Done",
+        "type": "Elsa.Finish",
+        "version": 1,
+        "customProperties": {},
+        "metadata": {}
+      }
+    ],
+    "variables": [],
+    "connections": [
+      {
+        "source": {
+          "activity": "InitTriage"
+        },
+        "target": {
+          "activity": "PrepareStep"
+        },
+        "vertices": []
+      },
+      {
+        "source": {
+          "activity": "PrepareStep",
+          "port": "ExecuteStep"
+        },
+        "target": {
+          "activity": "WaitForDesktopStep"
+        },
+        "vertices": []
+      },
+      {
+        "source": {
+          "activity": "PrepareStep",
+          "port": "AwaitHuman"
+        },
+        "target": {
+          "activity": "WaitForHumanResponse"
+        },
+        "vertices": []
+      },
+      {
+        "source": {
+          "activity": "PrepareStep",
+          "port": "Terminal"
+        },
+        "target": {
+          "activity": "FinishTriage"
+        },
+        "vertices": []
+      },
+      {
+        "source": {
+          "activity": "WaitForDesktopStep",
+          "port": "Succeeded"
+        },
+        "target": {
+          "activity": "AdvanceTriage"
+        },
+        "vertices": []
+      },
+      {
+        "source": {
+          "activity": "WaitForDesktopStep",
+          "port": "NeedsRevision"
+        },
+        "target": {
+          "activity": "AdvanceTriage"
+        },
+        "vertices": []
+      },
+      {
+        "source": {
+          "activity": "WaitForDesktopStep",
+          "port": "Failed"
+        },
+        "target": {
+          "activity": "AdvanceTriage"
+        },
+        "vertices": []
+      },
+      {
+        "source": {
+          "activity": "WaitForDesktopStep",
+          "port": "Blocked"
+        },
+        "target": {
+          "activity": "AdvanceTriage"
+        },
+        "vertices": []
+      },
+      {
+        "source": {
+          "activity": "WaitForDesktopStep",
+          "port": "NeedsApproval"
+        },
+        "target": {
+          "activity": "AdvanceTriage"
+        },
+        "vertices": []
+      },
+      {
+        "source": {
+          "activity": "WaitForDesktopStep",
+          "port": "Denied"
+        },
+        "target": {
+          "activity": "AdvanceTriage"
+        },
+        "vertices": []
+      },
+      {
+        "source": {
+          "activity": "WaitForDesktopStep",
+          "port": "Expired"
+        },
+        "target": {
+          "activity": "AdvanceTriage"
+        },
+        "vertices": []
+      },
+      {
+        "source": {
+          "activity": "AdvanceTriage"
+        },
+        "target": {
+          "activity": "PrepareStep"
+        },
+        "vertices": []
+      },
+      {
+        "source": {
+          "activity": "WaitForHumanResponse",
+          "port": "Responded"
+        },
+        "target": {
+          "activity": "ApplyHumanResponse"
+        },
+        "vertices": []
+      },
+      {
+        "source": {
+          "activity": "WaitForHumanResponse",
+          "port": "Expired"
+        },
+        "target": {
+          "activity": "ApplyHumanResponse"
+        },
+        "vertices": []
+      },
+      {
+        "source": {
+          "activity": "ApplyHumanResponse"
+        },
+        "target": {
+          "activity": "PrepareStep"
+        },
+        "vertices": []
+      },
+      {
+        "source": {
+          "activity": "FinishTriage"
+        },
+        "target": {
+          "activity": "Done"
+        },
+        "vertices": []
+      }
+    ]
+  }
+}
