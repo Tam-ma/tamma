@@ -392,7 +392,7 @@ public sealed class FixStaleStatusArtifactsActivity : CodeActivity
         StaleFixesJson.Set(context, JsonSerializer.Serialize(fixes, StatusAnswerJson.Options));
         if (draft is not null && fixes.Count > 0)
         {
-            FinalReply.Set(context, StatusAnswerFormatter.RenderReply(draft.Claims, stale, fixes));
+            FinalReply.Set(context, StatusAnswerFormatter.RenderReply(draft, stale, fixes));
         }
         else
         {

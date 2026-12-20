@@ -5,6 +5,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Tamma.Activities.AgentDispatch;
 using Tamma.Activities.Documents;
+using Tamma.Api.Endpoints;
 using Tamma.Api.Services.Access;
 using Tamma.Api.Services.Chat;
 using Tamma.Api.Services.Orchestrator;
@@ -33,8 +34,6 @@ namespace Tamma.Api.Services.StatusAnswer;
 /// </summary>
 public sealed partial class LiveStatusAnswerSourceGatherer : IStatusAnswerSourceGatherer
 {
-    private const int DefaultEventLimit = 40;
-
     /// <summary>Public API base used to turn API paths into full links (<c>Tamma:PublicApiUrl</c>,
     /// else <c>Tamma:ControlPlaneUrl</c>, else <see cref="DefaultPublicApiUrl"/>).</summary>
     public const string DefaultPublicApiUrl = "https://api.tamma.dev";
@@ -56,6 +55,12 @@ public sealed partial class LiveStatusAnswerSourceGatherer : IStatusAnswerSource
     private readonly IDecisionBoardReader? _decisionBoard;
     private readonly ILogger<LiveStatusAnswerSourceGatherer> _logger;
     private readonly string _linkBase;
+    private readonly string _dashboardBase;
+
+    // Per gather: the text each event-made record came from (to match the question's subject), and
+    // the person's access per repository (one check each). This service is scoped to one request.
+    private readonly Dictionary<string, string> _recordText = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, bool> _readableRepos = new(StringComparer.OrdinalIgnoreCase);
 
     public LiveStatusAnswerSourceGatherer(
         IEventRepository events,
@@ -74,6 +79,7 @@ public sealed partial class LiveStatusAnswerSourceGatherer : IStatusAnswerSource
         _linkBase = (configuration?["Tamma:PublicApiUrl"]
                      ?? configuration?["Tamma:ControlPlaneUrl"]
                      ?? DefaultPublicApiUrl).TrimEnd('/');
+        _dashboardBase = configuration is null ? DashboardUrls.DefaultCustomerUrl : DashboardUrls.CustomerBase(configuration);
         _events = events ?? throw new ArgumentNullException(nameof(events));
         _elsa = elsa ?? throw new ArgumentNullException(nameof(elsa));
         _documents = documents ?? throw new ArgumentNullException(nameof(documents));
@@ -97,6 +103,8 @@ public sealed partial class LiveStatusAnswerSourceGatherer : IStatusAnswerSource
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(classification);
+        _recordText.Clear();
+        _readableRepos.Clear();
 
         var targetSet = new HashSet<StatusSourceKind>(classification.TargetSources);
         if (additionalSources is not null)
@@ -176,7 +184,8 @@ public sealed partial class LiveStatusAnswerSourceGatherer : IStatusAnswerSource
                 checkedKinds.Add(StatusSourceKind.ApprovalHistory);
         }
 
-        return (sources, checkedKinds);
+        // Only what the question is about: "is D15 done?" never lists the rest of the workspace.
+        return (StatusSubjectMatcher.Filter(sources, classification, r => _recordText.GetValueOrDefault(r.SourceId)), checkedKinds);
     }
 
     private async Task<bool> GatherEventStoreAsync(
@@ -186,79 +195,104 @@ public sealed partial class LiveStatusAnswerSourceGatherer : IStatusAnswerSource
         List<StatusSourceRecord> sink,
         CancellationToken ct)
     {
-        var ok = true;
-        var prefixes = new[] { "DECISION.", "LAWH.", "APPROVAL.", "ESCALATION.", "DOCUMENT.", "AGENT_RUN.", "WORKFLOW.", "ORCHESTRATOR." };
-        foreach (var prefix in prefixes)
+        try
+        {
+            // One read of the newest events, whatever their kind, without chat and the like.
+            var rows = (await _events.QueryRecentExcludingTypePrefixesAsync(
+                request.TenantId, StatusAnswerPolicy.SkippedEventPrefixes, StatusAnswerPolicy.EventRows).ConfigureAwait(false)
+                ?? Array.Empty<DomainEvent>()).ToList();
+
+            // What the question names is read by name too, so it is found however old it is.
+            if (classification.WorkflowInstanceId is { Length: > 0 } workflowId)
+            {
+                var (byRun, _) = await _events.QueryEventsAsync(
+                    request.TenantId, type: null, typeIsPrefix: false, correlationId: workflowId, actor: null, from: null,
+                    to: null, cursor: null, limit: StatusAnswerPolicy.TargetedEventRows, includeTotal: false).ConfigureAwait(false);
+                rows.AddRange(byRun ?? Array.Empty<DomainEvent>());
+            }
+            var number = classification.PullRequestNumber
+                ?? (classification.IssueId is { } issue ? StatusSubjectMatcher.NumberOf(issue) : null);
+            if (number is { } n)
+                rows.AddRange(await _events.QueryAsync(request.TenantId, null, n, StatusAnswerPolicy.TargetedEventRows).ConfigureAwait(false)
+                    ?? new List<DomainEvent>());
+
+            await AddEventsAsync(runId, request, rows, sink, ct).ConfigureAwait(false);
+            return true;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex, "status-answer gather: event store query failed");
+            return false;
+        }
+    }
+
+    /// <summary>The events the person may read, as records. Each event once.</summary>
+    private async Task AddEventsAsync(
+        Guid runId, StatusAnswerRequest request, IEnumerable<DomainEvent> rows, List<StatusSourceRecord> sink, CancellationToken ct)
+    {
+        foreach (var evt in rows)
         {
             ct.ThrowIfCancellationRequested();
-            try
-            {
-                var (rows, _) = await _events.QueryEventsAsync(
-                    request.TenantId,
-                    type: prefix,
-                    typeIsPrefix: true,
-                    correlationId: classification.WorkflowInstanceId,
-                    actor: null,
-                    from: null,
-                    to: null,
-                    cursor: null,
-                    limit: DefaultEventLimit,
-                    includeTotal: false).ConfigureAwait(false);
+            var sourceId = $"event:{evt.Id:D}";
+            if (_recordText.ContainsKey(sourceId)) continue;
+            if (StatusAnswerPolicy.SkippedEventPrefixes.Any(p => evt.Type.StartsWith(p, StringComparison.Ordinal))) continue;
 
-                foreach (var evt in rows ?? Array.Empty<DomainEvent>())
-                {
-                    if (!await CanUserReadEventAsync(request, evt, ct).ConfigureAwait(false))
-                        continue;
+            var tags = ChatHistoryProjection.ParseObject(evt.Tags);
+            var data = ChatHistoryProjection.ParseObject(evt.Data);
+            if (IsChatReply(evt, tags, data)) continue;
+            if (!await CanUserReadEventAsync(request, tags, data, ct).ConfigureAwait(false)) continue;
 
-                    var tags = ChatHistoryProjection.ParseObject(evt.Tags);
-                    var data = ChatHistoryProjection.ParseObject(evt.Data);
-                    var repo = ChatHistoryProjection.TryGetString(tags, "repository")
-                        ?? ChatHistoryProjection.TryGetString(tags, "repo")
-                        ?? ChatHistoryProjection.TryGetString(data, "repository")
-                        ?? ChatHistoryProjection.TryGetString(data, "repo");
-                    var issueId = ChatHistoryProjection.TryGetString(tags, "issueId")
-                        ?? ChatHistoryProjection.TryGetString(data, "issueId");
-                    if (!MatchesSubject(classification, repo, issueId))
-                        continue;
+            var repo = RepositoryOf(tags, data);
+            var issueId = Str(tags, "issueId") ?? Str(data, "issueId") ?? Str(tags, "issueNumber") ?? Str(data, "issueNumber");
+            var prNumber = Str(tags, "prNumber") ?? Str(data, "prNumber");
+            var subjectKey = BuildEventSubjectKey(evt, tags, data, repo, issueId, prNumber);
+            var kind = evt.Type.StartsWith("DECISION.", StringComparison.OrdinalIgnoreCase)
+                       || evt.Type.StartsWith("LAWH.", StringComparison.OrdinalIgnoreCase)
+                ? StatusSourceKind.DecisionBoard
+                : evt.Type.StartsWith("APPROVAL.", StringComparison.OrdinalIgnoreCase)
+                    ? StatusSourceKind.ApprovalHistory
+                    : StatusSourceKind.EventStore;
+            var state = InferEventState(evt.Type, data);
 
-                    var subjectKey = BuildEventSubjectKey(evt, tags, data, repo, issueId);
-
-                    var kind = evt.Type.StartsWith("DECISION.", StringComparison.OrdinalIgnoreCase)
-                               || evt.Type.StartsWith("LAWH.", StringComparison.OrdinalIgnoreCase)
-                        ? StatusSourceKind.DecisionBoard
-                        : evt.Type.StartsWith("APPROVAL.", StringComparison.OrdinalIgnoreCase)
-                            ? StatusSourceKind.ApprovalHistory
-                            : StatusSourceKind.EventStore;
-
-                    var state = InferEventState(evt.Type, data);
-                    var waitingOn = InferWaitingOn(evt.Type, data);
-                    var summary = BuildEventSummary(evt.Type, data);
-                    var link = EventLink(evt);
-
-                    sink.Add(new StatusSourceRecord(
-                        SourceId: $"event:{evt.Id:D}",
-                        Kind: kind,
-                        Title: $"{evt.Type} ({subjectKey})",
-                        Link: link,
-                        SubjectKey: subjectKey,
-                        State: state,
-                        Summary: summary,
-                        ObservedAt: ToUtc(evt.CreatedAt),
-                        ReadInRunId: runId,
-                        SequenceNumber: evt.SequenceNumber > 0 ? evt.SequenceNumber : null,
-                        WaitingOn: waitingOn,
-                        Repository: repo,
-                        IssueId: issueId));
-                }
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                ok = false;
-                _logger.LogWarning(ex, "status-answer gather: event store query failed for prefix {Prefix}", prefix);
-            }
+            _recordText[sourceId] = $"{evt.Type} {evt.Tags} {evt.Data}";
+            sink.Add(new StatusSourceRecord(
+                SourceId: sourceId,
+                Kind: kind,
+                Title: Str(data, "title") is { } title ? $"{title} ({subjectKey})" : subjectKey,
+                Link: EventLink(evt),
+                SubjectKey: subjectKey,
+                State: state,
+                Summary: BuildEventSummary(evt.Type, data),
+                ObservedAt: ToUtc(evt.CreatedAt),
+                ReadInRunId: runId,
+                SequenceNumber: evt.SequenceNumber > 0 ? evt.SequenceNumber : null,
+                WaitingOn: InferWaitingOn(state, data),
+                Repository: repo,
+                PullRequestNumber: int.TryParse(prNumber, NumberStyles.None, CultureInfo.InvariantCulture, out var pr) ? pr : null,
+                IssueId: issueId));
         }
-        return ok;
     }
+
+    /// <summary>An orchestrator decision that only says how a chat message was answered.</summary>
+    private static bool IsChatReply(DomainEvent evt, Dictionary<string, JsonElement> tags, Dictionary<string, JsonElement> data) =>
+        evt.Type.StartsWith("ORCHESTRATOR.", StringComparison.Ordinal)
+        && ((Str(tags, "kind") ?? Str(data, "kind")) == "chat" || Str(data, "routing") == StatusAnswerPolicy.WorkflowDefinitionId);
+
+    /// <summary>A text or number field.</summary>
+    private static string? Str(Dictionary<string, JsonElement> map, string key)
+    {
+        if (!map.TryGetValue(key, out var el)) return null;
+        var s = el.ValueKind switch
+        {
+            JsonValueKind.String => el.GetString(),
+            JsonValueKind.Number => el.GetRawText(),
+            _ => null,
+        };
+        return string.IsNullOrWhiteSpace(s) ? null : s;
+    }
+
+    private static string? RepositoryOf(Dictionary<string, JsonElement> tags, Dictionary<string, JsonElement> data) =>
+        Str(tags, "repository") ?? Str(tags, "repo") ?? Str(data, "repository") ?? Str(data, "repo");
 
     private async Task<bool> GatherDecisionBoardAsync(
         Guid runId,
@@ -363,19 +397,21 @@ public sealed partial class LiveStatusAnswerSourceGatherer : IStatusAnswerSource
                 from: null,
                 to: null,
                 cursor: null,
-                limit: 15,
+                limit: StatusAnswerPolicy.DispatchedWorkflowRows,
                 includeTotal: false).ConfigureAwait(false);
 
             foreach (var evt in dispatched ?? Array.Empty<DomainEvent>())
             {
-                if (!await CanUserReadEventAsync(request, evt, ct).ConfigureAwait(false))
-                    continue;
                 var data = ChatHistoryProjection.ParseObject(evt.Data);
                 var tags = ChatHistoryProjection.ParseObject(evt.Tags);
+                if (!await CanUserReadEventAsync(request, tags, data, ct).ConfigureAwait(false))
+                    continue;
                 var wfId = ChatHistoryProjection.TryGetString(data, "workflowInstanceId")
                     ?? ChatHistoryProjection.TryGetString(tags, "workflowInstanceId");
-                if (!string.IsNullOrWhiteSpace(wfId))
-                    workflowIds.Add(wfId!);
+                if (string.IsNullOrWhiteSpace(wfId)) continue;
+                workflowIds.Add(wfId!);
+                // What the run was started for, so "is D15 done?" finds it.
+                _recordText.TryAdd($"workflow:{wfId}", $"{evt.Tags} {evt.Data}");
             }
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -384,66 +420,23 @@ public sealed partial class LiveStatusAnswerSourceGatherer : IStatusAnswerSource
             _logger.LogWarning(ex, "status-answer gather: failed to enumerate dispatched workflows");
         }
 
-        foreach (var wfId in workflowIds.Take(10))
+        // Live engine reads side by side: the answer waits for the slowest, not for their sum.
+        var reads = workflowIds.Take(StatusAnswerPolicy.MaxWorkflowsInspected)
+            .Select(id => ReadWorkflowAsync(runId, id, ct)).ToList();
+        foreach (var (record, read) in await Task.WhenAll(reads).ConfigureAwait(false))
         {
-            ct.ThrowIfCancellationRequested();
-            try
-            {
-                var status = await _elsa.GetWorkflowStatusAsync(wfId).ConfigureAwait(false);
-                if (status is null) continue;
-
-                var state = string.IsNullOrWhiteSpace(status.Status) ? "unknown" : status.Status.Trim().ToLowerInvariant();
-                var waitingOn = state is "suspended" or "waiting" or "paused" ? "pending bookmark/gate" : null;
-                var summary = string.IsNullOrWhiteSpace(status.CurrentActivity)
-                    ? $"Workflow {status.WorkflowName} status={status.Status}"
-                    : $"Workflow {status.WorkflowName} status={status.Status}, activity={status.CurrentActivity}";
-
-                sink.Add(new StatusSourceRecord(
-                    SourceId: $"workflow:{wfId}",
-                    Kind: StatusSourceKind.WorkflowRun,
-                    Title: string.IsNullOrWhiteSpace(status.WorkflowName) ? $"Workflow {wfId}" : $"{status.WorkflowName} ({wfId})",
-                    Link: $"{_linkBase}/api/workflows/instances/{Uri.EscapeDataString(wfId)}",
-                    SubjectKey: $"workflow:{wfId}",
-                    State: state,
-                    Summary: summary,
-                    ObservedAt: status.CompletedAt is { } c ? ToUtc(c) : status.StartedAt is { } s ? ToUtc(s) : DateTimeOffset.UtcNow,
-                    ReadInRunId: runId,
-                    WaitingOn: waitingOn));
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                ok = false;
-                _logger.LogWarning(ex, "status-answer gather: Elsa status lookup failed for workflow {WorkflowId}", wfId);
-            }
+            ok &= read;
+            if (record is not null) sink.Add(record);
         }
 
-        // Also check open AGENT_RUN.QUESTION.ASKED waits for this user.
+        // An agent's question, its answer and the run's later events are one subject, so a question
+        // that was answered is not reported as waiting.
         try
         {
-            var asked = await _events.QueryAsync(request.TenantId, AgentQuestionEventTypes.Asked, null, 20).ConfigureAwait(false);
-            foreach (var evt in asked ?? new List<DomainEvent>())
+            foreach (var type in new[] { AgentQuestionEventTypes.Asked, AgentQuestionEventTypes.Answered, AgentQuestionEventTypes.Escalated })
             {
-                if (!await CanUserReadEventAsync(request, evt, ct).ConfigureAwait(false))
-                    continue;
-                var tags = ChatHistoryProjection.ParseObject(evt.Tags);
-                var data = ChatHistoryProjection.ParseObject(evt.Data);
-                var session = ChatHistoryProjection.TryGetString(tags, "correlationId") ?? evt.Id.ToString("D");
-                var repo = ChatHistoryProjection.TryGetString(tags, "repository");
-                var question = ChatHistoryProjection.TryGetString(data, "question") ?? "agent question waiting for answer";
-
-                sink.Add(new StatusSourceRecord(
-                    SourceId: $"agent-question:{evt.Id:D}",
-                    Kind: StatusSourceKind.WorkflowRun,
-                    Title: $"Agent run wait ({session})",
-                    Link: EventLink(evt),
-                    SubjectKey: $"agent-run:{session}",
-                    State: "waiting",
-                    Summary: question,
-                    ObservedAt: ToUtc(evt.CreatedAt),
-                    ReadInRunId: runId,
-                    SequenceNumber: evt.SequenceNumber > 0 ? evt.SequenceNumber : null,
-                    WaitingOn: "admin/owner",
-                    Repository: repo));
+                var rows = await _events.QueryAsync(request.TenantId, type, null, StatusAnswerPolicy.TargetedEventRows).ConfigureAwait(false);
+                await AddEventsAsync(runId, request, rows ?? new List<DomainEvent>(), sink, ct).ConfigureAwait(false);
             }
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -452,6 +445,35 @@ public sealed partial class LiveStatusAnswerSourceGatherer : IStatusAnswerSource
             _logger.LogWarning(ex, "status-answer gather: agent question scan failed");
         }
         return ok;
+    }
+
+    private async Task<(StatusSourceRecord? Record, bool Read)> ReadWorkflowAsync(Guid runId, string wfId, CancellationToken ct)
+    {
+        try
+        {
+            var status = await _elsa.GetWorkflowStatusAsync(wfId).WaitAsync(ct).ConfigureAwait(false);
+            if (status is null) return (null, true);
+
+            var state = string.IsNullOrWhiteSpace(status.Status) ? "unknown" : status.Status.Trim().ToLowerInvariant();
+            var name = string.IsNullOrWhiteSpace(status.WorkflowName) ? "Workflow" : status.WorkflowName;
+            return (new StatusSourceRecord(
+                SourceId: $"workflow:{wfId}",
+                Kind: StatusSourceKind.WorkflowRun,
+                Title: $"{name} ({wfId})",
+                Link: $"{_linkBase}/api/workflows/instances/{Uri.EscapeDataString(wfId)}",
+                SubjectKey: $"workflow:{wfId}",
+                State: state,
+                Summary: string.IsNullOrWhiteSpace(status.CurrentActivity) ? string.Empty : $"at {status.CurrentActivity}",
+                // A run that has not ended is in this state now; one that has, since it ended.
+                ObservedAt: status.CompletedAt is { } c ? ToUtc(c) : DateTimeOffset.UtcNow,
+                ReadInRunId: runId,
+                WaitingOn: state is "suspended" or "waiting" or "paused" ? "an answer or a step outside the run" : null), true);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex, "status-answer gather: Elsa status lookup failed for workflow {WorkflowId}", wfId);
+            return (null, false);
+        }
     }
 
     private async Task<bool> GatherThreadHistoryAsync(
@@ -467,15 +489,16 @@ public sealed partial class LiveStatusAnswerSourceGatherer : IStatusAnswerSource
         try
         {
             var conversations = await _chatHistory.ListConversationsAsync(
-                request.TenantId, request.ActingUserId, limit: 10, ct).ConfigureAwait(false);
+                request.TenantId, request.ActingUserId, limit: StatusAnswerPolicy.MaxThreads, ct).ConfigureAwait(false);
 
-            foreach (var conv in conversations)
+            // The conversation this question is in says nothing about the work.
+            foreach (var conv in conversations.Where(c => c.ConversationId != request.ConversationId))
             {
                 sink.Add(new StatusSourceRecord(
                     SourceId: $"thread:{conv.ConversationId:D}",
                     Kind: StatusSourceKind.ThreadHistory,
-                    Title: $"Chat thread {conv.ConversationId:D}",
-                    Link: $"{_linkBase}/api/chat/conversations/{conv.ConversationId:D}",
+                    Title: "Chat",
+                    Link: $"{_dashboardBase}/chat?conversation={conv.ConversationId:D}",
                     SubjectKey: $"thread:{conv.ConversationId:D}",
                     State: "active",
                     Summary: $"{conv.MessageCount} messages; latest: {conv.LastSnippet}",
@@ -507,21 +530,9 @@ public sealed partial class LiveStatusAnswerSourceGatherer : IStatusAnswerSource
         if (parts.Length != 2 || parts.Any(string.IsNullOrWhiteSpace))
             return false;
 
-        if (_repoAccess is not null && request.ActingUserId != Guid.Empty)
-        {
-            try
-            {
-                var level = await _repoAccess.GetEffectiveAccessLevelAsync(
-                    request.ActingUserId, request.TenantId, null, repoFullName, ct).ConfigureAwait(false);
-                if (string.IsNullOrEmpty(level))
-                    return false;
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                _logger.LogWarning(ex, "status-answer gather: access check failed for {Repo}", repoFullName);
-                return false;
-            }
-        }
+        if (_repoAccess is not null && request.ActingUserId != Guid.Empty
+            && !await CanReadRepositoryAsync(request, repoFullName, ct).ConfigureAwait(false))
+            return false;
 
         IGitPlatformDriver? driver;
         try
@@ -543,14 +554,18 @@ public sealed partial class LiveStatusAnswerSourceGatherer : IStatusAnswerSource
 
         try
         {
-            if (classification.PullRequestNumber is { } prNum && prNum > 0)
+            // "Is acme/shop#12 merged?" may mean a PR: the number is looked up as one.
+            var named = classification.PullRequestNumber
+                ?? (classification.IssueId is { } issue ? StatusSubjectMatcher.NumberOf(issue) : null);
+            if (named is { } prNum)
             {
                 var prRes = await driver.Client.GetPullRequestAsync(
                     owner, repo, prNum.ToString(CultureInfo.InvariantCulture), ct).ConfigureAwait(false);
                 if (prRes is PlatformResult<PullRequest>.Ok(var pr))
                     prsToInspect.Add(pr);
                 else
-                    return false;
+                    // Read, and there is no such PR; any other failure means it was not read.
+                    return prRes is PlatformResult<PullRequest>.Failed(PlatformError.NotFound);
             }
             else
             {
@@ -560,7 +575,7 @@ public sealed partial class LiveStatusAnswerSourceGatherer : IStatusAnswerSource
                     : "main";
                 var listRes = await driver.Client.ListOpenPullRequestsAsync(owner, repo, baseBranch, ct).ConfigureAwait(false);
                 if (listRes is PlatformResult<IReadOnlyList<PullRequest>>.Ok(var openPrs))
-                    prsToInspect.AddRange(openPrs.Take(10));
+                    prsToInspect.AddRange(openPrs.Take(StatusAnswerPolicy.MaxOpenPullRequests));
                 else
                     return false;
             }
@@ -592,7 +607,7 @@ public sealed partial class LiveStatusAnswerSourceGatherer : IStatusAnswerSource
                 Link: prLink,
                 SubjectKey: subjectKey,
                 State: prState,
-                Summary: $"State={prState}, draft={pr.IsDraft}, mergeable={pr.MergeableState ?? "unknown"}",
+                Summary: pr.MergeableState is { Length: > 0 } merge ? $"merge state: {merge}" : string.Empty,
                 ObservedAt: pr.UpdatedAt != default ? pr.UpdatedAt : pr.CreatedAt,
                 ReadInRunId: runId,
                 WaitingOn: prState == "open" ? "reviewer" : null,
@@ -683,24 +698,20 @@ public sealed partial class LiveStatusAnswerSourceGatherer : IStatusAnswerSource
             var items = await _taskInbox.ListForUserAsync(
                 request.TenantId, request.ActingUserId, includeCompleted: true, ct).ConfigureAwait(false);
 
-            foreach (var task in items.Take(20))
+            foreach (var task in items.Take(StatusAnswerPolicy.MaxApprovals))
             {
-                var subjectKey = !string.IsNullOrWhiteSpace(task.IssueId)
-                    ? $"approval:{task.IssueId}"
-                    : $"approval:{task.SessionId:D}";
                 var state = string.Equals(task.Status, "completed", StringComparison.OrdinalIgnoreCase)
                     ? "decided"
                     : "awaiting_approval";
-                var link = !string.IsNullOrWhiteSpace(task.LineageUrl)
-                    ? Absolute(task.LineageUrl!)
-                    : $"{_linkBase}/api/tasks/{task.SessionId:D}";
 
                 sink.Add(new StatusSourceRecord(
                     SourceId: $"approval:{task.SessionId:D}",
                     Kind: StatusSourceKind.ApprovalHistory,
                     Title: $"Approval task ({task.DocumentType ?? task.TaskType}, {task.IssueId ?? task.SessionId.ToString("D")})",
-                    Link: link,
-                    SubjectKey: subjectKey,
+                    // The inbox page: a member can open it (the API path needs a token).
+                    Link: $"{_dashboardBase}/tasks?session={task.SessionId:D}",
+                    // Two tasks on one issue are two facts.
+                    SubjectKey: $"approval:{task.SessionId:D}",
                     State: state,
                     Summary: $"Status={task.Status}, assignedRole={task.AssignedRole}",
                     ObservedAt: task.AssignedAt,
@@ -726,27 +737,6 @@ public sealed partial class LiveStatusAnswerSourceGatherer : IStatusAnswerSource
         return $"{_linkBase}/api/engine/events/query?type={Uri.EscapeDataString(evt.Type)}&from={at}&to={at}";
     }
 
-    /// <summary>When the question names a repository or issue, an event about a different one is
-    /// not about this question. Events that do not say are kept.</summary>
-    private static bool MatchesSubject(StatusClassification classification, string? repo, string? issueId)
-    {
-        if (!string.IsNullOrWhiteSpace(classification.Repository) && !string.IsNullOrWhiteSpace(repo)
-            && !string.Equals(classification.Repository, repo, StringComparison.OrdinalIgnoreCase))
-            return false;
-
-        if (!string.IsNullOrWhiteSpace(classification.IssueId) && !string.IsNullOrWhiteSpace(issueId)
-            && !classification.IssueId.EndsWith(issueId.TrimStart('#'), StringComparison.OrdinalIgnoreCase)
-            && !issueId.EndsWith(classification.IssueId.TrimStart('#'), StringComparison.OrdinalIgnoreCase))
-            return false;
-
-        return true;
-    }
-
-    private string Absolute(string link) =>
-        link.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || link.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
-            ? link
-            : $"{_linkBase}/{link.TrimStart('/')}";
-
     private async Task<bool> TenantOwnsWorkflowAsync(Guid tenantId, string workflowInstanceId)
     {
         try
@@ -771,119 +761,130 @@ public sealed partial class LiveStatusAnswerSourceGatherer : IStatusAnswerSource
         }
     }
 
-    private async Task<bool> CanUserReadEventAsync(StatusAnswerRequest request, DomainEvent evt, CancellationToken ct)
+    private async Task<bool> CanUserReadEventAsync(
+        StatusAnswerRequest request, Dictionary<string, JsonElement> tags, Dictionary<string, JsonElement> data, CancellationToken ct)
     {
         if (request.ActingUserId == Guid.Empty)
             return true;
 
-        var tags = ChatHistoryProjection.ParseObject(evt.Tags);
-        var data = ChatHistoryProjection.ParseObject(evt.Data);
-        var repo = ChatHistoryProjection.TryGetString(tags, "repository")
-            ?? ChatHistoryProjection.TryGetString(tags, "repo")
-            ?? ChatHistoryProjection.TryGetString(data, "repository")
-            ?? ChatHistoryProjection.TryGetString(data, "repo");
-
         // An event that belongs to one person (a chat turn, an orchestrator reply) is theirs alone:
         // another member never sees it, whatever repository it names (39-17).
-        var ownerTag = ChatHistoryProjection.TryGetString(tags, "userId")
-            ?? ChatHistoryProjection.TryGetString(tags, "actingUserId")
-            ?? ChatHistoryProjection.TryGetString(data, "initiatedBy");
-        if (!string.IsNullOrWhiteSpace(ownerTag))
+        var ownerTag = Str(tags, "userId") ?? Str(tags, "actingUserId") ?? Str(data, "initiatedBy");
+        if (ownerTag is not null)
             return Guid.TryParse(ownerTag, out var owner) && owner == request.ActingUserId;
 
         // Otherwise the event must name a repository the person can read; with neither, deny.
-        if (string.IsNullOrWhiteSpace(repo) || _repoAccess is null)
-            return false;
+        return RepositoryOf(tags, data) is { } repo && await CanReadRepositoryAsync(request, repo, ct).ConfigureAwait(false);
+    }
 
+    /// <summary>Whether the person can read the repository, asked once per gather. No access check, or one that fails: no.</summary>
+    private async Task<bool> CanReadRepositoryAsync(StatusAnswerRequest request, string repo, CancellationToken ct)
+    {
+        if (_repoAccess is null) return false;
+        if (_readableRepos.TryGetValue(repo, out var known)) return known;
+        var readable = false;
         try
         {
             var level = await _repoAccess.GetEffectiveAccessLevelAsync(
-                request.ActingUserId, request.TenantId, null, repo!, ct).ConfigureAwait(false);
-            return !string.IsNullOrEmpty(level);
+                request.ActingUserId, request.TenantId, null, repo, ct).ConfigureAwait(false);
+            readable = !string.IsNullOrEmpty(level);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            _logger.LogWarning(ex, "status-answer gather: access check failed for {Repo}; event skipped", repo);
-            return false;
+            _logger.LogWarning(ex, "status-answer gather: access check failed for {Repo}; left out", repo);
         }
+        return _readableRepos[repo] = readable;
     }
 
+    /// <summary>What an event is about: a decision, a PR, an agent's run, a workflow run, or an issue.</summary>
     private static string BuildEventSubjectKey(
         DomainEvent evt,
         Dictionary<string, JsonElement> tags,
         Dictionary<string, JsonElement> data,
         string? repo,
-        string? issueId)
+        string? issueId,
+        string? prNumber)
     {
-        var decisionKey = ChatHistoryProjection.TryGetString(tags, "decisionKey")
-            ?? ChatHistoryProjection.TryGetString(data, "decisionKey")
-            ?? ChatHistoryProjection.TryGetString(tags, "subjectKey")
-            ?? ChatHistoryProjection.TryGetString(data, "subjectKey");
-        if (!string.IsNullOrWhiteSpace(decisionKey))
-            return decisionKey!;
+        if ((Str(tags, "decisionKey") ?? Str(data, "decisionKey") ?? Str(tags, "subjectKey") ?? Str(data, "subjectKey")) is { } decisionKey)
+            return decisionKey;
 
-        var prNumber = ChatHistoryProjection.TryGetString(tags, "prNumber")
-            ?? ChatHistoryProjection.TryGetString(data, "prNumber");
-        if (!string.IsNullOrWhiteSpace(repo) && !string.IsNullOrWhiteSpace(prNumber))
+        if (repo is not null && prNumber is not null)
             return $"pr:{repo}#{prNumber}";
 
-        if (!string.IsNullOrWhiteSpace(issueId))
-            return $"issue:{issueId}";
+        // A run is one subject whatever its events also name: its start may carry the issue while its
+        // end carries only the run id.
+        var correlationId = Str(tags, "correlationId") ?? Str(data, "correlationId");
+        if (correlationId is not null && evt.Type.StartsWith("AGENT_RUN.", StringComparison.Ordinal))
+            return $"agent-run:{(repo is null ? string.Empty : repo + ":")}{correlationId}";
 
-        var wfId = ChatHistoryProjection.TryGetString(tags, "workflowInstanceId")
-            ?? ChatHistoryProjection.TryGetString(data, "workflowInstanceId");
-        if (!string.IsNullOrWhiteSpace(wfId))
-            return $"workflow:{wfId}";
+        var runEvent = RunEventPrefixes.Any(p => evt.Type.StartsWith(p, StringComparison.Ordinal));
+        var workflowId = Str(tags, "workflowInstanceId") ?? Str(data, "workflowInstanceId");
+        if (runEvent && (workflowId ?? correlationId) is { } run)
+            return $"workflow:{run}";
 
-        return $"event:{evt.Id:D}";
+        if ((Str(data, "workItemId") ?? Str(tags, "workItemId") ?? issueId) is { } issue)
+            return $"issue:{issue}";
+
+        return (workflowId ?? correlationId) is { } id ? $"workflow:{id}" : $"event:{evt.Id:D}";
     }
+
+    private static readonly string[] RunEventPrefixes = ["WORKFLOW.", "CYCLE.", "AGENT.", "ADL.", "ENGINE."];
 
     private static string InferEventState(string eventType, Dictionary<string, JsonElement> data)
     {
-        var explicitStatus = ChatHistoryProjection.TryGetString(data, "status")
-            ?? ChatHistoryProjection.TryGetString(data, "state")
-            ?? ChatHistoryProjection.TryGetString(data, "decisionKind")
-            ?? ChatHistoryProjection.TryGetString(data, "outcome");
-        if (!string.IsNullOrWhiteSpace(explicitStatus))
-            return explicitStatus!.Trim().ToLowerInvariant();
+        var said = Str(data, "status") ?? Str(data, "state") ?? Str(data, "decisionKind") ?? Str(data, "outcome");
+        return said?.Trim().ToLowerInvariant() switch
+        {
+            // The outcome of one operation, not the state of the work.
+            null or "success" or "succeeded" or "ok" => StateOfType(eventType),
+            "failure" or "error" => "failed",
+            var state => state,
+        };
+    }
 
-        var upper = eventType.ToUpperInvariant();
-        if (upper.Contains("DECIDED") || upper.Contains("PROVIDED") || upper.Contains("ACCEPTED") || upper.Contains("APPROVED"))
-            return "decided";
-        if (upper.Contains("COMPLETED") || upper.Contains("RESOLVED") || upper.Contains("MERGED"))
-            return "completed";
-        if (upper.Contains("STOPPED") || upper.Contains("CANCELLED") || upper.Contains("FAILED") || upper.Contains("FAULTED"))
-            return "stopped";
-        if (upper.Contains("REQUESTED") || upper.Contains("ASKED") || upper.Contains("ESCALATED") || upper.Contains("HUMAN_REQUIRED"))
+    /// <summary>
+    /// The state an event's type says when its data says none, from the type's last part
+    /// (<c>AGGREGATE.ACTION.STATUS</c>). One operation that succeeded (a login, a tool call, a check)
+    /// does not make work done, and a step that ended does not end the run. Anything not known is
+    /// "recorded", never a guess.
+    /// </summary>
+    internal static string StateOfType(string eventType)
+    {
+        var parts = eventType.ToUpperInvariant().Split('.');
+        var last = parts[^1];
+        var parent = parts.Length > 1 ? parts[^2] : string.Empty;
+        bool Ends(params string[] words) => words.Any(w => last == w || last.EndsWith("_" + w, StringComparison.Ordinal));
+
+        if (last is "STEP_STARTED" or "STEP_COMPLETED" or "REDISPATCHED") return "running";
+        if (last is "RECEIVED" && parent is "AGENT_RUN") return "completed";
+        if (Ends("FAILED", "ERROR", "REJECTED", "DENIED", "REFUSED", "EXCEEDED", "TIMED_OUT", "EXHAUSTED", "ABORTED", "FAULTED"))
+            return "failed";
+        if (Ends("STOPPED")) return "stopped";
+        if (Ends("BLOCKED", "NEEDS_HUMAN", "HUMAN_REQUIRED", "ESCALATED", "REQUESTED", "ASKED", "APPROVAL_REQUIRED", "SUSPENDED", "WAITING", "HELD", "GATED"))
             return "waiting";
-        return "active";
+        if (last is "DECIDED" or "PROVIDED" or "ACCEPTED" or "APPROVED" or "ANSWERED") return "decided";
+        if (last is "MERGED") return "merged";
+        if (last is "COMPLETED" or "RESOLVED") return "completed";
+        if (last is "SUCCESS" or "SUCCEEDED")
+            return parent is "RUN" or "TASK" or "DISPATCH" or "CYCLE" or "WORKFLOW" or "PIPELINE" ? "completed" : "succeeded";
+        if (last is "PASSED") return "succeeded";
+        if (last is "CANCELLED" or "CANCELED") return "cancelled";
+        if (last is "STARTED" or "RESUMED" or "RETRIED" or "DISPATCHED" or "TRIGGERED") return "running";
+        return "recorded";
     }
 
-    private static string? InferWaitingOn(string eventType, Dictionary<string, JsonElement> data)
+    /// <summary>Who a waiting event waits on: the role it names, else "a person". Null when it does not wait.</summary>
+    private static string? InferWaitingOn(string state, Dictionary<string, JsonElement> data)
     {
-        var assignedRole = ChatHistoryProjection.TryGetString(data, "assignedRole")
-            ?? ChatHistoryProjection.TryGetString(data, "roleWire")
-            ?? ChatHistoryProjection.TryGetString(data, "waitingOn");
-        if (!string.IsNullOrWhiteSpace(assignedRole))
-            return assignedRole;
-
-        var upper = eventType.ToUpperInvariant();
-        if (upper.Contains("HUMAN_REQUIRED") || upper.Contains("REQUESTED") || upper.Contains("ASKED") || upper.Contains("ESCALATED"))
-            return "person";
-        return null;
+        if (Str(data, "waitingOn") is { } named) return named;
+        if (state is not ("waiting" or "pending" or "escalated" or "awaiting_approval" or "awaiting_answer" or "awaiting_review"))
+            return null;
+        return Str(data, "assignedRole") ?? Str(data, "roleWire") ?? "a person";
     }
 
-    private static string BuildEventSummary(string eventType, Dictionary<string, JsonElement> data)
-    {
-        var summary = ChatHistoryProjection.TryGetString(data, "comment")
-            ?? ChatHistoryProjection.TryGetString(data, "deciderComment")
-            ?? ChatHistoryProjection.TryGetString(data, "reason")
-            ?? ChatHistoryProjection.TryGetString(data, "detail")
-            ?? ChatHistoryProjection.TryGetString(data, "reasoningSummary")
-            ?? ChatHistoryProjection.TryGetString(data, "summary")
-            ?? ChatHistoryProjection.TryGetString(data, "note");
-        return string.IsNullOrWhiteSpace(summary) ? eventType : summary!;
-    }
+    private static string BuildEventSummary(string eventType, Dictionary<string, JsonElement> data) =>
+        Str(data, "question") ?? Str(data, "comment") ?? Str(data, "deciderComment") ?? Str(data, "reason") ?? Str(data, "detail")
+        ?? Str(data, "reasoningSummary") ?? Str(data, "summary") ?? Str(data, "note") ?? eventType;
 
     private static DateTimeOffset ToUtc(DateTime dt) =>
         dt.Kind == DateTimeKind.Utc

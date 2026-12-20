@@ -8,12 +8,43 @@ namespace Tamma.Core.StatusAnswer;
 ///   <item><c>gather</c> and <c>reconcile</c> (<c>researcher</c>) are strictly read-only (level 0 / 3).</item>
 ///   <item><c>agent.ask.person</c> is FORBIDDEN throughout <c>status-answer</c> — this flow answers the person,
 ///     never asks them clarifying questions.</item>
+///   <item>The bounds and the event families read are here, for the chat path and the workflow alike.</item>
 ///   <item><c>fix-stale</c> performs orchestrator bookkeeping at normal matrix levels.</item>
 /// </list>
 /// </summary>
 public static class StatusAnswerPolicy
 {
     public const string WorkflowDefinitionId = "status-answer";
+
+    /// <summary>Most times one run reads the sources before it answers with what it has.</summary>
+    public const int MaxGatherAttempts = 3;
+
+    /// <summary>The newest events one question searches.</summary>
+    public const int EventRows = 500;
+
+    /// <summary>The newest events read by name: a run, issue or kind the question needs, however old.</summary>
+    public const int TargetedEventRows = 100;
+
+    /// <summary>The newest dispatched workflows looked up, and the most whose live state is read.</summary>
+    public const int DispatchedWorkflowRows = 15;
+    public const int MaxWorkflowsInspected = 10;
+
+    public const int MaxThreads = 10;
+    public const int MaxOpenPullRequests = 10;
+    public const int MaxApprovals = 20;
+
+    /// <summary>Most items one section of the reply lists; the rest are counted.</summary>
+    public const int MaxFactsPerSection = 12;
+
+    /// <summary>Longest text taken from one record into the reply.</summary>
+    public const int MaxRecordChars = 300;
+
+    /// <summary>
+    /// Event families that say nothing about the work: left out in the query, so a long chat cannot
+    /// push the real events out of the <see cref="EventRows"/> window. Tasks are read from the inbox.
+    /// </summary>
+    public static readonly IReadOnlyList<string> SkippedEventPrefixes =
+        new[] { "CHAT.", "STATUS.", "TASK.", "CHANNEL.", "RUNNER.", "AUTH.", "AGENT.TOOL_CALL.", "AGENT.TOOL." };
 
     /// <summary>Action key forbidden across the entire <c>status-answer</c> flow.</summary>
     public static readonly string AskPersonActionKey = ExternalEffect.AgentAskPerson.ToWire(); // "agent.ask.person"

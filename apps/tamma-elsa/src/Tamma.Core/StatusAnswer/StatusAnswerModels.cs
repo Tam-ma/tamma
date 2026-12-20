@@ -51,6 +51,19 @@ public static class StatusSourceKindExtensions
         _ => kind.ToString(),
     };
 
+    public static string ToArabicName(this StatusSourceKind kind) => kind switch
+    {
+        StatusSourceKind.EventStore => "سجل الأحداث",
+        StatusSourceKind.DecisionBoard => "لوحة القرارات",
+        StatusSourceKind.WorkflowRun => "حالة التشغيل",
+        StatusSourceKind.ThreadHistory => "سجل المحادثات",
+        StatusSourceKind.PullRequest => "طلبات الدمج والمراجعات",
+        StatusSourceKind.TrackerIssue => "المهام في المتتبع",
+        StatusSourceKind.ApprovalHistory => "الموافقات",
+        StatusSourceKind.DocOrPrBody => "المستندات",
+        _ => kind.ToString(),
+    };
+
     public static bool IsAuthoritativeLiveSource(this StatusSourceKind kind) =>
         kind != StatusSourceKind.DocOrPrBody;
 }
@@ -69,6 +82,10 @@ public enum StatusQuestionIntent
 /// Step 1 (<c>classify</c>, <c>orchestrator</c>) output: what the status-shaped question is about
 /// and which live sources bear on it.
 /// </summary>
+/// <param name="SubjectTokens">Other words naming the subject ("split-team"). Empty for a broad question.</param>
+/// <param name="Focus">The one section asked for ("waiting", "done", "next"), or null for all.</param>
+/// <param name="FailedOnly">A broad question about what failed.</param>
+/// <param name="Arabic">The question is in Arabic, so the reply is too.</param>
 public sealed record StatusClassification(
     string Question,
     StatusQuestionIntent Intent,
@@ -77,7 +94,11 @@ public sealed record StatusClassification(
     string? Repository = null,
     string? IssueId = null,
     int? PullRequestNumber = null,
-    string? WorkflowInstanceId = null);
+    string? WorkflowInstanceId = null,
+    IReadOnlyList<string>? SubjectTokens = null,
+    string? Focus = null,
+    bool FailedOnly = false,
+    bool Arabic = false);
 
 /// <summary>
 /// One source snapshot actually read during Step 2 (<c>gather</c>, <c>researcher</c>, read-only level 0)
@@ -149,10 +170,13 @@ public sealed record StatusClaim(
     IReadOnlyList<StatusSourceKind>? CheckedWhenUnknown = null);
 
 /// <summary>Step 4 (<c>answer</c>, <c>orchestrator</c>) draft before/after computed claim verification.</summary>
+/// <param name="Notes">Lines after the sections: what was not read, what was left out.</param>
 public sealed record StatusAnswerDraft(
     Guid RunId,
     IReadOnlyList<StatusClaim> Claims,
-    string RenderedReply);
+    string RenderedReply,
+    IReadOnlyList<string>? Notes = null,
+    bool Arabic = false);
 
 /// <summary>One violation reported by the deterministic computed claim-source check.</summary>
 public sealed record StatusClaimViolation(

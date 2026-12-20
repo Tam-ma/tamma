@@ -9,7 +9,7 @@ public sealed class StatusAnswerCoreTests
 {
     // ── Flow-selection rule ────────────────────────────────────────────────
 
-    [TestCase("is X done?")]
+    [TestCase("is D15 done?")]
     [TestCase("Is PR #42 merged?")]
     [TestCase("what's waiting on me?")]
     [TestCase("What is waiting for my approval?")]
@@ -24,7 +24,6 @@ public sealed class StatusAnswerCoreTests
     [TestCase("where are we on epic D15?")]
     [TestCase("was the ADR approved?")]
     [TestCase("Give me a status update on TAM-42")]
-    [TestCase("Can you check whether PR #42 is merged?")]
     [TestCase("Has acme/shop#12 been merged")]
     public void FlowSelector_RoutesAllStatusShapedQuestions_ToStatusAnswer(string question)
     {
@@ -33,6 +32,8 @@ public sealed class StatusAnswerCoreTests
     }
 
     [TestCase("hi")]
+    [TestCase("Can you check whether PR #42 is merged?")]
+    [TestCase("Is this function ready?")]
     [TestCase("hello")]
     [TestCase("Are you there?")]
     [TestCase("Summarize acme/secret-repo")]

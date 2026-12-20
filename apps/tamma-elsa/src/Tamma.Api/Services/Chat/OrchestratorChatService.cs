@@ -69,9 +69,11 @@ public sealed class OrchestratorChatService : IOrchestratorChatRelay
         if (string.IsNullOrWhiteSpace(message.Text))
             return new ChatRelayResult(false, "empty-message: message text is required.");
 
-        // 1. Availability check BEFORE recording any event (D4).
-        var instance = await TryResolveAgentAsync(tenantId, ct).ConfigureAwait(false);
-        if (instance is null)
+        // 1. Availability check BEFORE recording any event (D4). A status question needs no agent:
+        //    it is answered from live sources, so it works while the agent is offline.
+        var isStatusQuestion = _statusAnswer is not null && StatusAnswerFlowSelector.IsStatusQuestion(message.Text);
+        var instance = isStatusQuestion ? null : await TryResolveAgentAsync(tenantId, ct).ConfigureAwait(false);
+        if (instance is null && !isStatusQuestion)
         {
             _logger.LogInformation(
                 "Chat turn refused because orchestrator agent is offline for tenant {TenantId}",
@@ -98,7 +100,7 @@ public sealed class OrchestratorChatService : IOrchestratorChatRelay
         //    orchestrator reply from cached memory or stale PR bodies.
         AgentConversationMessage reply;
         (StatusAnswerRequest Request, StatusAnswerResult Result)? pendingStatusRecord = null;
-        if (_statusAnswer is not null && StatusAnswerFlowSelector.IsStatusQuestion(stampedInbound.Text))
+        if (isStatusQuestion)
         {
             string replyText;
             var statusRequest = new StatusAnswerRequest(
@@ -108,15 +110,16 @@ public sealed class OrchestratorChatService : IOrchestratorChatRelay
                 Question: stampedInbound.Text);
             try
             {
-                var statusResult = await _statusAnswer.AnswerAsync(statusRequest, ct).ConfigureAwait(false);
+                var statusResult = await _statusAnswer!.AnswerAsync(statusRequest, ct).ConfigureAwait(false);
                 replyText = statusResult.Answer.RenderedReply;
                 pendingStatusRecord = (statusRequest, statusResult);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 // The received message is already recorded: the person always gets a reply.
-                _logger.LogError(ex, "status-answer failed for tenant {TenantId} conversation {ConversationId}", tenantId, conversationId);
-                replyText = StatusAnswerService.FailedReply;
+                _logger.LogError("status-answer failed for tenant {TenantId} conversation {ConversationId}: {Error}",
+                    tenantId, conversationId, ex.GetType().Name);
+                replyText = StatusAnswerService.FailedReplyFor(stampedInbound.Text);
             }
 
             reply = new AgentConversationMessage(
@@ -133,7 +136,7 @@ public sealed class OrchestratorChatService : IOrchestratorChatRelay
             // IChatWorkflowInitiationService (39-20 authorizer + initiatedBy) and chat decision
             // resume through 39-8 DocumentDecisionSubmissionService (server-derived user identity),
             // while refusing raw cancel.
-            reply = await instance.HandleConversationAsync(
+            reply = await instance!.HandleConversationAsync(
                 userId,
                 stampedInbound,
                 allowWriteVerbs: true,

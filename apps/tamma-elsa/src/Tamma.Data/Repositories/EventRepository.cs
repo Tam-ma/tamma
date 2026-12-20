@@ -623,6 +623,38 @@ public class EventRepository(
     }
 
     /// <inheritdoc />
+    public async Task<IReadOnlyList<DomainEvent>> QueryRecentExcludingTypePrefixesAsync(
+        Guid tenantId, IReadOnlyList<string> excludedTypePrefixes, int limit)
+    {
+        // Same hard tenant guard as QueryEventsAsync: no cross-tenant read path.
+        if (tenantId == Guid.Empty)
+        {
+            throw new NotSupportedException(
+                "QueryRecentExcludingTypePrefixesAsync requires a non-empty tenant id. The " +
+                "status-answer read (D15-26) is ALWAYS tenant-scoped — there is no " +
+                "cross-tenant read path. See .dev/decisions/story-28-1-design-calls.md Decision #2.");
+        }
+        ArgumentNullException.ThrowIfNull(excludedTypePrefixes);
+        ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
+
+        await using var db = await tenantDbFactory.CreateAsync(tenantId);
+
+        IQueryable<DomainEvent> query = db.DomainEvents.Where(e => e.TenantId == tenantId);
+        foreach (var prefix in excludedTypePrefixes.Where(p => !string.IsNullOrEmpty(p)))
+        {
+            // Escape LIKE wildcards in the prefix itself ('_' is a wildcard; event types contain it).
+            var like = prefix.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_") + "%";
+            query = query.Where(e => !EF.Functions.Like(e.Type, like, "\\"));
+        }
+
+        return await query
+            .AsNoTracking()
+            .OrderByDescending(e => e.SequenceNumber)
+            .Take(limit)
+            .ToListAsync();
+    }
+
+    /// <inheritdoc />
     public async Task<int> CountByTypePrefixSinceAsync(
         Guid? tenantId, string typePrefix, DateTime sinceUtc)
     {

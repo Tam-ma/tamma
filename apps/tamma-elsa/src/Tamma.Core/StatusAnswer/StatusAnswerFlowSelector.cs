@@ -14,33 +14,6 @@ namespace Tamma.Core.StatusAnswer;
 /// </summary>
 public static partial class StatusAnswerFlowSelector
 {
-    // Imperative work/action commands that are NOT status-shaped questions.
-    [GeneratedRegex(
-        @"^\s*(?:please\s+)?(?:implement|build|create|write|fix|refactor|deploy|merge|delete|remove|close|open|start|run|dispatch|trigger|summarize|summarise|explain|design|plan|triage|review|approve|reject|cancel|stop|reply|answer|show\s+me\s+the\s+secret)\b",
-        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
-    private static partial Regex ImperativeCommandRegex();
-
-    // A request for work anywhere in the message ("..., can you fix them?", "take a look",
-    // "is there a way to ..."): the person wants something done, not a status read.
-    [GeneratedRegex(
-        @"\b(?:(?:can|could|would|will)\s+you\s+(?:please\s+)?(?:fix|add|write|implement|build|create|close|open|run|change|update|make|refactor|delete|remove|merge|deploy|start|review|look|retry|rerun|restart|cancel|stop|approve|reject|move|rename|redo|try)\b|"
-        + @"take\s+a\s+look\b|have\s+a\s+look\b|is\s+there\s+(?:a|any)\s+way\b|how\s+(?:do|can|should|would)\s+(?:i|we|you)\b|"
-        + @"(?:,|\band\b|\bthen\b)\s*(?:please\s+)?(?:fix|add|write|implement|build|create|close|open|run|merge|deploy|review|refactor|delete|remove)\b)",
-        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
-    private static partial Regex WorkRequestRegex();
-
-    // The question shape: a trailing '?', or a status question word opening the message.
-    [GeneratedRegex(
-        @"(?:\?\s*$|^\s*(?:is|are|was|were|has|have|did|does|do|what|what's|whats|who|who's|why|where|when|which|how's|status)\b)",
-        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
-    private static partial Regex QuestionShapeRegex();
-
-    // A whole-message status request phrased as a command ("give me a status", "show me the status of X").
-    [GeneratedRegex(
-        @"^\s*(?:please\s+)?(?:give|show|tell)\s+me\s+(?:a\s+|the\s+)?(?:current\s+|live\s+|quick\s+)?status\b",
-        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
-    private static partial Regex StatusCommandRegex();
-
     // Completion / done checks ("is X done?", "has PR #42 merged?", "did #12 finish?", "are the checks passing?")
     [GeneratedRegex(
         @"\b(?:(?:is|are|was|were)\b[^?]{0,100}\b(?:done|finished|complete|completed|merged|closed|shipped|deployed|ready|live|passing|green|red|failing|failed|blocked|stuck|pending|waiting|running|stopped|paused|suspended|approved|decided|accepted|resolved)\b|"
@@ -115,32 +88,10 @@ public static partial class StatusAnswerFlowSelector
 
     /// <summary>
     /// Flow-selection rule: returns <c>true</c> iff <paramref name="messageText"/> is a status-shaped
-    /// question that MUST route to <c>status-answer</c> rather than a direct orchestrator reply.
+    /// question that MUST route to <c>status-answer</c> rather than a direct orchestrator reply
+    /// (<see cref="StatusQuestionRouter"/>: English and Arabic).
     /// </summary>
-    public static bool IsStatusQuestion(string? messageText)
-    {
-        if (string.IsNullOrWhiteSpace(messageText))
-            return false;
-
-        var trimmed = messageText.Trim();
-        if (trimmed.Length < 4)
-            return false;
-
-        // "give me / show me the status ..." is a status request even though it is phrased as a command.
-        if (StatusCommandRegex().IsMatch(trimmed))
-            return !WorkRequestRegex().IsMatch(trimmed);
-
-        // A command ("run the tests and tell me what's next", "add a status update endpoint"), or a
-        // request for work anywhere in the message, stays with the orchestrator.
-        if (ImperativeCommandRegex().IsMatch(trimmed) || WorkRequestRegex().IsMatch(trimmed))
-            return false;
-
-        // Statements that describe a state ("the form is stuck") are not questions.
-        if (!QuestionShapeRegex().IsMatch(trimmed))
-            return false;
-
-        return TryDetectIntent(trimmed) is not null;
-    }
+    public static bool IsStatusQuestion(string? messageText) => StatusQuestionRouter.IsStatusQuestion(messageText);
 
     /// <summary>
     /// Step 1 (<c>classify</c>, <c>orchestrator</c>): determine what the status question is about
@@ -206,6 +157,7 @@ public static partial class StatusAnswerFlowSelector
         foreach (Match tm in TrackerKeyRegex().Matches(text))
         {
             var key = tm.Groups[1].Value;
+            if (!StatusQuestionRouter.HasWorkRef(key)) continue; // "UTF-8" is not a tracker key
             issueId ??= key;
             hints.Add(key);
         }
@@ -227,7 +179,30 @@ public static partial class StatusAnswerFlowSelector
             Repository: repository,
             IssueId: issueId,
             PullRequestNumber: prNumber,
-            WorkflowInstanceId: workflowInstanceId);
+            WorkflowInstanceId: workflowInstanceId)
+            .WithFocus();
+    }
+
+    /// <summary>
+    /// The subject words, the one section asked for and the language. "What's waiting?", "why did the
+    /// run stop?" and "what failed?" show only that, when they name nothing; "what's done" and
+    /// "what's next" always. "Is D15 still waiting?" shows D15 whatever its state.
+    /// </summary>
+    private static StatusClassification WithFocus(this StatusClassification c)
+    {
+        var lower = c.Question.ToLowerInvariant().Replace('’', '\'').Replace('‘', '\'');
+        var tokens = StatusSubjectMatcher.Tokens(c.Question);
+        c = c with { SubjectTokens = tokens, Arabic = StatusQuestionRouter.IsArabic(c.Question) };
+        bool Has(params string[] words) => words.Any(w => StatusQuestionRouter.ContainsWord(lower, w));
+
+        var broad = !StatusSubjectMatcher.NamesSubject(c);
+        var failed = broad && Has("fail", "failed", "failing", "red", "broken", "فشل", "فشلت");
+        var focus = broad && (failed || Has("waiting", "blocked", "blockers", "pending", "attention", "stuck", "stop", "stopped",
+                "needs my", "needs approval", "open decisions", "ينتظر", "المنتظر", "ينتظرني")) ? "waiting"
+            : Has("what's done", "whats done", "what is done") ? "done"
+            : Has("what's next", "whats next", "what is next", "what comes next", "ما التالي", "ماذا بعد") ? "next"
+            : null;
+        return c with { Focus = focus, FailedOnly = failed };
     }
 
     private static StatusQuestionIntent? TryDetectIntent(string trimmed)

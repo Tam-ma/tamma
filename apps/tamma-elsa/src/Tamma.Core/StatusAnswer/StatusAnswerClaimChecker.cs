@@ -62,7 +62,8 @@ public static class StatusAnswerClaimChecker
                 // Unknown MUST explicitly name sources that were actually checked in gather ("not found in X, Y").
                 var namedChecked = claim.CheckedWhenUnknown ?? Array.Empty<StatusSourceKind>();
                 var hasCheckedSource = namedChecked.Count > 0 && namedChecked.All(checkedKinds.Contains);
-                var containsNotFoundPhrase = claim.Statement.Contains("not found in", StringComparison.OrdinalIgnoreCase);
+                var containsNotFoundPhrase = claim.Statement.Contains(StatusAnswerFormatter.NotFoundIn, StringComparison.OrdinalIgnoreCase)
+                    || claim.Statement.Contains(StatusAnswerFormatter.NotFoundInArabic, StringComparison.Ordinal);
 
                 if (!hasCheckedSource || !containsNotFoundPhrase)
                 {

@@ -30,7 +30,7 @@ namespace Tamma.ElsaServer.Workflows;
 public sealed class StatusAnswerWorkflow : WorkflowBase
 {
     public const string DefinitionId = StatusAnswerPolicy.WorkflowDefinitionId;
-    public const int MaxGatherAttempts = 3;
+    public const int MaxGatherAttempts = StatusAnswerPolicy.MaxGatherAttempts;
 
     protected override void Build(IWorkflowBuilder builder)
     {

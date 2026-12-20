@@ -414,10 +414,8 @@ public sealed class StatusAnswerSaaSIntegrationTests
         var runId = Guid.NewGuid();
 
         var events = new Mock<IEventRepository>();
-        events.Setup(e => e.QueryEventsAsync(
-                tenantId, It.IsAny<string?>(), It.IsAny<bool>(), It.IsAny<string?>(), It.IsAny<string?>(),
-                It.IsAny<DateTimeOffset?>(), It.IsAny<DateTimeOffset?>(), It.IsAny<long?>(), It.IsAny<int>(), It.IsAny<bool>()))
-            .ReturnsAsync((new[]
+        events.Setup(e => e.QueryRecentExcludingTypePrefixesAsync(tenantId, It.IsAny<IReadOnlyList<string>>(), It.IsAny<int>()))
+            .ReturnsAsync(new[]
             {
                 new DomainEvent
                 {
@@ -429,7 +427,7 @@ public sealed class StatusAnswerSaaSIntegrationTests
                     CreatedAt = DateTime.UtcNow,
                     SequenceNumber = 1,
                 },
-            }, (int?)1));
+            });
         events.Setup(e => e.QueryAsync(tenantId, It.IsAny<string?>(), null, It.IsAny<int>()))
             .ReturnsAsync(new List<DomainEvent>());
 

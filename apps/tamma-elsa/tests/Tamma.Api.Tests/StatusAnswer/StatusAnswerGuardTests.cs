@@ -43,16 +43,120 @@ public sealed class StatusAnswerGuardTests
                     : Array.Empty<DomainEvent>();
                 return (rows, (int?)null);
             });
+        Recent(events);
         events.Setup(e => e.QueryAsync(It.IsAny<Guid?>(), It.IsAny<string?>(), It.IsAny<int?>(), It.IsAny<int>()))
             .ReturnsAsync(new List<DomainEvent>());
         events.Setup(e => e.AppendAsync(It.IsAny<DomainEvent>())).ReturnsAsync((DomainEvent e) => e);
         return events;
     }
 
+    private static void Recent(Mock<IEventRepository> events, params DomainEvent[] rows) =>
+        events.Setup(e => e.QueryRecentExcludingTypePrefixesAsync(It.IsAny<Guid>(), It.IsAny<IReadOnlyList<string>>(), It.IsAny<int>()))
+            .ReturnsAsync(rows);
+
+    private static DomainEvent Evt(string type, string tags, string data = "{}", long sequence = 0) => new()
+    {
+        Id = Guid.NewGuid(), Type = type, TenantId = TenantId, Tags = tags, Data = data, SequenceNumber = sequence,
+        CreatedAt = DateTime.UtcNow.AddMinutes(sequence),
+    };
+
     private static LiveStatusAnswerSourceGatherer Gatherer(
-        Mock<IEventRepository> events, Mock<IElsaWorkflowService> elsa, Mock<IPlatformResolver> platforms) =>
+        Mock<IEventRepository> events, Mock<IElsaWorkflowService> elsa, Mock<IPlatformResolver> platforms, IRepoAccessEvaluator? access = null) =>
         new(events.Object, elsa.Object, new Mock<IDocumentInstanceRepository>().Object, platforms.Object,
-            NullLogger<LiveStatusAnswerSourceGatherer>.Instance);
+            NullLogger<LiveStatusAnswerSourceGatherer>.Instance, repoAccess: access);
+
+    private static Mock<IRepoAccessEvaluator> CanRead(string repo)
+    {
+        var access = new Mock<IRepoAccessEvaluator>();
+        access.Setup(a => a.GetEffectiveAccessLevelAsync(UserId, TenantId, null, repo, It.IsAny<CancellationToken>())).ReturnsAsync("view");
+        return access;
+    }
+
+    private static Task<(IReadOnlyList<StatusSourceRecord> Sources, IReadOnlyList<StatusSourceKind> Checked)> Gather(
+        LiveStatusAnswerSourceGatherer gatherer, string question) =>
+        gatherer.GatherAsync(Guid.NewGuid(), Request(question), StatusAnswerFlowSelector.Classify(question), null, attempt: 1);
+
+    [Test]
+    public async Task Events_of_one_run_are_one_subject_and_the_repository_access_is_asked_once()
+    {
+        const string Tags = "{\"repository\":\"acme/shop\",\"correlationId\":\"r1\"}";
+        var events = Events();
+        Recent(events,
+            Evt("AGENT.RUN.SUCCESS", Tags, sequence: 2),
+            Evt("AGENT.RUN.STARTED", Tags, "{\"issueId\":\"D15\"}", sequence: 1),
+            Evt("WORKFLOW.FAILED", "{\"repository\":\"acme/shop\",\"correlationId\":\"r2\"}", sequence: 3));
+        var access = CanRead("acme/shop");
+
+        var (sources, _) = await Gather(Gatherer(events, new Mock<IElsaWorkflowService>(), new Mock<IPlatformResolver>(), access.Object), "Is D15 done?");
+
+        sources.Should().HaveCount(2).And.OnlyContain(s => s.SubjectKey == "workflow:r1", "the other run does not name D15");
+        StatusAnswerReconciler.Reconcile(sources, new[] { StatusSourceKind.EventStore }).Facts.Single().Section.Should().Be("done");
+        access.Verify(a => a.GetEffectiveAccessLevelAsync(UserId, TenantId, null, "acme/shop", It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Test]
+    public async Task An_agents_question_that_was_answered_is_not_waiting()
+    {
+        const string Tags = "{\"repository\":\"acme/shop\",\"correlationId\":\"s1\"}";
+        var events = Events();
+        Recent(events);
+        var asked = Evt("AGENT_RUN.QUESTION.ASKED", Tags, "{\"question\":\"Which database?\"}", sequence: 1);
+        var answered = Evt("AGENT_RUN.QUESTION.ANSWERED", Tags, sequence: 2);
+        events.Setup(e => e.QueryAsync(TenantId, "AGENT_RUN.QUESTION.ASKED", null, It.IsAny<int>())).ReturnsAsync(new List<DomainEvent> { asked });
+        var gatherer = Gatherer(events, new Mock<IElsaWorkflowService>(), new Mock<IPlatformResolver>(), CanRead("acme/shop").Object);
+
+        async Task<string> SectionAsync() => StatusAnswerReconciler.Reconcile(
+            (await Gather(gatherer, "What's waiting on me?")).Sources, new[] { StatusSourceKind.WorkflowRun }).Facts.Single().Section;
+
+        (await SectionAsync()).Should().Be("waiting");
+        events.Setup(e => e.QueryAsync(TenantId, "AGENT_RUN.QUESTION.ANSWERED", null, It.IsAny<int>())).ReturnsAsync(new List<DomainEvent> { answered });
+        (await SectionAsync()).Should().Be("done");
+    }
+
+    [Test]
+    public async Task Earlier_status_replies_are_not_status()
+    {
+        var events = Events();
+        Recent(events, Evt("ORCHESTRATOR.DECISION.MADE", $"{{\"userId\":\"{UserId:D}\",\"kind\":\"chat\"}}", "{\"routing\":\"status-answer\"}"));
+
+        (await Gather(Gatherer(events, new Mock<IElsaWorkflowService>(), new Mock<IPlatformResolver>()), "What's the status?"))
+            .Sources.Should().BeEmpty();
+    }
+
+    [Test]
+    public async Task A_named_number_is_read_from_the_forge_and_one_that_is_no_PR_still_counts_as_read()
+    {
+        var git = new Mock<IGitPlatformClient>();
+        git.Setup(c => c.GetPullRequestAsync("acme", "shop", "42", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(PlatformResult<PullRequest>.FromOk(Pr("body")));
+        git.Setup(c => c.GetPullRequestAsync("acme", "shop", "43", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(PlatformResult<PullRequest>.FromError(new PlatformError.NotFound()));
+        var driver = new Mock<IGitPlatformDriver>();
+        driver.SetupGet(d => d.Client).Returns(git.Object);
+        var platforms = new Mock<IPlatformResolver>();
+        platforms.Setup(p => p.ResolveForTenantAsync(TenantId, It.IsAny<CancellationToken>())).ReturnsAsync(driver.Object);
+        var gatherer = Gatherer(Events(), new Mock<IElsaWorkflowService>(), platforms, CanRead("acme/shop").Object);
+
+        var (sources, _) = await Gather(gatherer, "Has acme/shop#42 been merged?");
+        sources.Should().ContainSingle(s => s.SourceId == "pr:acme/shop#42" && s.State == "open");
+
+        var (none, checkedKinds) = await Gather(gatherer, "Has acme/shop#43 been merged?");
+        none.Should().BeEmpty();
+        checkedKinds.Should().Contain(StatusSourceKind.PullRequest);
+    }
+
+    [TestCase("WORKFLOW.FAILED", "failed")]
+    [TestCase("WORKFLOW.RETRY_EXCEEDED", "failed")]
+    [TestCase("AGENT_RUN.WAIT_SUSPENDED", "waiting")]
+    [TestCase("AGENT_RUN.QUESTION.ASKED", "waiting")]
+    [TestCase("APPROVAL.PROVIDED", "decided")]
+    [TestCase("AGENT.RUN.SUCCESS", "completed")]
+    [TestCase("AUTH.LOGIN.SUCCESS", "succeeded")]
+    [TestCase("WORKFLOW.STEP_COMPLETED", "running")]
+    [TestCase("WORKFLOW.CANCELLED", "cancelled")]
+    [TestCase("CI.HEALTH.DIAGNOSED", "recorded")]
+    public void The_last_part_of_an_events_type_says_its_state(string type, string state) =>
+        LiveStatusAnswerSourceGatherer.StateOfType(type).Should().Be(state);
 
     [Test]
     public async Task A_source_whose_read_fails_is_not_counted_as_checked()
@@ -104,20 +208,13 @@ public sealed class StatusAnswerGuardTests
     public async Task Another_members_events_and_untagged_events_are_never_read()
     {
         var other = Guid.NewGuid();
-        DomainEvent Evt(string tags) => new()
-        {
-            Id = Guid.NewGuid(), Type = "ORCHESTRATOR.DECISION.MADE", TenantId = TenantId,
-            Tags = tags, Data = "{\"reasoningSummary\":\"private reply\"}", CreatedAt = DateTime.UtcNow,
-        };
-        var mine = Evt($"{{\"userId\":\"{UserId:D}\"}}");
-        var theirs = Evt($"{{\"userId\":\"{other:D}\",\"repository\":\"acme/shop\"}}");
-        var untagged = Evt("{}");
+        static DomainEvent Made(string tags) => Evt("ORCHESTRATOR.DECISION.MADE", tags, "{\"reasoningSummary\":\"private reply\"}");
+        var mine = Made($"{{\"userId\":\"{UserId:D}\"}}");
+        var theirs = Made($"{{\"userId\":\"{other:D}\",\"repository\":\"acme/shop\"}}");
+        var untagged = Made("{}");
 
         var events = Events();
-        events.Setup(e => e.QueryEventsAsync(
-                It.IsAny<Guid>(), "ORCHESTRATOR.", true, It.IsAny<string?>(), It.IsAny<string?>(),
-                It.IsAny<DateTimeOffset?>(), It.IsAny<DateTimeOffset?>(), It.IsAny<long?>(), It.IsAny<int>(), It.IsAny<bool>()))
-            .ReturnsAsync(((IReadOnlyList<DomainEvent>)new[] { mine, theirs, untagged }, (int?)null));
+        Recent(events, mine, theirs, untagged);
         var gatherer = Gatherer(events, new Mock<IElsaWorkflowService>(), new Mock<IPlatformResolver>());
         var question = "what's the status?";
 

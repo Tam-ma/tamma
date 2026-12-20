@@ -757,8 +757,8 @@ public sealed class OrchestratorAgentInstance
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
-                    _logger.LogError(ex, "status-answer failed for tenant {TenantId}", _tenantId);
-                    statusText = StatusAnswerService.FailedReply;
+                    _logger.LogError("status-answer failed for tenant {TenantId}: {Error}", _tenantId, ex.GetType().Name);
+                    statusText = StatusAnswerService.FailedReplyFor(message.Text);
                 }
 
                 var statusReply = new AgentConversationMessage(

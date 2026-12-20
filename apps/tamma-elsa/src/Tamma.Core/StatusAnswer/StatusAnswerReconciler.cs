@@ -4,6 +4,8 @@ namespace Tamma.Core.StatusAnswer;
 /// Step 3 (<c>reconcile</c>, <c>researcher</c>) — deterministic reconciliation rules:
 /// <list type="number">
 ///   <item>When sources disagree, the <b>live source wins</b> over docs and PR bodies.</item>
+///   <item>A direct read of a PR or tracker issue <b>beats recorded events</b> about it: a check that
+///     passed does not make an open PR done.</item>
 ///   <item>Among live sources for the same subject, the <b>newest event wins</b> over older ones
 ///     (higher DCB <see cref="StatusSourceRecord.SequenceNumber"/> when both are sequenced, else newer
 ///     <see cref="StatusSourceRecord.ObservedAt"/>, with terminal states breaking exact ties).</item>
@@ -15,7 +17,7 @@ public static class StatusAnswerReconciler
 {
     private static readonly HashSet<string> DoneStates = new(StringComparer.OrdinalIgnoreCase)
     {
-        "done", "decided", "approved", "accepted", "merged", "completed", "closed", "resolved", "passed", "finished", "shipped",
+        "done", "decided", "approved", "accepted", "merged", "completed", "closed", "resolved", "finished", "shipped",
     };
 
     private static readonly HashSet<string> WaitingStates = new(StringComparer.OrdinalIgnoreCase)
@@ -23,9 +25,25 @@ public static class StatusAnswerReconciler
         "waiting", "awaiting_approval", "awaiting_answer", "awaiting_review", "pending", "blocked", "needs_human", "suspended", "paused", "escalated", "open_question",
     };
 
+    private static readonly HashSet<string> NextStates = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "running", "working", "in_progress", "queued", "started", "todo", "to_do", "planned", "open", "draft", "backlog", "ready",
+    };
+
+    private static readonly HashSet<string> InformationalStates = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "recorded", "succeeded",
+    };
+
+    /// <summary>Work that no longer counts: not shown for a broad question.</summary>
+    private static readonly HashSet<string> EndedStates = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "cancelled", "canceled", "superseded", "expired", "dismissed",
+    };
+
     private static readonly HashSet<string> StoppedOrFailedStates = new(StringComparer.OrdinalIgnoreCase)
     {
-        "stopped", "failed", "faulted", "cancelled", "canceled", "rejected", "terminated", "timed_out",
+        "stopped", "failed", "faulted", "rejected", "terminated", "timed_out",
     };
 
     public static ReconcileResult Reconcile(
@@ -57,6 +75,14 @@ public static class StatusAnswerReconciler
 
             // Rule 1: Authoritative live sources ALWAYS beat docs and PR bodies.
             var candidates = liveSources.Count > 0 ? liveSources : secondarySources;
+
+            if (candidates.Any(s => s.Kind is StatusSourceKind.PullRequest or StatusSourceKind.TrackerIssue))
+                candidates = candidates.Where(s => s.Kind != StatusSourceKind.EventStore).ToList();
+
+            // An event that says nothing about the state ("recorded", one operation "succeeded")
+            // does not hide an older one that does.
+            if (candidates.Any(s => !InformationalStates.Contains(NormalizeState(s.State))))
+                candidates = candidates.Where(s => !InformationalStates.Contains(NormalizeState(s.State))).ToList();
 
             // Rule 2: Newest event wins over older ones.
             var ordered = candidates
@@ -147,14 +173,22 @@ public static class StatusAnswerReconciler
     internal static string ClassifySection(StatusSourceRecord winner)
     {
         var state = NormalizeState(winner.State);
+        if (EndedStates.Contains(state))
+            return "other";
         if (WaitingStates.Contains(state) || !string.IsNullOrWhiteSpace(winner.WaitingOn))
             return "waiting";
         if (DoneStates.Contains(state))
             return "done";
         if (StoppedOrFailedStates.Contains(state))
             return "waiting";
-        return "next";
+        // An unknown state is said as it is, never guessed into "next".
+        return NextStates.Contains(state) ? "next" : "other";
     }
+
+    /// <summary>Cancelled or replaced work.</summary>
+    internal static bool HasEnded(string state) => EndedStates.Contains(NormalizeState(state));
+
+    internal static bool HasFailed(string state) => StoppedOrFailedStates.Contains(NormalizeState(state));
 
     private static string DefaultNextStep(StatusSourceRecord winner, string section) => section switch
     {
@@ -181,7 +215,7 @@ public static class StatusAnswerReconciler
     private static int StateFinalityRank(string state)
     {
         var normalized = NormalizeState(state);
-        if (DoneStates.Contains(normalized) || StoppedOrFailedStates.Contains(normalized))
+        if (DoneStates.Contains(normalized) || StoppedOrFailedStates.Contains(normalized) || EndedStates.Contains(normalized))
             return 2;
         if (WaitingStates.Contains(normalized))
             return 1;

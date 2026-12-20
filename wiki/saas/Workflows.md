@@ -119,6 +119,7 @@ Each page below was checked against the C# source. A page says who starts the wo
 | 74 | **Diff Review** | `diff-review` | Reviews a diff it is given and writes a `review` document (decision, issues, suggested fixes), checked against the issue's acceptance criteria and plan; separate from Code Review | [Details](Workflow-Diff-Review) |
 | 75 | **Standup Synthesis** | `standup-synthesis` | Writes a standup digest for one repository from the team's events in a time window; every finding cites an event, each blocker names the role that owns it and becomes a `STANDUP.BLOCKER.FLAGGED` event; an empty window is skipped | [Details](Workflow-Standup-Synthesis) |
 | 76 | **Threat Modeling** | `threat-model` | Writes the threat model for an issue's planned change: assets, threats, the plan's mitigations and the risk left; only a person may accept a model with high or critical risk left | [Details](Workflow-Threat-Model) |
+| 77 | **Status Answer** | `status-answer` | Answers a status question ("is D15 done?", "what's waiting on me?") from sources read for that question, with a link per statement; never from memory | [Details](Workflow-Status-Answer) |
 
 ## Who starts what
 

@@ -23,12 +23,19 @@ namespace Tamma.Api.Services.StatusAnswer;
 /// </summary>
 public sealed class StatusAnswerService : IStatusAnswerService
 {
-    public const int MaxGatherAttempts = 3;
+    public const int MaxGatherAttempts = StatusAnswerPolicy.MaxGatherAttempts;
 
     /// <summary>The chat reply when the status-answer job itself fails. It never falls back to an
     /// answer from memory: the person is told plainly that the live sources could not be read.</summary>
     public const string FailedReply =
         "I could not read the live sources to answer this status question right now, so I won't guess. Please ask again in a moment.";
+
+    private const string FailedReplyArabic =
+        "تعذّرت قراءة المصادر المباشرة للإجابة عن هذا السؤال الآن، ولن أخمّن. أعد السؤال بعد قليل من فضلك.";
+
+    /// <summary><see cref="FailedReply"/> in the question's language.</summary>
+    public static string FailedReplyFor(string question) =>
+        StatusAnswerFlowSelector.Classify(question).Arabic ? FailedReplyArabic : FailedReply;
 
     private readonly IStatusAnswerSourceGatherer _gatherer;
     private readonly IStatusAnswerStaleFixer _staleFixer;
@@ -209,8 +216,7 @@ public sealed class StatusAnswerService : IStatusAnswerService
         {
             draft = draft with
             {
-                RenderedReply = StatusAnswerFormatter.RenderReply(
-                    draft.Claims, reconciliation.StaleArtifacts, staleFixes),
+                RenderedReply = StatusAnswerFormatter.RenderReply(draft, reconciliation.StaleArtifacts, staleFixes),
             };
         }
 
