@@ -47,6 +47,7 @@ public class BrainFlowVersioningBridgeTests
     [SetUp]
     public async Task SetUp()
     {
+        BrainFlowFiles.RequireShipped();
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddSingleton(TimeProvider.System);
@@ -80,7 +81,10 @@ public class BrainFlowVersioningBridgeTests
     }
 
     [TearDown]
-    public async Task TearDown() => await _provider.DisposeAsync();
+    public async Task TearDown()
+    {
+        if (_provider is not null) await _provider.DisposeAsync();
+    }
 
     [Test]
     public async Task The_seeder_stamps_every_row_with_its_file_version_and_engine()

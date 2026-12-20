@@ -48,6 +48,10 @@ public class FlowVersioningTests
     [TestCase(">=0", 0)]
     [TestCase(">= 1", 0)]
     [TestCase(">=x", 0)]
+    [TestCase(">=1.0", 1)]
+    [TestCase(">=1.0.0", 1)]
+    [TestCase(">=1.1", 2)]
+    [TestCase(">=1.", 0)]
     public void Engine_requirement_is_greater_or_equal_n(string text, int engine)
         => BrainFlowCatalog.ParseEngineRequirement(text).Should().Be(engine);
 

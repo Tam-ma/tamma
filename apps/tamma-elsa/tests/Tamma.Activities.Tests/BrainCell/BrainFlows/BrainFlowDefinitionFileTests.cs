@@ -1,9 +1,5 @@
 using System.Text.Json;
-using System.Text.Json.Nodes;
-using Elsa.Workflows;
 using FluentAssertions;
-using Microsoft.Extensions.DependencyInjection;
-using NJsonSchema;
 using NUnit.Framework;
 using Tamma.ElsaServer.BrainCell;
 using Tamma.ElsaServer.BrainFlows;
@@ -11,24 +7,26 @@ using Tamma.ElsaServer.BrainFlows;
 namespace Tamma.Activities.Tests.BrainCell.BrainFlows;
 
 /// <summary>
-/// The Brain flow definition files under <c>flows/brain</c>: schema-valid, loadable by Elsa,
-/// embedded in the cell, versioned with the bump each change needs, immutable once published,
-/// honest about the engine they need — and the generated catalog and release manifest current.
+/// Every definition in the folders <see cref="BrainFlowFiles"/> lists passes the validator the cell
+/// runs, is versioned with the bump each change needs, and pins sub-flows that exist. The shipped
+/// flows are also embedded in the cell and immutable once published.
 /// </summary>
 [TestFixture]
 public class BrainFlowDefinitionFileTests
 {
-    private static IReadOnlyList<BrainFlowFile> Files => BrainFlowFiles.All;
+    private static IReadOnlyList<BrainFlowFile> Shipped => BrainFlowFiles.Shipped;
+
+    private static IEnumerable<string> Folders => BrainFlowFiles.Folders;
 
     private static IEnumerable<TestCaseData> EachFile()
-        => BrainFlowFiles.All.Select(f => new TestCaseData(f.Path).SetName($"{{m}}({f.Key})"));
-
-    private static BrainFlowFile FileAt(string path) => Files.Single(f => f.Path == path);
+        => BrainFlowFiles.Folders.SelectMany(folder => BrainFlowFiles.In(folder)
+            .Select(f => new TestCaseData(folder, f.Path).SetName($"{{m}}({folder} {f.Key})")));
 
     [Test]
     public void Every_flow_the_bridge_starts_has_a_definition_file()
     {
-        var ids = Files.Select(f => f.FlowId).ToHashSet();
+        BrainFlowFiles.RequireShipped();
+        var ids = Shipped.Select(f => f.FlowId).ToHashSet();
         ids.Should().BeEquivalentTo(BrainFlowWorkflow.Handles.Keys);
         ElsaBrainCellBridgeService.RootWorkflows.Values.Should().OnlyContain(id => ids.Contains(id));
     }
@@ -36,55 +34,29 @@ public class BrainFlowDefinitionFileTests
     [Test]
     public void The_cell_embeds_exactly_the_files_in_the_source_tree()
         => BrainFlowCatalog.Embedded.Select(f => (f.Key, f.Sha256))
-            .Should().BeEquivalentTo(Files.Select(f => (f.Key, f.Sha256)));
+            .Should().BeEquivalentTo(Shipped.Select(f => (f.Key, f.Sha256)));
 
     [TestCaseSource(nameof(EachFile))]
-    public async Task Matches_the_published_schema(string path)
+    public void Passes_the_validator(string folder, string path)
     {
-        var schema = await JsonSchema.FromFileAsync(BrainFlowFiles.Schema);
-        var errors = schema.Validate(FileAt(path).Json);
-        errors.Select(e => $"{e.Path}: {e.Kind}").Should().BeEmpty();
+        var file = BrainFlowFiles.In(folder).Single(f => f.Path == path);
+        BrainFlowValidator.Validate(file, BrainFlowLoader.PrivateServices())
+            .Select(p => $"{p.Rule}: {p.Detail}").Should().BeEmpty();
     }
 
     [TestCaseSource(nameof(EachFile))]
-    public void Loads_in_Elsa_and_names_only_registered_activities(string path)
+    public void Every_sub_flow_range_resolves_to_a_version(string folder, string path)
     {
-        var file = FileAt(path);
-        var services = BrainFlowLoader.PrivateServices();
-        var workflow = BrainFlowLoader.Load(file, services);
-        workflow.Identity.DefinitionId.Should().Be(file.FlowId);
-
-        var registry = services.GetRequiredService<IActivityRegistry>();
-        foreach (var type in BrainActivityCatalog.ActivityTypesIn(file.Json).Distinct())
-            registry.Find(type).Should().NotBeNull($"{file.Key} names activity type {type}");
-    }
-
-    [TestCaseSource(nameof(EachFile))]
-    public void Declares_at_least_the_engine_its_activities_and_inputs_need(string path)
-    {
-        var file = FileAt(path);
-        var needed = 1;
-        foreach (var (type, inputs) in ActivitiesWithInputs(file.Json))
-        {
-            needed = Math.Max(needed, BrainEngine.Since(type));
-            foreach (var input in inputs) needed = Math.Max(needed, BrainEngine.Since(type, input));
-        }
-        file.RequiresEngine.Should().BeGreaterThanOrEqualTo(needed, $"{file.Key} uses activities or inputs from engine {needed}");
-        file.RequiresEngine.Should().BeLessThanOrEqualTo(BrainEngine.ApiVersion, "a checked-in version must run on the cell it ships in");
-    }
-
-    [TestCaseSource(nameof(EachFile))]
-    public void Every_sub_flow_range_resolves_to_a_shipped_version(string path)
-    {
-        var file = FileAt(path);
+        var files = BrainFlowFiles.In(folder);
+        var file = files.Single(f => f.Path == path);
         foreach (var (id, range) in file.Subflows)
-            Files.Where(f => f.FlowId == id).Should().Contain(f => range.Matches(f.Version), $"{file.Key} pins {id} {range}");
+            files.Where(f => f.FlowId == id).Should().Contain(f => range.Matches(f.Version), $"{file.Key} pins {id} {range}");
     }
 
-    [Test]
-    public void Each_flow_history_is_linear_and_every_change_has_the_bump_it_needs()
+    [TestCaseSource(nameof(Folders))]
+    public void Each_flow_history_is_linear_and_every_change_has_the_bump_it_needs(string folder)
     {
-        foreach (var group in Files.GroupBy(f => f.FlowId))
+        foreach (var group in BrainFlowFiles.In(folder).GroupBy(f => f.FlowId))
         {
             var versions = group.OrderBy(f => f.Version).ToList();
             for (var i = 0; i < versions.Count; i++)
@@ -103,10 +75,11 @@ public class BrainFlowDefinitionFileTests
     [Test]
     public void Published_versions_are_immutable()
     {
+        BrainFlowFiles.RequireShipped();
         var locked = File.Exists(BrainFlowFiles.Lock)
             ? JsonSerializer.Deserialize<SortedDictionary<string, string>>(File.ReadAllText(BrainFlowFiles.Lock))!
             : new SortedDictionary<string, string>(StringComparer.Ordinal);
-        var current = Files.ToDictionary(f => f.Key, f => f.Sha256);
+        var current = Shipped.ToDictionary(f => f.Key, f => f.Sha256);
 
         foreach (var (key, sha) in locked)
         {
@@ -125,19 +98,16 @@ public class BrainFlowDefinitionFileTests
     [Test]
     public void The_activity_catalog_is_current()
         => BrainFlowFiles.CheckGenerated(BrainFlowFiles.Catalog,
-            BrainActivityCatalog.ToFileText(BrainActivityCatalog.Build(BrainFlowLoader.PrivateServices(), Files)));
+            BrainActivityCatalog.ToFileText(BrainActivityCatalog.Build(BrainFlowLoader.PrivateServices())));
 
     [Test]
-    public void The_release_manifest_is_current()
-        => BrainFlowFiles.CheckGenerated(BrainFlowFiles.Manifest,
-            BrainReleaseManifest.For(BrainCellOptions.DefaultPackVersion, Files).ToFileText());
-
-    [Test]
-    public void The_catalog_lists_every_activity_the_files_use_with_typed_inputs_and_outcomes()
+    public void The_catalog_lists_the_activities_with_typed_inputs_and_outcomes_and_no_flows()
     {
-        var catalog = BrainActivityCatalog.Build(BrainFlowLoader.PrivateServices(), Files);
+        var catalog = BrainActivityCatalog.Build(BrainFlowLoader.PrivateServices());
+        catalog["engine_version"]!.GetValue<int>().Should().Be(BrainEngine.ApiVersion, "the flows repo's CI reads it");
+        catalog.ContainsKey("flows").Should().BeFalse();
         var types = catalog["activities"]!.AsArray().Select(a => a!["type"]!.GetValue<string>()).ToHashSet();
-        foreach (var file in Files)
+        foreach (var file in BrainFlowFiles.In("samples"))
             types.Should().Contain(BrainActivityCatalog.ActivityTypesIn(file.Json));
 
         var prepare = catalog["activities"]!.AsArray().Single(a => a!["type"]!.GetValue<string>() == "Tamma.BrainCell.RepoGitPrepareStepActivity")!;
@@ -148,14 +118,12 @@ public class BrainFlowDefinitionFileTests
         maxSteps["safety_bounds"]!["max"]!.GetValue<int>().Should().Be(DesktopCyclePolicy.MaxStepBudget);
 
         catalog["engines"]!.AsArray().Should().HaveCount(BrainEngine.ApiVersion);
-        var cycle = catalog["flows"]!.AsArray().Last(f => f!["flow_id"]!.GetValue<string>() == "desktop-subtask")!;
-        cycle["called_by"]!.AsArray().Select(c => c!.GetValue<string>()).Should().Contain(k => k.StartsWith("desktop-issue-cycle@"));
     }
 
     [Test]
     public void Every_safety_bound_names_a_real_input()
     {
-        var catalog = BrainActivityCatalog.Build(BrainFlowLoader.PrivateServices(), Files);
+        var catalog = BrainActivityCatalog.Build(BrainFlowLoader.PrivateServices());
         foreach (var (type, inputs) in BrainSafetyBounds.ByActivity)
         {
             var activity = catalog["activities"]!.AsArray().SingleOrDefault(a => a!["type"]!.GetValue<string>() == type);
@@ -165,26 +133,14 @@ public class BrainFlowDefinitionFileTests
         }
     }
 
-    /// <summary>Every activity in a definition with the names of the inputs it sets.</summary>
-    private static IEnumerable<(string Type, IReadOnlyList<string> Inputs)> ActivitiesWithInputs(string json)
+    [Test]
+    public void The_manifest_lists_where_each_flow_is_used()
     {
-        var found = new List<(string, IReadOnlyList<string>)>();
-        Walk(JsonNode.Parse(json)?["root"], found);
-        return found;
-
-        static void Walk(JsonNode? node, List<(string, IReadOnlyList<string>)> found)
-        {
-            switch (node)
-            {
-                case JsonObject o:
-                    if (o["type"] is JsonValue t && t.TryGetValue<string>(out var type) && o.ContainsKey("id"))
-                        found.Add((type, o.Where(kv => kv.Value is JsonObject v && v.ContainsKey("expression")).Select(kv => kv.Key).ToList()));
-                    foreach (var (_, child) in o) Walk(child, found);
-                    break;
-                case JsonArray a:
-                    foreach (var child in a) Walk(child, found);
-                    break;
-            }
-        }
+        var manifest = BrainReleaseManifest.For("cell@1", BrainFlowFiles.In("samples"));
+        var loop = manifest.Flows.Single(f => f.FlowId == "sample-loop");
+        loop.Calls.Should().ContainKey("sample-limits").WhoseValue.Should().Be("^1.0.0");
+        manifest.Flows.Where(f => f.FlowId == "sample-limits").Should().HaveCount(3)
+            .And.OnlyContain(f => f.CalledBy.SequenceEqual(new[] { "sample-loop@1.0.0" }));
+        manifest.FlowStore.Should().BeNull();
     }
 }

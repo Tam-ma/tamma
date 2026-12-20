@@ -61,6 +61,7 @@ public class BrainFlowEquivalenceTests
     public async Task File_definitions_drive_the_same_conversation_as_the_old_builders(
         string root, string protocol, Profile profile, bool fanOut)
     {
+        BrainFlowFiles.RequireShipped();
         var legacy = await RunAsync(legacy: true, root, protocol, profile, fanOut);
         var files = await RunAsync(legacy: false, root, protocol, profile, fanOut);
 

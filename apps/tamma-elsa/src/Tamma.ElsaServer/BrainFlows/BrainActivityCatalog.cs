@@ -13,20 +13,23 @@ namespace Tamma.ElsaServer.BrainFlows;
 /// The activities a Brain flow definition may name, exported as data for the flow editor: each
 /// type with its typed inputs (and defaults), outputs, outcomes and the engine version that
 /// introduced it. Built from Elsa's own activity registry, so it is what the cell really accepts.
-/// Checked in as <c>flows/brain/catalog/activity-catalog.json</c>; a test keeps it current.
+/// Checked in as <c>flows/brain/catalog/activity-catalog.json</c>; a test keeps it current. It says
+/// nothing about the flows themselves: <c>GET /internal/brain/v1/manifest</c> lists those.
 /// </summary>
 public static class BrainActivityCatalog
 {
     public const int CatalogVersion = 1;
 
-    /// <summary>Every <c>Tamma.BrainCell.*</c> activity, plus the Elsa activities the given files use.</summary>
-    public static JsonObject Build(IServiceProvider services, IEnumerable<BrainFlowFile> files)
+    /// <summary>The Elsa activities listed next to Tamma's own.</summary>
+    private static readonly HashSet<string> s_elsaActivities = new(StringComparer.Ordinal) { "Elsa.Flowchart", "Elsa.Finish" };
+
+    /// <summary>Every <c>Tamma.BrainCell.*</c> activity, plus the Elsa activities flows are built from.</summary>
+    public static JsonObject Build(IServiceProvider services)
     {
         var registry = services.GetRequiredService<IActivityRegistry>();
         var types = services.GetRequiredService<IWellKnownTypeRegistry>();
-        var used = files.SelectMany(f => ActivityTypesIn(f.Json)).ToHashSet(StringComparer.Ordinal);
         var descriptors = registry.ListAll()
-            .Where(d => d.TypeName.StartsWith("Tamma.BrainCell.", StringComparison.Ordinal) || used.Contains(d.TypeName))
+            .Where(d => d.TypeName.StartsWith("Tamma.BrainCell.", StringComparison.Ordinal) || s_elsaActivities.Contains(d.TypeName))
             .GroupBy(d => d.TypeName)
             .Select(g => g.OrderByDescending(d => d.Version).First())
             .OrderBy(d => d.TypeName, StringComparer.Ordinal)
@@ -78,14 +81,12 @@ public static class BrainActivityCatalog
             activities.Add(activity);
         }
 
-        var fileList = files.ToList();
         return new JsonObject
         {
             ["catalog_version"] = CatalogVersion,
             ["engine_version"] = BrainEngine.ApiVersion,
             ["engines"] = EngineTable(descriptors),
             ["activities"] = activities,
-            ["flows"] = FlowReferences(fileList),
         };
     }
 
@@ -114,32 +115,6 @@ public static class BrainActivityCatalog
             });
         }
         return table;
-    }
-
-    /// <summary>Where each flow is used: the sub-flows each version pins (<c>requires.flows</c>) and the flows that pin it.</summary>
-    private static JsonArray FlowReferences(IReadOnlyList<BrainFlowFile> files)
-    {
-        var list = new JsonArray();
-        foreach (var f in files.OrderBy(f => f.FlowId, StringComparer.Ordinal).ThenBy(f => f.Version))
-        {
-            var calls = new JsonObject();
-            foreach (var (id, range) in f.Subflows.OrderBy(kv => kv.Key, StringComparer.Ordinal)) calls[id] = range.ToString();
-            var calledBy = files
-                .Where(other => other.Subflows.TryGetValue(f.FlowId, out var r) && r.Matches(f.Version))
-                .Select(other => (JsonNode)other.Key)
-                .ToArray();
-            list.Add(new JsonObject
-            {
-                ["flow_id"] = f.FlowId,
-                ["flow_version"] = f.Version.ToString(),
-                ["requires_engine"] = $">={f.RequiresEngine}",
-                ["pools"] = new JsonArray(f.Pools.Select(p => (JsonNode)p).ToArray()),
-                ["path"] = $"flows/brain/definitions/{f.Path}",
-                ["calls"] = calls,
-                ["called_by"] = new JsonArray(calledBy),
-            });
-        }
-        return list;
     }
 
     /// <summary>The catalog as the checked-in file text (indented, <c>\n</c> line ends, trailing newline).</summary>

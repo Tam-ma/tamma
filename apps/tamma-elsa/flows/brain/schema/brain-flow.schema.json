@@ -44,9 +44,9 @@
       "additionalProperties": false,
       "properties": {
         "engine": {
-          "description": "The lowest cell engine API version that can run this version, as \">=N\" (at least the since_engine of every activity and input it uses; see the catalog's engines table).",
+          "description": "The lowest cell engine API version that can run this version, as \">=N\" (\">=N.0\" means the same; at least the since_engine of every activity and input it uses; see the catalog's engines table).",
           "type": "string",
-          "pattern": "^>=[1-9][0-9]*$"
+          "pattern": "^>=[1-9][0-9]*(\\.[0-9]+)*$"
         },
         "flows": {
           "description": "Flows this one starts as sub-workflows, each pinned to a compatible range (^x.y.z same major, ~x.y.z same minor, or exact x.y.z). Resolved when a run starts and recorded on it.",
