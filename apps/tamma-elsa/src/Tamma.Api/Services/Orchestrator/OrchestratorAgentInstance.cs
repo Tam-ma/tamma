@@ -742,15 +742,18 @@ public sealed class OrchestratorAgentInstance
                 string? statusIssueId = null;
                 try
                 {
-                    var statusResult = await _statusAnswer.AnswerAsync(
-                        new StatusAnswerRequest(
-                            TenantId: _tenantId,
-                            ActingUserId: userId,
-                            ConversationId: message.ConversationId,
-                            Question: message.Text),
-                        ct).ConfigureAwait(false);
+                    var statusRequest = new StatusAnswerRequest(
+                        TenantId: _tenantId,
+                        ActingUserId: userId,
+                        ConversationId: message.ConversationId,
+                        Question: message.Text);
+                    var statusResult = await _statusAnswer.AnswerAsync(statusRequest, ct).ConfigureAwait(false);
                     statusText = statusResult.Answer.RenderedReply;
                     statusIssueId = statusResult.Classification.IssueId;
+
+                    // The caller sends this reply after we return: save the run's audit events
+                    // alongside it instead of holding the reply for them. RecordAsync never throws.
+                    _ = _statusAnswer.RecordAsync(statusRequest, statusResult, CancellationToken.None);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {

@@ -97,19 +97,20 @@ public sealed class OrchestratorChatService : IOrchestratorChatRelay
         //    WebSocket chat MUST route to the live `status-answer` job — never a direct
         //    orchestrator reply from cached memory or stale PR bodies.
         AgentConversationMessage reply;
+        (StatusAnswerRequest Request, StatusAnswerResult Result)? pendingStatusRecord = null;
         if (_statusAnswer is not null && StatusAnswerFlowSelector.IsStatusQuestion(stampedInbound.Text))
         {
             string replyText;
+            var statusRequest = new StatusAnswerRequest(
+                TenantId: tenantId,
+                ActingUserId: userId,
+                ConversationId: conversationId,
+                Question: stampedInbound.Text);
             try
             {
-                var statusResult = await _statusAnswer.AnswerAsync(
-                    new StatusAnswerRequest(
-                        TenantId: tenantId,
-                        ActingUserId: userId,
-                        ConversationId: conversationId,
-                        Question: stampedInbound.Text),
-                    ct).ConfigureAwait(false);
+                var statusResult = await _statusAnswer.AnswerAsync(statusRequest, ct).ConfigureAwait(false);
                 replyText = statusResult.Answer.RenderedReply;
+                pendingStatusRecord = (statusRequest, statusResult);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -142,6 +143,12 @@ public sealed class OrchestratorChatService : IOrchestratorChatRelay
 
         // 4. Record CHAT.MESSAGE.SENT (fail-loud) and push to the user's SignalR group.
         var replyResult = await RelayAgentReplyAsync(tenantId, reply, ct).ConfigureAwait(false);
+
+        // 5. status-answer audit events are saved only after the reply is out, so the flow's
+        //    engine time before the reply stays at zero writes.
+        if (pendingStatusRecord is { } pending)
+            await _statusAnswer!.RecordAsync(pending.Request, pending.Result, ct).ConfigureAwait(false);
+
         return replyResult;
     }
 

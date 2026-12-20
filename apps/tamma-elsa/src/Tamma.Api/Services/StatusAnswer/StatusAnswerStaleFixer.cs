@@ -1,11 +1,7 @@
 using System.Globalization;
-using System.Text.Json;
 using Microsoft.Extensions.Logging;
 using Tamma.Api.Services.Access;
-using Tamma.Core.Documents;
 using Tamma.Core.StatusAnswer;
-using Tamma.Data.Entities;
-using Tamma.Data.Repositories;
 using Tamma.Platforms.Abstractions;
 using Tamma.Platforms.Abstractions.Models;
 
@@ -15,28 +11,25 @@ namespace Tamma.Api.Services.StatusAnswer;
 /// Step 5 (<c>fix-stale</c>, <c>orchestrator</c> bookkeeping) — for every stale PR body,
 /// doc, or label detected by <c>reconcile</c>:
 /// <list type="bullet">
-///   <item>Records <see cref="StatusAnswerEvents.StaleFlagged"/> in the DCB event store.</item>
 ///   <item>When a stale PR body has a resolvable repository &amp; PR number and a connected platform
 ///     driver, updates the stale PR body (appending a live-truth reconciliation notice) or falls back
 ///     to flagging a follow-up event.</item>
-///   <item>Records <see cref="StatusAnswerEvents.StaleFixed"/> with the bookkeeping action taken.</item>
+///   <item>Writes no event itself: the service logs <see cref="StatusAnswerEvents.StaleFlagged"/> and
+///     <see cref="StatusAnswerEvents.StaleFixed"/> from the returned records and saves them after the reply.</item>
 /// </list>
 /// </summary>
 public sealed class StatusAnswerStaleFixer : IStatusAnswerStaleFixer
 {
-    private readonly IEventRepository _events;
     private readonly IPlatformResolver? _platforms;
     private readonly IRepoAccessEvaluator? _repoAccess;
     private readonly ILogger<StatusAnswerStaleFixer> _logger;
 
     public StatusAnswerStaleFixer(
-        IEventRepository events,
         ILogger<StatusAnswerStaleFixer> logger,
         IPlatformResolver? platforms = null,
         IRepoAccessEvaluator? repoAccess = null)
     {
         _repoAccess = repoAccess;
-        _events = events ?? throw new ArgumentNullException(nameof(events));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _platforms = platforms;
     }
@@ -54,42 +47,7 @@ public sealed class StatusAnswerStaleFixer : IStatusAnswerStaleFixer
         foreach (var artifact in staleArtifacts)
         {
             ct.ThrowIfCancellationRequested();
-
-            // Always record STATUS.ANSWER.STALE.FLAGGED first so no stale artifact is lost.
-            await AppendEventBestEffortAsync(
-                request.TenantId,
-                StatusAnswerEvents.StaleFlagged,
-                runId,
-                request,
-                new Dictionary<string, object?>
-                {
-                    ["runId"] = runId.ToString("D"),
-                    ["artifactSourceId"] = artifact.ArtifactSourceId,
-                    ["artifactKind"] = artifact.ArtifactKind,
-                    ["artifactLink"] = artifact.ArtifactLink,
-                    ["staleClaim"] = artifact.StaleClaim,
-                    ["authoritativeSourceId"] = artifact.AuthoritativeSourceId,
-                    ["authoritativeLink"] = artifact.AuthoritativeLink,
-                    ["authoritativeState"] = artifact.AuthoritativeState,
-                    ["recommendedAction"] = artifact.RecommendedAction,
-                }).ConfigureAwait(false);
-
-            var record = await TryApplyBookkeepingFixAsync(runId, request, artifact, ct).ConfigureAwait(false);
-            results.Add(record);
-
-            await AppendEventBestEffortAsync(
-                request.TenantId,
-                StatusAnswerEvents.StaleFixed,
-                runId,
-                request,
-                new Dictionary<string, object?>
-                {
-                    ["runId"] = runId.ToString("D"),
-                    ["artifactSourceId"] = artifact.ArtifactSourceId,
-                    ["actionTaken"] = record.ActionTaken,
-                    ["detail"] = record.Detail,
-                    ["referenceLink"] = record.ReferenceLink,
-                }).ConfigureAwait(false);
+            results.Add(await TryApplyBookkeepingFixAsync(runId, request, artifact, ct).ConfigureAwait(false));
         }
 
         return results;
@@ -186,40 +144,6 @@ public sealed class StatusAnswerStaleFixer : IStatusAnswerStaleFixer
         {
             _logger.LogWarning(ex, "status-answer fix-stale: access check failed for {Repo}; flagging only.", repository);
             return false;
-        }
-    }
-
-    private async Task AppendEventBestEffortAsync(
-        Guid tenantId,
-        string eventType,
-        Guid runId,
-        StatusAnswerRequest request,
-        Dictionary<string, object?> data)
-    {
-        try
-        {
-            var tags = new Dictionary<string, object?>
-            {
-                ["tenantId"] = tenantId.ToString("D"),
-                ["correlationId"] = request.ConversationId.ToString("D"),
-                ["runId"] = runId.ToString("D"),
-                ["userId"] = request.ActingUserId.ToString("D"),
-            };
-
-            await _events.AppendAsync(new DomainEvent
-            {
-                Id = UuidV7.NewGuid(),
-                Type = eventType,
-                TenantId = tenantId,
-                Tags = JsonSerializer.Serialize(tags),
-                Metadata = """{"workflowVersion":"1.0.0","eventSource":"status-answer"}""",
-                Data = JsonSerializer.Serialize(data),
-                CreatedAt = DateTime.UtcNow,
-            }).ConfigureAwait(false);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "status-answer: failed to emit {EventType} for run {RunId}", eventType, runId);
         }
     }
 }

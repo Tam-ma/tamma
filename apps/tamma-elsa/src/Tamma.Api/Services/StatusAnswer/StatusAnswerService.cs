@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
 using Tamma.Core.Documents;
@@ -55,6 +56,12 @@ public sealed class StatusAnswerService : IStatusAnswerService
     {
         ArgumentNullException.ThrowIfNull(request);
 
+        // Engine time = the whole run minus the steps' own work (source reads, composing, PR edits).
+        // Audit events are only kept in memory here and saved by RecordAsync after the reply is sent,
+        // so the engine never waits on a write before the person gets the answer.
+        var total = Stopwatch.StartNew();
+        var stepWork = new Stopwatch();
+        var log = new List<StatusAnswerLogEntry>();
         var runId = UuidV7.NewGuid();
 
         // Step 1: classify (orchestrator)
@@ -64,7 +71,7 @@ public sealed class StatusAnswerService : IStatusAnswerService
             request.IssueId,
             request.WorkflowInstanceId);
 
-        await EmitEventBestEffortAsync(request, runId, StatusAnswerEvents.Started, new Dictionary<string, object?>
+        Log(log, StatusAnswerEvents.Started, new Dictionary<string, object?>
         {
             ["runId"] = runId.ToString("D"),
             ["intent"] = classification.Intent.ToString(),
@@ -73,7 +80,7 @@ public sealed class StatusAnswerService : IStatusAnswerService
             ["issueId"] = classification.IssueId,
             ["pullRequestNumber"] = classification.PullRequestNumber,
             ["workflowInstanceId"] = classification.WorkflowInstanceId,
-        }).ConfigureAwait(false);
+        });
 
         var accumulatedSources = new List<StatusSourceRecord>();
         var checkedKinds = new HashSet<StatusSourceKind>();
@@ -94,50 +101,59 @@ public sealed class StatusAnswerService : IStatusAnswerService
             attempts = attempt;
 
             // Step 2: gather (researcher, read-only, level 0)
+            stepWork.Start();
             var (gathered, checkedThisAttempt) = await _gatherer.GatherAsync(
                 runId, request, classification, additionalSources, attempt, ct).ConfigureAwait(false);
+            stepWork.Stop();
 
             MergeSources(accumulatedSources, gathered);
             foreach (var k in checkedThisAttempt)
                 checkedKinds.Add(k);
 
-            await EmitEventBestEffortAsync(request, runId, StatusAnswerEvents.Gathered, new Dictionary<string, object?>
+            Log(log, StatusAnswerEvents.Gathered, new Dictionary<string, object?>
             {
                 ["runId"] = runId.ToString("D"),
                 ["attempt"] = attempt,
                 ["sourcesReadCount"] = accumulatedSources.Count,
                 ["checkedSources"] = checkedKinds.Select(k => k.ToString()).ToArray(),
-            }).ConfigureAwait(false);
+            });
 
             // Step 3: reconcile (researcher)
             reconciliation = StatusAnswerReconciler.Reconcile(accumulatedSources, checkedKinds.ToList());
 
             // Step 4: answer (orchestrator)
-            draft = _composer is not null
-                ? await _composer.ComposeAsync(runId, classification, reconciliation, attempt, ct).ConfigureAwait(false)
-                : StatusAnswerFormatter.BuildDraft(runId, classification, reconciliation);
+            if (_composer is not null)
+            {
+                stepWork.Start();
+                draft = await _composer.ComposeAsync(runId, classification, reconciliation, attempt, ct).ConfigureAwait(false);
+                stepWork.Stop();
+            }
+            else
+            {
+                draft = StatusAnswerFormatter.BuildDraft(runId, classification, reconciliation);
+            }
 
             // Computed Done Check (deterministic, NOT model-judged)
             claimCheck = StatusAnswerClaimChecker.Verify(draft, accumulatedSources, reconciliation);
             if (claimCheck.Passed)
             {
-                await EmitEventBestEffortAsync(request, runId, StatusAnswerEvents.ClaimCheckPassed, new Dictionary<string, object?>
+                Log(log, StatusAnswerEvents.ClaimCheckPassed, new Dictionary<string, object?>
                 {
                     ["runId"] = runId.ToString("D"),
                     ["attempt"] = attempt,
                     ["claimCount"] = draft.Claims.Count,
-                }).ConfigureAwait(false);
+                });
                 break;
             }
 
-            await EmitEventBestEffortAsync(request, runId, StatusAnswerEvents.ClaimCheckFailed, new Dictionary<string, object?>
+            Log(log, StatusAnswerEvents.ClaimCheckFailed, new Dictionary<string, object?>
             {
                 ["runId"] = runId.ToString("D"),
                 ["attempt"] = attempt,
                 ["violationCount"] = claimCheck.Violations.Count,
                 ["violations"] = claimCheck.Violations.Select(v => v.Reason).ToArray(),
                 ["suggestedMissingSources"] = claimCheck.SuggestedMissingSources.Select(s => s.ToString()).ToArray(),
-            }).ConfigureAwait(false);
+            });
 
             additionalSources = claimCheck.SuggestedMissingSources;
         }
@@ -152,8 +168,42 @@ public sealed class StatusAnswerService : IStatusAnswerService
         }
 
         // Step 5: fix-stale (orchestrator bookkeeping)
-        var staleFixes = await _staleFixer.FixStaleAsync(
-            runId, request, reconciliation.StaleArtifacts, ct).ConfigureAwait(false);
+        IReadOnlyList<StaleFixRecord> staleFixes = Array.Empty<StaleFixRecord>();
+        if (reconciliation.StaleArtifacts.Count > 0)
+        {
+            stepWork.Start();
+            staleFixes = await _staleFixer.FixStaleAsync(
+                runId, request, reconciliation.StaleArtifacts, ct).ConfigureAwait(false);
+            stepWork.Stop();
+        }
+
+        foreach (var artifact in reconciliation.StaleArtifacts)
+        {
+            Log(log, StatusAnswerEvents.StaleFlagged, new Dictionary<string, object?>
+            {
+                ["runId"] = runId.ToString("D"),
+                ["artifactSourceId"] = artifact.ArtifactSourceId,
+                ["artifactKind"] = artifact.ArtifactKind,
+                ["artifactLink"] = artifact.ArtifactLink,
+                ["staleClaim"] = artifact.StaleClaim,
+                ["authoritativeSourceId"] = artifact.AuthoritativeSourceId,
+                ["authoritativeLink"] = artifact.AuthoritativeLink,
+                ["authoritativeState"] = artifact.AuthoritativeState,
+                ["recommendedAction"] = artifact.RecommendedAction,
+            });
+        }
+
+        foreach (var fix in staleFixes)
+        {
+            Log(log, StatusAnswerEvents.StaleFixed, new Dictionary<string, object?>
+            {
+                ["runId"] = runId.ToString("D"),
+                ["artifactSourceId"] = fix.Artifact.ArtifactSourceId,
+                ["actionTaken"] = fix.ActionTaken,
+                ["detail"] = fix.Detail,
+                ["referenceLink"] = fix.ReferenceLink,
+            });
+        }
 
         if (staleFixes.Count > 0)
         {
@@ -164,7 +214,12 @@ public sealed class StatusAnswerService : IStatusAnswerService
             };
         }
 
-        await EmitEventBestEffortAsync(request, runId, StatusAnswerEvents.Completed, new Dictionary<string, object?>
+        total.Stop();
+        var timing = new StatusAnswerTiming(
+            EngineMs: Math.Round(Math.Max(0, total.Elapsed.TotalMilliseconds - stepWork.Elapsed.TotalMilliseconds), 3),
+            StepWorkMs: Math.Round(stepWork.Elapsed.TotalMilliseconds, 3));
+
+        Log(log, StatusAnswerEvents.Completed, new Dictionary<string, object?>
         {
             ["runId"] = runId.ToString("D"),
             ["gatherAttempts"] = attempts,
@@ -173,7 +228,9 @@ public sealed class StatusAnswerService : IStatusAnswerService
             ["staleCount"] = reconciliation.StaleArtifacts.Count,
             ["staleFixedCount"] = staleFixes.Count,
             ["claimCheckPassed"] = claimCheck.Passed,
-        }).ConfigureAwait(false);
+            ["engineMs"] = timing.EngineMs,
+            ["stepWorkMs"] = timing.StepWorkMs,
+        });
 
         return new StatusAnswerResult(
             RunId: runId,
@@ -183,8 +240,36 @@ public sealed class StatusAnswerService : IStatusAnswerService
             Reconciliation: reconciliation,
             Answer: draft,
             ClaimCheck: claimCheck,
-            StaleFixes: staleFixes);
+            StaleFixes: staleFixes,
+            Timing: timing,
+            Log: log);
     }
+
+    public async Task RecordAsync(
+        StatusAnswerRequest request,
+        StatusAnswerResult result,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(result);
+        if (result.Log is not { Count: > 0 } log)
+            return;
+
+        var tags = JsonSerializer.Serialize(new Dictionary<string, object?>
+        {
+            ["tenantId"] = request.TenantId.ToString("D"),
+            ["correlationId"] = request.ConversationId.ToString("D"),
+            ["runId"] = result.RunId.ToString("D"),
+            ["userId"] = request.ActingUserId.ToString("D"),
+        });
+
+        // Each append opens its own tenant context, so the writes run in parallel.
+        await Task.WhenAll(log.Select(entry => AppendBestEffortAsync(request.TenantId, tags, result.RunId, entry)))
+            .ConfigureAwait(false);
+    }
+
+    private static void Log(List<StatusAnswerLogEntry> log, string type, Dictionary<string, object?> data)
+        => log.Add(new StatusAnswerLogEntry(UuidV7.NewGuid(), type, DateTime.UtcNow, data));
 
     private static void MergeSources(List<StatusSourceRecord> target, IReadOnlyList<StatusSourceRecord> incoming)
     {
@@ -204,36 +289,24 @@ public sealed class StatusAnswerService : IStatusAnswerService
         }
     }
 
-    private async Task EmitEventBestEffortAsync(
-        StatusAnswerRequest request,
-        Guid runId,
-        string eventType,
-        Dictionary<string, object?> data)
+    private async Task AppendBestEffortAsync(Guid tenantId, string tags, Guid runId, StatusAnswerLogEntry entry)
     {
         try
         {
-            var tags = new Dictionary<string, object?>
-            {
-                ["tenantId"] = request.TenantId.ToString("D"),
-                ["correlationId"] = request.ConversationId.ToString("D"),
-                ["runId"] = runId.ToString("D"),
-                ["userId"] = request.ActingUserId.ToString("D"),
-            };
-
             await _events.AppendAsync(new DomainEvent
             {
-                Id = UuidV7.NewGuid(),
-                Type = eventType,
-                TenantId = request.TenantId,
-                Tags = JsonSerializer.Serialize(tags),
+                Id = entry.Id,
+                Type = entry.Type,
+                TenantId = tenantId,
+                Tags = tags,
                 Metadata = """{"workflowVersion":"1.0.0","eventSource":"status-answer"}""",
-                Data = JsonSerializer.Serialize(data),
-                CreatedAt = DateTime.UtcNow,
+                Data = JsonSerializer.Serialize(entry.Data),
+                CreatedAt = entry.At,
             }).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "status-answer: best-effort emission of {EventType} failed for run {RunId}", eventType, runId);
+            _logger.LogWarning(ex, "status-answer: best-effort save of {EventType} failed for run {RunId}", entry.Type, runId);
         }
     }
 }

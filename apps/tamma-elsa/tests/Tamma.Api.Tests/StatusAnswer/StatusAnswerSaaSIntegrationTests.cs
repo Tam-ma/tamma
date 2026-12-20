@@ -112,15 +112,29 @@ public sealed class StatusAnswerSaaSIntegrationTests
                 return StatusAnswerFormatter.BuildDraft(runId, classification, reconcile);
             });
 
-        var fixer = new StatusAnswerStaleFixer(events.Object, NullLogger<StatusAnswerStaleFixer>.Instance);
+        var fixer = new StatusAnswerStaleFixer(NullLogger<StatusAnswerStaleFixer>.Instance);
         var service = new StatusAnswerService(
             gatherer.Object, fixer, events.Object, NullLogger<StatusAnswerService>.Instance, composer.Object);
 
-        var result = await service.AnswerAsync(new StatusAnswerRequest(
+        var request = new StatusAnswerRequest(
             TenantId: tenantId,
             ActingUserId: userId,
             ConversationId: convId,
-            Question: "Did we decide D-1?"));
+            Question: "Did we decide D-1?");
+        var result = await service.AnswerAsync(request);
+
+        emitted.Should().BeEmpty("the engine writes no audit event before the reply is ready");
+        result.Timing.Should().NotBeNull();
+        result.Log!.Select(e => e.Type).Should().Equal(
+            StatusAnswerEvents.Started,
+            StatusAnswerEvents.Gathered,
+            StatusAnswerEvents.ClaimCheckFailed,
+            StatusAnswerEvents.Gathered,
+            StatusAnswerEvents.ClaimCheckPassed,
+            StatusAnswerEvents.Completed);
+        result.Log!.Last().Data.Should().ContainKey("engineMs").And.ContainKey("stepWorkMs");
+        await service.RecordAsync(request, result);
+        emitted.Select(e => e.Id).Should().Equal(result.Log!.Select(e => e.Id), "each saved event keeps the id taken when its step ran");
 
         gatherAttempts.Should().Equal(1, 2);
         result.GatherAttempts.Should().Be(2);
@@ -221,7 +235,6 @@ public sealed class StatusAnswerSaaSIntegrationTests
             decisionBoard: decisionBoard.Object);
 
         var fixer = new StatusAnswerStaleFixer(
-            events.Object,
             NullLogger<StatusAnswerStaleFixer>.Instance,
             platforms.Object,
             repoAccess.Object);
@@ -229,11 +242,13 @@ public sealed class StatusAnswerSaaSIntegrationTests
         var service = new StatusAnswerService(
             gatherer, fixer, events.Object, NullLogger<StatusAnswerService>.Instance);
 
-        var result = await service.AnswerAsync(new StatusAnswerRequest(
+        var request = new StatusAnswerRequest(
             TenantId: tenantId,
             ActingUserId: userId,
             ConversationId: convId,
-            Question: "Is acme/shop PR #42 done or waiting on me?"));
+            Question: "Is acme/shop PR #42 done or waiting on me?");
+        var result = await service.AnswerAsync(request);
+        await service.RecordAsync(request, result);
 
         result.ClaimCheck.Passed.Should().BeTrue();
         result.Reconciliation.Facts.Should().Contain(f =>
@@ -268,6 +283,7 @@ public sealed class StatusAnswerSaaSIntegrationTests
 
         var events = new Mock<IEventRepository>();
         events.Setup(e => e.AppendAsync(It.IsAny<DomainEvent>()))
+            .Callback(() => callOrder.Add("audit-event"))
             .ReturnsAsync((DomainEvent evt) => evt);
 
         // Strict LLM turn runner: MUST NOT BE CALLED for status-shaped questions!
@@ -345,7 +361,7 @@ public sealed class StatusAnswerSaaSIntegrationTests
                     (IReadOnlyList<StatusSourceKind>)new[] { StatusSourceKind.ApprovalHistory });
             });
 
-        var fixer = new StatusAnswerStaleFixer(events.Object, NullLogger<StatusAnswerStaleFixer>.Instance);
+        var fixer = new StatusAnswerStaleFixer(NullLogger<StatusAnswerStaleFixer>.Instance);
         var statusAnswerService = new StatusAnswerService(
             gatherer.Object, fixer, events.Object, NullLogger<StatusAnswerService>.Instance);
 
@@ -374,7 +390,10 @@ public sealed class StatusAnswerSaaSIntegrationTests
             new AgentConversationMessage(convId, Guid.NewGuid(), "user->agent", "What's waiting on me?"));
 
         relayResult.Accepted.Should().BeTrue();
-        callOrder.Should().Equal("record-received", "status-answer-gather", "record-sent", "ws-channel-push");
+        // The reply goes out before any status-answer audit event is written: zero engine writes
+        // on the reply path. The events are saved right after the push.
+        callOrder.Take(4).Should().Equal("record-received", "status-answer-gather", "record-sent", "ws-channel-push");
+        callOrder.Skip(4).Should().NotBeEmpty().And.OnlyContain(c => c == "audit-event");
         turnRunner.VerifyNoOtherCalls(); // Direct orchestrator memory turn NEVER ran!
 
         pushedEnvelopes.Should().ContainSingle();

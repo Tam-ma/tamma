@@ -146,7 +146,7 @@ public sealed class StatusAnswerGuardTests
         var access = new Mock<IRepoAccessEvaluator>();
         access.Setup(a => a.GetEffectiveAccessLevelAsync(UserId, TenantId, null, "acme/shop", It.IsAny<CancellationToken>()))
             .ReturnsAsync(level);
-        var fixer = new StatusAnswerStaleFixer(Events().Object, NullLogger<StatusAnswerStaleFixer>.Instance,
+        var fixer = new StatusAnswerStaleFixer(NullLogger<StatusAnswerStaleFixer>.Instance,
             platforms.Object, access.Object);
 
         var fixes = await fixer.FixStaleAsync(Guid.NewGuid(), Request("is PR 42 done?"), new[]

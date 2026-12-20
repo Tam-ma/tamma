@@ -186,4 +186,22 @@ public sealed record StatusAnswerResult(
     ReconcileResult Reconciliation,
     StatusAnswerDraft Answer,
     ClaimCheckResult ClaimCheck,
-    IReadOnlyList<StaleFixRecord> StaleFixes);
+    IReadOnlyList<StaleFixRecord> StaleFixes,
+    StatusAnswerTiming? Timing = null,
+    IReadOnlyList<StatusAnswerLogEntry>? Log = null);
+
+/// <summary>
+/// Where one run's time went. <see cref="StepWorkMs"/> is the work of the steps (reading live sources,
+/// composing, editing stale PR bodies). <see cref="EngineMs"/> is everything else the flow spent
+/// before the reply was ready; the target is 0 ms. Audit events are not on this path: they are kept
+/// in <see cref="StatusAnswerResult.Log"/> and saved after the reply is sent.
+/// </summary>
+public sealed record StatusAnswerTiming(double EngineMs, double StepWorkMs);
+
+/// <summary>One audit event of a run, kept in memory until the reply is sent, then saved.
+/// <paramref name="Id"/> is a UUID v7 taken when the step happened, so saving in parallel keeps the order.</summary>
+public sealed record StatusAnswerLogEntry(
+    Guid Id,
+    string Type,
+    DateTime At,
+    IReadOnlyDictionary<string, object?> Data);

@@ -20,8 +20,17 @@ public sealed record StatusAnswerRequest(
 /// </summary>
 public interface IStatusAnswerService
 {
+    /// <summary>Runs the job and returns the answer. Writes no audit event: the reply is not held
+    /// for event writes. Call <see cref="RecordAsync"/> after the reply is sent.</summary>
     Task<StatusAnswerResult> AnswerAsync(
         StatusAnswerRequest request,
+        CancellationToken ct = default);
+
+    /// <summary>Saves the run's audit events (<see cref="StatusAnswerResult.Log"/>) in parallel.
+    /// Best effort: a failed write is logged, never thrown.</summary>
+    Task RecordAsync(
+        StatusAnswerRequest request,
+        StatusAnswerResult result,
         CancellationToken ct = default);
 }
 
