@@ -15,17 +15,4 @@ The brain cell runs these Elsa workflows for Tamma Desktop. See [the brain cell 
 
 Desktop can also run [Git Commit Push](/saas/workflows/git-commit-push).
 
-## Brain flow files
-
-Each workflow above is an Elsa 3 definition file, one per version, under
-`apps/tamma-elsa/flows/brain/definitions/<id>/<major.minor.patch>.json`. The files are the
-source of truth; the cell loads every version it ships, and a run stays on the version it started
-on. Each file declares the cell engine it needs (`requires.engine: ">=N"`) and the sub-workflows it
-starts, with a version range (`requires.flows`). Published versions never change: a fix, an
-addition or a contract change is a new patch, minor or major version.
-
-`flows/brain/catalog/activity-catalog.json` lists the steps a flow can use (inputs, outputs,
-outcomes and the safety bounds the cell enforces), the engine versions, and where each flow is
-used. `flows/brain/release-manifest.json` lists what a cell release ships. A run pinned to a flow
-version an older cell cannot run is left suspended until a newer cell returns. See
-`apps/tamma-elsa/flows/brain/README.md` for the full rules.
+These workflows are versioned definition files: see [Brain flow files](Brain-Cell-Model#brain-flow-files).
