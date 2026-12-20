@@ -9,7 +9,7 @@ namespace Tamma.FlowRunner;
 /// <code>
 /// dotnet run --project apps/tamma-elsa/tools/Tamma.FlowRunner -- &lt;command&gt; [options]
 ///
-///   dry-run  --definition &lt;file&gt; [--engine N] [--break &lt;activity&gt;…|--step] [--title t] [--label l]… [--protocol v1|v2|v3]
+///   dry-run  --definition &lt;file&gt; [--engine N] [--break &lt;activity&gt;…|--step] [--title t] [--label l]… [--protocol v1|v2|v3] [--stubs <stubs.json>]
 ///   sandbox  --definition &lt;file&gt; --script &lt;replies.json&gt; [--engine N] [--break …|--step] [--store memory]
 ///   replay   --definition &lt;file&gt; --recording &lt;run.jsonl&gt; [--against &lt;file&gt;] [--engine N]
 ///   manifest
@@ -90,8 +90,22 @@ public static class Program
         {
             case "dry-run":
             {
+                var stubs = StubOverrides.None;
+                try
+                {
+                    if (options.Stubs is not null)
+                        stubs = StubOverrides.Load(await File.ReadAllTextAsync(options.Stubs, ct).ConfigureAwait(false));
+                }
+                catch (Exception e) when (IsUnreadable(e))
+                {
+                    await stderr.WriteLineAsync($"cannot read the stubs: {e.Message}").ConfigureAwait(false);
+                    return ExitUsage;
+                }
                 var start = new StartSpec(options.Title, options.Labels, options.Protocol, Array.Empty<string>(), null);
-                var result = await RunOneAsync(flow, library, sink, control, new StubClient(), start, ct).ConfigureAwait(false);
+                var client = new StubClient(library.Prepend(flow).ToList(), stubs, sink);
+                var result = await RunOneAsync(flow, library, sink, control, client, start, ct).ConfigureAwait(false);
+                foreach (var step in stubs.Unused)
+                    await stderr.WriteLineAsync($"the override for '{step}' was never used: the run did not reach that step").ConfigureAwait(false);
                 return ExitFor(result);
             }
             case "sandbox":
@@ -277,6 +291,7 @@ public sealed record Options
 
           dry-run   --definition <file> [--engine N] [--break <activity>]... [--step]
                     [--title <text>] [--label <label>]... [--protocol v1|v2|v3] [--flows <dir>]
+                    [--stubs <stubs.json>]
           sandbox   --definition <file> --script <replies.json> [--engine N] [--break <activity>]... [--step]
                     [--store memory] [--flows <dir>]
           replay    --definition <file> --recording <run.jsonl> [--against <file>] [--engine N] [--flows <dir>]
@@ -291,6 +306,7 @@ public sealed record Options
     public string? Definition { get; init; }
     public string? Script { get; init; }
     public string? Recording { get; init; }
+    public string? Stubs { get; init; }
     public string? Against { get; init; }
     public string? FlowsDir { get; init; }
     public int? Engine { get; init; }
@@ -307,7 +323,7 @@ public sealed record Options
         if (command is not ("dry-run" or "sandbox" or "replay" or "manifest"))
             throw new UsageException($"unknown command '{command}'");
 
-        string? definition = null, script = null, recording = null, against = null, flows = null, title = null, protocol = null, store = null;
+        string? definition = null, script = null, recording = null, against = null, flows = null, title = null, protocol = null, store = null, stubs = null;
         int? engine = null;
         var breaks = new List<string>();
         var labels = new List<string>();
@@ -320,6 +336,7 @@ public sealed record Options
                 case "--definition": definition = Value(); break;
                 case "--script": script = Value(); break;
                 case "--recording": recording = Value(); break;
+                case "--stubs": stubs = Value(); break;
                 case "--against": against = Value(); break;
                 case "--flows": flows = Value(); break;
                 case "--title": title = Value(); break;
@@ -347,6 +364,7 @@ public sealed record Options
         if (command == "sandbox" && script is null) throw new UsageException("sandbox needs --script <replies.json>");
         if (command == "replay" && recording is null) throw new UsageException("replay needs --recording <run.jsonl>");
         if (command == "replay" && (step || breaks.Count > 0)) throw new UsageException("replay runs without breakpoints");
+        if (stubs is not null && command != "dry-run") throw new UsageException("--stubs goes with dry-run; a sandbox script or a recording has its own replies");
         if (store is not null && store != "memory")
             throw new UsageException($"--store {store}: only 'memory' is available (no database, no Docker)");
         if (protocol is not null && protocol is not ("v1" or "v2" or "v3"))
@@ -358,6 +376,7 @@ public sealed record Options
             Definition = definition,
             Script = script,
             Recording = recording,
+            Stubs = stubs,
             Against = against,
             FlowsDir = flows,
             Engine = engine,

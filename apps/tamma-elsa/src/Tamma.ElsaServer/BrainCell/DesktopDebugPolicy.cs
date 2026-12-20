@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using Tamma.Activities.BrainCell;
@@ -287,6 +288,55 @@ public static partial class DesktopDebugPolicy
             [Fix] = (DebugChecklist.FixReport.ToArray(), DebugChecklist.FixMustRun.ToArray()),
             [Verify] = (DebugChecklist.VerifyReport.ToArray(), DebugChecklist.VerifyMustRun.ToArray()),
         };
+
+    /// <summary>What a passing receipt of <paramref name="stage"/> carries (<see cref="StageOutputs"/>); null for an unknown stage.</summary>
+    public static IReadOnlyList<StageOutput>? OutputsOf(string stage)
+    {
+        const string hypothesis = "h1";
+        var evidence = StageOutputs.Documents("summary");
+        IReadOnlyList<StageOutput>? outputs = stage switch
+        {
+            Intake => new[] { evidence, StageOutputs.Of("debug.verdict", VerdictReady), StageOutputs.Of("debug.environment", EnvLocal) },
+            Gather => new[] { evidence, StageOutputs.Of("debug.evidence", EvidenceEnough) },
+            Instrument => new[] { evidence, StageOutputs.Of("debug.instrumentation_added", true) },
+            Reproduce => new[] { StageOutputs.Documents("test_report"), StageOutputs.Of("debug.reproduced", true) },
+            Hypothesize => new[]
+            {
+                evidence,
+                StageOutputs.Of("debug.hypotheses", new JsonArray(new JsonObject { ["id"] = hypothesis, ["rank"] = 1 })),
+            },
+            Experiment => new[]
+            {
+                evidence,
+                StageOutputs.Of("debug.instrumentation_added", false),
+                StageOutputs.Of("debug.results", new JsonArray(new JsonObject
+                {
+                    ["id"] = hypothesis, ["result"] = Confirmed, ["predicted"] = true, ["variables"] = 1,
+                })),
+            },
+            RootCauseStage => new[] { evidence, StageOutputs.Strings("debug.sections", RootCauseSections) },
+            RootCauseReview or Review => new[] { StageOutputs.ReviewApproved },
+            Fix => new[]
+            {
+                StageOutputs.Documents("patch", "test_report"), StageOutputs.TestsPassed,
+                StageOutputs.Of("debug.repro_passed", true),
+                StageOutputs.Of("debug.instrumentation", Removed),
+            },
+            Verify => new[]
+            {
+                evidence, StageOutputs.TestsPassed, StageOutputs.LintPassed,
+                StageOutputs.Of("debug.repro_passed", true),
+                StageOutputs.Of("debug.matches_root_cause", true),
+                StageOutputs.Strings("debug.masking", Array.Empty<string>()),
+            },
+            _ => StageOutputs.Shared(stage),
+        };
+        return outputs is null || !RequiredChecks.TryGetValue(stage, out var required) ? outputs : outputs.Append(StageOutputs.Of("debug.checks",
+            new JsonArray(required.Report.Select(code => (JsonNode)new JsonObject
+            {
+                ["check"] = code, ["status"] = CheckDone, ["commands"] = 1,
+            }).ToArray()))).ToList();
+    }
 
     /// <summary>Every check code a receipt may name.</summary>
     public static readonly IReadOnlySet<string> CheckCodes = RequiredChecks.Values

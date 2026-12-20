@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using Tamma.Activities.BrainCell;
 
@@ -116,6 +117,27 @@ public static class RepoGitPolicy
         },
         _ => throw new ArgumentOutOfRangeException(nameof(workflowId), workflowId, "unknown repo workflow"),
     };
+
+    /// <summary>What a passing receipt of <paramref name="step"/> carries (<see cref="StageOutputs"/>); null for an unknown step.</summary>
+    public static IReadOnlyList<StageOutput>? OutputsOf(string step)
+    {
+        var outcome = step switch
+        {
+            Stage => "staged",
+            HygieneCheck => "clean",
+            Propose => "proposed",
+            Apply => "applied",
+            Commit => "committed",
+            Push => "pushed",
+            _ => null,
+        };
+        return outcome is null ? null : new[]
+        {
+            StageOutputs.ActionDone,
+            StageOutputs.Of("outcome", outcome),
+            StageOutputs.Of("counts", new JsonObject { ["secret"] = 0, ["generated"] = 0, ["local"] = 0 }),
+        };
+    }
 
     /// <summary>The approval step's outcome from the human wait.</summary>
     public static string ApprovalOutcome(string? choice, bool timedOut)

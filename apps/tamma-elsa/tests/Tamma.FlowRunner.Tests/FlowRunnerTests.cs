@@ -1,6 +1,7 @@
 using System.Text.Json.Nodes;
 using FluentAssertions;
 using NUnit.Framework;
+using Tamma.ElsaServer.BrainCell;
 using Tamma.ElsaServer.BrainFlows;
 
 namespace Tamma.FlowRunner.Tests;
@@ -111,18 +112,132 @@ public class FlowRunnerTests
         events.Last()["status"]!.GetValue<string>().Should().Be("finished");
     }
 
-    [TestCase("desktop-triage")]
-    [TestCase("desktop-coding")]
-    [TestCase("desktop-requirements")]
-    [TestCase("desktop-debug")]
-    [TestCase("repo-hygiene")]
-    public async Task Dry_run_ends_every_root_flow(string flowId)
+    /// <summary>Every flow a client may start; a new root flow is covered without a change here.</summary>
+    private static IEnumerable<string> RootFlows() => ElsaBrainCellBridgeService.RootWorkflows.Values.Order(StringComparer.Ordinal);
+
+    [TestCaseSource(nameof(RootFlows))]
+    public async Task A_dry_run_of_every_root_flow_finishes_normally(string flowId)
     {
         var (code, output, _) = await RunAsync("dry-run", "--definition", Definition(flowId));
-        var finished = Lines(output).Last();
-        Type(finished).Should().Be("run.finished");
-        finished["status"]!.GetValue<string>().Should().Be("finished", output);
+        code.Should().Be(0, output);
+        FinishedNormally(Lines(output));
+    }
+
+    [TestCase("tamma:docs", "desktop-subtask")]
+    [TestCase("tamma:feature", "desktop-coding")]
+    public async Task A_dry_run_of_fan_out_children_finishes_normally(string label, string childFlow)
+    {
+        var (code, output, _) = await RunAsync("dry-run", "--definition", Definition("desktop-issue-cycle"),
+            "--label", "fanout:2", "--label", label, "--protocol", "v2");
+        code.Should().Be(0, output);
+        var events = Lines(output);
+        FinishedNormally(events);
+        events.Where(e => Type(e) == "bridge.directive" && !e["root"]!.GetValue<bool>())
+            .Select(e => e["run_flow_id"]?.GetValue<string>()).Should().Contain(childFlow);
+        events.Single(e => Type(e) == "bridge.fan_in")["children"]!.AsArray()
+            .Select(c => c!["outcome"]!.GetValue<string>()).Should().Equal("completed", "completed");
+    }
+
+    private static void FinishedNormally(List<JsonObject> events)
+    {
+        var end = events.Last();
+        end["status"]!.GetValue<string>().Should().Be("finished");
+        end["detail"]!.GetValue<string>().Should().Be("complete");
+        events.Should().NotContain(e => Type(e) == "stub.undeclared");
+        events.Select(e => e["decision"]?["wait"]?["kind"]?.GetValue<string>()).Should().NotContain("escalation");
+    }
+
+    /// <summary>Overrides that take each flow off its straight path; the declared outputs carry it back to a normal finish.</summary>
+    [TestCase("desktop-triage", "ambiguity.fold", """{"ambiguity.score":{"receipt":{"triage":{"clarity":"ambiguous"}}}}""")]
+    [TestCase("desktop-triage", "split.create", """{"decision.draft":{"receipt":{"triage":{"split":true}}}}""")]
+    [TestCase("desktop-requirements", "incorporate", """{"assess":[{"receipt":{"requirements":{"verdict":"clarify"}}}]}""")]
+    [TestCase("desktop-debug", "instrument", """{"gather":[{"receipt":{"debug":{"evidence":"thin"}}}]}""")]
+    [TestCase("desktop-debug", "settle", """{"root_cause_review":{"receipt":{"review_approved":false,"review_issues":[{"id":"r1","severity":"minor","category":"style"}]}}}""")]
+    [TestCase("desktop-debug", "fix", """{"verify":[{"receipt":{"debug":{"masking":["catch_all"]}}}]}""")]
+    [TestCase("desktop-coding", "red_review", """{"green":[{"receipt":{"coding":{"red_tests_sha256":"1111111111111111111111111111111111111111111111111111111111111111","red_change_reason":"the test was wrong"}}}],"refactor":{"receipt":{"coding":{"red_tests_sha256":"1111111111111111111111111111111111111111111111111111111111111111"}}}}""")]
+    [TestCase("desktop-issue-cycle", "repair", """{"desktop-issue-cycle/verify":[{"receipt":{"tests_passed":false}}]}""")]
+    [TestCase("repo-hygiene", "apply", """{"hygiene-check":{"receipt":{"outcome":"gaps-found"}}}""")]
+    public async Task The_other_stages_have_passing_stubs_too(string flowId, string reaches, string steps)
+    {
+        var (code, output, error) = await RunAsync("dry-run", "--definition", Definition(flowId), "--stubs", Write("stubs.json", $$"""{"steps":{{steps}}}"""));
+        code.Should().Be(0, error + output);
+        var events = Lines(output);
+        events.Where(e => Type(e) == "client.reply").Select(e => e["stage_id"]!.GetValue<string>()).Should().Contain(reaches);
+        FinishedNormally(events);
+        error.Should().BeEmpty();
+    }
+
+    [Test]
+    public void Every_flow_that_hands_out_steps_declares_its_outputs()
+    {
+        foreach (var flow in BrainFlowCatalog.Embedded)
+            StageOutputs.For(flow, "no-such-stage").Should().BeNull("an unknown stage is not declared");
+        BrainFlowCatalog.Embedded.SelectMany(f => BrainActivityCatalog.ActivityTypesIn(f.Json))
+            .Where(t => t.EndsWith("PrepareStepActivity", StringComparison.Ordinal))
+            .Should().OnlyContain(t => StageOutputs.ByPrepareActivity.ContainsKey(t));
+        // Only a v3 run with capabilities reaches these, and a dry run sends none.
+        foreach (var stage in new[] { DesktopTriagePolicy.PentesterReviewStage, DesktopTriagePolicy.SplitReviewStage(0), DesktopTriagePolicy.SplitDecide })
+            DesktopTriagePolicy.OutputsOf(stage).Should().ContainSingle(o => o.Field == "review_approved");
+    }
+
+    // ── dry run overrides ───────────────────────────────────────────────
+
+    [TestCase("desktop-requirements", """{"assess":{"receipt":{"status":"blocked"}}}""", "escalate:needs_person")]
+    [TestCase("desktop-triage", """{"triage.unmark":{"receipt":{"status":"failed"}}}""", "escalate:marker_not_removed")]
+    [TestCase("desktop-debug", """{"desktop-debug/fix":{"receipt":{"status":"blocked"}}}""", "escalate:blocked")]
+    [TestCase("git-commit-push", """{"push":{"receipt":{"outcome":"blocked-secret"}}}""", "escalate:blocked-secret")]
+    [TestCase("git-commit-push", """{"approve":{"choice":"decline"}}""", "not_delivered")]
+    public async Task An_override_tries_a_failure_path(string flowId, string steps, string ends)
+    {
+        var (code, output, error) = await RunAsync("dry-run", "--definition", Definition(flowId), "--stubs", Write("stubs.json", $$"""{"steps":{{steps}}}"""));
+        code.Should().Be(0, error + output);
+        var end = Lines(output).Last();
+        end["status"]!.GetValue<string>().Should().Be("finished");
+        end["detail"]!.GetValue<string>().Should().Be(ends);
+    }
+
+    [Test]
+    public async Task An_override_list_applies_visit_by_visit_then_the_normal_stub_returns()
+    {
+        var stubs = Write("stubs.json", """{"steps":{"red":[{"receipt":{"coding":{"tests_failed":0}}},{}]}}""");
+        var (_, output, _) = await RunAsync("dry-run", "--definition", Definition("desktop-coding"), "--stubs", stubs);
+        var events = Lines(output);
+        events.Where(e => Type(e) == "client.reply" && e["stage_id"]!.GetValue<string>() == "red")
+            .Select(e => e["receipt"]!["coding"]!["tests_failed"]!.GetValue<int>()).Should().Equal(0, 1);
+        FinishedNormally(events);
+    }
+
+    [Test]
+    public async Task An_override_for_a_step_the_run_never_reached_is_named()
+    {
+        var stubs = Write("stubs.json", """{"steps":{"grene":{"receipt":{"tests_passed":false}}}}""");
+        var (code, _, error) = await RunAsync("dry-run", "--definition", Definition("desktop-coding"), "--stubs", stubs);
         code.Should().Be(0);
+        error.Should().Contain("grene").And.Contain("never used");
+    }
+
+    [TestCase("""[]""")]
+    [TestCase("""{"steps":{"red":7}}""")]
+    [TestCase("""{"steps":{"red":[]}}""")]
+    [TestCase("""{"stepz":{}}""")]
+    [TestCase("""{"steps":{"red":{"reciept":{}}}}""")]
+    [TestCase("""{"steps":{"red":{"receipt":{"test_passed":false}}}}""")]
+    [TestCase("""{"steps":{"red":{"receipt":{"coding":{"tests_failed":"none"}}}}}""")]
+    [TestCase("""{"steps":{"red":{"receipt":{"status":"meh"}}}}""")]
+    [TestCase("""{"steps":{"approve":{"choice":3}}}""")]
+    public async Task A_malformed_override_file_is_a_usage_error(string stubs)
+    {
+        var (code, output, error) = await RunAsync("dry-run", "--definition", Definition("desktop-coding"), "--stubs", Write("stubs.json", stubs));
+        code.Should().Be(Program.ExitUsage, output);
+        error.Should().Contain("cannot read the stubs");
+    }
+
+    [Test]
+    public async Task Only_a_dry_run_takes_stubs()
+    {
+        var (code, _, error) = await RunAsync("sandbox", "--definition", "x.json", "--script", "s.json", "--stubs", "o.json");
+        code.Should().Be(Program.ExitUsage);
+        error.Should().Contain("--stubs");
     }
 
     [Test]
@@ -274,7 +389,8 @@ public class FlowRunnerTests
     [Test]
     public async Task A_replay_reports_a_run_that_ends_differently_after_the_same_steps()
     {
-        var (_, recorded, _) = await RunAsync("dry-run", "--definition", Definition("desktop-issue-cycle"), "--protocol", "v1");
+        var stubs = Write("stubs.json", """{"steps":{"desktop-coding/design":{"receipt":{"status":"blocked"}}}}""");
+        var (_, recorded, _) = await RunAsync("dry-run", "--definition", Definition("desktop-issue-cycle"), "--protocol", "v1", "--stubs", stubs);
         var recording = Write("run.jsonl", recorded);
         // Same steps, but the run halts on its budget where it used to escalate the failed child.
         var changed = Variant("desktop-issue-cycle", "1.1.0", json => System.Text.RegularExpressions.Regex.Replace(

@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using Tamma.Activities.BrainCell;
 
@@ -577,6 +578,22 @@ public static class DesktopCyclePolicy
         Review or Accept => 2,
         Push or OpenPr or Merge => 1,
         _ => 0,
+    };
+
+    /// <summary>What a passing receipt of <paramref name="stage"/> carries (<see cref="StageOutputs"/>); null for an unknown stage.</summary>
+    public static IReadOnlyList<StageOutput>? OutputsOf(string stage) => stage switch
+    {
+        Plan => new[] { StageOutputs.Documents("plan") },
+        Implement or Repair => new[] { StageOutputs.ActionDone, StageOutputs.Documents("patch") },
+        Verify => new[] { StageOutputs.TestsPassed, StageOutputs.LintPassed },
+        Sync => new[] { StageOutputs.ActionDone, StageOutputs.Of("changed", false) }, // changed: the base moved, verify again
+        Review => new[] { StageOutputs.ReviewApproved },
+        Accept => new[]
+        {
+            StageOutputs.Of("acceptance", new JsonObject { ["criteria"] = 1, ["met"] = 1, ["unmet"] = 0, ["untested"] = 0 }),
+        },
+        Push or OpenPr or Merge => new[] { StageOutputs.ActionDone },
+        _ => stage == DesktopReviewSettle.TeamStage ? null : StageOutputs.Shared(stage),
     };
 
     // ── Where a step receipt leads ──────────────────────────────────────
