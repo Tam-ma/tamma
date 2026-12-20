@@ -77,6 +77,26 @@ public sealed record RunnerHandled(RunnerMessage Reply, object? Record = null)
 {
     /// <summary>The handler failed: the answer is not kept, so a resend tries again.</summary>
     public bool Failed { get; init; }
+
+    /// <summary>
+    /// A clear allow (by the tenant's rules, or a grant for the run): the host sends the reply
+    /// first and writes the received event after it, so the answer never waits on storage. While
+    /// the tenant's records cannot be saved (<see cref="RunnerRecordHealth"/>), the handler
+    /// allows nothing automatically.
+    /// </summary>
+    public bool RecordAfterReply { get; init; }
+
+    /// <summary>
+    /// An allow that is not clear (a remembered answer, break glass, the judge): the host sends it
+    /// only once its received event is saved, and refuses the call (<c>record_failed</c>) when it
+    /// cannot be.
+    /// </summary>
+    public bool RequiresRecord { get; init; }
+
+    /// <summary>The handler's own records, written by the host once the received event is saved
+    /// (after the reply for a clear allow). A failure is logged and retried with the tenant's
+    /// other waiting records.</summary>
+    public Func<Task>? AfterReply { get; init; }
 }
 
 /// <summary><c>ping</c> → <c>pong</c>: the runner checks the channel answers.</summary>
