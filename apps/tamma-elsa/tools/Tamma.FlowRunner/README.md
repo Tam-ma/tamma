@@ -100,6 +100,16 @@ Add the stage to its policy's `OutputsOf`. A new policy also gets a line in
 `StageOutputs.ByPrepareActivity`. The runner tests dry-run every root flow and fail when a step
 declares nothing.
 
+## Testing a folder of definitions
+
+The runner tests always use small sample flows that they write themselves. The dry-run tests also
+run a folder of definitions (`<id>/<x.y.z>.json`): the one in `TAMMA_FLOW_DEFINITIONS`, else
+`flows/brain/definitions` while this repo has it.
+
+```
+TAMMA_FLOW_DEFINITIONS=<dir> dotnet test apps/tamma-elsa/tests/Tamma.FlowRunner.Tests --filter DefinitionFolderTests
+```
+
 ## Script and recording files
 
 A sandbox script:
