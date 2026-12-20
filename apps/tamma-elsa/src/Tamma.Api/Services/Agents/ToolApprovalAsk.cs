@@ -68,6 +68,8 @@ public sealed record ToolApprovalAsk(
         CatalogDefaultToolLoopAutonomyGate.ReasonUnknownTool => new(ApprovalRouting.Person, "unknown_tool"),
         Tamma.Core.Actions.AutonomyGateEvaluator.ReasonPolicySnapshotUnavailable
             => new(ApprovalRouting.Person, "policy_unavailable"),
+        // Would be allowed, but the tenant's records cannot be saved (Desktop #860).
+        RunnerChannel.RunnerToolApprovalHandler.StorageTroubleReason => new(ApprovalRouting.Person, "storage_trouble"),
         // A denial reason with no rule is a defect (every denial maps to a rule); it still
         // goes to a person, never to automation, and the rule name says it is unmapped.
         _ => new(ApprovalRouting.Person, "unmapped"),

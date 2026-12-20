@@ -9,11 +9,12 @@ namespace Tamma.Api.Services.RunnerChannel;
 /// than a request. A session's events go to its tenant's stream, tagged with the session, the
 /// run and the repository; a refused session request goes to platform scope, so a caller nobody
 /// trusts yet cannot write into a tenant's stream by naming it. An append that fails is logged
-/// and does not break the channel. No event carries a token.
+/// and does not break the channel; it returns false, so the host can tell that records are not
+/// being saved. No event carries a token.
 /// </summary>
 public sealed class RunnerChannelEvents(IServiceScopeFactory scopes, ILogger<RunnerChannelEvents> logger)
 {
-    public Task SessionAsync(string type, RunnerChannelSession session, object data, string? messageType = null)
+    public Task<bool> SessionAsync(string type, RunnerChannelSession session, object data, string? messageType = null)
         => AppendAsync(type, session.TenantId, new Dictionary<string, string?>
         {
             ["tenantId"] = session.TenantId.ToString(),
@@ -23,7 +24,7 @@ public sealed class RunnerChannelEvents(IServiceScopeFactory scopes, ILogger<Run
             ["messageType"] = messageType,
         }, data);
 
-    public Task RefusedAsync(string? claimedTenant, string? sessionId, string code)
+    public Task<bool> RefusedAsync(string? claimedTenant, string? sessionId, string code)
         => AppendAsync(RunnerChannelEventTypes.SessionRefused, tenantId: null, new Dictionary<string, string?>
         {
             ["claimedTenantId"] = Clip(claimedTenant),
@@ -31,7 +32,7 @@ public sealed class RunnerChannelEvents(IServiceScopeFactory scopes, ILogger<Run
             ["code"] = code,
         }, new { code });
 
-    private async Task AppendAsync(string type, Guid? tenantId, Dictionary<string, string?> tags, object data)
+    private async Task<bool> AppendAsync(string type, Guid? tenantId, Dictionary<string, string?> tags, object data)
     {
         try
         {
@@ -46,10 +47,12 @@ public sealed class RunnerChannelEvents(IServiceScopeFactory scopes, ILogger<Run
                 Metadata = JsonSerializer.Serialize(new { workflowVersion = "1.0.0", eventSource = "system" }),
                 Data = JsonSerializer.Serialize(data),
             }).ConfigureAwait(false);
+            return true;
         }
         catch (Exception ex)
         {
             logger.LogError(ex, "Runner channel event {Type} could not be recorded (tenant {TenantId}).", type, tenantId);
+            return false;
         }
     }
 

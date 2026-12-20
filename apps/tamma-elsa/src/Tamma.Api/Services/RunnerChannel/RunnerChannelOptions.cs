@@ -36,6 +36,9 @@ public sealed class RunnerChannelOptions
     /// <summary>How long a new socket has to send its <c>auth</c> message.</summary>
     public TimeSpan AuthTimeout { get; set; } = TimeSpan.FromSeconds(10);
 
+    /// <summary>How often a tenant's runner-channel records that could not be saved are tried again.</summary>
+    public TimeSpan RecordRetryInterval { get; set; } = TimeSpan.FromSeconds(2);
+
     /// <summary>The largest message a runner may send.</summary>
     public int MaxMessageBytes { get; set; } = 256 * 1024;
 
