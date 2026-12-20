@@ -16,13 +16,14 @@ namespace Tamma.ElsaServer.BrainCell;
 /// child), otherwise itself. The bridge creates every child with <c>ParentId</c> = the root, and
 /// runs are one level deep: a subtask cannot fan out (<c>DesktopCyclePolicy</c>). If that ever
 /// changes, a grandchild must be grouped under its root here.</param>
-public sealed record RetentionInstance(string Id, string RootId, DateTimeOffset CreatedAt, DateTimeOffset LastUpdated)
+public sealed record RetentionInstance(string Id, string RootId, DateTimeOffset CreatedAt, DateTimeOffset LastUpdated, int RequiresEngine = 1)
 {
     public static RetentionInstance From(WorkflowInstance i) => new(
         i.Id,
         string.IsNullOrEmpty(i.ParentWorkflowInstanceId) ? i.Id : i.ParentWorkflowInstanceId,
         i.CreatedAt,
-        i.UpdatedAt);
+        i.UpdatedAt,
+        ElsaBrainCellBridgeService.RequiresEngineOf(i.WorkflowState));
 }
 
 /// <summary>The two instants a sweep compares against.</summary>
@@ -444,6 +445,8 @@ public sealed class DesktopCellRetentionService(
             // Re-read under every lock: nothing in the run can change now.
             run = await LoadRunsAsync(store, new[] { rootId }, ct).ConfigureAwait(false);
             if (!DesktopRunRetention.IsExpired(run, cutoffs)) return 0;
+            // A run pinned to a flow version this cell cannot run belongs to a newer cell: leave it whole.
+            if (run.Any(i => i.RequiresEngine > BrainFlows.BrainEngine.ApiVersion)) return 0;
 
             var manager = sp.GetRequiredService<IWorkflowInstanceManager>();
             return await manager.BulkDeleteAsync(DesktopFilter(ids: run.Select(i => i.Id).ToList()), ct).ConfigureAwait(false);

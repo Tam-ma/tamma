@@ -1052,6 +1052,16 @@ public sealed class InternalCellActiveRequest
 /// <summary>One unfinished run, with what it is waiting for, so a restarted client can pick it up.</summary>
 public sealed class ActiveRunDto
 {
+    /// <summary>The Brain flow the run executes; absent on runs started before flow versions.</summary>
+    [JsonPropertyName("flow_id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? FlowId { get; init; }
+
+    /// <summary>The flow version the run is pinned to (<c>major.minor.patch</c>, <c>+studio.N</c> after a Studio edit); absent on runs started before flow versions.</summary>
+    [JsonPropertyName("flow_version")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? FlowVersion { get; init; }
+
     [JsonPropertyName("run_id")] public required string RunId { get; init; }
     [JsonPropertyName("elsa_instance_id")] public required string ElsaInstanceId { get; init; }
     [JsonPropertyName("workflow_id")] public required string WorkflowId { get; init; }
@@ -1127,6 +1137,16 @@ public sealed class InternalCellCancelRequest
 
 public sealed class RunEventDto
 {
+    /// <summary>The Brain flow the run executes; absent on runs started before flow versions.</summary>
+    [JsonPropertyName("flow_id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? FlowId { get; init; }
+
+    /// <summary>The flow version the run is pinned to (<c>major.minor.patch</c>, <c>+studio.N</c> after a Studio edit); absent on runs started before flow versions.</summary>
+    [JsonPropertyName("flow_version")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? FlowVersion { get; init; }
+
     [JsonPropertyName("seq")] public uint Seq { get; init; }
     [JsonPropertyName("at_ms")] public long AtMs { get; init; }
     [JsonPropertyName("kind")] public required string Kind { get; init; }
@@ -1188,6 +1208,16 @@ public sealed class RunEventDto
 
 public sealed class RunEventsResponse
 {
+    /// <summary>The Brain flow the run executes; absent on runs started before flow versions.</summary>
+    [JsonPropertyName("flow_id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? FlowId { get; init; }
+
+    /// <summary>The flow version the run is pinned to (<c>major.minor.patch</c>, <c>+studio.N</c> after a Studio edit); absent on runs started before flow versions.</summary>
+    [JsonPropertyName("flow_version")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? FlowVersion { get; init; }
+
     [JsonPropertyName("protocol_version")] public string ProtocolVersion { get; init; } = BrainCellWire.ProtocolVersion;
     [JsonPropertyName("run_id")] public required string RunId { get; init; }
     [JsonPropertyName("workflow_version")] public required string WorkflowVersion { get; init; }
@@ -1842,6 +1872,16 @@ public sealed class InternalCellDecisionConverter : JsonConverter<InternalCellDe
 
 public sealed class InternalCellDirectiveResponse
 {
+    /// <summary>The Brain flow the run executes; absent on runs started before flow versions.</summary>
+    [JsonPropertyName("flow_id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? FlowId { get; init; }
+
+    /// <summary>The flow version the run is pinned to (<c>major.minor.patch</c>, <c>+studio.N</c> after a Studio edit); absent on runs started before flow versions.</summary>
+    [JsonPropertyName("flow_version")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? FlowVersion { get; init; }
+
     [JsonPropertyName("elsa_instance_id")] public required string ElsaInstanceId { get; init; }
     [JsonPropertyName("bookmark_token")] public required string BookmarkToken { get; init; }
     [JsonPropertyName("workflow_version")] public required string WorkflowVersion { get; init; }

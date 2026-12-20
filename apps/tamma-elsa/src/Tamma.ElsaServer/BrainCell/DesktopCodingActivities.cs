@@ -26,6 +26,12 @@ public class DesktopCodingInitActivity : CodeActivity
     [Input(Description = "Seconds a question to the person stays open; -1 (default) waits until answered")]
     public Input<int> WaitTimeoutSeconds { get; set; } = new(WaitForHumanResponseActivity.NoTimeout);
 
+    [Input(Description = "Protocol v1 step budget: receipts before the run halts (default 40, at most 500)")]
+    public Input<int> MaxSteps { get; set; } = new(DesktopCodingPolicy.MaxSteps);
+
+    [Input(Description = "Debug rounds after the green budget is spent, before the run asks the person (default 2, at most 10)")]
+    public Input<int> MaxDebugRounds { get; set; } = new(DesktopCodingPolicy.MaxDebugRounds);
+
     [Output(Description = "Serialized DesktopCodingState JSON")]
     public Output<string> CodingStateJson { get; set; } = default!;
 
@@ -46,7 +52,9 @@ public class DesktopCodingInitActivity : CodeActivity
             MaxGreenAttempts.GetOrDefault(context),
             WaitTimeoutSeconds.GetOrDefault(context),
             MaxReviewRounds.GetOrDefault(context),
-            DesktopFileIssue.IsSupported(context));
+            DesktopFileIssue.IsSupported(context),
+            MaxSteps.GetOrDefault(context),
+            MaxDebugRounds.GetOrDefault(context));
         CodingStateJson.Set(context, DesktopCodingPolicy.Serialize(initial));
         RunContextRules.RecordStart(context, initial.Stage);
         DesktopFileIssue.RecordFollowUpStart(context, DesktopCodingPolicy.WorkflowId);

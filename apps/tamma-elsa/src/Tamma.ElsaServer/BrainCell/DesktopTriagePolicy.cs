@@ -14,6 +14,15 @@ namespace Tamma.ElsaServer.BrainCell;
 /// </summary>
 public sealed record DesktopTriageState
 {
+    /// <summary>v1 step budget, from the flow definition (default <see cref="DesktopTriagePolicy.MaxSteps"/>).</summary>
+    public int StepBudget { get; init; } = DesktopTriagePolicy.MaxSteps;
+
+    /// <summary>Review rounds for the decision and the split, from the flow definition (default <see cref="DesktopTriagePolicy.MaxReviewRounds"/>).</summary>
+    public int ReviewRoundLimit { get; init; } = DesktopTriagePolicy.MaxReviewRounds;
+
+    /// <summary>Retries per stage, from the flow definition (default <see cref="DesktopTriagePolicy.MaxRetries"/>).</summary>
+    public int RetryLimit { get; init; } = DesktopTriagePolicy.MaxRetries;
+
     public required string Stage { get; init; }
     public string ProtocolVersion { get; init; } = BrainCellWire.ProtocolVersion;
 
@@ -140,13 +149,26 @@ public static class DesktopTriagePolicy
 
     // ── Start ───────────────────────────────────────────────────────────
 
-    public static DesktopTriageState Initial(string issueJson, string? protocolVersion = null)
+    /// <summary>Safety ceilings the flow definition cannot raise past.</summary>
+    public const int MaxStepBudget = 500;
+    public const int MaxReviewRoundLimit = 10;
+    public const int MaxRetryLimit = 10;
+
+    public static DesktopTriageState Initial(
+        string issueJson,
+        string? protocolVersion = null,
+        int stepBudget = MaxSteps,
+        int reviewRoundLimit = MaxReviewRounds,
+        int retryLimit = MaxRetries)
     {
         var issue = DesktopCyclePolicy.ParseIssue(issueJson);
         var state = new DesktopTriageState
         {
             Stage = Mark,
             ProtocolVersion = BrainCellProtocolVersion.Normalize(protocolVersion),
+            StepBudget = Math.Clamp(stepBudget, 1, MaxStepBudget),
+            ReviewRoundLimit = Math.Clamp(reviewRoundLimit, 0, MaxReviewRoundLimit),
+            RetryLimit = Math.Clamp(retryLimit, 0, MaxRetryLimit),
         };
         // Children (and anything already triaged) are never triaged again.
         return TriageLabels.SkipTriage(issue.Labels)
@@ -303,7 +325,7 @@ public static class DesktopTriagePolicy
             Brief = Brief(s, goal),
             AcceptanceChecks = checks,
             ExactCalls = calls,
-            MaxRetries = MaxRetries,
+            MaxRetries = (byte)s.RetryLimit,
             ReviewVote = reviewVote,
             OutputSchema = outputSchema,
         };
@@ -370,7 +392,7 @@ public static class DesktopTriagePolicy
         }
 
         // v1 only: v2+ triage has no step cap.
-        if (!s.IsAtLeastV2 && next.Steps > MaxSteps && s.Stage is not (WriteLabels or Unmark))
+        if (!s.IsAtLeastV2 && next.Steps > s.StepBudget && s.Stage is not (WriteLabels or Unmark))
             return Fail(next, "step_budget_exhausted");
 
         // WaitForDesktopStepActivity routes a succeeded receipt with review_approved: false to
@@ -435,7 +457,7 @@ public static class DesktopTriagePolicy
                         ? Go(approved, Decompose)
                         : ToLabels(approved, null);
                 }
-                return next.ReviewRounds >= MaxReviewRounds
+                return next.ReviewRounds >= s.ReviewRoundLimit
                     ? ToLabels(next, "decision_not_accepted")
                     : Go(next with { ReviewRounds = next.ReviewRounds + 1, IsRevision = true }, Draft);
             }
@@ -466,7 +488,7 @@ public static class DesktopTriagePolicy
                     return Go(next with { SplitReviewApprovals = splitApprovals, SplitReviewIndex = splitIndex }, SplitReviewStage(splitIndex));
                 if (splitApprovals > s_splitReviewSeats.Length / 2)
                     return Go(next with { IsRevision = false }, CreateChildren);
-                return next.SplitReviewRounds >= MaxReviewRounds
+                return next.SplitReviewRounds >= s.ReviewRoundLimit
                     ? Go(next with { IsRevision = false }, SplitDecide)
                     : Go(next with { SplitReviewRounds = next.SplitReviewRounds + 1, IsRevision = true }, Decompose);
             }
@@ -627,7 +649,7 @@ public static class DesktopTriagePolicy
         var used = (s.Attempts.TryGetValue(s.Stage, out var a) ? a : 0) + 1;
         var attempts = new Dictionary<string, int>(s.Attempts) { [s.Stage] = used };
         var next = s with { Attempts = attempts, IsRevision = true };
-        if (used <= MaxRetries) return next;
+        if (used <= s.RetryLimit) return next;
         // v2+: ask the person and carry on from the answer, cleanup steps included.
         if (s.IsAtLeastV2) return AskStepFailing(next);
         // v1 cannot be asked: fail closed as before.

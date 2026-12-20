@@ -4,7 +4,7 @@
 |---|---|
 | **Definition ID** | `desktop-issue-cycle` |
 | **Class** | `DesktopIssueCycleWorkflow` (shell in `DesktopCycleWorkflowBase`) |
-| **Source** | `apps/tamma-elsa/src/Tamma.ElsaServer/Workflows/DesktopIssueCycleWorkflow.cs` |
+| **Source** | `apps/tamma-elsa/flows/brain/definitions/desktop-issue-cycle/` (one file per version; see [Brain flow files](Workflows#brain-flow-files)) |
 | **Rules** | `apps/tamma-elsa/src/Tamma.ElsaServer/BrainCell/DesktopCyclePolicy.cs` |
 | **Started by** | `POST /internal/brain/v1/workflows/start` with `workflow_id = desktop-issue-cycle`, through `ElsaBrainCellBridgeService.StartAsync` (`apps/tamma-elsa/src/Tamma.ElsaServer/BrainCell/BrainCellBridgeService.cs:179`). It is the only workflow a client may start. |
 | **Waits** | Durable bookmarks for step receipts, fan-in, and v2 decisions. |

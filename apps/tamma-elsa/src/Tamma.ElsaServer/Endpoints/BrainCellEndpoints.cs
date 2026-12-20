@@ -110,6 +110,9 @@ public static class BrainCellEndpoints
 
         var group = app.MapGroup(BrainCellWire.PathPrefix).AllowAnonymous();
 
+        // What this cell release ships (cell, engine and protocol versions, flow versions); no secrets.
+        group.MapGet("/manifest", () => Results.Ok(Tamma.ElsaServer.BrainFlows.BrainReleaseManifest.For(options)));
+
         // Readiness probe for the cell orchestrator; carries no secrets.
         // Waits until WorkflowSeeder has published seeded definitions into Postgres.
         group.MapGet("/health", (Tamma.ElsaServer.WorkflowSeedReadiness? seedReadiness) =>
@@ -226,6 +229,13 @@ public static class BrainCellEndpoints
         var result = await run(request).ConfigureAwait(false);
         return result.Ok
             ? Results.Text(BrainCellWire.Serialize(result.Value), "application/json", System.Text.Encoding.UTF8, 200)
-            : Results.Json(new { error = result.Error }, statusCode: result.StatusCode);
+            : result.RequiredEngine is { } requiredEngine
+                ? Results.Json(new
+                {
+                    error = result.Error,
+                    required_engine = requiredEngine,
+                    message = $"needs a cell with engine {requiredEngine} or later",
+                }, statusCode: result.StatusCode)
+                : Results.Json(new { error = result.Error }, statusCode: result.StatusCode);
     }
 }
