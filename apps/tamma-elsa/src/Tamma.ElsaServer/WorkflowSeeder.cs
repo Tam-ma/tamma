@@ -154,36 +154,59 @@ public class WorkflowSeeder : BackgroundService
     private async Task SeedFlowSetAsync(BrainFlowSet set, bool keep, CancellationToken ct)
     {
         await using var seedLock = await AcquireSeedLockAsync(ct).ConfigureAwait(false);
-        if (keep && !await _flowStore!.KeepAsync(set, ct).ConfigureAwait(false)) return;
         using var scope = _scopeFactory.CreateScope();
         var services = scope.ServiceProvider;
         var serializer = services.GetRequiredService<IActivitySerializer>();
         var definitions = services.GetRequiredService<IWorkflowDefinitionStore>();
         var publisher = services.GetRequiredService<IWorkflowDefinitionPublisher>();
+        var usable = new List<BrainFlowFile>();
         foreach (var file in set.Files)
         {
             var rows = (await definitions.FindManyAsync(new WorkflowDefinitionFilter { DefinitionId = file.FlowId }, ct)
                 .ConfigureAwait(false)).ToList();
-            if (RowSeededFrom(rows, file) is not null) continue;
+            if (RowSeededFrom(rows, file) is not null)
+            {
+                usable.Add(file);
+                continue;
+            }
             var workflow = BrainFlowLoader.Load(file, services);
             if (SameFlowWithoutHash(rows, file, ComputeSha256(serializer.Serialize(workflow.Root))) is { } same)
             {
                 // Seeded from the same file before rows carried its hash: the same flow, so its runs carry on.
-                same.CustomProperties = new Dictionary<string, object>(same.CustomProperties) { [BrainFlowKeys.FileSha256] = file.Sha256 };
+                same.CustomProperties = new Dictionary<string, object>(same.CustomProperties) 
+                {
+                    [BrainFlowKeys.FileSha256] = file.Sha256,
+                    [BrainFlowKeys.SeededRowId] = same.Id,
+                };
                 await definitions.SaveAsync(same, ct).ConfigureAwait(false);
+                usable.Add(file);
                 continue;
             }
-            await SeedWorkflowAsync(workflow, file, serializer, definitions, publisher, force: true, ct).ConfigureAwait(false);
+            try
+            {
+                await SeedWorkflowAsync(workflow, file, serializer, definitions, publisher, force: true, ct).ConfigureAwait(false);
+                usable.Add(file);
+            }
+            catch (PublishRefusedException)
+            {
+                // Elsa will not publish this version: skip it, like any other version the cell cannot load.
+                _logger.LogWarning("Brain flow {Flow} ({Sha256}) skipped: {Problems}", file.Key, file.Sha256, BrainFlowValidator.DoesNotLoad);
+            }
         }
-        _flowStore!.State.Activate(set);
-        _logger.LogInformation("Brain flows: index {Seq} in use, {Count} versions", set.Index.Seq, set.Files.Count);
+        if (keep) await _flowStore!.KeepAsync(set, ct).ConfigureAwait(false);
+        _flowStore!.State.Activate(set with { Files = usable });
+        _logger.LogInformation("Brain flows: index {Seq} in use, {Count} versions", set.Index.Seq, usable.Count);
     }
 
-    /// <summary>The unedited row seeded from exactly this file; null when there is none.</summary>
+    /// <summary>Elsa's publisher refused a definition. The message can quote it.</summary>
+    private sealed class PublishRefusedException(string message) : InvalidOperationException(message);
+
+    /// <summary>The row the seeder wrote from exactly this file, not a Studio copy of it; null when there is none.</summary>
     internal static WorkflowDefinition? RowSeededFrom(IEnumerable<WorkflowDefinition> rows, BrainFlowFile file)
         => rows.Where(r => (r.IsPublished || !r.IsLatest)
                            && FlowVersionOf(r) == file.Version.ToString()
                            && ReadCustomString(r.CustomProperties, BrainFlowKeys.FileSha256) == file.Sha256
+                           && ReadCustomString(r.CustomProperties, BrainFlowKeys.SeededRowId) == r.Id
                            && ReadCustomString(r.CustomProperties, SeedHashPropertyKey) == ComputeSha256(r.StringData ?? string.Empty))
             .MaxBy(r => r.Version);
 
@@ -194,7 +217,7 @@ public class WorkflowSeeder : BackgroundService
                            && ComputeSha256(r.StringData ?? string.Empty) == seedHash
                            && BrainFlowWorkflow.StampsFor(file).Where(s => s.Key != BrainFlowKeys.FileSha256)
                                .All(s => ReadCustomString(r.CustomProperties, s.Key) == s.Value.ToString()))
-            .MaxBy(r => r.Version);
+            .MinBy(r => r.Version); // The seeded row comes before any Studio copy of it.
 
     // Serializes seeding across the cells sharing one pool database (desktop-cell-1 and -2 booting together).
     private async Task<IAsyncDisposable?> AcquireSeedLockAsync(CancellationToken ct)
@@ -308,7 +331,18 @@ public class WorkflowSeeder : BackgroundService
             _logger.LogWarning("Brain flows: the store is chosen but {Missing} is not set; the cell runs on {Flows}",
                 string.Join(", ", _flowStore.Missing), kept is null ? "the flows built into it" : $"its last good flows, index {kept.Index.Seq}");
         }
-        if (kept is not null) await SeedFlowSetAsync(kept, keep: false, ct).ConfigureAwait(false);
+        if (kept is not null)
+        {
+            try
+            {
+                await SeedFlowSetAsync(kept, keep: false, ct).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested)
+            {
+                // Type only: the seed loop logs this, and the original message can quote a definition.
+                throw new InvalidOperationException($"the cell could not seed its Brain flows ({ex.GetType().Name})");
+            }
+        }
         else if (_flowStore.Missing.Count > 0) return;
         else
         {
@@ -427,16 +461,16 @@ public class WorkflowSeeder : BackgroundService
                 if (editedInStudio)
                 {
                     _logger.LogInformation(
-                        "Workflow '{Name}' ({Id}) v{Version} has Studio edits — preserving across restart (set ELSA_SEED_FORCE=true to supersede)",
-                        name, definitionId, existing.Version);
+                        "Workflow {Id} v{Version} has Studio edits — preserving across restart (set ELSA_SEED_FORCE=true to supersede)",
+                        definitionId, existing.Version);
                     return null;
                 }
             }
             else
             {
                 _logger.LogInformation(
-                    "Workflow '{Name}' ({Id}) v{Version} uses non-JSON materializer '{Materializer}' — taking over with editable JSON definition",
-                    name, definitionId, existing.Version, existing.MaterializerName ?? "(null)");
+                    "Workflow {Id} v{Version} uses non-JSON materializer '{Materializer}' — taking over with editable JSON definition",
+                    definitionId, existing.Version, existing.MaterializerName ?? "(null)");
             }
         }
 
@@ -472,25 +506,27 @@ public class WorkflowSeeder : BackgroundService
         draft.CustomProperties[SeedHashPropertyKey] = seedHash;
         draft.CustomProperties.Remove(FlowVersionPropertyKey);
         draft.CustomProperties.Remove(BrainFlowKeys.FileSha256);
+        draft.CustomProperties.Remove(BrainFlowKeys.SeededRowId);
         draft.CustomProperties.Remove(BrainFlowKeys.RequiresEngine);
         draft.CustomProperties.Remove(BrainFlowKeys.Subflows);
         if (file is not null)
         {
             foreach (var (key, value) in BrainFlowWorkflow.StampsFor(file))
                 draft.CustomProperties[key] = value;
+            draft.CustomProperties[BrainFlowKeys.SeededRowId] = draft.Id;
         }
 
         var publishResult = await publisher.PublishAsync(draft, ct).ConfigureAwait(false);
         if (!publishResult.Succeeded)
         {
             var errors = string.Join("; ", publishResult.ValidationErrors.Select(e => e.Message));
-            throw new InvalidOperationException(
+            throw new PublishRefusedException(
                 $"Failed to publish seeded workflow '{definitionId}': {errors}");
         }
 
         _logger.LogInformation(
-            "Seeded workflow '{Name}' ({Id}) {Flow} as published v{Version} (editable in Studio)",
-            name, definitionId, file?.Key ?? "(code)", draft.Version);
+            "Seeded workflow {Id} {Flow} as published v{Version} (editable in Studio)",
+            definitionId, file?.Key ?? "(code)", draft.Version);
         return draft;
     }
 

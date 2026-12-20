@@ -25,6 +25,11 @@ public static class BrainFlowKeys
     public const string Pools = "tamma:pools";
     /// <summary>Stamped on definition rows only: the SHA-256 of the file a row was seeded from.</summary>
     public const string FileSha256 = "tamma:fileSha256";
+    /// <summary>
+    /// Stamped on definition rows only: the id of the row the seeder wrote. A Studio edit is a copy
+    /// under a new id that keeps the stamps, so a copy never passes for the seeded row.
+    /// </summary>
+    public const string SeededRowId = "tamma:seededRowId";
 }
 
 /// <summary>One published Brain flow version: an Elsa 3 definition file with its Tamma metadata.</summary>
@@ -102,7 +107,7 @@ public static class BrainFlowCatalog
         var engineText = requiresNode["engine"] is JsonValue ev0 && ev0.TryGetValue<string>(out var et) ? et : null;
         var requires = ParseEngineRequirement(engineText);
         if (requires < 1)
-            throw new FormatException($"{path}: requires.engine must be \">=N\" with N a whole number of at least 1");
+            throw new FormatException($"{path}: requires.engine must be \">=N\" with N at least 1");
         var subflows = new Dictionary<string, FlowVersionRange>(StringComparer.Ordinal);
         if (requiresNode["flows"] is JsonObject subs)
         {
@@ -115,7 +120,7 @@ public static class BrainFlowCatalog
         }
         else if (requiresNode["flows"] is not null)
             throw new FormatException($"{path}: requires.flows must be an object of flow id → version range");
-        var pools = (props[BrainFlowKeys.Pools] as JsonArray)?.Select(p => p!.GetValue<string>()).ToList() ?? new List<string>();
+        var pools = (props[BrainFlowKeys.Pools] as JsonArray)?.Select(p => p?.GetValue<string>() ?? string.Empty).ToList() ?? new List<string>();
         if (pools.Count == 0 || pools.Any(p => !CellPoolNames.TryParse(p, out _)))
             throw new FormatException($"{path}: customProperties.{BrainFlowKeys.Pools} must list desktop and/or saas");
         var elsaVersion = root["version"] is JsonValue v && v.TryGetValue<int>(out var ev) ? ev : 0;
@@ -140,11 +145,22 @@ public static class BrainFlowCatalog
         };
     }
 
-    /// <summary>The engine number in a <c>requires.engine</c> value (<c>"&gt;=N"</c>), or 0 when it is not one.</summary>
+    /// <summary>
+    /// The lowest engine that meets a <c>requires.engine</c> value (<c>"&gt;=N"</c> or <c>"&gt;=N.M"</c>), or 0 when
+    /// it is not one. Engines are whole numbers and a missing part counts as 0: 1 meets <c>&gt;=1.0</c>, and
+    /// <c>&gt;=1.1</c> needs 2.
+    /// </summary>
     public static int ParseEngineRequirement(string? text)
-        => text is { Length: > 2 } && text.StartsWith(">=", StringComparison.Ordinal)
-           && int.TryParse(text.AsSpan(2), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var n)
-            ? n : 0;
+    {
+        if (text is null || !text.StartsWith(">=", StringComparison.Ordinal)) return 0;
+        var parts = new List<int>();
+        foreach (var part in text[2..].Split('.'))
+        {
+            if (!int.TryParse(part, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var n)) return 0;
+            parts.Add(n);
+        }
+        return parts.Skip(1).Any(p => p > 0) && parts[0] < int.MaxValue ? parts[0] + 1 : parts[0];
+    }
 
     public static string Sha256Of(string text)
         => Sha256Of(Encoding.UTF8.GetBytes(text.Replace("\r\n", "\n", StringComparison.Ordinal)));

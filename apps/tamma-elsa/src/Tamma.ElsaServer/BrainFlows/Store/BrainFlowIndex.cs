@@ -86,8 +86,7 @@ public sealed record BrainFlowIndex
                 FlowIds = ids,
             };
         }
-        catch (Exception ex) when (ex is JsonException or KeyNotFoundException or InvalidOperationException or FormatException
-                                       or ArgumentException)
+        catch (Exception ex) when (ex is not BrainFlowRefusedException)
         {
             // The message of a JSON error can quote the document: name the error type only.
             throw new BrainFlowRefusedException(BrainFlowReasons.BadIndex, ex.GetType().Name);

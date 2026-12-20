@@ -20,9 +20,12 @@ public sealed class S3BrainFlowObjectStore : IBrainFlowObjectStore, IDisposable
 {
     private readonly AmazonS3Client _client;
     private readonly string _bucket;
+    private readonly TimeSpan _deadline;
 
-    public S3BrainFlowObjectStore(BrainFlowStoreOptions options)
+    /// <param name="deadline">The longest one object may take, its body and the retries included (default 45 seconds).</param>
+    public S3BrainFlowObjectStore(BrainFlowStoreOptions options, TimeSpan? deadline = null)
     {
+        _deadline = deadline ?? TimeSpan.FromSeconds(45);
         _bucket = options.Bucket;
         _client = new AmazonS3Client(
             new BasicAWSCredentials(options.AccessKeyId, options.SecretAccessKey),
@@ -39,13 +42,16 @@ public sealed class S3BrainFlowObjectStore : IBrainFlowObjectStore, IDisposable
 
     public async Task<byte[]?> GetAsync(string key, int maxBytes, CancellationToken ct)
     {
+        // The client's own timeout ends when the headers arrive; this one covers a body that stalls.
+        using var timed = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timed.CancelAfter(_deadline);
         try
         {
-            using var response = await _client.GetObjectAsync(new GetObjectRequest { BucketName = _bucket, Key = key }, ct).ConfigureAwait(false);
+            using var response = await _client.GetObjectAsync(new GetObjectRequest { BucketName = _bucket, Key = key }, timed.Token).ConfigureAwait(false);
             using var buffer = new MemoryStream();
             var chunk = new byte[16 * 1024];
             int read;
-            while ((read = await response.ResponseStream.ReadAsync(chunk, ct).ConfigureAwait(false)) > 0)
+            while ((read = await response.ResponseStream.ReadAsync(chunk, timed.Token).ConfigureAwait(false)) > 0)
             {
                 if (buffer.Length + read > maxBytes) throw new BrainFlowRefusedException(BrainFlowReasons.WrongHash, "larger than expected");
                 buffer.Write(chunk, 0, read);

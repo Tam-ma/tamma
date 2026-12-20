@@ -139,7 +139,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     /// <summary>SHA-256 of the definition file the run started on.</summary>
     public const string PropFlowSha256 = "Tamma:BrainCell:FlowSha256";
 
-    /// <summary>Sub-flow versions resolved at start from the flow's pinned ranges: <c>{ id: { version, definition_version_id, requires_engine } }</c>.</summary>
+    /// <summary>Sub-flow versions resolved at start from the flow's pinned ranges: <c>{ id: { version, definition_version_id, requires_engine, sha256 } }</c>.</summary>
     public const string PropSubflows = "Tamma:BrainCell:Subflows";
 
     /// <summary>"true" when the client declared <c>file_issue</c>; fan-out children inherit it.</summary>
@@ -345,7 +345,9 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 input[RepoGitPolicy.TriggerInput] = request.Trigger ?? RepoGitPolicy.AgentCommitTrigger;
             // The flow version this run keeps: the published one, or the newest this cell's engine
             // can run; its sub-flows are pinned now, to the newest version in each declared range.
-            var flow = await ResolveFlowAsync(definitionId, range: null, ct).ConfigureAwait(false);
+            // One set for the whole start: a refresh meanwhile must not mix two indexes.
+            var flows = _flowStore?.Active;
+            var flow = await ResolveFlowAsync(flows, definitionId, range: null, ct).ConfigureAwait(false);
             if (flow is { Row: null })
                 return BrainCellResult<InternalCellDirectiveResponse>.NeedsNewerCell(flow.RequiresEngine);
             if (flow is null && _definitions is not null)
@@ -366,7 +368,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 var subflows = new Dictionary<string, PinnedSubflow>(StringComparer.Ordinal);
                 foreach (var (subId, subRange) in DeclaredSubflows(flowRow))
                 {
-                    var sub = await ResolveFlowAsync(subId, subRange, ct).ConfigureAwait(false);
+                    var sub = await ResolveFlowAsync(flows, subId, subRange, ct).ConfigureAwait(false);
                     if (sub is not { Row: { } subRow })
                     {
                         _logger.LogError("Brain cell cannot start {Flow}: no runnable {Sub} version in {Range}", definitionId, subId, subRange);
@@ -374,7 +376,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                             ? BrainCellResult<InternalCellDirectiveResponse>.NeedsNewerCell(sub.RequiresEngine)
                             : BrainCellResult<InternalCellDirectiveResponse>.Fail(503, "subflow_unavailable");
                     }
-                    subflows[subId] = new PinnedSubflow(sub.Version, subRow.Id, sub.RequiresEngine);
+                    subflows[subId] = new PinnedSubflow(sub.Version, subRow.Id, sub.RequiresEngine,
+                        WorkflowSeeder.ReadCustomString(subRow.CustomProperties, BrainFlowKeys.FileSha256));
                 }
                 if (subflows.Count > 0)
                 {
@@ -1386,10 +1389,14 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 // The child runs the sub-flow version the parent pinned at start; a parent from before
                 // flow versions (no pin) keeps the published one.
                 var pin = PinnedSubflowsOf(parentState).TryGetValue(definitionId, out var p) ? p : null;
+                // With flows from the store, the published row can be anything (a Studio edit, an embedded file).
+                if (pin is null && _flowStore is not null && PropString(parentState, PropFlowSha256) is not null)
+                    throw new InvalidOperationException($"the flow starts {definitionId} but does not list it in requires.flows");
                 var childFlow = new Dictionary<string, object> { [DesktopStepMailbox.FlowIdProperty] = definitionId };
                 if (pin is not null)
                 {
                     if (pin.Version is { } pv) childFlow[DesktopStepMailbox.FlowVersionProperty] = pv;
+                    if (pin.Sha256 is { } sha256) childFlow[PropFlowSha256] = sha256;
                     childFlow[PropRequiresEngine] = pin.RequiresEngine.ToString(CultureInfo.InvariantCulture);
                 }
                 await childClient.CreateAndRunInstanceAsync(new CreateAndRunWorkflowInstanceRequest
@@ -1630,7 +1637,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     private sealed record PinnedSubflow(
         [property: JsonPropertyName("version")] string? Version,
         [property: JsonPropertyName("definition_version_id")] string DefinitionVersionId,
-        [property: JsonPropertyName("requires_engine")] int RequiresEngine);
+        [property: JsonPropertyName("requires_engine")] int RequiresEngine,
+        [property: JsonPropertyName("sha256")] string? Sha256 = null);
 
     /// <summary>
     /// The definition row a run of <paramref name="definitionId"/> starts on. <c>Row</c> is null
@@ -1639,10 +1647,10 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     /// </summary>
     private sealed record ResolvedFlow(WorkflowDefinition? Row, string? Version, int RequiresEngine);
 
-    private async Task<ResolvedFlow?> ResolveFlowAsync(string definitionId, FlowVersionRange? range, CancellationToken ct)
+    private async Task<ResolvedFlow?> ResolveFlowAsync(BrainFlowSet? flows, string definitionId, FlowVersionRange? range, CancellationToken ct)
     {
         if (_definitions is null) return null;
-        if (_flowStore is not null) return await ResolveStoreFlowAsync(_flowStore.Active, definitionId, range, ct).ConfigureAwait(false);
+        if (_flowStore is not null) return await ResolveStoreFlowAsync(flows, definitionId, range, ct).ConfigureAwait(false);
         var rows = (await _definitions.FindManyAsync(new WorkflowDefinitionFilter { DefinitionId = definitionId }, ct)
             .ConfigureAwait(false)).ToList();
         // An unpublished Studio draft (the latest row, not published) never runs: it can still change.

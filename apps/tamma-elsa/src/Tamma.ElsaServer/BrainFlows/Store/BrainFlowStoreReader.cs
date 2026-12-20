@@ -73,18 +73,25 @@ public sealed class BrainFlowStoreReader
     }
 
     /// <summary>
-    /// Keeps <paramref name="set"/> as the last good one: its files first, the index last. False when
-    /// another cell on this database has trusted a higher number meanwhile.
+    /// Keeps <paramref name="set"/> as the last good one: its files first, the index last. Call it once
+    /// every version is seeded, so a restart never starts from a set that could not be. Leaves the kept
+    /// copy alone when another cell on this database has kept a higher number.
     /// </summary>
-    public Task<bool> KeepAsync(BrainFlowSet set, CancellationToken ct) => LockedAsync(async () =>
+    public Task KeepAsync(BrainFlowSet set, CancellationToken ct) => LockedAsync(async () =>
     {
-        if (await ReadTrustedAsync(ct).ConfigureAwait(false) is { } trusted && trusted.Seq > set.Index.Seq) return false;
+        if (await ReadAsync(Key("index"), ct).ConfigureAwait(false) is { } kept && SeqOf(kept) > set.Index.Seq) return false;
         foreach (var file in set.Files)
             if (await ReadAsync(FileKey(file.Sha256), ct).ConfigureAwait(false) != file.Json)
                 await WriteAsync(FileKey(file.Sha256), file.Json, ct).ConfigureAwait(false);
         await WriteAsync(Key("index"), set.Index.Envelope, ct).ConfigureAwait(false);
         return true;
     }, ct);
+
+    private long SeqOf(string envelope)
+    {
+        try { return BrainFlowIndex.Open(Encoding.UTF8.GetBytes(envelope), _options.Channel, keys: null).Seq; }
+        catch (BrainFlowRefusedException) { return 0; } // A damaged copy is replaced.
+    }
 
     /// <summary>Refuses a number lower than the highest trusted; remembers a higher one.</summary>
     private Task<bool> TrustAsync(BrainFlowIndex index, CancellationToken ct) => LockedAsync(async () =>
@@ -140,7 +147,8 @@ public sealed class BrainFlowStoreReader
                     entry.Key, entry.Sha256, string.Join(", ", problems.Select(p => p.Rule).Distinct()));
                 continue;
             }
-            if (file!.RunsIn(_pool)) files.Add(file);
+            // Keep the exact signed bytes: Parse normalizes line endings, which would change the hash.
+            if (file!.RunsIn(_pool)) files.Add(file with { Json = text, Sha256 = entry.Sha256 });
         }
         return new BrainFlowSet(index, files, needNewer, complete);
     }

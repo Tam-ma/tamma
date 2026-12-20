@@ -24,8 +24,8 @@ Tamma adds:
 
 | Field | Meaning |
 |---|---|
-| `requires.engine` | `">=N"`: the lowest cell engine API version that can run this version. |
-| `requires.flows` | Sub-workflows this flow starts, each pinned to a range: `{"desktop-subtask": "^1.0.0"}`. |
+| `requires.engine` | `">=N"`: the lowest cell engine API version that can run this version (`">=N.0"` means the same). |
+| `requires.flows` | Sub-workflows this flow starts, each pinned to a range: `{"desktop-subtask": "^1.0.0"}`. With flows from the store, a sub-workflow not listed here is not started. |
 | `customProperties["tamma:flowVersion"]` | This version, `major.minor.patch`. Must match the file name. |
 | `customProperties["tamma:pools"]` | `["desktop"]` or `["desktop", "saas"]`: which cells load it. |
 | `customProperties["tamma:rollbackOf"]` | Set on a rollback: the earlier version it republishes. |

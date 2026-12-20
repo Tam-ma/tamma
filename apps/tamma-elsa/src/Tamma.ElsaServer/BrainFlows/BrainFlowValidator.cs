@@ -37,16 +37,16 @@ public static class BrainFlowValidator
     /// <summary>Reads and checks one file. The file is null when it cannot be read at all.</summary>
     public static (BrainFlowFile? File, IReadOnlyList<BrainFlowProblem> Problems) Read(string json, string path, IServiceProvider services)
     {
-        BrainFlowFile file;
+        // Any error is this file's alone: one bad version must not take the others down.
         try
         {
-            file = BrainFlowCatalog.Parse(json, path);
+            var file = BrainFlowCatalog.Parse(json, path);
+            return (file, Validate(file, services));
         }
-        catch (Exception ex) when (ex is FormatException or System.Text.Json.JsonException or InvalidOperationException or ArgumentException)
+        catch (Exception ex)
         {
             return (null, new[] { new BrainFlowProblem(Unreadable, ex.Message) });
         }
-        return (file, Validate(file, services));
     }
 
     public static IReadOnlyList<BrainFlowProblem> Validate(BrainFlowFile file, IServiceProvider services)
