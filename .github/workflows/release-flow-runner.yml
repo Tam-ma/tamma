@@ -1,0 +1,226 @@
+name: Release flow runner
+
+# Publishes Brain's flow runner (apps/tamma-elsa/tools/Tamma.FlowRunner) for programs that
+# run it without a checkout, such as the flow editor: per system one archive with a
+# self-contained build (no .NET install needed) and a COMMIT file.
+#
+# * a push to main that changes the runner or what it builds from → release
+#   `flow-runner-<short commit>`
+# * run by hand with a commit on main → release that commit (left out: main's latest)
+# * pull requests that change either, or this file → build and try out, nothing published
+#
+# The release holds the runner only. It has no flows: every command is given a
+# definition file or folder.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/release-flow-runner.yml
+      - apps/tamma-elsa/global.json
+      - apps/tamma-elsa/Directory.Build.props
+      - apps/tamma-elsa/tools/Tamma.FlowRunner/**
+      - apps/tamma-elsa/src/Tamma.ElsaServer/**
+      - apps/tamma-elsa/src/Tamma.Activities/**
+      - apps/tamma-elsa/src/Tamma.Activities.Guardrails/**
+      - apps/tamma-elsa/src/Tamma.Core/**
+      - apps/tamma-elsa/src/Tamma.Data/**
+      - apps/tamma-elsa/src/Tamma.Platforms.Abstractions/**
+  pull_request:
+    paths:
+      - .github/workflows/release-flow-runner.yml
+      - apps/tamma-elsa/global.json
+      - apps/tamma-elsa/Directory.Build.props
+      - apps/tamma-elsa/tools/Tamma.FlowRunner/**
+      - apps/tamma-elsa/src/Tamma.ElsaServer/**
+      - apps/tamma-elsa/src/Tamma.Activities/**
+      - apps/tamma-elsa/src/Tamma.Activities.Guardrails/**
+      - apps/tamma-elsa/src/Tamma.Core/**
+      - apps/tamma-elsa/src/Tamma.Data/**
+      - apps/tamma-elsa/src/Tamma.Platforms.Abstractions/**
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: Commit on main to release (full or short). Empty means main's latest.
+        required: false
+        default: ""
+      publish:
+        description: Publish the release. Off builds and tries out only.
+        type: boolean
+        default: true
+
+permissions: {}
+
+concurrency:
+  group: >-
+    release-flow-runner-${{ github.event_name == 'pull_request' && github.ref ||
+      inputs.commit || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  DOTNET_NOLOGO: "1"
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+  PROJECT: apps/tamma-elsa/tools/Tamma.FlowRunner/Tamma.FlowRunner.csproj
+
+jobs:
+  plan:
+    name: What to release
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      sha: ${{ steps.plan.outputs.sha }}
+      tag: ${{ steps.plan.outputs.tag }}
+      build: ${{ steps.plan.outputs.build }}
+      publish: ${{ steps.plan.outputs.publish }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Find the commit and its release
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          INPUT_COMMIT: ${{ inputs.commit }}
+          INPUT_PUBLISH: ${{ inputs.publish }}
+          PR_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          publish=true
+          case "$EVENT" in
+            pull_request) sha=$PR_SHA; publish=false ;;
+            workflow_dispatch)
+              sha=$(git rev-parse --verify --quiet "${INPUT_COMMIT:-origin/main}^{commit}") ||
+                { echo "::error::No commit '$INPUT_COMMIT' in this repository"; exit 1; }
+              git merge-base --is-ancestor "$sha" origin/main ||
+                { echo "::error::$sha is not on main"; exit 1; }
+              [ "$INPUT_PUBLISH" = true ] || publish=false ;;
+            *) sha=$GITHUB_SHA ;;
+          esac
+          tag="flow-runner-${sha:0:7}"
+          build=true
+          if [ "$publish" = true ] && gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::notice::$tag is released already"
+            build=false
+            publish=false
+          fi
+          echo "commit: $sha; tag: $tag; build: $build; publish: $publish"
+          printf 'sha=%s\ntag=%s\nbuild=%s\npublish=%s\n' "$sha" "$tag" "$build" "$publish" >>"$GITHUB_OUTPUT"
+
+  runner:
+    name: ${{ matrix.target }}
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
+    strategy:
+      matrix:
+        include:
+          - { os: macos-15, target: aarch64-apple-darwin, rid: osx-arm64 }
+          - { os: macos-15-intel, target: x86_64-apple-darwin, rid: osx-x64 }
+          # An older system, so the program starts on older ones too.
+          - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu, rid: linux-x64 }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, rid: win-x64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    env:
+      NAME: tamma-flow-runner-${{ matrix.target }}
+    steps:
+      - name: Keep line endings as they are
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
+        with:
+          dotnet-version: 8.0.x
+      - name: Build
+        env:
+          RID: ${{ matrix.rid }}
+        run: |
+          set -euo pipefail
+          dotnet publish "$PROJECT" -c Release -r "$RID" --self-contained -o "$NAME"
+      - name: Pack
+        env:
+          SHA: ${{ needs.plan.outputs.sha }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' "$SHA" >"$NAME/COMMIT"
+          mkdir dist
+          tar -czf "dist/$NAME.tar.gz" "$NAME"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: archive-${{ matrix.target }}
+          path: dist
+          if-no-files-found: error
+          retention-days: 1
+      # From the archive and outside the checkout, as its users have it.
+      - name: Start what was packed
+        env:
+          SHA: ${{ needs.plan.outputs.sha }}
+        run: |
+          set -euo pipefail
+          archive="$PWD/dist/$NAME.tar.gz"
+          out=$(mktemp -d)
+          cd "$out"
+          tar -xzf "$archive"
+          mkdir flows
+          exe=Tamma.FlowRunner
+          if [ "$RUNNER_OS" = Windows ]; then exe+=.exe; fi
+          "$NAME/$exe" manifest --flows flows >manifest.json || { cat manifest.json; exit 1; }
+          jq -e '.manifest_version == 1 and .flows == []' manifest.json
+          [ "$(cat "$NAME/COMMIT")" = "$SHA" ]
+
+  publish:
+    name: Publish
+    needs: [plan, runner]
+    if: needs.plan.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: archive-*
+          path: dist
+          merge-multiple: true
+      - name: Check that every file is here
+        run: |
+          set -euo pipefail
+          cd dist
+          files=()
+          for t in aarch64-apple-darwin x86_64-apple-darwin x86_64-unknown-linux-gnu x86_64-pc-windows-msvc; do
+            files+=("tamma-flow-runner-$t.tar.gz")
+          done
+          sha256sum "${files[@]}" | tee SHA256SUMS
+      - uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
+        with:
+          subject-path: dist/*.tar.gz
+      # All files at once: a release is never seen without one of them. It is never
+      # the repository's "latest".
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ needs.plan.outputs.sha }}
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          set -euo pipefail
+          readme="https://github.com/$GITHUB_REPOSITORY/blob/$SHA/apps/tamma-elsa/tools/Tamma.FlowRunner/README.md"
+          notes="Brain's flow runner, built from commit $SHA. It runs a Brain flow definition file on this computer with no live cell: no Docker, no database, no network. It holds no flows; each command is given a definition file or folder.
+
+          One archive per system. Each has a folder \`tamma-flow-runner-<system>\` with the program (\`Tamma.FlowRunner\`, on Windows \`Tamma.FlowRunner.exe\`), built self-contained so no .NET install is needed, and a \`COMMIT\` file with the commit. \`SHA256SUMS\` covers every archive.
+
+          Commands and events: [README]($readme)."
+          gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --target "$SHA" \
+            --prerelease --latest=false --title "Flow runner ${TAG#flow-runner-}" \
+            --notes "$notes"
