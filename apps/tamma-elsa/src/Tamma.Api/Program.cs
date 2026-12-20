@@ -581,6 +581,14 @@ builder.Services.AddSingleton<Tamma.Api.Services.Chat.IUserChannelSender,
     Tamma.Api.Services.Chat.SignalRUserChannelSender>();
 builder.Services.AddScoped<Tamma.Api.Services.Chat.IChatWorkflowInitiationService,
     Tamma.Api.Services.Chat.ChatWorkflowInitiationService>();
+// Story D15-26 Part A — live `status-answer` job (classify → read-only gather → reconcile → answer + computed check → fix-stale)
+// wired into SaaS WebSocket chat (OrchestratorChatService + OrchestratorAgentInstance).
+builder.Services.AddScoped<Tamma.Api.Services.StatusAnswer.IStatusAnswerSourceGatherer,
+    Tamma.Api.Services.StatusAnswer.LiveStatusAnswerSourceGatherer>();
+builder.Services.AddScoped<Tamma.Api.Services.StatusAnswer.IStatusAnswerStaleFixer,
+    Tamma.Api.Services.StatusAnswer.StatusAnswerStaleFixer>();
+builder.Services.AddScoped<Tamma.Api.Services.StatusAnswer.IStatusAnswerService,
+    Tamma.Api.Services.StatusAnswer.StatusAnswerService>();
 builder.Services.AddScoped<Tamma.Api.Services.Channels.IOrchestratorChatRelay,
     Tamma.Api.Services.Chat.OrchestratorChatService>();
 builder.Services.AddScoped<Tamma.Api.Services.Tasks.TaskInboxProjection>();
@@ -3557,6 +3565,11 @@ engine.MapGet("/runs/{correlationId}/replay", EngineEndpoints.ReplayRun);
 // Story 40-4 — where a restarted cycle's task loop resumes (git + AGENT_RUN.* events +
 // the accepted task list). Read-only; inherits WorkflowsView; tenant-scoped.
 engine.MapGet("/issues/{issueNumber:int}/task-resume", TaskResumeEndpoints.GetTaskResume);
+// Story D15-26 — the engine's StatusAnswerWorkflow reads live sources through the same gatherer as
+// chat. Read-only. Engine-only: the caller names the acting user, so a person's token must never
+// reach it (one member could read another's threads and approvals).
+engine.MapGet("/status-answer/gather", Tamma.Api.Endpoints.StatusAnswerEngineEndpoints.Gather)
+    .RequireAuthorization("EngineServiceOnly");
 engine.MapGet("/events/state", EngineEndpoints.GetEventsState);
 engine.MapGet("/events/logs", EngineEndpoints.GetEventsLogs);
 engine.MapPost("/store-context", EngineEndpoints.StoreContext).RequireAuthorization("WorkflowsManage");

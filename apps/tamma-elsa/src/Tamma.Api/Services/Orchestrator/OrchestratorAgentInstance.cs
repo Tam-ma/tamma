@@ -8,10 +8,12 @@ using Tamma.Api.Services.Access;
 using Tamma.Api.Services.Agents;
 using Tamma.Api.Services.Documents;
 using Tamma.Api.Services.Orchestrator.Tools;
+using Tamma.Api.Services.StatusAnswer;
 using Tamma.Core.Documents;
 using Tamma.Core.Documents.Channels;
 using Tamma.Core.Documents.Policy;
 using Tamma.Core.Documents.Types;
+using Tamma.Core.StatusAnswer;
 using Tamma.Data.Entities;
 using Tamma.Data.Repositories;
 
@@ -54,6 +56,7 @@ public sealed class OrchestratorAgentInstance
     private readonly ILogger<OrchestratorAgentInstance> _logger;
     private readonly Func<Guid, GuidanceReply, CancellationToken, Task>? _onGuidanceReply;
     private readonly Func<Guid, AgentConversationMessage, CancellationToken, Task>? _sendToUser;
+    private readonly IStatusAnswerService? _statusAnswer;
 
     private readonly SemaphoreSlim _turnLock = new(1, 1);
     private readonly SemaphoreSlim _acceptanceLock = new(1, 1);
@@ -89,7 +92,8 @@ public sealed class OrchestratorAgentInstance
         ILogger<OrchestratorAgentInstance> logger,
         TimeProvider? timeProvider = null,
         Func<Guid, GuidanceReply, CancellationToken, Task>? onGuidanceReply = null,
-        Func<Guid, AgentConversationMessage, CancellationToken, Task>? sendToUser = null)
+        Func<Guid, AgentConversationMessage, CancellationToken, Task>? sendToUser = null,
+        IStatusAnswerService? statusAnswer = null)
     {
         if (tenantId == Guid.Empty)
             throw new ArgumentException("TenantId is required for an OrchestratorAgentInstance.", nameof(tenantId));
@@ -108,6 +112,7 @@ public sealed class OrchestratorAgentInstance
         _timeProvider = timeProvider ?? TimeProvider.System;
         _onGuidanceReply = onGuidanceReply;
         _sendToUser = sendToUser;
+        _statusAnswer = statusAnswer;
 
         Session = new OrchestratorSession(tenantId);
         var now = _timeProvider.GetUtcNow();
@@ -727,9 +732,63 @@ public sealed class OrchestratorAgentInstance
             if (recorder is not null)
                 await recorder.RecordReceivedAsync(_tenantId, userId, message, ct).ConfigureAwait(false);
 
+            var correlationId = $"chat:{message.ConversationId:D}";
+
+            // Story D15-26 flow-selection rule: any status-shaped question MUST route to `status-answer`
+            // (live sources read in this turn), never a direct reply from cached session memory.
+            if (_statusAnswer is not null && StatusAnswerFlowSelector.IsStatusQuestion(message.Text))
+            {
+                string statusText;
+                string? statusIssueId = null;
+                try
+                {
+                    var statusRequest = new StatusAnswerRequest(
+                        TenantId: _tenantId,
+                        ActingUserId: userId,
+                        ConversationId: message.ConversationId,
+                        Question: message.Text);
+                    var statusResult = await _statusAnswer.AnswerAsync(statusRequest, ct).ConfigureAwait(false);
+                    statusText = statusResult.Answer.RenderedReply;
+                    statusIssueId = statusResult.Classification.IssueId;
+
+                    // The caller sends this reply after we return: save the run's audit events
+                    // alongside it instead of holding the reply for them. RecordAsync never throws.
+                    _ = _statusAnswer.RecordAsync(statusRequest, statusResult, CancellationToken.None);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    _logger.LogError("status-answer failed for tenant {TenantId}: {Error}", _tenantId, ex.GetType().Name);
+                    statusText = StatusAnswerService.FailedReplyFor(message.Text);
+                }
+
+                var statusReply = new AgentConversationMessage(
+                    message.ConversationId,
+                    userId,
+                    Direction: "agent->user",
+                    Text: statusText);
+
+                if (recorder is not null)
+                    await recorder.RecordSentAsync(_tenantId, userId, statusReply, ct).ConfigureAwait(false);
+
+                await EmitDecisionMadeAsync(
+                    kind: "chat",
+                    routing: StatusAnswerPolicy.WorkflowDefinitionId,
+                    decisionKind: StatusAnswerPolicy.WorkflowDefinitionId,
+                    reasoningSummary: Bounded(statusReply.Text, 512),
+                    rulesVersion: null,
+                    decisionSessionId: null,
+                    issueId: statusIssueId,
+                    correlationId: correlationId,
+                    assignedRole: null,
+                    preGated: true,
+                    clamped: false,
+                    actingUserId: userId).ConfigureAwait(false);
+
+                return statusReply;
+            }
+
             var config = (await ResolveConfigAsync(ct).ConfigureAwait(false)).Config;
             await HandOffIfModelChangedAsync(config, ct).ConfigureAwait(false);
-            var correlationId = $"chat:{message.ConversationId:D}";
 
             // Per-user attenuated tool context: tools enforce user X's 39-20 scope & write flag.
             var toolCtx = new OrchestratorToolContext(

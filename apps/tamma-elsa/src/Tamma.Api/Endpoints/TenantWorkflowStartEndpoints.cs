@@ -51,6 +51,8 @@ public static class TenantStartableWorkflows
         // Story 41-11 — triage the repository's open tech-debt and known-issue issues now,
         // instead of waiting for the scheduled run.
         "tech-debt-triage",
+        // Story D15-26 — live-source status-answer job (read-only gather, reconcile, computed claim check, fix-stale).
+        "status-answer",
     };
 }
 

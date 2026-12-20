@@ -51,6 +51,33 @@ public sealed class OrchestratorChatServiceTests
         sender.VerifyNoOtherCalls();
     }
 
+    [TestCase("What's the status?", "could not read the live sources")]
+    [TestCase("ما الحالة؟", "تعذّرت قراءة المصادر")]
+    public async Task A_status_question_needs_no_agent_and_a_failed_read_says_so_in_the_persons_language(string question, string reply)
+    {
+        var (tenantId, userId) = (Guid.NewGuid(), Guid.NewGuid());
+        var recorder = new Mock<IChatTranscriptRecorder>();
+        string? pushed = null;
+        var sender = new Mock<IUserChannelSender>();
+        sender.Setup(s => s.SendToUserAsync(tenantId, userId, It.IsAny<ChannelEnvelope>(), It.IsAny<CancellationToken>()))
+            .Callback<Guid, Guid, ChannelEnvelope, CancellationToken>((_, _, e, _) => pushed = ((AgentConversationMessage)e.Message).Text)
+            .Returns(Task.CompletedTask);
+        var status = new Mock<Tamma.Api.Services.StatusAnswer.IStatusAnswerService>();
+        status.Setup(s => s.AnswerAsync(It.IsAny<Tamma.Api.Services.StatusAnswer.StatusAnswerRequest>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("secret detail"));
+
+        // A strict registry with no setup: asking for the agent would throw.
+        var svc = new OrchestratorChatService(
+            new Mock<IOrchestratorAgentRegistry>(MockBehavior.Strict).Object, recorder.Object, sender.Object,
+            Options.Create(new OrchestratorHostOptions { Enabled = false }), NullLogger<OrchestratorChatService>.Instance, status.Object);
+
+        var result = await svc.RelayUserMessageAsync(
+            tenantId, userId, new AgentConversationMessage(Guid.NewGuid(), userId, "user->agent", question), CancellationToken.None);
+
+        result.Accepted.Should().BeTrue();
+        pushed.Should().Contain(reply).And.NotContain("secret detail");
+    }
+
     [Test]
     public async Task Online_agent_records_RECEIVED_before_turn_and_SENT_before_channel_push_with_scope_refusal()
     {

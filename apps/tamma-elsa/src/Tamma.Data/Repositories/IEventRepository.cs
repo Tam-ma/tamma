@@ -220,6 +220,48 @@ public interface IEventRepository
             "tenant-scoped EventRepository, which routes via ITenantDbContextFactory.");
 
     /// <summary>
+    /// D15-26 — the newest <paramref name="limit"/> events of ONE tenant whose
+    /// <see cref="DomainEvent.Type"/> starts with NONE of <paramref name="excludedTypePrefixes"/>,
+    /// newest first (<see cref="DomainEvent.SequenceNumber"/> descending). The exclusion happens in
+    /// the query, so excluded families (chat traffic, say) never use up the window. Same hard
+    /// tenant guard as <see cref="QueryEventsAsync"/>: an empty tenant id throws
+    /// <see cref="NotSupportedException"/>, there is no cross-tenant read path.
+    ///
+    /// <para>The default implementation pages through <see cref="QueryEventsAsync"/> and filters,
+    /// so a repository that only supports the base query keeps working; <c>EventRepository</c>
+    /// overrides it with one SQL <c>NOT LIKE</c> query.</para>
+    /// </summary>
+    async Task<IReadOnlyList<DomainEvent>> QueryRecentExcludingTypePrefixesAsync(
+        Guid tenantId, IReadOnlyList<string> excludedTypePrefixes, int limit)
+    {
+        if (tenantId == Guid.Empty)
+            throw new NotSupportedException("QueryRecentExcludingTypePrefixesAsync requires a non-empty tenant id.");
+        ArgumentNullException.ThrowIfNull(excludedTypePrefixes);
+        ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
+
+        const int pageSize = 200;
+        const int maxPages = 25;
+        var kept = new List<DomainEvent>();
+        long? cursor = null;
+        for (var page = 0; page < maxPages && kept.Count < limit; page++)
+        {
+            var (rows, _) = await QueryEventsAsync(
+                tenantId, null, false, null, null, null, null, cursor, pageSize, false).ConfigureAwait(false);
+            foreach (var row in rows)
+            {
+                if (!excludedTypePrefixes.Any(p => row.Type.StartsWith(p, StringComparison.Ordinal)))
+                {
+                    kept.Add(row);
+                    if (kept.Count == limit) break;
+                }
+            }
+            if (rows.Count < pageSize) break;
+            cursor = rows[^1].SequenceNumber;
+        }
+        return kept;
+    }
+
+    /// <summary>
     /// Story 43-15 (Amendment 2-H) — COUNT events whose <see cref="DomainEvent.Type"/>
     /// starts with <paramref name="typePrefix"/> and whose
     /// <see cref="DomainEvent.CreatedAt"/> is at/after <paramref name="sinceUtc"/>,

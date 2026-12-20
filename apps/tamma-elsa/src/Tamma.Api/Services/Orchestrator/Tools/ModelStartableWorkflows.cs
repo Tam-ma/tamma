@@ -36,6 +36,8 @@ public static class ModelStartableWorkflows
             ["backlog-prioritization"] = Keys("backlogScope", "itemsJson"),
             // issueLabels overrides the tenant's auto-labels (which issues the loop picks up): policy.
             ["adl-orchestrator"] = Keys("baseBranch"),
+            // Story D15-26 — live status-answer flow (classify → read-only gather → reconcile → answer → fix-stale).
+            ["status-answer"] = Keys("question", "issueId", "pullRequestNumber", "workflowInstanceId"),
         }.ToFrozenDictionary(StringComparer.Ordinal);
 
     /// <summary>
