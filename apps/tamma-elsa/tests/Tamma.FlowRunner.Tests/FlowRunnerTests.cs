@@ -289,6 +289,46 @@ public class FlowRunnerTests
     }
 
     [Test]
+    public async Task After_a_childs_wait_expired_the_children_and_the_parent_go_on()
+    {
+        // A made-up child that asks after each step.
+        var folder = Path.Combine(_tmp, "flows");
+        foreach (var file in Directory.GetFiles(SampleFlows.Folder, "*.json", SearchOption.AllDirectories))
+        {
+            var copy = Path.Combine(folder, Path.GetRelativePath(SampleFlows.Folder, file));
+            Directory.CreateDirectory(Path.GetDirectoryName(copy)!);
+            var flow = JsonNode.Parse(File.ReadAllText(file))!;
+            if (flow["definitionId"]!.GetValue<string>() == "desktop-subtask")
+            {
+                var connections = flow["root"]!["connections"]!.AsArray();
+                foreach (var c in connections)
+                    if (c!["source"]!["activity"]!.GetValue<string>() is var from && from is "Step" or "Human")
+                        c["target"]!["activity"] = from == "Step" ? "Human" : "Advance";
+            }
+            File.WriteAllText(copy, flow.ToJsonString());
+        }
+        var args = new[] { "--definition", Path.Combine(folder, "desktop-issue-cycle", "1.0.0.json"), "--flows", folder };
+
+        var (code, output, error) = await RunAsync(args.Prepend("dry-run").Concat(new[] { "--label", "fanout:2", "--label", "tamma:docs", "--protocol", "v2",
+            "--stubs", Write("stubs.json", """{"steps":{"*":{"expired":true}}}""") }).ToArray());
+        code.Should().Be(0, error + output);
+        Check(output);
+
+        (code, output, _) = await RunAsync(args.Prepend("replay").Concat(new[] { "--recording", Write("run.jsonl", output) }).ToArray());
+        code.Should().Be(0, output);
+        Check(output);
+
+        static void Check(string output)
+        {
+            Replies(output).Count(r => r["expired"] is not null && r["child"]!.GetValue<bool>()).Should().BeGreaterThan(1);
+            var events = Lines(output);
+            events.Single(e => Type(e) == "bridge.fan_in")["children"]!.AsArray()
+                .Select(c => c!["outcome"]!.GetValue<string>()).Should().Equal("completed", "completed");
+            events.Last(e => Type(e) == "run.finished")["status"]!.GetValue<string>().Should().Be("finished");
+        }
+    }
+
+    [Test]
     public async Task A_wait_without_a_deadline_cannot_expire()
     {
         var (code, output, _) = await RunAsync("dry-run", "--definition", Definition("desktop-requirements"),
@@ -301,6 +341,7 @@ public class FlowRunnerTests
 
     [TestCase("""{"expired":true,"choice":"approve"}""", "no choice or answer")]
     [TestCase("""{"expired":true,"answer":"yes"}""", "no choice or answer")]
+    [TestCase("""{"expired":null}""", "expired is true or false")]
     [TestCase("""{"expired":"yes"}""", "cannot read")]
     public async Task An_expired_wait_with_an_answer_is_a_usage_error(string entry, string message)
     {

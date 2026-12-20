@@ -73,7 +73,9 @@ public abstract record ClientReply
     /// <summary>The <c>expired</c> field of a reply or a stub; a wait that expires has no choice or answer.</summary>
     internal static bool ExpiredOf(JsonObject o, string where)
     {
-        if (o["expired"]?.GetValue<bool>() is not true) return false;
+        if (!o.TryGetPropertyValue("expired", out var expired)) return false;
+        if (expired is null) throw new FormatException($"{where}: expired is true or false");
+        if (!expired.GetValue<bool>()) return false;
         return o["choice"] is null && o["answer"] is null ? true
             : throw new FormatException($"{where}: an expired wait has no choice or answer");
     }
@@ -198,7 +200,8 @@ public sealed class Driver(FlowHost host, EventSink sink, IStepClient client, bo
         await DirectedAsync(started, root: true, ct).ConfigureAwait(false);
         if (!started.Ok) return Failed(started, 0);
 
-        var last = started.Value;
+        // Null after a child's wait expired: the bridge then shows what comes next.
+        InternalCellDirectiveResponse? last = started.Value!;
         var interactions = 0;
         while (interactions < MaxInteractions)
         {
@@ -234,7 +237,7 @@ public sealed class Driver(FlowHost host, EventSink sink, IStepClient client, bo
             }
             if (next is null)
             {
-                return last.ElsaInstanceId == _rootId && IsTerminal(last.Decision)
+                return last?.ElsaInstanceId == _rootId && IsTerminal(last.Decision)
                     ? new Result("finished", TerminalOf(last.Decision), interactions)
                     : new Result("bridge_error", "the run has no pending step and did not end", interactions);
             }
@@ -246,6 +249,19 @@ public sealed class Driver(FlowHost host, EventSink sink, IStepClient client, bo
             replyJson["child"] = next.IsChild;
             sink.Emit("client.reply", replyJson);
 
+            if (reply is ClientReply.Answer { Expired: true })
+            {
+                var expired = await CallAsync(async _ => BrainCellResult<bool>.Success(
+                    await host.ExpireWaitAsync(next.ElsaInstanceId, next.BookmarkToken, ct).ConfigureAwait(false))).ConfigureAwait(false);
+                if (expired is { Value: false })
+                    return new Result("client_stopped", $"the wait at {next.StageId} has no deadline, so it cannot expire", interactions);
+                if (expired is not null && next.IsChild)
+                {
+                    interactions++;
+                    last = null;
+                    continue;
+                }
+            }
             var response = reply switch
             {
                 ClientReply.Receipt r => await CallAsync(b => b.NextStepAsync(new InternalCellNextStepRequest
@@ -258,7 +274,8 @@ public sealed class Driver(FlowHost host, EventSink sink, IStepClient client, bo
                     StageId = r.StageId,
                     Receipt = r.Body,
                 }, ct)).ConfigureAwait(false),
-                ClientReply.Answer { Expired: true } => await ExpireAsync(next, request, ct).ConfigureAwait(false),
+                // The deadline passed: a repeated start answers where the run is now.
+                ClientReply.Answer { Expired: true } => await CallAsync(b => b.StartAsync(request, ct)).ConfigureAwait(false),
                 ClientReply.Answer a => await CallAsync(b => b.RespondAsync(new InternalCellRespondRequest
                 {
                     RunId = runId,
@@ -271,8 +288,6 @@ public sealed class Driver(FlowHost host, EventSink sink, IStepClient client, bo
                 }, ct)).ConfigureAwait(false),
                 _ => throw new InvalidOperationException(),
             };
-            if (response is { Error: NoDeadline })
-                return new Result("client_stopped", $"the wait at {next.StageId} has no deadline, so it cannot expire", interactions);
             interactions++;
             if (response is null) return new Result("aborted", null, interactions);
             await DirectedAsync(response, root: !next.IsChild, ct).ConfigureAwait(false);
@@ -281,14 +296,6 @@ public sealed class Driver(FlowHost host, EventSink sink, IStepClient client, bo
         }
         return new Result("max_interactions", $"stopped after {MaxInteractions} replies", interactions);
     }
-
-    private const string NoDeadline = "no_deadline";
-
-    /// <summary>Lets the wait's deadline pass, then asks the bridge where the run is: a repeated start answers that.</summary>
-    private Task<BrainCellResult<InternalCellDirectiveResponse>?> ExpireAsync(Directive wait, InternalCellStartRequest start, CancellationToken ct)
-        => CallAsync(async bridge => await host.ExpireWaitAsync(wait.ElsaInstanceId, wait.BookmarkToken, ct).ConfigureAwait(false)
-            ? await bridge.StartAsync(start, ct).ConfigureAwait(false)
-            : BrainCellResult<InternalCellDirectiveResponse>.Fail(409, NoDeadline));
 
     /// <summary>One bridge call; null when the person aborted during it (the flow stops where it is, so its answer means nothing).</summary>
     private async Task<BrainCellResult<T>?> CallAsync<T>(Func<IBrainCellBridgeService, Task<BrainCellResult<T>>> call)
@@ -307,9 +314,9 @@ public sealed class Driver(FlowHost host, EventSink sink, IStepClient client, bo
     private sealed record FanIn(string StageId, string BookmarkToken, List<InternalChildResult> Children);
 
     /// <summary>What comes next: the directive just returned, else a waiting child's, else the fan-in once every child ended, else the root's.</summary>
-    private async Task<(Directive? Directive, FanIn? FanIn)> NextAsync(InternalCellDirectiveResponse last, string rootId, CancellationToken ct)
+    private async Task<(Directive? Directive, FanIn? FanIn)> NextAsync(InternalCellDirectiveResponse? last, string rootId, CancellationToken ct)
     {
-        if (last.Decision is InternalCellDecision.Execute or InternalCellDecision.AwaitHuman)
+        if (last?.Decision is InternalCellDecision.Execute or InternalCellDecision.AwaitHuman)
             return (new Directive(last.ElsaInstanceId, last.BookmarkToken, last.WorkflowId ?? host.Flow.FlowId, last.Decision,
                 last.ElsaInstanceId != rootId, last.FlowId, last.FlowVersion), null);
 

@@ -97,6 +97,8 @@ To try a failure or an escalation in a dry run, name the steps that should answe
 - `expired: true` lets the question's deadline pass instead: the runner fires the wait's own timer, and
   the flow leaves by its `Expired` port. It takes no `choice` or `answer` (exit 2). A wait without a
   deadline never expires: the run ends as `client_stopped`.
+  When a fan-out child's wait expires there is no `bridge.directive` line for it; the run goes on with
+  what the bridge shows next.
 - An object applies on every visit to the step. A list applies visit by visit, then the normal stub returns.
   A list under `*` counts the visits of each step.
 - A stage that hands out a step and then asks the person (such as `ask`) counts the two apart:
