@@ -14,6 +14,8 @@ using Tamma.Activities.BrainCell;
 using Tamma.ElsaServer;
 using Tamma.ElsaServer.BrainCell;
 using Tamma.ElsaServer.BrainFlows;
+using Tamma.ElsaServer.BrainFlows.Store;
+using Tamma.ElsaServer.Endpoints;
 
 namespace Tamma.FlowRunner;
 
@@ -72,6 +74,7 @@ public sealed class FlowHost : IAsyncDisposable
             Key = new byte[32],
             PackVersion = "tamma-flow-runner",
         });
+        services.AddBrainFlowState(new BrainFlowStoreOptions());
         services.AddSingleton<BrainCellInstanceLocks>();
         services.AddScoped<IBrainCellBridgeService, ElsaBrainCellBridgeService>();
         var provider = services.BuildServiceProvider();
@@ -101,20 +104,10 @@ public sealed class FlowHost : IAsyncDisposable
             NullLogger<WorkflowSeeder>.Instance,
             provider.GetRequiredService<BrainCellOptions>(),
             provider.GetRequiredService<WorkflowSeedReadiness>());
-        using (var seedScope = provider.CreateScope())
-        {
-            var sp = seedScope.ServiceProvider;
-            async Task SeedAsync(IReadOnlyList<BrainFlowFile> versions) => await seeder.SeedFlowVersionsAsync(
-                versions, sp, sp.GetRequiredService<IActivitySerializer>(), sp.GetRequiredService<IWorkflowDefinitionStore>(),
-                sp.GetRequiredService<IWorkflowDefinitionPublisher>(), force: false, ct).ConfigureAwait(false);
-
-            await SeedAsync(new[] { flow }).ConfigureAwait(false);
-            foreach (var (subId, range) in flow.Subflows)
-            {
-                var versions = library.Where(f => f.FlowId == subId && range.Matches(f.Version)).OrderBy(f => f.Version).ToList();
-                if (versions.Count > 0) await SeedAsync(versions).ConfigureAwait(false);
-            }
-        }
+        var files = flow.Subflows
+            .SelectMany(pin => library.Where(f => f.FlowId == pin.Key && f.FlowId != flow.FlowId && pin.Value.Matches(f.Version)))
+            .Prepend(flow).ToList();
+        await seeder.SeedLocalFlowsAsync(files, provider.GetRequiredService<BrainFlowStoreState>(), ct).ConfigureAwait(false);
         provider.GetRequiredService<WorkflowSeedReadiness>().MarkReady();
     }
 

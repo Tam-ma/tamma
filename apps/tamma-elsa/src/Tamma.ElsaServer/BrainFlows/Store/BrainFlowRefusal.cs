@@ -31,7 +31,6 @@ public static class BrainFlowReasons
     public const string NotChecked = "store_not_checked_yet";
     public const string NotInStore = "not_in_store";
     public const string NoValidVersion = "no_valid_version";
-    public const string NotSeeded = "not_seeded";
 }
 
 /// <summary>The store's content is refused as a whole; the cell keeps its last good set. Carries no content and no secret.</summary>

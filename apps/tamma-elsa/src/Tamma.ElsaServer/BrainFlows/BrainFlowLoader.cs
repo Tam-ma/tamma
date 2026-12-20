@@ -22,8 +22,7 @@ public static class BrainFlowLoader
         => services.GetRequiredService<IWorkflowSerializer>().Deserialize(file.Json);
 
     /// <summary>
-    /// Materializes <paramref name="file"/> without a host (the code-first adapters, which a bare
-    /// <c>IWorkflowBuilder</c> builds): uses a private, minimal Elsa container that knows the
+    /// Materializes <paramref name="file"/> without a host: uses a private, minimal Elsa container that knows the
     /// Tamma activities. Built once per process.
     /// </summary>
     public static Workflow Load(BrainFlowFile file) => Load(file, PrivateServices());

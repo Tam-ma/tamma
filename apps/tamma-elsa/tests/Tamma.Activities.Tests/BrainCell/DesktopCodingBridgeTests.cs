@@ -7,6 +7,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using NUnit.Framework;
 using Tamma.Activities.BrainCell;
+using Tamma.Activities.Tests.BrainCell.BrainFlows;
 using Tamma.Activities.Tests.Workflows;
 using Tamma.ElsaServer;
 using Tamma.ElsaServer.BrainCell;
@@ -52,31 +53,24 @@ public class DesktopCodingBridgeTests
             Enabled = true, Pool = CellPool.Desktop, CellId = "desktop-cell-1",
             Key = new byte[32], PackVersion = "tamma-elsa@9.9.9",
         });
+        services.AddSampleFlows();
         services.AddSingleton<BrainCellInstanceLocks>();
         services.AddScoped<IBrainCellBridgeService, ElsaBrainCellBridgeService>();
         _provider = services.BuildServiceProvider();
         await ElsaRuntimeHarness.StartAsync(_provider);
 
-        await new WorkflowSeeder(
-            _provider.GetRequiredService<IServiceScopeFactory>(),
-            _provider.GetRequiredService<IConfiguration>(),
-            NullLogger<WorkflowSeeder>.Instance,
-            _provider.GetRequiredService<BrainCellOptions>(),
-            _provider.GetRequiredService<WorkflowSeedReadiness>()).SeedAllAsync();
+        await SampleFlowCell.SeedAsync(_provider);
     }
 
     [TearDown]
     public async Task TearDown() => await _provider.DisposeAsync();
 
     [Test]
-    public void Desktop_coding_is_registered_as_a_desktop_only_root_and_a_child_and_is_seeded_everywhere()
+    public void Desktop_coding_is_registered_as_a_desktop_only_root_and_a_child()
     {
         ElsaBrainCellBridgeService.RootWorkflows.Should().ContainKey(P.WorkflowId);
         ElsaBrainCellBridgeService.DesktopOnlyRoots.Should().Contain(P.WorkflowId);
         ElsaBrainCellBridgeService.ChildWorkflows.Should().ContainKey(P.WorkflowId);
-        WorkflowSeeder.SeededWorkflowsFor(desktopCell: false).Should().ContainSingle(w => w is DesktopCodingWorkflow);
-        WorkflowSeeder.SeededWorkflowsFor(desktopCell: true).Should().ContainSingle(w => w is DesktopCodingWorkflow);
-        WorkflowSeeder.CodeSeededWorkflowTypes.Should().Contain(typeof(DesktopCodingWorkflow));
         DesktopRunRetention.DefinitionIds.Should().Contain(P.WorkflowId);
     }
 
@@ -354,6 +348,7 @@ public class DesktopCodingBridgeTests
             var saas = new ElsaBrainCellBridgeService(
                 sp.GetRequiredService<IWorkflowRuntime>(), sp.GetRequiredService<IBookmarkStore>(),
                 sp.GetRequiredService<Elsa.Workflows.Management.IWorkflowInstanceStore>(),
+                sp.GetRequiredService<Elsa.Workflows.Management.IWorkflowDefinitionStore>(), sp.GetRequiredService<Tamma.ElsaServer.BrainFlows.Store.BrainFlowStoreState>(),
                 new BrainCellOptions { Enabled = true, Pool = CellPool.Saas, CellId = "saas-cell-1", Key = new byte[32], PackVersion = "x" },
                 new BrainCellInstanceLocks(), NullLogger<ElsaBrainCellBridgeService>.Instance);
             (await saas.CancelAsync(Cancel(child.ElsaInstanceId), default)).StatusCode.Should().Be(404);

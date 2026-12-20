@@ -124,7 +124,7 @@ internal static class SampleFlows
             ["name"] = "Sample " + id,
             ["version"] = 1,
             ["requires"] = requires,
-            ["customProperties"] = new JsonObject { ["tamma:flowVersion"] = Version, ["tamma:pools"] = new JsonArray("desktop") },
+            ["customProperties"] = new JsonObject { ["tamma:flowVersion"] = Version, ["tamma:pools"] = new JsonArray("desktop", "saas") },
             ["variables"] = new JsonArray(variables.Select(v => (JsonNode)new JsonObject
             {
                 ["id"] = v.Key, ["name"] = v.Key, ["typeName"] = v.Value,

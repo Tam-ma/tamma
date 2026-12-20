@@ -3,8 +3,8 @@ title: "Workflow: Git Commit Push"
 ---
 
 **Definition ID:** `git-commit-push`
-**Class:** `GitCommitPushWorkflow`
-**Source:** `apps/tamma-elsa/src/Tamma.ElsaServer/Workflows/RepoGitWorkflow.cs` (rules in `apps/tamma-elsa/src/Tamma.ElsaServer/BrainCell/RepoGitPolicy.cs`)
+**Definition:** the signed flow store, one file per version (see [Brain flow files](/desktop/brain-cell-model#brain-flow-files))
+**Steps and rules:** `RepoGitActivities.cs` and `RepoGitPolicy.cs` in `apps/tamma-elsa/src/Tamma.ElsaServer/BrainCell/`
 **Contract:** repo hygiene contract version 1 (`docs/spec/REPO-HYGIENE-CONTRACT.md` in Tamma Desktop)
 
 ## Purpose
@@ -15,29 +15,16 @@ Every step except `approve` runs on the computer that holds the checkout. The wo
 
 Secret files are found by path and file name only, never by reading content. The list is `secret-paths.v1.json`, the same file Tamma Desktop publishes. If a secret file is staged, the run ends as `blocked-secret` before the approval step, so no approval can override it. Nothing rewrites history.
 
-## Flow Diagram
-
-```
-+-------+    staged     +---------------+  clean / gaps-found  +---------+  approved  +--------+  committed  +------+
-| stage |-------------->| hygiene-check |--------------------->| approve |----------->| commit |------------>| push |
-+---+---+               +-------+-------+                      +----+----+            +---+----+             +--+---+
-    | nothing-to-commit         | secret-staged / secret-tracked     | decline / expired   | failed              |
-    v                           v                                    v                     v                     v
- nothing-to-commit         blocked-secret                         declined               failed      pushed / committed (not-requested)
-                                                                                                    / blocked-secret / failed
-                                         all paths end at: report
-```
-
 ## Steps
 
-| Step | Runs on | Step outcomes it accepts | Next |
-|------|---------|--------------------------|------|
-| `stage` | client (`git_action: stage`) | `staged`, `nothing-to-commit` | `hygiene-check`, or end |
-| `hygiene-check` | client (`git_action: hygiene-check`) | `clean`, `gaps-found`, `secret-staged`, `secret-tracked` | `approve`, or end `blocked-secret` |
-| `approve` | cell (`WaitForHumanResponseActivity`, `action_approval`, options `approve` / `decline`) | `approve`, `decline`, expiry | `commit`, or end `declined` |
-| `commit` | client (`git_action: git-commit-push.commit`) | `committed`, `failed` | `push`, or end |
-| `push` | client (`git_action: git-commit-push.push`) | `pushed`, `not-requested`, `blocked-secret` | end |
-| `report` | cell | — | sets the output, records the event, writes the terminal directive |
+| Step | Runs on | Step outcomes it accepts |
+|------|---------|--------------------------|
+| `stage` | client (`git_action: stage`) | `staged`, `nothing-to-commit` |
+| `hygiene-check` | client (`git_action: hygiene-check`) | `clean`, `gaps-found`, `secret-staged`, `secret-tracked` |
+| `approve` | cell (`WaitForHumanResponseActivity`, `action_approval`, options `approve` / `decline`) | `approve`, `decline`, expiry |
+| `commit` | client (`git_action: git-commit-push.commit`) | `committed`, `failed` |
+| `push` | client (`git_action: git-commit-push.push`) | `pushed`, `not-requested`, `blocked-secret` |
+| `report` | cell | — |
 
 A positive `secret` count at `hygiene-check`, `commit`, or `push` ends the run as `blocked-secret`. A missing receipt or unexpected outcome ends the run as `failed`.
 

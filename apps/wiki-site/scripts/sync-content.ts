@@ -50,9 +50,12 @@ for (const page of allowed) {
   if (workflow) workflow.wikiPage = page;
 }
 dataset.workflows = dataset.workflows.filter((w) => w.wikiPage && allowed.has(w.wikiPage));
-// Every published workflow page must show a diagram.
+// Brain flows have no graph here: their definitions live in the flow store, not in this repo.
+const brainFlowPages = new Set([...allowed].filter((page) =>
+  page.startsWith('desktop/') || page === 'saas/Workflow-Git-Commit-Push'));
+// Every other published workflow page must show a diagram.
 const withoutDiagram = [...allowed].filter((page) =>
-  !dataset.workflows.some((w) => w.wikiPage === page
+  !brainFlowPages.has(page) && !dataset.workflows.some((w) => w.wikiPage === page
     && (w.nodes.length === 1 || w.edges.length > 0)));
 if (withoutDiagram.length) throw new Error(`Workflow pages without a parsed C# graph: ${withoutDiagram.join(', ')}`);
 const ids = new Set(dataset.workflows.map((w) => w.id));

@@ -3,8 +3,7 @@
 | | |
 |---|---|
 | **Definition ID** | `desktop-requirements` |
-| **Class** | `DesktopRequirementsWorkflow` |
-| **Source** | `apps/tamma-elsa/flows/brain/definitions/desktop-requirements/` (one file per version; see [Brain flow files](Brain-Cell-Model#brain-flow-files)) |
+| **Definition** | The signed flow store, one file per version (see [Brain flow files](Brain-Cell-Model#brain-flow-files)) |
 | **Rules** | `apps/tamma-elsa/src/Tamma.ElsaServer/BrainCell/DesktopRequirementsPolicy.cs` |
 | **Started by** | `POST /internal/brain/v1/workflows/start` with `workflow_id = desktop-requirements`, protocol v2 and a `run_context` (`apps/tamma-elsa/src/Tamma.ElsaServer/BrainCell/BrainCellBridgeService.cs:198`). Desktop pool only: a SaaS cell answers `404`. |
 | **Waits** | Durable bookmarks for step receipts, the questions and the approval. |
@@ -16,8 +15,6 @@ Gathers the requirements for any work request before planning starts: a chat mes
 The cell holds the steps, the counters and the open questions. The user's computer runs every step and keeps the request, the answers and the document. The cell keeps the questions so a restarted Desktop app can show them again.
 
 ## Steps
-
-`assess → (ask → answers → incorporate → assess)* → write → approve → complete`
 
 | Stage | Prompt (product_owner) | What happens |
 |---|---|---|
@@ -41,9 +38,9 @@ A follow-up round runs only when `incorporate` reported that the answers opened 
 
 At `approve`, **change** goes back to `incorporate` and then `assess`.
 
-## Settings (editable in Studio)
+## Settings
 
-On the `Init Requirements` activity:
+Set by the flow definition, within the bounds the cell enforces:
 
 | Input | Default | Meaning |
 |---|---|---|

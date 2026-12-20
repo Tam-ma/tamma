@@ -103,16 +103,19 @@ public static class BrainCellEndpoints
         services.AddScoped<BrainCellAuthFilter>();
         services.AddScoped<IBrainCellBridgeService, ElsaBrainCellBridgeService>();
         services.AddScoped<BrainCellSeatEraser>();
-        services.AddBrainFlowStore(BrainFlowStoreOptions.FromConfiguration(configuration));
+        if (options.Enabled) services.AddBrainFlowStore(BrainFlowStoreOptions.FromConfiguration(configuration));
+        else services.AddBrainFlowState(new BrainFlowStoreOptions());
         return options;
     }
 
-    /// <summary>Registers the flow store reader when flows come from the store. WorkflowSeeder drives it.</summary>
+    /// <summary>Registers what the cell knows of its flows, without a store to read them from.</summary>
+    public static IServiceCollection AddBrainFlowState(this IServiceCollection services, BrainFlowStoreOptions flows)
+        => services.AddSingleton(flows).AddSingleton<BrainFlowStoreState>();
+
+    /// <summary>Registers the flow store reader. WorkflowSeeder drives it.</summary>
     public static IServiceCollection AddBrainFlowStore(this IServiceCollection services, BrainFlowStoreOptions flows)
     {
-        services.AddSingleton(flows);
-        services.AddSingleton<BrainFlowStoreState>();
-        if (!flows.UseStore) return services;
+        services.AddBrainFlowState(flows);
         if (flows.Missing.Count == 0) services.TryAddSingleton<IBrainFlowObjectStore, S3BrainFlowObjectStore>();
         services.AddSingleton<BrainFlowStoreReader>();
         return services;
@@ -128,30 +131,7 @@ public static class BrainCellEndpoints
         group.MapGet("/manifest", (BrainFlowStoreState flows) => Results.Ok(BrainReleaseManifest.For(options, flows)));
 
         // Readiness probe for the cell orchestrator; carries no secrets.
-        // Waits until WorkflowSeeder has published seeded definitions into Postgres.
-        group.MapGet("/health", (Tamma.ElsaServer.WorkflowSeedReadiness? seedReadiness) =>
-        {
-            if (seedReadiness is not null && !seedReadiness.IsReady)
-            {
-                return Results.Json(new
-                {
-                    ready = false,
-                    pool = options.Pool.ToWire(),
-                    cell_id = options.CellId,
-                    pack_version = options.PackVersion,
-                    protocol_version = BrainCellWire.ProtocolVersion,
-                }, statusCode: StatusCodes.Status503ServiceUnavailable);
-            }
-
-            return Results.Ok(new
-            {
-                ready = true,
-                pool = options.Pool.ToWire(),
-                cell_id = options.CellId,
-                pack_version = options.PackVersion,
-                protocol_version = BrainCellWire.ProtocolVersion,
-            });
-        });
+        group.MapGet("/health", Health);
 
         var signed = group.MapGroup(string.Empty).AddEndpointFilter<BrainCellAuthFilter>();
         signed.MapPost("/workflows/start", Start);
@@ -167,6 +147,26 @@ public static class BrainCellEndpoints
         signed.MapPost("/workflows/evaluate", Evaluate);
         signed.MapPost("/orc/decide", OrcDecide);
         return app;
+    }
+
+    /// <summary>
+    /// 503 with a <c>reason</c> until the definitions are seeded and the cell has a flow set.
+    /// <c>flows.seq</c> is the number of the set it runs.
+    /// </summary>
+    public static IResult Health(BrainCellOptions options, BrainFlowStoreState flows, Tamma.ElsaServer.WorkflowSeedReadiness seeding)
+    {
+        var reason = seeding.IsReady ? flows.Unavailable : seeding.HasFailed ? "seeding_failed" : "seeding";
+        var body = new Dictionary<string, object?>
+        {
+            ["ready"] = reason is null,
+            ["pool"] = options.Pool.ToWire(),
+            ["cell_id"] = options.CellId,
+            ["pack_version"] = options.PackVersion,
+            ["protocol_version"] = BrainCellWire.ProtocolVersion,
+            ["flows"] = BrainReleaseManifest.StoreOf(flows),
+        };
+        if (reason is not null) body["reason"] = reason;
+        return Results.Json(body, statusCode: reason is null ? StatusCodes.Status200OK : StatusCodes.Status503ServiceUnavailable);
     }
 
     public static Task<IResult> Start(HttpContext http, IBrainCellBridgeService bridge, BrainCellOptions options, CancellationToken ct)

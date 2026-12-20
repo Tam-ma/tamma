@@ -154,7 +154,7 @@ export default function WorkflowMapPage() {
 
       {/* Diagram surface */}
       <div className="flex-1 min-h-0">
-        {failed || (dataset && !workflow) ? (
+        {failed || (dataset && !workflow?.nodes.length) ? (
           <div className="h-full flex flex-col items-center justify-center gap-4 px-6 text-center">
             <div className="text-zinc-500">No diagram metadata for this workflow.</div>
             <Link to={workflowsIndex} className="text-sm text-blue-400 hover:text-blue-300">

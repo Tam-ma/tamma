@@ -51,11 +51,11 @@ public class DesktopCycleInitActivity : CodeActivity
 
     protected override void Execute(ActivityExecutionContext context)
     {
-        var issueJson = context.GetWorkflowInput<string>(DesktopCycleWorkflowBase.InputIssueJson);
-        var protocolVersion = context.TryGetWorkflowInput<string>(DesktopCycleWorkflowBase.InputProtocolVersion, out var pv)
+        var issueJson = context.GetWorkflowInput<string>(DesktopStepMailbox.InputIssueJson);
+        var protocolVersion = context.TryGetWorkflowInput<string>(DesktopStepMailbox.InputProtocolVersion, out var pv)
             ? pv
             : BrainCellWire.ProtocolVersion;
-        var acceptanceSupported = context.TryGetWorkflowInput<bool>(DesktopCycleWorkflowBase.InputAcceptanceSupported, out var acceptance)
+        var acceptanceSupported = context.TryGetWorkflowInput<bool>(DesktopStepMailbox.InputAcceptanceSupported, out var acceptance)
                                   && acceptance;
         var isChild = IsChild.GetOrDefault(context);
         var timeoutSeconds = DefaultHumanWaitTimeoutSeconds.GetOrDefault(context);

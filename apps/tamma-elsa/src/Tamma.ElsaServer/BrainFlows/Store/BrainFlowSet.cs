@@ -10,21 +10,35 @@ public sealed record BrainFlowSet(
     /// <summary>The versions of a flow a run may start on, newest first.</summary>
     public IEnumerable<BrainFlowFile> VersionsOf(string flowId)
         => Files.Where(f => f.FlowId == flowId).OrderByDescending(f => f.Version);
+
+    /// <summary>A set of files that did not come from the store (the runner, tests): index 0, nothing signed.</summary>
+    internal static BrainFlowSet Local(IReadOnlyList<BrainFlowFile> files)
+    {
+        var entries = files.Select(f => new BrainFlowIndexEntry(f.FlowId, f.Version, f.Path, f.Sha256, f.Json.Length,
+            new Dictionary<string, string?> { ["engine"] = $">={f.RequiresEngine}" })).ToList();
+        return new BrainFlowSet(
+            new BrainFlowIndex
+            {
+                Seq = 0,
+                Commit = "local",
+                PayloadSha256 = string.Empty,
+                Envelope = string.Empty,
+                Versions = entries,
+                FlowIds = files.Select(f => f.FlowId).ToHashSet(StringComparer.Ordinal),
+            },
+            files.Where(f => f.RequiresEngine <= BrainEngine.ApiVersion).OrderBy(f => f.FlowId, StringComparer.Ordinal).ThenBy(f => f.Version).ToList(),
+            entries.Where(e => e.RequiresEngine > BrainEngine.ApiVersion).ToList(), Complete: true);
+    }
 }
 
-/// <summary>What the cell runs on when flows come from the store. Starts read it from memory.</summary>
+/// <summary>The flows the cell runs on. Starts read it from memory.</summary>
 public sealed class BrainFlowStoreState(BrainFlowStoreOptions options)
 {
     private volatile BrainFlowSet? _active;
     private volatile Check? _last;
-    private volatile bool _embedded;
 
     public sealed record Check(DateTimeOffset At, string? Failure);
 
-    /// <summary>False when the flows are the embedded files, by choice or because the store is not configured.</summary>
-    public bool UseStore => options.UseStore && !_embedded;
-    /// <summary>True when <c>store</c> was chosen, whatever the cell runs on.</summary>
-    public bool StoreChosen => options.UseStore;
     public string Channel => options.Channel;
 
     /// <summary>The set new runs start on; null until one is verified.</summary>
@@ -33,13 +47,20 @@ public sealed class BrainFlowStoreState(BrainFlowStoreOptions options)
     public Check? Last => _last;
 
     internal void Activate(BrainFlowSet set) => _active = set;
-    internal void FallBackToEmbedded() => _embedded = true;
     internal void Record(DateTimeOffset at, string? failure) => _last = new Check(at, failure);
+
+    /// <summary>Why the cell can run no flow at all; null when it has a version to run.</summary>
+    public string? Unavailable => _active switch
+    {
+        null => _last?.Failure ?? BrainFlowReasons.NotChecked,
+        { Files.Count: 0 } => _last?.Failure ?? BrainFlowReasons.NoValidVersion,
+        _ => null,
+    };
 
     /// <summary>Why no version of <paramref name="flowId"/> can start here.</summary>
     public string ReasonFor(string flowId) => _active switch
     {
-        null => _last is { } check ? check.Failure ?? BrainFlowReasons.NotChecked : BrainFlowReasons.NotChecked,
+        null => Unavailable ?? BrainFlowReasons.NotChecked,
         { } set when !set.Index.FlowIds.Contains(flowId) => BrainFlowReasons.NotInStore,
         _ => BrainFlowReasons.NoValidVersion,
     };

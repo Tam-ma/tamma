@@ -1,4 +1,3 @@
-using System.Text.Json;
 using FluentAssertions;
 using NUnit.Framework;
 using Tamma.ElsaServer.BrainCell;
@@ -8,33 +7,16 @@ namespace Tamma.Activities.Tests.BrainCell.BrainFlows;
 
 /// <summary>
 /// Every definition in the folders <see cref="BrainFlowFiles"/> lists passes the validator the cell
-/// runs, is versioned with the bump each change needs, and pins sub-flows that exist. The shipped
-/// flows are also embedded in the cell and immutable once published.
+/// runs, is versioned with the bump each change needs, and pins sub-flows that exist.
 /// </summary>
 [TestFixture]
 public class BrainFlowDefinitionFileTests
 {
-    private static IReadOnlyList<BrainFlowFile> Shipped => BrainFlowFiles.Shipped;
-
     private static IEnumerable<string> Folders => BrainFlowFiles.Folders;
 
     private static IEnumerable<TestCaseData> EachFile()
-        => BrainFlowFiles.Folders.SelectMany(folder => BrainFlowFiles.In(folder)
-            .Select(f => new TestCaseData(folder, f.Path).SetName($"{{m}}({folder} {f.Key})")));
-
-    [Test]
-    public void Every_flow_the_bridge_starts_has_a_definition_file()
-    {
-        BrainFlowFiles.RequireShipped();
-        var ids = Shipped.Select(f => f.FlowId).ToHashSet();
-        ids.Should().BeEquivalentTo(BrainFlowWorkflow.Handles.Keys);
-        ElsaBrainCellBridgeService.RootWorkflows.Values.Should().OnlyContain(id => ids.Contains(id));
-    }
-
-    [Test]
-    public void The_cell_embeds_exactly_the_files_in_the_source_tree()
-        => BrainFlowCatalog.Embedded.Select(f => (f.Key, f.Sha256))
-            .Should().BeEquivalentTo(Shipped.Select(f => (f.Key, f.Sha256)));
+        => BrainFlowFiles.Folders.SelectMany(folder => BrainFlowFiles.PathsIn(folder)
+            .Select(path => new TestCaseData(folder, path).SetName($"{{m}}({folder} {path})")));
 
     [TestCaseSource(nameof(EachFile))]
     public void Passes_the_validator(string folder, string path)
@@ -70,29 +52,6 @@ public class BrainFlowDefinitionFileTests
                 verdict.Required.Should().NotBe(FlowBump.None, $"{versions[i].Key} changes nothing over {versions[i - 1].Key}");
             }
         }
-    }
-
-    [Test]
-    public void Published_versions_are_immutable()
-    {
-        BrainFlowFiles.RequireShipped();
-        var locked = File.Exists(BrainFlowFiles.Lock)
-            ? JsonSerializer.Deserialize<SortedDictionary<string, string>>(File.ReadAllText(BrainFlowFiles.Lock))!
-            : new SortedDictionary<string, string>(StringComparer.Ordinal);
-        var current = Shipped.ToDictionary(f => f.Key, f => f.Sha256);
-
-        foreach (var (key, sha) in locked)
-        {
-            current.Should().ContainKey(key, $"{key} was published; publish a new version instead of deleting it");
-            current[key].Should().Be(sha, $"{key} was published and must not change; publish a new version (a fix is a patch, a rollback names tamma:rollbackOf)");
-        }
-
-        var unlocked = current.Keys.Where(k => !locked.ContainsKey(k)).ToList();
-        if (unlocked.Count == 0) return;
-        if (!BrainFlowFiles.Updating)
-            Assert.Fail($"New versions are not in published.lock.json: {string.Join(", ", unlocked)}. Run with {BrainFlowFiles.UpdateVariable}=1 to add them.");
-        foreach (var key in unlocked) locked[key] = current[key];
-        File.WriteAllText(BrainFlowFiles.Lock, JsonSerializer.Serialize(locked, new JsonSerializerOptions { WriteIndented = true }).Replace("\r\n", "\n") + "\n");
     }
 
     [Test]

@@ -45,7 +45,7 @@ public class DesktopDebugInitActivity : CodeActivity
 
     protected override void Execute(ActivityExecutionContext context)
     {
-        var protocolVersion = context.TryGetWorkflowInput<string>(Workflows.DesktopCycleWorkflowBase.InputProtocolVersion, out var pv)
+        var protocolVersion = context.TryGetWorkflowInput<string>(DesktopStepMailbox.InputProtocolVersion, out var pv)
             ? pv
             : BrainCellProtocolVersion.V2;
         var initial = DesktopDebugPolicy.Initial(

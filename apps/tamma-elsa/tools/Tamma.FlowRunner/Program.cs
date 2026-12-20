@@ -12,7 +12,7 @@ namespace Tamma.FlowRunner;
 ///   dry-run  --definition &lt;file&gt; [--engine N] [--break &lt;activity&gt;…|--step] [--title t] [--label l]… [--protocol v1|v2|v3] [--stubs <stubs.json>]
 ///   sandbox  --definition &lt;file&gt; --script &lt;replies.json&gt; [--engine N] [--break …|--step] [--store memory]
 ///   replay   --definition &lt;file&gt; --recording &lt;run.jsonl&gt; [--against &lt;file&gt;] [--engine N]
-///   manifest
+///   manifest --flows &lt;dir&gt;
 /// </code>
 /// Events go to stdout as JSON lines; control lines are read from stdin while paused.
 /// </summary>
@@ -59,8 +59,17 @@ public static class Program
 
         if (options.Command == "manifest")
         {
-            await stdout.WriteAsync(BrainReleaseManifest.For(BrainCellOptions.DefaultPackVersion).ToFileText()).ConfigureAwait(false);
-            return ExitOk;
+            try
+            {
+                var files = BrainFlowCatalog.LoadDirectory(options.FlowsDir!);
+                await stdout.WriteAsync(BrainReleaseManifest.For(BrainCellOptions.DefaultPackVersion, files).ToFileText()).ConfigureAwait(false);
+                return ExitOk;
+            }
+            catch (Exception e) when (IsUnreadable(e))
+            {
+                await stderr.WriteLineAsync($"cannot read the flows: {e.Message}").ConfigureAwait(false);
+                return ExitUsage;
+            }
         }
 
         BrainFlowFile flow;
@@ -68,7 +77,7 @@ public static class Program
         try
         {
             flow = LoadDefinition(options.Definition!);
-            library = LoadLibrary(options.Definition!, options.FlowsDir);
+            library = LoadLibrary(flow, options.Definition!, options.FlowsDir);
         }
         catch (Exception e) when (IsUnreadable(e))
         {
@@ -173,7 +182,7 @@ public static class Program
             try
             {
                 other = LoadDefinition(options.Against);
-                otherLibrary = LoadLibrary(options.Against, options.FlowsDir);
+                otherLibrary = LoadLibrary(other, options.Against, options.FlowsDir);
             }
             catch (Exception e) when (IsUnreadable(e))
             {
@@ -275,16 +284,19 @@ public static class Program
 
     /// <summary>
     /// Every flow version the run may pin as a sub-flow: <c>--flows &lt;dir&gt;</c>, else the
-    /// definitions folder the file sits in (<c>…/definitions/&lt;id&gt;/x.y.z.json</c>), else the
-    /// versions embedded in this build.
+    /// definitions folder the file sits in (<c>…/definitions/&lt;id&gt;/x.y.z.json</c>). The runner has
+    /// no flows of its own, so a flow that starts sub-flows needs one of the two.
     /// </summary>
-    public static IReadOnlyList<BrainFlowFile> LoadLibrary(string definition, string? flowsDir)
+    public static IReadOnlyList<BrainFlowFile> LoadLibrary(BrainFlowFile flow, string definition, string? flowsDir)
     {
         if (flowsDir is not null) return BrainFlowCatalog.LoadDirectory(flowsDir);
         var parent = Path.GetDirectoryName(Path.GetDirectoryName(Path.GetFullPath(definition)));
         if (parent is not null && Path.GetFileName(parent) == "definitions" && Directory.Exists(parent))
             return BrainFlowCatalog.LoadDirectory(parent);
-        return BrainFlowCatalog.Embedded;
+        if (flow.Subflows.Count > 0)
+            throw new FormatException($"{flow.Key} starts {string.Join(", ", flow.Subflows.Keys)}, and the runner has no flows of its own: "
+                + "pass --flows <dir>, or keep the file in a definitions folder (definitions/<id>/<x.y.z>.json)");
+        return Array.Empty<BrainFlowFile>();
     }
 }
 
@@ -305,7 +317,7 @@ public sealed record Options
           sandbox   --definition <file> --script <replies.json> [--engine N] [--break <activity>]... [--step]
                     [--store memory] [--flows <dir>]
           replay    --definition <file> --recording <run.jsonl> [--against <file>] [--engine N] [--flows <dir>]
-          manifest
+          manifest  --flows <dir>
 
         Events are JSON lines on stdout. While paused at a breakpoint, stdin takes:
           resume | step | abort | breakpoints [<activity> ...]
@@ -370,7 +382,8 @@ public sealed record Options
             }
         }
 
-        if (command != "manifest" && definition is null) throw new UsageException($"{command} needs --definition <file>");
+        if (command != "manifest" && definition is null) throw new UsageException($"{command} needs --definition <file>: the runner has no flows of its own");
+        if (command == "manifest" && flows is null) throw new UsageException("manifest needs --flows <dir>: the runner has no flows of its own");
         if (command == "sandbox" && script is null) throw new UsageException("sandbox needs --script <replies.json>");
         if (command == "replay" && recording is null) throw new UsageException("replay needs --recording <run.jsonl>");
         if (command == "replay" && (step || breaks.Count > 0)) throw new UsageException("replay runs without breakpoints");

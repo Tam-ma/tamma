@@ -6,6 +6,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using NUnit.Framework;
 using Tamma.Activities.BrainCell;
+using Tamma.Activities.Tests.BrainCell.BrainFlows;
 using Tamma.Activities.Tests.Workflows;
 using Tamma.ElsaServer.BrainCell;
 using Tamma.ElsaServer.Workflows;
@@ -34,23 +35,22 @@ public class RepoGitBridgeTests
         services.AddElsa(elsa =>
         {
             elsa.UseWorkflowManagement();
-            elsa.UseWorkflowRuntime(r =>
-            {
-                r.AddWorkflow<GitCommitPushWorkflow>();
-                r.AddWorkflow<RepoHygieneWorkflow>();
-            });
+            elsa.UseWorkflowRuntime();
             elsa.UseScheduling();
             elsa.AddActivitiesFrom<WaitForDesktopStepActivity>();
+            elsa.AddActivitiesFrom<DesktopCycleInitActivity>();
         });
         services.AddSingleton(new BrainCellOptions
         {
             Enabled = true, Pool = CellPool.Desktop, CellId = "desktop-cell-1",
             Key = new byte[32], PackVersion = "tamma-elsa@9.9.9",
         });
+        services.AddSampleFlows();
         services.AddSingleton<BrainCellInstanceLocks>();
         services.AddScoped<IBrainCellBridgeService, ElsaBrainCellBridgeService>();
         _provider = services.BuildServiceProvider();
         await ElsaRuntimeHarness.StartAsync(_provider);
+        await SampleFlowCell.SeedAsync(_provider);
     }
 
     [TearDown]
@@ -217,7 +217,7 @@ public class RepoGitBridgeTests
         var client = await scope.ServiceProvider.GetRequiredService<IWorkflowRuntime>().CreateClientAsync(r.ElsaInstanceId);
         var state = await client.ExportStateAsync();
         state.Status.Should().Be(WorkflowStatus.Finished);
-        return state.Output.TryGetValue(RepoGitWorkflowBase.OutcomeOutput, out var o) ? o?.ToString() : null;
+        return state.Output.TryGetValue(RepoGitPolicy.OutcomeOutput, out var o) ? o?.ToString() : null;
     }
 
     private static InternalStep ExpectExecute(InternalCellDirectiveResponse r, string stage)

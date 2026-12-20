@@ -55,12 +55,12 @@ public static class DesktopRunRetention
     /// <summary>Elsa definitions whose instances hold Desktop (Tamma AI) run data.</summary>
     public static readonly IReadOnlyList<string> DefinitionIds = new[]
     {
-        DesktopIssueCycleWorkflow.WorkflowDefinitionId,
-        DesktopSubtaskWorkflow.WorkflowDefinitionId,
-        DesktopTriageWorkflow.WorkflowDefinitionId,
-        DesktopRequirementsWorkflow.WorkflowDefinitionId,
-        DesktopCodingWorkflow.WorkflowDefinitionId,
-        DesktopDebugWorkflow.WorkflowDefinitionId,
+        DesktopCyclePolicy.RootWorkflowId,
+        DesktopCyclePolicy.ChildWorkflowId,
+        DesktopTriagePolicy.WorkflowId,
+        DesktopRequirementsPolicy.WorkflowId,
+        DesktopCodingPolicy.WorkflowId,
+        DesktopDebugPolicy.WorkflowId,
     };
 
     /// <summary>Both cutoffs for a sweep at <paramref name="now"/>.</summary>

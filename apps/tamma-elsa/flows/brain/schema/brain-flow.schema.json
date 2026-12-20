@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://tamma.dev/schemas/brain-flow/v1.json",
   "title": "Tamma Brain flow definition",
-  "description": "One published version of a Brain flow: an Elsa 3 workflow definition (the shape Elsa Studio exports) whose root is a Flowchart, plus Tamma's version metadata in customProperties. File path: flows/brain/definitions/<definitionId>/<major.minor.patch>.json. Published files are immutable; a change is a new file with the semver bump its diff needs. Activity types, their inputs, outputs and outcomes are listed in flows/brain/catalog/activity-catalog.json.",
+  "description": "One published version of a Brain flow: an Elsa 3 workflow definition (the shape Elsa Studio exports) whose root is a Flowchart, plus Tamma's version metadata in customProperties. File path: <definitionId>/<major.minor.patch>.json. Published files are immutable; a change is a new file with the semver bump its diff needs. Activity types, their inputs, outputs and outcomes are listed in flows/brain/catalog/activity-catalog.json.",
   "type": "object",
   "required": [
     "definitionId",

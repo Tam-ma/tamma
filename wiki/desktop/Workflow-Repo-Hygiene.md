@@ -3,8 +3,8 @@ title: "Workflow: Repo Hygiene"
 ---
 
 **Definition ID:** `repo-hygiene`
-**Class:** `RepoHygieneWorkflow`
-**Source:** `apps/tamma-elsa/flows/brain/definitions/repo-hygiene/` (one file per version; see [Brain flow files](Brain-Cell-Model#brain-flow-files)); steps in `apps/tamma-elsa/src/Tamma.ElsaServer/BrainCell/RepoGitActivities.cs` (rules in `apps/tamma-elsa/src/Tamma.ElsaServer/BrainCell/RepoGitPolicy.cs`)
+**Definition:** the signed flow store, one file per version (see [Brain flow files](Brain-Cell-Model#brain-flow-files))
+**Steps and rules:** `RepoGitActivities.cs` and `RepoGitPolicy.cs` in `apps/tamma-elsa/src/Tamma.ElsaServer/BrainCell/`
 **Contract:** repo hygiene contract version 1 (`docs/spec/REPO-HYGIENE-CONTRACT.md` in Tamma Desktop)
 
 ## Purpose
@@ -15,29 +15,15 @@ A client starts it through the Tamma Brain bridge (`/internal/brain/v1/workflows
 
 Files are classified by path and file name only, using `secret-paths.v1.json` (secret, generated and local files).
 
-## Flow Diagram
-
-```
-+---------------+  gaps-found / secret-*  +---------+  proposed  +---------+  approved  +-------+
-| hygiene-check |------------------------>| propose |----------->| approve |----------->| apply |
-+-------+-------+                         +----+----+            +----+----+            +---+---+
-        | clean                                | nothing-to-propose    | decline / expired  | applied → fixed
-        v                                      v                       v                    | (secret-tracked-rotate if a
-      clean              needs-you (or secret-tracked-rotate)      needs-you                |  secret was tracked)
-                                                                                            | skipped → needs-you
-                                                                                            | failed → failed
-                                   all paths end at: report
-```
-
 ## Steps
 
-| Step | Runs on | Step outcomes it accepts | Next |
-|------|---------|--------------------------|------|
-| `hygiene-check` | client (`git_action: hygiene-check`) | `clean`, `gaps-found`, `secret-staged`, `secret-tracked` | end `clean`, or `propose` |
-| `propose` | client (`git_action: propose`) | `proposed`, `nothing-to-propose` | `approve`, or end |
-| `approve` | cell (`WaitForHumanResponseActivity`, `action_approval`, options `approve` / `decline`) | `approve`, `decline`, expiry | `apply`, or end `needs-you` |
-| `apply` | client (`git_action: apply`) | `applied`, `skipped` | end |
-| `report` | cell | — | sets the output, records the event, writes the terminal directive |
+| Step | Runs on | Step outcomes it accepts |
+|------|---------|--------------------------|
+| `hygiene-check` | client (`git_action: hygiene-check`) | `clean`, `gaps-found`, `secret-staged`, `secret-tracked` |
+| `propose` | client (`git_action: propose`) | `proposed`, `nothing-to-propose` |
+| `approve` | cell (`WaitForHumanResponseActivity`, `action_approval`, options `approve` / `decline`) | `approve`, `decline`, expiry |
+| `apply` | client (`git_action: apply`) | `applied`, `skipped` |
+| `report` | cell | — |
 
 A missing receipt, a `failed` status, or an unexpected outcome ends the run as `failed`. When the check reports an already tracked secret, the run reports `secret-tracked-rotate` even if the fix is applied, skipped, or declined.
 

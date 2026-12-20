@@ -17,14 +17,14 @@ public sealed record BrainReleaseManifest
     [JsonPropertyName("cell_version")] public required string CellVersion { get; init; }
     [JsonPropertyName("engine_version")] public required int EngineVersion { get; init; }
     [JsonPropertyName("protocol_versions")] public required IReadOnlyList<string> ProtocolVersions { get; init; }
-    /// <summary>The flow store this cell was told to read; null when it was not.</summary>
+    /// <summary>The flow set the cell runs; null in a manifest of a folder (the runner's).</summary>
     [JsonPropertyName("flow_store"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public ManifestStore? FlowStore { get; init; }
     [JsonPropertyName("flows")] public required IReadOnlyList<ManifestFlow> Flows { get; init; }
 
     public sealed record ManifestStore
     {
         [JsonPropertyName("channel")] public required string Channel { get; init; }
-        /// <summary>The index in use; null while the cell has none, or runs on the embedded files.</summary>
+        /// <summary>The number of the index in use; null while the cell has none.</summary>
         [JsonPropertyName("seq")] public required long? Seq { get; init; }
         [JsonPropertyName("commit")] public required string? Commit { get; init; }
         [JsonPropertyName("checked_at")] public required DateTimeOffset? CheckedAt { get; init; }
@@ -45,10 +45,9 @@ public sealed record BrainReleaseManifest
         [JsonPropertyName("called_by")] public required IReadOnlyList<string> CalledBy { get; init; }
     }
 
-    /// <summary>The manifest of <paramref name="flows"/>, or of every flow version embedded in this build.</summary>
-    public static BrainReleaseManifest For(string cellVersion, IEnumerable<BrainFlowFile>? flows = null)
+    /// <summary>The manifest of <paramref name="files"/>.</summary>
+    public static BrainReleaseManifest For(string cellVersion, IReadOnlyList<BrainFlowFile> files)
     {
-        var files = (flows ?? BrainFlowCatalog.Embedded).ToList();
         return new BrainReleaseManifest
         {
             CellVersion = cellVersion,
@@ -69,20 +68,22 @@ public sealed record BrainReleaseManifest
     }
 
     /// <summary>The manifest of the running cell.</summary>
-    public static BrainReleaseManifest For(BrainCellOptions options, BrainFlowStoreState? store = null)
-        => store is not { StoreChosen: true }
-            ? For(options.PackVersion)
-            : For(options.PackVersion, store.UseStore ? store.Active?.Files ?? Array.Empty<BrainFlowFile>() : null) with
-            {
-                FlowStore = new ManifestStore
-                {
-                    Channel = store.Channel,
-                    Seq = store.Active?.Index.Seq,
-                    Commit = store.Active?.Index.Commit,
-                    CheckedAt = store.Last?.At,
-                    LastFailure = store.Last?.Failure,
-                },
-            };
+    public static BrainReleaseManifest For(BrainCellOptions options, BrainFlowStoreState store)
+        => For(options.PackVersion, store.Active?.Files ?? Array.Empty<BrainFlowFile>()) with { FlowStore = StoreOf(store) };
+
+    /// <summary>Which flow set the cell runs, and how the last check of the store went.</summary>
+    public static ManifestStore StoreOf(BrainFlowStoreState store)
+    {
+        var (active, last) = (store.Active, store.Last);
+        return new ManifestStore
+        {
+            Channel = store.Channel,
+            Seq = active?.Index.Seq,
+            Commit = active?.Index.Commit,
+            CheckedAt = last?.At,
+            LastFailure = last?.Failure,
+        };
+    }
 
     /// <summary>The manifest as indented JSON text.</summary>
     public string ToFileText()

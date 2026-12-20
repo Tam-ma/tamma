@@ -3,8 +3,7 @@
 | | |
 |---|---|
 | **Definition ID** | `desktop-debug` |
-| **Class** | `DesktopDebugWorkflow` |
-| **Source** | `apps/tamma-elsa/flows/brain/definitions/desktop-debug/` (one file per version; see [Brain flow files](Brain-Cell-Model#brain-flow-files)) |
+| **Definition** | The signed flow store, one file per version (see [Brain flow files](Brain-Cell-Model#brain-flow-files)) |
 | **Rules** | `apps/tamma-elsa/src/Tamma.ElsaServer/BrainCell/DesktopDebugPolicy.cs` |
 | **Started by** | `POST /internal/brain/v1/workflows/start` with `workflow_id = desktop-debug`, protocol v2 and a `run_context`. Usually started after [Desktop Requirements](Workflow-Desktop-Requirements) or [Desktop Triage](Workflow-Desktop-Triage) names it. Desktop pool only: a SaaS cell answers `404`. |
 | **Waits** | Durable bookmarks for step receipts and for the user's choices. |
@@ -16,8 +15,6 @@ Investigates a bug whose cause is not known, for example "works locally, broken 
 The cell holds the steps, the counters, the hypothesis ids and the document hashes. The user's computer runs every step and keeps the bug report, the logs, the data samples, the hypotheses and every document. The flow names what to check; the agent uses the project's own tools and the runtime's (for Cloudflare Workers, `wrangler dev` and its output).
 
 ## Steps
-
-`intake → gather ⇄ instrument → reproduce → (hypothesize → experiment)* → root_cause → root_cause_review → fix → verify → review → complete`
 
 | Stage | Prompt (role / action) | What happens |
 |---|---|---|
@@ -74,9 +71,9 @@ When the root-cause review runs out of rounds and the reviewer still asks for ch
 
 In `desktop-debug` the capped reviews are `root_cause_review` (when the rounds are used up) and the fix `review` (after 3 sends). Accepting the root cause goes on to the fix; accepting the fix completes the run with `fixed_with_follow_ups`. Verify rejections past the cap still escalate.
 
-## Settings (editable in Studio)
+## Settings
 
-On the `Init Debug` activity:
+Set by the flow definition, within the bounds the cell enforces:
 
 | Input | Default | Meaning |
 |---|---|---|

@@ -1,7 +1,7 @@
 # Tamma.FlowRunner
 
-Runs a Brain flow definition file (`apps/tamma-elsa/flows/brain/definitions/<id>/<x.y.z>.json`) with no
-live cell. Inside the process it hosts a Brain cell: Elsa with in-memory stores, the real bridge
+Runs a Brain flow definition file (`<id>/<x.y.z>.json`) with no live cell. The runner has no flows of
+its own: every command needs a definition or a folder. Inside the process it hosts a Brain cell: Elsa with in-memory stores, the real bridge
 service, and the given flow version seeded together with the sub-flow versions it pins. A
 scripted client stands in for the Desktop. It needs no Docker, no database and no network.
 
@@ -14,7 +14,7 @@ dotnet run --project apps/tamma-elsa/tools/Tamma.FlowRunner -- <command> [option
   sandbox   --definition <file> --script <replies.json> [--engine N] [--break <activity>]... [--step]
             [--store memory] [--flows <dir>]
   replay    --definition <file> --recording <run.jsonl> [--against <file>] [--engine N] [--flows <dir>]
-  manifest
+  manifest  --flows <dir>
 ```
 
 - **dry-run**: every AI turn and Desktop action is stubbed. An `execute` directive gets a
@@ -28,11 +28,11 @@ dotnet run --project apps/tamma-elsa/tools/Tamma.FlowRunner -- <command> [option
   activity (the n-th run of each activity id), where the step outcomes differ from the recording,
   and whether the run ended differently (`activity_id: run.finished`).
   With `--against <file>`, it runs both versions on the same recording and compares them.
-- **manifest**: prints this build's release manifest.
+- **manifest**: prints the release manifest of the definitions in `--flows <dir>`.
 - `--engine N` checks the definition against engine `N`: its `requires.engine` and the engine
   each activity it uses came with. N must be at most the engine this runner implements.
 - `--flows <dir>`: where sub-flow versions come from. The default is the `definitions` folder the
-  file sits in, else the versions built into the runner.
+  file sits in. A flow that starts sub-flows needs one of the two.
 
 ## Events (stdout, JSON lines)
 
@@ -104,7 +104,8 @@ declares nothing.
 
 The runner tests always use small sample flows that they write themselves. The dry-run tests also
 run a folder of definitions (`<id>/<x.y.z>.json`): the one in `TAMMA_FLOW_DEFINITIONS`, else
-`flows/brain/definitions` while this repo has it.
+`apps/tamma-elsa/flows/brain/definitions` when there is one (not in this repo).
+They fail when the variable names a folder that is missing or empty.
 
 ```
 TAMMA_FLOW_DEFINITIONS=<dir> dotnet test apps/tamma-elsa/tests/Tamma.FlowRunner.Tests --filter DefinitionFolderTests

@@ -31,8 +31,8 @@ public class DesktopTriageInitActivity : CodeActivity
 
     protected override void Execute(ActivityExecutionContext context)
     {
-        var issueJson = context.GetWorkflowInput<string>(DesktopCycleWorkflowBase.InputIssueJson);
-        var protocolVersion = context.TryGetWorkflowInput<string>(DesktopCycleWorkflowBase.InputProtocolVersion, out var pv)
+        var issueJson = context.GetWorkflowInput<string>(DesktopStepMailbox.InputIssueJson);
+        var protocolVersion = context.TryGetWorkflowInput<string>(DesktopStepMailbox.InputProtocolVersion, out var pv)
             ? pv
             : BrainCellWire.ProtocolVersion;
 
