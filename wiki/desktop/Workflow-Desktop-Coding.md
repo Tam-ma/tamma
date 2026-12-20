@@ -58,7 +58,7 @@ At `red` the cell drops the top-level `tests_passed`, because failing red tests 
 
 The Desktop version of `tdd-with-debug-retry`:
 
-- Green failures, verify failures (which go back to green) and rejected red-test changes share one green budget: `MaxGreenAttempts`, default 3 (the third failure ends it), set on the Init Coding activity in Studio. After a verify failure, green goes straight back to verify, because the refactor already ran.
+- Green failures, verify failures (which go back to green) and rejected red-test changes share one green budget: `MaxGreenAttempts`, default 3 (the third failure ends it), set by the flow definition. After a verify failure, green goes straight back to verify, because the refactor already ran.
 - When the green budget runs out:
   - **Root run, with `desktop-debug` registered as a child workflow in the cell:** a `desktop-debug` child runs. When it completes, green runs again with the root cause, and its budget resets. A debug child that does not complete spends a debug round and runs again (v1: the run escalates with `debug_failed`). Today [Desktop Debug](Workflow-Desktop-Debug) runs only as a root, so this path is off.
   - **Root run on v2, without `desktop-debug`:** the run pauses with `await_human`, kind `escalation`, reason `needs_debug`, and the options `retry` and `abort`. Desktop can run [Desktop Debug](Workflow-Desktop-Debug) as a root for the failing task. A `retry` answer carries the root cause, which goes into the next green brief. A `retry` with an empty answer asks again.
@@ -75,7 +75,7 @@ A v2 root run does not end unfinished on its own. When a stage is out of tries (
 1. The run goes back to `design` once, with the stage that kept failing and the last result in the brief. The accepted red tests are kept, so after the new design the run goes straight to `green`. All counts start over.
 2. Out of tries again after that: the run asks the person (`await_human`, kind `escalation`, reason `retries_exhausted`, options `retry` and `abort`). `retry` puts the answer in the next brief, starts the counts over and carries on. Only `abort` ends the run.
 
-A `blocked` step asks the person the same way (reason `blocked`). A question waits until it is answered; `WaitTimeoutSeconds` on the Init Coding activity is off (-1) by default.
+A `blocked` step asks the person the same way (reason `blocked`). A question waits until it is answered; `WaitTimeoutSeconds` is off (-1) by default.
 
 A **child** run (the usual case: the issue cycle runs coding as a child) and a **v1** run do not ask these "stuck" questions. (The settle wait below is unchanged and still opens in a v2 child.) They keep the old ends (`retries_exhausted`, `needs_debug`, `blocked`, `action_needs_approval`). The parent issue cycle then carries on: it runs coding again as a revision, re-plans, and asks the person ([Work does not end unfinished](Workflow-Desktop-Issue-Cycle#work-does-not-end-unfinished)).
 
@@ -86,7 +86,7 @@ A run that improves every round is not stopped by a round counter (benchmark cmp
 - **Progress.** A round counts as progress when the blocking findings it was given are gone from the next review (by finding id from `review_issues`), the tests are green and their count (`coding.tests_total`) is not lower, and the change (`coding.change_sha256`) is not the same as before. Each round is judged on its own receipts: a count or hash the round does not report is not checked (the round event records the check as `skipped`), and it is never taken from an earlier round. While rounds progress, the loop goes on.
 - **Not stuck yet.** A finding from any earlier round that comes back (so findings that alternate, A → B → A, are not progress), failing or fewer tests, a fix that changed nothing, or a review with no finding ids is a round without progress. The next green is told why the last fix was rejected and to take a different approach, and it runs on the frontier tier.
 - **Stuck.** A round without progress right after the different approach: the agents are stuck. The run does not end and does not ask the person straight away.
-- **Runaway guard.** More than `MaxReviewRounds` rounds (default 10, set on the Init Coding activity) takes the same route with reason `round_cap_reached`. It is a last resort, not the normal stop.
+- **Runaway guard.** More than `MaxReviewRounds` rounds (default 10, set by the flow definition) takes the same route with reason `round_cap_reached`. It is a last resort, not the normal stop.
 - **Fix the whole class; report everything at once.** The green brief after a review asks to fix each finding everywhere the same pattern occurs (AVERAGE next to SUM) and to add a test for each place. The self-review brief asks for every instance of a problem in one pass, and later rounds re-check every earlier finding and everything the latest fix touched.
 
 ### When the loop is stuck: the Orchestrator decides first
@@ -144,10 +144,6 @@ As a child, the run reports `completed`, `escalated` or `halted` to the issue cy
 ## Cancel
 
 The owning seat can cancel a coding run with `POST /internal/brain/v1/workflows/cancel`, as a root or as a child. Desktop does this when it stops the issue cycle, or when it finds a child after a restart that no cycle is driving. The run answers `halt` (`cancelled`). A cancelled child reports `halted` at fan-in, so the parent escalates `child_not_completed` instead of waiting. Cancelling the parent cycle ends every unfinished child; their `run.cancelled` event has `reason_code: parent_cancelled`. Cancelling a run again, or one that already finished, answers how it ended. Another tenant, pool or seat gets 404.
-
-## Elsa steps
-
-Init Coding → Prepare Step → Wait For Desktop Step (or the debug fan-out, or Wait For Root Cause) → Advance Coding / Apply Answer → Prepare Step … → Finish Coding. The flowchart is built only from JSON-serializable activities. It is seeded in every cell, because the issue cycle starts it as a child, and it can be edited in Studio.
 
 ## Events and resume
 

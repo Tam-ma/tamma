@@ -105,6 +105,7 @@ declares nothing.
 The runner tests always use small sample flows that they write themselves. The dry-run tests also
 run a folder of definitions (`<id>/<x.y.z>.json`): the one in `TAMMA_FLOW_DEFINITIONS`, else
 `apps/tamma-elsa/flows/brain/definitions` when there is one (not in this repo).
+They fail when the variable names a folder that is missing or empty.
 
 ```
 TAMMA_FLOW_DEFINITIONS=<dir> dotnet test apps/tamma-elsa/tests/Tamma.FlowRunner.Tests --filter DefinitionFolderTests

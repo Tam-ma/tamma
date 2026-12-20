@@ -134,9 +134,10 @@ dotnet test apps/tamma-elsa/tests/Tamma.Activities.Tests --filter "FullyQualifie
 ```
 
 The tests run `BrainFlowValidator` on every file, and check the version bumps and that the catalog is
-current. They use the small made-up flows next to them (`BrainCell/BrainFlows/Samples`), and a
-`flows/brain/definitions/` folder when there is one: the flows repository's CI puts its flows there in
-a temporary clone (git ignores the folder). The bridge and store tests use made-up flows only. Needs
+current. They use the small made-up flows next to them (`BrainCell/BrainFlows/Samples`), and the folder in
+`TAMMA_FLOW_DEFINITIONS` (else `flows/brain/definitions/`, which git ignores) when there is one: the
+flows repository's CI runs them on its flows that way. They fail when the variable names a folder that
+is missing or empty. The bridge and store tests use made-up flows only. Needs
 the .NET 8 SDK only: no Docker and no database.
 
 After an activity changes, run it once with `TAMMA_UPDATE_BRAIN_FLOWS=1` to regenerate the catalog, and

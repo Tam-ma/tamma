@@ -40,9 +40,9 @@ A follow-up round runs only when `incorporate` reported that the answers opened 
 
 At `approve`, **change** goes back to `incorporate` and then `assess`.
 
-## Settings (editable in Studio)
+## Settings
 
-On the `Init Requirements` activity:
+Set by the flow definition, within the bounds the cell enforces:
 
 | Input | Default | Meaning |
 |---|---|---|

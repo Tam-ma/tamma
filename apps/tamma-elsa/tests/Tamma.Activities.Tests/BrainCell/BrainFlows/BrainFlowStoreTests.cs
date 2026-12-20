@@ -712,6 +712,22 @@ public class BrainFlowStoreTests
         return (((Microsoft.AspNetCore.Http.IStatusCodeHttpResult)result).StatusCode, body["reason"]?.GetValue<string>(), body["flows"]!["seq"]?.GetValue<long>());
     }
 
+    /// <summary>tamma-brain's deploy reads these two fields from <c>GET /internal/brain/v1/manifest</c> after a rollout.</summary>
+    [Test]
+    public async Task The_manifest_names_the_index_number_and_the_last_failure()
+    {
+        _store.Down = true;
+        await BootAsync();
+        ManifestText().Should().Contain("\"flow_store\":{").And.Contain("\"seq\":null").And.Contain("\"last_failure\":\"store_unreachable\"");
+
+        _store.Down = false;
+        Publish(7, Loop("1.0.0"));
+        await CheckAsync();
+        ManifestText().Should().Contain("\"flow_store\":{").And.Contain("\"seq\":7,").And.Contain("\"last_failure\":null");
+    }
+
+    private string ManifestText() => JsonSerializer.Serialize(Manifest(), new JsonSerializerOptions(JsonSerializerDefaults.Web));
+
     private Task CheckAsync() => Seeder().CheckFlowStoreAsync(default);
     private string? Failure() => Manifest().FlowStore!.LastFailure;
 

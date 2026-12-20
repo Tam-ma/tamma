@@ -73,9 +73,9 @@ When the root-cause review runs out of rounds and the reviewer still asks for ch
 
 In `desktop-debug` the capped reviews are `root_cause_review` (when the rounds are used up) and the fix `review` (after 3 sends). Accepting the root cause goes on to the fix; accepting the fix completes the run with `fixed_with_follow_ups`. Verify rejections past the cap still escalate.
 
-## Settings (editable in Studio)
+## Settings
 
-On the `Init Debug` activity:
+Set by the flow definition, within the bounds the cell enforces:
 
 | Input | Default | Meaning |
 |---|---|---|

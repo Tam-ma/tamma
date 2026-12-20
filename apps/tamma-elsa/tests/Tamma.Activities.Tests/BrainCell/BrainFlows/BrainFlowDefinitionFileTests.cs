@@ -15,8 +15,8 @@ public class BrainFlowDefinitionFileTests
     private static IEnumerable<string> Folders => BrainFlowFiles.Folders;
 
     private static IEnumerable<TestCaseData> EachFile()
-        => BrainFlowFiles.Folders.SelectMany(folder => BrainFlowFiles.In(folder)
-            .Select(f => new TestCaseData(folder, f.Path).SetName($"{{m}}({folder} {f.Key})")));
+        => BrainFlowFiles.Folders.SelectMany(folder => BrainFlowFiles.PathsIn(folder)
+            .Select(path => new TestCaseData(folder, path).SetName($"{{m}}({folder} {path})")));
 
     [TestCaseSource(nameof(EachFile))]
     public void Passes_the_validator(string folder, string path)

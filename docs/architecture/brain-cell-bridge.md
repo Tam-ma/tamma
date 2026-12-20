@@ -64,7 +64,7 @@ Replays inside the 30 s window are harmless: `start` is idempotent per (pool, te
 | `POST /internal/brain/v1/seats/erase` | Account deletion: deletes every run of the caller's tenant + seat in this pool, any status, with its children. |
 | `POST /internal/brain/v1/workflows/evaluate` | Deterministic ambiguity / plan critique / gate scoring. |
 | `POST /internal/brain/v1/orc/decide` | Deterministic role, tier and provider choice (cross-provider review). |
-| `GET /internal/brain/v1/health` | Pool, cell id, pack version. Unsigned. |
+| `GET /internal/brain/v1/health` | Pool, cell id, pack version, and the flow set in use (`flows.seq`). `503` with a `reason` while not ready. Unsigned. |
 
 Status codes the gateway maps: `404` unknown workflow or instance (another tenant's instance
 is also `404`), `409` stale bookmark / wrong stage / fan-in mismatch / duplicate delivery,

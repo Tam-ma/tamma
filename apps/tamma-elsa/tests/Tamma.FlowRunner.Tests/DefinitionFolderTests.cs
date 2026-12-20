@@ -10,7 +10,8 @@ namespace Tamma.FlowRunner.Tests;
 /// <summary>
 /// Dry runs of every flow in a folder of definitions (<c>&lt;id&gt;/&lt;x.y.z&gt;.json</c>): the sample
 /// flows always, and a second folder when there is one: <c>TAMMA_FLOW_DEFINITIONS</c>, else this
-/// repo's <c>flows/brain/definitions</c> when a checkout has one (git ignores it). A flow the folder lacks is skipped.
+/// repo's <c>flows/brain/definitions</c> when a checkout has one (git ignores it). A flow the folder lacks is
+/// skipped; a folder given by the variable that is missing or empty fails every test.
 /// </summary>
 [TestFixtureSource(nameof(Folders))]
 public class DefinitionFolderTests(string folder)
@@ -43,12 +44,17 @@ public class DefinitionFolderTests(string folder)
     public void SetUp()
     {
         _definitions = folder switch { Samples => SampleFlows.Folder, InRepo => RepoFolder()!, _ => Path.GetFullPath(folder) };
+        if (!Directory.Exists(_definitions) || BrainFlowCatalog.LoadDirectory(_definitions).Count == 0)
+            Assert.Fail($"{FolderVariable}: no flow definitions (<id>/<x.y.z>.json) in {_definitions}");
         _tmp = Path.Combine(TestContext.CurrentContext.WorkDirectory, "runner-tmp", Guid.NewGuid().ToString("N")[..8]);
         Directory.CreateDirectory(_tmp);
     }
 
     [TearDown]
-    public void TearDown() => Directory.Delete(_tmp, recursive: true);
+    public void TearDown()
+    {
+        if (_tmp is not null && Directory.Exists(_tmp)) Directory.Delete(_tmp, recursive: true);
+    }
 
     private string Definition(string flowId)
     {

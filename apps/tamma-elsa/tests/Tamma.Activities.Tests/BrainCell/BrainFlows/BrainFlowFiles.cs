@@ -5,13 +5,16 @@ namespace Tamma.Activities.Tests.BrainCell.BrainFlows;
 
 /// <summary>
 /// The folders of definitions the flow tests run on: the made-up sample flows next to these tests,
-/// always, and <c>apps/tamma-elsa/flows/brain/definitions</c> when it holds any. The flows repo's CI
-/// puts its flows in that second folder of a temporary clone and runs these tests.
+/// always, and a second folder when there is one: <c>TAMMA_FLOW_DEFINITIONS</c>, else
+/// <c>apps/tamma-elsa/flows/brain/definitions</c>, which this repo does not have. The flows repo's CI
+/// gives its flows that way. A folder given by the variable that is missing or empty fails the tests.
 /// </summary>
 internal static class BrainFlowFiles
 {
     /// <summary>Set to 1 to rewrite the catalog instead of failing.</summary>
     public const string UpdateVariable = "TAMMA_UPDATE_BRAIN_FLOWS";
+
+    public const string FolderVariable = "TAMMA_FLOW_DEFINITIONS";
 
     public static bool Updating => Environment.GetEnvironmentVariable(UpdateVariable) == "1";
 
@@ -28,20 +31,39 @@ internal static class BrainFlowFiles
     });
 
     public static string Root => s_root.Value;
-    public static string Definitions => Path.Combine(Root, "definitions");
+    private static string? Given => Environment.GetEnvironmentVariable(FolderVariable) is { Length: > 0 } path ? path : null;
+    public static string Definitions => Given is { } path ? Path.GetFullPath(path) : Path.Combine(Root, "definitions");
     public static string Samples { get; } = Path.Combine(AppContext.BaseDirectory, "BrainCell", "BrainFlows", "Samples");
     public static string Catalog => Path.Combine(Root, "catalog", "activity-catalog.json");
 
-    /// <summary>The flows under <c>flows/brain/definitions</c>; empty in this repo.</summary>
-    public static IReadOnlyList<BrainFlowFile> Shipped { get; } = Directory.Exists(Path.Combine(Root, "definitions"))
-        ? BrainFlowCatalog.LoadDirectory(Definitions)
-        : Array.Empty<BrainFlowFile>();
+    private static readonly Lazy<IReadOnlyList<BrainFlowFile>> s_definitions = new(() =>
+        Directory.Exists(Definitions) ? BrainFlowCatalog.LoadDirectory(Definitions) : Array.Empty<BrainFlowFile>());
 
-    /// <summary>The flows of one folder: <c>samples</c> or <c>definitions</c>.</summary>
+    /// <summary>The flows of one folder: <c>samples</c> or <c>definitions</c>. Fails when there are none.</summary>
     public static IReadOnlyList<BrainFlowFile> In(string folder)
-        => folder == "samples" ? BrainFlowCatalog.LoadDirectory(Samples) : Shipped;
+    {
+        var files = folder == "samples" ? BrainFlowCatalog.LoadDirectory(Samples) : s_definitions.Value;
+        if (files.Count == 0) Assert.Fail($"{FolderVariable}: no flow definitions (<id>/<x.y.z>.json) in {Definitions}");
+        return files;
+    }
 
-    public static IEnumerable<string> Folders => Shipped.Count == 0 ? new[] { "samples" } : new[] { "samples", "definitions" };
+    public static IEnumerable<string> Folders
+        => Given is null && !Directory.Exists(Definitions) ? new[] { "samples" } : new[] { "samples", "definitions" };
+
+    /// <summary>The paths in a folder; one that fails every test of it when the folder holds none or cannot be read.</summary>
+    public static IEnumerable<string> PathsIn(string folder)
+    {
+        if (folder == "samples") return In(folder).Select(f => f.Path);
+        try
+        {
+            if (s_definitions.Value.Count > 0) return s_definitions.Value.Select(f => f.Path);
+        }
+        catch (Exception)
+        {
+            // The test on it reports the file that cannot be read.
+        }
+        return new[] { "(none)" };
+    }
 
     /// <summary>Compares a generated file with the checked-in one, or rewrites it when <see cref="Updating"/>.</summary>
     public static void CheckGenerated(string path, string expected)
