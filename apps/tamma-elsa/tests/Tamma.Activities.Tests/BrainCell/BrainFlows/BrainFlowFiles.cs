@@ -10,7 +10,7 @@ namespace Tamma.Activities.Tests.BrainCell.BrainFlows;
 /// </summary>
 internal static class BrainFlowFiles
 {
-    /// <summary>Set to 1 to rewrite the catalog and append new versions to the lock instead of failing.</summary>
+    /// <summary>Set to 1 to rewrite the catalog instead of failing.</summary>
     public const string UpdateVariable = "TAMMA_UPDATE_BRAIN_FLOWS";
 
     public static bool Updating => Environment.GetEnvironmentVariable(UpdateVariable) == "1";
@@ -31,9 +31,8 @@ internal static class BrainFlowFiles
     public static string Definitions => Path.Combine(Root, "definitions");
     public static string Samples { get; } = Path.Combine(AppContext.BaseDirectory, "BrainCell", "BrainFlows", "Samples");
     public static string Catalog => Path.Combine(Root, "catalog", "activity-catalog.json");
-    public static string Lock => Path.Combine(Root, "published.lock.json");
 
-    /// <summary>The flows under <c>flows/brain/definitions</c>; empty once they live only in the flows repo.</summary>
+    /// <summary>The flows under <c>flows/brain/definitions</c>; empty in this repo.</summary>
     public static IReadOnlyList<BrainFlowFile> Shipped { get; } = Directory.Exists(Path.Combine(Root, "definitions"))
         ? BrainFlowCatalog.LoadDirectory(Definitions)
         : Array.Empty<BrainFlowFile>();
@@ -43,12 +42,6 @@ internal static class BrainFlowFiles
         => folder == "samples" ? BrainFlowCatalog.LoadDirectory(Samples) : Shipped;
 
     public static IEnumerable<string> Folders => Shipped.Count == 0 ? new[] { "samples" } : new[] { "samples", "definitions" };
-
-    /// <summary>Skips a test that needs the flows a cell runs, when this checkout has none.</summary>
-    public static void RequireShipped()
-    {
-        if (Shipped.Count == 0) Assert.Ignore("flows/brain/definitions is empty: the flows repo's CI runs this test.");
-    }
 
     /// <summary>Compares a generated file with the checked-in one, or rewrites it when <see cref="Updating"/>.</summary>
     public static void CheckGenerated(string path, string expected)

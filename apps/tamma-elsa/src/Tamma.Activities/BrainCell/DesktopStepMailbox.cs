@@ -52,6 +52,15 @@ public static class DesktopStepMailbox
     /// <summary>Resume input after fan-out: the started child instance ids, JSON string array.</summary>
     public const string InputSpawnedChildIds = "brainCellSpawnedChildIds";
 
+    /// <summary>Workflow input: the wire <c>IssueContext</c> JSON.</summary>
+    public const string InputIssueJson = "issueJson";
+
+    /// <summary>Workflow input: negotiated client protocol version (<c>v1</c> | <c>v2</c> | <c>v3</c>).</summary>
+    public const string InputProtocolVersion = "protocolVersion";
+
+    /// <summary>Workflow input: the client declared the <c>acceptance</c> capability (bool).</summary>
+    public const string InputAcceptanceSupported = "acceptanceSupported";
+
     /// <summary>Resume input for human wait: selected option id.</summary>
     public const string InputHumanChoice = "brainCellHumanChoice";
 

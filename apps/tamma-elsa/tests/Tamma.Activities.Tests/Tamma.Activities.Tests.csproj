@@ -32,6 +32,11 @@
     <None Include="BrainCell\BrainFlows\Samples\**\*.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
+  <!-- The made-up flows the Brain cell tests run on, shared with the flow runner's tests. -->
+  <ItemGroup>
+    <Compile Include="..\Tamma.FlowRunner.Tests\SampleFlows.cs" Link="BrainCell\BrainFlows\SampleFlows.cs" />
+  </ItemGroup>
+
   <ItemGroup>
     <ProjectReference Include="..\..\src\Tamma.Activities\Tamma.Activities.csproj" />
     <ProjectReference Include="..\..\src\Tamma.ElsaServer\Tamma.ElsaServer.csproj" />

@@ -11,6 +11,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using NUnit.Framework;
 using Tamma.Activities.BrainCell;
+using Tamma.Activities.Tests.BrainCell.BrainFlows;
 using Tamma.Activities.Tests.Workflows;
 using Tamma.ElsaServer;
 using Tamma.ElsaServer.BrainCell;
@@ -23,7 +24,7 @@ namespace Tamma.Activities.Tests.BrainCell;
 /// <see cref="WorkflowSeeder"/> as editable JSON definitions): covers full cycle through
 /// push/open_pull_request/merge, per-action outcomes (done / needs_approval / denied), pause/resume
 /// bookmarks with auto vs user answers, wait expiry, run/stage events with owning-seat isolation,
-/// Studio edit preservation across restarts, and version pinning for in-flight runs.
+/// Studio edits that never start a run, and version pinning for in-flight runs.
 /// </summary>
 [TestFixture]
 [Category(ElsaRuntimeHarness.Category)]
@@ -57,14 +58,14 @@ public class BrainCellBridgeExecutionTests
             Enabled = true, Pool = CellPool.Desktop, CellId = "desktop-cell-1",
             Key = new byte[32], PackVersion = "tamma-elsa@9.9.9",
         });
+        services.AddSampleFlows();
         services.AddSingleton<BrainCellInstanceLocks>();
         services.AddScoped<IBrainCellBridgeService, ElsaBrainCellBridgeService>();
         _provider = services.BuildServiceProvider();
         await ElsaRuntimeHarness.StartAsync(_provider);
 
-        // Seed Desktop workflows into the management store exactly as production does.
-        var seeder = CreateSeeder();
-        await seeder.SeedAllAsync();
+        // The made-up flows, seeded into the management store by the real seeder.
+        await SampleFlowCell.SeedAsync(_provider);
     }
 
     [TearDown]
@@ -464,7 +465,8 @@ public class BrainCellBridgeExecutionTests
         var cell1Runtime = new DistributedLockingWorkflowRuntime(rawRuntime, sharedLockProvider);
         var cell2Runtime = new DistributedLockingWorkflowRuntime(rawRuntime, sharedLockProvider);
         var cell1Bridge = new ElsaBrainCellBridgeService(
-            cell1Runtime, bookmarks, instances, options, new BrainCellInstanceLocks(),
+            cell1Runtime, bookmarks, instances, scope.ServiceProvider.GetRequiredService<IWorkflowDefinitionStore>(),
+            _provider.GetRequiredService<Tamma.ElsaServer.BrainFlows.Store.BrainFlowStoreState>(), options, new BrainCellInstanceLocks(),
             NullLogger<ElsaBrainCellBridgeService>.Instance, sharedLockProvider);
 
         for (var i = 0; i < 8; i++)
@@ -555,18 +557,13 @@ public class BrainCellBridgeExecutionTests
             Enabled = true, Pool = CellPool.Desktop, CellId = "desktop-cell-timer",
             Key = new byte[32], PackVersion = "tamma-elsa@9.9.9",
         });
+        services.AddSampleFlows();
         services.AddSingleton<BrainCellInstanceLocks>();
         services.AddScoped<IBrainCellBridgeService, ElsaBrainCellBridgeService>();
         await using var sp = services.BuildServiceProvider();
         await ElsaRuntimeHarness.StartAsync(sp);
 
-        var seeder = new WorkflowSeeder(
-            sp.GetRequiredService<IServiceScopeFactory>(),
-            sp.GetRequiredService<IConfiguration>(),
-            NullLogger<WorkflowSeeder>.Instance,
-            sp.GetRequiredService<BrainCellOptions>(),
-            sp.GetRequiredService<WorkflowSeedReadiness>());
-        await seeder.SeedAllAsync();
+        await SampleFlowCell.SeedAsync(sp);
 
         using var scope = sp.CreateScope();
         var bridge = scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
@@ -817,7 +814,7 @@ public class BrainCellBridgeExecutionTests
     // ── seeding, Studio edit survival, and version pinning ──────────────
 
     [Test]
-    public async Task Seeder_PreservesStudioEditsAcrossRestarts_AndPinsInFlightRunsToStartedVersion()
+    public async Task Seeder_IgnoresStudioEdits_AndRunsStayOnTheSeededVersion()
     {
         // Verify v1 was seeded editable into the DB store.
         using (var scope = _provider.CreateScope())
@@ -831,7 +828,7 @@ public class BrainCellBridgeExecutionTests
         }
 
         // Unchanged restart is an idempotent no-op.
-        await CreateSeeder().SeedAllAsync();
+        await SampleFlowCell.SeedAsync(_provider);
         using (var scope = _provider.CreateScope())
         {
             var store = scope.ServiceProvider.GetRequiredService<IWorkflowDefinitionStore>();
@@ -850,26 +847,25 @@ public class BrainCellBridgeExecutionTests
             var draft = await publisher.GetDraftAsync(DesktopCyclePolicy.RootWorkflowId, VersionOptions.Latest);
             draft.Should().NotBeNull();
             draft!.Description = "Edited in Elsa Studio";
-            draft.StringData = draft.StringData!.Replace("Init Cycle", "Init Cycle (Studio)");
+            draft.StringData = draft.StringData!.Replace("\"Sample\"", "\"Sample (Studio)\"");
             var published = await publisher.PublishAsync(draft);
             published.Succeeded.Should().BeTrue();
             draft.Version.Should().Be(2);
         }
 
-        // Restarting the server / re-running WorkflowSeeder MUST preserve Studio's v2 edit.
-        await CreateSeeder().SeedAllAsync();
+        // A restart keeps the edit in the database and seeds nothing new: the flow's own row is still there.
+        await SampleFlowCell.SeedAsync(_provider);
         using (var scope = _provider.CreateScope())
         {
             var store = scope.ServiceProvider.GetRequiredService<IWorkflowDefinitionStore>();
             var latest = await store.FindLastVersionAsync(new WorkflowDefinitionFilter { DefinitionId = DesktopCyclePolicy.RootWorkflowId }, CancellationToken.None);
             latest!.Version.Should().Be(2);
             latest.Description.Should().Be("Edited in Elsa Studio");
-            latest.StringData.Should().Contain("Init Cycle (Studio)");
+            latest.StringData.Should().Contain("Sample (Studio)");
         }
 
-        // A new run picks up Studio's published v2, while the in-flight run keeps its pinned v1.
-        var newRunV2 = await StartAsync("New run started on v2");
-        newRunV2.WorkflowVersion.Should().Be("desktop-issue-cycle@2");
+        // A new run starts on the row seeded from the flow, never on the published edit.
+        (await StartAsync("New run after the Studio edit")).WorkflowVersion.Should().Be("desktop-issue-cycle@1");
 
         var advancedV1 = await NextAsync(inFlightV1, "plan", Receipt(ReceiptStatus.Succeeded));
         advancedV1.WorkflowVersion.Should().Be("desktop-issue-cycle@1", "in-flight runs must stay pinned to v1");
@@ -901,7 +897,7 @@ public class BrainCellBridgeExecutionTests
         }
 
         // Running WorkflowSeeder must supersede the CLR row with an editable Json v3 row.
-        await CreateSeeder().SeedAllAsync();
+        await SampleFlowCell.SeedAsync(_provider);
 
         using (var scope = _provider.CreateScope())
         {
@@ -1312,13 +1308,6 @@ public class BrainCellBridgeExecutionTests
     }
 
     // ── helpers ─────────────────────────────────────────────────────────
-
-    private WorkflowSeeder CreateSeeder() => new(
-        _provider.GetRequiredService<IServiceScopeFactory>(),
-        _provider.GetRequiredService<IConfiguration>(),
-        NullLogger<WorkflowSeeder>.Instance,
-        _provider.GetRequiredService<BrainCellOptions>(),
-        _provider.GetRequiredService<WorkflowSeedReadiness>());
 
     private async Task<BrainCellResult<T>> Bridge<T>(Func<IBrainCellBridgeService, Task<BrainCellResult<T>>> call)
     {

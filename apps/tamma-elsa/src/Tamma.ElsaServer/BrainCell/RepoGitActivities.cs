@@ -32,7 +32,7 @@ public class RepoGitInitActivity : CodeActivity
         var input = context.WorkflowInput;
         var pushOnly = input.TryGetValue(RepoGitPolicy.TriggerInput, out var trigger)
             && trigger is RepoGitPolicy.AgentPushTrigger;
-        var protocolVersion = input.TryGetValue(DesktopCycleWorkflowBase.InputProtocolVersion, out var pv)
+        var protocolVersion = input.TryGetValue(DesktopStepMailbox.InputProtocolVersion, out var pv)
             ? pv?.ToString()
             : BrainCellProtocolVersion.V2;
         var workflowId = WorkflowId.GetOrDefault(context) ?? RepoGitPolicy.GitCommitPushId;
@@ -120,7 +120,7 @@ public class RepoGitReportActivity : CodeActivity
         var runId = context.WorkflowExecutionContext.CorrelationId;
         context.WorkflowExecutionContext.Properties[DesktopStepMailbox.DirectiveProperty] =
             DesktopStepMailbox.Serialize(RepoGitPolicy.TerminalDirective(s));
-        context.WorkflowExecutionContext.Output[RepoGitWorkflowBase.OutcomeOutput] = s.Outcome!;
+        context.WorkflowExecutionContext.Output[RepoGitPolicy.OutcomeOutput] = s.Outcome!;
         TammaEventEmitter.Emit(context, context.Activity, null, new TammaEvent
         {
             EventType = RepoGitPolicy.EventType(s),

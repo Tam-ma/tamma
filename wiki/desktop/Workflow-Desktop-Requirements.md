@@ -3,8 +3,7 @@
 | | |
 |---|---|
 | **Definition ID** | `desktop-requirements` |
-| **Class** | `DesktopRequirementsWorkflow` |
-| **Source** | `apps/tamma-elsa/flows/brain/definitions/desktop-requirements/` (one file per version; see [Brain flow files](Brain-Cell-Model#brain-flow-files)) |
+| **Definition** | The signed flow store, one file per version (see [Brain flow files](Brain-Cell-Model#brain-flow-files)) |
 | **Rules** | `apps/tamma-elsa/src/Tamma.ElsaServer/BrainCell/DesktopRequirementsPolicy.cs` |
 | **Started by** | `POST /internal/brain/v1/workflows/start` with `workflow_id = desktop-requirements`, protocol v2 and a `run_context` (`apps/tamma-elsa/src/Tamma.ElsaServer/BrainCell/BrainCellBridgeService.cs:198`). Desktop pool only: a SaaS cell answers `404`. |
 | **Waits** | Durable bookmarks for step receipts, the questions and the approval. |

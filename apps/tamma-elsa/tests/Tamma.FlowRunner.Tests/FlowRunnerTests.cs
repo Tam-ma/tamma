@@ -28,7 +28,12 @@ public class FlowRunnerTests
 
     // ── command line ────────────────────────────────────────────────────
 
-    [TestCase(new[] { "dry-run" }, "needs --definition")]
+    [TestCase(new[] { "dry-run" }, "dry-run needs --definition <file>: the runner has no flows of its own")]
+    [TestCase(new[] { "sandbox", "--script", "s.json" }, "sandbox needs --definition")]
+    [TestCase(new[] { "replay", "--recording", "r.jsonl" }, "replay needs --definition")]
+    [TestCase(new[] { "manifest" }, "manifest needs --flows <dir>: the runner has no flows of its own")]
+    [TestCase(new[] { "manifest", "--flows", "no-such-folder" }, "cannot read the flows")]
+    [TestCase(new[] { "dry-run", "--definition", "no-such-file.json" }, "cannot read the definition")]
     [TestCase(new[] { "sandbox", "--definition", "x.json" }, "needs --script")]
     [TestCase(new[] { "replay", "--definition", "x.json" }, "needs --recording")]
     [TestCase(new[] { "dry-run", "--definition", "x.json", "--engine", "0" }, "at least 1")]
@@ -45,11 +50,23 @@ public class FlowRunnerTests
     [Test]
     public async Task Manifest_prints_the_release_manifest()
     {
-        var (code, output, _) = await RunAsync("manifest");
+        var (code, output, _) = await RunAsync("manifest", "--flows", SampleFlows.Folder);
         code.Should().Be(0);
         var manifest = JsonNode.Parse(output)!;
         manifest["engine_version"]!.GetValue<int>().Should().Be(BrainEngine.ApiVersion);
-        manifest["flows"]!.AsArray().Should().HaveCount(BrainFlowCatalog.Embedded.Count);
+        manifest["flows"]!.AsArray().Should().HaveCount(BrainFlowCatalog.LoadDirectory(SampleFlows.Folder).Count);
+    }
+
+    [Test]
+    public async Task A_flow_with_sub_flows_outside_a_definitions_folder_needs_flows()
+    {
+        var alone = Write("cycle.json", File.ReadAllText(Definition("desktop-issue-cycle")));
+        var (code, _, err) = await RunAsync("dry-run", "--definition", alone);
+        code.Should().Be(Program.ExitUsage);
+        err.Should().Contain("pass --flows <dir>").And.Contain("desktop-coding");
+
+        (code, var output, _) = await RunAsync("dry-run", "--definition", alone, "--flows", SampleFlows.Folder);
+        code.Should().Be(0, output);
     }
 
     // ── dry run ─────────────────────────────────────────────────────────

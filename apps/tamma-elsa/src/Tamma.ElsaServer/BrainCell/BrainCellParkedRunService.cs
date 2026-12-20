@@ -56,7 +56,7 @@ public sealed class BrainCellParkedRunService(
 
     /// <summary>Elsa definitions of every instance a bridge run can hold (roots and children).</summary>
     public static readonly IReadOnlyList<string> DefinitionIds = ElsaBrainCellBridgeService.RootWorkflows.Values
-        .Append(DesktopSubtaskWorkflow.WorkflowDefinitionId)
+        .Append(DesktopCyclePolicy.ChildWorkflowId)
         .Distinct(StringComparer.Ordinal)
         .ToList();
 

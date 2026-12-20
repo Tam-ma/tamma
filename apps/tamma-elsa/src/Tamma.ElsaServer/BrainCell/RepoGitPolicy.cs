@@ -63,6 +63,8 @@ public static class RepoGitPolicy
     public const string AgentCommitTrigger = "agent-commit";
     public const string AgentPushTrigger = "agent-push";
     public const string TriggerInput = "trigger";
+    /// <summary>Workflow output: the typed outcome string.</summary>
+    public const string OutcomeOutput = "outcome";
 
     // Step ids.
     public const string Stage = "stage";

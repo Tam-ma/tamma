@@ -65,16 +65,13 @@ range (`requires.flows`). Published versions never change: a fix, an addition or
 a new patch, minor or major version. A run stays on the version it started on.
 
 **Where a cell gets them.** Definitions are kept in an internal repository, which deploys them to a
-signed store. `TAMMA_BRAIN_FLOWS_SOURCE` picks the source:
+signed store. None are in the public repository or the cell image. The cell reads the store at startup
+and every `TAMMA_BRAIN_FLOWS_REFRESH_MINUTES` (default 5). It needs `TAMMA_BRAIN_FLOWS_S3_ENDPOINT` and
+a read-only credential in `TAMMA_BRAIN_FLOWS_S3_ACCESS_KEY_ID` and
+`TAMMA_BRAIN_FLOWS_S3_SECRET_ACCESS_KEY`. Optional: `TAMMA_BRAIN_FLOWS_S3_BUCKET` and
+`TAMMA_BRAIN_FLOWS_CHANNEL` (`production` or `staging`).
 
-- `embedded` (default): the files built into the cell image, from
-  `apps/tamma-elsa/flows/brain/definitions/`.
-- `store`: the cell reads the store at startup and every `TAMMA_BRAIN_FLOWS_REFRESH_MINUTES` (default
-  5). It needs `TAMMA_BRAIN_FLOWS_S3_ENDPOINT` and a read-only credential in
-  `TAMMA_BRAIN_FLOWS_S3_ACCESS_KEY_ID` and `TAMMA_BRAIN_FLOWS_S3_SECRET_ACCESS_KEY`. Optional:
-  `TAMMA_BRAIN_FLOWS_S3_BUCKET` and `TAMMA_BRAIN_FLOWS_CHANNEL` (`production` or `staging`).
-
-In `store` mode the cell checks the index's signature and number, each file's hash, and that the
+The cell checks the index's signature and number, each file's hash, and that the
 definition is valid, names known steps and stays within the safety bounds. It keeps the last good set
 in its own database, so a restart or a new run never waits for the network.
 
@@ -83,8 +80,11 @@ in its own database, so a restart or a new run never waits for the network.
 `store_unreachable`, and `GET /internal/brain/v1/manifest` shows the same reason in
 `flow_store.last_failure`. A single bad version is skipped and the one before it is used. If a cell
 has no valid version of a flow at all, starting it answers `503 flow_unavailable` with the reason.
-If the endpoint or credential is not set, the cell logs which one and runs on its last good flows, or
-on the built-in ones.
+If the endpoint or credential is not set, the cell logs which one and runs on its last good flows.
+
+**A cell with no flows at all** still starts. `GET /internal/brain/v1/health` answers `503` with
+`ready: false` and the reason (such as `store_not_configured`), and every start is refused with the same
+reason. Once the cell has flows, `/health` is `200` and `flows.seq` is the number of the flow set it runs.
 
 `flows/brain/catalog/activity-catalog.json` lists the steps a flow can use (inputs, outputs, outcomes
 and the safety bounds the cell enforces) and the engine versions. `GET /internal/brain/v1/manifest`

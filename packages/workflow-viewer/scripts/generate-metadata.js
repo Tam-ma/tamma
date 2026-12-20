@@ -43,7 +43,6 @@ const REPO_ROOT = join(__dirname, '..', '..', '..');
 const WORKFLOWS_DIR = join(REPO_ROOT, 'apps', 'tamma-elsa', 'src', 'Tamma.ElsaServer', 'Workflows');
 const ACTIVITIES_DIR = join(REPO_ROOT, 'apps', 'tamma-elsa', 'src', 'Tamma.Activities');
 const WIKI_DIR = join(REPO_ROOT, 'wiki');
-const BRAIN_FLOWS_DIR = join(REPO_ROOT, 'apps', 'tamma-elsa', 'flows', 'brain', 'definitions');
 // Base for the "open on GitHub" permalinks emitted into node.code.githubUrl.
 const GITHUB_BLOB_BASE = 'https://github.com/Tam-ma/tamma/blob/main';
 
@@ -786,77 +785,6 @@ function apiDetail(meta, n) {
 // Main
 // ---------------------------------------------------------------------------
 
-/** Compares two `major.minor.patch` strings. */
-function compareSemver(a, b) {
-  const pa = a.split('.').map(Number);
-  const pb = b.split('.').map(Number);
-  for (let i = 0; i < 3; i++) if (pa[i] !== pb[i]) return pa[i] - pb[i];
-  return 0;
-}
-
-/**
- * Brain flows are Elsa JSON definition files (`flows/brain/definitions/<id>/<semver>.json`),
- * not C# builders. The graph comes from the newest version of each: its flowchart's activities
- * and connections (the source port, when named, labels the edge).
- */
-function parseBrainFlowDefinitions(registry) {
-  /** @type {Record<string, any>} */
-  const byId = {};
-  let ids = [];
-  try {
-    ids = readdirSync(BRAIN_FLOWS_DIR, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name);
-  } catch {
-    return byId;
-  }
-  for (const id of ids) {
-    const versions = readdirSync(join(BRAIN_FLOWS_DIR, id))
-      .filter((f) => /^\d+\.\d+\.\d+\.json$/.test(f))
-      .map((f) => f.slice(0, -5))
-      .sort(compareSemver);
-    const latest = versions.at(-1);
-    if (!latest) continue;
-    const file = join(BRAIN_FLOWS_DIR, id, latest + '.json');
-    const definition = JSON.parse(readFileSync(file, 'utf8'));
-    const root = definition.root ?? {};
-    const activities = root.activities ?? [];
-    const edges = (root.connections ?? []).map((c) => {
-      const port = c.source?.port;
-      return port && port !== 'Done'
-        ? { from: c.source.activity, to: c.target.activity, label: port }
-        : { from: c.source.activity, to: c.target.activity };
-    });
-    const targets = new Set(edges.map((e) => e.to));
-    const nodes = activities.map((a) => {
-      const className = String(a.type ?? '').split('.').pop();
-      const meta = registry[className];
-      const n = { id: a.id, name: a.name || a.id, className };
-      const node = {
-        id: a.id,
-        name: a.name || a.id,
-        className,
-        kind: classifyNodeKind(n, meta),
-        description: meta?.description || builtinDescription(className) || '',
-        inputs: meta?.inputs || [],
-        outputs: meta?.outputs || [],
-        outcomes: meta?.outcomes || builtinOutcomes(className),
-        interactions: meta?.interactions || [],
-      };
-      if (meta?.code) node.code = meta.code;
-      if (!targets.has(a.id)) node.isStart = true;
-      return node;
-    });
-    byId[definition.definitionId ?? id] = {
-      id: definition.definitionId ?? id,
-      name: definition.name ?? id,
-      description: definition.description ?? '',
-      nodes,
-      edges,
-      sourceFile: repoRel(file),
-    };
-  }
-  return byId;
-}
-
 function main() {
   const registry = buildActivityRegistry();
   const inventory = parseInventory();
@@ -887,9 +815,6 @@ function main() {
       console.error(`! Failed to parse ${basename(file)}: ${e.message}`);
     }
   }
-
-  // Brain flows: JSON definition files win over any C# builder of the same id.
-  Object.assign(byId, parseBrainFlowDefinitions(registry));
 
   // Workflows whose class shares another's builder (one file, one abstract
   // Build): copy the parsed graph under the sibling's id.

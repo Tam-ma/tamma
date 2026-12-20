@@ -1,4 +1,3 @@
-using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -56,33 +55,11 @@ public sealed record BrainFlowFile
 }
 
 /// <summary>
-/// The Brain flow definition files (<c>apps/tamma-elsa/flows/brain/definitions/&lt;id&gt;/&lt;semver&gt;.json</c>),
-/// embedded in the cell. They are the source of truth for every workflow a Brain cell runs over the
-/// bridge: published versions are immutable, the cell seeds every one, and a run stays on the
-/// version it started on.
+/// Reads Brain flow definition files. None ship with the cell: it gets them from the signed flow
+/// store (<see cref="Store.BrainFlowStoreReader"/>); tools and tests read a folder.
 /// </summary>
 public static class BrainFlowCatalog
 {
-    public const string ResourcePrefix = "brainflows/";
-
-    private static readonly Lazy<IReadOnlyList<BrainFlowFile>> s_embedded = new(LoadEmbedded);
-
-    /// <summary>Every embedded flow version, by flow id then version.</summary>
-    public static IReadOnlyList<BrainFlowFile> Embedded => s_embedded.Value;
-
-    /// <summary>The embedded versions of one flow, oldest first.</summary>
-    public static IReadOnlyList<BrainFlowFile> VersionsOf(string flowId)
-        => Embedded.Where(f => f.FlowId == flowId).ToList();
-
-    /// <summary>The highest embedded version of a flow.</summary>
-    public static BrainFlowFile Latest(string flowId)
-        => VersionsOf(flowId).LastOrDefault()
-           ?? throw new InvalidOperationException($"No Brain flow definition file for '{flowId}'");
-
-    /// <summary>Flow ids a cell in <paramref name="pool"/> loads, in a stable order.</summary>
-    public static IReadOnlyList<string> FlowIdsFor(CellPool pool)
-        => Embedded.Where(f => f.RunsIn(pool)).Select(f => f.FlowId).Distinct().ToList();
-
     /// <summary>Reads every <c>&lt;id&gt;/&lt;semver&gt;.json</c> under <paramref name="definitionsDir"/>.</summary>
     public static IReadOnlyList<BrainFlowFile> LoadDirectory(string definitionsDir)
         => Sort(Directory.GetFiles(definitionsDir, "*.json", SearchOption.AllDirectories)
@@ -173,18 +150,18 @@ public static class BrainFlowCatalog
     private static IReadOnlyList<BrainFlowFile> Sort(List<BrainFlowFile> files)
         => files.OrderBy(f => f.FlowId, StringComparer.Ordinal).ThenBy(f => f.Version).ToList();
 
-    private static IReadOnlyList<BrainFlowFile> LoadEmbedded()
+    /// <summary>The custom properties a definition row of <paramref name="file"/> carries.</summary>
+    public static IReadOnlyDictionary<string, object> StampsFor(BrainFlowFile file)
     {
-        var assembly = typeof(BrainFlowCatalog).Assembly;
-        var files = new List<BrainFlowFile>();
-        foreach (var name in assembly.GetManifestResourceNames())
+        var stamps = new Dictionary<string, object>(StringComparer.Ordinal)
         {
-            var normalized = name.Replace('\\', '/');
-            if (!normalized.StartsWith(ResourcePrefix, StringComparison.Ordinal)) continue;
-            using var stream = assembly.GetManifestResourceStream(name)!;
-            using var reader = new StreamReader(stream, Encoding.UTF8);
-            files.Add(Parse(reader.ReadToEnd(), normalized[ResourcePrefix.Length..]));
-        }
-        return Sort(files);
+            [BrainFlowKeys.FlowVersion] = file.Version.ToString(),
+            [BrainFlowKeys.FileSha256] = file.Sha256,
+            [BrainFlowKeys.RequiresEngine] = file.RequiresEngine.ToString(System.Globalization.CultureInfo.InvariantCulture),
+        };
+        if (file.Subflows.Count > 0)
+            stamps[BrainFlowKeys.Subflows] = JsonSerializer.Serialize(
+                file.Subflows.ToDictionary(kv => kv.Key, kv => kv.Value.ToString()));
+        return stamps;
     }
 }

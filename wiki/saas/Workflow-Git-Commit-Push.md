@@ -3,8 +3,8 @@ title: "Workflow: Git Commit Push"
 ---
 
 **Definition ID:** `git-commit-push`
-**Class:** `GitCommitPushWorkflow`
-**Source:** `apps/tamma-elsa/src/Tamma.ElsaServer/Workflows/RepoGitWorkflow.cs` (rules in `apps/tamma-elsa/src/Tamma.ElsaServer/BrainCell/RepoGitPolicy.cs`)
+**Definition:** the signed flow store, one file per version (see [Brain flow files](/desktop/brain-cell-model#brain-flow-files))
+**Steps and rules:** `RepoGitActivities.cs` and `RepoGitPolicy.cs` in `apps/tamma-elsa/src/Tamma.ElsaServer/BrainCell/`
 **Contract:** repo hygiene contract version 1 (`docs/spec/REPO-HYGIENE-CONTRACT.md` in Tamma Desktop)
 
 ## Purpose

@@ -3,8 +3,7 @@
 | | |
 |---|---|
 | **Definition ID** | `desktop-debug` |
-| **Class** | `DesktopDebugWorkflow` |
-| **Source** | `apps/tamma-elsa/flows/brain/definitions/desktop-debug/` (one file per version; see [Brain flow files](Brain-Cell-Model#brain-flow-files)) |
+| **Definition** | The signed flow store, one file per version (see [Brain flow files](Brain-Cell-Model#brain-flow-files)) |
 | **Rules** | `apps/tamma-elsa/src/Tamma.ElsaServer/BrainCell/DesktopDebugPolicy.cs` |
 | **Started by** | `POST /internal/brain/v1/workflows/start` with `workflow_id = desktop-debug`, protocol v2 and a `run_context`. Usually started after [Desktop Requirements](Workflow-Desktop-Requirements) or [Desktop Triage](Workflow-Desktop-Triage) names it. Desktop pool only: a SaaS cell answers `404`. |
 | **Waits** | Durable bookmarks for step receipts and for the user's choices. |

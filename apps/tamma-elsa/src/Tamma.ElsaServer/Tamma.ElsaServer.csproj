@@ -13,13 +13,11 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="Tamma.Activities.Tests" />
+    <InternalsVisibleTo Include="Tamma.FlowRunner" />
   </ItemGroup>
 
-  <!-- Brain flow definition files: the source of truth for every workflow a Brain cell runs over
-       the bridge. Embedded so a cell image carries exactly the versions it ships. -->
+  <!-- What a Brain flow definition must look like. The definitions themselves come from the flow store. -->
   <ItemGroup>
-    <EmbeddedResource Include="..\..\flows\brain\definitions\**\*.json"
-                      LogicalName="brainflows/%(RecursiveDir)%(Filename)%(Extension)" />
     <EmbeddedResource Include="..\..\flows\brain\schema\brain-flow.schema.json" LogicalName="brainflow-schema.json" />
   </ItemGroup>
 

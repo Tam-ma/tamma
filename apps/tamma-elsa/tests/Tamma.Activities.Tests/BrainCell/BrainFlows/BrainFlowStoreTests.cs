@@ -93,9 +93,12 @@ public class BrainFlowStoreTests
         await BootAsync();
         var before = (await StartAsync()).Value!;
 
+        Health().Should().Be((200, null, 1L));
+
         Publish(2, Loop("1.0.0"), Loop("1.1.0", elsaVersion: 2));
         await CheckAsync();
 
+        Health().Seq.Should().Be(2, "a switch to a new set shows in the cell's health");
         (await StartAsync()).Value!.FlowVersion.Should().Be("1.1.0");
         var next = await NextAsync(before);
         next.Ok.Should().BeTrue(next.Error);
@@ -120,10 +123,8 @@ public class BrainFlowStoreTests
         var file = Loop("1.0.0");
         using (var scope = _cell.CreateScope())
         {
-            var sp = scope.ServiceProvider;
-            await Seeder().SeedFlowVersionsAsync(new[] { file }, sp, sp.GetRequiredService<IActivitySerializer>(),
-                sp.GetRequiredService<IWorkflowDefinitionStore>(), sp.GetRequiredService<IWorkflowDefinitionPublisher>(), false, default);
-            var definitions = sp.GetRequiredService<IWorkflowDefinitionStore>();
+            await SeedLocallyAsync(file);
+            var definitions = scope.ServiceProvider.GetRequiredService<IWorkflowDefinitionStore>();
             var row = (await definitions.FindManyAsync(new WorkflowDefinitionFilter { DefinitionId = Flow })).Single();
             row.CustomProperties.Remove(BrainFlowKeys.FileSha256).Should().BeTrue();
             await definitions.SaveAsync(row);
@@ -141,12 +142,7 @@ public class BrainFlowStoreTests
     public async Task The_same_version_with_other_content_is_a_new_row_and_new_runs_use_the_stores()
     {
         var old = Loop("1.0.0", name: "Old content");
-        using (var scope = _cell.CreateScope())
-        {
-            var sp = scope.ServiceProvider;
-            await Seeder().SeedFlowVersionsAsync(new[] { old }, sp, sp.GetRequiredService<IActivitySerializer>(),
-                sp.GetRequiredService<IWorkflowDefinitionStore>(), sp.GetRequiredService<IWorkflowDefinitionPublisher>(), false, default);
-        }
+        await SeedLocallyAsync(old);
         var file = Loop("1.0.0");
         Publish(1, file);
         await BootAsync();
@@ -229,7 +225,7 @@ public class BrainFlowStoreTests
     }
 
     [Test]
-    public async Task A_cell_with_no_flows_yet_is_ready_and_refuses_a_start_with_the_reason([Values] Fault fault)
+    public async Task A_cell_with_no_flows_yet_starts_is_not_ready_and_refuses_a_start_with_the_reason([Values] Fault fault)
     {
         if (fault is Fault.LowerNumber or Fault.SameNumberOtherContent) Assert.Ignore("needs an earlier index");
         Break(fault);
@@ -237,17 +233,14 @@ public class BrainFlowStoreTests
 
         var start = await StartAsync();
         (start.StatusCode, start.Error, start.Reason).Should().Be((503, "flow_unavailable", s_reasons[fault]));
+        var health = Health();
+        (health.Status, health.Reason, health.Seq).Should().Be((503, s_reasons[fault], null));
     }
 
     [Test]
-    public async Task Flows_embedded_in_the_image_do_not_stand_in_for_the_store()
+    public async Task Rows_already_in_the_database_do_not_stand_in_for_the_store()
     {
-        using (var scope = _cell.CreateScope())
-        {
-            var sp = scope.ServiceProvider;
-            await Seeder().SeedFlowVersionsAsync(new[] { Loop("1.0.0") }, sp, sp.GetRequiredService<IActivitySerializer>(),
-                sp.GetRequiredService<IWorkflowDefinitionStore>(), sp.GetRequiredService<IWorkflowDefinitionPublisher>(), false, default);
-        }
+        await SeedLocallyAsync(Loop("1.0.0"));
         _store.Down = true;
         await BootAsync();
         (await StartAsync()).Error.Should().Be("flow_unavailable");
@@ -304,11 +297,17 @@ public class BrainFlowStoreTests
         _store.Reads.Should().Be(reads);
         restarted.State.Last!.Failure.Should().Be(BrainFlowReasons.NotConfigured);
         restarted.State.Active?.Index.Seq.Should().Be(5);
-        restarted.State.UseStore.Should().Be(hasKept, "without a kept copy the embedded files are used");
         _logs.Text.Should().Contain("TAMMA_BRAIN_FLOWS_S3_SECRET_ACCESS_KEY is not set")
-            .And.Contain(hasKept ? "its last good flows, index 5" : "the flows built into it");
-        if (!hasKept)
-            (await RowsAsync()).Should().HaveCount(BrainFlowCatalog.VersionsOf(Flow).Count);
+            .And.Contain(hasKept ? "its last good flows, index 5" : "refuses every run");
+        var health = Health(restarted.State);
+        if (hasKept)
+        {
+            (health.Status, health.Reason, health.Seq).Should().Be((200, null, 5L));
+            return;
+        }
+        (health.Status, health.Reason, health.Seq).Should().Be((503, BrainFlowReasons.NotConfigured, null));
+        restarted.State.ReasonFor(Flow).Should().Be(BrainFlowReasons.NotConfigured);
+        (await RowsAsync()).Should().BeEmpty();
     }
 
     [Test]
@@ -426,12 +425,11 @@ public class BrainFlowStoreTests
     [Test]
     public async Task A_child_the_flow_does_not_list_is_not_started()
     {
-        BrainFlowFiles.RequireShipped();
-        var cycle = BrainFlowCatalog.Latest(DesktopCyclePolicy.RootWorkflowId);
+        var cycle = SampleFlowCell.Flow(DesktopCyclePolicy.RootWorkflowId);
         var unlisted = JsonNode.Parse(cycle.Json)!;
         unlisted["requires"]!.AsObject().Remove("flows");
         var engine = $$"""{"engine":">={{cycle.RequiresEngine}}"}""";
-        var sub = BrainFlowCatalog.Latest("desktop-subtask");
+        var sub = SampleFlowCell.Flow(DesktopCyclePolicy.ChildWorkflowId);
         Publish(1, new Published(cycle.FlowId, cycle.Version.ToString(), unlisted.ToJsonString(), engine),
             Entry(sub, $$"""{"engine":">={{sub.RequiresEngine}}"}"""));
         await BootAsync();
@@ -671,7 +669,6 @@ public class BrainFlowStoreTests
 
     private BrainFlowStoreOptions StoreOptions() => new()
     {
-        UseStore = true,
         PublicKeys = new Dictionary<string, string> { [_key.Id] = _key.PublicKey, [_nextKey.Id] = _nextKey.PublicKey },
     };
 
@@ -688,7 +685,7 @@ public class BrainFlowStoreTests
 
         public Restarted(BrainFlowStoreTests t, string? missing = null)
         {
-            var options = missing is null ? t.StoreOptions() : new BrainFlowStoreOptions { UseStore = true, Missing = new[] { missing } };
+            var options = missing is null ? t.StoreOptions() : new BrainFlowStoreOptions { Missing = new[] { missing } };
             State = new BrainFlowStoreState(options);
             Seeder = t.Seeder(new BrainFlowStoreReader(options, State, t._cell.GetRequiredService<IServiceScopeFactory>(),
                 t._cell.GetRequiredService<ILogger<BrainFlowStoreReader>>(), missing is null ? t._store : null, t._cell.GetRequiredService<BrainCellOptions>()));
@@ -701,6 +698,18 @@ public class BrainFlowStoreTests
     {
         await Seeder().RunSeedLoopAsync(1, TimeSpan.Zero, default);
         _cell.GetRequiredService<WorkflowSeedReadiness>().IsReady.Should().BeTrue(_logs.Text);
+    }
+
+    /// <summary>Rows another cell, or an older image, left in the database: this cell's own set stays as it is.</summary>
+    private Task SeedLocallyAsync(BrainFlowFile file) => Seeder().SeedLocalFlowsAsync(new[] { file }, new BrainFlowStoreState(new BrainFlowStoreOptions()));
+
+    private (int? Status, string? Reason, long? Seq) Health(BrainFlowStoreState? state = null)
+    {
+        var result = BrainCellEndpoints.Health(_cell.GetRequiredService<BrainCellOptions>(),
+            state ?? _cell.GetRequiredService<BrainFlowStoreState>(), _cell.GetRequiredService<WorkflowSeedReadiness>());
+        var body = JsonSerializer.SerializeToNode(((Microsoft.AspNetCore.Http.IValueHttpResult)result).Value)!;
+        body["ready"]!.GetValue<bool>().Should().Be(body["reason"] is null);
+        return (((Microsoft.AspNetCore.Http.IStatusCodeHttpResult)result).StatusCode, body["reason"]?.GetValue<string>(), body["flows"]!["seq"]?.GetValue<long>());
     }
 
     private Task CheckAsync() => Seeder().CheckFlowStoreAsync(default);
@@ -883,7 +892,7 @@ public class BrainFlowStoreClientTests
 
     private static readonly (string, string?)[] s_store =
     {
-        ("TAMMA_BRAIN_FLOWS_SOURCE", "store"), ("TAMMA_BRAIN_FLOWS_S3_ENDPOINT", "https://store.example"),
+        ("TAMMA_BRAIN_FLOWS_S3_ENDPOINT", "https://store.example"),
         ("TAMMA_BRAIN_FLOWS_S3_ACCESS_KEY_ID", "id"), ("TAMMA_BRAIN_FLOWS_S3_SECRET_ACCESS_KEY", "hidden-value"),
     };
 
@@ -902,14 +911,29 @@ public class BrainFlowStoreClientTests
     }
 
     [Test]
-    public void The_embedded_files_are_the_default()
-        => Options().UseStore.Should().BeFalse();
+    public void Without_any_setting_the_needed_ones_are_listed()
+        => Options().Missing.Should().Equal(
+            "TAMMA_BRAIN_FLOWS_S3_ENDPOINT", "TAMMA_BRAIN_FLOWS_S3_ACCESS_KEY_ID", "TAMMA_BRAIN_FLOWS_S3_SECRET_ACCESS_KEY");
+
+    [Test]
+    public async Task A_host_that_is_no_brain_cell_has_no_store_reader_and_ignores_the_settings([Values] bool cell)
+    {
+        var settings = new Dictionary<string, string?> { ["TAMMA_BRAIN_FLOWS_CHANNEL"] = cell ? "staging" : "nightly" };
+        if (cell)
+            foreach (var (key, value) in new[] { ("BrainCell:Pool", "desktop"), ("BrainCell:CellId", "cell-1"), ("BrainCell:Key", Convert.ToBase64String(new byte[32])) })
+                settings[key] = value;
+        var services = new ServiceCollection().AddLogging();
+        services.AddBrainCell(new ConfigurationBuilder().AddInMemoryCollection(settings).Build()).Enabled.Should().Be(cell);
+        await using var provider = services.BuildServiceProvider();
+        (provider.GetService<BrainFlowStoreReader>() is not null).Should().Be(cell);
+        provider.GetRequiredService<BrainFlowStoreState>().Active.Should().BeNull();
+    }
 
     [Test]
     public void The_store_needs_only_an_endpoint_and_a_credential()
     {
         var options = Options(s_store);
-        (options.UseStore, options.Channel, options.Bucket, options.Refresh).Should().Be((true, "production", "tamma-flows-brain", TimeSpan.FromMinutes(5)));
+        (options.Channel, options.Bucket, options.Refresh).Should().Be(("production", "tamma-flows-brain", TimeSpan.FromMinutes(5)));
         options.ToString().Should().NotContain("hidden-value");
         options.PublicKeys.Should().HaveCount(2).And.OnlyContain(k => BrainCellOptions.DecodeBase64Url(k.Value)!.Length == 32);
     }
@@ -917,7 +941,6 @@ public class BrainFlowStoreClientTests
     [TestCase("TAMMA_BRAIN_FLOWS_S3_ENDPOINT", "http://store.example")]
     [TestCase("TAMMA_BRAIN_FLOWS_CHANNEL", "nightly")]
     [TestCase("TAMMA_BRAIN_FLOWS_REFRESH_MINUTES", "0")]
-    [TestCase("TAMMA_BRAIN_FLOWS_SOURCE", "disk")]
     public void A_bad_setting_is_named_and_the_credential_is_not(string key, string? value)
         => FluentActions.Invoking(() => Options(s_store.Where(s => s.Item1 != key).Append((key, value)).ToArray()))
             .Should().Throw<InvalidOperationException>().Which.Message.Should().Contain(key).And.NotContain("hidden-value");
@@ -955,7 +978,7 @@ public class BrainFlowStoreClientTests
         });
         using var store = new S3BrainFlowObjectStore(new BrainFlowStoreOptions
         {
-            UseStore = true, Endpoint = new Uri($"http://localhost:{port}"), AccessKeyId = "id", SecretAccessKey = "hidden-value",
+            Endpoint = new Uri($"http://localhost:{port}"), AccessKeyId = "id", SecretAccessKey = "hidden-value",
         });
 
         if (reason is null)
@@ -978,7 +1001,7 @@ public class BrainFlowStoreClientTests
     {
         using var store = new S3BrainFlowObjectStore(new BrainFlowStoreOptions
         {
-            UseStore = true, Endpoint = new Uri($"http://localhost:{FreePort()}"), AccessKeyId = "id", SecretAccessKey = "hidden-value",
+            Endpoint = new Uri($"http://localhost:{FreePort()}"), AccessKeyId = "id", SecretAccessKey = "hidden-value",
         });
         (await FluentActions.Awaiting(() => store.GetAsync("production/index.json", 100, default))
             .Should().ThrowAsync<BrainFlowRefusedException>()).Which.Reason.Should().Be(BrainFlowReasons.Unreachable);
@@ -1000,7 +1023,7 @@ public class BrainFlowStoreClientTests
         });
         using var store = new S3BrainFlowObjectStore(new BrainFlowStoreOptions
         {
-            UseStore = true, Endpoint = new Uri($"http://localhost:{((IPEndPoint)listener.LocalEndpoint).Port}"), AccessKeyId = "id", SecretAccessKey = "hidden-value",
+            Endpoint = new Uri($"http://localhost:{((IPEndPoint)listener.LocalEndpoint).Port}"), AccessKeyId = "id", SecretAccessKey = "hidden-value",
         }, deadline: TimeSpan.FromSeconds(1));
         (await FluentActions.Awaiting(() => store.GetAsync("production/index.json", 1000, default).WaitAsync(TimeSpan.FromSeconds(8)))
             .Should().ThrowAsync<BrainFlowRefusedException>()).Which.Reason.Should().Be(BrainFlowReasons.Unreachable);

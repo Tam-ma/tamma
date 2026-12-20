@@ -18,8 +18,8 @@ using Tamma.ElsaServer.BrainFlows;
 namespace Tamma.Activities.Tests.BrainCell.BrainFlows;
 
 /// <summary>
-/// Flow versions over the real bridge on the real Elsa runtime, seeded from the definition files
-/// the way a cell seeds them: runs report and keep their flow version, sub-flows are pinned when
+/// Flow versions over the real bridge on the real Elsa runtime, seeded from the made-up
+/// sample flows by the real seeder: runs report and keep their flow version, sub-flows are pinned when
 /// the parent starts, and a run pinned to a version that needs a newer engine is left untouched.
 /// </summary>
 [TestFixture]
@@ -29,25 +29,13 @@ public class BrainFlowVersioningBridgeTests
     private const string Tenant = "tenant-a";
     private const string Seat = "seat-1";
 
-    /// <summary>The newest file version of a flow (what a fresh cell starts runs on).</summary>
-    private static string Live(string flowId) => BrainFlowCatalog.Latest(flowId).Version.ToString();
-
-    /// <summary>A version above every file version of a flow, for a release this cell does not ship.</summary>
-    private static string Next(string flowId)
-    {
-        var v = BrainFlowCatalog.Latest(flowId).Version;
-        return new FlowSemVer(v.Major, v.Minor + 1, 0).ToString();
-    }
-
-    /// <summary>The store's flow versions, oldest first, as the files plus <paramref name="extra"/>.</summary>
-    private static string[] FilesPlus(string flowId, params string[] extra)
-        => BrainFlowCatalog.VersionsOf(flowId).Select(v => v.Version.ToString()).Concat(extra).ToArray();
+    private const string Live = "1.0.0";
+    private const string Newer = "1.1.0";
     private ServiceProvider _provider = null!;
 
     [SetUp]
     public async Task SetUp()
     {
-        BrainFlowFiles.RequireShipped();
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddSingleton(TimeProvider.System);
@@ -67,17 +55,13 @@ public class BrainFlowVersioningBridgeTests
             Enabled = true, Pool = CellPool.Desktop, CellId = "desktop-cell-1",
             Key = new byte[32], PackVersion = "tamma-elsa@9.9.9",
         });
+        services.AddSampleFlows();
         services.AddSingleton<BrainCellInstanceLocks>();
         services.AddScoped<IBrainCellBridgeService, ElsaBrainCellBridgeService>();
         _provider = services.BuildServiceProvider();
         await ElsaRuntimeHarness.StartAsync(_provider);
 
-        await new WorkflowSeeder(
-            _provider.GetRequiredService<IServiceScopeFactory>(),
-            _provider.GetRequiredService<IConfiguration>(),
-            NullLogger<WorkflowSeeder>.Instance,
-            _provider.GetRequiredService<BrainCellOptions>(),
-            _provider.GetRequiredService<WorkflowSeedReadiness>()).SeedAllAsync();
+        await SampleFlowCell.SeedAsync(_provider);
     }
 
     [TearDown]
@@ -91,42 +75,12 @@ public class BrainFlowVersioningBridgeTests
     {
         using var scope = _provider.CreateScope();
         var store = scope.ServiceProvider.GetRequiredService<IWorkflowDefinitionStore>();
-        foreach (var file in BrainFlowCatalog.Embedded.Where(f => f.RunsIn(CellPool.Desktop)))
+        foreach (var file in SampleFlowCell.Flows)
         {
             var rows = await store.FindManyAsync(new WorkflowDefinitionFilter { DefinitionId = file.FlowId });
             var row = rows.Single(r => WorkflowSeeder.FlowVersionOf(r) == file.Version.ToString());
             WorkflowSeeder.ReadCustomString(row.CustomProperties, BrainFlowKeys.RequiresEngine).Should().Be(file.RequiresEngine.ToString());
         }
-    }
-
-    [Test]
-    public async Task The_seeder_loads_every_version_never_republishes_an_older_one_and_skips_versions_for_a_newer_engine()
-    {
-        const string flow = DesktopTriagePolicy.WorkflowId;
-        var live = BrainFlowCatalog.Latest(flow);
-        var minor = Variant(live, Next(flow), elsaVersion: live.ElsaVersion + 1, engine: 1);
-        var major = Variant(live, $"{live.Version.Major + 1}.0.0", elsaVersion: live.ElsaVersion + 2, engine: 99);
-
-        await SeedAsync(live, minor, major);
-        (await VersionsInStoreAsync(flow)).Should().Equal(FilesPlus(flow, Next(flow)));
-
-        // An older cell (it ships only the live file) restarts: the newer version stays live, nothing is republished.
-        await SeedAsync(live);
-        (await VersionsInStoreAsync(flow)).Should().Equal(FilesPlus(flow, Next(flow)));
-        (await StartAsync(flow)).FlowVersion.Should().Be(Next(flow));
-    }
-
-    [Test]
-    public async Task A_forced_seed_from_an_older_cell_never_publishes_below_a_newer_version()
-    {
-        const string flow = DesktopTriagePolicy.WorkflowId;
-        var live = BrainFlowCatalog.Latest(flow);
-        await SeedAsync(live, Variant(live, Next(flow), elsaVersion: live.ElsaVersion + 1, engine: 1));
-
-        await SeedAsync(force: true, live);
-
-        (await VersionsInStoreAsync(flow)).Should().Equal(FilesPlus(flow, Next(flow)));
-        (await StartAsync(flow)).FlowVersion.Should().Be(Next(flow));
     }
 
     [Test]
@@ -137,24 +91,12 @@ public class BrainFlowVersioningBridgeTests
             var publisher = scope.ServiceProvider.GetRequiredService<IWorkflowDefinitionPublisher>();
             var draft = (await publisher.GetDraftAsync(DesktopTriagePolicy.WorkflowId, VersionOptions.Latest))!;
             draft.CustomProperties = new Dictionary<string, object>(draft.CustomProperties);
-            draft.CustomProperties[BrainFlowKeys.FlowVersion] = Next(DesktopTriagePolicy.WorkflowId);
+            draft.CustomProperties[BrainFlowKeys.FlowVersion] = Newer;
             await publisher.SaveDraftAsync(draft);
         }
-        (await VersionsInStoreAsync(DesktopTriagePolicy.WorkflowId)).Should().Contain(Next(DesktopTriagePolicy.WorkflowId), "the draft is stored");
+        (await VersionsInStoreAsync(DesktopTriagePolicy.WorkflowId)).Should().Contain(Newer, "the draft is stored");
 
-        (await StartAsync(DesktopTriagePolicy.WorkflowId)).FlowVersion.Should().Be(Live(DesktopTriagePolicy.WorkflowId));
-    }
-
-    [Test]
-    public void Only_the_versions_that_list_a_pool_are_seeded_in_it()
-    {
-        var v100 = BrainFlowCatalog.Latest(DesktopTriagePolicy.WorkflowId);
-        var json = System.Text.Json.Nodes.JsonNode.Parse(Variant(v100, Next(DesktopTriagePolicy.WorkflowId), elsaVersion: v100.ElsaVersion + 1, engine: 1).Json)!.AsObject();
-        json["customProperties"]![BrainFlowKeys.Pools] = new System.Text.Json.Nodes.JsonArray("saas");
-        var saasOnly = BrainFlowCatalog.Parse(json.ToJsonString(), $"desktop-triage/{Next(DesktopTriagePolicy.WorkflowId)}.json");
-
-        WorkflowSeeder.VersionsToSeed(new[] { v100, saasOnly }, CellPool.Desktop).Should().Equal(v100);
-        WorkflowSeeder.VersionsToSeed(new[] { v100, saasOnly }, CellPool.Saas).Should().Contain(saasOnly);
+        (await StartAsync(DesktopTriagePolicy.WorkflowId)).FlowVersion.Should().Be(Live);
     }
 
     [Test]
@@ -189,18 +131,10 @@ public class BrainFlowVersioningBridgeTests
         return BrainFlowCatalog.Parse(json.ToJsonString(), $"{file.FlowId}/{version}.json");
     }
 
-    private Task SeedAsync(params BrainFlowFile[] versions) => SeedAsync(force: false, versions);
-
-    private async Task SeedAsync(bool force, params BrainFlowFile[] versions)
-    {
-        using var scope = _provider.CreateScope();
-        var sp = scope.ServiceProvider;
-        await new WorkflowSeeder(
-                sp.GetRequiredService<IServiceScopeFactory>(), sp.GetRequiredService<IConfiguration>(),
-                NullLogger<WorkflowSeeder>.Instance, sp.GetRequiredService<BrainCellOptions>(), sp.GetRequiredService<WorkflowSeedReadiness>())
-            .SeedFlowVersionsAsync(versions, sp, sp.GetRequiredService<IActivitySerializer>(), sp.GetRequiredService<IWorkflowDefinitionStore>(),
-                sp.GetRequiredService<IWorkflowDefinitionPublisher>(), force, default);
-    }
+    /// <summary>The cell takes a new set: the sample flows plus a newer version of each of <paramref name="flowIds"/>.</summary>
+    private Task SwitchAsync(int engine, params string[] flowIds)
+        => SampleFlowCell.SeedAsync(_provider, SampleFlowCell.Flows
+            .Concat(flowIds.Select(id => Variant(SampleFlowCell.Flow(id), Newer, elsaVersion: 2, engine))).ToArray());
 
     private async Task<List<string?>> VersionsInStoreAsync(string definitionId)
     {
@@ -215,7 +149,7 @@ public class BrainFlowVersioningBridgeTests
     {
         var start = await StartAsync(DesktopTriagePolicy.WorkflowId);
         start.FlowId.Should().Be(DesktopTriagePolicy.WorkflowId);
-        start.FlowVersion.Should().Be(Live(DesktopTriagePolicy.WorkflowId));
+        start.FlowVersion.Should().Be(Live);
 
         var events = await Bridge(b => b.EventsAsync(new InternalCellEventsRequest
         {
@@ -223,11 +157,11 @@ public class BrainFlowVersioningBridgeTests
         }, default));
         events.Ok.Should().BeTrue(events.Error);
         events.Value!.FlowId.Should().Be(DesktopTriagePolicy.WorkflowId);
-        events.Value.FlowVersion.Should().Be(Live(DesktopTriagePolicy.WorkflowId));
-        events.Value.Events.Should().NotBeEmpty().And.OnlyContain(e => e.FlowVersion == Live(DesktopTriagePolicy.WorkflowId) && e.FlowId == DesktopTriagePolicy.WorkflowId);
+        events.Value.FlowVersion.Should().Be(Live);
+        events.Value.Events.Should().NotBeEmpty().And.OnlyContain(e => e.FlowVersion == Live && e.FlowId == DesktopTriagePolicy.WorkflowId);
 
         var active = await Bridge(b => b.ActiveAsync(new InternalCellActiveRequest { Caller = Caller() }, default));
-        active.Value!.Runs.Should().ContainSingle().Which.FlowVersion.Should().Be(Live(DesktopTriagePolicy.WorkflowId));
+        active.Value!.Runs.Should().ContainSingle().Which.FlowVersion.Should().Be(Live);
     }
 
     [Test]
@@ -235,22 +169,21 @@ public class BrainFlowVersioningBridgeTests
     {
         var before = await StartAsync(DesktopCyclePolicy.RootWorkflowId, labels: new() { "fanout:2" });
 
-        await PublishNewVersionAsync(DesktopCodingPolicy.WorkflowId, Next(DesktopCodingPolicy.WorkflowId));
-        await PublishNewVersionAsync(DesktopCyclePolicy.RootWorkflowId, Next(DesktopCyclePolicy.RootWorkflowId));
+        await SwitchAsync(engine: 1, DesktopCodingPolicy.WorkflowId, DesktopCyclePolicy.RootWorkflowId);
 
         // The run started before the publish spawns children on the sub-flow version it pinned.
         var spawn = await NextAsync(before, "plan", new StepReceipt { Status = ReceiptStatus.Succeeded });
         spawn.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>();
-        spawn.FlowVersion.Should().Be(Live(DesktopCyclePolicy.RootWorkflowId));
+        spawn.FlowVersion.Should().Be(Live);
         var run = (await ActiveRunsAsync()).Single(r => r.ElsaInstanceId == before.ElsaInstanceId);
-        run.Children.Should().HaveCount(2).And.OnlyContain(c => c.FlowId == DesktopCodingPolicy.WorkflowId && c.FlowVersion == Live(DesktopCodingPolicy.WorkflowId));
+        run.Children.Should().HaveCount(2).And.OnlyContain(c => c.FlowId == DesktopCodingPolicy.WorkflowId && c.FlowVersion == Live);
 
         // A run started now takes the new versions.
         var after = await StartAsync(DesktopCyclePolicy.RootWorkflowId, labels: new() { "fanout:2" });
-        after.FlowVersion.Should().Be(Next(DesktopCyclePolicy.RootWorkflowId));
+        after.FlowVersion.Should().Be(Newer);
         await NextAsync(after, "plan", new StepReceipt { Status = ReceiptStatus.Succeeded });
         (await ActiveRunsAsync()).Single(r => r.ElsaInstanceId == after.ElsaInstanceId)
-            .Children.Should().HaveCount(2).And.OnlyContain(c => c.FlowVersion == Next(DesktopCodingPolicy.WorkflowId));
+            .Children.Should().HaveCount(2).And.OnlyContain(c => c.FlowVersion == Newer);
     }
 
     [Test]
@@ -280,38 +213,26 @@ public class BrainFlowVersioningBridgeTests
     }
 
     [Test]
-    public async Task A_start_skips_a_published_version_this_cell_cannot_run()
+    public async Task A_start_skips_a_version_this_cell_cannot_run()
     {
-        await PublishNewVersionAsync(DesktopTriagePolicy.WorkflowId, Next(DesktopTriagePolicy.WorkflowId), requiresEngine: 99);
+        await SwitchAsync(engine: 99, DesktopTriagePolicy.WorkflowId);
 
         var start = await StartAsync(DesktopTriagePolicy.WorkflowId);
-        start.FlowVersion.Should().Be(Live(DesktopTriagePolicy.WorkflowId), "the newest version this engine can run");
+        start.FlowVersion.Should().Be(Live, "the newest version this engine can run");
     }
 
     [Test]
-    public void The_release_manifest_lists_every_shipped_flow_version()
+    public void The_release_manifest_lists_every_flow_version_in_use()
     {
-        var manifest = BrainReleaseManifest.For(_provider.GetRequiredService<BrainCellOptions>());
+        var manifest = BrainReleaseManifest.For(
+            _provider.GetRequiredService<BrainCellOptions>(), _provider.GetRequiredService<Tamma.ElsaServer.BrainFlows.Store.BrainFlowStoreState>());
         manifest.CellVersion.Should().Be("tamma-elsa@9.9.9");
         manifest.EngineVersion.Should().Be(BrainEngine.ApiVersion);
         manifest.ProtocolVersions.Should().Equal(BrainEngine.ProtocolVersions);
-        manifest.Flows.Select(f => $"{f.FlowId}@{f.Version}").Should().BeEquivalentTo(BrainFlowCatalog.Embedded.Select(f => f.Key));
+        manifest.Flows.Select(f => $"{f.FlowId}@{f.Version}").Should().BeEquivalentTo(SampleFlowCell.Flows.Select(f => f.Key));
     }
 
     // ── helpers ─────────────────────────────────────────────────────────
-
-    /// <summary>Publishes a new Elsa version of a seeded flow stamped as <paramref name="flowVersion"/>, as a later cell release would.</summary>
-    private async Task PublishNewVersionAsync(string definitionId, string flowVersion, int? requiresEngine = null)
-    {
-        using var scope = _provider.CreateScope();
-        var publisher = scope.ServiceProvider.GetRequiredService<IWorkflowDefinitionPublisher>();
-        var draft = (await publisher.GetDraftAsync(definitionId, VersionOptions.Latest))!;
-        // A new version gets its own properties (the in-memory store would otherwise share the dictionary).
-        draft.CustomProperties = new Dictionary<string, object>(draft.CustomProperties);
-        draft.CustomProperties[BrainFlowKeys.FlowVersion] = flowVersion;
-        if (requiresEngine is { } engine) draft.CustomProperties[BrainFlowKeys.RequiresEngine] = engine.ToString();
-        (await publisher.PublishAsync(draft)).Succeeded.Should().BeTrue();
-    }
 
     private async Task SetPropertyAsync(string instanceId, string key, string value)
     {

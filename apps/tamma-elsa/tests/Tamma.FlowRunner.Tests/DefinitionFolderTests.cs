@@ -10,7 +10,7 @@ namespace Tamma.FlowRunner.Tests;
 /// <summary>
 /// Dry runs of every flow in a folder of definitions (<c>&lt;id&gt;/&lt;x.y.z&gt;.json</c>): the sample
 /// flows always, and a second folder when there is one: <c>TAMMA_FLOW_DEFINITIONS</c>, else this
-/// repo's <c>flows/brain/definitions</c> while it exists. A flow the folder lacks is skipped.
+/// repo's <c>flows/brain/definitions</c> when a checkout has one (git ignores it). A flow the folder lacks is skipped.
 /// </summary>
 [TestFixtureSource(nameof(Folders))]
 public class DefinitionFolderTests(string folder)

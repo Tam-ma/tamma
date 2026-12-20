@@ -1,8 +1,8 @@
 # Workflow: Desktop Triage
 
 **Definition ID:** `desktop-triage`
-**Class:** `DesktopTriageWorkflow` (rules in `DesktopTriagePolicy`)
-**Source:** `apps/tamma-elsa/flows/brain/definitions/desktop-triage/` (one file per version; see [Brain flow files](Brain-Cell-Model#brain-flow-files))
+**Rules:** `apps/tamma-elsa/src/Tamma.ElsaServer/BrainCell/DesktopTriagePolicy.cs`
+**Definition:** the signed flow store, one file per version (see [Brain flow files](Brain-Cell-Model#brain-flow-files))
 
 ## Purpose
 

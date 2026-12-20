@@ -14,6 +14,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using NUnit.Framework;
 using Tamma.Activities.BrainCell;
+using Tamma.Activities.Tests.BrainCell.BrainFlows;
 using Tamma.Activities.Tests.Workflows;
 using Tamma.ElsaServer;
 using Tamma.ElsaServer.BrainCell;
@@ -122,20 +123,14 @@ public class BrainCellTimerLockRegressionTests
             Key = new byte[32],
             PackVersion = "tamma-elsa@9.9.9",
         });
+        services.AddSampleFlows();
         services.AddSingleton<BrainCellInstanceLocks>();
         services.AddScoped<IBrainCellBridgeService, ElsaBrainCellBridgeService>();
 
         await using var sp = services.BuildServiceProvider();
         await ElsaRuntimeHarness.StartAsync(sp);
 
-        var seeder = new WorkflowSeeder(
-            sp.GetRequiredService<IServiceScopeFactory>(),
-            sp.GetRequiredService<IConfiguration>(),
-            NullLogger<WorkflowSeeder>.Instance,
-            sp.GetRequiredService<BrainCellOptions>(),
-            sp.GetRequiredService<WorkflowSeedReadiness>(),
-            provider);
-        await seeder.SeedAllAsync();
+        await SampleFlowCell.SeedAsync(sp);
 
         var caller = new InternalCaller
         {
