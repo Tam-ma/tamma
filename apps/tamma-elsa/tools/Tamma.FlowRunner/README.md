@@ -86,9 +86,12 @@ To try a failure or an escalation in a dry run, name the steps that should answe
 - `receipt` is merged into the normal stub receipt: objects merge, any other value replaces, `null` removes the field.
 - `choice` and `answer` answer a question to the person.
 - An object applies on every visit to the step. A list applies visit by visit, then the normal stub returns.
-- An unknown field or a wrong type is refused (exit 2). A step the run never reached is named on stderr.
+- A stage that hands out a step and then asks the person (such as `ask`) counts the two apart:
+  `receipt` entries go to the step, `choice` and `answer` entries to the question.
+- An unknown field, a wrong type, a null in a list or an incomplete receipt is refused (exit 2). A step the run never reached is named on stderr.
 
-The `client.reply` events of a plain dry run show every field there is to change. A stage that
+The `client.reply` events of a plain dry run show what each step normally reports. Any other
+`StepReceipt` field may be set too, such as `review_issues`. A stage that
 repeats an earlier value, such as `coding.red_tests_sha256`, needs the same override on both stages.
 
 ## Adding a stage or a policy

@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
+using System.Text.Json.Serialization.Metadata;
 using Tamma.ElsaServer.BrainCell;
 using Tamma.ElsaServer.BrainFlows;
 
@@ -17,11 +18,11 @@ public sealed class StubClient(IReadOnlyList<BrainFlowFile> flows, StubOverrides
 {
     public ClientReply? Reply(Directive directive)
     {
-        var over = overrides.Next(directive.WorkflowId, directive.StageId);
+        var over = overrides.Next(directive.WorkflowId, directive.StageId, directive.Decision is InternalCellDecision.Execute);
         return directive.Decision switch
         {
             InternalCellDecision.Execute e => new ClientReply.Receipt(
-                e.Step.StageId, StubOverrides.ToReceipt(StubOverrides.Merge(PassingReceipt(directive), over?.Receipt))),
+                e.Step.StageId, StubOverrides.ToReceipt(e.Step.StageId, StubOverrides.Merge(PassingReceipt(directive), over?.Receipt))),
             InternalCellDecision.AwaitHuman h => new ClientReply.Answer(
                 h.Wait.StageId, h.Wait.WaitId,
                 over?.Choice ?? ChoiceFor(h.Wait),
@@ -48,8 +49,9 @@ public sealed class StubClient(IReadOnlyList<BrainFlowFile> flows, StubOverrides
     private JsonObject PassingReceipt(Directive directive)
     {
         var receipt = new JsonObject { ["status"] = "succeeded" };
-        var outputs = flows.Where(f => f.FlowId == directive.WorkflowId)
-            .Select(f => StageOutputs.For(f, directive.StageId)).FirstOrDefault(o => o is not null);
+        // The version the run is on: another version may prepare its steps with another policy.
+        var flow = flows.FirstOrDefault(f => f.FlowId == directive.FlowId && f.Version.ToString() == directive.FlowVersion);
+        var outputs = flow is null ? null : StageOutputs.For(flow, directive.StageId);
         if (outputs is null)
             sink.Emit("stub.undeclared", new JsonObject { ["workflow_id"] = directive.WorkflowId, ["stage_id"] = directive.StageId });
         foreach (var output in outputs ?? Array.Empty<StageOutput>())
@@ -78,7 +80,8 @@ public sealed class StubClient(IReadOnlyList<BrainFlowFile> flows, StubOverrides
 /// </code>
 /// A key is a stage id, or <c>workflow/stage</c> for that flow only (it wins). <c>receipt</c> is
 /// merged into the normal stub: objects merge, other values replace, null removes the field. A
-/// list applies visit by visit; after its end the normal stub answers.
+/// list applies visit by visit; after its end the normal stub answers. A stage that hands out a
+/// step and then asks the person counts the two apart: receipts for one, answers for the other.
 /// </remarks>
 public sealed class StubOverrides
 {
@@ -86,7 +89,17 @@ public sealed class StubOverrides
 
     private sealed record Entry(IReadOnlyList<Step> Steps, bool EveryVisit)
     {
-        public int Visits { get; set; }
+        private int _receipts, _answers;
+
+        public bool Used => _receipts + _answers > 0;
+
+        /// <summary>This visit's override; only entries that can speak to this kind of directive count it as a visit.</summary>
+        public Step? Next(bool receipt)
+        {
+            if (!Steps.Any(s => receipt ? s.Receipt is not null : s.Choice is not null || s.Answer is not null)) return null;
+            var visit = receipt ? _receipts++ : _answers++;
+            return EveryVisit ? Steps[0] : Steps.ElementAtOrDefault(visit);
+        }
     }
 
     private static readonly JsonSerializerOptions s_strict = new(BrainCellWire.Options)
@@ -94,12 +107,21 @@ public sealed class StubOverrides
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
     };
 
+    /// <summary>For the file itself: an override may be partial, the step's declared outputs fill in the rest.</summary>
+    private static readonly JsonSerializerOptions s_partial = new(s_strict)
+    {
+        TypeInfoResolver = new DefaultJsonTypeInfoResolver().WithAddedModifier(type =>
+        {
+            foreach (var property in type.Properties) property.IsRequired = false;
+        }),
+    };
+
     private readonly Dictionary<string, Entry> _entries = new(StringComparer.Ordinal);
 
     public static StubOverrides None { get; } = new();
 
     /// <summary>The steps named in the file that the run never reached.</summary>
-    public IReadOnlyList<string> Unused => _entries.Where(e => e.Value.Visits == 0).Select(e => e.Key).ToList();
+    public IReadOnlyList<string> Unused => _entries.Where(e => !e.Value.Used).Select(e => e.Key).ToList();
 
     /// <summary>Reads the file; anything malformed, an unknown field included, is a <see cref="FormatException"/>.</summary>
     public static StubOverrides Load(string json)
@@ -126,7 +148,7 @@ public sealed class StubOverrides
         var receipt = o["receipt"] as JsonObject;
         try
         {
-            ToReceipt(Merge(new JsonObject { ["status"] = "succeeded" }, receipt));
+            if (receipt is not null) Check(receipt);
             return new Step(receipt, o["choice"]?.GetValue<string>(), o["answer"]?.GetValue<string>());
         }
         catch (Exception e) when (e is JsonException or InvalidOperationException)
@@ -135,15 +157,45 @@ public sealed class StubOverrides
         }
     }
 
-    /// <summary>The override for this visit of a step, or null for the normal stub.</summary>
-    public Step? Next(string workflowId, string stageId)
+    /// <summary>Every field is a receipt field of the right type, and no list holds a null.</summary>
+    private static void Check(JsonObject receipt)
     {
-        if (!_entries.TryGetValue($"{workflowId}/{stageId}", out var entry) && !_entries.TryGetValue(stageId, out entry)) return null;
-        var visit = entry.Visits++;
-        return entry.EveryVisit ? entry.Steps[0] : entry.Steps.ElementAtOrDefault(visit);
+        CheckNames(receipt, typeof(StepReceipt));
+        var set = Merge(new JsonObject(), receipt); // without the fields to remove
+        if (HasNullEntry(set)) throw new JsonException("a list holds a null");
+        set.Deserialize<StepReceipt>(s_partial);
     }
 
-    internal static StepReceipt ToReceipt(JsonObject receipt) => receipt.Deserialize<StepReceipt>(s_strict)!;
+    private static void CheckNames(JsonObject o, Type type)
+    {
+        var info = s_partial.GetTypeInfo(type);
+        if (info.Kind != JsonTypeInfoKind.Object) return;
+        foreach (var (key, value) in o)
+        {
+            var property = info.Properties.FirstOrDefault(p => p.Name == key) ?? throw new JsonException($"unknown receipt field '{key}'");
+            if (value is JsonObject child) CheckNames(child, property.PropertyType);
+        }
+    }
+
+    private static bool HasNullEntry(JsonNode? node) => node switch
+    {
+        JsonArray a => a.Any(n => n is null || HasNullEntry(n)),
+        JsonObject o => o.Any(p => HasNullEntry(p.Value)),
+        _ => false,
+    };
+
+    /// <summary>The override for this visit of a step, or null for the normal stub.</summary>
+    public Step? Next(string workflowId, string stageId, bool receipt)
+        => _entries.TryGetValue($"{workflowId}/{stageId}", out var entry) || _entries.TryGetValue(stageId, out entry)
+            ? entry.Next(receipt)
+            : null;
+
+    /// <summary>The merged receipt; a <see cref="FormatException"/> when the overrides left it incomplete.</summary>
+    internal static StepReceipt ToReceipt(string stageId, JsonObject receipt)
+    {
+        try { return receipt.Deserialize<StepReceipt>(s_strict)!; }
+        catch (JsonException e) { throw new FormatException($"{stageId}: the receipt is not complete: {e.Message}", e); }
+    }
 
     internal static JsonObject Merge(JsonObject into, JsonObject? patch)
     {

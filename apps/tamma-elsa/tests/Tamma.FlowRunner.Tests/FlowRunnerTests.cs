@@ -144,7 +144,7 @@ public class FlowRunnerTests
         end["status"]!.GetValue<string>().Should().Be("finished");
         end["detail"]!.GetValue<string>().Should().Be("complete");
         events.Should().NotContain(e => Type(e) == "stub.undeclared");
-        events.Select(e => e["decision"]?["wait"]?["kind"]?.GetValue<string>()).Should().NotContain("escalation");
+        events.Select(e => e["decision"]?["body"]?["kind"]?.GetValue<string>()).Should().NotContain("escalation");
     }
 
     /// <summary>Overrides that take each flow off its straight path; the declared outputs carry it back to a normal finish.</summary>
@@ -153,7 +153,6 @@ public class FlowRunnerTests
     [TestCase("desktop-requirements", "incorporate", """{"assess":[{"receipt":{"requirements":{"verdict":"clarify"}}}]}""")]
     [TestCase("desktop-debug", "instrument", """{"gather":[{"receipt":{"debug":{"evidence":"thin"}}}]}""")]
     [TestCase("desktop-debug", "settle", """{"root_cause_review":{"receipt":{"review_approved":false,"review_issues":[{"id":"r1","severity":"minor","category":"style"}]}}}""")]
-    [TestCase("desktop-debug", "fix", """{"verify":[{"receipt":{"debug":{"masking":["catch_all"]}}}]}""")]
     [TestCase("desktop-coding", "red_review", """{"green":[{"receipt":{"coding":{"red_tests_sha256":"1111111111111111111111111111111111111111111111111111111111111111","red_change_reason":"the test was wrong"}}}],"refactor":{"receipt":{"coding":{"red_tests_sha256":"1111111111111111111111111111111111111111111111111111111111111111"}}}}""")]
     [TestCase("desktop-issue-cycle", "repair", """{"desktop-issue-cycle/verify":[{"receipt":{"tests_passed":false}}]}""")]
     [TestCase("repo-hygiene", "apply", """{"hygiene-check":{"receipt":{"outcome":"gaps-found"}}}""")]
@@ -197,9 +196,56 @@ public class FlowRunnerTests
     }
 
     [Test]
+    public async Task A_masking_fix_is_sent_back_once()
+    {
+        var stubs = Write("stubs.json", """{"steps":{"verify":[{"receipt":{"debug":{"masking":["catch_all"]}}}]}}""");
+        var (_, output, _) = await RunAsync("dry-run", "--definition", Definition("desktop-debug"), "--stubs", stubs);
+        var events = Lines(output);
+        events.Where(e => Type(e) == "client.reply").Select(e => e["stage_id"]!.GetValue<string>())
+            .Where(s => s is "fix" or "verify").Should().Equal("fix", "verify", "fix", "verify");
+        FinishedNormally(events);
+    }
+
+    [Test]
+    public async Task An_answer_override_waits_for_the_question_not_the_step_before_it()
+    {
+        var stubs = Write("stubs.json", """{"steps":{"assess":[{"receipt":{"requirements":{"verdict":"clarify"}}}],"ask":[{"choice":"proceed"}]}}""");
+        var (_, output, error) = await RunAsync("dry-run", "--definition", Definition("desktop-requirements"), "--stubs", stubs);
+        var events = Lines(output);
+        events.Single(e => Type(e) == "client.reply" && e["kind"]!.GetValue<string>() == "answer" && e["stage_id"]!.GetValue<string>() == "ask")
+            ["choice"]!.GetValue<string>().Should().Be("proceed");
+        FinishedNormally(events);
+        error.Should().BeEmpty();
+    }
+
+    [Test]
+    public void A_partial_object_override_keeps_the_declared_rest()
+    {
+        var stubs = StubOverrides.Load("""{"steps":{"accept":{"receipt":{"acceptance":{"met":0,"unmet":1}}}}}""");
+        var flow = BrainFlowCatalog.Latest("desktop-issue-cycle");
+        var client = new StubClient(new[] { flow }, stubs, new EventSink(TextWriter.Null, flow.FlowId, flow.Version.ToString(), 1, null));
+        var accept = new InternalStep
+        {
+            StageId = "accept", Role = BrainRole.Orchestrator, RecommendedTier = ModelTier.Fast, Brief = "", AcceptanceChecks = new(), ExactCalls = new(), MaxRetries = 0,
+        };
+        var reply = client.Reply(new Directive("i", "b", flow.FlowId, new InternalCellDecision.Execute(accept), false, flow.FlowId, flow.Version.ToString()));
+        var counts = reply.Should().BeOfType<ClientReply.Receipt>().Subject.Body.Acceptance!;
+        (counts.Criteria, counts.Met, counts.Unmet, counts.Untested).Should().Be((1, 0, 1, 0));
+    }
+
+    [Test]
+    public async Task An_override_that_leaves_a_receipt_incomplete_is_a_usage_error()
+    {
+        var stubs = Write("stubs.json", """{"steps":{"design":{"receipt":{"status":null}}}}""");
+        var (code, _, error) = await RunAsync("dry-run", "--definition", Definition("desktop-coding"), "--stubs", stubs);
+        code.Should().Be(Program.ExitUsage);
+        error.Should().Contain("cannot use the stubs").And.Contain("design");
+    }
+
+    [Test]
     public async Task An_override_list_applies_visit_by_visit_then_the_normal_stub_returns()
     {
-        var stubs = Write("stubs.json", """{"steps":{"red":[{"receipt":{"coding":{"tests_failed":0}}},{}]}}""");
+        var stubs = Write("stubs.json", """{"steps":{"red":[{"receipt":{"coding":{"tests_failed":0}}}]}}""");
         var (_, output, _) = await RunAsync("dry-run", "--definition", Definition("desktop-coding"), "--stubs", stubs);
         var events = Lines(output);
         events.Where(e => Type(e) == "client.reply" && e["stage_id"]!.GetValue<string>() == "red")
@@ -225,6 +271,9 @@ public class FlowRunnerTests
     [TestCase("""{"steps":{"red":{"receipt":{"coding":{"tests_failed":"none"}}}}}""")]
     [TestCase("""{"steps":{"red":{"receipt":{"status":"meh"}}}}""")]
     [TestCase("""{"steps":{"approve":{"choice":3}}}""")]
+    [TestCase("""{"steps":{"red":{},"red":{}}}""")]
+    [TestCase("""{"steps":{"red":{"receipt":{"documents":[null]}}}}""")]
+    [TestCase("""{"steps":{"red":{"receipt":{"test_passed":null}}}}""")]
     public async Task A_malformed_override_file_is_a_usage_error(string stubs)
     {
         var (code, output, error) = await RunAsync("dry-run", "--definition", Definition("desktop-coding"), "--stubs", Write("stubs.json", stubs));

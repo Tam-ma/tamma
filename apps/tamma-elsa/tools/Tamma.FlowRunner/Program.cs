@@ -41,7 +41,8 @@ public static class Program
 
     /// <summary>A file that is missing, not readable, or not in the expected shape.</summary>
     private static bool IsUnreadable(Exception e)
-        => e is FormatException or IOException or UnauthorizedAccessException or System.Text.Json.JsonException or InvalidOperationException;
+        => e is FormatException or IOException or UnauthorizedAccessException or System.Text.Json.JsonException or InvalidOperationException
+            or ArgumentException; // a key given twice
 
     private static async Task<int> RunCommandAsync(string[] args, TextReader stdin, TextWriter stdout, TextWriter stderr, CancellationToken ct)
     {
@@ -103,7 +104,16 @@ public static class Program
                 }
                 var start = new StartSpec(options.Title, options.Labels, options.Protocol, Array.Empty<string>(), null);
                 var client = new StubClient(library.Prepend(flow).ToList(), stubs, sink);
-                var result = await RunOneAsync(flow, library, sink, control, client, start, ct).ConfigureAwait(false);
+                Driver.Result result;
+                try
+                {
+                    result = await RunOneAsync(flow, library, sink, control, client, start, ct).ConfigureAwait(false);
+                }
+                catch (FormatException e)
+                {
+                    await stderr.WriteLineAsync($"cannot use the stubs: {e.Message}").ConfigureAwait(false);
+                    return ExitUsage;
+                }
                 foreach (var step in stubs.Unused)
                     await stderr.WriteLineAsync($"the override for '{step}' was never used: the run did not reach that step").ConfigureAwait(false);
                 return ExitFor(result);

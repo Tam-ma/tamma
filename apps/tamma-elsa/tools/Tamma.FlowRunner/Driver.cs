@@ -67,7 +67,8 @@ public interface IStepClient
 }
 
 /// <summary>A directive waiting for the client, from the root run or one of its children.</summary>
-public sealed record Directive(string ElsaInstanceId, string BookmarkToken, string WorkflowId, InternalCellDecision Decision, bool IsChild)
+public sealed record Directive(string ElsaInstanceId, string BookmarkToken, string WorkflowId, InternalCellDecision Decision, bool IsChild,
+    string? FlowId, string? FlowVersion)
 {
     public string StageId => Decision switch
     {
@@ -264,7 +265,7 @@ public sealed class Driver(FlowHost host, EventSink sink, IStepClient client)
     {
         if (last.Decision is InternalCellDecision.Execute or InternalCellDecision.AwaitHuman)
             return (new Directive(last.ElsaInstanceId, last.BookmarkToken, last.WorkflowId ?? host.Flow.FlowId, last.Decision,
-                last.ElsaInstanceId != rootId), null);
+                last.ElsaInstanceId != rootId, last.FlowId, last.FlowVersion), null);
 
         var active = await host.BridgeAsync(b => b.ActiveAsync(new InternalCellActiveRequest { Caller = FlowHost.Caller() }, ct))
             .ConfigureAwait(false);
@@ -273,11 +274,11 @@ public sealed class Driver(FlowHost host, EventSink sink, IStepClient client)
         if (root is null) return (null, null);
         foreach (var child in root.Children ?? new List<ActiveRunDto>())
             if (child.Decision is InternalCellDecision.Execute or InternalCellDecision.AwaitHuman)
-                return (new Directive(child.ElsaInstanceId, child.BookmarkToken, child.WorkflowId, child.Decision, IsChild: true), null);
+                return (new Directive(child.ElsaInstanceId, child.BookmarkToken, child.WorkflowId, child.Decision, IsChild: true, child.FlowId, child.FlowVersion), null);
         if (root.ChildInstanceIds is { Count: > 0 } ids && await host.ChildOutcomesAsync(ids, ct).ConfigureAwait(false) is { } outcomes)
             return (null, new FanIn(root.StageId, root.BookmarkToken, outcomes));
         return root.Decision is InternalCellDecision.Execute or InternalCellDecision.AwaitHuman
-            ? (new Directive(root.ElsaInstanceId, root.BookmarkToken, root.WorkflowId, root.Decision, IsChild: false), null)
+            ? (new Directive(root.ElsaInstanceId, root.BookmarkToken, root.WorkflowId, root.Decision, IsChild: false, root.FlowId, root.FlowVersion), null)
             : (null, null);
     }
 
