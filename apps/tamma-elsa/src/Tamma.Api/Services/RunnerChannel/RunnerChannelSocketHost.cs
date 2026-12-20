@@ -447,15 +447,6 @@ public sealed class RunnerChannelSocketHost
         {
             handled = new RunnerHandled(RunnerMessage.Error(message, "unknown_type", $"No handler for '{message.Type}'."));
         }
-        else if (handler is IRunnerRecordGatedHandler && _health.IsFailing(session.TenantId))
-        {
-            // The tenant's records cannot be saved: refused at once, without running the handler
-            // (no grant is spent, nothing waits on the store). Not kept, so a resend is decided
-            // again; its record is queued with the tenant's others.
-            handled = RecordFailed(message);
-            _ = SaveRecordAsync(session, ReceivedOf(message, text, handled), message.Type, after: null);
-            return handled;
-        }
         else
         {
             using var timeout = new CancellationTokenSource(_options.HandlerTimeout);
@@ -670,7 +661,7 @@ public sealed class RunnerChannelSocketHost
     {
         if (_health.MarkFailing(session.TenantId))
             _logger.LogError("Runner channel records cannot be saved (tenant {TenantId}, session {SessionId}): "
-                + "its tool calls are refused until they are.", session.TenantId, session.SessionId);
+                + "nothing is allowed automatically until they are (a person is asked, or the call is refused).", session.TenantId, session.SessionId);
     }
 
     private async Task SendAsync(RunnerChannelConnection connection, RunnerMessage message, CancellationToken ct)

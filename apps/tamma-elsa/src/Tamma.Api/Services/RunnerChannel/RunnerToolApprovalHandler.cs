@@ -38,13 +38,16 @@ namespace Tamma.Api.Services.RunnerChannel;
 /// sent before its records are written (<see cref="RunnerHandled.RecordAfterReply"/>): it waits
 /// on no write. A refusal and an ask are recorded first; a remembered answer, a break-glass
 /// allow and a judged allow run only once recorded (<see cref="RunnerHandled.RequiresRecord"/>).
-/// While the tenant's records cannot be saved (<see cref="RunnerRecordHealth"/>), the host
-/// refuses every tool approval before this handler runs, so no grant is spent. The received event records the tool, the action,
+/// While the tenant's records cannot be saved (<see cref="RunnerRecordHealth"/>), nothing is
+/// allowed automatically: what the rules, a remembered answer, break glass or the judge would
+/// allow is asked of a person instead (Desktop #860), and refused when that ask cannot be saved.
+/// A grant still allows: it is a person's own answer, already saved.
+/// The received event records the tool, the action,
 /// the decision, who decided and how long it took; never the tool's input, which can hold
 /// secrets. A failed decision is not kept, so a resend of the same ask is decided again.
 /// </summary>
 public sealed class RunnerToolApprovalHandler(IServiceScopeFactory scopes, ILogger<RunnerToolApprovalHandler> logger)
-    : IRunnerRecordGatedHandler
+    : IRunnerMessageHandler
 {
     public const string MessageType = "tool.approval";
 
@@ -53,6 +56,15 @@ public sealed class RunnerToolApprovalHandler(IServiceScopeFactory scopes, ILogg
 
     /// <summary>The <c>seam</c> tag on this handler's gate events.</summary>
     public const string Seam = "runner-channel";
+
+    /// <summary>The gate reason of an ask made because the tenant's records cannot be saved.</summary>
+    public const string StorageTroubleReason = "storage_trouble";
+
+    private const string StorageTroubleAsked =
+        "Tool call refused for now: Tamma cannot save its records, so it allows nothing by itself until it can.";
+
+    private const string StorageTroubleNotAsked =
+        StorageTroubleAsked + " The ask for a person could not be saved either. Continue without it.";
 
     private const int MaxRoleLength = 64;
 
@@ -138,6 +150,9 @@ public sealed class RunnerToolApprovalHandler(IServiceScopeFactory scopes, ILogg
             ?? throw new InvalidOperationException("The tenant's dial could not be read.");
         var decision = gate.Evaluate(tool, input, dial);
 
+        // Read once per call, so one call is decided under one state.
+        var trouble = services.GetService<RunnerRecordHealth>()?.IsFailing(session.TenantId) == true;
+
         // Desktop's shell reader (when pinned) reads the command; a reading only raises the call.
         ShellReading? reading = null;
         ShellJudgement? judgement = null;
@@ -152,7 +167,8 @@ public sealed class RunnerToolApprovalHandler(IServiceScopeFactory scopes, ILogg
             // reading alone raised, refused by the dial only, goes to the Orchestrator's model, which
             // names its actions; the engine decides by their levels and the tenant's policy is
             // applied to each named action. An allow restores the shell's own decision, never more.
-            if (reading.RoutingKind == UnclearKind && decision.IsDenied && !shell.IsDenied && IsJudgeable(decision)
+            // Never while records fail: its allow would be automatic, so the person is asked.
+            if (!trouble && reading.RoutingKind == UnclearKind && decision.IsDenied && !shell.IsDenied && IsJudgeable(decision)
                 && services.GetService<ShellJudge>() is { } judge && services.GetService<IShellJudgeModel>() is { } model)
             {
                 judgement = ShellJudge.UnderPolicy(
@@ -162,7 +178,7 @@ public sealed class RunnerToolApprovalHandler(IServiceScopeFactory scopes, ILogg
                     return new Answer("allow", "llm_judged", shell.ActionKey?.ToWire(), null, null, dial) { Reading = reading, Judgement = judgement };
             }
         }
-        return await AnswerAsync(session, tool, input, role, turn, decision, dial, services, ct).ConfigureAwait(false)
+        return await AnswerAsync(session, tool, input, role, turn, decision, dial, trouble, services, ct).ConfigureAwait(false)
             with { Reading = reading, Judgement = judgement };
     }
 
@@ -178,7 +194,7 @@ public sealed class RunnerToolApprovalHandler(IServiceScopeFactory scopes, ILogg
 
     private async Task<Answer> AnswerAsync(
         RunnerChannelSession session, string tool, string input, string? role, int turn,
-        ToolLoopGateDecision decision, int dial, IServiceProvider services, CancellationToken ct)
+        ToolLoopGateDecision decision, int dial, bool trouble, IServiceProvider services, CancellationToken ct)
     {
         var broker = services.GetService<ToolLoopAuthorizationBroker>();
         var gateEvents = services.GetService<ActionGateEventsService>();
@@ -188,7 +204,7 @@ public sealed class RunnerToolApprovalHandler(IServiceScopeFactory scopes, ILogg
         {
             await gateEvents.EmitBreakGlassBypassAsync(
                 actionKey ?? tool, actionGroupWire: null, breakGlass, seam: Seam,
-                outcome: decision.IsDenied ? "denied" : "automated", autonomyLevel: decision.Dial,
+                outcome: decision.IsDenied || trouble ? "denied" : "automated", autonomyLevel: decision.Dial,
                 effectiveMinAutonomy: decision.MinAutonomy, tenantId: session.TenantId, correlationId: correlation,
                 degradedReason: AutonomyGateEvaluator.ReasonPolicySnapshotUnavailable).ConfigureAwait(false);
         }
@@ -197,26 +213,21 @@ public sealed class RunnerToolApprovalHandler(IServiceScopeFactory scopes, ILogg
         if (decision.ActionKey == AskPersonKey || string.Equals(tool, AskUserQuestionTool, StringComparison.OrdinalIgnoreCase))
             return new Answer("deny", "refused", actionKey,
                 "Question refused: it goes to the person through Tamma, not as a tool call.", null, dial);
-        if (!decision.IsDenied)
+        if (!decision.IsDenied && !trouble)
             return new Answer("allow", decision.BreakGlass is null ? "rules" : "break_glass", actionKey, null, null, dial)
             {
                 // Break glass (an unreadable policy) is recorded before the call runs.
                 ClearAllow = decision.BreakGlass is null,
             };
 
-        var reason = InlineToolLoopRunner.ComposeDenialMessage(tool, decision);
+        // Would be allowed, but the tenant's records cannot be saved: a person is asked instead.
+        var storageAsk = !decision.IsDenied;
+        var reason = storageAsk ? StorageTroubleAsked : InlineToolLoopRunner.ComposeDenialMessage(tool, decision);
 
         // A tool with no catalog action, or one the policy turned off or limited to roles:
         // nothing a grant, a memory or a person could allow, so no ask is minted and none is promised.
         if (actionKey is null || CatalogDefaultToolLoopAutonomyGate.IsRefusedOutright(decision.Reason))
             return new Answer("deny", "refused", actionKey, reason, null, dial);
-
-        // The tenant's records cannot be saved: no grant is spent on a call that would be refused
-        // (the host refuses these before the handler runs; this covers an outage that starts
-        // while the call is decided). Not kept, so the resend is decided again.
-        if (services.GetService<RunnerRecordHealth>() is { } health && health.IsFailing(session.TenantId))
-            return new Answer("deny", "failed", actionKey,
-                "Tool call refused: Tamma cannot save its records right now, so it allows nothing by itself until it can.", null, dial);
 
         if (broker is not null)
         {
@@ -236,11 +247,19 @@ public sealed class RunnerToolApprovalHandler(IServiceScopeFactory scopes, ILogg
         }
 
         // A remembered answer, only where it can be recorded and the tenant's policy was read.
-        var shape = decision.BreakGlass is null ? ApprovalShape.For(actionKey, tool, input, decision.Reason) : null;
+        // An ask made only because records fail is never remembered: it says nothing about the call.
+        var shape = decision.BreakGlass is null && !storageAsk ? ApprovalShape.For(actionKey, tool, input, decision.Reason) : null;
         if (broker is not null && gateEvents is not null && shape?.Key is { } shapeKey)
         {
             var remembered = await broker.RecallAsync(shapeKey, ct).ConfigureAwait(false);
-            if (remembered is not null)
+            // A remembered allow is automatic, so while records fail the person is asked; a
+            // remembered refusal still refuses.
+            if (remembered is not null && trouble && remembered.Decision == "allow")
+            {
+                storageAsk = true;
+                reason = StorageTroubleAsked;
+            }
+            else if (remembered is not null)
             {
                 await gateEvents.EmitAnsweredFromMemoryAsync(remembered, actionKey, correlation, tool, role, turn, Seam).ConfigureAwait(false);
                 return remembered.Decision == "allow"
@@ -251,15 +270,19 @@ public sealed class RunnerToolApprovalHandler(IServiceScopeFactory scopes, ILogg
         }
 
         if (broker is null)
-            return new Answer("deny", "refused", actionKey, reason, null, dial);
+            return new Answer("deny", "refused", actionKey, storageAsk ? StorageTroubleNotAsked : reason, null, dial);
 
-        var ask = new ToolApprovalAsk(actionKey, correlation, decision.Dial, decision.MinAutonomy, decision.Reason, tool,
+        var ask = new ToolApprovalAsk(actionKey, correlation, decision.Dial, decision.MinAutonomy,
+            storageAsk ? StorageTroubleReason : decision.Reason, tool,
             ToolApprovalAsk.ShownCommand(tool, input), role, turn)
         {
             ShapeKey = shape?.Key,
             ShapeDisplay = shape?.Display,
         };
         var pending = await broker.EnsurePendingAsync(ask, ct).ConfigureAwait(false);
+        // The ask cannot be saved either: refused, and not kept, so a resend is decided again.
+        if (pending is null && trouble)
+            return new Answer("deny", "failed", actionKey, StorageTroubleNotAsked, null, dial);
         if (gateEvents is not null && (pending is null || FirstRecord(pending.Id)))
             await gateEvents.EmitApprovalRequestedAsync(pending?.TenantId ?? session.TenantId, pending?.UserId, pending?.Id, ask, Seam).ConfigureAwait(false);
         return new Answer("deny", "asked", actionKey,

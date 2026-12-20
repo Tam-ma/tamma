@@ -1447,8 +1447,8 @@ builder.Services.AddHealthChecks()
         name: "db-role-least-privilege",
         failureStatus: Microsoft.Extensions.Diagnostics.HealthChecks.HealthStatus.Unhealthy,
         tags: new[] { "ready" })
-    // Unhealthy on /health while runner tool approvals are refused because their records
-    // cannot be saved (not on /health/ready: the database is the cause, not this pod).
+    // Unhealthy on /health while runner tool calls are not approved automatically because their
+    // records cannot be saved (not on /health/ready: the database is the cause, not this pod).
     .AddCheck<Tamma.Api.Services.RunnerChannel.RunnerApprovalRecordsHealthCheck>(
         name: "runner-approval-records",
         failureStatus: Microsoft.Extensions.Diagnostics.HealthChecks.HealthStatus.Unhealthy);

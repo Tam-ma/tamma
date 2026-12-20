@@ -126,27 +126,94 @@ public class RunnerToolApprovalTests
     }
 
     [Test]
-    public async Task WhileTheTenantsRecordsFail_AGrantIsNotSpent_AndTheResendAfterRecoveryUsesIt()
+    public async Task WhileTheTenantsRecordsFail_WhatTheRulesWouldAllow_IsAskedOfAPerson_UntilRecovery()
     {
-        _gate.Next = new ToolLoopGateDecision(ToolLoopGateOutcome.Denied, Shell, 90, 70, AutonomyGateEvaluator.ReasonBelowMinAutonomy);
+        _gate.Next = new ToolLoopGateDecision(ToolLoopGateOutcome.Allowed, Shell, 10, 70, "automated");
+        string? askReason = null;
+        var pending = new ActionAuthorization { Id = Guid.NewGuid(), TenantId = Tenant };
+        _ledger.Setup(l => l.RequestAsync(Tenant, null, "sess-1", It.IsAny<string>(), Shell.ToWire(), It.IsAny<string?>(),
+                It.IsAny<int?>(), It.IsAny<TimeSpan?>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .Callback((Guid? _, Guid? _, string _, string _, string _, string? r, int? _, TimeSpan? _, string _, CancellationToken _) => askReason = r)
+            .ReturnsAsync(pending);
+        _health.MarkFailing(Tenant);
+
+        var asked = await _handler.HandleAsync(Session, Ask(), CancellationToken.None);
+
+        asked.Reply.Data["decision"]!.GetValue<string>().Should().Be("deny");
+        asked.Reply.Data["decidedBy"]!.GetValue<string>().Should().Be("asked");
+        asked.Reply.Data["authorizationId"]!.GetValue<Guid>().Should().Be(pending.Id);
+        asked.Reply.Data["reason"]!.GetValue<string>().Should().Contain("cannot save its records").And.Contain("A person has been asked");
+        askReason.Should().StartWith("storage_trouble:", "the person sees why they are asked");
+        _gateEvents.Single(e => e.Type.Contains("APPROVAL_REQUESTED")).Tags.Should().Contain("\"rule\":\"storage_trouble\"");
+        _memory.Verify(m => m.RecallAsync(It.IsAny<Guid?>(), It.IsAny<Guid?>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+
+        // Another tenant's outage changes nothing here, and this one's recovery allows again.
+        _health.MarkSaved(Tenant);
+        _health.MarkFailing(Guid.NewGuid());
+        (await _handler.HandleAsync(Session, Ask(id: "m2"), CancellationToken.None)).Reply.Data["decidedBy"]!.GetValue<string>().Should().Be("rules");
+    }
+
+    [Test]
+    public async Task WhileTheTenantsRecordsFail_AnAskThatCannotBeSaved_IsRefused_AndNotKept()
+    {
+        _gate.Next = new ToolLoopGateDecision(ToolLoopGateOutcome.Allowed, Shell, 10, 70, "automated");
+        _ledger.Setup(l => l.RequestAsync(It.IsAny<Guid?>(), It.IsAny<Guid?>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(),
+                It.IsAny<int?>(), It.IsAny<TimeSpan?>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("database down"));
+        _health.MarkFailing(Tenant);
+
+        var refused = await _handler.HandleAsync(Session, Ask(), CancellationToken.None);
+
+        refused.Reply.Data["decision"]!.GetValue<string>().Should().Be("deny");
+        refused.Reply.Data["decidedBy"]!.GetValue<string>().Should().Be("failed");
+        refused.Reply.Data["reason"]!.GetValue<string>().Should().NotContain("A person has been asked");
+        refused.Failed.Should().BeTrue("the resend is decided again");
+    }
+
+    [Test]
+    public async Task WhileTheTenantsRecordsFail_APersonsGrantStillAllows()
+    {
+        _gate.Next = new ToolLoopGateDecision(ToolLoopGateOutcome.Allowed, Shell, 10, 70, "automated");
         var grant = new ActionAuthorization { Id = Guid.NewGuid(), TenantId = Tenant };
         _ledger.Setup(l => l.TryConsumeAsync(Tenant, null, "sess-1", Shell.ToWire(), It.IsAny<CancellationToken>())).ReturnsAsync(grant);
         _health.MarkFailing(Tenant);
 
-        var refused = await _handler.HandleAsync(Session, Ask(), CancellationToken.None);
-        refused.Reply.Data["decision"]!.GetValue<string>().Should().Be("deny");
-        refused.Reply.Data["decidedBy"]!.GetValue<string>().Should().Be("failed");
-        refused.Failed.Should().BeTrue("not kept: the resend is decided again");
-        _ledger.Verify(l => l.TryConsumeAsync(It.IsAny<Guid?>(), It.IsAny<Guid?>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()),
-            Times.Never, "no grant is spent on a call that is refused");
-
-        // Another tenant's outage changes nothing here, and this one's recovery lets the grant through.
-        _health.MarkSaved(Tenant);
-        _health.MarkFailing(Guid.NewGuid());
         var allowed = await _handler.HandleAsync(Session, Ask(), CancellationToken.None);
-        allowed.Reply.Data["decision"]!.GetValue<string>().Should().Be("allow");
+
+        allowed.Reply.Data["decision"]!.GetValue<string>().Should().Be("allow", "the person answered the ask made during the outage");
         allowed.Reply.Data["decidedBy"]!.GetValue<string>().Should().Be("grant");
-        _ledger.Verify(l => l.TryConsumeAsync(Tenant, null, "sess-1", Shell.ToWire(), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [TestCase("allow", "asked")]
+    [TestCase("deny", "memory")]
+    public async Task WhileTheTenantsRecordsFail_ARememberedAllowIsAsked_AndARememberedRefusalStillRefuses(string remembered, string decidedBy)
+    {
+        _gate.Next = new ToolLoopGateDecision(ToolLoopGateOutcome.Denied, Shell, 90, 70, AutonomyGateEvaluator.ReasonBelowMinAutonomy);
+        _memory.Setup(m => m.RecallAsync(Tenant, null, It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ApprovalMemoryEntry { Id = Guid.NewGuid(), TenantId = Tenant, ShapeKey = "k", ShapeDisplay = "npm test", Decision = remembered });
+        AnAskCanBeMinted();
+        _health.MarkFailing(Tenant);
+
+        var (data, _) = await DecideAsync();
+
+        data["decision"]!.GetValue<string>().Should().Be("deny");
+        data["decidedBy"]!.GetValue<string>().Should().Be(decidedBy);
+    }
+
+    [Test]
+    public async Task WhileTheTenantsRecordsFail_TheJudgeIsNotAsked_AndBreakGlassIsAskedOfAPerson()
+    {
+        AnAskCanBeMinted();
+        _health.MarkFailing(Tenant);
+        _gate.Next = new ToolLoopGateDecision(ToolLoopGateOutcome.Allowed, Shell, 10, 70, AutonomyGateEvaluator.ReasonAutomated);
+        _reader.Next = Unclear;
+        (await DecideAsync(ShellAsk("eval x"))).Data["decidedBy"]!.GetValue<string>().Should().Be("asked");
+        _model.Asked.Should().BeEmpty("a judged allow would be automatic");
+
+        _reader.Next = new ShellReading("fs.read", 5, Array.Empty<ShellReadPart>(), null, null);
+        _gate.Next = new ToolLoopGateDecision(ToolLoopGateOutcome.Allowed, Shell, 10, 70, AutonomyGateEvaluator.ReasonBreakGlassBypass,
+            BreakGlassState.Engaged(DateTimeOffset.UtcNow.AddHours(1), "incident"));
+        (await DecideAsync()).Data["decidedBy"]!.GetValue<string>().Should().Be("asked");
     }
 
     [Test]

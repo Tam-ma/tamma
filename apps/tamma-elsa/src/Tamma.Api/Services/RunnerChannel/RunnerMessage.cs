@@ -81,8 +81,8 @@ public sealed record RunnerHandled(RunnerMessage Reply, object? Record = null)
     /// <summary>
     /// A clear allow (by the tenant's rules, or a grant for the run): the host sends the reply
     /// first and writes the received event after it, so the answer never waits on storage. While
-    /// the tenant's records cannot be saved, the host refuses its tool approvals before any
-    /// handler runs (<see cref="IRunnerRecordGatedHandler"/>).
+    /// the tenant's records cannot be saved (<see cref="RunnerRecordHealth"/>), the handler
+    /// allows nothing automatically.
     /// </summary>
     public bool RecordAfterReply { get; init; }
 
@@ -98,13 +98,6 @@ public sealed record RunnerHandled(RunnerMessage Reply, object? Record = null)
     /// other waiting records.</summary>
     public Func<Task>? AfterReply { get; init; }
 }
-
-/// <summary>
-/// A handler whose answer can let a call run (a tool approval). While its tenant's records cannot
-/// be saved (<see cref="RunnerRecordHealth"/>), the host does not run it: the message is refused
-/// at once with <c>record_failed</c>.
-/// </summary>
-public interface IRunnerRecordGatedHandler : IRunnerMessageHandler;
 
 /// <summary><c>ping</c> → <c>pong</c>: the runner checks the channel answers.</summary>
 public sealed class RunnerPingHandler : IRunnerMessageHandler

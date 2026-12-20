@@ -53,9 +53,9 @@ public class RunnerChannelSocketTests
         _liveness = new FakeLiveness();
         _slow = new SlowHandler();
         _failsOnce = new FailsOnceHandler();
-        _clearAllow = new ClearAllowHandler();
-        _requiredAllow = new RequiredAllowHandler();
         _health = new RunnerRecordHealth();
+        _clearAllow = new ClearAllowHandler(_health);
+        _requiredAllow = new RequiredAllowHandler();
         _welcome = null;
         var options = new RunnerChannelOptions
         {
@@ -411,7 +411,7 @@ public class RunnerChannelSocketTests
     }
 
     [Test]
-    public async Task ARecordThatCannotBeSaved_StopsTheTenantsToolCalls_UntilItsRecordsAreSavedAgain()
+    public async Task ARecordThatCannotBeSaved_StopsAutomaticAllows_UntilTheTenantsRecordsAreSavedAgain()
     {
         using var socket = await ConnectAsync(Token());
         var health = new RunnerApprovalRecordsHealthCheck(_health);
@@ -429,21 +429,17 @@ public class RunnerChannelSocketTests
         // Monitoring sees the outage: the API's health is unhealthy, naming no tenant or session.
         var down = await health.CheckHealthAsync(new HealthCheckContext());
         down.Status.Should().Be(HealthStatus.Unhealthy);
-        down.Description.Should().Contain("refused");
+        down.Description.Should().Contain("automatically");
         var shown = down.Description + string.Join(",", down.Data.Select(d => $"{d.Key}={d.Value}"));
         shown.Should().NotContain(Tenant.ToString()).And.NotContain("sess-1").And.NotContain("acme/app");
 
-        // Every later tool call is refused at once, without running its handler (the runner's
-        // hook allows only a decision of allow), and none is kept, so a resend is decided again.
-        var decided = _clearAllow.Calls;
-        foreach (var id in new[] { "c2", "c3", "c2" })
+        // Later tool calls are still decided (the handler asks a person), and their answers go out
+        // although their records wait.
+        foreach (var id in new[] { "c2", "c3" })
         {
             await SendAsync(socket, id, "clear.allow");
-            var refused = await ReceiveAsync(socket);
-            refused!["type"]!.GetValue<string>().Should().Be("error");
-            refused["data"]!["code"]!.GetValue<string>().Should().Be("record_failed");
+            (await ReceiveAsync(socket))!["type"]!.GetValue<string>().Should().Be("asked");
         }
-        _clearAllow.Calls.Should().Be(decided, "no handler runs (and no grant is spent) while records fail");
         _clearAllow.AfterReplies.Should().Be(0, "nothing is recorded while records fail");
 
         // Recovered: the waiting records are saved in the background, c1's own records with them.
@@ -452,13 +448,13 @@ public class RunnerChannelSocketTests
         (await health.CheckHealthAsync(new HealthCheckContext())).Status.Should().Be(HealthStatus.Healthy, "healthy again on recovery");
         await WaitForAsync(() => _clearAllow.AfterReplies == 1);
         var received = _events.All.Where(e => e.Type == RunnerChannelEventTypes.MessageReceived).Select(e => e.Data).ToList();
-        received.Should().HaveCount(4, "c1 and the three refusals, each saved once");
+        received.Should().HaveCount(3, "c1 and the two asks, each saved once");
         received[0].Should().Contain("\"id\":\"c1\"").And.Contain("\"decision\":\"allow\"");
 
-        // The resend of a refused call is decided again, and clear allows are answered first again.
+        // Clear allows are answered first again.
         var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         _events.Before = e => e.Type == RunnerChannelEventTypes.MessageReceived ? hold.Task : Task.CompletedTask;
-        await SendAsync(socket, "c2", "clear.allow");
+        await SendAsync(socket, "c4", "clear.allow");
         (await ReceiveAsync(socket))!["type"]!.GetValue<string>().Should().Be("allowed");
         hold.SetResult();
         await WaitForAsync(() => _clearAllow.AfterReplies == 2);
@@ -481,7 +477,7 @@ public class RunnerChannelSocketTests
         await SendAsync(otherSocket, "b1", "clear.allow");
         (await ReceiveAsync(otherSocket))!["type"]!.GetValue<string>().Should().Be("allowed", "another tenant's records are saved");
         await SendAsync(failingSocket, "a2", "clear.allow");
-        (await ReceiveAsync(failingSocket))!["data"]!["code"]!.GetValue<string>().Should().Be("record_failed");
+        (await ReceiveAsync(failingSocket))!["type"]!.GetValue<string>().Should().Be("asked");
         _host.RecordsFailingFor(other).Should().BeFalse();
         _host.RecordsFailing.Should().BeTrue("the API's health reports any tenant's outage");
     }
@@ -602,8 +598,9 @@ public class RunnerChannelSocketTests
                 : Task.FromResult(new RunnerHandled(RunnerMessage.Reply(message, "ok")));
     }
 
-    /// <summary>A clear allow: answered before its record is written.</summary>
-    private sealed class ClearAllowHandler : IRunnerRecordGatedHandler
+    /// <summary>A clear allow: answered before its record is written. While the tenant's records
+    /// fail it asks instead, as the tool approval handler does.</summary>
+    private sealed class ClearAllowHandler(RunnerRecordHealth health) : IRunnerMessageHandler
     {
         private int _afterReplies;
         private int _attempts;
@@ -619,6 +616,8 @@ public class RunnerChannelSocketTests
         public Task<RunnerHandled> HandleAsync(RunnerChannelSession session, RunnerMessage message, CancellationToken ct)
         {
             Interlocked.Increment(ref _calls);
+            if (health.IsFailing(session.TenantId))
+                return Task.FromResult(new RunnerHandled(RunnerMessage.Reply(message, "asked"), new { decision = "deny" }));
             return Task.FromResult(new RunnerHandled(RunnerMessage.Reply(message, "allowed"), new { decision = "allow" })
             {
                 RecordAfterReply = true,
@@ -638,7 +637,7 @@ public class RunnerChannelSocketTests
     }
 
     /// <summary>An allow that is not clear (a remembered answer, break glass): sent only once recorded.</summary>
-    private sealed class RequiredAllowHandler : IRunnerRecordGatedHandler
+    private sealed class RequiredAllowHandler : IRunnerMessageHandler
     {
         private int _afterReplies;
         public int AfterReplies => Volatile.Read(ref _afterReplies);
