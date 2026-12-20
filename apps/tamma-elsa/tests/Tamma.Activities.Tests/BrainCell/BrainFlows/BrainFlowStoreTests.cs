@@ -320,10 +320,16 @@ public class BrainFlowStoreTests
             await scope.ServiceProvider.GetRequiredService<Elsa.KeyValues.Contracts.IKeyValueStore>().SaveAsync(
                 new Elsa.KeyValues.Entities.SerializedKeyValuePair { Key = $"tamma:brain-flows:production:file:{file.Sha256}", SerializedValue = "{}" }, default);
 
+        _store.Down = true;
+        using (var offline = new Restarted(this))
+        {
+            await offline.Seeder.RunSeedLoopAsync(1, TimeSpan.Zero, default);
+            (Health(offline.State).Status, Health(offline.State).Reason).Should().Be((503, BrainFlowReasons.Unreachable));
+        }
+
+        _store.Down = false;
         using var restarted = new Restarted(this);
         await restarted.Seeder.RunSeedLoopAsync(1, TimeSpan.Zero, default);
-        restarted.State.Active!.Files.Should().BeEmpty();
-        await restarted.Seeder.CheckFlowStoreAsync(default);
         restarted.State.Active!.Files.Should().ContainSingle();
     }
 
@@ -485,6 +491,38 @@ public class BrainFlowStoreTests
         (refused.StatusCode, refused.Error, refused.Reason).Should().Be((503, "flow_unavailable", BrainFlowReasons.NoValidVersion));
         (await StartAsync("git-commit-push")).Ok.Should().BeTrue();
         (await StartAsync("desktop-triage")).Reason.Should().Be(BrainFlowReasons.NotInStore);
+    }
+
+    private Published Unloadable(string version)
+        => Entry(Flow, version, Changed(version, d => d["root"]!["activities"]![1]!["type"] = "Elsa.NoSuchActivity"));
+
+    [Test]
+    public async Task A_set_with_nothing_to_run_does_not_replace_the_one_in_use([Values] bool needsNewerEngine)
+    {
+        Publish(1, Loop("1.0.0"));
+        await BootAsync();
+        Publish(2, needsNewerEngine ? Entry(Loop("1.1.0", elsaVersion: 2), """{"engine":">=99"}""") : Unloadable("1.1.0"));
+        await CheckAsync();
+
+        Failure().Should().Be(BrainFlowReasons.NoValidVersion);
+        (Health().Status, Health().Seq).Should().Be((200, 1L));
+        (await StartAsync()).Value!.FlowVersion.Should().Be("1.0.0");
+        using var restarted = new Restarted(this);
+        _store.Down = true;
+        await restarted.Seeder.RunSeedLoopAsync(1, TimeSpan.Zero, default);
+        restarted.State.Active!.Index.Seq.Should().Be(1, "the kept copy was not replaced");
+    }
+
+    [Test]
+    public async Task A_cell_whose_first_set_has_nothing_to_run_is_not_ready([Values] bool needsNewerEngine)
+    {
+        Publish(1, needsNewerEngine ? Entry(Loop("1.0.0"), """{"engine":">=99"}""") : Unloadable("1.0.0"));
+        await BootAsync();
+        (Health().Status, Health().Reason).Should().Be((503, BrainFlowReasons.NoValidVersion));
+
+        Publish(2, Loop("1.0.0"));
+        await CheckAsync();
+        Health().Status.Should().Be(200);
     }
 
     [Test]

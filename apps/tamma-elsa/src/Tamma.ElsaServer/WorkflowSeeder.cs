@@ -191,6 +191,10 @@ public class WorkflowSeeder : BackgroundService
                 _logger.LogWarning("Brain flow {Flow} ({Sha256}) skipped: {Problems}", file.Key, file.Sha256, BrainFlowValidator.DoesNotLoad);
             }
         }
+        // Nothing in the set runs here: the set in use stays. A cell without one takes a set that only
+        // needs a newer engine, so a start can say so; it is still not ready.
+        if (usable.Count == 0 && (set.NeedNewerEngine.Count == 0 || state.Active is not null))
+            throw new BrainFlowRefusedException(BrainFlowReasons.NoValidVersion, $"index {set.Index.Seq}");
         if (keep) await _flowStore!.KeepAsync(set, ct).ConfigureAwait(false);
         state.Activate(set with { Files = usable });
         _logger.LogInformation("Brain flows: index {Seq} in use, {Count} versions", set.Index.Seq, usable.Count);
@@ -322,6 +326,12 @@ public class WorkflowSeeder : BackgroundService
             try
             {
                 await SeedFlowSetAsync(kept, _flowStore.State, keep: false, ct).ConfigureAwait(false);
+            }
+            catch (BrainFlowRefusedException ex)
+            {
+                _flowStore.State.Record(_time.GetUtcNow(), ex.Reason);
+                _logger.LogWarning("Brain flows: the kept copy is unusable: {Reason}", ex.Reason);
+                if (_flowStore.Missing.Count == 0) await CheckFlowStoreAsync(ct).ConfigureAwait(false);
             }
             catch (Exception ex) when (!ct.IsCancellationRequested)
             {

@@ -16,8 +16,6 @@ The cell holds the steps, the counters, the hypothesis ids and the document hash
 
 ## Steps
 
-`intake → gather ⇄ instrument → reproduce → (hypothesize → experiment)* → root_cause → root_cause_review → fix → verify → review → complete`
-
 | Stage | Prompt (role / action) | What happens |
 |---|---|---|
 | `intake` | product_owner / `triage-intake` | Writes the bug report: the symptom, where it happens (`local`, `target_runtime`, `staging` or `prod`), what changed, and the evidence. Reports `ready`, or `clarify` with questions. |

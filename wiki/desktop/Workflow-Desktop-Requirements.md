@@ -16,8 +16,6 @@ The cell holds the steps, the counters and the open questions. The user's comput
 
 ## Steps
 
-`assess → (ask → answers → incorporate → assess)* → write → approve → complete`
-
 | Stage | Prompt (product_owner) | What happens |
 |---|---|---|
 | `assess` | `score-ambiguity` | The computer reports `requirements.verdict`: `proceed`, `clarify` or `escalate`, and `requirements.cause_unknown` (a bug report whose cause is not known). |

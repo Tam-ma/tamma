@@ -73,7 +73,7 @@ public class DefinitionFolderTests(string folder)
     [Test]
     public async Task Dry_run_drives_fan_out_children_to_the_end()
     {
-        var (code, output, _) = await RunAsync("dry-run", "--definition", Definition("desktop-issue-cycle"), "--label", "fanout:2", "--protocol", "v2");
+        var (code, output, _) = await RunAsync("dry-run", "--flows", _definitions, "--definition", Definition("desktop-issue-cycle"), "--label", "fanout:2", "--protocol", "v2");
         code.Should().Be(0, output);
         var events = Lines(output);
         events.Should().Contain(e => Type(e) == "client.reply" && e["child"]!.GetValue<bool>());
@@ -85,7 +85,7 @@ public class DefinitionFolderTests(string folder)
     public async Task After_the_fan_in_the_parent_runs_its_remaining_stages()
     {
         // Docs work goes to desktop-subtask children, which the stub receipts complete.
-        var (code, output, _) = await RunAsync("dry-run", "--definition", Definition("desktop-issue-cycle"),
+        var (code, output, _) = await RunAsync("dry-run", "--flows", _definitions, "--definition", Definition("desktop-issue-cycle"),
             "--label", "fanout:2", "--label", "tamma:docs", "--protocol", "v2");
         code.Should().Be(0, output);
         var events = Lines(output);
@@ -102,7 +102,7 @@ public class DefinitionFolderTests(string folder)
     [TestCaseSource(nameof(RootFlows))]
     public async Task A_dry_run_of_every_root_flow_finishes_normally(string flowId)
     {
-        var (code, output, _) = await RunAsync("dry-run", "--definition", Definition(flowId));
+        var (code, output, _) = await RunAsync("dry-run", "--flows", _definitions, "--definition", Definition(flowId));
         code.Should().Be(0, output);
         FinishedNormally(Lines(output));
     }
@@ -111,7 +111,7 @@ public class DefinitionFolderTests(string folder)
     [TestCase("tamma:feature", "desktop-coding")]
     public async Task A_dry_run_of_fan_out_children_finishes_normally(string label, string childFlow)
     {
-        var (code, output, _) = await RunAsync("dry-run", "--definition", Definition("desktop-issue-cycle"),
+        var (code, output, _) = await RunAsync("dry-run", "--flows", _definitions, "--definition", Definition("desktop-issue-cycle"),
             "--label", "fanout:2", "--label", label, "--protocol", "v2");
         code.Should().Be(0, output);
         var events = Lines(output);
@@ -133,7 +133,7 @@ public class DefinitionFolderTests(string folder)
     [TestCase("repo-hygiene", "apply", """{"hygiene-check":{"receipt":{"outcome":"gaps-found"}}}""")]
     public async Task The_other_stages_have_passing_stubs_too(string flowId, string reaches, string steps)
     {
-        var (code, output, error) = await RunAsync("dry-run", "--definition", Definition(flowId), "--stubs", Write("stubs.json", $$"""{"steps":{{steps}}}"""));
+        var (code, output, error) = await RunAsync("dry-run", "--flows", _definitions, "--definition", Definition(flowId), "--stubs", Write("stubs.json", $$"""{"steps":{{steps}}}"""));
         code.Should().Be(0, error + output);
         var events = Lines(output);
         events.Where(e => Type(e) == "client.reply").Select(e => e["stage_id"]!.GetValue<string>()).Should().Contain(reaches);
@@ -162,7 +162,7 @@ public class DefinitionFolderTests(string folder)
     [TestCase("git-commit-push", """{"approve":{"choice":"decline"}}""", "not_delivered")]
     public async Task An_override_tries_a_failure_path(string flowId, string steps, string ends)
     {
-        var (code, output, error) = await RunAsync("dry-run", "--definition", Definition(flowId), "--stubs", Write("stubs.json", $$"""{"steps":{{steps}}}"""));
+        var (code, output, error) = await RunAsync("dry-run", "--flows", _definitions, "--definition", Definition(flowId), "--stubs", Write("stubs.json", $$"""{"steps":{{steps}}}"""));
         code.Should().Be(0, error + output);
         var end = Lines(output).Last();
         end["status"]!.GetValue<string>().Should().Be("finished");
@@ -173,7 +173,7 @@ public class DefinitionFolderTests(string folder)
     public async Task A_masking_fix_is_sent_back_once()
     {
         var stubs = Write("stubs.json", """{"steps":{"verify":[{"receipt":{"debug":{"masking":["catch_all"]}}}]}}""");
-        var (_, output, _) = await RunAsync("dry-run", "--definition", Definition("desktop-debug"), "--stubs", stubs);
+        var (_, output, _) = await RunAsync("dry-run", "--flows", _definitions, "--definition", Definition("desktop-debug"), "--stubs", stubs);
         var events = Lines(output);
         events.Where(e => Type(e) == "client.reply").Select(e => e["stage_id"]!.GetValue<string>())
             .Where(s => s is "fix" or "verify").Should().Equal("fix", "verify", "fix", "verify");
@@ -184,7 +184,7 @@ public class DefinitionFolderTests(string folder)
     public async Task An_answer_override_waits_for_the_question_not_the_step_before_it()
     {
         var stubs = Write("stubs.json", """{"steps":{"assess":[{"receipt":{"requirements":{"verdict":"clarify"}}}],"ask":[{"choice":"proceed"}]}}""");
-        var (_, output, error) = await RunAsync("dry-run", "--definition", Definition("desktop-requirements"), "--stubs", stubs);
+        var (_, output, error) = await RunAsync("dry-run", "--flows", _definitions, "--definition", Definition("desktop-requirements"), "--stubs", stubs);
         var events = Lines(output);
         events.Single(e => Type(e) == "client.reply" && e["kind"]!.GetValue<string>() == "answer" && e["stage_id"]!.GetValue<string>() == "ask")
             ["choice"]!.GetValue<string>().Should().Be("proceed");

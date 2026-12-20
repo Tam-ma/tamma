@@ -72,14 +72,14 @@ is also `404`), `409` stale bookmark / wrong stage / fan-in mismatch / duplicate
 
 ## Workflows
 
-| Brain workflow id | Elsa workflow | Notes |
-|---|---|---|
-| `desktop-issue-cycle` | `DesktopIssueCycleWorkflow` | `plan → implement → verify ⇄ repair → review → complete` |
-| `desktop-subtask` | `DesktopSubtaskWorkflow` | Child only. `implement → verify ⇄ repair → complete` |
-| `desktop-triage` | `DesktopTriageWorkflow` | Labels or splits an issue. Never starts work. |
-| `desktop-requirements` | `DesktopRequirementsWorkflow` | Desktop pool only. `assess → ask ⇄ incorporate → write → approve → complete`. Needs v2 and a `run_context`. |
-| `desktop-coding` | `DesktopCodingWorkflow` | One task, one tested change: `design → red → green (→ red_review) → refactor → verify → self_review → complete`. A child of `desktop-issue-cycle` for each code task (any pool). As a root: Desktop pool only, needs v2 and a `run_context`. |
-| `desktop-debug` | `DesktopDebugWorkflow` | Desktop pool only. `intake → gather ⇄ instrument → reproduce → hypothesize ⇄ experiment → root_cause → root_cause_review → fix → verify → review → complete`. Needs v2 and a `run_context`. See [the `debug` receipt](#the-debug-receipt-desktop-debug). |
+| Brain workflow id | Notes |
+|---|---|
+| `desktop-issue-cycle` | One issue, from plan to delivery. |
+| `desktop-subtask` | Child only. One part of a fanned-out non-code issue. |
+| `desktop-triage` | Labels or splits an issue. Never starts work. |
+| `desktop-requirements` | Desktop pool only. Turns a request into an approved requirements document. Needs v2 and a `run_context`. |
+| `desktop-coding` | One task, one tested change, tests first. A child of `desktop-issue-cycle` for each code task (any pool). As a root: Desktop pool only, needs v2 and a `run_context`. |
+| `desktop-debug` | Desktop pool only. Finds the cause of a bug, then fixes it. Needs v2 and a `run_context`. See [the `debug` receipt](#the-debug-receipt-desktop-debug). |
 
 A code task's implement stage (kind label `tamma:feature`, `tamma:*-bug`, or none) runs
 `desktop-coding` children: one, or one per part when fanned out. A non-code task (`docs`,

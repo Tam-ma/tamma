@@ -49,8 +49,13 @@ public sealed class BrainFlowStoreState(BrainFlowStoreOptions options)
     internal void Activate(BrainFlowSet set) => _active = set;
     internal void Record(DateTimeOffset at, string? failure) => _last = new Check(at, failure);
 
-    /// <summary>Why the cell has no flows at all; null when it has a set.</summary>
-    public string? Unavailable => _active is null ? _last?.Failure ?? BrainFlowReasons.NotChecked : null;
+    /// <summary>Why the cell can run no flow at all; null when it has a version to run.</summary>
+    public string? Unavailable => _active switch
+    {
+        null => _last?.Failure ?? BrainFlowReasons.NotChecked,
+        { Files.Count: 0 } => _last?.Failure ?? BrainFlowReasons.NoValidVersion,
+        _ => null,
+    };
 
     /// <summary>Why no version of <paramref name="flowId"/> can start here.</summary>
     public string ReasonFor(string flowId) => _active switch

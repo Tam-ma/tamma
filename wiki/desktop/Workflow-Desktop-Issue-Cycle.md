@@ -16,8 +16,6 @@ Runs one issue as a series of steps that Tamma Desktop executes on the user's co
 
 ## Stages
 
-`plan → implement → verify ⇄ repair → sync → review → accept → push → open_pull_request → merge → complete`
-
 The push, pull-request and merge stages run with protocol v2. A v1 run completes after accept.
 
 | Stage | Role | Model tier | Retries | What the computer is asked to do |

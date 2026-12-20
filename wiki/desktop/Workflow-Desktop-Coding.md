@@ -16,8 +16,6 @@ The cell holds the stages, the counters, the check statuses and document hashes.
 
 ## Stages
 
-`design → red → green (→ red_review) → refactor → verify → self_review → complete`
-
 | Stage | Role (prompt) | What must be true | Checklist items |
 |-------|---------------|-------------------|-----------------|
 | `design` | planner (`developer/plan-implementation`) | Design notes written before any code. No files changed. | `conventions`, `error_handling`, `logging`, `observability`, `data` |
