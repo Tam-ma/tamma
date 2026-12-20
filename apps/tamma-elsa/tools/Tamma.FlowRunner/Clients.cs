@@ -23,6 +23,8 @@ public sealed class StubClient(IReadOnlyList<BrainFlowFile> flows, StubOverrides
         {
             InternalCellDecision.Execute e => new ClientReply.Receipt(
                 e.Step.StageId, StubOverrides.ToReceipt(e.Step.StageId, StubOverrides.Merge(PassingReceipt(directive), over?.Receipt))),
+            InternalCellDecision.AwaitHuman h when over?.Expired == true => new ClientReply.Answer(
+                h.Wait.StageId, h.Wait.WaitId, null, null, Expired: true),
             InternalCellDecision.AwaitHuman h => new ClientReply.Answer(
                 h.Wait.StageId, h.Wait.WaitId,
                 over?.Choice ?? ChoiceFor(h.Wait),
@@ -74,18 +76,22 @@ public sealed class StubClient(IReadOnlyList<BrainFlowFile> flows, StubOverrides
 ///   "steps": {
 ///     "green": { "receipt": { "tests_passed": false } },
 ///     "desktop-debug/verify": [ { "receipt": { "status": "failed" } }, {} ],
-///     "approve": { "choice": "decline" }
+///     "approve": { "choice": "decline" },
+///     "ask": { "expired": true },
+///     "*": { "receipt": { "status": "failed" } }
 ///   }
 /// }
 /// </code>
-/// A key is a stage id, or <c>workflow/stage</c> for that flow only (it wins). <c>receipt</c> is
+/// A key is a stage id, or <c>workflow/stage</c> for that flow only (it wins), or <c>*</c>
+/// for every step no other key names. <c>receipt</c> is
 /// merged into the normal stub: objects merge, other values replace, null removes the field. A
 /// list applies visit by visit; after its end the normal stub answers. A stage that hands out a
-/// step and then asks the person counts the two apart: receipts for one, answers for the other.
+/// step and then asks the person counts the two apart: receipts for one, answers (and <c>expired</c>:
+/// the wait's deadline passes) for the other. A list under <c>*</c> counts the visits of each step.
 /// </remarks>
 public sealed class StubOverrides
 {
-    public sealed record Step(JsonObject? Receipt, string? Choice, string? Answer);
+    public sealed record Step(JsonObject? Receipt, string? Choice, string? Answer, bool Expired);
 
     private sealed record Entry(IReadOnlyList<Step> Steps, bool EveryVisit)
     {
@@ -96,7 +102,7 @@ public sealed class StubOverrides
         /// <summary>This visit's override; only entries that can speak to this kind of directive count it as a visit.</summary>
         public Step? Next(bool receipt)
         {
-            if (!Steps.Any(s => receipt ? s.Receipt is not null : s.Choice is not null || s.Answer is not null)) return null;
+            if (!Steps.Any(s => receipt ? s.Receipt is not null : s.Choice is not null || s.Answer is not null || s.Expired)) return null;
             var visit = receipt ? _receipts++ : _answers++;
             return EveryVisit ? Steps[0] : Steps.ElementAtOrDefault(visit);
         }
@@ -118,10 +124,15 @@ public sealed class StubOverrides
 
     private readonly Dictionary<string, Entry> _entries = new(StringComparer.Ordinal);
 
+    private const string Default = "*";
+
+    /// <summary>The <c>*</c> entry as each step met it: every step counts its own visits.</summary>
+    private readonly Dictionary<string, Entry> _defaults = new(StringComparer.Ordinal);
+
     public static StubOverrides None { get; } = new();
 
-    /// <summary>The steps named in the file that the run never reached.</summary>
-    public IReadOnlyList<string> Unused => _entries.Where(e => !e.Value.Used).Select(e => e.Key).ToList();
+    /// <summary>The steps named in the file that the run never reached; <c>*</c> names none.</summary>
+    public IReadOnlyList<string> Unused => _entries.Where(e => e.Key != Default && !e.Value.Used).Select(e => e.Key).ToList();
 
     /// <summary>Reads the file; anything malformed, an unknown field included, is a <see cref="FormatException"/>.</summary>
     public static StubOverrides Load(string json)
@@ -142,14 +153,14 @@ public sealed class StubOverrides
     private static Step Read(string key, JsonNode? node)
     {
         if (node is not JsonObject o) throw new FormatException($"{key}: an override is an object");
-        if (o.Select(p => p.Key).FirstOrDefault(k => k is not ("receipt" or "choice" or "answer")) is { } unknown)
-            throw new FormatException($"{key}: unknown field '{unknown}' (receipt, choice or answer)");
+        if (o.Select(p => p.Key).FirstOrDefault(k => k is not ("receipt" or "choice" or "answer" or "expired")) is { } unknown)
+            throw new FormatException($"{key}: unknown field '{unknown}' (receipt, choice, answer or expired)");
         if (o.ContainsKey("receipt") && o["receipt"] is not JsonObject) throw new FormatException($"{key}: receipt is an object");
         var receipt = o["receipt"] as JsonObject;
         try
         {
             if (receipt is not null) Check(receipt);
-            return new Step(receipt, o["choice"]?.GetValue<string>(), o["answer"]?.GetValue<string>());
+            return new Step(receipt, o["choice"]?.GetValue<string>(), o["answer"]?.GetValue<string>(), ClientReply.ExpiredOf(o, key));
         }
         catch (Exception e) when (e is JsonException or InvalidOperationException)
         {
@@ -186,9 +197,13 @@ public sealed class StubOverrides
 
     /// <summary>The override for this visit of a step, or null for the normal stub.</summary>
     public Step? Next(string workflowId, string stageId, bool receipt)
-        => _entries.TryGetValue($"{workflowId}/{stageId}", out var entry) || _entries.TryGetValue(stageId, out entry)
-            ? entry.Next(receipt)
-            : null;
+    {
+        var step = $"{workflowId}/{stageId}";
+        if (_entries.TryGetValue(step, out var entry) || _entries.TryGetValue(stageId, out entry)) return entry.Next(receipt);
+        if (!_entries.TryGetValue(Default, out var every)) return null;
+        if (!_defaults.TryGetValue(step, out entry)) _defaults[step] = entry = new Entry(every.Steps, every.EveryVisit);
+        return entry.Next(receipt);
+    }
 
     /// <summary>The merged receipt; a <see cref="FormatException"/> when the overrides left it incomplete.</summary>
     internal static StepReceipt ToReceipt(string stageId, JsonObject receipt)
@@ -221,7 +236,8 @@ public sealed class StubOverrides
 ///   "start": { "title": "…", "labels": ["fanout:2"], "protocol_version": "v3", "capabilities": [], "trigger": null },
 ///   "replies": [
 ///     { "kind": "receipt", "stage_id": "plan", "receipt": { "status": "succeeded", … } },
-///     { "kind": "answer", "stage_id": "approve", "choice": "approve" }
+///     { "kind": "answer", "stage_id": "approve", "choice": "approve" },
+///     { "kind": "answer", "stage_id": "ask", "expired": true }
 ///   ]
 /// }
 /// </code>

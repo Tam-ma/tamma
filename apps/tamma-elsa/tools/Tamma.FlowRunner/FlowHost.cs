@@ -5,6 +5,7 @@ using Elsa.Workflows;
 using Elsa.Workflows.Management;
 using Elsa.Workflows.Management.Filters;
 using Elsa.Workflows.Runtime;
+using Elsa.Workflows.Runtime.Messages;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -41,6 +42,7 @@ public sealed class FlowHost : IAsyncDisposable
     public BrainFlowFile Flow { get; }
     public RunScope Scope { get; }
     public IServiceProvider Services => _provider;
+    public BrainCellOptions Options => _provider.GetRequiredService<BrainCellOptions>();
 
     /// <summary>
     /// Builds a host for <paramref name="flow"/>. Sub-flows it pins come from
@@ -73,6 +75,7 @@ public sealed class FlowHost : IAsyncDisposable
             CellId = "flow-runner",
             Key = new byte[32],
             PackVersion = "tamma-flow-runner",
+            EnableFullV3 = true, // a run is full v3 only when its start also declares the capability
         });
         services.AddBrainFlowState(new BrainFlowStoreOptions());
         services.AddSingleton<BrainCellInstanceLocks>();
@@ -134,6 +137,22 @@ public sealed class FlowHost : IAsyncDisposable
             });
         }
         return results;
+    }
+
+    /// <summary>
+    /// Fires the deadline timer of a question to the person, as Elsa's scheduler does in a live cell.
+    /// False when the wait has no deadline: it never expires.
+    /// </summary>
+    public async Task<bool> ExpireWaitAsync(string instanceId, string bookmarkToken, CancellationToken ct)
+    {
+        using var scope = _provider.CreateScope();
+        var client = await scope.ServiceProvider.GetRequiredService<IWorkflowRuntime>().CreateClientAsync(instanceId, ct).ConfigureAwait(false);
+        var bookmarks = (await client.ExportStateAsync(ct).ConfigureAwait(false)).Bookmarks;
+        var wait = bookmarks.Single(b => b.Id == bookmarkToken);
+        // The wait activity holds two bookmarks: the answer's, and the timer's when there is a deadline.
+        if (bookmarks.SingleOrDefault(b => b.ActivityInstanceId == wait.ActivityInstanceId && b.Id != wait.Id) is not { } timer) return false;
+        await client.RunInstanceAsync(new RunWorkflowInstanceRequest { BookmarkId = timer.Id }, ct).ConfigureAwait(false);
+        return true;
     }
 
     public async Task<BrainCellResult<T>> BridgeAsync<T>(Func<IBrainCellBridgeService, Task<BrainCellResult<T>>> call)
