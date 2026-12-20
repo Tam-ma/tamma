@@ -1,0 +1,247 @@
+{
+  "$schema": "https://tamma.dev/schemas/brain-flow/v1.json",
+  "definitionId": "sample-loop",
+  "name": "Sample Loop",
+  "description": "Test sample: asks for one step, again and again.",
+  "version": 1,
+  "requires": {
+    "engine": ">=1",
+    "flows": {
+      "sample-limits": "^1.0.0"
+    }
+  },
+  "customProperties": {
+    "tamma:flowVersion": "1.0.0",
+    "tamma:pools": [
+      "desktop",
+      "saas"
+    ]
+  },
+  "variables": [
+    {
+      "id": "stateVariable",
+      "name": "State",
+      "typeName": "String",
+      "isArray": false,
+      "value": "",
+      "storageDriverTypeName": "Elsa.Workflows.WorkflowInstanceStorageDriver, Elsa.Workflows.Core"
+    },
+    {
+      "id": "stageVariable",
+      "name": "Stage",
+      "typeName": "String",
+      "isArray": false,
+      "value": "",
+      "storageDriverTypeName": "Elsa.Workflows.WorkflowInstanceStorageDriver, Elsa.Workflows.Core"
+    },
+    {
+      "id": "stepVariable",
+      "name": "Step",
+      "typeName": "String",
+      "isArray": false,
+      "value": "",
+      "storageDriverTypeName": "Elsa.Workflows.WorkflowInstanceStorageDriver, Elsa.Workflows.Core"
+    },
+    {
+      "id": "receiptVariable",
+      "name": "Receipt",
+      "typeName": "String",
+      "isArray": false,
+      "value": "",
+      "storageDriverTypeName": "Elsa.Workflows.WorkflowInstanceStorageDriver, Elsa.Workflows.Core"
+    },
+    {
+      "id": "answerVariable",
+      "name": "Answer",
+      "typeName": "String",
+      "isArray": false,
+      "value": "",
+      "storageDriverTypeName": "Elsa.Workflows.WorkflowInstanceStorageDriver, Elsa.Workflows.Core"
+    },
+    {
+      "id": "childrenVariable",
+      "name": "Children",
+      "typeName": "String",
+      "isArray": false,
+      "value": "",
+      "storageDriverTypeName": "Elsa.Workflows.WorkflowInstanceStorageDriver, Elsa.Workflows.Core"
+    }
+  ],
+  "inputs": [],
+  "outputs": [],
+  "outcomes": [],
+  "options": {
+    "autoUpdateConsumingWorkflows": false
+  },
+  "root": {
+    "id": "Sample",
+    "nodeId": "Workflow1:Sample",
+    "name": "sample-loop",
+    "type": "Elsa.Flowchart",
+    "version": 1,
+    "customProperties": {},
+    "metadata": {},
+    "activities": [
+      {
+        "workflowId": {
+          "typeName": "String",
+          "expression": {
+            "type": "Literal",
+            "value": "repo-hygiene"
+          }
+        },
+        "repoGitStateJson": {
+          "typeName": "String",
+          "memoryReference": {
+            "id": "stateVariable"
+          }
+        },
+        "id": "Begin",
+        "nodeId": "Workflow1:Sample:Begin",
+        "name": "Begin",
+        "type": "Tamma.BrainCell.RepoGitInitActivity",
+        "version": 1,
+        "customProperties": {},
+        "metadata": {}
+      },
+      {
+        "repoGitStateJson": {
+          "typeName": "String",
+          "expression": {
+            "type": "Variable",
+            "value": {
+              "id": "stateVariable",
+              "name": "State",
+              "typeName": "String",
+              "value": "",
+              "storageDriverTypeName": "Elsa.Workflows.WorkflowInstanceStorageDriver, Elsa.Workflows.Core"
+            }
+          }
+        },
+        "stageId": {
+          "typeName": "String",
+          "memoryReference": {
+            "id": "stageVariable"
+          }
+        },
+        "stepJson": {
+          "typeName": "String",
+          "memoryReference": {
+            "id": "stepVariable"
+          }
+        },
+        "id": "Pick",
+        "nodeId": "Workflow1:Sample:Pick",
+        "name": "Pick",
+        "type": "Tamma.BrainCell.RepoGitPrepareStepActivity",
+        "version": 1,
+        "customProperties": {},
+        "metadata": {}
+      },
+      {
+        "stageId": {
+          "typeName": "String",
+          "expression": {
+            "type": "Variable",
+            "value": {
+              "id": "stageVariable",
+              "name": "Stage",
+              "typeName": "String",
+              "value": "",
+              "storageDriverTypeName": "Elsa.Workflows.WorkflowInstanceStorageDriver, Elsa.Workflows.Core"
+            }
+          }
+        },
+        "stepJson": {
+          "typeName": "String",
+          "expression": {
+            "type": "Variable",
+            "value": {
+              "id": "stepVariable",
+              "name": "Step",
+              "typeName": "String",
+              "value": "",
+              "storageDriverTypeName": "Elsa.Workflows.WorkflowInstanceStorageDriver, Elsa.Workflows.Core"
+            }
+          }
+        },
+        "receiptJson": {
+          "typeName": "String",
+          "memoryReference": {
+            "id": "receiptVariable"
+          }
+        },
+        "id": "Ask",
+        "nodeId": "Workflow1:Sample:Ask",
+        "name": "Ask",
+        "type": "Tamma.BrainCell.WaitForDesktopStepActivity",
+        "version": 1,
+        "customProperties": {},
+        "metadata": {},
+        "outcome": {
+          "typeName": "String",
+          "memoryReference": {
+            "id": "answerVariable"
+          }
+        },
+        "childResultsJson": {
+          "typeName": "String",
+          "memoryReference": {
+            "id": "childrenVariable"
+          }
+        }
+      }
+    ],
+    "connections": [
+      {
+        "source": {
+          "activity": "Begin"
+        },
+        "target": {
+          "activity": "Pick"
+        },
+        "vertices": []
+      },
+      {
+        "source": {
+          "activity": "Pick",
+          "port": "ExecuteStep"
+        },
+        "target": {
+          "activity": "Ask"
+        },
+        "vertices": []
+      },
+      {
+        "source": {
+          "activity": "Ask",
+          "port": "Succeeded"
+        },
+        "target": {
+          "activity": "Pick"
+        },
+        "vertices": []
+      },
+      {
+        "source": {
+          "activity": "Ask",
+          "port": "NeedsRevision"
+        },
+        "target": {
+          "activity": "Pick"
+        },
+        "vertices": []
+      },
+      {
+        "source": {
+          "activity": "Ask",
+          "port": "Failed"
+        },
+        "target": {
+          "activity": "Pick"
+        },
+        "vertices": []
+      }
+    ]
+  }
+}

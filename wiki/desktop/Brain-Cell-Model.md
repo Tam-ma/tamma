@@ -59,17 +59,37 @@ Every POST is signed by the gateway: body size cap, pool and cell headers, times
 
 ## Brain flow files
 
-Each [Desktop workflow](Workflows) is an Elsa 3 definition file, one per version, under
-`apps/tamma-elsa/flows/brain/definitions/<id>/<major.minor.patch>.json`. The files are the
-source of truth; the cell loads every version it ships, and a run stays on the version it started
-on. Each file declares the cell engine it needs (`requires.engine: ">=N"`) and the sub-workflows it
-starts, with a version range (`requires.flows`). Published versions never change: a fix, an
-addition or a contract change is a new patch, minor or major version.
+Each [Desktop workflow](Workflows) is an Elsa 3 definition file, one per version. Each file declares
+the cell engine it needs (`requires.engine: ">=N"`) and the sub-workflows it starts, with a version
+range (`requires.flows`). Published versions never change: a fix, an addition or a contract change is
+a new patch, minor or major version. A run stays on the version it started on.
 
-`flows/brain/catalog/activity-catalog.json` lists the steps a flow can use (inputs, outputs,
-outcomes and the safety bounds the cell enforces), the engine versions, and where each flow is
-used. `flows/brain/release-manifest.json` lists what a cell release ships. A run pinned to a flow
-version an older cell cannot run is left suspended until a newer cell returns. See
+**Where a cell gets them.** Definitions are kept in an internal repository, which deploys them to a
+signed store. `TAMMA_BRAIN_FLOWS_SOURCE` picks the source:
+
+- `embedded` (default): the files built into the cell image, from
+  `apps/tamma-elsa/flows/brain/definitions/`.
+- `store`: the cell reads the store at startup and every `TAMMA_BRAIN_FLOWS_REFRESH_MINUTES` (default
+  5). It needs `TAMMA_BRAIN_FLOWS_S3_ENDPOINT` and a read-only credential in
+  `TAMMA_BRAIN_FLOWS_S3_ACCESS_KEY_ID` and `TAMMA_BRAIN_FLOWS_S3_SECRET_ACCESS_KEY`. Optional:
+  `TAMMA_BRAIN_FLOWS_S3_BUCKET` and `TAMMA_BRAIN_FLOWS_CHANNEL` (`production` or `staging`).
+
+In `store` mode the cell checks the index's signature and number, each file's hash, and that the
+definition is valid, names known steps and stays within the safety bounds. It keeps the last good set
+in its own database, so a restart or a new run never waits for the network.
+
+**When a check fails**, the cell carries on with its last good flows. The log says
+`Brain flow store check failed` with a reason such as `bad_signature`, `wrong_hash` or
+`store_unreachable`, and `GET /internal/brain/v1/manifest` shows the same reason in
+`flow_store.last_failure`. A single bad version is skipped and the one before it is used. If a cell
+has no valid version of a flow at all, starting it answers `503 flow_unavailable` with the reason.
+If the endpoint or credential is not set, the cell logs which one and runs on its last good flows, or
+on the built-in ones.
+
+`flows/brain/catalog/activity-catalog.json` lists the steps a flow can use (inputs, outputs, outcomes
+and the safety bounds the cell enforces) and the engine versions. `GET /internal/brain/v1/manifest`
+lists the flow versions a cell has and where each is used. A run pinned to a flow version an older
+cell cannot run is left suspended until a newer cell returns. See
 `apps/tamma-elsa/flows/brain/README.md` for the full rules.
 
 ## Run retention

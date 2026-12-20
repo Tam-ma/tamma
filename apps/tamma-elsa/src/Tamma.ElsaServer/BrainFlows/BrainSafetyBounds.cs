@@ -11,7 +11,8 @@ namespace Tamma.ElsaServer.BrainFlows;
 /// </summary>
 public static class BrainSafetyBounds
 {
-    public sealed record Bound(int Min, int Max, string? Note = null);
+    /// <summary>An allowed range. With <paramref name="ZeroMeansUnset"/>, 0 or less is a marker (see the note), not a value.</summary>
+    public sealed record Bound(int Min, int Max, string? Note = null, bool ZeroMeansUnset = false);
 
     private const string Cycle = "Tamma.BrainCell.DesktopCycleInitActivity";
     private const string Triage = "Tamma.BrainCell.DesktopTriageInitActivity";
@@ -26,44 +27,44 @@ public static class BrainSafetyBounds
     public static readonly IReadOnlyDictionary<string, IReadOnlyDictionary<string, Bound>> ByActivity =
         new Dictionary<string, IReadOnlyDictionary<string, Bound>>(StringComparer.Ordinal)
         {
-            [Cycle] = new Dictionary<string, Bound>(StringComparer.Ordinal)
+            [Cycle] = new Dictionary<string, Bound>(StringComparer.OrdinalIgnoreCase)
             {
                 ["maxSteps"] = new(1, DesktopCyclePolicy.MaxStepBudget),
-                ["maxReviewRounds"] = new(1, DesktopReviewProgress.MaxMaxRounds, DefaultNote),
+                ["maxReviewRounds"] = new(1, DesktopReviewProgress.MaxMaxRounds, DefaultNote, true),
                 ["fanOutDefaultWidth"] = new(2, DesktopCyclePolicy.MaxFanOutWidth),
                 ["stageRetriesJson"] = new(0, DesktopCyclePolicy.MaxStageRetries, "each stage's retry count"),
-                ["defaultHumanWaitTimeoutSeconds"] = new(1, WaitForHumanResponseActivity.MaxTimeoutSeconds, NoTimeoutNote),
+                ["defaultHumanWaitTimeoutSeconds"] = new(1, WaitForHumanResponseActivity.MaxTimeoutSeconds, NoTimeoutNote, true),
             },
-            [Triage] = new Dictionary<string, Bound>(StringComparer.Ordinal)
+            [Triage] = new Dictionary<string, Bound>(StringComparer.OrdinalIgnoreCase)
             {
                 ["maxSteps"] = new(1, DesktopTriagePolicy.MaxStepBudget),
                 ["maxReviewRounds"] = new(0, DesktopTriagePolicy.MaxReviewRoundLimit),
                 ["maxRetries"] = new(0, DesktopTriagePolicy.MaxRetryLimit),
             },
-            [Coding] = new Dictionary<string, Bound>(StringComparer.Ordinal)
+            [Coding] = new Dictionary<string, Bound>(StringComparer.OrdinalIgnoreCase)
             {
                 ["maxSteps"] = new(1, DesktopCodingPolicy.MaxStepBudget),
                 ["maxDebugRounds"] = new(0, DesktopCodingPolicy.MaxDebugRoundLimit),
-                ["maxGreenAttempts"] = new(1, 10, DefaultNote),
-                ["maxReviewRounds"] = new(1, DesktopReviewProgress.MaxMaxRounds, DefaultNote),
-                ["waitTimeoutSeconds"] = new(1, WaitForHumanResponseActivity.MaxTimeoutSeconds, NoTimeoutNote),
+                ["maxGreenAttempts"] = new(1, 10, DefaultNote, true),
+                ["maxReviewRounds"] = new(1, DesktopReviewProgress.MaxMaxRounds, DefaultNote, true),
+                ["waitTimeoutSeconds"] = new(1, WaitForHumanResponseActivity.MaxTimeoutSeconds, NoTimeoutNote, true),
             },
-            [Debug] = new Dictionary<string, Bound>(StringComparer.Ordinal)
+            [Debug] = new Dictionary<string, Bound>(StringComparer.OrdinalIgnoreCase)
             {
                 ["maxIntakeRounds"] = new(0, 10),
                 ["maxRetries"] = new(0, 10),
-                ["maxReproAttempts"] = new(1, 5, DefaultNote),
-                ["maxRounds"] = new(1, 10, DefaultNote),
-                ["maxFixRounds"] = new(1, 10, DefaultNote),
-                ["maxInstrumentRounds"] = new(0, 5, "below 0 means the default"),
-                ["maxReviewRounds"] = new(1, DesktopReviewProgress.MaxMaxRounds, DefaultNote),
-                ["waitTimeoutSeconds"] = new(60, WaitForHumanResponseActivity.MaxTimeoutSeconds, NoTimeoutNote),
+                ["maxReproAttempts"] = new(1, 5, DefaultNote, true),
+                ["maxRounds"] = new(1, 10, DefaultNote, true),
+                ["maxFixRounds"] = new(1, 10, DefaultNote, true),
+                ["maxInstrumentRounds"] = new(0, 5, "below 0 means the default", true),
+                ["maxReviewRounds"] = new(1, DesktopReviewProgress.MaxMaxRounds, DefaultNote, true),
+                ["waitTimeoutSeconds"] = new(60, WaitForHumanResponseActivity.MaxTimeoutSeconds, NoTimeoutNote, true),
             },
-            [Requirements] = new Dictionary<string, Bound>(StringComparer.Ordinal)
+            [Requirements] = new Dictionary<string, Bound>(StringComparer.OrdinalIgnoreCase)
             {
                 ["maxRetries"] = new(0, 10),
-                ["maxRounds"] = new(1, 10, DefaultNote),
-                ["waitTimeoutSeconds"] = new(60, WaitForHumanResponseActivity.MaxTimeoutSeconds, NoTimeoutNote),
+                ["maxRounds"] = new(1, 10, DefaultNote, true),
+                ["waitTimeoutSeconds"] = new(60, WaitForHumanResponseActivity.MaxTimeoutSeconds, NoTimeoutNote, true),
             },
         };
 

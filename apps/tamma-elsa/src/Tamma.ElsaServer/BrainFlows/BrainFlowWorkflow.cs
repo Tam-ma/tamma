@@ -37,6 +37,7 @@ public abstract class BrainFlowWorkflow : WorkflowBase
         var stamps = new Dictionary<string, object>(StringComparer.Ordinal)
         {
             [BrainFlowKeys.FlowVersion] = file.Version.ToString(),
+            [BrainFlowKeys.FileSha256] = file.Sha256,
             [BrainFlowKeys.RequiresEngine] = file.RequiresEngine.ToString(System.Globalization.CultureInfo.InvariantCulture),
         };
         if (file.Subflows.Count > 0)

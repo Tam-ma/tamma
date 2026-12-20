@@ -23,6 +23,8 @@ public static class BrainFlowKeys
     public const string Subflows = "tamma:subflows";
     /// <summary>Pools whose cells load it: <c>["desktop"]</c> or <c>["desktop", "saas"]</c>.</summary>
     public const string Pools = "tamma:pools";
+    /// <summary>Stamped on definition rows only: the SHA-256 of the file a row was seeded from.</summary>
+    public const string FileSha256 = "tamma:fileSha256";
 }
 
 /// <summary>One published Brain flow version: an Elsa 3 definition file with its Tamma metadata.</summary>
@@ -145,7 +147,12 @@ public static class BrainFlowCatalog
             ? n : 0;
 
     public static string Sha256Of(string text)
-        => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text.Replace("\r\n", "\n", StringComparison.Ordinal)))).ToLowerInvariant();
+        => Sha256Of(Encoding.UTF8.GetBytes(text.Replace("\r\n", "\n", StringComparison.Ordinal)));
+
+    public static string Sha256Of(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+
+    /// <summary>Bytes as text that encodes back to the same bytes; throws <see cref="ArgumentException"/> when they are not UTF-8.</summary>
+    public static string DecodeUtf8(byte[] bytes) => new UTF8Encoding(false, throwOnInvalidBytes: true).GetString(bytes);
 
     private static IReadOnlyList<BrainFlowFile> Sort(List<BrainFlowFile> files)
         => files.OrderBy(f => f.FlowId, StringComparer.Ordinal).ThenBy(f => f.Version).ToList();

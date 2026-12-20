@@ -13,13 +13,14 @@ using Elsa.Workflows.State;
 using Medallion.Threading;
 using Tamma.Activities.BrainCell;
 using Tamma.ElsaServer.BrainFlows;
+using Tamma.ElsaServer.BrainFlows.Store;
 using Tamma.ElsaServer.Endpoints;
 using Tamma.ElsaServer.Workflows;
 
 namespace Tamma.ElsaServer.BrainCell;
 
 /// <summary>A bridge result: a value, or a status code + log-safe error code.</summary>
-public sealed record BrainCellResult<T>(T? Value, int StatusCode, string? Error, int? RequiredEngine = null)
+public sealed record BrainCellResult<T>(T? Value, int StatusCode, string? Error, int? RequiredEngine = null, string? Reason = null)
 {
     public bool Ok => Value is not null;
     public static BrainCellResult<T> Success(T value) => new(value, 200, null);
@@ -27,6 +28,9 @@ public sealed record BrainCellResult<T>(T? Value, int StatusCode, string? Error,
 
     /// <summary>409 <c>needs_newer_cell</c>: the run or flow needs cell engine <paramref name="requiredEngine"/> or later.</summary>
     public static BrainCellResult<T> NeedsNewerCell(int requiredEngine) => new(default, 409, "needs_newer_cell", requiredEngine);
+
+    /// <summary>503 <c>flow_unavailable</c>: this cell has no valid version of the flow (<see cref="BrainFlowReasons"/> says why).</summary>
+    public static BrainCellResult<T> FlowUnavailable(string reason) => new(default, 503, "flow_unavailable", Reason: reason);
 }
 
 /// <summary>The operations a tamma-brain cell serves (<c>/internal/brain/v1/*</c>).</summary>
@@ -132,6 +136,9 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     /// <summary>The cell engine API version the run's flow version needs (<see cref="BrainEngine.ApiVersion"/>).</summary>
     public const string PropRequiresEngine = "Tamma:BrainCell:RequiresEngine";
 
+    /// <summary>SHA-256 of the definition file the run started on.</summary>
+    public const string PropFlowSha256 = "Tamma:BrainCell:FlowSha256";
+
     /// <summary>Sub-flow versions resolved at start from the flow's pinned ranges: <c>{ id: { version, definition_version_id, requires_engine } }</c>.</summary>
     public const string PropSubflows = "Tamma:BrainCell:Subflows";
 
@@ -188,6 +195,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     private readonly TimeSpan _lockTimeout;
     private readonly TimeProvider _time;
     private readonly IWorkflowDefinitionStore? _definitions;
+    private readonly BrainFlowStoreState? _flowStore;
 
     public ElsaBrainCellBridgeService(
         IWorkflowRuntime runtime,
@@ -199,8 +207,10 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         IDistributedLockProvider? distributedLocks = null,
         Microsoft.Extensions.Options.IOptions<Elsa.Common.DistributedHosting.DistributedLockingOptions>? lockingOptions = null,
         TimeProvider? time = null,
-        IWorkflowDefinitionStore? definitions = null)
+        IWorkflowDefinitionStore? definitions = null,
+        BrainFlowStoreState? flowStore = null)
     {
+        _flowStore = flowStore is { UseStore: true } ? flowStore : null;
         _time = time ?? TimeProvider.System;
         _definitions = definitions;
         // Unwrap DistributedLockingWorkflowRuntime: the bridge explicitly acquires
@@ -338,6 +348,12 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             var flow = await ResolveFlowAsync(definitionId, range: null, ct).ConfigureAwait(false);
             if (flow is { Row: null })
                 return BrainCellResult<InternalCellDirectiveResponse>.NeedsNewerCell(flow.RequiresEngine);
+            if (flow is null && _definitions is not null)
+            {
+                var reason = _flowStore?.ReasonFor(definitionId) ?? BrainFlowReasons.NotSeeded;
+                _logger.LogWarning("Brain cell cannot start {Flow}: {Reason}", definitionId, reason);
+                return BrainCellResult<InternalCellDirectiveResponse>.FlowUnavailable(reason);
+            }
             properties[DesktopStepMailbox.FlowIdProperty] = definitionId;
             WorkflowDefinitionHandle handle = WorkflowDefinitionHandle.ByDefinitionId(definitionId, Elsa.Common.Models.VersionOptions.Published);
             if (flow is { Row: { } flowRow })
@@ -345,6 +361,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 handle = WorkflowDefinitionHandle.ByDefinitionVersionId(flowRow.Id);
                 if (flow.Version is { } flowVersion) properties[DesktopStepMailbox.FlowVersionProperty] = flowVersion;
                 properties[PropRequiresEngine] = flow.RequiresEngine.ToString(CultureInfo.InvariantCulture);
+                if (WorkflowSeeder.ReadCustomString(flowRow.CustomProperties, BrainFlowKeys.FileSha256) is { } flowSha256)
+                    properties[PropFlowSha256] = flowSha256;
                 var subflows = new Dictionary<string, PinnedSubflow>(StringComparer.Ordinal);
                 foreach (var (subId, subRange) in DeclaredSubflows(flowRow))
                 {
@@ -1624,6 +1642,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     private async Task<ResolvedFlow?> ResolveFlowAsync(string definitionId, FlowVersionRange? range, CancellationToken ct)
     {
         if (_definitions is null) return null;
+        if (_flowStore is not null) return await ResolveStoreFlowAsync(_flowStore.Active, definitionId, range, ct).ConfigureAwait(false);
         var rows = (await _definitions.FindManyAsync(new WorkflowDefinitionFilter { DefinitionId = definitionId }, ct)
             .ConfigureAwait(false)).ToList();
         // An unpublished Studio draft (the latest row, not published) never runs: it can still change.
@@ -1638,6 +1657,24 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         // The published version when it is in range and runnable (Studio edits included), else the newest.
         var row = runnable.FirstOrDefault(r => r.IsPublished) ?? runnable.MaxBy(r => r.Version)!;
         return new ResolvedFlow(row, FlowVersionLabelOf(row), RequiresEngineOf(row));
+    }
+
+    /// <summary>
+    /// With flows from the store: the newest version of the verified set in range, on the row seeded
+    /// from exactly that file. Rows from anything else (the embedded files, a Studio edit, a newer
+    /// cell) never start a run. Reads memory and the cell's own database only.
+    /// </summary>
+    private async Task<ResolvedFlow?> ResolveStoreFlowAsync(BrainFlowSet? set, string definitionId, FlowVersionRange? range, CancellationToken ct)
+    {
+        if (set is null) return null;
+        bool InRange(FlowSemVer v) => range is not { } want || want.Matches(v);
+        var rows = (await _definitions!.FindManyAsync(new WorkflowDefinitionFilter { DefinitionId = definitionId }, ct)
+            .ConfigureAwait(false)).ToList();
+        foreach (var file in set.VersionsOf(definitionId).Where(f => InRange(f.Version)))
+            if (WorkflowSeeder.RowSeededFrom(rows, file) is { } row)
+                return new ResolvedFlow(row, file.Version.ToString(), file.RequiresEngine);
+        var needNewer = set.NeedNewerEngine.Where(e => e.FlowId == definitionId && InRange(e.Version)).ToList();
+        return needNewer.Count == 0 ? null : new ResolvedFlow(null, null, needNewer.Min(e => e.RequiresEngine!.Value));
     }
 
     private static int RequiresEngineOf(WorkflowDefinition row)

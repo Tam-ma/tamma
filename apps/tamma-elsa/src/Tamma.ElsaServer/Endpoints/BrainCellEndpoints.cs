@@ -1,6 +1,8 @@
 using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Tamma.ElsaServer.BrainCell;
+using Tamma.ElsaServer.BrainFlows;
+using Tamma.ElsaServer.BrainFlows.Store;
 
 namespace Tamma.ElsaServer.Endpoints;
 
@@ -101,7 +103,19 @@ public static class BrainCellEndpoints
         services.AddScoped<BrainCellAuthFilter>();
         services.AddScoped<IBrainCellBridgeService, ElsaBrainCellBridgeService>();
         services.AddScoped<BrainCellSeatEraser>();
+        services.AddBrainFlowStore(BrainFlowStoreOptions.FromConfiguration(configuration));
         return options;
+    }
+
+    /// <summary>Registers the flow store reader when flows come from the store. WorkflowSeeder drives it.</summary>
+    public static IServiceCollection AddBrainFlowStore(this IServiceCollection services, BrainFlowStoreOptions flows)
+    {
+        services.AddSingleton(flows);
+        services.AddSingleton<BrainFlowStoreState>();
+        if (!flows.UseStore) return services;
+        if (flows.Missing.Count == 0) services.TryAddSingleton<IBrainFlowObjectStore, S3BrainFlowObjectStore>();
+        services.AddSingleton<BrainFlowStoreReader>();
+        return services;
     }
 
     public static IEndpointRouteBuilder MapBrainCellEndpoints(this IEndpointRouteBuilder app, BrainCellOptions options)
@@ -110,8 +124,8 @@ public static class BrainCellEndpoints
 
         var group = app.MapGroup(BrainCellWire.PathPrefix).AllowAnonymous();
 
-        // What this cell release ships (cell, engine and protocol versions, flow versions); no secrets.
-        group.MapGet("/manifest", () => Results.Ok(Tamma.ElsaServer.BrainFlows.BrainReleaseManifest.For(options)));
+        // What this cell runs (cell, engine and protocol versions, flow versions, the flow store's last check); no secrets.
+        group.MapGet("/manifest", (BrainFlowStoreState flows) => Results.Ok(BrainReleaseManifest.For(options, flows)));
 
         // Readiness probe for the cell orchestrator; carries no secrets.
         // Waits until WorkflowSeeder has published seeded definitions into Postgres.
@@ -236,6 +250,8 @@ public static class BrainCellEndpoints
                     required_engine = requiredEngine,
                     message = $"needs a cell with engine {requiredEngine} or later",
                 }, statusCode: result.StatusCode)
-                : Results.Json(new { error = result.Error }, statusCode: result.StatusCode);
+                : result.Reason is { } reason
+                    ? Results.Json(new { error = result.Error, reason }, statusCode: result.StatusCode)
+                    : Results.Json(new { error = result.Error }, statusCode: result.StatusCode);
     }
 }

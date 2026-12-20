@@ -1,0 +1,147 @@
+using System.Reflection;
+using System.Text.Json.Nodes;
+using Elsa.Workflows;
+using NJsonSchema;
+
+namespace Tamma.ElsaServer.BrainFlows;
+
+/// <summary>One rule a definition breaks. <see cref="Detail"/> quotes the definition: keep it out of a cell's logs.</summary>
+public sealed record BrainFlowProblem(string Rule, string Detail);
+
+/// <summary>
+/// The rules a definition file must pass to run on this cell: the schema, known activities, the
+/// safety floors, an honest <c>requires.engine</c>, and that Elsa loads it. The flow tests and the
+/// store reader run the same code.
+/// </summary>
+public static class BrainFlowValidator
+{
+    public const string Unreadable = "unreadable";
+    public const string Schema = "schema";
+    public const string UnknownActivity = "unknown_activity";
+    public const string LoosenedFloor = "loosened_floor";
+    public const string EngineTooLow = "requires_engine_too_low";
+    public const string NeedsNewerEngine = "needs_newer_engine";
+    public const string EngineMismatch = "requires_engine_mismatch";
+    public const string DoesNotLoad = "does_not_load";
+
+    private const string SchemaResource = "brainflow-schema.json";
+
+    private static readonly Lazy<JsonSchema> s_schema = new(() =>
+    {
+        using var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream(SchemaResource)!;
+        using var reader = new StreamReader(stream);
+        var json = reader.ReadToEnd();
+        return Task.Run(() => JsonSchema.FromJsonAsync(json)).GetAwaiter().GetResult();
+    });
+
+    /// <summary>Reads and checks one file. The file is null when it cannot be read at all.</summary>
+    public static (BrainFlowFile? File, IReadOnlyList<BrainFlowProblem> Problems) Read(string json, string path, IServiceProvider services)
+    {
+        BrainFlowFile file;
+        try
+        {
+            file = BrainFlowCatalog.Parse(json, path);
+        }
+        catch (Exception ex) when (ex is FormatException or System.Text.Json.JsonException or InvalidOperationException or ArgumentException)
+        {
+            return (null, new[] { new BrainFlowProblem(Unreadable, ex.Message) });
+        }
+        return (file, Validate(file, services));
+    }
+
+    public static IReadOnlyList<BrainFlowProblem> Validate(BrainFlowFile file, IServiceProvider services)
+    {
+        var problems = s_schema.Value.Validate(file.Json)
+            .Select(e => new BrainFlowProblem(Schema, $"{e.Path}: {e.Kind}"))
+            .ToList();
+
+        var registry = services.GetRequiredService<IActivityRegistry>();
+        var needed = 1;
+        foreach (var activity in ActivitiesIn(JsonNode.Parse(file.Json)?["root"]))
+        {
+            var type = activity["type"]!.GetValue<string>();
+            if (registry.Find(type) is null)
+                problems.Add(new BrainFlowProblem(UnknownActivity, type));
+            needed = Math.Max(needed, BrainEngine.Since(type));
+            foreach (var (name, value) in activity)
+            {
+                if (value is not JsonObject input || !input.ContainsKey("expression")) continue;
+                needed = Math.Max(needed, BrainEngine.Since(type, name));
+            }
+            problems.AddRange(FloorProblems(type, activity));
+        }
+        if (needed > file.RequiresEngine)
+            problems.Add(new BrainFlowProblem(EngineTooLow, $"uses activities or inputs from engine {needed}"));
+        if (file.RequiresEngine > BrainEngine.ApiVersion)
+            problems.Add(new BrainFlowProblem(NeedsNewerEngine, $"needs engine {file.RequiresEngine}; this is engine {BrainEngine.ApiVersion}"));
+        if (problems.Count > 0) return problems;
+
+        try
+        {
+            var workflow = BrainFlowLoader.Load(file, services);
+            if (workflow.Identity.DefinitionId != file.FlowId)
+                problems.Add(new BrainFlowProblem(DoesNotLoad, "Elsa reads another definition id"));
+        }
+        catch (Exception ex)
+        {
+            problems.Add(new BrainFlowProblem(DoesNotLoad, ex.Message));
+        }
+        return problems;
+    }
+
+    /// <summary>
+    /// A policy value outside its safety bounds. The policies clamp these values anyway; refusing the
+    /// file shows the mistake instead of hiding it.
+    /// </summary>
+    private static IEnumerable<BrainFlowProblem> FloorProblems(string type, JsonObject activity)
+    {
+        foreach (var (name, value) in activity)
+        {
+            if (value is null || BrainSafetyBounds.For(type, name) is not { } bound) continue;
+            var problem = new BrainFlowProblem(LoosenedFloor, $"{type}.{name} must be a literal within [{bound.Min}, {bound.Max}]");
+            var expression = (value as JsonObject)?["expression"] as JsonObject;
+            if (expression?["type"]?.ToString() != "Literal" || expression["value"] is not JsonValue literal)
+            {
+                yield return problem;
+                continue;
+            }
+            IReadOnlyList<int?> numbers;
+            if (int.TryParse(literal.ToString(), out var single)) numbers = new int?[] { single };
+            else if (name.EndsWith("Json", StringComparison.OrdinalIgnoreCase)) numbers = Budgets(literal.ToString());
+            else numbers = new int?[] { null };
+            if (numbers.Any(n => n is not { } v || v > bound.Max || (v < bound.Min && !(bound.ZeroMeansUnset && v <= 0))))
+                yield return problem;
+        }
+    }
+
+    private static IReadOnlyList<int?> Budgets(string json)
+    {
+        if (json.Length == 0) return Array.Empty<int?>(); // Blank means the built-in budgets.
+        try
+        {
+            return JsonNode.Parse(json) is JsonObject o
+                ? o.Select(kv => kv.Value is JsonValue v && v.TryGetValue<int>(out var n) ? n : (int?)null).ToList()
+                : new int?[] { null };
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return new int?[] { null };
+        }
+    }
+
+    /// <summary>Every activity object in a definition, nested ones included.</summary>
+    private static IEnumerable<JsonObject> ActivitiesIn(JsonNode? node)
+    {
+        if (node is JsonObject o)
+        {
+            if (o["type"] is JsonValue t && t.TryGetValue<string>(out _) && o.ContainsKey("id")) yield return o;
+            foreach (var (_, child) in o)
+                foreach (var found in ActivitiesIn(child)) yield return found;
+        }
+        else if (node is JsonArray a)
+        {
+            foreach (var child in a)
+                foreach (var found in ActivitiesIn(child)) yield return found;
+        }
+    }
+}
