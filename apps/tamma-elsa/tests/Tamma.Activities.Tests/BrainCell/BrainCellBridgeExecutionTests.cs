@@ -11,6 +11,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using NUnit.Framework;
 using Tamma.Activities.BrainCell;
+using Tamma.Activities.Tests.BrainCell.BrainFlows;
 using Tamma.Activities.Tests.Workflows;
 using Tamma.ElsaServer;
 using Tamma.ElsaServer.BrainCell;
@@ -23,7 +24,7 @@ namespace Tamma.Activities.Tests.BrainCell;
 /// <see cref="WorkflowSeeder"/> as editable JSON definitions): covers full cycle through
 /// push/open_pull_request/merge, per-action outcomes (done / needs_approval / denied), pause/resume
 /// bookmarks with auto vs user answers, wait expiry, run/stage events with owning-seat isolation,
-/// Studio edit preservation across restarts, and version pinning for in-flight runs.
+/// Studio edits that never start a run, and version pinning for in-flight runs.
 /// </summary>
 [TestFixture]
 [Category(ElsaRuntimeHarness.Category)]
@@ -57,14 +58,14 @@ public class BrainCellBridgeExecutionTests
             Enabled = true, Pool = CellPool.Desktop, CellId = "desktop-cell-1",
             Key = new byte[32], PackVersion = "tamma-elsa@9.9.9",
         });
+        services.AddSampleFlows();
         services.AddSingleton<BrainCellInstanceLocks>();
         services.AddScoped<IBrainCellBridgeService, ElsaBrainCellBridgeService>();
         _provider = services.BuildServiceProvider();
         await ElsaRuntimeHarness.StartAsync(_provider);
 
-        // Seed Desktop workflows into the management store exactly as production does.
-        var seeder = CreateSeeder();
-        await seeder.SeedAllAsync();
+        // The made-up flows, seeded into the management store by the real seeder.
+        await SampleFlowCell.SeedAsync(_provider);
     }
 
     [TearDown]
@@ -464,7 +465,8 @@ public class BrainCellBridgeExecutionTests
         var cell1Runtime = new DistributedLockingWorkflowRuntime(rawRuntime, sharedLockProvider);
         var cell2Runtime = new DistributedLockingWorkflowRuntime(rawRuntime, sharedLockProvider);
         var cell1Bridge = new ElsaBrainCellBridgeService(
-            cell1Runtime, bookmarks, instances, options, new BrainCellInstanceLocks(),
+            cell1Runtime, bookmarks, instances, scope.ServiceProvider.GetRequiredService<IWorkflowDefinitionStore>(),
+            _provider.GetRequiredService<Tamma.ElsaServer.BrainFlows.Store.BrainFlowStoreState>(), options, new BrainCellInstanceLocks(),
             NullLogger<ElsaBrainCellBridgeService>.Instance, sharedLockProvider);
 
         for (var i = 0; i < 8; i++)
@@ -555,18 +557,13 @@ public class BrainCellBridgeExecutionTests
             Enabled = true, Pool = CellPool.Desktop, CellId = "desktop-cell-timer",
             Key = new byte[32], PackVersion = "tamma-elsa@9.9.9",
         });
+        services.AddSampleFlows();
         services.AddSingleton<BrainCellInstanceLocks>();
         services.AddScoped<IBrainCellBridgeService, ElsaBrainCellBridgeService>();
         await using var sp = services.BuildServiceProvider();
         await ElsaRuntimeHarness.StartAsync(sp);
 
-        var seeder = new WorkflowSeeder(
-            sp.GetRequiredService<IServiceScopeFactory>(),
-            sp.GetRequiredService<IConfiguration>(),
-            NullLogger<WorkflowSeeder>.Instance,
-            sp.GetRequiredService<BrainCellOptions>(),
-            sp.GetRequiredService<WorkflowSeedReadiness>());
-        await seeder.SeedAllAsync();
+        await SampleFlowCell.SeedAsync(sp);
 
         using var scope = sp.CreateScope();
         var bridge = scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
@@ -817,7 +814,7 @@ public class BrainCellBridgeExecutionTests
     // ── seeding, Studio edit survival, and version pinning ──────────────
 
     [Test]
-    public async Task Seeder_PreservesStudioEditsAcrossRestarts_AndPinsInFlightRunsToStartedVersion()
+    public async Task Seeder_IgnoresStudioEdits_AndRunsStayOnTheSeededVersion()
     {
         // Verify v1 was seeded editable into the DB store.
         using (var scope = _provider.CreateScope())
@@ -831,7 +828,7 @@ public class BrainCellBridgeExecutionTests
         }
 
         // Unchanged restart is an idempotent no-op.
-        await CreateSeeder().SeedAllAsync();
+        await SampleFlowCell.SeedAsync(_provider);
         using (var scope = _provider.CreateScope())
         {
             var store = scope.ServiceProvider.GetRequiredService<IWorkflowDefinitionStore>();
@@ -850,26 +847,25 @@ public class BrainCellBridgeExecutionTests
             var draft = await publisher.GetDraftAsync(DesktopCyclePolicy.RootWorkflowId, VersionOptions.Latest);
             draft.Should().NotBeNull();
             draft!.Description = "Edited in Elsa Studio";
-            draft.StringData = draft.StringData!.Replace("Init Cycle", "Init Cycle (Studio)");
+            draft.StringData = draft.StringData!.Replace("\"Sample\"", "\"Sample (Studio)\"");
             var published = await publisher.PublishAsync(draft);
             published.Succeeded.Should().BeTrue();
             draft.Version.Should().Be(2);
         }
 
-        // Restarting the server / re-running WorkflowSeeder MUST preserve Studio's v2 edit.
-        await CreateSeeder().SeedAllAsync();
+        // A restart keeps the edit in the database and seeds nothing new: the flow's own row is still there.
+        await SampleFlowCell.SeedAsync(_provider);
         using (var scope = _provider.CreateScope())
         {
             var store = scope.ServiceProvider.GetRequiredService<IWorkflowDefinitionStore>();
             var latest = await store.FindLastVersionAsync(new WorkflowDefinitionFilter { DefinitionId = DesktopCyclePolicy.RootWorkflowId }, CancellationToken.None);
             latest!.Version.Should().Be(2);
             latest.Description.Should().Be("Edited in Elsa Studio");
-            latest.StringData.Should().Contain("Init Cycle (Studio)");
+            latest.StringData.Should().Contain("Sample (Studio)");
         }
 
-        // A new run picks up Studio's published v2, while the in-flight run keeps its pinned v1.
-        var newRunV2 = await StartAsync("New run started on v2");
-        newRunV2.WorkflowVersion.Should().Be("desktop-issue-cycle@2");
+        // A new run starts on the row seeded from the flow, never on the published edit.
+        (await StartAsync("New run after the Studio edit")).WorkflowVersion.Should().Be("desktop-issue-cycle@1");
 
         var advancedV1 = await NextAsync(inFlightV1, "plan", Receipt(ReceiptStatus.Succeeded));
         advancedV1.WorkflowVersion.Should().Be("desktop-issue-cycle@1", "in-flight runs must stay pinned to v1");
@@ -901,7 +897,7 @@ public class BrainCellBridgeExecutionTests
         }
 
         // Running WorkflowSeeder must supersede the CLR row with an editable Json v3 row.
-        await CreateSeeder().SeedAllAsync();
+        await SampleFlowCell.SeedAsync(_provider);
 
         using (var scope = _provider.CreateScope())
         {
@@ -1057,14 +1053,261 @@ public class BrainCellBridgeExecutionTests
         noReceipt.StatusCode.Should().Be(400);
     }
 
-    // ── helpers ─────────────────────────────────────────────────────────
+    // ── Protocol v3 (D14-1) ─────────────────────────────────────────────
 
-    private WorkflowSeeder CreateSeeder() => new(
-        _provider.GetRequiredService<IServiceScopeFactory>(),
-        _provider.GetRequiredService<IConfiguration>(),
-        NullLogger<WorkflowSeeder>.Instance,
-        _provider.GetRequiredService<BrainCellOptions>(),
-        _provider.GetRequiredService<WorkflowSeedReadiness>());
+    private static InternalCellFireTriggerRequest FireRequest(
+        TriggerKind trigger, string clientRequestId = "req-1", PullFacts? pull = null) => new()
+    {
+        Caller = Caller(),
+        Trigger = trigger,
+        RunContext = new RunContext { DeviceId = "dev-1", ThreadId = "th-1", Origin = RunOrigin.Chat },
+        ClientRequestId = clientRequestId,
+        PullFacts = pull,
+        Capabilities = [BrainCellCapabilities.FullV3],
+        ProtocolVersion = "v3",
+    };
+
+    [Test]
+    public async Task FireTrigger_rejects_bad_requests_with_400_before_anything_else()
+    {
+        (await Bridge(b => b.FireTriggerAsync(FireRequest(TriggerKind.ProjectOpened, clientRequestId: " "), default)))
+            .Should().BeEquivalentTo(new { Ok = false, StatusCode = 400, Error = "invalid_client_request_id" });
+        (await Bridge(b => b.FireTriggerAsync(FireRequest(TriggerKind.RepoPulled), default)))
+            .Should().BeEquivalentTo(new { Ok = false, StatusCode = 400, Error = "pull_facts_required" });
+        var pull = new PullFacts
+        {
+            Source = PullSource.LivePull, CommitsReceived = 1, FilesChanged = 1, IgnoreFilesChanged = true,
+            HygieneRelevantFilesChanged = false, TrackedFilesAdded = false, HygieneSeq = 1,
+        };
+        (await Bridge(b => b.FireTriggerAsync(FireRequest(TriggerKind.ProjectOpened, pull: pull), default)))
+            .Should().BeEquivalentTo(new { Ok = false, StatusCode = 400, Error = "pull_facts_forbidden" });
+    }
+
+    [Test]
+    public async Task V3_routes_are_off_unless_full_v3_is_enabled()
+    {
+        (await Bridge(b => b.FireTriggerAsync(FireRequest(TriggerKind.ProjectOpened), default)))
+            .Should().BeEquivalentTo(new { Ok = false, StatusCode = 422, Error = "full_v3_disabled" });
+        (await Bridge(b => b.PendingTriggersAsync(new InternalCellPendingTriggersRequest
+            {
+                Caller = Caller(), DeviceId = "dev-1", ProjectIds = ["prj-1"],
+            }, default)))
+            .Should().BeEquivalentTo(new { Ok = false, StatusCode = 422, Error = "full_v3_disabled" });
+    }
+
+    private void FullV3Gate(bool on) => _provider.GetRequiredService<BrainCellOptions>().EnableFullV3 = on;
+
+    private static InternalCellStartRequest V3Start(string workflowId = DesktopTriagePolicy.WorkflowId, bool fullV3 = true)
+    {
+        var r = StartRequest("Fix the login button", workflowId: workflowId, protocolVersion: "v3");
+        var caps = r.Capabilities?.ToList() ?? new List<string>();
+        if (fullV3) caps.Add(BrainCellCapabilities.FullV3);
+        return new InternalCellStartRequest
+        {
+            RunId = r.RunId, Caller = r.Caller, WorkflowId = r.WorkflowId, Issue = r.Issue,
+            ProtocolVersion = r.ProtocolVersion, Capabilities = caps,
+            RunContext = new RunContext { DeviceId = "dev-1", ThreadId = "th-1", Origin = RunOrigin.Chat },
+        };
+    }
+
+    private async Task<(InternalCellDirectiveResponse Start, string StoredVersion, string? FullV3)> StartStoredAsync(InternalCellStartRequest request)
+    {
+        var start = await Bridge(b => b.StartAsync(request, default));
+        start.Ok.Should().BeTrue($"start failed: {start.StatusCode} {start.Error}");
+        var state = await StoredStateAsync(start.Value!.ElsaInstanceId);
+        state.Properties.TryGetValue(ElsaBrainCellBridgeService.PropFullV3, out var full);
+        return (start.Value!, state.Properties[ElsaBrainCellBridgeService.PropProtocolVersion].ToString()!, full?.ToString());
+    }
+
+    /// <summary>D14-1 AC5: with EnableFullV3 off a v3 request runs and is stored as v2, so no v3 behaviour applies.</summary>
+    [Test]
+    public async Task Start_with_v3_and_the_gate_off_runs_as_v2()
+    {
+        FullV3Gate(false);
+        var (start, version, full) = await StartStoredAsync(V3Start());
+        version.Should().Be("v2");
+        full.Should().BeNullOrEmpty();
+        // Triage keeps the v2 roles: the context scan is a planner step, not a developer one.
+        start = await NextAsync(start, DesktopTriagePolicy.Mark, Receipt(ReceiptStatus.Succeeded));
+        ExpectExecute(start, DesktopTriagePolicy.Context).Role.Should().Be(BrainRole.Planner);
+    }
+
+    [Test]
+    public async Task Start_with_v3_but_without_full_v3_runs_as_v2_even_with_the_gate_on()
+    {
+        FullV3Gate(true);
+        var (_, version, full) = await StartStoredAsync(V3Start(fullV3: false));
+        version.Should().Be("v2");
+        full.Should().BeNullOrEmpty();
+    }
+
+    [Test]
+    public async Task Start_with_v3_full_v3_and_the_gate_on_is_v3()
+    {
+        FullV3Gate(true);
+        var (start, version, full) = await StartStoredAsync(V3Start());
+        version.Should().Be("v3");
+        full.Should().Be("true");
+        start = await NextAsync(start, DesktopTriagePolicy.Mark, Receipt(ReceiptStatus.Succeeded));
+        ExpectExecute(start, DesktopTriagePolicy.Context).Role.Should().Be(BrainRole.Developer);
+    }
+
+    [Test]
+    public async Task Start_with_v3_on_the_general_cycle_and_the_gate_off_is_not_downgraded_to_v1()
+    {
+        FullV3Gate(false);
+        var (start, version, _) = await StartStoredAsync(V3Start(DesktopCyclePolicy.RootWorkflowId));
+        version.Should().Be("v2");
+        start.Decision.Should().BeOfType<InternalCellDecision.Execute>();
+        start.WorkflowId.Should().Be(DesktopCyclePolicy.RootWorkflowId);
+    }
+
+    private static InternalCellInterveneRequest Intervene(
+        InternalCellDirectiveResponse run, string tenant = Tenant, string? bookmark = null, string? clientRequestId = "iv-1") => new()
+    {
+        RunId = "run-1",
+        Caller = Caller(tenant),
+        ElsaInstanceId = run.ElsaInstanceId,
+        BookmarkToken = bookmark ?? run.BookmarkToken!,
+        Kind = InterventionKind.SkipStep,
+        Instruction = "skip this one",
+        ClientRequestId = clientRequestId,
+    };
+
+    [Test]
+    public async Task Intervene_is_refused_while_the_gate_is_off()
+    {
+        FullV3Gate(true);
+        var (start, _, _) = await StartStoredAsync(V3Start());
+        FullV3Gate(false);
+        (await Bridge(b => b.InterveneAsync(Intervene(start), default)))
+            .Should().BeEquivalentTo(new { Ok = false, StatusCode = 422, Error = "full_v3_disabled" });
+    }
+
+    [Test]
+    public async Task Intervene_needs_a_v3_run()
+    {
+        FullV3Gate(true);
+        var (start, _, _) = await StartStoredAsync(V3Start(fullV3: false));
+        (await Bridge(b => b.InterveneAsync(Intervene(start), default)))
+            .Should().BeEquivalentTo(new { Ok = false, StatusCode = 422, Error = "protocol_v3_required" });
+    }
+
+    [Test]
+    public async Task Intervene_needs_the_run_to_hold_full_v3()
+    {
+        FullV3Gate(true);
+        var (start, _, _) = await StartStoredAsync(V3Start());
+        // A run stored as v3 without the full_v3 mark (as an older cell could have left it).
+        using (var scope = _provider.CreateScope())
+        {
+            var client = await scope.ServiceProvider.GetRequiredService<IWorkflowRuntime>().CreateClientAsync(start.ElsaInstanceId);
+            var state = await client.ExportStateAsync();
+            state.Properties.Remove(ElsaBrainCellBridgeService.PropFullV3);
+            await client.ImportStateAsync(state);
+        }
+        (await Bridge(b => b.InterveneAsync(Intervene(start), default)))
+            .Should().BeEquivalentTo(new { Ok = false, StatusCode = 422, Error = "full_v3_capability_required" });
+    }
+
+    [Test]
+    public async Task Intervene_refuses_a_stale_bookmark_and_another_tenant()
+    {
+        FullV3Gate(true);
+        var (start, _, _) = await StartStoredAsync(V3Start());
+        (await Bridge(b => b.InterveneAsync(Intervene(start, bookmark: "bm-stale"), default)))
+            .Should().BeEquivalentTo(new { Ok = false, StatusCode = 409, Error = "stale_bookmark" });
+        var foreign = await Bridge(b => b.InterveneAsync(Intervene(start, tenant: "tenant-b"), default));
+        foreign.StatusCode.Should().Be(404, "another tenant must not learn the instance exists");
+    }
+
+    [Test]
+    public async Task Intervene_refuses_a_client_request_id_with_a_control_character()
+        => (await Bridge(b => b.InterveneAsync(Intervene(new InternalCellDirectiveResponse
+            {
+                ElsaInstanceId = "i-1", BookmarkToken = "bm-1", WorkflowVersion = "1", PackVersion = "p",
+                Decision = new InternalCellDecision.Complete(),
+            }, clientRequestId: "iv\n1"), default)))
+            .Should().BeEquivalentTo(new { Ok = false, StatusCode = 400, Error = "invalid_client_request_id" });
+
+    /// <summary>
+    /// No intervention has an effect yet: a valid request is answered 422 not_implemented and
+    /// writes nothing, so a retry with the same client_request_id gets the same answer and no
+    /// duplicate intervention.applied / step.skipped events.
+    /// </summary>
+    [Test]
+    public async Task Intervene_is_not_implemented_yet_writes_no_events_and_retries_the_same()
+    {
+        FullV3Gate(true);
+        var (start, _, _) = await StartStoredAsync(V3Start());
+        var before = await StoredStateAsync(start.ElsaInstanceId);
+        before.Properties.TryGetValue(DesktopStepMailbox.EventsProperty, out var eventsBefore);
+        for (var i = 0; i < 2; i++)
+        {
+            (await Bridge(b => b.InterveneAsync(Intervene(start), default)))
+                .Should().BeEquivalentTo(new { Ok = false, StatusCode = 422, Error = "not_implemented" });
+        }
+        var after = await StoredStateAsync(start.ElsaInstanceId);
+        after.Properties.TryGetValue(DesktopStepMailbox.EventsProperty, out var eventsAfter);
+        (eventsAfter?.ToString()).Should().Be(eventsBefore?.ToString());
+        (eventsAfter?.ToString() ?? string.Empty).Should().NotContain("intervention.applied").And.NotContain("step.skipped");
+        // The run is untouched: the pending step still takes its receipt.
+        ExpectExecute(await NextAsync(start, DesktopTriagePolicy.Mark, Receipt(ReceiptStatus.Succeeded)), DesktopTriagePolicy.Context);
+    }
+
+    [Test]
+    public async Task FireTrigger_needs_the_full_v3_capability_when_the_gate_is_on()
+    {
+        FullV3Gate(true);
+        var noCapability = FireRequest(TriggerKind.ProjectOpened);
+        noCapability = new InternalCellFireTriggerRequest
+        {
+            Caller = noCapability.Caller, Trigger = noCapability.Trigger, RunContext = noCapability.RunContext,
+            ClientRequestId = noCapability.ClientRequestId, Capabilities = [], ProtocolVersion = "v3",
+        };
+        (await Bridge(b => b.FireTriggerAsync(noCapability, default)))
+            .Should().BeEquivalentTo(new { Ok = false, StatusCode = 422, Error = "full_v3_capability_required" });
+        var fired = await Bridge(b => b.FireTriggerAsync(FireRequest(TriggerKind.ProjectOpened), default));
+        fired.Ok.Should().BeTrue(fired.Error);
+        fired.Value.Should().BeOfType<InternalCellTriggerDecision.NoOp>();
+        (await Bridge(b => b.FireTriggerAsync(FireRequest(TriggerKind.ProjectOpened, clientRequestId: "req\u00071"), default)))
+            .Should().BeEquivalentTo(new { Ok = false, StatusCode = 400, Error = "invalid_client_request_id" });
+    }
+
+    [Test]
+    public async Task PendingTriggers_answers_when_the_gate_is_on_and_caps_project_ids()
+    {
+        FullV3Gate(true);
+        var ok = await Bridge(b => b.PendingTriggersAsync(new InternalCellPendingTriggersRequest
+        {
+            Caller = Caller(), DeviceId = "dev-1", ProjectIds = Enumerable.Range(0, BrainCellValidation.MaxProjectIds).Select(i => $"prj-{i}").ToList(),
+        }, default));
+        ok.Ok.Should().BeTrue(ok.Error);
+        ok.Value!.ProtocolVersion.Should().Be("v3");
+        ok.Value.Due.Should().BeEmpty();
+        (await Bridge(b => b.PendingTriggersAsync(new InternalCellPendingTriggersRequest
+            {
+                Caller = Caller(), DeviceId = "dev-1",
+                ProjectIds = Enumerable.Range(0, BrainCellValidation.MaxProjectIds + 1).Select(i => $"prj-{i}").ToList(),
+            }, default)))
+            .Should().BeEquivalentTo(new { Ok = false, StatusCode = 400 });
+    }
+
+    [Test]
+    public async Task Start_rejects_an_autonomy_dial_over_100()
+    {
+        var request = StartRequest("Fix the login button");
+        var bad = new InternalCellStartRequest
+        {
+            RunId = request.RunId, Caller = request.Caller, WorkflowId = request.WorkflowId, Issue = request.Issue,
+            ProtocolVersion = request.ProtocolVersion, Capabilities = request.Capabilities,
+            ClientFacts = new ClientStartFacts { AutonomyDial = 101 },
+        };
+        (await Bridge(b => b.StartAsync(bad, default)))
+            .Should().BeEquivalentTo(new { Ok = false, StatusCode = 400, Error = "invalid_autonomy_dial" });
+    }
+
+    // ── helpers ─────────────────────────────────────────────────────────
 
     private async Task<BrainCellResult<T>> Bridge<T>(Func<IBrainCellBridgeService, Task<BrainCellResult<T>>> call)
     {

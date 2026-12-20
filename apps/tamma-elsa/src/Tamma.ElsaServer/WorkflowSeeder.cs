@@ -10,7 +10,9 @@ using Elsa.Workflows.Management.Models;
 using Medallion.Threading;
 using Tamma.Activities.BrainCell;
 using Tamma.ElsaServer.BrainCell;
-using Tamma.ElsaServer.Workflows;
+using Tamma.ElsaServer.BrainFlows;
+using Tamma.ElsaServer.BrainFlows.Store;
+using Elsa.Workflows.Activities;
 
 namespace Tamma.ElsaServer;
 
@@ -25,7 +27,11 @@ public sealed class WorkflowSeedReadiness
     private volatile bool _failed;
     public bool IsReady => _ready;
     public bool HasFailed => _failed;
-    public void MarkReady() => _ready = true;
+    public void MarkReady()
+    {
+        _failed = false;
+        _ready = true;
+    }
     public void MarkFailed()
     {
         _ready = false;
@@ -35,19 +41,15 @@ public sealed class WorkflowSeedReadiness
 
 /// <summary>
 /// Seeds workflow definitions into Elsa's persistent <see cref="IWorkflowDefinitionStore"/>
-/// (Postgres in production, in-memory store in tests) as editable, versioned definitions
-/// (<c>IsReadonly = false</c>, <c>MaterializerName = "Json"</c>).
+/// (Postgres in production, in-memory store in tests) as versioned JSON definitions.
 ///
-/// <para><b>Versioning &amp; Studio edit preservation:</b></para>
-/// <list type="bullet">
-///   <item>First boot: seeds as version 1, published and latest.</item>
-///   <item>Unchanged restart: content hash matches <c>Tamma:SeedHash</c> → skipped (no-op).</item>
-///   <item>Studio edit: when an operator edits and saves/publishes in Elsa Studio, the stored
-///     <c>StringData</c> hash diverges from <c>Tamma:SeedHash</c>; restarts preserve Studio's
-///     version untouched unless <c>ELSA_SEED_FORCE=true</c>.</item>
-///   <item>Code update (no Studio edit): publishes a new incremented version (<c>v+1</c>) while
-///     leaving prior version rows in Postgres so in-flight runs stay pinned to their version.</item>
-/// </list>
+/// <para><b>Brain cells:</b> it seeds the last good flow set the cell has kept, then checks the signed
+/// store (<see cref="BrainFlowStoreOptions"/>) at startup and on an interval and seeds what is new. A new
+/// version is a new row; older rows stay, so a run stays on the version it started on. The store's
+/// versions win over Studio edits. A cell with no flows still starts: it is not ready, says why, and
+/// refuses every run.</para>
+/// <para><b>Hosts other than Desktop cells:</b> it also seeds the JSON workflows in
+/// <c>ELSA_WORKFLOWS_DIR</c>, skipping those already there unless <c>ELSA_SEED_FORCE=true</c>.</para>
 /// </summary>
 public class WorkflowSeeder : BackgroundService
 {
@@ -60,6 +62,8 @@ public class WorkflowSeeder : BackgroundService
     private readonly BrainCellOptions? _brainCell;
     private readonly WorkflowSeedReadiness? _readiness;
     private readonly IDistributedLockProvider? _distributedLocks;
+    private readonly BrainFlowStoreReader? _flowStore;
+    private readonly TimeProvider _time;
 
     public WorkflowSeeder(
         IServiceScopeFactory scopeFactory,
@@ -67,8 +71,12 @@ public class WorkflowSeeder : BackgroundService
         ILogger<WorkflowSeeder> logger,
         BrainCellOptions? brainCell = null,
         WorkflowSeedReadiness? readiness = null,
-        IDistributedLockProvider? distributedLocks = null)
+        IDistributedLockProvider? distributedLocks = null,
+        BrainFlowStoreReader? flowStore = null,
+        TimeProvider? time = null)
     {
+        _flowStore = flowStore;
+        _time = time ?? TimeProvider.System;
         _scopeFactory = scopeFactory;
         _config = config;
         _logger = logger;
@@ -77,40 +85,147 @@ public class WorkflowSeeder : BackgroundService
         _distributedLocks = distributedLocks;
     }
 
-    /// <summary>Code-first workflows materialized into the DB so they are editable in Elsa Studio.</summary>
-    public static IReadOnlyList<IWorkflow> CodeSeededWorkflows() => new IWorkflow[]
+    /// <summary>Stamped on each seeded row: the Brain flow file version it came from (<see cref="BrainFlowKeys.FlowVersion"/>).</summary>
+    public const string FlowVersionPropertyKey = BrainFlowKeys.FlowVersion;
+
+    protected override async Task ExecuteAsync(CancellationToken ct)
     {
-        new DesktopIssueCycleWorkflow(),
-        new DesktopSubtaskWorkflow(),
-        new DesktopTriageWorkflow(),
-        // A child of desktop-issue-cycle in any pool; a root only in the Desktop pool (the bridge checks).
-        new DesktopCodingWorkflow(),
-    };
+        await RunSeedLoopAsync(maxAttempts: 15, retryDelay: TimeSpan.FromSeconds(2), ct).ConfigureAwait(false);
+        while (_flowStore is { Missing.Count: 0 } && !ct.IsCancellationRequested)
+        {
+            // Seeding may just have checked (no kept set); otherwise check now, the cell is already ready.
+            if (_flowStore.State.Last is not null)
+            {
+                try { await Task.Delay(_flowStore.Refresh, _time, ct).ConfigureAwait(false); }
+                catch (OperationCanceledException) { return; }
+            }
+            await CheckFlowStoreAsync(ct).ConfigureAwait(false);
+            // Seeding gave up at startup, and the cell has flows now: finish it.
+            if (_readiness is { HasFailed: true } && _flowStore.State.Active is not null)
+                await RunSeedLoopAsync(maxAttempts: 1, retryDelay: TimeSpan.Zero, ct).ConfigureAwait(false);
+        }
+    }
 
-    /// <summary>Code-first workflows seeded only into Desktop-pool cells (no other host registers them).</summary>
-    public static IReadOnlyList<IWorkflow> DesktopOnlySeededWorkflows() => new IWorkflow[]
+    /// <summary>
+    /// Checks the flow store once and seeds what is new. Whatever goes wrong, the cell keeps the set
+    /// it has; the reason is logged and shown in the cell's <c>/manifest</c> and <c>/health</c>.
+    /// </summary>
+    internal async Task CheckFlowStoreAsync(CancellationToken ct)
     {
-        new DesktopRequirementsWorkflow(),
-        new DesktopDebugWorkflow(),
-    };
+        var state = _flowStore!.State;
+        string? failure = null;
+        try
+        {
+            if (await _flowStore.FetchAsync(ct).ConfigureAwait(false) is { } set)
+                await SeedFlowSetAsync(set, state, keep: true, ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            return;
+        }
+        catch (BrainFlowRefusedException ex)
+        {
+            failure = ex.Reason;
+            _logger.LogWarning("Brain flow store check failed: {Reason} {What}; keeping index {Seq}",
+                ex.Reason, ex.What ?? string.Empty, state.Active?.Index.Seq.ToString() ?? "(none: flows are unavailable)");
+        }
+        catch (Exception ex)
+        {
+            // Type only: a message from the database or Elsa can quote a definition.
+            failure = BrainFlowReasons.CellError;
+            _logger.LogError("Brain flow store check failed: {Reason} {What}; keeping index {Seq}",
+                failure, ex.GetType().Name, state.Active?.Index.Seq.ToString() ?? "(none: flows are unavailable)");
+        }
+        state.Record(_time.GetUtcNow(), failure);
+    }
 
-    /// <summary>The code-first workflows a host seeds: Desktop cells also get the Desktop-only ones.</summary>
-    public static IReadOnlyList<IWorkflow> SeededWorkflowsFor(bool desktopCell)
-        => desktopCell ? CodeSeededWorkflows().Concat(DesktopOnlySeededWorkflows()).ToList() : CodeSeededWorkflows();
-
-    /// <summary>Workflow types owned by <see cref="WorkflowSeeder"/> (excluded from read-only CLR registration).</summary>
-    public static IReadOnlySet<Type> CodeSeededWorkflowTypes { get; } = new HashSet<Type>
+    /// <summary>Seeds definition files that did not come from the store (the runner, tests) as the set new runs start on.</summary>
+    internal async Task SeedLocalFlowsAsync(IReadOnlyList<BrainFlowFile> files, BrainFlowStoreState state, CancellationToken ct = default)
     {
-        typeof(DesktopIssueCycleWorkflow),
-        typeof(DesktopSubtaskWorkflow),
-        typeof(DesktopTriageWorkflow),
-        typeof(DesktopRequirementsWorkflow),
-        typeof(DesktopCodingWorkflow),
-        typeof(DesktopDebugWorkflow),
-    };
+        var set = BrainFlowSet.Local(files);
+        await SeedFlowSetAsync(set, state, keep: false, ct).ConfigureAwait(false);
+        if (set.Files.Except(state.Active!.Files).FirstOrDefault() is { } refused)
+            throw new InvalidOperationException($"Elsa does not publish {refused.Key}");
+    }
 
-    protected override Task ExecuteAsync(CancellationToken ct)
-        => RunSeedLoopAsync(maxAttempts: 15, retryDelay: TimeSpan.FromSeconds(2), ct);
+    /// <summary>Seeds a verified set (its versions oldest first) and makes it what new runs start on.</summary>
+    private async Task SeedFlowSetAsync(BrainFlowSet set, BrainFlowStoreState state, bool keep, CancellationToken ct)
+    {
+        await using var seedLock = await AcquireSeedLockAsync(ct).ConfigureAwait(false);
+        using var scope = _scopeFactory.CreateScope();
+        var services = scope.ServiceProvider;
+        var serializer = services.GetRequiredService<IActivitySerializer>();
+        var definitions = services.GetRequiredService<IWorkflowDefinitionStore>();
+        var publisher = services.GetRequiredService<IWorkflowDefinitionPublisher>();
+        var usable = new List<BrainFlowFile>();
+        foreach (var file in set.Files)
+        {
+            var rows = (await definitions.FindManyAsync(new WorkflowDefinitionFilter { DefinitionId = file.FlowId }, ct)
+                .ConfigureAwait(false)).ToList();
+            if (RowSeededFrom(rows, file) is not null)
+            {
+                usable.Add(file);
+                continue;
+            }
+            var workflow = BrainFlowLoader.Load(file, services);
+            if (SameFlowWithoutHash(rows, file, ComputeSha256(serializer.Serialize(workflow.Root))) is { } same)
+            {
+                // Seeded from the same file before rows carried its hash: the same flow, so its runs carry on.
+                same.CustomProperties = new Dictionary<string, object>(same.CustomProperties)
+                {
+                    [BrainFlowKeys.FileSha256] = file.Sha256,
+                    [BrainFlowKeys.SeededRowId] = same.Id,
+                };
+                await definitions.SaveAsync(same, ct).ConfigureAwait(false);
+                usable.Add(file);
+                continue;
+            }
+            try
+            {
+                await SeedWorkflowAsync(workflow, file, serializer, definitions, publisher, ct).ConfigureAwait(false);
+                usable.Add(file);
+            }
+            catch (PublishRefusedException)
+            {
+                // Elsa will not publish this version: skip it, like any other version the cell cannot load.
+                _logger.LogWarning("Brain flow {Flow} ({Sha256}) skipped: {Problems}", file.Key, file.Sha256, BrainFlowValidator.DoesNotLoad);
+            }
+        }
+        // Nothing in the set runs here: the set in use stays. A cell without one takes a set that only
+        // needs a newer engine, so a start can say so; it is still not ready.
+        if (usable.Count == 0 && (set.NeedNewerEngine.Count == 0 || state.Active is not null))
+            throw new BrainFlowRefusedException(BrainFlowReasons.NoValidVersion, $"index {set.Index.Seq}");
+        if (keep) await _flowStore!.KeepAsync(set, ct).ConfigureAwait(false);
+        state.Activate(set with { Files = usable });
+        _logger.LogInformation("Brain flows: index {Seq} in use, {Count} versions", set.Index.Seq, usable.Count);
+    }
+
+    /// <summary>Elsa's publisher refused a definition. The message can quote it.</summary>
+    private sealed class PublishRefusedException(string message) : InvalidOperationException(message);
+
+    /// <summary>The row the seeder wrote from exactly this file, not a Studio copy of it; null when there is none.</summary>
+    internal static WorkflowDefinition? RowSeededFrom(IEnumerable<WorkflowDefinition> rows, BrainFlowFile file)
+        => rows.Where(r => (r.IsPublished || !r.IsLatest)
+                           && FlowVersionOf(r) == file.Version.ToString()
+                           && ReadCustomString(r.CustomProperties, BrainFlowKeys.FileSha256) == file.Sha256
+                           && ReadCustomString(r.CustomProperties, BrainFlowKeys.SeededRowId) == r.Id
+                           && ReadCustomString(r.CustomProperties, SeedHashPropertyKey) == ComputeSha256(r.StringData ?? string.Empty))
+            .MaxBy(r => r.Version);
+
+    private static WorkflowDefinition? SameFlowWithoutHash(IEnumerable<WorkflowDefinition> rows, BrainFlowFile file, string seedHash)
+        => rows.Where(r => (r.IsPublished || !r.IsLatest)
+                           && ReadCustomString(r.CustomProperties, BrainFlowKeys.FileSha256) is null
+                           && ReadCustomString(r.CustomProperties, SeedHashPropertyKey) == seedHash
+                           && ComputeSha256(r.StringData ?? string.Empty) == seedHash
+                           && BrainFlowCatalog.StampsFor(file).Where(s => s.Key != BrainFlowKeys.FileSha256)
+                               .All(s => ReadCustomString(r.CustomProperties, s.Key) == s.Value.ToString()))
+            .MinBy(r => r.Version); // The seeded row comes before any Studio copy of it.
+
+    // Serializes seeding across the cells sharing one pool database (desktop-cell-1 and -2 booting together).
+    private async Task<IAsyncDisposable?> AcquireSeedLockAsync(CancellationToken ct)
+        => _distributedLocks is null
+            ? null
+            : await _distributedLocks.AcquireLockAsync(SeedDistributedLockName, TimeSpan.FromSeconds(60), ct).ConfigureAwait(false);
 
     internal async Task RunSeedLoopAsync(int maxAttempts, TimeSpan retryDelay, CancellationToken ct)
     {
@@ -147,37 +262,21 @@ public class WorkflowSeeder : BackgroundService
         }
     }
 
-    /// <summary>Seeds all code-defined Desktop workflows (and JSON workflows on non-Desktop hosts).</summary>
+    /// <summary>Seeds the cell's first flow set, and the JSON workflows on hosts other than Desktop cells.</summary>
     public async Task SeedAllAsync(bool force = false, CancellationToken ct = default)
     {
-        // Serialize seeding across multiple cells sharing one pool Postgres database
-        // (e.g. desktop-cell-1 + desktop-cell-2 booting simultaneously).
-        IAsyncDisposable? seedLock = null;
-        if (_distributedLocks is not null)
-        {
-            seedLock = await _distributedLocks
-                .AcquireLockAsync(SeedDistributedLockName, TimeSpan.FromSeconds(60), ct)
-                .ConfigureAwait(false);
-        }
+        if (_flowStore is not null)
+            await SeedFirstFlowSetAsync(ct).ConfigureAwait(false);
 
+        var seedLock = await AcquireSeedLockAsync(ct).ConfigureAwait(false);
         try
         {
             using var scope = _scopeFactory.CreateScope();
-            var builderFactory = scope.ServiceProvider.GetRequiredService<IWorkflowBuilderFactory>();
-            var activitySerializer = scope.ServiceProvider.GetRequiredService<IActivitySerializer>();
             var definitionStore = scope.ServiceProvider.GetRequiredService<IWorkflowDefinitionStore>();
-            var publisher = scope.ServiceProvider.GetRequiredService<IWorkflowDefinitionPublisher>();
             var importer = scope.ServiceProvider.GetService<IWorkflowDefinitionImporter>();
             var apiSerializer = scope.ServiceProvider.GetService<IApiSerializer>();
 
-            // Desktop cells host Desktop workflows only; SaaS/standalone also seed JSON files from disk.
             var isDesktopCell = _brainCell is { Enabled: true, Pool: CellPool.Desktop };
-            foreach (var codeWorkflow in SeededWorkflowsFor(isDesktopCell))
-            {
-                await SeedCodeWorkflowAsync(
-                    codeWorkflow, builderFactory, activitySerializer, definitionStore, publisher, force, ct)
-                    .ConfigureAwait(false);
-            }
             if (!isDesktopCell && importer is not null && apiSerializer is not null)
             {
                 await SeedJsonDirectoryAsync(definitionStore, importer, apiSerializer, force, ct)
@@ -193,17 +292,77 @@ public class WorkflowSeeder : BackgroundService
         }
     }
 
-    public async Task<WorkflowDefinition?> SeedCodeWorkflowAsync(
-        IWorkflow codeWorkflow,
-        IWorkflowBuilderFactory builderFactory,
+    /// <summary>
+    /// The last good set, so a cell that has one is ready without the network. Without one, the store
+    /// is asked once; the cell starts whatever the answer, and refuses the flows it does not have.
+    /// </summary>
+    private async Task SeedFirstFlowSetAsync(CancellationToken ct)
+    {
+        if (_flowStore!.State.Active is not null) return;
+        using (var scope = _scopeFactory.CreateScope())
+        {
+            // Before Elsa has filled its registry every activity looks unknown: let the seed loop retry.
+            if (scope.ServiceProvider.GetRequiredService<IActivityRegistry>().Find("Tamma.BrainCell.WaitForDesktopStepActivity") is null)
+                throw new InvalidOperationException("Elsa's activity registry is not ready yet");
+        }
+        BrainFlowSet? kept = null;
+        try
+        {
+            kept = await _flowStore.LoadKeptAsync(ct).ConfigureAwait(false);
+        }
+        catch (BrainFlowRefusedException ex)
+        {
+            _logger.LogWarning("Brain flows: the kept copy is unusable: {Reason}", ex.Reason);
+        }
+        if (_flowStore.Missing.Count > 0)
+        {
+            _flowStore.State.Record(_time.GetUtcNow(), BrainFlowReasons.NotConfigured);
+            _logger.LogWarning("Brain flows: {Missing} is not set, so the store is not read; the cell {Flows}",
+                string.Join(", ", _flowStore.Missing),
+                kept is null ? "has no flows, is not ready and refuses every run" : $"runs on its last good flows, index {kept.Index.Seq}");
+        }
+        if (kept is not null)
+        {
+            try
+            {
+                await SeedFlowSetAsync(kept, _flowStore.State, keep: false, ct).ConfigureAwait(false);
+            }
+            catch (BrainFlowRefusedException ex)
+            {
+                _flowStore.State.Record(_time.GetUtcNow(), ex.Reason);
+                _logger.LogWarning("Brain flows: the kept copy is unusable: {Reason}", ex.Reason);
+                if (_flowStore.Missing.Count == 0) await CheckFlowStoreAsync(ct).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested)
+            {
+                // Type only: the seed loop logs this, and the original message can quote a definition.
+                throw new InvalidOperationException($"the cell could not seed its Brain flows ({ex.GetType().Name})");
+            }
+        }
+        else if (_flowStore.Missing.Count > 0) return;
+        else
+        {
+            await CheckFlowStoreAsync(ct).ConfigureAwait(false);
+            if (_flowStore.State.Last?.Failure == BrainFlowReasons.CellError)
+                throw new InvalidOperationException("the cell could not seed its Brain flows"); // Its own database: retry.
+        }
+    }
+
+    /// <summary>The Brain flow version a definition row was seeded from; null for a row without one.</summary>
+    public static string? FlowVersionOf(WorkflowDefinition row) => ReadCustomString(row.CustomProperties, FlowVersionPropertyKey);
+
+    /// <summary>
+    /// Publishes <paramref name="workflow"/> as the next version of its definition: editable JSON, with
+    /// <see cref="SeedHashPropertyKey"/> and the file's version metadata.
+    /// </summary>
+    private async Task SeedWorkflowAsync(
+        Workflow workflow,
+        BrainFlowFile file,
         IActivitySerializer activitySerializer,
         IWorkflowDefinitionStore definitionStore,
         IWorkflowDefinitionPublisher publisher,
-        bool force,
         CancellationToken ct)
     {
-        var workflowBuilder = builderFactory.CreateBuilder();
-        var workflow = await workflowBuilder.BuildWorkflowAsync(codeWorkflow, ct).ConfigureAwait(false);
         var definitionId = workflow.Identity.DefinitionId;
         var name = workflow.WorkflowMetadata.Name ?? definitionId;
         var stringData = activitySerializer.Serialize(workflow.Root);
@@ -211,51 +370,6 @@ public class WorkflowSeeder : BackgroundService
 
         var existing = await definitionStore.FindLastVersionAsync(
             new WorkflowDefinitionFilter { DefinitionId = definitionId }, ct).ConfigureAwait(false);
-
-        if (existing is not null && !force)
-        {
-            var isJsonMaterialized = string.Equals(
-                existing.MaterializerName,
-                JsonWorkflowMaterializer.MaterializerName,
-                StringComparison.OrdinalIgnoreCase);
-
-            // Rows written by code-first CLR registration (e.g. #587's AddWorkflow<T>() with
-            // MaterializerName == "CLR" or a CLR provider name) came from code, NOT Elsa Studio.
-            // Supersede them with an editable, SeedHash-tracked JSON v+1 definition.
-            if (isJsonMaterialized)
-            {
-                var storedSeedHash = ReadCustomString(existing.CustomProperties, SeedHashPropertyKey);
-                var actualDataHash = ComputeSha256(existing.StringData ?? string.Empty);
-
-                if (string.Equals(storedSeedHash, seedHash, StringComparison.Ordinal)
-                    && string.Equals(actualDataHash, seedHash, StringComparison.Ordinal))
-                {
-                    _logger.LogInformation(
-                        "Workflow '{Name}' ({Id}) v{Version} already matches seed hash — skipping",
-                        name, definitionId, existing.Version);
-                    return existing;
-                }
-
-                // If an operator edited this JSON definition in Elsa Studio, its stored StringData
-                // hash diverges from Tamma:SeedHash (or was authored directly in Studio without a
-                // seed hash). Preserve Studio edits across restarts.
-                var editedInStudio = storedSeedHash is null
-                    || !string.Equals(storedSeedHash, actualDataHash, StringComparison.Ordinal);
-                if (editedInStudio)
-                {
-                    _logger.LogInformation(
-                        "Workflow '{Name}' ({Id}) v{Version} has Studio edits — preserving across restart (set ELSA_SEED_FORCE=true to supersede)",
-                        name, definitionId, existing.Version);
-                    return existing;
-                }
-            }
-            else
-            {
-                _logger.LogInformation(
-                    "Workflow '{Name}' ({Id}) v{Version} uses non-JSON materializer '{Materializer}' — taking over with editable JSON definition",
-                    name, definitionId, existing.Version, existing.MaterializerName ?? "(null)");
-            }
-        }
 
         WorkflowDefinition draft;
         if (existing is null)
@@ -283,20 +397,26 @@ public class WorkflowSeeder : BackgroundService
         draft.IsReadonly = false;
         draft.IsSystem = false;
         draft.StringData = stringData;
+        // Each version owns its properties: a new draft can share the previous row's dictionary
+        // (in-memory stores), and the older version must keep its own flow version stamp.
+        draft.CustomProperties = new Dictionary<string, object>(draft.CustomProperties);
         draft.CustomProperties[SeedHashPropertyKey] = seedHash;
+        draft.CustomProperties.Remove(BrainFlowKeys.Subflows); // Only stamped when the file has some.
+        foreach (var (key, value) in BrainFlowCatalog.StampsFor(file))
+            draft.CustomProperties[key] = value;
+        draft.CustomProperties[BrainFlowKeys.SeededRowId] = draft.Id;
 
         var publishResult = await publisher.PublishAsync(draft, ct).ConfigureAwait(false);
         if (!publishResult.Succeeded)
         {
             var errors = string.Join("; ", publishResult.ValidationErrors.Select(e => e.Message));
-            throw new InvalidOperationException(
+            throw new PublishRefusedException(
                 $"Failed to publish seeded workflow '{definitionId}': {errors}");
         }
 
         _logger.LogInformation(
-            "Seeded workflow '{Name}' ({Id}) as published v{Version} (editable in Studio)",
-            name, definitionId, draft.Version);
-        return draft;
+            "Seeded workflow {Id} {Flow} as published v{Version} (editable in Studio)",
+            definitionId, file.Key, draft.Version);
     }
 
     private async Task SeedJsonDirectoryAsync(
@@ -368,7 +488,7 @@ public class WorkflowSeeder : BackgroundService
         return Convert.ToHexString(bytes).ToLowerInvariant();
     }
 
-    private static string? ReadCustomString(IDictionary<string, object>? props, string key)
+    internal static string? ReadCustomString(IDictionary<string, object>? props, string key)
     {
         if (props is null || !props.TryGetValue(key, out var val) || val is null) return null;
         return DesktopStepMailbox.ExtractString(val);

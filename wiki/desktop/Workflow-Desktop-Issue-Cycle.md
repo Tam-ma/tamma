@@ -3,8 +3,7 @@
 | | |
 |---|---|
 | **Definition ID** | `desktop-issue-cycle` |
-| **Class** | `DesktopIssueCycleWorkflow` (shell in `DesktopCycleWorkflowBase`) |
-| **Source** | `apps/tamma-elsa/src/Tamma.ElsaServer/Workflows/DesktopIssueCycleWorkflow.cs` |
+| **Definition** | The signed flow store, one file per version (see [Brain flow files](Brain-Cell-Model#brain-flow-files)) |
 | **Rules** | `apps/tamma-elsa/src/Tamma.ElsaServer/BrainCell/DesktopCyclePolicy.cs` |
 | **Started by** | `POST /internal/brain/v1/workflows/start` with `workflow_id = desktop-issue-cycle`, through `ElsaBrainCellBridgeService.StartAsync` (`apps/tamma-elsa/src/Tamma.ElsaServer/BrainCell/BrainCellBridgeService.cs:179`). It is the only workflow a client may start. |
 | **Waits** | Durable bookmarks for step receipts, fan-in, and v2 decisions. |
@@ -16,8 +15,6 @@ Line references without a path point into the source file above.
 Runs one issue as a series of steps that Tamma Desktop executes on the user's computer. The cell decides the next step; the computer runs it and posts a receipt. See [the brain cell model](Brain-Cell-Model).
 
 ## Stages
-
-`plan → implement → verify ⇄ repair → sync → review → accept → push → open_pull_request → merge → complete`
 
 The push, pull-request and merge stages run with protocol v2. A v1 run completes after accept.
 
@@ -112,13 +109,9 @@ The only ends are:
 
 ## Delivery and decisions
 
-A v2 root can pause for a plan decision, action approval, or guidance on an escalation. It returns `await_human` with a wait ID and the available choices. The client submits its decision to `POST /internal/brain/v1/workflows/respond`. A question waits until it is answered: there is no timeout unless the issue has a `wait-timeout:N` label or the Init Cycle activity sets one in Studio; only then does an unanswered wait halt with `wait_expired`. One limit remains: [run retention](Brain-Cell-Model#run-retention) deletes a run that sat idle past its retention window, and a question answered after that finds no run. A child escalates if a step requests approval.
+A v2 root can pause for a plan decision, action approval, or guidance on an escalation. It returns `await_human` with a wait ID and the available choices. The client submits its decision to `POST /internal/brain/v1/workflows/respond`. A question waits until it is answered: there is no timeout unless the issue has a `wait-timeout:N` label or the flow definition sets one; only then does an unanswered wait halt with `wait_expired`. One limit remains: [run retention](Brain-Cell-Model#run-retention) deletes a run that sat idle past its retention window, and a question answered after that finds no run. A child escalates if a step requests approval.
 
 A denied or skipped push or pull request falls back to local merge. If the merge is denied and a pull request is already open, the cycle completes with that delivery. If no pull request was opened, it returns `not_delivered`.
-
-## Elsa steps
-
-The flowchart initializes persisted state, prepares a directive, and waits for a step receipt or a v2 decision. Applying either result returns to the prepare step. On a terminal state, Finish Cycle writes the final directive and outcome.
 
 ## Inputs
 

@@ -14,3 +14,5 @@ The brain cell runs these Elsa workflows for Tamma Desktop. See [the brain cell 
 | 7 | **Desktop Debug** | `desktop-debug` | Find and fix a bug whose cause is not known: gather evidence, reproduce, test hypotheses, document the root cause, fix and verify | [Details](Workflow-Desktop-Debug) |
 
 Desktop can also run [Git Commit Push](/saas/workflows/git-commit-push).
+
+These workflows are versioned definition files: see [Brain flow files](Brain-Cell-Model#brain-flow-files).

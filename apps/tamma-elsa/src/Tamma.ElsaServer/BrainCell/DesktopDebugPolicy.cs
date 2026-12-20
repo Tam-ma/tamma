@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using Tamma.Activities.BrainCell;
@@ -20,7 +21,10 @@ public sealed record DebugHypothesis(string Id, int Rank, string? Result = null)
 public sealed record DesktopDebugState
 {
     public required string Stage { get; init; }
-    public string ProtocolVersion { get; init; } = "v2";
+    public string ProtocolVersion { get; init; } = BrainCellProtocolVersion.V2;
+
+    [JsonIgnore] public bool IsAtLeastV2 => BrainCellProtocolVersion.IsAtLeastV2(ProtocolVersion);
+    [JsonIgnore] public bool IsV3 => BrainCellProtocolVersion.IsAtLeastV3(ProtocolVersion);
 
     public int Steps { get; init; }
 
@@ -104,6 +108,12 @@ public sealed record DesktopDebugState
 
     /// <summary>The runaway guard for the review→fix loop (config; a last resort, not the normal stop).</summary>
     public int MaxReviewRounds { get; init; } = DesktopReviewProgress.DefaultMaxRounds;
+
+    /// <summary>Clarify rounds at intake before gathering starts anyway, from the flow definition (default <see cref="DesktopDebugPolicy.MaxIntakeRounds"/>).</summary>
+    public int IntakeRoundLimit { get; init; } = DesktopDebugPolicy.MaxIntakeRounds;
+
+    /// <summary>Retries per stage before the run asks the person, from the flow definition (default <see cref="DesktopDebugPolicy.MaxRetries"/>).</summary>
+    public int RetryLimit { get; init; } = DesktopDebugPolicy.MaxRetries;
 
     /// <summary>
     /// The fix kept being rejected and the flow went back to hypothesize. Cleared when the person answers.
@@ -279,6 +289,55 @@ public static partial class DesktopDebugPolicy
             [Verify] = (DebugChecklist.VerifyReport.ToArray(), DebugChecklist.VerifyMustRun.ToArray()),
         };
 
+    /// <summary>What a passing receipt of <paramref name="stage"/> carries (<see cref="StageOutputs"/>); null for an unknown stage.</summary>
+    public static IReadOnlyList<StageOutput>? OutputsOf(string stage)
+    {
+        const string hypothesis = "h1";
+        var evidence = StageOutputs.Documents("summary");
+        IReadOnlyList<StageOutput>? outputs = stage switch
+        {
+            Intake => new[] { evidence, StageOutputs.Of("debug.verdict", VerdictReady), StageOutputs.Of("debug.environment", EnvLocal) },
+            Gather => new[] { evidence, StageOutputs.Of("debug.evidence", EvidenceEnough) },
+            Instrument => new[] { evidence, StageOutputs.Of("debug.instrumentation_added", true) },
+            Reproduce => new[] { StageOutputs.Documents("test_report"), StageOutputs.Of("debug.reproduced", true) },
+            Hypothesize => new[]
+            {
+                evidence,
+                StageOutputs.Of("debug.hypotheses", new JsonArray(new JsonObject { ["id"] = hypothesis, ["rank"] = 1 })),
+            },
+            Experiment => new[]
+            {
+                evidence,
+                StageOutputs.Of("debug.instrumentation_added", false),
+                StageOutputs.Of("debug.results", new JsonArray(new JsonObject
+                {
+                    ["id"] = hypothesis, ["result"] = Confirmed, ["predicted"] = true, ["variables"] = 1,
+                })),
+            },
+            RootCauseStage => new[] { evidence, StageOutputs.Strings("debug.sections", RootCauseSections) },
+            RootCauseReview or Review => new[] { StageOutputs.ReviewApproved },
+            Fix => new[]
+            {
+                StageOutputs.Documents("patch", "test_report"), StageOutputs.TestsPassed,
+                StageOutputs.Of("debug.repro_passed", true),
+                StageOutputs.Of("debug.instrumentation", Removed),
+            },
+            Verify => new[]
+            {
+                evidence, StageOutputs.TestsPassed, StageOutputs.LintPassed,
+                StageOutputs.Of("debug.repro_passed", true),
+                StageOutputs.Of("debug.matches_root_cause", true),
+                StageOutputs.Strings("debug.masking", Array.Empty<string>()),
+            },
+            _ => StageOutputs.Shared(stage),
+        };
+        return outputs is null || !RequiredChecks.TryGetValue(stage, out var required) ? outputs : outputs.Append(StageOutputs.Of("debug.checks",
+            new JsonArray(required.Report.Select(code => (JsonNode)new JsonObject
+            {
+                ["check"] = code, ["status"] = CheckDone, ["commands"] = 1,
+            }).ToArray()))).ToList();
+    }
+
     /// <summary>Every check code a receipt may name.</summary>
     public static readonly IReadOnlySet<string> CheckCodes = RequiredChecks.Values
         .SelectMany(c => c.Report).ToHashSet(StringComparer.Ordinal);
@@ -350,10 +409,16 @@ public static partial class DesktopDebugPolicy
         int waitTimeoutSeconds = DefaultWaitTimeoutSeconds,
         int maxInstrumentRounds = DefaultMaxInstrumentRounds,
         int maxReviewRounds = DesktopReviewProgress.DefaultMaxRounds,
-        bool fileIssueSupported = false)
+        bool fileIssueSupported = false,
+        string? protocolVersion = null,
+        int intakeRoundLimit = MaxIntakeRounds,
+        int retryLimit = MaxRetries)
         => new()
         {
             Stage = Intake,
+            IntakeRoundLimit = Math.Clamp(intakeRoundLimit, 0, 10),
+            RetryLimit = Math.Clamp(retryLimit, 0, 10),
+            ProtocolVersion = BrainCellProtocolVersion.Normalize(protocolVersion ?? BrainCellProtocolVersion.V2),
             FileIssueSupported = fileIssueSupported,
             MaxReviewRounds = DesktopReviewProgress.ClampMaxRounds(maxReviewRounds),
             MaxInstrumentRounds = Math.Clamp(maxInstrumentRounds < 0 ? DefaultMaxInstrumentRounds : maxInstrumentRounds, 0, 5),
@@ -575,7 +640,7 @@ public static partial class DesktopDebugPolicy
     {
         if (s.Stage == FileIssue && s.Filing is { } filing) return DesktopFileIssue.StepFor(filing);
         if (DesktopReviewSettle.IsSettleStage(s.Stage) && s.Settle is { } settle)
-            return DesktopReviewSettle.StepFor("Debug", s.Stage, settle, ReviewLabel(settle.ReviewStage), MaxRetries);
+            return DesktopReviewSettle.StepFor("Debug", s.Stage, settle, ReviewLabel(settle.ReviewStage), (byte)s.RetryLimit);
         var read = new[] { "read", "grep", "glob" };
         var run = new[] { "read", "grep", "glob", "bash" };
         var edit = new[] { "read", "grep", "glob", "edit", "write", "bash" };
@@ -705,7 +770,7 @@ public static partial class DesktopDebugPolicy
             Brief = Brief(s, goal),
             AcceptanceChecks = checks,
             ExactCalls = calls,
-            MaxRetries = MaxRetries,
+            MaxRetries = (byte)s.RetryLimit,
         };
     }
 
@@ -1088,7 +1153,7 @@ public static partial class DesktopDebugPolicy
 
     private static DesktopDebugState AfterClarify(DesktopDebugState s, IReadOnlyList<WaitQuestion>? asked)
     {
-        if (s.IntakeRounds >= MaxIntakeRounds) return Go(s, Gather);
+        if (s.IntakeRounds >= s.IntakeRoundLimit) return Go(s, Gather);
         var fresh = NewQuestionsOf(s, asked);
         return fresh.Count == 0 ? Go(s, Gather) : PauseForAnswers(s, fresh);
     }
@@ -1248,7 +1313,7 @@ public static partial class DesktopDebugPolicy
                 missing is { Count: > 0 }
                     ? $"The {s.Stage} step came back the same right after your answer: it still does not report {string.Join(", ", missing)}. Add what you know on this computer and continue, or stop?"
                     : $"The {s.Stage} step came back the same right after your answer: it still fails. Fix what stops it on this computer and continue, or stop?");
-        return used <= MaxRetries
+        return used <= s.RetryLimit
             ? next
             : AskPerson(next, s.Stage, missing is { Count: > 0 } ? "evidence_missing" : "step_failed",
                 missing is { Count: > 0 }

@@ -1,0 +1,1094 @@
+using System.Net;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Elsa.EntityFrameworkCore.Extensions;
+using Elsa.EntityFrameworkCore.Modules.Runtime;
+using Elsa.Extensions;
+using Elsa.Workflows;
+using Elsa.Workflows.Management;
+using Elsa.Workflows.Management.Filters;
+using FluentAssertions;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using NUnit.Framework;
+using Org.BouncyCastle.Crypto.Parameters;
+using Org.BouncyCastle.Crypto.Signers;
+using Org.BouncyCastle.Security;
+using Tamma.Activities.BrainCell;
+using Tamma.Activities.Tests.Workflows;
+using Tamma.ElsaServer;
+using Tamma.ElsaServer.BrainCell;
+using Tamma.ElsaServer.BrainFlows;
+using Tamma.ElsaServer.BrainFlows.Store;
+using Tamma.ElsaServer.Endpoints;
+
+namespace Tamma.Activities.Tests.BrainCell.BrainFlows;
+
+/// <summary>
+/// A cell whose flows come from the store: a fake store, a signing key made here, the sample flows,
+/// and the real seeder, bridge and Elsa runtime. Every way the store can be wrong leaves the last
+/// good flows in place and is reported by its reason only.
+/// </summary>
+[TestFixture]
+[Category(ElsaRuntimeHarness.Category)]
+public class BrainFlowStoreTests
+{
+    /// <summary>A flow id the bridge starts; its content here is the made-up <c>sample-loop</c>.</summary>
+    private const string Flow = "repo-hygiene";
+
+    private FakeFlowStore _store = null!;
+    private Signer _key = null!;
+    private Signer _nextKey = null!;
+    private ServiceProvider _cell = null!;
+    private CapturingLogs _logs = null!;
+    /// <summary>Replaces publishing a definition; null, or a null result, publishes it as usual.</summary>
+    private Func<Elsa.Workflows.Management.Entities.WorkflowDefinition, Task<Elsa.Workflows.Management.Models.PublishWorkflowDefinitionResult>?>? _onPublish;
+    /// <summary>Runs after the definitions of a flow were read.</summary>
+    private Func<string?, Task>? _onFind;
+
+    [SetUp]
+    public async Task SetUp()
+    {
+        _store = new FakeFlowStore();
+        (_onPublish, _onFind) = (null, null);
+        _key = new Signer("test-current");
+        _nextKey = new Signer("test-next");
+        _cell = await NewCellAsync();
+    }
+
+    [TearDown]
+    public async Task TearDown() => await _cell.DisposeAsync();
+
+    // ── the good path ───────────────────────────────────────────────────
+
+    [Test]
+    public async Task A_run_starts_on_the_active_version_and_starting_reads_no_network()
+    {
+        Publish(1, Loop("1.0.0"), Loop("1.1.0", elsaVersion: 2));
+        await BootAsync();
+        Failure().Should().BeNull();
+        var reads = _store.Reads;
+
+        var start = await StartAsync();
+
+        start.Value!.FlowVersion.Should().Be("1.1.0");
+        _store.Reads.Should().Be(reads);
+        (await RunPropertyAsync(start.Value.ElsaInstanceId, ElsaBrainCellBridgeService.PropFlowSha256)).Should().Be(Loop("1.1.0", elsaVersion: 2).Sha256);
+    }
+
+    [Test]
+    public async Task The_next_key_is_trusted_too()
+    {
+        Publish(1, _nextKey, Loop("1.0.0"));
+        await BootAsync();
+        (await StartAsync()).Ok.Should().BeTrue();
+    }
+
+    [Test]
+    public async Task A_new_version_is_used_by_new_runs_and_a_run_in_flight_keeps_its_own()
+    {
+        Publish(1, Loop("1.0.0"));
+        await BootAsync();
+        var before = (await StartAsync()).Value!;
+
+        Health().Should().Be((200, null, 1L));
+
+        Publish(2, Loop("1.0.0"), Loop("1.1.0", elsaVersion: 2));
+        await CheckAsync();
+
+        Health().Seq.Should().Be(2, "a switch to a new set shows in the cell's health");
+        (await StartAsync()).Value!.FlowVersion.Should().Be("1.1.0");
+        var next = await NextAsync(before);
+        next.Ok.Should().BeTrue(next.Error);
+        next.Value!.FlowVersion.Should().Be("1.0.0");
+    }
+
+    [Test]
+    public async Task An_unchanged_index_reads_no_definition_again()
+    {
+        Publish(1, Loop("1.0.0"));
+        await BootAsync();
+        var reads = _store.Reads;
+        await CheckAsync();
+        _store.Reads.Should().Be(reads + 1, "only the index is read");
+        (await RowsAsync()).Should().HaveCount(1);
+    }
+
+    [Test]
+    public async Task The_same_flow_already_seeded_from_the_image_is_the_same_row()
+    {
+        // Seeded by an older cell from its embedded file: the row has no file hash.
+        var file = Loop("1.0.0");
+        using (var scope = _cell.CreateScope())
+        {
+            await SeedLocallyAsync(file);
+            var definitions = scope.ServiceProvider.GetRequiredService<IWorkflowDefinitionStore>();
+            var row = (await definitions.FindManyAsync(new WorkflowDefinitionFilter { DefinitionId = Flow })).Single();
+            row.CustomProperties.Remove(BrainFlowKeys.FileSha256).Should().BeTrue();
+            await definitions.SaveAsync(row);
+        }
+        var seeded = (await RowsAsync()).Single().Id;
+
+        Publish(1, file);
+        await BootAsync();
+
+        (await RowsAsync()).Should().ContainSingle().Which.Id.Should().Be(seeded);
+        (await StartAsync()).Value!.FlowVersion.Should().Be("1.0.0");
+    }
+
+    [Test]
+    public async Task The_same_version_with_other_content_is_a_new_row_and_new_runs_use_the_stores()
+    {
+        var old = Loop("1.0.0", name: "Old content");
+        await SeedLocallyAsync(old);
+        var file = Loop("1.0.0");
+        Publish(1, file);
+        await BootAsync();
+
+        (await RowsAsync()).Should().HaveCount(2, "a run in flight still needs the old row");
+        var start = (await StartAsync()).Value!;
+        (await RunPropertyAsync(start.ElsaInstanceId, ElsaBrainCellBridgeService.PropFlowSha256)).Should().Be(file.Sha256);
+    }
+
+    // ── refusals: the last good set stays ───────────────────────────────
+
+    public enum Fault { Unreachable, Empty, BadSignature, UnknownKey, NotJson, OtherChannel, OtherTarget, LowerNumber, SameNumberOtherContent, WrongHash, WrongSize, MissingFile }
+
+    private static readonly Dictionary<Fault, string> s_reasons = new()
+    {
+        [Fault.Unreachable] = BrainFlowReasons.Unreachable,
+        [Fault.Empty] = BrainFlowReasons.NoIndex,
+        [Fault.BadSignature] = BrainFlowReasons.BadSignature,
+        [Fault.UnknownKey] = BrainFlowReasons.BadSignature,
+        [Fault.NotJson] = BrainFlowReasons.BadIndex,
+        [Fault.OtherChannel] = BrainFlowReasons.WrongStore,
+        [Fault.OtherTarget] = BrainFlowReasons.WrongStore,
+        [Fault.LowerNumber] = BrainFlowReasons.IndexWentBack,
+        [Fault.SameNumberOtherContent] = BrainFlowReasons.IndexChanged,
+        [Fault.WrongHash] = BrainFlowReasons.WrongHash,
+        [Fault.WrongSize] = BrainFlowReasons.WrongHash,
+        [Fault.MissingFile] = BrainFlowReasons.MissingDefinition,
+    };
+
+    /// <summary>Puts the store in a state a reader must refuse.</summary>
+    private void Break(Fault fault)
+    {
+        var files = new[] { Loop("1.0.0"), Loop("1.1.0", elsaVersion: 2) };
+        const string newest = "production/flows/repo-hygiene/1.1.0.json";
+        Publish(6, files);
+        switch (fault)
+        {
+            case Fault.Unreachable: _store.Down = true; break;
+            case Fault.Empty: _store.Objects.Clear(); break;
+            case Fault.BadSignature:
+                var envelope = JsonNode.Parse(_store.Objects["production/index.json"])!;
+                var payload = JsonNode.Parse(BrainCellOptions.DecodeBase64Url(envelope["payload"]!.GetValue<string>())!)!;
+                payload["seq"] = 7;
+                envelope["payload"] = Base64Url(Encoding.UTF8.GetBytes(payload.ToJsonString()));
+                _store.Objects["production/index.json"] = Encoding.UTF8.GetBytes(envelope.ToJsonString());
+                break;
+            case Fault.UnknownKey: Publish(6, new Signer("somebody-else"), files); break;
+            case Fault.NotJson: _store.Objects["production/index.json"] = "<html>"u8.ToArray(); break;
+            case Fault.OtherChannel: _store.Objects["production/index.json"] = Seal(6, _key, files, channel: "staging"); break;
+            case Fault.OtherTarget: _store.Objects["production/index.json"] = Seal(6, _key, files, target: "lite"); break;
+            case Fault.LowerNumber: Publish(4, files); break;
+            case Fault.SameNumberOtherContent: Publish(5, files); break;
+            case Fault.WrongHash: _store.Objects[newest][^2] ^= 1; break;
+            case Fault.WrongSize: _store.Objects[newest] = _store.Objects[newest][..^1]; break;
+            case Fault.MissingFile: _store.Objects.Remove(newest); break;
+        }
+    }
+
+    [Test]
+    public async Task A_refused_store_keeps_the_last_good_flows([Values] Fault fault)
+    {
+        Publish(5, Loop("1.0.0"));
+        await BootAsync();
+
+        Break(fault);
+        await CheckAsync();
+
+        Failure().Should().Be(s_reasons[fault]);
+        Manifest().FlowStore!.Seq.Should().Be(5);
+        (await StartAsync()).Value!.FlowVersion.Should().Be("1.0.0");
+        _logs.Text.Should().Contain(s_reasons[fault]);
+        AssertLogsHoldNoContent();
+
+        // The next good index is taken.
+        _store.Down = false;
+        Publish(8, Loop("1.0.0"), Loop("1.1.0", elsaVersion: 2));
+        await CheckAsync();
+        Failure().Should().BeNull();
+        (await StartAsync()).Value!.FlowVersion.Should().Be("1.1.0");
+    }
+
+    [Test]
+    public async Task A_cell_with_no_flows_yet_starts_is_not_ready_and_refuses_a_start_with_the_reason([Values] Fault fault)
+    {
+        if (fault is Fault.LowerNumber or Fault.SameNumberOtherContent) Assert.Ignore("needs an earlier index");
+        Break(fault);
+        await BootAsync();
+
+        var start = await StartAsync();
+        (start.StatusCode, start.Error, start.Reason).Should().Be((503, "flow_unavailable", s_reasons[fault]));
+        var health = Health();
+        (health.Status, health.Reason, health.Seq).Should().Be((503, s_reasons[fault], null));
+    }
+
+    [Test]
+    public async Task Rows_already_in_the_database_do_not_stand_in_for_the_store()
+    {
+        await SeedLocallyAsync(Loop("1.0.0"));
+        _store.Down = true;
+        await BootAsync();
+        (await StartAsync()).Error.Should().Be("flow_unavailable");
+    }
+
+    [Test]
+    public async Task A_refused_number_is_remembered_even_when_its_files_were_bad()
+    {
+        Publish(5, Loop("1.0.0"));
+        await BootAsync();
+        Break(Fault.WrongHash); // number 6, signed
+        await CheckAsync();
+        Publish(5, Loop("1.0.0"));
+        await CheckAsync();
+        Failure().Should().Be(BrainFlowReasons.IndexWentBack);
+    }
+
+    [Test]
+    public async Task A_restart_without_network_uses_the_kept_copy_and_still_refuses_a_lower_number()
+    {
+        Publish(5, Loop("1.0.0"));
+        await BootAsync();
+        var run = (await StartAsync()).Value!;
+
+        // The same database, a new process.
+        _store.Down = true;
+        using var restarted = new Restarted(this);
+        await restarted.Seeder.RunSeedLoopAsync(1, TimeSpan.Zero, default);
+        restarted.State.Active!.Index.Seq.Should().Be(5);
+        restarted.State.Active.Complete.Should().BeTrue();
+        restarted.State.Last.Should().BeNull("it was ready before it asked the store");
+        run.FlowVersion.Should().Be("1.0.0");
+
+        _store.Down = false;
+        Publish(4, Loop("1.0.0"));
+        await restarted.Seeder.CheckFlowStoreAsync(default);
+        restarted.State.Last!.Failure.Should().Be(BrainFlowReasons.IndexWentBack);
+    }
+
+    [Test]
+    public async Task Without_a_credential_the_cell_runs_on_its_last_good_flows_and_says_so([Values] bool hasKept)
+    {
+        if (hasKept)
+        {
+            Publish(5, Loop("1.0.0"));
+            await BootAsync();
+        }
+        var reads = _store.Reads;
+
+        using var restarted = new Restarted(this, missing: "TAMMA_BRAIN_FLOWS_S3_SECRET_ACCESS_KEY");
+        await restarted.Seeder.RunSeedLoopAsync(1, TimeSpan.Zero, default);
+
+        _cell.GetRequiredService<WorkflowSeedReadiness>().IsReady.Should().BeTrue(_logs.Text);
+        _store.Reads.Should().Be(reads);
+        restarted.State.Last!.Failure.Should().Be(BrainFlowReasons.NotConfigured);
+        restarted.State.Active?.Index.Seq.Should().Be(5);
+        _logs.Text.Should().Contain("TAMMA_BRAIN_FLOWS_S3_SECRET_ACCESS_KEY is not set")
+            .And.Contain(hasKept ? "its last good flows, index 5" : "refuses every run");
+        var health = Health(restarted.State);
+        if (hasKept)
+        {
+            (health.Status, health.Reason, health.Seq).Should().Be((200, null, 5L));
+            return;
+        }
+        (health.Status, health.Reason, health.Seq).Should().Be((503, BrainFlowReasons.NotConfigured, null));
+        restarted.State.ReasonFor(Flow).Should().Be(BrainFlowReasons.NotConfigured);
+        (await RowsAsync()).Should().BeEmpty();
+    }
+
+    [Test]
+    public async Task A_damaged_kept_file_is_not_used_and_is_fetched_again()
+    {
+        var file = Loop("1.0.0");
+        Publish(5, file);
+        await BootAsync();
+        using (var scope = _cell.CreateScope())
+            await scope.ServiceProvider.GetRequiredService<Elsa.KeyValues.Contracts.IKeyValueStore>().SaveAsync(
+                new Elsa.KeyValues.Entities.SerializedKeyValuePair { Key = $"tamma:brain-flows:production:file:{file.Sha256}", SerializedValue = "{}" }, default);
+
+        _store.Down = true;
+        using (var offline = new Restarted(this))
+        {
+            await offline.Seeder.RunSeedLoopAsync(1, TimeSpan.Zero, default);
+            (Health(offline.State).Status, Health(offline.State).Reason).Should().Be((503, BrainFlowReasons.Unreachable));
+        }
+
+        _store.Down = false;
+        using var restarted = new Restarted(this);
+        await restarted.Seeder.RunSeedLoopAsync(1, TimeSpan.Zero, default);
+        restarted.State.Active!.Files.Should().ContainSingle();
+    }
+
+    [Test]
+    public async Task A_set_that_could_not_be_seeded_is_not_kept_as_the_last_good_one()
+    {
+        Publish(5, Loop("1.0.0"));
+        await BootAsync();
+        _onPublish = _ => throw new InvalidOperationException("Test sample");
+        Publish(6, Loop("1.0.0"), Loop("1.1.0", elsaVersion: 2));
+        await CheckAsync();
+        Failure().Should().Be(BrainFlowReasons.CellError);
+        AssertLogsHoldNoContent();
+
+        // A restart starts from number 5, which needs no publishing, and is ready.
+        _store.Down = true;
+        using (var restarted = new Restarted(this))
+        {
+            await restarted.Seeder.RunSeedLoopAsync(1, TimeSpan.Zero, default);
+            restarted.State.Active!.Index.Seq.Should().Be(5);
+        }
+
+        (_onPublish, _store.Down) = (null, false);
+        await CheckAsync();
+        (await StartAsync()).Value!.FlowVersion.Should().Be("1.1.0");
+        _store.Down = true;
+        using var after = new Restarted(this);
+        await after.Seeder.RunSeedLoopAsync(1, TimeSpan.Zero, default);
+        after.State.Active!.Index.Seq.Should().Be(6);
+    }
+
+    [Test]
+    public async Task A_kept_set_that_cannot_be_seeded_is_logged_without_content()
+    {
+        Publish(5, Loop("1.0.0"));
+        await BootAsync();
+        using (var scope = _cell.CreateScope())
+            await scope.ServiceProvider.GetRequiredService<IWorkflowDefinitionStore>().DeleteAsync(new WorkflowDefinitionFilter { DefinitionId = Flow });
+        _onPublish = _ => throw new InvalidOperationException("Test sample");
+        using var restarted = new Restarted(this);
+        await restarted.Seeder.RunSeedLoopAsync(1, TimeSpan.Zero, default);
+        restarted.State.Active.Should().BeNull();
+        _logs.Text.Should().Contain("could not seed its Brain flows (InvalidOperationException)");
+        AssertLogsHoldNoContent();
+    }
+
+    [Test]
+    public async Task A_version_elsa_will_not_publish_is_skipped_for_the_one_before()
+    {
+        _onPublish = d => WorkflowSeeder.FlowVersionOf(d) == "1.1.0"
+            ? Task.FromResult(new Elsa.Workflows.Management.Models.PublishWorkflowDefinitionResult(false,
+                new[] { new Elsa.Workflows.Management.Models.WorkflowValidationError("Test sample") }, null!))
+            : null;
+        Publish(1, Loop("1.0.0"), Loop("1.1.0", elsaVersion: 2));
+        await BootAsync();
+        Failure().Should().BeNull();
+        (await StartAsync()).Value!.FlowVersion.Should().Be("1.0.0");
+        AssertLogsHoldNoContent();
+    }
+
+    [Test]
+    public async Task Windows_line_endings_keep_the_signed_hash_and_the_kept_copy_works_offline()
+    {
+        var json = Loop("1.0.0").Json.Replace("{", "{\r\n", StringComparison.Ordinal);
+        Publish(1, Entry(Flow, "1.0.0", json));
+        await BootAsync();
+        var start = (await StartAsync()).Value!;
+        (await RunPropertyAsync(start.ElsaInstanceId, ElsaBrainCellBridgeService.PropFlowSha256))
+            .Should().Be(BrainFlowCatalog.Sha256Of(Encoding.UTF8.GetBytes(json)));
+
+        _store.Down = true;
+        using var restarted = new Restarted(this);
+        await restarted.Seeder.RunSeedLoopAsync(1, TimeSpan.Zero, default);
+        restarted.State.Active!.Complete.Should().BeTrue();
+        restarted.State.Active.Files.Should().ContainSingle();
+    }
+
+    [Test]
+    public async Task A_refresh_during_a_start_does_not_mix_two_indexes()
+    {
+        var parent = Entry(Loop("1.0.0", calls: "^1.0.0"));
+        Publish(1, parent, Entry(Sample("sample-limits", "1.0.0")));
+        await BootAsync();
+        Publish(2, parent, Entry(Sample("sample-limits", "1.0.0")), Entry(Sample("sample-limits", "1.1.0")));
+        _onFind = async id =>
+        {
+            if (id != Flow) return;
+            _onFind = null;
+            await CheckAsync();
+        };
+
+        var start = (await StartAsync()).Value!;
+
+        Manifest().FlowStore!.Seq.Should().Be(2, "the refresh landed while the run was starting");
+        (await RunPropertyAsync(start.ElsaInstanceId, ElsaBrainCellBridgeService.PropSubflows))
+            .Should().Contain("\"1.0.0\"").And.Contain(Sample("sample-limits", "1.0.0").Sha256);
+    }
+
+    [Test]
+    public async Task A_child_the_flow_does_not_list_is_not_started()
+    {
+        var cycle = SampleFlowCell.Flow(DesktopCyclePolicy.RootWorkflowId);
+        var unlisted = JsonNode.Parse(cycle.Json)!;
+        unlisted["requires"]!.AsObject().Remove("flows");
+        var engine = $$"""{"engine":">={{cycle.RequiresEngine}}"}""";
+        var sub = SampleFlowCell.Flow(DesktopCyclePolicy.ChildWorkflowId);
+        Publish(1, new Published(cycle.FlowId, cycle.Version.ToString(), unlisted.ToJsonString(), engine),
+            Entry(sub, $$"""{"engine":">={{sub.RequiresEngine}}"}"""));
+        await BootAsync();
+
+        var start = await StartAsync(DesktopCyclePolicy.RootWorkflowId, "fanout:2");
+        start.Ok.Should().BeTrue(start.Error);
+        var next = await NextAsync(start.Value!);
+        (next.StatusCode, next.Error).Should().Be((500, "fan_out_failed"));
+        _logs.Text.Should().Contain("does not list it in requires.flows");
+    }
+
+    // ── versions this cell cannot run: skipped, never the whole index ───
+
+    private static IEnumerable<TestCaseData> UnusableVersions()
+    {
+        TestCaseData Case(string name, string rule, Action<JsonObject> change) => new TestCaseData(rule, change).SetName($"{{m}}({name})");
+        yield return Case("schema", BrainFlowValidator.Schema, d => d["root"]!["activities"]![0]!["workflowId"] = "not an input");
+        yield return Case("unknown activity", BrainFlowValidator.UnknownActivity, d => d["root"]!["activities"]![1]!["type"] = "Elsa.NoSuchActivity");
+        yield return Case("loosened floor", BrainFlowValidator.LoosenedFloor, d => d["root"]!["activities"]!.AsArray().Add(TriageInit("Int32", "Literal", 10_000)));
+        yield return Case("floor set by a variable", BrainFlowValidator.LoosenedFloor, d => d["root"]!["activities"]!.AsArray().Add(TriageInit("Int32", "Variable", 1)));
+        yield return Case("unreadable", BrainFlowValidator.Unreadable, d => d["customProperties"]![BrainFlowKeys.Pools] = new JsonArray("moon"));
+        yield return Case("null pool", BrainFlowValidator.Unreadable, d => d["customProperties"]![BrainFlowKeys.Pools] = new JsonArray((JsonNode?)null));
+        yield return Case("another flow's file", BrainFlowValidator.Unreadable, d => d["definitionId"] = "desktop-triage");
+    }
+
+    private static JsonObject TriageInit(string type, string expression, int value) => new()
+    {
+        ["id"] = "Extra", ["type"] = "Tamma.BrainCell.DesktopTriageInitActivity", ["version"] = 1,
+        ["maxSteps"] = new JsonObject { ["typeName"] = type, ["expression"] = new JsonObject { ["type"] = expression, ["value"] = value } },
+    };
+
+    [TestCaseSource(nameof(UnusableVersions))]
+    public async Task An_invalid_newest_version_is_skipped_for_the_one_before(string rule, Action<JsonObject> change)
+    {
+        var good = Loop("1.0.0");
+        Publish(1, Entry(good), Entry(Flow, "1.1.0", Changed("1.1.0", change)));
+        await BootAsync();
+
+        Failure().Should().BeNull("the index is good");
+        (await StartAsync()).Value!.FlowVersion.Should().Be("1.0.0");
+        _logs.Text.Should().Contain("repo-hygiene@1.1.0").And.Contain(rule);
+        AssertLogsHoldNoContent();
+    }
+
+    [Test]
+    public async Task A_flow_with_no_valid_version_is_refused_and_the_others_still_start()
+    {
+        Publish(1, Entry(Flow, "1.0.0", Changed("1.0.0", d => d["root"]!["activities"]![1]!["type"] = "Elsa.NoSuchActivity")),
+            Entry(Loop("1.0.0", id: "git-commit-push")));
+        await BootAsync();
+
+        var refused = await StartAsync();
+        (refused.StatusCode, refused.Error, refused.Reason).Should().Be((503, "flow_unavailable", BrainFlowReasons.NoValidVersion));
+        (await StartAsync("git-commit-push")).Ok.Should().BeTrue();
+        (await StartAsync("desktop-triage")).Reason.Should().Be(BrainFlowReasons.NotInStore);
+    }
+
+    private Published Unloadable(string version)
+        => Entry(Flow, version, Changed(version, d => d["root"]!["activities"]![1]!["type"] = "Elsa.NoSuchActivity"));
+
+    [Test]
+    public async Task A_set_with_nothing_to_run_does_not_replace_the_one_in_use([Values] bool needsNewerEngine)
+    {
+        Publish(1, Loop("1.0.0"));
+        await BootAsync();
+        Publish(2, needsNewerEngine ? Entry(Loop("1.1.0", elsaVersion: 2), """{"engine":">=99"}""") : Unloadable("1.1.0"));
+        await CheckAsync();
+
+        Failure().Should().Be(BrainFlowReasons.NoValidVersion);
+        (Health().Status, Health().Seq).Should().Be((200, 1L));
+        (await StartAsync()).Value!.FlowVersion.Should().Be("1.0.0");
+        using var restarted = new Restarted(this);
+        _store.Down = true;
+        await restarted.Seeder.RunSeedLoopAsync(1, TimeSpan.Zero, default);
+        restarted.State.Active!.Index.Seq.Should().Be(1, "the kept copy was not replaced");
+    }
+
+    [Test]
+    public async Task A_cell_whose_first_set_has_nothing_to_run_is_not_ready([Values] bool needsNewerEngine)
+    {
+        Publish(1, needsNewerEngine ? Entry(Loop("1.0.0"), """{"engine":">=99"}""") : Unloadable("1.0.0"));
+        await BootAsync();
+        (Health().Status, Health().Reason).Should().Be((503, BrainFlowReasons.NoValidVersion));
+
+        Publish(2, Loop("1.0.0"));
+        await CheckAsync();
+        Health().Status.Should().Be(200);
+    }
+
+    [Test]
+    public async Task A_version_for_a_newer_engine_is_not_fetched_and_the_one_before_is_used()
+    {
+        Publish(1, Entry(Loop("1.0.0")), Entry(Loop("1.1.0", elsaVersion: 2), """{"engine":">=99"}"""));
+        _store.Objects.Remove("production/flows/repo-hygiene/1.1.0.json");
+        await BootAsync();
+        Failure().Should().BeNull();
+        (await StartAsync()).Value!.FlowVersion.Should().Be("1.0.0");
+    }
+
+    [Test]
+    public async Task A_flow_only_for_a_newer_engine_answers_which_one()
+    {
+        Publish(1, Entry(Loop("1.0.0"), """{"engine":">=99"}"""));
+        await BootAsync();
+        var start = await StartAsync();
+        (start.StatusCode, start.Error, start.RequiredEngine).Should().Be((409, "needs_newer_cell", 99));
+    }
+
+    [Test]
+    public async Task An_engine_requirement_with_a_zero_minor_part_is_met()
+    {
+        Publish(1, Entry(Flow, "1.0.0", Changed("1.0.0", d => d["requires"]!["engine"] = ">=1.0")) with { Requires = """{"engine":">=1.0"}""" });
+        await BootAsync();
+        (await StartAsync()).Value!.FlowVersion.Should().Be("1.0.0");
+    }
+
+    [Test]
+    public async Task An_unknown_requirement_is_not_met()
+    {
+        Publish(1, Entry(Loop("1.0.0")), Entry(Loop("1.1.0", elsaVersion: 2), """{"engine":">=1","gpu":">=1"}"""));
+        await BootAsync();
+        (await StartAsync()).Value!.FlowVersion.Should().Be("1.0.0");
+    }
+
+    [Test]
+    public async Task A_version_newer_than_active_is_not_used()
+    {
+        _store.Put("production/flows/repo-hygiene/1.1.0.json", Loop("1.1.0", elsaVersion: 2).Json);
+        Publish(1, Loop("1.0.0"), Loop("1.1.0", elsaVersion: 2));
+        _store.Objects["production/index.json"] = Seal(1, _key, new[] { Entry(Loop("1.0.0")), Entry(Loop("1.1.0", elsaVersion: 2)) }, active: "1.0.0");
+        await BootAsync();
+        (await StartAsync()).Value!.FlowVersion.Should().Be("1.0.0");
+    }
+
+    [Test]
+    public async Task A_sub_flow_is_resolved_from_the_store_too()
+    {
+        Publish(1, Entry(Loop("1.0.0", calls: "^1.0.0")));
+        await BootAsync();
+        (await StartAsync()).Error.Should().Be("subflow_unavailable");
+
+        Publish(2, Entry(Loop("1.0.0", calls: "^1.0.0")), Entry(Sample("sample-limits", "1.0.0")), Entry(Sample("sample-limits", "1.1.0")));
+        await CheckAsync();
+        var start = (await StartAsync()).Value!;
+        (await RunPropertyAsync(start.ElsaInstanceId, ElsaBrainCellBridgeService.PropSubflows)).Should().Contain("\"1.1.0\"");
+    }
+
+    [Test]
+    public async Task A_studio_edit_never_starts_a_run_and_the_stores_version_returns([Values] bool ofTheSteps)
+    {
+        Publish(1, Loop("1.0.0"));
+        await BootAsync();
+        using (var scope = _cell.CreateScope())
+        {
+            var publisher = scope.ServiceProvider.GetRequiredService<IWorkflowDefinitionPublisher>();
+            var draft = (await publisher.GetDraftAsync(Flow, Elsa.Common.Models.VersionOptions.Latest))!;
+            if (ofTheSteps) draft.StringData = draft.StringData!.Replace("repo-hygiene", "git-commit-push");
+            else draft.Variables.Add(new Elsa.Workflows.Memory.Variable<string>("Added", "in Studio")); // The steps and every stamp stay the same.
+            (await publisher.PublishAsync(draft)).Succeeded.Should().BeTrue();
+        }
+        var rows = await RowsAsync();
+        rows.Should().HaveCount(2);
+
+        var start = (await StartAsync()).Value!;
+        using var check = _cell.CreateScope();
+        var run = await check.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>().FindAsync(new WorkflowInstanceFilter { Id = start.ElsaInstanceId });
+        run!.DefinitionVersionId.Should().Be(rows.OrderBy(r => r.Version).First().Id);
+    }
+
+    // ── the bounds themselves ───────────────────────────────────────────
+
+    [TestCase(30, true)]
+    [TestCase(0, false)]
+    [TestCase(-1, false)]
+    [TestCase(10_000, false)]
+    public void A_step_budget_must_stay_within_its_bounds(int value, bool ok)
+        => Rules(d => d["root"]!["activities"]!.AsArray().Add(TriageInit("Int32", "Literal", value))).Should().Equal(ok ? Array.Empty<string>() : new[] { BrainFlowValidator.LoosenedFloor });
+
+    [TestCase("{\"verify\":0}", true)]
+    [TestCase("", true)]
+    [TestCase("{\"verify\":1000}", false)]
+    [TestCase("{\"verify\":-1}", false)]
+    [TestCase("{\"verify\":\"many\"}", false)]
+    [TestCase("[1]", false)]
+    [TestCase("{", false)]
+    public void Stage_retries_must_stay_within_their_bounds(string value, bool ok)
+        => Rules(d => d["root"]!["activities"]!.AsArray().Add(new JsonObject
+        {
+            ["id"] = "Extra", ["type"] = "Tamma.BrainCell.DesktopCycleInitActivity", ["version"] = 1,
+            ["stageRetriesJson"] = new JsonObject { ["typeName"] = "String", ["expression"] = new JsonObject { ["type"] = "Literal", ["value"] = value } },
+            // 0 or less means no timeout here, so it is not below the floor.
+            ["defaultHumanWaitTimeoutSeconds"] = new JsonObject { ["typeName"] = "Int32", ["expression"] = new JsonObject { ["type"] = "Literal", ["value"] = -1 } },
+        })).Should().Equal(ok ? Array.Empty<string>() : new[] { BrainFlowValidator.LoosenedFloor });
+
+    private static IEnumerable<string> Rules(Action<JsonObject> change)
+        => BrainFlowValidator.Read(Changed("1.0.0", change), $"{Flow}/1.0.0.json", BrainFlowLoader.PrivateServices()).Problems.Select(p => p.Rule);
+
+    // ── the cell ────────────────────────────────────────────────────────
+
+    private async Task<ServiceProvider> NewCellAsync()
+    {
+        _logs = new CapturingLogs();
+        var services = new ServiceCollection();
+        services.AddLogging(b => b.AddProvider(_logs));
+        services.AddSingleton(TimeProvider.System);
+        services.AddSingleton<IConfiguration>(new ConfigurationBuilder().Build());
+        services.AddSingleton<ICellCapabilityPolicy>(CellCapabilityPolicy.Desktop);
+        services.AddSingleton<WorkflowSeedReadiness>();
+        services.AddElsa(elsa =>
+        {
+            elsa.UseWorkflowManagement();
+            elsa.UseWorkflowRuntime();
+            elsa.UseScheduling();
+            elsa.Configure<Elsa.KeyValues.Features.KeyValueFeature>();
+            elsa.AddActivitiesFrom<WaitForDesktopStepActivity>();
+            elsa.AddActivitiesFrom<DesktopCycleInitActivity>();
+        });
+        services.AddSingleton(new BrainCellOptions
+        {
+            Enabled = true, Pool = CellPool.Desktop, CellId = "desktop-cell-1", Key = new byte[32], PackVersion = "tamma-elsa@9.9.9",
+        });
+        services.AddSingleton<BrainCellInstanceLocks>();
+        services.AddScoped<IBrainCellBridgeService, ElsaBrainCellBridgeService>();
+        services.AddSingleton(new Elsa.Common.Services.MemoryStore<Elsa.KeyValues.Entities.SerializedKeyValuePair>());
+        services.AddSingleton<IBrainFlowObjectStore>(_store);
+        services.AddBrainFlowStore(StoreOptions());
+        Intercept<IWorkflowDefinitionPublisher>(services, (method, args, next) =>
+            method == nameof(IWorkflowDefinitionPublisher.PublishAsync) && args[0] is Elsa.Workflows.Management.Entities.WorkflowDefinition d
+                ? _onPublish?.Invoke(d) ?? next() : next());
+        Intercept<IWorkflowDefinitionStore>(services, (method, args, next) =>
+            method == nameof(IWorkflowDefinitionStore.FindManyAsync) && args.Length == 2 && _onFind is { } hook
+                ? AfterAsync((Task<IEnumerable<Elsa.Workflows.Management.Entities.WorkflowDefinition>>)next()!, () => hook(((WorkflowDefinitionFilter)args[0]!).DefinitionId))
+                : next());
+        var provider = services.BuildServiceProvider();
+        await ElsaRuntimeHarness.StartAsync(provider);
+        return provider;
+    }
+
+    private static async Task<T> AfterAsync<T>(Task<T> task, Func<Task> then)
+    {
+        var result = await task;
+        await then();
+        return result;
+    }
+
+    private static void Intercept<T>(IServiceCollection services, Func<string, object?[], Func<object?>, object?> handler) where T : class
+    {
+        var original = services.Last(s => s.ServiceType == typeof(T));
+        services.Remove(original);
+        services.Add(new ServiceDescriptor(typeof(T), sp =>
+        {
+            var proxy = System.Reflection.DispatchProxy.Create<T, Interceptor>();
+            var inner = original.ImplementationInstance ?? original.ImplementationFactory?.Invoke(sp)
+                        ?? ActivatorUtilities.CreateInstance(sp, original.ImplementationType!);
+            ((Interceptor)(object)proxy).Set(inner, handler);
+            return proxy;
+        }, original.Lifetime));
+    }
+
+    public class Interceptor : System.Reflection.DispatchProxy
+    {
+        private object _inner = null!;
+        private Func<string, object?[], Func<object?>, object?> _handler = null!;
+        public void Set(object inner, Func<string, object?[], Func<object?>, object?> handler) => (_inner, _handler) = (inner, handler);
+
+        protected override object? Invoke(System.Reflection.MethodInfo? method, object?[]? args)
+            => _handler(method!.Name, args ?? Array.Empty<object?>(), () => method.Invoke(_inner, args));
+    }
+
+    private BrainFlowStoreOptions StoreOptions() => new()
+    {
+        PublicKeys = new Dictionary<string, string> { [_key.Id] = _key.PublicKey, [_nextKey.Id] = _nextKey.PublicKey },
+    };
+
+    private WorkflowSeeder Seeder(BrainFlowStoreReader? reader = null) => new(
+        _cell.GetRequiredService<IServiceScopeFactory>(), _cell.GetRequiredService<IConfiguration>(),
+        _cell.GetRequiredService<ILogger<WorkflowSeeder>>(), _cell.GetRequiredService<BrainCellOptions>(),
+        _cell.GetRequiredService<WorkflowSeedReadiness>(), flowStore: reader ?? _cell.GetRequiredService<BrainFlowStoreReader>());
+
+    /// <summary>A second process on the same database.</summary>
+    private sealed class Restarted : IDisposable
+    {
+        public BrainFlowStoreState State { get; }
+        public WorkflowSeeder Seeder { get; }
+
+        public Restarted(BrainFlowStoreTests t, string? missing = null)
+        {
+            var options = missing is null ? t.StoreOptions() : new BrainFlowStoreOptions { Missing = new[] { missing } };
+            State = new BrainFlowStoreState(options);
+            Seeder = t.Seeder(new BrainFlowStoreReader(options, State, t._cell.GetRequiredService<IServiceScopeFactory>(),
+                t._cell.GetRequiredService<ILogger<BrainFlowStoreReader>>(), missing is null ? t._store : null, t._cell.GetRequiredService<BrainCellOptions>()));
+        }
+
+        public void Dispose() => Seeder.Dispose();
+    }
+
+    private async Task BootAsync()
+    {
+        await Seeder().RunSeedLoopAsync(1, TimeSpan.Zero, default);
+        _cell.GetRequiredService<WorkflowSeedReadiness>().IsReady.Should().BeTrue(_logs.Text);
+    }
+
+    /// <summary>Rows another cell, or an older image, left in the database: this cell's own set stays as it is.</summary>
+    private Task SeedLocallyAsync(BrainFlowFile file) => Seeder().SeedLocalFlowsAsync(new[] { file }, new BrainFlowStoreState(new BrainFlowStoreOptions()));
+
+    private (int? Status, string? Reason, long? Seq) Health(BrainFlowStoreState? state = null)
+    {
+        var result = BrainCellEndpoints.Health(_cell.GetRequiredService<BrainCellOptions>(),
+            state ?? _cell.GetRequiredService<BrainFlowStoreState>(), _cell.GetRequiredService<WorkflowSeedReadiness>());
+        var body = JsonSerializer.SerializeToNode(((Microsoft.AspNetCore.Http.IValueHttpResult)result).Value)!;
+        body["ready"]!.GetValue<bool>().Should().Be(body["reason"] is null);
+        return (((Microsoft.AspNetCore.Http.IStatusCodeHttpResult)result).StatusCode, body["reason"]?.GetValue<string>(), body["flows"]!["seq"]?.GetValue<long>());
+    }
+
+    /// <summary>tamma-brain's deploy reads these two fields from <c>GET /internal/brain/v1/manifest</c> after a rollout.</summary>
+    [Test]
+    public async Task The_manifest_names_the_index_number_and_the_last_failure()
+    {
+        _store.Down = true;
+        await BootAsync();
+        ManifestText().Should().Contain("\"flow_store\":{").And.Contain("\"seq\":null").And.Contain("\"last_failure\":\"store_unreachable\"");
+
+        _store.Down = false;
+        Publish(7, Loop("1.0.0"));
+        await CheckAsync();
+        ManifestText().Should().Contain("\"flow_store\":{").And.Contain("\"seq\":7,").And.Contain("\"last_failure\":null");
+    }
+
+    private string ManifestText() => JsonSerializer.Serialize(Manifest(), new JsonSerializerOptions(JsonSerializerDefaults.Web));
+
+    private Task CheckAsync() => Seeder().CheckFlowStoreAsync(default);
+    private string? Failure() => Manifest().FlowStore!.LastFailure;
+
+    private BrainReleaseManifest Manifest()
+        => BrainReleaseManifest.For(_cell.GetRequiredService<BrainCellOptions>(), _cell.GetRequiredService<BrainFlowStoreState>());
+
+    private async Task<List<Elsa.Workflows.Management.Entities.WorkflowDefinition>> RowsAsync()
+    {
+        using var scope = _cell.CreateScope();
+        return (await scope.ServiceProvider.GetRequiredService<IWorkflowDefinitionStore>()
+            .FindManyAsync(new WorkflowDefinitionFilter { DefinitionId = Flow })).ToList();
+    }
+
+    private async Task<string?> RunPropertyAsync(string instanceId, string key)
+    {
+        using var scope = _cell.CreateScope();
+        var run = await scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>().FindAsync(new WorkflowInstanceFilter { Id = instanceId });
+        return run!.WorkflowState.Properties.TryGetValue(key, out var v) ? v.ToString() : null;
+    }
+
+    private async Task<BrainCellResult<InternalCellDirectiveResponse>> StartAsync(string flow = Flow, params string[] labels)
+    {
+        using var scope = _cell.CreateScope();
+        return await scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>().StartAsync(new InternalCellStartRequest
+        {
+            RunId = "run-" + Guid.NewGuid().ToString("N")[..8],
+            Caller = Caller(),
+            WorkflowId = flow,
+            Issue = new IssueContext { Title = "Sample", Labels = labels.ToList() },
+            ProtocolVersion = "v2",
+            RunContext = new RunContext { DeviceId = "dev-1", ThreadId = "thread-1", ProjectId = "prj-1", RequestId = "msg-1", Origin = RunOrigin.Chat },
+        }, default);
+    }
+
+    private async Task<BrainCellResult<InternalCellDirectiveResponse>> NextAsync(InternalCellDirectiveResponse current)
+    {
+        using var scope = _cell.CreateScope();
+        return await scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>().NextStepAsync(new InternalCellNextStepRequest
+        {
+            RunId = "run", Caller = Caller(), ElsaInstanceId = current.ElsaInstanceId, BookmarkToken = current.BookmarkToken, StepSeq = 1,
+            StageId = ((InternalCellDecision.Execute)current.Decision).Step.StageId,
+            Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded },
+        }, default);
+    }
+
+    private static InternalCaller Caller()
+        => new() { TenantId = "tenant-a", SeatId = "seat-1", SeatTier = SeatTier.Pro, Pool = CellPool.Desktop };
+
+    private void AssertLogsHoldNoContent()
+        => _logs.Text.Should().NotContain("Test sample").And.NotContain("NoSuchActivity").And.NotContain("\"root\"").And.NotContain("<html>");
+
+    // ── flows and the store ─────────────────────────────────────────────
+
+    private sealed record Published(string FlowId, string Version, string Json, string Requires);
+
+    private static BrainFlowFile Sample(string id, string version) => BrainFlowFiles.In("samples").Single(f => f.Key == $"{id}@{version}");
+
+    private static string Changed(string version, Action<JsonObject> change, string id = Flow)
+    {
+        var json = JsonNode.Parse(Sample("sample-loop", "1.0.0").Json)!.AsObject();
+        json["definitionId"] = id;
+        json["customProperties"]![BrainFlowKeys.FlowVersion] = version;
+        json["requires"]!.AsObject().Remove("flows");
+        change(json);
+        return json.ToJsonString();
+    }
+
+    /// <summary><c>sample-loop</c> under an id the bridge starts.</summary>
+    private static BrainFlowFile Loop(string version, int elsaVersion = 1, string id = Flow, string name = "Loop", string? calls = null)
+        => BrainFlowCatalog.Parse(Changed(version, d =>
+        {
+            d["version"] = elsaVersion;
+            d["root"]!["name"] = name;
+            if (calls is not null) d["requires"]!["flows"] = new JsonObject { ["sample-limits"] = calls };
+        }, id));
+
+    private static Published Entry(BrainFlowFile file, string requires = """{"engine":">=1"}""") => new(file.FlowId, file.Version.ToString(), file.Json, requires);
+    private static Published Entry(string id, string version, string json) => new(id, version, json, """{"engine":">=1"}""");
+
+    private void Publish(long seq, params BrainFlowFile[] files) => Publish(seq, _key, files);
+    private void Publish(long seq, Signer signer, params BrainFlowFile[] files) => Publish(seq, signer, files.Select(f => Entry(f)).ToArray());
+    private void Publish(long seq, params Published[] files) => Publish(seq, _key, files);
+
+    private void Publish(long seq, Signer signer, Published[] files)
+    {
+        foreach (var f in files) _store.Put($"production/flows/{f.FlowId}/{f.Version}.json", f.Json);
+        _store.Objects["production/index.json"] = Seal(seq, signer, files);
+    }
+
+    private static byte[] Seal(long seq, Signer signer, BrainFlowFile[] files, string target = "brain", string channel = "production")
+        => Seal(seq, signer, files.Select(f => Entry(f)).ToArray(), target, channel);
+
+    private static byte[] Seal(long seq, Signer signer, Published[] files, string target = "brain", string channel = "production", string? active = null)
+    {
+        var flows = new JsonObject();
+        foreach (var flow in files.GroupBy(f => f.FlowId))
+        {
+            var versions = new JsonObject();
+            foreach (var f in flow)
+            {
+                var bytes = Encoding.UTF8.GetBytes(f.Json);
+                versions[f.Version] = new JsonObject
+                {
+                    ["path"] = $"flows/{f.FlowId}/{f.Version}.json", ["sha256"] = BrainFlowCatalog.Sha256Of(bytes), ["size"] = bytes.Length,
+                    ["requires"] = JsonNode.Parse(f.Requires),
+                };
+            }
+            flows[flow.Key] = new JsonObject { ["source"] = "brain", ["active"] = active ?? flow.Last().Version, ["versions"] = versions };
+        }
+        var payload = Encoding.UTF8.GetBytes(new JsonObject
+        {
+            ["schema"] = "tamma.flow-index.v1", ["target"] = target, ["channel"] = channel, ["seq"] = seq, ["commit"] = new string('0', 40),
+            ["flows"] = flows, ["unknown_field"] = true,
+        }.ToJsonString());
+        return Encoding.UTF8.GetBytes(new JsonObject
+        {
+            ["schema"] = "tamma.signed-flow-index.v1", ["payload"] = Base64Url(payload),
+            ["signatures"] = new JsonArray(new JsonObject { ["key_id"] = signer.Id, ["sig"] = signer.Sign(payload) }),
+        }.ToJsonString());
+    }
+
+    private static string Base64Url(byte[] bytes) => Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+
+    private sealed class Signer(string id)
+    {
+        private readonly Ed25519PrivateKeyParameters _private = new(new SecureRandom());
+        public string Id { get; } = id;
+        public string PublicKey => Base64Url(_private.GeneratePublicKey().GetEncoded());
+
+        public string Sign(byte[] payload)
+        {
+            var message = "tamma-flow-index.v1\n"u8.ToArray().Concat(payload).ToArray();
+            var signer = new Ed25519Signer();
+            signer.Init(true, _private);
+            signer.BlockUpdate(message, 0, message.Length);
+            return Base64Url(signer.GenerateSignature());
+        }
+    }
+
+    private sealed class FakeFlowStore : IBrainFlowObjectStore
+    {
+        public Dictionary<string, byte[]> Objects { get; } = new(StringComparer.Ordinal);
+        public bool Down { get; set; }
+        public int Reads { get; private set; }
+
+        public void Put(string key, string text) => Objects[key] = Encoding.UTF8.GetBytes(text);
+
+        public Task<byte[]?> GetAsync(string key, int maxBytes, CancellationToken ct)
+        {
+            Reads++;
+            if (Down) throw new BrainFlowRefusedException(BrainFlowReasons.Unreachable);
+            return Task.FromResult(Objects.GetValueOrDefault(key));
+        }
+    }
+
+    private sealed class CapturingLogs : ILoggerProvider, ILogger
+    {
+        private readonly StringBuilder _text = new();
+        public string Text { get { lock (_text) return _text.ToString(); } }
+        public ILogger CreateLogger(string categoryName) => this;
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => true;
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            lock (_text) _text.AppendLine(formatter(state, exception)).AppendLine(exception?.ToString());
+        }
+        public void Dispose() { }
+    }
+}
+
+/// <summary>The settings, and the S3 client against a local HTTP listener.</summary>
+[TestFixture]
+public class BrainFlowStoreClientTests
+{
+    private static BrainFlowStoreOptions Options(params (string Key, string? Value)[] settings)
+        => BrainFlowStoreOptions.FromConfiguration(new ConfigurationBuilder()
+            .AddInMemoryCollection(settings.ToDictionary(s => s.Key, s => s.Value)).Build());
+
+    private static readonly (string, string?)[] s_store =
+    {
+        ("TAMMA_BRAIN_FLOWS_S3_ENDPOINT", "https://store.example"),
+        ("TAMMA_BRAIN_FLOWS_S3_ACCESS_KEY_ID", "id"), ("TAMMA_BRAIN_FLOWS_S3_SECRET_ACCESS_KEY", "hidden-value"),
+    };
+
+    [Test]
+    public void The_last_good_flows_are_kept_in_the_cells_postgres()
+    {
+        // The same Elsa persistence Program.cs configures.
+        var services = new ServiceCollection();
+        services.AddElsa(elsa =>
+        {
+            elsa.UseWorkflowRuntime(runtime => runtime.UseEntityFrameworkCore(ef => ef.UsePostgreSql("Host=localhost;Database=none")));
+        });
+        using var provider = services.BuildServiceProvider();
+        using var scope = provider.CreateScope();
+        scope.ServiceProvider.GetRequiredService<Elsa.KeyValues.Contracts.IKeyValueStore>().GetType().Name.Should().Be("EFCoreKeyValueStore");
+    }
+
+    [Test]
+    public void Without_any_setting_the_needed_ones_are_listed()
+        => Options().Missing.Should().Equal(
+            "TAMMA_BRAIN_FLOWS_S3_ENDPOINT", "TAMMA_BRAIN_FLOWS_S3_ACCESS_KEY_ID", "TAMMA_BRAIN_FLOWS_S3_SECRET_ACCESS_KEY");
+
+    [Test]
+    public async Task A_host_that_is_no_brain_cell_has_no_store_reader_and_ignores_the_settings([Values] bool cell)
+    {
+        var settings = new Dictionary<string, string?> { ["TAMMA_BRAIN_FLOWS_CHANNEL"] = cell ? "staging" : "nightly" };
+        if (cell)
+            foreach (var (key, value) in new[] { ("BrainCell:Pool", "desktop"), ("BrainCell:CellId", "cell-1"), ("BrainCell:Key", Convert.ToBase64String(new byte[32])) })
+                settings[key] = value;
+        var services = new ServiceCollection().AddLogging();
+        services.AddBrainCell(new ConfigurationBuilder().AddInMemoryCollection(settings).Build()).Enabled.Should().Be(cell);
+        await using var provider = services.BuildServiceProvider();
+        (provider.GetService<BrainFlowStoreReader>() is not null).Should().Be(cell);
+        provider.GetRequiredService<BrainFlowStoreState>().Active.Should().BeNull();
+    }
+
+    [Test]
+    public void The_store_needs_only_an_endpoint_and_a_credential()
+    {
+        var options = Options(s_store);
+        (options.Channel, options.Bucket, options.Refresh).Should().Be(("production", "tamma-flows-brain", TimeSpan.FromMinutes(5)));
+        options.ToString().Should().NotContain("hidden-value");
+        options.PublicKeys.Should().HaveCount(2).And.OnlyContain(k => BrainCellOptions.DecodeBase64Url(k.Value)!.Length == 32);
+    }
+
+    [TestCase("TAMMA_BRAIN_FLOWS_S3_ENDPOINT", "http://store.example")]
+    [TestCase("TAMMA_BRAIN_FLOWS_CHANNEL", "nightly")]
+    [TestCase("TAMMA_BRAIN_FLOWS_REFRESH_MINUTES", "0")]
+    public void A_bad_setting_is_named_and_the_credential_is_not(string key, string? value)
+        => FluentActions.Invoking(() => Options(s_store.Where(s => s.Item1 != key).Append((key, value)).ToArray()))
+            .Should().Throw<InvalidOperationException>().Which.Message.Should().Contain(key).And.NotContain("hidden-value");
+
+    [TestCase("TAMMA_BRAIN_FLOWS_S3_ENDPOINT", null)]
+    [TestCase("TAMMA_BRAIN_FLOWS_S3_ACCESS_KEY_ID", null)]
+    [TestCase("TAMMA_BRAIN_FLOWS_S3_SECRET_ACCESS_KEY", " ")]
+    public void A_missing_setting_is_listed_and_does_not_stop_the_cell(string key, string? value)
+        => Options(s_store.Where(s => s.Item1 != key).Append((key, value)).ToArray()).Missing.Should().Equal(key);
+
+    [TestCase(200, null)]
+    [TestCase(404, null)]
+    [TestCase(403, BrainFlowReasons.AccessDenied)]
+    [TestCase(500, BrainFlowReasons.Unreachable)]
+    public async Task Reads_one_object_with_a_signed_request(int status, string? reason)
+    {
+        var port = FreePort();
+        using var listener = new HttpListener();
+        listener.Prefixes.Add($"http://localhost:{port}/");
+        listener.Start();
+        string? path = null, authorization = null;
+        var serve = Task.Run(async () =>
+        {
+            while (listener.IsListening)
+            {
+                HttpListenerContext http;
+                try { http = await listener.GetContextAsync(); }
+                catch (Exception ex) when (ex is HttpListenerException or ObjectDisposedException) { return; }
+                (path, authorization) = (http.Request.Url!.AbsolutePath, http.Request.Headers["Authorization"]);
+                http.Response.StatusCode = status;
+                var body = status == 200 ? "hello" : $"<Error><Code>{(status == 404 ? "NoSuchKey" : "Other")}</Code></Error>";
+                http.Response.OutputStream.Write(Encoding.UTF8.GetBytes(body));
+                http.Response.Close();
+            }
+        });
+        using var store = new S3BrainFlowObjectStore(new BrainFlowStoreOptions
+        {
+            Endpoint = new Uri($"http://localhost:{port}"), AccessKeyId = "id", SecretAccessKey = "hidden-value",
+        });
+
+        if (reason is null)
+            (await store.GetAsync("production/index.json", 100, default)).Should().BeEquivalentTo(status == 200 ? "hello"u8.ToArray() : null);
+        else
+            (await FluentActions.Awaiting(() => store.GetAsync("production/index.json", 100, default))
+                .Should().ThrowAsync<BrainFlowRefusedException>()).Which.Reason.Should().Be(reason);
+        if (status == 200)
+            (await FluentActions.Awaiting(() => store.GetAsync("production/index.json", 4, default))
+                .Should().ThrowAsync<BrainFlowRefusedException>()).Which.Reason.Should().Be(BrainFlowReasons.WrongHash);
+
+        path.Should().Be("/tamma-flows-brain/production/index.json");
+        authorization.Should().StartWith("AWS4-HMAC-SHA256 Credential=id/").And.Contain("/auto/s3/").And.NotContain("hidden-value");
+        listener.Stop();
+        await serve;
+    }
+
+    [Test]
+    public async Task A_store_that_does_not_answer_is_unreachable()
+    {
+        using var store = new S3BrainFlowObjectStore(new BrainFlowStoreOptions
+        {
+            Endpoint = new Uri($"http://localhost:{FreePort()}"), AccessKeyId = "id", SecretAccessKey = "hidden-value",
+        });
+        (await FluentActions.Awaiting(() => store.GetAsync("production/index.json", 100, default))
+            .Should().ThrowAsync<BrainFlowRefusedException>()).Which.Reason.Should().Be(BrainFlowReasons.Unreachable);
+    }
+
+    [Test]
+    public async Task A_body_that_stalls_is_given_up()
+    {
+        using var listener = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        using var done = new CancellationTokenSource();
+        var serve = Task.Run(async () =>
+        {
+            using var client = await listener.AcceptTcpClientAsync();
+            var stream = client.GetStream();
+            _ = await stream.ReadAsync(new byte[8192]);
+            await stream.WriteAsync("HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nhello"u8.ToArray());
+            await Task.Delay(Timeout.Infinite, done.Token).ContinueWith(_ => { });
+        });
+        using var store = new S3BrainFlowObjectStore(new BrainFlowStoreOptions
+        {
+            Endpoint = new Uri($"http://localhost:{((IPEndPoint)listener.LocalEndpoint).Port}"), AccessKeyId = "id", SecretAccessKey = "hidden-value",
+        }, deadline: TimeSpan.FromSeconds(1));
+        (await FluentActions.Awaiting(() => store.GetAsync("production/index.json", 1000, default).WaitAsync(TimeSpan.FromSeconds(8)))
+            .Should().ThrowAsync<BrainFlowRefusedException>()).Which.Reason.Should().Be(BrainFlowReasons.Unreachable);
+        done.Cancel();
+        await serve;
+    }
+
+    private static int FreePort()
+    {
+        using var probe = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
+        probe.Start();
+        return ((IPEndPoint)probe.LocalEndpoint).Port;
+    }
+}

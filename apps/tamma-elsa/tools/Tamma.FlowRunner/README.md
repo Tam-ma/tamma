@@ -1,0 +1,153 @@
+# Tamma.FlowRunner
+
+Runs a Brain flow definition file (`<id>/<x.y.z>.json`) with no live cell. The runner has no flows of
+its own: every command needs a definition or a folder. Inside the process it hosts a Brain cell: Elsa with in-memory stores, the real bridge
+service, and the given flow version seeded together with the sub-flow versions it pins. A
+scripted client stands in for the Desktop. It needs no Docker, no database and no network.
+
+```
+dotnet run --project apps/tamma-elsa/tools/Tamma.FlowRunner -- <command> [options]
+
+  dry-run   --definition <file> [--engine N] [--break <activity>]... [--step]
+            [--title <text>] [--label <label>]... [--protocol v1|v2|v3] [--flows <dir>]
+            [--stubs <stubs.json>] [--capability <name>]... [--views]
+  sandbox   --definition <file> --script <replies.json> [--engine N] [--break <activity>]... [--step]
+            [--store memory] [--flows <dir>]
+  replay    --definition <file> --recording <run.jsonl> [--against <file>] [--engine N] [--flows <dir>]
+  manifest  --flows <dir>
+```
+
+- **dry-run**: every AI turn and Desktop action is stubbed. An `execute` directive gets a
+  succeeded receipt with the outputs its step declares (`OutputsOf(stage)` in the flow's policy,
+  found through `StageOutputs`), so every flow runs to a normal finish. An `await_human` gets its
+  first option, except an escalation, where the stub stops the run. Fan-out children are driven
+  too. `--stubs` changes the answer of chosen steps (see below).
+  `--capability` (repeatable) goes into the start request. A `v3` run is full v3 only with
+  `--capability full_v3`; without it the bridge runs it as v2, as a live cell does.
+  `--views` also prints what the bridge shows a client (`bridge.active`, `bridge.events`).
+- **sandbox**: replies come from a script file, in order. The store is in memory (`--store memory`;
+  there is no other store).
+- **replay**: feeds a recording's start request and replies to the definition. It reports, per
+  activity (the n-th run of each activity id), where the step outcomes differ from the recording,
+  and whether the run ended differently (`activity_id: run.finished`).
+  With `--against <file>`, it runs both versions on the same recording and compares them.
+- **manifest**: prints the release manifest of the definitions in `--flows <dir>`, plus what the
+  bridge starts: `roots` (`workflow_id`, `flow_id`, `desktop_only`) and `children` (`workflow_id`, `flow_id`).
+- `--engine N` checks the definition against engine `N`: its `requires.engine` and the engine
+  each activity it uses came with. N must be at most the engine this runner implements.
+- `--flows <dir>`: where sub-flow versions come from. The default is the `definitions` folder the
+  file sits in. A flow that starts sub-flows needs one of the two.
+
+## Events (stdout, JSON lines)
+
+Every line has `{ "schema": "tamma.flow-runner.event/v1", "seq", "flow_id", "flow_version", "engine", "type", … }`.
+A replay of two versions adds `"run": "a" | "b"`.
+
+| type | fields |
+|---|---|
+| `run.started` | `workflow_id`, `requires_engine`, `sha256`, `start` (title, labels, protocol_version, capabilities, trigger: the request), `protocol_version` (what the run got), `breakpoints`, `store` |
+| `stage.started` | `activity_id`, `activity_type`, `resumed`, `inputs` (evaluated) |
+| `stage.paused` | `activity_id`, `activity_type`, `reason` (`breakpoint` / `step`), `breakpoints` |
+| `stage.finished` | `activity_id`, `activity_type`, `status`, `outcome` (the port it left by, `suspended` while it waits, `Done` when it names none), `outputs` |
+| `bridge.directive` | `root`, `elsa_instance_id`, `decision` (bridge wire shape), `run_flow_id`, `run_flow_version`; or `error` {status, code, required_engine} |
+| `client.reply` | `kind` (`receipt` / `answer`), `stage_id`, `receipt` (StepReceipt wire shape) or `wait_id`/`choice`/`answer` (and `expired: true` when the wait expires), `elsa_instance_id`, `child` |
+| `bridge.active` | with `--views`, after each directive: `response`, the caller's active runs with any running children; or `error` |
+| `bridge.events` | with `--views`, once before `run.finished`, however the run ended: `response`, the root run's events; or `error`. Missing only when no run started |
+| `bridge.fan_in` | `elsa_instance_id`, `stage_id`, `children` (id and outcome): every fan-out child ended and the runner reported them to the parent |
+| `control.accepted` / `control.rejected` / `control.aborting` | the control line and why |
+| `stub.undeclared` | `workflow_id`, `stage_id`: a dry run met a step whose policy declares no outputs; its receipt says only `succeeded` |
+| `script.mismatch` | `reply_index`, `expected_stage`, `expected_kind`, `script` |
+| `replay.diff` | `activity_id`, `occurrence`, `activity_type`, the two outcomes, `kind` (`outcome_differs` / `only_in_…`) |
+| `replay.summary` | `compared`, `steps`, `differences`, `run_status` (how each run ended) |
+| `run.finished` | `status` (`finished`, `aborted`, `client_stopped`, `needs_newer_cell`, `bridge_error`, `max_interactions`, `not_a_root`), `detail`, `interactions`; `required_engine` for `needs_newer_cell` |
+
+## Control (stdin)
+
+The runner reads stdin only when `--break` or `--step` is given. Before a breakpoint step (or
+any step, with `--step`) it writes `stage.paused` and waits for a line:
+
+- `resume`: run on to the next breakpoint.
+- `step`: run this step and pause before the next one.
+- `abort`: stop here; the paused step does not run (`run.finished` with `status: aborted`).
+- `breakpoints [<activity> ...]`: replace the breakpoints (none clears them) and stay paused.
+
+Each pause reads one line, so a piped script is read in order. An `abort` sent while the run
+is not paused takes effect before the next step. When stdin ends while the run is paused, the run is aborted.
+
+## Stub overrides (`--stubs`)
+
+To try a failure or an escalation in a dry run, name the steps that should answer differently:
+
+```json
+{
+  "steps": {
+    "green": { "receipt": { "tests_passed": false } },
+    "desktop-issue-cycle/verify": [ { "receipt": { "tests_passed": false } }, {} ],
+    "approve": { "choice": "decline" },
+    "ask": { "expired": true },
+    "*": { "receipt": { "status": "failed" } }
+  }
+}
+```
+
+- A key is a stage id, or `<flow>/<stage>` for that flow only. The second form wins. `*` applies to
+  every step that neither form names; a step that is named never falls back to it.
+- `receipt` is merged into the normal stub receipt: objects merge, any other value replaces, `null` removes the field.
+- `choice` and `answer` answer a question to the person.
+- `expired: true` lets the question's deadline pass instead: the runner fires the wait's own timer, and
+  the flow leaves by its `Expired` port. It takes no `choice` or `answer` (exit 2). A wait without a
+  deadline never expires: the run ends as `client_stopped`.
+  When a fan-out child's wait expires there is no `bridge.directive` line for it; the run goes on with
+  what the bridge shows next.
+- An object applies on every visit to the step. A list applies visit by visit, then the normal stub returns.
+  A list under `*` counts the visits of each step.
+- A stage that hands out a step and then asks the person (such as `ask`) counts the two apart:
+  `receipt` entries go to the step, `choice`, `answer` and `expired` entries to the question.
+- An unknown field, a wrong type, a null in a list or an incomplete receipt is refused (exit 2). A step the run never reached is named on stderr (`*` never is).
+
+The `client.reply` events of a plain dry run show what each step normally reports. Any other
+`StepReceipt` field may be set too, such as `review_issues`. A stage that
+repeats an earlier value, such as `coding.red_tests_sha256`, needs the same override on both stages.
+
+## Adding a stage or a policy
+
+Add the stage to its policy's `OutputsOf`. A new policy also gets a line in
+`StageOutputs.ByPrepareActivity`. The runner tests dry-run every root flow and fail when a step
+declares nothing.
+
+## Testing a folder of definitions
+
+The runner tests always use small sample flows that they write themselves. The dry-run tests also
+run a folder of definitions (`<id>/<x.y.z>.json`): the one in `TAMMA_FLOW_DEFINITIONS`, else
+`apps/tamma-elsa/flows/brain/definitions` when there is one (not in this repo).
+They fail when the variable names a folder that is missing or empty.
+
+```
+TAMMA_FLOW_DEFINITIONS=<dir> dotnet test apps/tamma-elsa/tests/Tamma.FlowRunner.Tests --filter DefinitionFolderTests
+```
+
+## Script and recording files
+
+A sandbox script:
+
+```json
+{
+  "start": { "title": "Commit", "labels": [], "protocol_version": "v3", "capabilities": [], "trigger": null },
+  "replies": [
+    { "kind": "receipt", "stage_id": "stage", "receipt": { "status": "succeeded", "outcome": "staged" } },
+    { "kind": "answer", "stage_id": "approve", "choice": "approve" }
+  ]
+}
+```
+
+An answer may say `"expired": true` instead of `choice` or `answer`, as in a stubs file.
+
+A recording is the JSON lines of an earlier run. Replay uses `run.started` (`start`), every
+`client.reply`, every `stage.finished`, and `run.finished` if present. A cell or Desktop can record a run by writing those
+three line types.
+
+## Exit codes
+
+0 ok (finished or aborted) · 1 replay found differences (even when a run did not finish) · 2 usage,
+unreadable file (definition, script, recording or stubs) or a definition that does not load · 3 needs a
+newer engine · 4 the run did not finish (script ran out or mismatched, bridge error, 500 replies).

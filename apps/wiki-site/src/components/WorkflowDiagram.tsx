@@ -103,8 +103,8 @@ export default function WorkflowDiagram({ slug, height = 600 }: Props) {
     [dataset, navigate],
   );
 
-  if (failed || (dataset && !workflow)) {
-    // No metadata for this slug — render nothing (the page shows other sections).
+  if (failed || (dataset && !workflow?.nodes.length)) {
+    // No graph for this slug — render nothing (the page shows other sections).
     return null;
   }
 

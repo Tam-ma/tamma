@@ -13,6 +13,12 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="Tamma.Activities.Tests" />
+    <InternalsVisibleTo Include="Tamma.FlowRunner" />
+  </ItemGroup>
+
+  <!-- What a Brain flow definition must look like. The definitions themselves come from the flow store. -->
+  <ItemGroup>
+    <EmbeddedResource Include="..\..\flows\brain\schema\brain-flow.schema.json" LogicalName="brainflow-schema.json" />
   </ItemGroup>
 
   <ItemGroup>
@@ -33,6 +39,11 @@
          directly — ICronParser has no "next occurrence after an arbitrary
          anchor" overload) rather than inheriting it. No new download. -->
     <PackageReference Include="Cronos" Version="0.11.0" />
+
+    <!-- Brain flow store: S3 reads from R2, Ed25519 index signatures, definition schema -->
+    <PackageReference Include="AWSSDK.S3" Version="3.7.415.26" />
+    <PackageReference Include="BouncyCastle.Cryptography" Version="2.6.2" />
+    <PackageReference Include="NJsonSchema" Version="11.3.2" />
 
     <!-- ELSA Persistence -->
     <PackageReference Include="Elsa.EntityFrameworkCore" Version="3.5.3" />

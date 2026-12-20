@@ -100,6 +100,21 @@ public class BrainCellDecisionTests
         r.RationaleCode.Should().Be("cross_provider_review");
     }
 
+    [TestCase(BrainRole.Developer)]
+    [TestCase(BrainRole.Pentester)]
+    [TestCase(BrainRole.ProductOwner)]
+    public void Orc_SpecialistReviewVote_AvoidsThePreviousProvider(BrainRole seat)
+    {
+        var offers = new List<ProviderOffer> { Offer("anthropic", ModelTier.Frontier, 1f), Offer("openai", ModelTier.Frontier, 2f) };
+        var vote = BrainCellOrc.Decide("decision.review.x", seat, ModelTier.Frontier, offers, null, "anthropic", reviewVote: true);
+        vote.Selection!.Provider.Should().Be("openai");
+        vote.RationaleCode.Should().Be("cross_provider_review");
+
+        var work = BrainCellOrc.Decide("triage.context", seat, ModelTier.Frontier, offers, null, "anthropic");
+        work.Selection!.Provider.Should().Be("anthropic");
+        work.RationaleCode.Should().Be("tier_match");
+    }
+
     [Test]
     public void Orc_Review_WithOnlyThePreviousProvider_SaysSo()
     {

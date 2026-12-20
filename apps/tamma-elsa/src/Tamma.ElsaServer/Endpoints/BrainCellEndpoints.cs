@@ -1,6 +1,8 @@
 using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Tamma.ElsaServer.BrainCell;
+using Tamma.ElsaServer.BrainFlows;
+using Tamma.ElsaServer.BrainFlows.Store;
 
 namespace Tamma.ElsaServer.Endpoints;
 
@@ -101,7 +103,22 @@ public static class BrainCellEndpoints
         services.AddScoped<BrainCellAuthFilter>();
         services.AddScoped<IBrainCellBridgeService, ElsaBrainCellBridgeService>();
         services.AddScoped<BrainCellSeatEraser>();
+        if (options.Enabled) services.AddBrainFlowStore(BrainFlowStoreOptions.FromConfiguration(configuration));
+        else services.AddBrainFlowState(new BrainFlowStoreOptions());
         return options;
+    }
+
+    /// <summary>Registers what the cell knows of its flows, without a store to read them from.</summary>
+    public static IServiceCollection AddBrainFlowState(this IServiceCollection services, BrainFlowStoreOptions flows)
+        => services.AddSingleton(flows).AddSingleton<BrainFlowStoreState>();
+
+    /// <summary>Registers the flow store reader. WorkflowSeeder drives it.</summary>
+    public static IServiceCollection AddBrainFlowStore(this IServiceCollection services, BrainFlowStoreOptions flows)
+    {
+        services.AddBrainFlowState(flows);
+        if (flows.Missing.Count == 0) services.TryAddSingleton<IBrainFlowObjectStore, S3BrainFlowObjectStore>();
+        services.AddSingleton<BrainFlowStoreReader>();
+        return services;
     }
 
     public static IEndpointRouteBuilder MapBrainCellEndpoints(this IEndpointRouteBuilder app, BrainCellOptions options)
@@ -110,31 +127,11 @@ public static class BrainCellEndpoints
 
         var group = app.MapGroup(BrainCellWire.PathPrefix).AllowAnonymous();
 
-        // Readiness probe for the cell orchestrator; carries no secrets.
-        // Waits until WorkflowSeeder has published seeded definitions into Postgres.
-        group.MapGet("/health", (Tamma.ElsaServer.WorkflowSeedReadiness? seedReadiness) =>
-        {
-            if (seedReadiness is not null && !seedReadiness.IsReady)
-            {
-                return Results.Json(new
-                {
-                    ready = false,
-                    pool = options.Pool.ToWire(),
-                    cell_id = options.CellId,
-                    pack_version = options.PackVersion,
-                    protocol_version = BrainCellWire.ProtocolVersion,
-                }, statusCode: StatusCodes.Status503ServiceUnavailable);
-            }
+        // What this cell runs (cell, engine and protocol versions, flow versions, the flow store's last check); no secrets.
+        group.MapGet("/manifest", (BrainFlowStoreState flows) => Results.Ok(BrainReleaseManifest.For(options, flows)));
 
-            return Results.Ok(new
-            {
-                ready = true,
-                pool = options.Pool.ToWire(),
-                cell_id = options.CellId,
-                pack_version = options.PackVersion,
-                protocol_version = BrainCellWire.ProtocolVersion,
-            });
-        });
+        // Readiness probe for the cell orchestrator; carries no secrets.
+        group.MapGet("/health", Health);
 
         var signed = group.MapGroup(string.Empty).AddEndpointFilter<BrainCellAuthFilter>();
         signed.MapPost("/workflows/start", Start);
@@ -143,10 +140,33 @@ public static class BrainCellEndpoints
         signed.MapPost("/workflows/events", Events);
         signed.MapPost("/workflows/active", Active);
         signed.MapPost("/workflows/cancel", Cancel);
+        signed.MapPost("/workflows/intervene", Intervene);
+        signed.MapPost("/triggers/fire", FireTrigger);
+        signed.MapPost("/triggers/pending", PendingTriggers);
         signed.MapPost("/seats/erase", EraseSeat);
         signed.MapPost("/workflows/evaluate", Evaluate);
         signed.MapPost("/orc/decide", OrcDecide);
         return app;
+    }
+
+    /// <summary>
+    /// 503 with a <c>reason</c> until the definitions are seeded and the cell has a flow set.
+    /// <c>flows.seq</c> is the number of the set it runs.
+    /// </summary>
+    public static IResult Health(BrainCellOptions options, BrainFlowStoreState flows, Tamma.ElsaServer.WorkflowSeedReadiness seeding)
+    {
+        var reason = seeding.IsReady ? flows.Unavailable : seeding.HasFailed ? "seeding_failed" : "seeding";
+        var body = new Dictionary<string, object?>
+        {
+            ["ready"] = reason is null,
+            ["pool"] = options.Pool.ToWire(),
+            ["cell_id"] = options.CellId,
+            ["pack_version"] = options.PackVersion,
+            ["protocol_version"] = BrainCellWire.ProtocolVersion,
+            ["flows"] = BrainReleaseManifest.StoreOf(flows),
+        };
+        if (reason is not null) body["reason"] = reason;
+        return Results.Json(body, statusCode: reason is null ? StatusCodes.Status200OK : StatusCodes.Status503ServiceUnavailable);
     }
 
     public static Task<IResult> Start(HttpContext http, IBrainCellBridgeService bridge, BrainCellOptions options, CancellationToken ct)
@@ -172,6 +192,18 @@ public static class BrainCellEndpoints
     public static Task<IResult> Cancel(HttpContext http, IBrainCellBridgeService bridge, BrainCellOptions options, CancellationToken ct)
         => Handle<InternalCellCancelRequest, InternalCellDirectiveResponse>(
             http, options, r => r.Caller, r => bridge.CancelAsync(r, ct));
+
+    public static Task<IResult> Intervene(HttpContext http, IBrainCellBridgeService bridge, BrainCellOptions options, CancellationToken ct)
+        => Handle<InternalCellInterveneRequest, InternalCellDirectiveResponse>(
+            http, options, r => r.Caller, r => bridge.InterveneAsync(r, ct));
+
+    public static Task<IResult> FireTrigger(HttpContext http, IBrainCellBridgeService bridge, BrainCellOptions options, CancellationToken ct)
+        => Handle<InternalCellFireTriggerRequest, InternalCellTriggerDecision>(
+            http, options, r => r.Caller, r => bridge.FireTriggerAsync(r, ct));
+
+    public static Task<IResult> PendingTriggers(HttpContext http, IBrainCellBridgeService bridge, BrainCellOptions options, CancellationToken ct)
+        => Handle<InternalCellPendingTriggersRequest, PendingTriggersResponse>(
+            http, options, r => r.Caller, r => bridge.PendingTriggersAsync(r, ct));
 
     public static Task<IResult> EraseSeat(HttpContext http, BrainCellSeatEraser eraser, BrainCellOptions options, CancellationToken ct)
         => Handle<InternalCellEraseSeatRequest, EraseSeatResponse>(
@@ -211,6 +243,15 @@ public static class BrainCellEndpoints
         var result = await run(request).ConfigureAwait(false);
         return result.Ok
             ? Results.Text(BrainCellWire.Serialize(result.Value), "application/json", System.Text.Encoding.UTF8, 200)
-            : Results.Json(new { error = result.Error }, statusCode: result.StatusCode);
+            : result.RequiredEngine is { } requiredEngine
+                ? Results.Json(new
+                {
+                    error = result.Error,
+                    required_engine = requiredEngine,
+                    message = $"needs a cell with engine {requiredEngine} or later",
+                }, statusCode: result.StatusCode)
+                : result.Reason is { } reason
+                    ? Results.Json(new { error = result.Error, reason }, statusCode: result.StatusCode)
+                    : Results.Json(new { error = result.Error }, statusCode: result.StatusCode);
     }
 }
