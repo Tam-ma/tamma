@@ -19,6 +19,7 @@ on:
       - .github/workflows/release-flow-runner.yml
       - apps/tamma-elsa/global.json
       - apps/tamma-elsa/Directory.Build.props
+      - apps/tamma-elsa/flows/brain/schema/**
       - apps/tamma-elsa/tools/Tamma.FlowRunner/**
       - apps/tamma-elsa/src/Tamma.ElsaServer/**
       - apps/tamma-elsa/src/Tamma.Activities/**
@@ -31,6 +32,7 @@ on:
       - .github/workflows/release-flow-runner.yml
       - apps/tamma-elsa/global.json
       - apps/tamma-elsa/Directory.Build.props
+      - apps/tamma-elsa/flows/brain/schema/**
       - apps/tamma-elsa/tools/Tamma.FlowRunner/**
       - apps/tamma-elsa/src/Tamma.ElsaServer/**
       - apps/tamma-elsa/src/Tamma.Activities/**
@@ -102,10 +104,18 @@ jobs:
           esac
           tag="flow-runner-${sha:0:7}"
           build=true
-          if [ "$publish" = true ] && gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "::notice::$tag is released already"
-            build=false
-            publish=false
+          if [ "$publish" = true ]; then
+            # A tag of that name must be this commit's: seven characters can name two.
+            tagged=$(git rev-parse -q --verify "refs/tags/$tag^{commit}" || true)
+            if [ -n "$tagged" ] && [ "$tagged" != "$sha" ]; then
+              echo "::error::$tag names $tagged, not $sha"
+              exit 1
+            fi
+            if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+              echo "::notice::$tag is released already"
+              build=false
+              publish=false
+            fi
           fi
           echo "commit: $sha; tag: $tag; build: $build; publish: $publish"
           printf 'sha=%s\ntag=%s\nbuild=%s\npublish=%s\n' "$sha" "$tag" "$build" "$publish" >>"$GITHUB_OUTPUT"
@@ -184,6 +194,10 @@ jobs:
     if: needs.plan.outputs.publish == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    # One release at a time, so two runs for one commit cannot both publish.
+    concurrency:
+      group: release-flow-runner-publish
+      cancel-in-progress: false
     permissions:
       contents: write
       id-token: write
@@ -203,7 +217,9 @@ jobs:
             files+=("tamma-flow-runner-$t.tar.gz")
           done
           sha256sum "${files[@]}" | tee SHA256SUMS
+      # Provenance names the commit this run started on, so only when that is the one built.
       - uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
+        if: needs.plan.outputs.sha == github.sha
         with:
           subject-path: dist/*.tar.gz
       # All files at once: a release is never seen without one of them. It is never
@@ -215,6 +231,10 @@ jobs:
           TAG: ${{ needs.plan.outputs.tag }}
         run: |
           set -euo pipefail
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::notice::$TAG was released meanwhile"
+            exit 0
+          fi
           readme="https://github.com/$GITHUB_REPOSITORY/blob/$SHA/apps/tamma-elsa/tools/Tamma.FlowRunner/README.md"
           notes="Brain's flow runner, built from commit $SHA. It runs a Brain flow definition file on this computer with no live cell: no Docker, no database, no network. It holds no flows; each command is given a definition file or folder.
 
