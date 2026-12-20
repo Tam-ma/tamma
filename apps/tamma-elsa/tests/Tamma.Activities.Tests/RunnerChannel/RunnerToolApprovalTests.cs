@@ -121,6 +121,9 @@ public class RunnerToolApprovalTests
         handled.RecordAfterReply.Should().BeTrue("a grant for the run is a clear allow: the answer waits on no record");
         _gateEvents.Should().NotContain(e => e.Type.Contains("AUTHORIZED"), "the grant's record is written after the reply");
 
+        _appendFails = true;
+        await handled.AfterReply!.Invoking(write => write()).Should().ThrowAsync<InvalidOperationException>("the host queues and retries it");
+        _appendFails = false;
         await handled.AfterReply!();
         _gateEvents.Should().Contain(e => e.Type.Contains("AUTHORIZED"));
     }
@@ -213,6 +216,32 @@ public class RunnerToolApprovalTests
         _reader.Next = new ShellReading("fs.read", 5, Array.Empty<ShellReadPart>(), null, null);
         _gate.Next = new ToolLoopGateDecision(ToolLoopGateOutcome.Allowed, Shell, 10, 70, AutonomyGateEvaluator.ReasonBreakGlassBypass,
             BreakGlassState.Engaged(DateTimeOffset.UtcNow.AddHours(1), "incident"));
+        (await DecideAsync()).Data["decidedBy"]!.GetValue<string>().Should().Be("asked");
+    }
+
+    [Test]
+    public async Task WhileTheTenantsRecordsFail_ABreakGlassRecordThatCannotBeSaved_StopsNeitherAGrantNorTheAsk()
+    {
+        _gate.Next = new ToolLoopGateDecision(ToolLoopGateOutcome.Allowed, Shell, 10, 70, AutonomyGateEvaluator.ReasonBreakGlassBypass,
+            BreakGlassState.Engaged(DateTimeOffset.UtcNow.AddHours(1), "incident"));
+        _appendFails = true;
+        _health.MarkFailing(Tenant);
+        AnAskCanBeMinted();
+        (await DecideAsync()).Data["decidedBy"]!.GetValue<string>().Should().Be("asked");
+
+        _ledger.Setup(l => l.TryConsumeAsync(Tenant, null, "sess-1", Shell.ToWire(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ActionAuthorization { Id = Guid.NewGuid(), TenantId = Tenant });
+        (await DecideAsync()).Data["decidedBy"]!.GetValue<string>().Should().Be("grant");
+    }
+
+    [Test]
+    public async Task RecordsThatStartFailingWhileTheCommandIsRead_StopTheAutomaticAllow()
+    {
+        AnAskCanBeMinted();
+        _gate.Next = new ToolLoopGateDecision(ToolLoopGateOutcome.Allowed, Shell, 10, 70, AutonomyGateEvaluator.ReasonAutomated);
+        _reader.Next = new ShellReading("fs.read", 5, Array.Empty<ShellReadPart>(), null, null);
+        _reader.Reading = () => _health.MarkFailing(Tenant);
+
         (await DecideAsync()).Data["decidedBy"]!.GetValue<string>().Should().Be("asked");
     }
 
@@ -436,11 +465,13 @@ public class RunnerToolApprovalTests
     {
         public bool IsConfigured { get; set; } = true;
         public ShellReading Next { get; set; } = new("fs.read", 5, Array.Empty<ShellReadPart>(), null, null);
+        public Action? Reading { get; set; }
         public List<(string Command, ShellReadContext Context, int? Dial)> Seen { get; } = new();
 
         public Task<ShellReading> ReadAsync(string command, ShellReadContext context, int? dial = null, CancellationToken ct = default)
         {
             Seen.Add((command, context, dial));
+            Reading?.Invoke();
             return Task.FromResult(Next);
         }
 

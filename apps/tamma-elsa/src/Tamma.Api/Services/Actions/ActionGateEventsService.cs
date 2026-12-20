@@ -337,7 +337,8 @@ public sealed class ActionGateEventsService
 
     /// <summary>A ledger grant was consumed (43-9 uses this at the seams).</summary>
     public Task EmitAuthorizedAsync(
-        Guid? tenantId, Guid? userId, string actionKeyWire, string correlationId, Guid authorizationId)
+        Guid? tenantId, Guid? userId, string actionKeyWire, string correlationId, Guid authorizationId,
+        bool mustNotSwallow = false)
     {
         var tags = new Dictionary<string, string?>
         {
@@ -348,7 +349,7 @@ public sealed class ActionGateEventsService
         if (tenantId is Guid t) tags["tenantId"] = t.ToString();
         if (userId is Guid u) tags["userId"] = u.ToString();
         return AppendAsync(AuthorizedType, tenantId, tags,
-            new Dictionary<string, object?>(), mustNotSwallow: false);
+            new Dictionary<string, object?>(), mustNotSwallow);
     }
 
     /// <summary>

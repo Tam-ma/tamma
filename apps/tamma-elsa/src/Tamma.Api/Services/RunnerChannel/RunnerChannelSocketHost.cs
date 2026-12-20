@@ -520,9 +520,11 @@ public sealed class RunnerChannelSocketHost
         public int Dropped;
     }
 
-    /// <summary>One record waiting: the received event (<c>Data</c>) or a handler's own records (<c>After</c>).</summary>
-    private sealed class PendingRecord(RunnerChannelSession session, string? messageType, object? data, Func<Task>? after)
+    /// <summary>One record waiting: a channel event (<c>Data</c>) or a handler's own records (<c>After</c>).</summary>
+    private sealed class PendingRecord(RunnerChannelSession session, string? messageType, object? data, Func<Task>? after,
+        string eventType = RunnerChannelEventTypes.MessageReceived)
     {
+        public string EventType { get; } = eventType;
         public RunnerChannelSession Session { get; } = session;
         public string? MessageType { get; } = messageType;
         public object? Data { get; } = data;
@@ -539,15 +541,16 @@ public sealed class RunnerChannelSocketHost
     private readonly ConcurrentDictionary<Guid, TenantRecords> _pending = new();
 
     /// <summary>
-    /// Saves the received event (<paramref name="data"/>, when given) and then the handler's own
+    /// Saves a channel event (<paramref name="data"/>, when given) and then the handler's own
     /// records (<paramref name="after"/>). While the tenant's records are failing, or others wait
     /// before these, they are queued behind them and retried in the background; a write that
     /// fails starts that. True when everything was saved now.
     /// </summary>
-    private async Task<bool> SaveRecordAsync(RunnerChannelSession session, object? data, string? messageType, Func<Task>? after)
+    private async Task<bool> SaveRecordAsync(RunnerChannelSession session, object? data, string? messageType, Func<Task>? after,
+        string eventType = RunnerChannelEventTypes.MessageReceived)
     {
         var items = new List<PendingRecord>(2);
-        if (data is not null) items.Add(new PendingRecord(session, messageType, data, null));
+        if (data is not null) items.Add(new PendingRecord(session, messageType, data, null, eventType));
         if (after is not null) items.Add(new PendingRecord(session, messageType, null, after));
         if (items.Count == 0) return true;
 
@@ -640,7 +643,7 @@ public sealed class RunnerChannelSocketHost
     private async Task<bool> TryWriteAsync(PendingRecord item)
     {
         if (item.Data is not null)
-            return await WriteReceivedAsync(item.Session, item.Data, item.MessageType).ConfigureAwait(false);
+            return await _events.SessionAsync(item.EventType, item.Session, item.Data, item.MessageType).ConfigureAwait(false);
         try
         {
             await item.After!().ConfigureAwait(false);
@@ -670,9 +673,10 @@ public sealed class RunnerChannelSocketHost
         await SentAsync(connection.Session, message).ConfigureAwait(false);
     }
 
+    /// <summary>Records a sent message, behind any of the tenant's records still waiting, so the stream keeps its order.</summary>
     private Task<bool> SentAsync(RunnerChannelSession session, RunnerMessage message)
-        => _events.SessionAsync(RunnerChannelEventTypes.MessageSent, session,
-            new { id = message.Id, type = message.Type, replyTo = message.ReplyTo }, message.Type);
+        => SaveRecordAsync(session, new { id = message.Id, type = message.Type, replyTo = message.ReplyTo }, message.Type,
+            after: null, RunnerChannelEventTypes.MessageSent);
 
     /// <summary>The next text message, or null when the runner sent a close.</summary>
     private async Task<string?> ReceiveTextAsync(WebSocket socket, CancellationToken ct)

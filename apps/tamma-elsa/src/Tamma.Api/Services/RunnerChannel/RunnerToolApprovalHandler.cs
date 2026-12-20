@@ -150,8 +150,9 @@ public sealed class RunnerToolApprovalHandler(IServiceScopeFactory scopes, ILogg
             ?? throw new InvalidOperationException("The tenant's dial could not be read.");
         var decision = gate.Evaluate(tool, input, dial);
 
-        // Read once per call, so one call is decided under one state.
-        var trouble = services.GetService<RunnerRecordHealth>()?.IsFailing(session.TenantId) == true;
+        // Read again after the reader and the judge, which take time: a record that failed meanwhile counts.
+        var health = services.GetService<RunnerRecordHealth>();
+        bool Trouble() => health?.IsFailing(session.TenantId) == true;
 
         // Desktop's shell reader (when pinned) reads the command; a reading only raises the call.
         ShellReading? reading = null;
@@ -168,7 +169,7 @@ public sealed class RunnerToolApprovalHandler(IServiceScopeFactory scopes, ILogg
             // names its actions; the engine decides by their levels and the tenant's policy is
             // applied to each named action. An allow restores the shell's own decision, never more.
             // Never while records fail: its allow would be automatic, so the person is asked.
-            if (!trouble && reading.RoutingKind == UnclearKind && decision.IsDenied && !shell.IsDenied && IsJudgeable(decision)
+            if (!Trouble() && reading.RoutingKind == UnclearKind && decision.IsDenied && !shell.IsDenied && IsJudgeable(decision)
                 && services.GetService<ShellJudge>() is { } judge && services.GetService<IShellJudgeModel>() is { } model)
             {
                 judgement = ShellJudge.UnderPolicy(
@@ -178,7 +179,7 @@ public sealed class RunnerToolApprovalHandler(IServiceScopeFactory scopes, ILogg
                     return new Answer("allow", "llm_judged", shell.ActionKey?.ToWire(), null, null, dial) { Reading = reading, Judgement = judgement };
             }
         }
-        return await AnswerAsync(session, tool, input, role, turn, decision, dial, trouble, services, ct).ConfigureAwait(false)
+        return await AnswerAsync(session, tool, input, role, turn, decision, dial, Trouble(), services, ct).ConfigureAwait(false)
             with { Reading = reading, Judgement = judgement };
     }
 
@@ -202,11 +203,21 @@ public sealed class RunnerToolApprovalHandler(IServiceScopeFactory scopes, ILogg
         var actionKey = decision.ActionKey?.ToWire();
         if (decision.BreakGlass is { } breakGlass && gateEvents is not null)
         {
-            await gateEvents.EmitBreakGlassBypassAsync(
-                actionKey ?? tool, actionGroupWire: null, breakGlass, seam: Seam,
-                outcome: decision.IsDenied || trouble ? "denied" : "automated", autonomyLevel: decision.Dial,
-                effectiveMinAutonomy: decision.MinAutonomy, tenantId: session.TenantId, correlationId: correlation,
-                degradedReason: AutonomyGateEvaluator.ReasonPolicySnapshotUnavailable).ConfigureAwait(false);
+            try
+            {
+                await gateEvents.EmitBreakGlassBypassAsync(
+                    actionKey ?? tool, actionGroupWire: null, breakGlass, seam: Seam,
+                    outcome: decision.IsDenied || trouble ? "denied" : "automated", autonomyLevel: decision.Dial,
+                    effectiveMinAutonomy: decision.MinAutonomy, tenantId: session.TenantId, correlationId: correlation,
+                    degradedReason: AutonomyGateEvaluator.ReasonPolicySnapshotUnavailable).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (trouble && ex is not OperationCanceledException)
+            {
+                // Break glass allows nothing while records fail, so its record must not stop a
+                // person's grant or the ask.
+                logger.LogError(ex, "A break-glass record could not be saved (tenant {TenantId}, session {SessionId}).",
+                    session.TenantId, session.SessionId);
+            }
         }
         // The agent's question goes to a person as agent.question (RunnerAgentQuestionHandler).
         // As a tool approval an allow would let the agent answer itself, so it is refused at any dial.
@@ -290,12 +301,13 @@ public sealed class RunnerToolApprovalHandler(IServiceScopeFactory scopes, ILogg
             pending?.Id, dial);
     }
 
+    // Throws when it cannot be saved, so the host queues it and retries.
     private async Task EmitAuthorizedAsync(Guid sessionTenant, Guid? tenantId, Guid? userId, string actionKey, string correlation, Guid grantId)
     {
         await using var scope = scopes.CreateAsyncScope();
         scope.ServiceProvider.GetRequiredService<ITenantContext>().SetTenantId(sessionTenant);
         await scope.ServiceProvider.GetRequiredService<ActionGateEventsService>()
-            .EmitAuthorizedAsync(tenantId, userId, actionKey, correlation, grantId).ConfigureAwait(false);
+            .EmitAuthorizedAsync(tenantId, userId, actionKey, correlation, grantId, mustNotSwallow: true).ConfigureAwait(false);
     }
 
     private sealed record Answer(string Decision, string DecidedBy, string? ActionKey, string? Reason, Guid? AuthorizationId, int? Dial)

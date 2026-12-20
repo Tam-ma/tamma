@@ -450,6 +450,11 @@ public class RunnerChannelSocketTests
         var received = _events.All.Where(e => e.Type == RunnerChannelEventTypes.MessageReceived).Select(e => e.Data).ToList();
         received.Should().HaveCount(3, "c1 and the two asks, each saved once");
         received[0].Should().Contain("\"id\":\"c1\"").And.Contain("\"decision\":\"allow\"");
+        var stream = _events.All.ToList();
+        foreach (var id in new[] { "c1", "c2", "c3" })
+            stream.FindIndex(e => e.Type == RunnerChannelEventTypes.MessageSent && e.Data.Contains($"\"replyTo\":\"{id}\""))
+                .Should().BeGreaterThan(stream.FindIndex(e => e.Type == RunnerChannelEventTypes.MessageReceived && e.Data.Contains($"\"id\":\"{id}\"")),
+                    "a reply's record waits behind the message it answers");
 
         // Clear allows are answered first again.
         var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
