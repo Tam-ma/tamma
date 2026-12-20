@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using Tamma.Activities.BrainCell;
@@ -275,6 +276,39 @@ public static partial class DesktopCodingPolicy
         SelfReview => new[] { "error_handling", "logging", "traces", "data", "tests", "docs", "config" },
         _ => Array.Empty<string>(),
     };
+
+    /// <summary>What a passing receipt of <paramref name="stage"/> carries (<see cref="StageOutputs"/>); null for an unknown stage.</summary>
+    public static IReadOnlyList<StageOutput>? OutputsOf(string stage)
+    {
+        var redTests = StageOutputs.Of("coding.red_tests_sha256", StageOutputs.Sha256);
+        IReadOnlyList<StageOutput>? outputs = stage switch
+        {
+            Design => new[] { StageOutputs.Documents("plan") },
+            Red => new[]
+            {
+                StageOutputs.ActionDone, StageOutputs.Documents("test_report"), redTests,
+                StageOutputs.Of("coding.tests_written", 1),
+                StageOutputs.Of("coding.tests_failed", 1),
+                StageOutputs.Of("coding.fail_reason", FailAssertion),
+            },
+            Green or Refactor => new[] { StageOutputs.ActionDone, StageOutputs.TestsPassed, redTests },
+            RedReview => new[] { StageOutputs.ReviewApproved },
+            Verify => new[] { StageOutputs.TestsPassed, StageOutputs.LintPassed },
+            SelfReview => new[]
+            {
+                StageOutputs.ReviewApproved, StageOutputs.TestsPassed, StageOutputs.Documents("summary", "test_report"),
+                StageOutputs.Of("coding.tests_total", 1),
+                StageOutputs.Of("coding.change_sha256", StageOutputs.Sha256),
+            },
+            _ => StageOutputs.Shared(stage),
+        };
+        var checks = RequiredChecks(stage);
+        return outputs is null || checks.Count == 0 ? outputs : outputs.Append(StageOutputs.Of("coding.checks",
+            new JsonArray(checks.Select(id => (JsonNode)new JsonObject
+            {
+                ["id"] = id, ["status"] = StatusDone, ["evidence"] = "stub evidence",
+            }).ToArray()))).ToList();
+    }
 
     /// <summary>Items that must be <c>done</c>; every other item may be <c>n/a</c> with the reason as evidence.</summary>
     public static bool MustBeDone(string stage, string id) => (stage, id) switch

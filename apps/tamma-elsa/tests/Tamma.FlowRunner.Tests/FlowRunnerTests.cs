@@ -1,12 +1,14 @@
 using System.Text.Json.Nodes;
 using FluentAssertions;
 using NUnit.Framework;
+using Tamma.ElsaServer.BrainCell;
 using Tamma.ElsaServer.BrainFlows;
+using static Tamma.FlowRunner.Tests.Runner;
 
 namespace Tamma.FlowRunner.Tests;
 
 /// <summary>
-/// The runner end to end, in process: real definition files, the real bridge on an in-memory
+/// The runner end to end, in process: sample definition files, the real bridge on an in-memory
 /// Elsa, stdout captured as JSON lines and stdin scripted.
 /// </summary>
 [TestFixture]
@@ -71,11 +73,11 @@ public class FlowRunnerTests
         events.Last()["detail"]!.GetValue<string>().Should().Be("complete");
 
         var started = events.Where(e => Type(e) == "stage.started").ToList();
-        started.Should().Contain(e => e["activity_id"]!.GetValue<string>() == "InitRepoGit");
-        started.First(e => e["activity_id"]!.GetValue<string>() == "InitRepoGit")["inputs"]!["workflowId"]!
+        started.Should().Contain(e => e["activity_id"]!.GetValue<string>() == "Init");
+        started.First(e => e["activity_id"]!.GetValue<string>() == "Init")["inputs"]!["workflowId"]!
             .GetValue<string>().Should().Be("git-commit-push");
 
-        var prepare = events.Where(e => Type(e) == "stage.finished" && e["activity_id"]!.GetValue<string>() == "PrepareStep").ToList();
+        var prepare = events.Where(e => Type(e) == "stage.finished" && e["activity_id"]!.GetValue<string>() == "Prepare").ToList();
         prepare.Should().NotBeEmpty();
         prepare.Select(e => e["outcome"]!.GetValue<string>()).Should().Contain(new[] { "ExecuteStep", "Approve", "Terminal" });
         prepare[0]["outputs"]!["stageId"]!.GetValue<string>().Should().Be("stage");
@@ -85,44 +87,77 @@ public class FlowRunnerTests
         events.Should().Contain(e => Type(e) == "client.reply" && e["kind"]!.GetValue<string>() == "answer");
     }
 
+    // ── dry run overrides ───────────────────────────────────────────────
+
     [Test]
-    public async Task Dry_run_drives_fan_out_children_to_the_end()
+    public void A_partial_object_override_keeps_the_declared_rest()
     {
-        var (code, output, _) = await RunAsync("dry-run", "--definition", Definition("desktop-issue-cycle"), "--label", "fanout:2", "--protocol", "v2");
-        code.Should().Be(0, output);
-        var events = Lines(output);
-        events.Should().Contain(e => Type(e) == "client.reply" && e["child"]!.GetValue<bool>());
-        events.Last()["status"]!.GetValue<string>().Should().Be("finished");
-        events.Last(e => Type(e) == "bridge.directive")["root"]!.GetValue<bool>().Should().BeTrue("the parent ends the run, not its last child");
+        var stubs = StubOverrides.Load("""{"steps":{"accept":{"receipt":{"acceptance":{"met":0,"unmet":1}}}}}""");
+        var flow = BrainFlowCatalog.Parse(File.ReadAllText(Definition("desktop-issue-cycle")));
+        var client = new StubClient(new[] { flow }, stubs, new EventSink(TextWriter.Null, flow.FlowId, flow.Version.ToString(), 1, null));
+        var accept = new InternalStep
+        {
+            StageId = "accept", Role = BrainRole.Orchestrator, RecommendedTier = ModelTier.Fast, Brief = "", AcceptanceChecks = new(), ExactCalls = new(), MaxRetries = 0,
+        };
+        var reply = client.Reply(new Directive("i", "b", flow.FlowId, new InternalCellDecision.Execute(accept), false, flow.FlowId, flow.Version.ToString()));
+        var counts = reply.Should().BeOfType<ClientReply.Receipt>().Subject.Body.Acceptance!;
+        (counts.Criteria, counts.Met, counts.Unmet, counts.Untested).Should().Be((1, 0, 1, 0));
     }
 
     [Test]
-    public async Task After_the_fan_in_the_parent_runs_its_remaining_stages()
+    public async Task An_override_that_leaves_a_receipt_incomplete_is_a_usage_error()
     {
-        // Docs work goes to desktop-subtask children, which the stub receipts complete.
-        var (code, output, _) = await RunAsync("dry-run", "--definition", Definition("desktop-issue-cycle"),
-            "--label", "fanout:2", "--label", "tamma:docs", "--protocol", "v2");
-        code.Should().Be(0, output);
-        var events = Lines(output);
-        var fanIn = events.Single(e => Type(e) == "bridge.fan_in");
-        fanIn["children"]!.AsArray().Select(c => c!["outcome"]!.GetValue<string>()).Should().Equal("completed", "completed");
-        events.Skip(events.IndexOf(fanIn)).Where(e => Type(e) == "client.reply" && !e["child"]!.GetValue<bool>())
-            .Select(e => e["stage_id"]!.GetValue<string>()).Should().Contain("verify").And.Contain("review");
-        events.Last()["status"]!.GetValue<string>().Should().Be("finished");
+        var stubs = Write("stubs.json", """{"steps":{"design":{"receipt":{"status":null}}}}""");
+        var (code, _, error) = await RunAsync("dry-run", "--definition", Definition("desktop-coding"), "--stubs", stubs);
+        code.Should().Be(Program.ExitUsage);
+        error.Should().Contain("cannot use the stubs").And.Contain("design");
     }
 
-    [TestCase("desktop-triage")]
-    [TestCase("desktop-coding")]
-    [TestCase("desktop-requirements")]
-    [TestCase("desktop-debug")]
-    [TestCase("repo-hygiene")]
-    public async Task Dry_run_ends_every_root_flow(string flowId)
+    [Test]
+    public async Task An_override_list_applies_visit_by_visit_then_the_normal_stub_returns()
     {
-        var (code, output, _) = await RunAsync("dry-run", "--definition", Definition(flowId));
-        var finished = Lines(output).Last();
-        Type(finished).Should().Be("run.finished");
-        finished["status"]!.GetValue<string>().Should().Be("finished", output);
+        var stubs = Write("stubs.json", """{"steps":{"red":[{"receipt":{"coding":{"tests_failed":0}}}]}}""");
+        var (_, output, _) = await RunAsync("dry-run", "--definition", Definition("desktop-coding"), "--stubs", stubs);
+        var events = Lines(output);
+        events.Where(e => Type(e) == "client.reply" && e["stage_id"]!.GetValue<string>() == "red")
+            .Select(e => e["receipt"]!["coding"]!["tests_failed"]!.GetValue<int>()).Should().Equal(0, 1);
+        FinishedNormally(events);
+    }
+
+    [Test]
+    public async Task An_override_for_a_step_the_run_never_reached_is_named()
+    {
+        var stubs = Write("stubs.json", """{"steps":{"grene":{"receipt":{"tests_passed":false}}}}""");
+        var (code, _, error) = await RunAsync("dry-run", "--definition", Definition("desktop-coding"), "--stubs", stubs);
         code.Should().Be(0);
+        error.Should().Contain("grene").And.Contain("never used");
+    }
+
+    [TestCase("""[]""")]
+    [TestCase("""{"steps":{"red":7}}""")]
+    [TestCase("""{"steps":{"red":[]}}""")]
+    [TestCase("""{"stepz":{}}""")]
+    [TestCase("""{"steps":{"red":{"reciept":{}}}}""")]
+    [TestCase("""{"steps":{"red":{"receipt":{"test_passed":false}}}}""")]
+    [TestCase("""{"steps":{"red":{"receipt":{"coding":{"tests_failed":"none"}}}}}""")]
+    [TestCase("""{"steps":{"red":{"receipt":{"status":"meh"}}}}""")]
+    [TestCase("""{"steps":{"approve":{"choice":3}}}""")]
+    [TestCase("""{"steps":{"red":{},"red":{}}}""")]
+    [TestCase("""{"steps":{"red":{"receipt":{"documents":[null]}}}}""")]
+    [TestCase("""{"steps":{"red":{"receipt":{"test_passed":null}}}}""")]
+    public async Task A_malformed_override_file_is_a_usage_error(string stubs)
+    {
+        var (code, output, error) = await RunAsync("dry-run", "--definition", Definition("desktop-coding"), "--stubs", Write("stubs.json", stubs));
+        code.Should().Be(Program.ExitUsage, output);
+        error.Should().Contain("cannot read the stubs");
+    }
+
+    [Test]
+    public async Task Only_a_dry_run_takes_stubs()
+    {
+        var (code, _, error) = await RunAsync("sandbox", "--definition", "x.json", "--script", "s.json", "--stubs", "o.json");
+        code.Should().Be(Program.ExitUsage);
+        error.Should().Contain("--stubs");
     }
 
     [Test]
@@ -138,15 +173,15 @@ public class FlowRunnerTests
     [Test]
     public async Task A_breakpoint_pauses_before_the_step_until_resume()
     {
-        var (code, output, _) = await RunAsync(new[] { "dry-run", "--definition", Definition("git-commit-push"), "--break", "Report" },
+        var (code, output, _) = await RunAsync(new[] { "dry-run", "--definition", Definition("git-commit-push"), "--break", "Finish" },
             stdin: "resume\n");
         code.Should().Be(0, output);
         var events = Lines(output);
         var paused = events.Single(e => Type(e) == "stage.paused");
-        paused["activity_id"]!.GetValue<string>().Should().Be("Report");
+        paused["activity_id"]!.GetValue<string>().Should().Be("Finish");
         paused["reason"]!.GetValue<string>().Should().Be("breakpoint");
         var pausedAt = events.IndexOf(paused);
-        events.Skip(pausedAt + 1).First(e => Type(e) == "stage.started")["activity_id"]!.GetValue<string>().Should().Be("Report");
+        events.Skip(pausedAt + 1).First(e => Type(e) == "stage.started")["activity_id"]!.GetValue<string>().Should().Be("Finish");
         events.Last()["status"]!.GetValue<string>().Should().Be("finished");
     }
 
@@ -165,7 +200,7 @@ public class FlowRunnerTests
     [Test]
     public async Task Unknown_control_lines_are_rejected_and_the_run_stays_paused()
     {
-        var (_, output, _) = await RunAsync(new[] { "dry-run", "--definition", Definition("git-commit-push"), "--break", "InitRepoGit" },
+        var (_, output, _) = await RunAsync(new[] { "dry-run", "--definition", Definition("git-commit-push"), "--break", "Init" },
             stdin: "go\nabort\n");
         var events = Lines(output);
         events.Should().Contain(e => Type(e) == "control.rejected" && e["line"]!.GetValue<string>() == "go");
@@ -250,7 +285,7 @@ public class FlowRunnerTests
         events.Should().Contain(e => e["run"] != null && e["run"]!.GetValue<string>() == "b" && e["flow_version"]!.GetValue<string>() == "1.0.1");
         var diffs = events.Where(e => Type(e) == "replay.diff").ToList();
         diffs.Should().NotBeEmpty();
-        diffs.Should().Contain(d => d["activity_id"]!.GetValue<string>() == "PrepareStep");
+        diffs.Should().Contain(d => d["activity_id"]!.GetValue<string>() == "Prepare");
         Lines(output).Last()["differences"]!.GetValue<int>().Should().Be(diffs.Count);
         code.Should().Be(Program.ExitDifferences);
     }
@@ -265,23 +300,24 @@ public class FlowRunnerTests
             json, "(\"maxSteps\": \\{[^}]*\"value\": )\\d+", "${1}1"));
 
         var (code, output, _) = await RunAsync("replay", "--definition", Definition("desktop-issue-cycle"), "--against", changed,
-            "--flows", s_definitions.Value, "--recording", recording);
+            "--flows", SampleFlows.Folder, "--recording", recording);
         code.Should().Be(Program.ExitDifferences, output);
         Lines(output).Should().Contain(e => Type(e) == "replay.diff" && e["kind"]!.GetValue<string>() == "outcome_differs"
-            && e["activity_id"]!.GetValue<string>() == "PrepareStep");
+            && e["activity_id"]!.GetValue<string>() == "Prepare");
     }
 
     [Test]
     public async Task A_replay_reports_a_run_that_ends_differently_after_the_same_steps()
     {
-        var (_, recorded, _) = await RunAsync("dry-run", "--definition", Definition("desktop-issue-cycle"), "--protocol", "v1");
+        var stubs = Write("stubs.json", """{"steps":{"desktop-coding/design":{"receipt":{"status":"blocked"}}}}""");
+        var (_, recorded, _) = await RunAsync("dry-run", "--definition", Definition("desktop-issue-cycle"), "--protocol", "v1", "--stubs", stubs);
         var recording = Write("run.jsonl", recorded);
         // Same steps, but the run halts on its budget where it used to escalate the failed child.
         var changed = Variant("desktop-issue-cycle", "1.1.0", json => System.Text.RegularExpressions.Regex.Replace(
             json, "(\"maxSteps\": \\{[^}]*\"value\": )\\d+", "${1}1"));
 
         var (code, output, _) = await RunAsync("replay", "--definition", Definition("desktop-issue-cycle"), "--against", changed,
-            "--flows", s_definitions.Value, "--recording", recording);
+            "--flows", SampleFlows.Folder, "--recording", recording);
         code.Should().Be(Program.ExitDifferences, output);
         var diff = Lines(output).Single(e => Type(e) == "replay.diff");
         diff["activity_id"]!.GetValue<string>().Should().Be("run.finished");
@@ -314,7 +350,7 @@ public class FlowRunnerTests
         IEnumerable<string> ChildVersions(string run) => Lines(output)
             .Where(e => Type(e) == "bridge.directive" && e["run"]!.GetValue<string>() == run && !e["root"]!.GetValue<bool>())
             .Select(e => e["run_flow_version"]!.GetValue<string>()).Distinct();
-        ChildVersions("a").Should().Equal(BrainFlowCatalog.Latest("desktop-coding").Version.ToString());
+        ChildVersions("a").Should().Equal(SampleFlows.Version);
         ChildVersions("b").Should().Equal("1.1.0");
     }
 
@@ -333,21 +369,14 @@ public class FlowRunnerTests
 
     // ── helpers ─────────────────────────────────────────────────────────
 
-    private static readonly Lazy<string> s_definitions = new(() =>
-    {
-        var dir = new DirectoryInfo(TestContext.CurrentContext.TestDirectory);
-        while (dir is not null && !Directory.Exists(Path.Combine(dir.FullName, "flows", "brain", "definitions"))) dir = dir.Parent;
-        return Path.Combine(dir?.FullName ?? throw new DirectoryNotFoundException("flows/brain/definitions"), "flows", "brain", "definitions");
-    });
-
     private static string Definition(string flowId)
-        => Path.Combine(s_definitions.Value, flowId, BrainFlowCatalog.Latest(flowId).Version + ".json");
+        => Path.Combine(SampleFlows.Folder, flowId, SampleFlows.Version + ".json");
 
     /// <summary>A new version of a flow in a temp definitions folder (only variants live there; pass <c>--flows</c> for the rest).</summary>
     private string Variant(string flowId, string version, Func<string, string> edit)
     {
         var json = File.ReadAllText(Definition(flowId))
-            .Replace($"\"tamma:flowVersion\": \"{BrainFlowCatalog.Latest(flowId).Version}\"", $"\"tamma:flowVersion\": \"{version}\"");
+            .Replace($"\"tamma:flowVersion\": \"{SampleFlows.Version}\"", $"\"tamma:flowVersion\": \"{version}\"");
         var dir = Path.Combine(_tmp, "definitions", flowId);
         Directory.CreateDirectory(dir);
         var path = Path.Combine(dir, version + ".json");
@@ -362,22 +391,4 @@ public class FlowRunnerTests
         return path;
     }
 
-    private static Task<(int Code, string Out, string Err)> RunAsync(params string[] args) => RunAsync(args, stdin: "");
-
-    private static async Task<(int Code, string Out, string Err)> RunAsync(string[] args, string stdin)
-    {
-        using var input = new StringReader(stdin);
-        using var output = new StringWriter();
-        using var error = new StringWriter();
-        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
-        var code = await Program.RunAsync(args, input, output, error, timeout.Token);
-        return (code, output.ToString(), error.ToString());
-    }
-
-    private static List<JsonObject> Lines(string output)
-        => output.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => JsonNode.Parse(l)!.AsObject()).ToList();
-
-    private static string Type(JsonObject e) => e["type"]!.GetValue<string>();
-
-    private static IEnumerable<string> Types(IEnumerable<JsonObject> events) => events.Select(Type);
 }

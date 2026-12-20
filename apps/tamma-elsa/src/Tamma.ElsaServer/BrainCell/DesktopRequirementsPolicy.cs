@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using Tamma.Activities.BrainCell;
@@ -164,6 +165,26 @@ public static partial class DesktopRequirementsPolicy
                     ? WaitForHumanResponseActivity.NoTimeout
                     : Math.Clamp(waitTimeoutSeconds, 60, WaitForHumanResponseActivity.MaxTimeoutSeconds),
         };
+
+    /// <summary>What a passing receipt of <paramref name="stage"/> carries (<see cref="StageOutputs"/>); null for an unknown stage.</summary>
+    public static IReadOnlyList<StageOutput>? OutputsOf(string stage) => stage switch
+    {
+        Assess => new[]
+        {
+            StageOutputs.Of("requirements.verdict", VerdictProceed),
+            StageOutputs.Of("requirements.cause_unknown", false),
+        },
+        Ask => new[]
+        {
+            StageOutputs.Of("requirements.questions", new JsonArray(new JsonObject
+            {
+                ["text"] = "Which option should it use?", ["options"] = new JsonArray("The default"),
+            })),
+        },
+        Incorporate => new[] { StageOutputs.Of("requirements.new_questions", false) },
+        Write => new[] { StageOutputs.Documents("plan") },
+        _ => null,
+    };
 
     /// <summary>The cell keeps a fixed marker in place of the request; the computer has the request.</summary>
     public static string SafeIssueJson() => BrainCellWire.Serialize(new IssueContext { Title = "Desktop request" });
