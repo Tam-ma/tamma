@@ -131,6 +131,31 @@ public static class DesktopTriagePolicy
     public const string WriteLabels = "labels.write";
     public const string Unmark = "triage.unmark";
 
+    /// <summary>What a passing receipt of <paramref name="stage"/> carries (<see cref="StageOutputs"/>); null for an unknown stage.</summary>
+    public static IReadOnlyList<StageOutput>? OutputsOf(string stage)
+    {
+        var children = StageOutputs.Of("triage.child_count", TriageFlowLimits.MinChildren);
+        return stage switch
+        {
+            Mark or Context or Ask or Fold or Criteria or WriteLabels or Unmark => StageOutputs.None,
+            Score => new[] { StageOutputs.Of("triage.clarity", "clear") },
+            Draft => new[]
+            {
+                StageOutputs.Of("triage.kind", TriageKind.Feature.ToWire()),
+                StageOutputs.Of("triage.priority", TriagePriority.Normal.ToLabel()),
+                StageOutputs.Of("triage.automation", TriageAutomation.TammaAuto.ToLabel()),
+                StageOutputs.Of("triage.split", false),
+                StageOutputs.Of("triage.cause_unknown", false),
+            },
+            Decompose or CreateChildren => new[] { children },
+            _ when stage == SplitDecide
+                   || s_panelSeats.Where((_, i) => stage == ReviewStage(i, v3: true) || stage == ReviewStage(i, v3: false)).Any()
+                   || s_splitReviewSeats.Where((_, i) => stage == SplitReviewStage(i)).Any()
+                => new[] { StageOutputs.ReviewApproved },
+            _ => null,
+        };
+    }
+
     /// <summary>True for deterministic bookkeeping stages (orchestrator, zero LLM calls, <c>executed_role</c> omitted).</summary>
     public static bool IsBookkeepingStage(string? stage)
         => stage is Mark or CreateChildren or WriteLabels or Unmark;

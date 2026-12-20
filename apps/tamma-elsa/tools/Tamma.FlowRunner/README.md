@@ -10,6 +10,7 @@ dotnet run --project apps/tamma-elsa/tools/Tamma.FlowRunner -- <command> [option
 
   dry-run   --definition <file> [--engine N] [--break <activity>]... [--step]
             [--title <text>] [--label <label>]... [--protocol v1|v2|v3] [--flows <dir>]
+            [--stubs <stubs.json>]
   sandbox   --definition <file> --script <replies.json> [--engine N] [--break <activity>]... [--step]
             [--store memory] [--flows <dir>]
   replay    --definition <file> --recording <run.jsonl> [--against <file>] [--engine N] [--flows <dir>]
@@ -17,11 +18,10 @@ dotnet run --project apps/tamma-elsa/tools/Tamma.FlowRunner -- <command> [option
 ```
 
 - **dry-run**: every AI turn and Desktop action is stubbed. An `execute` directive gets a
-  succeeded receipt that passes the generic gates (tests, lint, review, acceptance, git
-  outcomes). An `await_human` gets its first option, except an escalation, where the stub stops
-  the run. Fan-out children are driven too. Stub receipts carry no stage-specific fields
-  (triage, requirements, coding checklists), so flows that need them end at an escalation.
-  Use a sandbox script to go further.
+  succeeded receipt with the outputs its step declares (`OutputsOf(stage)` in the flow's policy,
+  found through `StageOutputs`), so every flow runs to a normal finish. An `await_human` gets its
+  first option, except an escalation, where the stub stops the run. Fan-out children are driven
+  too. `--stubs` changes the answer of chosen steps (see below).
 - **sandbox**: replies come from a script file, in order. The store is in memory (`--store memory`;
   there is no other store).
 - **replay**: feeds a recording's start request and replies to the definition. It reports, per
@@ -49,6 +49,7 @@ A replay of two versions adds `"run": "a" | "b"`.
 | `client.reply` | `kind` (`receipt` / `answer`), `stage_id`, `receipt` (StepReceipt wire shape) or `wait_id`/`choice`/`answer`, `elsa_instance_id`, `child` |
 | `bridge.fan_in` | `elsa_instance_id`, `stage_id`, `children` (id and outcome): every fan-out child ended and the runner reported them to the parent |
 | `control.accepted` / `control.rejected` / `control.aborting` | the control line and why |
+| `stub.undeclared` | `workflow_id`, `stage_id`: a dry run met a step whose policy declares no outputs; its receipt says only `succeeded` |
 | `script.mismatch` | `reply_index`, `expected_stage`, `expected_kind`, `script` |
 | `replay.diff` | `activity_id`, `occurrence`, `activity_type`, the two outcomes, `kind` (`outcome_differs` / `only_in_…`) |
 | `replay.summary` | `compared`, `steps`, `differences`, `run_status` (how each run ended) |
@@ -66,6 +67,48 @@ any step, with `--step`) it writes `stage.paused` and waits for a line:
 
 Each pause reads one line, so a piped script is read in order. An `abort` sent while the run
 is not paused takes effect before the next step. When stdin ends while the run is paused, the run is aborted.
+
+## Stub overrides (`--stubs`)
+
+To try a failure or an escalation in a dry run, name the steps that should answer differently:
+
+```json
+{
+  "steps": {
+    "green": { "receipt": { "tests_passed": false } },
+    "desktop-issue-cycle/verify": [ { "receipt": { "tests_passed": false } }, {} ],
+    "approve": { "choice": "decline" }
+  }
+}
+```
+
+- A key is a stage id, or `<flow>/<stage>` for that flow only. The second form wins.
+- `receipt` is merged into the normal stub receipt: objects merge, any other value replaces, `null` removes the field.
+- `choice` and `answer` answer a question to the person.
+- An object applies on every visit to the step. A list applies visit by visit, then the normal stub returns.
+- A stage that hands out a step and then asks the person (such as `ask`) counts the two apart:
+  `receipt` entries go to the step, `choice` and `answer` entries to the question.
+- An unknown field, a wrong type, a null in a list or an incomplete receipt is refused (exit 2). A step the run never reached is named on stderr.
+
+The `client.reply` events of a plain dry run show what each step normally reports. Any other
+`StepReceipt` field may be set too, such as `review_issues`. A stage that
+repeats an earlier value, such as `coding.red_tests_sha256`, needs the same override on both stages.
+
+## Adding a stage or a policy
+
+Add the stage to its policy's `OutputsOf`. A new policy also gets a line in
+`StageOutputs.ByPrepareActivity`. The runner tests dry-run every root flow and fail when a step
+declares nothing.
+
+## Testing a folder of definitions
+
+The runner tests always use small sample flows that they write themselves. The dry-run tests also
+run a folder of definitions (`<id>/<x.y.z>.json`): the one in `TAMMA_FLOW_DEFINITIONS`, else
+`flows/brain/definitions` while this repo has it.
+
+```
+TAMMA_FLOW_DEFINITIONS=<dir> dotnet test apps/tamma-elsa/tests/Tamma.FlowRunner.Tests --filter DefinitionFolderTests
+```
 
 ## Script and recording files
 
@@ -88,5 +131,5 @@ three line types.
 ## Exit codes
 
 0 ok (finished or aborted) · 1 replay found differences (even when a run did not finish) · 2 usage,
-unreadable file or a definition that does not load · 3 needs a
+unreadable file (definition, script, recording or stubs) or a definition that does not load · 3 needs a
 newer engine · 4 the run did not finish (script ran out or mismatched, bridge error, 500 replies).
