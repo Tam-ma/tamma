@@ -38,6 +38,20 @@ dotnet run --project apps/tamma-elsa/tools/Tamma.FlowRunner -- <command> [option
 - `--flows <dir>`: where sub-flow versions come from. The default is the `definitions` folder the
   file sits in. A flow that starts sub-flows needs one of the two.
 
+## Releases
+
+Programs that run the runner without a checkout, such as the flow editor, download it from a GitHub
+release: `flow-runner-<7-character commit>`, one per commit
+(`.github/workflows/release-flow-runner.yml`). A push to main that changes the runner or a project it
+builds from makes one; for another commit on main, run the workflow by hand with that commit.
+
+- One archive per system: `tamma-flow-runner-<system>.tar.gz`, for `aarch64-apple-darwin`,
+  `x86_64-apple-darwin`, `x86_64-unknown-linux-gnu` and `x86_64-pc-windows-msvc`.
+- Each holds one folder, `tamma-flow-runner-<system>/`, with a self-contained build (no .NET install
+  needed). The program is `Tamma.FlowRunner` (`Tamma.FlowRunner.exe` on Windows), started the same way
+  as `dotnet run … --` above. `COMMIT` holds the full commit.
+- `SHA256SUMS` covers every archive. A release holds no flows.
+
 ## Events (stdout, JSON lines)
 
 Every line has `{ "schema": "tamma.flow-runner.event/v1", "seq", "flow_id", "flow_version", "engine", "type", … }`.
