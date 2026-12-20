@@ -359,7 +359,13 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                     subflows[subId] = new PinnedSubflow(sub.Version, subRow.Id, sub.RequiresEngine);
                 }
                 if (subflows.Count > 0)
+                {
                     properties[PropSubflows] = JsonSerializer.Serialize(subflows, BrainCellWire.Options);
+                    // The run needs every engine its pinned sub-flows need: an older cell must not
+                    // drive the parent into spawning a child it cannot run.
+                    properties[PropRequiresEngine] = Math.Max(flow.RequiresEngine, subflows.Values.Max(s => s.RequiresEngine))
+                        .ToString(CultureInfo.InvariantCulture);
+                }
             }
             var client = await _runtime.CreateClientAsync(ct).ConfigureAwait(false);
             await client.CreateAndRunInstanceAsync(new CreateAndRunWorkflowInstanceRequest
@@ -1118,7 +1124,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             if (root is null || root.Status != WorkflowStatus.Running
                 || !string.IsNullOrEmpty(root.ParentWorkflowInstanceId)
                 || !string.Equals(PropString(root.WorkflowState, PropPool), _options.Pool.ToWire(), StringComparison.Ordinal)
-                || root.UpdatedAt >= idleBefore)
+                || root.UpdatedAt >= idleBefore
+                || RequiresEngineOf(root.WorkflowState) > BrainEngine.ApiVersion)
                 return false;
             var directive = DesktopStepMailbox.Read(Prop(root.WorkflowState, DesktopStepMailbox.DirectiveProperty));
             if (directive is null
@@ -1130,6 +1137,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 ParentWorkflowInstanceIds = new List<string> { rootId },
             }, ct).ConfigureAwait(false)).ToList();
             if (children.Any(c => !IsIdleChild(c, idleBefore))) return false;
+            // A run with any part pinned to a flow version this cell cannot run waits for a newer cell.
+            if (children.Any(c => RequiresEngineOf(c.WorkflowState) > BrainEngine.ApiVersion)) return false;
             if (BeforeChildLocksForTesting is { } hook) await hook().ConfigureAwait(false);
 
             // A child's next-step and respond lock only the child, so the root's lock does not
@@ -1617,7 +1626,9 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         if (_definitions is null) return null;
         var rows = (await _definitions.FindManyAsync(new WorkflowDefinitionFilter { DefinitionId = definitionId }, ct)
             .ConfigureAwait(false)).ToList();
-        var inRange = rows.Where(r => range is not { } want
+        // An unpublished Studio draft (the latest row, not published) never runs: it can still change.
+        var inRange = rows.Where(r => r.IsPublished || !r.IsLatest)
+            .Where(r => range is not { } want
                 || (FlowSemVer.TryParse(WorkflowSeeder.FlowVersionOf(r), out var v) && want.Matches(v)))
             .ToList();
         if (inRange.Count == 0) return null;

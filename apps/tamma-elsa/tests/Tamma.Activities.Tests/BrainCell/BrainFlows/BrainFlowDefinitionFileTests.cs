@@ -148,7 +148,7 @@ public class BrainFlowDefinitionFileTests
         maxSteps["safety_bounds"]!["max"]!.GetValue<int>().Should().Be(DesktopCyclePolicy.MaxStepBudget);
 
         catalog["engines"]!.AsArray().Should().HaveCount(BrainEngine.ApiVersion);
-        var cycle = catalog["flows"]!.AsArray().Single(f => f!["flow_id"]!.GetValue<string>() == "desktop-subtask")!;
+        var cycle = catalog["flows"]!.AsArray().Last(f => f!["flow_id"]!.GetValue<string>() == "desktop-subtask")!;
         cycle["called_by"]!.AsArray().Select(c => c!.GetValue<string>()).Should().Contain(k => k.StartsWith("desktop-issue-cycle@"));
     }
 

@@ -158,8 +158,9 @@ public class WorkflowSeeder : BackgroundService
             var pool = isDesktopCell ? CellPool.Desktop : CellPool.Saas;
             foreach (var flowId in BrainFlowCatalog.FlowIdsFor(pool))
             {
+                // Pools are per version: a later version can leave a pool the flow was in.
                 await SeedFlowVersionsAsync(
-                    BrainFlowCatalog.VersionsOf(flowId), scope.ServiceProvider, activitySerializer, definitionStore, publisher, force, ct)
+                    VersionsToSeed(BrainFlowCatalog.VersionsOf(flowId), pool), scope.ServiceProvider, activitySerializer, definitionStore, publisher, force, ct)
                     .ConfigureAwait(false);
             }
             if (!isDesktopCell && importer is not null && apiSerializer is not null)
@@ -177,11 +178,16 @@ public class WorkflowSeeder : BackgroundService
         }
     }
 
+    /// <summary>The versions of one flow a cell of <paramref name="pool"/> seeds: those that list the pool.</summary>
+    public static IReadOnlyList<BrainFlowFile> VersionsToSeed(IEnumerable<BrainFlowFile> versions, CellPool pool)
+        => versions.Where(v => v.RunsIn(pool)).ToList();
+
     /// <summary>
     /// Seeds one flow's file versions, oldest first. A version already in the store (a row stamped
     /// with its <see cref="FlowVersionPropertyKey"/>) is immutable and skipped, so an older cell
     /// never republishes an older version over a newer one. A version this cell's engine cannot
-    /// run is skipped. A Studio edit on the latest row is kept unless <paramref name="force"/>.
+    /// run is skipped, and so is a version older than one already in the store (even with
+    /// <paramref name="force"/>). A Studio edit on the latest row is kept unless <paramref name="force"/>.
     /// </summary>
     public async Task SeedFlowVersionsAsync(
         IReadOnlyList<BrainFlowFile> versions,
@@ -205,6 +211,15 @@ public class WorkflowSeeder : BackgroundService
 
             var rows = (await definitionStore.FindManyAsync(
                 new WorkflowDefinitionFilter { DefinitionId = file.FlowId }, ct).ConfigureAwait(false)).ToList();
+            // Never publish below a newer version a newer cell already published: Elsa's latest
+            // row is what new runs start on, so that would downgrade them (even with force).
+            if (rows.Select(FlowVersionOf).Any(v => FlowSemVer.TryParse(v, out var stored) && stored > file.Version))
+            {
+                _logger.LogInformation(
+                    "Brain flow {Flow}: the store already has a newer version; this cell leaves it as is", file.Key);
+                continue;
+            }
+
             var isNewest = i == versions.Count - 1;
             if (rows.Any(r => FlowVersionOf(r) == file.Version.ToString()) && !(force && isNewest && !IsExactly(rows, file, services, activitySerializer)))
                 continue;

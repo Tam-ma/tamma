@@ -1,6 +1,8 @@
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Elsa.Extensions;
+using Elsa.Workflows.Management;
+using Elsa.Workflows.Management.Filters;
 using Elsa.Workflows.Runtime.Features;
 using FluentAssertions;
 using Microsoft.Extensions.Configuration;
@@ -89,10 +91,21 @@ public class BrainFlowEquivalenceTests
                 Labels = fanOut ? new() { "fanout:2" } : new(),
             },
             ProtocolVersion = protocol,
+            // v3 runs as v3 only with the cell gate on and full_v3 declared; otherwise it is v2.
+            Capabilities = protocol == "v3" ? new() { BrainCellCapabilities.FullV3 } : null,
             RunContext = new RunContext { DeviceId = "dev-1", ThreadId = "thread-1", ProjectId = "prj-1", RequestId = "msg-1", Origin = RunOrigin.Chat },
         }, default));
         trace.Add(Record("start", Outcome(start)));
         if (!start.Ok) return trace;
+        if (protocol == "v3")
+        {
+            // A v3 case must run full v3, not fall back to v2.
+            using var scope = provider.CreateScope();
+            var instance = await scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>()
+                .FindAsync(new WorkflowInstanceFilter { Id = start.Value!.ElsaInstanceId });
+            instance!.WorkflowState.Properties.Should().ContainKey(ElsaBrainCellBridgeService.PropFullV3)
+                .WhoseValue.Should().Be("true");
+        }
 
         var current = start.Value!;
         var instanceId = current.ElsaInstanceId;
@@ -271,7 +284,7 @@ public class BrainFlowEquivalenceTests
         services.AddSingleton(new BrainCellOptions
         {
             Enabled = true, Pool = CellPool.Desktop, CellId = "desktop-cell-1",
-            Key = new byte[32], PackVersion = "tamma-elsa@9.9.9",
+            Key = new byte[32], PackVersion = "tamma-elsa@9.9.9", EnableFullV3 = true,
         });
         services.AddSingleton<BrainCellInstanceLocks>();
         services.AddScoped<IBrainCellBridgeService, ElsaBrainCellBridgeService>();

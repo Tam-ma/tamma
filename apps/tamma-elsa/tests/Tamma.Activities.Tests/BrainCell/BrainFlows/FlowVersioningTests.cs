@@ -173,6 +173,22 @@ public class FlowVersioningTests
 
     private const string IssueJson = "{\"title\":\"t\"}";
 
+    [Test]
+    public void An_explicit_fan_out_width_wins_over_the_flow_default()
+    {
+        DesktopCyclePolicy.FanOutWidthFor(new[] { "fanout:2" }, fanOutLabels: null, defaultWidth: 8).Should().Be(2);
+        DesktopCyclePolicy.FanOutWidthFor(new[] { "fanout" }, fanOutLabels: null, defaultWidth: 8).Should().Be(8);
+    }
+
+    [Test]
+    public void The_client_is_told_the_flow_definitions_retry_budget()
+    {
+        var withBudget = DesktopCyclePolicy.Initial(IssueJson, isChild: true, stageRetries: new Dictionary<string, int> { ["implement"] = 0 });
+        DesktopCyclePolicy.StepFor(withBudget).MaxRetries.Should().Be(0);
+        var without = DesktopCyclePolicy.Initial(IssueJson, isChild: true);
+        DesktopCyclePolicy.StepFor(without).MaxRetries.Should().Be((byte)DesktopCyclePolicy.MaxRetriesFor(DesktopCyclePolicy.Implement));
+    }
+
     /// <summary>Feeds each policy values far outside its bounds and checks it lands on the catalog's bounds.</summary>
     [Test]
     public void Policies_clamp_to_the_published_safety_bounds()

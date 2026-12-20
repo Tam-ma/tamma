@@ -352,7 +352,7 @@ public static class DesktopCyclePolicy
                 width = Math.Max(width, floor);
             else if (label.StartsWith("fanout:", StringComparison.Ordinal)
                      && int.TryParse(label["fanout:".Length..], NumberStyles.None, CultureInfo.InvariantCulture, out var n))
-                width = Math.Max(width, Math.Clamp(n, floor, MaxFanOutWidth));
+                width = Math.Max(width, Math.Clamp(n, DefaultFanOutWidth, MaxFanOutWidth)); // an explicit width wins over the default
         }
         return width;
     }
@@ -557,7 +557,10 @@ public static class DesktopCyclePolicy
             Brief = Brief(s.Stage, issue, goal, attempt, s.LastNotes, s.ApprovedActionKey),
             AcceptanceChecks = checks,
             ExactCalls = calls,
-            MaxRetries = maxRetries,
+            // The flow definition's budget for this stage, when it sets one, is what the client is told.
+            MaxRetries = s.StageRetries is { } budgets && budgets.TryGetValue(s.Stage, out var budget)
+                ? (byte)Math.Clamp(budget, 0, byte.MaxValue)
+                : maxRetries,
         };
     }
 
