@@ -170,7 +170,7 @@ public static class StatusAnswerReconciler
         return false;
     }
 
-    internal static string ClassifySection(StatusSourceRecord winner)
+    public static string ClassifySection(StatusSourceRecord winner)
     {
         var state = NormalizeState(winner.State);
         if (EndedStates.Contains(state))
@@ -184,6 +184,9 @@ public static class StatusAnswerReconciler
         // An unknown state is said as it is, never guessed into "next".
         return NextStates.Contains(state) ? "next" : "other";
     }
+
+    /// <summary>Done, failed or cancelled.</summary>
+    public static bool IsFinal(string state) => StateFinalityRank(state) == 2;
 
     /// <summary>Cancelled or replaced work.</summary>
     internal static bool HasEnded(string state) => EndedStates.Contains(NormalizeState(state));

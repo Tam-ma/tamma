@@ -239,6 +239,9 @@ public class WorkflowStatus
     public string InstanceId { get; set; } = string.Empty;
     public string WorkflowName { get; set; } = string.Empty;
     public string Status { get; set; } = string.Empty;
+
+    /// <summary>Elsa's finer state: a suspended run is <c>Running</c>/<c>Suspended</c>, a cancelled one <c>Finished</c>/<c>Cancelled</c>.</summary>
+    public string? SubStatus { get; set; }
     public string? CurrentActivity { get; set; }
     public DateTime? StartedAt { get; set; }
     public DateTime? CompletedAt { get; set; }

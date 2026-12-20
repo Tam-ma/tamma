@@ -85,6 +85,8 @@ public sealed class HttpStatusAnswerPorts : IStatusAnswerGatherPort
             query.Add($"repository={Uri.EscapeDataString(classification.Repository)}");
         if (!string.IsNullOrWhiteSpace(classification.IssueId))
             query.Add($"issueId={Uri.EscapeDataString(classification.IssueId)}");
+        if (classification.PullRequestNumber is { } pr)
+            query.Add($"pullRequestNumber={pr}");
         if (!string.IsNullOrWhiteSpace(classification.WorkflowInstanceId))
             query.Add($"workflowInstanceId={Uri.EscapeDataString(classification.WorkflowInstanceId)}");
         if (additionalSources is { Count: > 0 })

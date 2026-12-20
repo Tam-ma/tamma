@@ -99,6 +99,7 @@ public sealed class StatusAnswerWorkflowTests
             .And.Contain($"actingUserId={user:D}")
             .And.Contain("question=is%20acme%2Fshop%20PR%20%2342%20merged%20%26%20green%3F")
             .And.Contain("repository=acme%2Fshop")
+            .And.Contain("pullRequestNumber=42")
             .And.Contain("attempt=2")
             .And.Contain("additionalSources=DecisionBoard%2CPullRequest");
     }

@@ -31,7 +31,7 @@ The limits, the event families left out and the forbidden actions are in `Status
 
 ## Privacy
 
-A person sees events that are theirs, or that name a repository they can read. Another member's events, and events that name neither, are left out. A run id is looked up only when this tenant's events mention it. Text from records is redacted and cut to 300 characters.
+A person sees events that are theirs, or that name a repository they can read. Another member's events, and events that name neither, are left out. A run id is looked up only when the person can read one of that run's events. An agent's question is shown only to people who may answer it. Text from records is redacted and cut to 300 characters.
 
 ## Inputs
 

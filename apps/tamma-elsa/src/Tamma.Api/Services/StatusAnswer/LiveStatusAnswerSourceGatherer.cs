@@ -41,7 +41,7 @@ public sealed partial class LiveStatusAnswerSourceGatherer : IStatusAnswerSource
     [GeneratedRegex(
         @"\b(awaiting\s+approval|waiting\s+(?:for|on)\s+(?:approval|answers?|review|decision)|pending\s+(?:approval|decision|review)|status\s*:\s*(?:pending|blocked|waiting|awaiting\s+approval))\b",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
-    private static partial Regex StalePrBodyClaimRegex();
+    internal static partial Regex StalePrBodyClaimRegex();
 
     private readonly IEventRepository _events;
     private readonly IElsaWorkflowService _elsa;
@@ -61,6 +61,8 @@ public sealed partial class LiveStatusAnswerSourceGatherer : IStatusAnswerSource
     // the person's access per repository (one check each). This service is scoped to one request.
     private readonly Dictionary<string, string> _recordText = new(StringComparer.Ordinal);
     private readonly Dictionary<string, bool> _readableRepos = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, bool> _answerableRepos = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, string> _agentRunWorkflows = new(StringComparer.Ordinal);
 
     public LiveStatusAnswerSourceGatherer(
         IEventRepository events,
@@ -105,6 +107,8 @@ public sealed partial class LiveStatusAnswerSourceGatherer : IStatusAnswerSource
         ArgumentNullException.ThrowIfNull(classification);
         _recordText.Clear();
         _readableRepos.Clear();
+        _answerableRepos.Clear();
+        _agentRunWorkflows.Clear();
 
         var targetSet = new HashSet<StatusSourceKind>(classification.TargetSources);
         if (additionalSources is not null)
@@ -184,6 +188,8 @@ public sealed partial class LiveStatusAnswerSourceGatherer : IStatusAnswerSource
                 checkedKinds.Add(StatusSourceKind.ApprovalHistory);
         }
 
+        await DropWaitsOfEndedRunsAsync(runId, sources, ct).ConfigureAwait(false);
+
         // Only what the question is about: "is D15 done?" never lists the rest of the workspace.
         return (StatusSubjectMatcher.Filter(sources, classification, r => _recordText.GetValueOrDefault(r.SourceId)), checkedKinds);
     }
@@ -243,6 +249,11 @@ public sealed partial class LiveStatusAnswerSourceGatherer : IStatusAnswerSource
             if (!await CanUserReadEventAsync(request, tags, data, ct).ConfigureAwait(false)) continue;
 
             var repo = RepositoryOf(tags, data);
+            if ((evt.Type.StartsWith("AGENT_RUN.QUESTION.", StringComparison.Ordinal) || evt.Type.StartsWith("AGENT_RUN.MISSING_TOOL.", StringComparison.Ordinal))
+                && !await MayAnswerQuestionsAsync(request, repo).ConfigureAwait(false)) continue;
+            if (evt.Type.StartsWith("AGENT_RUN.", StringComparison.Ordinal)
+                && (Str(data, "workflowInstanceId") ?? Str(tags, "workflowInstanceId")) is { } ofWorkflow)
+                _agentRunWorkflows[sourceId] = ofWorkflow;
             var issueId = Str(tags, "issueId") ?? Str(data, "issueId") ?? Str(tags, "issueNumber") ?? Str(data, "issueNumber");
             var prNumber = Str(tags, "prNumber") ?? Str(data, "prNumber");
             var subjectKey = BuildEventSubjectKey(evt, tags, data, repo, issueId, prNumber);
@@ -378,10 +389,8 @@ public sealed partial class LiveStatusAnswerSourceGatherer : IStatusAnswerSource
     {
         var ok = true;
         var workflowIds = new HashSet<string>(StringComparer.Ordinal);
-        // A workflow id named in the question is read only when this tenant's own events carry it:
-        // Elsa's instance read is not tenant-scoped, so an id from another tenant is never inspected.
         if (!string.IsNullOrWhiteSpace(classification.WorkflowInstanceId)
-            && await TenantOwnsWorkflowAsync(request.TenantId, classification.WorkflowInstanceId!).ConfigureAwait(false))
+            && await CanReadWorkflowAsync(request, classification.WorkflowInstanceId!, ct).ConfigureAwait(false))
         {
             workflowIds.Add(classification.WorkflowInstanceId!);
         }
@@ -454,7 +463,9 @@ public sealed partial class LiveStatusAnswerSourceGatherer : IStatusAnswerSource
             var status = await _elsa.GetWorkflowStatusAsync(wfId).WaitAsync(ct).ConfigureAwait(false);
             if (status is null) return (null, true);
 
-            var state = string.IsNullOrWhiteSpace(status.Status) ? "unknown" : status.Status.Trim().ToLowerInvariant();
+            // Elsa says Running/Suspended and Finished/Cancelled: the finer state is the true one.
+            var said = status.SubStatus?.Trim().ToLowerInvariant() is "suspended" or "cancelled" or "faulted" ? status.SubStatus : status.Status;
+            var state = string.IsNullOrWhiteSpace(said) ? "unknown" : said.Trim().ToLowerInvariant();
             var name = string.IsNullOrWhiteSpace(status.WorkflowName) ? "Workflow" : status.WorkflowName;
             return (new StatusSourceRecord(
                 SourceId: $"workflow:{wfId}",
@@ -737,28 +748,57 @@ public sealed partial class LiveStatusAnswerSourceGatherer : IStatusAnswerSource
         return $"{_linkBase}/api/engine/events/query?type={Uri.EscapeDataString(evt.Type)}&from={at}&to={at}";
     }
 
-    private async Task<bool> TenantOwnsWorkflowAsync(Guid tenantId, string workflowInstanceId)
+    /// <summary>
+    /// Elsa's instance read knows no tenant or person, so a run named in the question is read only
+    /// when this tenant's events carry its id and the person may read one of them.
+    /// </summary>
+    private async Task<bool> CanReadWorkflowAsync(StatusAnswerRequest request, string workflowInstanceId, CancellationToken ct)
     {
         try
         {
             var (rows, _) = await _events.QueryEventsAsync(
-                tenantId,
-                type: null,
-                typeIsPrefix: false,
-                correlationId: workflowInstanceId,
-                actor: null,
-                from: null,
-                to: null,
-                cursor: null,
-                limit: 1,
-                includeTotal: false).ConfigureAwait(false);
-            return rows is { Count: > 0 };
+                request.TenantId, type: null, typeIsPrefix: false, correlationId: workflowInstanceId, actor: null, from: null,
+                to: null, cursor: null, limit: StatusAnswerPolicy.TargetedEventRows, includeTotal: false).ConfigureAwait(false);
+            foreach (var evt in rows ?? Array.Empty<DomainEvent>())
+                if (await CanUserReadEventAsync(request, ChatHistoryProjection.ParseObject(evt.Tags),
+                        ChatHistoryProjection.ParseObject(evt.Data), ct).ConfigureAwait(false))
+                    return true;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            _logger.LogWarning(ex, "status-answer gather: tenant ownership check failed for workflow {WorkflowId}", workflowInstanceId);
-            return false;
+            _logger.LogWarning(ex, "status-answer gather: access check failed for workflow {WorkflowId}", workflowInstanceId);
         }
+        return false;
+    }
+
+    /// <summary>An agent's question is for the admins and owners who may answer it, as in chat.</summary>
+    private async Task<bool> MayAnswerQuestionsAsync(StatusAnswerRequest request, string? repo)
+    {
+        if (request.ActingUserId == Guid.Empty) return true;
+        if (repo is null || _audience is null) return false;
+        if (_answerableRepos.TryGetValue(repo, out var known)) return known;
+        return _answerableRepos[repo] = await AgentQuestionAudience.CanAnswerAsync(
+            _audience, request.TenantId, repo, request.ActingUserId).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// A run that was cancelled or failed waits for nobody: what its agent still "waits" for is
+    /// left out. A run whose state cannot be read counts as waiting.
+    /// </summary>
+    private async Task DropWaitsOfEndedRunsAsync(Guid runId, List<StatusSourceRecord> sources, CancellationToken ct)
+    {
+        var waits = sources
+            .Where(s => _agentRunWorkflows.ContainsKey(s.SourceId) && StatusAnswerReconciler.ClassifySection(s) == "waiting")
+            .ToList();
+        var ids = waits.Select(s => _agentRunWorkflows[s.SourceId]).Distinct(StringComparer.Ordinal)
+            .Take(StatusAnswerPolicy.MaxWorkflowsInspected).ToList();
+        if (ids.Count == 0) return;
+        var read = await Task.WhenAll(ids.Select(async id => (Id: id, (await ReadWorkflowAsync(runId, id, ct).ConfigureAwait(false)).Record)))
+            .ConfigureAwait(false);
+        var ended = read.Where(r => r.Record is { } w && StatusAnswerReconciler.IsFinal(w.State)).Select(r => r.Id)
+            .ToHashSet(StringComparer.Ordinal);
+        foreach (var wait in waits.Where(w => ended.Contains(_agentRunWorkflows[w.SourceId])))
+            sources.Remove(wait);
     }
 
     private async Task<bool> CanUserReadEventAsync(
@@ -820,13 +860,19 @@ public sealed partial class LiveStatusAnswerSourceGatherer : IStatusAnswerSource
         var runEvent = RunEventPrefixes.Any(p => evt.Type.StartsWith(p, StringComparison.Ordinal));
         var workflowId = Str(tags, "workflowInstanceId") ?? Str(data, "workflowInstanceId");
         if (runEvent && (workflowId ?? correlationId) is { } run)
-            return $"workflow:{run}";
+            return RunKey(run, repo);
 
         if ((Str(data, "workItemId") ?? Str(tags, "workItemId") ?? issueId) is { } issue)
-            return $"issue:{issue}";
+            // Issue 12 of one repository is not issue 12 of another.
+            return repo is not null && StatusSubjectMatcher.NumberOf(issue) is { } number ? $"issue:{repo}#{number}" : $"issue:{issue}";
 
-        return (workflowId ?? correlationId) is { } id ? $"workflow:{id}" : $"event:{evt.Id:D}";
+        return (workflowId ?? correlationId) is { } id ? RunKey(id, repo) : $"event:{evt.Id:D}";
     }
+
+    /// <summary>An id that is not unique by itself (an issue number, a short name) is one repository's.</summary>
+    private static string RunKey(string id, string? repo) =>
+        repo is null || Guid.TryParse(id, out _) || id.StartsWith("wf-", StringComparison.Ordinal) || id.Length >= 16 && !id.Contains('#')
+            ? $"workflow:{id}" : $"workflow:{repo}:{id}";
 
     private static readonly string[] RunEventPrefixes = ["WORKFLOW.", "CYCLE.", "AGENT.", "ADL.", "ENGINE."];
 

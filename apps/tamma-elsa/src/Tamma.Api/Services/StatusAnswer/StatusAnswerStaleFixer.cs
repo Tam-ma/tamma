@@ -82,6 +82,15 @@ public sealed class StatusAnswerStaleFixer : IStatusAnswerStaleFixer
                         {
                             var marker = $"<!-- tamma:status-reconciled:{artifact.AuthoritativeSourceId} -->";
                             var existingBody = pr.Body ?? string.Empty;
+                            // Someone may have corrected the body since it was read: then there is nothing to fix.
+                            if (!LiveStatusAnswerSourceGatherer.StalePrBodyClaimRegex().IsMatch(existingBody))
+                            {
+                                return new StaleFixRecord(
+                                    Artifact: artifact,
+                                    ActionTaken: "already_corrected",
+                                    Detail: $"PR #{prNum} body no longer has the stale claim.",
+                                    ReferenceLink: pr.HtmlUrl);
+                            }
                             if (!existingBody.Contains(marker, StringComparison.Ordinal))
                             {
                                 var notice = $"\n\n{marker}\n> **Status update (live source):** `{artifact.AuthoritativeState}` " +

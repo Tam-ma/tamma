@@ -69,18 +69,20 @@ public static class StatusSubjectMatcher
         ArgumentNullException.ThrowIfNull(classification);
         if (!NamesSubject(classification)) return records;
         return records
+            // Another repository's record never speaks for the one named, whatever subject it shares.
+            .Where(r => SameRepository(r, classification))
             .GroupBy(r => r.SubjectKey, StringComparer.OrdinalIgnoreCase)
             .Where(g => g.Any(r => Matches(r, classification, extraText?.Invoke(r))))
             .SelectMany(g => g)
             .ToList();
     }
 
+    private static bool SameRepository(StatusSourceRecord r, StatusClassification c) =>
+        string.IsNullOrWhiteSpace(c.Repository) || string.IsNullOrWhiteSpace(r.Repository)
+        || string.Equals(c.Repository, r.Repository, StringComparison.OrdinalIgnoreCase);
+
     private static bool Matches(StatusSourceRecord r, StatusClassification c, string? extra)
     {
-        if (!string.IsNullOrWhiteSpace(c.Repository) && !string.IsNullOrWhiteSpace(r.Repository)
-            && !string.Equals(c.Repository, r.Repository, StringComparison.OrdinalIgnoreCase))
-            return false;
-
         var text = $"{r.SourceId} {r.SubjectKey} {r.Title} {r.Summary} {extra}".ToLowerInvariant();
         if (NamesId(c))
         {

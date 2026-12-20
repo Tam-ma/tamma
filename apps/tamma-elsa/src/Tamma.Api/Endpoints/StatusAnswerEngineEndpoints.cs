@@ -22,6 +22,7 @@ public static class StatusAnswerEngineEndpoints
         string? repository,
         string? issueId,
         string? workflowInstanceId,
+        int? pullRequestNumber,
         int? attempt,
         string? additionalSources,
         IStatusAnswerSourceGatherer gatherer,
@@ -33,7 +34,7 @@ public static class StatusAnswerEngineEndpoints
         if (runId == Guid.Empty || string.IsNullOrWhiteSpace(question))
             return Results.BadRequest(new { error = "runId and question are required" });
 
-        var classification = StatusAnswerFlowSelector.Classify(question, repository, issueId, workflowInstanceId);
+        var classification = StatusAnswerFlowSelector.Classify(question, repository, issueId, workflowInstanceId, pullRequestNumber);
         var request = new StatusAnswerRequest(
             TenantId: tenantId,
             ActingUserId: actingUserId ?? Guid.Empty,

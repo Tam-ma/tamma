@@ -101,14 +101,15 @@ public static partial class StatusAnswerFlowSelector
         string question,
         string? defaultRepository = null,
         string? defaultIssueId = null,
-        string? defaultWorkflowInstanceId = null)
+        string? defaultWorkflowInstanceId = null,
+        int? defaultPullRequestNumber = null)
     {
         var text = (question ?? string.Empty).Trim();
         var intent = TryDetectIntent(text) ?? StatusQuestionIntent.GeneralStatus;
 
         string? repository = string.IsNullOrWhiteSpace(defaultRepository) ? null : defaultRepository.Trim();
         string? issueId = string.IsNullOrWhiteSpace(defaultIssueId) ? null : defaultIssueId.Trim();
-        int? prNumber = null;
+        int? prNumber = defaultPullRequestNumber is > 0 ? defaultPullRequestNumber : null;
         string? workflowInstanceId = string.IsNullOrWhiteSpace(defaultWorkflowInstanceId) ? null : defaultWorkflowInstanceId.Trim();
         var hints = new List<string>();
 
@@ -190,7 +191,7 @@ public static partial class StatusAnswerFlowSelector
     /// </summary>
     private static StatusClassification WithFocus(this StatusClassification c)
     {
-        var lower = c.Question.ToLowerInvariant().Replace('’', '\'').Replace('‘', '\'');
+        var lower = StatusQuestionRouter.StripArabicMarks(c.Question.ToLowerInvariant()).Replace('’', '\'').Replace('‘', '\'');
         var tokens = StatusSubjectMatcher.Tokens(c.Question);
         c = c with { SubjectTokens = tokens, Arabic = StatusQuestionRouter.IsArabic(c.Question) };
         bool Has(params string[] words) => words.Any(w => StatusQuestionRouter.ContainsWord(lower, w));

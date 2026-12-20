@@ -233,6 +233,7 @@ public partial class ElsaWorkflowService : IElsaWorkflowService
                 InstanceId = instance?.Id ?? instanceId,
                 WorkflowName = instance?.DefinitionId ?? "unknown",
                 Status = instance?.Status ?? "Unknown",
+                SubStatus = instance?.SubStatus,
                 CurrentActivity = instance?.CurrentActivity,
                 StartedAt = instance?.CreatedAt,
                 CompletedAt = instance?.FinishedAt,
@@ -759,6 +760,7 @@ internal class ElsaWorkflowInstance
     public string Id { get; set; } = string.Empty;
     public string DefinitionId { get; set; } = string.Empty;
     public string Status { get; set; } = string.Empty;
+    public string? SubStatus { get; set; }
     public string? CurrentActivity { get; set; }
     public DateTime? CreatedAt { get; set; }
     public DateTime? FinishedAt { get; set; }

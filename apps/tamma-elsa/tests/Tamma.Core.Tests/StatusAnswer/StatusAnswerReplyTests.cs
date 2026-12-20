@@ -70,6 +70,13 @@ public sealed class StatusAnswerReplyTests
         StatusSubjectMatcher.SameIssue(a, b).Should().Be(same);
 
     [Test]
+    public void A_PR_number_given_beside_the_question_and_Arabic_marks_are_read()
+    {
+        StatusAnswerFlowSelector.Classify("Is it merged?", "acme/shop", defaultPullRequestNumber: 42).PullRequestNumber.Should().Be(42);
+        StatusAnswerFlowSelector.Classify("ما الذي يَنْتَظِرُ؟").Focus.Should().Be("waiting");
+    }
+
+    [Test]
     public void A_passed_check_does_not_make_an_open_PR_done_and_cancelled_work_is_left_out_of_a_broad_answer()
     {
         var reply = Answer("Where are we?",

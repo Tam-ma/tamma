@@ -44,9 +44,7 @@ public sealed class ClassifyStatusQuestionActivity : CodeActivity
         var wfId = WorkflowInstanceId.GetOrDefault(context);
         var prNum = PullRequestNumber.GetOrDefault(context);
 
-        var classification = StatusAnswerFlowSelector.Classify(question, repo, issueId, wfId);
-        if (prNum > 0 && classification.PullRequestNumber is null)
-            classification = classification with { PullRequestNumber = prNum };
+        var classification = StatusAnswerFlowSelector.Classify(question, repo, issueId, wfId, prNum);
 
         ClassificationJson.Set(context, JsonSerializer.Serialize(classification, StatusAnswerJson.Options));
         return ValueTask.CompletedTask;

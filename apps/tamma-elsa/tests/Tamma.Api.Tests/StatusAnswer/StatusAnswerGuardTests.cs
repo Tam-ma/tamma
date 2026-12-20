@@ -5,6 +5,7 @@ using NUnit.Framework;
 using Tamma.Api.Services;
 using Tamma.Api.Services.Access;
 using Tamma.Api.Services.StatusAnswer;
+using Tamma.Api.Services.Tasks;
 using Tamma.Core.StatusAnswer;
 using Tamma.Data.Entities;
 using Tamma.Data.Repositories;
@@ -27,7 +28,7 @@ public sealed class StatusAnswerGuardTests
     private static StatusAnswerRequest Request(string question) =>
         new(TenantId, UserId, Guid.NewGuid(), question);
 
-    private static Mock<IEventRepository> Events(int ownedWorkflowEvents = 0, string? ownedWorkflowId = null)
+    private static Mock<IEventRepository> Events(int ownedWorkflowEvents = 0, string? ownedWorkflowId = null, string? ownedTags = null)
     {
         var events = new Mock<IEventRepository>();
         events.Setup(e => e.QueryEventsAsync(
@@ -38,7 +39,7 @@ public sealed class StatusAnswerGuardTests
             {
                 IReadOnlyList<DomainEvent> rows = type is null && correlationId == ownedWorkflowId && ownedWorkflowId is not null
                     ? Enumerable.Range(0, ownedWorkflowEvents)
-                        .Select(_ => new DomainEvent { Id = Guid.NewGuid(), Type = "WORKFLOW.STARTED", TenantId = TenantId, Tags = "{}", Data = "{}" })
+                        .Select(_ => new DomainEvent { Id = Guid.NewGuid(), Type = "WORKFLOW.STARTED", TenantId = TenantId, Tags = ownedTags ?? $"{{\"userId\":\"{UserId:D}\"}}", Data = "{}" })
                         .ToList()
                     : Array.Empty<DomainEvent>();
                 return (rows, (int?)null);
@@ -61,9 +62,10 @@ public sealed class StatusAnswerGuardTests
     };
 
     private static LiveStatusAnswerSourceGatherer Gatherer(
-        Mock<IEventRepository> events, Mock<IElsaWorkflowService> elsa, Mock<IPlatformResolver> platforms, IRepoAccessEvaluator? access = null) =>
+        Mock<IEventRepository> events, Mock<IElsaWorkflowService> elsa, Mock<IPlatformResolver> platforms, IRepoAccessEvaluator? access = null,
+        ITaskAudienceResolver? audience = null) =>
         new(events.Object, elsa.Object, new Mock<IDocumentInstanceRepository>().Object, platforms.Object,
-            NullLogger<LiveStatusAnswerSourceGatherer>.Instance, repoAccess: access);
+            NullLogger<LiveStatusAnswerSourceGatherer>.Instance, repoAccess: access, audience: audience);
 
     private static Mock<IRepoAccessEvaluator> CanRead(string repo)
     {
@@ -89,9 +91,99 @@ public sealed class StatusAnswerGuardTests
 
         var (sources, _) = await Gather(Gatherer(events, new Mock<IElsaWorkflowService>(), new Mock<IPlatformResolver>(), access.Object), "Is D15 done?");
 
-        sources.Should().HaveCount(2).And.OnlyContain(s => s.SubjectKey == "workflow:r1", "the other run does not name D15");
+        sources.Should().HaveCount(2).And.OnlyContain(s => s.SubjectKey == "workflow:acme/shop:r1", "the other run does not name D15");
         StatusAnswerReconciler.Reconcile(sources, new[] { StatusSourceKind.EventStore }).Facts.Single().Section.Should().Be("done");
         access.Verify(a => a.GetEffectiveAccessLevelAsync(UserId, TenantId, null, "acme/shop", It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    private static ITaskAudienceResolver Audience(params Guid[] admins)
+    {
+        var audience = new Mock<ITaskAudienceResolver>();
+        audience.Setup(a => a.EligibleAudienceAsync(It.IsAny<TaskRef>(), It.IsAny<string>()))
+            .ReturnsAsync(admins.Select(id => new AudienceMember(id, "admin")).ToList());
+        return audience.Object;
+    }
+
+    [Test]
+    public async Task An_agents_question_is_shown_only_to_people_who_may_answer_it_and_only_while_its_run_goes_on()
+    {
+        var events = Events();
+        Recent(events, Evt("AGENT_RUN.QUESTION.ASKED", "{\"repository\":\"acme/shop\",\"correlationId\":\"s1\"}",
+            "{\"question\":\"Which database?\",\"workflowInstanceId\":\"i1\"}", sequence: 1));
+        var elsa = new Mock<IElsaWorkflowService>();
+        elsa.Setup(e => e.GetWorkflowStatusAsync("i1")).ReturnsAsync(new WorkflowStatus { InstanceId = "i1", Status = "Running", SubStatus = "Suspended" });
+        async Task<int> ShownAsync(params Guid[] admins) => (await Gather(
+            Gatherer(events, elsa, new Mock<IPlatformResolver>(), CanRead("acme/shop").Object, Audience(admins)), "What's waiting on me?")).Sources.Count;
+
+        (await ShownAsync(Guid.NewGuid())).Should().Be(0, "the question is for admins and owners");
+        (await ShownAsync(UserId)).Should().Be(1);
+        elsa.Setup(e => e.GetWorkflowStatusAsync("i1")).ReturnsAsync(new WorkflowStatus { InstanceId = "i1", Status = "Finished", SubStatus = "Cancelled" });
+        (await ShownAsync(UserId)).Should().Be(0, "a cancelled run waits for nobody");
+    }
+
+    [TestCase("Running", "Suspended", "waiting")]
+    [TestCase("Finished", "Cancelled", "other")]
+    [TestCase("Finished", "Finished", "done")]
+    [TestCase("Running", "Executing", "next")]
+    public async Task A_runs_finer_state_decides_where_it_is_listed(string status, string subStatus, string section)
+    {
+        var elsa = new Mock<IElsaWorkflowService>();
+        elsa.Setup(e => e.GetWorkflowStatusAsync("wf-mine")).ReturnsAsync(new WorkflowStatus { InstanceId = "wf-mine", Status = status, SubStatus = subStatus });
+
+        var (sources, _) = await Gather(Gatherer(Events(1, "wf-mine"), elsa, new Mock<IPlatformResolver>()), "Why did the run wf-mine stop?");
+
+        StatusAnswerReconciler.ClassifySection(sources.Single(s => s.SourceId == "workflow:wf-mine")).Should().Be(section);
+    }
+
+    [Test]
+    public async Task A_run_in_a_repository_the_person_cannot_read_is_never_inspected()
+    {
+        var elsa = new Mock<IElsaWorkflowService>();
+        var events = Events(1, "wf-theirs", "{\"repository\":\"acme/secret\"}");
+
+        await Gather(Gatherer(events, elsa, new Mock<IPlatformResolver>(), CanRead("acme/shop").Object), "Why did the run wf-theirs stop?");
+
+        elsa.Verify(e => e.GetWorkflowStatusAsync(It.IsAny<string>()), Times.Never);
+    }
+
+    [Test]
+    public async Task The_same_issue_number_in_another_repository_never_answers()
+    {
+        var events = Events();
+        Recent(events,
+            Evt("ISSUE.TRIAGE.REQUESTED", "{\"repository\":\"acme/shop\",\"issueNumber\":\"12\"}", sequence: 1),
+            Evt("ISSUE.TRIAGE.COMPLETED", "{\"repository\":\"acme/billing\",\"issueNumber\":\"12\"}", sequence: 2));
+        var access = CanRead("acme/shop");
+        access.Setup(a => a.GetEffectiveAccessLevelAsync(UserId, TenantId, null, "acme/billing", It.IsAny<CancellationToken>())).ReturnsAsync("view");
+
+        var (sources, _) = await Gather(Gatherer(events, new Mock<IElsaWorkflowService>(), new Mock<IPlatformResolver>(), access.Object), "Is acme/shop#12 done?");
+
+        sources.Should().ContainSingle().Which.Repository.Should().Be("acme/shop");
+    }
+
+    [Test]
+    public async Task A_PR_body_corrected_since_it_was_read_is_left_alone()
+    {
+        var git = new Mock<IGitPlatformClient>();
+        git.Setup(c => c.GetPullRequestAsync("acme", "shop", "42", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(PlatformResult<PullRequest>.FromOk(Pr("Approved and merged.")));
+        var driver = new Mock<IGitPlatformDriver>();
+        driver.SetupGet(d => d.Client).Returns(git.Object);
+        var platforms = new Mock<IPlatformResolver>();
+        platforms.Setup(p => p.ResolveForTenantAsync(TenantId, It.IsAny<CancellationToken>())).ReturnsAsync(driver.Object);
+        var access = new Mock<IRepoAccessEvaluator>();
+        access.Setup(a => a.GetEffectiveAccessLevelAsync(UserId, TenantId, null, "acme/shop", It.IsAny<CancellationToken>())).ReturnsAsync("contribute");
+
+        var fixes = await new StatusAnswerStaleFixer(NullLogger<StatusAnswerStaleFixer>.Instance, platforms.Object, access.Object)
+            .FixStaleAsync(Guid.NewGuid(), Request("is PR 42 done?"), new[]
+            {
+                new StaleArtifact("pr-body:acme/shop#42", "pr-body", "PR #42 body", "https://github.com/acme/shop/pull/42",
+                    "awaiting_approval", "decision:1", "https://lawh.tamma.dev/d/1", "decided", "update-pr-body",
+                    Repository: "acme/shop", PullRequestNumber: 42),
+            });
+
+        fixes.Single().ActionTaken.Should().Be("already_corrected");
+        git.Verify(c => c.UpdatePullRequestAsync(It.IsAny<UpdatePullRequestRequest>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Test]
@@ -103,7 +195,7 @@ public sealed class StatusAnswerGuardTests
         var asked = Evt("AGENT_RUN.QUESTION.ASKED", Tags, "{\"question\":\"Which database?\"}", sequence: 1);
         var answered = Evt("AGENT_RUN.QUESTION.ANSWERED", Tags, sequence: 2);
         events.Setup(e => e.QueryAsync(TenantId, "AGENT_RUN.QUESTION.ASKED", null, It.IsAny<int>())).ReturnsAsync(new List<DomainEvent> { asked });
-        var gatherer = Gatherer(events, new Mock<IElsaWorkflowService>(), new Mock<IPlatformResolver>(), CanRead("acme/shop").Object);
+        var gatherer = Gatherer(events, new Mock<IElsaWorkflowService>(), new Mock<IPlatformResolver>(), CanRead("acme/shop").Object, Audience(UserId));
 
         async Task<string> SectionAsync() => StatusAnswerReconciler.Reconcile(
             (await Gather(gatherer, "What's waiting on me?")).Sources, new[] { StatusSourceKind.WorkflowRun }).Facts.Single().Section;
