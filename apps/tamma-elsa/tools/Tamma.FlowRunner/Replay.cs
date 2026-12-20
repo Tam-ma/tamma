@@ -3,17 +3,18 @@ using System.Text.Json.Nodes;
 namespace Tamma.FlowRunner;
 
 /// <summary>A recorded run: the start request, the client's replies and the steps' outcomes, from runner JSON lines.</summary>
-public sealed record Recording(StartSpec Start, IReadOnlyList<ClientReply> Replies, IReadOnlyList<StepOutcome> Outcomes, string? FlowId, string? FlowVersion)
+public sealed record Recording(StartSpec Start, IReadOnlyList<ClientReply> Replies, IReadOnlyList<StepOutcome> Outcomes, StepOutcome? End, string? FlowId, string? FlowVersion)
 {
     /// <summary>
     /// Reads a recording: the JSON lines a runner wrote (<c>dry-run</c>, <c>sandbox</c> or a cell
     /// trace in the same shape). Uses <c>run.started</c> (its <c>start</c>), every
-    /// <c>client.reply</c>, and every <c>stage.finished</c>. Lines of a second run (<c>run</c> =
+    /// <c>client.reply</c>, every <c>stage.finished</c>, and <c>run.finished</c> when there is one. Lines of a second run (<c>run</c> =
     /// <c>"b"</c>) are ignored.
     /// </summary>
     public static Recording Parse(IEnumerable<string> lines)
     {
         StartSpec? start = null;
+        StepOutcome? end = null;
         string? flowId = null, flowVersion = null;
         var replies = new List<ClientReply>();
         var outcomes = new List<StepOutcome>();
@@ -35,10 +36,13 @@ public sealed record Recording(StartSpec Start, IReadOnlyList<ClientReply> Repli
                 case "stage.finished":
                     outcomes.Add(StepOutcome.From(line));
                     break;
+                case "run.finished":
+                    end = StepOutcome.EndOf(line);
+                    break;
             }
         }
         if (start is null) throw new FormatException("the recording has no run.started line");
-        return new Recording(start, replies, outcomes, flowId, flowVersion);
+        return new Recording(start, replies, outcomes, end, flowId, flowVersion);
     }
 }
 
@@ -49,12 +53,26 @@ public sealed record StepOutcome(string ActivityId, string ActivityType, string 
         line["activity_id"]?.GetValue<string>() ?? "",
         line["activity_type"]?.GetValue<string>() ?? "",
         line["outcome"]?.GetValue<string>() ?? "");
+
+    /// <summary>How the whole run ended (<c>status</c> and <c>detail</c> of its <c>run.finished</c>), compared like a step.</summary>
+    public static StepOutcome EndOf(JsonObject line) => new(
+        "run.finished", "", $"{line["status"]?.GetValue<string>()} {line["detail"]?.GetValue<string>()}".Trim());
 }
 
 /// <summary>Compares two step sequences activity by activity (the n-th run of each activity against the n-th run).</summary>
 public static class OutcomeDiff
 {
     public sealed record Difference(string ActivityId, int Occurrence, string? Expected, string? Actual, string? ExpectedType, string? ActualType);
+
+    /// <summary>The steps' differences, plus how the runs ended when both ends are known and differ.</summary>
+    public static IReadOnlyList<Difference> Compare(
+        IReadOnlyList<StepOutcome> expected, StepOutcome? expectedEnd, IReadOnlyList<StepOutcome> actual, StepOutcome? actualEnd)
+    {
+        var diffs = Compare(expected, actual).ToList();
+        if (expectedEnd is not null && actualEnd is not null && expectedEnd.Outcome != actualEnd.Outcome)
+            diffs.Add(new Difference(expectedEnd.ActivityId, 1, expectedEnd.Outcome, actualEnd.Outcome, "", ""));
+        return diffs;
+    }
 
     public static IReadOnlyList<Difference> Compare(IReadOnlyList<StepOutcome> expected, IReadOnlyList<StepOutcome> actual)
     {

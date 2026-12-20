@@ -28,6 +28,23 @@ public static class Program
 
     public static async Task<int> RunAsync(string[] args, TextReader stdin, TextWriter stdout, TextWriter stderr, CancellationToken ct)
     {
+        try
+        {
+            return await RunCommandAsync(args, stdin, stdout, stderr, ct).ConfigureAwait(false);
+        }
+        catch (DefinitionLoadException e)
+        {
+            await stderr.WriteLineAsync(e.Message).ConfigureAwait(false);
+            return ExitUsage;
+        }
+    }
+
+    /// <summary>A file that is missing, not readable, or not in the expected shape.</summary>
+    private static bool IsUnreadable(Exception e)
+        => e is FormatException or IOException or UnauthorizedAccessException or System.Text.Json.JsonException or InvalidOperationException;
+
+    private static async Task<int> RunCommandAsync(string[] args, TextReader stdin, TextWriter stdout, TextWriter stderr, CancellationToken ct)
+    {
         Options options;
         try
         {
@@ -52,7 +69,7 @@ public static class Program
             flow = LoadDefinition(options.Definition!);
             library = LoadLibrary(options.Definition!, options.FlowsDir);
         }
-        catch (Exception e) when (e is FormatException or IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
+        catch (Exception e) when (IsUnreadable(e))
         {
             await stderr.WriteLineAsync($"cannot read the definition: {e.Message}").ConfigureAwait(false);
             return ExitUsage;
@@ -84,7 +101,7 @@ public static class Program
                 {
                     script = ScriptClient.Load(await File.ReadAllTextAsync(options.Script!, ct).ConfigureAwait(false));
                 }
-                catch (Exception e) when (e is FormatException or IOException or System.Text.Json.JsonException)
+                catch (Exception e) when (IsUnreadable(e))
                 {
                     await stderr.WriteLineAsync($"cannot read the script: {e.Message}").ConfigureAwait(false);
                     return ExitUsage;
@@ -109,26 +126,32 @@ public static class Program
         {
             recording = Recording.Parse(await File.ReadAllLinesAsync(options.Recording!, ct).ConfigureAwait(false));
         }
-        catch (Exception e) when (e is FormatException or IOException or System.Text.Json.JsonException)
+        catch (Exception e) when (IsUnreadable(e))
         {
             await stderr.WriteLineAsync($"cannot read the recording: {e.Message}").ConfigureAwait(false);
             return ExitUsage;
         }
 
-        await RunOneAsync(flow, library, sink, control, new ScriptClient(recording.Replies, sink), recording.Start, ct).ConfigureAwait(false);
+        var results = new List<Driver.Result>
+        {
+            await RunOneAsync(flow, library, sink, control, new ScriptClient(recording.Replies, sink), recording.Start, ct).ConfigureAwait(false),
+        };
         var left = Outcomes(sink);
         IReadOnlyList<StepOutcome> expected = recording.Outcomes;
         string expectedLabel = "recorded", actualLabel = $"{flow.Version}";
         IReadOnlyList<StepOutcome> actual = left;
+        StepOutcome? expectedEnd = recording.End, actualEnd = End(sink);
 
         if (options.Against is not null)
         {
             BrainFlowFile other;
+            IReadOnlyList<BrainFlowFile> otherLibrary;
             try
             {
                 other = LoadDefinition(options.Against);
+                otherLibrary = LoadLibrary(options.Against, options.FlowsDir);
             }
-            catch (Exception e) when (e is FormatException or IOException or System.Text.Json.JsonException)
+            catch (Exception e) when (IsUnreadable(e))
             {
                 await stderr.WriteLineAsync($"cannot read --against: {e.Message}").ConfigureAwait(false);
                 return ExitUsage;
@@ -139,23 +162,30 @@ public static class Program
                 otherSink.Emit("run.finished", refusal);
                 return ExitNeedsNewerEngine;
             }
-            await RunOneAsync(other, library, otherSink, RunControl.None, new ScriptClient(recording.Replies, otherSink), recording.Start, ct).ConfigureAwait(false);
+            results.Add(await RunOneAsync(
+                other, otherLibrary, otherSink, RunControl.None, new ScriptClient(recording.Replies, otherSink), recording.Start, ct).ConfigureAwait(false));
             expected = left;
             actual = Outcomes(otherSink);
+            (expectedEnd, actualEnd) = (actualEnd, End(otherSink));
             expectedLabel = $"a:{flow.Version}";
             actualLabel = $"b:{other.Version}";
         }
 
-        var diffs = OutcomeDiff.Compare(expected, actual);
+        var diffs = OutcomeDiff.Compare(expected, expectedEnd, actual, actualEnd);
         foreach (var d in diffs) sink.Emit("replay.diff", OutcomeDiff.ToJson(d, expectedLabel, actualLabel));
         sink.Emit("replay.summary", new JsonObject
         {
             ["compared"] = new JsonArray(expectedLabel, actualLabel),
             ["steps"] = new JsonArray(expected.Count, actual.Count),
             ["differences"] = diffs.Count,
+            ["run_status"] = new JsonArray(results.Select(x => (JsonNode)x.Status).ToArray()),
         });
-        return diffs.Count == 0 ? ExitOk : ExitDifferences;
+        // Differences win; without any, a run that did not finish means the comparison is only partial.
+        return diffs.Count > 0 ? ExitDifferences : results.Select(ExitFor).FirstOrDefault(code => code != ExitOk, ExitOk);
     }
+
+    private static StepOutcome? End(EventSink sink)
+        => sink.Written.LastOrDefault(l => l["type"]?.GetValue<string>() == "run.finished") is { } line ? StepOutcome.EndOf(line) : null;
 
     private static IReadOnlyList<StepOutcome> Outcomes(EventSink sink)
         => sink.Written.Where(l => l["type"]?.GetValue<string>() == "stage.finished").Select(StepOutcome.From).ToList();
@@ -164,7 +194,16 @@ public static class Program
         BrainFlowFile flow, IReadOnlyList<BrainFlowFile> library, EventSink sink, RunControl control, IStepClient client, StartSpec start,
         CancellationToken ct)
     {
-        await using var host = await FlowHost.StartAsync(flow, library, ct).ConfigureAwait(false);
+        FlowHost started;
+        try
+        {
+            started = await FlowHost.StartAsync(flow, library, ct).ConfigureAwait(false);
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            throw new DefinitionLoadException($"{flow.Key} does not load: {e.Message}", e);
+        }
+        await using var host = started;
         host.Scope.Sink = sink;
         host.Scope.Control = control;
         return await new Driver(host, sink, client).RunAsync(start, ct).ConfigureAwait(false);
@@ -226,6 +265,9 @@ public static class Program
 }
 
 public sealed class UsageException(string message) : Exception(message);
+
+/// <summary>A definition that parses but that Elsa cannot load.</summary>
+public sealed class DefinitionLoadException(string message, Exception inner) : Exception(message, inner);
 
 /// <summary>The parsed command line.</summary>
 public sealed record Options

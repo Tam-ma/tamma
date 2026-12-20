@@ -25,7 +25,8 @@ dotnet run --project apps/tamma-elsa/tools/Tamma.FlowRunner -- <command> [option
 - **sandbox**: replies come from a script file, in order. The store is in memory (`--store memory`;
   there is no other store).
 - **replay**: feeds a recording's start request and replies to the definition. It reports, per
-  activity (the n-th run of each activity id), where the step outcomes differ from the recording.
+  activity (the n-th run of each activity id), where the step outcomes differ from the recording,
+  and whether the run ended differently (`activity_id: run.finished`).
   With `--against <file>`, it runs both versions on the same recording and compares them.
 - **manifest**: prints this build's release manifest.
 - `--engine N` checks the definition against engine `N`: its `requires.engine` and the engine
@@ -46,10 +47,11 @@ A replay of two versions adds `"run": "a" | "b"`.
 | `stage.finished` | `activity_id`, `activity_type`, `status`, `outcome` (the port it left by, `suspended` while it waits, `Done` when it names none), `outputs` |
 | `bridge.directive` | `root`, `elsa_instance_id`, `decision` (bridge wire shape), `run_flow_id`, `run_flow_version`; or `error` {status, code, required_engine} |
 | `client.reply` | `kind` (`receipt` / `answer`), `stage_id`, `receipt` (StepReceipt wire shape) or `wait_id`/`choice`/`answer`, `elsa_instance_id`, `child` |
+| `bridge.fan_in` | `elsa_instance_id`, `stage_id`, `children` (id and outcome): every fan-out child ended and the runner reported them to the parent |
 | `control.accepted` / `control.rejected` / `control.aborting` | the control line and why |
 | `script.mismatch` | `reply_index`, `expected_stage`, `expected_kind`, `script` |
 | `replay.diff` | `activity_id`, `occurrence`, `activity_type`, the two outcomes, `kind` (`outcome_differs` / `only_in_…`) |
-| `replay.summary` | `compared`, `steps`, `differences` |
+| `replay.summary` | `compared`, `steps`, `differences`, `run_status` (how each run ended) |
 | `run.finished` | `status` (`finished`, `aborted`, `client_stopped`, `needs_newer_cell`, `bridge_error`, `max_interactions`, `not_a_root`), `detail`, `interactions`; `required_engine` for `needs_newer_cell` |
 
 ## Control (stdin)
@@ -59,11 +61,11 @@ any step, with `--step`) it writes `stage.paused` and waits for a line:
 
 - `resume`: run on to the next breakpoint.
 - `step`: run this step and pause before the next one.
-- `abort`: stop after this step (`run.finished` with `status: aborted`).
+- `abort`: stop here; the paused step does not run (`run.finished` with `status: aborted`).
 - `breakpoints [<activity> ...]`: replace the breakpoints (none clears them) and stay paused.
 
 Each pause reads one line, so a piped script is read in order. An `abort` sent while the run
-is not paused takes effect at once. When stdin ends while the run is paused, the run is aborted.
+is not paused takes effect before the next step. When stdin ends while the run is paused, the run is aborted.
 
 ## Script and recording files
 
@@ -80,10 +82,11 @@ A sandbox script:
 ```
 
 A recording is the JSON lines of an earlier run. Replay uses `run.started` (`start`), every
-`client.reply`, and every `stage.finished`. A cell or Desktop can record a run by writing those
+`client.reply`, every `stage.finished`, and `run.finished` if present. A cell or Desktop can record a run by writing those
 three line types.
 
 ## Exit codes
 
-0 ok (finished or aborted) · 1 replay found differences · 2 usage or unreadable file · 3 needs a
+0 ok (finished or aborted) · 1 replay found differences (even when a run did not finish) · 2 usage,
+unreadable file or a definition that does not load · 3 needs a
 newer engine · 4 the run did not finish (script ran out or mismatched, bridge error, 500 replies).

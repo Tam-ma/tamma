@@ -10,7 +10,7 @@ namespace Tamma.FlowRunner;
 /// <list type="bullet">
 ///   <item><c>resume</c>: run on to the next breakpoint;</item>
 ///   <item><c>step</c>: run this step and pause before the next one;</item>
-///   <item><c>abort</c>: stop driving the run after this step (<c>run.finished</c> with status <c>aborted</c>);</item>
+///   <item><c>abort</c>: stop here, the paused step does not run (<c>run.finished</c> with status <c>aborted</c>);</item>
 ///   <item><c>breakpoints [id …]</c>: replace the breakpoints (none clears them) and stay paused.</item>
 /// </list>
 /// Unknown lines get an <c>control.rejected</c> event; the run stays paused. When stdin ends
@@ -71,10 +71,19 @@ public sealed class RunControl
             Apply(line, sink, paused: false);
     }
 
-    /// <summary>Pauses before <paramref name="stepId"/> when it is a breakpoint or stepping is on.</summary>
+    /// <summary>
+    /// Pauses before <paramref name="stepId"/> when it is a breakpoint or stepping is on. Throws
+    /// <see cref="RunAbortedException"/> once the run is aborted, so no further step runs.
+    /// </summary>
     public async Task BeforeStepAsync(string stepId, string stepType, EventSink sink, CancellationToken ct)
     {
-        if (Aborted) return;
+        Poll(sink);
+        if (!Aborted) await PauseAsync(stepId, stepType, sink, ct).ConfigureAwait(false);
+        if (Aborted) throw new RunAbortedException();
+    }
+
+    private async Task PauseAsync(string stepId, string stepType, EventSink sink, CancellationToken ct)
+    {
         bool pause;
         lock (_gate) pause = _stepping || _breakpoints.Contains(stepId);
         if (!pause) return;
@@ -160,3 +169,6 @@ public sealed class RunControl
         sink.Emit("control.aborting", new JsonObject { ["reason"] = reason });
     }
 }
+
+/// <summary>Stops the flow before its next step: the person aborted the run.</summary>
+public sealed class RunAbortedException() : Exception("the run was aborted");

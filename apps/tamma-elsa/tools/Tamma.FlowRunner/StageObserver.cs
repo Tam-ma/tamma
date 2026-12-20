@@ -66,7 +66,7 @@ public sealed class StageObserver(RunScope scope) : INotificationHandler<Activit
     {
         var context = notification.ActivityExecutionContext;
         var type = context.Activity.Type;
-        if (scope.Sink is not { } sink || Containers.Contains(type)) return Task.CompletedTask;
+        if (scope.Sink is not { } sink || Containers.Contains(type) || scope.Control.Aborted) return Task.CompletedTask;
 
         var outputs = new JsonObject();
         foreach (var output in context.ActivityDescriptor.Outputs.OrderBy(o => o.Name, StringComparer.Ordinal))

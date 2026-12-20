@@ -53,7 +53,7 @@ public sealed class StubClient : IStepClient
         TestsPassed = true,
         LintPassed = true,
         ReviewApproved = true,
-        Changed = true,
+        Changed = stageId != DesktopCyclePolicy.Sync, // at sync, changed means the base moved: verify again
         ActionOutcome = ActionOutcome.Done,
         Acceptance = new AcceptanceCounts { Criteria = 1, Met = 1, Unmet = 0, Untested = 0 },
     };
