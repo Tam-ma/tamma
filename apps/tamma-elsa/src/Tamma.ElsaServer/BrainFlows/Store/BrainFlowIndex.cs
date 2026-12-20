@@ -1,0 +1,117 @@
+using System.Text;
+using System.Text.Json;
+using Org.BouncyCastle.Crypto.Parameters;
+using Org.BouncyCastle.Crypto.Signers;
+using Tamma.ElsaServer.BrainCell;
+
+namespace Tamma.ElsaServer.BrainFlows.Store;
+
+/// <summary>One flow version the index lists.</summary>
+public sealed record BrainFlowIndexEntry(
+    string FlowId, FlowSemVer Version, string Path, string Sha256, int Size, IReadOnlyDictionary<string, string?> Requires)
+{
+    public string Key => $"{FlowId}@{Version}";
+
+    /// <summary>The engine it needs, or null when it needs something this cell does not know (which counts as not met).</summary>
+    public int? RequiresEngine
+    {
+        get
+        {
+            if (Requires.Keys.Any(k => k != "engine")) return null;
+            if (!Requires.TryGetValue("engine", out var need)) return 1;
+            return BrainFlowCatalog.ParseEngineRequirement(need) is > 0 and var n ? n : null;
+        }
+    }
+}
+
+/// <summary>The store's signed index (<c>docs/STORE.md</c> in the flows repo), opened and checked.</summary>
+public sealed record BrainFlowIndex
+{
+    public const string EnvelopeSchema = "tamma.signed-flow-index.v1";
+    public const string PayloadSchema = "tamma.flow-index.v1";
+    public const string Target = "brain";
+    private static readonly byte[] s_signedPrefix = Encoding.ASCII.GetBytes("tamma-flow-index.v1\n");
+
+    public required long Seq { get; init; }
+    public required string Commit { get; init; }
+    public required string PayloadSha256 { get; init; }
+    /// <summary>The envelope as read from the store.</summary>
+    public required string Envelope { get; init; }
+    /// <summary>The versions not newer than their flow's <c>active</c>, by flow, oldest first.</summary>
+    public required IReadOnlyList<BrainFlowIndexEntry> Versions { get; init; }
+    public required IReadOnlySet<string> FlowIds { get; init; }
+
+    /// <summary>
+    /// Opens an envelope: a trusted key must have signed it, and it must be this target and channel.
+    /// <paramref name="keys"/> is null for the cell's own copy, which was verified when it was kept
+    /// (its key may have been retired since).
+    /// </summary>
+    public static BrainFlowIndex Open(byte[] envelope, string channel, IReadOnlyDictionary<string, string>? keys)
+    {
+        try
+        {
+            var text = BrainFlowCatalog.DecodeUtf8(envelope);
+            using var signed = JsonDocument.Parse(text);
+            if (signed.RootElement.GetProperty("schema").GetString() != EnvelopeSchema)
+                throw new BrainFlowRefusedException(BrainFlowReasons.BadIndex, "envelope schema");
+            var payload = BrainCellOptions.DecodeBase64Url(signed.RootElement.GetProperty("payload").GetString())
+                          ?? throw new BrainFlowRefusedException(BrainFlowReasons.BadIndex, "payload");
+            if (keys is not null && !signed.RootElement.GetProperty("signatures").EnumerateArray().Any(s => Verifies(s, payload, keys)))
+                throw new BrainFlowRefusedException(BrainFlowReasons.BadSignature);
+
+            using var doc = JsonDocument.Parse(payload);
+            var root = doc.RootElement;
+            if (root.GetProperty("schema").GetString() != PayloadSchema)
+                throw new BrainFlowRefusedException(BrainFlowReasons.BadIndex, "payload schema");
+            if (root.GetProperty("target").GetString() != Target || root.GetProperty("channel").GetString() != channel)
+                throw new BrainFlowRefusedException(BrainFlowReasons.WrongStore);
+
+            var versions = new List<BrainFlowIndexEntry>();
+            var ids = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var flow in root.GetProperty("flows").EnumerateObject())
+            {
+                ids.Add(flow.Name);
+                var active = FlowSemVer.Parse(flow.Value.GetProperty("active").GetString()!);
+                versions.AddRange(flow.Value.GetProperty("versions").EnumerateObject()
+                    .Select(v => Entry(flow.Name, v))
+                    .Where(v => v.Version <= active));
+            }
+            return new BrainFlowIndex
+            {
+                Seq = root.GetProperty("seq").GetInt64(),
+                Commit = root.GetProperty("commit").GetString() ?? string.Empty,
+                PayloadSha256 = BrainFlowCatalog.Sha256Of(payload),
+                Envelope = text,
+                Versions = versions.OrderBy(v => v.FlowId, StringComparer.Ordinal).ThenBy(v => v.Version).ToList(),
+                FlowIds = ids,
+            };
+        }
+        catch (Exception ex) when (ex is not BrainFlowRefusedException)
+        {
+            // The message of a JSON error can quote the document: name the error type only.
+            throw new BrainFlowRefusedException(BrainFlowReasons.BadIndex, ex.GetType().Name);
+        }
+    }
+
+    private static BrainFlowIndexEntry Entry(string flowId, JsonProperty version)
+    {
+        var v = version.Value;
+        var requires = v.GetProperty("requires").EnumerateObject()
+            .ToDictionary(r => r.Name, r => r.Value.ValueKind == JsonValueKind.String ? r.Value.GetString() : null, StringComparer.Ordinal);
+        return new BrainFlowIndexEntry(flowId, FlowSemVer.Parse(version.Name), v.GetProperty("path").GetString()!,
+            v.GetProperty("sha256").GetString()!, v.GetProperty("size").GetInt32(), requires);
+    }
+
+    private static bool Verifies(JsonElement signature, byte[] payload, IReadOnlyDictionary<string, string> keys)
+    {
+        if (!keys.TryGetValue(signature.GetProperty("key_id").GetString() ?? string.Empty, out var key)) return false;
+        var publicKey = BrainCellOptions.DecodeBase64Url(key);
+        var sig = BrainCellOptions.DecodeBase64Url(signature.GetProperty("sig").GetString());
+        if (publicKey is not { Length: 32 } || sig is not { Length: 64 }) return false;
+        var verifier = new Ed25519Signer();
+        verifier.Init(forSigning: false, new Ed25519PublicKeyParameters(publicKey, 0));
+        verifier.BlockUpdate(s_signedPrefix, 0, s_signedPrefix.Length);
+        verifier.BlockUpdate(payload, 0, payload.Length);
+        return verifier.VerifySignature(sig);
+    }
+}

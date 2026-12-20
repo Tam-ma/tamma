@@ -1,4 +1,6 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
 using Tamma.Activities.BrainCell;
 
 namespace Tamma.ElsaServer.BrainCell;
@@ -11,6 +13,10 @@ public sealed record RepoGitState
 {
     public required string WorkflowId { get; init; }
     public required string Step { get; init; }
+    public string ProtocolVersion { get; init; } = BrainCellProtocolVersion.V2;
+
+    [JsonIgnore] public bool IsAtLeastV2 => BrainCellProtocolVersion.IsAtLeastV2(ProtocolVersion);
+    [JsonIgnore] public bool IsV3 => BrainCellProtocolVersion.IsAtLeastV3(ProtocolVersion);
 
     /// <summary>The workflow outcome once the run is over; null while it runs.</summary>
     public string? Outcome { get; init; }
@@ -57,6 +63,8 @@ public static class RepoGitPolicy
     public const string AgentCommitTrigger = "agent-commit";
     public const string AgentPushTrigger = "agent-push";
     public const string TriggerInput = "trigger";
+    /// <summary>Workflow output: the typed outcome string.</summary>
+    public const string OutcomeOutput = "outcome";
 
     // Step ids.
     public const string Stage = "stage";
@@ -94,15 +102,44 @@ public static class RepoGitPolicy
 
     public static bool IsRepoWorkflow(string? workflowId) => workflowId is GitCommitPushId or RepoHygieneId;
 
-    public static RepoGitState Initial(string workflowId, bool pushOnly = false) => workflowId switch
+    public static RepoGitState Initial(string workflowId, bool pushOnly = false, string? protocolVersion = null) => workflowId switch
     {
         GitCommitPushId => new RepoGitState
         {
-            WorkflowId = workflowId, Step = pushOnly ? Push : Stage, PushOnly = pushOnly,
+            WorkflowId = workflowId,
+            Step = pushOnly ? Push : Stage,
+            PushOnly = pushOnly,
+            ProtocolVersion = BrainCellProtocolVersion.Normalize(protocolVersion ?? BrainCellProtocolVersion.V2),
         },
-        RepoHygieneId => new RepoGitState { WorkflowId = workflowId, Step = HygieneCheck },
+        RepoHygieneId => new RepoGitState
+        {
+            WorkflowId = workflowId,
+            Step = HygieneCheck,
+            ProtocolVersion = BrainCellProtocolVersion.Normalize(protocolVersion ?? BrainCellProtocolVersion.V2),
+        },
         _ => throw new ArgumentOutOfRangeException(nameof(workflowId), workflowId, "unknown repo workflow"),
     };
+
+    /// <summary>What a passing receipt of <paramref name="step"/> carries (<see cref="StageOutputs"/>); null for an unknown step.</summary>
+    public static IReadOnlyList<StageOutput>? OutputsOf(string step)
+    {
+        var outcome = step switch
+        {
+            Stage => "staged",
+            HygieneCheck => "clean",
+            Propose => "proposed",
+            Apply => "applied",
+            Commit => "committed",
+            Push => "pushed",
+            _ => null,
+        };
+        return outcome is null ? null : new[]
+        {
+            StageOutputs.ActionDone,
+            StageOutputs.Of("outcome", outcome),
+            StageOutputs.Of("counts", new JsonObject { ["secret"] = 0, ["generated"] = 0, ["local"] = 0 }),
+        };
+    }
 
     /// <summary>The approval step's outcome from the human wait.</summary>
     public static string ApprovalOutcome(string? choice, bool timedOut)
@@ -118,7 +155,7 @@ public static class RepoGitPolicy
             _ when receipt.Status != ReceiptStatus.Succeeded
                 || receipt.ActionOutcome is ActionOutcome.Denied or ActionOutcome.NeedsApproval => "failed",
             (Stage, "staged" or "nothing-to-commit") or (HygieneCheck, "clean" or "gaps-found")
-                or (Propose, "proposed" or "nothing-to-propose") or (Apply, "applied" or "skipped")
+                or (Propose, "proposed" or "nothing-to-propose") or (Apply, "applied" or "skipped" or "proposal-changed")
                 or (Commit, "committed") or (Push, "pushed" or "not-requested") => receipt.Outcome,
             _ => "failed",
         };
@@ -225,6 +262,7 @@ public static class RepoGitPolicy
         (Propose, "nothing-to-propose") or (Approve, "declined") or (Apply, "skipped")
             => End(s, s.SecretTracked ? HygieneOutcomes.SecretTrackedRotate : HygieneOutcomes.NeedsYou),
         (Approve, "approved") => s with { Step = Apply },
+        (Apply, "proposal-changed") => s with { Step = Propose },
         // secret-tracked-rotate wins over fixed: the secret stays in history.
         (Apply, "applied") => End(s, s.SecretTracked ? HygieneOutcomes.SecretTrackedRotate : HygieneOutcomes.Fixed),
         _ => End(s, HygieneOutcomes.Failed),

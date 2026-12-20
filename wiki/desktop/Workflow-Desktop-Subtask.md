@@ -3,8 +3,7 @@
 | | |
 |---|---|
 | **Definition ID** | `desktop-subtask` |
-| **Class** | `DesktopSubtaskWorkflow` (shell in `DesktopCycleWorkflowBase`) |
-| **Source** | `apps/tamma-elsa/src/Tamma.ElsaServer/Workflows/DesktopIssueCycleWorkflow.cs` |
+| **Definition** | The signed flow store, one file per version (see [Brain flow files](Brain-Cell-Model#brain-flow-files)) |
 | **Rules** | `apps/tamma-elsa/src/Tamma.ElsaServer/BrainCell/DesktopCyclePolicy.cs` |
 | **Started by** | The bridge, when a [Desktop Issue Cycle](Workflow-Desktop-Issue-Cycle) fans out (`ElsaBrainCellBridgeService.SpawnAsync`, `apps/tamma-elsa/src/Tamma.ElsaServer/BrainCell/BrainCellBridgeService.cs:580`). A client cannot start it directly. |
 | **Waits** | One bookmark per step (`WaitForDesktopStepActivity`) |
@@ -13,9 +12,7 @@ Line references without a path point into the source file above.
 
 ## Purpose
 
-One part of a fanned-out **non-code** issue (docs, chore and the other non-code kinds). The parts of a code issue run [Desktop Coding](Workflow-Desktop-Coding) instead, so coding always goes through the coding workflow, with no nested children. This workflow runs the same Elsa shell as the issue cycle with a shorter stage list:
-
-`implement → verify ⇄ repair → complete`
+One part of a fanned-out **non-code** issue (docs, chore and the other non-code kinds). The parts of a code issue run [Desktop Coding](Workflow-Desktop-Coding) instead, so coding always goes through the coding workflow, with no nested children. This workflow runs the same Elsa shell as the issue cycle with fewer stages: `implement`, `verify` and `repair`.
 
 There is no `plan` and no `review`; `verify` success completes the child. Attempt counts and gate flags are the same as in the [Desktop Issue Cycle](Workflow-Desktop-Issue-Cycle#how-a-receipt-moves-the-cycle). The 40-receipt limit applies to v1 only.
 

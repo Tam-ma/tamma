@@ -1,0 +1,49 @@
+namespace Tamma.ElsaServer.BrainFlows;
+
+/// <summary>
+/// The cell engine API version: what a Brain flow definition may rely on in this cell. It rises
+/// when the activities a definition can name, the bridge protocol or the event shapes change.
+/// Every definition file declares <c>requires.engine</c> (<c>"&gt;=N"</c>); a cell loads only the versions
+/// it can run, and leaves runs pinned to newer ones untouched (the bridge answers 409 needs_newer_cell for them).
+/// </summary>
+public static class BrainEngine
+{
+    /// <summary>This cell's engine API version.</summary>
+    public const int ApiVersion = 1;
+
+    /// <summary>Bridge protocol versions this cell speaks (<c>/internal/brain/v1/*</c>).</summary>
+    public static readonly IReadOnlyList<string> ProtocolVersions = new[]
+    {
+        BrainCell.BrainCellProtocolVersion.V1,
+        BrainCell.BrainCellProtocolVersion.V2,
+        BrainCell.BrainCellProtocolVersion.V3,
+    };
+
+    /// <summary>The engine version that first spoke each bridge protocol version. Engine 1 shipped with v1–v3.</summary>
+    public static readonly IReadOnlyDictionary<string, int> ProtocolSince = new Dictionary<string, int>(StringComparer.Ordinal)
+    {
+        [BrainCell.BrainCellProtocolVersion.V1] = 1,
+        [BrainCell.BrainCellProtocolVersion.V2] = 1,
+        [BrainCell.BrainCellProtocolVersion.V3] = 1,
+    };
+
+    /// <summary>The bridge protocol versions a cell on <paramref name="engine"/> speaks.</summary>
+    public static IReadOnlyList<string> ProtocolsFor(int engine)
+        => ProtocolVersions.Where(p => (ProtocolSince.TryGetValue(p, out var since) ? since : 1) <= engine).ToList();
+
+    /// <summary>
+    /// The engine version that introduced an activity type, or one of its inputs
+    /// (<c>Type</c> or <c>Type.InputName</c>). Anything not listed came with engine 1. Add an entry
+    /// when a new activity or input lands, with the raised <see cref="ApiVersion"/>.
+    /// </summary>
+    public static readonly IReadOnlyDictionary<string, int> Introduced = new Dictionary<string, int>(StringComparer.Ordinal);
+
+    /// <summary>The engine version a definition needs to use <paramref name="activityType"/> (and the input, when given).</summary>
+    public static int Since(string activityType, string? inputName = null)
+    {
+        var since = Introduced.TryGetValue(activityType, out var t) ? t : 1;
+        if (inputName is not null && Introduced.TryGetValue($"{activityType}.{inputName}", out var i))
+            since = Math.Max(since, i);
+        return since;
+    }
+}

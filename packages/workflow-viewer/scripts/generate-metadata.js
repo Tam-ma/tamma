@@ -271,7 +271,8 @@ function dispatchTargetOf(src) {
 function buildActivityRegistry() {
   /** @type {Record<string, ActivityMeta>} */
   const registry = {};
-  const files = collectCs(ACTIVITIES_DIR);
+  // Brain flow activities live in both projects (the repo-git ones in the server).
+  const files = [...collectCs(ACTIVITIES_DIR), ...collectCs(join(dirname(WORKFLOWS_DIR), 'BrainCell'))];
   for (const file of files) {
     const src = readFileSync(file, 'utf8');
     // A file may declare multiple activity classes; iterate each public class.
@@ -818,17 +819,9 @@ function main() {
   // Workflows whose class shares another's builder (one file, one abstract
   // Build): copy the parsed graph under the sibling's id.
   const sharedGraphs = {
-    'desktop-subtask': {
-      source: 'desktop-issue-cycle', name: 'Desktop Subtask',
-      description: 'tamma-brain cell sub-workflow: implement, verify and repair one fanned-out part, one client step at a time',
-    },
     'user-data-access': {
       source: 'server-access', name: 'User Data Access',
       description: 'Break-glass: approved, scoped, short-lived access to real user data; counts only come back',
-    },
-    'repo-hygiene': {
-      source: 'git-commit-push', name: 'Repo Hygiene',
-      description: 'Check the repository, propose fixes, and apply them after approval.',
     },
   };
   for (const [id, { source, name, description }] of Object.entries(sharedGraphs)) {

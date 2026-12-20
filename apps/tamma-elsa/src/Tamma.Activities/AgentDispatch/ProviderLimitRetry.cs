@@ -84,6 +84,13 @@ public static class ProviderLimitRetry
             $"{provider} stopped at {failureKind}; no other provider is set up, so the same provider runs again after the wait.");
     }
 
+    /// <summary>
+    /// When the run's error says the provider's limit resets, if it does and that is after
+    /// <paramref name="now"/> (<see cref="Tamma.Core.Text.ProviderReset"/>).
+    /// </summary>
+    public static DateTimeOffset? ResetAt(string? error, DateTimeOffset now) =>
+        Tamma.Core.Text.ProviderReset.From(error, now);
+
     /// <summary><see cref="FirstWait"/> doubled per earlier wait, capped at <see cref="MaxWait"/>.</summary>
     public static TimeSpan Backoff(int waits)
     {
@@ -134,7 +141,12 @@ public static class ProviderLimitEventTypes
     /// </summary>
     public const string Escalated = "AGENT_RUN.PROVIDER_LIMIT.ESCALATED";
 
-    public static readonly IReadOnlyList<string> All = new[] { Waiting, Redispatched, Escalated };
+    /// <summary>A person answered a held task without running it again: <c>data.answer</c> is
+    /// <c>stop</c> (the task ends as failed), with <c>data.requestedBy</c> (a user id, never an
+    /// email).</summary>
+    public const string Answered = "AGENT_RUN.PROVIDER_LIMIT.ANSWERED";
+
+    public static readonly IReadOnlyList<string> All = new[] { Waiting, Redispatched, Escalated, Answered };
 
     public static string StatusFor(string type) => type switch
     {

@@ -1,0 +1,445 @@
+using System.Text.Json.Nodes;
+using Tamma.ElsaServer.BrainCell;
+using Tamma.ElsaServer.BrainFlows;
+
+namespace Tamma.FlowRunner;
+
+/// <summary>
+/// <c>Tamma.FlowRunner</c>: runs a Brain flow definition file with no live cell.
+/// <code>
+/// dotnet run --project apps/tamma-elsa/tools/Tamma.FlowRunner -- &lt;command&gt; [options]
+///
+///   dry-run  --definition &lt;file&gt; [--engine N] [--break &lt;activity&gt;…|--step] [--title t] [--label l]… [--protocol v1|v2|v3] [--stubs <stubs.json>] [--capability <name>]… [--views]
+///   sandbox  --definition &lt;file&gt; --script &lt;replies.json&gt; [--engine N] [--break …|--step] [--store memory]
+///   replay   --definition &lt;file&gt; --recording &lt;run.jsonl&gt; [--against &lt;file&gt;] [--engine N]
+///   manifest --flows &lt;dir&gt;
+/// </code>
+/// Events go to stdout as JSON lines; control lines are read from stdin while paused.
+/// </summary>
+public static class Program
+{
+    public const int ExitOk = 0;
+    public const int ExitDifferences = 1;
+    public const int ExitUsage = 2;
+    public const int ExitNeedsNewerEngine = 3;
+    public const int ExitNotFinished = 4;
+
+    public static Task<int> Main(string[] args) => RunAsync(args, Console.In, Console.Out, Console.Error, CancellationToken.None);
+
+    public static async Task<int> RunAsync(string[] args, TextReader stdin, TextWriter stdout, TextWriter stderr, CancellationToken ct)
+    {
+        try
+        {
+            return await RunCommandAsync(args, stdin, stdout, stderr, ct).ConfigureAwait(false);
+        }
+        catch (DefinitionLoadException e)
+        {
+            await stderr.WriteLineAsync(e.Message).ConfigureAwait(false);
+            return ExitUsage;
+        }
+    }
+
+    /// <summary>A file that is missing, not readable, or not in the expected shape.</summary>
+    private static bool IsUnreadable(Exception e)
+        => e is FormatException or IOException or UnauthorizedAccessException or System.Text.Json.JsonException or InvalidOperationException
+            or ArgumentException; // a key given twice
+
+    private static async Task<int> RunCommandAsync(string[] args, TextReader stdin, TextWriter stdout, TextWriter stderr, CancellationToken ct)
+    {
+        Options options;
+        try
+        {
+            options = Options.Parse(args);
+        }
+        catch (UsageException e)
+        {
+            await stderr.WriteLineAsync($"{e.Message}\n\n{Options.Usage}").ConfigureAwait(false);
+            return ExitUsage;
+        }
+
+        if (options.Command == "manifest")
+        {
+            try
+            {
+                var files = BrainFlowCatalog.LoadDirectory(options.FlowsDir!);
+                await stdout.WriteAsync(ManifestText(files)).ConfigureAwait(false);
+                return ExitOk;
+            }
+            catch (Exception e) when (IsUnreadable(e))
+            {
+                await stderr.WriteLineAsync($"cannot read the flows: {e.Message}").ConfigureAwait(false);
+                return ExitUsage;
+            }
+        }
+
+        BrainFlowFile flow;
+        IReadOnlyList<BrainFlowFile> library;
+        try
+        {
+            flow = LoadDefinition(options.Definition!);
+            library = LoadLibrary(flow, options.Definition!, options.FlowsDir);
+        }
+        catch (Exception e) when (IsUnreadable(e))
+        {
+            await stderr.WriteLineAsync($"cannot read the definition: {e.Message}").ConfigureAwait(false);
+            return ExitUsage;
+        }
+
+        var engine = options.Engine ?? BrainEngine.ApiVersion;
+        var sink = new EventSink(stdout, flow.FlowId, flow.Version.ToString(), engine, options.Against is null ? null : "a");
+        if (EngineRefusal(flow, engine) is { } refusal)
+        {
+            sink.Emit("run.finished", refusal);
+            return ExitNeedsNewerEngine;
+        }
+
+        var commands = options.Breakpoints.Count > 0 || options.Step ? RunControl.ReadLines(stdin) : null;
+        var control = new RunControl(options.Breakpoints, options.Step, commands);
+
+        switch (options.Command)
+        {
+            case "dry-run":
+            {
+                var stubs = StubOverrides.None;
+                try
+                {
+                    if (options.Stubs is not null)
+                        stubs = StubOverrides.Load(await File.ReadAllTextAsync(options.Stubs, ct).ConfigureAwait(false));
+                }
+                catch (Exception e) when (IsUnreadable(e))
+                {
+                    await stderr.WriteLineAsync($"cannot read the stubs: {e.Message}").ConfigureAwait(false);
+                    return ExitUsage;
+                }
+                var start = new StartSpec(options.Title, options.Labels, options.Protocol, options.Capabilities, null);
+                var client = new StubClient(library.Prepend(flow).ToList(), stubs, sink);
+                Driver.Result result;
+                try
+                {
+                    result = await RunOneAsync(flow, library, sink, control, client, start, ct, options.Views).ConfigureAwait(false);
+                }
+                catch (FormatException e)
+                {
+                    await stderr.WriteLineAsync($"cannot use the stubs: {e.Message}").ConfigureAwait(false);
+                    return ExitUsage;
+                }
+                foreach (var step in stubs.Unused)
+                    await stderr.WriteLineAsync($"the override for '{step}' was never used: the run did not reach that step").ConfigureAwait(false);
+                return ExitFor(result);
+            }
+            case "sandbox":
+            {
+                (StartSpec Start, List<ClientReply> Replies) script;
+                try
+                {
+                    script = ScriptClient.Load(await File.ReadAllTextAsync(options.Script!, ct).ConfigureAwait(false));
+                }
+                catch (Exception e) when (IsUnreadable(e))
+                {
+                    await stderr.WriteLineAsync($"cannot read the script: {e.Message}").ConfigureAwait(false);
+                    return ExitUsage;
+                }
+                var result = await RunOneAsync(flow, library, sink, control, new ScriptClient(script.Replies, sink), script.Start, ct).ConfigureAwait(false);
+                return ExitFor(result);
+            }
+            case "replay":
+                return await ReplayAsync(options, flow, library, sink, control, stdout, stderr, ct).ConfigureAwait(false);
+            default:
+                await stderr.WriteLineAsync(Options.Usage).ConfigureAwait(false);
+                return ExitUsage;
+        }
+    }
+
+    private static async Task<int> ReplayAsync(
+        Options options, BrainFlowFile flow, IReadOnlyList<BrainFlowFile> library, EventSink sink, RunControl control,
+        TextWriter stdout, TextWriter stderr, CancellationToken ct)
+    {
+        Recording recording;
+        try
+        {
+            recording = Recording.Parse(await File.ReadAllLinesAsync(options.Recording!, ct).ConfigureAwait(false));
+        }
+        catch (Exception e) when (IsUnreadable(e))
+        {
+            await stderr.WriteLineAsync($"cannot read the recording: {e.Message}").ConfigureAwait(false);
+            return ExitUsage;
+        }
+
+        var results = new List<Driver.Result>
+        {
+            await RunOneAsync(flow, library, sink, control, new ScriptClient(recording.Replies, sink), recording.Start, ct).ConfigureAwait(false),
+        };
+        var left = Outcomes(sink);
+        IReadOnlyList<StepOutcome> expected = recording.Outcomes;
+        string expectedLabel = "recorded", actualLabel = $"{flow.Version}";
+        IReadOnlyList<StepOutcome> actual = left;
+        StepOutcome? expectedEnd = recording.End, actualEnd = End(sink);
+
+        if (options.Against is not null)
+        {
+            BrainFlowFile other;
+            IReadOnlyList<BrainFlowFile> otherLibrary;
+            try
+            {
+                other = LoadDefinition(options.Against);
+                otherLibrary = LoadLibrary(other, options.Against, options.FlowsDir);
+            }
+            catch (Exception e) when (IsUnreadable(e))
+            {
+                await stderr.WriteLineAsync($"cannot read --against: {e.Message}").ConfigureAwait(false);
+                return ExitUsage;
+            }
+            var otherSink = new EventSink(stdout, other.FlowId, other.Version.ToString(), sink.Engine, "b");
+            if (EngineRefusal(other, sink.Engine) is { } refusal)
+            {
+                otherSink.Emit("run.finished", refusal);
+                return ExitNeedsNewerEngine;
+            }
+            results.Add(await RunOneAsync(
+                other, otherLibrary, otherSink, RunControl.None, new ScriptClient(recording.Replies, otherSink), recording.Start, ct).ConfigureAwait(false));
+            expected = left;
+            actual = Outcomes(otherSink);
+            (expectedEnd, actualEnd) = (actualEnd, End(otherSink));
+            expectedLabel = $"a:{flow.Version}";
+            actualLabel = $"b:{other.Version}";
+        }
+
+        var diffs = OutcomeDiff.Compare(expected, expectedEnd, actual, actualEnd);
+        foreach (var d in diffs) sink.Emit("replay.diff", OutcomeDiff.ToJson(d, expectedLabel, actualLabel));
+        sink.Emit("replay.summary", new JsonObject
+        {
+            ["compared"] = new JsonArray(expectedLabel, actualLabel),
+            ["steps"] = new JsonArray(expected.Count, actual.Count),
+            ["differences"] = diffs.Count,
+            ["run_status"] = new JsonArray(results.Select(x => (JsonNode)x.Status).ToArray()),
+        });
+        // Differences win; without any, a run that did not finish means the comparison is only partial.
+        return diffs.Count > 0 ? ExitDifferences : results.Select(ExitFor).FirstOrDefault(code => code != ExitOk, ExitOk);
+    }
+
+    private static StepOutcome? End(EventSink sink)
+        => sink.Written.LastOrDefault(l => l["type"]?.GetValue<string>() == "run.finished") is { } line ? StepOutcome.EndOf(line) : null;
+
+    private static IReadOnlyList<StepOutcome> Outcomes(EventSink sink)
+        => sink.Written.Where(l => l["type"]?.GetValue<string>() == "stage.finished").Select(StepOutcome.From).ToList();
+
+    public static async Task<Driver.Result> RunOneAsync(
+        BrainFlowFile flow, IReadOnlyList<BrainFlowFile> library, EventSink sink, RunControl control, IStepClient client, StartSpec start,
+        CancellationToken ct, bool views = false)
+    {
+        FlowHost started;
+        try
+        {
+            started = await FlowHost.StartAsync(flow, library, ct).ConfigureAwait(false);
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            throw new DefinitionLoadException($"{flow.Key} does not load: {e.Message}", e);
+        }
+        await using var host = started;
+        host.Scope.Sink = sink;
+        host.Scope.Control = control;
+        return await new Driver(host, sink, client, views).RunAsync(start, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>The folder's release manifest, with the workflows the bridge starts (its own lists).</summary>
+    private static string ManifestText(IReadOnlyList<BrainFlowFile> files)
+    {
+        var manifest = JsonNode.Parse(BrainReleaseManifest.For(BrainCellOptions.DefaultPackVersion, files).ToFileText())!.AsObject();
+        manifest["roots"] = new JsonArray(ElsaBrainCellBridgeService.RootWorkflows.Select(w => (JsonNode)new JsonObject
+        {
+            ["workflow_id"] = w.Key,
+            ["flow_id"] = w.Value,
+            ["desktop_only"] = ElsaBrainCellBridgeService.DesktopOnlyRoots.Contains(w.Key),
+        }).ToArray());
+        manifest["children"] = new JsonArray(ElsaBrainCellBridgeService.ChildWorkflows.Select(w => (JsonNode)new JsonObject
+        {
+            ["workflow_id"] = w.Key,
+            ["flow_id"] = w.Value,
+        }).ToArray());
+        return manifest.ToJsonString(new System.Text.Json.JsonSerializerOptions
+        {
+            WriteIndented = true,
+            Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+        }).Replace("\r\n", "\n", StringComparison.Ordinal) + "\n";
+    }
+
+    /// <summary>Why <paramref name="flow"/> cannot run on <paramref name="engine"/>, or null when it can.</summary>
+    public static JsonObject? EngineRefusal(BrainFlowFile flow, int engine)
+    {
+        var needed = flow.RequiresEngine;
+        var because = $"requires.engine is >={flow.RequiresEngine}";
+        foreach (var type in BrainActivityCatalog.ActivityTypesIn(flow.Json).Distinct(StringComparer.Ordinal))
+        {
+            var since = BrainEngine.Since(type);
+            if (since <= needed) continue;
+            needed = since;
+            because = $"{type} needs engine {since}";
+        }
+        if (needed <= engine) return null;
+        return new JsonObject
+        {
+            ["status"] = "needs_newer_cell",
+            ["required_engine"] = needed,
+            ["detail"] = $"needs cell engine >= {needed} ({because}); target engine is {engine}",
+            ["interactions"] = 0,
+        };
+    }
+
+    private static int ExitFor(Driver.Result result) => result.Status switch
+    {
+        "finished" or "aborted" => ExitOk,
+        "needs_newer_cell" => ExitNeedsNewerEngine,
+        "not_a_root" => ExitUsage,
+        _ => ExitNotFinished,
+    };
+
+    /// <summary>Reads a definition file; when it sits at <c>&lt;id&gt;/&lt;semver&gt;.json</c> its path is checked too.</summary>
+    public static BrainFlowFile LoadDefinition(string path)
+    {
+        var full = Path.GetFullPath(path);
+        var json = File.ReadAllText(full);
+        var relative = $"{Path.GetFileName(Path.GetDirectoryName(full))}/{Path.GetFileName(full)}";
+        var parsed = BrainFlowCatalog.Parse(json);
+        return relative == parsed.Path ? BrainFlowCatalog.Parse(json, relative) : parsed;
+    }
+
+    /// <summary>
+    /// Every flow version the run may pin as a sub-flow: <c>--flows &lt;dir&gt;</c>, else the
+    /// definitions folder the file sits in (<c>…/definitions/&lt;id&gt;/x.y.z.json</c>). The runner has
+    /// no flows of its own, so a flow that starts sub-flows needs one of the two.
+    /// </summary>
+    public static IReadOnlyList<BrainFlowFile> LoadLibrary(BrainFlowFile flow, string definition, string? flowsDir)
+    {
+        if (flowsDir is not null) return BrainFlowCatalog.LoadDirectory(flowsDir);
+        var parent = Path.GetDirectoryName(Path.GetDirectoryName(Path.GetFullPath(definition)));
+        if (parent is not null && Path.GetFileName(parent) == "definitions" && Directory.Exists(parent))
+            return BrainFlowCatalog.LoadDirectory(parent);
+        if (flow.Subflows.Count > 0)
+            throw new FormatException($"{flow.Key} starts {string.Join(", ", flow.Subflows.Keys)}, and the runner has no flows of its own: "
+                + "pass --flows <dir>, or keep the file in a definitions folder (definitions/<id>/<x.y.z>.json)");
+        return Array.Empty<BrainFlowFile>();
+    }
+}
+
+public sealed class UsageException(string message) : Exception(message);
+
+/// <summary>A definition that parses but that Elsa cannot load.</summary>
+public sealed class DefinitionLoadException(string message, Exception inner) : Exception(message, inner);
+
+/// <summary>The parsed command line.</summary>
+public sealed record Options
+{
+    public const string Usage = """
+        usage: Tamma.FlowRunner <command> [options]
+
+          dry-run   --definition <file> [--engine N] [--break <activity>]... [--step]
+                    [--title <text>] [--label <label>]... [--protocol v1|v2|v3] [--flows <dir>]
+                    [--stubs <stubs.json>] [--capability <name>]... [--views]
+          sandbox   --definition <file> --script <replies.json> [--engine N] [--break <activity>]... [--step]
+                    [--store memory] [--flows <dir>]
+          replay    --definition <file> --recording <run.jsonl> [--against <file>] [--engine N] [--flows <dir>]
+          manifest  --flows <dir>
+
+        Events are JSON lines on stdout. While paused at a breakpoint, stdin takes:
+          resume | step | abort | breakpoints [<activity> ...]
+        Exit codes: 0 ok, 1 replay found differences, 2 usage, 3 needs a newer engine, 4 run did not finish.
+        """;
+
+    public required string Command { get; init; }
+    public string? Definition { get; init; }
+    public string? Script { get; init; }
+    public string? Recording { get; init; }
+    public string? Stubs { get; init; }
+    public string? Against { get; init; }
+    public string? FlowsDir { get; init; }
+    public int? Engine { get; init; }
+    public IReadOnlyList<string> Breakpoints { get; init; } = Array.Empty<string>();
+    public bool Step { get; init; }
+    public string Title { get; init; } = StartSpec.Default.Title;
+    public IReadOnlyList<string> Labels { get; init; } = Array.Empty<string>();
+    public IReadOnlyList<string> Capabilities { get; init; } = Array.Empty<string>();
+    public bool Views { get; init; }
+    public string Protocol { get; init; } = StartSpec.Default.ProtocolVersion;
+
+    public static Options Parse(string[] args)
+    {
+        if (args.Length == 0) throw new UsageException("no command");
+        var command = args[0];
+        if (command is not ("dry-run" or "sandbox" or "replay" or "manifest"))
+            throw new UsageException($"unknown command '{command}'");
+
+        string? definition = null, script = null, recording = null, against = null, flows = null, title = null, protocol = null, store = null, stubs = null;
+        int? engine = null;
+        var breaks = new List<string>();
+        var labels = new List<string>();
+        var capabilities = new List<string>();
+        var step = false;
+        var views = false;
+        for (var i = 1; i < args.Length; i++)
+        {
+            string Value() => i + 1 < args.Length ? args[++i] : throw new UsageException($"{args[i]} needs a value");
+            switch (args[i])
+            {
+                case "--definition": definition = Value(); break;
+                case "--script": script = Value(); break;
+                case "--recording": recording = Value(); break;
+                case "--stubs": stubs = Value(); break;
+                case "--against": against = Value(); break;
+                case "--flows": flows = Value(); break;
+                case "--title": title = Value(); break;
+                case "--label": labels.Add(Value()); break;
+                case "--protocol": protocol = Value(); break;
+                case "--store": store = Value(); break;
+                case "--capability": capabilities.Add(Value()); break;
+                case "--views": views = true; break;
+                case "--step": step = true; break;
+                case "--break":
+                    breaks.AddRange(Value().Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+                    break;
+                case "--engine":
+                    var text = Value();
+                    if (!int.TryParse(text, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var n) || n < 1)
+                        throw new UsageException("--engine takes a whole number of at least 1");
+                    if (n > BrainEngine.ApiVersion)
+                        throw new UsageException($"--engine {n}: this runner implements engine {BrainEngine.ApiVersion}; build a newer runner to target {n}");
+                    engine = n;
+                    break;
+                default:
+                    throw new UsageException($"unknown option '{args[i]}'");
+            }
+        }
+
+        if (command != "manifest" && definition is null) throw new UsageException($"{command} needs --definition <file>: the runner has no flows of its own");
+        if (command == "manifest" && flows is null) throw new UsageException("manifest needs --flows <dir>: the runner has no flows of its own");
+        if (command == "sandbox" && script is null) throw new UsageException("sandbox needs --script <replies.json>");
+        if (command == "replay" && recording is null) throw new UsageException("replay needs --recording <run.jsonl>");
+        if (command == "replay" && (step || breaks.Count > 0)) throw new UsageException("replay runs without breakpoints");
+        if (stubs is not null && command != "dry-run") throw new UsageException("--stubs goes with dry-run; a sandbox script or a recording has its own replies");
+        if (capabilities.Count > 0 && command != "dry-run") throw new UsageException("--capability goes with dry-run; a sandbox script or a recording has its own start");
+        if (views && command != "dry-run") throw new UsageException("--views goes with dry-run");
+        if (store is not null && store != "memory")
+            throw new UsageException($"--store {store}: only 'memory' is available (no database, no Docker)");
+        if (protocol is not null && protocol is not ("v1" or "v2" or "v3"))
+            throw new UsageException("--protocol takes v1, v2 or v3");
+
+        return new Options
+        {
+            Command = command,
+            Definition = definition,
+            Script = script,
+            Recording = recording,
+            Stubs = stubs,
+            Against = against,
+            FlowsDir = flows,
+            Engine = engine,
+            Breakpoints = breaks,
+            Step = step,
+            Title = title ?? StartSpec.Default.Title,
+            Labels = labels,
+            Capabilities = capabilities,
+            Views = views,
+            Protocol = protocol ?? StartSpec.Default.ProtocolVersion,
+        };
+    }
+}

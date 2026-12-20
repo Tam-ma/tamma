@@ -28,6 +28,12 @@ public static class DesktopStepMailbox
     /// <summary>Workflow-instance property holding the persisted run/stage event ledger (JSON array).</summary>
     public const string EventsProperty = "Tamma:BrainCell:Events";
 
+    /// <summary>Instance property: the Brain flow (definition id) the run executes; stamped on every run event.</summary>
+    public const string FlowIdProperty = "Tamma:BrainCell:FlowId";
+
+    /// <summary>Instance property: the flow version the run is pinned to (<c>major.minor.patch</c>, <c>+studio.N</c> for a Studio edit); stamped on every run event.</summary>
+    public const string FlowVersionProperty = "Tamma:BrainCell:FlowVersion";
+
     /// <summary>Workflow-instance property: the run's clarifying round (shown by <c>/workflows/active</c>).</summary>
     public const string RoundProperty = "Tamma:BrainCell:Round";
 
@@ -45,6 +51,15 @@ public static class DesktopStepMailbox
 
     /// <summary>Resume input after fan-out: the started child instance ids, JSON string array.</summary>
     public const string InputSpawnedChildIds = "brainCellSpawnedChildIds";
+
+    /// <summary>Workflow input: the wire <c>IssueContext</c> JSON.</summary>
+    public const string InputIssueJson = "issueJson";
+
+    /// <summary>Workflow input: negotiated client protocol version (<c>v1</c> | <c>v2</c> | <c>v3</c>).</summary>
+    public const string InputProtocolVersion = "protocolVersion";
+
+    /// <summary>Workflow input: the client declared the <c>acceptance</c> capability (bool).</summary>
+    public const string InputAcceptanceSupported = "acceptanceSupported";
 
     /// <summary>Resume input for human wait: selected option id.</summary>
     public const string InputHumanChoice = "brainCellHumanChoice";
@@ -159,6 +174,17 @@ public sealed record DesktopStepDirective
     public long? ExpiresAtMs { get; init; }
     public IReadOnlyList<DesktopWaitQuestion>? Questions { get; init; }
 
+    /// <summary>AwaitHuman (v3): when true, Desktop keeps free-text answers local and sends only <c>choice</c>.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool AnswerStaysLocal { get; init; }
+
+    /// <summary>AwaitHuman (v3): when true, Desktop may auto-answer this wait.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool AllowAutoAnswer { get; init; }
+
+    /// <summary>AwaitHuman (v3): Brain-controlled wait poll interval in milliseconds.</summary>
+    public ulong? PollIntervalMs { get; init; }
+
     /// <summary>Complete: the accepted document (<c>desktop-requirements</c>), or the root-cause document (<c>desktop-debug</c>).</summary>
     public DesktopDocumentRef? Document { get; init; }
 
@@ -271,6 +297,16 @@ public sealed record DesktopRunEvent
     [JsonPropertyName("acceptance")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Acceptance { get; init; }
+
+    /// <summary>The Brain flow the run executes (absent on runs started before flow versions).</summary>
+    [JsonPropertyName("flow_id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? FlowId { get; init; }
+
+    /// <summary>The flow version the run is pinned to (absent on runs started before flow versions).</summary>
+    [JsonPropertyName("flow_version")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? FlowVersion { get; init; }
 }
 
 /// <summary>Canonical event kind codes for Desktop Brain runs.</summary>
@@ -302,6 +338,13 @@ public static class DesktopRunEventKinds
     /// <c>acceptance</c> capability: the change was not judged against its acceptance criteria.
     /// </summary>
     public const string AcceptanceNotJudged = "acceptance.not_judged";
+
+    // Protocol v3 event kinds (D14-1).
+    public const string Narration = "narration";
+    public const string InterventionApplied = "intervention.applied";
+    public const string InsistAcknowledged = "insist.acknowledged";
+    public const string RunInterrupted = "run.interrupted";
+    public const string StepSkipped = "step.skipped";
 }
 
 /// <summary>
@@ -369,6 +412,8 @@ public static class DesktopEventLedger
         if (reasonCode is not null) data["reasonCode"] = reasonCode;
         if (origin is not null) data["origin"] = origin;
         if (acceptance is not null) data["acceptance"] = acceptance;
+        if (PropertyText(context.WorkflowExecutionContext.Properties, DesktopStepMailbox.FlowIdProperty) is { } flowId) data["flowId"] = flowId;
+        if (PropertyText(context.WorkflowExecutionContext.Properties, DesktopStepMailbox.FlowVersionProperty) is { } flowVersion) data["flowVersion"] = flowVersion;
         // How long the wait lasted: the event stream only (the Desktop ledger shape is unchanged).
         if (waitedMs is not null) data["waitedMs"] = waitedMs;
 
@@ -429,13 +474,21 @@ public static class DesktopEventLedger
     /// Appends <paramref name="ev"/> (its <c>Seq</c> is assigned here) to a persisted property bag.
     /// Used directly by the bridge for events that happen outside a running activity (cancel).
     /// </summary>
+    private static string? PropertyText(IDictionary<string, object> props, string key)
+        => props.TryGetValue(key, out var raw) && DesktopStepMailbox.ExtractString(raw) is { Length: > 0 } text ? text : null;
+
     public static uint AppendTo(IDictionary<string, object> props, DesktopRunEvent ev)
     {
         var list = ReadFromProperty(props.TryGetValue(DesktopStepMailbox.EventsProperty, out var raw) ? raw : null);
         var nextSeq = list.Count == 0 ? 1u : list[^1].Seq + 1u;
         if (list.Count >= DesktopStepMailbox.MaxEventsPerRun)
             list.RemoveAt(0);
-        list.Add(ev with { Seq = nextSeq });
+        list.Add(ev with
+        {
+            Seq = nextSeq,
+            FlowId = ev.FlowId ?? PropertyText(props, DesktopStepMailbox.FlowIdProperty),
+            FlowVersion = ev.FlowVersion ?? PropertyText(props, DesktopStepMailbox.FlowVersionProperty),
+        });
         props[DesktopStepMailbox.EventsProperty] = JsonSerializer.Serialize(list, WireJson);
         return nextSeq;
     }

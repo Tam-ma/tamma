@@ -22,6 +22,7 @@ and the published schemas.
 | `TAMMA_BRAIN_CELL_RUN_RETENTION_HOURS` | Desktop pool only. Delete a run's data once it has been idle this many hours. Default 46 (with the 30-minute sweep, data is gone within 47 hours, even if the run is busy at one sweep). Integer 1–8760. A value that makes the bound exceed 48 hours logs a warning at startup. |
 | `TAMMA_BRAIN_CELL_RUN_MAX_AGE_HOURS` | Desktop pool only. Delete a run this many hours after it started, even if it is still being updated. Default 166 (with the sweep, data is gone within 167 hours, under 7 days). Integer 1–8760. A value that makes the bound exceed 168 hours logs a warning at startup. |
 | `TAMMA_BRAIN_CELL_RETENTION_SWEEP_MINUTES` | Desktop pool only. Minutes between retention sweeps. Default 30. Integer 1–1440. |
+| `TAMMA_BRAIN_FLOWS_*` | The signed store the cell gets its flows from. Without it, or a set kept from before, the cell is not ready and refuses runs. See [`flows/brain/README.md`](../../apps/tamma-elsa/flows/brain/README.md#the-flow-store). |
 
 The same values can be set under the `BrainCell` config section (`Pool`, `CellId`, `Key`,
 `Enabled`, `MaxSkewSeconds`, `PackVersion`, `RunRetentionHours`, `RunMaxAgeHours`,
@@ -63,7 +64,7 @@ Replays inside the 30 s window are harmless: `start` is idempotent per (pool, te
 | `POST /internal/brain/v1/seats/erase` | Account deletion: deletes every run of the caller's tenant + seat in this pool, any status, with its children. |
 | `POST /internal/brain/v1/workflows/evaluate` | Deterministic ambiguity / plan critique / gate scoring. |
 | `POST /internal/brain/v1/orc/decide` | Deterministic role, tier and provider choice (cross-provider review). |
-| `GET /internal/brain/v1/health` | Pool, cell id, pack version. Unsigned. |
+| `GET /internal/brain/v1/health` | Pool, cell id, pack version, and the flow set in use (`flows.seq`). `503` with a `reason` while not ready. Unsigned. |
 
 Status codes the gateway maps: `404` unknown workflow or instance (another tenant's instance
 is also `404`), `409` stale bookmark / wrong stage / fan-in mismatch / duplicate delivery,
@@ -71,14 +72,14 @@ is also `404`), `409` stale bookmark / wrong stage / fan-in mismatch / duplicate
 
 ## Workflows
 
-| Brain workflow id | Elsa workflow | Notes |
-|---|---|---|
-| `desktop-issue-cycle` | `DesktopIssueCycleWorkflow` | `plan → implement → verify ⇄ repair → review → complete` |
-| `desktop-subtask` | `DesktopSubtaskWorkflow` | Child only. `implement → verify ⇄ repair → complete` |
-| `desktop-triage` | `DesktopTriageWorkflow` | Labels or splits an issue. Never starts work. |
-| `desktop-requirements` | `DesktopRequirementsWorkflow` | Desktop pool only. `assess → ask ⇄ incorporate → write → approve → complete`. Needs v2 and a `run_context`. |
-| `desktop-coding` | `DesktopCodingWorkflow` | One task, one tested change: `design → red → green (→ red_review) → refactor → verify → self_review → complete`. A child of `desktop-issue-cycle` for each code task (any pool). As a root: Desktop pool only, needs v2 and a `run_context`. |
-| `desktop-debug` | `DesktopDebugWorkflow` | Desktop pool only. `intake → gather ⇄ instrument → reproduce → hypothesize ⇄ experiment → root_cause → root_cause_review → fix → verify → review → complete`. Needs v2 and a `run_context`. See [the `debug` receipt](#the-debug-receipt-desktop-debug). |
+| Brain workflow id | Notes |
+|---|---|
+| `desktop-issue-cycle` | One issue, from plan to delivery. |
+| `desktop-subtask` | Child only. One part of a fanned-out non-code issue. |
+| `desktop-triage` | Labels or splits an issue. Never starts work. |
+| `desktop-requirements` | Desktop pool only. Turns a request into an approved requirements document. Needs v2 and a `run_context`. |
+| `desktop-coding` | One task, one tested change, tests first. A child of `desktop-issue-cycle` for each code task (any pool). As a root: Desktop pool only, needs v2 and a `run_context`. |
+| `desktop-debug` | Desktop pool only. Finds the cause of a bug, then fixes it. Needs v2 and a `run_context`. See [the `debug` receipt](#the-debug-receipt-desktop-debug). |
 
 A code task's implement stage (kind label `tamma:feature`, `tamma:*-bug`, or none) runs
 `desktop-coding` children: one, or one per part when fanned out. A non-code task (`docs`,

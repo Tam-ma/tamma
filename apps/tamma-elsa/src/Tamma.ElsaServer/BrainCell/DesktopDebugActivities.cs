@@ -31,6 +31,12 @@ public class DesktopDebugInitActivity : CodeActivity
     [Input(Description = "Seconds a wait stays open before the run halts with wait_expired (default 86400)")]
     public Input<int> WaitTimeoutSeconds { get; set; } = new(DesktopDebugPolicy.DefaultWaitTimeoutSeconds);
 
+    [Input(Description = "Clarify rounds at intake before gathering starts anyway (default 2, at most 10)")]
+    public Input<int> MaxIntakeRounds { get; set; } = new(DesktopDebugPolicy.MaxIntakeRounds);
+
+    [Input(Description = "Retries per stage before the run asks the person (default 2, at most 10)")]
+    public Input<int> MaxRetries { get; set; } = new(DesktopDebugPolicy.MaxRetries);
+
     [Output(Description = "Serialized DesktopDebugState JSON")]
     public Output<string> DebugStateJson { get; set; } = default!;
 
@@ -39,10 +45,14 @@ public class DesktopDebugInitActivity : CodeActivity
 
     protected override void Execute(ActivityExecutionContext context)
     {
+        var protocolVersion = context.TryGetWorkflowInput<string>(DesktopStepMailbox.InputProtocolVersion, out var pv)
+            ? pv
+            : BrainCellProtocolVersion.V2;
         var initial = DesktopDebugPolicy.Initial(
             MaxReproAttempts.GetOrDefault(context), MaxRounds.GetOrDefault(context), MaxFixRounds.GetOrDefault(context),
             WaitTimeoutSeconds.GetOrDefault(context), MaxInstrumentRounds.GetOrDefault(context), MaxReviewRounds.GetOrDefault(context),
-            DesktopFileIssue.IsSupported(context));
+            DesktopFileIssue.IsSupported(context), protocolVersion,
+            MaxIntakeRounds.GetOrDefault(context), MaxRetries.GetOrDefault(context));
         DebugStateJson.Set(context, DesktopDebugPolicy.Serialize(initial));
         RunContextRules.RecordStart(context, initial.Stage);
         DesktopFileIssue.RecordFollowUpStart(context, DesktopDebugPolicy.WorkflowId);

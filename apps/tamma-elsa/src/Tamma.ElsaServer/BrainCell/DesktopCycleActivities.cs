@@ -31,6 +31,18 @@ public class DesktopCycleInitActivity : CodeActivity
     [Input(Description = "Runaway guard: review rounds before the loop stops even while each round makes progress (default 10). A last resort, not the normal stop.")]
     public Input<int> MaxReviewRounds { get; set; } = new(DesktopReviewProgress.DefaultMaxRounds);
 
+    [Input(Description = "Protocol v1 step budget: receipts before the run halts (default 40, at most 500)")]
+    public Input<int> MaxSteps { get; set; } = new(DesktopCyclePolicy.MaxSteps);
+
+    [Input(Description = "Children a fan-out label asks for (default 2, 2..8)")]
+    public Input<int> FanOutDefaultWidth { get; set; } = new(DesktopCyclePolicy.DefaultFanOutWidth);
+
+    [Input(Description = "JSON array of issue labels that ask for fan-out; fanout:N always asks for N")]
+    public Input<string> FanOutLabelsJson { get; set; } = new(DesktopFlowSettings.DefaultFanOutLabelsJson);
+
+    [Input(Description = "JSON object: retry budget per stage (0..10); a stage not listed keeps the built-in budget")]
+    public Input<string> StageRetriesJson { get; set; } = new(DesktopFlowSettings.DefaultStageRetriesJson);
+
     [Output(Description = "Serialized DesktopCycleState JSON")]
     public Output<string> CycleStateJson { get; set; } = default!;
 
@@ -39,17 +51,21 @@ public class DesktopCycleInitActivity : CodeActivity
 
     protected override void Execute(ActivityExecutionContext context)
     {
-        var issueJson = context.GetWorkflowInput<string>(DesktopCycleWorkflowBase.InputIssueJson);
-        var protocolVersion = context.TryGetWorkflowInput<string>(DesktopCycleWorkflowBase.InputProtocolVersion, out var pv)
+        var issueJson = context.GetWorkflowInput<string>(DesktopStepMailbox.InputIssueJson);
+        var protocolVersion = context.TryGetWorkflowInput<string>(DesktopStepMailbox.InputProtocolVersion, out var pv)
             ? pv
             : BrainCellWire.ProtocolVersion;
-        var acceptanceSupported = context.TryGetWorkflowInput<bool>(DesktopCycleWorkflowBase.InputAcceptanceSupported, out var acceptance)
+        var acceptanceSupported = context.TryGetWorkflowInput<bool>(DesktopStepMailbox.InputAcceptanceSupported, out var acceptance)
                                   && acceptance;
         var isChild = IsChild.GetOrDefault(context);
         var timeoutSeconds = DefaultHumanWaitTimeoutSeconds.GetOrDefault(context);
 
         var initial = DesktopCyclePolicy.Initial(issueJson, isChild, timeoutSeconds, protocolVersion, acceptanceSupported,
-            MaxReviewRounds.GetOrDefault(context), DesktopFileIssue.IsSupported(context));
+            MaxReviewRounds.GetOrDefault(context), DesktopFileIssue.IsSupported(context),
+            stepBudget: MaxSteps.GetOrDefault(context),
+            fanOutDefaultWidth: FanOutDefaultWidth.GetOrDefault(context),
+            fanOutLabels: DesktopFlowSettings.ReadLabels(FanOutLabelsJson.GetOrDefault(context), nameof(FanOutLabelsJson)),
+            stageRetries: DesktopFlowSettings.ReadBudgets(StageRetriesJson.GetOrDefault(context), nameof(StageRetriesJson)));
         CycleStateJson.Set(context, DesktopCyclePolicy.Serialize(initial));
 
         RunContextRules.RecordStart(context, initial.Stage);

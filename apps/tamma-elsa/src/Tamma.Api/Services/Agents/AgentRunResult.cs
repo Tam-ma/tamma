@@ -102,6 +102,11 @@ public sealed record AgentRunResult
     /// was made.</summary>
     public int? HttpStatusCode { get; init; }
 
+    /// <summary>The provider's own status when <see cref="HttpStatusCode"/> was remapped: a
+    /// refused account that came with a status the engine retries (0, 429, 5xx) carries 403
+    /// instead (tamma-desktop #897). <c>null</c> when nothing was remapped.</summary>
+    public int? OriginalHttpStatusCode { get; init; }
+
     /// <summary>Port of tamma-desktop #598 — the run failed after its tool loop ran a tool
     /// that may change something (<see cref="ChangedTools"/>), so the engine must not run
     /// the call again, on this provider or another.</summary>

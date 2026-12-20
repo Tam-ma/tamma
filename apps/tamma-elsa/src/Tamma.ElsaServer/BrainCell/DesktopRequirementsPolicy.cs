@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using Tamma.Activities.BrainCell;
@@ -15,6 +16,9 @@ namespace Tamma.ElsaServer.BrainCell;
 public sealed record DesktopRequirementsState
 {
     public required string Stage { get; init; }
+
+    /// <summary>Retries per stage before the run asks the person, from the flow definition (default <see cref="DesktopRequirementsPolicy.MaxRetries"/>).</summary>
+    public int RetryLimit { get; init; } = DesktopRequirementsPolicy.MaxRetries;
     public string ProtocolVersion { get; init; } = "v2";
 
     public int Steps { get; init; }
@@ -62,6 +66,8 @@ public sealed record DesktopRequirementsState
     public string? Message { get; init; }
 
     [JsonIgnore] public bool IsTerminal => DesktopRequirementsPolicy.IsTerminalStage(Stage);
+    [JsonIgnore] public bool IsAtLeastV2 => BrainCellProtocolVersion.IsAtLeastV2(ProtocolVersion);
+    [JsonIgnore] public bool IsV3 => BrainCellProtocolVersion.IsAtLeastV3(ProtocolVersion);
 }
 
 /// <summary>
@@ -142,10 +148,16 @@ public static partial class DesktopRequirementsPolicy
 
     // ── Start ───────────────────────────────────────────────────────────
 
-    public static DesktopRequirementsState Initial(int maxRounds = DefaultMaxRounds, int waitTimeoutSeconds = DefaultWaitTimeoutSeconds)
+    public static DesktopRequirementsState Initial(
+        int maxRounds = DefaultMaxRounds,
+        int waitTimeoutSeconds = DefaultWaitTimeoutSeconds,
+        string? protocolVersion = null,
+        int retryLimit = MaxRetries)
         => new()
         {
             Stage = Assess,
+            RetryLimit = Math.Clamp(retryLimit, 0, 10),
+            ProtocolVersion = BrainCellProtocolVersion.Normalize(protocolVersion ?? BrainCellProtocolVersion.V2),
             MaxRounds = Math.Clamp(maxRounds <= 0 ? DefaultMaxRounds : maxRounds, 1, 10),
             WaitTimeoutSeconds = waitTimeoutSeconds is WaitForHumanResponseActivity.NoTimeout
                 ? WaitForHumanResponseActivity.NoTimeout
@@ -153,6 +165,26 @@ public static partial class DesktopRequirementsPolicy
                     ? WaitForHumanResponseActivity.NoTimeout
                     : Math.Clamp(waitTimeoutSeconds, 60, WaitForHumanResponseActivity.MaxTimeoutSeconds),
         };
+
+    /// <summary>What a passing receipt of <paramref name="stage"/> carries (<see cref="StageOutputs"/>); null for an unknown stage.</summary>
+    public static IReadOnlyList<StageOutput>? OutputsOf(string stage) => stage switch
+    {
+        Assess => new[]
+        {
+            StageOutputs.Of("requirements.verdict", VerdictProceed),
+            StageOutputs.Of("requirements.cause_unknown", false),
+        },
+        Ask => new[]
+        {
+            StageOutputs.Of("requirements.questions", new JsonArray(new JsonObject
+            {
+                ["text"] = "Which option should it use?", ["options"] = new JsonArray("The default"),
+            })),
+        },
+        Incorporate => new[] { StageOutputs.Of("requirements.new_questions", false) },
+        Write => new[] { StageOutputs.Documents("plan") },
+        _ => null,
+    };
 
     /// <summary>The cell keeps a fixed marker in place of the request; the computer has the request.</summary>
     public static string SafeIssueJson() => BrainCellWire.Serialize(new IssueContext { Title = "Desktop request" });
@@ -247,7 +279,7 @@ public static partial class DesktopRequirementsPolicy
             Brief = Brief(s, prompt, goal),
             AcceptanceChecks = new List<string> { check },
             ExactCalls = new List<ExactCall> { new ExactCall.ProviderTurn(BrainRole.Planner, tier, read) },
-            MaxRetries = MaxRetries,
+            MaxRetries = (byte)s.RetryLimit,
         };
     }
 
@@ -416,7 +448,7 @@ public static partial class DesktopRequirementsPolicy
     {
         var used = (s.Attempts.TryGetValue(s.Stage, out var a) ? a : 0) + 1;
         var next = s with { Attempts = new Dictionary<string, int>(s.Attempts) { [s.Stage] = used }, IsRevision = true };
-        return used <= MaxRetries
+        return used <= s.RetryLimit
             ? next
             : AskPerson(next, s.Stage, "step_failed", $"The {s.Stage} step keeps failing. Fix what stops it on this computer and continue, or stop?");
     }

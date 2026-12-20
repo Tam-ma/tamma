@@ -1,0 +1,105 @@
+{
+  "$schema": "https://tamma.dev/schemas/brain-flow/v1.json",
+  "definitionId": "sample-limits",
+  "name": "Sample Limits",
+  "description": "Test sample: sets one policy value and ends.",
+  "version": 3,
+  "requires": {
+    "engine": ">=1"
+  },
+  "customProperties": {
+    "tamma:flowVersion": "1.1.0",
+    "tamma:pools": [
+      "desktop",
+      "saas"
+    ]
+  },
+  "variables": [
+    {
+      "id": "stateVariable",
+      "name": "State",
+      "typeName": "String",
+      "isArray": false,
+      "value": "",
+      "storageDriverTypeName": "Elsa.Workflows.WorkflowInstanceStorageDriver, Elsa.Workflows.Core"
+    }
+  ],
+  "inputs": [],
+  "outputs": [],
+  "outcomes": [],
+  "options": {
+    "autoUpdateConsumingWorkflows": false
+  },
+  "root": {
+    "id": "Sample",
+    "nodeId": "Workflow1:Sample",
+    "name": "sample-limits",
+    "type": "Elsa.Flowchart",
+    "version": 1,
+    "customProperties": {},
+    "metadata": {},
+    "activities": [
+      {
+        "maxSteps": {
+          "typeName": "Int32",
+          "expression": {
+            "type": "Literal",
+            "value": 4
+          }
+        },
+        "triageStateJson": {
+          "typeName": "String",
+          "memoryReference": {
+            "id": "stateVariable"
+          }
+        },
+        "id": "Begin",
+        "nodeId": "Workflow1:Sample:Begin",
+        "name": "Begin",
+        "type": "Tamma.BrainCell.DesktopTriageInitActivity",
+        "version": 1,
+        "customProperties": {},
+        "metadata": {}
+      },
+      {
+        "id": "Pick",
+        "nodeId": "Workflow1:Sample:Pick",
+        "name": "Pick",
+        "type": "Tamma.BrainCell.DesktopTriagePrepareStepActivity",
+        "version": 1,
+        "customProperties": {},
+        "metadata": {}
+      },
+      {
+        "id": "End",
+        "nodeId": "Workflow1:Sample:End",
+        "name": "End",
+        "type": "Elsa.Finish",
+        "version": 1,
+        "customProperties": {},
+        "metadata": {}
+      }
+    ],
+    "connections": [
+      {
+        "source": {
+          "activity": "Begin"
+        },
+        "target": {
+          "activity": "Pick"
+        },
+        "vertices": []
+      },
+      {
+        "source": {
+          "activity": "Pick",
+          "port": "Terminal"
+        },
+        "target": {
+          "activity": "End"
+        },
+        "vertices": []
+      }
+    ]
+  }
+}

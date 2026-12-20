@@ -5,6 +5,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using NUnit.Framework;
 using Tamma.Activities.BrainCell;
+using Tamma.Activities.Tests.BrainCell.BrainFlows;
 using Tamma.Activities.Tests.Workflows;
 using Tamma.ElsaServer;
 using Tamma.ElsaServer.BrainCell;
@@ -50,17 +51,13 @@ public class DesktopFileIssueBridgeTests
             Enabled = true, Pool = CellPool.Desktop, CellId = "desktop-cell-1",
             Key = new byte[32], PackVersion = "tamma-elsa@9.9.9",
         });
+        services.AddSampleFlows();
         services.AddSingleton<BrainCellInstanceLocks>();
         services.AddScoped<IBrainCellBridgeService, ElsaBrainCellBridgeService>();
         _provider = services.BuildServiceProvider();
         await ElsaRuntimeHarness.StartAsync(_provider);
 
-        await new WorkflowSeeder(
-            _provider.GetRequiredService<IServiceScopeFactory>(),
-            _provider.GetRequiredService<IConfiguration>(),
-            NullLogger<WorkflowSeeder>.Instance,
-            _provider.GetRequiredService<BrainCellOptions>(),
-            _provider.GetRequiredService<WorkflowSeedReadiness>()).SeedAllAsync();
+        await SampleFlowCell.SeedAsync(_provider);
     }
 
     [TearDown]

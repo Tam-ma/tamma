@@ -1,0 +1,1592 @@
+{
+  "catalog_version": 1,
+  "engine_version": 1,
+  "engines": [
+    {
+      "engine": 1,
+      "protocol_versions": [
+        "v1",
+        "v2",
+        "v3"
+      ],
+      "activities_added": [
+        "Elsa.Finish",
+        "Elsa.Flowchart",
+        "Tamma.BrainCell.DesktopCodingAdvanceActivity",
+        "Tamma.BrainCell.DesktopCodingApplyHumanResponseActivity",
+        "Tamma.BrainCell.DesktopCodingFinishActivity",
+        "Tamma.BrainCell.DesktopCodingInitActivity",
+        "Tamma.BrainCell.DesktopCodingPrepareStepActivity",
+        "Tamma.BrainCell.DesktopCycleAdvanceActivity",
+        "Tamma.BrainCell.DesktopCycleApplyHumanResponseActivity",
+        "Tamma.BrainCell.DesktopCycleFinishActivity",
+        "Tamma.BrainCell.DesktopCycleInitActivity",
+        "Tamma.BrainCell.DesktopCyclePrepareStepActivity",
+        "Tamma.BrainCell.DesktopDebugAdvanceActivity",
+        "Tamma.BrainCell.DesktopDebugApplyHumanResponseActivity",
+        "Tamma.BrainCell.DesktopDebugFinishActivity",
+        "Tamma.BrainCell.DesktopDebugInitActivity",
+        "Tamma.BrainCell.DesktopDebugPrepareStepActivity",
+        "Tamma.BrainCell.DesktopRequirementsAdvanceActivity",
+        "Tamma.BrainCell.DesktopRequirementsApplyHumanResponseActivity",
+        "Tamma.BrainCell.DesktopRequirementsFinishActivity",
+        "Tamma.BrainCell.DesktopRequirementsInitActivity",
+        "Tamma.BrainCell.DesktopRequirementsPrepareStepActivity",
+        "Tamma.BrainCell.DesktopTriageAdvanceActivity",
+        "Tamma.BrainCell.DesktopTriageApplyHumanResponseActivity",
+        "Tamma.BrainCell.DesktopTriageFinishActivity",
+        "Tamma.BrainCell.DesktopTriageInitActivity",
+        "Tamma.BrainCell.DesktopTriagePrepareStepActivity",
+        "Tamma.BrainCell.RepoGitAdvanceActivity",
+        "Tamma.BrainCell.RepoGitInitActivity",
+        "Tamma.BrainCell.RepoGitPrepareStepActivity",
+        "Tamma.BrainCell.RepoGitReportActivity",
+        "Tamma.BrainCell.WaitForDesktopStepActivity",
+        "Tamma.BrainCell.WaitForHumanResponseActivity"
+      ],
+      "inputs_added": []
+    }
+  ],
+  "activities": [
+    {
+      "type": "Elsa.Finish",
+      "version": 1,
+      "since_engine": 1,
+      "category": "Primitives",
+      "display_name": "Finish",
+      "kind": "Action",
+      "inputs": [],
+      "outputs": [],
+      "outcomes": [],
+      "suspends": false,
+      "description": "Mark the workflow as finished."
+    },
+    {
+      "type": "Elsa.Flowchart",
+      "version": 1,
+      "since_engine": 1,
+      "category": "Flow",
+      "display_name": "Flowchart",
+      "kind": "Action",
+      "inputs": [],
+      "outputs": [],
+      "outcomes": [
+        "Done"
+      ],
+      "suspends": false,
+      "description": "A flowchart is a collection of activities and connections between them."
+    },
+    {
+      "type": "Tamma.BrainCell.DesktopCodingAdvanceActivity",
+      "version": 1,
+      "since_engine": 1,
+      "category": "Advance Desktop Coding",
+      "display_name": "Desktop Coding Advance Activity",
+      "kind": "Action",
+      "inputs": [
+        {
+          "name": "childResultsJson",
+          "type": "String",
+          "since_engine": 1,
+          "description": "The fan-in results of the debug child, when it finished"
+        },
+        {
+          "name": "codingStateJson",
+          "type": "String",
+          "since_engine": 1
+        },
+        {
+          "name": "outcome",
+          "type": "String",
+          "since_engine": 1
+        },
+        {
+          "name": "receiptJson",
+          "type": "String",
+          "since_engine": 1
+        }
+      ],
+      "outputs": [
+        {
+          "name": "nextCodingStateJson",
+          "type": "String"
+        }
+      ],
+      "outcomes": [
+        "Done"
+      ],
+      "suspends": false,
+      "description": "Apply a step receipt to the Desktop coding state"
+    },
+    {
+      "type": "Tamma.BrainCell.DesktopCodingApplyHumanResponseActivity",
+      "version": 1,
+      "since_engine": 1,
+      "category": "Apply Coding Answer",
+      "display_name": "Desktop Coding Apply Human Response Activity",
+      "kind": "Action",
+      "inputs": [
+        {
+          "name": "answer",
+          "type": "String",
+          "since_engine": 1
+        },
+        {
+          "name": "choice",
+          "type": "String",
+          "since_engine": 1
+        },
+        {
+          "name": "codingStateJson",
+          "type": "String",
+          "since_engine": 1
+        },
+        {
+          "name": "timedOut",
+          "type": "Boolean",
+          "since_engine": 1
+        }
+      ],
+      "outputs": [
+        {
+          "name": "nextCodingStateJson",
+          "type": "String"
+        }
+      ],
+      "outcomes": [
+        "Done"
+      ],
+      "suspends": false,
+      "description": "Apply the answer to a needs_debug wait to the Desktop coding state"
+    },
+    {
+      "type": "Tamma.BrainCell.DesktopCodingFinishActivity",
+      "version": 1,
+      "since_engine": 1,
+      "category": "Finish Desktop Coding",
+      "display_name": "Desktop Coding Finish Activity",
+      "kind": "Action",
+      "inputs": [
+        {
+          "name": "codingStateJson",
+          "type": "String",
+          "since_engine": 1
+        }
+      ],
+      "outputs": [],
+      "outcomes": [
+        "Done"
+      ],
+      "suspends": false,
+      "description": "Write the terminal mailbox directive and record run.finished"
+    },
+    {
+      "type": "Tamma.BrainCell.DesktopCodingInitActivity",
+      "version": 1,
+      "since_engine": 1,
+      "category": "Init Desktop Coding",
+      "display_name": "Desktop Coding Init Activity",
+      "kind": "Action",
+      "inputs": [
+        {
+          "name": "debugWorkflowAvailable",
+          "type": "Boolean",
+          "since_engine": 1,
+          "description": "True when the desktop-debug child workflow is registered in this cell"
+        },
+        {
+          "name": "maxDebugRounds",
+          "type": "Int32",
+          "since_engine": 1,
+          "description": "Debug rounds after the green budget is spent, before the run asks the person (default 2, at most 10)",
+          "safety_bounds": {
+            "min": 0,
+            "max": 10
+          }
+        },
+        {
+          "name": "maxGreenAttempts",
+          "type": "Int32",
+          "since_engine": 1,
+          "description": "Green attempts (verify failures count too) before the task goes to debugging (default 3)",
+          "safety_bounds": {
+            "min": 1,
+            "max": 10,
+            "note": "0 or less means the default"
+          }
+        },
+        {
+          "name": "maxReviewRounds",
+          "type": "Int32",
+          "since_engine": 1,
+          "description": "Runaway guard: self-review rounds before the loop stops even while each round makes progress (default 10). A last resort, not the normal stop.",
+          "safety_bounds": {
+            "min": 1,
+            "max": 50,
+            "note": "0 or less means the default"
+          }
+        },
+        {
+          "name": "maxSteps",
+          "type": "Int32",
+          "since_engine": 1,
+          "description": "Protocol v1 step budget: receipts before the run halts (default 40, at most 500)",
+          "safety_bounds": {
+            "min": 1,
+            "max": 500
+          }
+        },
+        {
+          "name": "waitTimeoutSeconds",
+          "type": "Int32",
+          "since_engine": 1,
+          "description": "Seconds a question to the person stays open; -1 (default) waits until answered",
+          "safety_bounds": {
+            "min": 1,
+            "max": 86400,
+            "note": "0 or less means no timeout"
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "name": "codingStateJson",
+          "type": "String",
+          "description": "Serialized DesktopCodingState JSON"
+        }
+      ],
+      "outcomes": [
+        "Done"
+      ],
+      "suspends": false,
+      "description": "Initialize the Desktop coding state from the task and record run.started"
+    },
+    {
+      "type": "Tamma.BrainCell.DesktopCodingPrepareStepActivity",
+      "version": 1,
+      "since_engine": 1,
+      "category": "Prepare Desktop Coding Step",
+      "display_name": "Desktop Coding Prepare Step Activity",
+      "kind": "Action",
+      "inputs": [
+        {
+          "name": "codingStateJson",
+          "type": "String",
+          "since_engine": 1,
+          "description": "Serialized DesktopCodingState JSON"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "fanOutJson",
+          "type": "String"
+        },
+        {
+          "name": "stageId",
+          "type": "String"
+        },
+        {
+          "name": "stepJson",
+          "type": "String"
+        },
+        {
+          "name": "waitActionKey",
+          "type": "String"
+        },
+        {
+          "name": "waitId",
+          "type": "String"
+        },
+        {
+          "name": "waitKind",
+          "type": "String"
+        },
+        {
+          "name": "waitOptionsJson",
+          "type": "String"
+        },
+        {
+          "name": "waitQuestion",
+          "type": "String"
+        },
+        {
+          "name": "waitReasonCode",
+          "type": "String"
+        },
+        {
+          "name": "waitTimeoutSeconds",
+          "type": "Int32"
+        }
+      ],
+      "outcomes": [
+        "ExecuteStep",
+        "AwaitHuman",
+        "Terminal"
+      ],
+      "suspends": false,
+      "description": "Resolve the next coding step, debug hand-off, pending wait, or terminal state"
+    },
+    {
+      "type": "Tamma.BrainCell.DesktopCycleAdvanceActivity",
+      "version": 1,
+      "since_engine": 1,
+      "category": "Advance Desktop Cycle",
+      "display_name": "Desktop Cycle Advance Activity",
+      "kind": "Action",
+      "inputs": [
+        {
+          "name": "childResultsJson",
+          "type": "String",
+          "since_engine": 1,
+          "description": "JSON array of DesktopChildResult delivered at fan-in (null for a plain step)"
+        },
+        {
+          "name": "cycleStateJson",
+          "type": "String",
+          "since_engine": 1,
+          "description": "Serialized DesktopCycleState JSON"
+        },
+        {
+          "name": "outcome",
+          "type": "String",
+          "since_engine": 1,
+          "description": "Outcome routed by WaitForDesktopStepActivity"
+        },
+        {
+          "name": "receiptJson",
+          "type": "String",
+          "since_engine": 1,
+          "description": "Raw wire receipt JSON delivered on resume"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "nextCycleStateJson",
+          "type": "String",
+          "description": "Updated serialized DesktopCycleState JSON"
+        }
+      ],
+      "outcomes": [
+        "Done"
+      ],
+      "suspends": false,
+      "description": "Apply a step receipt outcome (done, needs_approval, denied, revise, fail, blocked) to Desktop cycle state"
+    },
+    {
+      "type": "Tamma.BrainCell.DesktopCycleApplyHumanResponseActivity",
+      "version": 1,
+      "since_engine": 1,
+      "category": "Apply Human Response",
+      "display_name": "Desktop Cycle Apply Human Response Activity",
+      "kind": "Action",
+      "inputs": [
+        {
+          "name": "answer",
+          "type": "String",
+          "since_engine": 1,
+          "description": "Optional answer or guidance"
+        },
+        {
+          "name": "choice",
+          "type": "String",
+          "since_engine": 1,
+          "description": "Selected option id"
+        },
+        {
+          "name": "cycleStateJson",
+          "type": "String",
+          "since_engine": 1,
+          "description": "Serialized DesktopCycleState JSON"
+        },
+        {
+          "name": "timedOut",
+          "type": "Boolean",
+          "since_engine": 1,
+          "description": "True if the wait timed out without a response"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "nextCycleStateJson",
+          "type": "String",
+          "description": "Updated serialized DesktopCycleState JSON"
+        }
+      ],
+      "outcomes": [
+        "Done"
+      ],
+      "suspends": false,
+      "description": "Apply a decision/approval response (or wait expiry) to Desktop cycle state"
+    },
+    {
+      "type": "Tamma.BrainCell.DesktopCycleFinishActivity",
+      "version": 1,
+      "since_engine": 1,
+      "category": "Finish Desktop Cycle",
+      "display_name": "Desktop Cycle Finish Activity",
+      "kind": "Action",
+      "inputs": [
+        {
+          "name": "cycleStateJson",
+          "type": "String",
+          "since_engine": 1,
+          "description": "Final serialized DesktopCycleState JSON"
+        }
+      ],
+      "outputs": [],
+      "outcomes": [
+        "Done"
+      ],
+      "suspends": false,
+      "description": "Write the terminal mailbox directive and record run.finished"
+    },
+    {
+      "type": "Tamma.BrainCell.DesktopCycleInitActivity",
+      "version": 1,
+      "since_engine": 1,
+      "category": "Init Desktop Cycle",
+      "display_name": "Desktop Cycle Init Activity",
+      "kind": "Action",
+      "inputs": [
+        {
+          "name": "defaultHumanWaitTimeoutSeconds",
+          "type": "Int32",
+          "since_engine": 1,
+          "description": "Timeout in seconds for paused decision/approval waits; -1 (default) waits until answered (editable in Studio)",
+          "safety_bounds": {
+            "min": 1,
+            "max": 86400,
+            "note": "0 or less means no timeout"
+          }
+        },
+        {
+          "name": "fanOutDefaultWidth",
+          "type": "Int32",
+          "since_engine": 1,
+          "description": "Children a fan-out label asks for (default 2, 2..8)",
+          "safety_bounds": {
+            "min": 2,
+            "max": 8
+          }
+        },
+        {
+          "name": "fanOutLabelsJson",
+          "type": "String",
+          "since_engine": 1,
+          "description": "JSON array of issue labels that ask for fan-out; fanout:N always asks for N"
+        },
+        {
+          "name": "isChild",
+          "type": "Boolean",
+          "since_engine": 1,
+          "description": "True for desktop-subtask child workflows, false for root desktop-issue-cycle"
+        },
+        {
+          "name": "maxReviewRounds",
+          "type": "Int32",
+          "since_engine": 1,
+          "description": "Runaway guard: review rounds before the loop stops even while each round makes progress (default 10). A last resort, not the normal stop.",
+          "safety_bounds": {
+            "min": 1,
+            "max": 50,
+            "note": "0 or less means the default"
+          }
+        },
+        {
+          "name": "maxSteps",
+          "type": "Int32",
+          "since_engine": 1,
+          "description": "Protocol v1 step budget: receipts before the run halts (default 40, at most 500)",
+          "safety_bounds": {
+            "min": 1,
+            "max": 500
+          }
+        },
+        {
+          "name": "stageRetriesJson",
+          "type": "String",
+          "since_engine": 1,
+          "description": "JSON object: retry budget per stage (0..10); a stage not listed keeps the built-in budget",
+          "safety_bounds": {
+            "min": 0,
+            "max": 10,
+            "note": "each stage's retry count"
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "name": "cycleStateJson",
+          "type": "String",
+          "description": "Serialized DesktopCycleState JSON"
+        }
+      ],
+      "outcomes": [
+        "Done"
+      ],
+      "suspends": false,
+      "description": "Initialize Desktop cycle state from the issue context and record run.started"
+    },
+    {
+      "type": "Tamma.BrainCell.DesktopCyclePrepareStepActivity",
+      "version": 1,
+      "since_engine": 1,
+      "category": "Prepare Desktop Step",
+      "display_name": "Desktop Cycle Prepare Step Activity",
+      "kind": "Action",
+      "inputs": [
+        {
+          "name": "cycleStateJson",
+          "type": "String",
+          "since_engine": 1,
+          "description": "Serialized DesktopCycleState JSON"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "fanOutJson",
+          "type": "String",
+          "description": "Fan-out child requests JSON (fan-out mode)"
+        },
+        {
+          "name": "stageId",
+          "type": "String",
+          "description": "Current stage id"
+        },
+        {
+          "name": "stepJson",
+          "type": "String",
+          "description": "Wire InternalStep JSON (execute mode)"
+        },
+        {
+          "name": "waitActionKey",
+          "type": "String",
+          "description": "Optional action key for the pending wait"
+        },
+        {
+          "name": "waitId",
+          "type": "String",
+          "description": "Pending wait identifier (await_human mode)"
+        },
+        {
+          "name": "waitKind",
+          "type": "String",
+          "description": "Pending wait kind (question | plan_decision | action_approval | escalation)"
+        },
+        {
+          "name": "waitOptionsJson",
+          "type": "String",
+          "description": "JSON array of choice objects ([{\"id\":\"...\",\"label\":\"...\"}]) for the pending wait"
+        },
+        {
+          "name": "waitQuestion",
+          "type": "String",
+          "description": "Prompt text for the pending wait"
+        },
+        {
+          "name": "waitReasonCode",
+          "type": "String",
+          "description": "Optional machine-readable reason code for the pending wait"
+        },
+        {
+          "name": "waitTimeoutSeconds",
+          "type": "Int32",
+          "description": "Timeout in seconds for the pending wait"
+        }
+      ],
+      "outcomes": [
+        "ExecuteStep",
+        "AwaitHuman",
+        "Terminal"
+      ],
+      "suspends": false,
+      "description": "Resolve the next Desktop step, pending decision wait, or terminal state"
+    },
+    {
+      "type": "Tamma.BrainCell.DesktopDebugAdvanceActivity",
+      "version": 1,
+      "since_engine": 1,
+      "category": "Advance Desktop Debug",
+      "display_name": "Desktop Debug Advance Activity",
+      "kind": "Action",
+      "inputs": [
+        {
+          "name": "debugStateJson",
+          "type": "String",
+          "since_engine": 1
+        },
+        {
+          "name": "outcome",
+          "type": "String",
+          "since_engine": 1
+        },
+        {
+          "name": "receiptJson",
+          "type": "String",
+          "since_engine": 1
+        }
+      ],
+      "outputs": [
+        {
+          "name": "nextDebugStateJson",
+          "type": "String"
+        }
+      ],
+      "outcomes": [
+        "Done"
+      ],
+      "suspends": false,
+      "description": "Apply a step receipt to the Desktop debug state"
+    },
+    {
+      "type": "Tamma.BrainCell.DesktopDebugApplyHumanResponseActivity",
+      "version": 1,
+      "since_engine": 1,
+      "category": "Apply Debug Answer",
+      "display_name": "Desktop Debug Apply Human Response Activity",
+      "kind": "Action",
+      "inputs": [
+        {
+          "name": "answer",
+          "type": "String",
+          "since_engine": 1,
+          "description": "Optional answer text: the person's direction at a stuck fix-review loop"
+        },
+        {
+          "name": "choice",
+          "type": "String",
+          "since_engine": 1
+        },
+        {
+          "name": "debugStateJson",
+          "type": "String",
+          "since_engine": 1
+        },
+        {
+          "name": "timedOut",
+          "type": "Boolean",
+          "since_engine": 1
+        }
+      ],
+      "outputs": [
+        {
+          "name": "nextDebugStateJson",
+          "type": "String"
+        }
+      ],
+      "outcomes": [
+        "Done"
+      ],
+      "suspends": false,
+      "description": "Apply the user's choice to the Desktop debug state"
+    },
+    {
+      "type": "Tamma.BrainCell.DesktopDebugFinishActivity",
+      "version": 1,
+      "since_engine": 1,
+      "category": "Finish Desktop Debug",
+      "display_name": "Desktop Debug Finish Activity",
+      "kind": "Action",
+      "inputs": [
+        {
+          "name": "debugStateJson",
+          "type": "String",
+          "since_engine": 1
+        }
+      ],
+      "outputs": [],
+      "outcomes": [
+        "Done"
+      ],
+      "suspends": false,
+      "description": "Write the terminal mailbox directive and record run.finished"
+    },
+    {
+      "type": "Tamma.BrainCell.DesktopDebugInitActivity",
+      "version": 1,
+      "since_engine": 1,
+      "category": "Init Desktop Debug",
+      "display_name": "Desktop Debug Init Activity",
+      "kind": "Action",
+      "inputs": [
+        {
+          "name": "maxFixRounds",
+          "type": "Int32",
+          "since_engine": 1,
+          "description": "Times verify may send the fix back before the cause is looked at again (default 3). A review that sends back a progressing fix does not count.",
+          "safety_bounds": {
+            "min": 1,
+            "max": 10,
+            "note": "0 or less means the default"
+          }
+        },
+        {
+          "name": "maxInstrumentRounds",
+          "type": "Int32",
+          "since_engine": 1,
+          "description": "Instrumentation rounds when the gathered evidence is thin (default 2; 0 = never instrument)",
+          "safety_bounds": {
+            "min": 0,
+            "max": 5,
+            "note": "below 0 means the default"
+          }
+        },
+        {
+          "name": "maxIntakeRounds",
+          "type": "Int32",
+          "since_engine": 1,
+          "description": "Clarify rounds at intake before gathering starts anyway (default 2, at most 10)",
+          "safety_bounds": {
+            "min": 0,
+            "max": 10
+          }
+        },
+        {
+          "name": "maxReproAttempts",
+          "type": "Int32",
+          "since_engine": 1,
+          "description": "Reproduction attempts before the user is asked for more information or to go on without one (default 2)",
+          "safety_bounds": {
+            "min": 1,
+            "max": 5,
+            "note": "0 or less means the default"
+          }
+        },
+        {
+          "name": "maxRetries",
+          "type": "Int32",
+          "since_engine": 1,
+          "description": "Retries per stage before the run asks the person (default 2, at most 10)",
+          "safety_bounds": {
+            "min": 0,
+            "max": 10
+          }
+        },
+        {
+          "name": "maxReviewRounds",
+          "type": "Int32",
+          "since_engine": 1,
+          "description": "Runaway guard: fix review rounds before the loop settles even while each round makes progress (default 10). A last resort, not the normal stop.",
+          "safety_bounds": {
+            "min": 1,
+            "max": 50,
+            "note": "0 or less means the default"
+          }
+        },
+        {
+          "name": "maxRounds",
+          "type": "Int32",
+          "since_engine": 1,
+          "description": "Hypothesis rounds before the user is asked (default 4)",
+          "safety_bounds": {
+            "min": 1,
+            "max": 10,
+            "note": "0 or less means the default"
+          }
+        },
+        {
+          "name": "waitTimeoutSeconds",
+          "type": "Int32",
+          "since_engine": 1,
+          "description": "Seconds a wait stays open before the run halts with wait_expired (default 86400)",
+          "safety_bounds": {
+            "min": 60,
+            "max": 86400,
+            "note": "0 or less means no timeout"
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "name": "debugStateJson",
+          "type": "String",
+          "description": "Serialized DesktopDebugState JSON"
+        }
+      ],
+      "outcomes": [
+        "Done"
+      ],
+      "suspends": false,
+      "description": "Initialize the Desktop debug state and record run.started"
+    },
+    {
+      "type": "Tamma.BrainCell.DesktopDebugPrepareStepActivity",
+      "version": 1,
+      "since_engine": 1,
+      "category": "Prepare Desktop Debug Step",
+      "display_name": "Desktop Debug Prepare Step Activity",
+      "kind": "Action",
+      "inputs": [
+        {
+          "name": "debugStateJson",
+          "type": "String",
+          "since_engine": 1,
+          "description": "Serialized DesktopDebugState JSON"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "stageId",
+          "type": "String"
+        },
+        {
+          "name": "stepJson",
+          "type": "String"
+        },
+        {
+          "name": "waitActionKey",
+          "type": "String"
+        },
+        {
+          "name": "waitId",
+          "type": "String"
+        },
+        {
+          "name": "waitKind",
+          "type": "String"
+        },
+        {
+          "name": "waitOptionsJson",
+          "type": "String"
+        },
+        {
+          "name": "waitQuestion",
+          "type": "String"
+        },
+        {
+          "name": "waitQuestionsJson",
+          "type": "String"
+        },
+        {
+          "name": "waitReasonCode",
+          "type": "String"
+        },
+        {
+          "name": "waitTimeoutSeconds",
+          "type": "Int32"
+        }
+      ],
+      "outcomes": [
+        "ExecuteStep",
+        "AwaitHuman",
+        "Terminal"
+      ],
+      "suspends": false,
+      "description": "Resolve the next debug step, pending wait, or terminal state"
+    },
+    {
+      "type": "Tamma.BrainCell.DesktopRequirementsAdvanceActivity",
+      "version": 1,
+      "since_engine": 1,
+      "category": "Advance Desktop Requirements",
+      "display_name": "Desktop Requirements Advance Activity",
+      "kind": "Action",
+      "inputs": [
+        {
+          "name": "outcome",
+          "type": "String",
+          "since_engine": 1
+        },
+        {
+          "name": "receiptJson",
+          "type": "String",
+          "since_engine": 1
+        },
+        {
+          "name": "requirementsStateJson",
+          "type": "String",
+          "since_engine": 1
+        }
+      ],
+      "outputs": [
+        {
+          "name": "nextRequirementsStateJson",
+          "type": "String"
+        }
+      ],
+      "outcomes": [
+        "Done"
+      ],
+      "suspends": false,
+      "description": "Apply a step receipt to the Desktop requirements state"
+    },
+    {
+      "type": "Tamma.BrainCell.DesktopRequirementsApplyHumanResponseActivity",
+      "version": 1,
+      "since_engine": 1,
+      "category": "Apply Requirements Answer",
+      "display_name": "Desktop Requirements Apply Human Response Activity",
+      "kind": "Action",
+      "inputs": [
+        {
+          "name": "choice",
+          "type": "String",
+          "since_engine": 1
+        },
+        {
+          "name": "requirementsStateJson",
+          "type": "String",
+          "since_engine": 1
+        },
+        {
+          "name": "timedOut",
+          "type": "Boolean",
+          "since_engine": 1
+        }
+      ],
+      "outputs": [
+        {
+          "name": "nextRequirementsStateJson",
+          "type": "String"
+        }
+      ],
+      "outcomes": [
+        "Done"
+      ],
+      "suspends": false,
+      "description": "Apply the user's answer or approval to the Desktop requirements state"
+    },
+    {
+      "type": "Tamma.BrainCell.DesktopRequirementsFinishActivity",
+      "version": 1,
+      "since_engine": 1,
+      "category": "Finish Desktop Requirements",
+      "display_name": "Desktop Requirements Finish Activity",
+      "kind": "Action",
+      "inputs": [
+        {
+          "name": "requirementsStateJson",
+          "type": "String",
+          "since_engine": 1
+        }
+      ],
+      "outputs": [],
+      "outcomes": [
+        "Done"
+      ],
+      "suspends": false,
+      "description": "Write the terminal mailbox directive and record run.finished"
+    },
+    {
+      "type": "Tamma.BrainCell.DesktopRequirementsInitActivity",
+      "version": 1,
+      "since_engine": 1,
+      "category": "Init Desktop Requirements",
+      "display_name": "Desktop Requirements Init Activity",
+      "kind": "Action",
+      "inputs": [
+        {
+          "name": "maxRetries",
+          "type": "Int32",
+          "since_engine": 1,
+          "description": "Retries per stage before the run asks the person (default 2, at most 10)",
+          "safety_bounds": {
+            "min": 0,
+            "max": 10
+          }
+        },
+        {
+          "name": "maxRounds",
+          "type": "Int32",
+          "since_engine": 1,
+          "description": "Most question rounds before the flow writes the requirements on stated assumptions (default 3)",
+          "safety_bounds": {
+            "min": 1,
+            "max": 10,
+            "note": "0 or less means the default"
+          }
+        },
+        {
+          "name": "waitTimeoutSeconds",
+          "type": "Int32",
+          "since_engine": 1,
+          "description": "Seconds a question or approval wait stays open before the run halts with wait_expired (default 86400)",
+          "safety_bounds": {
+            "min": 60,
+            "max": 86400,
+            "note": "0 or less means no timeout"
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "name": "requirementsStateJson",
+          "type": "String",
+          "description": "Serialized DesktopRequirementsState JSON"
+        }
+      ],
+      "outcomes": [
+        "Done"
+      ],
+      "suspends": false,
+      "description": "Initialize the Desktop requirements state and record run.started"
+    },
+    {
+      "type": "Tamma.BrainCell.DesktopRequirementsPrepareStepActivity",
+      "version": 1,
+      "since_engine": 1,
+      "category": "Prepare Desktop Requirements Step",
+      "display_name": "Desktop Requirements Prepare Step Activity",
+      "kind": "Action",
+      "inputs": [
+        {
+          "name": "requirementsStateJson",
+          "type": "String",
+          "since_engine": 1,
+          "description": "Serialized DesktopRequirementsState JSON"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "stageId",
+          "type": "String"
+        },
+        {
+          "name": "stepJson",
+          "type": "String"
+        },
+        {
+          "name": "waitActionKey",
+          "type": "String"
+        },
+        {
+          "name": "waitAssumed",
+          "type": "Boolean"
+        },
+        {
+          "name": "waitAssumptionReason",
+          "type": "String"
+        },
+        {
+          "name": "waitId",
+          "type": "String"
+        },
+        {
+          "name": "waitKind",
+          "type": "String"
+        },
+        {
+          "name": "waitOptionsJson",
+          "type": "String"
+        },
+        {
+          "name": "waitQuestion",
+          "type": "String"
+        },
+        {
+          "name": "waitQuestionsJson",
+          "type": "String"
+        },
+        {
+          "name": "waitReasonCode",
+          "type": "String"
+        },
+        {
+          "name": "waitTimeoutSeconds",
+          "type": "Int32"
+        }
+      ],
+      "outcomes": [
+        "ExecuteStep",
+        "AwaitHuman",
+        "Terminal"
+      ],
+      "suspends": false,
+      "description": "Resolve the next requirements step, pending wait, or terminal state"
+    },
+    {
+      "type": "Tamma.BrainCell.DesktopTriageAdvanceActivity",
+      "version": 1,
+      "since_engine": 1,
+      "category": "Advance Desktop Triage",
+      "display_name": "Desktop Triage Advance Activity",
+      "kind": "Action",
+      "inputs": [
+        {
+          "name": "outcome",
+          "type": "String",
+          "since_engine": 1
+        },
+        {
+          "name": "receiptJson",
+          "type": "String",
+          "since_engine": 1
+        },
+        {
+          "name": "triageStateJson",
+          "type": "String",
+          "since_engine": 1
+        }
+      ],
+      "outputs": [
+        {
+          "name": "nextTriageStateJson",
+          "type": "String"
+        }
+      ],
+      "outcomes": [
+        "Done"
+      ],
+      "suspends": false,
+      "description": "Apply a step receipt outcome to Desktop triage state"
+    },
+    {
+      "type": "Tamma.BrainCell.DesktopTriageApplyHumanResponseActivity",
+      "version": 1,
+      "since_engine": 1,
+      "category": "Apply Triage Answer",
+      "display_name": "Desktop Triage Apply Human Response Activity",
+      "kind": "Action",
+      "inputs": [
+        {
+          "name": "choice",
+          "type": "String",
+          "since_engine": 1
+        },
+        {
+          "name": "timedOut",
+          "type": "Boolean",
+          "since_engine": 1
+        },
+        {
+          "name": "triageStateJson",
+          "type": "String",
+          "since_engine": 1
+        }
+      ],
+      "outputs": [
+        {
+          "name": "nextTriageStateJson",
+          "type": "String"
+        }
+      ],
+      "outcomes": [
+        "Done"
+      ],
+      "suspends": false,
+      "description": "Apply the user's answer (answer | skip | needs-human) to Desktop triage state"
+    },
+    {
+      "type": "Tamma.BrainCell.DesktopTriageFinishActivity",
+      "version": 1,
+      "since_engine": 1,
+      "category": "Finish Desktop Triage",
+      "display_name": "Desktop Triage Finish Activity",
+      "kind": "Action",
+      "inputs": [
+        {
+          "name": "triageStateJson",
+          "type": "String",
+          "since_engine": 1
+        }
+      ],
+      "outputs": [],
+      "outcomes": [
+        "Done"
+      ],
+      "suspends": false,
+      "description": "Write the terminal mailbox directive and record run.finished"
+    },
+    {
+      "type": "Tamma.BrainCell.DesktopTriageInitActivity",
+      "version": 1,
+      "since_engine": 1,
+      "category": "Init Desktop Triage",
+      "display_name": "Desktop Triage Init Activity",
+      "kind": "Action",
+      "inputs": [
+        {
+          "name": "maxRetries",
+          "type": "Int32",
+          "since_engine": 1,
+          "description": "Retries per stage before triage asks the person (default 2, at most 10)",
+          "safety_bounds": {
+            "min": 0,
+            "max": 10
+          }
+        },
+        {
+          "name": "maxReviewRounds",
+          "type": "Int32",
+          "since_engine": 1,
+          "description": "Review rounds for the decision draft and the split before triage moves on (default 2, at most 10)",
+          "safety_bounds": {
+            "min": 0,
+            "max": 10
+          }
+        },
+        {
+          "name": "maxSteps",
+          "type": "Int32",
+          "since_engine": 1,
+          "description": "Protocol v1 step budget: receipts before the run halts (default 30, at most 500)",
+          "safety_bounds": {
+            "min": 1,
+            "max": 500
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "name": "triageStateJson",
+          "type": "String",
+          "description": "Serialized DesktopTriageState JSON"
+        }
+      ],
+      "outcomes": [
+        "Done"
+      ],
+      "suspends": false,
+      "description": "Initialize Desktop triage state from the issue context and record run.started"
+    },
+    {
+      "type": "Tamma.BrainCell.DesktopTriagePrepareStepActivity",
+      "version": 1,
+      "since_engine": 1,
+      "category": "Prepare Desktop Triage Step",
+      "display_name": "Desktop Triage Prepare Step Activity",
+      "kind": "Action",
+      "inputs": [
+        {
+          "name": "triageStateJson",
+          "type": "String",
+          "since_engine": 1,
+          "description": "Serialized DesktopTriageState JSON"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "stageId",
+          "type": "String"
+        },
+        {
+          "name": "stepJson",
+          "type": "String"
+        },
+        {
+          "name": "waitId",
+          "type": "String"
+        },
+        {
+          "name": "waitKind",
+          "type": "String"
+        },
+        {
+          "name": "waitOptionsJson",
+          "type": "String"
+        },
+        {
+          "name": "waitQuestion",
+          "type": "String"
+        },
+        {
+          "name": "waitReasonCode",
+          "type": "String"
+        },
+        {
+          "name": "waitTimeoutSeconds",
+          "type": "Int32"
+        }
+      ],
+      "outcomes": [
+        "ExecuteStep",
+        "AwaitHuman",
+        "Terminal"
+      ],
+      "suspends": false,
+      "description": "Resolve the next Desktop triage step, pending question wait, or terminal state"
+    },
+    {
+      "type": "Tamma.BrainCell.RepoGitAdvanceActivity",
+      "version": 1,
+      "since_engine": 1,
+      "category": "Advance Repo Git",
+      "display_name": "Repo Git Advance Activity",
+      "kind": "Action",
+      "inputs": [
+        {
+          "name": "choice",
+          "type": "String",
+          "since_engine": 1
+        },
+        {
+          "name": "receiptJson",
+          "type": "String",
+          "since_engine": 1
+        },
+        {
+          "name": "repoGitStateJson",
+          "type": "String",
+          "since_engine": 1
+        },
+        {
+          "name": "timedOut",
+          "type": "Boolean",
+          "since_engine": 1
+        }
+      ],
+      "outputs": [
+        {
+          "name": "nextRepoGitStateJson",
+          "type": "String"
+        }
+      ],
+      "outcomes": [
+        "Done"
+      ],
+      "suspends": false,
+      "description": "Apply a step receipt or the approval answer to the repo-git state"
+    },
+    {
+      "type": "Tamma.BrainCell.RepoGitInitActivity",
+      "version": 1,
+      "since_engine": 1,
+      "category": "Init Repo Git",
+      "display_name": "Repo Git Init Activity",
+      "kind": "Action",
+      "inputs": [
+        {
+          "name": "workflowId",
+          "type": "String",
+          "since_engine": 1,
+          "description": "The flow: git-commit-push or repo-hygiene"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "repoGitStateJson",
+          "type": "String",
+          "description": "Serialized RepoGitState JSON"
+        }
+      ],
+      "outcomes": [
+        "Done"
+      ],
+      "suspends": false,
+      "description": "Initialize the git-commit-push / repo-hygiene state"
+    },
+    {
+      "type": "Tamma.BrainCell.RepoGitPrepareStepActivity",
+      "version": 1,
+      "since_engine": 1,
+      "category": "Prepare Repo Git Step",
+      "display_name": "Repo Git Prepare Step Activity",
+      "kind": "Action",
+      "inputs": [
+        {
+          "name": "repoGitStateJson",
+          "type": "String",
+          "since_engine": 1,
+          "description": "Serialized RepoGitState JSON"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "approvalActionKey",
+          "type": "String"
+        },
+        {
+          "name": "approvalQuestion",
+          "type": "String"
+        },
+        {
+          "name": "stageId",
+          "type": "String"
+        },
+        {
+          "name": "stepJson",
+          "type": "String"
+        }
+      ],
+      "outcomes": [
+        "ExecuteStep",
+        "Approve",
+        "Terminal"
+      ],
+      "suspends": false,
+      "description": "Resolve the next repo-git client step, approval, or report"
+    },
+    {
+      "type": "Tamma.BrainCell.RepoGitReportActivity",
+      "version": 1,
+      "since_engine": 1,
+      "category": "Report Repo Git",
+      "display_name": "Repo Git Report Activity",
+      "kind": "Action",
+      "inputs": [
+        {
+          "name": "repoGitStateJson",
+          "type": "String",
+          "since_engine": 1
+        }
+      ],
+      "outputs": [],
+      "outcomes": [
+        "Done"
+      ],
+      "suspends": false,
+      "description": "Write the terminal directive and outcome, and record run.finished"
+    },
+    {
+      "type": "Tamma.BrainCell.WaitForDesktopStepActivity",
+      "version": 1,
+      "since_engine": 1,
+      "category": "Wait For Desktop Step",
+      "display_name": "Wait for Desktop Step Activity",
+      "kind": "Action",
+      "inputs": [
+        {
+          "name": "awaitAll",
+          "type": "Boolean",
+          "since_engine": 1,
+          "description": "Fan-in waits for every child"
+        },
+        {
+          "name": "fanOutJson",
+          "type": "String",
+          "since_engine": 1,
+          "description": "JSON array of DesktopChildRequest (fan-out mode). Takes precedence over StepJson when non-empty."
+        },
+        {
+          "name": "stageId",
+          "type": "String",
+          "since_engine": 1,
+          "description": "Stage id of the step (e.g. plan, implement, verify, review)"
+        },
+        {
+          "name": "stepJson",
+          "type": "String",
+          "since_engine": 1,
+          "description": "Wire InternalStep JSON (execute mode)"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "childResultsJson",
+          "type": "String",
+          "description": "JSON array of DesktopChildResult delivered at fan-in"
+        },
+        {
+          "name": "outcome",
+          "type": "String",
+          "description": "The routed outcome (Succeeded | NeedsRevision | Failed | Blocked)"
+        },
+        {
+          "name": "receiptJson",
+          "type": "String",
+          "description": "The receipt JSON delivered on resume"
+        }
+      ],
+      "outcomes": [
+        "Succeeded",
+        "NeedsRevision",
+        "Failed",
+        "Blocked",
+        "NeedsApproval",
+        "Denied",
+        "Expired"
+      ],
+      "suspends": true,
+      "description": "Emit one step for a tamma-brain client, then suspend on a durable bookmark until its receipt arrives"
+    },
+    {
+      "type": "Tamma.BrainCell.WaitForHumanResponseActivity",
+      "version": 1,
+      "since_engine": 1,
+      "category": "Wait For Human Response",
+      "display_name": "Wait for Human Response Activity",
+      "kind": "Action",
+      "inputs": [
+        {
+          "name": "actionKey",
+          "type": "String",
+          "since_engine": 1,
+          "description": "Optional action key when pausing for per-action approval"
+        },
+        {
+          "name": "assumed",
+          "type": "Boolean",
+          "since_engine": 1,
+          "description": "Optional flag indicating the document went ahead on stated assumptions"
+        },
+        {
+          "name": "assumptionReason",
+          "type": "String",
+          "since_engine": 1,
+          "description": "Optional reason why the document went ahead on stated assumptions"
+        },
+        {
+          "name": "optionsJson",
+          "type": "String",
+          "since_engine": 1,
+          "description": "JSON array of allowed choice objects ([{\"id\":\"approve\",\"label\":\"Approve\"}])"
+        },
+        {
+          "name": "question",
+          "type": "String",
+          "since_engine": 1,
+          "description": "Prompt shown to the user"
+        },
+        {
+          "name": "questionsJson",
+          "type": "String",
+          "since_engine": 1,
+          "description": "Optional JSON array of open questions ([{\"id\":\"q1\",\"text\":\"...\",\"options\":[\"...\"]}])"
+        },
+        {
+          "name": "reasonCode",
+          "type": "String",
+          "since_engine": 1,
+          "description": "Optional machine-readable reason code explaining why the run paused"
+        },
+        {
+          "name": "stageId",
+          "type": "String",
+          "since_engine": 1,
+          "description": "Stage id currently paused for human input"
+        },
+        {
+          "name": "timeoutSeconds",
+          "type": "Int32",
+          "since_engine": 1,
+          "description": "Wait timeout in seconds before automatic expiry (default 3600)"
+        },
+        {
+          "name": "waitId",
+          "type": "String",
+          "since_engine": 1,
+          "description": "Unique identifier for this wait prompt"
+        },
+        {
+          "name": "waitKind",
+          "type": "String",
+          "since_engine": 1,
+          "description": "Kind of human wait: question | plan_decision | action_approval | escalation"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "answer",
+          "type": "String",
+          "description": "Optional short user answer or guidance"
+        },
+        {
+          "name": "choice",
+          "type": "String",
+          "description": "Choice selected by the user (null if expired)"
+        },
+        {
+          "name": "timedOut",
+          "type": "Boolean",
+          "description": "True when the wait expired without a timely response"
+        }
+      ],
+      "outcomes": [
+        "Responded",
+        "Expired"
+      ],
+      "suspends": true,
+      "description": "Suspend on a durable bookmark for a user decision or approval, with an automatic expiry timer"
+    }
+  ]
+}

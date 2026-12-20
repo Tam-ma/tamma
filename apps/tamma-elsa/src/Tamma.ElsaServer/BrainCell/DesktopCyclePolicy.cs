@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using Tamma.Activities.BrainCell;
 
@@ -113,7 +114,7 @@ public sealed record DesktopCycleState
     /// <summary>Action key most recently approved via <c>/respond</c>, stamped onto the re-issued step brief.</summary>
     public string? ApprovedActionKey { get; init; }
 
-    /// <summary>Negotiated client protocol version (<c>v1</c> | <c>v2</c>). v1 never sees <c>await_human</c> or delivery stages.</summary>
+    /// <summary>Negotiated client protocol version (<c>v1</c> | <c>v2</c> | <c>v3</c>). v1 never sees <c>await_human</c> or delivery stages.</summary>
     public string ProtocolVersion { get; init; } = BrainCellWire.ProtocolVersion;
 
     /// <summary>
@@ -142,6 +143,15 @@ public sealed record DesktopCycleState
 
     /// <summary>The runaway guard for that loop (config; a last resort, not the normal stop).</summary>
     public int MaxReviewRounds { get; init; } = DesktopReviewProgress.DefaultMaxRounds;
+
+    /// <summary>v1 step budget, from the flow definition (default <see cref="DesktopCyclePolicy.MaxSteps"/>).</summary>
+    public int StepBudget { get; init; } = DesktopCyclePolicy.MaxSteps;
+
+    /// <summary>Retry budget per stage, from the flow definition; a stage not listed keeps <see cref="DesktopCyclePolicy.MaxRetriesFor(string)"/>.</summary>
+    public IReadOnlyDictionary<string, int>? StageRetries { get; init; }
+
+    /// <summary>Labels that ask for fan-out, from the flow definition; null keeps <see cref="DesktopCyclePolicy.DefaultFanOutLabels"/>.</summary>
+    public IReadOnlyList<string>? FanOutLabels { get; init; }
 
     /// <summary>The open settle of a stuck review loop (v2 root), or the last one; null when none ran.</summary>
     public ReviewSettle? Settle { get; init; }
@@ -177,7 +187,10 @@ public sealed record DesktopCycleState
     public string? Message { get; init; }
 
     [JsonIgnore]
-    public bool IsV2 => string.Equals(ProtocolVersion, "v2", StringComparison.OrdinalIgnoreCase);
+    public bool IsAtLeastV2 => BrainCellProtocolVersion.IsAtLeastV2(ProtocolVersion);
+
+    [JsonIgnore]
+    public bool IsV3 => BrainCellProtocolVersion.IsAtLeastV3(ProtocolVersion);
 
     [JsonIgnore]
     public bool IsTerminal => DesktopCyclePolicy.IsTerminalStage(Stage);
@@ -206,7 +219,7 @@ public sealed record DesktopCycleState
 /// Work does not end unfinished on its own (v2 root). The only ends are complete, the person
 /// stopping it (abort at a question, or cancel), and a delivery action the person's rules deny:
 ///   step not done (needs_revision / failed) → the stage that can fix it, with what failed
-///   same stage out of attempts (<see cref="MaxRetriesFor"/>) → back to plan with the failure history
+///   same stage out of attempts (<see cref="MaxRetriesFor(DesktopCycleState, string)"/>) → back to plan with the failure history
 ///     (a plan step or a delivery action that keeps failing asks the person directly)
 ///   out of attempts again after that re-plan → ask the person (await_human); the answer goes
 ///     into the next brief, the counters start over, and the cycle carries on
@@ -266,6 +279,13 @@ public static class DesktopCyclePolicy
     public const int DefaultFanOutWidth = 2;
     public const int MaxFanOutWidth = 8; // tamma-brain MAX_PENDING_CHILDREN
 
+    /// <summary>Safety ceilings the flow definition cannot raise past.</summary>
+    public const int MaxStepBudget = 500;
+    public const int MaxStageRetries = 10;
+
+    /// <summary>Labels that ask for fan-out when the flow definition names none.</summary>
+    public static readonly IReadOnlyList<string> DefaultFanOutLabels = new[] { "fanout", "epic", "tamma:fanout" };
+
     public static readonly JsonSerializerOptions StateJson = new(JsonSerializerDefaults.Web);
 
     public static bool IsTerminalStage(string stage) => stage is Complete or NotDelivered or Escalate or Halt;
@@ -279,29 +299,34 @@ public static class DesktopCyclePolicy
         string? protocolVersion = null,
         bool acceptanceSupported = false,
         int maxReviewRounds = DesktopReviewProgress.DefaultMaxRounds,
-        bool fileIssueSupported = false)
+        bool fileIssueSupported = false,
+        int stepBudget = MaxSteps,
+        int fanOutDefaultWidth = DefaultFanOutWidth,
+        IReadOnlyList<string>? fanOutLabels = null,
+        IReadOnlyDictionary<string, int>? stageRetries = null)
     {
         var issue = ParseIssue(issueJson);
         var defaultTimeout = defaultHumanWaitTimeoutSeconds > 0
             ? Math.Clamp(defaultHumanWaitTimeoutSeconds, 1, WaitForHumanResponseActivity.MaxTimeoutSeconds)
             : WaitForHumanResponseActivity.NoTimeout;
         var labelTimeout = WaitTimeoutSecondsFor(issue.Labels);
-        var normalizedProtocol = string.Equals(protocolVersion, "v2", StringComparison.OrdinalIgnoreCase)
-            ? "v2"
-            : BrainCellWire.ProtocolVersion;
+        var normalizedProtocol = BrainCellProtocolVersion.Normalize(protocolVersion);
 
         return new DesktopCycleState
         {
             Stage = isChild ? Implement : Plan,
             IsChild = isChild,
             IssueJson = BrainCellWire.Serialize(issue),
-            FanOutWidth = isChild ? 0 : FanOutWidthFor(issue.Labels),
+            FanOutWidth = isChild ? 0 : FanOutWidthFor(issue.Labels, fanOutLabels, fanOutDefaultWidth),
             DelegatesCoding = !isChild && DesktopCodingPolicy.IsCodeTask(issue.Labels),
             HumanWaitTimeoutSeconds = labelTimeout ?? defaultTimeout,
             ProtocolVersion = normalizedProtocol,
             AcceptanceSupported = acceptanceSupported,
             FileIssueSupported = fileIssueSupported,
             MaxReviewRounds = DesktopReviewProgress.ClampMaxRounds(maxReviewRounds),
+            StepBudget = Math.Clamp(stepBudget, 1, MaxStepBudget),
+            StageRetries = stageRetries?.ToDictionary(kv => kv.Key, kv => Math.Clamp(kv.Value, 0, MaxStageRetries), StringComparer.Ordinal),
+            FanOutLabels = fanOutLabels?.Select(l => l.Trim().ToLowerInvariant()).ToList(),
         };
     }
 
@@ -310,16 +335,25 @@ public static class DesktopCyclePolicy
     /// gives <see cref="DefaultFanOutWidth"/> children; <c>fanout:N</c> asks for N (2..8).
     /// </summary>
     public static int FanOutWidthFor(IEnumerable<string> labels)
+        => FanOutWidthFor(labels, fanOutLabels: null, DefaultFanOutWidth);
+
+    /// <summary>
+    /// <see cref="FanOutWidthFor(IEnumerable{string})"/> with the flow definition's fan-out labels and
+    /// default width (clamped to 2..<see cref="MaxFanOutWidth"/>, the gateway's limit).
+    /// </summary>
+    public static int FanOutWidthFor(IEnumerable<string> labels, IReadOnlyList<string>? fanOutLabels, int defaultWidth)
     {
+        var asks = fanOutLabels ?? DefaultFanOutLabels;
+        var floor = Math.Clamp(defaultWidth, 2, MaxFanOutWidth);
         var width = 0;
         foreach (var raw in labels)
         {
             var label = raw.Trim().ToLowerInvariant();
-            if (label is "fanout" or "epic" or "tamma:fanout")
-                width = Math.Max(width, DefaultFanOutWidth);
+            if (asks.Contains(label, StringComparer.Ordinal))
+                width = Math.Max(width, floor);
             else if (label.StartsWith("fanout:", StringComparison.Ordinal)
                      && int.TryParse(label["fanout:".Length..], NumberStyles.None, CultureInfo.InvariantCulture, out var n))
-                width = Math.Max(width, Math.Clamp(n, DefaultFanOutWidth, MaxFanOutWidth));
+                width = Math.Max(width, Math.Clamp(n, DefaultFanOutWidth, MaxFanOutWidth)); // an explicit width wins over the default
         }
         return width;
     }
@@ -380,7 +414,7 @@ public static class DesktopCyclePolicy
                     $"Implement part {k} of {s.FanOutWidth} of the accepted plan for this issue. "
                     + "Change only what this part needs and keep the other parts' work intact.\n\n"
                     + issue.Summary, 4_000),
-                Labels = issue.Labels.Where(l => FanOutWidthFor(new[] { l }) == 0).ToList(),
+                Labels = issue.Labels.Where(l => FanOutWidthFor(new[] { l }, s.FanOutLabels, DefaultFanOutWidth) == 0).ToList(),
                 Language = issue.Language,
             };
             return new DesktopChildRequest(ChildWorkflowId, "implementer", BrainCellWire.Serialize(childIssue));
@@ -395,7 +429,7 @@ public static class DesktopCyclePolicy
     /// </summary>
     private static List<DesktopChildRequest> CodingRequests(DesktopCycleState s, IssueContext issue)
     {
-        var labels = issue.Labels.Where(l => FanOutWidthFor(new[] { l }) == 0).ToList();
+        var labels = issue.Labels.Where(l => FanOutWidthFor(new[] { l }, s.FanOutLabels, DefaultFanOutWidth) == 0).ToList();
         DesktopChildRequest Request(string title, string summary, bool revision = false)
             => new(DesktopCodingPolicy.WorkflowId, "planner", BrainCellWire.Serialize(new IssueContext
             {
@@ -524,9 +558,16 @@ public static class DesktopCyclePolicy
             Brief = Brief(s.Stage, issue, goal, attempt, s.LastNotes, s.ApprovedActionKey),
             AcceptanceChecks = checks,
             ExactCalls = calls,
-            MaxRetries = maxRetries,
+            // The flow definition's budget for this stage, when it sets one, is what the client is told.
+            MaxRetries = s.StageRetries is { } budgets && budgets.TryGetValue(s.Stage, out var budget)
+                ? (byte)Math.Clamp(budget, 0, byte.MaxValue)
+                : maxRetries,
         };
     }
+
+    /// <summary>The stage's retry budget: the flow definition's, else <see cref="MaxRetriesFor(string)"/>.</summary>
+    public static int MaxRetriesFor(DesktopCycleState s, string stage)
+        => s.StageRetries is { } budgets && budgets.TryGetValue(stage, out var n) ? n : MaxRetriesFor(stage);
 
     public static byte MaxRetriesFor(string stage) => stage switch
     {
@@ -537,6 +578,22 @@ public static class DesktopCyclePolicy
         Review or Accept => 2,
         Push or OpenPr or Merge => 1,
         _ => 0,
+    };
+
+    /// <summary>What a passing receipt of <paramref name="stage"/> carries (<see cref="StageOutputs"/>); null for an unknown stage.</summary>
+    public static IReadOnlyList<StageOutput>? OutputsOf(string stage) => stage switch
+    {
+        Plan => new[] { StageOutputs.Documents("plan") },
+        Implement or Repair => new[] { StageOutputs.ActionDone, StageOutputs.Documents("patch") },
+        Verify => new[] { StageOutputs.TestsPassed, StageOutputs.LintPassed },
+        Sync => new[] { StageOutputs.ActionDone, StageOutputs.Of("changed", false) }, // changed: the base moved, verify again
+        Review => new[] { StageOutputs.ReviewApproved },
+        Accept => new[]
+        {
+            StageOutputs.Of("acceptance", new JsonObject { ["criteria"] = 1, ["met"] = 1, ["unmet"] = 0, ["untested"] = 0 }),
+        },
+        Push or OpenPr or Merge => new[] { StageOutputs.ActionDone },
+        _ => stage == DesktopReviewSettle.TeamStage ? null : StageOutputs.Shared(stage),
     };
 
     // ── Where a step receipt leads ──────────────────────────────────────
@@ -582,11 +639,11 @@ public static class DesktopCyclePolicy
             PendingWait = null,
         };
 
-        if (!s.IsV2 && next.Steps > MaxSteps)
-            return Terminal(next, Halt, "step_budget_exhausted", $"More than {MaxSteps} steps without finishing.");
+        if (!s.IsAtLeastV2 && next.Steps > s.StepBudget)
+            return Terminal(next, Halt, "step_budget_exhausted", $"More than {s.StepBudget} steps without finishing.");
 
         if (outcome == WaitForDesktopStepActivity.OutcomeExpired)
-            return Terminal(next, Halt, s.IsV2 ? "wait_expired" : "run_expired",
+            return Terminal(next, Halt, s.IsAtLeastV2 ? "wait_expired" : "run_expired",
                 "Client suspension window expired before resume.");
 
         if (s.Stage == SettleOrchestrator)
@@ -604,7 +661,7 @@ public static class DesktopCyclePolicy
                 return next with { Stage = Verify };
             // Blocked at fan-in means a child was halted: the person cancelled it (or its client went
             // away). That stays an end, like the old v1 behaviour for any child that did not complete.
-            if (!s.IsV2 || outcome == WaitForDesktopStepActivity.OutcomeBlocked)
+            if (!s.IsAtLeastV2 || outcome == WaitForDesktopStepActivity.OutcomeBlocked)
                 return Terminal(next, Escalate, "child_not_completed",
                     "At least one sub-workflow did not complete, so the parts cannot be merged.");
             // A child that escalated stopped for a reason (a check it could not run, a denied
@@ -621,7 +678,7 @@ public static class DesktopCyclePolicy
             case WaitForDesktopStepActivity.OutcomeSucceeded:
             {
                 var issue = ParseIssue(s.IssueJson);
-                if (s.IsV2 && !s.IsChild && s.Stage == Plan && !s.PlanApproved && RequiresPlanDecision(issue.Labels))
+                if (s.IsAtLeastV2 && !s.IsChild && s.Stage == Plan && !s.PlanApproved && RequiresPlanDecision(issue.Labels))
                 {
                     return PauseForDecision(
                         next,
@@ -650,7 +707,7 @@ public static class DesktopCyclePolicy
                         LastResultCode = baseMoved,
                         AnsweredResultCode = s.AnsweredResultCode == baseMoved ? baseMoved : null,
                     };
-                    if (s.IsV2 && !s.IsChild && s.AnsweredResultCode == baseMoved)
+                    if (s.IsAtLeastV2 && !s.IsChild && s.AnsweredResultCode == baseMoved)
                         return PauseForDecision(
                             counted,
                             kind: "escalation",
@@ -659,7 +716,7 @@ public static class DesktopCyclePolicy
                             question: "The base branch moved again right after your answer, so the change has to be verified again. What should Tamma do differently?",
                             options: EscalationOptionsFor(Sync),
                             originalReason: "retries_exhausted");
-                    return used > MaxRetriesFor(Verify)
+                    return used > MaxRetriesFor(s, Verify)
                         ? OutOfAttempts(s, counted, "retries_exhausted", used)
                         : counted with { Stage = Verify };
                 }
@@ -670,8 +727,8 @@ public static class DesktopCyclePolicy
                     IsRevision = false,
                     DeliveredViaPr = s.DeliveredViaPr || s.Stage == OpenPr,
                     Stage = skipsAccept
-                        ? NextStageAfterSuccess(Accept, s.IsChild, s.IsV2)
-                        : NextStageAfterSuccess(s.Stage, s.IsChild, s.IsV2),
+                        ? NextStageAfterSuccess(Accept, s.IsChild, s.IsAtLeastV2)
+                        : NextStageAfterSuccess(s.Stage, s.IsChild, s.IsAtLeastV2),
                     // Only the guard above lets a succeeded accept through, so this is a judged pass.
                     Acceptance = s.Stage == Accept ? AcceptanceJudged
                         : skipsAccept && !s.IsChild ? AcceptanceNotJudged
@@ -682,7 +739,7 @@ public static class DesktopCyclePolicy
             case WaitForDesktopStepActivity.OutcomeNeedsApproval:
             {
                 var actionKey = ActionKeyOf(receiptJson) ?? ActionKeyForStage(s.Stage) ?? s.Stage;
-                if (!s.IsV2)
+                if (!s.IsAtLeastV2)
                 {
                     return Terminal(next, Escalate, "action_approval_required",
                         $"Stage '{s.Stage}' requested approval for '{actionKey}'.");
@@ -713,14 +770,14 @@ public static class DesktopCyclePolicy
 
             case WaitForDesktopStepActivity.OutcomeExpired:
             {
-                return Terminal(next, Halt, s.IsV2 ? "wait_expired" : "run_expired",
+                return Terminal(next, Halt, s.IsAtLeastV2 ? "wait_expired" : "run_expired",
                     $"Run suspension window at stage '{s.Stage}' expired.");
             }
 
             case WaitForDesktopStepActivity.OutcomeBlocked:
             {
                 // v1 cannot be asked; a child hands back to its parent, which carries on.
-                if (!s.IsV2 || s.IsChild)
+                if (!s.IsAtLeastV2 || s.IsChild)
                     return Terminal(next, Escalate, "blocked", $"The {s.Stage} step reported it is blocked.");
 
                 return PauseForDecision(
@@ -764,7 +821,7 @@ public static class DesktopCyclePolicy
             LastResultCode = result,
             AnsweredResultCode = s.AnsweredResultCode == result ? result : null,
         };
-        if (s.IsV2 && !s.IsChild && s.AnsweredResultCode == result)
+        if (s.IsAtLeastV2 && !s.IsChild && s.AnsweredResultCode == result)
             return PauseForDecision(
                 next,
                 kind: "escalation",
@@ -773,7 +830,7 @@ public static class DesktopCyclePolicy
                 question: $"The {s.Stage} stage came back the same right after your answer.{LastResult(next.LastNotes)} What should Tamma do differently?",
                 options: EscalationOptionsFor(s.Stage),
                 originalReason: reason);
-        if (used > MaxRetriesFor(s.Stage))
+        if (used > MaxRetriesFor(s, s.Stage))
             return OutOfAttempts(s, next, reason, used);
         return next with
         {
@@ -804,7 +861,7 @@ public static class DesktopCyclePolicy
         if (verdict is ReviewRoundVerdict.Stuck or ReviewRoundVerdict.CapReached)
         {
             var trigger = verdict == ReviewRoundVerdict.Stuck ? DesktopReviewProgress.StuckReason : DesktopReviewProgress.RoundCapReason;
-            if (!s.IsV2 || s.IsChild)
+            if (!s.IsAtLeastV2 || s.IsChild)
                 return OutOfAttempts(s, looped, trigger, loop.Rounds);
             var settle = DesktopReviewSettle.Begin(
                 (s.Settle?.Seq ?? 0) + 1, Review, DesktopReviewSettle.Orchestrator, issues, reviewers: 1, s.SettleExtraRounds, documentSha256: null)
@@ -928,7 +985,7 @@ public static class DesktopCyclePolicy
             DeferredBy = d.By,
             IsRevision = false,
             LastNotes = null,
-            Stage = skipsAccept ? NextStageAfterSuccess(Accept, s.IsChild, s.IsV2) : Accept,
+            Stage = skipsAccept ? NextStageAfterSuccess(Accept, s.IsChild, s.IsAtLeastV2) : Accept,
             Acceptance = skipsAccept && !s.IsChild ? AcceptanceNotJudged : s.Acceptance,
         };
         var tried = s.ReviewLoop is { } l
@@ -937,7 +994,7 @@ public static class DesktopCyclePolicy
         var filing = DesktopFileIssue.Plan(RootWorkflowId, ReviewLabel, d.Settle, d.Kind, d.When, d.By, d.SuggestedFix,
             ParseIssue(s.IssueJson).Title, tried);
         // The client files the issue first, then the cycle goes on as if the review passed.
-        return s.IsV2 && s.FileIssueSupported
+        return s.IsAtLeastV2 && s.FileIssueSupported
             ? deferred with { Filing = filing, AfterFilingStage = deferred.Stage, Stage = FileIssue }
             : deferred with { Filing = DesktopFileIssue.NotFiledAs(filing, DesktopFileIssue.Unsupported) };
     }
@@ -973,7 +1030,7 @@ public static class DesktopCyclePolicy
     /// </summary>
     private static DesktopCycleState OutOfAttempts(DesktopCycleState s, DesktopCycleState next, string reason, int used)
     {
-        if (!s.IsV2 || s.IsChild)
+        if (!s.IsAtLeastV2 || s.IsChild)
             return Terminal(next, Escalate, reason, $"The {s.Stage} stage did not succeed after {used} attempts.");
 
         // A new plan cannot fix a failing plan step or a failing delivery action: those ask directly.
@@ -1082,7 +1139,7 @@ public static class DesktopCyclePolicy
 
         if (timedOut || wait is null)
         {
-            return Terminal(cleared, Halt, s.IsV2 ? "wait_expired" : "run_expired",
+            return Terminal(cleared, Halt, s.IsAtLeastV2 ? "wait_expired" : "run_expired",
                 $"Decision wait at stage '{s.Stage}' expired without a response.");
         }
 
@@ -1137,7 +1194,7 @@ public static class DesktopCyclePolicy
                 if (s.Stage == Accept && normalized == "accept" && wait.Options.Any(o => o.Id == normalized))
                     return cleared with
                     {
-                        IsRevision = false, AnsweredResultCode = null, Stage = NextStageAfterSuccess(Accept, s.IsChild, s.IsV2),
+                        IsRevision = false, AnsweredResultCode = null, Stage = NextStageAfterSuccess(Accept, s.IsChild, s.IsAtLeastV2),
                         Acceptance = AcceptanceAcceptedByPerson,
                     };
                 // The person answered: the counters start over and the cycle carries on from the answer.
@@ -1204,7 +1261,7 @@ public static class DesktopCyclePolicy
     public static bool SkippedAcceptance(DesktopCycleState before, DesktopCycleState after)
         => before.Stage is Review or SettleOrchestrator or FileIssue && !before.IsChild && !before.AcceptanceSupported
            && after.PendingWait is null
-           && after.Stage == NextStageAfterSuccess(Accept, before.IsChild, before.IsV2);
+           && after.Stage == NextStageAfterSuccess(Accept, before.IsChild, before.IsAtLeastV2);
 
     private static string NextStageAfterSuccess(string stage, bool isChild, bool isV2) => stage switch
     {

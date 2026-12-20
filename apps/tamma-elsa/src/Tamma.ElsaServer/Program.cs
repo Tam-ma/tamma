@@ -192,9 +192,8 @@ builder.Services.AddElsa(elsa =>
     // persisting run/stage events inside the pool's own Postgres WorkflowState.
     elsa.UseWorkflows(workflows => workflows.UseTammaEventPersistence());
 
-    // Register classic code-first WorkflowBase subclasses EXCEPT those owned by
-    // WorkflowSeeder (DesktopIssueCycleWorkflow, DesktopSubtaskWorkflow), which are
-    // seeded into Postgres as editable, versioned definitions for Elsa Studio.
+    // Register every code-first workflow. Brain flows are not among them: WorkflowSeeder
+    // seeds those from the signed flow store.
     elsa.UseWorkflowRuntime(runtime =>
     {
         var addWorkflowMethod = typeof(Elsa.Workflows.Runtime.Features.WorkflowRuntimeFeature)
@@ -204,8 +203,7 @@ builder.Services.AddElsa(elsa =>
                         && m.GetParameters().Length == 0);
         foreach (var wfType in typeof(LlmCallWorkflow).Assembly.GetTypes()
             .Where(t => t is { IsAbstract: false, IsInterface: false }
-                        && typeof(Elsa.Workflows.IWorkflow).IsAssignableFrom(t)
-                        && !Tamma.ElsaServer.WorkflowSeeder.CodeSeededWorkflowTypes.Contains(t)))
+                        && typeof(Elsa.Workflows.IWorkflow).IsAssignableFrom(t)))
         {
             addWorkflowMethod.MakeGenericMethod(wfType).Invoke(runtime, null);
         }

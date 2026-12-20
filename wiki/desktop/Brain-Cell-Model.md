@@ -57,6 +57,41 @@ Every POST is signed by the gateway: body size cap, pool and cell headers, times
 | `escalate` | The work ended unfinished; includes the stage and reason. On v2 roots this comes from the person choosing to stop at a question, not from a retry or step limit |
 | `halt` | Stopped: cancelled by the person, or closed by the gateway after the suspension window. v1 clients also get it after the step cap |
 
+## Brain flow files
+
+Each [Desktop workflow](Workflows) is an Elsa 3 definition file, one per version. Each file declares
+the cell engine it needs (`requires.engine: ">=N"`) and the sub-workflows it starts, with a version
+range (`requires.flows`). Published versions never change: a fix, an addition or a contract change is
+a new patch, minor or major version. A run stays on the version it started on.
+
+**Where a cell gets them.** Definitions are kept in an internal repository, which deploys them to a
+signed store. None are in the public repository or the cell image. The cell reads the store at startup
+and every `TAMMA_BRAIN_FLOWS_REFRESH_MINUTES` (default 5). It needs `TAMMA_BRAIN_FLOWS_S3_ENDPOINT` and
+a read-only credential in `TAMMA_BRAIN_FLOWS_S3_ACCESS_KEY_ID` and
+`TAMMA_BRAIN_FLOWS_S3_SECRET_ACCESS_KEY`. Optional: `TAMMA_BRAIN_FLOWS_S3_BUCKET` and
+`TAMMA_BRAIN_FLOWS_CHANNEL` (`production` or `staging`).
+
+The cell checks the index's signature and number, each file's hash, and that the
+definition is valid, names known steps and stays within the safety bounds. It keeps the last good set
+in its own database, so a restart or a new run never waits for the network.
+
+**When a check fails**, the cell carries on with its last good flows. The log says
+`Brain flow store check failed` with a reason such as `bad_signature`, `wrong_hash` or
+`store_unreachable`, and `GET /internal/brain/v1/manifest` shows the same reason in
+`flow_store.last_failure`. A single bad version is skipped and the one before it is used. If a cell
+has no valid version of a flow at all, starting it answers `503 flow_unavailable` with the reason.
+If the endpoint or credential is not set, the cell logs which one and runs on its last good flows.
+
+**A cell with no flows at all** still starts. `GET /internal/brain/v1/health` answers `503` with
+`ready: false` and the reason (such as `store_not_configured`), and every start is refused with the same
+reason. Once the cell has flows, `/health` is `200` and `flows.seq` is the number of the flow set it runs.
+
+`flows/brain/catalog/activity-catalog.json` lists the steps a flow can use (inputs, outputs, outcomes
+and the safety bounds the cell enforces) and the engine versions. `GET /internal/brain/v1/manifest`
+lists the flow versions a cell has and where each is used. A run pinned to a flow version an older
+cell cannot run is left suspended until a newer cell returns. See
+`apps/tamma-elsa/flows/brain/README.md` for the full rules.
+
 ## Run retention
 
 The Desktop pool sweeps run data every 30 minutes by default. A run becomes eligible for deletion after 46 hours without an update or 166 hours since it started, whichever comes first. The retention service applies the cutoff to the root and its child instances together.

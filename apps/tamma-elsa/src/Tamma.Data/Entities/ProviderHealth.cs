@@ -9,6 +9,8 @@ public class ProviderHealth
     /// Legacy string label derived from circuit state:
     /// <c>healthy</c> (Closed), <c>degraded</c> (HalfOpen), <c>down</c> (Open),
     /// <c>unknown</c> (no recorded activity). Maintained for API compatibility.
+    /// <c>held</c> (Open) marks a circuit opened because the provider refused the account
+    /// (tamma-desktop #897): only such a hold is lifted by a person's re-run.
     /// </summary>
     public string Status { get; set; } = "unknown";
 

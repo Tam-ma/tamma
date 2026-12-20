@@ -317,6 +317,9 @@ public static class RolePhaseMap
             // a first-class AgentRole and resolves via ValidRoles, not this table.
             ["planner"] = "senior_developer",
             ["researcher"] = "product_owner",
+            // Story D15-2: canonical BrainRole "pentester" maps onto the security AgentRole
+            // for SaaS taxonomy eligibility (assess-vulnerability, code-review-security, etc.).
+            ["pentester"] = "security",
         }.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
