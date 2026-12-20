@@ -4,7 +4,7 @@ title: "Workflow: Repo Hygiene"
 
 **Definition ID:** `repo-hygiene`
 **Class:** `RepoHygieneWorkflow`
-**Source:** `apps/tamma-elsa/flows/brain/definitions/repo-hygiene/` (one file per version; see [Brain flow files](Workflows#brain-flow-files)); steps in `apps/tamma-elsa/src/Tamma.ElsaServer/BrainCell/RepoGitActivities.cs` (rules in `apps/tamma-elsa/src/Tamma.ElsaServer/BrainCell/RepoGitPolicy.cs`)
+**Source:** `apps/tamma-elsa/flows/brain/definitions/repo-hygiene/` (one file per version; see [Brain flow files](Brain-Cell-Model#brain-flow-files)); steps in `apps/tamma-elsa/src/Tamma.ElsaServer/BrainCell/RepoGitActivities.cs` (rules in `apps/tamma-elsa/src/Tamma.ElsaServer/BrainCell/RepoGitPolicy.cs`)
 **Contract:** repo hygiene contract version 1 (`docs/spec/REPO-HYGIENE-CONTRACT.md` in Tamma Desktop)
 
 ## Purpose

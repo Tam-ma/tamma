@@ -4,7 +4,7 @@
 |---|---|
 | **Definition ID** | `desktop-subtask` |
 | **Class** | `DesktopSubtaskWorkflow` (shell in `DesktopCycleWorkflowBase`) |
-| **Source** | `apps/tamma-elsa/flows/brain/definitions/desktop-subtask/` (one file per version; see [Brain flow files](Workflows#brain-flow-files)) |
+| **Source** | `apps/tamma-elsa/flows/brain/definitions/desktop-subtask/` (one file per version; see [Brain flow files](Brain-Cell-Model#brain-flow-files)) |
 | **Rules** | `apps/tamma-elsa/src/Tamma.ElsaServer/BrainCell/DesktopCyclePolicy.cs` |
 | **Started by** | The bridge, when a [Desktop Issue Cycle](Workflow-Desktop-Issue-Cycle) fans out (`ElsaBrainCellBridgeService.SpawnAsync`, `apps/tamma-elsa/src/Tamma.ElsaServer/BrainCell/BrainCellBridgeService.cs:580`). A client cannot start it directly. |
 | **Waits** | One bookmark per step (`WaitForDesktopStepActivity`) |
