@@ -9,7 +9,7 @@ namespace Tamma.FlowRunner;
 /// <code>
 /// dotnet run --project apps/tamma-elsa/tools/Tamma.FlowRunner -- &lt;command&gt; [options]
 ///
-///   dry-run  --definition &lt;file&gt; [--engine N] [--break &lt;activity&gt;…|--step] [--title t] [--label l]… [--protocol v1|v2|v3] [--stubs <stubs.json>]
+///   dry-run  --definition &lt;file&gt; [--engine N] [--break &lt;activity&gt;…|--step] [--title t] [--label l]… [--protocol v1|v2|v3] [--stubs <stubs.json>] [--capability <name>]… [--views]
 ///   sandbox  --definition &lt;file&gt; --script &lt;replies.json&gt; [--engine N] [--break …|--step] [--store memory]
 ///   replay   --definition &lt;file&gt; --recording &lt;run.jsonl&gt; [--against &lt;file&gt;] [--engine N]
 ///   manifest --flows &lt;dir&gt;
@@ -62,7 +62,7 @@ public static class Program
             try
             {
                 var files = BrainFlowCatalog.LoadDirectory(options.FlowsDir!);
-                await stdout.WriteAsync(BrainReleaseManifest.For(BrainCellOptions.DefaultPackVersion, files).ToFileText()).ConfigureAwait(false);
+                await stdout.WriteAsync(ManifestText(files)).ConfigureAwait(false);
                 return ExitOk;
             }
             catch (Exception e) when (IsUnreadable(e))
@@ -111,12 +111,12 @@ public static class Program
                     await stderr.WriteLineAsync($"cannot read the stubs: {e.Message}").ConfigureAwait(false);
                     return ExitUsage;
                 }
-                var start = new StartSpec(options.Title, options.Labels, options.Protocol, Array.Empty<string>(), null);
+                var start = new StartSpec(options.Title, options.Labels, options.Protocol, options.Capabilities, null);
                 var client = new StubClient(library.Prepend(flow).ToList(), stubs, sink);
                 Driver.Result result;
                 try
                 {
-                    result = await RunOneAsync(flow, library, sink, control, client, start, ct).ConfigureAwait(false);
+                    result = await RunOneAsync(flow, library, sink, control, client, start, ct, options.Views).ConfigureAwait(false);
                 }
                 catch (FormatException e)
                 {
@@ -225,7 +225,7 @@ public static class Program
 
     public static async Task<Driver.Result> RunOneAsync(
         BrainFlowFile flow, IReadOnlyList<BrainFlowFile> library, EventSink sink, RunControl control, IStepClient client, StartSpec start,
-        CancellationToken ct)
+        CancellationToken ct, bool views = false)
     {
         FlowHost started;
         try
@@ -239,7 +239,29 @@ public static class Program
         await using var host = started;
         host.Scope.Sink = sink;
         host.Scope.Control = control;
-        return await new Driver(host, sink, client).RunAsync(start, ct).ConfigureAwait(false);
+        return await new Driver(host, sink, client, views).RunAsync(start, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>The folder's release manifest, with the workflows the bridge starts (its own lists).</summary>
+    private static string ManifestText(IReadOnlyList<BrainFlowFile> files)
+    {
+        var manifest = JsonNode.Parse(BrainReleaseManifest.For(BrainCellOptions.DefaultPackVersion, files).ToFileText())!.AsObject();
+        manifest["roots"] = new JsonArray(ElsaBrainCellBridgeService.RootWorkflows.Select(w => (JsonNode)new JsonObject
+        {
+            ["workflow_id"] = w.Key,
+            ["flow_id"] = w.Value,
+            ["desktop_only"] = ElsaBrainCellBridgeService.DesktopOnlyRoots.Contains(w.Key),
+        }).ToArray());
+        manifest["children"] = new JsonArray(ElsaBrainCellBridgeService.ChildWorkflows.Select(w => (JsonNode)new JsonObject
+        {
+            ["workflow_id"] = w.Key,
+            ["flow_id"] = w.Value,
+        }).ToArray());
+        return manifest.ToJsonString(new System.Text.Json.JsonSerializerOptions
+        {
+            WriteIndented = true,
+            Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+        }).Replace("\r\n", "\n", StringComparison.Ordinal) + "\n";
     }
 
     /// <summary>Why <paramref name="flow"/> cannot run on <paramref name="engine"/>, or null when it can.</summary>
@@ -313,7 +335,7 @@ public sealed record Options
 
           dry-run   --definition <file> [--engine N] [--break <activity>]... [--step]
                     [--title <text>] [--label <label>]... [--protocol v1|v2|v3] [--flows <dir>]
-                    [--stubs <stubs.json>]
+                    [--stubs <stubs.json>] [--capability <name>]... [--views]
           sandbox   --definition <file> --script <replies.json> [--engine N] [--break <activity>]... [--step]
                     [--store memory] [--flows <dir>]
           replay    --definition <file> --recording <run.jsonl> [--against <file>] [--engine N] [--flows <dir>]
@@ -336,6 +358,8 @@ public sealed record Options
     public bool Step { get; init; }
     public string Title { get; init; } = StartSpec.Default.Title;
     public IReadOnlyList<string> Labels { get; init; } = Array.Empty<string>();
+    public IReadOnlyList<string> Capabilities { get; init; } = Array.Empty<string>();
+    public bool Views { get; init; }
     public string Protocol { get; init; } = StartSpec.Default.ProtocolVersion;
 
     public static Options Parse(string[] args)
@@ -349,7 +373,9 @@ public sealed record Options
         int? engine = null;
         var breaks = new List<string>();
         var labels = new List<string>();
+        var capabilities = new List<string>();
         var step = false;
+        var views = false;
         for (var i = 1; i < args.Length; i++)
         {
             string Value() => i + 1 < args.Length ? args[++i] : throw new UsageException($"{args[i]} needs a value");
@@ -365,6 +391,8 @@ public sealed record Options
                 case "--label": labels.Add(Value()); break;
                 case "--protocol": protocol = Value(); break;
                 case "--store": store = Value(); break;
+                case "--capability": capabilities.Add(Value()); break;
+                case "--views": views = true; break;
                 case "--step": step = true; break;
                 case "--break":
                     breaks.AddRange(Value().Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
@@ -388,6 +416,8 @@ public sealed record Options
         if (command == "replay" && recording is null) throw new UsageException("replay needs --recording <run.jsonl>");
         if (command == "replay" && (step || breaks.Count > 0)) throw new UsageException("replay runs without breakpoints");
         if (stubs is not null && command != "dry-run") throw new UsageException("--stubs goes with dry-run; a sandbox script or a recording has its own replies");
+        if (capabilities.Count > 0 && command != "dry-run") throw new UsageException("--capability goes with dry-run; a sandbox script or a recording has its own start");
+        if (views && command != "dry-run") throw new UsageException("--views goes with dry-run");
         if (store is not null && store != "memory")
             throw new UsageException($"--store {store}: only 'memory' is available (no database, no Docker)");
         if (protocol is not null && protocol is not ("v1" or "v2" or "v3"))
@@ -407,6 +437,8 @@ public sealed record Options
             Step = step,
             Title = title ?? StartSpec.Default.Title,
             Labels = labels,
+            Capabilities = capabilities,
+            Views = views,
             Protocol = protocol ?? StartSpec.Default.ProtocolVersion,
         };
     }

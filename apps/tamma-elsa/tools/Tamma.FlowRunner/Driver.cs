@@ -10,10 +10,20 @@ public abstract record ClientReply
     /// <summary>A step receipt for an <c>execute</c> directive (<c>POST /workflows/next-step</c>).</summary>
     public sealed record Receipt(string StageId, StepReceipt Body) : ClientReply;
 
-    /// <summary>An answer to an <c>await_human</c> directive (<c>POST /workflows/respond</c>).</summary>
-    public sealed record Answer(string StageId, string WaitId, string? Choice, string? Text) : ClientReply;
+    /// <summary>
+    /// An answer to an <c>await_human</c> directive (<c>POST /workflows/respond</c>), or, when
+    /// <paramref name="Expired"/>, none: the wait's deadline passes.
+    /// </summary>
+    public sealed record Answer(string StageId, string WaitId, string? Choice, string? Text, bool Expired = false) : ClientReply;
 
-    public JsonObject ToJson() => this switch
+    public JsonObject ToJson()
+    {
+        var json = Json();
+        if (this is Answer { Expired: true }) json["expired"] = true;
+        return json;
+    }
+
+    private JsonObject Json() => this switch
     {
         Receipt r => new JsonObject
         {
@@ -49,13 +59,23 @@ public abstract record ClientReply
     {
         var kind = o["kind"]?.GetValue<string>();
         var stage = o["stage_id"]?.GetValue<string>() ?? "";
+        var expired = ExpiredOf(o, $"the reply for '{stage}'");
+        if (expired && kind != "answer") throw new FormatException($"the reply for '{stage}': expired goes with an answer");
         return kind switch
         {
             "receipt" => new Receipt(stage, JsonSerializer.Deserialize<StepReceipt>(
                 (o["receipt"] as JsonObject ?? throw new FormatException("a receipt reply needs a receipt object")).ToJsonString(), BrainCellWire.Options)!),
-            "answer" => new Answer(stage, o["wait_id"]?.GetValue<string>() ?? "", o["choice"]?.GetValue<string>(), o["answer"]?.GetValue<string>()),
+            "answer" => new Answer(stage, o["wait_id"]?.GetValue<string>() ?? "", o["choice"]?.GetValue<string>(), o["answer"]?.GetValue<string>(), expired),
             _ => throw new FormatException($"a reply needs kind receipt or answer, not '{kind}'"),
         };
+    }
+
+    /// <summary>The <c>expired</c> field of a reply or a stub; a wait that expires has no choice or answer.</summary>
+    internal static bool ExpiredOf(JsonObject o, string where)
+    {
+        if (o["expired"]?.GetValue<bool>() is not true) return false;
+        return o["choice"] is null && o["answer"] is null ? true
+            : throw new FormatException($"{where}: an expired wait has no choice or answer");
     }
 }
 
@@ -123,7 +143,8 @@ public sealed record StartSpec(string Title, IReadOnlyList<string> Labels, strin
 /// fan-out has ended, the driver reports their outcomes to the parent itself (the fan-in), as the
 /// Desktop does; that is not a client reply.
 /// </summary>
-public sealed class Driver(FlowHost host, EventSink sink, IStepClient client)
+/// <param name="views">Also emit what the bridge shows a client: its active runs after each directive, the run's events at the end.</param>
+public sealed class Driver(FlowHost host, EventSink sink, IStepClient client, bool views = false)
 {
     public const int MaxInteractions = 500;
 
@@ -135,18 +156,31 @@ public sealed class Driver(FlowHost host, EventSink sink, IStepClient client)
         if (workflowId is null)
             return Finish(new Result("not_a_root", $"{host.Flow.FlowId} is only started by another flow; run that flow", 0));
 
+        var runId = "runner-" + Guid.NewGuid().ToString("N")[..12];
+        var result = await DriveAsync(workflowId, runId, start, ct).ConfigureAwait(false);
+        if (views && _rootId is not null)
+            View("bridge.events", await host.BridgeAsync(b => b.EventsAsync(
+                new InternalCellEventsRequest { RunId = runId, Caller = FlowHost.Caller(), ElsaInstanceId = _rootId }, ct)).ConfigureAwait(false));
+        return Finish(result);
+    }
+
+    /// <summary>The run's instance, once it started.</summary>
+    private string? _rootId;
+
+    private async Task<Result> DriveAsync(string workflowId, string runId, StartSpec start, CancellationToken ct)
+    {
         sink.Emit("run.started", new JsonObject
         {
             ["workflow_id"] = workflowId,
             ["requires_engine"] = host.Flow.RequiresEngine,
             ["sha256"] = host.Flow.Sha256,
             ["start"] = start.ToJson(),
+            ["protocol_version"] = ElsaBrainCellBridgeService.ProtocolOf(host.Options, start.ProtocolVersion, start.Capabilities).Version,
             ["breakpoints"] = new JsonArray(host.Scope.Control.Breakpoints.Select(b => (JsonNode)b).ToArray()),
             ["store"] = "memory",
         });
 
-        var runId = "runner-" + Guid.NewGuid().ToString("N")[..12];
-        var started = await CallAsync(b => b.StartAsync(new InternalCellStartRequest
+        var request = new InternalCellStartRequest
         {
             RunId = runId,
             Caller = FlowHost.Caller(),
@@ -157,25 +191,26 @@ public sealed class Driver(FlowHost host, EventSink sink, IStepClient client)
             Trigger = start.Trigger,
             // Desktop-only roots need a thread's run context; the runner is one device and one thread.
             RunContext = new RunContext { DeviceId = "runner-device", ThreadId = "runner-thread", Origin = RunOrigin.Chat },
-        }, ct)).ConfigureAwait(false);
-        if (started is null) return Finish(new Result("aborted", null, 0));
-        Directed(started, root: true);
-        if (!started.Ok) return Finish(Failed(started, 0));
+        };
+        var started = await CallAsync(b => b.StartAsync(request, ct)).ConfigureAwait(false);
+        if (started is null) return new Result("aborted", null, 0);
+        _rootId = started.Value?.ElsaInstanceId;
+        await DirectedAsync(started, root: true, ct).ConfigureAwait(false);
+        if (!started.Ok) return Failed(started, 0);
 
-        var rootId = started.Value!.ElsaInstanceId;
         var last = started.Value;
         var interactions = 0;
         while (interactions < MaxInteractions)
         {
             host.Scope.Control.Poll(sink);
-            if (host.Scope.Control.Aborted) return Finish(new Result("aborted", null, interactions));
+            if (host.Scope.Control.Aborted) return new Result("aborted", null, interactions);
 
-            var (next, fanIn) = await NextAsync(last, rootId, ct).ConfigureAwait(false);
+            var (next, fanIn) = await NextAsync(last, _rootId!, ct).ConfigureAwait(false);
             if (fanIn is not null)
             {
                 sink.Emit("bridge.fan_in", new JsonObject
                 {
-                    ["elsa_instance_id"] = rootId,
+                    ["elsa_instance_id"] = _rootId,
                     ["stage_id"] = fanIn.StageId,
                     ["children"] = JsonNode.Parse(BrainCellWire.Serialize(fanIn.Children)),
                 });
@@ -183,7 +218,7 @@ public sealed class Driver(FlowHost host, EventSink sink, IStepClient client)
                 {
                     RunId = runId,
                     Caller = FlowHost.Caller(),
-                    ElsaInstanceId = rootId,
+                    ElsaInstanceId = _rootId!,
                     BookmarkToken = fanIn.BookmarkToken,
                     StepSeq = (uint)(interactions + 1),
                     StageId = fanIn.StageId,
@@ -191,21 +226,21 @@ public sealed class Driver(FlowHost host, EventSink sink, IStepClient client)
                     Children = fanIn.Children,
                 }, ct)).ConfigureAwait(false);
                 interactions++;
-                if (joined is null) return Finish(new Result("aborted", null, interactions));
-                Directed(joined, root: true);
-                if (!joined.Ok) return Finish(Failed(joined, interactions));
+                if (joined is null) return new Result("aborted", null, interactions);
+                await DirectedAsync(joined, root: true, ct).ConfigureAwait(false);
+                if (!joined.Ok) return Failed(joined, interactions);
                 last = joined.Value!;
                 continue;
             }
             if (next is null)
             {
-                return Finish(last.ElsaInstanceId == rootId && IsTerminal(last.Decision)
+                return last.ElsaInstanceId == _rootId && IsTerminal(last.Decision)
                     ? new Result("finished", TerminalOf(last.Decision), interactions)
-                    : new Result("bridge_error", "the run has no pending step and did not end", interactions));
+                    : new Result("bridge_error", "the run has no pending step and did not end", interactions);
             }
 
             var reply = client.Reply(next);
-            if (reply is null) return Finish(new Result("client_stopped", $"no reply for {next.StageId}", interactions));
+            if (reply is null) return new Result("client_stopped", $"no reply for {next.StageId}", interactions);
             var replyJson = reply.ToJson();
             replyJson["elsa_instance_id"] = next.ElsaInstanceId;
             replyJson["child"] = next.IsChild;
@@ -223,6 +258,7 @@ public sealed class Driver(FlowHost host, EventSink sink, IStepClient client)
                     StageId = r.StageId,
                     Receipt = r.Body,
                 }, ct)).ConfigureAwait(false),
+                ClientReply.Answer { Expired: true } => await ExpireAsync(next, request, ct).ConfigureAwait(false),
                 ClientReply.Answer a => await CallAsync(b => b.RespondAsync(new InternalCellRespondRequest
                 {
                     RunId = runId,
@@ -235,14 +271,24 @@ public sealed class Driver(FlowHost host, EventSink sink, IStepClient client)
                 }, ct)).ConfigureAwait(false),
                 _ => throw new InvalidOperationException(),
             };
+            if (response is { Error: NoDeadline })
+                return new Result("client_stopped", $"the wait at {next.StageId} has no deadline, so it cannot expire", interactions);
             interactions++;
-            if (response is null) return Finish(new Result("aborted", null, interactions));
-            Directed(response, root: !next.IsChild);
-            if (!response.Ok) return Finish(Failed(response, interactions));
+            if (response is null) return new Result("aborted", null, interactions);
+            await DirectedAsync(response, root: !next.IsChild, ct).ConfigureAwait(false);
+            if (!response.Ok) return Failed(response, interactions);
             last = response.Value!;
         }
-        return Finish(new Result("max_interactions", $"stopped after {MaxInteractions} replies", interactions));
+        return new Result("max_interactions", $"stopped after {MaxInteractions} replies", interactions);
     }
+
+    private const string NoDeadline = "no_deadline";
+
+    /// <summary>Lets the wait's deadline pass, then asks the bridge where the run is: a repeated start answers that.</summary>
+    private Task<BrainCellResult<InternalCellDirectiveResponse>?> ExpireAsync(Directive wait, InternalCellStartRequest start, CancellationToken ct)
+        => CallAsync(async bridge => await host.ExpireWaitAsync(wait.ElsaInstanceId, wait.BookmarkToken, ct).ConfigureAwait(false)
+            ? await bridge.StartAsync(start, ct).ConfigureAwait(false)
+            : BrainCellResult<InternalCellDirectiveResponse>.Fail(409, NoDeadline));
 
     /// <summary>One bridge call; null when the person aborted during it (the flow stops where it is, so its answer means nothing).</summary>
     private async Task<BrainCellResult<T>?> CallAsync<T>(Func<IBrainCellBridgeService, Task<BrainCellResult<T>>> call)
@@ -281,6 +327,17 @@ public sealed class Driver(FlowHost host, EventSink sink, IStepClient client)
             ? (new Directive(root.ElsaInstanceId, root.BookmarkToken, root.WorkflowId, root.Decision, IsChild: false, root.FlowId, root.FlowVersion), null)
             : (null, null);
     }
+
+    private async Task DirectedAsync(BrainCellResult<InternalCellDirectiveResponse> result, bool root, CancellationToken ct)
+    {
+        Directed(result, root);
+        if (views && result.Ok)
+            View("bridge.active", await host.BridgeAsync(b => b.ActiveAsync(new InternalCellActiveRequest { Caller = FlowHost.Caller() }, ct)).ConfigureAwait(false));
+    }
+
+    private void View<T>(string type, BrainCellResult<T> result) => sink.Emit(type, result.Ok
+        ? new JsonObject { ["response"] = JsonNode.Parse(BrainCellWire.Serialize(result.Value!)) }
+        : new JsonObject { ["error"] = new JsonObject { ["status"] = result.StatusCode, ["code"] = result.Error } });
 
     private static bool IsTerminal(InternalCellDecision decision) => decision is InternalCellDecision.Complete
         or InternalCellDecision.NotDelivered or InternalCellDecision.Escalate or InternalCellDecision.Halt;

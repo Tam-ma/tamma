@@ -295,11 +295,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             // The version this run keeps (D14-1 AC5): v3 only when the cell's EnableFullV3 gate is
             // on and the client declared full_v3; otherwise a v3 request runs exactly as v2, so the
             // gate off means no v3 behaviour anywhere (roles, review votes, split panel, waits).
-            var requested = BrainCellProtocolVersion.Normalize(request.ProtocolVersion);
-            var fullV3Active = _options.EnableFullV3
-                && BrainCellProtocolVersion.IsAtLeastV3(requested)
-                && BrainCellCapabilities.Has(request.Capabilities, BrainCellCapabilities.FullV3);
-            var protocolVersion = EffectiveProtocolVersion(requested, fullV3Active);
+            var (protocolVersion, fullV3Active) = ProtocolOf(_options, request.ProtocolVersion, request.Capabilities);
             var issueJson = request.WorkflowId switch
             {
                 DesktopTriagePolicy.WorkflowId => DesktopTriagePolicy.SafeIssueJson(request.Issue),
@@ -1797,6 +1793,16 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     /// </summary>
     public static string EffectiveProtocolVersion(string requested, bool fullV3Active)
         => requested == BrainCellProtocolVersion.V3 && !fullV3Active ? BrainCellProtocolVersion.V2 : requested;
+
+    /// <summary>The protocol version a start request gets on this cell, and whether full v3 is on for the run.</summary>
+    public static (string Version, bool FullV3) ProtocolOf(BrainCellOptions options, string? requestedVersion, IEnumerable<string>? capabilities)
+    {
+        var requested = BrainCellProtocolVersion.Normalize(requestedVersion);
+        var fullV3 = options.EnableFullV3
+            && BrainCellProtocolVersion.IsAtLeastV3(requested)
+            && BrainCellCapabilities.Has(capabilities, BrainCellCapabilities.FullV3);
+        return (EffectiveProtocolVersion(requested, fullV3), fullV3);
+    }
 
     private static (BrainRole, ModelTier, bool) StepRoleTier(string stepJson)
     {

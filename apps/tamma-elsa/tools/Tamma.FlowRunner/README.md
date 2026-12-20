@@ -10,7 +10,7 @@ dotnet run --project apps/tamma-elsa/tools/Tamma.FlowRunner -- <command> [option
 
   dry-run   --definition <file> [--engine N] [--break <activity>]... [--step]
             [--title <text>] [--label <label>]... [--protocol v1|v2|v3] [--flows <dir>]
-            [--stubs <stubs.json>]
+            [--stubs <stubs.json>] [--capability <name>]... [--views]
   sandbox   --definition <file> --script <replies.json> [--engine N] [--break <activity>]... [--step]
             [--store memory] [--flows <dir>]
   replay    --definition <file> --recording <run.jsonl> [--against <file>] [--engine N] [--flows <dir>]
@@ -22,13 +22,17 @@ dotnet run --project apps/tamma-elsa/tools/Tamma.FlowRunner -- <command> [option
   found through `StageOutputs`), so every flow runs to a normal finish. An `await_human` gets its
   first option, except an escalation, where the stub stops the run. Fan-out children are driven
   too. `--stubs` changes the answer of chosen steps (see below).
+  `--capability` (repeatable) goes into the start request. A `v3` run is full v3 only with
+  `--capability full_v3`; without it the bridge runs it as v2, as a live cell does.
+  `--views` also prints what the bridge shows a client (`bridge.active`, `bridge.events`).
 - **sandbox**: replies come from a script file, in order. The store is in memory (`--store memory`;
   there is no other store).
 - **replay**: feeds a recording's start request and replies to the definition. It reports, per
   activity (the n-th run of each activity id), where the step outcomes differ from the recording,
   and whether the run ended differently (`activity_id: run.finished`).
   With `--against <file>`, it runs both versions on the same recording and compares them.
-- **manifest**: prints the release manifest of the definitions in `--flows <dir>`.
+- **manifest**: prints the release manifest of the definitions in `--flows <dir>`, plus what the
+  bridge starts: `roots` (`workflow_id`, `flow_id`, `desktop_only`) and `children` (`workflow_id`, `flow_id`).
 - `--engine N` checks the definition against engine `N`: its `requires.engine` and the engine
   each activity it uses came with. N must be at most the engine this runner implements.
 - `--flows <dir>`: where sub-flow versions come from. The default is the `definitions` folder the
@@ -41,12 +45,14 @@ A replay of two versions adds `"run": "a" | "b"`.
 
 | type | fields |
 |---|---|
-| `run.started` | `workflow_id`, `requires_engine`, `sha256`, `start` (title, labels, protocol_version, capabilities, trigger), `breakpoints`, `store` |
+| `run.started` | `workflow_id`, `requires_engine`, `sha256`, `start` (title, labels, protocol_version, capabilities, trigger: the request), `protocol_version` (what the run got), `breakpoints`, `store` |
 | `stage.started` | `activity_id`, `activity_type`, `resumed`, `inputs` (evaluated) |
 | `stage.paused` | `activity_id`, `activity_type`, `reason` (`breakpoint` / `step`), `breakpoints` |
 | `stage.finished` | `activity_id`, `activity_type`, `status`, `outcome` (the port it left by, `suspended` while it waits, `Done` when it names none), `outputs` |
 | `bridge.directive` | `root`, `elsa_instance_id`, `decision` (bridge wire shape), `run_flow_id`, `run_flow_version`; or `error` {status, code, required_engine} |
-| `client.reply` | `kind` (`receipt` / `answer`), `stage_id`, `receipt` (StepReceipt wire shape) or `wait_id`/`choice`/`answer`, `elsa_instance_id`, `child` |
+| `client.reply` | `kind` (`receipt` / `answer`), `stage_id`, `receipt` (StepReceipt wire shape) or `wait_id`/`choice`/`answer` (and `expired: true` when the wait expires), `elsa_instance_id`, `child` |
+| `bridge.active` | with `--views`, after each directive: `response`, the caller's active runs with any running children; or `error` |
+| `bridge.events` | with `--views`, once before `run.finished`, however the run ended: `response`, the root run's events; or `error`. Missing only when no run started |
 | `bridge.fan_in` | `elsa_instance_id`, `stage_id`, `children` (id and outcome): every fan-out child ended and the runner reported them to the parent |
 | `control.accepted` / `control.rejected` / `control.aborting` | the control line and why |
 | `stub.undeclared` | `workflow_id`, `stage_id`: a dry run met a step whose policy declares no outputs; its receipt says only `succeeded` |
@@ -77,18 +83,25 @@ To try a failure or an escalation in a dry run, name the steps that should answe
   "steps": {
     "green": { "receipt": { "tests_passed": false } },
     "desktop-issue-cycle/verify": [ { "receipt": { "tests_passed": false } }, {} ],
-    "approve": { "choice": "decline" }
+    "approve": { "choice": "decline" },
+    "ask": { "expired": true },
+    "*": { "receipt": { "status": "failed" } }
   }
 }
 ```
 
-- A key is a stage id, or `<flow>/<stage>` for that flow only. The second form wins.
+- A key is a stage id, or `<flow>/<stage>` for that flow only. The second form wins. `*` applies to
+  every step that neither form names; a step that is named never falls back to it.
 - `receipt` is merged into the normal stub receipt: objects merge, any other value replaces, `null` removes the field.
 - `choice` and `answer` answer a question to the person.
+- `expired: true` lets the question's deadline pass instead: the runner fires the wait's own timer, and
+  the flow leaves by its `Expired` port. It takes no `choice` or `answer` (exit 2). A wait without a
+  deadline never expires: the run ends as `client_stopped`.
 - An object applies on every visit to the step. A list applies visit by visit, then the normal stub returns.
+  A list under `*` counts the visits of each step.
 - A stage that hands out a step and then asks the person (such as `ask`) counts the two apart:
-  `receipt` entries go to the step, `choice` and `answer` entries to the question.
-- An unknown field, a wrong type, a null in a list or an incomplete receipt is refused (exit 2). A step the run never reached is named on stderr.
+  `receipt` entries go to the step, `choice`, `answer` and `expired` entries to the question.
+- An unknown field, a wrong type, a null in a list or an incomplete receipt is refused (exit 2). A step the run never reached is named on stderr (`*` never is).
 
 The `client.reply` events of a plain dry run show what each step normally reports. Any other
 `StepReceipt` field may be set too, such as `review_issues`. A stage that
@@ -124,6 +137,8 @@ A sandbox script:
   ]
 }
 ```
+
+An answer may say `"expired": true` instead of `choice` or `answer`, as in a stubs file.
 
 A recording is the JSON lines of an earlier run. Replay uses `run.started` (`start`), every
 `client.reply`, every `stage.finished`, and `run.finished` if present. A cell or Desktop can record a run by writing those
