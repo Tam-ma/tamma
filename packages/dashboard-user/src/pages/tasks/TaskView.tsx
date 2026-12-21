@@ -23,6 +23,15 @@ import {
 import type { UserChannel } from '../../api/userChannel';
 import { useUserChannel } from '../../hooks/useUserChannel';
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** `/tasks?session={uuid}` deep link (status-answer links): highlights that row. */
+function sessionFromLocation(): string | null {
+  if (typeof window === 'undefined') return null;
+  const id = new URLSearchParams(window.location.search).get('session');
+  return id !== null && UUID_RE.test(id) ? id.toLowerCase() : null;
+}
+
 function formatAge(isoTimestamp: string): string {
   const then = Date.parse(isoTimestamp);
   if (Number.isNaN(then)) return '—';
@@ -53,6 +62,7 @@ export function TaskView({ channelFactory }: TaskViewProps = {}): JSX.Element {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [linkedSession] = useState<string | null>(() => sessionFromLocation());
 
   const [activeTask, setActiveTask] = useState<TaskViewItem | null>(null);
   const [decisionKind, setDecisionKind] = useState<DecisionKind>('accept');
@@ -169,6 +179,12 @@ export function TaskView({ channelFactory }: TaskViewProps = {}): JSX.Element {
         </div>
       )}
 
+      {!loading && linkedSession !== null && !tasks.some((t) => t.sessionId.toLowerCase() === linkedSession) && (
+        <p role="status" data-testid="task-link-missing" className="text-sm text-gray-600">
+          The task you opened is no longer pending in your inbox.
+        </p>
+      )}
+
       {loading ? (
         <p className="text-sm text-gray-500">Loading tasks…</p>
       ) : tasks.length === 0 ? (
@@ -188,7 +204,13 @@ export function TaskView({ channelFactory }: TaskViewProps = {}): JSX.Element {
             </thead>
             <tbody className="divide-y divide-gray-100">
               {tasks.map((task) => (
-                <tr key={task.sessionId} className="hover:bg-gray-50">
+                <tr
+                  key={task.sessionId}
+                  data-linked={task.sessionId.toLowerCase() === linkedSession ? 'true' : undefined}
+                  className={`hover:bg-gray-50 ${
+                    task.sessionId.toLowerCase() === linkedSession ? 'bg-indigo-50 ring-1 ring-indigo-300' : ''
+                  }`}
+                >
                   <td className="px-3 py-2 whitespace-nowrap font-medium text-gray-900">
                     <div>{task.taskType}</div>
                     <div className="text-xs text-gray-500">

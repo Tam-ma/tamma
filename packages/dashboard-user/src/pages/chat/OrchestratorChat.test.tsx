@@ -209,4 +209,60 @@ describe('OrchestratorChat', () => {
     });
     expect(input).toHaveValue('Keep this draft');
   });
+
+  function stubReply(content: string, listed = CONV_ID): string[] {
+    const calls: string[] = [];
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      calls.push(url);
+      const body = url.includes('/api/chat/conversations/')
+        ? {
+            conversationId: CONV_ID,
+            messages: [
+              {
+                eventId: 'e-9',
+                sequenceNumber: 1,
+                conversationId: CONV_ID,
+                turnId: null,
+                direction: 'agent->user',
+                content,
+                timestamp: '2026-12-01T00:00:00Z',
+              },
+            ],
+            nextCursor: null,
+            hasMore: false,
+          }
+        : {
+            items: [{ conversationId: listed, lastActivityAt: '2026-12-01T00:00:00Z', lastSnippet: 's', messageCount: 1 }],
+            count: 1,
+          };
+      return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
+    }) as unknown as typeof fetch;
+    return calls;
+  }
+
+  it('shows a status answer with its source as a link', async () => {
+    stubReply(
+      `**Done**\n- Checkout: done (source: ${window.location.origin}/sources/event/${CONV_ID})\n- <b>x</b> (source: javascript:alert(1))`,
+    );
+    render(<OrchestratorChat channelFactory={() => createMockChannel('connected').channel} />);
+    const msg = await screen.findByTestId('chat-msg-agent');
+    expect(msg.querySelector('strong')?.textContent).toBe('Done');
+    expect(msg.querySelectorAll('a')).toHaveLength(1);
+    expect(msg.querySelector('a')?.getAttribute('href')).toBe(`${window.location.origin}/sources/event/${CONV_ID}`);
+    expect(msg.querySelector('b')).toBeNull();
+    expect(msg.querySelector('[dir="auto"]')).not.toBeNull();
+  });
+
+  it('opens the conversation named by ?conversation= even when it is not in the list', async () => {
+    const other = '99999999-9999-4999-8999-999999999999';
+    const calls = stubReply('hello');
+    window.history.pushState({}, '', `/chat?conversation=${other}`);
+    try {
+      render(<OrchestratorChat channelFactory={() => createMockChannel('connected').channel} />);
+      await waitFor(() => expect(calls.some((u) => u.includes(`/api/chat/conversations/${other}`))).toBe(true));
+    } finally {
+      window.history.pushState({}, '', '/');
+    }
+  });
 });

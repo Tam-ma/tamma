@@ -33,6 +33,20 @@ The limits, the event families left out and the forbidden actions are in `Status
 
 A person sees events that are theirs, or that name a repository they can read. Another member's events, and events that name neither, are left out. A run id is looked up only when the person can read one of that run's events. An agent's question is shown only to people who may answer it. Text from records is redacted and cut to 300 characters.
 
+## Source links
+
+Every source in a chat answer is a link the person can open.
+
+| Source | Opens |
+|--------|-------|
+| Event, document, run, work item | The dashboard page `/sources/{kind}/{id}` |
+| Approval or question | The person's task (`/tasks?session=…`) or chat (`/chat?conversation=…`) |
+| Pull request, issue | Its page on GitHub or GitLab |
+
+The source page reads the record again through `GET /api/chat/sources/{kind}/{id}`, with the same checks as the answer itself. A link is not a permission: a record the person can't see and one that doesn't exist get the same "not found".
+
+The chat turns only `http` and `https` addresses into links. On the dashboard's own address only the pages above become links; anything else stays plain text. A link to another site shows its real address, not a name.
+
 ## Inputs
 
 | Input | Type | Description |

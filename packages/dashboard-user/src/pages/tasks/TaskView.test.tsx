@@ -154,4 +154,30 @@ describe('TaskView', () => {
 
     await waitFor(() => expect(listCalls).toBeGreaterThanOrEqual(2));
   });
+
+  it('highlights the task named by ?session= and says so when it is no longer pending', async () => {
+    const stub = (items: unknown[]): void => {
+      globalThis.fetch = vi.fn(
+        async () =>
+          new Response(JSON.stringify({ items, count: items.length }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          }),
+      ) as unknown as typeof fetch;
+    };
+    const mock = createMockTaskChannel();
+
+    stub([SAMPLE_TASK]);
+    window.history.pushState({}, '', `/tasks?session=${SAMPLE_TASK.sessionId}`);
+    const { container, unmount } = render(<TaskView channelFactory={() => mock.channel} />);
+    await waitFor(() => expect(container.querySelector('tr[data-linked="true"]')).not.toBeNull());
+    expect(screen.queryByTestId('task-link-missing')).toBeNull();
+    unmount();
+
+    stub([]);
+    window.history.pushState({}, '', `/tasks?session=${SAMPLE_TASK.sessionId}`);
+    render(<TaskView channelFactory={() => mock.channel} />);
+    await waitFor(() => expect(screen.getByTestId('task-link-missing')).toBeInTheDocument());
+    window.history.pushState({}, '', '/');
+  });
 });
