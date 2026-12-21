@@ -83,7 +83,7 @@ public class RankTieBreakTests
 
     private TrackerService Service() =>
         new(_projects, _workItems, _preferences,
-            new InitiatorOnlyTaskAudienceResolver(), _tenantContext);
+            WorkItemVisibilityTests.Unlimited(_projects, _tenantContext), _tenantContext);
 
     [Test]
     public async Task Duplicate_rank_plus_rekey_does_not_dup_or_skip()

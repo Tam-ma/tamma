@@ -83,7 +83,7 @@ public class SummaryTests
     private string CsFor(string schema) =>
         new NpgsqlConnectionStringBuilder(_baseConnectionString) { SearchPath = schema }.ConnectionString;
 
-    private IterationService Service() => new(_projects, _iterations, _workItems, _tenantContext);
+    private IterationService Service() => new(_projects, _iterations, _workItems, WorkItemVisibilityTests.Unlimited(_projects, _tenantContext), _tenantContext);
 
     [Test]
     public async Task Counts_and_estimate_sums_are_sql_computed()
@@ -125,7 +125,7 @@ public class SummaryTests
         }
 
         _interceptor.Reset();
-        var summary = await Service().GetSummaryAsync(iter.Id);
+        var summary = await Service().GetSummaryAsync(iter.Id, null);
         var queryCount = _interceptor.AllCommands.Count;
 
         queryCount.Should().Be(1, "AC8: iteration summary must be computed in ONE SQL statement");

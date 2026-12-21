@@ -90,7 +90,7 @@ public class BoardTests
     private string CsFor(string schema) =>
         new NpgsqlConnectionStringBuilder(_baseConnectionString) { SearchPath = schema }.ConnectionString;
 
-    private BoardProjectionService Board() => new(_workItems, _tenantContext);
+    private BoardProjectionService Board() => new(_workItems, WorkItemVisibilityTests.Unlimited(_projects, _tenantContext), _tenantContext);
 
     private Task<ProjectEntity> NewProjectAsync(string key = "TAM") =>
         _projects.CreateAsync(new ProjectEntity { Key = key, Name = key, EstimateScale = "not_used" });
@@ -114,7 +114,7 @@ public class BoardTests
         var project = await NewProjectAsync();
         await NewItemAsync(project.Id, "in_progress", title: "active card");
 
-        var board = await Board().GetBoardAsync(project.Id, "status", null, null, null, null);
+        var board = await Board().GetBoardAsync(project.Id, null, "status", null, null, null, null);
         var expectedWires = Enum.GetValues<WorkItemStatus>().Select(s => s.ToWire()).ToArray();
 
         board.Columns.Select(c => c.Key).Should().Equal(expectedWires,
@@ -133,7 +133,7 @@ public class BoardTests
         await NewItemAsync(projectTwo.Id, "done", title: "d1");
 
         _interceptor.Reset();
-        await Board().GetBoardAsync(projectTwo.Id, "status", null, null, null, 50);
+        await Board().GetBoardAsync(projectTwo.Id, null, "status", null, null, null, 50);
         _interceptor.AllCommands.Should().HaveCount(1, "2-column board must be 1 SQL statement");
 
         var projectAll = await NewProjectAsync("ALL");
@@ -141,7 +141,7 @@ public class BoardTests
             await NewItemAsync(projectAll.Id, status.ToWire(), title: $"s-{status}");
 
         _interceptor.Reset();
-        await Board().GetBoardAsync(projectAll.Id, "status", null, null, null, 50);
+        await Board().GetBoardAsync(projectAll.Id, null, "status", null, null, null, 50);
         _interceptor.AllCommands.Should().HaveCount(1, "full-status board must be 1 SQL statement");
 
         var projectMany = await NewProjectAsync("MNY");
@@ -149,7 +149,7 @@ public class BoardTests
             await NewItemAsync(projectMany.Id, "ready", assigneeId: Guid.NewGuid(), title: $"a-{i}");
 
         _interceptor.Reset();
-        await Board().GetBoardAsync(projectMany.Id, "assignee", null, null, null, 50);
+        await Board().GetBoardAsync(projectMany.Id, null, "assignee", null, null, null, 50);
         _interceptor.AllCommands.Should().HaveCount(1, "25-assignee board must still be 1 SQL statement");
     }
 
@@ -163,7 +163,7 @@ public class BoardTests
         var iDigit9 = await NewItemAsync(project.Id, "ready", rank: "9", title: "rank-9");
         var iUpperA = await NewItemAsync(project.Id, "ready", rank: "A", title: "rank-A");
 
-        var board = await Board().GetBoardAsync(project.Id, "status", null, null, null, 50);
+        var board = await Board().GetBoardAsync(project.Id, null, "status", null, null, null, 50);
         var readyCol = board.Columns.Single(c => c.Key == "ready");
 
         readyCol.Items.Select(i => i.Id).Should().Equal(
@@ -204,7 +204,7 @@ public class BoardTests
             }
         }
 
-        var page1 = await Board().GetBoardAsync(project.Id, "status", null, null, null, perColumnLimit: 50);
+        var page1 = await Board().GetBoardAsync(project.Id, null, "status", null, null, null, perColumnLimit: 50);
         var col1 = page1.Columns.Single(c => c.Key == "backlog");
         col1.TotalCount.Should().Be(60);
         col1.Items.Should().HaveCount(50);
@@ -213,7 +213,7 @@ public class BoardTests
 
         // Page the remaining 10 items of the column via its keyset cursor.
         var page2 = await Board().GetBoardAsync(
-            project.Id, "status", null, null, null, perColumnLimit: 50,
+            project.Id, null, "status", null, null, null, perColumnLimit: 50,
             columnKey: "backlog", cursor: col1.NextCursor);
         var col2 = page2.Columns.Single(c => c.Key == "backlog");
         col2.TotalCount.Should().Be(60);
@@ -246,7 +246,7 @@ public class BoardTests
             await NewItemAsync(project.Id, "ready", assigneeId: userId, title: $"light-{i}");
         }
 
-        var board = await Board().GetBoardAsync(project.Id, "assignee", null, null, null, perColumnLimit: 50);
+        var board = await Board().GetBoardAsync(project.Id, null, "assignee", null, null, null, perColumnLimit: 50);
 
         board.ColumnCap.Should().Be(BoardProjectionService.DefaultAssigneeColumnCap);
         board.FoldedColumnCount.Should().Be(10);
@@ -274,7 +274,7 @@ public class BoardTests
         };
 
         var result = await TrackerEndpoints.GetBoard(
-            project.Id, "sql; DROP TABLE work_items;--", null, null, null, null, null, null, Board());
+            project.Id, "sql; DROP TABLE work_items;--", null, null, null, null, null, null, Board(), new System.Security.Claims.ClaimsPrincipal());
         await result.ExecuteAsync(http);
 
         http.Response.StatusCode.Should().Be(StatusCodes.Status400BadRequest);

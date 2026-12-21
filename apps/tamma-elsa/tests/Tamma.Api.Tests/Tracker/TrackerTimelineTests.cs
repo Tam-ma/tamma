@@ -93,7 +93,7 @@ public class TrackerTimelineTests
         _projects,
         _workItems,
         _preferences,
-        new InitiatorOnlyTaskAudienceResolver(),
+        WorkItemVisibilityTests.Unlimited(_projects, _tenantContext),
         _tenantContext,
         new TrackerEventsService(_eventRepo, _tenantContext));
 
@@ -158,7 +158,7 @@ public class TrackerTimelineTests
             Data = """{"reason":"timeout"}""",
         });
         // Followed by another tracker mutation on the same work item.
-        await tracker.SetWorkItemStatusAsync(item.Id, "in_progress", null);
+        await tracker.SetWorkItemStatusAsync(item.Id, null, "in_progress", null);
 
         var (status, body) = await ExecGetTimeline(item.Id, cursor: null, limit: 50, tracker);
         status.Should().Be(StatusCodes.Status200OK);

@@ -67,11 +67,13 @@ public interface IIterationRepository
     /// Story 44-4 AC1/AC2/AC4 — apply metadata patches and/or lifecycle status
     /// transitions (<c>planned → active → closed</c>) inside ONE serialized
     /// transaction under the project row lock (<c>SELECT ... FOR UPDATE</c>),
-    /// executing carry-over atomically when closing.
+    /// executing carry-over atomically when closing. Every open item is carried over; the returned
+    /// counts are of those in <paramref name="visibleTo"/>, while <paramref name="beforeCommit"/> gets them all.
     /// </summary>
     Task<IterationTransitionResult?> PatchAndTransitionAsync(
         Guid id, IterationPatch patch, int? expectedVersion = null,
-        Func<TenantDbContext, IterationTransitionResult, Task>? beforeCommit = null);
+        Func<TenantDbContext, IterationTransitionResult, Task>? beforeCommit = null,
+        WorkItemVisibleTo? visibleTo = null);
 
     /// <summary>
     /// Delete an iteration. Work items referencing it get
@@ -83,5 +85,5 @@ public interface IIterationRepository
     /// Story 44-4 AC8 — single-query SQL summary of committed items &amp; estimates
     /// grouped by raw status wire (service maps through <c>WorkItemStatus.Category()</c>).
     /// </summary>
-    Task<IterationSummaryData?> GetSummaryAsync(Guid id);
+    Task<IterationSummaryData?> GetSummaryAsync(Guid id, WorkItemVisibleTo? visibleTo = null);
 }

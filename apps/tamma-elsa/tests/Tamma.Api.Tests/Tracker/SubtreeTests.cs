@@ -90,11 +90,11 @@ public class SubtreeTests
     private string CsFor(string schema) =>
         new NpgsqlConnectionStringBuilder(_baseConnectionString) { SearchPath = schema }.ConnectionString;
 
-    private TrackerHierarchyService Hierarchy() => new(_workItems, _tenantContext);
+    private TrackerHierarchyService Hierarchy() => new(_workItems, WorkItemVisibilityTests.Unlimited(_projects, _tenantContext), _tenantContext);
 
     private TrackerService Service() => new(
         _projects, _workItems, _preferences,
-        new InitiatorOnlyTaskAudienceResolver(), _tenantContext);
+        WorkItemVisibilityTests.Unlimited(_projects, _tenantContext), _tenantContext);
 
     private Task<ProjectEntity> NewProjectAsync(string key = "TAM") =>
         _projects.CreateAsync(new ProjectEntity { Key = key, Name = key, EstimateScale = "not_used" });
@@ -136,7 +136,7 @@ public class SubtreeTests
             RequestServices = new ServiceCollection().AddLogging().AddOptions().BuildServiceProvider(),
             Response = { Body = new MemoryStream() },
         };
-        var result = await TrackerEndpoints.GetSubtree(root.Id, Hierarchy());
+        var result = await TrackerEndpoints.GetSubtree(root.Id, Hierarchy(), new System.Security.Claims.ClaimsPrincipal());
         await result.ExecuteAsync(http);
 
         http.Response.StatusCode.Should().Be(StatusCodes.Status200OK);

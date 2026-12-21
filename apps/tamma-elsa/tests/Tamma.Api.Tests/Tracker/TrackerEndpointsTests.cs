@@ -4,6 +4,7 @@ using FluentAssertions;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
+using Moq;
 using NUnit.Framework;
 using Tamma.Api.Dtos.Tracker;
 using Tamma.Api.Endpoints;
@@ -99,7 +100,8 @@ public class TrackerEndpointsTests
     private TrackerService Service(
         ITaskAudienceResolver? resolver = null) =>
         new(_projects, _workItems, _preferences,
-            resolver ?? new InitiatorOnlyTaskAudienceResolver(), _tenantContext);
+            new WorkItemVisibility(_projects, Mock.Of<IRepoAccessRepository>(), resolver ?? new InitiatorOnlyTaskAudienceResolver(), _tenantContext),
+            _tenantContext);
 
     private static ClaimsPrincipal Principal(Guid userId) =>
         new(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, userId.ToString())], "Test"));
@@ -1372,25 +1374,25 @@ public class TrackerEndpointsTests
     /// </summary>
     private sealed class BlindPreCheckTrackerService(ITrackerService inner) : ITrackerService
     {
-        public Task<IReadOnlyList<WorkItemEntity>> ProjectWorkItemsAsync(Guid projectId, int limit) =>
+        public Task<IReadOnlyList<WorkItemEntity>> ProjectWorkItemsAsync(Guid projectId, Guid? viewerUserId, int limit) =>
             Task.FromResult<IReadOnlyList<WorkItemEntity>>([]);
 
-        public Task<IReadOnlyList<WorkItemEntity>> ChildrenAsync(Guid id, int limit) =>
+        public Task<IReadOnlyList<WorkItemEntity>> ChildrenAsync(Guid id, Guid? viewerUserId, int limit) =>
             Task.FromResult<IReadOnlyList<WorkItemEntity>>([]);
 
         public Task<IReadOnlyList<ProjectEntity>> ListProjectsAsync(bool includeArchived) => inner.ListProjectsAsync(includeArchived);
         public Task<ProjectEntity?> GetProjectAsync(Guid projectId) => inner.GetProjectAsync(projectId);
         public Task<ProjectEntity> CreateProjectAsync(CreateProjectRequest request, Guid? createdByUserId) => inner.CreateProjectAsync(request, createdByUserId);
-        public Task<ProjectEntity?> PatchProjectAsync(Guid projectId, PatchProjectRequest request, int? ifMatchVersion) => inner.PatchProjectAsync(projectId, request, ifMatchVersion);
+        public Task<ProjectEntity?> PatchProjectAsync(Guid projectId, Guid? viewerUserId, PatchProjectRequest request, int? ifMatchVersion) => inner.PatchProjectAsync(projectId, viewerUserId, request, ifMatchVersion);
         public Task<bool> DeleteProjectAsync(Guid projectId, int? ifMatchVersion) => inner.DeleteProjectAsync(projectId, ifMatchVersion);
         public Task<WorkItemEntity?> GetWorkItemAsync(Guid id, Guid? viewerUserId) => inner.GetWorkItemAsync(id, viewerUserId);
         public Task<WorkItemEntity?> GetWorkItemByKeyAsync(string key, Guid? viewerUserId) => inner.GetWorkItemByKeyAsync(key, viewerUserId);
         public Task<WorkItemPage> ListWorkItemsAsync(WorkItemListQuery query, Guid? viewerUserId) => inner.ListWorkItemsAsync(query, viewerUserId);
         public Task<WorkItemEntity> CreateWorkItemAsync(CreateWorkItemRequest request, Guid? createdByUserId) => inner.CreateWorkItemAsync(request, createdByUserId);
-        public Task<WorkItemEntity?> PatchWorkItemAsync(Guid id, PatchWorkItemRequest request, int? ifMatchVersion) => inner.PatchWorkItemAsync(id, request, ifMatchVersion);
-        public Task<WorkItemEntity?> SetWorkItemStatusAsync(Guid id, string statusWire, int? ifMatchVersion, string? actor = null) => inner.SetWorkItemStatusAsync(id, statusWire, ifMatchVersion, actor);
-        public Task<WorkItemEntity?> AssignWorkItemAsync(Guid id, Guid? assigneeUserId, int? ifMatchVersion) => inner.AssignWorkItemAsync(id, assigneeUserId, ifMatchVersion);
-        public Task<bool> DeleteWorkItemAsync(Guid id, int? ifMatchVersion) => inner.DeleteWorkItemAsync(id, ifMatchVersion);
+        public Task<WorkItemEntity?> PatchWorkItemAsync(Guid id, Guid? viewerUserId, PatchWorkItemRequest request, int? ifMatchVersion) => inner.PatchWorkItemAsync(id, viewerUserId, request, ifMatchVersion);
+        public Task<WorkItemEntity?> SetWorkItemStatusAsync(Guid id, Guid? viewerUserId, string statusWire, int? ifMatchVersion, string? actor = null) => inner.SetWorkItemStatusAsync(id, viewerUserId, statusWire, ifMatchVersion, actor);
+        public Task<WorkItemEntity?> AssignWorkItemAsync(Guid id, Guid? viewerUserId, Guid? assigneeUserId, int? ifMatchVersion) => inner.AssignWorkItemAsync(id, viewerUserId, assigneeUserId, ifMatchVersion);
+        public Task<bool> DeleteWorkItemAsync(Guid id, Guid? viewerUserId, int? ifMatchVersion) => inner.DeleteWorkItemAsync(id, viewerUserId, ifMatchVersion);
         public Task<WorkItemTimelinePage?> GetWorkItemTimelineAsync(Guid id, Guid? viewerUserId, long? cursor, int limit) => inner.GetWorkItemTimelineAsync(id, viewerUserId, cursor, limit);
         public Task<ResolvedTrackerPreferences> GetPreferencesAsync(Guid? userId) => inner.GetPreferencesAsync(userId);
         public Task<ResolvedTrackerPreferences> GetPreferencesForTenantAsync(Guid tenantId) => inner.GetPreferencesForTenantAsync(tenantId);

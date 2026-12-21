@@ -445,6 +445,7 @@ builder.Services.AddScoped<Tamma.Api.Services.Agents.IToolLoopDialSource,
 // interface) for the AcceptanceRules/GetAcceptanceRulesToolFactory reason — it
 // has exactly one implementation and no seam to fake at the DI boundary; its
 // tests construct it directly.
+builder.Services.AddScoped<Tamma.Api.Services.Tracker.WorkItemVisibility>();
 builder.Services.AddScoped<Tamma.Api.Services.Tracker.ITrackerService, Tamma.Api.Services.Tracker.TrackerService>();
 builder.Services.AddScoped<Tamma.Api.Services.Tracker.TrackerAssigneeResolver>();
 // Story 44-3 — hierarchy enforcement, ranking moves, subtree reads, and the BacklogOrdering apply seam.
@@ -3370,16 +3371,9 @@ actionsLevels.MapDelete("/{ns}/{key}", ActionPolicyEndpoints.DeleteActionLevelOv
 //     configuration in SaaS), AND the work-item DELETE.
 // Neither reuses SettingsManage (owner-only; would 403 every tenant_admin).
 //
-// NO OWNERSHIP PLANE EXISTS (adversarial review, 2026-07-29). TrackerService
-// performs no creator/assignee check on any route, so every tenant member can
-// see and edit EVERY work item in the tenant — there is no "their own card" to
-// scope to. The recoverable writes stay at TrackerView per AC4's normative
-// clause. DELETE /work-items/{id} is a HARD delete this story's own catalog
-// descriptor grades Destructive/reversible:false, and 44-2 emits no events
-// (44-5 owns emission), so a member delete would be unrecoverable AND
-// unaudited: it is admin-gated until an ownership plane or the audit trail
-// lands. This is a deliberate TIGHTENING of AC4 — recorded in the story
-// amendment dated 2026-07-29.
+// Who may see a work item may change it (WorkItemVisibility). There is no
+// narrower rule for a person's own items, so DELETE /work-items/{id}, a HARD
+// delete graded Destructive/reversible:false, stays admin-gated.
 //
 // ROUTE ORDERING: /work-items/assignable and /work-items/by-key/{key} are
 // LITERAL and are mapped BEFORE /work-items/{id:guid}. The :guid constraint

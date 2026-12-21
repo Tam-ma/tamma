@@ -18,6 +18,7 @@ namespace Tamma.Api.Services.Tracker;
 public sealed class OrderingApplyService(
     IProjectRepository projects,
     IWorkItemRepository workItems,
+    WorkItemVisibility visibility,
     IBacklogOrderingReader orderingReader,
     ITenantContext tenantContext,
     ITrackerEventsService? events = null)
@@ -29,7 +30,7 @@ public sealed class OrderingApplyService(
     public const string OutcomeWrongProject = ApplyOutcomeCodes.WrongProject;
 
     public async Task<ApplyOrderingResponse> ApplyAsync(
-        Guid projectId, Guid documentId, CancellationToken ct = default)
+        Guid projectId, Guid? viewerUserId, Guid documentId, CancellationToken ct = default)
     {
         var tenantId = tenantContext.TenantId;
         if (tenantId is not Guid tid || tid == Guid.Empty)
@@ -82,6 +83,9 @@ public sealed class OrderingApplyService(
         var byPreviousKey = new Dictionary<string, WorkItemEntity>(StringComparer.Ordinal);
         foreach (var item in projectItems)
         {
+            // A hidden item counts as not found and keeps its place among the items the document leaves out.
+            if (!await visibility.CanSeeAsync(item, viewerUserId))
+                continue;
             byCurrentKey[item.Key] = item;
             foreach (var prevKey in item.PreviousKeys)
                 byPreviousKey.TryAdd(prevKey, item);
@@ -99,6 +103,8 @@ public sealed class OrderingApplyService(
             {
                 // Not in this project — check if it belongs to another project in the tenant.
                 var anywhere = await workItems.GetByKeyAsync(itemId);
+                if (anywhere is not null && !await visibility.CanSeeAsync(anywhere, viewerUserId))
+                    anywhere = null;
                 var outcome = anywhere is not null && anywhere.ProjectId != projectId
                     ? OutcomeWrongProject
                     : OutcomeNotFound;

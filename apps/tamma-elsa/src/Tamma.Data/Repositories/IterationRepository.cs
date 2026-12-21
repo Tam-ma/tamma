@@ -140,7 +140,8 @@ public class IterationRepository(
 
     public async Task<IterationTransitionResult?> PatchAndTransitionAsync(
         Guid id, IterationPatch patch, int? expectedVersion = null,
-        Func<TenantDbContext, IterationTransitionResult, Task>? beforeCommit = null)
+        Func<TenantDbContext, IterationTransitionResult, Task>? beforeCommit = null,
+        WorkItemVisibleTo? visibleTo = null)
     {
         ArgumentNullException.ThrowIfNull(patch);
 
@@ -193,6 +194,8 @@ public class IterationRepository(
 
         var movedCount = 0;
         var leftCount = 0;
+        var visibleMovedCount = 0;
+        var visibleLeftCount = 0;
 
         if (patch.HasStatus && !string.Equals(patch.Status, existing.Status, StringComparison.Ordinal))
         {
@@ -245,6 +248,13 @@ public class IterationRepository(
                 var mode = string.IsNullOrWhiteSpace(patch.CarryOverMode)
                     ? CarryOverToBacklog
                     : patch.CarryOverMode;
+
+                if (mode != CarryOverLeave)
+                {
+                    visibleMovedCount = await db.WorkItems
+                        .Where(w => w.IterationId == id && !s_terminalStatuses.Contains(w.Status))
+                        .VisibleTo(visibleTo).CountAsync();
+                }
 
                 switch (mode)
                 {
@@ -345,6 +355,7 @@ public class IterationRepository(
                 }
 
                 leftCount = await db.WorkItems.CountAsync(w => w.IterationId == id);
+                visibleLeftCount = await db.WorkItems.Where(w => w.IterationId == id).VisibleTo(visibleTo).CountAsync();
             }
 
             existing.Status = to;
@@ -360,7 +371,7 @@ public class IterationRepository(
             await beforeCommit(db, result);
 
         await tx.CommitAsync();
-        return result;
+        return result with { MovedCount = visibleMovedCount, LeftCount = visibleLeftCount };
     }
 
     public async Task<bool> DeleteAsync(Guid id, int? expectedVersion = null)
@@ -381,14 +392,14 @@ public class IterationRepository(
         return true;
     }
 
-    public async Task<IterationSummaryData?> GetSummaryAsync(Guid id)
+    public async Task<IterationSummaryData?> GetSummaryAsync(Guid id, WorkItemVisibleTo? visibleTo = null)
     {
         var tid = RequireTenantId();
         await using var db = await tenantDbFactory.CreateAsync(tid);
 
         // ONE single SQL statement (AC8): returns the iteration metadata, its
         // project's scale-free EstimateScale, and per-status counts + estimate sums.
-        const string sql = """
+        var sql = $$"""
             SELECT
                 i."Id", i."ProjectId", i."Name", i."StartsOn", i."EndsOn",
                 i."Status", i."CapacityPoints", i."CreatedAt", i."UpdatedAt", i."Version",
@@ -404,14 +415,14 @@ public class IterationRepository(
                     COUNT(*)::int AS "ItemCount",
                     COALESCE(SUM(w."Estimate"), 0)::numeric AS "EstimateSum"
                 FROM work_items w
-                WHERE w."IterationId" = @iterationId
+                WHERE w."IterationId" = @iterationId{{visibleTo.Sql("w")}}
                 GROUP BY w."Status"
             ) s ON TRUE
             WHERE i."Id" = @iterationId
             """;
 
         var rows = await db.Database
-            .SqlQueryRaw<IterationSummarySqlRow>(sql, new NpgsqlParameter("iterationId", id))
+            .SqlQueryRaw<IterationSummarySqlRow>(sql, [new NpgsqlParameter("iterationId", id), .. visibleTo.Parameters()])
             .ToListAsync();
 
         if (rows.Count == 0)

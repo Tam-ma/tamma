@@ -239,9 +239,10 @@ point the STJ default flips) and the comment now states the true mechanism.
 **B7. (MINOR) Visibility keyed on the CREATOR, not the assignee: fixed in
 #787.** `TaskRef` carries one principal (`InitiatorUserId`), so an item assigned
 to the viewer but created by someone else was filtered out of their list.
-`TrackerService.CanSeeAsync` now lets an assignee see their item before it asks
-the resolver, so no assignee is passed as the initiator. Pinned by
-`The_creator_and_the_assignee_both_see_an_item`.
+The rule now lives in `WorkItemVisibility` and covers every tracker read and
+write: creator and assignee always; otherwise whoever may read the repository
+the project is linked to; everyone in the organization when there is none.
+Pinned by `WorkItemVisibilityTests` and `WorkItemVisibilityPostgresTests`.
 
 **B8. (MINOR) Estimate/scale coherence now applies to the PROJECT write too.** It
 was enforced on work-item writes only, so an admin could set `estimateScale` to

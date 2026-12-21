@@ -101,7 +101,7 @@ public class IssueIdJoinTests
         _projects,
         _workItems,
         _preferences,
-        new InitiatorOnlyTaskAudienceResolver(),
+        WorkItemVisibilityTests.Unlimited(_projects, _tenantContext),
         _tenantContext,
         new TrackerEventsService(_eventRepo, _tenantContext));
 
@@ -164,8 +164,8 @@ public class IssueIdJoinTests
         });
 
         // 5. Loop status write-back (ready -> in_progress with actor="loop"), replayed TWICE.
-        var first = (await tracker.SetWorkItemStatusAsync(created.Id, "in_progress", null, actor: "loop"))!;
-        var second = (await tracker.SetWorkItemStatusAsync(created.Id, "in_progress", null, actor: "loop"))!;
+        var first = (await tracker.SetWorkItemStatusAsync(created.Id, null, "in_progress", null, actor: "loop"))!;
+        var second = (await tracker.SetWorkItemStatusAsync(created.Id, null, "in_progress", null, actor: "loop"))!;
         second.Version.Should().Be(first.Version,
             "AC8 / D7: replaying status write-back to the status already held is an idempotent no-op");
 

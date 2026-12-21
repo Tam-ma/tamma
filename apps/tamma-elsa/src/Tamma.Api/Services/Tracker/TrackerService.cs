@@ -1,7 +1,6 @@
 using System.Text;
 using System.Text.Json;
 using Tamma.Api.Dtos.Tracker;
-using Tamma.Api.Services.Access;
 using Tamma.Api.Services.PromptStore;
 using Tamma.Core;
 using Tamma.Core.Tracking;
@@ -16,7 +15,7 @@ public sealed class TrackerService(
     IProjectRepository projects,
     IWorkItemRepository workItems,
     ITrackerPreferenceRepository preferences,
-    ITaskAudienceResolver audienceResolver,
+    WorkItemVisibility visibility,
     ITenantContext tenantContext,
     ITrackerEventsService? events = null) : ITrackerService
 {
@@ -27,7 +26,7 @@ public sealed class TrackerService(
     /// <summary>AC7's discriminator when no per-user narrowing was applied.</summary>
     public const string VisibilityTenant = "tenant";
 
-    /// <summary>AC7's discriminator when a real resolver filtered the page.</summary>
+    /// <summary>AC7's discriminator when the list holds only what one person may see.</summary>
     public const string VisibilityPerUser = "per-user";
 
     /// <summary>
@@ -103,7 +102,7 @@ public sealed class TrackerService(
 
     /// <inheritdoc />
     public async Task<ProjectEntity?> PatchProjectAsync(
-        Guid projectId, PatchProjectRequest request, int? ifMatchVersion)
+        Guid projectId, Guid? viewerUserId, PatchProjectRequest request, int? ifMatchVersion)
     {
         ArgumentNullException.ThrowIfNull(request);
         EnsureTenant();
@@ -138,7 +137,7 @@ public sealed class TrackerService(
             // other door. The rule is the same one (44-0's
             // EstimateScale.AllowsEstimate); this is the second call site.
             if (!scale.AllowsEstimate(1m))
-                await RequireNoEstimatedItemsAsync(existing, estimateScale!);
+                await RequireNoEstimatedItemsAsync(existing, estimateScale!, viewerUserId);
             existing.EstimateScale = estimateScale!;
         }
         if (request.AutomationMode.TryGet(out var automationMode))
@@ -182,10 +181,13 @@ public sealed class TrackerService(
     }
 
     /// <inheritdoc />
-    public async Task<IReadOnlyList<WorkItemEntity>> ProjectWorkItemsAsync(Guid projectId, int limit)
+    public async Task<IReadOnlyList<WorkItemEntity>> ProjectWorkItemsAsync(Guid projectId, Guid? viewerUserId, int limit)
     {
         EnsureTenant();
-        return await workItems.ListAsync(new WorkItemQuery { ProjectId = projectId, Limit = limit });
+        return await workItems.ListAsync(new WorkItemQuery
+        {
+            ProjectId = projectId, Limit = limit, VisibleTo = await visibility.ForAsync(viewerUserId, projectId),
+        });
     }
 
     // ═══════════════════════════ Work items ═════════════════════════════════
@@ -194,24 +196,15 @@ public sealed class TrackerService(
     public async Task<WorkItemEntity?> GetWorkItemAsync(Guid id, Guid? viewerUserId)
     {
         EnsureTenant();
-        return await workItems.GetAsync(id) is { } item && await CanSeeAsync(item, viewerUserId) ? item : null;
+        return await workItems.GetAsync(id) is { } item && await visibility.CanSeeAsync(item, viewerUserId) ? item : null;
     }
 
     /// <inheritdoc />
     public async Task<WorkItemEntity?> GetWorkItemByKeyAsync(string key, Guid? viewerUserId)
     {
         EnsureTenant();
-        return await workItems.GetByKeyAsync(key) is { } item && await CanSeeAsync(item, viewerUserId) ? item : null;
+        return await workItems.GetByKeyAsync(key) is { } item && await visibility.CanSeeAsync(item, viewerUserId) ? item : null;
     }
-
-    /// <summary>
-    /// Whether the viewer may see the item: the one rule for a list, a single item and its timeline.
-    /// Everyone may while the stub resolver is registered, and so may the engine (no viewer).
-    /// </summary>
-    private async Task<bool> CanSeeAsync(WorkItemEntity item, Guid? viewerUserId) =>
-        IsStubResolver || viewerUserId is not Guid viewer
-        || item.AssigneeUserId == viewer // TaskRef has no assignee, so this is decided here.
-        || await audienceResolver.CanSeeAsync(viewer, new TaskRef(tenantContext.TenantId ?? Guid.Empty, item.CreatedByUserId, null, item.Key));
 
     /// <inheritdoc />
     public async Task<WorkItemPage> ListWorkItemsAsync(WorkItemListQuery query, Guid? viewerUserId)
@@ -231,6 +224,8 @@ public sealed class TrackerService(
 
         // Story 44-3 AC6/AC12: single SQL query with keyset (Rank, Id) paging
         // AND LEFT JOIN LATERAL direct-child roll-up counts.
+        // The person's limit is part of the query, so pages, cursors and child counts never show a hidden item.
+        var visibleTo = await visibility.ForAsync(viewerUserId, query.ProjectId);
         var pageWithRollups = await workItems.ListWithRollupsAsync(new WorkItemQuery
         {
             ProjectId = query.ProjectId,
@@ -245,6 +240,7 @@ public sealed class TrackerService(
             AfterRank = afterRank,
             AfterId = afterId,
             Limit = limit,
+            VisibleTo = visibleTo,
         });
 
         var page = pageWithRollups.Select(r => r.Item).ToList();
@@ -252,40 +248,14 @@ public sealed class TrackerService(
             r => r.Item.Id,
             r => new WorkItemChildRollup(r.ChildCount, r.ChildCountByStatus));
 
-        // The cursor is computed from the LAST FETCHED row, before any
-        // visibility narrowing — otherwise a fully-filtered page would return a
-        // null cursor and truncate the caller's iteration at an arbitrary point.
         // Uses immutable UUIDv7 Id as the tie-break (Story 44-3 AC12 / D13).
         var nextCursor = page.Count == limit
             ? EncodeCursor(page[^1].Rank, page[^1].Id)
             : null;
 
-        // ── AC7 / plan D6 — capability check, NOT a mode check or a flag ──
-        // The shipped ITaskAudienceResolver is InitiatorOnlyTaskAudienceResolver,
-        // which keys entirely on TaskRef.InitiatorUserId; applying CanSeeAsync
-        // through it filters EVERY item out of EVERY list, and an empty backlog
-        // reads as data loss. So: while the known stub is registered, the list
-        // stays tenant-scoped and SAYS SO on the wire. The check is on the
-        // registered TYPE, so it self-clears the moment Story 39-20 swaps the DI
-        // registration — no code change here.
-        if (IsStubResolver || viewerUserId is null)
-            return new WorkItemPage(page, nextCursor, VisibilityTenant, rollups);
-
-        var visible = new List<WorkItemEntity>(page.Count);
-        foreach (var item in page)
-        {
-            if (await CanSeeAsync(item, viewerUserId))
-                visible.Add(item);
-        }
-        return new WorkItemPage(visible, nextCursor, VisibilityPerUser, rollups);
+        // AC7: say on the wire whether the list was narrowed to one person.
+        return new WorkItemPage(page, nextCursor, visibleTo is null ? VisibilityTenant : VisibilityPerUser, rollups);
     }
-
-    /// <summary>
-    /// Whether the registered resolver is the shipped fail-closed no-op stub
-    /// (Story 39-18 D9). A type check, not a feature flag — 39-20's DI swap
-    /// flips every dependent branch with no edit here.
-    /// </summary>
-    public bool IsStubResolver => audienceResolver is InitiatorOnlyTaskAudienceResolver;
 
     /// <inheritdoc />
     public async Task<WorkItemEntity> CreateWorkItemAsync(
@@ -306,6 +276,8 @@ public sealed class TrackerService(
 
         var project = await projects.GetAsync(projectId) ?? throw ProjectNotFound(projectId);
         RequireEstimateCoherence(project, request.Estimate);
+        if (request.ParentId is Guid parentId && await GetWorkItemAsync(parentId, createdByUserId) is null)
+            throw TrackerHierarchyService.ParentNotFound(parentId);
 
         var created = await workItems.CreateAsync(new WorkItemEntity
         {
@@ -331,11 +303,11 @@ public sealed class TrackerService(
 
     /// <inheritdoc />
     public async Task<WorkItemEntity?> PatchWorkItemAsync(
-        Guid id, PatchWorkItemRequest request, int? ifMatchVersion)
+        Guid id, Guid? viewerUserId, PatchWorkItemRequest request, int? ifMatchVersion)
     {
         ArgumentNullException.ThrowIfNull(request);
         EnsureTenant();
-        var existing = await workItems.GetAsync(id);
+        var existing = await GetWorkItemAsync(id, viewerUserId);
         if (existing is null)
             return null;
         RequireVersion(existing.Version, ifMatchVersion, "work item", id);
@@ -367,7 +339,8 @@ public sealed class TrackerService(
             // Story 44-3 AC4 / D4 — changing kind is a validated hierarchy
             // transition against BOTH the current parent and ALL direct children.
             if (!string.Equals(existing.Kind, kind, StringComparison.Ordinal))
-                await TrackerHierarchyService.ValidateKindChangeAsync(workItems, existing, parsedKind);
+                await TrackerHierarchyService.ValidateKindChangeAsync(
+                    workItems, existing, parsedKind, related => visibility.CanSeeAsync(related, viewerUserId));
             existing.Kind = kind!;
         }
         if (request.Priority.TryGet(out var priority))
@@ -403,13 +376,13 @@ public sealed class TrackerService(
 
     /// <inheritdoc />
     public async Task<WorkItemEntity?> SetWorkItemStatusAsync(
-        Guid id, string statusWire, int? ifMatchVersion, string? actor = null)
+        Guid id, Guid? viewerUserId, string statusWire, int? ifMatchVersion, string? actor = null)
     {
         EnsureTenant();
         RequireField(statusWire, "status");
         var parsed = ParseStatus(statusWire);
 
-        var existing = await workItems.GetAsync(id);
+        var existing = await GetWorkItemAsync(id, viewerUserId);
         if (existing is null)
             return null;
         RequireVersion(existing.Version, ifMatchVersion, "work item", id);
@@ -444,10 +417,10 @@ public sealed class TrackerService(
     }
 
     /// <inheritdoc />
-    public async Task<WorkItemEntity?> AssignWorkItemAsync(Guid id, Guid? assigneeUserId, int? ifMatchVersion)
+    public async Task<WorkItemEntity?> AssignWorkItemAsync(Guid id, Guid? viewerUserId, Guid? assigneeUserId, int? ifMatchVersion)
     {
         EnsureTenant();
-        var existing = await workItems.GetAsync(id);
+        var existing = await GetWorkItemAsync(id, viewerUserId);
         if (existing is null)
             return null;
         RequireVersion(existing.Version, ifMatchVersion, "work item", id);
@@ -475,10 +448,10 @@ public sealed class TrackerService(
     }
 
     /// <inheritdoc />
-    public async Task<bool> DeleteWorkItemAsync(Guid id, int? ifMatchVersion)
+    public async Task<bool> DeleteWorkItemAsync(Guid id, Guid? viewerUserId, int? ifMatchVersion)
     {
         EnsureTenant();
-        var existing = await workItems.GetAsync(id);
+        var existing = await GetWorkItemAsync(id, viewerUserId);
         if (existing is null)
             return false;
         RequireVersion(existing.Version, ifMatchVersion, "work item", id);
@@ -493,10 +466,13 @@ public sealed class TrackerService(
     }
 
     /// <inheritdoc />
-    public async Task<IReadOnlyList<WorkItemEntity>> ChildrenAsync(Guid id, int limit)
+    public async Task<IReadOnlyList<WorkItemEntity>> ChildrenAsync(Guid id, Guid? viewerUserId, int limit)
     {
         EnsureTenant();
-        return await workItems.ListAsync(new WorkItemQuery { ParentId = id, Limit = limit });
+        return await workItems.ListAsync(new WorkItemQuery
+        {
+            ParentId = id, Limit = limit, VisibleTo = await visibility.ForAsync(viewerUserId, null),
+        });
     }
 
     /// <inheritdoc />
@@ -697,19 +673,17 @@ public sealed class TrackerService(
     /// state is reachable through the project write. The 409 names how many
     /// items block it — a bare refusal forces the admin to go hunting.
     /// </summary>
-    private async Task RequireNoEstimatedItemsAsync(ProjectEntity project, string targetScale)
+    private async Task RequireNoEstimatedItemsAsync(ProjectEntity project, string targetScale, Guid? viewerUserId)
     {
-        var estimated = await workItems.ListAsync(new WorkItemQuery
-        {
-            ProjectId = project.Id,
-            HasEstimate = true,
-            Limit = EstimatedItemProbeLimit,
-        });
-        if (estimated.Count == 0)
+        var probe = new WorkItemQuery { ProjectId = project.Id, HasEstimate = true, Limit = EstimatedItemProbeLimit };
+        if ((await workItems.ListAsync(probe with { Limit = 1 })).Count == 0)
             return;
+        // A hidden item blocks the change too, but only the ones the person may see are counted and named.
+        var estimated = await workItems.ListAsync(probe with { VisibleTo = await visibility.ForAsync(viewerUserId, project.Id) });
         throw new TammaError(
             "TRACKER.ESTIMATE_NOT_ALLOWED",
-            $"Project '{project.Key}' still holds {estimated.Count}"
+            $"Project '{project.Key}' still holds"
+            + (estimated.Count == 0 ? string.Empty : $" {estimated.Count}")
             + (estimated.Count == EstimatedItemProbeLimit ? "+" : string.Empty)
             + $" work item(s) carrying an estimate, so its estimateScale cannot be set to "
             + $"'{targetScale}'. Clear those estimates first — storing an estimate under a "

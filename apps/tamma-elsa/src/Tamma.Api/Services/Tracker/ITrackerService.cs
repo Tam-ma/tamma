@@ -110,45 +110,45 @@ public interface ITrackerService
     /// <c>TRACKER.CONCURRENCY_CONFLICT</c> when <paramref name="ifMatchVersion"/>
     /// does not match the stored <c>Version</c>.
     /// </exception>
-    Task<ProjectEntity?> PatchProjectAsync(Guid projectId, PatchProjectRequest request, int? ifMatchVersion);
+    /// <param name="viewerUserId">Items this person may not see still block a change, but are not counted or named.</param>
+    Task<ProjectEntity?> PatchProjectAsync(Guid projectId, Guid? viewerUserId, PatchProjectRequest request, int? ifMatchVersion);
 
     /// <summary>Delete a project; false when absent. Work items block it (409 at the endpoint).</summary>
     Task<bool> DeleteProjectAsync(Guid projectId, int? ifMatchVersion);
 
-    /// <summary>Ids of the work items that block a project delete (empty = deletable).</summary>
-    Task<IReadOnlyList<WorkItemEntity>> ProjectWorkItemsAsync(Guid projectId, int limit);
+    /// <summary>The work items that block a project delete, as far as the viewer may see them.</summary>
+    Task<IReadOnlyList<WorkItemEntity>> ProjectWorkItemsAsync(Guid projectId, Guid? viewerUserId, int limit);
 
     // ──────────────────────── Work items (no mode split) ────────────────────
 
-    /// <summary>
-    /// One work item; null when it does not exist or <paramref name="viewerUserId"/> may not see
-    /// it, by the same rule as <see cref="ListWorkItemsAsync"/>. A null viewer is the engine itself.
-    /// </summary>
+    // Every method here follows one rule, WorkItemVisibility: an item the viewer may not see is
+    // answered exactly like one that does not exist. A null viewer is the engine itself.
+
+    /// <summary>One work item; null when it does not exist or the viewer may not see it.</summary>
     Task<WorkItemEntity?> GetWorkItemAsync(Guid id, Guid? viewerUserId);
 
-    /// <summary>Resolve a wire key (<c>TAM-142</c>) — current-or-previous (44-0 AC8). Same viewer rule.</summary>
+    /// <summary>Resolve a wire key (<c>TAM-142</c>) — current-or-previous (44-0 AC8).</summary>
     Task<WorkItemEntity?> GetWorkItemByKeyAsync(string key, Guid? viewerUserId);
 
     /// <summary>
     /// Filtered, keyset-paged list. <paramref name="viewerUserId"/> is the
-    /// VISIBILITY subject (AC7), not an ownership plane: it is used only to ask
-    /// a REAL <c>ITaskAudienceResolver</c> whether the viewer may see each row,
-    /// and is ignored entirely while the shipped no-op stub is registered.
+    /// VISIBILITY subject (AC7), not an ownership plane.
     /// </summary>
     Task<WorkItemPage> ListWorkItemsAsync(WorkItemListQuery query, Guid? viewerUserId);
 
+    /// <summary>Create an item. A parent the creator may not see is refused like a missing one.</summary>
     Task<WorkItemEntity> CreateWorkItemAsync(CreateWorkItemRequest request, Guid? createdByUserId);
 
-    Task<WorkItemEntity?> PatchWorkItemAsync(Guid id, PatchWorkItemRequest request, int? ifMatchVersion);
+    Task<WorkItemEntity?> PatchWorkItemAsync(Guid id, Guid? viewerUserId, PatchWorkItemRequest request, int? ifMatchVersion);
 
-    Task<WorkItemEntity?> SetWorkItemStatusAsync(Guid id, string statusWire, int? ifMatchVersion, string? actor = null);
+    Task<WorkItemEntity?> SetWorkItemStatusAsync(Guid id, Guid? viewerUserId, string statusWire, int? ifMatchVersion, string? actor = null);
 
-    Task<WorkItemEntity?> AssignWorkItemAsync(Guid id, Guid? assigneeUserId, int? ifMatchVersion);
+    Task<WorkItemEntity?> AssignWorkItemAsync(Guid id, Guid? viewerUserId, Guid? assigneeUserId, int? ifMatchVersion);
 
-    Task<bool> DeleteWorkItemAsync(Guid id, int? ifMatchVersion);
+    Task<bool> DeleteWorkItemAsync(Guid id, Guid? viewerUserId, int? ifMatchVersion);
 
-    /// <summary>Children of a work item — the 409 body of a blocked delete (plan D11).</summary>
-    Task<IReadOnlyList<WorkItemEntity>> ChildrenAsync(Guid id, int limit);
+    /// <summary>Children of a work item the viewer may see — the 409 body of a blocked delete (plan D11).</summary>
+    Task<IReadOnlyList<WorkItemEntity>> ChildrenAsync(Guid id, Guid? viewerUserId, int limit);
 
     /// <summary>
     /// Story 44-5 AC7 / D7 — chronological DCB timeline for one work item's

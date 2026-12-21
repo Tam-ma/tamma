@@ -17,6 +17,7 @@ public sealed class IterationService(
     IProjectRepository projects,
     IIterationRepository iterations,
     IWorkItemRepository workItems,
+    WorkItemVisibility visibility,
     ITenantContext tenantContext,
     ITrackerEventsService? events = null)
 {
@@ -97,7 +98,7 @@ public sealed class IterationService(
     }
 
     public async Task<IterationTransitionResult?> PatchAsync(
-        Guid id, PatchIterationRequest request, int? ifMatchVersion)
+        Guid id, Guid? viewerUserId, PatchIterationRequest request, int? ifMatchVersion)
     {
         ArgumentNullException.ThrowIfNull(request);
         EnsureTenant();
@@ -126,11 +127,12 @@ public sealed class IterationService(
             : request.CarryOver;
 
         string? projectKey = null;
+        var existing = await iterations.GetAsync(id);
+        if (existing is null)
+            return null;
         if (_events is not NullTrackerEventsService)
         {
-            var existing = await iterations.GetAsync(id);
-            if (existing is not null)
-                projectKey = (await projects.GetAsync(existing.ProjectId))?.Key;
+            projectKey = (await projects.GetAsync(existing.ProjectId))?.Key;
         }
 
         // Story 44-5 AC6 / D6: ITERATION.CLOSED.SUCCESS emits INSIDE the close +
@@ -156,7 +158,8 @@ public sealed class IterationService(
                             res.LeftCount,
                             transactionDb: db);
                     }
-                });
+                },
+            visibleTo: await visibility.ForAsync(viewerUserId, existing.ProjectId));
 
         if (result is not null && _events is not NullTrackerEventsService)
         {
@@ -199,7 +202,7 @@ public sealed class IterationService(
     /// missing work items, and items belonging to a different project.
     /// </summary>
     public async Task<CommitIterationItemsResponse> CommitItemsAsync(
-        Guid iterationId, IReadOnlyList<Guid> workItemIds)
+        Guid iterationId, Guid? viewerUserId, IReadOnlyList<Guid> workItemIds)
     {
         EnsureTenant();
         ArgumentNullException.ThrowIfNull(workItemIds);
@@ -221,7 +224,13 @@ public sealed class IterationService(
         if (distinctIds.Count == 0)
             return new CommitIterationItemsResponse(iterationId, 0, []);
 
-        var items = await workItems.GetByIdsAsync(distinctIds);
+        // A hidden item is reported as missing, like one that does not exist.
+        var items = new List<WorkItemEntity>();
+        foreach (var candidate in await workItems.GetByIdsAsync(distinctIds))
+        {
+            if (await visibility.CanSeeAsync(candidate, viewerUserId))
+                items.Add(candidate);
+        }
         var byId = items.ToDictionary(w => w.Id);
 
         var missing = distinctIds.Where(id => !byId.ContainsKey(id)).ToList();
@@ -271,7 +280,7 @@ public sealed class IterationService(
     /// AC3 — remove a work item from an iteration (sets <c>IterationId = null</c>).
     /// Rejects items belonging to a different project.
     /// </summary>
-    public async Task<bool> UncommitItemAsync(Guid iterationId, Guid workItemId)
+    public async Task<bool> UncommitItemAsync(Guid iterationId, Guid? viewerUserId, Guid workItemId)
     {
         EnsureTenant();
 
@@ -279,7 +288,7 @@ public sealed class IterationService(
             ?? throw IterationNotFound(iterationId);
 
         var item = await workItems.GetAsync(workItemId);
-        if (item is null)
+        if (item is null || !await visibility.CanSeeAsync(item, viewerUserId))
             return false;
 
         if (item.ProjectId != iteration.ProjectId)
@@ -315,11 +324,13 @@ public sealed class IterationService(
     /// <see cref="WorkItemStatusCategoryExtensions.Category"/> (44-0 AC3 — never
     /// a hand-written status set).
     /// </summary>
-    public async Task<IterationSummaryResponse?> GetSummaryAsync(Guid iterationId)
+    public async Task<IterationSummaryResponse?> GetSummaryAsync(Guid iterationId, Guid? viewerUserId)
     {
         EnsureTenant();
 
-        var data = await iterations.GetSummaryAsync(iterationId);
+        if (await iterations.GetAsync(iterationId) is not { } iteration)
+            return null;
+        var data = await iterations.GetSummaryAsync(iterationId, await visibility.ForAsync(viewerUserId, iteration.ProjectId));
         if (data is null)
             return null;
 
