@@ -82,6 +82,7 @@ public class DebuggingWorkflow : WorkflowBase
         var issueDescription = builder.WithVariable<string>().Persisted();
         var repositoryUrl = builder.WithVariable<string>().Persisted();
         var branchName = builder.WithVariable<string>().Persisted();
+        var workspaceRoot = builder.WithVariable<string>().Persisted();
         var skillLevel = builder.WithVariable<int>().Persisted();
         // Named "TenantId" so MediatedLlmText.ResolveTenantId + the event drain resolve
         // the tenant scope from this ambient variable (SaaS prompts/conventions/creds).
@@ -178,6 +179,8 @@ public class DebuggingWorkflow : WorkflowBase
                 if (!string.IsNullOrEmpty(repo)) repositoryUrl.Set(ctx, repo);
                 var branch = ctx.GetInput<string>("branchName");
                 if (!string.IsNullOrEmpty(branch)) branchName.Set(ctx, branch);
+                var wsRoot = ctx.GetInput<string>("workspaceRoot");
+                if (!string.IsNullOrEmpty(wsRoot)) workspaceRoot.Set(ctx, wsRoot);
                 var skill = ctx.GetInput<int>("skillLevel");
                 if (skill > 0) skillLevel.Set(ctx, skill);
                 var tenant = ctx.GetInput<string>("tenantId");
@@ -321,6 +324,8 @@ public class DebuggingWorkflow : WorkflowBase
             RepositoryUrl = new Input<string>(ctx => repositoryUrl.Get(ctx) ?? ""),
             BranchName = new Input<string>(ctx => branchName.Get(ctx) ?? ""),
             DebugContextMode = new Input<string>(ctx => debugContextMode.Get(ctx) ?? "RuntimeError"),
+            TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
+            WorkspaceRoot = new Input<string?>(ctx => workspaceRoot.Get(ctx)),
             Result = new Output<RelevantCode>(collectCodeResult)
         };
         collectCode.SetDisplayText("Collect Relevant Code");
@@ -332,6 +337,15 @@ public class DebuggingWorkflow : WorkflowBase
             RepositoryUrl = new Input<string>(ctx => repositoryUrl.Get(ctx) ?? ""),
             BranchName = new Input<string>(ctx => branchName.Get(ctx) ?? ""),
             DebugContextMode = new Input<string>(ctx => debugContextMode.Get(ctx) ?? "RuntimeError"),
+            TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
+            WorkspaceRoot = new Input<string?>(ctx => workspaceRoot.Get(ctx)),
+            RelevantFiles = new Input<List<string>?>(ctx =>
+            {
+                var files = relevantFiles.Get(ctx);
+                if (string.IsNullOrEmpty(files)) return null;
+                try { return JsonSerializer.Deserialize<List<string>>(files); }
+                catch { return new List<string> { files }; }
+            }),
             Result = new Output<GitHistoryContext>(collectGitResult)
         };
         collectGit.SetDisplayText("Collect Git History");
