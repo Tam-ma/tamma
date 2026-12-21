@@ -68,6 +68,12 @@ describe('chat text', () => {
     expect(link.label.startsWith('github.com/')).toBe(true);
   });
 
+  it('never cuts the site itself, however long', () => {
+    const host = `github.com.${'a'.repeat(60)}.evil.example`;
+    expect(safeLink(`https://${host}/acme/shop`, ORIGIN)!.label).toBe(`${host}…`);
+    expect(safeLink(`https://${host}/`, ORIGIN)!.label).toBe(host);
+  });
+
   it('names the page in Arabic in an Arabic reply', () => {
     const box = show(`- الدفع: مكتمل (المصدر: ${ORIGIN}/sources/event/${ID})، ثم`);
     expect(box.querySelector('a')?.textContent).toBe('الحدث');

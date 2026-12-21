@@ -57,7 +57,9 @@ export function safeLink(raw: string, origin: string, arabic = false): SafeLink 
     return page === null ? null : { href: url.href, label: LABELS[page][arabic ? 'ar' : 'en'] };
   }
   const text = `${url.host}${url.pathname === '/' ? '' : url.pathname}${url.search}${url.hash}`;
-  return { href: url.href, label: text.length > MAX_LABEL ? `${text.slice(0, MAX_LABEL - 1)}…` : text };
+  // The site is always shown whole; only what follows it is shortened.
+  const kept = Math.max(MAX_LABEL - 1, url.host.length);
+  return { href: url.href, label: text.length > kept + 1 ? `${text.slice(0, kept)}…` : text };
 }
 
 export function ChatText({ text, origin = window.location.origin }: { text: string; origin?: string }): JSX.Element {

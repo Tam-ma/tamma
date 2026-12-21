@@ -155,15 +155,15 @@ describe('TaskView', () => {
     await waitFor(() => expect(listCalls).toBeGreaterThanOrEqual(2));
   });
 
-  it('highlights the task named by ?session= and says so when it is no longer pending', async () => {
-    const stub = (items: unknown[]): void => {
-      globalThis.fetch = vi.fn(
-        async () =>
-          new Response(JSON.stringify({ items, count: items.length }), {
-            status: 200,
-            headers: { 'content-type': 'application/json' },
-          }),
-      ) as unknown as typeof fetch;
+  it('highlights the task named by ?session=, shows it when it is already decided, and says when there is none', async () => {
+    const stub = (items: unknown[], one: unknown = null): void => {
+      globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+        const single = String(input).includes(`/api/tasks/${SAMPLE_TASK.sessionId}`);
+        return new Response(JSON.stringify(single ? (one ?? { error: 'task_not_found' }) : { items, count: items.length }), {
+          status: single && one === null ? 404 : 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }) as unknown as typeof fetch;
     };
     const mock = createMockTaskChannel();
 
@@ -173,6 +173,16 @@ describe('TaskView', () => {
     await waitFor(() => expect(container.querySelector('tr[data-linked="true"]')).not.toBeNull());
     expect(screen.queryByTestId('task-link-missing')).toBeNull();
     unmount();
+
+    stub([], { ...SAMPLE_TASK, status: 'completed' });
+    const decided = render(<TaskView channelFactory={() => mock.channel} />);
+    const card = await screen.findByTestId('task-link-decided');
+    expect(card).toHaveTextContent('design');
+    expect(card).toHaveTextContent('acme/web#42');
+    expect(card).toHaveTextContent('completed');
+    expect(card.querySelector('button')).toBeNull();
+    expect(screen.queryByTestId('task-link-missing')).toBeNull();
+    decided.unmount();
 
     stub([]);
     window.history.pushState({}, '', `/tasks?session=${SAMPLE_TASK.sessionId}`);

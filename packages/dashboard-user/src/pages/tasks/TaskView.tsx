@@ -15,6 +15,7 @@
 import { useCallback, useEffect, useState, type JSX } from 'react';
 import { ApiError } from '../../api/client';
 import {
+  getTask,
   listTasks,
   submitTaskDecision,
   type DecisionKind,
@@ -30,6 +31,16 @@ function sessionFromLocation(): string | null {
   if (typeof window === 'undefined') return null;
   const id = new URLSearchParams(window.location.search).get('session');
   return id !== null && UUID_RE.test(id) ? id.toLowerCase() : null;
+}
+
+/** One task the person may see, or null when there is none. */
+async function findTask(sessionId: string): Promise<TaskViewItem | null> {
+  try {
+    return await getTask(sessionId);
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 404) return null;
+    throw err;
+  }
 }
 
 function formatAge(isoTimestamp: string): string {
@@ -63,6 +74,9 @@ export function TaskView({ channelFactory }: TaskViewProps = {}): JSX.Element {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [linkedSession] = useState<string | null>(() => sessionFromLocation());
+  // Set when the linked task is not in the inbox: the decided task, or that there is none to show.
+  const [linkedTask, setLinkedTask] = useState<TaskViewItem | null>(null);
+  const [linkMissing, setLinkMissing] = useState(false);
 
   const [activeTask, setActiveTask] = useState<TaskViewItem | null>(null);
   const [decisionKind, setDecisionKind] = useState<DecisionKind>('accept');
@@ -75,13 +89,18 @@ export function TaskView({ channelFactory }: TaskViewProps = {}): JSX.Element {
     setError(null);
     try {
       const resp = await listTasks(false);
-      setTasks(resp?.items ?? []);
+      const items = resp?.items ?? [];
+      setTasks(items);
+      const elsewhere = linkedSession !== null && !items.some((t) => t.sessionId.toLowerCase() === linkedSession);
+      const found = elsewhere ? await findTask(linkedSession) : null;
+      setLinkedTask(found);
+      setLinkMissing(elsewhere && found === null);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load tasks');
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [linkedSession]);
 
   const { connectionState } = useUserChannel({
     channelFactory,
@@ -179,9 +198,22 @@ export function TaskView({ channelFactory }: TaskViewProps = {}): JSX.Element {
         </div>
       )}
 
-      {!loading && linkedSession !== null && !tasks.some((t) => t.sessionId.toLowerCase() === linkedSession) && (
+      {!loading && linkedTask !== null && (
+        <section
+          data-testid="task-link-decided"
+          className="p-3 text-sm bg-white border border-gray-200 rounded-md text-gray-900"
+        >
+          <h2 className="font-medium">The task you opened is no longer pending</h2>
+          <p className="mt-1 text-gray-700">
+            {linkedTask.documentType ?? linkedTask.taskType}
+            {linkedTask.issueId !== null && ` · ${linkedTask.issueId}`} · {linkedTask.status} · role: {linkedTask.assignedRole}
+          </p>
+        </section>
+      )}
+
+      {!loading && linkMissing && (
         <p role="status" data-testid="task-link-missing" className="text-sm text-gray-600">
-          The task you opened is no longer pending in your inbox.
+          The task you opened does not exist, or you do not have access to it.
         </p>
       )}
 

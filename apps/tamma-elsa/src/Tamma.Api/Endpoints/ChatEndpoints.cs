@@ -92,6 +92,8 @@ public static class ChatEndpoints
         if (userId == Guid.Empty)
             return Results.Unauthorized();
 
+        // Routing decodes everything in the id but a slash.
+        id = id.Replace("%2F", "/", StringComparison.OrdinalIgnoreCase);
         var source = await sources.ReadSourceAsync(tenantId, userId, kind, id, ct).ConfigureAwait(false);
         return source is null
             ? Results.NotFound(new { error = "source_not_found" })

@@ -40,10 +40,11 @@ Every source in a chat answer is a link the person can open.
 | Source | Opens |
 |--------|-------|
 | Event, document, run, work item | The dashboard page `/sources/{kind}/{id}` |
-| Approval or question | The person's task (`/tasks?session=…`) or chat (`/chat?conversation=…`) |
+| Approval | The person's task, pending or already decided (`/tasks?session=…`) |
+| Chat | The conversation (`/chat?conversation=…`) |
 | Pull request, issue | Its page on GitHub or GitLab |
 
-The source page reads the record again through `GET /api/chat/sources/{kind}/{id}`, with the same checks as the answer itself. A link is not a permission: a record the person can't see and one that doesn't exist get the same "not found".
+The source page reads the record again through `GET /api/chat/sources/{kind}/{id}`, with the same checks as the answer itself. A link is not a permission: a record the person can't see and one that doesn't exist get the same "not found". A document is checked against its own repository; one that names no repository is open to every member, as in the documents API.
 
 The chat turns only `http` and `https` addresses into links. On the dashboard's own address only the pages above become links; anything else stays plain text. A link to another site shows its real address, not a name.
 

@@ -156,6 +156,7 @@ describe('OrchestratorChat', () => {
     });
 
     expect(screen.getByTestId('chat-streaming-message')).toHaveTextContent('Checking issue #42...');
+    expect(screen.getByTestId('chat-streaming-message')).toHaveAttribute('dir', 'auto');
 
     act(() => {
       mock.emitChat({

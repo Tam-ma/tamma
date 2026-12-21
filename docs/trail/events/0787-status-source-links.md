@@ -22,6 +22,10 @@ it had none and the links had to work in dark.
   may go, and that page must repeat the access checks: a link is not a permission.
 - A hidden record and a missing one must look the same, or the page tells people what exists.
 - Documents were checked against the repository named in the question, not their own.
+- A test that decodes an address itself does not prove the route does. ASP.NET Core leaves an
+  encoded slash in a route value, so run ids with a slash were not found until review caught it.
+- The answer cites decided approvals, but the inbox lists only pending ones. Check each kind of
+  link against the state the record is really in.
 - `Tamma.Api.Tests` starts Postgres containers for the whole project, so nothing in it runs
   without Docker. A temporary project that links the needed test files runs them.
 

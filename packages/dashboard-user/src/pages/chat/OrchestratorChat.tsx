@@ -363,6 +363,7 @@ export function OrchestratorChat({ channelFactory }: OrchestratorChatProps = {})
                 {streamingText !== null && (
                   <div
                     data-testid="chat-streaming-message"
+                    dir="auto"
                     className="max-w-[85%] mr-auto rounded-lg px-3.5 py-2.5 text-sm bg-gray-100 text-gray-900 whitespace-pre-wrap"
                   >
                     {streamingText}

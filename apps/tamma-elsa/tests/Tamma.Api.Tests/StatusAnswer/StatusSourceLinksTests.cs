@@ -130,9 +130,12 @@ public sealed class StatusSourceLinksTests
             var path = new Uri(source.Link).AbsolutePath.Split('/');
             path.Should().HaveCount(4, source.Link);
             kinds.Add(path[2]);
-            var page = await Read(path[2], Uri.UnescapeDataString(path[3]));
-            page.Should().NotBeNull(source.Link);
-            page!.SourceId.Should().Be(source.SourceId);
+            // ASP.NET Core decodes a route value, except an encoded slash.
+            var routeValue = Uri.UnescapeDataString(path[3].Replace("%2F", "%252F"));
+            var response = await Get(TenantId, UserId, path[2], routeValue);
+            Status(response).Should().Be(200, source.Link);
+            var page = (ChatEndpoints.StatusSourceView)((IValueHttpResult)response).Value!;
+            page.Title.Should().Be(StatusAnswerFormatter.Clean(source.Title));
             page.State.Should().Be(source.State);
         }
         kinds.Distinct().Should().BeEquivalentTo(
