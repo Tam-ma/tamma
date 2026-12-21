@@ -157,7 +157,7 @@ public class CodeReviewWorkflowStructureTests
             var timedOutEdge = fc.Connections.FirstOrDefault(c =>
                 c.Source.Activity?.Id == escId && c.Source.Port == "TimedOut");
             timedOutEdge.Should().NotBeNull($"{escId} must have a TimedOut outcome edge (durable senior-SLA timeout)");
-            timedOutEdge!.Target.Activity!.Id.Should().Be("EmitEscalationTimedOut",
+            WorkflowTestHelper.ResolvedTargetId(fc, timedOutEdge!).Should().Be("EmitEscalationTimedOut",
                 $"{escId}.TimedOut must route to the escalation-timeout terminal");
         }
 
@@ -194,12 +194,13 @@ public class CodeReviewWorkflowStructureTests
         var exhaustedToResult = fc.Connections.FirstOrDefault(c => c.Source.Activity?.Id == "EmitMergeLoopExhausted");
         exhaustedToResult!.Target.Activity!.Id.Should().Be("BuildMergeExhaustedResult");
         var toFinish = fc.Connections.FirstOrDefault(c => c.Source.Activity?.Id == "BuildMergeExhaustedResult");
-        toFinish!.Target.Activity.Should().BeOfType<Finish>("the capped merge loop must terminate, not cycle");
+        fc.Activities.Single(a => a.Id == WorkflowTestHelper.ResolvedTargetId(fc, toFinish!)).Should().BeOfType<Finish>("the capped merge loop must terminate, not cycle");
 
-        // Under the cap, it re-merges (capture -> emit escalated -> merge).
+        // Under the cap, it re-merges (capture -> emit escalated -> merge, on steps of its own: Elsa
+        // refuses a loop back through the review escalation, which this run may not have passed).
         var underCap = fc.Connections.FirstOrDefault(c =>
             c.Source.Activity?.Id == "MergeRetryCapCheck" && c.Source.Port == "False");
-        underCap!.Target.Activity!.Id.Should().Be("CaptureEscalated");
+        underCap!.Target.Activity!.Id.Should().Be("CaptureMergeEscalated");
     }
 
     [Test]
@@ -230,7 +231,7 @@ public class CodeReviewWorkflowStructureTests
             "PR-creation failure must build its own result with a specific message, not reuse the empty validation message");
 
         var toFinish = fc.Connections.FirstOrDefault(c => c.Source.Activity?.Id == "BuildPrFailedResult");
-        toFinish!.Target.Activity.Should().BeOfType<Finish>();
+        fc.Activities.Single(a => a.Id == WorkflowTestHelper.ResolvedTargetId(fc, toFinish!)).Should().BeOfType<Finish>();
     }
 
     [Test]
