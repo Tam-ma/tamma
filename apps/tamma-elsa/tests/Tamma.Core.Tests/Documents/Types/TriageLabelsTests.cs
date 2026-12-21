@@ -41,4 +41,30 @@ public class TriageLabelsTests
             .Should().Equal(13, 14);
         TriageLabels.BlockedByNumbers("nothing here").Should().BeEmpty();
     }
+
+    [Test]
+    public void Allowed_labels_match_closed_tamma_vocabulary()
+    {
+        TriageLabels.AllowedLabels.Should().HaveCount(21);
+        TriageLabels.AllowedFinalLabels.Should().HaveCount(20);
+        TriageLabels.IsAllowedLabel(TriageLabels.Triaging).Should().BeTrue();
+        TriageLabels.IsAllowedFinalLabel(TriageLabels.Triaging).Should().BeFalse("tamma:triaging is a transient marker");
+        TriageLabels.IsAllowedFinalLabel(TriageLabels.CauseUnknown).Should().BeTrue();
+        TriageLabels.IsAllowedFinalLabel("tamma:backend-bug").Should().BeTrue();
+        TriageLabels.IsAllowedFinalLabel("tamma:unknown").Should().BeFalse();
+        TriageLabels.IsAllowedFinalLabel("bug").Should().BeFalse();
+        TriageLabels.IsAllowedFinalLabel("TAMMA:AUTO").Should().BeFalse();
+    }
+
+    [Test]
+    public void Validate_final_labels_preserves_valid_dedupes_and_fails_closed()
+    {
+        TriageLabels.ValidateFinalLabels(["tamma:backend-bug", "tamma:p1", "tamma:auto", "tamma:p1"])
+            .Should().Equal("tamma:backend-bug", "tamma:p1", "tamma:auto");
+        TriageLabels.ValidateFinalLabels(null).Should().Equal(TriageLabels.Error);
+        TriageLabels.ValidateFinalLabels(Array.Empty<string>()).Should().Equal(TriageLabels.Error);
+        TriageLabels.ValidateFinalLabels(["tamma:backend-bug", "human-label"]).Should().Equal(TriageLabels.Error);
+        TriageLabels.ValidateFinalLabels(["tamma:triaging"]).Should().Equal(TriageLabels.Error);
+        TriageLabels.ValidateFinalLabels(["tamma:bogus"]).Should().Equal(TriageLabels.Error);
+    }
 }

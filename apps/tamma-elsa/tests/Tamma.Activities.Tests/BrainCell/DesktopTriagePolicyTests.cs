@@ -313,6 +313,9 @@ public class DesktopTriagePolicyTests
         s = P.Advance(s, Ok, ApproveReceipt);
         s.Stage.Should().Be(P.WriteLabels);
         s.Labels.Should().Equal("tamma:backend-bug", "tamma:p1", "tamma:auto");
+        var writeStep = P.StepFor(s);
+        writeStep.Labels.Should().Equal("tamma:backend-bug", "tamma:p1", "tamma:auto");
+        BrainCellWire.Serialize(writeStep).Should().Contain("\"labels\":[\"tamma:backend-bug\",\"tamma:p1\",\"tamma:auto\"]");
     }
 
     [Test]
@@ -464,6 +467,9 @@ public class DesktopTriagePolicyTests
             s = P.Advance(s, Ok, ApproveReceipt);
         }
         s.Stage.Should().Be(P.WriteLabels);
+        var writeStep = P.StepFor(s);
+        writeStep.Labels.Should().BeNull("v1/v2 clients keep the exact legacy wire without structured labels");
+        BrainCellWire.Serialize(writeStep).Should().NotContain("\"labels\"");
     }
 
     [Test]
@@ -493,6 +499,9 @@ public class DesktopTriagePolicyTests
         }
         seen.Should().Equal(s_releasedReviewStages);
         s.Stage.Should().Be(P.WriteLabels);
+        var writeStep = P.StepFor(s);
+        writeStep.Labels.Should().BeNull("v1/v2 clients keep the exact legacy wire without structured labels");
+        BrainCellWire.Serialize(writeStep).Should().NotContain("\"labels\"");
     }
 
     [Test]
@@ -552,6 +561,9 @@ public class DesktopTriagePolicyTests
         }
         seen.Should().Equal(s_releasedReviewStages.Skip(votesBefore - 1));
         s.Stage.Should().Be(P.WriteLabels);
+        var writeStep = P.StepFor(s);
+        writeStep.Labels.Should().BeNull("v1/v2 clients keep the exact legacy wire without structured labels");
+        BrainCellWire.Serialize(writeStep).Should().NotContain("\"labels\"");
     }
 
     [Test]
@@ -595,5 +607,93 @@ public class DesktopTriagePolicyTests
         s = P.Advance(s, Ok, ApproveReceipt);
         s.Stage.Should().Be(P.PentesterReviewStage);
         s.ReviewApprovals.Should().Be(2);
+    }
+
+    // ── D15-2b: Brain supplies exact validated final tamma: labels on labels.write ──
+
+    [Test]
+    public void V3_labels_write_directive_supplies_exact_labels_for_approve_reject_split_and_error()
+    {
+        // 2-2 panel reject after max rounds → tamma:needs-human (never stale draft labels).
+        var rejected = AtReview();
+        for (var round = 0; round < P.MaxReviewRounds; round++)
+        {
+            rejected = Review(rejected, true, false, true, false);
+            rejected = P.Advance(rejected, Ok, Triage(Draft));
+        }
+        rejected = Review(rejected, true, false, true, false);
+        rejected.Stage.Should().Be(P.WriteLabels);
+        P.StepFor(rejected).Labels.Should().Equal("tamma:needs-human");
+
+        // Split approved + created → includes tamma:split.
+        var splitDone = AtSplitReview();
+        splitDone = Review(splitDone, true, true, false, true);
+        splitDone.Stage.Should().Be(P.CreateChildren);
+        splitDone = P.Advance(splitDone, Ok, Triage("\"child_count\":3"));
+        splitDone.Stage.Should().Be(P.WriteLabels);
+        P.StepFor(splitDone).Labels.Should().Equal("tamma:backend-bug", "tamma:p1", "tamma:auto", "tamma:split");
+
+        // Split rejected by orchestrator tie-break → no tamma:split.
+        var splitDeclined = AtSplitReview();
+        for (var round = 0; round < P.MaxReviewRounds; round++)
+        {
+            splitDeclined = Review(splitDeclined, true, false, true, false);
+            splitDeclined = P.Advance(splitDeclined, Ok, Triage("\"child_count\":3"));
+        }
+        splitDeclined = Review(splitDeclined, true, false, true, false);
+        splitDeclined = P.Advance(splitDeclined, NeedsRevision, RejectReceipt);
+        splitDeclined.Stage.Should().Be(P.WriteLabels);
+        P.StepFor(splitDeclined).Labels.Should().Equal("tamma:backend-bug", "tamma:p1", "tamma:auto");
+
+        // Aborted failing step → tamma:error.
+        var failing = To(Start("v3"), (Ok, null), (Fail, null), (Fail, null), (Fail, null));
+        var aborted = P.ApplyHumanResponse(failing, false, "abort");
+        aborted.Stage.Should().Be(P.WriteLabels);
+        P.StepFor(aborted).Labels.Should().Equal("tamma:error");
+    }
+
+    [Test]
+    public void V3_labels_write_includes_cause_unknown_for_bugs_only_and_fails_closed_on_invalid_state()
+    {
+        var bug = To(Start("v3"), (Ok, null), (Ok, null), (Ok, Triage("\"clarity\":\"clear\"")), (Ok, null),
+            (Ok, Triage(Draft + ",\"cause_unknown\":true")));
+        bug = Review(bug, true, true, true, false);
+        bug.Stage.Should().Be(P.WriteLabels);
+        P.StepFor(bug).Labels.Should().Equal("tamma:backend-bug", "tamma:p1", "tamma:auto", "tamma:cause-unknown");
+
+        var feature = To(Start("v3"), (Ok, null), (Ok, null), (Ok, Triage("\"clarity\":\"clear\"")), (Ok, null),
+            (Ok, Triage("\"kind\":\"feature\",\"priority\":\"p2\",\"automation\":\"assist\",\"split\":false,\"cause_unknown\":true")));
+        feature = Review(feature, true, true, true, true);
+        feature.Stage.Should().Be(P.WriteLabels);
+        P.StepFor(feature).Labels.Should().Equal("tamma:feature", "tamma:p2", "tamma:assist");
+
+        // Corrupted/non-allowlisted or empty labels fail closed to tamma:error.
+        var bogus = Start("v3") with { Stage = P.WriteLabels, Labels = ["tamma:backend-bug", "human-label"] };
+        P.StepFor(bogus).Labels.Should().Equal("tamma:error");
+        var marker = Start("v3") with { Stage = P.WriteLabels, Labels = ["tamma:triaging"] };
+        P.StepFor(marker).Labels.Should().Equal("tamma:error");
+        var empty = Start("v3") with { Stage = P.WriteLabels, Labels = Array.Empty<string>() };
+        P.StepFor(empty).Labels.Should().Equal("tamma:error");
+    }
+
+    [Test]
+    public void Non_write_labels_stages_omit_structured_labels_on_v3()
+    {
+        var s = Start("v3");
+        P.StepFor(s).Labels.Should().BeNull();
+        s = P.Advance(s, Ok, null); // triage.context
+        P.StepFor(s).Labels.Should().BeNull();
+        s = P.Advance(s, Ok, null); // ambiguity.score
+        P.StepFor(s).Labels.Should().BeNull();
+        s = P.Advance(s, Ok, Triage("\"clarity\":\"clear\"")); // decision.ac
+        P.StepFor(s).Labels.Should().BeNull();
+        s = P.Advance(s, Ok, null); // decision.draft
+        P.StepFor(s).Labels.Should().BeNull();
+        s = P.Advance(s, Ok, Triage(Draft)); // decision.review.developer
+        P.StepFor(s).Labels.Should().BeNull();
+        s = Review(s, true, true, true, true); // labels.write
+        P.StepFor(s).Labels.Should().Equal("tamma:backend-bug", "tamma:p1", "tamma:auto");
+        s = P.Advance(s, Ok, null); // triage.unmark
+        P.StepFor(s).Labels.Should().BeNull();
     }
 }

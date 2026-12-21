@@ -277,6 +277,7 @@ public static class DesktopTriagePolicy
         var read = new[] { "read", "grep", "glob" };
         bool? reviewVote = null;
         string? outputSchema = null;
+        IReadOnlyList<string>? labels = null;
         var (role, tier, goal, checks, calls) = s.Stage switch
         {
             Mark => (BrainRole.Orchestrator, ModelTier.Fast,
@@ -320,10 +321,7 @@ public static class DesktopTriagePolicy
                 + string.Join(", ", ChildLabels(s)) + ". Link each child to this issue as its parent, and mark it blocked by the children it depends on. Then run a context scan scoped to each child and keep its findings with the child. Report triage.child_count = children created.",
                 new List<string> { "every child created with labels, parent and blocked-by links", "triage.child_count reported" },
                 new List<ExactCall>()),
-            WriteLabels => (BrainRole.Orchestrator, ModelTier.Fast,
-                LabelsGoal(s),
-                new List<string> { "labels written" },
-                new List<ExactCall>()),
+            WriteLabels => BuildWriteLabelsStep(s, out labels),
             Unmark => (BrainRole.Orchestrator, ModelTier.Fast,
                 $"Remove the label `{TriageLabels.Triaging}` from the issue on the project's tracker. Report success if it is already absent.",
                 new List<string> { $"`{TriageLabels.Triaging}` is absent" },
@@ -331,8 +329,9 @@ public static class DesktopTriagePolicy
             _ => throw new InvalidOperationException($"Stage '{s.Stage}' has no step."),
         };
 
-        // v1/v2 Desktop builds only know planner/reviewer/orchestrator and no review_vote or
-        // output_schema: they keep the exact v2 wire. The canonical seats go to v3 runs only.
+        // v1/v2 Desktop builds only know planner/reviewer/orchestrator and no review_vote,
+        // output_schema, or structured labels: they keep the exact v2 wire. Canonical seats
+        // and Brain-supplied labels go to v3 runs only.
         if (!s.IsV3)
         {
             var legacy = LegacyRole(role, reviewVote == true);
@@ -340,6 +339,7 @@ public static class DesktopTriagePolicy
             calls = calls.Select(c => c is ExactCall.ProviderTurn t ? t with { Role = legacy } : c).ToList();
             reviewVote = null;
             outputSchema = null;
+            labels = null;
         }
 
         return new InternalStep
@@ -353,7 +353,20 @@ public static class DesktopTriagePolicy
             MaxRetries = (byte)s.RetryLimit,
             ReviewVote = reviewVote,
             OutputSchema = outputSchema,
+            Labels = labels,
         };
+    }
+
+    private static (BrainRole Role, ModelTier Tier, string Goal, List<string> Checks, List<ExactCall> Calls)
+        BuildWriteLabelsStep(DesktopTriageState s, out IReadOnlyList<string>? labels)
+    {
+        var validated = TriageLabels.ValidateFinalLabels(s.Labels);
+        labels = validated;
+        var goalLabels = s.IsV3 ? validated : s.Labels;
+        return (BrainRole.Orchestrator, ModelTier.Fast,
+            LabelsGoal(s, goalLabels),
+            new List<string> { "labels written" },
+            new List<ExactCall>());
     }
 
     /// <summary>The v1/v2 role for a step: bookkeeping stays orchestrator, votes are reviewer, the rest planner.</summary>
@@ -598,8 +611,10 @@ public static class DesktopTriagePolicy
 
     /// <summary>A triaged (not fallback) decision for a bug whose cause is not known. A non-bug kind never routes.</summary>
     public static bool RoutesToDebug(DesktopTriageState s)
-        => s.CauseUnknown && s.FallbackReason is null
-           && TriageVocabulary.StripTammaPrefix(s.Kind) is "ui-bug" or "backend-bug" or "security-bug" or "investigation";
+        => s.CauseUnknown && s.FallbackReason is null && IsBugOrInvestigationKind(s.Kind);
+
+    private static bool IsBugOrInvestigationKind(string? kind)
+        => TriageVocabulary.StripTammaPrefix(kind) is "ui-bug" or "backend-bug" or "security-bug" or "investigation";
 
     public static string RunOutcomeOf(DesktopTriageState s) => s.Stage switch
     {
@@ -617,6 +632,7 @@ public static class DesktopTriagePolicy
         if (fallbackReason is not null) return new[] { TriageLabels.NeedsHuman };
         var labels = TriageLabels.ForDecision(s.Kind, s.Priority, s.Automation).ToList();
         if (s.Split && s.ChildCount > 0) labels.Add(TriageLabels.Split);
+        if (s.IsV3 && s.CauseUnknown && IsBugOrInvestigationKind(s.Kind)) labels.Add(TriageLabels.CauseUnknown);
         return labels;
     }
 
@@ -807,11 +823,11 @@ public static class DesktopTriagePolicy
         catch (JsonException) { return null; }
     }
 
-    private static string LabelsGoal(DesktopTriageState s)
+    private static string LabelsGoal(DesktopTriageState s, IReadOnlyList<string> labels)
     {
         var sb = new StringBuilder();
         sb.Append("Write the triage result to the project's tracker. Add exactly these labels: ")
-          .Append(string.Join(", ", s.Labels.Select(l => $"`{l}`")))
+          .Append(string.Join(", ", labels.Select(l => $"`{l}`")))
           .Append(". Do not add or remove any other label. ");
         sb.Append("Post one short comment that states the result");
         if (s.Assumed) sb.Append(" and notes that the clarifying questions were not answered, so triage took the issue as written");
