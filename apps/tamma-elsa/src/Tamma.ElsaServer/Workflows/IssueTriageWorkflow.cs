@@ -272,7 +272,7 @@ public class IssueTriageWorkflow : WorkflowBase
                 ConnectOutcome(hasMoreItems, "False", reportComplete),
             }
         };
-        FlowJoins.WaitAny(flowchart, hasItems);
+        FlowJoins.WaitAny(flowchart, hasItems, reportComplete);
         builder.Root = flowchart;
     }
 

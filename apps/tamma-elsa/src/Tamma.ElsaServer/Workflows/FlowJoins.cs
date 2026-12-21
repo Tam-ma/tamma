@@ -38,11 +38,10 @@ public static class FlowJoins
                 throw new InvalidOperationException(
                     $"'{target.Id}' has {inbound.Count} forward inbound connection(s); a WaitAny join needs at least 2.");
 
-            var join = new FlowJoin
+            var join = new AnyBranchJoin
             {
                 Id = target.Id + "Join",
                 Name = (target.Name ?? target.Id) + " (any branch)",
-                Mode = new Input<FlowJoinMode>(FlowJoinMode.WaitAny),
             };
             join.SetDisplayText(join.Name);
             flowchart.Activities.Add(join);

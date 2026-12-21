@@ -1363,7 +1363,7 @@ public class DebuggingWorkflow : WorkflowBase
         // Convergence points behind a suspend (agent runs, child workflows) proceed on the
         // first branch that arrives; their inbound branches are mutually exclusive.
         FlowJoins.WaitAny(flowchart, setRegressionNotCommittedReason, runRegressionTest, emitRegressionInvalid,
-            applyFix, readFix, recordFailedAttempt, compileReport);
+            applyFix, readFix, recordFailedAttempt, compileReport, finish);
         builder.Root = flowchart;
     }
 
