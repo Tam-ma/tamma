@@ -21,8 +21,8 @@ namespace Tamma.ElsaServer.Workflows;
 /// of <c>status=escalated</c>.</para>
 ///
 /// <para><see cref="WaitAny"/> reroutes each target's forward inbound connections through
-/// an explicit <see cref="FlowJoin"/> in <see cref="FlowJoinMode.WaitAny"/> mode, which
-/// proceeds on the first followed branch. Use it only where the inbound branches are
+/// an <see cref="AnyBranchJoin"/>, which proceeds on the first followed branch, also when the
+/// flowchart has a loop. Use it only where the inbound branches are
 /// mutually exclusive (WaitAny cancels inbound ancestors that are still running).
 /// Backward (loop) connections are left as they are.</para>
 /// </summary>
@@ -38,11 +38,10 @@ public static class FlowJoins
                 throw new InvalidOperationException(
                     $"'{target.Id}' has {inbound.Count} forward inbound connection(s); a WaitAny join needs at least 2.");
 
-            var join = new FlowJoin
+            var join = new AnyBranchJoin
             {
                 Id = target.Id + "Join",
                 Name = (target.Name ?? target.Id) + " (any branch)",
-                Mode = new Input<FlowJoinMode>(FlowJoinMode.WaitAny),
             };
             join.SetDisplayText(join.Name);
             flowchart.Activities.Add(join);

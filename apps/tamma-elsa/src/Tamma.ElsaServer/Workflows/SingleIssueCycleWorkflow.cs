@@ -3016,7 +3016,7 @@ public class SingleIssueCycleWorkflow : WorkflowBase
         // silently without its failure report (FlowJoins).
         // gatherContext is reached either straight from a clear request or after clarification.
         FlowJoins.WaitAny(flowchart, gatherContext, contextOk);
-        FlowJoins.WaitAny(flowchart, emitJudgedHeadStaleAtMerge, securityScan, codeReviewPanel, emitStepFailed, reportError, notifyNeedsHuman, reportNeedsHuman);
+        FlowJoins.WaitAny(flowchart, emitJudgedHeadStaleAtMerge, securityScan, codeReviewPanel, emitStepFailed, reportError, notifyNeedsHuman, reportNeedsHuman, notifyTddFailed);
         builder.Root = flowchart;
     }
 
