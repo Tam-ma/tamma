@@ -34,19 +34,25 @@ skipped. Nothing else is pending, so the flowchart completes quietly.
 Moving the `*Ok` check after the retry decision does not fix it (tried). It changes which
 join is out-counted, not whether one is.
 
+The same counting hits any step with several inbound links, join or not: without a join the step
+waits for all of them, and a loop keeps the counts apart. A loop back to a step that the run may
+not have passed is worse: Elsa stops with "Invalid backward connection".
+
 ## Rule
 
-- Do not put a retry loop in a flowchart that has `WaitAny` joins downstream. Run the loop
-  inside its own container (a nested flowchart or a `While`), so the outer flowchart sees one
-  step with one exit.
-- A runtime test must take every retry loop to its cap and check the **outputs**, not only
-  the events. Structure tests cannot see this.
+- In a flowchart with a loop, give each step that is reached from more than one exclusive branch
+  a `FlowJoins.WaitAny` join. It creates an `AnyBranchJoin`, which runs when a branch arrives,
+  whatever the counts say. Elsa's own `FlowJoin` does not.
+- `Finish` can go without one if nothing else is pending: the run ends there anyway.
+- A loop may only go back to a step that every way into the loop has passed.
+- `LoopGraphExecutionTests` finds each flowchart with a loop by itself, nested ones too, and
+  walks it on the real engine. A failure names the step that never ran.
+- A runtime test must take every retry loop to its cap and check the **outputs** as well as the
+  events. Structure tests cannot see this.
 
 ## Status
 
-Fixed for `deployment-pipeline` (issue #734). Each stage (STARTED, deploy, extract, retry) is a
-nested flowchart, so the pipeline's own flowchart has no loop.
-`DeploymentPipelineStagedGateExecutionTests` takes every stage to its retry cap and checks the
-outputs and the failure event.
-
-Other workflows with a retry loop ahead of `WaitAny` joins have not been checked.
+Fixed for `deployment-pipeline` in issue #734 (each stage is a nested flowchart), and for the
+other coded workflows by `AnyBranchJoin`. `RetryLoopExecutionTests` runs them with every retry
+failing. `AnyBranchJoin` reads Elsa's private `FlowScope` and `FlowGraph` entries, so run both
+test classes after an Elsa upgrade.

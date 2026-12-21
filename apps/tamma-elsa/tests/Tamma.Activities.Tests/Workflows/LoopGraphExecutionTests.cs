@@ -15,7 +15,7 @@ namespace Tamma.Activities.Tests.Workflows;
 /// Elsa can skip a step after a loop although its branch arrived: the run then finishes without
 /// that step and everything behind it, e.g. outputs or the failure event (issue #734).
 ///
-/// <para>This runs the real graph of every coded workflow with a loop on the real Elsa engine,
+/// <para>This runs the graph of every flowchart with a loop in the coded workflows, nested ones included, on the real Elsa engine,
 /// with a scripted outcome per step: each way round each loop, once and three times, then out
 /// of each exit. Every step whose branch arrived must run.
 /// <see cref="RetryLoopExecutionTests"/> runs the same workflows with their real decisions.</para>
@@ -29,22 +29,23 @@ public class LoopGraphExecutionTests
 {
     private sealed record Edge(string From, string Port, string To);
 
-    public static IEnumerable<TestCaseData> WorkflowsWithALoop() => typeof(FlowJoins).Assembly.GetTypes()
-        .Where(t => !t.IsAbstract && typeof(WorkflowBase).IsAssignableFrom(t) && Loops(Edges(t)).Count > 0)
+    public static IEnumerable<TestCaseData> FlowchartsWithALoop() => typeof(FlowJoins).Assembly.GetTypes()
+        .Where(t => !t.IsAbstract && typeof(WorkflowBase).IsAssignableFrom(t))
         .OrderBy(t => t.Name)
-        .Select(t => new TestCaseData(t).SetArgDisplayNames(t.Name));
+        .SelectMany(t => Flowcharts(t).Where(f => Loops(Edges(f)).Count > 0)
+            .Select(f => new TestCaseData(t, f.Id).SetArgDisplayNames(t.Name, f.Id!)));
 
-    [TestCaseSource(nameof(WorkflowsWithALoop))]
-    public async Task AfterAnyLoop_EveryStepWhoseBranchArrived_Runs(Type workflow)
+    [TestCaseSource(nameof(FlowchartsWithALoop))]
+    public async Task AfterAnyLoop_EveryStepWhoseBranchArrived_Runs(Type workflow, string flowchartId)
     {
-        var original = Root(workflow)!;
+        var original = Flowcharts(workflow).Single(f => f.Id == flowchartId);
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddElsa(e => e.AddActivity<Scripted>().AddActivity<AnyBranchJoin>());
         await using var provider = services.BuildServiceProvider();
 
         var failures = new List<string>();
-        foreach (var route in Routes(Edges(workflow), StartOf(original)))
+        foreach (var route in Routes(Edges(original), StartOf(original)))
             if (await WalkAsync(provider, original, route) is { } failure)
                 failures.Add(failure);
 
@@ -52,7 +53,7 @@ public class LoopGraphExecutionTests
     }
 
     [Test]
-    public void TheLoopsAreFound() => WorkflowsWithALoop().Count().Should().BeGreaterThanOrEqualTo(24);
+    public void TheLoopsAreFound() => FlowchartsWithALoop().Select(c => c.Arguments[0]).Distinct().Count().Should().BeGreaterThanOrEqualTo(24);
 
     /// <summary>Runs the graph along <paramref name="route"/>, then the shortest way to an end. Null when nothing was skipped.</summary>
     private static async Task<string?> WalkAsync(IServiceProvider provider, Flowchart original, IReadOnlyList<Edge> route)
@@ -164,18 +165,30 @@ public class LoopGraphExecutionTests
         return distance;
     }
 
-    private static IReadOnlyList<Edge> Edges(Type workflow) => Root(workflow) is { } root ? Edges(root) : [];
-
     private static List<Edge> Edges(Flowchart flowchart) => flowchart.Connections
         .Select(c => new Edge(c.Source.Activity.Id!, c.Source.Port ?? "Done", c.Target.Activity.Id!)).Distinct().ToList();
 
     private static string StartOf(Flowchart flowchart) => (flowchart.Start ?? flowchart.Activities.First()).Id!;
 
-    private static Flowchart? Root(Type type)
+    private static List<Flowchart> Flowcharts(Type type)
     {
         var parameters = type.GetConstructors().OrderBy(c => c.GetParameters().Length).First().GetParameters();
         var workflow = (WorkflowBase)Activator.CreateInstance(type, new object?[parameters.Length])!;
-        return WorkflowTestHelper.BuildWorkflow(workflow).Object.Root as Flowchart;
+        var found = new List<Flowchart>();
+        Collect(WorkflowTestHelper.BuildWorkflow(workflow).Object.Root);
+        return found;
+
+        void Collect(IActivity? activity)
+        {
+            if (activity is null) return;
+            if (activity is Flowchart flowchart) found.Add(flowchart);
+            foreach (var property in activity.GetType().GetProperties().Where(p => p.GetIndexParameters().Length == 0))
+            {
+                if (typeof(IActivity).IsAssignableFrom(property.PropertyType)) Collect((IActivity?)property.GetValue(activity));
+                else if (typeof(IEnumerable<IActivity>).IsAssignableFrom(property.PropertyType))
+                    foreach (var child in (IEnumerable<IActivity>?)property.GetValue(activity) ?? []) Collect(child);
+            }
+        }
     }
 
     /// <summary>A step that answers what the walk tells it to.</summary>
