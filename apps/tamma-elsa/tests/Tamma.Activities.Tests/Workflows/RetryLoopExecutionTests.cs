@@ -409,8 +409,10 @@ public class RetryLoopExecutionTests
             _ => null,
         });
 
-        run.Count("MergeAndComplete").Should().BeGreaterThan(1);
-        run.Events.Last().Should().Be("CODE_REVIEW.MERGED.FAILED");
+        run.Count("MergeAndComplete").Should().Be(2, "the merge is tried again once, then given up");
+        run.Events.SkipWhile(e => e != "CODE_REVIEW.MERGED.FAILED").Should().Equal(
+            "CODE_REVIEW.MERGED.FAILED", "CODE_REVIEW.ESCALATION_RESOLVED",
+            "CODE_REVIEW.MERGED.FAILED", "CODE_REVIEW.MERGED.FAILED");
         ReviewResult(run).EscalationResolution.Should().Be("merge-loop-exhausted");
     }
 
@@ -426,8 +428,10 @@ public class RetryLoopExecutionTests
         });
 
         run.Count("MergeAndComplete").Should().Be(2);
-        run.Events.Last().Should().Be("CODE_REVIEW.MERGED.SUCCESS");
+        run.Events.SkipWhile(e => e != "CODE_REVIEW.MERGED.FAILED").Should().Equal(
+            "CODE_REVIEW.MERGED.FAILED", "CODE_REVIEW.ESCALATION_RESOLVED", "CODE_REVIEW.MERGED.SUCCESS");
         ReviewResult(run).Success.Should().BeTrue();
+        ReviewResult(run).EscalationResolution.Should().Be("resolved");
     }
 
     private static Tamma.Activities.Review.Models.CodeReviewWorkflowResult ReviewResult(ScriptedRun run) =>

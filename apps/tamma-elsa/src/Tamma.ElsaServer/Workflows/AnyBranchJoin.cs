@@ -26,8 +26,8 @@ namespace Tamma.ElsaServer.Workflows;
 public sealed class AnyBranchJoin : FlowJoin
 {
     // Where Elsa's Flowchart keeps its visit counts and its graph (private constants there).
-    private const string ScopeProperty = "FlowScope";
-    private const string GraphProperty = "FlowGraph";
+    internal const string ScopeProperty = "FlowScope";
+    internal const string GraphProperty = "FlowGraph";
 
     public AnyBranchJoin([CallerFilePath] string? source = null, [CallerLineNumber] int? line = null) : base(source, line)
     {
@@ -46,6 +46,9 @@ public sealed class AnyBranchJoin : FlowJoin
         await base.ExecuteAsync(context);
     }
 
+    // The loop always ends: each pass adds one visit to the arrived connection and marks it followed,
+    // while the join's own visits and those of the other connections stay as they are. Once the
+    // arrived one has the most visits, both conditions are false.
     private void CountArrival(WorkflowExecutionContext workflow)
     {
         if (Find(workflow) is not var (scope, graph)) return;

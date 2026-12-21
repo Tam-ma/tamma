@@ -47,6 +47,9 @@ not have passed is worse: Elsa stops with "Invalid backward connection".
 - A loop may only go back to a step that every way into the loop has passed.
 - `LoopGraphExecutionTests` finds each flowchart with a loop by itself, nested ones too, and
   walks it on the real engine. A failure names the step that never ran.
+- Elsa does not save that a step was entered through a loop's backward connection. Let that
+  connection go to a step that does not wait. A step that waits there, and is also reached forward
+  from an outer loop, is skipped after a resume.
 - A runtime test must take every retry loop to its cap and check the **outputs** as well as the
   events. Structure tests cannot see this.
 
@@ -54,5 +57,5 @@ not have passed is worse: Elsa stops with "Invalid backward connection".
 
 Fixed for `deployment-pipeline` in issue #734 (each stage is a nested flowchart), and for the
 other coded workflows by `AnyBranchJoin`. `RetryLoopExecutionTests` runs them with every retry
-failing. `AnyBranchJoin` reads Elsa's private `FlowScope` and `FlowGraph` entries, so run both
-test classes after an Elsa upgrade.
+failing. `AnyBranchJoin` reads Elsa's private `FlowScope` and `FlowGraph` entries, and a
+test in `LoopGraphExecutionTests` names them if an Elsa upgrade changes them.

@@ -25,6 +25,12 @@ workflows got joins they did not have.
 - Walking the graph finds routes that no scripted scenario reaches. Running the real decisions
   shows which of them can happen. Both are needed.
 
+- Saving and resuming the run at each wait is a test of its own. It showed that Elsa forgets, on
+  a resume, that a step was entered through a loop's backward connection. No workflow is hit today.
+
+The review by another model found no production defect. It asked for stricter tests: no step may run
+without an arrival, a real save and resume, exact merge counts and events, and mixed laps.
+
 ## Keep doing
 
 Run new tests against the old code too, and list which ones fail there.
