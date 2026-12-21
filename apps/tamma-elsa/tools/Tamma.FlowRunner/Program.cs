@@ -242,16 +242,20 @@ public static class Program
         return await new Driver(host, sink, client, views).RunAsync(start, ct).ConfigureAwait(false);
     }
 
-    /// <summary>The folder's release manifest, with the workflows the bridge starts (its own lists).</summary>
+    /// <summary>The folder's release manifest, with every workflow the bridge starts.</summary>
     private static string ManifestText(IReadOnlyList<BrainFlowFile> files)
     {
         var manifest = JsonNode.Parse(BrainReleaseManifest.For(BrainCellOptions.DefaultPackVersion, files).ToFileText())!.AsObject();
-        manifest["roots"] = new JsonArray(ElsaBrainCellBridgeService.RootWorkflows.Select(w => (JsonNode)new JsonObject
-        {
-            ["workflow_id"] = w.Key,
-            ["flow_id"] = w.Value,
-            ["desktop_only"] = ElsaBrainCellBridgeService.DesktopOnlyRoots.Contains(w.Key),
-        }).ToArray());
+        var registry = BrainCellFlowRegistry.Default;
+        manifest["roots"] = new JsonArray(ElsaBrainCellBridgeService.RootWorkflows.Values
+            .Union(registry.AllRootDefinitionIds, StringComparer.Ordinal)
+            .Select(flow => (Flow: flow, Workflow: Driver.RootWorkflowIdFor(flow)!))
+            .Select(w => (JsonNode)new JsonObject
+            {
+                ["workflow_id"] = w.Workflow,
+                ["flow_id"] = w.Flow,
+                ["desktop_only"] = registry.IsDesktopOnly(w.Workflow),
+            }).ToArray());
         manifest["children"] = new JsonArray(ElsaBrainCellBridgeService.ChildWorkflows.Select(w => (JsonNode)new JsonObject
         {
             ["workflow_id"] = w.Key,
