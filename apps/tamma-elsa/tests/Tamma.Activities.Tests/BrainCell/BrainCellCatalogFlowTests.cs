@@ -20,17 +20,29 @@ using Tamma.ElsaServer.Endpoints;
 namespace Tamma.Activities.Tests.BrainCell;
 
 /// <summary>
-/// Epic D15 Wave 1/2 contract &amp; runtime tests:
+/// Epic D15 Wave 1–6 contract, runtime &amp; final closing parity gate tests (<c>D15-24</c>):
 /// <list type="bullet">
-///   <item><b>CT-1a</b>: <c>schemas/flow-catalog.v1.json</c> parity, 17 &lt; 40 &lt; 120 tier monotonicity, 15 canonical roles, zero legacy roles, pool enforcement.</item>
-///   <item><b>CT-2</b>: canonical <c>InternalStep</c> emission (<c>role</c>, <c>skill</c>, <c>review_vote</c>, <c>output_schema</c>, <c>allowed_tools</c>), receipt validation (<c>executed_role</c>, <c>review_approved</c>, proofs), zero free-text leakage.</item>
-///   <item><b>CT-6</b>: real Elsa runtime end-to-end execution of declarative catalog flows through <see cref="ElsaBrainCellBridgeService"/>, including AI turns, skills, <c>review_vote</c> revise loops, human approval gates, and pool isolation.</item>
+///   <item><b>CT-1a &amp; CT-1b</b>: <c>schemas/flow-catalog.v1.json</c> parity, 17 &lt; 40 &lt; 120 tier monotonicity, 100% tier implementation parity (17/17 Local, 40/40 Lite, 120/120 Full), 15 canonical roles, zero legacy roles, pool enforcement.</item>
+///   <item><b>CT-2</b>: exact 15-role Full / 10-role Lite / 8-role Local equality, canonical <c>InternalStep</c> emission (<c>role</c>, <c>skill</c>, <c>review_vote</c>, <c>output_schema</c>, <c>allowed_tools</c>), receipt validation (<c>executed_role</c>, <c>review_approved</c>, proofs), zero free-text leakage.</item>
+///   <item><b>CT-6</b>: all 120 Full catalog <c>full_id</c>s registered in <see cref="BrainCellFlowRegistry"/> with exact pool scoping and non-empty canonical roles, plus real Elsa runtime end-to-end execution of declarative catalog flows through <see cref="ElsaBrainCellBridgeService"/>.</item>
 /// </list>
 /// </summary>
 [TestFixture]
 public class BrainCellCatalogFlowTests
 {
     private static readonly string[] LegacyRoles = { "planner", "implementer", "repairer", "triager" };
+
+    private static readonly string[] ExpectedLocalRoles =
+    {
+        "architect", "developer", "orchestrator", "product_owner",
+        "researcher", "reviewer", "tester", "ux_designer",
+    };
+
+    private static readonly string[] ExpectedLiteRoles =
+    {
+        "architect", "dba", "developer", "orchestrator", "product_owner",
+        "researcher", "reviewer", "tech_writer", "tester", "ux_designer",
+    };
 
     private static string RepoRoot()
     {
@@ -147,6 +159,155 @@ public class BrainCellCatalogFlowTests
             registry.IsAllowedInPool(id, CellPool.Saas).Should().BeFalse();
             registry.GetCatalogEntry(id).Should().BeNull();
         }
+    }
+
+    // ── D15-24 Final Closing Parity Gates (CT-1b, CT-2, CT-6) ──────────
+
+    [Test]
+    public void CT1b_All_planned_Local_Lite_and_Full_catalog_jobs_are_100_percent_implemented()
+    {
+        var registry = BrainCellFlowRegistry.Default;
+        var catalog = registry.Catalog;
+
+        var localPlanned = catalog.Jobs.Where(j => j.PlannedTiers.Contains("local", StringComparer.Ordinal)).ToList();
+        var litePlanned = catalog.Jobs.Where(j => j.PlannedTiers.Contains("lite", StringComparer.Ordinal)).ToList();
+        var fullPlanned = catalog.Jobs.Where(j => j.PlannedTiers.Contains("full", StringComparer.Ordinal)).ToList();
+
+        var localImplemented = catalog.Jobs.Where(j => j.ImplementedTiers.Contains("local", StringComparer.Ordinal)).ToList();
+        var liteImplemented = catalog.Jobs.Where(j => j.ImplementedTiers.Contains("lite", StringComparer.Ordinal)).ToList();
+        var fullImplemented = catalog.Jobs.Where(j => j.ImplementedTiers.Contains("full", StringComparer.Ordinal)).ToList();
+
+        // 100% parity on every tier: 17/17 Local, 40/40 Lite, 120/120 Full.
+        localPlanned.Should().HaveCount(17);
+        localImplemented.Should().HaveCount(17);
+        litePlanned.Should().HaveCount(40);
+        liteImplemented.Should().HaveCount(40);
+        fullPlanned.Should().HaveCount(120);
+        fullImplemented.Should().HaveCount(120);
+
+        // Strict tier monotonicity: 17 < 40 < 120.
+        localImplemented.Count.Should().BeLessThan(liteImplemented.Count);
+        liteImplemented.Count.Should().BeLessThan(fullImplemented.Count);
+
+        // Zero unimplemented jobs remaining across all 120 jobs.
+        var unimplemented = catalog.Jobs
+            .Where(j => !j.PlannedTiers.SequenceEqual(j.ImplementedTiers, StringComparer.Ordinal))
+            .Select(j => $"{j.JobId} (planned=[{string.Join(",", j.PlannedTiers)}], implemented=[{string.Join(",", j.ImplementedTiers)}])")
+            .ToList();
+        unimplemented.Should().BeEmpty("all 120 catalog jobs must have implemented_tiers equal to planned_tiers");
+
+        // Every implemented tier has a non-empty tier-specific flow identifier.
+        localImplemented.Should().OnlyContain(j => !string.IsNullOrWhiteSpace(j.LocalId));
+        liteImplemented.Should().OnlyContain(j => !string.IsNullOrWhiteSpace(j.LiteId));
+        fullImplemented.Should().OnlyContain(j => !string.IsNullOrWhiteSpace(j.FullId));
+    }
+
+    [Test]
+    public void CT2_Exact_role_sets_across_implemented_Local_Lite_and_Full_tiers_with_15_role_Full_equality()
+    {
+        var catalog = BrainCellFlowRegistry.Default.Catalog;
+
+        HashSet<string> RolesForImplementedTier(string tier) => catalog.Jobs
+            .Where(j => j.ImplementedTiers.Contains(tier, StringComparer.Ordinal))
+            .SelectMany(j => j.AiRolesByTier.TryGetValue(tier, out var roles) ? roles : Enumerable.Empty<string>())
+            .ToHashSet(StringComparer.Ordinal);
+
+        var localRoles = RolesForImplementedTier("local");
+        var liteRoles = RolesForImplementedTier("lite");
+        var fullRoles = RolesForImplementedTier("full");
+        var canonicalRoles = BrainRoles.Canonical.Select(r => r.ToWire()).ToHashSet(StringComparer.Ordinal);
+
+        // Exact 15-role equality across Full's 120 implemented flows, zero legacy role names.
+        fullRoles.Should().HaveCount(15);
+        fullRoles.Should().BeEquivalentTo(canonicalRoles);
+        fullRoles.Should().BeEquivalentTo(catalog.CanonicalRoles);
+        fullRoles.Should().NotContain(LegacyRoles);
+
+        // Exact 10-role set for Lite's 40 implemented flows.
+        liteRoles.Should().HaveCount(10);
+        liteRoles.Should().BeEquivalentTo(ExpectedLiteRoles);
+        liteRoles.Should().NotContain(LegacyRoles);
+
+        // Exact 8-role set for Local's 17 implemented flows.
+        localRoles.Should().HaveCount(8);
+        localRoles.Should().BeEquivalentTo(ExpectedLocalRoles);
+        localRoles.Should().NotContain(LegacyRoles);
+
+        // Strict role subset progression: Local (8) ⊂ Lite (10) ⊂ Full (15).
+        localRoles.IsProperSubsetOf(liteRoles).Should().BeTrue();
+        liteRoles.IsProperSubsetOf(fullRoles).Should().BeTrue();
+    }
+
+    [Test]
+    public void CT6_All_120_Full_catalog_flows_are_registered_enforce_exact_pool_scoping_and_have_non_empty_roles()
+    {
+        var registry = BrainCellFlowRegistry.Default;
+        var jobs = registry.Catalog.Jobs;
+
+        jobs.Should().HaveCount(120);
+        jobs.Select(j => j.FullId).Distinct(StringComparer.Ordinal).Should().HaveCount(120);
+        registry.AllRootDefinitionIds.Should().HaveCount(120);
+        registry.AllRootDefinitionIds.Should().BeEquivalentTo(jobs.Select(j => j.FullId));
+
+        int desktopCount = 0, saasCount = 0, bothCount = 0;
+        int legacyCount = 0, declarativeCount = 0;
+
+        foreach (var job in jobs)
+        {
+            // Registered root and catalog entry lookup.
+            registry.IsRegisteredRoot(job.FullId).Should().BeTrue($"'{job.FullId}' must be registered as a root workflow");
+            registry.GetCatalogEntry(job.FullId).Should().NotBeNull($"'{job.FullId}' must have a catalog entry");
+
+            if (registry.IsLegacySpecializedFlow(job.FullId))
+                legacyCount++;
+            else
+            {
+                registry.IsCatalogDeclarativeFlow(job.FullId).Should().BeTrue($"'{job.FullId}' must be classified as declarative when not legacy");
+                declarativeCount++;
+            }
+
+            // Exact pool scoping with zero missing or invalid pools.
+            job.Pool.Should().BeOneOf("Desktop", "Saas", "Both", $"'{job.FullId}' must declare a valid pool");
+            switch (job.Pool)
+            {
+                case "Desktop":
+                    desktopCount++;
+                    registry.IsAllowedInPool(job.FullId, CellPool.Desktop).Should().BeTrue($"Desktop flow '{job.FullId}' must be allowed in Desktop");
+                    registry.IsAllowedInPool(job.FullId, CellPool.Saas).Should().BeFalse($"Desktop flow '{job.FullId}' must be refused in Saas");
+                    registry.IsDesktopOnly(job.FullId).Should().BeTrue();
+                    break;
+                case "Saas":
+                    saasCount++;
+                    registry.IsAllowedInPool(job.FullId, CellPool.Saas).Should().BeTrue($"Saas flow '{job.FullId}' must be allowed in Saas");
+                    registry.IsAllowedInPool(job.FullId, CellPool.Desktop).Should().BeFalse($"Saas flow '{job.FullId}' must be refused in Desktop");
+                    registry.IsDesktopOnly(job.FullId).Should().BeFalse();
+                    break;
+                case "Both":
+                    bothCount++;
+                    registry.IsAllowedInPool(job.FullId, CellPool.Desktop).Should().BeTrue($"Both-pool flow '{job.FullId}' must be allowed in Desktop");
+                    registry.IsAllowedInPool(job.FullId, CellPool.Saas).Should().BeTrue($"Both-pool flow '{job.FullId}' must be allowed in Saas");
+                    registry.IsDesktopOnly(job.FullId).Should().BeFalse();
+                    break;
+            }
+
+            // Zero missing roles for Full tier; every role must parse as one of the 15 canonical roles.
+            job.FullTierRoles.Should().NotBeEmpty($"Full catalog flow '{job.FullId}' must declare at least one canonical AI role");
+            foreach (var role in job.FullTierRoles)
+            {
+                BrainCellFlowRegistry.IsCanonicalRole(role).Should().BeTrue($"'{job.FullId}' role '{role}' must be canonical");
+                BrainCellFlowRegistry.TryParseCanonicalRole(role, out _).Should().BeTrue($"'{job.FullId}' role '{role}' must parse to BrainRole");
+            }
+        }
+
+        // Exact pool and runtime engine partition totals: 3 Desktop + 66 Saas + 51 Both = 120; 7 legacy + 113 declarative = 120.
+        desktopCount.Should().Be(3);
+        saasCount.Should().Be(66);
+        bothCount.Should().Be(51);
+        (desktopCount + saasCount + bothCount).Should().Be(120);
+
+        legacyCount.Should().Be(7);
+        declarativeCount.Should().Be(113);
+        (legacyCount + declarativeCount).Should().Be(120);
     }
 
     // ── CT-2: Declarative policy emission, validation & zero leakage ────
