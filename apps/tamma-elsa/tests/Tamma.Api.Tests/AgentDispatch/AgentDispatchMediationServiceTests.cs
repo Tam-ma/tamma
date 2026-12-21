@@ -532,7 +532,7 @@ public class AgentDispatchMediationServiceTests
 
         result.Success.Should().BeFalse();
         result.FailureCode.Should().Be(AgentDispatchFailureCodes.RunnerOutdated);
-        result.FailureReason.Should().Contain("1.4.0").And.Contain("Upgrade to runner 1.24.0");
+        result.FailureReason.Should().Contain("1.4.0").And.Contain("Upgrade to runner 1.25.0");
         _actions.DispatchCalls.Should().BeEmpty();
     }
 

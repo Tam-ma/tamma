@@ -110,6 +110,30 @@ public class ToolApprovalRecordTests
     }
 
     [Test]
+    public async Task AWriteToASecretFile_IsRefused_WithNoGrantLookup_AndNoAskToAPerson()
+    {
+        // Port of tamma-desktop #1021: one floor, at the top of the dial too.
+        var ledger = new CapturingLedger();
+        var events = new RecordingEventRepository();
+        var runner = NewRunner(
+            new SequencedHandler(
+                ToolUse(("tc-1", "file_write", JsonSerializer.Serialize(new { path = ".env", content = "X=made-up" }))),
+                EndTurn("done")),
+            new CatalogDefaultToolLoopAutonomyGate(),
+            new ActionGateEventsService(events),
+            new ToolLoopAuthorizationBroker(ledger, new FixedPrincipalResolver(TenantId, null)));
+
+        await runner.RunAsync(
+            "anthropic", Config(), Model, "sys", "user", 4096, 0.7,
+            tools: null, enableToolLoop: true, new ToolLoopConfig(), "corr-approval",
+            repair: null, trailContext: Trail(), CancellationToken.None);
+
+        ledger.Targets.Should().BeEmpty("no person is asked: a yes could not let it run");
+        ledger.ConsumeCalls.Should().Be(0, "no grant covers a secret-file write");
+        events.Appended.Should().NotContain(e => e.Type == ActionGateEventsService.ApprovalRequestedType);
+    }
+
+    [Test]
     public async Task TheAskEvent_CarriesTheTenant_AndIsWrittenOncePerPendingAuthorization()
     {
         var ledger = new CapturingLedger();

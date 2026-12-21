@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tamma-runner-version: 1.24.0
+# tamma-runner-version: 1.25.0
 #
 # Tamma runner — the shared secret-file check (step `hygiene-check` of the
 # `git-commit-push` workflow in tamma-desktop docs/spec/REPO-HYGIENE-CONTRACT.md).
@@ -26,12 +26,24 @@ SECRET_PATHS_PIN="924410b9f535ee0c6899cb275fade44fde2f2410"
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 SPEC="${SCRIPT_DIR}/secret-paths.v1.json"
+
+# `check-secret-paths.sh --is-secret PATH...` matches the given paths only (the
+# runner's secret-file write guard in tamma-channel.sh): exit 0 when any is a
+# secret file, 1 when none is, 2 when the check could not run. No receipt.
+IS_SECRET_MODE=false
+if [ "${1:-}" = "--is-secret" ]; then
+  IS_SECRET_MODE=true
+  shift
+fi
+
 TAMMA_DIR="${TAMMA_DIR:-.tamma}"
 RECEIPT="${TAMMA_DIR}/hygiene.json"
-mkdir -p "$TAMMA_DIR" 2>/dev/null || {
-  echo "hygiene-check: could not create the receipt directory. Nothing will be committed."
-  exit 1
-}
+if [ "$IS_SECRET_MODE" = false ]; then
+  mkdir -p "$TAMMA_DIR" 2>/dev/null || {
+    echo "hygiene-check: could not create the receipt directory. Nothing will be committed."
+    exit 1
+  }
+fi
 
 receipt() {
   # $1 = outcome, $2 = secret count. Fixed strings and an integer only.
@@ -40,6 +52,7 @@ receipt() {
 }
 
 fail() {
+  [ "$IS_SECRET_MODE" = false ] || exit 2
   receipt failed 0
   echo "hygiene-check: failed ($1). Nothing will be committed."
   exit 1
@@ -119,6 +132,14 @@ is_secret() {
   done
   return 1
 }
+
+if [ "$IS_SECRET_MODE" = true ]; then
+  for path in "$@"; do
+    is_secret "$path"
+    case "$?" in 0) exit 0 ;; 1) ;; *) exit 2 ;; esac
+  done
+  exit 1
+fi
 
 STAGED="$(mktemp)" || fail "mktemp"
 trap 'rm -f "$STAGED"' EXIT

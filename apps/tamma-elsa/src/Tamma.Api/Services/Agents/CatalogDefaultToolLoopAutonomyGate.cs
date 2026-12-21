@@ -140,7 +140,16 @@ public sealed class CatalogDefaultToolLoopAutonomyGate : IToolLoopAutonomyGate
     /// no person is asked.
     /// </summary>
     public static bool IsRefusedOutright(string? reason) =>
-        reason is ReasonUnknownTool or AutonomyGateEvaluator.ReasonDisabled or AutonomyGateEvaluator.ReasonRoleNotAllowed;
+        reason is ReasonUnknownTool or ReasonSecretFile
+            or AutonomyGateEvaluator.ReasonDisabled or AutonomyGateEvaluator.ReasonRoleNotAllowed;
+
+    /// <summary>
+    /// A file write that names a secret file (port of tamma-desktop #1021): an <c>.env</c>
+    /// file, a credential, a key, anything on the shared secret list, including a path a
+    /// multi-path edit or a patch names. One floor before any classification, policy or dial:
+    /// refused outright, so no grant, remembered answer or person lets it run.
+    /// </summary>
+    public const string ReasonSecretFile = "secret-file";
 
     /// <inheritdoc />
     public ToolLoopGateDecision Evaluate(string toolName, string? argumentsJson)
@@ -149,6 +158,18 @@ public sealed class CatalogDefaultToolLoopAutonomyGate : IToolLoopAutonomyGate
     /// <inheritdoc />
     public ToolLoopGateDecision Evaluate(string toolName, string? argumentsJson, int dial)
     {
+        // The secret-file floor (port of tamma-desktop #1021) comes first: it does not
+        // depend on the catalog, the policy, break-glass or the dial.
+        if (Actions.FilePathScreen.WritesSecretFile(toolName, argumentsJson))
+        {
+            _logger?.LogWarning(
+                "Autonomy gate REFUSED tool '{ToolName}': it writes a secret file", toolName?.Trim());
+            return new ToolLoopGateDecision(
+                ToolLoopGateOutcome.Denied, new ActionKey(ActionNamespace.Tool, ToolAction.FileWrite.ToWire()),
+                AutonomyDial.AlwaysHuman, dial, ReasonSecretFile);
+        }
+
+
         // Owner rule (2026-12-06): every command maps to an action, with no fallback.
         // A name with no catalog action is never allowed silently (it was, under epic
         // D2): it is denied to a person at every dial, as Tamma Desktop's unknown tool

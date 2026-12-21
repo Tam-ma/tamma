@@ -57,6 +57,17 @@ public static class SecretPaths
         return false;
     }
 
+    /// <summary>
+    /// True when the list says <paramref name="path"/> is never secret, wherever it sits:
+    /// an <c>.env</c> template or a <c>*.pub</c> public key.
+    /// </summary>
+    public static bool IsNeverSecret(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return false;
+        var name = path.Replace('\\', '/').Split('/', StringSplitOptions.RemoveEmptyEntries).LastOrDefault()?.ToLowerInvariant();
+        return name is not null && (s_spec.NeverSecretSuffixes.Any(name.EndsWith) || s_spec.Templates.Contains(name));
+    }
+
     /// <summary>How many of <paramref name="paths"/> are secret files.</summary>
     public static int CountSecrets(IEnumerable<string?>? paths)
         => paths?.Count(IsSecret) ?? 0;

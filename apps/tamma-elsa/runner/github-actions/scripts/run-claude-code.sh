@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tamma-runner-version: 1.24.0
+# tamma-runner-version: 1.25.0
 #
 # Tamma runner — claude-code provider (story 40-1, AC2/AC6).
 #
@@ -1977,6 +1977,7 @@ CHANNEL_STATE="${TAMMA_CHANNEL_DIR:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}/tamma-channe
 # an error) exits 2, which blocks the call.
 quoted_script="'$(printf '%s' "$CHANNEL_SCRIPT" | sed "s/'/'\\\\''/g")'"
 HOOK_CMD="bash ${quoted_script} hook || { echo 'Tool call refused: the Tamma hook failed (fail closed).' >&2; exit 2; }"
+GUARD_CMD="bash ${quoted_script} guard || { echo 'Tool call refused: the secret-file check failed (fail closed).' >&2; exit 2; }"
 HOOKS_JSON=""
 HOOK_MODE=""
 NO_ACTION_TOOLS='[]'
@@ -2008,10 +2009,13 @@ if jq -e '.channel.url | strings | select(length > 0)' "${TAMMA_DIR}/agent-confi
   echo "Tool approvals: asked of Tamma over the run's channel." >> "$LOG"
 elif [ "$IS_REVIEW" != true ]; then
   # No channel: the agent's question still goes through the hook, which keeps it
-  # and stops the agent, so the run waits on the person (runner 1.22.0+). Other
-  # tools keep the mode above.
-  HOOKS_JSON="$(jq -cn --arg cmd "$HOOK_CMD" \
-    '{PreToolUse: [{matcher: "AskUserQuestion", hooks: [{type: "command", command: $cmd, timeout: 60}]}]}')"
+  # and stops the agent, so the run waits on the person (runner 1.22.0+). A file
+  # edit goes through the secret-file guard, which refuses a secret file (links
+  # resolved) and otherwise leaves it to the mode above (runner 1.25.0+, port of
+  # tamma-desktop #1021). Other tools keep the mode above.
+  HOOKS_JSON="$(jq -cn --arg cmd "$HOOK_CMD" --arg guard "$GUARD_CMD" \
+    '{PreToolUse: [{matcher: "AskUserQuestion", hooks: [{type: "command", command: $cmd, timeout: 60}]},
+      {matcher: "Write|Edit|MultiEdit|NotebookEdit", hooks: [{type: "command", command: $guard, timeout: 60}]}]}')"
 fi
 
 if [ -n "$HOOKS_JSON" ]; then

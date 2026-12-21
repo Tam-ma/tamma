@@ -417,6 +417,30 @@ public class RunnerToolApprovalTests
         handled.Reply.Data["code"]!.GetValue<string>().Should().Be("bad_request");
     }
 
+    [Test]
+    public async Task AWriteToASecretFile_IsRefused_EvenWithAGrantForTheRun_AndNoPersonIsAsked()
+    {
+        // Port of tamma-desktop #1021: the real gate's shape for a write that names .env.
+        var write = new ActionKey(ActionNamespace.Tool, ToolAction.FileWrite.ToWire());
+        _gate.Next = new ToolLoopGateDecision(ToolLoopGateOutcome.Denied, write, AutonomyDial.AlwaysHuman, 100,
+            CatalogDefaultToolLoopAutonomyGate.ReasonSecretFile);
+        _ledger.Setup(l => l.TryConsumeAsync(Tenant, null, "sess-1", write.ToWire(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ActionAuthorization { Id = Guid.NewGuid(), TenantId = Tenant });
+
+        var (data, _) = await DecideAsync(new RunnerMessage("m1", RunnerToolApprovalHandler.MessageType, null, new JsonObject
+        {
+            ["tool"] = "Write",
+            ["input"] = new JsonObject { ["file_path"] = ".env" },
+        }));
+
+        data["decision"]!.GetValue<string>().Should().Be("deny");
+        data["decidedBy"]!.GetValue<string>().Should().Be("refused");
+        data["reason"]!.GetValue<string>().Should().Contain("secret file").And.NotContain("A person has been asked");
+        _ledger.Verify(l => l.TryConsumeAsync(It.IsAny<Guid?>(), It.IsAny<Guid?>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+        _memory.VerifyNoOtherCalls();
+        _gateEvents.Should().BeEmpty();
+    }
+
     [TestCase(AutonomyGateEvaluator.ReasonDisabled)]
     [TestCase(AutonomyGateEvaluator.ReasonRoleNotAllowed)]
     public async Task AnActionThePolicyTurnedOff_IsRefused_WithNoGrantMemoryOrAsk(string reason)
