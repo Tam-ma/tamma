@@ -79,7 +79,7 @@ describe('TaskView', () => {
       expect(screen.getByText('autonomy level 65: Design requires human acceptance')).toBeInTheDocument();
     });
 
-    const lineageLink = screen.getByRole('link', { name: /view lineage/i });
+    const lineageLink = screen.getByRole('link', { name: /view history/i });
     expect(lineageLink).toHaveAttribute('href', SAMPLE_TASK.lineageUrl);
 
     await user.click(screen.getByRole('button', { name: 'Act' }));

@@ -19,15 +19,21 @@ public static class StatusSourceText
     public static IReadOnlyList<StatusSourceSection> Document(string? json)
     {
         if (string.IsNullOrWhiteSpace(json)) return [];
-        // Redacted before anything is cut or joined, so no part of a credential can be left over.
-        using var body = JsonDocument.Parse(CredentialRedactor.RedactJsonStrings(json)!);
-        return body.RootElement.ValueKind == JsonValueKind.Object
-            ? Fields(body.RootElement.EnumerateObject().Select(p => (p.Name, p.Value)))
-            : Bound([new StatusSourceSection("Text", Render(body.RootElement, 0))]);
+        try
+        {
+            using var body = JsonDocument.Parse(json);
+            return body.RootElement.ValueKind == JsonValueKind.Object
+                ? Fields(body.RootElement.EnumerateObject().Select(p => (p.Name, p.Value)))
+                : Bound([new StatusSourceSection("Text", Render(null, body.RootElement, 0))]);
+        }
+        catch (JsonException)
+        {
+            return Plain("Text", CredentialRedactor.Withheld);
+        }
     }
 
     public static IReadOnlyList<StatusSourceSection> Fields(IEnumerable<(string Name, JsonElement Value)> fields) =>
-        Bound(fields.Select(f => new StatusSourceSection(StatusAnswerWords.Name(f.Name), Render(f.Value, 0))));
+        Bound(fields.Select(f => new StatusSourceSection(StatusAnswerWords.Name(f.Name), Render(f.Name, f.Value, 0))));
 
     public static IReadOnlyList<StatusSourceSection> Plain(string heading, string? text) =>
         Bound([new StatusSourceSection(heading, text ?? string.Empty)]);
@@ -47,23 +53,30 @@ public static class StatusSourceText
         return kept;
     }
 
-    private static string Render(JsonElement value, int depth)
+    /// <summary>
+    /// A value as text. The stored name decides first: the value of <c>apiKey</c> is never shown, and
+    /// only a state, role or type is said in words. Anything else stays as stored. Every string is
+    /// redacted before it is reworded or joined, so no part of a credential can be left over.
+    /// </summary>
+    private static string Render(string? name, JsonElement value, int depth)
     {
+        if (CredentialRedactor.NamesCredential(name) && value.ValueKind is not (JsonValueKind.Null or JsonValueKind.True or JsonValueKind.False))
+            return CredentialRedactor.Placeholder;
         var indent = new string(' ', depth * 2);
         switch (value.ValueKind)
         {
             case JsonValueKind.Object:
                 return string.Join('\n', value.EnumerateObject()
-                    .Select(p => (p.Name, Text: Render(p.Value, depth + 1)))
-                    .Where(p => p.Text.Length > 0)
-                    .Select(p => $"{indent}{StatusAnswerWords.Name(p.Name)}: {(Nested(value.GetProperty(p.Name)) ? "\n" : string.Empty)}{p.Text}"));
+                    .Select(p => (p.Name, Text: Render(p.Name, p.Value, depth + 1), Nested: Nested(p.Value)))
+                    .Where(p => !string.IsNullOrWhiteSpace(p.Text))
+                    .Select(p => $"{indent}{StatusAnswerWords.Name(p.Name)}: {(p.Nested && p.Text != CredentialRedactor.Placeholder ? "\n" : string.Empty)}{p.Text}"));
             case JsonValueKind.Array:
                 return string.Join('\n', value.EnumerateArray()
-                    .Select(item => (Item: item, Text: Render(item, depth + 1)))
-                    .Where(i => i.Text.Length > 0)
-                    .Select(i => $"{indent}- {i.Text.TrimStart()}"));
+                    .Select(item => (Text: Render(name, item, depth + 1), Nested: Nested(item)))
+                    .Where(i => !string.IsNullOrWhiteSpace(i.Text))
+                    .Select(i => $"{indent}- {(i.Nested ? i.Text.TrimStart() : i.Text)}"));
             case JsonValueKind.String:
-                return StatusAnswerWords.Text(value.GetString()!.Trim());
+                return StatusAnswerWords.Field(name, CredentialRedactor.RedactKeepLines(value.GetString())!);
             case JsonValueKind.True: return "Yes";
             case JsonValueKind.False: return "No";
             case JsonValueKind.Number: return value.GetRawText();
@@ -83,6 +96,6 @@ public static class StatusSourceText
                 continue;
             sb.Append(c);
         }
-        return sb.ToString().Trim();
+        return sb.ToString().TrimEnd().TrimStart('\n');
     }
 }

@@ -28,6 +28,21 @@ public sealed class StatusAnswerWordsTests
         }
     }
 
+    [TestCase("completed", "Completed", "مكتمل")]
+    [TestCase("failed", "Failed", "فشل")]
+    [TestCase("faulted", "Failed", "فشل")]
+    [TestCase("cancelled", "Cancelled", "ملغى")]
+    [TestCase("rejected", "Rejected", "مرفوض")]
+    [TestCase("waiting", "Waiting", "بالانتظار")]
+    [TestCase("awaiting_review", "Waiting for review", "بانتظار المراجعة")]
+    [TestCase("awaiting_approval", "Waiting for approval", "بانتظار الموافقة")]
+    [TestCase("awaiting_answer", "Waiting for an answer", "بانتظار إجابة")]
+    public void The_states_people_act_on_have_exactly_these_words(string state, string english, string arabic)
+    {
+        StatusAnswerWords.State(state, arabic: false).Should().Be(english);
+        StatusAnswerWords.State(state, arabic: true).Should().Be(arabic);
+    }
+
     [TestCase("awaiting_review", "reviewer", "Waiting for review")]
     [TestCase("awaiting_approval", "owner", "Waiting for approval from the owner")]
     [TestCase("waiting", "tenant_admin", "Waiting on an admin")]

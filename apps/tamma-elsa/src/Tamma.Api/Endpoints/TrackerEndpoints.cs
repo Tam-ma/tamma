@@ -247,7 +247,7 @@ public static class TrackerEndpoints
     {
         try
         {
-            var item = await tracker.GetWorkItemAsync(id);
+            var item = await tracker.GetWorkItemAsync(id, http.User.GetUserId());
             if (item is null)
                 return NotFound("work item", id);
             SetETag(http, item.Version);
@@ -265,7 +265,7 @@ public static class TrackerEndpoints
     {
         try
         {
-            var item = await tracker.GetWorkItemByKeyAsync(key);
+            var item = await tracker.GetWorkItemByKeyAsync(key, http.User.GetUserId());
             if (item is null)
             {
                 return Results.NotFound(new
@@ -547,11 +547,12 @@ public static class TrackerEndpoints
         Guid id,
         long? cursor,
         int? limit,
-        ITrackerService tracker)
+        ITrackerService tracker,
+        ClaimsPrincipal principal)
     {
         try
         {
-            var page = await tracker.GetWorkItemTimelineAsync(id, cursor, limit ?? 50);
+            var page = await tracker.GetWorkItemTimelineAsync(id, principal.GetUserId(), cursor, limit ?? 50);
             if (page is null)
                 return NotFound("work item", id);
 

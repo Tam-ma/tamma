@@ -128,8 +128,8 @@ public sealed class StatusSourceLinksTests
         Add(OrchestratorEvents.WorkflowDispatched, $"{{\"userId\":\"{UserId:D}\"}}", "{\"workflowInstanceId\":\"wf 1/a\",\"issueId\":\"TAM-42\"}");
         AddDocument("TAM-42");
         var item = new WorkItemEntity { Id = Guid.NewGuid(), Key = "TAM-42", Title = "Checkout", Status = "open", Kind = "issue" };
-        _tracker.Setup(t => t.GetWorkItemByKeyAsync("TAM-42")).ReturnsAsync(item);
-        _tracker.Setup(t => t.GetWorkItemAsync(item.Id)).ReturnsAsync(item);
+        _tracker.Setup(t => t.GetWorkItemByKeyAsync("TAM-42", UserId)).ReturnsAsync(item);
+        _tracker.Setup(t => t.GetWorkItemAsync(item.Id, UserId)).ReturnsAsync(item);
 
         var sources = await Gather("Is TAM-42 done?");
 
@@ -265,7 +265,101 @@ public sealed class StatusSourceLinksTests
         ((IValueHttpResult)hidden).Value.Should().BeEquivalentTo(((IValueHttpResult)missing).Value);
     }
 
+    // ── when it changed, not when it was read ──
+
+    [Test]
+    public async Task A_page_says_when_the_thing_itself_changed_and_nothing_when_that_is_not_known()
+    {
+        var weeksAgo = DateTime.UtcNow.AddDays(-21);
+        async Task<DateTimeOffset?> Changed(string kind, string id) =>
+            ((ChatEndpoints.StatusSourceView)((IValueHttpResult)await Get(TenantId, UserId, kind, id)).Value!).ChangedAt;
+
+        var item = new WorkItemEntity { Id = Guid.NewGuid(), Key = "TAM-42", Title = "Refund", Status = "todo", Kind = "story", UpdatedAt = weeksAgo };
+        _tracker.Setup(t => t.GetWorkItemAsync(item.Id, UserId)).ReturnsAsync(item);
+        (await Changed("work-item", item.Id.ToString())).Should().Be(new DateTimeOffset(weeksAgo));
+
+        Add("WORKFLOW.STARTED", "{\"correlationId\":\"wf-mine\",\"repository\":\"acme/shop\"}");
+        (await Changed("run", "wf-mine")).Should().BeNull("the engine gave no time");
+        _elsa.Setup(e => e.GetWorkflowStatusAsync("wf-mine"))
+            .ReturnsAsync(new WorkflowStatus { WorkflowName = "debugging", Status = "Running", SubStatus = "Suspended", UpdatedAt = weeksAgo });
+        (await Changed("run", "wf-mine")).Should().Be(new DateTimeOffset(weeksAgo));
+        _elsa.Setup(e => e.GetWorkflowStatusAsync("wf-mine"))
+            .ReturnsAsync(new WorkflowStatus { WorkflowName = "debugging", Status = "Finished", CompletedAt = weeksAgo, UpdatedAt = DateTime.UtcNow });
+        (await Changed("run", "wf-mine")).Should().Be(new DateTimeOffset(weeksAgo));
+
+        var doc = AddDocument("acme/shop#43");
+        doc.UpdatedAt = weeksAgo;
+        (await Changed("document", doc.Id.ToString())).Should().Be(new DateTimeOffset(weeksAgo));
+        var evt = Add("CI.RUN.FAILED", "{\"repository\":\"acme/shop\"}");
+        evt.CreatedAt = weeksAgo;
+        (await Changed("event", evt.Id.ToString())).Should().Be(new DateTimeOffset(weeksAgo));
+    }
+
+    // ── work items follow the tracker's own rule ──
+
+    [Test]
+    public async Task A_work_item_the_list_hides_from_the_person_is_not_found_and_not_linked()
+    {
+        var item = new WorkItemEntity { Id = Guid.NewGuid(), Key = "TAM-42", Title = "Private", Status = "in_progress", Kind = "story", CreatedByUserId = OtherUser };
+        var repository = new Mock<IWorkItemRepository>();
+        repository.Setup(r => r.GetAsync(item.Id)).ReturnsAsync(item);
+        repository.Setup(r => r.GetByKeyAsync("TAM-42")).ReturnsAsync(item);
+        _audience.Setup(a => a.CanSeeAsync(It.IsAny<Guid>(), It.Is<TaskRef>(t => t.IssueId == "TAM-42" && t.DocumentId == null)))
+            .ReturnsAsync((Guid user, TaskRef t) => t.InitiatorUserId == user);
+        var tenant = new Mock<ITenantContext>();
+        tenant.SetupGet(c => c.TenantId).Returns(TenantId);
+        ITrackerService service = new TrackerService(
+            Mock.Of<IProjectRepository>(), repository.Object, Mock.Of<ITrackerPreferenceRepository>(), _audience.Object, tenant.Object);
+        _tracker.Setup(t => t.GetWorkItemAsync(It.IsAny<Guid>(), It.IsAny<Guid?>())).Returns((Guid id, Guid? viewer) => service.GetWorkItemAsync(id, viewer));
+        _tracker.Setup(t => t.GetWorkItemByKeyAsync(It.IsAny<string>(), It.IsAny<Guid?>())).Returns((string key, Guid? viewer) => service.GetWorkItemByKeyAsync(key, viewer));
+        var doc = AddDocument("TAM-42");
+
+        Status(await Get(TenantId, UserId, "work-item", item.Id.ToString())).Should().Be(404);
+        (await Read(StatusSourcePage.Document, doc.Id.ToString()))!.Links.Should().BeEmpty();
+        (await Gather("Is TAM-42 done?")).Should().NotContain(s => s.Kind == StatusSourceKind.TrackerIssue);
+        var http = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity([new Claim("sub", UserId.ToString())], "test")) };
+        Status(await TrackerEndpoints.GetWorkItem(item.Id, service, http)).Should().Be(404);
+        Status(await TrackerEndpoints.GetWorkItemByKey("TAM-42", service, http)).Should().Be(404);
+        Status(await TrackerEndpoints.GetTimeline(item.Id, null, null, service, http.User)).Should().Be(404);
+
+        item.CreatedByUserId = UserId;
+        Status(await Get(TenantId, UserId, "work-item", item.Id.ToString())).Should().Be(200);
+        (await Read(StatusSourcePage.Document, doc.Id.ToString()))!.Links.Should().ContainSingle();
+        Status(await TrackerEndpoints.GetWorkItem(item.Id, service, http)).Should().Be(200);
+    }
+
+    // ── redacted before it is reworded ──
+
+    [Test]
+    public async Task A_credential_in_an_event_is_hidden_before_codes_are_turned_into_words()
+    {
+        const string secret = "sk_live_abcdef-ghijkl";
+        var evt = Add("CI.RUN.FAILED", "{\"repository\":\"acme/shop\"}", $"{{\"reason\":\"{secret}\",\"error\":\"{secret}\",\"detail\":{{\"apiKey\":\"plainvalue\",\"type\":\"{secret}\"}}}}");
+
+        var page = (await Read(StatusSourcePage.Event, evt.Id.ToString()))!;
+
+        page.Record.Summary.Should().Be("[REDACTED]");
+        string.Join('\n', page.Sections.Select(s => s.Text)).ToLowerInvariant().Should().Contain("[redacted]").And.NotContainAny("sk", "abcdef", "plainvalue");
+    }
+
     // ── plain words, and the real thing ──
+
+    [TestCase("CODE.GENERATED.SUCCESS", "حدث: نجح — توليد الشيفرة")]
+    [TestCase("GIT.COMMIT.SUCCESS", "حدث: نجح — حفظ التغييرات في Git")]
+    [TestCase("DEPLOY.PIPELINE.FAILED", "حدث: فشل — النشر")]
+    [TestCase("BRANCH.CREATED.SUCCESS", "حدث: نجح — إنشاء الفرع")]
+    [TestCase("NEWTHING.MADE.SUCCESS", "حدث: نجح — «Newthing made»")]
+    public async Task An_arabic_answer_says_what_an_event_was_about(string type, string expected)
+    {
+        Add(type, "{\"repository\":\"acme/shop\"}");
+        const string question = "ما حالة المشروع؟";
+        var classification = StatusAnswerFlowSelector.Classify(question);
+        var (sources, kinds) = await Gatherer().GatherAsync(Guid.NewGuid(), new StatusAnswerRequest(TenantId, UserId, Guid.NewGuid(), question),
+            classification, Enum.GetValues<StatusSourceKind>(), attempt: 1);
+
+        StatusAnswerFormatter.BuildDraft(Guid.NewGuid(), classification, StatusAnswerReconciler.Reconcile(sources, kinds)).RenderedReply
+            .Should().Contain(expected);
+    }
 
     [TestCase("What is the status of acme/shop#43?", "Plan, written by the developer (acme/shop#43, version 1): Waiting for review")]
     [TestCase("ما حالة acme/shop#43؟", "الخطة، أعدّها المطوّر (acme/shop#43، النسخة 1): بانتظار المراجعة")]
@@ -299,7 +393,7 @@ public sealed class StatusSourceLinksTests
 
         page.Sections.Select(s => s.Heading).Should().Equal("Tasks", "Notes");
         page.Sections[0].Text.Should().Contain("Refund to\ngift card").And.Contain("src/refund.ts").And.NotContain("\u202E").And.NotContain("Depends");
-        page.Sections[1].Text.Should().NotContain("ghp_");
+        page.Sections[1].Text.Should().Be("token: [REDACTED]");
         page.Links.Should().Equal(new StatusSourceLink("Open issue #43", "https://github.com/acme/shop/issues/43"));
     }
 
@@ -330,7 +424,7 @@ public sealed class StatusSourceLinksTests
             Id = Guid.NewGuid(), Key = "TAM-42", Title = "Refund", Status = "in_progress", Kind = "story", Priority = "high",
             Description = "Refund to the card", ExternalRefJson = "{\"url\":\"javascript:alert(1)\"}",
         };
-        _tracker.Setup(t => t.GetWorkItemAsync(item.Id)).ReturnsAsync(item);
+        _tracker.Setup(t => t.GetWorkItemAsync(item.Id, UserId)).ReturnsAsync(item);
         var page = (await Read(StatusSourcePage.WorkItem, item.Id.ToString()))!;
         page.Links.Should().BeEmpty();
         page.Record.Summary.Should().Be("Story, high priority");

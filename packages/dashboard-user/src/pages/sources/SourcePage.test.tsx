@@ -33,7 +33,7 @@ describe('SourcePage', () => {
       state: 'suspended',
       stateText: 'Paused, waiting on the reviewer',
       summary: 'at Wait for review',
-      observedAt: '2026-12-01T00:00:00Z',
+      changedAt: null,
       waitingOn: 'reviewer',
       repository: null,
       issueId: null,
@@ -50,6 +50,7 @@ describe('SourcePage', () => {
     expect(screen.getByRole('heading', { name: 'Workflow run' })).toBeInTheDocument();
     expect(screen.getByText('#42')).toBeInTheDocument();
     expect(screen.queryByText('Repository')).toBeNull();
+    expect(screen.queryByText('Last change')).toBeNull(); // not known
     expect(screen.queryByText(/suspended/)).toBeNull();
     expect(screen.getByText(/line one/).textContent).toBe('line one\nline two');
     expect(screen.getByText(/1 hour ago/)).toBeInTheDocument();
@@ -61,6 +62,16 @@ describe('SourcePage', () => {
     ]);
     expect(document.querySelector('img')).toBeNull();
     expect(String((fetchFn.mock.calls[0] as unknown[])[0])).toContain('/api/chat/sources/run/wf%201%2Fa');
+  });
+
+  it('says when the thing itself last changed', async () => {
+    const changedAt = new Date(Date.now() - 21 * 86_400_000).toISOString();
+    open('/sources/work-item/1', 200, {
+      kind: 'work-item', title: 'TAM-42', state: 'ready', stateText: 'Ready to start', summary: '', changedAt,
+      waitingOn: null, repository: null, issueId: null, pullRequestNumber: null, sections: [], steps: [], links: [],
+    });
+    expect(await screen.findByText('Last change')).toBeInTheDocument();
+    expect(screen.getByText('(3 weeks ago)')).toBeInTheDocument();
   });
 
   it('says the same for a missing source and one the person may not see', async () => {

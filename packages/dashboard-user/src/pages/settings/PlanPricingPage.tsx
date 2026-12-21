@@ -86,7 +86,7 @@ export function PlanPricingPage(): JSX.Element {
       <div>
         <h1 className="text-2xl font-bold text-gray-900">Plan &amp; Pricing</h1>
         <p className="mt-1 text-sm text-gray-500">
-          Your current plan, entitlement headroom, and cost estimates.
+          Your current plan, how much of it you have used, and cost estimates.
           {!canMutate && ' You have read-only access; ask an owner to change the plan.'}
         </p>
       </div>
@@ -149,7 +149,7 @@ export function PlanPricingPage(): JSX.Element {
             </section>
 
             <section className="bg-white border border-gray-200 rounded-md p-4 space-y-4">
-              <h2 className="text-sm font-semibold text-gray-900">Entitlements &amp; headroom</h2>
+              <h2 className="text-sm font-semibold text-gray-900">What your plan includes</h2>
               {entitlements && entitlements.limits.length > 0 ? (
                 <div className="space-y-4">
                   {entitlements.limits.map((line) => (
@@ -157,7 +157,7 @@ export function PlanPricingPage(): JSX.Element {
                   ))}
                 </div>
               ) : (
-                <p className="text-sm text-gray-500">No entitlements resolved for this plan.</p>
+                <p className="text-sm text-gray-500">This plan lists no limits.</p>
               )}
             </section>
 

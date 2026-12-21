@@ -176,6 +176,7 @@ public class UserDashboardEndpointHandlerTests
         var root = JsonDocument.Parse(payload).RootElement;
         root.GetProperty("total").GetInt32().Should().Be(3);
         root.GetProperty("runs").GetArrayLength().Should().Be(3);
+        root.GetProperty("runs")[0].GetProperty("definitionName").GetString().Should().Be("llm-call", "a person cannot read the definition's id");
     }
 
     [Test]

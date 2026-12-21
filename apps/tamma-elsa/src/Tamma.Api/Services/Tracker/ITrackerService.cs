@@ -120,10 +120,14 @@ public interface ITrackerService
 
     // ──────────────────────── Work items (no mode split) ────────────────────
 
-    Task<WorkItemEntity?> GetWorkItemAsync(Guid id);
+    /// <summary>
+    /// One work item; null when it does not exist or <paramref name="viewerUserId"/> may not see
+    /// it, by the same rule as <see cref="ListWorkItemsAsync"/>. A null viewer is the engine itself.
+    /// </summary>
+    Task<WorkItemEntity?> GetWorkItemAsync(Guid id, Guid? viewerUserId);
 
-    /// <summary>Resolve a wire key (<c>TAM-142</c>) — current-or-previous (44-0 AC8).</summary>
-    Task<WorkItemEntity?> GetWorkItemByKeyAsync(string key);
+    /// <summary>Resolve a wire key (<c>TAM-142</c>) — current-or-previous (44-0 AC8). Same viewer rule.</summary>
+    Task<WorkItemEntity?> GetWorkItemByKeyAsync(string key, Guid? viewerUserId);
 
     /// <summary>
     /// Filtered, keyset-paged list. <paramref name="viewerUserId"/> is the
@@ -152,7 +156,7 @@ public interface ITrackerService
     /// and <c>ESCALATION.*</c> families), keyset-paged on <c>SequenceNumber</c>.
     /// Returns <c>null</c> when the work item does not exist.
     /// </summary>
-    Task<WorkItemTimelinePage?> GetWorkItemTimelineAsync(Guid id, long? cursor, int limit);
+    Task<WorkItemTimelinePage?> GetWorkItemTimelineAsync(Guid id, Guid? viewerUserId, long? cursor, int limit);
 
     // ─────── Preferences — the ONE paired, never-joined surface (AC5/AC8) ────
 

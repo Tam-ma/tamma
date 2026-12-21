@@ -104,7 +104,7 @@ public static class ChatEndpoints
             StatusAnswerFormatter.Clean(source.State),
             StatusAnswerWords.Status(source.State, source.WaitingOn, arabic: false),
             StatusAnswerFormatter.Clean(source.Summary),
-            source.ObservedAt,
+            source.ChangedAt,
             source.WaitingOn is null ? null : StatusAnswerFormatter.Clean(source.WaitingOn),
             source.Repository is null ? null : StatusAnswerFormatter.Clean(source.Repository),
             source.IssueId is null ? null : StatusAnswerFormatter.Clean(source.IssueId),
@@ -119,7 +119,7 @@ public static class ChatEndpoints
     /// <c>State</c> and <c>WaitingOn</c> are the raw codes; <c>StateText</c> says both in words.
     /// </summary>
     public sealed record StatusSourceView(
-        string Kind, string Title, string State, string StateText, string Summary, DateTimeOffset ObservedAt,
+        string Kind, string Title, string State, string StateText, string Summary, DateTimeOffset? ChangedAt,
         string? WaitingOn, string? Repository, string? IssueId, int? PullRequestNumber,
         IReadOnlyList<StatusSourceSection> Sections, IReadOnlyList<StatusSourceStep> Steps, IReadOnlyList<StatusSourceLink> Links);
 

@@ -103,10 +103,14 @@ function Details({ source, conversation }: { source: StatusSource; conversation:
                 </dd>
               </div>
             ))}
-          <dt className="text-gray-500">Last change</dt>
-          <dd className="text-gray-900">
-            <When at={source.observedAt} />
-          </dd>
+          {source.changedAt !== null && (
+            <>
+              <dt className="text-gray-500">Last change</dt>
+              <dd className="text-gray-900">
+                <When at={source.changedAt} />
+              </dd>
+            </>
+          )}
         </dl>
         {source.links.length > 0 && (
           <div className="mt-4 flex flex-wrap gap-2">

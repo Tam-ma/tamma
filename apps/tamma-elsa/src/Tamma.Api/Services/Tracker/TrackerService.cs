@@ -191,18 +191,33 @@ public sealed class TrackerService(
     // ═══════════════════════════ Work items ═════════════════════════════════
 
     /// <inheritdoc />
-    public Task<WorkItemEntity?> GetWorkItemAsync(Guid id)
+    public async Task<WorkItemEntity?> GetWorkItemAsync(Guid id, Guid? viewerUserId)
     {
         EnsureTenant();
-        return workItems.GetAsync(id);
+        return await workItems.GetAsync(id) is { } item && await CanSeeAsync(item, viewerUserId) ? item : null;
     }
 
     /// <inheritdoc />
-    public Task<WorkItemEntity?> GetWorkItemByKeyAsync(string key)
+    public async Task<WorkItemEntity?> GetWorkItemByKeyAsync(string key, Guid? viewerUserId)
     {
         EnsureTenant();
-        return workItems.GetByKeyAsync(key);
+        return await workItems.GetByKeyAsync(key) is { } item && await CanSeeAsync(item, viewerUserId) ? item : null;
     }
+
+    /// <summary>
+    /// Whether the viewer may see the item: the one rule for a list, a single item and its timeline.
+    /// Everyone may while the stub resolver is registered, and so may the engine (no viewer).
+    /// </summary>
+    private async Task<bool> CanSeeAsync(WorkItemEntity item, Guid? viewerUserId) =>
+        // KNOWN GAP, recorded not fixed (review MINOR-8, 2026-07-29): the
+        // TaskRef is keyed on the CREATOR. TaskRef carries exactly one
+        // principal axis (InitiatorUserId) and Story 39-20 owns that shape,
+        // so there is no assignee axis to add here and passing an assignee
+        // AS the initiator would lie to the resolver. Consequence: an item
+        // ASSIGNED TO the viewer but created by someone else is filtered OUT;
+        // pinned by Visibility_is_keyed_on_the_creator_not_the_assignee.
+        IsStubResolver || viewerUserId is not Guid viewer
+        || await audienceResolver.CanSeeAsync(viewer, new TaskRef(tenantContext.TenantId ?? Guid.Empty, item.CreatedByUserId, null, item.Key));
 
     /// <inheritdoc />
     public async Task<WorkItemPage> ListWorkItemsAsync(WorkItemListQuery query, Guid? viewerUserId)
@@ -259,27 +274,13 @@ public sealed class TrackerService(
         // stays tenant-scoped and SAYS SO on the wire. The check is on the
         // registered TYPE, so it self-clears the moment Story 39-20 swaps the DI
         // registration — no code change here.
-        if (IsStubResolver || viewerUserId is not Guid viewer)
+        if (IsStubResolver || viewerUserId is null)
             return new WorkItemPage(page, nextCursor, VisibilityTenant, rollups);
 
-        var tenantId = tenantContext.TenantId ?? Guid.Empty;
         var visible = new List<WorkItemEntity>(page.Count);
         foreach (var item in page)
         {
-            // KNOWN GAP, recorded not fixed (review MINOR-8, 2026-07-29): the
-            // TaskRef is keyed on the CREATOR. TaskRef carries exactly one
-            // principal axis (InitiatorUserId) and Story 39-20 owns that shape,
-            // so there is no assignee axis to add here and passing an assignee
-            // AS the initiator would lie to the resolver. Consequence the day
-            // 39-20's real resolver replaces the stub: an item ASSIGNED TO the
-            // viewer but created by someone else is filtered OUT of that
-            // viewer's own list. Dormant today — the branch is unreachable while
-            // IsStubResolver is true. 39-20 must widen TaskRef (or add an
-            // assignee-aware overload) at the same time it swaps the DI
-            // registration; pinned by
-            // Visibility_is_keyed_on_the_creator_not_the_assignee.
-            var task = new TaskRef(tenantId, item.CreatedByUserId, null, item.Key);
-            if (await audienceResolver.CanSeeAsync(viewer, task))
+            if (await CanSeeAsync(item, viewerUserId))
                 visible.Add(item);
         }
         return new WorkItemPage(visible, nextCursor, VisibilityPerUser, rollups);
@@ -505,11 +506,10 @@ public sealed class TrackerService(
     }
 
     /// <inheritdoc />
-    public async Task<WorkItemTimelinePage?> GetWorkItemTimelineAsync(Guid id, long? cursor, int limit)
+    public async Task<WorkItemTimelinePage?> GetWorkItemTimelineAsync(Guid id, Guid? viewerUserId, long? cursor, int limit)
     {
         EnsureTenant();
-        var item = await workItems.GetAsync(id);
-        if (item is null)
+        if (await GetWorkItemAsync(id, viewerUserId) is not { } item)
             return null;
 
         var clamped = limit is > 0 and <= 200 ? limit : 50;

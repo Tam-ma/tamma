@@ -35,10 +35,19 @@ current page.
 - A page can pass its tests and still be useless to the reader. Full-window pictures with
   realistic data found what tests did not: codes, raw seconds, white borders, no way back.
 
+- "Read now" and "changed" are two different times. A live record's read time, shown as its last
+  change, made a task untouched for weeks look fresh.
+- Redact first, reword second: putting spaces in `sk_live_…` hides it from the pattern that would
+  have caught it. A field's stored name can be the only sign that its value is a credential.
+- Reading one item by id needs the same visibility rule as the list. The tracker checked only the
+  tenant there, so any link opened items the list hid.
+- Made-up data must have the API's real shape. The pictures showed run names where the API sent ids.
+
 ## Keep doing
 
 Read a linked record through the same code as the answer that cites it, so the rules can't drift.
 
 ## Open
 
-The sign-in, onboarding and invite pages and the dialogs were not photographed in dark.
+The sign-in, onboarding and invite pages and the dialogs were not photographed in dark. The tracker's subtree and
+board reads, and its writes by id, still check only the tenant.

@@ -113,8 +113,8 @@ export function DashboardHome(): JSX.Element {
             {runs.runs.map((run) => (
               <li key={run.id} className="p-3 flex items-center justify-between">
                 <div>
-                  <div className="text-sm font-medium text-gray-900">{words(run.definitionId)}</div>
-                  <div className="text-xs text-gray-500">{run.status === 'Faulted' ? 'Failed' : words(run.status)}</div>
+                  <div className="text-sm font-medium text-gray-900">{run.definitionName ? words(run.definitionName) : 'Workflow run'}</div>
+                  <RunState status={run.status} />
                 </div>
                 <div className="text-xs text-gray-500">
                   <When at={run.createdAt} />
@@ -125,6 +125,23 @@ export function DashboardHome(): JSX.Element {
         )}
       </section>
     </div>
+  );
+}
+
+const RUN_STATES: Record<string, { sign: string; look: string }> = {
+  completed: { sign: '✓', look: 'text-green-700' },
+  failed: { sign: '✕', look: 'font-semibold text-red-700 bg-red-50 border border-red-300 rounded px-1.5' },
+  cancelled: { sign: '–', look: 'text-gray-500' },
+  pending: { sign: '○', look: 'text-gray-500' },
+};
+
+/** A sign and a word, so that a failed run stands out without colour too. */
+function RunState({ status }: { status: string }): JSX.Element {
+  const { sign, look } = RUN_STATES[status.toLowerCase()] ?? { sign: '●', look: 'text-blue-700' };
+  return (
+    <span data-testid="run-state" className={`mt-0.5 inline-block text-xs ${look}`}>
+      <span aria-hidden="true">{sign}</span> {status.toLowerCase() === 'pending' ? 'Waiting to start' : words(status)}
+    </span>
   );
 }
 

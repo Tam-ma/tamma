@@ -57,6 +57,15 @@ export interface TaskViewProps {
   channelFactory?: () => UserChannel;
 }
 
+/** Who a task is for, in the words the chat uses. */
+const ROLES: Record<string, string> = {
+  tenant_owner: 'the owner',
+  tenant_admin: 'an admin',
+  owner: 'the owner',
+  admin: 'an admin',
+  member: 'a member',
+};
+
 export function TaskView({ channelFactory }: TaskViewProps = {}): JSX.Element {
   const [tasks, setTasks] = useState<TaskViewItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -216,10 +225,10 @@ export function TaskView({ channelFactory }: TaskViewProps = {}): JSX.Element {
             <thead className="bg-gray-50 text-xs uppercase text-gray-600">
               <tr>
                 <th className="px-3 py-2 text-left">Type</th>
-                <th className="px-3 py-2 text-left">Subject / Lineage</th>
+                <th className="px-3 py-2 text-left">Document</th>
                 <th className="px-3 py-2 text-left">Workflow</th>
                 <th className="px-3 py-2 text-left">Assigned</th>
-                <th className="px-3 py-2 text-left">Autonomy context</th>
+                <th className="px-3 py-2 text-left">Why it needs you</th>
                 <th className="px-3 py-2 text-right">Action</th>
               </tr>
             </thead>
@@ -235,7 +244,7 @@ export function TaskView({ channelFactory }: TaskViewProps = {}): JSX.Element {
                   <td className="px-3 py-2 whitespace-nowrap font-medium text-gray-900">
                     <div>{words(task.taskType)}</div>
                     <div className="text-xs text-gray-500">
-                      for the {words(task.assignedRole).toLowerCase()}
+                      for {ROLES[task.assignedRole] ?? `the ${words(task.assignedRole).toLowerCase()}`}
                     </div>
                   </td>
                   <td className="px-3 py-2 text-gray-800">
@@ -247,7 +256,7 @@ export function TaskView({ channelFactory }: TaskViewProps = {}): JSX.Element {
                         rel="noreferrer"
                         className="text-xs text-indigo-700 hover:underline"
                       >
-                        View lineage ({task.issueId})
+                        View history ({task.issueId})
                       </a>
                     )}
                   </td>

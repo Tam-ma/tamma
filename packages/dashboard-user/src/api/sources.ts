@@ -15,7 +15,8 @@ export interface StatusSource {
   /** The state and who it waits on, in words. */
   stateText: string;
   summary: string;
-  observedAt: string;
+  /** When the thing itself last changed; null when that is not known. */
+  changedAt: string | null;
   waitingOn: string | null;
   repository: string | null;
   issueId: string | null;

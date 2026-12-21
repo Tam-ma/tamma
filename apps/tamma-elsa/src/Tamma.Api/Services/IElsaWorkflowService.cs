@@ -244,6 +244,9 @@ public class WorkflowStatus
     public string? SubStatus { get; set; }
     public string? CurrentActivity { get; set; }
     public DateTime? StartedAt { get; set; }
+
+    /// <summary>When Elsa last saved the instance.</summary>
+    public DateTime? UpdatedAt { get; set; }
     public DateTime? CompletedAt { get; set; }
     public Dictionary<string, object> Variables { get; set; } = new();
 }

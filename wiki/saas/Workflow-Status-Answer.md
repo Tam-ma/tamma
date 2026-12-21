@@ -31,7 +31,7 @@ The limits, the event families left out and the forbidden actions are in `Status
 
 ## Privacy
 
-A person sees events that are theirs, or that name a repository they can read. Another member's events, and events that name neither, are left out. A run id is looked up only when the person can read one of that run's events. An agent's question is shown only to people who may answer it. Text from records is redacted, and cut to 300 characters in the answer and 40,000 on a source page.
+A person sees events that are theirs, or that name a repository they can read. Another member's events, and events that name neither, are left out. A work item follows the tracker's own rule: one the tracker's list hides from the person is not found here, by link or in the tracker API. A run id is looked up only when the person can read one of that run's events. An agent's question is shown only to people who may answer it. Text from records is redacted, and cut to 300 characters in the answer and 40,000 on a source page.
 
 ## Source links
 
@@ -46,10 +46,12 @@ Every source in a chat answer is a link the person can open.
 
 The source page shows:
 
-- what the source is, its status in words, and when it last changed, in the person's own date format and as time passed;
+- what the source is, its status in words, and when the thing itself last changed (left out when that is not known), in the person's own date format and as time passed;
 - its content: a document's text, an event's details, a work item's description, or the newest 20 steps of a run;
 - links to the issue, pull request, run or work item it belongs to, where there is one;
 - a way back to the conversation it was opened from.
+
+In a document only states, roles and types are put in words. Everything else, such as a branch or a variable name, is shown as stored. The value of a field named like a credential (`apiKey`, `password`, `token`) is never shown, whatever it holds, and text is redacted before it is put in words.
 
 The API keeps the raw values (`state`, `waitingOn`) next to the words (`stateText`).
 

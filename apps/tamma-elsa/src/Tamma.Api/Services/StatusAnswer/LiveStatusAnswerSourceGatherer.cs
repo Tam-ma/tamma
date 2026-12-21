@@ -11,6 +11,7 @@ using Tamma.Api.Services.Chat;
 using Tamma.Api.Services.Orchestrator;
 using Tamma.Api.Services.Tasks;
 using Tamma.Api.Services.Tracker;
+using Tamma.Core.Redaction;
 using Tamma.Core.StatusAnswer;
 using Tamma.Data.Entities;
 using Tamma.Data.Repositories;
@@ -269,8 +270,9 @@ public sealed partial class LiveStatusAnswerSourceGatherer : IStatusAnswerSource
                 Link: SourceLink(StatusSourcePage.Event, evt.Id.ToString("D")),
                 SubjectKey: subjectKey,
                 State: state,
-                Summary: EventText(data) is { } said ? StatusAnswerWords.Text(said) : _arabic ? string.Empty : StatusAnswerWords.EventName(evt.Type),
+                Summary: EventText(data)?.Text ?? StatusAnswerWords.EventName(evt.Type, _arabic),
                 ObservedAt: ToUtc(evt.CreatedAt),
+                ChangedAt: ToUtc(evt.CreatedAt),
                 ReadInRunId: runId,
                 SequenceNumber: evt.SequenceNumber > 0 ? evt.SequenceNumber : null,
                 WaitingOn: InferWaitingOn(state, data),
@@ -433,6 +435,7 @@ public sealed partial class LiveStatusAnswerSourceGatherer : IStatusAnswerSource
                 Summary: step.Length == 0 ? string.Empty : _arabic ? $"في خطوة «{step}»" : $"at the step \"{step}\"",
                 // A run that has not ended is in this state now; one that has, since it ended.
                 ObservedAt: status.CompletedAt is { } c ? ToUtc(c) : DateTimeOffset.UtcNow,
+                ChangedAt: (status.CompletedAt ?? status.UpdatedAt) is { } changed ? ToUtc(changed) : null,
                 ReadInRunId: runId,
                 WaitingOn: state is "suspended" or "waiting" or "paused" ? StatusAnswerWords.OutsideStep : null), true);
         }
@@ -625,7 +628,7 @@ public sealed partial class LiveStatusAnswerSourceGatherer : IStatusAnswerSource
                  && !classification.IssueId.Contains('#', StringComparison.Ordinal);
             if (ok)
             {
-                var item = await _tracker.GetWorkItemByKeyAsync(classification.IssueId).ConfigureAwait(false);
+                var item = await _tracker.GetWorkItemByKeyAsync(classification.IssueId, Viewer(request)).ConfigureAwait(false);
                 if (item is not null)
                 {
                     sink.Add(WorkItemRecord(runId, item));
@@ -716,7 +719,7 @@ public sealed partial class LiveStatusAnswerSourceGatherer : IStatusAnswerSource
                 var workflow = Str(data, "workflowInstanceId") ?? Str(ChatHistoryProjection.ParseObject(evt.Tags), "workflowInstanceId");
                 return new StatusSourceDetails(
                     record,
-                    StatusSourceText.Fields(data.Where(f => EventTextFields.Contains(f.Key) && Str(data, f.Key) != record.Summary)
+                    StatusSourceText.Fields(data.Where(f => EventTextFields.Contains(f.Key) && f.Key != EventText(data)?.Field)
                         .Select(f => (f.Key, f.Value))),
                     [],
                     await LinksAsync(request, record, workflow, ct).ConfigureAwait(false));
@@ -739,7 +742,7 @@ public sealed partial class LiveStatusAnswerSourceGatherer : IStatusAnswerSource
                     await LinksAsync(request, run, null, ct).ConfigureAwait(false));
 
             case StatusSourcePage.WorkItem when _tracker is not null && Guid.TryParse(id, out var workItemId):
-                if (await _tracker.GetWorkItemAsync(workItemId).ConfigureAwait(false) is not { } item) return null;
+                if (await _tracker.GetWorkItemAsync(workItemId, actingUserId).ConfigureAwait(false) is not { } item) return null;
                 return new StatusSourceDetails(
                     WorkItemRecord(runId, item),
                     StatusSourceText.Plain("Description", item.Description),
@@ -799,7 +802,7 @@ public sealed partial class LiveStatusAnswerSourceGatherer : IStatusAnswerSource
             _logger.LogWarning(ex, "source page: no link to the issue or pull request of {SourceId}", record.SourceId);
         }
         if (_tracker is not null && record.IssueId is { Length: > 0 } key && StatusSubjectMatcher.NumberOf(key) is null
-            && await _tracker.GetWorkItemByKeyAsync(key).ConfigureAwait(false) is { } item)
+            && await _tracker.GetWorkItemByKeyAsync(key, Viewer(request)).ConfigureAwait(false) is { } item)
             links.Add(new StatusSourceLink($"Open {item.Key}", SourceLink(StatusSourcePage.WorkItem, item.Id.ToString("D"))));
         if (workflowId is not null && await CanReadWorkflowAsync(request, workflowId, ct).ConfigureAwait(false))
             links.Add(new StatusSourceLink("Open the run", SourceLink(StatusSourcePage.Run, workflowId)));
@@ -826,6 +829,9 @@ public sealed partial class LiveStatusAnswerSourceGatherer : IStatusAnswerSource
             links.Add(new StatusSourceLink($"Open issue #{n}", issueUrl));
         return links;
     }
+
+    /// <summary>The person asking; null when the engine gathers without one.</summary>
+    private static Guid? Viewer(StatusAnswerRequest request) => request.ActingUserId == Guid.Empty ? null : request.ActingUserId;
 
     private static string? ExternalUrl(WorkItemEntity item) =>
         item.ExternalRefJson is { } json ? WebUrl(Str(ChatHistoryProjection.ParseObject(json), "url")) : null;
@@ -893,6 +899,7 @@ public sealed partial class LiveStatusAnswerSourceGatherer : IStatusAnswerSource
             State: state,
             Summary: string.Empty,
             ObservedAt: ToUtc(doc.UpdatedAt != default ? doc.UpdatedAt : doc.CreatedAt),
+            ChangedAt: Known(doc.UpdatedAt) ?? Known(doc.CreatedAt),
             ReadInRunId: runId,
             WaitingOn: state == "awaiting_review" ? "reviewer" : null,
             Repository: repository,
@@ -909,8 +916,11 @@ public sealed partial class LiveStatusAnswerSourceGatherer : IStatusAnswerSource
         Summary: string.Join(_arabic ? "، " : ", ", new[] { item.Kind, item.Priority }
             .Where(k => !string.IsNullOrWhiteSpace(k)).Select(k => StatusAnswerWords.Kind(k, _arabic))),
         ObservedAt: DateTimeOffset.UtcNow,
+        ChangedAt: Known(item.UpdatedAt) ?? Known(item.CreatedAt),
         ReadInRunId: runId,
         IssueId: item.Key);
+
+    private static DateTimeOffset? Known(DateTime at) => at == default ? null : ToUtc(at);
 
     /// <summary>
     /// Elsa's instance read knows no tenant or person, so a run named in the question is read only
@@ -1099,9 +1109,14 @@ public sealed partial class LiveStatusAnswerSourceGatherer : IStatusAnswerSource
     }
 
     /// <summary>What an event says in words, or null when it holds only codes.</summary>
-    private static string? EventText(Dictionary<string, JsonElement> data) =>
-        Str(data, "question") ?? Str(data, "comment") ?? Str(data, "deciderComment") ?? Str(data, "reason") ?? Str(data, "detail")
-        ?? Str(data, "reasoningSummary") ?? Str(data, "summary") ?? Str(data, "note");
+    private static (string Field, string Text)? EventText(Dictionary<string, JsonElement> data)
+    {
+        foreach (var field in new[] { "question", "comment", "deciderComment", "reason", "detail", "reasoningSummary", "summary", "note" })
+            if (Str(data, field) is { } said)
+                // Only a reason can be a code (max-iterations-reached). The rest is what someone wrote.
+                return (field, (field == "reason" ? StatusAnswerWords.Text(CredentialRedactor.RedactKeepLines(said)!) : CredentialRedactor.RedactKeepLines(said))!);
+        return null;
+    }
 
     private string EventTitle(string? title, string subjectKey)
     {

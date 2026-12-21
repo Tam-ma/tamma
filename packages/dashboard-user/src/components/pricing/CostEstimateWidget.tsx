@@ -8,18 +8,42 @@
  * `PRICING.UNKNOWN_MODEL` error inline (never a silent $0).
  */
 
-import { useState, type JSX } from 'react';
+import { useEffect, useState, type JSX } from 'react';
 import { tenantPricingApi, type EstimateResponse } from '../../api/pricing';
 import { ApiError } from '../../api/client';
+import { providerModelsApi } from '../../api/provider-models';
+import { words } from '../../lib/words';
+
+const PRICING_MODES: Record<string, string> = { platform_provided: 'Provided by Tamma', byok: 'Your own key' };
 
 export function CostEstimateWidget(): JSX.Element {
-  const [provider, setProvider] = useState('anthropic');
-  const [model, setModel] = useState('claude-3-5-sonnet');
+  // Null until the person types: then the organization's own provider and model are shown.
+  const [typed, setTyped] = useState<{ provider: string; model: string } | null>(null);
+  const [own, setOwn] = useState({ provider: '', model: '' });
+  const { provider, model } = typed ?? own;
   const [inputTokens, setInputTokens] = useState('1000');
   const [outputTokens, setOutputTokens] = useState('1000');
   const [result, setResult] = useState<EstimateResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    let current = true;
+    const load = async (): Promise<void> => {
+      try {
+        const { providers } = await providerModelsApi.listProviderModelSettings();
+        const usable = providers.filter((p) => p.model !== null);
+        const row = usable.find((p) => p.hasOverride) ?? usable[0];
+        if (current && row?.model) setOwn({ provider: row.provider, model: row.model });
+      } catch {
+        // The settings only fill in the form; the person can still type a provider and a model.
+      }
+    };
+    void load();
+    return () => {
+      current = false;
+    };
+  }, []);
 
   const run = async (): Promise<void> => {
     setError(null);
@@ -49,8 +73,7 @@ export function CostEstimateWidget(): JSX.Element {
     <div className="bg-white border border-gray-200 rounded-md p-4 space-y-3">
       <h3 className="text-sm font-semibold text-gray-900">Cost estimate</h3>
       <p className="text-xs text-gray-500">
-        Estimate the price of a usage line under your current plan. Shows the sell price you would
-        be charged.
+        What a call to a model costs you under your current plan.
       </p>
 
       <div className="grid grid-cols-2 md:grid-cols-4 gap-2 items-end">
@@ -59,7 +82,7 @@ export function CostEstimateWidget(): JSX.Element {
           <input
             aria-label="Provider"
             value={provider}
-            onChange={(e) => setProvider(e.target.value)}
+            onChange={(e) => setTyped({ provider: e.target.value, model })}
             className="mt-1 px-2 py-1 border border-gray-300 rounded text-sm"
           />
         </label>
@@ -68,7 +91,7 @@ export function CostEstimateWidget(): JSX.Element {
           <input
             aria-label="Model"
             value={model}
-            onChange={(e) => setModel(e.target.value)}
+            onChange={(e) => setTyped({ provider, model: e.target.value })}
             className="mt-1 px-2 py-1 border border-gray-300 rounded text-sm"
           />
         </label>
@@ -96,7 +119,7 @@ export function CostEstimateWidget(): JSX.Element {
 
       <button
         type="button"
-        disabled={loading}
+        disabled={loading || provider.trim() === '' || model.trim() === ''}
         onClick={() => void run()}
         className="px-3 py-1.5 text-sm bg-action text-on-action rounded hover:bg-action-hover disabled:opacity-50"
       >
@@ -112,11 +135,11 @@ export function CostEstimateWidget(): JSX.Element {
       {result !== null && (
         <div className="border-t border-gray-100 pt-3 text-sm space-y-1">
           <div className="flex justify-between">
-            <span className="text-gray-500">Pricing mode</span>
-            <span className="font-medium text-gray-900">{result.pricingMode}</span>
+            <span className="text-gray-500">Model access</span>
+            <span className="font-medium text-gray-900">{PRICING_MODES[result.pricingMode] ?? words(result.pricingMode)}</span>
           </div>
           <div className="flex justify-between">
-            <span className="text-gray-500">Sell price</span>
+            <span className="text-gray-500">Price</span>
             <span className="font-semibold text-gray-900">${result.sellPriceUsd.toFixed(6)}</span>
           </div>
           <div className="flex justify-between">

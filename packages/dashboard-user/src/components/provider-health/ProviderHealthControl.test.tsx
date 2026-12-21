@@ -48,8 +48,15 @@ describe('ProviderHealthControl', () => {
     fetchProviderHealth.mockResolvedValue([row('anthropic'), row('openai')]);
     renderControl();
     const button = await screen.findByRole('button', { name: /every provider can take work/i });
-    expect(button.textContent).toBe('✓');
+    expect(button.textContent).toBe('✓AI providers ready');
     expect(screen.queryByTestId('provider-health-count')).toBeNull();
+  });
+
+  it('says so, without a check, when no provider has run yet', async () => {
+    fetchProviderHealth.mockResolvedValue([]);
+    renderControl();
+    const button = await screen.findByRole('button', { name: /no provider has run yet/i });
+    expect(button.textContent).toBe('No AI provider used yet');
   });
 
   it('counts the providers that cannot take work and lists each with its problem', async () => {
@@ -62,6 +69,7 @@ describe('ProviderHealthControl', () => {
     renderControl();
     const button = await screen.findByRole('button', { name: /3 providers can't take work/i });
     expect(screen.getByTestId('provider-health-count').textContent).toBe('3');
+    expect(button.textContent).toBe("⚠3 AI providers can't work");
 
     fireEvent.click(button);
     const dialog = screen.getByRole('dialog', { name: 'Provider health' });

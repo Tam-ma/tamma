@@ -5,21 +5,30 @@
 
 import type { JSX } from 'react';
 
-const UNITS: Array<[Intl.RelativeTimeFormatUnit, number]> = [
-  ['year', 31_536_000],
-  ['month', 2_592_000],
-  ['week', 604_800],
-  ['day', 86_400],
-  ['hour', 3_600],
-  ['minute', 60],
-];
+/** The calendar day of a moment in the person's time zone, as a number of days. */
+function day(date: Date): number {
+  return Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / 86_400_000;
+}
 
-/** "20 minutes ago", "yesterday", "just now", or "in 3 days". */
+/**
+ * "20 minutes ago", "yesterday", "just now", or "in 3 days". Days are the person's own calendar
+ * days, not periods of 24 hours: late on the 19th is "2 days ago" all through the 21st.
+ */
 export function ago(at: string | Date, now: Date = new Date(), locale?: string): string {
-  const seconds = Math.round((new Date(at).getTime() - now.getTime()) / 1000);
-  const unit = UNITS.find(([, size]) => Math.abs(seconds) >= size);
-  if (unit === undefined) return 'just now';
-  return new Intl.RelativeTimeFormat(locale, { numeric: 'auto' }).format(Math.trunc(seconds / unit[1]), unit[0]);
+  const then = new Date(at);
+  const seconds = Math.round((then.getTime() - now.getTime()) / 1000);
+  const days = day(then) - day(now);
+  // "last week" would again mean a calendar week, so only days get words like "yesterday".
+  const say = (value: number, unit: Intl.RelativeTimeFormatUnit): string =>
+    new Intl.RelativeTimeFormat(locale, { numeric: unit === 'day' ? 'auto' : 'always' }).format(Math.trunc(value), unit);
+
+  if (Math.abs(seconds) < 60) return 'just now';
+  if (Math.abs(seconds) < 3_600) return say(seconds / 60, 'minute');
+  if (days === 0 || Math.abs(seconds) < 12 * 3_600) return say(seconds / 3_600, 'hour');
+  if (Math.abs(days) < 7) return say(days, 'day');
+  if (Math.abs(days) < 30) return say(days / 7, 'week');
+  if (Math.abs(days) < 365) return say(days / 30, 'month');
+  return say(days / 365, 'year');
 }
 
 export function When({

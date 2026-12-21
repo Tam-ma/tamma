@@ -236,6 +236,7 @@ public partial class ElsaWorkflowService : IElsaWorkflowService
                 SubStatus = instance?.SubStatus,
                 CurrentActivity = instance?.CurrentActivity,
                 StartedAt = instance?.CreatedAt,
+                UpdatedAt = instance?.UpdatedAt,
                 CompletedAt = instance?.FinishedAt,
                 Variables = instance?.Variables ?? new Dictionary<string, object>()
             };
@@ -763,6 +764,7 @@ internal class ElsaWorkflowInstance
     public string? SubStatus { get; set; }
     public string? CurrentActivity { get; set; }
     public DateTime? CreatedAt { get; set; }
+    public DateTime? UpdatedAt { get; set; }
     public DateTime? FinishedAt { get; set; }
     public Dictionary<string, object> Variables { get; set; } = new();
 }

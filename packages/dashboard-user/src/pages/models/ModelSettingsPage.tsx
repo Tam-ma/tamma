@@ -116,7 +116,7 @@ export function ModelSettingsPage(): JSX.Element {
           <p role="status" className="mt-2 text-sm text-amber-700">
             {forbidden
               ? 'Your role can view models but not change them.'
-              : 'You have read-only access; ask a tenant admin to change models.'}
+              : 'You have read-only access; ask an admin to change models.'}
           </p>
         )}
       </div>

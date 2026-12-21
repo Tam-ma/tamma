@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using Tamma.Core.Redaction;
 
 namespace Tamma.Core.StatusAnswer;
 
@@ -128,6 +129,188 @@ public static partial class StatusAnswerWords
         ["review"] = ("Review", "مراجعة"),
     };
 
+    /// <summary>What an event type is about, in Arabic: the longest start of the type that is listed counts.</summary>
+    private static readonly Dictionary<string, string> EventsArabic = new(StringComparer.Ordinal)
+    {
+        ["ACCEPTANCE"] = "التحقق من القبول",
+        ["ACCEPTANCE_CRITERIA"] = "معايير القبول",
+        ["ACCEPTANCE_RULES"] = "قواعد القبول",
+        ["ACCESS"] = "مراجعة الصلاحيات",
+        ["ACTION"] = "التحقق من إجراء",
+        ["ADL"] = "دورة العمل الآلية",
+        ["ADR"] = "قرار التصميم",
+        ["AGENT"] = "الوكيل",
+        ["AGENT.DISPATCH"] = "إرسال العمل إلى وكيل",
+        ["AGENT_CONFIG"] = "إعدادات الوكيل",
+        ["AGENT_DISPATCH"] = "إرسال العمل إلى وكيل",
+        ["AGENT_RUN"] = "تشغيل الوكيل",
+        ["ALERT"] = "التنبيه",
+        ["AMBIGUITY"] = "فحص الغموض",
+        ["ANALYTICS"] = "الإحصاءات",
+        ["API_KEY"] = "مفتاح الواجهة البرمجية",
+        ["APPROVAL"] = "الموافقة",
+        ["AUDIT"] = "سجل التدقيق",
+        ["BACKLOG"] = "ترتيب قائمة الأعمال",
+        ["BILLING"] = "الفوترة",
+        ["BLOCKER"] = "معالجة العائق",
+        ["BRAIN"] = "خطوة سير العمل",
+        ["BRANCH"] = "الفرع",
+        ["BRANCH.CLEANUP"] = "تنظيف الفروع",
+        ["BRANCH.CONFLICT"] = "تعارض الفرع",
+        ["BRANCH.SYNC"] = "مزامنة الفرع",
+        ["BUDGET"] = "الميزانية",
+        ["CI"] = "الفحوص الآلية",
+        ["CI.HEALTH"] = "فحص سلامة الفحوص الآلية",
+        ["CI_SECRET"] = "أسرار الفحوص الآلية",
+        ["CLARIFY"] = "الأسئلة التوضيحية",
+        ["CODE"] = "الشيفرة",
+        ["CODE_REVIEW"] = "مراجعة الشيفرة",
+        ["CODE_REVIEW.PR_CREATED"] = "إنشاء طلب الدمج",
+        ["CODE_REVIEW.MERGED"] = "دمج طلب الدمج",
+        ["COMMIT"] = "حفظ التغييرات في Git",
+        ["CONTEXT"] = "جمع السياق",
+        ["CONVENTION"] = "قواعد الكتابة",
+        ["CYCLE"] = "دورة المهمة",
+        ["DATA"] = "تصدير البيانات",
+        ["DB"] = "العمل على قاعدة البيانات",
+        ["DB.MIGRATION"] = "ترحيل قاعدة البيانات",
+        ["DB.BACKUP"] = "النسخة الاحتياطية لقاعدة البيانات",
+        ["DEBUG"] = "تصحيح الخطأ",
+        ["DECISION"] = "القرار",
+        ["DECOMPOSITION"] = "تقسيم المهام",
+        ["DEPLOY"] = "النشر",
+        ["DEPLOY.ROLLBACK"] = "التراجع عن النشر",
+        ["DEPS"] = "تحديث الاعتماديات",
+        ["DESIGN"] = "التصميم",
+        ["DIFF_REVIEW"] = "مراجعة التغييرات",
+        ["DOCS"] = "التوثيق",
+        ["DOCUMENT"] = "المستند",
+        ["EMAIL"] = "البريد الإلكتروني",
+        ["ENTITLEMENT"] = "حدود الخطة",
+        ["ESCALATION"] = "الإحالة إلى شخص",
+        ["EXPLORATORY"] = "الاختبار الاستكشافي",
+        ["EXPORT"] = "التصدير",
+        ["FOLLOW_UP"] = "تشغيل المتابعة",
+        ["GATE"] = "فحص الجودة",
+        ["GDPR"] = "طلب البيانات الشخصية",
+        ["GIT"] = "عملية Git",
+        ["GIT.BRANCH_CREATED"] = "إنشاء الفرع",
+        ["GIT.BRANCH_DELETED"] = "حذف الفرع",
+        ["GIT.BRANCH_SYNC"] = "مزامنة الفرع",
+        ["GIT.COMMIT"] = "حفظ التغييرات في Git",
+        ["GIT.PUSH"] = "دفع التغييرات",
+        ["GIT.PR_OPENED"] = "فتح طلب الدمج",
+        ["GIT.PR_REOPENED"] = "إعادة فتح طلب الدمج",
+        ["GIT.PR_CLOSED"] = "إغلاق طلب الدمج",
+        ["GIT.PR_MERGE"] = "دمج طلب الدمج",
+        ["GIT.PR_COMMENTED"] = "التعليق على طلب الدمج",
+        ["GIT.PR_REVIEW_COMMENTED"] = "التعليق على طلب الدمج",
+        ["GIT.ISSUE_UPDATED"] = "تحديث المهمة",
+        ["GIT.RELEASE_CREATED"] = "إنشاء الإصدار",
+        ["GIT.PR_CREATED"] = "إنشاء طلب الدمج",
+        ["GIT.PR_MERGED"] = "دمج طلب الدمج",
+        ["GUIDANCE"] = "الإرشادات",
+        ["HOSTING"] = "الاستضافة",
+        ["IMPERSONATION"] = "الدخول نيابة عن مستخدم",
+        ["INCIDENT"] = "معالجة الحادث",
+        ["INSTALLATION"] = "ربط المنصة",
+        ["INSTALLATION_REPOSITORIES"] = "مستودعات المنصة",
+        ["INTEGRATION_CREDENTIAL"] = "بيانات الربط",
+        ["ISSUE"] = "المهمة",
+        ["ISSUES"] = "إنشاء المهام",
+        ["ISSUE_STATUS"] = "حالة المهمة",
+        ["ITERATION"] = "السبرنت",
+        ["JIRA"] = "تذكرة Jira",
+        ["KNOWN_ISSUE"] = "المشكلة المعروفة",
+        ["LAWH"] = "لوحة القرارات",
+        ["LLM"] = "طلب النموذج",
+        ["LOG"] = "سجلات التشغيل",
+        ["MERGE"] = "دمج التغييرات",
+        ["MERGE_APPROVAL"] = "الموافقة على الدمج",
+        ["NOTIFICATION"] = "الإشعار",
+        ["OBS"] = "إعداد المراقبة",
+        ["ONBOARDING"] = "الإعداد الأول",
+        ["ORCHESTRATOR"] = "المنسّق",
+        ["ORCHESTRATOR.DECISION"] = "قرار المنسّق",
+        ["ORCHESTRATOR.WORKFLOW"] = "بدء سير العمل",
+        ["PLAN"] = "الخطة",
+        ["PLAN_APPROVAL"] = "الموافقة على الخطة",
+        ["PLATFORM"] = "منصة Git",
+        ["PR"] = "طلب الدمج",
+        ["PRICING"] = "الأسعار",
+        ["PROJECT"] = "المشروع",
+        ["PROMPT"] = "نص التعليمات",
+        ["PROVIDER"] = "مزوّد النماذج",
+        ["PROVIDER_CHAIN"] = "ترتيب المزوّدين",
+        ["PROVIDER_KEY"] = "مفتاح المزوّد",
+        ["RELEASE"] = "الإصدار",
+        ["REPO"] = "المستودع",
+        ["RESEARCH"] = "البحث",
+        ["REVIEW"] = "المراجعة",
+        ["REVIEW_FEEDBACK"] = "ملاحظات المراجعة",
+        ["REVIEW_GATES"] = "فحوص المراجعة",
+        ["ROUTE"] = "توجيه المهمة",
+        ["SCHEDULE"] = "التشغيل المجدول",
+        ["SECRET"] = "السر المحفوظ",
+        ["SECRETS"] = "الأسرار المحفوظة",
+        ["SECURITY"] = "فحص الأمان",
+        ["SHELL"] = "جلسة الأوامر",
+        ["SPLIT_PARENT"] = "المهمة الأصلية",
+        ["STANDUP"] = "الملخص اليومي",
+        ["TDD"] = "حفظ التغييرات في Git",
+        ["TDD_DEBUG"] = "تصحيح الاختبارات",
+        ["TEAM"] = "الفريق",
+        ["TECH_DEBT"] = "الدين التقني",
+        ["TENANT"] = "المؤسسة",
+        ["TEST"] = "الاختبارات",
+        ["TEST_PLAN"] = "خطة الاختبار",
+        ["THREAT_MODEL"] = "نموذج التهديدات",
+        ["TOOL"] = "استخدام أداة",
+        ["TOOL_LOOP"] = "عمل الوكيل",
+        ["TRACKER"] = "متابعة المهام",
+        ["TRIAGE"] = "فرز المهام",
+        ["USER"] = "حساب المستخدم",
+        ["USER_DATA"] = "بيانات المستخدم",
+        ["WORKFLOW"] = "سير العمل",
+        ["WORKITEM"] = "عنصر العمل",
+    };
+
+    /// <summary>What was done to it, put before the name.</summary>
+    private static readonly Dictionary<string, string> EventActionsArabic = new(StringComparer.Ordinal)
+    {
+        ["CREATED"] = "إنشاء",
+        ["CREATE"] = "إنشاء",
+        ["UPDATED"] = "تحديث",
+        ["CHANGED"] = "تغيير",
+        ["DELETED"] = "حذف",
+        ["REMOVED"] = "حذف",
+        ["CLOSED"] = "إغلاق",
+        ["GENERATED"] = "توليد",
+        ["REFACTORED"] = "إعادة هيكلة",
+        ["MERGED"] = "دمج",
+        ["LINKED"] = "ربط",
+        ["ASSIGNED"] = "إسناد",
+        ["MOVED"] = "نقل",
+        ["ARCHIVED"] = "أرشفة",
+        ["REGISTERED"] = "تسجيل",
+        ["ACTIVATED"] = "تفعيل",
+        ["DEACTIVATED"] = "إيقاف",
+        ["WRITTEN"] = "كتابة",
+        ["PRODUCED"] = "إعداد",
+        ["ROTATED"] = "تدوير",
+        ["ROTATE"] = "تدوير",
+        ["SENT"] = "إرسال",
+        ["TAGGED"] = "وسم",
+        ["RESET"] = "إعادة ضبط",
+    };
+
+    /// <summary>The fields whose stored values are codes to say in words.</summary>
+    private static readonly HashSet<string> CodeFields = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "status", "state", "role", "type", "kind", "documentType", "taskType", "issueType",
+        "assignedRole", "producedByRole", "requiredRole", "reviewerRole",
+    };
+
     /// <summary>What a paused run waits for when nothing names a person.</summary>
     public const string OutsideStep = "an answer or a step outside the run";
 
@@ -180,7 +363,10 @@ public static partial class StatusAnswerWords
     /// <summary>A name made of parts, as words: <c>single-issue-cycle</c> and <c>RunTests</c> → "Single issue cycle", "Run tests".</summary>
     public static string Name(string? name)
     {
-        var words = WordBreaks().Split((name ?? string.Empty).Trim()).Where(w => w.Length > 0)
+        // Redacted first: a credential whose separators became spaces is no longer recognized.
+        var safe = CredentialRedactor.RedactKeepLines(name) ?? string.Empty;
+        if (safe != (name ?? string.Empty)) return safe;
+        var words = WordBreaks().Split(safe.Trim()).Where(w => w.Length > 0)
             .Select(w => w.Length > 1 && w.All(char.IsUpper) && w.Length < 4 ? w : w.ToLowerInvariant()).ToList();
         if (words.Count == 0) return string.Empty;
         var text = string.Join(' ', words);
@@ -190,12 +376,30 @@ public static partial class StatusAnswerWords
     /// <summary>Text of a record: a bare code such as <c>max-iterations-reached</c> as words, anything else unchanged.</summary>
     public static string Text(string text) => Code().IsMatch(text.Trim()) && !text.Any(char.IsDigit) ? Name(text) : text;
 
-    /// <summary><c>CODE.GENERATED.SUCCESS</c> → "Code generated".</summary>
-    public static string EventName(string type)
+    /// <summary>
+    /// The value of a stored field: a state, role or type in words, anything else (a branch, a file, a
+    /// variable) exactly as stored.
+    /// </summary>
+    public static string Field(string? name, string value)
     {
+        if (name is null || !CodeFields.Contains(name.Replace("_", string.Empty).Replace("-", string.Empty))) return value;
+        return name.ToLowerInvariant() is "status" or "state" && States.ContainsKey(value) ? State(value, arabic: false) : Text(value);
+    }
+
+    /// <summary><c>CODE.GENERATED.SUCCESS</c> → "Code generated"; in Arabic, what it was about: "توليد الشيفرة".</summary>
+    public static string EventName(string type, bool arabic = false)
+    {
+        if (arabic) return EventNameArabic(type.ToUpperInvariant().Split('.')) ?? $"«{EventName(type)}»";
         var parts = type.Split('.', StringSplitOptions.RemoveEmptyEntries).ToList();
         if (parts.Count > 1 && parts[^1].ToUpperInvariant() is "SUCCESS" or "SUCCEEDED") parts.RemoveAt(parts.Count - 1);
         return Name(string.Join('.', parts).ToLowerInvariant());
+    }
+
+    private static string? EventNameArabic(string[] parts)
+    {
+        if (parts.Length > 1 && EventsArabic.TryGetValue($"{parts[0]}.{parts[1]}", out var exact)) return exact;
+        if (!EventsArabic.TryGetValue(parts[0], out var about)) return null;
+        return parts.Length > 1 && EventActionsArabic.TryGetValue(parts[1], out var action) ? $"{action} {about}" : about;
     }
 
     /// <summary>What a subject key is about: <c>pr:acme/shop#42</c> → "Pull request acme/shop#42".</summary>

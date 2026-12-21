@@ -1383,15 +1383,15 @@ public class TrackerEndpointsTests
         public Task<ProjectEntity> CreateProjectAsync(CreateProjectRequest request, Guid? createdByUserId) => inner.CreateProjectAsync(request, createdByUserId);
         public Task<ProjectEntity?> PatchProjectAsync(Guid projectId, PatchProjectRequest request, int? ifMatchVersion) => inner.PatchProjectAsync(projectId, request, ifMatchVersion);
         public Task<bool> DeleteProjectAsync(Guid projectId, int? ifMatchVersion) => inner.DeleteProjectAsync(projectId, ifMatchVersion);
-        public Task<WorkItemEntity?> GetWorkItemAsync(Guid id) => inner.GetWorkItemAsync(id);
-        public Task<WorkItemEntity?> GetWorkItemByKeyAsync(string key) => inner.GetWorkItemByKeyAsync(key);
+        public Task<WorkItemEntity?> GetWorkItemAsync(Guid id, Guid? viewerUserId) => inner.GetWorkItemAsync(id, viewerUserId);
+        public Task<WorkItemEntity?> GetWorkItemByKeyAsync(string key, Guid? viewerUserId) => inner.GetWorkItemByKeyAsync(key, viewerUserId);
         public Task<WorkItemPage> ListWorkItemsAsync(WorkItemListQuery query, Guid? viewerUserId) => inner.ListWorkItemsAsync(query, viewerUserId);
         public Task<WorkItemEntity> CreateWorkItemAsync(CreateWorkItemRequest request, Guid? createdByUserId) => inner.CreateWorkItemAsync(request, createdByUserId);
         public Task<WorkItemEntity?> PatchWorkItemAsync(Guid id, PatchWorkItemRequest request, int? ifMatchVersion) => inner.PatchWorkItemAsync(id, request, ifMatchVersion);
         public Task<WorkItemEntity?> SetWorkItemStatusAsync(Guid id, string statusWire, int? ifMatchVersion, string? actor = null) => inner.SetWorkItemStatusAsync(id, statusWire, ifMatchVersion, actor);
         public Task<WorkItemEntity?> AssignWorkItemAsync(Guid id, Guid? assigneeUserId, int? ifMatchVersion) => inner.AssignWorkItemAsync(id, assigneeUserId, ifMatchVersion);
         public Task<bool> DeleteWorkItemAsync(Guid id, int? ifMatchVersion) => inner.DeleteWorkItemAsync(id, ifMatchVersion);
-        public Task<WorkItemTimelinePage?> GetWorkItemTimelineAsync(Guid id, long? cursor, int limit) => inner.GetWorkItemTimelineAsync(id, cursor, limit);
+        public Task<WorkItemTimelinePage?> GetWorkItemTimelineAsync(Guid id, Guid? viewerUserId, long? cursor, int limit) => inner.GetWorkItemTimelineAsync(id, viewerUserId, cursor, limit);
         public Task<ResolvedTrackerPreferences> GetPreferencesAsync(Guid? userId) => inner.GetPreferencesAsync(userId);
         public Task<ResolvedTrackerPreferences> GetPreferencesForTenantAsync(Guid tenantId) => inner.GetPreferencesForTenantAsync(tenantId);
         public Task<ResolvedTrackerPreferences> UpsertPreferencesAsync(Guid? userId, UpsertTrackerPreferencesRequest request, Guid? actingUserId, int? ifMatchVersion = null) => inner.UpsertPreferencesAsync(userId, request, actingUserId, ifMatchVersion);
