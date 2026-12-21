@@ -9,7 +9,7 @@ namespace Tamma.ElsaServer.BrainFlows;
 public static class BrainEngine
 {
     /// <summary>This cell's engine API version.</summary>
-    public const int ApiVersion = 1;
+    public const int ApiVersion = 2;
 
     /// <summary>Bridge protocol versions this cell speaks (<c>/internal/brain/v1/*</c>).</summary>
     public static readonly IReadOnlyList<string> ProtocolVersions = new[]
@@ -36,7 +36,13 @@ public static class BrainEngine
     /// (<c>Type</c> or <c>Type.InputName</c>). Anything not listed came with engine 1. Add an entry
     /// when a new activity or input lands, with the raised <see cref="ApiVersion"/>.
     /// </summary>
-    public static readonly IReadOnlyDictionary<string, int> Introduced = new Dictionary<string, int>(StringComparer.Ordinal);
+    public static readonly IReadOnlyDictionary<string, int> Introduced = new Dictionary<string, int>(StringComparer.Ordinal)
+    {
+        [BrainCell.CatalogFlowActivities.InitTypeName] = 2,
+        [BrainCell.CatalogFlowActivities.PrepareTypeName] = 2,
+        [BrainCell.CatalogFlowActivities.AdvanceTypeName] = 2,
+        [BrainCell.CatalogFlowActivities.FinishTypeName] = 2,
+    };
 
     /// <summary>The engine version a definition needs to use <paramref name="activityType"/> (and the input, when given).</summary>
     public static int Since(string activityType, string? inputName = null)

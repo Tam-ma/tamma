@@ -55,7 +55,9 @@ public sealed class FlowHost : IAsyncDisposable
         services.AddLogging(b => b.ClearProviders());
         services.AddSingleton(TimeProvider.System);
         services.AddSingleton<IConfiguration>(new ConfigurationBuilder().Build());
-        services.AddSingleton<ICellCapabilityPolicy>(CellCapabilityPolicy.Desktop);
+        var pool = flow.RunsIn(CellPool.Desktop) ? CellPool.Desktop : CellPool.Saas;
+        services.AddSingleton<ICellCapabilityPolicy>(
+            pool == CellPool.Desktop ? CellCapabilityPolicy.Desktop : CellCapabilityPolicy.Saas);
         services.AddSingleton<WorkflowSeedReadiness>();
         services.AddSingleton(scope);
         services.AddElsa(elsa =>
@@ -71,12 +73,13 @@ public sealed class FlowHost : IAsyncDisposable
         services.AddSingleton(new BrainCellOptions
         {
             Enabled = true,
-            Pool = CellPool.Desktop,
+            Pool = pool,
             CellId = "flow-runner",
             Key = new byte[32],
             PackVersion = "tamma-flow-runner",
             EnableFullV3 = true, // a run is full v3 only when its start also declares the capability
         });
+        services.AddSingleton(BrainCellFlowRegistry.Default);
         services.AddBrainFlowState(new BrainFlowStoreOptions());
         services.AddSingleton<BrainCellInstanceLocks>();
         services.AddScoped<IBrainCellBridgeService, ElsaBrainCellBridgeService>();
@@ -161,8 +164,8 @@ public sealed class FlowHost : IAsyncDisposable
         return await call(scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>()).ConfigureAwait(false);
     }
 
-    public static InternalCaller Caller()
-        => new() { TenantId = TenantId, SeatId = SeatId, SeatTier = SeatTier.Pro, Pool = CellPool.Desktop };
+    public static InternalCaller Caller(CellPool pool = CellPool.Desktop)
+        => new() { TenantId = TenantId, SeatId = SeatId, SeatTier = SeatTier.Pro, Pool = pool };
 
     public ValueTask DisposeAsync() => StopAsync(_provider);
 

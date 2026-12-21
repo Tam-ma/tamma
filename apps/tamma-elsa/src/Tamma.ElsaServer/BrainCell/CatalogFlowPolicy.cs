@@ -1,0 +1,979 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
+using Tamma.Activities.BrainCell;
+using Tamma.ElsaServer.BrainFlows;
+
+namespace Tamma.ElsaServer.BrainCell;
+
+/// <summary>Stage kinds supported by declarative catalog flows.</summary>
+public static class CatalogStageKinds
+{
+    public const string Work = "work";
+    public const string ReviewVote = "review_vote";
+    public const string Gate = "gate";
+    public const string Bookkeeping = "bookkeeping";
+
+    public static bool IsValid(string? kind) => kind is Work or ReviewVote or Gate or Bookkeeping;
+}
+
+/// <summary>Optional receipt proof requirements for a declarative catalog stage.</summary>
+public static class CatalogProofKinds
+{
+    public const string TestsPassed = "tests_passed";
+    public const string LintPassed = "lint_passed";
+    public const string TestsAndLint = "tests_and_lint";
+    public const string ReviewApproved = "review_approved";
+    public const string Document = "document";
+    public const string ActionDone = "action_done";
+
+    public static bool IsValid(string? proofKind) => proofKind is null or ""
+        or TestsPassed or LintPassed or TestsAndLint or ReviewApproved or Document or ActionDone;
+}
+
+/// <summary>One declarative stage inside a catalog flow specification.</summary>
+public sealed record CatalogStageSpec
+{
+    [JsonPropertyName("stage_id")] public required string StageId { get; init; }
+    [JsonPropertyName("title")] public required string Title { get; init; }
+
+    /// <summary>Canonical role wire name (one of the 15 <see cref="BrainRoles.Canonical"/>).</summary>
+    [JsonPropertyName("role")] public required string Role { get; init; }
+
+    /// <summary>Optional skill id attached to the emitted <see cref="ExactCall.ProviderTurn"/>.</summary>
+    [JsonPropertyName("skill")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Skill { get; init; }
+
+    /// <summary><c>work</c> | <c>review_vote</c> | <c>gate</c> | <c>bookkeeping</c>.</summary>
+    [JsonPropertyName("kind")] public required string Kind { get; init; }
+
+    [JsonPropertyName("allowed_tools")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? AllowedTools { get; init; }
+
+    [JsonPropertyName("recommended_tier")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? RecommendedTier { get; init; }
+
+    [JsonPropertyName("proof_kind")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ProofKind { get; init; }
+
+    /// <summary>
+    /// Action key that requires an explicit <see cref="WaitForHumanResponseActivity"/> approval
+    /// gate (e.g. <c>prod.deploy</c>, <c>release.publish</c>, <c>emergency.rollback</c>,
+    /// <c>db.destructive</c>). On a <c>gate</c> stage this names the gate; on a <c>work</c> or
+    /// <c>bookkeeping</c> stage it gates execution BEFORE the client step runs.
+    /// </summary>
+    [JsonPropertyName("human_approval_action")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? HumanApprovalAction { get; init; }
+
+    [JsonPropertyName("human_approval_question")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? HumanApprovalQuestion { get; init; }
+
+    [JsonPropertyName("on_revise_stage")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? OnReviseStage { get; init; }
+
+    [JsonPropertyName("max_retries")] public int MaxRetries { get; init; } = CatalogFlowPolicy.DefaultMaxRetries;
+
+    [JsonPropertyName("brief")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Brief { get; init; }
+
+    [JsonPropertyName("output_schema")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? OutputSchema { get; init; }
+
+    [JsonPropertyName("acceptance_checks")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? AcceptanceChecks { get; init; }
+
+    [JsonPropertyName("action_key")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ActionKey { get; init; }
+
+    [JsonPropertyName("timeout_seconds")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? TimeoutSeconds { get; init; }
+
+    [JsonIgnore] public bool IsAiStage => Kind is CatalogStageKinds.Work or CatalogStageKinds.ReviewVote;
+    [JsonIgnore] public bool IsBookkeeping => Kind == CatalogStageKinds.Bookkeeping;
+    [JsonIgnore] public bool IsGate => Kind == CatalogStageKinds.Gate;
+    [JsonIgnore] public bool RequiresApproval => IsGate || !string.IsNullOrWhiteSpace(HumanApprovalAction);
+}
+
+/// <summary>
+/// Declarative specification of a catalog flow, carried in a workflow definition's
+/// <c>customProperties["tamma:catalogSpec"]</c> or on <see cref="InitCatalogFlow.SpecJson"/>.
+/// Editable directly in Elsa Studio without C# changes.
+/// </summary>
+public sealed record CatalogFlowSpec
+{
+    [JsonPropertyName("workflow_id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? WorkflowId { get; init; }
+
+    [JsonPropertyName("max_steps")] public int MaxSteps { get; init; } = CatalogFlowPolicy.DefaultMaxSteps;
+    [JsonPropertyName("max_revise_rounds")] public int MaxReviseRounds { get; init; } = CatalogFlowPolicy.DefaultMaxReviseRounds;
+    [JsonPropertyName("stages")] public required List<CatalogStageSpec> Stages { get; init; }
+}
+
+/// <summary>
+/// Persisted state of a declarative catalog flow run. Holds only the declarative spec, stage
+/// index, counters, and closed outcome codes — never raw issue text, source code, or free-text
+/// notes.
+/// </summary>
+public sealed record CatalogFlowState
+{
+    public required string WorkflowId { get; init; }
+    public required CatalogFlowSpec Spec { get; init; }
+    public string ProtocolVersion { get; init; } = BrainCellProtocolVersion.V3;
+
+    public int StageIndex { get; init; }
+    public int Steps { get; init; }
+    public int ReviseRounds { get; init; }
+    public int WaitSeq { get; init; }
+    public bool CurrentStageApproved { get; init; }
+    public Dictionary<string, int> Attempts { get; init; } = new(StringComparer.Ordinal);
+
+    /// <summary>Non-null once the run reached a terminal state (<c>complete</c> | <c>not_delivered</c> | <c>escalate</c> | <c>halt</c>).</summary>
+    public string? TerminalKind { get; init; }
+    public string? TerminalStageId { get; init; }
+    public string? ReasonCode { get; init; }
+    public string? Message { get; init; }
+
+    [JsonIgnore] public bool IsTerminal => TerminalKind is not null;
+
+    [JsonIgnore]
+    public CatalogStageSpec? CurrentStage
+        => !IsTerminal && StageIndex >= 0 && StageIndex < Spec.Stages.Count ? Spec.Stages[StageIndex] : null;
+
+    [JsonIgnore]
+    public string CurrentStageId
+        => TerminalStageId ?? CurrentStage?.StageId ?? "done";
+}
+
+/// <summary>Approval prompt details produced for a stage requiring human sign-off.</summary>
+public sealed record CatalogApprovalWait(
+    string WaitId,
+    string StageId,
+    string ActionKey,
+    string Question,
+    string OptionsJson,
+    int TimeoutSeconds);
+
+/// <summary>
+/// Pure, deterministic execution engine for declarative catalog flows (Epic D15 Waves 2–6).
+///
+/// <para>Any flow in <c>Tam-ma/flows/brain/&lt;id&gt;/1.0.0.json</c> using the four catalog
+/// activities (<see cref="InitCatalogFlow"/>, <see cref="PrepareCatalogStep"/>,
+/// <see cref="AdvanceCatalogFlow"/>, <see cref="FinishCatalogFlow"/>) declares its ordered stages
+/// in <c>customProperties["tamma:catalogSpec"]</c> (or on <see cref="InitCatalogFlow.SpecJson"/>).
+/// This policy emits canonical <see cref="InternalStep"/> directives, validates receipts
+/// (<c>executed_role</c>, <c>review_approved</c>, proof fields, zero free-text leakage), enforces
+/// human approval gates, bounds retries and revise loops, and produces clean terminal directives.</para>
+/// </summary>
+public static class CatalogFlowPolicy
+{
+    public const int DefaultMaxSteps = 60;
+    public const int MaxStepBudget = 500;
+    public const int DefaultMaxReviseRounds = 3;
+    public const int MaxReviseRounds = 10;
+    public const int DefaultMaxRetries = 2;
+    public const int MaxStageRetries = 10;
+    public const int MaxStages = 64;
+
+    public const string ReviewVoteOutputSchema = "review_vote";
+    public const string ChoiceApprove = "approve";
+    public const string ChoiceDecline = "decline";
+    public const string ApprovalOptionsJson =
+        "[{\"id\":\"approve\",\"label\":\"Approve\"},{\"id\":\"decline\",\"label\":\"Decline\"}]";
+
+    private static readonly IReadOnlyList<string> s_defaultAiTools = new[] { "read", "grep", "glob" };
+
+    public static readonly JsonSerializerOptions StateJson = new(JsonSerializerDefaults.Web)
+    {
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+    };
+
+    // ── Spec parsing & validation ───────────────────────────────────────
+
+    /// <summary>Extracts a JSON string from a workflow custom property or activity input value.</summary>
+    public static string? ExtractSpecJson(object? raw) => raw switch
+    {
+        null => null,
+        string s when !string.IsNullOrWhiteSpace(s) => s,
+        JsonElement { ValueKind: JsonValueKind.String } e => e.GetString(),
+        JsonElement { ValueKind: JsonValueKind.Object } e => e.GetRawText(),
+        JsonNode node => node.ToJsonString(),
+        _ => JsonSerializer.Serialize(raw),
+    };
+
+    /// <summary>Validates a declarative spec JSON string; returns an empty list when valid.</summary>
+    public static IReadOnlyList<string> ValidateSpec(string? specJson)
+    {
+        var errors = new List<string>();
+        if (string.IsNullOrWhiteSpace(specJson))
+        {
+            errors.Add("catalog spec is empty");
+            return errors;
+        }
+
+        CatalogFlowSpec? spec;
+        try
+        {
+            spec = JsonSerializer.Deserialize<CatalogFlowSpec>(specJson);
+        }
+        catch (JsonException ex)
+        {
+            errors.Add($"catalog spec JSON is invalid: {ex.Message}");
+            return errors;
+        }
+
+        if (spec is null)
+        {
+            errors.Add("catalog spec deserialized to null");
+            return errors;
+        }
+        if (spec.Stages is null || spec.Stages.Count == 0)
+        {
+            errors.Add("catalog spec must define at least one stage");
+            return errors;
+        }
+        if (spec.Stages.Count > MaxStages)
+            errors.Add($"catalog spec exceeds maximum stage count ({MaxStages})");
+
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var stage in spec.Stages)
+        {
+            if (string.IsNullOrWhiteSpace(stage.StageId))
+                errors.Add("stage_id is required");
+            else if (!ids.Add(stage.StageId))
+                errors.Add($"duplicate stage_id '{stage.StageId}'");
+
+            if (string.IsNullOrWhiteSpace(stage.Title))
+                errors.Add($"stage '{stage.StageId}': title is required");
+
+            if (!BrainCellFlowRegistry.IsCanonicalRole(stage.Role))
+                errors.Add($"stage '{stage.StageId}': role '{stage.Role}' is not one of the 15 canonical roles");
+
+            if (!CatalogStageKinds.IsValid(stage.Kind))
+                errors.Add($"stage '{stage.StageId}': invalid kind '{stage.Kind}'");
+
+            if (!CatalogProofKinds.IsValid(stage.ProofKind))
+                errors.Add($"stage '{stage.StageId}': invalid proof_kind '{stage.ProofKind}'");
+
+            if (stage.RecommendedTier is not null && !TryParseTier(stage.RecommendedTier, out _))
+                errors.Add($"stage '{stage.StageId}': invalid recommended_tier '{stage.RecommendedTier}'");
+        }
+
+        foreach (var stage in spec.Stages)
+        {
+            if (!string.IsNullOrWhiteSpace(stage.OnReviseStage) && !ids.Contains(stage.OnReviseStage))
+                errors.Add($"stage '{stage.StageId}': on_revise_stage '{stage.OnReviseStage}' does not match any stage_id");
+        }
+
+        return errors;
+    }
+
+    public static CatalogFlowSpec ParseSpec(string specJson)
+    {
+        var errors = ValidateSpec(specJson);
+        if (errors.Count > 0)
+            throw new FormatException("Invalid catalog flow spec: " + string.Join("; ", errors));
+        var parsed = JsonSerializer.Deserialize<CatalogFlowSpec>(specJson)!;
+        return parsed with
+        {
+            MaxSteps = Math.Clamp(parsed.MaxSteps <= 0 ? DefaultMaxSteps : parsed.MaxSteps, 1, MaxStepBudget),
+            MaxReviseRounds = Math.Clamp(parsed.MaxReviseRounds, 0, MaxReviseRounds),
+            Stages = parsed.Stages.Select(s => s with
+            {
+                MaxRetries = Math.Clamp(s.MaxRetries, 0, MaxStageRetries),
+            }).ToList(),
+        };
+    }
+
+    /// <summary>Extracts a <see cref="CatalogFlowSpec"/> from a <see cref="BrainFlowFile"/>, if it declares one.</summary>
+    public static CatalogFlowSpec? TryParseSpecFromFlow(BrainFlowFile flow)
+    {
+        if (!string.IsNullOrWhiteSpace(flow.CatalogSpecJson))
+        {
+            try { return ParseSpec(flow.CatalogSpecJson); }
+            catch (FormatException) { return null; }
+        }
+
+        // Also check InitCatalogFlow activity's specJson literal input.
+        try
+        {
+            var root = JsonNode.Parse(flow.Json)?["root"];
+            var specLiteral = FindInitSpecLiteral(root);
+            return string.IsNullOrWhiteSpace(specLiteral) ? null : ParseSpec(specLiteral);
+        }
+        catch (Exception ex) when (ex is JsonException or FormatException)
+        {
+            return null;
+        }
+    }
+
+    private static string? FindInitSpecLiteral(JsonNode? node)
+    {
+        switch (node)
+        {
+            case JsonObject o:
+                if (o["type"] is JsonValue t && t.TryGetValue<string>(out var type)
+                    && type == CatalogFlowActivities.InitTypeName
+                    && o["specJson"] is JsonObject input
+                    && input["expression"] is JsonObject expr
+                    && expr["type"]?.GetValue<string>() == "Literal"
+                    && expr["value"] is JsonValue val && val.TryGetValue<string>(out var s)
+                    && !string.IsNullOrWhiteSpace(s))
+                {
+                    return s;
+                }
+                foreach (var (_, child) in o)
+                    if (FindInitSpecLiteral(child) is { } found) return found;
+                return null;
+            case JsonArray a:
+                foreach (var child in a)
+                    if (FindInitSpecLiteral(child) is { } found) return found;
+                return null;
+            default:
+                return null;
+        }
+    }
+
+    // ── Initialization & privacy redaction ──────────────────────────────
+
+    /// <summary>Redacted issue placeholder so raw user text never enters cell storage for catalog runs.</summary>
+    public static string SafeIssueJson() => BrainCellWire.Serialize(new IssueContext
+    {
+        Title = "Catalog flow run",
+        Labels = new List<string>(),
+    });
+
+    /// <summary>
+    /// Projects a client <see cref="StepReceipt"/> onto closed/structured fields only: preserves
+    /// status, <c>executed_role</c>, <c>review_approved</c>, <c>tests_passed</c>,
+    /// <c>lint_passed</c>, <c>action_outcome</c>, <c>action_key</c>, and document hashes (with
+    /// empty summaries). Strips all free-text fields (<c>notes</c>, <c>document.summary</c>, etc.)
+    /// so zero free text leaks into workflow state.
+    /// </summary>
+    public static string ReceiptJsonFor(StepReceipt receipt)
+    {
+        var docs = receipt.Documents?
+            .Where(d => !string.IsNullOrWhiteSpace(d.Sha256) && d.ByteLen > 0)
+            .Select(d => new DocumentSummary
+            {
+                Kind = d.Kind,
+                Sha256 = d.Sha256,
+                ByteLen = d.ByteLen,
+                Summary = string.Empty,
+            })
+            .ToList() ?? new List<DocumentSummary>();
+
+        return BrainCellWire.Serialize(new StepReceipt
+        {
+            Status = receipt.Status,
+            Documents = docs,
+            TestsPassed = receipt.TestsPassed,
+            LintPassed = receipt.LintPassed,
+            ReviewApproved = receipt.ReviewApproved,
+            ActionOutcome = receipt.ActionOutcome,
+            ActionKey = SanitizeIdentifier(receipt.ActionKey),
+            ExecutedRole = receipt.ExecutedRole,
+        });
+    }
+
+    public static CatalogFlowState Initial(
+        string workflowId,
+        string specJson,
+        string? protocolVersion = null,
+        int? maxStepsOverride = null,
+        int? maxReviseRoundsOverride = null)
+    {
+        var spec = ParseSpec(specJson);
+        var maxSteps = maxStepsOverride is > 0
+            ? Math.Clamp(maxStepsOverride.Value, 1, MaxStepBudget)
+            : spec.MaxSteps;
+        var maxRevise = maxReviseRoundsOverride is >= 0
+            ? Math.Clamp(maxReviseRoundsOverride.Value, 0, MaxReviseRounds)
+            : spec.MaxReviseRounds;
+
+        return new CatalogFlowState
+        {
+            WorkflowId = string.IsNullOrWhiteSpace(workflowId) ? (spec.WorkflowId ?? "catalog-flow") : workflowId,
+            Spec = spec with { WorkflowId = workflowId, MaxSteps = maxSteps, MaxReviseRounds = maxRevise },
+            ProtocolVersion = BrainCellProtocolVersion.Normalize(protocolVersion ?? BrainCellProtocolVersion.V3),
+            StageIndex = 0,
+        };
+    }
+
+    // ── Stage preparation (ExecuteStep / AwaitHuman / Terminal) ─────────
+
+    public static bool IsAwaitingApproval(CatalogFlowState state)
+        => state.CurrentStage is { } stage
+           && (stage.IsGate || (!string.IsNullOrWhiteSpace(stage.HumanApprovalAction) && !state.CurrentStageApproved));
+
+    public static CatalogApprovalWait? PendingApprovalOf(CatalogFlowState state)
+    {
+        if (!IsAwaitingApproval(state) || state.CurrentStage is not { } stage) return null;
+        var actionKey = !string.IsNullOrWhiteSpace(stage.HumanApprovalAction)
+            ? stage.HumanApprovalAction!
+            : stage.StageId;
+        var question = !string.IsNullOrWhiteSpace(stage.HumanApprovalQuestion)
+            ? stage.HumanApprovalQuestion!
+            : $"Approve '{stage.Title}' ({actionKey})?";
+        var timeout = stage.TimeoutSeconds is > 0
+            ? Math.Clamp(stage.TimeoutSeconds.Value, 60, WaitForHumanResponseActivity.MaxTimeoutSeconds)
+            : WaitForHumanResponseActivity.DefaultTimeoutSeconds;
+        var waitId = $"approve-{stage.StageId}-{state.WaitSeq + 1}";
+        return new CatalogApprovalWait(waitId, stage.StageId, actionKey, question, ApprovalOptionsJson, timeout);
+    }
+
+    public static string? StepJsonFor(CatalogFlowState state)
+        => state.IsTerminal || IsAwaitingApproval(state) ? null : BrainCellWire.Serialize(StepFor(state));
+
+    public static InternalStep StepFor(CatalogFlowState state)
+    {
+        var stage = state.CurrentStage
+            ?? throw new InvalidOperationException("Cannot emit a step for a terminal catalog flow state.");
+        if (!BrainCellFlowRegistry.TryParseCanonicalRole(stage.Role, out var role))
+            throw new InvalidOperationException($"Stage '{stage.StageId}' has non-canonical role '{stage.Role}'.");
+
+        var tier = ParseTierOrDefault(stage.RecommendedTier, stage.IsBookkeeping ? ModelTier.Fast : ModelTier.Balanced);
+        var tools = stage.AllowedTools is { Count: > 0 }
+            ? (IReadOnlyList<string>)stage.AllowedTools
+            : stage.IsAiStage ? s_defaultAiTools : Array.Empty<string>();
+
+        var calls = new List<ExactCall>();
+        if (stage.IsAiStage)
+        {
+            calls.Add(new ExactCall.ProviderTurn(role, tier, tools, Skill: stage.Skill));
+            if (RequiredChecksFor(stage.ProofKind) is { Count: > 0 } checks)
+                calls.Add(new ExactCall.VerifyGate(stage.StageId, checks));
+        }
+        else if (stage.IsBookkeeping && !string.IsNullOrWhiteSpace(stage.ActionKey))
+        {
+            calls.Add(new ExactCall.TrackerAction(stage.ActionKey!));
+        }
+
+        var isReviewVote = stage.Kind == CatalogStageKinds.ReviewVote;
+        var outputSchema = !string.IsNullOrWhiteSpace(stage.OutputSchema)
+            ? stage.OutputSchema
+            : isReviewVote ? ReviewVoteOutputSchema : null;
+
+        var brief = !string.IsNullOrWhiteSpace(stage.Brief) ? stage.Brief! : stage.Title;
+        if (state.ReviseRounds > 0 && stage.IsAiStage)
+            brief = $"{brief} (Revision round {state.ReviseRounds}.)";
+
+        return new InternalStep
+        {
+            StageId = stage.StageId,
+            Role = role,
+            RecommendedTier = tier,
+            Brief = brief,
+            AcceptanceChecks = stage.AcceptanceChecks?.ToList() ?? new List<string>(),
+            ExactCalls = calls,
+            MaxRetries = (byte)Math.Clamp(stage.MaxRetries, 0, MaxStageRetries),
+            OutputSchema = outputSchema,
+            ReviewVote = isReviewVote ? true : null,
+        };
+    }
+
+    // ── Transitions ─────────────────────────────────────────────────────
+
+    public static CatalogFlowState ApplyHumanResponse(CatalogFlowState state, bool timedOut, string? choice)
+    {
+        if (state.IsTerminal || state.CurrentStage is not { } stage) return state;
+
+        var bumped = state with { WaitSeq = state.WaitSeq + 1 };
+        if (timedOut)
+            return Terminal(bumped, DesktopDirectiveKinds.Halt, "wait_expired", $"Approval gate at '{stage.StageId}' expired.");
+
+        var normalized = choice?.Trim().ToLowerInvariant();
+        if (string.Equals(normalized, ChoiceApprove, StringComparison.Ordinal))
+        {
+            return stage.IsGate
+                ? AdvanceToNextStage(bumped)
+                : bumped with { CurrentStageApproved = true };
+        }
+
+        return Terminal(bumped, DesktopDirectiveKinds.NotDelivered, "approval_declined",
+            $"Approval declined at stage '{stage.StageId}'.");
+    }
+
+    public static CatalogFlowState Advance(CatalogFlowState state, string outcome, string? receiptJson)
+    {
+        if (state.IsTerminal || state.CurrentStage is not { } stage) return state;
+
+        if (string.Equals(outcome, WaitForDesktopStepActivity.OutcomeExpired, StringComparison.Ordinal))
+            return Terminal(state, DesktopDirectiveKinds.Halt, "run_expired", "Step suspension window expired.");
+
+        var nextSteps = state.Steps + 1;
+        var progressed = state with { Steps = nextSteps };
+        if (nextSteps > state.Spec.MaxSteps)
+            return Terminal(progressed, DesktopDirectiveKinds.Halt, "step_budget_exhausted",
+                $"Step budget ({state.Spec.MaxSteps}) exhausted.");
+
+        StepReceipt? receipt = null;
+        if (!string.IsNullOrWhiteSpace(receiptJson))
+        {
+            try { receipt = BrainCellWire.Deserialize<StepReceipt>(receiptJson); }
+            catch (JsonException) { receipt = null; }
+        }
+
+        if (receipt is null)
+            return FailOrRetry(progressed, stage, "invalid_receipt", $"Stage '{stage.StageId}' returned an unreadable receipt.");
+
+        if (outcome is WaitForDesktopStepActivity.OutcomeBlocked or WaitForDesktopStepActivity.OutcomeDenied
+            || receipt.Status == ReceiptStatus.Blocked
+            || receipt.ActionOutcome == ActionOutcome.Denied)
+        {
+            return Terminal(progressed, DesktopDirectiveKinds.Escalate, "blocked",
+                $"Stage '{stage.StageId}' reported blocked or denied.");
+        }
+
+        // Validate executed_role integrity (CT-2).
+        if (stage.IsAiStage)
+        {
+            if (receipt.ExecutedRole is null
+                || !BrainCellFlowRegistry.TryParseCanonicalRole(stage.Role, out var expectedRole)
+                || receipt.ExecutedRole.Value != expectedRole)
+            {
+                return FailOrRetry(progressed, stage, "role_mismatch",
+                    $"Stage '{stage.StageId}' expected executed_role '{stage.Role}'.");
+            }
+        }
+        else if (stage.IsBookkeeping && receipt.ExecutedRole is not null)
+        {
+            return FailOrRetry(progressed, stage, "unexpected_executed_role",
+                $"Bookkeeping stage '{stage.StageId}' must not report an executed_role.");
+        }
+
+        if (outcome == WaitForDesktopStepActivity.OutcomeFailed || receipt.Status == ReceiptStatus.Failed)
+            return FailOrRetry(progressed, stage, "stage_failed", $"Stage '{stage.StageId}' failed.");
+
+        // Check review_vote / proof fields.
+        var (proofState, proofReason) = EvaluateProof(stage, receipt);
+        if (proofState == ProofOutcome.Failed)
+            return FailOrRetry(progressed, stage, proofReason!, $"Stage '{stage.StageId}' failed proof validation ({proofReason}).");
+
+        if (proofState == ProofOutcome.NeedsRevision
+            || outcome == WaitForDesktopStepActivity.OutcomeNeedsRevision
+            || receipt.Status == ReceiptStatus.NeedsRevision)
+        {
+            return ReviseOrEscalate(progressed, stage);
+        }
+
+        return AdvanceToNextStage(progressed);
+    }
+
+    private enum ProofOutcome { Passed, NeedsRevision, Failed }
+
+    private static (ProofOutcome Outcome, string? Reason) EvaluateProof(CatalogStageSpec stage, StepReceipt receipt)
+    {
+        if (stage.Kind == CatalogStageKinds.ReviewVote || stage.ProofKind == CatalogProofKinds.ReviewApproved)
+        {
+            if (receipt.ReviewApproved is null) return (ProofOutcome.Failed, "missing_review_approved");
+            if (receipt.ReviewApproved == false) return (ProofOutcome.NeedsRevision, null);
+        }
+
+        switch (stage.ProofKind)
+        {
+            case CatalogProofKinds.TestsPassed:
+                if (receipt.TestsPassed is null) return (ProofOutcome.Failed, "missing_tests_passed");
+                if (receipt.TestsPassed == false) return (ProofOutcome.NeedsRevision, null);
+                break;
+
+            case CatalogProofKinds.LintPassed:
+                if (receipt.LintPassed is null) return (ProofOutcome.Failed, "missing_lint_passed");
+                if (receipt.LintPassed == false) return (ProofOutcome.NeedsRevision, null);
+                break;
+
+            case CatalogProofKinds.TestsAndLint:
+                if (receipt.TestsPassed is null) return (ProofOutcome.Failed, "missing_tests_passed");
+                if (receipt.LintPassed is null) return (ProofOutcome.Failed, "missing_lint_passed");
+                if (receipt.TestsPassed == false || receipt.LintPassed == false) return (ProofOutcome.NeedsRevision, null);
+                break;
+
+            case CatalogProofKinds.Document:
+                if (receipt.Documents is null || !receipt.Documents.Any(d => !string.IsNullOrWhiteSpace(d.Sha256) && d.ByteLen > 0))
+                    return (ProofOutcome.Failed, "missing_document_proof");
+                break;
+
+            case CatalogProofKinds.ActionDone:
+                if (receipt.ActionOutcome != ActionOutcome.Done)
+                    return (ProofOutcome.Failed, "missing_action_done");
+                break;
+        }
+
+        return (ProofOutcome.Passed, null);
+    }
+
+    private static CatalogFlowState AdvanceToNextStage(CatalogFlowState state)
+    {
+        var nextIndex = state.StageIndex + 1;
+        if (nextIndex >= state.Spec.Stages.Count)
+            return Terminal(state, DesktopDirectiveKinds.Complete, null, null);
+
+        return state with
+        {
+            StageIndex = nextIndex,
+            CurrentStageApproved = false,
+        };
+    }
+
+    private static CatalogFlowState ReviseOrEscalate(CatalogFlowState state, CatalogStageSpec stage)
+    {
+        if (!string.IsNullOrWhiteSpace(stage.OnReviseStage))
+        {
+            if (state.ReviseRounds >= state.Spec.MaxReviseRounds)
+            {
+                return Terminal(state, DesktopDirectiveKinds.Escalate, "revise_cap_reached",
+                    $"Stage '{stage.StageId}' exceeded max revise rounds ({state.Spec.MaxReviseRounds}).");
+            }
+            var targetIndex = state.Spec.Stages.FindIndex(s => string.Equals(s.StageId, stage.OnReviseStage, StringComparison.Ordinal));
+            if (targetIndex < 0)
+            {
+                return Terminal(state, DesktopDirectiveKinds.Escalate, "invalid_revise_target",
+                    $"Stage '{stage.StageId}' names unknown revise target '{stage.OnReviseStage}'.");
+            }
+            return state with
+            {
+                StageIndex = targetIndex,
+                ReviseRounds = state.ReviseRounds + 1,
+                CurrentStageApproved = false,
+            };
+        }
+
+        return FailOrRetry(state, stage, "needs_revision", $"Stage '{stage.StageId}' requested revision past its retry cap.");
+    }
+
+    private static CatalogFlowState FailOrRetry(CatalogFlowState state, CatalogStageSpec stage, string reasonCode, string message)
+    {
+        var attempts = new Dictionary<string, int>(state.Attempts, StringComparer.Ordinal);
+        var count = attempts.TryGetValue(stage.StageId, out var prev) ? prev + 1 : 1;
+        attempts[stage.StageId] = count;
+        var updated = state with { Attempts = attempts };
+
+        if (count <= stage.MaxRetries)
+            return updated;
+
+        return Terminal(updated, DesktopDirectiveKinds.Escalate, reasonCode, message);
+    }
+
+    private static CatalogFlowState Terminal(CatalogFlowState state, string kind, string? reasonCode, string? message)
+        => state with
+        {
+            TerminalKind = kind,
+            TerminalStageId = state.CurrentStage?.StageId ?? "done",
+            ReasonCode = reasonCode,
+            Message = message,
+        };
+
+    // ── Terminal directives & dry-run StageOutputs ──────────────────────
+
+    public static DesktopStepDirective TerminalDirective(CatalogFlowState state) => state.TerminalKind switch
+    {
+        DesktopDirectiveKinds.Complete => new DesktopStepDirective
+        {
+            Kind = DesktopDirectiveKinds.Complete,
+            StageId = state.TerminalStageId ?? "done",
+        },
+        DesktopDirectiveKinds.NotDelivered => new DesktopStepDirective
+        {
+            Kind = DesktopDirectiveKinds.NotDelivered,
+            StageId = state.TerminalStageId ?? "done",
+            ReasonCode = state.ReasonCode ?? "not_delivered",
+            Message = state.Message ?? "Not delivered.",
+        },
+        DesktopDirectiveKinds.Halt => new DesktopStepDirective
+        {
+            Kind = DesktopDirectiveKinds.Halt,
+            StageId = state.TerminalStageId ?? "done",
+            ReasonCode = state.ReasonCode ?? "step_budget_exhausted",
+            Message = state.Message ?? "Halted.",
+        },
+        _ => new DesktopStepDirective
+        {
+            Kind = DesktopDirectiveKinds.Escalate,
+            StageId = state.TerminalStageId ?? "done",
+            ReasonCode = state.ReasonCode ?? "escalated",
+            Message = state.Message ?? "Escalated.",
+        },
+    };
+
+    public static string RunOutcomeOf(CatalogFlowState state) => state.TerminalKind switch
+    {
+        DesktopDirectiveKinds.Complete => "completed",
+        DesktopDirectiveKinds.NotDelivered => "not_delivered",
+        DesktopDirectiveKinds.Halt => "halted",
+        _ => "escalated",
+    };
+
+    /// <summary>
+    /// Dry-run <see cref="StageOutputs"/> for a declarative catalog flow: derives the passing
+    /// receipt fields directly from the flow's <see cref="CatalogFlowSpec"/> so
+    /// <c>Tamma.FlowRunner</c> dry-runs every Wave 2–6 flow cleanly with zero hardcoded stage lists.
+    /// </summary>
+    public static IReadOnlyList<StageOutput>? OutputsOf(BrainFlowFile flow, string stageId)
+    {
+        var spec = TryParseSpecFromFlow(flow);
+        var stage = spec?.Stages.FirstOrDefault(s => string.Equals(s.StageId, stageId, StringComparison.Ordinal));
+        if (stage is null) return null;
+
+        var outputs = new List<StageOutput>();
+        if (stage.IsAiStage)
+            outputs.Add(StageOutputs.Of("executed_role", stage.Role));
+
+        if (stage.Kind == CatalogStageKinds.ReviewVote || stage.ProofKind == CatalogProofKinds.ReviewApproved)
+            outputs.Add(StageOutputs.ReviewApproved);
+
+        switch (stage.ProofKind)
+        {
+            case CatalogProofKinds.TestsPassed:
+                outputs.Add(StageOutputs.TestsPassed);
+                break;
+            case CatalogProofKinds.LintPassed:
+                outputs.Add(StageOutputs.LintPassed);
+                break;
+            case CatalogProofKinds.TestsAndLint:
+                outputs.Add(StageOutputs.TestsPassed);
+                outputs.Add(StageOutputs.LintPassed);
+                break;
+            case CatalogProofKinds.Document:
+                outputs.Add(StageOutputs.Documents("summary"));
+                break;
+            case CatalogProofKinds.ActionDone:
+                outputs.Add(StageOutputs.ActionDone);
+                break;
+        }
+
+        return outputs;
+    }
+
+    /// <summary>
+    /// Builds a valid, <c>brain-flow.schema.json</c>-compliant Elsa 3 Flowchart definition JSON
+    /// for a declarative catalog flow, with <c>tamma:catalogSpec</c> stored in
+    /// <c>customProperties</c>.
+    /// </summary>
+    public static string BuildFlowDefinitionJson(
+        string definitionId,
+        string name,
+        IReadOnlyList<string> pools,
+        CatalogFlowSpec spec,
+        string flowVersion = "1.0.0",
+        int elsaVersion = 1)
+    {
+        var specNode = JsonSerializer.SerializeToNode(spec)!;
+        var root = new JsonObject
+        {
+            ["definitionId"] = definitionId,
+            ["name"] = name,
+            ["version"] = elsaVersion,
+            ["requires"] = new JsonObject { ["engine"] = ">=2" },
+            ["customProperties"] = new JsonObject
+            {
+                [BrainFlowKeys.FlowVersion] = flowVersion,
+                [BrainFlowKeys.Pools] = new JsonArray(pools.Select(p => (JsonNode)p).ToArray()),
+                [BrainFlowKeys.CatalogSpec] = specNode,
+            },
+            ["variables"] = new JsonArray
+            {
+                Var("state", "String"),
+                Var("stageId", "String"),
+                Var("stepJson", "String"),
+                Var("outcome", "String"),
+                Var("receiptJson", "String"),
+                Var("waitId", "String"),
+                Var("waitKind", "String"),
+                Var("waitReasonCode", "String"),
+                Var("waitQuestion", "String"),
+                Var("waitOptionsJson", "String"),
+                Var("waitActionKey", "String"),
+                Var("waitTimeoutSeconds", "Int32"),
+                Var("choice", "String"),
+                Var("timedOut", "Boolean"),
+            },
+            ["root"] = new JsonObject
+            {
+                ["id"] = "CatalogFlowchart",
+                ["type"] = "Elsa.Flowchart",
+                ["version"] = 1,
+                ["activities"] = new JsonArray
+                {
+                    new JsonObject
+                    {
+                        ["id"] = "Init",
+                        ["type"] = CatalogFlowActivities.InitTypeName,
+                        ["version"] = 1,
+                        ["stateJson"] = Out("String", "state"),
+                    },
+                    new JsonObject
+                    {
+                        ["id"] = "Prepare",
+                        ["type"] = CatalogFlowActivities.PrepareTypeName,
+                        ["version"] = 1,
+                        ["stateJson"] = InVar("String", "state"),
+                        ["stageId"] = Out("String", "stageId"),
+                        ["stepJson"] = Out("String", "stepJson"),
+                        ["waitId"] = Out("String", "waitId"),
+                        ["waitKind"] = Out("String", "waitKind"),
+                        ["waitReasonCode"] = Out("String", "waitReasonCode"),
+                        ["waitQuestion"] = Out("String", "waitQuestion"),
+                        ["waitOptionsJson"] = Out("String", "waitOptionsJson"),
+                        ["waitActionKey"] = Out("String", "waitActionKey"),
+                        ["waitTimeoutSeconds"] = Out("Int32", "waitTimeoutSeconds"),
+                    },
+                    new JsonObject
+                    {
+                        ["id"] = "Step",
+                        ["type"] = "Tamma.BrainCell.WaitForDesktopStepActivity",
+                        ["version"] = 1,
+                        ["stageId"] = InVar("String", "stageId"),
+                        ["stepJson"] = InVar("String", "stepJson"),
+                        ["outcome"] = Out("String", "outcome"),
+                        ["receiptJson"] = Out("String", "receiptJson"),
+                    },
+                    new JsonObject
+                    {
+                        ["id"] = "Human",
+                        ["type"] = "Tamma.BrainCell.WaitForHumanResponseActivity",
+                        ["version"] = 1,
+                        ["stageId"] = InVar("String", "stageId"),
+                        ["waitId"] = InVar("String", "waitId"),
+                        ["waitKind"] = InVar("String", "waitKind"),
+                        ["reasonCode"] = InVar("String", "waitReasonCode"),
+                        ["question"] = InVar("String", "waitQuestion"),
+                        ["optionsJson"] = InVar("String", "waitOptionsJson"),
+                        ["actionKey"] = InVar("String", "waitActionKey"),
+                        ["timeoutSeconds"] = InVar("Int32", "waitTimeoutSeconds"),
+                        ["choice"] = Out("String", "choice"),
+                        ["timedOut"] = Out("Boolean", "timedOut"),
+                    },
+                    new JsonObject
+                    {
+                        ["id"] = "Advance",
+                        ["type"] = CatalogFlowActivities.AdvanceTypeName,
+                        ["version"] = 1,
+                        ["stateJson"] = InVar("String", "state"),
+                        ["outcome"] = InVar("String", "outcome"),
+                        ["receiptJson"] = InVar("String", "receiptJson"),
+                        ["choice"] = InVar("String", "choice"),
+                        ["timedOut"] = InVar("Boolean", "timedOut"),
+                        ["nextStateJson"] = Out("String", "state"),
+                    },
+                    new JsonObject
+                    {
+                        ["id"] = "Finish",
+                        ["type"] = CatalogFlowActivities.FinishTypeName,
+                        ["version"] = 1,
+                        ["stateJson"] = InVar("String", "state"),
+                    },
+                    new JsonObject
+                    {
+                        ["id"] = "Done",
+                        ["type"] = "Elsa.Finish",
+                        ["version"] = 1,
+                    },
+                },
+                ["connections"] = new JsonArray
+                {
+                    Conn("Init", "Prepare"),
+                    Conn("Prepare", "Step", PrepareCatalogStep.OutcomeExecuteStep),
+                    Conn("Prepare", "Human", PrepareCatalogStep.OutcomeAwaitHuman),
+                    Conn("Prepare", "Finish", PrepareCatalogStep.OutcomeTerminal),
+                    Conn("Step", "Advance", WaitForDesktopStepActivity.OutcomeSucceeded),
+                    Conn("Step", "Advance", WaitForDesktopStepActivity.OutcomeNeedsRevision),
+                    Conn("Step", "Advance", WaitForDesktopStepActivity.OutcomeFailed),
+                    Conn("Step", "Advance", WaitForDesktopStepActivity.OutcomeBlocked),
+                    Conn("Step", "Advance", WaitForDesktopStepActivity.OutcomeNeedsApproval),
+                    Conn("Step", "Advance", WaitForDesktopStepActivity.OutcomeDenied),
+                    Conn("Step", "Advance", WaitForDesktopStepActivity.OutcomeExpired),
+                    Conn("Human", "Advance", WaitForHumanResponseActivity.OutcomeResponded),
+                    Conn("Human", "Advance", WaitForHumanResponseActivity.OutcomeExpired),
+                    Conn("Advance", "Prepare"),
+                    Conn("Finish", "Done"),
+                },
+            },
+        };
+
+        return root.ToJsonString(new JsonSerializerOptions
+        {
+            WriteIndented = true,
+            Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+        });
+
+        static JsonObject Var(string id, string typeName) => new()
+        {
+            ["id"] = id,
+            ["name"] = id,
+            ["typeName"] = typeName,
+            ["storageDriverTypeName"] = "Elsa.Workflows.WorkflowInstanceStorageDriver, Elsa.Workflows.Core",
+        };
+        static JsonObject Out(string typeName, string varId) => new()
+        {
+            ["typeName"] = typeName,
+            ["memoryReference"] = new JsonObject { ["id"] = varId },
+        };
+        static JsonObject InVar(string typeName, string varId) => new()
+        {
+            ["typeName"] = typeName,
+            ["expression"] = new JsonObject
+            {
+                ["type"] = "Variable",
+                ["value"] = new JsonObject { ["id"] = varId, ["name"] = varId, ["typeName"] = typeName },
+            },
+        };
+        static JsonObject Conn(string from, string to, string? port = null)
+        {
+            var source = new JsonObject { ["activity"] = from };
+            if (port is not null) source["port"] = port;
+            return new JsonObject { ["source"] = source, ["target"] = new JsonObject { ["activity"] = to } };
+        }
+    }
+
+    // ── Helpers ─────────────────────────────────────────────────────────
+
+    public static string Serialize(CatalogFlowState state) => JsonSerializer.Serialize(state, StateJson);
+
+    public static CatalogFlowState Deserialize(string? json)
+        => string.IsNullOrWhiteSpace(json)
+            ? throw new InvalidOperationException("Catalog flow state is not initialized.")
+            : JsonSerializer.Deserialize<CatalogFlowState>(json, StateJson)
+              ?? throw new InvalidOperationException("Catalog flow state deserialized to null.");
+
+    private static IReadOnlyList<string>? RequiredChecksFor(string? proofKind) => proofKind switch
+    {
+        CatalogProofKinds.TestsPassed => new[] { "tests" },
+        CatalogProofKinds.LintPassed => new[] { "lint" },
+        CatalogProofKinds.TestsAndLint => new[] { "tests", "lint" },
+        _ => null,
+    };
+
+    private static bool TryParseTier(string? raw, out ModelTier tier)
+    {
+        switch (raw?.Trim().ToLowerInvariant())
+        {
+            case "fast": tier = ModelTier.Fast; return true;
+            case "balanced": tier = ModelTier.Balanced; return true;
+            case "frontier": tier = ModelTier.Frontier; return true;
+            default: tier = default; return false;
+        }
+    }
+
+    private static ModelTier ParseTierOrDefault(string? raw, ModelTier fallback)
+        => TryParseTier(raw, out var tier) ? tier : fallback;
+
+    private static string? SanitizeIdentifier(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return null;
+        var trimmed = value.Trim();
+        if (trimmed.Length > 64) return null;
+        return trimmed.All(c => char.IsLetterOrDigit(c) || c is '.' or '_' or '-' or ':') ? trimmed : null;
+    }
+}
