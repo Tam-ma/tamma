@@ -1,6 +1,6 @@
 {
   "catalog_version": 1,
-  "engine_version": 1,
+  "engine_version": 2,
   "engines": [
     {
       "engine": 1,
@@ -12,7 +12,6 @@
       "activities_added": [
         "Elsa.Finish",
         "Elsa.Flowchart",
-        "Tamma.BrainCell.AdvanceCatalogFlow",
         "Tamma.BrainCell.DesktopCodingAdvanceActivity",
         "Tamma.BrainCell.DesktopCodingApplyHumanResponseActivity",
         "Tamma.BrainCell.DesktopCodingFinishActivity",
@@ -38,15 +37,27 @@
         "Tamma.BrainCell.DesktopTriageFinishActivity",
         "Tamma.BrainCell.DesktopTriageInitActivity",
         "Tamma.BrainCell.DesktopTriagePrepareStepActivity",
-        "Tamma.BrainCell.FinishCatalogFlow",
-        "Tamma.BrainCell.InitCatalogFlow",
-        "Tamma.BrainCell.PrepareCatalogStep",
         "Tamma.BrainCell.RepoGitAdvanceActivity",
         "Tamma.BrainCell.RepoGitInitActivity",
         "Tamma.BrainCell.RepoGitPrepareStepActivity",
         "Tamma.BrainCell.RepoGitReportActivity",
         "Tamma.BrainCell.WaitForDesktopStepActivity",
         "Tamma.BrainCell.WaitForHumanResponseActivity"
+      ],
+      "inputs_added": []
+    },
+    {
+      "engine": 2,
+      "protocol_versions": [
+        "v1",
+        "v2",
+        "v3"
+      ],
+      "activities_added": [
+        "Tamma.BrainCell.AdvanceCatalogFlow",
+        "Tamma.BrainCell.FinishCatalogFlow",
+        "Tamma.BrainCell.InitCatalogFlow",
+        "Tamma.BrainCell.PrepareCatalogStep"
       ],
       "inputs_added": []
     }
@@ -83,7 +94,7 @@
     {
       "type": "Tamma.BrainCell.AdvanceCatalogFlow",
       "version": 1,
-      "since_engine": 1,
+      "since_engine": 2,
       "category": "Advance Catalog Flow",
       "display_name": "Advance Catalog Flow",
       "kind": "Action",
@@ -91,31 +102,31 @@
         {
           "name": "choice",
           "type": "String",
-          "since_engine": 1,
+          "since_engine": 2,
           "description": "Human choice from WaitForHumanResponseActivity"
         },
         {
           "name": "outcome",
           "type": "String",
-          "since_engine": 1,
+          "since_engine": 2,
           "description": "Routed outcome from WaitForDesktopStepActivity"
         },
         {
           "name": "receiptJson",
           "type": "String",
-          "since_engine": 1,
+          "since_engine": 2,
           "description": "Wire StepReceipt JSON from WaitForDesktopStepActivity"
         },
         {
           "name": "stateJson",
           "type": "String",
-          "since_engine": 1,
+          "since_engine": 2,
           "description": "Serialized CatalogFlowState JSON"
         },
         {
           "name": "timedOut",
           "type": "Boolean",
-          "since_engine": 1,
+          "since_engine": 2,
           "description": "True when WaitForHumanResponseActivity expired"
         }
       ],
@@ -1355,7 +1366,7 @@
     {
       "type": "Tamma.BrainCell.FinishCatalogFlow",
       "version": 1,
-      "since_engine": 1,
+      "since_engine": 2,
       "category": "Finish Catalog Flow",
       "display_name": "Finish Catalog Flow",
       "kind": "Action",
@@ -1363,7 +1374,7 @@
         {
           "name": "stateJson",
           "type": "String",
-          "since_engine": 1,
+          "since_engine": 2,
           "description": "Serialized CatalogFlowState JSON"
         }
       ],
@@ -1377,7 +1388,7 @@
     {
       "type": "Tamma.BrainCell.InitCatalogFlow",
       "version": 1,
-      "since_engine": 1,
+      "since_engine": 2,
       "category": "Init Catalog Flow",
       "display_name": "Init Catalog Flow",
       "kind": "Action",
@@ -1385,7 +1396,7 @@
         {
           "name": "maxReviseRounds",
           "type": "Int32",
-          "since_engine": 1,
+          "since_engine": 2,
           "description": "Optional max revise rounds override (negative uses spec default; clamped to [0, 10])",
           "safety_bounds": {
             "min": 0,
@@ -1396,7 +1407,7 @@
         {
           "name": "maxSteps",
           "type": "Int32",
-          "since_engine": 1,
+          "since_engine": 2,
           "description": "Optional step budget override (0 or less uses spec default; clamped to [1, 500])",
           "safety_bounds": {
             "min": 1,
@@ -1407,7 +1418,7 @@
         {
           "name": "specJson",
           "type": "String",
-          "since_engine": 1,
+          "since_engine": 2,
           "description": "Optional declarative CatalogFlowSpec JSON (overrides workflow customProperties['tamma:catalogSpec'] when set)"
         }
       ],
@@ -1427,7 +1438,7 @@
     {
       "type": "Tamma.BrainCell.PrepareCatalogStep",
       "version": 1,
-      "since_engine": 1,
+      "since_engine": 2,
       "category": "Prepare Catalog Step",
       "display_name": "Prepare Catalog Step",
       "kind": "Action",
@@ -1435,7 +1446,7 @@
         {
           "name": "stateJson",
           "type": "String",
-          "since_engine": 1,
+          "since_engine": 2,
           "description": "Serialized CatalogFlowState JSON"
         }
       ],

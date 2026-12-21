@@ -775,7 +775,7 @@ public static class CatalogFlowPolicy
             ["definitionId"] = definitionId,
             ["name"] = name,
             ["version"] = elsaVersion,
-            ["requires"] = new JsonObject { ["engine"] = ">=1" },
+            ["requires"] = new JsonObject { ["engine"] = ">=2" },
             ["customProperties"] = new JsonObject
             {
                 [BrainFlowKeys.FlowVersion] = flowVersion,
