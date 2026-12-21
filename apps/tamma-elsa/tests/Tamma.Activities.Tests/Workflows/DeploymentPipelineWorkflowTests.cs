@@ -78,14 +78,14 @@ public class DeploymentPipelineWorkflowTests
     {
         // The FlowDecision conditions are opaque lambdas, but their wiring is not:
         // the True edge of each *Ok decision goes to the stage SUCCESS emit, the
-        // False edge goes to that stage's retry check (then failure). A non-success
+        // False edge goes to its FAILED emit (the retries ran inside the stage). A non-success
         // can therefore never reach the next stage's deploy directly.
         HasEdge("DevOk", "True", "EmitDevSuccess").Should().BeTrue();
-        HasEdge("DevOk", "False", "DevRetryCheck").Should().BeTrue();
+        HasEdge("DevOk", "False", "EmitDevFailed").Should().BeTrue();
         HasEdge("StagingOk", "True", "EmitStagingSuccess").Should().BeTrue();
-        HasEdge("StagingOk", "False", "StagingRetryCheck").Should().BeTrue();
+        HasEdge("StagingOk", "False", "EmitStagingFailed").Should().BeTrue();
         HasEdge("ProdOk", "True", "EmitProdSuccess").Should().BeTrue();
-        HasEdge("ProdOk", "False", "ProdRetryCheck").Should().BeTrue();
+        HasEdge("ProdOk", "False", "EmitProdFailed").Should().BeTrue();
     }
 
     [Test]
@@ -93,11 +93,11 @@ public class DeploymentPipelineWorkflowTests
     {
         // A Dev failure (retry exhausted) must reach the Dev failure terminal +
         // PIPELINE.FAILED, and must NOT reach Staging deploy, prod deploy, or success.
-        var reach = ReachableFromPort("DevRetryCheck", "False");
+        var reach = ReachableFromPort("DevOk", "False");
         reach.Should().Contain("SetDevFailed");
         reach.Should().Contain("EmitPipelineFailed");
-        reach.Should().NotContain("StagingDeploy", "a failed Dev must never deploy Staging");
-        reach.Should().NotContain("ProdDeploy", "a failed Dev must never deploy prod");
+        reach.Should().NotContain("StagingStage", "a failed Dev must never deploy Staging");
+        reach.Should().NotContain("ProdStage", "a failed Dev must never deploy prod");
         reach.Should().NotContain("SetSuccess", "a failed Dev must never reach success");
         reach.Should().NotContain("EmitPipelineSuccess");
     }
@@ -105,10 +105,10 @@ public class DeploymentPipelineWorkflowTests
     [Test]
     public void StagingFailure_NeverReachesProdOrSuccess()
     {
-        var reach = ReachableFromPort("StagingRetryCheck", "False");
+        var reach = ReachableFromPort("StagingOk", "False");
         reach.Should().Contain("SetStagingFailed");
         reach.Should().Contain("EmitPipelineFailed");
-        reach.Should().NotContain("ProdDeploy", "a failed Staging must never deploy prod");
+        reach.Should().NotContain("ProdStage", "a failed Staging must never deploy prod");
         reach.Should().NotContain("SetSuccess");
     }
 
@@ -160,7 +160,7 @@ public class DeploymentPipelineWorkflowTests
     [Test]
     public void EveryStage_EmitsStartedSuccessAndFailedEvents()
     {
-        var emitIds = _flowchart.Activities
+        var emitIds = WorkflowTestHelper.GetAllActivities(_flowchart)
             .OfType<EmitDeploymentEventActivity>()
             .Select(a => a.Id)
             .ToList();
@@ -176,7 +176,7 @@ public class DeploymentPipelineWorkflowTests
     [Test]
     public void PipelineTerminals_EmitSuccessAndFailedEvents()
     {
-        var emitIds = _flowchart.Activities
+        var emitIds = WorkflowTestHelper.GetAllActivities(_flowchart)
             .OfType<EmitDeploymentEventActivity>()
             .Select(a => a.Id)
             .ToList();
@@ -190,7 +190,8 @@ public class DeploymentPipelineWorkflowTests
     {
         HasEdge("Init", null, "CheckDevDeployGate").Should().BeTrue(
             "Story 43-19: Dev entry must consult the deploy.dev autonomy gate before starting Dev");
-        HasEdge("EmitDevStarted", null, "DevDeploy").Should().BeTrue();
+        WorkflowTestHelper.GetStage(_flowchart, "DevStage").Start!.Id.Should().Be("EmitDevStarted");
+        HasStageEdge("DevStage", "EmitDevStarted", null, "DevDeploy").Should().BeTrue();
     }
 
     // ================================================================
@@ -242,7 +243,7 @@ public class DeploymentPipelineWorkflowTests
         // ThePredicate_NeverReadsMode in DeploymentPipelineGateTests pins that.)
         HasEdge("ProdApprovalNeeded", "True", "WaitProdApproval").Should().BeTrue(
             "a below-dial resolution must route to the human approval gate before prod");
-        HasEdge("ProdApprovalNeeded", "False", "EmitProdStarted").Should().BeTrue(
+        HasEdge("ProdApprovalNeeded", "False", "ProdStage").Should().BeTrue(
             "a dial that automates deploys to prod under the orchestrator");
     }
 
@@ -250,7 +251,7 @@ public class DeploymentPipelineWorkflowTests
     public void ApprovalApprove_ProceedsToProd_RejectAndInvalidDoNot()
     {
         HasEdge("WaitProdApproval", "Approve", "EmitProdApproved").Should().BeTrue();
-        HasEdge("EmitProdApproved", null, "EmitProdStarted").Should().BeTrue(
+        HasEdge("EmitProdApproved", null, "ProdStage").Should().BeTrue(
             "an approved prod deploy proceeds to the prod stage");
 
         // Reject and Invalid must BOTH emit a loud PRODUCTION.REJECTED and route to
@@ -260,7 +261,7 @@ public class DeploymentPipelineWorkflowTests
         HasEdge("EmitProdRejected", null, "SetProdFailed").Should().BeTrue();
 
         var rejectReach = Reachable("EmitProdRejected");
-        rejectReach.Should().NotContain("ProdDeploy",
+        rejectReach.Should().NotContain("ProdStage",
             "a rejected/invalid prod approval must never reach the prod deploy");
         rejectReach.Should().NotContain("SetSuccess");
     }
@@ -286,7 +287,7 @@ public class DeploymentPipelineWorkflowTests
     {
         // Exhausted prod retries → loud PROD FAILED → rollback started → rollback
         // dispatch → extract → rollback OK? → (success or failed) → SetProdFailed.
-        HasEdge("ProdRetryCheck", "False", "EmitProdFailed").Should().BeTrue();
+        HasEdge("ProdOk", "False", "EmitProdFailed").Should().BeTrue();
         HasEdge("EmitProdFailed", null, "ResolveRollbackTarget").Should().BeTrue(
             "a failed prod deploy must trigger a rollback, not just stop");
         HasEdge("ResolveRollbackTarget", "Done", "EmitRollbackStarted").Should().BeTrue(
@@ -315,7 +316,7 @@ public class DeploymentPipelineWorkflowTests
     [Test]
     public void RollbackEvents_AreEmitted()
     {
-        var emitIds = _flowchart.Activities
+        var emitIds = WorkflowTestHelper.GetAllActivities(_flowchart)
             .OfType<EmitDeploymentEventActivity>()
             .Select(a => a.Id)
             .ToList();
@@ -370,13 +371,30 @@ public class DeploymentPipelineWorkflowTests
     [Test]
     public void EachStage_RetriesUnderCap_ThenFails()
     {
-        // Under the cap → increment → re-dispatch the SAME stage's STARTED emit.
-        HasEdge("DevRetryCheck", "True", "DevIncrement").Should().BeTrue();
-        HasEdge("DevIncrement", null, "EmitDevStarted").Should().BeTrue("under the cap Dev re-runs");
-        HasEdge("StagingRetryCheck", "True", "StagingIncrement").Should().BeTrue();
-        HasEdge("StagingIncrement", null, "EmitStagingStarted").Should().BeTrue();
-        HasEdge("ProdRetryCheck", "True", "ProdIncrement").Should().BeTrue();
-        HasEdge("ProdIncrement", null, "EmitProdStarted").Should().BeTrue();
+        foreach (var stage in new[] { "Dev", "Staging", "Prod" })
+        {
+            var id = $"{stage}Stage";
+            WorkflowTestHelper.GetStage(_flowchart, id).Start!.Id.Should().Be($"Emit{stage}Started");
+            HasStageEdge(id, $"Emit{stage}Started", null, $"{stage}Deploy").Should().BeTrue();
+            HasStageEdge(id, $"{stage}Deploy", null, $"Extract{stage}").Should().BeTrue();
+            HasStageEdge(id, $"Extract{stage}", null, $"{stage}RetryCheck").Should().BeTrue();
+            // Failed and under the cap → increment → re-dispatch the SAME stage's STARTED emit.
+            HasStageEdge(id, $"{stage}RetryCheck", "True", $"{stage}Increment").Should().BeTrue();
+            HasStageEdge(id, $"{stage}Increment", null, $"Emit{stage}Started").Should().BeTrue();
+            // Otherwise the stage ends and the pipeline reads its result.
+            WorkflowTestHelper.GetStage(_flowchart, id).Connections
+                .Should().NotContain(c => c.Source.Activity.Id == $"{stage}RetryCheck" && c.Source.Port == "False");
+            HasEdge(id, null, $"{stage}Ok").Should().BeTrue();
+        }
+    }
+
+    [Test]
+    public void ThePipelineFlowchartItself_HasNoLoop()
+    {
+        // Issue #734: a loop in a flowchart makes Elsa skip later WaitAny joins, so the run
+        // ends with no outputs. Each retry loop stays inside its stage.
+        foreach (var activity in _flowchart.Activities)
+            Reachable(activity.Id!).Should().NotContain(activity.Id!, $"'{activity.Id}' must not lead back to itself");
     }
 
     // ================================================================
@@ -388,7 +406,7 @@ public class DeploymentPipelineWorkflowTests
     {
         foreach (var id in new[] { "DevDeploy", "StagingDeploy", "ProdDeploy" })
         {
-            var dispatch = _flowchart.Activities.OfType<DispatchWorkflow>().FirstOrDefault(d => d.Id == id);
+            var dispatch = WorkflowTestHelper.GetAllActivities(_flowchart).OfType<DispatchWorkflow>().FirstOrDefault(d => d.Id == id);
             dispatch.Should().NotBeNull($"{id} must exist as a DispatchWorkflow");
             ReadDefinitionId(dispatch!).Should().Be("llm-call",
                 $"{id} must route through the llm-call mediation endpoint, never a provider");
@@ -483,7 +501,7 @@ public class DeploymentPipelineWorkflowTests
     {
         // A failed prod deploy (retry exhausted) rolls back and terminates — it must
         // NOT cut a release for a version that never shipped.
-        var reach = ReachableFromPort("ProdRetryCheck", "False");
+        var reach = ReachableFromPort("ProdOk", "False");
         reach.Should().NotContain("CreateRelease", "a failed prod deploy must never cut a release");
     }
 
@@ -556,6 +574,10 @@ public class DeploymentPipelineWorkflowTests
     // ================================================================
     // Helpers (mirrors MergeApprovalWorkflowTests)
     // ================================================================
+
+    private bool HasStageEdge(string stageId, string sourceId, string? port, string targetId)
+        => WorkflowTestHelper.GetStage(_flowchart, stageId).Connections.Any(c =>
+            c.Source.Activity.Id == sourceId && (port == null || c.Source.Port == port) && c.Target.Activity.Id == targetId);
 
     private static string? ReadOutputVariableName(Elsa.Workflows.Models.Output? output)
         => (output?.MemoryBlockReference() as Variable)?.Name;

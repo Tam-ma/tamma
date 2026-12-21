@@ -17,8 +17,10 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using NUnit.Framework;
 using Tamma.Activities.ADL;
+using Tamma.Activities.Core;
 using Tamma.Activities.LlmCall;
 using Tamma.Activities.Policy;
+using Tamma.Core.Deploy;
 using Tamma.ElsaServer.Endpoints;
 using Tamma.ElsaServer.Workflows;
 
@@ -52,10 +54,85 @@ public class DeploymentPipelineStagedGateExecutionTests
     // Shared per-test recording state read by the stub llm-call workflow.
     private static readonly ConcurrentQueue<string> DispatchedStages = new();
 
+    // How many deploys of a stage fail before one succeeds; a stage not listed always succeeds.
+    private static readonly ConcurrentDictionary<string, int> FailuresLeft = new();
+    private static readonly ConcurrentQueue<string> EmittedEvents = new();
+
     [SetUp]
     public void SetUp()
     {
         while (DispatchedStages.TryDequeue(out _)) { }
+        while (EmittedEvents.TryDequeue(out _)) { }
+        FailuresLeft.Clear();
+    }
+
+    // ====================================================================
+    // Issue #734: a stage that fails every retry still ends with its outputs
+    // ====================================================================
+
+    private const int Always = int.MaxValue;
+    private const int DeploysAtTheCap = 4; // the first deploy + 3 retries
+
+    private static GovernanceEvaluateResponse Automated(string actionKey) => new(
+        Outcome: GovernanceEvaluateResponse.OutcomeAutomated, Action: actionKey, Enforced: true, Reason: "automated");
+
+    [TestCase("dev", "[]", "")]
+    [TestCase("staging", "[\"dev\"]", "")]
+    [TestCase("production", "[\"dev\",\"staging\"]", "success")]
+    [TestCase("production", "[\"dev\",\"staging\"]", "failed")]
+    public async Task AStageThatFailsEveryRetry_StillWritesTheOutputs(string stage, string completed, string rollback)
+    {
+        FailuresLeft[stage] = Always;
+        if (rollback == "failed") FailuresLeft["rollback"] = Always;
+        await using var provider = await BuildHostAsync(Automated);
+
+        var instanceId = await StartPipelineAsync(provider);
+        var state = await ElsaRuntimeHarness.WaitForFinishedAsync(provider, instanceId);
+
+        DispatchedStages.Count(s => s == stage).Should().Be(DeploysAtTheCap);
+        DispatchedStages.Count(s => s == "rollback").Should().Be(rollback == "" ? 0 : 1);
+        EmittedEvents.Count(e => e == DeployEvents.StageFailed).Should().Be(1, "only the last try fails the stage");
+        EmittedEvents.Count(e => e == DeployEvents.PipelineFailed).Should().Be(1);
+        EmittedEvents.Should().NotContain(DeployEvents.PipelineSuccess);
+        state.Output.Should().ContainKey("deploymentStatus", "a caller must be able to tell a failed deploy from a crash");
+        state.Output["deploymentStatus"].Should().Be($"failed:{stage}");
+        state.Output["completedStages"].Should().Be(completed);
+        state.Output["rollbackStatus"].Should().Be(rollback);
+    }
+
+    [Test]
+    public async Task EveryStageSucceedingOnItsLastRetry_EndsInSuccess()
+    {
+        foreach (var stage in new[] { "dev", "staging", "production" }) FailuresLeft[stage] = DeploysAtTheCap - 1;
+        await using var provider = await BuildHostAsync(Automated);
+
+        var instanceId = await StartPipelineAsync(provider);
+        var state = await ElsaRuntimeHarness.WaitForFinishedAsync(provider, instanceId);
+
+        state.Output["deploymentStatus"].Should().Be("success");
+        state.Output["completedStages"].Should().Be("[\"dev\",\"staging\",\"production\"]");
+        DispatchedStages.Should().HaveCount(3 * DeploysAtTheCap);
+        EmittedEvents.Count(e => e == DeployEvents.StageSuccess).Should().Be(3);
+        EmittedEvents.Should().NotContain(DeployEvents.StageFailed);
+    }
+
+    [Test]
+    public async Task AStageApprovedByAPerson_ThatThenFailsEveryRetry_StillWritesTheOutputs()
+    {
+        FailuresLeft["production"] = Always;
+        await using var provider = await BuildHostAsync(RequiresHuman);
+        var instanceId = await StartPipelineAsync(provider);
+        foreach (var stage in new[] { "dev", "staging", "production" })
+        {
+            await WaitForBookmarkAsync(provider, WaitForDeploymentApprovalActivity.BookmarkName(Tenant, Repo, Issue, MergeSha, stage));
+            (await ResumeAsync(provider, stage, "approve")).Should().Be(StatusCodes.Status200OK);
+        }
+
+        var state = await ElsaRuntimeHarness.WaitForFinishedAsync(provider, instanceId);
+        state.Output.Should().ContainKey("deploymentStatus");
+        state.Output["deploymentStatus"].Should().Be("failed:production");
+        state.Output["rollbackStatus"].Should().Be("success");
+        DispatchedStages.Count(s => s == "production").Should().Be(DeploysAtTheCap, "one approval covers the retries");
     }
 
     // ====================================================================
@@ -343,9 +420,11 @@ public class DeploymentPipelineStagedGateExecutionTests
     {
         var services = new ServiceCollection();
         services.AddLogging();
-        if (configuration is not null)
-            services.AddSingleton<Microsoft.Extensions.Configuration.IConfiguration>(
-                new Microsoft.Extensions.Configuration.ConfigurationBuilder().AddInMemoryCollection(configuration).Build());
+        var config = new Microsoft.Extensions.Configuration.ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?> { ["Tamma:ApiUrl"] = "http://tamma-api.test" })
+            .AddInMemoryCollection(configuration ?? new Dictionary<string, string?>())
+            .Build();
+        services.AddSingleton<Microsoft.Extensions.Configuration.IConfiguration>(config);
         services.AddElsa(elsa =>
         {
             elsa.UseWorkflowRuntime();
@@ -355,7 +434,10 @@ public class DeploymentPipelineStagedGateExecutionTests
             elsa.AddActivity<WaitForDeploymentApprovalActivity>();
             elsa.AddActivity<EmitDeploymentEventActivity>();
             elsa.AddActivity<CreateReleaseActivity>();
+            elsa.AddActivity<ResolveLastKnownGoodReleaseActivity>();
+            elsa.UseWorkflows(w => w.UseTammaEventPersistence());
         });
+        services.AddSingleton<IDeployHistoryReader, EmptyHistory>();
 
         services.AddSingleton(_ =>
         {
@@ -363,7 +445,7 @@ public class DeploymentPipelineStagedGateExecutionTests
             {
                 BaseAddress = new Uri("http://tamma-api.test"),
             };
-            return new TammaApiClient(http, NullLogger<TammaApiClient>.Instance);
+            return new TammaApiClient(http, NullLogger<TammaApiClient>.Instance, config);
         });
 
         var provider = services.BuildServiceProvider();
@@ -433,7 +515,17 @@ public class DeploymentPipelineStagedGateExecutionTests
         return (result as IStatusCodeHttpResult)?.StatusCode ?? 0;
     }
 
-    /// <summary>Stub <c>llm-call</c> workflow that records the stage dispatched and reports success.</summary>
+    private sealed class EmptyHistory : IDeployHistoryReader
+    {
+        public Task<DeployHistory> ReadAsync(Guid? tenantId, string repository, CancellationToken ct)
+            => Task.FromResult(new DeployHistory(Array.Empty<DeployHistoryEvent>()));
+
+        public Task<DeployHistory> ReadRollbackEventsAsync(Guid? tenantId, string repository, CancellationToken ct)
+            => Task.FromResult(new DeployHistory(Array.Empty<DeployHistoryEvent>()));
+    }
+
+    /// <summary>Stub <c>llm-call</c> workflow that records the stage dispatched and reports success,
+    /// or a failure while <see cref="FailuresLeft"/> has any for that stage.</summary>
     private sealed class StubLlmDeployWorkflow : WorkflowBase
     {
         protected override void Build(IWorkflowBuilder builder)
@@ -453,7 +545,13 @@ public class DeploymentPipelineStagedGateExecutionTests
                             var stage = vars != null && vars.TryGetValue("stage", out var s)
                                 ? s?.ToString() ?? ""
                                 : "";
+                            if (ctx.GetInput<string>("action") == "rollback") stage = "rollback";
                             DispatchedStages.Enqueue(stage);
+                            if (FailuresLeft.TryGetValue(stage, out var left) && left > 0)
+                            {
+                                FailuresLeft[stage] = left - 1;
+                                return (object)"{\"status\":\"failed\"}";
+                            }
                             return (object)"{\"status\":\"success\"}";
                         }),
                     },
@@ -491,6 +589,13 @@ public class DeploymentPipelineStagedGateExecutionTests
                         "{\"tagName\":\"deploy-deadbee\",\"htmlUrl\":\"https://github.com/acme/staged-app/releases/tag/deploy-deadbee\"}",
                         Encoding.UTF8, "application/json"),
                 };
+            }
+
+            if (request.Content is not null)
+            {
+                var events = await request.Content.ReadAsStringAsync(ct);
+                foreach (var e in ElsaRuntimeHarness.EventsIn(new List<string> { events }))
+                    EmittedEvents.Enqueue(e.GetProperty("eventType").GetString() ?? "");
             }
 
             return new HttpResponseMessage(HttpStatusCode.OK)

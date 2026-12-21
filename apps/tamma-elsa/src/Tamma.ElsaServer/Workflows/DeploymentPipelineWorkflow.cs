@@ -57,7 +57,8 @@ namespace Tamma.ElsaServer.Workflows;
 ///     terminal.</description></item>
 ///   <item><description><b>P1 item 6 — bounded gate retry + escalation.</b> Each
 ///     stage retries up to <c>MaxStageRetries</c> (3, per FR-16) before routing to
-///     its failure terminal — no silent bypass.</description></item>
+///     its failure terminal — no silent bypass. The loop runs inside the stage's own
+///     nested flowchart (<see cref="StageWithRetries"/>).</description></item>
 ///   <item><description><b>P1 item 7 — doc-comment matches the code</b> (this
 ///     header; the synchronous <c>WaitForCompletion</c> dispatch model is
 ///     documented honestly — the async-bookmark deploy-confirmation model is the
@@ -291,9 +292,11 @@ public class DeploymentPipelineWorkflow : WorkflowBase
             DeployEvents.StageSuccess, "dev",
             repository, mergeSha, issueNumber, tenantId, stageResult, stageError, completedStages, rollbackStatus);
 
-        // FR-16 — bounded Dev retry. Under the cap → re-dispatch; at the cap → fail.
-        var devRetryCheck = RetryCheck("DevRetryCheck", "Dev Under Retry Cap?", devRetries);
+        // FR-16 — bounded Dev retry, inside the stage's own flowchart (see StageWithRetries).
+        var devRetryCheck = RetryCheck("DevRetryCheck", "Retry Dev?", stageResult, devRetries);
         var devIncrement = IncrementRetry("DevIncrement", "Dev Retry++", devRetries);
+        var devStage = StageWithRetries("DevStage", "Dev Deploy (with retries)",
+            emitDevStarted, devDeployCall, extractDevResult, devRetryCheck, devIncrement);
         var emitDevFailed = EmitDeployEvent("EmitDevFailed", "Emit Dev FAILED",
             DeployEvents.StageFailed, "dev",
             repository, mergeSha, issueNumber, tenantId, stageResult, stageError, completedStages, rollbackStatus);
@@ -380,8 +383,10 @@ public class DeploymentPipelineWorkflow : WorkflowBase
             DeployEvents.StageSuccess, "staging",
             repository, mergeSha, issueNumber, tenantId, stageResult, stageError, completedStages, rollbackStatus);
 
-        var stagingRetryCheck = RetryCheck("StagingRetryCheck", "Staging Under Retry Cap?", stagingRetries);
+        var stagingRetryCheck = RetryCheck("StagingRetryCheck", "Retry Staging?", stageResult, stagingRetries);
         var stagingIncrement = IncrementRetry("StagingIncrement", "Staging Retry++", stagingRetries);
+        var stagingStage = StageWithRetries("StagingStage", "Staging Deploy (with retries)",
+            emitStagingStarted, stagingDeployCall, extractStagingResult, stagingRetryCheck, stagingIncrement);
         var emitStagingFailed = EmitDeployEvent("EmitStagingFailed", "Emit Staging FAILED",
             DeployEvents.StageFailed, "staging",
             repository, mergeSha, issueNumber, tenantId, stageResult, stageError, completedStages, rollbackStatus);
@@ -555,8 +560,10 @@ public class DeploymentPipelineWorkflow : WorkflowBase
             DeployEvents.StageSuccess, "production",
             repository, mergeSha, issueNumber, tenantId, stageResult, stageError, completedStages, rollbackStatus);
 
-        var prodRetryCheck = RetryCheck("ProdRetryCheck", "Prod Under Retry Cap?", prodRetries);
+        var prodRetryCheck = RetryCheck("ProdRetryCheck", "Retry Prod?", stageResult, prodRetries);
         var prodIncrement = IncrementRetry("ProdIncrement", "Prod Retry++", prodRetries);
+        var prodStage = StageWithRetries("ProdStage", "Prod Deploy (with retries)",
+            emitProdStarted, prodDeployCall, extractProdResult, prodRetryCheck, prodIncrement);
         var emitProdFailed = EmitDeployEvent("EmitProdFailed", "Emit PROD FAILED",
             DeployEvents.StageFailed, "production",
             repository, mergeSha, issueNumber, tenantId, stageResult, stageError, completedStages, rollbackStatus);
@@ -770,20 +777,17 @@ public class DeploymentPipelineWorkflow : WorkflowBase
                 checkDevGate, setDevGateDenied,
                 devApprovalNeeded, waitDevApproval, emitDevApproved, emitDevRejected,
                 // Dev
-                emitDevStarted, devDeployCall, extractDevResult, devOk, emitDevSuccess,
-                devRetryCheck, devIncrement, emitDevFailed,
+                devStage, devOk, emitDevSuccess, emitDevFailed,
                 // Staging approval gate (Story 43-19)
                 checkStagingGate, setStagingGateDenied,
                 stagingApprovalNeeded, waitStagingApproval, emitStagingApproved, emitStagingRejected,
                 // Staging
-                emitStagingStarted, stagingDeployCall, extractStagingResult, stagingOk, emitStagingSuccess,
-                stagingRetryCheck, stagingIncrement, emitStagingFailed,
+                stagingStage, stagingOk, emitStagingSuccess, emitStagingFailed,
                 // Prod approval gate (+ 43-9 Seam E's additive check)
                 checkProdGate, setProdGateDenied,
                 prodApprovalNeeded, waitProdApproval, emitProdApproved, emitProdRejected,
                 // Prod
-                emitProdStarted, prodDeployCall, extractProdResult, prodOk, emitProdSuccess,
-                prodRetryCheck, prodIncrement, emitProdFailed,
+                prodStage, prodOk, emitProdSuccess, emitProdFailed,
                 // Rollback
                 resolveRollbackTarget, emitRollbackStarted, rollbackCall, extractRollbackResult, rollbackOk,
                 emitRollbackSuccess, emitRollbackFailed,
@@ -803,25 +807,19 @@ public class DeploymentPipelineWorkflow : WorkflowBase
                 ConnectOutcome(checkDevGate, CheckActionGateActivity.EdgeDenied, setDevGateDenied),
                 Connect(setDevGateDenied, emitDevRejected),
                 ConnectOutcome(devApprovalNeeded, "True", waitDevApproval),
-                ConnectOutcome(devApprovalNeeded, "False", emitDevStarted),
+                ConnectOutcome(devApprovalNeeded, "False", devStage),
                 ConnectOutcome(waitDevApproval, "Approve", emitDevApproved),
-                Connect(emitDevApproved, emitDevStarted),
+                Connect(emitDevApproved, devStage),
                 ConnectOutcome(waitDevApproval, "Reject", emitDevRejected),
                 ConnectOutcome(waitDevApproval, "Invalid", emitDevRejected),
                 Connect(emitDevRejected, setDevFailed),
 
-                Connect(emitDevStarted, devDeployCall),
-                Connect(devDeployCall, extractDevResult),
-                Connect(extractDevResult, devOk),
+                Connect(devStage, devOk),
                 // Dev OK → emit success → Staging approval gate (Story 43-19)
                 ConnectOutcome(devOk, "True", emitDevSuccess),
                 Connect(emitDevSuccess, checkStagingGate),
-                // Dev not-OK → bounded retry: under cap → increment → re-dispatch;
-                //            at cap → loud FAILED → terminal
-                ConnectOutcome(devOk, "False", devRetryCheck),
-                ConnectOutcome(devRetryCheck, "True", devIncrement),
-                Connect(devIncrement, emitDevStarted),         // re-run Dev
-                ConnectOutcome(devRetryCheck, "False", emitDevFailed),
+                // Dev not-OK after its last retry → loud FAILED → terminal
+                ConnectOutcome(devOk, "False", emitDevFailed),
                 Connect(emitDevFailed, setDevFailed),
                 Connect(setDevFailed, emitPipelineFailed),
 
@@ -831,16 +829,14 @@ public class DeploymentPipelineWorkflow : WorkflowBase
                 ConnectOutcome(checkStagingGate, CheckActionGateActivity.EdgeDenied, setStagingGateDenied),
                 Connect(setStagingGateDenied, emitStagingRejected),
                 ConnectOutcome(stagingApprovalNeeded, "True", waitStagingApproval),
-                ConnectOutcome(stagingApprovalNeeded, "False", emitStagingStarted),
+                ConnectOutcome(stagingApprovalNeeded, "False", stagingStage),
                 ConnectOutcome(waitStagingApproval, "Approve", emitStagingApproved),
-                Connect(emitStagingApproved, emitStagingStarted),
+                Connect(emitStagingApproved, stagingStage),
                 ConnectOutcome(waitStagingApproval, "Reject", emitStagingRejected),
                 ConnectOutcome(waitStagingApproval, "Invalid", emitStagingRejected),
                 Connect(emitStagingRejected, setStagingFailed),
 
-                Connect(emitStagingStarted, stagingDeployCall),
-                Connect(stagingDeployCall, extractStagingResult),
-                Connect(extractStagingResult, stagingOk),
+                Connect(stagingStage, stagingOk),
                 ConnectOutcome(stagingOk, "True", emitStagingSuccess),
                 // 43-9 Seam E — the gate check sits BETWEEN the Staging success event
                 // and the approval decision, so the decision reads a variable that
@@ -860,35 +856,27 @@ public class DeploymentPipelineWorkflow : WorkflowBase
                 ConnectOutcome(checkProdGate, CheckActionGateActivity.EdgeRequiresHuman, prodApprovalNeeded),
                 ConnectOutcome(checkProdGate, CheckActionGateActivity.EdgeDenied, setProdGateDenied),
                 Connect(setProdGateDenied, emitProdRejected),
-                ConnectOutcome(stagingOk, "False", stagingRetryCheck),
-                ConnectOutcome(stagingRetryCheck, "True", stagingIncrement),
-                Connect(stagingIncrement, emitStagingStarted),       // re-run Staging
-                ConnectOutcome(stagingRetryCheck, "False", emitStagingFailed),
+                ConnectOutcome(stagingOk, "False", emitStagingFailed),
                 Connect(emitStagingFailed, setStagingFailed),
                 Connect(setStagingFailed, emitPipelineFailed),
 
                 // ── Production approval gate (P0 item 3) ──
                 // A blocking policy outcome (or requireProdApproval) → human gate; an automated outcome → straight to prod.
                 ConnectOutcome(prodApprovalNeeded, "True", waitProdApproval),
-                ConnectOutcome(prodApprovalNeeded, "False", emitProdStarted),
+                ConnectOutcome(prodApprovalNeeded, "False", prodStage),
                 // Gate outcomes — Approve → prod; Reject/Invalid → loud reject → prod-failure
                 ConnectOutcome(waitProdApproval, "Approve", emitProdApproved),
-                Connect(emitProdApproved, emitProdStarted),
+                Connect(emitProdApproved, prodStage),
                 ConnectOutcome(waitProdApproval, "Reject", emitProdRejected),
                 ConnectOutcome(waitProdApproval, "Invalid", emitProdRejected),
                 Connect(emitProdRejected, setProdFailed),
 
                 // ── Production deploy ──
-                Connect(emitProdStarted, prodDeployCall),
-                Connect(prodDeployCall, extractProdResult),
-                Connect(extractProdResult, prodOk),
+                Connect(prodStage, prodOk),
                 ConnectOutcome(prodOk, "True", emitProdSuccess),
                 Connect(emitProdSuccess, setReleaseTag),
-                // Prod not-OK → bounded retry; at cap → FAILED → rollback → terminal
-                ConnectOutcome(prodOk, "False", prodRetryCheck),
-                ConnectOutcome(prodRetryCheck, "True", prodIncrement),
-                Connect(prodIncrement, emitProdStarted),     // re-run prod
-                ConnectOutcome(prodRetryCheck, "False", emitProdFailed),
+                // Prod not-OK after its last retry → FAILED → rollback → terminal
+                ConnectOutcome(prodOk, "False", emitProdFailed),
 
                 // ── Rollback on prod failure (P0 item 4) ──
                 Connect(emitProdFailed, resolveRollbackTarget),
@@ -930,9 +918,9 @@ public class DeploymentPipelineWorkflow : WorkflowBase
         // Elsa 3.5's implicit WaitAllActive never hangs or completes silently behind
         // a stage-approval suspend or retry loop (see FlowJoins / explicit-execution-suites).
         FlowJoins.WaitAny(flowchart,
-            devApprovalNeeded, emitDevStarted, emitDevRejected, setDevFailed,
-            stagingApprovalNeeded, emitStagingStarted, emitStagingRejected, setStagingFailed,
-            prodApprovalNeeded, emitProdStarted, emitProdRejected, setProdFailed,
+            devApprovalNeeded, devStage, emitDevRejected, setDevFailed,
+            stagingApprovalNeeded, stagingStage, emitStagingRejected, setStagingFailed,
+            prodApprovalNeeded, prodStage, emitProdRejected, setProdFailed,
             setSuccess, emitPipelineFailed, setOutputs);
 
         builder.Root = flowchart;
@@ -1156,13 +1144,46 @@ public class DeploymentPipelineWorkflow : WorkflowBase
         }
     }
 
-    /// <summary>A <c>FlowDecision</c> True when the stage is still under the retry
-    /// cap (FR-16 — bounded retry, then escalate).</summary>
-    private static FlowDecision RetryCheck(string id, string name, Variable<int> retries)
+    /// <summary>A <c>FlowDecision</c> True when the last deploy failed and the stage is still
+    /// under the retry cap (FR-16 — bounded retry, then escalate).</summary>
+    private static FlowDecision RetryCheck(string id, string name, Variable<string> stageResult, Variable<int> retries)
     {
-        var fd = new FlowDecision(ctx => retries.Get(ctx) < MaxStageRetries) { Id = id, Name = name };
+        var fd = new FlowDecision(ctx => stageResult.Get(ctx) != "success" && retries.Get(ctx) < MaxStageRetries)
+        { Id = id, Name = name };
         fd.SetDisplayText(name);
         return fd;
+    }
+
+    /// <summary>
+    /// One stage as a single step of the pipeline: STARTED → deploy → extract → retry? with the
+    /// retry loop inside. It ends when the deploy succeeds or the retries run out; the caller
+    /// then reads <c>StageResult</c>.
+    ///
+    /// <para>The loop must stay in its own flowchart. In the pipeline's flowchart, each pass
+    /// marks the branch not taken as skipped again, and Elsa then skips a later WaitAny join
+    /// where a skipped link has more visits than the followed one: the run ended with no
+    /// outputs (issue #734, <c>.dev/findings/elsa-retry-loop-skips-terminal-joins.md</c>).</para>
+    /// </summary>
+    private static Flowchart StageWithRetries(
+        string id, string name,
+        IActivity started, IActivity deploy, IActivity extract, IActivity retryCheck, IActivity increment)
+    {
+        var stage = new Flowchart
+        {
+            Id = id, Name = name,
+            Start = started,
+            Activities = { started, deploy, extract, retryCheck, increment },
+            Connections =
+            {
+                Connect(started, deploy),
+                Connect(deploy, extract),
+                Connect(extract, retryCheck),
+                ConnectOutcome(retryCheck, "True", increment),
+                Connect(increment, started),
+            }
+        };
+        stage.SetDisplayText(name);
+        return stage;
     }
 
     /// <summary>Increment a stage retry counter before re-dispatching.</summary>

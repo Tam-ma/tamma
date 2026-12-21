@@ -44,6 +44,10 @@ join is out-counted, not whether one is.
 
 ## Status
 
-Open for `deployment-pipeline` (all three stage loops): issue #734. Story 41-31's tests check the
-pipeline's rollback dispatch and events, not its outputs, for this reason. The fix is its own
-change.
+Fixed for `deployment-pipeline` (issue #734). Each stage (STARTED, deploy, extract, retry) is a
+nested flowchart, so the pipeline's own flowchart has no loop.
+`DeploymentPipelineStagedGateExecutionTests` takes every stage to its retry cap and checks the
+outputs. The bug was wider than first written here: a dev or staging failure also skipped
+`DEPLOY.PIPELINE.FAILED`, not only the outputs.
+
+Other workflows with a retry loop ahead of `WaitAny` joins have not been checked.
