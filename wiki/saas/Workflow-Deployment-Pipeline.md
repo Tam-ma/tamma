@@ -81,7 +81,6 @@ Give one or the other, not both: a release request with `mergeSha` or a nonzero 
 
 - Approval waits stay open. After `Deployment:ApprovalEscalationMinutes` (24 hours by default), the wait emits an escalation event and continues waiting for a decision.
 - A post-deploy health check, per-stage timeouts and notifications are listed as follow-ups in the class comment.
-- When a stage fails every retry, the run ends without its outputs (`deploymentStatus`, `rollbackStatus`). The events, including the rollback's, are still sent. Elsa 3.5 skips the final joins after a retry loop; see issue #734.
 - This pipeline rolls back only while its own production deploy is failing. To roll back a release that already shipped, use [Emergency Rollback](Workflow-Emergency-Rollback).
 
 ---

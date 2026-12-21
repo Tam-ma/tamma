@@ -29,13 +29,13 @@ public class DeploymentPipelineRollbackEntryEdgeTests
     public void RollbackBranch_IsReachedOnlyAfterProductionFailedItsRetries()
     {
         var g = Graph();
-        g.HasEdge("ProdRetryCheck", "EmitProdFailed", "False").Should().BeTrue();
-        g.Reachable("ProdRetryCheck", "False").Should().Contain("EmitRollbackStarted");
+        g.HasEdge("ProdOk", "EmitProdFailed", "False").Should().BeTrue();
+        g.Reachable("ProdOk", "False").Should().Contain("EmitRollbackStarted");
 
         // No other failure path reaches the rollback branch.
         foreach (var (source, port) in new[]
         {
-            ("DevRetryCheck", "False"), ("StagingRetryCheck", "False"),
+            ("DevOk", "False"), ("StagingOk", "False"),
             ("WaitProdApproval", "Reject"), ("WaitProdApproval", "Invalid"),
             ("CheckProdDeployGate", "Denied"), ("CreateRelease", "Error"),
         })
