@@ -125,7 +125,7 @@ public class IssueIdJoinTests
                 ProjectId: project.Id, Title: "End-to-end native join item", Kind: "task",
                 Status: "ready", Priority: "high", IssueType: null, Description: null,
                 ParentId: null, IterationId: null, AssigneeUserId: null, Estimate: 5m, ExternalRef: null),
-            null);
+            null, null);
         created.Key.Should().Be("TAM-1");
 
         // 3. Construct the unified WorkItem carrier as TrackerIntakeSource emits it.

@@ -18,13 +18,14 @@ namespace Tamma.Api.Services.Tracker;
 /// </summary>
 public sealed class WorkItemVisibility(
     IProjectRepository projects,
-    IRepoAccessRepository repositories,
     ITaskAudienceResolver audience,
+    IUserRepoScopeCache scopes,
     ITenantContext tenantContext,
     ILogger<WorkItemVisibility>? logger = null)
 {
     private readonly Dictionary<(Guid Viewer, Guid Project), bool> _decided = [];
-    private HashSet<Guid>? _catalogue;
+    private bool _refreshed;
+    private bool _failed;
 
     /// <summary>
     /// The items <paramref name="viewerUserId"/> may see in one project, or in all of them when
@@ -45,7 +46,7 @@ public sealed class WorkItemVisibility(
         }
         else
         {
-            foreach (var project in await projects.ListAsync(includeArchived: true))
+            foreach (var project in await AllProjectsAsync())
             {
                 if (await CanSeeProjectAsync(viewer, project.Id, project))
                     open.Add(project.Id);
@@ -68,31 +69,65 @@ public sealed class WorkItemVisibility(
         return _decided[(viewer, projectId)] = await DecideAsync(viewer, projectId, project);
     }
 
+    private async Task<IReadOnlyList<ProjectEntity>> AllProjectsAsync()
+    {
+        try
+        {
+            return await projects.ListAsync(includeArchived: true);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Fail(ex);
+            return [];
+        }
+    }
+
     private async Task<bool> DecideAsync(Guid viewer, Guid projectId, ProjectEntity? project)
     {
+        // One failure decides for the rest of the request; it is not tried again per project.
+        if (_failed)
+            return false;
         try
         {
             project ??= await projects.GetAsync(projectId);
             if (project is null || tenantContext.TenantId is not Guid tenantId)
                 return false;
-            if (project.RepositoryId is Guid repositoryId)
+            var task = new TaskRef(tenantId, null, null, null, RepositoryId: project.RepositoryId);
+            if (project.RepositoryId is not Guid repositoryId)
+                return await audience.CanSeeAsync(viewer, task);
+
+            // The resolver answers "open" for a repository its cached copy does not hold. So decide on
+            // that copy: refresh it once when the repository is missing, and hide when it still is.
+            if (!await audience.CanSeeAsync(viewer, task))
+                return false;
+            if (scopes.TryGet(tenantId, viewer) is not { } scope || !scope.VisibilityByRepoId.ContainsKey(repositoryId))
             {
-                // The resolver treats an unknown repository as open to the organization, so ask first.
-                _catalogue ??= (await repositories.ListReposByTenantAsync(tenantId)).Select(r => r.Id).ToHashSet();
-                if (!_catalogue.Contains(repositoryId))
+                if (!_refreshed)
                 {
-                    logger?.LogWarning(
-                        "Project {ProjectId} is linked to repository {RepositoryId}, which is not in the catalogue; its work items are hidden from everyone but their creator and assignee",
-                        projectId, repositoryId);
-                    return false;
+                    _refreshed = true;
+                    scopes.InvalidateUser(tenantId, viewer);
+                    await audience.CanSeeAsync(viewer, task);
                 }
+                scope = scopes.TryGet(tenantId, viewer);
             }
-            return await audience.CanSeeAsync(viewer, new TaskRef(tenantId, null, null, null, RepositoryId: project.RepositoryId));
+            if (scope?.VisibilityByRepoId.ContainsKey(repositoryId) == true)
+                return scope.GetEffectiveLevel(repositoryId, null) is not null;
+
+            logger?.LogWarning(
+                "Project {ProjectId} is linked to repository {RepositoryId}, which is not in the catalogue; its work items are hidden from everyone but their creator and assignee",
+                projectId, repositoryId);
+            return false;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            logger?.LogWarning(ex, "The access check for project {ProjectId} failed; its work items are hidden from everyone but their creator and assignee", projectId);
+            Fail(ex);
             return false;
         }
+    }
+
+    private void Fail(Exception ex)
+    {
+        _failed = true;
+        logger?.LogWarning(ex, "An access check for work items failed; for this request they are hidden from everyone but their creator and assignee");
     }
 }

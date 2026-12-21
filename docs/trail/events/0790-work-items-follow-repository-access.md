@@ -19,8 +19,11 @@ count (`WorkItemVisibility`).
 
 - A rule tested only with a made-up resolver proves nothing about production. The fake hid items;
   the real one hid none. Test access with the real resolver and made-up people.
-- The access check answers "open" for a repository it does not know. Look the repository up first
-  where an unknown one must mean "closed".
+- The access check answers "open" for a repository its cached copy does not hold, and that copy can
+  be a minute old. Reading a fresh catalogue next to it does not help, because the two can disagree.
+  Decide on one copy, and refresh it when the repository is missing.
+- "No person id" is not "the engine". Name the engine by its service key, and resolve who is asking
+  in one place; review found one route that still did it by itself.
 - Filter inside the query, not after it. Dropping rows afterwards leaves totals, child counts and
   page cursors that give the hidden rows away.
 - Error texts leak too: a blocked delete or kind change listed the keys and titles in the way.

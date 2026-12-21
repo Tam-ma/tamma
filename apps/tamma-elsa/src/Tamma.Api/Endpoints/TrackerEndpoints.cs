@@ -285,7 +285,7 @@ public static class TrackerEndpoints
     {
         try
         {
-            var item = await tracker.CreateWorkItemAsync(request, principal.GetUserId());
+            var item = await tracker.CreateWorkItemAsync(request, principal.GetUserId(), Viewer(principal));
             SetETag(http, item.Version);
             return Results.Created($"/api/work-items/{item.Id}", Map(item));
         }

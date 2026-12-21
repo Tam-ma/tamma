@@ -1063,8 +1063,8 @@ public class WorkItemRepository(
             {
                 throw new TammaError(
                     "MAX_DEPTH_EXCEEDED",
-                    $"Cannot reparent '{target.Key}' under '{parent.Key}': resulting hierarchy depth "
-                    + $"{resultingMaxDepth} exceeds maximum depth {TrackerHierarchy.MaxDepth} "
+                    $"Cannot reparent '{target.Key}' under '{parent.Key}': the resulting hierarchy "
+                    + $"exceeds maximum depth {TrackerHierarchy.MaxDepth} "
                     + "(MAX_DEPTH_EXCEEDED).",
                     new Dictionary<string, object?>
                     {

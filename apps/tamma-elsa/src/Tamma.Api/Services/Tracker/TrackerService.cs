@@ -259,7 +259,7 @@ public sealed class TrackerService(
 
     /// <inheritdoc />
     public async Task<WorkItemEntity> CreateWorkItemAsync(
-        CreateWorkItemRequest request, Guid? createdByUserId)
+        CreateWorkItemRequest request, Guid? createdByUserId, Guid? viewerUserId)
     {
         ArgumentNullException.ThrowIfNull(request);
         EnsureTenant();
@@ -276,7 +276,7 @@ public sealed class TrackerService(
 
         var project = await projects.GetAsync(projectId) ?? throw ProjectNotFound(projectId);
         RequireEstimateCoherence(project, request.Estimate);
-        if (request.ParentId is Guid parentId && await GetWorkItemAsync(parentId, createdByUserId) is null)
+        if (request.ParentId is Guid parentId && await GetWorkItemAsync(parentId, viewerUserId) is null)
             throw TrackerHierarchyService.ParentNotFound(parentId);
 
         var created = await workItems.CreateAsync(new WorkItemEntity

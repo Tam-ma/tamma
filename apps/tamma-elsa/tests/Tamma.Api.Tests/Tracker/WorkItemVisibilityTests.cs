@@ -25,7 +25,7 @@ public class WorkItemVisibilityTests
 {
     /// <summary>No per-person rule, for tests about something else.</summary>
     internal static WorkItemVisibility Unlimited(IProjectRepository projects, ITenantContext tenant) =>
-        new(projects, Mock.Of<IRepoAccessRepository>(), new InitiatorOnlyTaskAudienceResolver(), tenant);
+        new(projects, new InitiatorOnlyTaskAudienceResolver(), new UserRepoScopeCache(TimeProvider.System), tenant);
 
     /// <summary>An organization with a restricted repository that only <see cref="Reader"/> was given.</summary>
     internal sealed class Organization
@@ -40,14 +40,15 @@ public class WorkItemVisibilityTests
         public Guid Repository { get; } = Guid.NewGuid();
         public Mock<IRepoAccessRepository> Repositories { get; } = new();
         public Mock<ITenantContext> TenantContext { get; } = new();
+        /// <summary>Shared by all requests, as in the running API.</summary>
+        public UserRepoScopeCache Scopes { get; } = new(TimeProvider.System);
+        public bool Unregistered { get; set; }
 
         public Organization()
         {
             TenantContext.SetupGet(t => t.TenantId).Returns(() => Tenant);
-            List<RegisteredRepo> Catalogue() =>
+            List<RegisteredRepo> Catalogue() => Unregistered ? [] :
                 [new() { Id = Repository, TenantId = Tenant, RepoFullName = "acme/private", Visibility = "restricted" }];
-            Repositories.Setup(r => r.ListReposByTenantAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
-                .ReturnsAsync(Catalogue);
             Repositories.Setup(r => r.GetUserRepoScopeAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
                 .ReturnsAsync((Guid _, Guid user, CancellationToken _) => new UserRepoScopeSnapshotData(
                     Catalogue(), user == Reader ? [new RepoGrantEntry(Repository, "read")] : []));
@@ -58,8 +59,8 @@ public class WorkItemVisibilityTests
             var members = new Mock<ITenantMembershipRepository>();
             members.Setup(m => m.GetRoleAsync(It.IsAny<Guid>(), It.IsAny<Guid>())).ReturnsAsync((Guid _, Guid user) =>
                 user == Owner ? "owner" : user == Admin ? "admin" : "member");
-            var resolver = new TaskAudienceResolver(Repositories.Object, members.Object, new UserRepoScopeCache(TimeProvider.System));
-            return new WorkItemVisibility(projects, Repositories.Object, resolver, tenant ?? TenantContext.Object);
+            var resolver = new TaskAudienceResolver(Repositories.Object, members.Object, Scopes);
+            return new WorkItemVisibility(projects, resolver, Scopes, tenant ?? TenantContext.Object);
         }
 
         public Guid Person(string who) => who switch
@@ -198,6 +199,52 @@ public class WorkItemVisibilityTests
     }
 
     [Test]
+    public async Task A_repository_registered_after_the_access_copy_was_made_is_not_open()
+    {
+        // Another API process registered the restricted repository; this one still has the older copy.
+        _org.Unregistered = true;
+        _project.RepositoryId = null;
+        (await Tracker().GetWorkItemAsync(_item.Id, _org.Unrelated)).Should().NotBeNull("this fills the copy");
+        (await Tracker().GetWorkItemAsync(_item.Id, _org.Reader)).Should().NotBeNull();
+        _org.Unregistered = false;
+        _project.RepositoryId = _org.Repository;
+
+        await ExpectAsync(_org.Unrelated, sees: false);
+        (await Tracker().GetWorkItemAsync(_item.Id, _org.Reader)).Should().NotBeNull("the copy is refreshed, not just refused");
+    }
+
+    [Test]
+    public async Task A_failed_check_is_not_repeated_for_every_project()
+    {
+        _projects.Setup(p => p.ListAsync(true)).ReturnsAsync(
+            [_project, new ProjectEntity { Id = Guid.NewGuid(), Key = "TWO", Name = "Two", RepositoryId = _org.Repository }]);
+        _org.Repositories.Setup(r => r.GetUserRepoScopeAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("database unavailable"));
+        (await _org.Visibility(_projects.Object).ForAsync(_org.Owner, null))!.ProjectIds.Should().BeEmpty();
+        _org.Repositories.Verify(r => r.GetUserRepoScopeAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Once);
+
+        _projects.Setup(p => p.ListAsync(true)).ThrowsAsync(new InvalidOperationException("database unavailable"));
+        (await _org.Visibility(_projects.Object).ForAsync(_org.Owner, null))!.ProjectIds.Should().BeEmpty();
+    }
+
+    [TestCase("service", true)]
+    [TestCase("installation", false)]
+    public async Task Creating_under_a_parent_uses_the_same_identity_as_reading_it(string scope, bool allowed)
+    {
+        // An installation key's owner can be a plain number; a service key's name can look like an id.
+        var owner = scope == "service" ? Guid.NewGuid().ToString() : "12345";
+        var http = new DefaultHttpContext
+        {
+            User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, owner), new Claim("scope", scope)], "ApiKey")),
+        };
+        _items.Setup(r => r.CreateAsync(It.IsAny<WorkItemEntity>())).ReturnsAsync((WorkItemEntity i) => i);
+        var result = await TrackerEndpoints.CreateWorkItem(
+            Body<CreateWorkItemRequest>($$"""{"projectId":"{{_project.Id}}","title":"t","kind":"task","parentId":"{{_item.Id}}"}"""),
+            Tracker(), http.User, http);
+        Answer(result).Status.Should().Be(allowed ? 201 : 404);
+    }
+
+    [Test]
     public async Task The_engine_sees_everything()
     {
         _project.RepositoryId = Guid.NewGuid();
@@ -227,7 +274,7 @@ public class WorkItemVisibilityTests
         await visibility.ForAsync(_org.Reader, null);
 
         _projects.Verify(p => p.GetAsync(It.IsAny<Guid>()), Times.Once);
-        _org.Repositories.Verify(r => r.ListReposByTenantAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Once);
+        _org.Repositories.Verify(r => r.GetUserRepoScopeAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Test]
@@ -247,7 +294,7 @@ public class WorkItemVisibilityTests
                      id => Hierarchy().MoveAsync(_item.Id, person, id, null, null),
                      id => Hierarchy().MoveAsync(_item.Id, person, null, id, null),
                      id => Tracker().CreateWorkItemAsync(
-                         Body<CreateWorkItemRequest>($$"""{"projectId":"{{_project.Id}}","title":"t","kind":"task","parentId":"{{id}}"}"""), person),
+                         Body<CreateWorkItemRequest>($$"""{"projectId":"{{_project.Id}}","title":"t","kind":"task","parentId":"{{id}}"}"""), person, person),
                  })
         {
             (await Error(act, hidden.Id)).Should().Be(await Error(act, Guid.NewGuid()));

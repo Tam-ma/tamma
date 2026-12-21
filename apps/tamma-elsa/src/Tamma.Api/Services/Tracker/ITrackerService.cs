@@ -136,8 +136,8 @@ public interface ITrackerService
     /// </summary>
     Task<WorkItemPage> ListWorkItemsAsync(WorkItemListQuery query, Guid? viewerUserId);
 
-    /// <summary>Create an item. A parent the creator may not see is refused like a missing one.</summary>
-    Task<WorkItemEntity> CreateWorkItemAsync(CreateWorkItemRequest request, Guid? createdByUserId);
+    /// <summary>Create an item. A parent the viewer may not see is refused like a missing one.</summary>
+    Task<WorkItemEntity> CreateWorkItemAsync(CreateWorkItemRequest request, Guid? createdByUserId, Guid? viewerUserId);
 
     Task<WorkItemEntity?> PatchWorkItemAsync(Guid id, Guid? viewerUserId, PatchWorkItemRequest request, int? ifMatchVersion);
 

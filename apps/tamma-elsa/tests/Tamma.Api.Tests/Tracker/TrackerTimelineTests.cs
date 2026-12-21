@@ -123,13 +123,13 @@ public class TrackerTimelineTests
                 ProjectId: project.Id, Title: "Payoff item", Kind: "task",
                 Status: null, Priority: null, IssueType: null, Description: null,
                 ParentId: null, IterationId: null, AssigneeUserId: null, Estimate: null, ExternalRef: null),
-            null);
+            null, null);
         var unrelated = await tracker.CreateWorkItemAsync(
             new CreateWorkItemRequest(
                 ProjectId: project.Id, Title: "Other item", Kind: "task",
                 Status: null, Priority: null, IssueType: null, Description: null,
                 ParentId: null, IterationId: null, AssigneeUserId: null, Estimate: null, ExternalRef: null),
-            null);
+            null, null);
 
         // Seed foreign Epic 39 workflow events carrying the SAME tags.issueId join key.
         var tagsJson = JsonSerializer.Serialize(new { issueId = item.Key, tenantId = _tenantId.ToString() });

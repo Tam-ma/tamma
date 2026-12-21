@@ -312,7 +312,7 @@ public sealed class StatusSourceLinksTests
         projects.Setup(p => p.GetAsync(It.IsAny<Guid>())).ReturnsAsync(new ProjectEntity { Key = "TAM", Name = "Tam" });
         ITrackerService service = new TrackerService(
             projects.Object, repository.Object, Mock.Of<ITrackerPreferenceRepository>(),
-            new WorkItemVisibility(projects.Object, Mock.Of<IRepoAccessRepository>(), _audience.Object, tenant.Object), tenant.Object);
+            new WorkItemVisibility(projects.Object, _audience.Object, new UserRepoScopeCache(TimeProvider.System), tenant.Object), tenant.Object);
         _tracker.Setup(t => t.GetWorkItemAsync(It.IsAny<Guid>(), It.IsAny<Guid?>())).Returns((Guid id, Guid? viewer) => service.GetWorkItemAsync(id, viewer));
         _tracker.Setup(t => t.GetWorkItemByKeyAsync(It.IsAny<string>(), It.IsAny<Guid?>())).Returns((string key, Guid? viewer) => service.GetWorkItemByKeyAsync(key, viewer));
         var doc = AddDocument("TAM-42");

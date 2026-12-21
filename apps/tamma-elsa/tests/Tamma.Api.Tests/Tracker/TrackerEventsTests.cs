@@ -196,11 +196,11 @@ public class TrackerEventsTests
 
         // 5. WORKITEM.CREATED.SUCCESS
         var epic = await tracker.CreateWorkItemAsync(
-            NewWorkItemReq(project.Id, "Epic 1", "epic"), _actorUserId);
+            NewWorkItemReq(project.Id, "Epic 1", "epic"), _actorUserId, null);
         await AssertExactlyOneNewEventAsync(count++, WorkItemEvents.Created);
 
         var item = await tracker.CreateWorkItemAsync(
-            NewWorkItemReq(project.Id, "Task 1", "task", estimate: 3m), _actorUserId);
+            NewWorkItemReq(project.Id, "Task 1", "task", estimate: 3m), _actorUserId, null);
         await AssertExactlyOneNewEventAsync(count++, WorkItemEvents.Created);
 
         // 6. WORKITEM.UPDATED.SUCCESS
@@ -342,7 +342,7 @@ public class TrackerEventsTests
         var project = await tracker.CreateProjectAsync(
             new CreateProjectRequest("TAM", "Tamma", null, null, null), _actorUserId);
         var item = await tracker.CreateWorkItemAsync(
-            NewWorkItemReq(project.Id, "Card 1", "task"), _actorUserId);
+            NewWorkItemReq(project.Id, "Card 1", "task"), _actorUserId, null);
         var iter = await iterations.CreateAsync(
             project.Id, new CreateIterationRequest("Sprint 1", null, null, "planned", null));
 
@@ -386,7 +386,7 @@ public class TrackerEventsTests
         var project = await tracker.CreateProjectAsync(
             new CreateProjectRequest("TAM", "Tamma", null, null, null), _actorUserId);
         var item = await tracker.CreateWorkItemAsync(
-            NewWorkItemReq(project.Id, "Card 1", "task"), _actorUserId);
+            NewWorkItemReq(project.Id, "Card 1", "task"), _actorUserId, null);
         await tracker.SetWorkItemStatusAsync(item.Id, null, "in_progress", null);
         await tracker.AssignWorkItemAsync(item.Id, null, _actorUserId, null);
         await hierarchy.MoveAsync(item.Id, null, null, null, null);
@@ -407,9 +407,9 @@ public class TrackerEventsTests
         var project = await tracker.CreateProjectAsync(
             new CreateProjectRequest("TAM", "Tamma", null, null, null), _actorUserId);
         var epic = await tracker.CreateWorkItemAsync(
-            NewWorkItemReq(project.Id, "Epic", "epic"), _actorUserId);
+            NewWorkItemReq(project.Id, "Epic", "epic"), _actorUserId, null);
         var item = await tracker.CreateWorkItemAsync(
-            NewWorkItemReq(project.Id, "Task", "task", status: "backlog"), _actorUserId);
+            NewWorkItemReq(project.Id, "Task", "task", status: "backlog"), _actorUserId, null);
         var originalRank = item.Rank;
 
         // 1. STATUS_CHANGED: backlog -> in_progress
@@ -521,7 +521,7 @@ public class TrackerEventsTests
         var tracker = MakeTracker(EventsService(failingRepo, logger));
 
         var created = await tracker.CreateWorkItemAsync(
-            NewWorkItemReq(project.Id, "Created despite event-store blip", "task"), _actorUserId);
+            NewWorkItemReq(project.Id, "Created despite event-store blip", "task"), _actorUserId, null);
 
         (await _workItems.GetAsync(created.Id)).Should().NotBeNull(
             "AC6 / D6: best-effort CREATED emission failure must NOT block the mutation");
