@@ -543,6 +543,22 @@ public class CodeReviewWorkflow : WorkflowBase
             CodeReviewEvents.EscalationResolved, sessionId, storyId, juniorId, tenantId,
             prNumber, prUrl, iteration, mergeShaVar, new("Escalation resolved by senior developer."));
 
+        // The same two steps for a failed merge. They cannot be shared: Elsa refuses a backward
+        // connection whose target the run may not have passed, and a merge approved without an
+        // escalation never passed CaptureEscalated. This loop goes back to MergeAndComplete.
+        var captureMergeEscalated = new SetVariable
+        {
+            Id = "CaptureMergeEscalated",
+            Name = "Capture Merge Escalation Resolution",
+            Variable = escalationResolution,
+            Value = Expr<object?>(ctx => (object)"resolved")
+        };
+        captureMergeEscalated.SetDisplayText("Capture Merge Escalation Resolution");
+
+        var emitMergeEscalated = EmitEvent("EmitMergeEscalated", "Emit Merge Escalation Resolved",
+            CodeReviewEvents.EscalationResolved, sessionId, storyId, juniorId, tenantId,
+            prNumber, prUrl, iteration, mergeShaVar, new("Escalation resolved by senior developer."));
+
         // ---- Merge re-escalation loop bound (#IMPORTANT) -------------------------------
         // The merge-failure escalation resolving routes back to MergeAndComplete; count the
         // re-merges and terminate as rejected once the cap is hit instead of looping forever.
@@ -644,9 +660,10 @@ public class CodeReviewWorkflow : WorkflowBase
         // ============================================
         // Flowchart with connections
         // ============================================
-        builder.Root = new Flowchart
+        var flowchart = new Flowchart
         {
             Id = "CodeReviewFlowchart",
+            Start = bindInputs,
             Name = "Code Review Flowchart",
             Activities =
             {
@@ -659,7 +676,7 @@ public class CodeReviewWorkflow : WorkflowBase
                 waitForFixes, reRequestReview, maxIterationsCheck,
                 mergeAndComplete, storeMergeSha, emitMerged, emitMergeFailed,
                 escalateReview, escalateTimeout, escalateGuidance, escalateMerge,
-                captureEscalated, emitEscalated,
+                captureEscalated, emitEscalated, captureMergeEscalated, emitMergeEscalated,
                 incrementMergeRetry, mergeRetryCapCheck, emitMergeLoopExhausted, buildMergeExhaustedResult,
                 emitEscalationTimedOut, buildEscalationTimedOutResult,
                 buildSuccessResult, buildValidationFailedResult, buildRejectedResult, buildPrFailedResult,
@@ -749,7 +766,9 @@ public class CodeReviewWorkflow : WorkflowBase
                 //   under the cap -> capture + re-merge
                 new(incrementMergeRetry, mergeRetryCapCheck),
                 new(new FlowEndpoint(mergeRetryCapCheck, "True"), new FlowEndpoint(emitMergeLoopExhausted)),
-                new(new FlowEndpoint(mergeRetryCapCheck, "False"), new FlowEndpoint(captureEscalated)),
+                new(new FlowEndpoint(mergeRetryCapCheck, "False"), new FlowEndpoint(captureMergeEscalated)),
+                new(captureMergeEscalated, emitMergeEscalated),
+                new(emitMergeEscalated, mergeAndComplete),
                 new(emitMergeLoopExhausted, buildMergeExhaustedResult),
                 new(buildMergeExhaustedResult, finish),
 
@@ -768,6 +787,10 @@ public class CodeReviewWorkflow : WorkflowBase
                 // Merge success after escalation reuses buildSuccessResult path via storeMergeSha→emitMerged→buildSuccessResult.
             }
         };
+        // Reached from mutually exclusive branches, some of them after a loop.
+        FlowJoins.WaitAny(flowchart, mergeAndComplete, escalateTimeout, captureEscalated, emitRejected,
+            emitEscalationTimedOut, finish);
+        builder.Root = flowchart;
     }
 
     // ================================================================
