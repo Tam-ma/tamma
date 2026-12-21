@@ -10,6 +10,7 @@
 import { useEffect, useState, type FormEvent, type JSX } from 'react';
 import { useAuth } from '../../hooks/useAuth';
 import { errorMessage, getOrg, renameOrg, type OrgInfo } from '../../api/account';
+import { When } from '../../lib/When';
 
 const ADMIN_OR_HIGHER = new Set(['admin', 'owner']);
 
@@ -132,7 +133,7 @@ export function OrganizationPage(): JSX.Element {
             <button
               type="submit"
               disabled={saving || invalid || unchanged}
-              className="px-4 py-2 text-sm font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-md disabled:opacity-50"
+              className="px-4 py-2 text-sm font-medium text-on-action bg-action hover:bg-action-hover rounded-md disabled:opacity-50"
             >
               {saving ? 'Saving…' : 'Save'}
             </button>
@@ -150,7 +151,7 @@ export function OrganizationPage(): JSX.Element {
           <dt className="text-gray-500">Plan</dt>
           <dd className="text-gray-900">{org.plan}</dd>
           <dt className="text-gray-500">Created</dt>
-          <dd className="text-gray-900">{new Date(org.createdAt).toLocaleDateString()}</dd>
+          <dd className="text-gray-900"><When at={org.createdAt} dateOnly /></dd>
         </dl>
       </div>
     </div>

@@ -139,7 +139,7 @@ public sealed class StatusAnswerSaaSIntegrationTests
         gatherAttempts.Should().Equal(1, 2);
         result.GatherAttempts.Should().Be(2);
         result.ClaimCheck.Passed.Should().BeTrue();
-        result.Answer.RenderedReply.Should().Contain("decided");
+        result.Answer.RenderedReply.Should().Contain("Decided");
         result.Answer.RenderedReply.Should().Contain("https://lawh.tamma.dev/decisions/D-1");
 
         emitted.Select(e => e.Type).Should().ContainInOrder(
@@ -265,8 +265,8 @@ public sealed class StatusAnswerSaaSIntegrationTests
 
         result.Answer.RenderedReply.Should().Contain("**Done**");
         result.Answer.RenderedReply.Should().Contain("https://lawh.tamma.dev/tamma/pr-42");
-        result.Answer.RenderedReply.Should().Contain("**Stale docs / PR bodies flagged**");
-        result.Answer.RenderedReply.Should().Contain("updated_pr_body");
+        result.Answer.RenderedReply.Should().Contain("**Out of date**");
+        result.Answer.RenderedReply.Should().Contain("Tamma added a note to it").And.NotContain("updated_pr_body");
 
         emitted.Select(e => e.Type).Should().Contain(StatusAnswerEvents.StaleFlagged);
         emitted.Select(e => e.Type).Should().Contain(StatusAnswerEvents.StaleFixed);
@@ -402,7 +402,7 @@ public sealed class StatusAnswerSaaSIntegrationTests
         reply.UserId.Should().Be(userId);
         reply.Direction.Should().Be("agent->user");
         reply.Text.Should().Contain("**Waiting**");
-        reply.Text.Should().Contain("waiting on owner");
+        reply.Text.Should().Contain("Waiting for approval from the owner");
         reply.Text.Should().Contain("/api/tasks/sess-9");
     }
 

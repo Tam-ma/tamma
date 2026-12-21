@@ -28,7 +28,7 @@ export function NotFoundPage(): JSX.Element {
       <div className="flex gap-3">
         <Link
           to="/"
-          className="px-4 py-2 text-sm font-medium text-white bg-gray-900 hover:bg-gray-800 rounded-md"
+          className="px-4 py-2 text-sm font-medium text-on-action bg-action hover:bg-action-hover rounded-md"
         >
           Go to dashboard
         </Link>

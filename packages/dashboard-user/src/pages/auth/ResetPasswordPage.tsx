@@ -100,7 +100,7 @@ export function ResetPasswordPage(): JSX.Element {
         <p className="text-sm text-gray-500 mt-2">You can sign in with your new password now.</p>
         <Link
           to="/login"
-          className="mt-4 inline-block px-4 py-2 text-sm font-medium text-white bg-gray-900 rounded-md"
+          className="mt-4 inline-block px-4 py-2 text-sm font-medium text-on-action bg-action rounded-md"
         >
           Sign in
         </Link>
@@ -161,7 +161,7 @@ export function ResetPasswordPage(): JSX.Element {
               onChange={(e) => setPassword(e.target.value)}
               className="mt-1 block w-full rounded-md border border-gray-300 px-3 py-2 text-sm focus:border-gray-900 focus:outline-none"
             />
-            <p className="mt-1 text-xs text-gray-400">
+            <p className="mt-1 text-xs text-gray-500">
               At least 8 characters, with an uppercase letter, a lowercase letter and a digit.
             </p>
           </div>
@@ -184,7 +184,7 @@ export function ResetPasswordPage(): JSX.Element {
           <button
             type="submit"
             disabled={submitting}
-            className="w-full px-4 py-2.5 text-sm font-medium text-white bg-gray-900 hover:bg-gray-800 disabled:bg-gray-400 rounded-md"
+            className="w-full px-4 py-2.5 text-sm font-medium text-on-action bg-action hover:bg-action-hover disabled:opacity-50 rounded-md"
           >
             {submitting ? 'Resetting...' : 'Reset password'}
           </button>

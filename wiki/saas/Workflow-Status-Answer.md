@@ -23,7 +23,7 @@ A status question needs no Orchestrator agent, so it is answered while the agent
 1. **Classify.** What the question names (PR, issue, run, repository or other words), the part it asks for (waiting, done, next, failed or all) and its language.
 2. **Gather** (read-only). The newest 500 events without chat and tool-call traffic, plus events of the run or number named; live run state; pull requests; tracker item; documents and decisions; the person's approvals and chats. Records that do not name the subject are dropped.
 3. **Reconcile.** One fact per subject. A live source beats a document or PR body. A direct read of a PR beats events about it. Otherwise the newest wins.
-4. **Answer.** Done, Waiting (and on whom), What comes next, Other activity. At most 12 items each, with the rest counted. Sources that were not read are listed. An Arabic question gets Arabic headings.
+4. **Answer.** Done, Waiting (and on whom), What comes next, Other activity. At most 12 items each, with the rest counted. Sources that were not read are listed. States, people and documents are named in plain words ("Waiting for review", "Plan, written by the developer"), never codes. An Arabic question gets an Arabic answer.
 5. **Claims check** (computed, no model). Every statement must cite a source read in this run. If one does not, gather runs again, at most 3 times; then the fixed-format answer is used.
 6. **Fix stale.** A PR body that still says "awaiting approval" after the live state is final. In chat it gets a note with the live state, only when the person can change that repository; the workflow only flags it.
 
@@ -31,7 +31,7 @@ The limits, the event families left out and the forbidden actions are in `Status
 
 ## Privacy
 
-A person sees events that are theirs, or that name a repository they can read. Another member's events, and events that name neither, are left out. A run id is looked up only when the person can read one of that run's events. An agent's question is shown only to people who may answer it. Text from records is redacted and cut to 300 characters.
+A person sees events that are theirs, or that name a repository they can read. Another member's events, and events that name neither, are left out. A run id is looked up only when the person can read one of that run's events. An agent's question is shown only to people who may answer it. Text from records is redacted, and cut to 300 characters in the answer and 40,000 on a source page.
 
 ## Source links
 
@@ -43,6 +43,15 @@ Every source in a chat answer is a link the person can open.
 | Approval | The person's task, pending or already decided (`/tasks?session=…`) |
 | Chat | The conversation (`/chat?conversation=…`) |
 | Pull request, issue | Its page on GitHub or GitLab |
+
+The source page shows:
+
+- what the source is, its status in words, and when it last changed, in the person's own date format and as time passed;
+- its content: a document's text, an event's details, a work item's description, or the newest 20 steps of a run;
+- links to the issue, pull request, run or work item it belongs to, where there is one;
+- a way back to the conversation it was opened from.
+
+The API keeps the raw values (`state`, `waitingOn`) next to the words (`stateText`).
 
 The source page reads the record again through `GET /api/chat/sources/{kind}/{id}`, with the same checks as the answer itself. A link is not a permission: a record the person can't see and one that doesn't exist get the same "not found". A document is checked against its own repository; one that names no repository is open to every member, as in the documents API.
 

@@ -14,7 +14,9 @@ Status answers in the SaaS chat cited their sources as plain text, mostly API ad
 can't open in a browser (#779). Event, document, run and work-item sources now open a dashboard
 page, `/sources/{kind}/{id}`, which reads the record again with the answer's own per-person
 checks. The chat links only safe web addresses. The customer dashboard got a dark theme, because
-it had none and the links had to work in dark.
+it had none and the links had to work in dark. A look at the pictures then sent it back: answers
+showed codes, the source page was a dead end, and dark had near-white buttons and no mark for the
+current page.
 
 ## What we learned
 
@@ -28,6 +30,10 @@ it had none and the links had to work in dark.
   link against the state the record is really in.
 - `Tamma.Api.Tests` starts Postgres containers for the whole project, so nothing in it runs
   without Docker. A temporary project that links the needed test files runs them.
+- Turning a colour scale around breaks every place that used its dark end as a filled surface:
+  `bg-gray-900` became near-white. Filled surfaces need a colour named for their job (`action`).
+- A page can pass its tests and still be useless to the reader. Full-window pictures with
+  realistic data found what tests did not: codes, raw seconds, white borders, no way back.
 
 ## Keep doing
 
@@ -35,5 +41,4 @@ Read a linked record through the same code as the answer that cites it, so the r
 
 ## Open
 
-The dark theme turns the colour scales around for every page. Eight pages were looked at in dark,
-most of them with little data.
+The sign-in, onboarding and invite pages and the dialogs were not photographed in dark.

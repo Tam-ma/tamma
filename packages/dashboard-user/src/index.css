@@ -9,8 +9,30 @@
   color-scheme: light dark;
 }
 
+/*
+ * Primary buttons and the person's own chat messages. Not a turned-around shade: near-black in
+ * light would become near-white in dark. White text on each is at least 7:1.
+ */
+@theme {
+  --color-action: #111827;
+  --color-action-hover: #1f2937;
+  --color-on-action: #ffffff;
+}
+
+/* A border with no colour of its own is the quiet grey, not the text colour. */
+@layer base {
+  *,
+  ::before,
+  ::after {
+    border-color: var(--color-gray-200);
+  }
+}
+
 @media (prefers-color-scheme: dark) {
   :root {
+    --color-action: #34427a;
+    --color-action-hover: #3f4f90;
+
     --color-white: #161c27;
     --color-gray-50: #0b0f17;
     --color-gray-100: #232a37;

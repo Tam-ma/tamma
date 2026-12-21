@@ -169,7 +169,7 @@ export function ModelSettingsPage(): JSX.Element {
                       {row.model !== null ? (
                         <code>{row.model}</code>
                       ) : (
-                        <span className="text-gray-400">No model set</span>
+                        <span className="text-gray-500">No model set</span>
                       )}
                     </div>
                     <div className="mt-0.5 text-xs text-gray-500">

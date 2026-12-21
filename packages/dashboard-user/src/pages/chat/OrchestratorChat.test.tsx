@@ -250,7 +250,9 @@ describe('OrchestratorChat', () => {
     const msg = await screen.findByTestId('chat-msg-agent');
     expect(msg.querySelector('strong')?.textContent).toBe('Done');
     expect(msg.querySelectorAll('a')).toHaveLength(1);
-    expect(msg.querySelector('a')?.getAttribute('href')).toBe(`${window.location.origin}/sources/event/${CONV_ID}`);
+    expect(msg.querySelector('a')?.getAttribute('href')).toBe(
+      `${window.location.origin}/sources/event/${CONV_ID}?conversation=${CONV_ID}`,
+    );
     expect(msg.querySelector('b')).toBeNull();
     expect(msg.querySelector('[dir="auto"]')).not.toBeNull();
   });

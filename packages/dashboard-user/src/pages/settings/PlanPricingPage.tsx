@@ -110,7 +110,7 @@ export function PlanPricingPage(): JSX.Element {
             <button
               type="button"
               onClick={() => setShowUpgrade(true)}
-              className="mt-4 px-4 py-2 text-sm font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-md"
+              className="mt-4 px-4 py-2 text-sm font-medium text-on-action bg-action hover:bg-action-hover rounded-md"
             >
               Choose a plan
             </button>
@@ -122,7 +122,7 @@ export function PlanPricingPage(): JSX.Element {
             <section className="bg-white border border-gray-200 rounded-md p-4">
               <div className="flex items-start justify-between">
                 <div>
-                  <div className="text-xs uppercase tracking-wide text-gray-400">Current plan</div>
+                  <div className="text-xs uppercase tracking-wide text-gray-500">Current plan</div>
                   <div className="text-xl font-semibold text-gray-900">
                     {currentPlan.name}
                     {currentPlan.isCustom && (
@@ -140,7 +140,7 @@ export function PlanPricingPage(): JSX.Element {
                   <button
                     type="button"
                     onClick={() => setShowUpgrade(true)}
-                    className="px-3 py-1.5 text-sm font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-md"
+                    className="px-3 py-1.5 text-sm font-medium text-on-action bg-action hover:bg-action-hover rounded-md"
                   >
                     Change plan
                   </button>

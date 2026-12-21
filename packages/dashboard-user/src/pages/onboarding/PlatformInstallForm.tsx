@@ -260,7 +260,7 @@ export function PlatformInstallForm(): JSX.Element {
           <button
             type="submit"
             disabled={submitting}
-            className="px-4 py-2 bg-blue-600 text-white rounded-md text-sm hover:bg-blue-700 disabled:bg-blue-300"
+            className="px-4 py-2 bg-action text-on-action rounded-md text-sm hover:bg-action-hover disabled:opacity-50"
           >
             {submitting ? 'Connecting…' : `Connect ${descriptor.displayName}`}
           </button>
@@ -319,7 +319,7 @@ function GitHubAppInstall({
       </header>
       <a
         href={GITHUB_APP_INSTALL_PATH}
-        className="inline-block px-4 py-2 bg-gray-900 text-white rounded-md text-sm hover:bg-gray-800"
+        className="inline-block px-4 py-2 bg-action text-on-action rounded-md text-sm hover:bg-action-hover"
       >
         Install Tamma on GitHub
       </a>

@@ -18,6 +18,8 @@ import {
   type DashboardRuns,
   type DashboardStats,
 } from '../api/dashboard';
+import { When } from '../lib/When';
+import { words } from '../lib/words';
 
 export function DashboardHome(): JSX.Element {
   const { user } = useAuth();
@@ -62,7 +64,7 @@ export function DashboardHome(): JSX.Element {
         </p>
         <Link
           to="/onboarding"
-          className="mt-4 inline-block px-4 py-2 text-sm font-medium text-white bg-gray-900 rounded-md"
+          className="mt-4 inline-block px-4 py-2 text-sm font-medium text-on-action bg-action rounded-md"
         >
           Start onboarding
         </Link>
@@ -86,8 +88,8 @@ export function DashboardHome(): JSX.Element {
         aria-label="Quick stats"
         className="grid gap-4 grid-cols-1 sm:grid-cols-2 lg:grid-cols-4"
       >
-        <StatCard label="Total events" value={summary?.totalEvents ?? '—'} />
-        <StatCard label="Total runs" value={stats?.totalRuns ?? '—'} />
+        <StatCard label="Total events" value={summary?.totalEvents.toLocaleString() ?? '—'} />
+        <StatCard label="Total runs" value={stats?.totalRuns.toLocaleString() ?? '—'} />
         <StatCard
           label="Success rate"
           value={
@@ -96,7 +98,7 @@ export function DashboardHome(): JSX.Element {
         />
         <StatCard
           label="Avg duration"
-          value={stats ? `${Math.round(stats.avgDurationSeconds)}s` : '—'}
+          value={stats ? duration(stats.avgDurationSeconds) : '—'}
         />
       </section>
 
@@ -111,11 +113,11 @@ export function DashboardHome(): JSX.Element {
             {runs.runs.map((run) => (
               <li key={run.id} className="p-3 flex items-center justify-between">
                 <div>
-                  <div className="text-sm font-medium text-gray-900">{run.id}</div>
-                  <div className="text-xs text-gray-500">{run.status}</div>
+                  <div className="text-sm font-medium text-gray-900">{words(run.definitionId)}</div>
+                  <div className="text-xs text-gray-500">{run.status === 'Faulted' ? 'Failed' : words(run.status)}</div>
                 </div>
                 <div className="text-xs text-gray-500">
-                  {new Date(run.createdAt).toLocaleString()}
+                  <When at={run.createdAt} />
                 </div>
               </li>
             ))}
@@ -124,6 +126,14 @@ export function DashboardHome(): JSX.Element {
       </section>
     </div>
   );
+}
+
+/** 742 → "12 min 22 s". */
+function duration(seconds: number): string {
+  const s = Math.round(seconds);
+  if (s < 60) return `${s} s`;
+  const m = Math.floor(s / 60);
+  return m < 60 ? `${m} min ${s % 60} s` : `${Math.floor(m / 60)} h ${m % 60} min`;
 }
 
 function StatCard({

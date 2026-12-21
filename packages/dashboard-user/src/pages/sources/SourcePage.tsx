@@ -1,13 +1,19 @@
 /**
  * SourcePage — /sources/:kind/:id (issue #779)
  *
- * What a status answer in the chat read, as it is now. Open to every member;
- * the API decides per person what can be seen. All values are shown as text.
+ * What a status answer in the chat was based on, as it is now: its state in
+ * words, its text, what happened in a run, and links to the real issue, pull
+ * request or run. Open to every member; the API decides per person what can be
+ * seen. All values are shown as text.
+ *
+ * `?conversation={uuid}` names the chat the person came from.
  */
 
 import { useEffect, useState, type JSX } from 'react';
-import { useParams } from 'react-router-dom';
-import { getSource, type StatusSource } from '../../api/sources';
+import { Link, useParams, useSearchParams } from 'react-router-dom';
+import { getSource, type StatusSource, type StatusSourceLink } from '../../api/sources';
+import { UUID_RE } from '../../lib/chatText';
+import { When } from '../../lib/When';
 
 const NAMES: Record<string, string> = {
   event: 'Event',
@@ -20,6 +26,9 @@ type Loaded = { state: 'loading' | 'missing' | 'error' } | { state: 'ready'; sou
 
 export function SourcePage(): JSX.Element {
   const { kind = '', id = '' } = useParams<{ kind: string; id: string }>();
+  const [search] = useSearchParams();
+  const from = search.get('conversation');
+  const conversation = from !== null && UUID_RE.test(from) ? from : null;
   const [loaded, setLoaded] = useState<Loaded>({ state: 'loading' });
 
   useEffect(() => {
@@ -41,9 +50,15 @@ export function SourcePage(): JSX.Element {
 
   return (
     <div className="space-y-4 max-w-3xl">
+      <Link
+        to={conversation === null ? '/chat' : `/chat?conversation=${conversation}`}
+        className="inline-block text-sm text-indigo-700 hover:underline"
+      >
+        ← {conversation === null ? 'Go to the chat' : 'Back to the conversation'}
+      </Link>
       <div>
         <h1 className="text-2xl font-bold text-gray-900">{NAMES[kind] ?? 'Source'}</h1>
-        <p className="mt-0.5 text-sm text-gray-500">A source of a status answer, read now.</p>
+        <p className="mt-0.5 text-sm text-gray-500">What Tamma&apos;s answer was based on. Checked just now.</p>
       </div>
       {loaded.state === 'loading' && <p className="text-sm text-gray-500">Loading…</p>}
       {loaded.state === 'missing' && (
@@ -56,38 +71,103 @@ export function SourcePage(): JSX.Element {
           The source could not be loaded. Reload the page to try again.
         </div>
       )}
-      {loaded.state === 'ready' && <Details source={loaded.source} />}
+      {loaded.state === 'ready' && <Details source={loaded.source} conversation={conversation} />}
     </div>
   );
 }
 
-function Details({ source }: { source: StatusSource }): JSX.Element {
+const CARD = 'bg-white border border-gray-200 rounded-md p-4';
+
+function Details({ source, conversation }: { source: StatusSource; conversation: string | null }): JSX.Element {
   const rows: Array<[string, string | null]> = [
-    ['State', source.state],
+    ['Status', source.stateText],
     ['Details', source.summary],
-    ['Waiting on', source.waitingOn],
     ['Repository', source.repository],
     ['Issue', source.issueId],
     ['Pull request', source.pullRequestNumber === null ? null : `#${source.pullRequestNumber}`],
-    ['As of', new Date(source.observedAt).toLocaleString()],
   ];
   return (
-    <section className="bg-white border border-gray-200 rounded-md p-4">
-      <h2 dir="auto" className="font-semibold text-gray-900 break-words">
-        {source.title}
-      </h2>
-      <dl className="mt-3 grid grid-cols-[8rem_1fr] gap-x-4 gap-y-2 text-sm">
-        {rows
-          .filter(([, value]) => value !== null && value !== '')
-          .map(([name, value]) => (
-            <div key={name} className="contents">
-              <dt className="text-gray-500">{name}</dt>
-              <dd dir="auto" className="text-gray-900 break-words">
-                {value}
-              </dd>
-            </div>
-          ))}
-      </dl>
-    </section>
+    <>
+      <section className={CARD}>
+        <h2 dir="auto" className="font-semibold text-gray-900 break-words">
+          {source.title}
+        </h2>
+        <dl className="mt-3 grid grid-cols-[8rem_1fr] gap-x-4 gap-y-2 text-sm">
+          {rows
+            .filter(([, value]) => value !== null && value !== '')
+            .map(([name, value]) => (
+              <div key={name} className="contents">
+                <dt className="text-gray-500">{name}</dt>
+                <dd dir="auto" className="text-gray-900 break-words">
+                  {value}
+                </dd>
+              </div>
+            ))}
+          <dt className="text-gray-500">Last change</dt>
+          <dd className="text-gray-900">
+            <When at={source.observedAt} />
+          </dd>
+        </dl>
+        {source.links.length > 0 && (
+          <div className="mt-4 flex flex-wrap gap-2">
+            {source.links.map((link) => (
+              <SourceLink key={link.url} link={link} conversation={conversation} />
+            ))}
+          </div>
+        )}
+      </section>
+
+      {source.sections.map((section) => (
+        <section key={section.heading} className={CARD}>
+          <h2 className="text-sm font-semibold text-gray-900">{section.heading}</h2>
+          <p dir="auto" className="mt-2 text-sm text-gray-800 whitespace-pre-wrap break-words">
+            {section.text}
+          </p>
+        </section>
+      ))}
+
+      {source.steps.length > 0 && (
+        <section className={CARD}>
+          <h2 className="text-sm font-semibold text-gray-900">What happened, newest first</h2>
+          <ol className="mt-2 divide-y divide-gray-100 text-sm">
+            {source.steps.map((step, i) => (
+              <li key={i} className="py-2">
+                <div dir="auto" className="text-gray-900 break-words">
+                  {step.text}
+                </div>
+                <div className="text-xs text-gray-500">
+                  <When at={step.at} />
+                </div>
+              </li>
+            ))}
+          </ol>
+        </section>
+      )}
+    </>
+  );
+}
+
+const BUTTON = 'px-3 py-1.5 text-sm border border-gray-300 rounded text-gray-900 hover:bg-gray-100';
+
+/** The issue or pull request opens in a new tab; another page of this dashboard opens here. */
+function SourceLink({ link, conversation }: { link: StatusSourceLink; conversation: string | null }): JSX.Element | null {
+  let url: URL;
+  try {
+    url = new URL(link.url);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') return null;
+  if (url.origin === window.location.origin) {
+    return (
+      <Link to={`${url.pathname}${conversation === null ? '' : `?conversation=${conversation}`}`} className={BUTTON}>
+        {link.label}
+      </Link>
+    );
+  }
+  return (
+    <a href={url.href} target="_blank" rel="noopener noreferrer" title={url.href} className={BUTTON}>
+      {link.label} on {url.host} ↗
+    </a>
   );
 }

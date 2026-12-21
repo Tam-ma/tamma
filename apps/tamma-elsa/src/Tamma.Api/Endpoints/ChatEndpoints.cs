@@ -94,25 +94,34 @@ public static class ChatEndpoints
 
         // Routing decodes everything in the id but a slash.
         id = id.Replace("%2F", "/", StringComparison.OrdinalIgnoreCase);
-        var source = await sources.ReadSourceAsync(tenantId, userId, kind, id, ct).ConfigureAwait(false);
-        return source is null
-            ? Results.NotFound(new { error = "source_not_found" })
-            : Results.Ok(new StatusSourceView(
-                kind,
-                StatusAnswerFormatter.Clean(source.Title),
-                StatusAnswerFormatter.Clean(source.State),
-                StatusAnswerFormatter.Clean(source.Summary),
-                source.ObservedAt,
-                source.WaitingOn is null ? null : StatusAnswerFormatter.Clean(source.WaitingOn),
-                source.Repository is null ? null : StatusAnswerFormatter.Clean(source.Repository),
-                source.IssueId is null ? null : StatusAnswerFormatter.Clean(source.IssueId),
-                source.PullRequestNumber));
+        if (await sources.ReadSourceAsync(tenantId, userId, kind, id, ct).ConfigureAwait(false) is not { } details)
+            return Results.NotFound(new { error = "source_not_found" });
+
+        var source = details.Record;
+        return Results.Ok(new StatusSourceView(
+            kind,
+            StatusAnswerFormatter.Clean(source.Title),
+            StatusAnswerFormatter.Clean(source.State),
+            StatusAnswerWords.Status(source.State, source.WaitingOn, arabic: false),
+            StatusAnswerFormatter.Clean(source.Summary),
+            source.ObservedAt,
+            source.WaitingOn is null ? null : StatusAnswerFormatter.Clean(source.WaitingOn),
+            source.Repository is null ? null : StatusAnswerFormatter.Clean(source.Repository),
+            source.IssueId is null ? null : StatusAnswerFormatter.Clean(source.IssueId),
+            source.PullRequestNumber,
+            details.Sections,
+            details.Steps,
+            details.Links));
     }
 
-    /// <summary>What the source page shows. The text is cleaned and redacted as in the chat reply.</summary>
+    /// <summary>
+    /// What the source page shows. The text is cleaned and redacted as in the chat reply.
+    /// <c>State</c> and <c>WaitingOn</c> are the raw codes; <c>StateText</c> says both in words.
+    /// </summary>
     public sealed record StatusSourceView(
-        string Kind, string Title, string State, string Summary, DateTimeOffset ObservedAt,
-        string? WaitingOn, string? Repository, string? IssueId, int? PullRequestNumber);
+        string Kind, string Title, string State, string StateText, string Summary, DateTimeOffset ObservedAt,
+        string? WaitingOn, string? Repository, string? IssueId, int? PullRequestNumber,
+        IReadOnlyList<StatusSourceSection> Sections, IReadOnlyList<StatusSourceStep> Steps, IReadOnlyList<StatusSourceLink> Links);
 
     internal static Guid ResolveUserId(ClaimsPrincipal principal)
     {

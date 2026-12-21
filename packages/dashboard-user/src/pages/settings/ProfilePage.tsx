@@ -8,6 +8,7 @@
 import { useEffect, useState, type FormEvent, type JSX } from 'react';
 import { useAuth } from '../../hooks/useAuth';
 import { errorMessage, updateProfile } from '../../api/account';
+import { words } from '../../lib/words';
 
 const MAX_DISPLAY_NAME = 100;
 
@@ -77,7 +78,7 @@ export function ProfilePage(): JSX.Element {
         {user.role !== undefined && user.role !== null && user.role !== '' ? (
           <div>
             <div className="text-sm font-medium text-gray-700">Role in this organization</div>
-            <div className="mt-1 text-sm text-gray-900">{user.role}</div>
+            <div className="mt-1 text-sm text-gray-900">{words(user.role)}</div>
           </div>
         ) : null}
         {error !== null ? (
@@ -93,7 +94,7 @@ export function ProfilePage(): JSX.Element {
         <button
           type="submit"
           disabled={saving || invalid || unchanged}
-          className="px-4 py-2 text-sm font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-md disabled:opacity-50"
+          className="px-4 py-2 text-sm font-medium text-on-action bg-action hover:bg-action-hover rounded-md disabled:opacity-50"
         >
           {saving ? 'Saving…' : 'Save'}
         </button>

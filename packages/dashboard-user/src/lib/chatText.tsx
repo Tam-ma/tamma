@@ -13,6 +13,8 @@ import type { JSX, ReactNode } from 'react';
 
 const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
 
+export const UUID_RE = new RegExp(`^${UUID}$`, 'i');
+
 type PageKind = 'event' | 'document' | 'run' | 'work-item' | 'chat' | 'task';
 
 const LABELS: Record<PageKind, { en: string; ar: string }> = {
@@ -42,7 +44,7 @@ export interface SafeLink {
 }
 
 /** The link for an address found in a reply, or null when it must stay text. */
-export function safeLink(raw: string, origin: string, arabic = false): SafeLink | null {
+export function safeLink(raw: string, origin: string, arabic = false, conversationId?: string): SafeLink | null {
   // Only plain ASCII: a cut or look-alike address is never a link.
   if (!/^https?:\/\/[\x21-\x7e]+$/i.test(raw) || raw.includes('\\')) return null;
   let url: URL;
@@ -54,7 +56,10 @@ export function safeLink(raw: string, origin: string, arabic = false): SafeLink 
   if (url.username !== '' || url.password !== '') return null;
   if (url.origin === origin) {
     const page = pageOf(url);
-    return page === null ? null : { href: url.href, label: LABELS[page][arabic ? 'ar' : 'en'] };
+    if (page === null) return null;
+    // A source page leads back to the conversation it was opened from.
+    if (conversationId !== undefined && url.pathname.startsWith('/sources/')) url.searchParams.set('conversation', conversationId);
+    return { href: url.href, label: LABELS[page][arabic ? 'ar' : 'en'] };
   }
   const text = `${url.host}${url.pathname === '/' ? '' : url.pathname}${url.search}${url.hash}`;
   // The site is always shown whole; only what follows it is shortened.
@@ -62,7 +67,15 @@ export function safeLink(raw: string, origin: string, arabic = false): SafeLink 
   return { href: url.href, label: text.length > kept + 1 ? `${text.slice(0, kept)}…` : text };
 }
 
-export function ChatText({ text, origin = window.location.origin }: { text: string; origin?: string }): JSX.Element {
+export function ChatText({
+  text,
+  origin = window.location.origin,
+  conversationId,
+}: {
+  text: string;
+  origin?: string;
+  conversationId?: string;
+}): JSX.Element {
   const arabic = /[\u0600-\u06ff]/.test(text);
   const out: ReactNode[] = [];
   let last = 0;
@@ -74,7 +87,7 @@ export function ChatText({ text, origin = window.location.origin }: { text: stri
       continue;
     }
     const raw = match[0].replace(TRAILING, '');
-    const link = safeLink(raw, origin, arabic);
+    const link = safeLink(raw, origin, arabic, conversationId);
     if (link === null) continue;
     out.push(
       text.slice(last, index),

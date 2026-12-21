@@ -76,7 +76,11 @@ describe('DashboardHome', () => {
       // runs
       .mockResolvedValueOnce(
         new Response(
-          JSON.stringify({ tenantId: 'tnt-1', total: 0, runs: [] }),
+          JSON.stringify({
+            tenantId: 'tnt-1',
+            total: 1,
+            runs: [{ id: 'wf-1', definitionId: 'single-issue-cycle', status: 'Faulted', createdAt: '2026-04-22T00:00:00Z' }],
+          }),
           { status: 200, headers: { 'content-type': 'application/json' } },
         ),
       )
@@ -90,7 +94,7 @@ describe('DashboardHome', () => {
             failedRuns: 2,
             runningRuns: 1,
             successRate: 0.7778,
-            avgDurationSeconds: 180,
+            avgDurationSeconds: 742,
           }),
           { status: 200, headers: { 'content-type': 'application/json' } },
         ),
@@ -109,5 +113,9 @@ describe('DashboardHome', () => {
 
     expect(screen.getByText(/success rate/i)).toBeInTheDocument();
     expect(screen.getByText(/total events/i)).toBeInTheDocument();
+    // Codes and raw seconds are shown in words.
+    expect(await screen.findByText('12 min 22 s')).toBeInTheDocument();
+    expect(screen.getByText('Single issue cycle')).toBeInTheDocument();
+    expect(screen.getByText('Failed')).toBeInTheDocument();
   });
 });

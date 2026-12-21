@@ -82,13 +82,13 @@ export function TaskGraphPage(): JSX.Element {
   };
 
   return (
-    <div className="p-6 space-y-4">
-      <h1 className="text-xl font-semibold text-gray-900">Task dependencies</h1>
+    <div className="space-y-4">
+      <h1 className="text-2xl font-bold text-gray-900">Task dependencies</h1>
       <form onSubmit={onSubmit} className="flex flex-wrap gap-2 items-end">
         <label className="flex flex-col text-sm">
           Repository
           <input
-            className="border rounded px-2 py-1"
+            className="border border-gray-300 rounded px-2 py-1"
             placeholder="owner/repo"
             value={repository}
             onChange={(e) => setRepository(e.target.value)}
@@ -97,13 +97,13 @@ export function TaskGraphPage(): JSX.Element {
         <label className="flex flex-col text-sm">
           Issue
           <input
-            className="border rounded px-2 py-1 w-24"
+            className="border border-gray-300 rounded px-2 py-1 w-24"
             inputMode="numeric"
             value={issue}
             onChange={(e) => setIssue(e.target.value)}
           />
         </label>
-        <button type="submit" className="px-3 py-1.5 rounded bg-gray-900 text-white text-sm">
+        <button type="submit" className="px-3 py-1.5 rounded bg-action text-on-action text-sm">
           Show graph
         </button>
       </form>
@@ -158,7 +158,7 @@ function GraphView({ graph }: { graph: TaskGraph }): JSX.Element {
         >
           <defs>
             <marker id="arrow" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="6" markerHeight="6" orient="auto">
-              <path d="M0,0 L10,5 L0,10 z" fill="#6b7280" />
+              <path d="M0,0 L10,5 L0,10 z" className="fill-gray-500" />
             </marker>
           </defs>
           {graph.edges.map((e) => {
@@ -173,7 +173,7 @@ function GraphView({ graph }: { graph: TaskGraph }): JSX.Element {
                 y1={a.y + NODE_H / 2}
                 x2={b.x}
                 y2={b.y + NODE_H / 2}
-                stroke={hot ? '#b91c1c' : '#9ca3af'}
+                className={hot ? 'stroke-red-700' : 'stroke-gray-400'}
                 strokeWidth={hot ? 2.5 : 1.5}
                 markerEnd="url(#arrow)"
               />
@@ -191,13 +191,12 @@ function GraphView({ graph }: { graph: TaskGraph }): JSX.Element {
                   width={NODE_W}
                   height={NODE_H}
                   rx={6}
-                  fill={critical.has(n.id) ? '#fef2f2' : '#f9fafb'}
-                  stroke={critical.has(n.id) ? '#b91c1c' : '#d1d5db'}
+                  className={critical.has(n.id) ? 'fill-red-50 stroke-red-700' : 'fill-gray-50 stroke-gray-300'}
                 />
-                <text x={p.x + 8} y={p.y + 18} fontSize="12" fontWeight="600" fill="#111827">
+                <text x={p.x + 8} y={p.y + 18} fontSize="12" fontWeight="600" className="fill-gray-900">
                   {n.id}
                 </text>
-                <text x={p.x + 8} y={p.y + 34} fontSize="11" fill="#4b5563">
+                <text x={p.x + 8} y={p.y + 34} fontSize="11" className="fill-gray-600">
                   {(n.description ?? '').slice(0, 26)}
                 </text>
               </g>

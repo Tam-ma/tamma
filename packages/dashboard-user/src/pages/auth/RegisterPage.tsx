@@ -122,13 +122,13 @@ export function RegisterPage(): JSX.Element {
           <button
             type="submit"
             disabled={submitting || !acceptedTerms}
-            className="w-full px-4 py-2.5 text-sm font-medium text-white bg-gray-900 hover:bg-gray-800 disabled:bg-gray-400 rounded-md"
+            className="w-full px-4 py-2.5 text-sm font-medium text-on-action bg-action hover:bg-action-hover disabled:opacity-50 rounded-md"
           >
             {submitting ? 'Creating account...' : 'Create account'}
           </button>
         </form>
 
-        <div className="my-4 flex items-center gap-2 text-xs text-gray-400">
+        <div className="my-4 flex items-center gap-2 text-xs text-gray-500">
           <span className="flex-1 h-px bg-gray-200" />
           <span>or</span>
           <span className="flex-1 h-px bg-gray-200" />
@@ -137,7 +137,7 @@ export function RegisterPage(): JSX.Element {
         {acceptedTerms ? (
           <a
             href="/oauth2/start?rd=%2F"
-            className="inline-flex items-center justify-center gap-2 w-full px-4 py-2.5 text-sm font-medium text-white bg-gray-800 hover:bg-gray-700 rounded-md"
+            className="inline-flex items-center justify-center gap-2 w-full px-4 py-2.5 text-sm font-medium text-on-action bg-action hover:bg-action-hover rounded-md"
           >
             Sign up with GitHub
           </a>

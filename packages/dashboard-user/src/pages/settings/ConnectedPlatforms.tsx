@@ -19,6 +19,11 @@ import {
   type PlatformConnection,
 } from '../../api/platforms';
 import { InstallationSettingsSection } from './InstallationSettingsSection';
+import { When } from '../../lib/When';
+import { words } from '../../lib/words';
+
+/** Names the plain-words rule would spell wrong. */
+const PLATFORM_NAMES: Record<string, string> = { github: 'GitHub', gitlab: 'GitLab', azure_devops: 'Azure DevOps' };
 
 export function ConnectedPlatforms(): JSX.Element {
   const [items, setItems] = useState<PlatformConnection[]>([]);
@@ -79,7 +84,7 @@ export function ConnectedPlatforms(): JSX.Element {
         </div>
         <Link
           to="/onboarding/platforms"
-          className="px-3 py-2 bg-blue-600 text-white rounded-md text-sm hover:bg-blue-700"
+          className="px-3 py-2 bg-action text-on-action rounded-md text-sm hover:bg-action-hover"
         >
           Connect another
         </Link>
@@ -104,7 +109,7 @@ export function ConnectedPlatforms(): JSX.Element {
             {items.map((row) => (
               <tr key={row.installationId}>
                 <td className="px-4 py-3 font-medium text-gray-900">
-                  {row.kind}
+                  {PLATFORM_NAMES[row.kind] ?? words(row.kind)}
                   {row.isPrimary && (
                     <span className="ml-2 text-xs text-blue-600">
                       primary
@@ -114,9 +119,9 @@ export function ConnectedPlatforms(): JSX.Element {
                 <td className="px-4 py-3 text-gray-700 font-mono text-xs">
                   {row.baseUrl}
                 </td>
-                <td className="px-4 py-3 text-gray-700">{row.status}</td>
+                <td className="px-4 py-3 text-gray-700">{words(row.status)}</td>
                 <td className="px-4 py-3 text-gray-500 text-xs">
-                  {new Date(row.createdAt).toLocaleString()}
+                  <When at={row.createdAt} />
                 </td>
               </tr>
             ))}

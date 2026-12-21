@@ -87,7 +87,7 @@ describe('TaskView', () => {
     await user.click(screen.getByRole('button', { name: 'Submit decision' }));
 
     await waitFor(() => {
-      expect(screen.getByTestId('task-notice')).toHaveTextContent("Decision 'accept' submitted.");
+      expect(screen.getByTestId('task-notice')).toHaveTextContent('Your decision was sent: Accept.');
     });
 
     const postCall = fetchMock.mock.calls.find(
@@ -177,9 +177,9 @@ describe('TaskView', () => {
     stub([], { ...SAMPLE_TASK, status: 'completed' });
     const decided = render(<TaskView channelFactory={() => mock.channel} />);
     const card = await screen.findByTestId('task-link-decided');
-    expect(card).toHaveTextContent('design');
+    expect(card).toHaveTextContent('Design');
     expect(card).toHaveTextContent('acme/web#42');
-    expect(card).toHaveTextContent('completed');
+    expect(card).toHaveTextContent('Completed');
     expect(card.querySelector('button')).toBeNull();
     expect(screen.queryByTestId('task-link-missing')).toBeNull();
     decided.unmount();

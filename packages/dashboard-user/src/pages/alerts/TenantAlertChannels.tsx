@@ -167,7 +167,7 @@ export function TenantAlertChannels(): JSX.Element {
               resetWizard();
               setWizardOpen(true);
             }}
-            className="px-3 py-1.5 text-sm bg-gray-900 text-white rounded hover:bg-gray-800"
+            className="px-3 py-1.5 text-sm bg-action text-on-action rounded hover:bg-action-hover"
           >
             New channel
           </button>
@@ -223,7 +223,7 @@ export function TenantAlertChannels(): JSX.Element {
                   </td>
                   <td className="px-3 py-2 text-xs text-gray-700">
                     {ch.credentialsSecretId === null ? (
-                      <span className="text-gray-400">none</span>
+                      <span className="text-gray-500">none</span>
                     ) : (
                       <span className="text-green-700">linked</span>
                     )}
@@ -303,7 +303,7 @@ export function TenantAlertChannels(): JSX.Element {
                   type="button"
                   disabled={!canAdvanceToStep2()}
                   onClick={() => setWizardStep(2)}
-                  className="px-3 py-1 text-sm bg-gray-900 text-white rounded disabled:opacity-50"
+                  className="px-3 py-1 text-sm bg-action text-on-action rounded disabled:opacity-50"
                 >
                   Next
                 </button>
@@ -369,7 +369,7 @@ export function TenantAlertChannels(): JSX.Element {
                 <button
                   type="button"
                   onClick={() => void createChannel()}
-                  className="px-3 py-1 text-sm bg-gray-900 text-white rounded"
+                  className="px-3 py-1 text-sm bg-action text-on-action rounded"
                 >
                   Create
                 </button>

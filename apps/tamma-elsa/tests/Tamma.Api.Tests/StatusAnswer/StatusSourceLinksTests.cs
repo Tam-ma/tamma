@@ -17,6 +17,7 @@ using Tamma.Data;
 using Tamma.Data.Entities;
 using Tamma.Data.Repositories;
 using Tamma.Platforms.Abstractions;
+using Tamma.Platforms.Abstractions.Models;
 
 namespace Tamma.Api.Tests.StatusAnswer;
 
@@ -37,6 +38,7 @@ public sealed class StatusSourceLinksTests
     private Mock<IDocumentInstanceRepository> _documents = null!;
     private Mock<ITrackerService> _tracker = null!;
     private Mock<ITaskAudienceResolver> _audience = null!;
+    private Mock<IGitPlatformClient> _platform = null!;
     private List<DomainEvent> _rows = null!;
 
     [SetUp]
@@ -61,6 +63,10 @@ public sealed class StatusSourceLinksTests
             .ReturnsAsync((string id) => new WorkflowStatus { InstanceId = id, WorkflowName = "single-issue-cycle", Status = "Running" });
         _documents = new Mock<IDocumentInstanceRepository>();
         _tracker = new Mock<ITrackerService>();
+        _platform = new Mock<IGitPlatformClient>();
+        _platform.Setup(p => p.GetIssueAsync("acme", "shop", It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((string _, string _, string n, CancellationToken _) => new PlatformResult<Issue>.Ok(
+                new Issue(n, "Gift cards", null, IssueState.Open, $"https://github.com/acme/shop/issues/{n}", [])));
         _audience = new Mock<ITaskAudienceResolver>();
         _audience.Setup(a => a.CanSeeAsync(UserId, It.IsAny<TaskRef>())).ReturnsAsync((Guid _, TaskRef t) => t.RepoKey is null or "acme/shop");
         _audience.Setup(a => a.EligibleAudienceAsync(It.IsAny<TaskRef>(), It.IsAny<string>())).ReturnsAsync(Array.Empty<AudienceMember>());
@@ -70,8 +76,12 @@ public sealed class StatusSourceLinksTests
     {
         var access = new Mock<IRepoAccessEvaluator>();
         access.Setup(a => a.GetEffectiveAccessLevelAsync(UserId, TenantId, null, "acme/shop", It.IsAny<CancellationToken>())).ReturnsAsync("view");
+        var driver = new Mock<IGitPlatformDriver>();
+        driver.SetupGet(d => d.Client).Returns(_platform.Object);
+        var platforms = new Mock<IPlatformResolver>();
+        platforms.Setup(p => p.ResolveForTenantAsync(TenantId, It.IsAny<CancellationToken>())).ReturnsAsync(driver.Object);
         return new LiveStatusAnswerSourceGatherer(
-            _events.Object, _elsa.Object, _documents.Object, new Mock<IPlatformResolver>().Object,
+            _events.Object, _elsa.Object, _documents.Object, platforms.Object,
             NullLogger<LiveStatusAnswerSourceGatherer>.Instance, repoAccess: access.Object, audience: _audience.Object,
             tracker: _tracker.Object,
             configuration: new ConfigurationBuilder()
@@ -93,8 +103,8 @@ public sealed class StatusSourceLinksTests
     {
         var doc = new DocumentInstance
         {
-            Id = Guid.NewGuid(), TenantId = TenantId, DocumentType = "implementation-plan", IssueId = issueId, Status = "in_review",
-            Revision = 1, ProducedByRole = "developer", ProducedByAction = "plan", CorrelatingEventId = correlatingEvent,
+            Id = Guid.NewGuid(), TenantId = TenantId, DocumentType = "plan", IssueId = issueId, Status = "in_review",
+            Revision = 1, ProducedByRole = "developer", ProducedByAction = "plan-implementation", CorrelatingEventId = correlatingEvent,
             CreatedAt = DateTime.UtcNow, UpdatedAt = DateTime.UtcNow,
         };
         _documents.Setup(d => d.GetByIdAsync(TenantId, doc.Id, It.IsAny<CancellationToken>())).ReturnsAsync(doc);
@@ -102,7 +112,7 @@ public sealed class StatusSourceLinksTests
         return doc;
     }
 
-    private Task<StatusSourceRecord?> Read(string kind, string id, Guid? user = null) =>
+    private Task<StatusSourceDetails?> Read(string kind, string id, Guid? user = null) =>
         Gatherer().ReadSourceAsync(TenantId, user ?? UserId, kind, id);
 
     private async Task<IReadOnlyList<StatusSourceRecord>> Gather(string question) =>
@@ -244,6 +254,7 @@ public sealed class StatusSourceLinksTests
         var view = (ChatEndpoints.StatusSourceView)((IValueHttpResult)ok).Value!;
         view.Repository.Should().Be("acme/shop");
         view.State.Should().Be("failed");
+        view.StateText.Should().Be("Failed");
         view.Summary.Should().Contain("refused").And.NotContain("ghp_abcdefghijklmnopqrstuvwxyz0123456789");
 
         Status(await Get(null, UserId, "event", id)).Should().Be(404);
@@ -252,5 +263,77 @@ public sealed class StatusSourceLinksTests
         var missing = await Get(TenantId, UserId, "event", Guid.NewGuid().ToString());
         Status(hidden).Should().Be(404);
         ((IValueHttpResult)hidden).Value.Should().BeEquivalentTo(((IValueHttpResult)missing).Value);
+    }
+
+    // ── plain words, and the real thing ──
+
+    [TestCase("What is the status of acme/shop#43?", "Plan, written by the developer (acme/shop#43, version 1): Waiting for review")]
+    [TestCase("ما حالة acme/shop#43؟", "الخطة، أعدّها المطوّر (acme/shop#43، النسخة 1): بانتظار المراجعة")]
+    public async Task An_answer_uses_words_and_no_codes(string question, string expected)
+    {
+        AddDocument("acme/shop#43");
+        Add("CI.RUN.FAILED", "{\"repository\":\"acme/shop\",\"issueId\":\"43\"}", "{\"reason\":\"max-iterations-reached\"}");
+        Add(OrchestratorEvents.WorkflowDispatched, $"{{\"userId\":\"{UserId:D}\"}}", "{\"workflowInstanceId\":\"wf-7f3a\",\"issueId\":\"acme/shop#43\"}");
+        var classification = StatusAnswerFlowSelector.Classify(question);
+        var (sources, kinds) = await Gatherer().GatherAsync(Guid.NewGuid(), new StatusAnswerRequest(TenantId, UserId, Guid.NewGuid(), question),
+            classification, Enum.GetValues<StatusSourceKind>(), attempt: 1);
+
+        var reply = StatusAnswerFormatter.BuildDraft(Guid.NewGuid(), classification, StatusAnswerReconciler.Reconcile(sources, kinds)).RenderedReply;
+
+        reply.Should().Contain(expected);
+        var words = Regex.Replace(reply, "https?://\\S+", string.Empty);
+        words.Should().NotMatchRegex("[a-z]_[a-z]|Status=|Kind=|[A-Z]+\\.[A-Z]+|single-issue|wf-7f3a|max-iter");
+        if (classification.Arabic) words.Replace("acme/shop", "").Should().NotMatchRegex("reviewer|developer|waiting|running|failed");
+    }
+
+    [Test]
+    public async Task A_document_page_shows_its_text_redacted_and_links_to_its_issue()
+    {
+        var doc = AddDocument("acme/shop#43");
+        doc.BodyJson = """
+            {"tasks":[{"id":"t1","description":"Refund to\ngift card\u202E","files":["src/refund.ts"],"dependsOn":[]}],
+             "notes":"token: ghp_abcdefghijklmnopqrstuvwxyz0123456789"}
+            """;
+
+        var page = (await Read(StatusSourcePage.Document, doc.Id.ToString()))!;
+
+        page.Sections.Select(s => s.Heading).Should().Equal("Tasks", "Notes");
+        page.Sections[0].Text.Should().Contain("Refund to\ngift card").And.Contain("src/refund.ts").And.NotContain("\u202E").And.NotContain("Depends");
+        page.Sections[1].Text.Should().NotContain("ghp_");
+        page.Links.Should().Equal(new StatusSourceLink("Open issue #43", "https://github.com/acme/shop/issues/43"));
+    }
+
+    [Test]
+    public async Task A_run_page_shows_what_happened_but_only_what_the_person_may_read()
+    {
+        Add("WORKFLOW.STARTED", "{\"correlationId\":\"wf-mine\",\"repository\":\"acme/shop\",\"issueId\":\"41\"}");
+        Add("CODE.GENERATED.SUCCESS", "{\"correlationId\":\"wf-mine\",\"repository\":\"acme/shop\"}", "{\"summary\":\"3 files changed\"}");
+        Add("AGENT_RUN.QUESTION.ASKED", "{\"correlationId\":\"wf-mine\",\"repository\":\"acme/shop\"}", "{\"question\":\"Which key?\"}");
+        Add("CODE.GENERATED.SUCCESS", "{\"correlationId\":\"wf-mine\",\"repository\":\"acme/secret\"}");
+
+        var page = (await Read(StatusSourcePage.Run, "wf-mine"))!;
+
+        page.Record.Title.Should().Be("Single issue cycle for acme/shop#41");
+        page.Steps.Select(s => s.Text).Should().Equal("Code generated: 3 files changed", "Workflow started");
+        page.Links.Should().ContainSingle().Which.Url.Should().Be("https://github.com/acme/shop/issues/41");
+    }
+
+    [Test]
+    public async Task A_page_opens_without_the_link_when_the_platform_fails_and_never_links_to_a_script()
+    {
+        var doc = AddDocument("acme/shop#43");
+        _platform.Setup(p => p.GetIssueAsync("acme", "shop", "43", It.IsAny<CancellationToken>())).ThrowsAsync(new HttpRequestException("down"));
+        (await Read(StatusSourcePage.Document, doc.Id.ToString()))!.Links.Should().BeEmpty();
+
+        var item = new WorkItemEntity
+        {
+            Id = Guid.NewGuid(), Key = "TAM-42", Title = "Refund", Status = "in_progress", Kind = "story", Priority = "high",
+            Description = "Refund to the card", ExternalRefJson = "{\"url\":\"javascript:alert(1)\"}",
+        };
+        _tracker.Setup(t => t.GetWorkItemAsync(item.Id)).ReturnsAsync(item);
+        var page = (await Read(StatusSourcePage.WorkItem, item.Id.ToString()))!;
+        page.Links.Should().BeEmpty();
+        page.Record.Summary.Should().Be("Story, high priority");
+        page.Sections.Should().Equal(new StatusSourceSection("Description", "Refund to the card"));
     }
 }

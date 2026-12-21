@@ -98,7 +98,7 @@ export function CostEstimateWidget(): JSX.Element {
         type="button"
         disabled={loading}
         onClick={() => void run()}
-        className="px-3 py-1.5 text-sm bg-gray-900 text-white rounded hover:bg-gray-800 disabled:opacity-50"
+        className="px-3 py-1.5 text-sm bg-action text-on-action rounded hover:bg-action-hover disabled:opacity-50"
       >
         {loading ? 'Estimating…' : 'Estimate'}
       </button>
