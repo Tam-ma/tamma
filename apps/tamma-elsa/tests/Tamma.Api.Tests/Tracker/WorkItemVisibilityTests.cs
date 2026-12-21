@@ -205,6 +205,19 @@ public class WorkItemVisibilityTests
         (await _org.Visibility(_projects.Object).ForAsync(null, null)).Should().BeNull("no filter reaches the queries");
     }
 
+    [TestCase("service", 200)]
+    [TestCase("user", 404)]
+    [TestCase(null, 404)]
+    public async Task Only_a_service_key_is_the_engine(string? scope, int status)
+    {
+        // Neither has a readable person id; that alone must not open every item.
+        var claims = new List<Claim> { new(ClaimTypes.NameIdentifier, "tamma-engine") };
+        if (scope is not null) claims.Add(new Claim("scope", scope));
+        var http = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity(claims, "ApiKey")) };
+        foreach (var (name, call) in Calls().Take(4))
+            Answer(await call(_item.Id, _item.Key, http)).Status.Should().Be(status, name);
+    }
+
     [Test]
     public async Task Repositories_are_looked_up_once_per_request_and_not_per_item()
     {

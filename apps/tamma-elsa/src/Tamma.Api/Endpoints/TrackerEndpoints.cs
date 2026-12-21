@@ -118,7 +118,7 @@ public static class TrackerEndpoints
             return precondition!;
         try
         {
-            var project = await tracker.PatchProjectAsync(projectId, http.User.GetUserId(), request, ifMatch);
+            var project = await tracker.PatchProjectAsync(projectId, Viewer(http.User), request, ifMatch);
             if (project is null)
                 return NotFound("project", projectId);
             SetETag(http, project.Version);
@@ -143,7 +143,7 @@ public static class TrackerEndpoints
             // A non-empty project trips the work_items FK RESTRICT. Naming the
             // blockers is the whole point — "409" with no list forces the
             // operator to go hunting (plan D11, same posture as the child guard).
-            var blockers = await tracker.ProjectWorkItemsAsync(projectId, http.User.GetUserId(), BlockerListLimit);
+            var blockers = await tracker.ProjectWorkItemsAsync(projectId, Viewer(http.User), BlockerListLimit);
             if (blockers.Count > 0)
             {
                 return Results.Conflict(new
@@ -218,7 +218,7 @@ public static class TrackerEndpoints
                 TitleContains = q,
                 Cursor = cursor,
                 Limit = limit ?? 100,
-            }, principal.GetUserId());
+            }, Viewer(principal));
 
             return Results.Ok(new WorkItemListResponse(
                 page.Items.Select(w =>
@@ -241,7 +241,7 @@ public static class TrackerEndpoints
     {
         try
         {
-            var item = await tracker.GetWorkItemAsync(id, http.User.GetUserId());
+            var item = await tracker.GetWorkItemAsync(id, Viewer(http.User));
             if (item is null)
                 return NotFound("work item", id);
             SetETag(http, item.Version);
@@ -259,7 +259,7 @@ public static class TrackerEndpoints
     {
         try
         {
-            var item = await tracker.GetWorkItemByKeyAsync(key, http.User.GetUserId());
+            var item = await tracker.GetWorkItemByKeyAsync(key, Viewer(http.User));
             if (item is null)
             {
                 return Results.NotFound(new
@@ -305,7 +305,7 @@ public static class TrackerEndpoints
             return precondition!;
         try
         {
-            var item = await tracker.PatchWorkItemAsync(id, http.User.GetUserId(), request, ifMatch);
+            var item = await tracker.PatchWorkItemAsync(id, Viewer(http.User), request, ifMatch);
             if (item is null)
                 return NotFound("work item", id);
             SetETag(http, item.Version);
@@ -327,7 +327,7 @@ public static class TrackerEndpoints
             return precondition!;
         try
         {
-            var item = await tracker.SetWorkItemStatusAsync(id, http.User.GetUserId(), request?.Status!, ifMatch, request?.Actor);
+            var item = await tracker.SetWorkItemStatusAsync(id, Viewer(http.User), request?.Status!, ifMatch, request?.Actor);
             if (item is null)
                 return NotFound("work item", id);
             SetETag(http, item.Version);
@@ -363,7 +363,7 @@ public static class TrackerEndpoints
 
         try
         {
-            var item = await tracker.AssignWorkItemAsync(id, http.User.GetUserId(), request.AssigneeUserId.Value, ifMatch);
+            var item = await tracker.AssignWorkItemAsync(id, Viewer(http.User), request.AssigneeUserId.Value, ifMatch);
             if (item is null)
                 return NotFound("work item", id);
             SetETag(http, item.Version);
@@ -390,7 +390,7 @@ public static class TrackerEndpoints
             // NAMES the blocking children so the UI can offer "reparent" or
             // "delete N children" explicitly.
             // Children the person may not see are not listed; the database still refuses the delete.
-            var viewer = http.User.GetUserId();
+            var viewer = Viewer(http.User);
             if (await tracker.GetWorkItemAsync(id, viewer) is null)
                 return NotFound("work item", id);
             var children = await tracker.ChildrenAsync(id, viewer, BlockerListLimit);
@@ -471,7 +471,7 @@ public static class TrackerEndpoints
 
         try
         {
-            var item = await hierarchy.ReparentAsync(id, http.User.GetUserId(), request.ParentId.Value, ifMatch);
+            var item = await hierarchy.ReparentAsync(id, Viewer(http.User), request.ParentId.Value, ifMatch);
             if (item is null)
                 return NotFound("work item", id);
             SetETag(http, item.Version);
@@ -498,7 +498,7 @@ public static class TrackerEndpoints
 
         try
         {
-            var item = await hierarchy.MoveAsync(id, http.User.GetUserId(), request?.AfterId, request?.BeforeId, ifMatch);
+            var item = await hierarchy.MoveAsync(id, Viewer(http.User), request?.AfterId, request?.BeforeId, ifMatch);
             if (item is null)
                 return NotFound("work item", id);
             SetETag(http, item.Version);
@@ -522,7 +522,7 @@ public static class TrackerEndpoints
     {
         try
         {
-            var nodes = await hierarchy.GetSubtreeAsync(id, principal.GetUserId());
+            var nodes = await hierarchy.GetSubtreeAsync(id, Viewer(principal));
             if (nodes.Count == 0)
                 return NotFound("work item", id);
             return Results.Ok(new WorkItemSubtreeResponse(
@@ -551,7 +551,7 @@ public static class TrackerEndpoints
     {
         try
         {
-            var page = await tracker.GetWorkItemTimelineAsync(id, principal.GetUserId(), cursor, limit ?? 50);
+            var page = await tracker.GetWorkItemTimelineAsync(id, Viewer(principal), cursor, limit ?? 50);
             if (page is null)
                 return NotFound("work item", id);
 
@@ -603,7 +603,7 @@ public static class TrackerEndpoints
 
         try
         {
-            var result = await orderingApply.ApplyAsync(projectId, principal.GetUserId(), documentId, ct);
+            var result = await orderingApply.ApplyAsync(projectId, Viewer(principal), documentId, ct);
             return Results.Ok(result);
         }
         catch (TammaError te)
@@ -677,7 +677,7 @@ public static class TrackerEndpoints
 
         try
         {
-            var result = await iterations.PatchAsync(id, http.User.GetUserId(), request, ifMatch);
+            var result = await iterations.PatchAsync(id, Viewer(http.User), request, ifMatch);
             if (result is null)
                 return NotFound("iteration", id);
             SetETag(http, result.Iteration.Version);
@@ -730,7 +730,7 @@ public static class TrackerEndpoints
 
         try
         {
-            var response = await iterations.CommitItemsAsync(id, principal.GetUserId(), request.WorkItemIds);
+            var response = await iterations.CommitItemsAsync(id, Viewer(principal), request.WorkItemIds);
             return Results.Ok(response);
         }
         catch (TammaError te)
@@ -747,7 +747,7 @@ public static class TrackerEndpoints
     {
         try
         {
-            var ok = await iterations.UncommitItemAsync(id, principal.GetUserId(), workItemId);
+            var ok = await iterations.UncommitItemAsync(id, Viewer(principal), workItemId);
             return ok ? Results.NoContent() : NotFound("work item", workItemId);
         }
         catch (TammaError te)
@@ -763,7 +763,7 @@ public static class TrackerEndpoints
     {
         try
         {
-            var summary = await iterations.GetSummaryAsync(id, principal.GetUserId());
+            var summary = await iterations.GetSummaryAsync(id, Viewer(principal));
             return summary is null ? NotFound("iteration", id) : Results.Ok(summary);
         }
         catch (TammaError te)
@@ -788,7 +788,7 @@ public static class TrackerEndpoints
         {
             var response = await board.GetBoardAsync(
                 projectId,
-                principal.GetUserId(),
+                Viewer(principal),
                 groupBy,
                 iterationId,
                 assigneeId,
@@ -822,7 +822,7 @@ public static class TrackerEndpoints
 
         try
         {
-            var result = await sprintPlanApply.ApplyAsync(id, principal.GetUserId(), documentId, ct);
+            var result = await sprintPlanApply.ApplyAsync(id, Viewer(principal), documentId, ct);
             return Results.Ok(result);
         }
         catch (TammaError te)
@@ -932,6 +932,13 @@ public static class TrackerEndpoints
 
     /// <summary>Cap on the blocking-row list carried in a 409 body.</summary>
     private const int BlockerListLimit = 50;
+
+    /// <summary>
+    /// Whose access counts: the person, or null (everything) for the engine's service key only.
+    /// Anyone else without a readable id is nobody and sees no items.
+    /// </summary>
+    private static Guid? Viewer(ClaimsPrincipal principal) =>
+        principal.HasClaim("scope", "service") ? null : principal.GetUserId() ?? Guid.Empty;
 
     private static ProjectResponse Map(ProjectEntity p) => new(
         p.Id, p.Key, p.Name, p.Description, p.RepositoryId, p.EstimateScale, p.NextNumber,
