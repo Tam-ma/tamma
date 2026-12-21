@@ -1152,6 +1152,71 @@ public class BrainCellBridgeExecutionTests
         ExpectExecute(start, DesktopTriagePolicy.Context).Role.Should().Be(BrainRole.Developer);
     }
 
+    /// <summary>D15-2 / D15-2b: end-to-end v3 desktop-triage 3-1 majority approve emits exact Brain-supplied labels on labels.write.</summary>
+    [Test]
+    public async Task V3_desktop_triage_three_to_one_approve_supplies_exact_labels_on_labels_write()
+    {
+        FullV3Gate(true);
+        var (r, version, _) = await StartStoredAsync(V3Start());
+        version.Should().Be("v3");
+
+        var markStep = ExpectExecute(r, DesktopTriagePolicy.Mark);
+        markStep.Role.Should().Be(BrainRole.Orchestrator);
+        markStep.Labels.Should().BeNull();
+
+        r = await NextAsync(r, DesktopTriagePolicy.Mark, new StepReceipt { Status = ReceiptStatus.Succeeded });
+        ExpectExecute(r, DesktopTriagePolicy.Context).Role.Should().Be(BrainRole.Developer);
+        r = await NextAsync(r, DesktopTriagePolicy.Context, new StepReceipt { Status = ReceiptStatus.Succeeded, ExecutedRole = BrainRole.Developer });
+        ExpectExecute(r, DesktopTriagePolicy.Score).Role.Should().Be(BrainRole.ProductOwner);
+        r = await NextAsync(r, DesktopTriagePolicy.Score, new StepReceipt
+        {
+            Status = ReceiptStatus.Succeeded,
+            ExecutedRole = BrainRole.ProductOwner,
+            Triage = new TriageReceipt { Clarity = "clear" },
+        });
+        ExpectExecute(r, DesktopTriagePolicy.Criteria).Role.Should().Be(BrainRole.ProductOwner);
+        r = await NextAsync(r, DesktopTriagePolicy.Criteria, new StepReceipt { Status = ReceiptStatus.Succeeded, ExecutedRole = BrainRole.ProductOwner });
+        ExpectExecute(r, DesktopTriagePolicy.Draft).Role.Should().Be(BrainRole.ProductOwner);
+        r = await NextAsync(r, DesktopTriagePolicy.Draft, new StepReceipt
+        {
+            Status = ReceiptStatus.Succeeded,
+            ExecutedRole = BrainRole.ProductOwner,
+            Triage = new TriageReceipt { Kind = "backend-bug", Priority = "p1", Automation = "auto", Split = false },
+        });
+
+        // 4 specialist review seats: 3 approve + 1 reject (tester rejects) → 3-1 majority approve.
+        var devReview = ExpectExecute(r, "decision.review.developer");
+        devReview.Role.Should().Be(BrainRole.Developer);
+        devReview.ReviewVote.Should().BeTrue();
+        devReview.OutputSchema.Should().Be(DesktopTriagePolicy.ReviewVoteOutputSchema);
+        r = await NextAsync(r, "decision.review.developer", new StepReceipt { Status = ReceiptStatus.Succeeded, ReviewApproved = true, ExecutedRole = BrainRole.Developer });
+
+        var testerReview = ExpectExecute(r, "decision.review.tester");
+        testerReview.Role.Should().Be(BrainRole.Tester);
+        r = await NextAsync(r, "decision.review.tester", new StepReceipt { Status = ReceiptStatus.Succeeded, ReviewApproved = false, ExecutedRole = BrainRole.Tester });
+
+        var pentesterReview = ExpectExecute(r, DesktopTriagePolicy.PentesterReviewStage);
+        pentesterReview.Role.Should().Be(BrainRole.Pentester);
+        r = await NextAsync(r, DesktopTriagePolicy.PentesterReviewStage, new StepReceipt { Status = ReceiptStatus.Succeeded, ReviewApproved = true, ExecutedRole = BrainRole.Pentester });
+
+        var devopsReview = ExpectExecute(r, "decision.review.devops");
+        devopsReview.Role.Should().Be(BrainRole.Devops);
+        r = await NextAsync(r, "decision.review.devops", new StepReceipt { Status = ReceiptStatus.Succeeded, ReviewApproved = true, ExecutedRole = BrainRole.Devops });
+
+        // Brain supplies exact final tamma: labels on labels.write (never tamma:error on a 3-1 vote).
+        var writeLabels = ExpectExecute(r, DesktopTriagePolicy.WriteLabels);
+        writeLabels.Role.Should().Be(BrainRole.Orchestrator);
+        writeLabels.ExactCalls.Should().BeEmpty();
+        writeLabels.Labels.Should().Equal("tamma:backend-bug", "tamma:p1", "tamma:auto");
+        BrainCellWire.Serialize(r).Should().Contain("\"labels\":[\"tamma:backend-bug\",\"tamma:p1\",\"tamma:auto\"]");
+
+        r = await NextAsync(r, DesktopTriagePolicy.WriteLabels, new StepReceipt { Status = ReceiptStatus.Succeeded });
+        var unmark = ExpectExecute(r, DesktopTriagePolicy.Unmark);
+        unmark.Labels.Should().BeNull();
+        r = await NextAsync(r, DesktopTriagePolicy.Unmark, new StepReceipt { Status = ReceiptStatus.Succeeded });
+        r.Decision.Should().BeOfType<InternalCellDecision.Complete>();
+    }
+
     [Test]
     public async Task Start_with_v3_on_the_general_cycle_and_the_gate_off_is_not_downgraded_to_v1()
     {

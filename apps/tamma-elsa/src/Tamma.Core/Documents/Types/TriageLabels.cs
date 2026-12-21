@@ -26,9 +26,66 @@ public static class TriageLabels
     /// <summary>Set when triage itself failed.</summary>
     public const string Error = "tamma:error";
 
+    /// <summary>Set on a bug or investigation whose root cause is not yet known (routes work to debug).</summary>
+    public const string CauseUnknown = "tamma:cause-unknown";
+
+    /// <summary>
+    /// Closed set of canonical final <c>tamma:</c> labels allowed on a <c>labels.write</c>
+    /// directive (excludes the transient <see cref="Triaging"/> marker).
+    /// </summary>
+    public static readonly IReadOnlySet<string> AllowedFinalLabels = BuildAllowedFinalLabels();
+
+    /// <summary>
+    /// Closed set of all canonical <c>tamma:</c> labels (matches Desktop's <c>ALLOWED_TAMMA_LABELS</c>).
+    /// </summary>
+    public static readonly IReadOnlySet<string> AllowedLabels = BuildAllowedLabels();
+
     public static string ForKind(TriageKind kind) => Prefix + kind.ToWire();
     public static string ForPriority(TriagePriority priority) => Prefix + priority.ToLabel();
     public static string ForAutomation(TriageAutomation automation) => Prefix + automation.ToLabel();
+
+    public static bool IsAllowedLabel(string? label)
+        => label is not null && AllowedLabels.Contains(label);
+
+    public static bool IsAllowedFinalLabel(string? label)
+        => label is not null && AllowedFinalLabels.Contains(label);
+
+    /// <summary>
+    /// Validates final triage labels for a <c>labels.write</c> directive against
+    /// <see cref="AllowedFinalLabels"/>, deduplicating in order. Fails closed to
+    /// <c>[tamma:error]</c> when <paramref name="labels"/> is null, empty, or contains any
+    /// label outside the closed allowlist (including non-<c>tamma:</c> labels or
+    /// <c>tamma:triaging</c>).
+    /// </summary>
+    public static IReadOnlyList<string> ValidateFinalLabels(IEnumerable<string>? labels)
+    {
+        if (labels is null) return new[] { Error };
+        var result = new List<string>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var label in labels)
+        {
+            if (label is null || !AllowedFinalLabels.Contains(label))
+                return new[] { Error };
+            if (seen.Add(label))
+                result.Add(label);
+        }
+        return result.Count == 0 ? new[] { Error } : result;
+    }
+
+    private static HashSet<string> BuildAllowedFinalLabels()
+    {
+        var set = new HashSet<string>(StringComparer.Ordinal) { Split, Error, CauseUnknown };
+        foreach (var kind in Enum.GetValues<TriageKind>()) set.Add(ForKind(kind));
+        foreach (var priority in Enum.GetValues<TriagePriority>()) set.Add(ForPriority(priority));
+        foreach (var automation in Enum.GetValues<TriageAutomation>()) set.Add(ForAutomation(automation));
+        return set;
+    }
+
+    private static HashSet<string> BuildAllowedLabels()
+    {
+        var set = new HashSet<string>(AllowedFinalLabels, StringComparer.Ordinal) { Triaging };
+        return set;
+    }
 
     /// <summary>
     /// The labels for a decision. Unknown values are left out; an unknown automation level

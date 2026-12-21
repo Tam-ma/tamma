@@ -104,11 +104,24 @@ public class BrainCellV3WireFormatTests
             .Should().NotContain("executed_role");
 
     [Test]
-    public void Step_review_vote_and_output_schema_are_on_the_wire_only_when_set()
+    public void Step_review_vote_output_schema_and_labels_are_on_the_wire_only_when_set()
     {
         var step = DesktopTriagePolicy.StepFor(DesktopTriagePolicy.Initial("""{"title":"x","labels":[]}""", "v3"));
         var plain = BrainCellWire.Serialize(step);
-        plain.Should().NotContain("review_vote").And.NotContain("output_schema");
+        plain.Should().NotContain("review_vote").And.NotContain("output_schema").And.NotContain("\"labels\"");
+
+        var withLabels = new InternalStep
+        {
+            StageId = DesktopTriagePolicy.WriteLabels,
+            Role = BrainRole.Orchestrator,
+            RecommendedTier = ModelTier.Fast,
+            Brief = "write labels",
+            Labels = ["tamma:backend-bug", "tamma:p1", "tamma:auto"],
+        };
+        var wire = BrainCellWire.Serialize(withLabels);
+        wire.Should().Contain("\"labels\":[\"tamma:backend-bug\",\"tamma:p1\",\"tamma:auto\"]");
+        var back = BrainCellWire.Deserialize<InternalStep>(wire);
+        back.Labels.Should().Equal("tamma:backend-bug", "tamma:p1", "tamma:auto");
     }
 
     [Test]

@@ -1595,6 +1595,14 @@ public sealed class InternalStep
     [JsonPropertyName("review_vote")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool? ReviewVote { get; init; }
+
+    /// <summary>
+    /// D15-2b: exact final <c>tamma:</c> labels supplied by Brain on <c>labels.write</c>
+    /// (validated against <c>TriageLabels.AllowedFinalLabels</c>; omitted when null).
+    /// </summary>
+    [JsonPropertyName("labels")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? Labels { get; init; }
 }
 
 public sealed class InternalChildSpawn
