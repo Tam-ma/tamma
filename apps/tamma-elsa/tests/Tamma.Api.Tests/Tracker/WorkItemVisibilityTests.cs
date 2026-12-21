@@ -332,4 +332,18 @@ public class WorkItemVisibilityTests
             It.IsAny<Guid>(), It.IsAny<IReadOnlyList<Guid>>(), It.IsAny<Guid?>(), It.IsAny<Func<TenantDbContext, Task>>()), Times.Never);
         (await service.CommitItemsAsync(iteration.Id, _org.Reader, [_item.Id])).CommittedCount.Should().Be(1);
     }
+
+    [Test]
+    public async Task The_engine_reads_an_iteration_summary_without_a_lookup()
+    {
+        // Strict: any call but the summary itself fails.
+        var iteration = new IterationEntity { Id = Guid.NewGuid(), ProjectId = _project.Id, Name = "One", Status = "active" };
+        var iterations = new Mock<IIterationRepository>(MockBehavior.Strict);
+        iterations.Setup(i => i.GetSummaryAsync(iteration.Id, null)).ReturnsAsync(new IterationSummaryData(iteration, "not_used", []));
+        var service = new IterationService(
+            _projects.Object, iterations.Object, _items.Object, _org.Visibility(_projects.Object), _org.TenantContext.Object);
+
+        (await service.GetSummaryAsync(iteration.Id, null)).Should().NotBeNull();
+        _projects.VerifyNoOtherCalls();
+    }
 }

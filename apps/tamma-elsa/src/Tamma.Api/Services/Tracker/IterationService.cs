@@ -127,12 +127,14 @@ public sealed class IterationService(
             : request.CarryOver;
 
         string? projectKey = null;
-        var existing = await iterations.GetAsync(id);
-        if (existing is null)
-            return null;
-        if (_events is not NullTrackerEventsService)
+        WorkItemVisibleTo? visibleTo = null;
+        if (viewerUserId is not null || _events is not NullTrackerEventsService)
         {
-            projectKey = (await projects.GetAsync(existing.ProjectId))?.Key;
+            if (await iterations.GetAsync(id) is not { } existing)
+                return null;
+            visibleTo = await visibility.ForAsync(viewerUserId, existing.ProjectId);
+            if (_events is not NullTrackerEventsService)
+                projectKey = (await projects.GetAsync(existing.ProjectId))?.Key;
         }
 
         // Story 44-5 AC6 / D6: ITERATION.CLOSED.SUCCESS emits INSIDE the close +
@@ -159,7 +161,7 @@ public sealed class IterationService(
                             transactionDb: db);
                     }
                 },
-            visibleTo: await visibility.ForAsync(viewerUserId, existing.ProjectId));
+            visibleTo: visibleTo);
 
         if (result is not null && _events is not NullTrackerEventsService)
         {
@@ -328,9 +330,15 @@ public sealed class IterationService(
     {
         EnsureTenant();
 
-        if (await iterations.GetAsync(iterationId) is not { } iteration)
-            return null;
-        var data = await iterations.GetSummaryAsync(iterationId, await visibility.ForAsync(viewerUserId, iteration.ProjectId));
+        // A person's limit depends on the project, so that is read first. The engine has no limit.
+        WorkItemVisibleTo? visibleTo = null;
+        if (viewerUserId is not null)
+        {
+            if (await iterations.GetAsync(iterationId) is not { } iteration)
+                return null;
+            visibleTo = await visibility.ForAsync(viewerUserId, iteration.ProjectId);
+        }
+        var data = await iterations.GetSummaryAsync(iterationId, visibleTo);
         if (data is null)
             return null;
 
