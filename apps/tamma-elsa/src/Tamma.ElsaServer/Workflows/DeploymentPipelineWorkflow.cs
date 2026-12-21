@@ -1074,6 +1074,9 @@ public class DeploymentPipelineWorkflow : WorkflowBase
             if (!doc.RootElement.TryGetProperty("status", out var s))
                 return ("failed", "deploy response has no status field");
 
+            if (s.ValueKind != JsonValueKind.String)
+                return ("failed", $"deploy response status is not text ({s.ValueKind})");
+
             var statusValue = s.GetString();
             // Fail-closed: ONLY an explicit "success" promotes. "failed" /
             // anything-else / null is a failure.
@@ -1081,7 +1084,8 @@ public class DeploymentPipelineWorkflow : WorkflowBase
                 ? ("success", "")
                 : ("failed", $"deploy reported status='{statusValue ?? "<null>"}'");
         }
-        catch (JsonException ex)
+        // GetString throws InvalidOperationException for text that is not valid Unicode.
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException)
         {
             return ("failed", $"deploy response JSON parse error: {ex.Message}");
         }

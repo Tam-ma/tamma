@@ -15,6 +15,9 @@ tests that take each stage to its cap reproduced it, and showed that dev and sta
 lost `DEPLOY.PIPELINE.FAILED`. Each stage with its retry loop is now a nested flowchart, so the
 pipeline's own flowchart has no loop.
 
+The review by another model found one older defect on the same path, fixed here: a deploy reply
+whose `status` was not text threw, instead of counting as a failed deploy.
+
 ## What we learned
 
 - Elsa 3.5's flowchart counts visits per link. A retry loop piles skips on the untaken branches,

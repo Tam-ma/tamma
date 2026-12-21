@@ -141,6 +141,22 @@ public class DeploymentPipelineWorkflowTests
             .Status.Should().Be("failed");
     }
 
+    [TestCase("true")]
+    [TestCase("false")]
+    [TestCase("200")]
+    [TestCase("null")]
+    [TestCase("{}")]
+    [TestCase("[\"success\"]")]
+    [TestCase("\"\\ud800\"")]
+    public void ParseStageStatus_AStatusThatIsNotReadableText_IsAFailureAndDoesNotThrow(string status)
+    {
+        var (result, error) = DeploymentPipelineWorkflow.ParseStageStatus(
+            new Dictionary<string, object> { ["llmResponse"] = $"{{\"status\":{status}}}" });
+
+        result.Should().Be("failed");
+        error.Should().NotBeEmpty();
+    }
+
     [Test]
     public void ParseStageStatus_PromotesOnlyOnExplicitSuccess()
     {
