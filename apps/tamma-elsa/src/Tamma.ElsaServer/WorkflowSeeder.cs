@@ -402,6 +402,7 @@ public class WorkflowSeeder : BackgroundService
         draft.CustomProperties = new Dictionary<string, object>(draft.CustomProperties);
         draft.CustomProperties[SeedHashPropertyKey] = seedHash;
         draft.CustomProperties.Remove(BrainFlowKeys.Subflows); // Only stamped when the file has some.
+        draft.CustomProperties.Remove(BrainFlowKeys.CatalogSpec); // Only stamped when the file declares one.
         foreach (var (key, value) in BrainFlowCatalog.StampsFor(file))
             draft.CustomProperties[key] = value;
         draft.CustomProperties[BrainFlowKeys.SeededRowId] = draft.Id;

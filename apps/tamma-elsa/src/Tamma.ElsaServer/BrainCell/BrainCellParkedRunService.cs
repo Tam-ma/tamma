@@ -55,7 +55,7 @@ public sealed class BrainCellParkedRunService(
     public int MaxScannedPerSweep { get; init; } = DefaultMaxScannedPerSweep;
 
     /// <summary>Elsa definitions of every instance a bridge run can hold (roots and children).</summary>
-    public static readonly IReadOnlyList<string> DefinitionIds = ElsaBrainCellBridgeService.RootWorkflows.Values
+    public static readonly IReadOnlyList<string> DefinitionIds = BrainCellFlowRegistry.Default.AllRootDefinitionIds
         .Append(DesktopCyclePolicy.ChildWorkflowId)
         .Distinct(StringComparer.Ordinal)
         .ToList();

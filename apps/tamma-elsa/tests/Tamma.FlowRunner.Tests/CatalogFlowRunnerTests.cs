@@ -1,0 +1,166 @@
+using System.Text.Json.Nodes;
+using FluentAssertions;
+using NUnit.Framework;
+using Tamma.ElsaServer.BrainCell;
+using static Tamma.FlowRunner.Tests.Runner;
+
+namespace Tamma.FlowRunner.Tests;
+
+/// <summary>
+/// End-to-end <c>Tamma.FlowRunner</c> dry-run verification for declarative catalog flows across
+/// <c>Both</c> and <c>Saas</c>-only pools, including AI role turns, skill attachment,
+/// <c>review_vote</c> revise loops, and human approval gates.
+/// </summary>
+[TestFixture]
+public class CatalogFlowRunnerTests
+{
+    private string _tmp = null!;
+
+    [SetUp]
+    public void SetUp()
+    {
+        _tmp = Path.Combine(TestContext.CurrentContext.WorkDirectory, "catalog-runner-tmp", Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(_tmp);
+    }
+
+    [TearDown]
+    public void TearDown()
+    {
+        if (Directory.Exists(_tmp)) Directory.Delete(_tmp, recursive: true);
+    }
+
+    [Test]
+    public async Task Dry_run_completes_a_Both_pool_declarative_catalog_flow_with_skills_and_review_vote()
+    {
+        var spec = new CatalogFlowSpec
+        {
+            Stages = new()
+            {
+                new()
+                {
+                    StageId = "draft",
+                    Title = "Draft plan",
+                    Role = "architect",
+                    Skill = "plan-authoring",
+                    Kind = CatalogStageKinds.Work,
+                    AllowedTools = new() { "read", "grep", "glob" },
+                    ProofKind = CatalogProofKinds.Document,
+                },
+                new()
+                {
+                    StageId = "review",
+                    Title = "Review plan",
+                    Role = "reviewer",
+                    Skill = "plan-review",
+                    Kind = CatalogStageKinds.ReviewVote,
+                    OnReviseStage = "draft",
+                },
+            },
+        };
+
+        var file = WriteFlow("plan", "Plan", new[] { "desktop", "saas" }, spec);
+        var (code, output, err) = await RunAsync("dry-run", "--definition", file);
+        code.Should().Be(0, err + output);
+        err.Should().BeEmpty();
+
+        var events = Lines(output);
+        events.Last()["status"]!.GetValue<string>().Should().Be("finished");
+        events.Last()["detail"]!.GetValue<string>().Should().Be("complete");
+
+        var replies = events.Where(e => e["type"]!.GetValue<string>() == "client.reply").ToList();
+        replies.Select(r => r["stage_id"]!.GetValue<string>()).Should().Equal("draft", "review");
+        replies[0]["receipt"]!["executed_role"]!.GetValue<string>().Should().Be("architect");
+        replies[1]["receipt"]!["executed_role"]!.GetValue<string>().Should().Be("reviewer");
+        replies[1]["receipt"]!["review_approved"]!.GetValue<bool>().Should().BeTrue();
+    }
+
+    [Test]
+    public async Task Dry_run_completes_a_Saas_only_declarative_catalog_flow_with_revise_loop_and_human_approval_gate()
+    {
+        var spec = new CatalogFlowSpec
+        {
+            Stages = new()
+            {
+                new()
+                {
+                    StageId = "prepare",
+                    Title = "Prepare release",
+                    Role = "orchestrator",
+                    Kind = CatalogStageKinds.Bookkeeping,
+                    ProofKind = CatalogProofKinds.ActionDone,
+                },
+                new()
+                {
+                    StageId = "build",
+                    Title = "Build release",
+                    Role = "devops",
+                    Skill = "release-build",
+                    Kind = CatalogStageKinds.Work,
+                    ProofKind = CatalogProofKinds.TestsPassed,
+                },
+                new()
+                {
+                    StageId = "review",
+                    Title = "Release review vote",
+                    Role = "product_owner",
+                    Kind = CatalogStageKinds.ReviewVote,
+                    OnReviseStage = "build",
+                },
+                new()
+                {
+                    StageId = "publish",
+                    Title = "Publish release",
+                    Role = "devops",
+                    Kind = CatalogStageKinds.Work,
+                    ProofKind = CatalogProofKinds.Document,
+                    HumanApprovalAction = "release.publish",
+                },
+            },
+        };
+
+        var file = WriteFlow("release", "Release", new[] { "saas" }, spec);
+
+        // First: trigger a revise loop on review, then approve the human gate -> complete.
+        var reviseStubs = Path.Combine(_tmp, "revise.json");
+        await File.WriteAllTextAsync(reviseStubs, """{"steps":{"review":[{"receipt":{"review_approved":false}}]}}""");
+
+        var (code, output, err) = await RunAsync("dry-run", "--definition", file, "--stubs", reviseStubs);
+        code.Should().Be(0, err + output);
+        err.Should().BeEmpty();
+
+        var events = Lines(output);
+        events.Last()["status"]!.GetValue<string>().Should().Be("finished");
+        events.Last()["detail"]!.GetValue<string>().Should().Be("complete");
+
+        var replies = events.Where(e => e["type"]!.GetValue<string>() == "client.reply").ToList();
+        replies.Select(r => $"{r["kind"]!.GetValue<string>()}:{r["stage_id"]!.GetValue<string>()}")
+            .Should().Equal(
+                "receipt:prepare",
+                "receipt:build",
+                "receipt:review",
+                "receipt:build",
+                "receipt:review",
+                "answer:publish",
+                "receipt:publish");
+        replies[0]["receipt"]!["executed_role"].Should().BeNull("bookkeeping stages omit executed_role");
+
+        // Second: declining the human approval gate finishes cleanly as not_delivered.
+        var declineStubs = Path.Combine(_tmp, "decline.json");
+        await File.WriteAllTextAsync(declineStubs, """{"steps":{"publish":{"choice":"decline"}}}""");
+        var (declineCode, declineOut, declineErr) = await RunAsync("dry-run", "--definition", file, "--stubs", declineStubs);
+        declineCode.Should().Be(0, declineErr + declineOut);
+        Lines(declineOut).Last()["detail"]!.GetValue<string>().Should().Be("not_delivered");
+    }
+
+    private string WriteFlow(string definitionId, string name, IReadOnlyList<string> pools, CatalogFlowSpec spec)
+    {
+        var dir = Directory.CreateDirectory(Path.Combine(_tmp, "definitions", definitionId));
+        var path = Path.Combine(dir.FullName, "1.0.0.json");
+        File.WriteAllText(path, CatalogFlowPolicy.BuildFlowDefinitionJson(definitionId, name, pools, spec));
+        return path;
+    }
+
+    private static List<JsonObject> Lines(string output)
+        => output.Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Select(l => JsonNode.Parse(l)!.AsObject()).ToList();
+}

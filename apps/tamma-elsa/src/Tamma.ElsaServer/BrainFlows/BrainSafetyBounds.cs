@@ -19,6 +19,7 @@ public static class BrainSafetyBounds
     private const string Coding = "Tamma.BrainCell.DesktopCodingInitActivity";
     private const string Debug = "Tamma.BrainCell.DesktopDebugInitActivity";
     private const string Requirements = "Tamma.BrainCell.DesktopRequirementsInitActivity";
+    private const string Catalog = CatalogFlowActivities.InitTypeName;
 
     private const string NoTimeoutNote = "0 or less means no timeout";
     private const string DefaultNote = "0 or less means the default";
@@ -65,6 +66,11 @@ public static class BrainSafetyBounds
                 ["maxRetries"] = new(0, 10),
                 ["maxRounds"] = new(1, 10, DefaultNote, true),
                 ["waitTimeoutSeconds"] = new(60, WaitForHumanResponseActivity.MaxTimeoutSeconds, NoTimeoutNote, true),
+            },
+            [Catalog] = new Dictionary<string, Bound>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["maxSteps"] = new(1, CatalogFlowPolicy.MaxStepBudget, DefaultNote, true),
+                ["maxReviseRounds"] = new(0, CatalogFlowPolicy.MaxReviseRounds, "below 0 means the default", true),
             },
         };
 

@@ -22,6 +22,8 @@ public static class BrainFlowKeys
     public const string Subflows = "tamma:subflows";
     /// <summary>Pools whose cells load it: <c>["desktop"]</c> or <c>["desktop", "saas"]</c>.</summary>
     public const string Pools = "tamma:pools";
+    /// <summary>Declarative catalog flow specification (<see cref="CatalogFlowSpec"/> JSON) editable in Studio.</summary>
+    public const string CatalogSpec = "tamma:catalogSpec";
     /// <summary>Stamped on definition rows only: the SHA-256 of the file a row was seeded from.</summary>
     public const string FileSha256 = "tamma:fileSha256";
     /// <summary>
@@ -47,6 +49,8 @@ public sealed record BrainFlowFile
     public required string Path { get; init; }
     /// <summary>SHA-256 of <see cref="Json"/> (lower-case hex).</summary>
     public required string Sha256 { get; init; }
+    /// <summary>Optional declarative catalog flow specification from <c>customProperties["tamma:catalogSpec"]</c>.</summary>
+    public string? CatalogSpecJson { get; init; }
 
     /// <summary><c>flowId@major.minor.patch</c>.</summary>
     public string Key => $"{FlowId}@{Version}";
@@ -108,6 +112,17 @@ public static class BrainFlowCatalog
         if (path is not null && !string.Equals(path.Replace('\\', '/'), expectedPath, StringComparison.Ordinal))
             throw new FormatException($"{path}: a file for {flowId}@{version} must be named {expectedPath}");
 
+        string? catalogSpecJson = null;
+        if (props.TryGetPropertyValue(BrainFlowKeys.CatalogSpec, out var specNode) && specNode is not null)
+        {
+            catalogSpecJson = specNode switch
+            {
+                JsonObject specObj => specObj.ToJsonString(),
+                JsonValue specVal when specVal.TryGetValue<string>(out var specStr) => specStr,
+                _ => throw new FormatException($"{path}: customProperties.{BrainFlowKeys.CatalogSpec} must be an object or JSON string"),
+            };
+        }
+
         return new BrainFlowFile
         {
             FlowId = flowId,
@@ -119,6 +134,7 @@ public static class BrainFlowCatalog
             Json = text,
             Path = expectedPath,
             Sha256 = Sha256Of(text),
+            CatalogSpecJson = catalogSpecJson,
         };
     }
 
@@ -162,6 +178,8 @@ public static class BrainFlowCatalog
         if (file.Subflows.Count > 0)
             stamps[BrainFlowKeys.Subflows] = JsonSerializer.Serialize(
                 file.Subflows.ToDictionary(kv => kv.Key, kv => kv.Value.ToString()));
+        if (!string.IsNullOrWhiteSpace(file.CatalogSpecJson))
+            stamps[BrainFlowKeys.CatalogSpec] = file.CatalogSpecJson;
         return stamps;
     }
 }

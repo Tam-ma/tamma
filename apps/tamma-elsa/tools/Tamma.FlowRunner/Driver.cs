@@ -162,7 +162,7 @@ public sealed class Driver(FlowHost host, EventSink sink, IStepClient client, bo
         var result = await DriveAsync(workflowId, runId, start, ct).ConfigureAwait(false);
         if (views && _rootId is not null)
             View("bridge.events", await host.BridgeAsync(b => b.EventsAsync(
-                new InternalCellEventsRequest { RunId = runId, Caller = FlowHost.Caller(), ElsaInstanceId = _rootId }, ct)).ConfigureAwait(false));
+                new InternalCellEventsRequest { RunId = runId, Caller = FlowHost.Caller(host.Options.Pool), ElsaInstanceId = _rootId }, ct)).ConfigureAwait(false));
         return Finish(result);
     }
 
@@ -185,7 +185,7 @@ public sealed class Driver(FlowHost host, EventSink sink, IStepClient client, bo
         var request = new InternalCellStartRequest
         {
             RunId = runId,
-            Caller = FlowHost.Caller(),
+            Caller = FlowHost.Caller(host.Options.Pool),
             WorkflowId = workflowId,
             Issue = new IssueContext { Title = start.Title, Labels = start.Labels.ToList() },
             ProtocolVersion = start.ProtocolVersion,
@@ -220,7 +220,7 @@ public sealed class Driver(FlowHost host, EventSink sink, IStepClient client, bo
                 var joined = await CallAsync(b => b.NextStepAsync(new InternalCellNextStepRequest
                 {
                     RunId = runId,
-                    Caller = FlowHost.Caller(),
+                    Caller = FlowHost.Caller(host.Options.Pool),
                     ElsaInstanceId = _rootId!,
                     BookmarkToken = fanIn.BookmarkToken,
                     StepSeq = (uint)(interactions + 1),
@@ -267,7 +267,7 @@ public sealed class Driver(FlowHost host, EventSink sink, IStepClient client, bo
                 ClientReply.Receipt r => await CallAsync(b => b.NextStepAsync(new InternalCellNextStepRequest
                 {
                     RunId = runId,
-                    Caller = FlowHost.Caller(),
+                    Caller = FlowHost.Caller(host.Options.Pool),
                     ElsaInstanceId = next.ElsaInstanceId,
                     BookmarkToken = next.BookmarkToken,
                     StepSeq = (uint)(interactions + 1),
@@ -279,7 +279,7 @@ public sealed class Driver(FlowHost host, EventSink sink, IStepClient client, bo
                 ClientReply.Answer a => await CallAsync(b => b.RespondAsync(new InternalCellRespondRequest
                 {
                     RunId = runId,
-                    Caller = FlowHost.Caller(),
+                    Caller = FlowHost.Caller(host.Options.Pool),
                     ElsaInstanceId = next.ElsaInstanceId,
                     BookmarkToken = next.BookmarkToken,
                     WaitId = a.WaitId,
@@ -320,7 +320,7 @@ public sealed class Driver(FlowHost host, EventSink sink, IStepClient client, bo
             return (new Directive(last.ElsaInstanceId, last.BookmarkToken, last.WorkflowId ?? host.Flow.FlowId, last.Decision,
                 last.ElsaInstanceId != rootId, last.FlowId, last.FlowVersion), null);
 
-        var active = await host.BridgeAsync(b => b.ActiveAsync(new InternalCellActiveRequest { Caller = FlowHost.Caller() }, ct))
+        var active = await host.BridgeAsync(b => b.ActiveAsync(new InternalCellActiveRequest { Caller = FlowHost.Caller(host.Options.Pool) }, ct))
             .ConfigureAwait(false);
         if (!active.Ok) return (null, null);
         var root = active.Value!.Runs.FirstOrDefault(r => r.ElsaInstanceId == rootId);
@@ -339,7 +339,7 @@ public sealed class Driver(FlowHost host, EventSink sink, IStepClient client, bo
     {
         Directed(result, root);
         if (views && result.Ok)
-            View("bridge.active", await host.BridgeAsync(b => b.ActiveAsync(new InternalCellActiveRequest { Caller = FlowHost.Caller() }, ct)).ConfigureAwait(false));
+            View("bridge.active", await host.BridgeAsync(b => b.ActiveAsync(new InternalCellActiveRequest { Caller = FlowHost.Caller(host.Options.Pool) }, ct)).ConfigureAwait(false));
     }
 
     private void View<T>(string type, BrainCellResult<T> result) => sink.Emit(type, result.Ok
@@ -397,5 +397,9 @@ public sealed class Driver(FlowHost host, EventSink sink, IStepClient client, bo
 
     /// <summary>The bridge <c>workflow_id</c> a client starts the flow with, or null when it is not a root.</summary>
     public static string? RootWorkflowIdFor(string flowId)
-        => ElsaBrainCellBridgeService.RootWorkflows.FirstOrDefault(kv => kv.Value == flowId).Key;
+    {
+        var legacy = ElsaBrainCellBridgeService.RootWorkflows.FirstOrDefault(kv => kv.Value == flowId).Key;
+        if (legacy is not null) return legacy;
+        return BrainCellFlowRegistry.Default.IsRegisteredRoot(flowId) ? flowId : null;
+    }
 }

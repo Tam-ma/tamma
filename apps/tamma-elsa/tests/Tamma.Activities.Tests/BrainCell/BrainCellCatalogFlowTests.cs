@@ -1,0 +1,690 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Elsa.Extensions;
+using Elsa.Workflows;
+using Elsa.Workflows.Management;
+using Elsa.Workflows.Runtime;
+using FluentAssertions;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
+using NUnit.Framework;
+using Tamma.Activities.BrainCell;
+using Tamma.Activities.Tests.Workflows;
+using Tamma.ElsaServer;
+using Tamma.ElsaServer.BrainCell;
+using Tamma.ElsaServer.BrainFlows;
+using Tamma.ElsaServer.BrainFlows.Store;
+using Tamma.ElsaServer.Endpoints;
+
+namespace Tamma.Activities.Tests.BrainCell;
+
+/// <summary>
+/// Epic D15 Wave 1/2 contract &amp; runtime tests:
+/// <list type="bullet">
+///   <item><b>CT-1a</b>: <c>schemas/flow-catalog.v1.json</c> parity, 17 &lt; 40 &lt; 120 tier monotonicity, 15 canonical roles, zero legacy roles, pool enforcement.</item>
+///   <item><b>CT-2</b>: canonical <c>InternalStep</c> emission (<c>role</c>, <c>skill</c>, <c>review_vote</c>, <c>output_schema</c>, <c>allowed_tools</c>), receipt validation (<c>executed_role</c>, <c>review_approved</c>, proofs), zero free-text leakage.</item>
+///   <item><b>CT-6</b>: real Elsa runtime end-to-end execution of declarative catalog flows through <see cref="ElsaBrainCellBridgeService"/>, including AI turns, skills, <c>review_vote</c> revise loops, human approval gates, and pool isolation.</item>
+/// </list>
+/// </summary>
+[TestFixture]
+public class BrainCellCatalogFlowTests
+{
+    private static readonly string[] LegacyRoles = { "planner", "implementer", "repairer", "triager" };
+
+    private static string RepoRoot()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null)
+        {
+            if (File.Exists(Path.Combine(dir.FullName, "schemas", "flow-catalog.v1.json")))
+                return dir.FullName;
+            dir = dir.Parent;
+        }
+        throw new DirectoryNotFoundException("Could not find repo root containing schemas/flow-catalog.v1.json");
+    }
+
+    // ── CT-1a: Catalog schema, tier counts, canonical roles, pool rules ─
+
+    [Test]
+    public void CT1a_Catalog_mirror_matches_embedded_resource_and_satisfies_tier_and_role_invariants()
+    {
+        var rootSchemaPath = Path.Combine(RepoRoot(), "schemas", "flow-catalog.v1.json");
+        var embeddedMirrorPath = Path.Combine(RepoRoot(), "apps", "tamma-elsa", "flows", "brain", "schema", "flow-catalog.v1.json");
+
+        File.Exists(rootSchemaPath).Should().BeTrue();
+        File.Exists(embeddedMirrorPath).Should().BeTrue();
+        File.ReadAllBytes(rootSchemaPath).Should().Equal(
+            File.ReadAllBytes(embeddedMirrorPath),
+            "repo-root schemas/flow-catalog.v1.json and embedded flows/brain/schema/flow-catalog.v1.json must stay byte-identical");
+
+        var registry = BrainCellFlowRegistry.Default;
+        var catalog = registry.Catalog;
+        catalog.SchemaVersion.Should().Be(1);
+
+        // 15 canonical roles, zero legacy names.
+        catalog.CanonicalRoles.Should().HaveCount(15);
+        catalog.CanonicalRoles.Should().Equal(BrainRoles.Canonical.Select(r => r.ToWire()));
+        catalog.CanonicalRoles.Should().NotContain(LegacyRoles);
+
+        // 17 < 40 < 120 monotonic tier progression.
+        var localCount = catalog.Jobs.Count(j => j.PlannedTiers.Contains("local", StringComparer.Ordinal));
+        var liteCount = catalog.Jobs.Count(j => j.PlannedTiers.Contains("lite", StringComparer.Ordinal));
+        var fullCount = catalog.Jobs.Count(j => j.PlannedTiers.Contains("full", StringComparer.Ordinal));
+
+        localCount.Should().Be(17);
+        liteCount.Should().Be(40);
+        fullCount.Should().Be(120);
+        localCount.Should().BeLessThan(liteCount);
+        liteCount.Should().BeLessThan(fullCount);
+        catalog.Jobs.Should().HaveCount(120);
+
+        // Every job uses only canonical roles across all tiers and valid pools.
+        foreach (var job in catalog.Jobs)
+        {
+            job.Pool.Should().BeOneOf("Desktop", "Saas", "Both");
+            foreach (var (tier, roles) in job.AiRolesByTier)
+            {
+                roles.Should().NotContain(LegacyRoles, $"{job.FullId} tier {tier} must not use legacy role names");
+                roles.All(BrainCellFlowRegistry.IsCanonicalRole).Should().BeTrue(
+                    $"{job.FullId} tier {tier} must only use the 15 canonical roles");
+            }
+        }
+
+        // All 7 existing legacy roots are registered and preserved.
+        foreach (var legacyId in ElsaBrainCellBridgeService.RootWorkflows.Keys)
+        {
+            registry.IsRegisteredRoot(legacyId).Should().BeTrue();
+            registry.IsLegacySpecializedFlow(legacyId).Should().BeTrue();
+            registry.IsCatalogDeclarativeFlow(legacyId).Should().BeFalse();
+            registry.GetCatalogEntry(legacyId).Should().NotBeNull();
+        }
+    }
+
+    [Test]
+    public void CT1a_Registry_enforces_pool_isolation_across_Desktop_Saas_and_Both()
+    {
+        var registry = BrainCellFlowRegistry.Default;
+
+        // Desktop-only: allowed in Desktop, refused in Saas.
+        foreach (var id in new[] { "desktop-requirements", "desktop-coding", "desktop-debug" })
+        {
+            registry.IsRegisteredRoot(id).Should().BeTrue();
+            registry.IsAllowedInPool(id, CellPool.Desktop).Should().BeTrue();
+            registry.IsAllowedInPool(id, CellPool.Saas).Should().BeFalse();
+            registry.IsDesktopOnly(id).Should().BeTrue();
+        }
+
+        // Saas-only: allowed in Saas, refused in Desktop.
+        foreach (var id in new[] { "release", "emergency-rollback", "security-audit", "incident-response" })
+        {
+            registry.IsRegisteredRoot(id).Should().BeTrue();
+            registry.IsCatalogDeclarativeFlow(id).Should().BeTrue();
+            registry.IsAllowedInPool(id, CellPool.Saas).Should().BeTrue();
+            registry.IsAllowedInPool(id, CellPool.Desktop).Should().BeFalse();
+            registry.IsDesktopOnly(id).Should().BeFalse();
+        }
+
+        // Both: allowed in both pools.
+        foreach (var id in new[] { "desktop-triage", "desktop-issue-cycle", "git-commit-push", "repo-hygiene", "plan", "research", "adr" })
+        {
+            registry.IsRegisteredRoot(id).Should().BeTrue();
+            registry.IsAllowedInPool(id, CellPool.Desktop).Should().BeTrue();
+            registry.IsAllowedInPool(id, CellPool.Saas).Should().BeTrue();
+        }
+
+        // Request-on-device preserved.
+        registry.IsRequestOnDevice("desktop-triage").Should().BeTrue();
+        registry.IsRequestOnDevice("desktop-requirements").Should().BeTrue();
+        registry.IsRequestOnDevice("desktop-debug").Should().BeTrue();
+        registry.IsRequestOnDevice("plan").Should().BeFalse();
+
+        // Unknown and child-only flows are refused in both pools.
+        foreach (var id in new[] { "no-such-flow", "desktop-subtask", "" })
+        {
+            registry.IsRegisteredRoot(id).Should().BeFalse();
+            registry.IsAllowedInPool(id, CellPool.Desktop).Should().BeFalse();
+            registry.IsAllowedInPool(id, CellPool.Saas).Should().BeFalse();
+            registry.GetCatalogEntry(id).Should().BeNull();
+        }
+    }
+
+    // ── CT-2: Declarative policy emission, validation & zero leakage ────
+
+    [Test]
+    public void CT2_CatalogFlowPolicy_emits_canonical_steps_and_validates_receipts_and_proofs()
+    {
+        var spec = BuildReleaseSpec();
+        var state = CatalogFlowPolicy.Initial("release", JsonSerializer.Serialize(spec));
+
+        // Stage 0: bookkeeping (no provider turn, executed_role rejected if sent).
+        var s0 = CatalogFlowPolicy.StepFor(state);
+        s0.StageId.Should().Be("prepare");
+        s0.Role.Should().Be(BrainRole.Orchestrator);
+        s0.ExactCalls.Should().ContainSingle().Which.Should().Be(new ExactCall.TrackerAction("release.prepare"));
+        s0.ReviewVote.Should().BeNull();
+
+        // Bookkeeping rejects unexpected executed_role and retries cleanly.
+        var badBookkeeping = CatalogFlowPolicy.Advance(state, WaitForDesktopStepActivity.OutcomeSucceeded,
+            BrainCellWire.Serialize(new StepReceipt { Status = ReceiptStatus.Succeeded, ActionOutcome = ActionOutcome.Done, ExecutedRole = BrainRole.Developer }));
+        badBookkeeping.CurrentStageId.Should().Be("prepare");
+        badBookkeeping.Attempts["prepare"].Should().Be(1);
+
+        // Valid bookkeeping receipt advances to stage 1 (devops work with skill & tests proof).
+        state = CatalogFlowPolicy.Advance(state, WaitForDesktopStepActivity.OutcomeSucceeded,
+            BrainCellWire.Serialize(new StepReceipt { Status = ReceiptStatus.Succeeded, ActionOutcome = ActionOutcome.Done }));
+        var s1 = CatalogFlowPolicy.StepFor(state);
+        s1.StageId.Should().Be("build");
+        s1.Role.Should().Be(BrainRole.Devops);
+        s1.ExactCalls.OfType<ExactCall.ProviderTurn>().Single().Should().BeEquivalentTo(new
+        {
+            Role = BrainRole.Devops,
+            Tier = ModelTier.Balanced,
+            Skill = "release-build",
+            AllowedTools = new[] { "read", "grep", "bash" },
+        });
+        s1.ExactCalls.OfType<ExactCall.VerifyGate>().Single().RequiredChecks.Should().Equal("tests");
+
+        // Wrong executed_role fails validation; missing tests_passed fails validation.
+        var wrongRole = CatalogFlowPolicy.Advance(state, WaitForDesktopStepActivity.OutcomeSucceeded,
+            BrainCellWire.Serialize(new StepReceipt { Status = ReceiptStatus.Succeeded, ExecutedRole = BrainRole.Developer, TestsPassed = true }));
+        wrongRole.CurrentStageId.Should().Be("build");
+        wrongRole.Attempts["build"].Should().Be(1);
+
+        var missingProof = CatalogFlowPolicy.Advance(state, WaitForDesktopStepActivity.OutcomeSucceeded,
+            BrainCellWire.Serialize(new StepReceipt { Status = ReceiptStatus.Succeeded, ExecutedRole = BrainRole.Devops }));
+        missingProof.CurrentStageId.Should().Be("build");
+        missingProof.Attempts["build"].Should().Be(1);
+
+        // Passing receipt advances to stage 2 (review_vote with skill).
+        state = CatalogFlowPolicy.Advance(state, WaitForDesktopStepActivity.OutcomeSucceeded,
+            BrainCellWire.Serialize(new StepReceipt { Status = ReceiptStatus.Succeeded, ExecutedRole = BrainRole.Devops, TestsPassed = true }));
+        var s2 = CatalogFlowPolicy.StepFor(state);
+        s2.StageId.Should().Be("review");
+        s2.Role.Should().Be(BrainRole.ProductOwner);
+        s2.ReviewVote.Should().BeTrue();
+        s2.OutputSchema.Should().Be(CatalogFlowPolicy.ReviewVoteOutputSchema);
+        s2.ExactCalls.OfType<ExactCall.ProviderTurn>().Single().Skill.Should().Be("release-review");
+
+        // review_approved = false routes back to on_revise_stage ("build") and increments ReviseRounds.
+        var revised = CatalogFlowPolicy.Advance(state, WaitForDesktopStepActivity.OutcomeNeedsRevision,
+            BrainCellWire.Serialize(new StepReceipt { Status = ReceiptStatus.Succeeded, ExecutedRole = BrainRole.ProductOwner, ReviewApproved = false }));
+        revised.CurrentStageId.Should().Be("build");
+        revised.ReviseRounds.Should().Be(1);
+        CatalogFlowPolicy.StepFor(revised).Brief.Should().Contain("Revision round 1");
+
+        // Zero free-text leakage in ReceiptJsonFor.
+        var sanitized = CatalogFlowPolicy.ReceiptJsonFor(new StepReceipt
+        {
+            Status = ReceiptStatus.Succeeded,
+            ExecutedRole = BrainRole.Devops,
+            ReviewApproved = true,
+            Notes = "SECRET_FREE_TEXT_SHOULD_NOT_PERSIST",
+            Documents = new List<DocumentSummary>
+            {
+                new() { Kind = DocumentKind.Summary, Sha256 = new string('a', 64), ByteLen = 42, Summary = "SECRET_DOC_TEXT" },
+            },
+        });
+        sanitized.Should().NotContain("SECRET_FREE_TEXT_SHOULD_NOT_PERSIST");
+        sanitized.Should().NotContain("SECRET_DOC_TEXT");
+        sanitized.Should().Contain("executed_role").And.Contain("devops");
+    }
+
+    [Test]
+    public void CT2_Spec_validation_rejects_legacy_roles_and_invalid_graphs_and_validator_accepts_valid_flow()
+    {
+        foreach (var legacy in LegacyRoles)
+        {
+            var badSpec = new CatalogFlowSpec
+            {
+                Stages = new()
+                {
+                    new() { StageId = "s1", Title = "Bad", Role = legacy, Kind = CatalogStageKinds.Work },
+                },
+            };
+            CatalogFlowPolicy.ValidateSpec(JsonSerializer.Serialize(badSpec))
+                .Should().Contain(e => e.Contains("not one of the 15 canonical roles"));
+        }
+
+        var danglingRevise = new CatalogFlowSpec
+        {
+            Stages = new()
+            {
+                new() { StageId = "s1", Title = "Review", Role = "reviewer", Kind = CatalogStageKinds.ReviewVote, OnReviseStage = "missing" },
+            },
+        };
+        CatalogFlowPolicy.ValidateSpec(JsonSerializer.Serialize(danglingRevise))
+            .Should().Contain(e => e.Contains("does not match any stage_id"));
+
+        // Generated flow JSON passes the full BrainFlowValidator (schema, activities, safety floors, Elsa load).
+        var validJson = CatalogFlowPolicy.BuildFlowDefinitionJson("release", "Release", new[] { "saas" }, BuildReleaseSpec());
+        var parsed = BrainFlowCatalog.Parse(validJson, "release/1.0.0.json");
+        var problems = BrainFlowValidator.Validate(parsed, BrainFlowLoader.PrivateServices());
+        problems.Select(p => $"{p.Rule}: {p.Detail}").Should().BeEmpty();
+
+        // A flow with a legacy role in tamma:catalogSpec is rejected by BrainFlowValidator.
+        var badJson = CatalogFlowPolicy.BuildFlowDefinitionJson("release", "Release", new[] { "saas" }, new CatalogFlowSpec
+        {
+            Stages = new() { new() { StageId = "s1", Title = "Plan", Role = "planner", Kind = CatalogStageKinds.Work } },
+        });
+        var badParsed = BrainFlowCatalog.Parse(badJson, "release/1.0.0.json");
+        BrainFlowValidator.Validate(badParsed, BrainFlowLoader.PrivateServices())
+            .Should().Contain(p => p.Rule == BrainFlowValidator.InvalidCatalogSpec);
+    }
+
+    // ── CT-6: Real Elsa runtime E2E through ElsaBrainCellBridgeService ──
+
+    [Test]
+    [Category(ElsaRuntimeHarness.Category)]
+    public async Task CT6_Bridge_executes_declarative_catalog_flow_end_to_end_with_revise_loop_and_approval_gate()
+    {
+        var releaseFlow = BrainFlowCatalog.Parse(
+            CatalogFlowPolicy.BuildFlowDefinitionJson("release", "Release", new[] { "saas" }, BuildReleaseSpec()),
+            "release/1.0.0.json");
+        var planFlow = BrainFlowCatalog.Parse(
+            CatalogFlowPolicy.BuildFlowDefinitionJson("plan", "Plan", new[] { "desktop", "saas" }, BuildPlanSpec()),
+            "plan/1.0.0.json");
+
+        // 1. Desktop cell refuses Saas-only flow ('release'), allows Both flow ('plan').
+        await using (var desktop = await BuildCellAsync(CellPool.Desktop, new[] { planFlow }))
+        {
+            var refused = await desktop.Bridge(b => b.StartAsync(StartRequest("release", CellPool.Desktop), default));
+            refused.Ok.Should().BeFalse();
+            refused.StatusCode.Should().Be(422);
+            refused.Error.Should().Be("CELL.UNSUPPORTED_IN_POOL");
+
+            var startedPlan = await desktop.Bridge(b => b.StartAsync(StartRequest("plan", CellPool.Desktop), default));
+            startedPlan.Ok.Should().BeTrue($"plan failed on desktop: {startedPlan.StatusCode} {startedPlan.Error}");
+            var step = startedPlan.Value!.Decision.Should().BeOfType<InternalCellDecision.Execute>().Subject.Step;
+            step.StageId.Should().Be("draft");
+            step.Role.Should().Be(BrainRole.Architect);
+            step.ExactCalls.OfType<ExactCall.ProviderTurn>().Single().Skill.Should().Be("plan-authoring");
+        }
+
+        // 2. Saas cell executes 'release' E2E: bookkeeping -> work -> review_vote (revise once) -> approval gate -> publish -> complete.
+        await using var saas = await BuildCellAsync(CellPool.Saas, new[] { releaseFlow, planFlow });
+
+        // Saas cell refuses Desktop-only flow.
+        var desktopOnlyRefused = await saas.Bridge(b => b.StartAsync(StartRequest("desktop-requirements", CellPool.Saas), default));
+        desktopOnlyRefused.Ok.Should().BeFalse();
+        desktopOnlyRefused.StatusCode.Should().Be(404);
+        desktopOnlyRefused.Error.Should().Be("unknown_workflow");
+
+        // Start 'release' with private issue text (must be redacted from cell state).
+        var start = await saas.Bridge(b => b.StartAsync(StartRequest("release", CellPool.Saas, title: "SECRET_RELEASE_TITLE"), default));
+        start.Ok.Should().BeTrue($"release start failed: {start.StatusCode} {start.Error}");
+        var r = start.Value!;
+        r.FlowId.Should().Be("release");
+        r.FlowVersion.Should().Be("1.0.0");
+
+        var storedState = await saas.ExportStateAsync(r.ElsaInstanceId);
+        storedState.Properties[ElsaBrainCellBridgeService.PropIssueJson].ToString().Should().NotContain("SECRET_RELEASE_TITLE");
+
+        // ActiveAsync surfaces running declarative catalog flows.
+        var active = await saas.Bridge(b => b.ActiveAsync(new InternalCellActiveRequest { Caller = Caller(CellPool.Saas) }, default));
+        active.Ok.Should().BeTrue();
+        active.Value!.Runs.Should().ContainSingle(x => x.ElsaInstanceId == r.ElsaInstanceId && x.WorkflowId == "release");
+
+        // Stage 0: prepare (bookkeeping).
+        var prepStep = r.Decision.Should().BeOfType<InternalCellDecision.Execute>().Subject.Step;
+        prepStep.StageId.Should().Be("prepare");
+        r = await saas.NextAsync(r, "prepare", new StepReceipt { Status = ReceiptStatus.Succeeded, ActionOutcome = ActionOutcome.Done, Notes = "SECRET_NOTE_0" });
+
+        // Stage 1: build (devops work + skill + tests proof).
+        var buildStep = r.Decision.Should().BeOfType<InternalCellDecision.Execute>().Subject.Step;
+        buildStep.StageId.Should().Be("build");
+        buildStep.Role.Should().Be(BrainRole.Devops);
+        buildStep.ExactCalls.OfType<ExactCall.ProviderTurn>().Single().Skill.Should().Be("release-build");
+        r = await saas.NextAsync(r, "build", new StepReceipt { Status = ReceiptStatus.Succeeded, ExecutedRole = BrainRole.Devops, TestsPassed = true });
+
+        // Stage 2: review (product_owner review_vote -> reject first to exercise revise loop).
+        var reviewStep = r.Decision.Should().BeOfType<InternalCellDecision.Execute>().Subject.Step;
+        reviewStep.StageId.Should().Be("review");
+        reviewStep.Role.Should().Be(BrainRole.ProductOwner);
+        reviewStep.ReviewVote.Should().BeTrue();
+        reviewStep.OutputSchema.Should().Be("review_vote");
+        r = await saas.NextAsync(r, "review", new StepReceipt { Status = ReceiptStatus.Succeeded, ExecutedRole = BrainRole.ProductOwner, ReviewApproved = false });
+
+        // Back at build for revision round 1.
+        var revisedBuild = r.Decision.Should().BeOfType<InternalCellDecision.Execute>().Subject.Step;
+        revisedBuild.StageId.Should().Be("build");
+        revisedBuild.Brief.Should().Contain("Revision round 1");
+        r = await saas.NextAsync(r, "build", new StepReceipt { Status = ReceiptStatus.Succeeded, ExecutedRole = BrainRole.Devops, TestsPassed = true });
+
+        // Review passes on second round -> pauses on human approval gate for publish.
+        r = await saas.NextAsync(r, "review", new StepReceipt { Status = ReceiptStatus.Succeeded, ExecutedRole = BrainRole.ProductOwner, ReviewApproved = true });
+        var wait = r.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        wait.StageId.Should().Be("publish");
+        wait.Kind.Should().Be(HumanWaitKind.ActionApproval);
+        wait.ActionKey.Should().Be("release.publish");
+        wait.Options.Select(o => o.Id).Should().Equal("approve", "decline");
+
+        // Auto-answering a catalog human approval gate is refused fail-closed.
+        var autoAttempt = await saas.Bridge(b => b.RespondAsync(new InternalCellRespondRequest
+        {
+            RunId = "run-release",
+            Caller = Caller(CellPool.Saas),
+            ElsaInstanceId = r.ElsaInstanceId,
+            BookmarkToken = r.BookmarkToken,
+            WaitId = wait.WaitId,
+            Choice = "approve",
+            AnsweredBy = AnsweredBy.Auto,
+        }, default));
+        autoAttempt.Ok.Should().BeFalse();
+        autoAttempt.StatusCode.Should().Be(400);
+        autoAttempt.Error.Should().Be("approval_requires_user");
+
+        // User approves -> publish step is emitted.
+        r = await saas.RespondAsync(r, wait.WaitId, "approve", answer: "SECRET_HUMAN_NOTE");
+        var publishStep = r.Decision.Should().BeOfType<InternalCellDecision.Execute>().Subject.Step;
+        publishStep.StageId.Should().Be("publish");
+        publishStep.Role.Should().Be(BrainRole.Devops);
+
+        // Publish receipt with document proof -> Complete!
+        r = await saas.NextAsync(r, "publish", new StepReceipt
+        {
+            Status = ReceiptStatus.Succeeded,
+            ExecutedRole = BrainRole.Devops,
+            Documents = new List<DocumentSummary>
+            {
+                new() { Kind = DocumentKind.Summary, Sha256 = new string('b', 64), ByteLen = 128, Summary = "SECRET_SUMMARY" },
+            },
+        });
+        r.Decision.Should().BeOfType<InternalCellDecision.Complete>();
+
+        var finalState = await saas.ExportStateAsync(r.ElsaInstanceId);
+        finalState.Status.Should().Be(WorkflowStatus.Finished);
+        finalState.Output[DesktopStepMailbox.OutcomeOutput].Should().Be("completed");
+        var serializedFinalState = JsonSerializer.Serialize(finalState.Properties);
+        serializedFinalState.Should().NotContain("SECRET_RELEASE_TITLE");
+        serializedFinalState.Should().NotContain("SECRET_NOTE_0");
+        serializedFinalState.Should().NotContain("SECRET_HUMAN_NOTE");
+        serializedFinalState.Should().NotContain("SECRET_SUMMARY");
+    }
+
+    [Test]
+    [Category(ElsaRuntimeHarness.Category)]
+    public async Task CT6_Human_approval_decline_ends_NotDelivered_and_gate_stage_works_standalone()
+    {
+        var gateSpec = new CatalogFlowSpec
+        {
+            Stages = new()
+            {
+                new()
+                {
+                    StageId = "confirm_rollback",
+                    Title = "Confirm emergency rollback",
+                    Role = "sre",
+                    Kind = CatalogStageKinds.Gate,
+                    HumanApprovalAction = "emergency.rollback",
+                },
+                new()
+                {
+                    StageId = "execute_rollback",
+                    Title = "Execute rollback",
+                    Role = "devops",
+                    Kind = CatalogStageKinds.Work,
+                    ProofKind = CatalogProofKinds.ActionDone,
+                },
+            },
+        };
+        var flow = BrainFlowCatalog.Parse(
+            CatalogFlowPolicy.BuildFlowDefinitionJson("emergency-rollback", "Emergency Rollback", new[] { "saas" }, gateSpec),
+            "emergency-rollback/1.0.0.json");
+
+        await using var saas = await BuildCellAsync(CellPool.Saas, new[] { flow });
+
+        // Starting a flow whose first stage is a gate immediately suspends on AwaitHuman.
+        var start = await saas.Bridge(b => b.StartAsync(StartRequest("emergency-rollback", CellPool.Saas), default));
+        start.Ok.Should().BeTrue($"{start.StatusCode} {start.Error}");
+        var wait = start.Value!.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        wait.StageId.Should().Be("confirm_rollback");
+        wait.ActionKey.Should().Be("emergency.rollback");
+
+        // Declining ends NotDelivered cleanly without ever running execute_rollback.
+        var declined = await saas.RespondAsync(start.Value!, wait.WaitId, "decline");
+        declined.Decision.Should().BeOfType<InternalCellDecision.NotDelivered>();
+        (await saas.ExportStateAsync(declined.ElsaInstanceId)).Output[DesktopStepMailbox.OutcomeOutput].Should().Be("not_delivered");
+    }
+
+    [Test]
+    public void CT2_Bounded_revise_cap_step_budget_and_wait_expiry_terminate_cleanly()
+    {
+        var spec = new CatalogFlowSpec
+        {
+            MaxSteps = 4,
+            MaxReviseRounds = 1,
+            Stages = new()
+            {
+                new() { StageId = "work", Title = "Work", Role = "developer", Kind = CatalogStageKinds.Work, MaxRetries = 1 },
+                new() { StageId = "review", Title = "Review", Role = "reviewer", Kind = CatalogStageKinds.ReviewVote, OnReviseStage = "work" },
+                new() { StageId = "gate", Title = "Gate", Role = "devops", Kind = CatalogStageKinds.Gate, HumanApprovalAction = "prod.deploy" },
+            },
+        };
+
+        // Revise cap reached -> Escalate("revise_cap_reached").
+        var s = CatalogFlowPolicy.Initial("plan", JsonSerializer.Serialize(spec));
+        s = CatalogFlowPolicy.Advance(s, WaitForDesktopStepActivity.OutcomeSucceeded,
+            BrainCellWire.Serialize(new StepReceipt { Status = ReceiptStatus.Succeeded, ExecutedRole = BrainRole.Developer }));
+        s = CatalogFlowPolicy.Advance(s, WaitForDesktopStepActivity.OutcomeNeedsRevision,
+            BrainCellWire.Serialize(new StepReceipt { Status = ReceiptStatus.Succeeded, ExecutedRole = BrainRole.Reviewer, ReviewApproved = false }));
+        s.CurrentStageId.Should().Be("work");
+        s.ReviseRounds.Should().Be(1);
+
+        s = CatalogFlowPolicy.Advance(s, WaitForDesktopStepActivity.OutcomeSucceeded,
+            BrainCellWire.Serialize(new StepReceipt { Status = ReceiptStatus.Succeeded, ExecutedRole = BrainRole.Developer }));
+        s = CatalogFlowPolicy.Advance(s, WaitForDesktopStepActivity.OutcomeNeedsRevision,
+            BrainCellWire.Serialize(new StepReceipt { Status = ReceiptStatus.Succeeded, ExecutedRole = BrainRole.Reviewer, ReviewApproved = false }));
+        s.IsTerminal.Should().BeTrue();
+        CatalogFlowPolicy.TerminalDirective(s).Kind.Should().Be(DesktopDirectiveKinds.Escalate);
+        CatalogFlowPolicy.TerminalDirective(s).ReasonCode.Should().Be("revise_cap_reached");
+
+        // Wait expiry -> Halt("wait_expired").
+        var gateState = CatalogFlowPolicy.Initial("plan", JsonSerializer.Serialize(spec)) with { StageIndex = 2 };
+        var expired = CatalogFlowPolicy.ApplyHumanResponse(gateState, timedOut: true, choice: null);
+        expired.IsTerminal.Should().BeTrue();
+        CatalogFlowPolicy.TerminalDirective(expired).Kind.Should().Be(DesktopDirectiveKinds.Halt);
+        CatalogFlowPolicy.TerminalDirective(expired).ReasonCode.Should().Be("wait_expired");
+
+        // Step budget exhausted -> Halt("step_budget_exhausted").
+        var tinyBudget = CatalogFlowPolicy.Initial("plan", JsonSerializer.Serialize(spec), maxStepsOverride: 1);
+        tinyBudget = CatalogFlowPolicy.Advance(tinyBudget, WaitForDesktopStepActivity.OutcomeFailed,
+            BrainCellWire.Serialize(new StepReceipt { Status = ReceiptStatus.Failed, ExecutedRole = BrainRole.Developer }));
+        tinyBudget.IsTerminal.Should().BeFalse();
+        tinyBudget = CatalogFlowPolicy.Advance(tinyBudget, WaitForDesktopStepActivity.OutcomeFailed,
+            BrainCellWire.Serialize(new StepReceipt { Status = ReceiptStatus.Failed, ExecutedRole = BrainRole.Developer }));
+        tinyBudget.IsTerminal.Should().BeTrue();
+        CatalogFlowPolicy.TerminalDirective(tinyBudget).Kind.Should().Be(DesktopDirectiveKinds.Halt);
+        CatalogFlowPolicy.TerminalDirective(tinyBudget).ReasonCode.Should().Be("step_budget_exhausted");
+    }
+
+    // ── Specs & Test Cell Harness ───────────────────────────────────────
+
+    private static CatalogFlowSpec BuildReleaseSpec() => new()
+    {
+        MaxSteps = 20,
+        MaxReviseRounds = 2,
+        Stages = new()
+        {
+            new()
+            {
+                StageId = "prepare",
+                Title = "Prepare release metadata",
+                Role = "orchestrator",
+                Kind = CatalogStageKinds.Bookkeeping,
+                ActionKey = "release.prepare",
+                ProofKind = CatalogProofKinds.ActionDone,
+            },
+            new()
+            {
+                StageId = "build",
+                Title = "Build and verify release candidate",
+                Role = "devops",
+                Skill = "release-build",
+                Kind = CatalogStageKinds.Work,
+                AllowedTools = new() { "read", "grep", "bash" },
+                ProofKind = CatalogProofKinds.TestsPassed,
+                Brief = "Build and test the release candidate.",
+            },
+            new()
+            {
+                StageId = "review",
+                Title = "Product owner release sign-off",
+                Role = "product_owner",
+                Skill = "release-review",
+                Kind = CatalogStageKinds.ReviewVote,
+                AllowedTools = new() { "read", "grep" },
+                OnReviseStage = "build",
+                Brief = "Verify release notes and readiness.",
+            },
+            new()
+            {
+                StageId = "publish",
+                Title = "Publish production release",
+                Role = "devops",
+                Skill = "release-publish",
+                Kind = CatalogStageKinds.Work,
+                AllowedTools = new() { "read", "bash" },
+                ProofKind = CatalogProofKinds.Document,
+                HumanApprovalAction = "release.publish",
+                HumanApprovalQuestion = "Approve publishing this release to production?",
+            },
+        },
+    };
+
+    private static CatalogFlowSpec BuildPlanSpec() => new()
+    {
+        Stages = new()
+        {
+            new()
+            {
+                StageId = "draft",
+                Title = "Draft implementation plan",
+                Role = "architect",
+                Skill = "plan-authoring",
+                Kind = CatalogStageKinds.Work,
+                AllowedTools = new() { "read", "grep", "glob" },
+                ProofKind = CatalogProofKinds.Document,
+            },
+            new()
+            {
+                StageId = "review",
+                Title = "Review plan",
+                Role = "reviewer",
+                Kind = CatalogStageKinds.ReviewVote,
+                OnReviseStage = "draft",
+            },
+        },
+    };
+
+    private static InternalCaller Caller(CellPool pool)
+        => new() { TenantId = "tenant-d15", SeatId = "seat-d15", SeatTier = SeatTier.Pro, Pool = pool };
+
+    private static InternalCellStartRequest StartRequest(string workflowId, CellPool pool, string title = "Catalog test") => new()
+    {
+        RunId = "run-" + Guid.NewGuid().ToString("N")[..10],
+        Caller = Caller(pool),
+        WorkflowId = workflowId,
+        Issue = new IssueContext { Title = title, Summary = "Private summary", Labels = new() { "private-label" } },
+        ProtocolVersion = "v3",
+        Capabilities = new() { BrainCellCapabilities.FullV3 },
+        RunContext = new RunContext { DeviceId = "dev-1", ThreadId = "thread-1", Origin = RunOrigin.Chat },
+    };
+
+    private static async Task<TestCell> BuildCellAsync(CellPool pool, IReadOnlyList<BrainFlowFile> flows)
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton(TimeProvider.System);
+        services.AddSingleton<IConfiguration>(new ConfigurationBuilder().Build());
+        services.AddSingleton<ICellCapabilityPolicy>(
+            pool == CellPool.Desktop ? CellCapabilityPolicy.Desktop : CellCapabilityPolicy.Saas);
+        services.AddSingleton<WorkflowSeedReadiness>();
+        services.AddElsa(elsa =>
+        {
+            elsa.UseWorkflowManagement();
+            elsa.UseWorkflowRuntime();
+            elsa.UseScheduling();
+            elsa.AddActivitiesFrom<WaitForDesktopStepActivity>();
+            elsa.AddActivitiesFrom<DesktopCycleInitActivity>();
+        });
+        services.AddSingleton(new BrainCellOptions
+        {
+            Enabled = true,
+            Pool = pool,
+            CellId = $"test-{pool.ToWire()}-cell",
+            Key = new byte[32],
+            PackVersion = "tamma-elsa@test",
+            EnableFullV3 = true,
+        });
+        services.AddSingleton(BrainCellFlowRegistry.Default);
+        services.AddBrainFlowState(new BrainFlowStoreOptions());
+        services.AddSingleton<BrainCellInstanceLocks>();
+        services.AddScoped<IBrainCellBridgeService, ElsaBrainCellBridgeService>();
+
+        var provider = services.BuildServiceProvider();
+        await ElsaRuntimeHarness.StartAsync(provider);
+
+        var seeder = new WorkflowSeeder(
+            provider.GetRequiredService<IServiceScopeFactory>(),
+            provider.GetRequiredService<IConfiguration>(),
+            NullLogger<WorkflowSeeder>.Instance,
+            provider.GetRequiredService<BrainCellOptions>(),
+            provider.GetRequiredService<WorkflowSeedReadiness>());
+        await seeder.SeedLocalFlowsAsync(flows, provider.GetRequiredService<BrainFlowStoreState>());
+        provider.GetRequiredService<WorkflowSeedReadiness>().MarkReady();
+
+        return new TestCell(provider, pool);
+    }
+
+    private sealed class TestCell(ServiceProvider provider, CellPool pool) : IAsyncDisposable
+    {
+        public async Task<BrainCellResult<T>> Bridge<T>(Func<IBrainCellBridgeService, Task<BrainCellResult<T>>> call)
+        {
+            using var scope = provider.CreateScope();
+            return await call(scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>());
+        }
+
+        public async Task<InternalCellDirectiveResponse> NextAsync(InternalCellDirectiveResponse current, string stage, StepReceipt receipt)
+        {
+            var res = await Bridge(b => b.NextStepAsync(new InternalCellNextStepRequest
+            {
+                RunId = "run-catalog",
+                Caller = Caller(pool),
+                ElsaInstanceId = current.ElsaInstanceId,
+                BookmarkToken = current.BookmarkToken,
+                StepSeq = 1,
+                StageId = stage,
+                Receipt = receipt,
+            }, default));
+            res.Ok.Should().BeTrue($"next-step at '{stage}' failed: {res.StatusCode} {res.Error}");
+            return res.Value!;
+        }
+
+        public async Task<InternalCellDirectiveResponse> RespondAsync(InternalCellDirectiveResponse current, string waitId, string choice, string? answer = null)
+        {
+            var res = await Bridge(b => b.RespondAsync(new InternalCellRespondRequest
+            {
+                RunId = "run-catalog",
+                Caller = Caller(pool),
+                ElsaInstanceId = current.ElsaInstanceId,
+                BookmarkToken = current.BookmarkToken,
+                WaitId = waitId,
+                Choice = choice,
+                Answer = answer,
+                AnsweredBy = AnsweredBy.User,
+            }, default));
+            res.Ok.Should().BeTrue($"respond failed: {res.StatusCode} {res.Error}");
+            return res.Value!;
+        }
+
+        public async Task<Elsa.Workflows.State.WorkflowState> ExportStateAsync(string instanceId)
+        {
+            using var scope = provider.CreateScope();
+            var client = await scope.ServiceProvider.GetRequiredService<IWorkflowRuntime>().CreateClientAsync(instanceId);
+            return await client.ExportStateAsync();
+        }
+
+        public ValueTask DisposeAsync() => provider.DisposeAsync();
+    }
+}

@@ -22,6 +22,7 @@ public static class BrainFlowValidator
     public const string EngineTooLow = "requires_engine_too_low";
     public const string NeedsNewerEngine = "needs_newer_engine";
     public const string EngineMismatch = "requires_engine_mismatch";
+    public const string InvalidCatalogSpec = "invalid_catalog_spec";
     public const string DoesNotLoad = "does_not_load";
 
     private const string SchemaResource = "brainflow-schema.json";
@@ -74,6 +75,11 @@ public static class BrainFlowValidator
             problems.Add(new BrainFlowProblem(EngineTooLow, $"uses activities or inputs from engine {needed}"));
         if (file.RequiresEngine > BrainEngine.ApiVersion)
             problems.Add(new BrainFlowProblem(NeedsNewerEngine, $"needs engine {file.RequiresEngine}; this is engine {BrainEngine.ApiVersion}"));
+        if (file.CatalogSpecJson is not null)
+        {
+            foreach (var err in BrainCell.CatalogFlowPolicy.ValidateSpec(file.CatalogSpecJson))
+                problems.Add(new BrainFlowProblem(InvalidCatalogSpec, err));
+        }
         if (problems.Count > 0) return problems;
 
         try

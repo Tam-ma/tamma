@@ -12,6 +12,7 @@
       "activities_added": [
         "Elsa.Finish",
         "Elsa.Flowchart",
+        "Tamma.BrainCell.AdvanceCatalogFlow",
         "Tamma.BrainCell.DesktopCodingAdvanceActivity",
         "Tamma.BrainCell.DesktopCodingApplyHumanResponseActivity",
         "Tamma.BrainCell.DesktopCodingFinishActivity",
@@ -37,6 +38,9 @@
         "Tamma.BrainCell.DesktopTriageFinishActivity",
         "Tamma.BrainCell.DesktopTriageInitActivity",
         "Tamma.BrainCell.DesktopTriagePrepareStepActivity",
+        "Tamma.BrainCell.FinishCatalogFlow",
+        "Tamma.BrainCell.InitCatalogFlow",
+        "Tamma.BrainCell.PrepareCatalogStep",
         "Tamma.BrainCell.RepoGitAdvanceActivity",
         "Tamma.BrainCell.RepoGitInitActivity",
         "Tamma.BrainCell.RepoGitPrepareStepActivity",
@@ -75,6 +79,58 @@
       ],
       "suspends": false,
       "description": "A flowchart is a collection of activities and connections between them."
+    },
+    {
+      "type": "Tamma.BrainCell.AdvanceCatalogFlow",
+      "version": 1,
+      "since_engine": 1,
+      "category": "Advance Catalog Flow",
+      "display_name": "Advance Catalog Flow",
+      "kind": "Action",
+      "inputs": [
+        {
+          "name": "choice",
+          "type": "String",
+          "since_engine": 1,
+          "description": "Human choice from WaitForHumanResponseActivity"
+        },
+        {
+          "name": "outcome",
+          "type": "String",
+          "since_engine": 1,
+          "description": "Routed outcome from WaitForDesktopStepActivity"
+        },
+        {
+          "name": "receiptJson",
+          "type": "String",
+          "since_engine": 1,
+          "description": "Wire StepReceipt JSON from WaitForDesktopStepActivity"
+        },
+        {
+          "name": "stateJson",
+          "type": "String",
+          "since_engine": 1,
+          "description": "Serialized CatalogFlowState JSON"
+        },
+        {
+          "name": "timedOut",
+          "type": "Boolean",
+          "since_engine": 1,
+          "description": "True when WaitForHumanResponseActivity expired"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "nextStateJson",
+          "type": "String",
+          "description": "Updated serialized CatalogFlowState JSON"
+        }
+      ],
+      "outcomes": [
+        "Done"
+      ],
+      "suspends": false,
+      "description": "Apply a step receipt or human approval response to declarative catalog flow state"
     },
     {
       "type": "Tamma.BrainCell.DesktopCodingAdvanceActivity",
@@ -1295,6 +1351,139 @@
       ],
       "suspends": false,
       "description": "Resolve the next Desktop triage step, pending question wait, or terminal state"
+    },
+    {
+      "type": "Tamma.BrainCell.FinishCatalogFlow",
+      "version": 1,
+      "since_engine": 1,
+      "category": "Finish Catalog Flow",
+      "display_name": "Finish Catalog Flow",
+      "kind": "Action",
+      "inputs": [
+        {
+          "name": "stateJson",
+          "type": "String",
+          "since_engine": 1,
+          "description": "Serialized CatalogFlowState JSON"
+        }
+      ],
+      "outputs": [],
+      "outcomes": [
+        "Done"
+      ],
+      "suspends": false,
+      "description": "Write the terminal mailbox directive and record run.finished for a declarative catalog flow"
+    },
+    {
+      "type": "Tamma.BrainCell.InitCatalogFlow",
+      "version": 1,
+      "since_engine": 1,
+      "category": "Init Catalog Flow",
+      "display_name": "Init Catalog Flow",
+      "kind": "Action",
+      "inputs": [
+        {
+          "name": "maxReviseRounds",
+          "type": "Int32",
+          "since_engine": 1,
+          "description": "Optional max revise rounds override (negative uses spec default; clamped to [0, 10])",
+          "safety_bounds": {
+            "min": 0,
+            "max": 10,
+            "note": "below 0 means the default"
+          }
+        },
+        {
+          "name": "maxSteps",
+          "type": "Int32",
+          "since_engine": 1,
+          "description": "Optional step budget override (0 or less uses spec default; clamped to [1, 500])",
+          "safety_bounds": {
+            "min": 1,
+            "max": 500,
+            "note": "0 or less means the default"
+          }
+        },
+        {
+          "name": "specJson",
+          "type": "String",
+          "since_engine": 1,
+          "description": "Optional declarative CatalogFlowSpec JSON (overrides workflow customProperties['tamma:catalogSpec'] when set)"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "stateJson",
+          "type": "String",
+          "description": "Serialized CatalogFlowState JSON"
+        }
+      ],
+      "outcomes": [
+        "Done"
+      ],
+      "suspends": false,
+      "description": "Initialize declarative catalog flow state from tamma:catalogSpec or SpecJson and record run.started"
+    },
+    {
+      "type": "Tamma.BrainCell.PrepareCatalogStep",
+      "version": 1,
+      "since_engine": 1,
+      "category": "Prepare Catalog Step",
+      "display_name": "Prepare Catalog Step",
+      "kind": "Action",
+      "inputs": [
+        {
+          "name": "stateJson",
+          "type": "String",
+          "since_engine": 1,
+          "description": "Serialized CatalogFlowState JSON"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "stageId",
+          "type": "String"
+        },
+        {
+          "name": "stepJson",
+          "type": "String"
+        },
+        {
+          "name": "waitActionKey",
+          "type": "String"
+        },
+        {
+          "name": "waitId",
+          "type": "String"
+        },
+        {
+          "name": "waitKind",
+          "type": "String"
+        },
+        {
+          "name": "waitOptionsJson",
+          "type": "String"
+        },
+        {
+          "name": "waitQuestion",
+          "type": "String"
+        },
+        {
+          "name": "waitReasonCode",
+          "type": "String"
+        },
+        {
+          "name": "waitTimeoutSeconds",
+          "type": "Int32"
+        }
+      ],
+      "outcomes": [
+        "ExecuteStep",
+        "AwaitHuman",
+        "Terminal"
+      ],
+      "suspends": false,
+      "description": "Resolve the next declarative catalog flow step, human approval gate, or terminal state"
     },
     {
       "type": "Tamma.BrainCell.RepoGitAdvanceActivity",

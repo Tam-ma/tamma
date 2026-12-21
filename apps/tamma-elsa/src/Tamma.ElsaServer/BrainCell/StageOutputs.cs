@@ -31,9 +31,15 @@ public static class StageOutputs
 
     /// <summary>The outputs of <paramref name="stage"/> in <paramref name="flow"/>; null when nothing declares them.</summary>
     public static IReadOnlyList<StageOutput>? For(BrainFlowFile flow, string stage)
-        => BrainActivityCatalog.ActivityTypesIn(flow.Json)
+    {
+        var types = BrainActivityCatalog.ActivityTypesIn(flow.Json).ToList();
+        if (types.Contains(CatalogFlowActivities.PrepareTypeName, StringComparer.Ordinal))
+            return CatalogFlowPolicy.OutputsOf(flow, stage);
+
+        return types
             .Select(type => ByPrepareActivity.TryGetValue(type, out var of) ? of(stage) : null)
             .FirstOrDefault(outputs => outputs is not null);
+    }
 
     private static string TypeOf(string activity) => "Tamma.BrainCell." + activity;
 
