@@ -61,10 +61,12 @@ public class FlowRunnerTests
 
         Dictionary<string, string> Named(string list) => manifest[list]!.AsArray()
             .ToDictionary(w => w!["workflow_id"]!.GetValue<string>(), w => w!["flow_id"]!.GetValue<string>());
-        Named("roots").Should().Equal(ElsaBrainCellBridgeService.RootWorkflows);
+        var registry = BrainCellFlowRegistry.Default;
+        Named("roots").Values.Should().BeEquivalentTo(registry.AllRootDefinitionIds, "the runner starts every one of them alone");
+        Named("roots").Should().OnlyContain(w => Driver.RootWorkflowIdFor(w.Value) == w.Key).And.Contain(ElsaBrainCellBridgeService.RootWorkflows);
         Named("children").Should().Equal(ElsaBrainCellBridgeService.ChildWorkflows);
         manifest["roots"]!.AsArray().Where(w => w!["desktop_only"]!.GetValue<bool>()).Select(w => w!["workflow_id"]!.GetValue<string>())
-            .Should().BeEquivalentTo(ElsaBrainCellBridgeService.DesktopOnlyRoots);
+            .Should().BeEquivalentTo(Named("roots").Keys.Where(registry.IsDesktopOnly)).And.Contain(ElsaBrainCellBridgeService.DesktopOnlyRoots);
     }
 
     [Test]
