@@ -7,9 +7,9 @@
 ## What happens
 
 Run `deployment-pipeline` with a stage that fails every retry (dev, staging or production).
-Every step runs: the stage retries 3 times, the failure events go out, and in production
-the rollback runs and `DEPLOY.PIPELINE.FAILED` is sent. Then the run **finishes with an
-empty output**: no `deploymentStatus`, no `rollbackStatus`. A caller cannot tell this from a
+The stage retries 3 times, and in production the rollback runs and `DEPLOY.PIPELINE.FAILED` is
+sent; for dev and staging even that event is lost. Then the run **finishes with an empty
+output**: no `deploymentStatus`, no `rollbackStatus`. A caller cannot tell this from a
 crash. The success path, and any failure that comes before a retry loop, write their outputs
 normally.
 
@@ -44,6 +44,9 @@ join is out-counted, not whether one is.
 
 ## Status
 
-Open for `deployment-pipeline` (all three stage loops): issue #734. Story 41-31's tests check the
-pipeline's rollback dispatch and events, not its outputs, for this reason. The fix is its own
-change.
+Fixed for `deployment-pipeline` (issue #734). Each stage (STARTED, deploy, extract, retry) is a
+nested flowchart, so the pipeline's own flowchart has no loop.
+`DeploymentPipelineStagedGateExecutionTests` takes every stage to its retry cap and checks the
+outputs and the failure event.
+
+Other workflows with a retry loop ahead of `WaitAny` joins have not been checked.

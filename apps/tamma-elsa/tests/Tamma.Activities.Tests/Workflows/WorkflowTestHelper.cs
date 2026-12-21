@@ -135,8 +135,13 @@ public static class WorkflowTestHelper
         return (Flowchart)root;
     }
 
+    /// <summary>The nested flowchart with this id.</summary>
+    public static Flowchart GetStage(Flowchart flowchart, string id)
+        => flowchart.Activities.OfType<Flowchart>().Single(f => f.Id == id);
+
     /// <summary>
-    /// Gets all activities from a Flowchart, including nested activities inside Sequence nodes.
+    /// Gets all activities from a Flowchart, including nested activities inside Sequence nodes
+    /// and nested flowcharts.
     /// </summary>
     public static List<IActivity> GetAllActivities(Flowchart flowchart)
     {
@@ -147,6 +152,10 @@ public static class WorkflowTestHelper
             if (activity is Sequence seq)
             {
                 activities.AddRange(seq.Activities);
+            }
+            else if (activity is Flowchart nested)
+            {
+                activities.AddRange(GetAllActivities(nested));
             }
         }
         return activities;

@@ -207,7 +207,7 @@ public class DeploymentPipelineGateTests
         // must be preceded by its own CheckActionGateActivity + ApprovalNeeded +
         // WaitForDeploymentApprovalActivity. If someone adds a 4th deploy stage without
         // wiring a gate before it, this test fails loudly.
-        var deployDispatches = _flowchart.Activities.OfType<DispatchWorkflow>()
+        var deployDispatches = WorkflowTestHelper.GetAllActivities(_flowchart).OfType<DispatchWorkflow>()
             .Where(d => d.Id is not null && !d.Id.Contains("Rollback", StringComparison.OrdinalIgnoreCase))
             .ToList();
 
@@ -230,7 +230,10 @@ public class DeploymentPipelineGateTests
 
             var gateId = stageGateByDeploy[deploy.Id!];
             var reachableWithoutGate = ReachableFromStartExcluding(gateId);
-            reachableWithoutGate.Should().NotContain(deploy.Id!,
+            // The deploy sits inside its stage's flowchart, so the pipeline reaches it through that.
+            var stageId = _flowchart.Activities.OfType<Flowchart>().Single(f => f.Activities.Contains(deploy)).Id!;
+            ReachableFromStartExcluding("none").Should().Contain(stageId);
+            reachableWithoutGate.Should().NotContain(stageId,
                 $"deploy stage '{deploy.Id}' is reachable from Init without passing through '{gateId}'");
         }
     }
@@ -542,10 +545,8 @@ public class DeploymentPipelineGateTests
         reachable.Should().NotContain("WaitProdApproval",
             "a denial must not be routable into the standing deployment-approval flow — that "
             + "would make a human able to approve past an action an admin DISABLED");
-        reachable.Should().NotContain("ProdDeploy",
+        reachable.Should().NotContain("ProdStage",
             "and it must certainly not reach the production deploy");
-        reachable.Should().NotContain("EmitProdStarted",
-            "nor the production stage at all");
 
         reachable.Should().Contain("SetProdFailed",
             "the denial terminates the pipeline fail-closed (deploymentStatus = failed:production)");
@@ -563,13 +564,13 @@ public class DeploymentPipelineGateTests
     public void BothRoutes_ConvergeOnTheOneDeployStep_whichCallsTheOrchestratorViaLlmCall()
     {
         // Automated: gate step → decision False → PROD STARTED → the deploy step.
-        HasEdge("ProdApprovalNeeded", "False", "EmitProdStarted").Should().BeTrue(
+        HasEdge("ProdApprovalNeeded", "False", "ProdStage").Should().BeTrue(
             "the dial's grant must route into the production stage, not around it");
 
         // Human: decision True → wait → Approve → PROD APPROVED → the SAME entry.
         HasEdge("ProdApprovalNeeded", "True", "WaitProdApproval").Should().BeTrue();
         HasEdge("WaitProdApproval", "Approve", "EmitProdApproved").Should().BeTrue();
-        HasEdge("EmitProdApproved", null, "EmitProdStarted").Should().BeTrue(
+        HasEdge("EmitProdApproved", null, "ProdStage").Should().BeTrue(
             "an approved deploy and an automated deploy must be the same deploy — one step, "
             + "one audit shape, no second code path");
 
@@ -577,16 +578,19 @@ public class DeploymentPipelineGateTests
         // and it is a dispatch of the mediated llm-call workflow — the engine
         // calls the orchestrator (POST /api/v1/llm/call, tools enabled), never a
         // provider directly.
-        HasEdge("EmitProdStarted", null, "ProdDeploy").Should().BeTrue();
+        // The deploy step and its retries sit inside the production stage, which the two
+        // routes above are the only ways into.
+        var stage = WorkflowTestHelper.GetStage(_flowchart, "ProdStage");
+        stage.Start!.Id.Should().Be("EmitProdStarted");
 
-        _flowchart.Connections
+        stage.Connections
             .Where(c => c.Target.Activity.Id == "ProdDeploy")
             .Select(c => c.Source.Activity.Id)
             .Should().BeEquivalentTo(new[] { "EmitProdStarted" },
                 "every route into the production deploy funnels through the one STARTED emit — "
                 + "there is no path that reaches the deploy step around the gate");
 
-        var deploy = _flowchart.Activities.OfType<Elsa.Workflows.Runtime.Activities.DispatchWorkflow>()
+        var deploy = stage.Activities.OfType<Elsa.Workflows.Runtime.Activities.DispatchWorkflow>()
             .Single(d => d.Id == "ProdDeploy");
         var definitionId = typeof(Elsa.Workflows.Runtime.Activities.DispatchWorkflow)
             .GetProperty("WorkflowDefinitionId")?.GetValue(deploy);
@@ -618,11 +622,11 @@ public class DeploymentPipelineGateTests
             });
 
         HasEdge("DevApprovalNeeded", "True", "WaitDevApproval").Should().BeTrue();
-        HasEdge("DevApprovalNeeded", "False", "EmitDevStarted").Should().BeTrue();
+        HasEdge("DevApprovalNeeded", "False", "DevStage").Should().BeTrue();
         HasEdge("StagingApprovalNeeded", "True", "WaitStagingApproval").Should().BeTrue();
-        HasEdge("StagingApprovalNeeded", "False", "EmitStagingStarted").Should().BeTrue();
+        HasEdge("StagingApprovalNeeded", "False", "StagingStage").Should().BeTrue();
         HasEdge("ProdApprovalNeeded", "True", "WaitProdApproval").Should().BeTrue();
-        HasEdge("ProdApprovalNeeded", "False", "EmitProdStarted").Should().BeTrue();
+        HasEdge("ProdApprovalNeeded", "False", "ProdStage").Should().BeTrue();
 
         _flowchart.Activities.OfType<CheckActionGateActivity>()
             .Select(a => a.Id)
@@ -674,17 +678,17 @@ public class DeploymentPipelineGateTests
         Eval(GovernanceEvaluateResponse.OutcomeRequiresHuman, enforced: false, require: true).Should().BeTrue("and even under observe-only");
     }
 
-    [TestCase("CheckDevDeployGate", "SetDevGateDenied", "EmitDevRejected", "WaitDevApproval", "DevDeploy", "SetDevFailed")]
-    [TestCase("CheckStagingDeployGate", "SetStagingGateDenied", "EmitStagingRejected", "WaitStagingApproval", "StagingDeploy", "SetStagingFailed")]
+    [TestCase("CheckDevDeployGate", "SetDevGateDenied", "EmitDevRejected", "WaitDevApproval", "DevStage", "SetDevFailed")]
+    [TestCase("CheckStagingDeployGate", "SetStagingGateDenied", "EmitStagingRejected", "WaitStagingApproval", "StagingStage", "SetStagingFailed")]
     public void StageDeniedOutcome_IsAHardStop_NotAnEscalation(
-        string gateId, string deniedSetId, string rejectedEmitId, string waitId, string deployId, string failId)
+        string gateId, string deniedSetId, string rejectedEmitId, string waitId, string stageId, string failId)
     {
         HasEdge(gateId, "Denied", deniedSetId).Should().BeTrue();
         HasEdge(deniedSetId, null, rejectedEmitId).Should().BeTrue();
 
         var reachable = ReachableFromPort(gateId, "Denied");
         reachable.Should().NotContain(waitId);
-        reachable.Should().NotContain(deployId);
+        reachable.Should().NotContain(stageId);
         reachable.Should().Contain(failId);
         reachable.Should().Contain("EmitPipelineFailed");
     }
