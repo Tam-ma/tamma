@@ -4,6 +4,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Tamma.Activities.LlmCall.Models;
 using Tamma.Activities.ToolExecution;
+using Tamma.Core.Security;
 
 namespace Tamma.Activities.LlmCall.Tools;
 
@@ -69,6 +70,23 @@ public class FileWriteTool : IToolExecutor, IFileSystemTool
                           ?? throw new ArgumentException("Missing 'content' argument");
 
             var resolvedPath = PathValidator.ResolveSafePath(path, _workspaceRoot);
+
+            // Port of tamma-desktop #1021: the file the write really lands on, every link
+            // followed (a dangling one too), stays in the workspace and is never a secret file.
+            var physicalRoot = PathValidator.ResolveLinks(Path.GetFullPath(_workspaceRoot));
+            resolvedPath = PathValidator.ResolveLinks(resolvedPath);
+            PathValidator.EnsureWithin(resolvedPath, physicalRoot);
+            if (SecretPaths.IsSecret(path) || SecretPaths.IsSecret(Path.GetRelativePath(physicalRoot, resolvedPath)))
+            {
+                _logger.LogWarning(
+                    "File write refused (secret file): {ToolName} {ToolCallId}", ToolName, toolCallId);
+                var refused = new ToolExecutionResult(toolCallId, ToolName, false,
+                    "Refused: this writes a secret file (an .env file, a credential or a key, links resolved). "
+                    + "An agent never writes one. Leave it to a person and continue without it.",
+                    sw.ElapsedMilliseconds);
+                LogCompletion(toolCallId, refused);
+                return refused;
+            }
 
             // Ensure parent directory exists
             var dir = Path.GetDirectoryName(resolvedPath);

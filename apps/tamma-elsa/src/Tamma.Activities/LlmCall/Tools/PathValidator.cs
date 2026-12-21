@@ -70,6 +70,56 @@ public static class PathValidator
     }
 
     /// <summary>
+    /// The path with every link in it followed, part by part (a link to a link, a folder link,
+    /// a link whose target does not exist yet). A part that does not exist is kept as written.
+    /// Port of tamma-desktop #1021: a write is decided on the file it really lands on.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">More than 40 links.</exception>
+    public static string ResolveLinks(string fullPath)
+    {
+        var root = Path.GetPathRoot(fullPath);
+        if (string.IsNullOrEmpty(root)) throw new ArgumentException("The path must be absolute.", nameof(fullPath));
+        var pending = Parts(fullPath[root.Length..]);
+        var current = root;
+        var hops = 0;
+        for (var i = 0; i < pending.Count; i++)
+        {
+            var part = pending[i];
+            if (part is "" or ".") continue;
+            if (part == "..")
+            {
+                current = Path.GetDirectoryName(current) is { Length: > 0 } parent ? parent : root;
+                continue;
+            }
+            var next = Path.Combine(current, part);
+            string? target;
+            try { target = new FileInfo(next).LinkTarget; }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { target = null; }
+            if (target is null)
+            {
+                current = next;
+                continue;
+            }
+            if (++hops > 40) throw new InvalidOperationException("The path has too many links.");
+            if (Path.GetPathRoot(target) is { Length: > 0 } targetRoot)
+            {
+                current = targetRoot;
+                target = target[targetRoot.Length..];
+            }
+            pending = Parts(target).Concat(pending.Skip(i + 1)).ToList();
+            i = -1;
+        }
+        return current;
+    }
+
+    /// <summary>Throws when <paramref name="path"/> is not inside <paramref name="root"/> (both absolute).</summary>
+    public static void EnsureWithin(string path, string root) =>
+        ValidateWithinWorkspace(path, root.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar);
+
+    private static List<string> Parts(string path) =>
+        path.Split(new[] { Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar }).ToList();
+
+    /// <summary>
     /// Validates that a resolved path is within or equal to the workspace root.
     /// </summary>
     private static void ValidateWithinWorkspace(string resolvedPath, string normalizedRoot)

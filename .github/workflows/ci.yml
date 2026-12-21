@@ -79,6 +79,10 @@ jobs:
           TAMMA_CHECK_PIN: '1'
         run: bash apps/tamma-elsa/runner/github-actions/tests/check-secret-paths.test.sh
 
+      - name: Test the runner secret-file write guard
+        # Temp folders with links; the hook and the no-channel guard, no network.
+        run: bash apps/tamma-elsa/runner/github-actions/tests/secret-write-guard.test.sh
+
       - name: Test the runner conflict resolution checks
         run: bash apps/tamma-elsa/runner/github-actions/tests/resolve-conflicts.test.sh
 

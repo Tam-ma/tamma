@@ -845,10 +845,11 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
                     // The ask carries what was asked and why (tamma-desktop #552): the
                     // command with secrets hidden, the turn, the role, the dial and the
                     // level the action needs, and the gate's own reason.
-                    // An action the policy turned off or limited to roles is not asked about:
-                    // a person's yes could not let it run.
+                    // An action the policy turned off or limited to roles, or a write to a
+                    // secret file, is not asked about: a person's yes could not let it run.
                     if (_authorizationBroker is not null && actionKeyWire is not null
-                        && gateDecision.Reason is not (AutonomyGateEvaluator.ReasonDisabled or AutonomyGateEvaluator.ReasonRoleNotAllowed))
+                        && gateDecision.Reason is not (AutonomyGateEvaluator.ReasonDisabled or AutonomyGateEvaluator.ReasonRoleNotAllowed
+                            or CatalogDefaultToolLoopAutonomyGate.ReasonSecretFile))
                     {
                         var ask = new ToolApprovalAsk(
                             actionKeyWire, workflowInstanceId, gateDecision.Dial, gateDecision.MinAutonomy,
@@ -1342,6 +1343,12 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
     /// </summary>
     internal static string ComposeDenialMessage(string toolName, ToolLoopGateDecision decision)
     {
+        if (decision.Reason == CatalogDefaultToolLoopAutonomyGate.ReasonSecretFile)
+        {
+            return $"Tool call denied: '{toolName}' writes a secret file (an .env file, a credential "
+                + "or a key). An agent never writes one, whatever the autonomy level. Leave it to a "
+                + "person and continue without it.";
+        }
         if (decision.Reason == CatalogDefaultToolLoopAutonomyGate.ReasonUnknownTool)
         {
             // Say the tool does not exist, so the model stops calling it.

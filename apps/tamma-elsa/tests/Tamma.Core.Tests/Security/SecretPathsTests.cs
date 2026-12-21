@@ -71,4 +71,19 @@ public class SecretPathsTests
     [Test]
     public void GitignoreLines_come_from_the_spec()
         => SecretPaths.GitignoreLines.Should().Contain(new[] { ".env", "*.pem", "!.env.example", "!*.pub" });
+
+    [Test]
+    public void The_runner_list_is_the_same_file_as_the_core_list()
+    {
+        // The GitHub Actions runner's guard reads its own copy; both must name the same files.
+        var root = TestContext.CurrentContext.TestDirectory;
+        while (root is not null && !File.Exists(Path.Combine(root, "Tamma.sln")))
+            root = Path.GetDirectoryName(root);
+        root.Should().NotBeNull("the apps/tamma-elsa root holds Tamma.sln");
+
+        var core = File.ReadAllText(Path.Combine(root!, "src", "Tamma.Core", "Security", "Spec", "secret-paths.v1.json"));
+        var runner = File.ReadAllText(Path.Combine(root!, "runner", "github-actions", "scripts", "secret-paths.v1.json"));
+
+        runner.ReplaceLineEndings().Should().Be(core.ReplaceLineEndings());
+    }
 }

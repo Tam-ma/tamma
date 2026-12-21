@@ -14,6 +14,7 @@ workflow that runs on Tamma's own CI (Tamma's own copy under
 | `scripts/check-secret-paths.sh` | `.github/tamma/scripts/check-secret-paths.sh` | Blocks the commit when a secret file is staged |
 | `scripts/secret-paths.v1.json` | `.github/tamma/scripts/secret-paths.v1.json` | Shared secret-file list, copied from tamma-desktop |
 | `tests/check-secret-paths.test.sh` | *(not installed)* | Shell tests for the secret check (run in CI) |
+| `tests/secret-write-guard.test.sh` | *(not installed)* | Shell tests for the agent's secret-file write guard (run in CI) |
 | `result.schema.json` | *(not installed)* | The result contract, pinned to Tamma's parser |
 | `result.example.json` | *(not installed)* | Golden fixture used by `RunnerContractTests` |
 | `install-runner.sh` | *(not installed)* | Installs the workflow and scripts above into a repo |
@@ -33,6 +34,16 @@ step fails, and `result.json` reports `success: false` with
 `secret-staged`). A blocked run reports counts and omits the changed-file list
 and agent log summary. The contract is tamma-desktop
 `docs/spec/REPO-HYGIENE-CONTRACT.md`.
+
+The agent never writes one either (runner 1.25.0+, port of tamma-desktop
+#1021). `tamma-channel.sh` refuses a file edit (Write, Edit, MultiEdit,
+NotebookEdit) when any path it names, or that path with every link resolved
+(a link to `.env`, a folder link into `.kube`, a dangling link), is on the
+same list. The check runs before Tamma is asked (`hook`), and on its own when
+the run has no channel (`guard`, a PreToolUse hook for those four tools), so
+no answer from Tamma, grant or dial lets the write run. The server's tool-loop
+gate refuses the same writes (reason `secret-file`) and asks no person.
+`tests/secret-write-guard.test.sh` covers it.
 
 `secret-paths.v1.json` is a byte copy of tamma-desktop's file at the commit in
 `SECRET_PATHS_PIN` (top of `check-secret-paths.sh`). CI compares the two. To
@@ -262,7 +273,7 @@ scan is unavailable.
 
 **When the base branch's runner is older than 1.2.0** Tamma cannot scan or
 review. It does not treat that as a failed cycle: it comments "Upgrade the Tamma
-runner to 1.24.0 to enable code review and security scan" with the upgrade
+runner to 1.25.0 to enable code review and security scan" with the upgrade
 command on the issue and the pull request, records the outcome, and hands the
 issue to a person.
 

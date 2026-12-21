@@ -271,9 +271,15 @@ run_agent investigate
   || fail "mode without a channel: $(arg_after --permission-mode)"
 
 settings="$(arg_after --settings)"
-[ "$(jq -c '[.hooks.PreToolUse[].matcher]' <<< "$settings")" = '["AskUserQuestion"]' ] \
+[ "$(jq -c '[.hooks.PreToolUse[].matcher]' <<< "$settings")" = '["AskUserQuestion","Write|Edit|MultiEdit|NotebookEdit"]' ] \
   && [ "$(jq -r '.disableAllHooks' <<< "$settings")" = false ] \
-  && pass "without a channel, only the agent's question goes through the hook" || fail "no-channel settings: ${settings}"
+  && pass "without a channel, the agent's question and the secret-file guard go through hooks" || fail "no-channel settings: ${settings}"
+guard_cmd="$(jq -r '.hooks.PreToolUse[1].hooks[0].command' <<< "$settings")"
+out="$(TAMMA_CHANNEL_DIR="${WORK}/none" sh -c "$guard_cmd" <<< '{"tool_name":"Write","tool_input":{"file_path":".env"}}')"
+[ "$(jq -r '.hookSpecificOutput.permissionDecision' <<< "$out")" = deny ] \
+  && pass "without a channel, a write to .env is still refused" || fail "no-channel .env write: ${out}"
+out="$(TAMMA_CHANNEL_DIR="${WORK}/none" sh -c "$guard_cmd" <<< '{"tool_name":"Write","tool_input":{"file_path":"src/a.ts"}}')"
+[ -z "$out" ] && pass "without a channel, an ordinary write keeps the mode" || fail "no-channel write: ${out}"
 cmd="$(jq -r '.hooks.PreToolUse[0].hooks[0].command' <<< "$settings")"
 rm -f "${WORK}/question.txt"
 out="$(TAMMA_CHANNEL_DIR="${WORK}/none" TAMMA_QUESTION_FILE="${WORK}/question.txt" sh -c "$cmd" <<< "$QUESTION")"

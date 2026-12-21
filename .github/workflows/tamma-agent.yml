@@ -1,4 +1,4 @@
-# tamma-runner-version: 1.24.0
+# tamma-runner-version: 1.25.0
 #
 # Tamma coding-agent runner — the CI side of Tamma's dispatch → monitor → collect
 # contract (story 40-1; contract originally specified by story 19-1).
@@ -77,19 +77,19 @@ concurrency:
 env:
   # Bumped whenever this template's contract changes. Tamma reads it back to
   # detect a stale copy in a user repo; the scripts carry the same marker.
-  TAMMA_RUNNER_VERSION: '1.24.0'
+  TAMMA_RUNNER_VERSION: '1.25.0'
   # Installed location of the runner scripts inside the consuming repo.
   TAMMA_SCRIPTS_DIR: .github/tamma/scripts
   # Scratch dir. Never committed (except the repo's own config.json) — the prepare step adds it to .git/info/exclude.
   TAMMA_DIR: .tamma
   # SHA-256 of the runner files from the dispatched commit. If you customize
   # a file, update its hash here in the same commit.
-  TAMMA_SHA256_RUN_CLAUDE_CODE: '39276f8dea5e86a27768c5bde1cf55bafba9fbe12986e3bc95fa82272ebc55ad'
-  TAMMA_SHA256_RUN_SECURITY_SCAN: '90d439c09388e7f5a8eac295871e85bb8ce7cb9d7bd0d1ef342ea19a55b2f74f'
-  TAMMA_SHA256_COLLECT_RESULTS: '4c74fb9339d228c23613826cf5701e79a702c8b61ca05223d8dee786f66585b0'
-  TAMMA_SHA256_CHECK_SECRET_PATHS: 'c8d6ee7d5ae812514ec8204e862773f6700653641d08f89565670e20cb054b54'
+  TAMMA_SHA256_RUN_CLAUDE_CODE: '8b2f2a04bb4c8a3d086598d8fd45cfb1b656d1dd370ed52b10cdee2f09911c34'
+  TAMMA_SHA256_RUN_SECURITY_SCAN: 'c861730505ca8b021ccd5f0bba7cb0149b71fae9cc3625e7e2e3b60400c8a30e'
+  TAMMA_SHA256_COLLECT_RESULTS: '1acff02b57873ba396e72cc79ab157a710963790334fc6fa4f810f864c81bca3'
+  TAMMA_SHA256_CHECK_SECRET_PATHS: '1abfcf542851c7ebbdff37a371f833080884753a46865a8086fa4a977910dffb'
   TAMMA_SHA256_SECRET_PATHS_SPEC: 'b22026bdcd9314fe343e23f017d43f00bda0e213680475abd05a1b8a916bf8e6'
-  TAMMA_SHA256_TAMMA_CHANNEL: '9323bd026894d9d83cffd25b268ec3ba80c10b389e6e77f508c27744a26d68ae'
+  TAMMA_SHA256_TAMMA_CHANNEL: '59c4ab75b73aa5f835757aa41633e7ee8bb998022dd770e32dffe6bcfd2d3c7a'
 
 jobs:
   # ── The run's channel session (runner 1.19.0+). ──

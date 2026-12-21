@@ -110,6 +110,90 @@ public class FileWriteToolTests
         result.Output.Should().Contain("Error writing file");
     }
 
+    // ── Port of tamma-desktop #1021: the tool never writes a secret file, links resolved first ──
+
+    [TestCase(".env")]
+    [TestCase("apps/api/.env")]
+    [TestCase(".kube/config")]
+    [TestCase("certs/server.key")]
+    public async Task ExecuteAsync_ASecretFile_IsRefused_AndNothingIsWritten(string path)
+    {
+        var result = await _tool.ExecuteAsync("s1", Args(path));
+
+        result.Success.Should().BeFalse();
+        result.Output.Should().Contain("secret file");
+        File.Exists(Path.Combine(_workspaceRoot, path)).Should().BeFalse();
+    }
+
+    [Test]
+    public async Task ExecuteAsync_AnAbsoluteSecretPathInsideTheWorkspace_IsRefused()
+    {
+        var result = await _tool.ExecuteAsync("s2", Args(Path.Combine(_workspaceRoot, ".env")));
+
+        result.Success.Should().BeFalse();
+        result.Output.Should().Contain("secret file");
+    }
+
+    [Test]
+    public async Task ExecuteAsync_ARelativeLinkToASecretFile_IsRefused()
+    {
+        await File.WriteAllTextAsync(Path.Combine(_workspaceRoot, ".env"), "X=made-up");
+        File.CreateSymbolicLink(Path.Combine(_workspaceRoot, "settings.txt"), ".env");
+
+        var result = await _tool.ExecuteAsync("s3", Args("settings.txt"));
+
+        result.Success.Should().BeFalse();
+        result.Output.Should().Contain("secret file");
+        (await File.ReadAllTextAsync(Path.Combine(_workspaceRoot, ".env"))).Should().Be("X=made-up");
+    }
+
+    [Test]
+    public async Task ExecuteAsync_ADanglingLinkToASecretFile_IsRefused()
+    {
+        File.CreateSymbolicLink(Path.Combine(_workspaceRoot, "settings.txt"), ".env");
+
+        var result = await _tool.ExecuteAsync("s4", Args("settings.txt"));
+
+        result.Success.Should().BeFalse();
+        result.Output.Should().Contain("secret file");
+        File.Exists(Path.Combine(_workspaceRoot, ".env")).Should().BeFalse();
+    }
+
+    [Test]
+    public async Task ExecuteAsync_AParentFolderLinkIntoASecretFolder_IsRefused()
+    {
+        Directory.CreateDirectory(Path.Combine(_workspaceRoot, ".kube"));
+        Directory.CreateSymbolicLink(Path.Combine(_workspaceRoot, "cluster"), ".kube");
+
+        var result = await _tool.ExecuteAsync("s5", Args("cluster/config"));
+
+        result.Success.Should().BeFalse();
+        result.Output.Should().Contain("secret file");
+        File.Exists(Path.Combine(_workspaceRoot, ".kube", "config")).Should().BeFalse();
+    }
+
+    [Test]
+    public async Task ExecuteAsync_ALinkToAnOrdinaryFile_StillWrites()
+    {
+        File.CreateSymbolicLink(Path.Combine(_workspaceRoot, "alias.txt"), "real.txt");
+
+        var result = await _tool.ExecuteAsync("s6", Args("alias.txt"));
+
+        result.Success.Should().BeTrue();
+        (await File.ReadAllTextAsync(Path.Combine(_workspaceRoot, "real.txt"))).Should().Be("X=made-up");
+    }
+
+    [Test]
+    public async Task ExecuteAsync_APathOutsideTheWorkspace_IsRefused()
+    {
+        var result = await _tool.ExecuteAsync("s7", Args("../../.ssh/authorized_keys"));
+
+        result.Success.Should().BeFalse();
+    }
+
+    private static string Args(string path) =>
+        System.Text.Json.JsonSerializer.Serialize(new { path, content = "X=made-up" });
+
     [Test]
     public void ToolName_IsFileWrite()
     {

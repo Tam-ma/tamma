@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tamma-runner-version: 1.24.0
+# tamma-runner-version: 1.25.0
 #
 # The runner's live channel to the tenant's Orchestrator on Tamma's server: one
 # WebSocket, opened from the agent's job only (outbound), kept open for the run.
@@ -25,6 +25,11 @@
 #       A caller that needs an answer fails closed on 3 and 4.
 #   tamma-channel.sh stop
 #       Closes the channel and waits for it to end (it is stopped if it does not).
+#   tamma-channel.sh guard
+#       The secret-file write guard alone (runner 1.25.0+, port of tamma-desktop
+#       #1021), for a run with no channel: a file edit of a secret file, links
+#       resolved, is denied; anything else prints nothing. `hook` runs the same
+#       guard before it asks Tamma.
 #   tamma-channel.sh hook
 #       Claude Code's PreToolUse hook (runner 1.20.0+): reads the tool call on
 #       stdin, asks the tenant's Orchestrator over the channel (tool.approval) and
@@ -96,6 +101,85 @@ ask_the_person() {
     stopReason: "Waiting on a person: Tamma asks them your question, and the task goes on with their answer.",
     hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "deny",
       permissionDecisionReason: "Tamma has sent your question to a person. Stop here: your work is kept, and the task goes on with their answer."}}'
+}
+
+# ── The secret-file write guard (port of tamma-desktop #1021) ─────────────
+# The agent never writes a secret file. A file edit (Write, Edit, MultiEdit,
+# NotebookEdit) is refused when any path it names, or that path with every link
+# resolved (a link to .env, a folder link into .kube, a dangling link), is on the
+# shared secret list (check-secret-paths.sh, secret-paths.v1.json). It runs
+# before Tamma is asked and does not depend on Tamma's answer, a grant or the dial.
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+SECRET_CHECK="${SCRIPT_DIR}/check-secret-paths.sh"
+
+# resolve_links <path> <base folder>: the path with ~ expanded, made absolute and
+# every link in it followed (a missing part is kept as written). Fails after 40 links.
+resolve_links() {
+  local path="$1" out="" part target hops=0 i=0 parts=() rest=()
+  # A literal ~ from the agent, matched as written.
+  # shellcheck disable=SC2088
+  case "$path" in
+    ("~") path="${HOME:-/}" ;;
+    ("~/"*) path="${HOME:-}/${path#"~/"}" ;;
+  esac
+  case "$path" in (/*) : ;; (*) path="${2%/}/${path}" ;; esac
+  IFS='/' read -r -d '' -a parts < <(printf '%s\0' "$path") || true
+  while [ "$i" -lt "${#parts[@]}" ]; do
+    part="${parts[i]}"
+    i=$((i + 1))
+    case "$part" in
+      (""|.) continue ;;
+      (..) out="${out%/*}"; continue ;;
+    esac
+    if [ -L "${out}/${part}" ]; then
+      hops=$((hops + 1))
+      [ "$hops" -le 40 ] || return 1
+      target="$(readlink -- "${out}/${part}")" || return 1
+      case "$target" in (/*) out="" ;; esac
+      IFS='/' read -r -d '' -a rest < <(printf '%s\0' "$target") || true
+      parts=(${rest[@]+"${rest[@]}"} ${parts[@]+"${parts[@]:i}"})
+      i=0
+    else
+      out="${out}/${part}"
+    fi
+  done
+  printf '%s' "${out:-/}"
+}
+
+# secret_write_refusal <call JSON>: prints the hook's deny when the call is a file
+# edit of a secret file (or cannot be checked); prints nothing otherwise.
+secret_write_refusal() {
+  local call="$1" tool base root path resolved check=() paths=()
+  tool="$(jq -r '.tool_name | strings | ascii_downcase' <<< "$call" 2>/dev/null)" || tool=""
+  case "$tool" in (write|edit|multiedit|notebookedit) : ;; (*) return 0 ;; esac
+  base="$(jq -r '.cwd | strings' <<< "$call" 2>/dev/null)" || base=""
+  case "$base" in (/*) : ;; (*) base="$(pwd -P)" ;; esac
+  root="${GITHUB_WORKSPACE:-}"
+  [ -z "$root" ] || root="$(cd -- "$root" 2>/dev/null && pwd -P)" || root=""
+  # Every path the call names: the edit's own and any a multi-path edit lists.
+  while IFS= read -r -d '' path; do
+    [ -n "$path" ] && paths+=("$path")
+  done < <(jq -j '.tool_input | objects
+      | [.file_path, .path, .notebook_path, ((.edits // []) | arrays | .[] | objects | (.file_path, .path)), ((.paths // []) | arrays | .[])]
+      | .[] | strings | . + "\u0000"' <<< "$call" 2>/dev/null)
+  for path in ${paths[@]+"${paths[@]}"}; do
+    check+=("$path")
+    if resolved="$(resolve_links "$path" "$base")"; then
+      # Inside the checkout, the path from its root: the folders above it are not the agent's.
+      [ -n "$root" ] && [ "${resolved#"${root}/"}" != "$resolved" ] && resolved="${resolved#"${root}/"}"
+      check+=("$resolved")
+    else
+      check+=(".env") # too many links to follow: refused as a secret file
+    fi
+  done
+  [ "${#check[@]}" -gt 0 ] || return 0
+  local code=0
+  bash "$SECRET_CHECK" --is-secret "${check[@]}" || code=$?
+  case "$code" in
+    (1) return 0 ;;
+    (0) printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"Tool call refused: it writes a secret file (an .env file, a credential or a key, links resolved). An agent never writes one, whatever the autonomy level. Leave it to a person and continue without it."}}' ;;
+    (*) printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"Tool call refused: the secret-file check could not run, so the write does not run (fail closed)."}}' ;;
+  esac
 }
 
 unreachable() { # $1 = detail
@@ -528,6 +612,11 @@ case "$command" in
       ask_the_person "$call"
       exit 0
     fi
+    refusal="$(secret_write_refusal "$call")"
+    if [ -n "$refusal" ]; then
+      printf '%s\n' "$refusal"
+      exit 0
+    fi
     if [ ! -f "$CHANNEL_JS" ]; then
       printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"Tool call refused: the channel to Tamma is not running, so nothing runs unasked (fail closed)."}}'
       exit 0
@@ -536,6 +625,16 @@ case "$command" in
     # exit codes, and blocks it on 2.
     TAMMA_CHANNEL_DIR="$CHANNEL_DIR" node "$CHANNEL_JS" hook <<< "$call" \
       || { echo "Tool call refused: the Tamma hook failed, so the call does not run (fail closed)." >&2; exit 2; }
+    ;;
+  guard)
+    # The secret-file write guard on its own, for a run with no channel: a deny,
+    # or nothing (the permission mode decides).
+    call="$(cat)"
+    if ! jq -e '.tool_name | strings' <<< "$call" >/dev/null 2>&1; then
+      printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"Tool call refused: the hook could not read the call (fail closed)."}}'
+      exit 0
+    fi
+    secret_write_refusal "$call"
     ;;
   stop)
     [ -f "$CHANNEL_JS" ] || exit 0
@@ -556,7 +655,7 @@ case "$command" in
     echo "stopped" > "${CHANNEL_DIR}/state" 2>/dev/null || true
     ;;
   *)
-    echo "usage: tamma-channel.sh open | start | request TYPE JSON [TIMEOUT_MS] | hook | stop" >&2
+    echo "usage: tamma-channel.sh open | start | request TYPE JSON [TIMEOUT_MS] | hook | guard | stop" >&2
     exit 2
     ;;
 esac
