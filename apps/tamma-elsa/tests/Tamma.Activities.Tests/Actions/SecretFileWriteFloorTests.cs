@@ -86,6 +86,8 @@ public class SecretFileWriteFloorTests
     [TestCase("Write", "config/.env.sample")]
     [TestCase("Edit", "src/environment.ts")]
     [TestCase("Write", "keys/deploy.pub")]
+    [TestCase("Write", "keys/id_ed25519.pub")]
+    [TestCase("Write", "/home/runner/.ssh/id_rsa.pub")]
     public void AWriteToAnOrdinaryFile_IsStillAFileWrite(string tool, string path)
     {
         var decision = new CatalogDefaultToolLoopAutonomyGate(dial: 70).Evaluate(tool, Json(new { file_path = path }));

@@ -109,7 +109,12 @@ public static class PathValidator
             pending = Parts(target).Concat(pending.Skip(i + 1)).ToList();
             i = -1;
         }
-        return current;
+        // A trailing separator names a folder: kept, so a write to "file.txt/" still fails.
+        var endsInSeparator = fullPath.Length > root.Length
+            && (fullPath[^1] == Path.DirectorySeparatorChar || fullPath[^1] == Path.AltDirectorySeparatorChar);
+        return endsInSeparator && !current.EndsWith(Path.DirectorySeparatorChar)
+            ? current + Path.DirectorySeparatorChar
+            : current;
     }
 
     /// <summary>Throws when <paramref name="path"/> is not inside <paramref name="root"/> (both absolute).</summary>

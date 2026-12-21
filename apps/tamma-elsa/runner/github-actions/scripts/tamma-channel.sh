@@ -163,9 +163,14 @@ secret_write_refusal() {
       | [.file_path, .path, .notebook_path, ((.edits // []) | arrays | .[] | objects | (.file_path, .path)), ((.paths // []) | arrays | .[])]
       | .[] | strings | . + "\u0000"' <<< "$call" 2>/dev/null)
   for path in ${paths[@]+"${paths[@]}"}; do
-    check+=("$path")
+    # Inside the checkout, a path is matched from the checkout's root: the folders above
+    # it are not the agent's (a checkout under a folder named .azure is not a secret).
+    if [ -n "$root" ] && [ "${path#"${root}/"}" != "$path" ]; then
+      check+=("${path#"${root}/"}")
+    else
+      check+=("$path")
+    fi
     if resolved="$(resolve_links "$path" "$base")"; then
-      # Inside the checkout, the path from its root: the folders above it are not the agent's.
       [ -n "$root" ] && [ "${resolved#"${root}/"}" != "$resolved" ] && resolved="${resolved#"${root}/"}"
       check+=("$resolved")
     else

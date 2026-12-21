@@ -191,6 +191,34 @@ public class FileWriteToolTests
         result.Success.Should().BeFalse();
     }
 
+    [Test]
+    public async Task ExecuteAsync_ATrailingSeparatorOnAFile_StillFails()
+    {
+        await File.WriteAllTextAsync(Path.Combine(_workspaceRoot, "report.txt"), "kept");
+
+        var result = await _tool.ExecuteAsync("s8", Args("report.txt/"));
+
+        result.Success.Should().BeFalse();
+        (await File.ReadAllTextAsync(Path.Combine(_workspaceRoot, "report.txt"))).Should().Be("kept");
+    }
+
+    [Test]
+    public async Task ExecuteAsync_AWorkspaceUnderASecretLookingFolder_StillWritesOrdinaryFiles()
+    {
+        var root = Path.Combine(_workspaceRoot, ".azure", "repo");
+        Directory.CreateDirectory(root);
+        var tool = new FileWriteTool(_loggerMock.Object, new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?> { ["ToolExecution:WorkspaceRoot"] = root }).Build());
+
+        var relative = await tool.ExecuteAsync("s9", Args("src/app.ts"));
+        var absolute = await tool.ExecuteAsync("s10", Args(Path.Combine(root, "src", "b.ts")));
+        var secret = await tool.ExecuteAsync("s11", Args(".env"));
+
+        relative.Success.Should().BeTrue(relative.Output);
+        absolute.Success.Should().BeTrue(absolute.Output);
+        secret.Success.Should().BeFalse();
+    }
+
     private static string Args(string path) =>
         System.Text.Json.JsonSerializer.Serialize(new { path, content = "X=made-up" });
 

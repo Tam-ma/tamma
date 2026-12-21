@@ -53,9 +53,13 @@ public static class FilePathScreen
         return paths.Any(IsSecretFile);
     }
 
-    /// <summary>The shared secret list, or this screen's own secret paths.</summary>
+    /// <summary>
+    /// The shared secret list, or this screen's own secret paths. The list's never-secret files
+    /// (<c>*.pub</c>, <c>.env</c> templates) are never refused, as on the runner.
+    /// </summary>
     public static bool IsSecretFile(string path) =>
-        Tamma.Core.Security.SecretPaths.IsSecret(path) || IsSecretPath(path);
+        Tamma.Core.Security.SecretPaths.IsSecret(path)
+        || (IsSecretPath(path) && !Tamma.Core.Security.SecretPaths.IsNeverSecret(path));
 
     /// <summary>True when any path the call names is an agent's permissions or config.</summary>
     public static bool WritesAgentPermissions(string? argumentsJson) => Paths(argumentsJson).Any(IsAgentPermissionsPath);

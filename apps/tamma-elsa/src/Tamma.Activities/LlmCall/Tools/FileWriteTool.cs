@@ -76,7 +76,9 @@ public class FileWriteTool : IToolExecutor, IFileSystemTool
             var physicalRoot = PathValidator.ResolveLinks(Path.GetFullPath(_workspaceRoot));
             resolvedPath = PathValidator.ResolveLinks(resolvedPath);
             PathValidator.EnsureWithin(resolvedPath, physicalRoot);
-            if (SecretPaths.IsSecret(path) || SecretPaths.IsSecret(Path.GetRelativePath(physicalRoot, resolvedPath)))
+            // Both matched from the workspace root: the folders above it are not the agent's.
+            var requested = Path.GetRelativePath(Path.GetFullPath(_workspaceRoot), Path.GetFullPath(path, _workspaceRoot));
+            if (SecretPaths.IsSecret(requested) || SecretPaths.IsSecret(Path.GetRelativePath(physicalRoot, resolvedPath)))
             {
                 _logger.LogWarning(
                     "File write refused (secret file): {ToolName} {ToolCallId}", ToolName, toolCallId);

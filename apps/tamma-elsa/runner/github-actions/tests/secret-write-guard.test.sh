@@ -83,13 +83,31 @@ for args in "Write file_path src/app.ts" "Write file_path .env.example" "Edit fi
   read -r tool field path <<< "$args"
   out="$(call guard "$(edit "$tool" "$field" "$path")")"; code=$?
   [ "$code" = 0 ] && [ -z "$out" ] && pass "guard leaves ${path} to the permission mode" || fail "guard ${path}: ${code} ${out}"
+  # No channel here: past the guard, the hook's own deny says the channel is not running.
   out="$(call hook "$(edit "$tool" "$field" "$path")")"
-  [[ "$(reason "$out")" != *"secret file"* ]] && pass "hook asks Tamma about ${path}" || fail "hook ${path}: ${out}"
+  [[ "$(reason "$out")" == *"channel to Tamma is not running"* ]] && pass "hook goes on to ask Tamma about ${path}" || fail "hook ${path}: ${out}"
 done
 out="$(call guard '{"tool_name":"Read","tool_input":{"file_path":".env"}}')"
 [ -z "$out" ] && pass "the write guard does not decide reads" || fail "read: ${out}"
 out="$(call guard 'not json')"
 [ "$(decision "$out")" = deny ] && pass "a call the guard cannot read is refused" || fail "bad input: ${out}"
+
+# ── A checkout under a folder whose name is on the list ─────────────────
+ODD="${WORK}/.azure/repo"
+mkdir -p "$ODD"
+ODD="$(cd "$ODD" && pwd -P)"
+guard_in_odd() { # $1 = path
+  (cd "$ODD" && GITHUB_WORKSPACE="$ODD" TAMMA_CHANNEL_DIR="${WORK}/none" bash "${SCRIPTS}/tamma-channel.sh" guard \
+    <<< "$(jq -cn --arg p "$1" --arg cwd "$ODD" '{tool_name: "Write", cwd: $cwd, tool_input: {file_path: $p}}')")
+}
+for p in "${ODD}/src/app.ts" src/app.ts; do
+  out="$(guard_in_odd "$p")"
+  [ -z "$out" ] && pass "a checkout under .azure still writes ${p}" || fail "checkout under .azure, ${p}: ${out}"
+done
+out="$(guard_in_odd .env)"
+[ "$(decision "$out")" = deny ] && pass "and still refuses its .env" || fail "checkout under .azure, .env: ${out}"
+out="$(call guard "$(edit Write file_path keys/id_ed25519.pub)")"
+[ -z "$out" ] && pass "a public key is never a secret file" || fail ".pub: ${out}"
 
 if [ "$failures" -gt 0 ]; then
   echo "${failures} failure(s)"
