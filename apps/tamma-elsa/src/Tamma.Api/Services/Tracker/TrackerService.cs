@@ -209,14 +209,8 @@ public sealed class TrackerService(
     /// Everyone may while the stub resolver is registered, and so may the engine (no viewer).
     /// </summary>
     private async Task<bool> CanSeeAsync(WorkItemEntity item, Guid? viewerUserId) =>
-        // KNOWN GAP, recorded not fixed (review MINOR-8, 2026-07-29): the
-        // TaskRef is keyed on the CREATOR. TaskRef carries exactly one
-        // principal axis (InitiatorUserId) and Story 39-20 owns that shape,
-        // so there is no assignee axis to add here and passing an assignee
-        // AS the initiator would lie to the resolver. Consequence: an item
-        // ASSIGNED TO the viewer but created by someone else is filtered OUT;
-        // pinned by Visibility_is_keyed_on_the_creator_not_the_assignee.
         IsStubResolver || viewerUserId is not Guid viewer
+        || item.AssigneeUserId == viewer // TaskRef has no assignee, so this is decided here.
         || await audienceResolver.CanSeeAsync(viewer, new TaskRef(tenantContext.TenantId ?? Guid.Empty, item.CreatedByUserId, null, item.Key));
 
     /// <inheritdoc />

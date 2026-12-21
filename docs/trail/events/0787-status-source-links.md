@@ -41,6 +41,8 @@ current page.
   have caught it. A field's stored name can be the only sign that its value is a credential.
 - Reading one item by id needs the same visibility rule as the list. The tracker checked only the
   tenant there, so any link opened items the list hid.
+- Before a rule covers more reads, look for its known gaps. The list hid items from their own assignee,
+  and the same rule on single items would have locked them out.
 - Made-up data must have the API's real shape. The pictures showed run names where the API sent ids.
 
 ## Keep doing

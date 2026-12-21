@@ -31,7 +31,7 @@ The limits, the event families left out and the forbidden actions are in `Status
 
 ## Privacy
 
-A person sees events that are theirs, or that name a repository they can read. Another member's events, and events that name neither, are left out. A work item follows the tracker's own rule: one the tracker's list hides from the person is not found here, by link or in the tracker API. A run id is looked up only when the person can read one of that run's events. An agent's question is shown only to people who may answer it. Text from records is redacted, and cut to 300 characters in the answer and 40,000 on a source page.
+A person sees events that are theirs, or that name a repository they can read. Another member's events, and events that name neither, are left out. A work item follows the tracker's own rule, which always lets its creator and its assignee see it: one the tracker's list hides from the person is not found here, by link or in the tracker API. A run id is looked up only when the person can read one of that run's events. An agent's question is shown only to people who may answer it. Text from records is redacted, and cut to 300 characters in the answer and 40,000 on a source page.
 
 ## Source links
 

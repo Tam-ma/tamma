@@ -1322,19 +1322,11 @@ public class TrackerEndpointsTests
         (await _projects.GetAsync(project.Id))!.EstimateScale.Should().Be("not_used");
     }
 
-    // ══════════════ MINOR-8 — visibility keys on the CREATOR ════════════════
+    // ══════════════ MINOR-8 — the creator and the assignee see it ═══════════
 
     [Test]
-    public async Task Visibility_is_keyed_on_the_creator_not_the_assignee()
+    public async Task The_creator_and_the_assignee_both_see_an_item()
     {
-        // PINS TODAY'S BEHAVIOUR, WHICH IS A KNOWN GAP — not an endorsement.
-        // TrackerService builds TaskRef(tenantId, item.CreatedByUserId, …), and
-        // TaskRef carries exactly ONE principal axis (Story 39-20 owns that
-        // shape), so an item ASSIGNED TO the viewer but created by someone else
-        // is filtered OUT of the viewer's own list the day a real resolver
-        // replaces the stub. This test exists so that day is not a surprise: it
-        // will FAIL when 39-20 widens the axis, and its failure is the reminder
-        // to fix the keying at the same time.
         var project = await NewProjectAsync();
         var viewer = Guid.NewGuid();
         var someoneElse = Guid.NewGuid();
@@ -1350,17 +1342,25 @@ public class TrackerEndpointsTests
              "assigneeUserId":"{{viewer}}"}
             """, Json)!, someoneElse);
 
-        var page = await Service(new FakeAudienceResolver([]))
+        var unrelated = await Service().CreateWorkItemAsync(
+            JsonSerializer.Deserialize<CreateWorkItemRequest>($$"""
+            {"projectId":"{{project.Id}}","title":"nothing to do with me","kind":"task"}
+            """, Json)!, someoneElse);
+
+        var tracker = Service(new FakeAudienceResolver([]));
+        var page = await tracker
             .ListWorkItemsAsync(new WorkItemListQuery { ProjectId = project.Id }, viewer);
 
         page.VisibilityMode.Should().Be(TrackerService.VisibilityPerUser,
             "a non-stub resolver is registered, so the per-user branch is live");
-        page.Items.Select(i => i.Id).Should().Contain(minecreated.Id);
-        page.Items.Select(i => i.Id).Should().NotContain(assignedToMe.Id,
-            "KNOWN GAP (review MINOR-8): the TaskRef is keyed on CreatedByUserId, so an item "
-            + "assigned to the viewer but created by another user is filtered out of the "
-            + "viewer's own list. Story 39-20 must widen TaskRef's principal axis when it "
-            + "swaps the resolver — if this assertion starts failing, that is what happened.");
+        page.Items.Select(i => i.Id).Should().BeEquivalentTo([minecreated.Id, assignedToMe.Id]);
+
+        foreach (var (item, seen) in new[] { (minecreated, true), (assignedToMe, true), (unrelated, false) })
+        {
+            (await tracker.GetWorkItemAsync(item.Id, viewer) is not null).Should().Be(seen, item.Title);
+            (await tracker.GetWorkItemByKeyAsync(item.Key, viewer) is not null).Should().Be(seen, item.Title);
+            (await tracker.GetWorkItemTimelineAsync(item.Id, viewer, null, 50) is not null).Should().Be(seen, item.Title);
+        }
     }
 
     /// <summary>
