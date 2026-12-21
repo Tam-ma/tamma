@@ -470,9 +470,8 @@ public class EmergencyRollbackExecutionTests
     private static Task<WorkflowState> RunAsync(IServiceProvider provider, IDictionary<string, object> input)
         => ElsaRuntimeHarness.RunUntilDoneAsync(provider, EmergencyRollbackWorkflow.DefinitionId, input);
 
-    /// <summary>Runs the pipeline to the end. The tests read the dispatches and events, not
-    /// the outputs: after a stage's retry loop Elsa 3.5 skips the pipeline's terminal joins
-    /// and the run finishes with no outputs (a separate, existing bug: issue #734).</summary>
+    /// <summary>Runs the pipeline to the end. Its outputs after a stage uses up its retries are
+    /// tested in <see cref="DeploymentPipelineStagedGateExecutionTests"/>.</summary>
     private static Task<WorkflowState> RunPipelineAsync(IServiceProvider provider)
         => ElsaRuntimeHarness.RunUntilDoneAsync(provider, "deployment-pipeline", new Dictionary<string, object>
         {
