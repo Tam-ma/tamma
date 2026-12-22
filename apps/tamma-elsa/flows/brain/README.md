@@ -54,6 +54,8 @@ checks the hash of each new definition, and runs `BrainFlowValidator` on it. The
 versions. The last good index and definitions are kept in the cell's own Postgres (Elsa's key-value
 table), so a restart needs no network, and starting a run never waits for it.
 
+A flow whose index entry says `"enabled": false` can't be started (`409 WORKFLOW.NOT_AVAILABLE`); runs already going
+carry on. Without the flag it is on.
 A new run takes the newest version, up to the flow's active one, that this cell's engine supports and
 that passes the validator. Runs in flight stay on the row they started on. A store version with the
 same id, version and content as a seeded one is that same row. A run starts only on what the store

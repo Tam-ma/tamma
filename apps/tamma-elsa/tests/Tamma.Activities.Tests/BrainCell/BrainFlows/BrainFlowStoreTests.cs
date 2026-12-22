@@ -817,6 +817,24 @@ public class BrainFlowStoreTests
     private void AssertLogsHoldNoContent()
         => _logs.Text.Should().NotContain("Test sample").And.NotContain("NoSuchActivity").And.NotContain("\"root\"").And.NotContain("<html>");
 
+    [Test]
+    public async Task A_flow_that_is_switched_off_cannot_start_and_a_run_already_going_carries_on()
+    {
+        Publish(1, Loop("1.0.0"));
+        await CheckAsync();
+        var going = (await StartAsync()).Value!;
+
+        _store.Objects["production/index.json"] = Seal(2, _key, new[] { Entry(Loop("1.0.0")) }, enabled: false);
+        await CheckAsync();
+        var refused = await StartAsync();
+        (refused.StatusCode, refused.Error).Should().Be((409, "WORKFLOW.NOT_AVAILABLE"));
+        (await NextAsync(going)).Ok.Should().BeTrue();
+
+        _store.Objects["production/index.json"] = Seal(3, _key, new[] { Entry(Loop("1.0.0")) }, enabled: true);
+        await CheckAsync();
+        (await StartAsync()).Ok.Should().BeTrue();
+    }
+
     // ── flows and the store ─────────────────────────────────────────────
 
     private sealed record Published(string FlowId, string Version, string Json, string Requires);
@@ -858,7 +876,7 @@ public class BrainFlowStoreTests
     private static byte[] Seal(long seq, Signer signer, BrainFlowFile[] files, string target = "brain", string channel = "production")
         => Seal(seq, signer, files.Select(f => Entry(f)).ToArray(), target, channel);
 
-    private static byte[] Seal(long seq, Signer signer, Published[] files, string target = "brain", string channel = "production", string? active = null)
+    private static byte[] Seal(long seq, Signer signer, Published[] files, string target = "brain", string channel = "production", string? active = null, bool? enabled = null)
     {
         var flows = new JsonObject();
         foreach (var flow in files.GroupBy(f => f.FlowId))
@@ -874,6 +892,7 @@ public class BrainFlowStoreTests
                 };
             }
             flows[flow.Key] = new JsonObject { ["source"] = "brain", ["active"] = active ?? flow.Last().Version, ["versions"] = versions };
+            if (enabled is { } on) flows[flow.Key]!["enabled"] = on;
         }
         var payload = Encoding.UTF8.GetBytes(new JsonObject
         {
