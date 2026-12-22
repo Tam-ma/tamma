@@ -10,7 +10,7 @@ dotnet run --project apps/tamma-elsa/tools/Tamma.FlowRunner -- <command> [option
 
   dry-run   --definition <file> [--engine N] [--break <activity>]... [--step]
             [--title <text>] [--label <label>]... [--protocol v1|v2|v3] [--flows <dir>]
-            [--stubs <stubs.json>] [--capability <name>]... [--views]
+            [--stubs <stubs.json>] [--capability <name>]... [--input <name=value>]... [--views]
   sandbox   --definition <file> --script <replies.json> [--engine N] [--break <activity>]... [--step]
             [--store memory] [--flows <dir>]
   replay    --definition <file> --recording <run.jsonl> [--against <file>] [--engine N] [--flows <dir>]
@@ -24,6 +24,8 @@ dotnet run --project apps/tamma-elsa/tools/Tamma.FlowRunner -- <command> [option
   too. `--stubs` changes the answer of chosen steps (see below).
   `--capability` (repeatable) goes into the start request. A `v3` run is full v3 only with
   `--capability full_v3`; without it the bridge runs it as v2, as a live cell does.
+  `--input` (repeatable) sets one of the flow's `inputs`. An input that is left out gets the first value
+  the flow lists. In a script or a recording they are `start.inputs`: `{"mode": "full"}`.
   `--views` also prints what the bridge shows a client (`bridge.active`, `bridge.events`).
 - **sandbox**: replies come from a script file, in order. The store is in memory (`--store memory`;
   there is no other store).

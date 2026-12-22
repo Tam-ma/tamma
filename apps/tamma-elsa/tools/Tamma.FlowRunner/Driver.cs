@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Tamma.ElsaServer.BrainCell;
+using Tamma.ElsaServer.BrainFlows;
 
 namespace Tamma.FlowRunner;
 
@@ -101,11 +102,19 @@ public sealed record Directive(string ElsaInstanceId, string BookmarkToken, stri
 }
 
 /// <summary>The start request the runner sends, from the command line or a recording.</summary>
-public sealed record StartSpec(string Title, IReadOnlyList<string> Labels, string ProtocolVersion, IReadOnlyList<string> Capabilities, string? Trigger)
+public sealed record StartSpec(string Title, IReadOnlyList<string> Labels, string ProtocolVersion, IReadOnlyList<string> Capabilities, string? Trigger,
+    IReadOnlyDictionary<string, string>? Inputs = null)
 {
     public static StartSpec Default { get; } = new("Flow runner issue", Array.Empty<string>(), "v3", Array.Empty<string>(), null);
 
-    public JsonObject ToJson() => new()
+    public JsonObject ToJson()
+    {
+        var json = Fields();
+        if (Inputs is not null) json["inputs"] = new JsonObject(Inputs.Select(i => KeyValuePair.Create(i.Key, (JsonNode?)i.Value)));
+        return json;
+    }
+
+    private JsonObject Fields() => new()
     {
         ["title"] = Title,
         ["labels"] = new JsonArray(Labels.Select(l => (JsonNode)l).ToArray()),
@@ -125,7 +134,8 @@ public sealed record StartSpec(string Title, IReadOnlyList<string> Labels, strin
                 Strings(o["labels"]),
                 o["protocol_version"]?.GetValue<string>() ?? Default.ProtocolVersion,
                 Strings(o["capabilities"]),
-                o["trigger"]?.GetValue<string>());
+                o["trigger"]?.GetValue<string>(),
+                o["inputs"]?.AsObject().ToDictionary(i => i.Key, i => i.Value?.GetValue<string>() ?? throw new FormatException("start has an input without a value")));
         }
         catch (InvalidOperationException e)
         {
@@ -169,8 +179,18 @@ public sealed class Driver(FlowHost host, EventSink sink, IStepClient client, bo
     /// <summary>The run's instance, once it started.</summary>
     private string? _rootId;
 
+    /// <summary>An input the start leaves out gets the first value the flow lists for it.</summary>
+    private static StartSpec WithInputs(StartSpec start, BrainFlowFile flow)
+    {
+        if (CatalogFlowPolicy.EffectiveSpecOf(flow)?.Inputs is not { } declared) return start;
+        var inputs = declared.ToDictionary(i => i.Key, i => i.Value.Values[0], StringComparer.Ordinal);
+        foreach (var (name, value) in start.Inputs ?? new Dictionary<string, string>()) inputs[name] = value;
+        return start with { Inputs = inputs };
+    }
+
     private async Task<Result> DriveAsync(string workflowId, string runId, StartSpec start, CancellationToken ct)
     {
+        start = WithInputs(start, host.Flow);
         sink.Emit("run.started", new JsonObject
         {
             ["workflow_id"] = workflowId,
@@ -191,6 +211,7 @@ public sealed class Driver(FlowHost host, EventSink sink, IStepClient client, bo
             ProtocolVersion = start.ProtocolVersion,
             Capabilities = start.Capabilities.Count == 0 ? null : start.Capabilities.ToList(),
             Trigger = start.Trigger,
+            Inputs = start.Inputs is { Count: > 0 } inputs ? new Dictionary<string, string>(inputs) : null,
             // Desktop-only roots need a thread's run context; the runner is one device and one thread.
             RunContext = new RunContext { DeviceId = "runner-device", ThreadId = "runner-thread", Origin = RunOrigin.Chat },
         };

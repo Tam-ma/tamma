@@ -95,8 +95,13 @@ public static class BrainFlowSubflows
             foreach (var name in inputs.Keys.Where(n => !contract.Inputs.ContainsKey(n)))
                 yield return $"{child.Key} does not declare input '{name}'";
 
-            // The message that starts a child carries its first step.
-            if (spec.Stages.FirstOrDefault(s => !s.OnlyOnFail && !s.Finally) is not { RequiresApproval: false, SubFlow: null })
+            foreach (var (name, declared) in spec.Inputs ?? new())
+                if (!inputs.TryGetValue(name, out var given) || !declared.Values.Contains(given, StringComparer.Ordinal))
+                    yield return $"{child.Key} needs one of the declared values for input '{name}'";
+
+            // The message that starts a child carries its first step, whichever stages are skipped.
+            var normal = spec.Stages.Where(s => !s.OnlyOnFail && !s.Finally).ToList();
+            if (!normal.Take(normal.FindIndex(s => s.When is null) + 1).All(s => s is { RequiresApproval: false, SubFlow: null }))
                 yield return $"{child.Key} must start with a step of its own, not with an approval or another flow";
 
             var own = spec.Outcomes?.Keys.ToList() ?? new List<string>();

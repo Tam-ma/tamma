@@ -152,6 +152,38 @@ public class CatalogFlowRunnerTests
         Lines(declineOut).Last()["detail"]!.GetValue<string>().Should().Be("not_delivered");
     }
 
+    private static IEnumerable<string> Replies(string output) => Lines(output).Where(e => e["type"]!.GetValue<string>() == "client.reply")
+        .Select(r => $"{r["kind"]!.GetValue<string>()}:{r["stage_id"]!.GetValue<string>()}");
+
+    [Test]
+    public async Task Dry_run_sends_inputs_reports_and_hashes()
+    {
+        var spec = System.Text.Json.JsonSerializer.Deserialize<CatalogFlowSpec>("""
+            { "inputs": {"mode": ["short", "full"]}, "hashes": ["plan"],
+              "stages": [
+                { "stage_id": "draft", "title": "Draft", "role": "developer", "kind": "work", "max_retries": 0, "hash": {"lock": "plan"} },
+                { "stage_id": "check", "title": "Check", "role": "developer", "kind": "work", "max_retries": 0,
+                  "when": [{"input": "mode", "in": ["full"]}], "result": ["good", "poor"],
+                  "output": { "report": {"verdict": {"enum": ["good", "poor"]}, "met": {"count": true}}, "result_from": "verdict",
+                              "rules": [{"if": {"eq": ["met", 0]}, "result": "poor"}] },
+                  "routes": {"good": "next", "poor": "escalate"} },
+                { "stage_id": "work", "title": "Work", "role": "developer", "kind": "work", "max_retries": 0, "hash": {"match": "plan"} } ] }
+            """)!;
+        var file = WriteFlow("plan", "Plan", new[] { "desktop", "saas" }, spec);
+
+        var (code, output, err) = await RunAsync("dry-run", "--definition", file);
+        code.Should().Be(0, err + output);
+        Replies(output).Should().Equal("receipt:draft", "receipt:work");
+
+        (code, output, err) = await RunAsync("dry-run", "--definition", file, "--input", "mode=full");
+        code.Should().Be(0, err + output);
+        Replies(output).Should().Equal("receipt:draft", "receipt:check", "receipt:work");
+        Lines(output).Last()["detail"]!.GetValue<string>().Should().Be("complete");
+
+        (await RunAsync("dry-run", "--definition", file, "--input", "mode=other")).Item1.Should().NotBe(0);
+        (await RunAsync("dry-run", "--definition", file, "--input", "mode")).Item1.Should().NotBe(0);
+    }
+
     [Test]
     public async Task Dry_run_follows_routes_and_can_be_told_the_result()
     {
@@ -176,9 +208,6 @@ public class CatalogFlowRunnerTests
         code.Should().Be(0, err + output);
         Replies(output).Should().Equal("receipt:sort", "receipt:sort", "answer:sort", "receipt:tidy");
         Lines(output).Last()["detail"]!.GetValue<string>().Should().Be("escalate:aborted_by_person");
-
-        static IEnumerable<string> Replies(string output) => Lines(output).Where(e => e["type"]!.GetValue<string>() == "client.reply")
-            .Select(r => $"{r["kind"]!.GetValue<string>()}:{r["stage_id"]!.GetValue<string>()}");
     }
 
     [Test]

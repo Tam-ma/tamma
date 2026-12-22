@@ -118,7 +118,6 @@ public class BrainCellForEachTests
     [Test]
     public void The_field_needs_engine_7()
     {
-        BrainEngine.ApiVersion.Should().Be(7);
         var spec = Flow("", S("list"), Each("each", "list"));
         CatalogFlowPolicy.RequiredEngine(spec).Should().Be(7);
         CatalogFlowPolicy.RequiredEngine(Flow("", S("list"), S("b"))).Should().Be(1);

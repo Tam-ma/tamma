@@ -111,7 +111,7 @@ stages takes the exact versions the index pins for it instead. Directives, event
 
 ## Engine versions
 
-`BrainEngine.ApiVersion` (now 7) rises when the activities, their inputs, the catalog spec fields, the
+`BrainEngine.ApiVersion` (now 8) rises when the activities, their inputs, the catalog spec fields, the
 bridge protocol or the event shapes change. `BrainEngine.Introduced` and `SpecFieldsIntroduced` record
 which engine added each activity, input or spec field; the
 catalog's `engines` table lists them, with the bridge protocols each engine speaks. A test fails
@@ -184,7 +184,7 @@ Without routes a run goes straight down the list. With them, each stage says whe
 | `result` (stage) | The values the step can report in its receipt's `result`, up to 16. A missing or undeclared one is a failed attempt (`result_not_declared`). A malformed one is refused with `400 invalid_result`. |
 | `choices` (gate) | What the person can pick instead of approve and decline: up to 6 ids, each with a label of up to 40 characters. Not on an `only_on_fail` gate. |
 | `routes` (stage) | A route for every result and choice, and for any reserved key below. |
-| `loops` (flow) | Up to 8 named counters, `max` 1 to 10. Routes that name the same loop share it. |
+| `loops` (flow) | Up to 8 named counters, `max` 1 to 10. Routes that name the same loop share it. Without `max`, see engine 8. |
 | `outcomes` (flow) | Up to 16 ways to end, each `complete` or `escalate`. `completed` always exists. An outcome shows as the `reason_code` of `run.finished`. |
 | `finally` (stage) | Runs before the run ends, after any undo. At most 2, in list order. |
 
@@ -209,8 +209,8 @@ Ids match `^[a-z][a-z0-9_-]{0,31}$`.
 | `needs_approval` | the action still needs approval | ask: approve runs the stage again, deny is `denied` |
 | `timed_out` | the wait of a gate, or of a stage's own approval, ran out | on a gate `failed`; else `halt` |
 
-`depth_limit` is for stages that run another flow (see below). `hash_changed` and `next_flow` are
-reserved and refused for now.
+`depth_limit` is for stages that run another flow, and `hash_changed` for stages that match a hash (both
+below). `next_flow` is reserved and refused for now.
 
 What the checker also refuses:
 
@@ -229,7 +229,7 @@ What the checker also refuses:
 
 At run time:
 
-- A pause waits as long as an approval does (`timeout_seconds`, else an hour) and survives a restart.
+- A pause waits as long as an approval does (`timeout_seconds`, else an hour; engine 8 adds `none`) and survives a restart.
   Unanswered, it ends the run with `wait_expired`, after the undo the stage's `failed` route has.
   An answer that comes late or twice gets the run's ending.
 - Only a person can answer: `answered_by` must be `user`, and leaving it out is refused with
@@ -367,6 +367,76 @@ The checker also refuses a `from_stage` that is a gate, that is not earlier, or 
 way; a child flow as `from_stage` when it declares no output besides its codes; `for_each` on any other kind
 of stage, with `sub_flow` or on a `finally` stage; `on_revise_stage` going back over a `for_each` stage that
 changes something; and a route on which the failure of such a stage goes back without a person.
+
+## Values, conditions, locks and open waits (engine 8)
+
+Everything here is a closed id, a count, a bool or a SHA-256. Text stays on the client's computer.
+
+```json
+{
+  "inputs": { "size": { "values": ["small", "large"], "from_labels": { "Size: large": "large" } } },
+  "hashes": ["draft"],
+  "loops": { "edits": {} },
+  "stages": [
+    { "stage_id": "draft", "title": "Draft", "role": "architect", "kind": "work", "hash": { "lock": "draft" } },
+    { "stage_id": "check", "title": "Check", "role": "reviewer", "kind": "work",
+      "when": [{ "input": "size", "in": ["large"] }], "result": ["good", "poor"],
+      "output": { "report": { "verdict": { "enum": ["good", "poor"] }, "met": { "count": true }, "total": { "count": true } },
+                  "result_from": "verdict",
+                  "rules": [{ "if": { "ne": ["met", "total"] }, "result": "poor" }] },
+      "routes": { "good": "next", "poor": "ask" } },
+    { "stage_id": "confirm", "title": "Confirm", "role": "product_owner", "kind": "gate", "binds": "draft", "timeout": "none",
+      "choices": { "yes": "Go ahead", "edit": "Change it" },
+      "routes": { "yes": "next", "edit": { "goto": "draft", "loop": "edits" } } },
+    { "stage_id": "apply", "title": "Apply", "role": "developer", "kind": "work", "hash": { "match": "draft" },
+      "routes": { "hash_changed": "ask" } }
+  ]
+}
+```
+
+### `output`: what a step reports
+
+| Field | Meaning |
+|---|---|
+| `report` | Up to 16 values the receipt's `report` must hold. Each is `{"enum": [ids]}`, `{"count": true}` (0 to 1,000,000), `{"bool": true}` or `{"sha256": true}`. |
+| `result_from` | The enum that is the stage's `result`. It has the same values. |
+| `rules` | Up to 8, checked in order. The first that holds sets the result, or fails the attempt with `failed`. `if` is one of `eq`, `ne`, `gt`, `lte` (a count and a count or number), `is` (a bool) or `in` (an enum). |
+| `local` | Caps the client checks on its own files: `{"max_items": n, "max_chars": n}` per field, or `sections` and `documents` lists. The cell passes it on. |
+
+A value that is missing, not declared or of the wrong type is a failed attempt with `output_invalid`. A rule
+never stands in for a result the step did not report. Not on a gate or with `sub_flow`.
+
+### `inputs` and `when`: stages that may not run
+
+- The start request gives every input one of its values: `"inputs": {"size": "large"}`. There is no
+  default. `from_labels` is for the client, which turns labels into values; the cell never gets a label.
+- `when` holds if every clause does (up to 4). A clause reads an input, or the latest result of an earlier
+  stage. A stage that did not run or failed has no result, so its clause does not hold.
+- A skipped stage is recorded as skipped, never as done, and costs no step.
+- Only normal stages can have `when`, and at least one must not. A stage that changes something may not read
+  a stage that can be skipped.
+- With `sub_flow`, the child's `inputs` are given as fixed texts, and they must be declared values.
+
+### `hash` and `binds`: the same thing that was approved
+
+- `{"lock": N}`: the receipt's `hashes` gives the SHA-256 of N, and the run keeps it. A later lock replaces it.
+- `{"match": N}`: the step gets the locked hash as `sha256`, and the receipt must report the same one. A
+  different one fires `hash_changed` at once, without a retry. Its default is `failed`. A missing one is a
+  failed attempt with `hash_missing`.
+- `binds` on a gate records which hash the person's answer was for, and shows it on the wait.
+- The flow lists up to 4 names in `hashes`. The checker wants a passed lock on every way to a `match` or `binds`.
+
+### `timeout: "none"` and loops without `max`
+
+- On a gate, or inside `{"ask": {...}}`: the run waits until the person answers or cancels. An automatic
+  `decline` is refused here. `expires_at_ms` is 0. It has no `timed_out` route, and `timeout_seconds` cannot be set with it.
+- **Retention**: such a run is not deleted while it waits, so its data can stay longer than the usual limit.
+  Its age counts again from the answer. An `expired` from the client on a parent gets `409 awaiting_human`.
+- A loop without `max` is only for routes a person picks: a gate's `choices`, or a choice of an `ask`. It
+  has no `else`. `max_steps` still caps the run.
+
+Refused with `400`, and the run stays where it was: `missing_inputs`, `invalid_inputs`, `unexpected_inputs`,
+`invalid_report`, `unexpected_report`, `invalid_hashes`, `unexpected_hashes`.
 
 ## Callers
 

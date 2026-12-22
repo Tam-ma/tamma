@@ -16,14 +16,20 @@ namespace Tamma.ElsaServer.BrainCell;
 /// child), otherwise itself. The bridge creates every child with <c>ParentId</c> = the root, and
 /// runs are one level deep: a subtask cannot fan out (<c>DesktopCyclePolicy</c>). If that ever
 /// changes, a grandchild must be grouped under its root here.</param>
-public sealed record RetentionInstance(string Id, string RootId, DateTimeOffset CreatedAt, DateTimeOffset LastUpdated, int RequiresEngine = 1)
+/// <param name="WaitsForPerson">At a wait without a deadline (<c>timeout: "none"</c>).</param>
+/// <param name="AnsweredAt">When a person last answered such a wait.</param>
+public sealed record RetentionInstance(
+    string Id, string RootId, DateTimeOffset CreatedAt, DateTimeOffset LastUpdated, int RequiresEngine = 1,
+    bool WaitsForPerson = false, DateTimeOffset? AnsweredAt = null)
 {
     public static RetentionInstance From(WorkflowInstance i) => new(
         i.Id,
         string.IsNullOrEmpty(i.ParentWorkflowInstanceId) ? i.Id : i.ParentWorkflowInstanceId,
         i.CreatedAt,
         i.UpdatedAt,
-        ElsaBrainCellBridgeService.RequiresEngineOf(i.WorkflowState));
+        ElsaBrainCellBridgeService.RequiresEngineOf(i.WorkflowState),
+        ElsaBrainCellBridgeService.IsOpenEndedWait(i.WorkflowState),
+        ElsaBrainCellBridgeService.AnsweredAtOf(i.WorkflowState));
 }
 
 /// <summary>The two instants a sweep compares against.</summary>
@@ -48,7 +54,9 @@ public sealed record ExpiredRun(string RootId, IReadOnlyList<string> InstanceIds
 ///   interrupted-workflow restarts and heartbeats can keep a stuck instance looking fresh forever,
 ///   so freshness alone is not enough.</item>
 /// </list>
-/// <para>Running and suspended instances are included.</para>
+/// <para>Running and suspended instances are included. The exception is a run in which a catalog flow
+/// waits for a person without a deadline: it is kept until the person answers or cancels, and both
+/// rules count again from the answer.</para>
 /// </summary>
 public static class DesktopRunRetention
 {
@@ -74,9 +82,16 @@ public static class DesktopRunRetention
     }
 
     /// <summary>Whether one run (all its instances) is past retention.</summary>
-    public static bool IsExpired(IReadOnlyCollection<RetentionInstance> run, RetentionCutoffs cutoffs)
-        => run.Count > 0
-           && (run.All(i => i.LastUpdated < cutoffs.Idle) || run.Min(i => i.CreatedAt) < cutoffs.MaxAge);
+    /// <param name="below">Other instances under the run that are not deleted with it, but where a person may be asked.</param>
+    public static bool IsExpired(
+        IReadOnlyCollection<RetentionInstance> run, RetentionCutoffs cutoffs, IReadOnlyCollection<RetentionInstance>? below = null)
+    {
+        var asked = run.Concat(below ?? Array.Empty<RetentionInstance>()).ToList();
+        if (run.Count == 0 || asked.Any(i => i.WaitsForPerson)) return false;
+        var answered = asked.Max(i => i.AnsweredAt) ?? DateTimeOffset.MinValue;
+        return (run.All(i => i.LastUpdated < cutoffs.Idle) && answered < cutoffs.Idle)
+               || (run.Min(i => i.CreatedAt) < cutoffs.MaxAge && answered < cutoffs.MaxAge);
+    }
 
     /// <summary>
     /// Groups <paramref name="members"/> (every instance of the runs being judged) by root and
@@ -350,7 +365,10 @@ public sealed class DesktopCellRetentionService(
             if (roots.Count == 0) return new List<ExpiredRun>();
 
             var members = await LoadRunsAsync(store, roots, ct).ConfigureAwait(false);
-            var expired = DesktopRunRetention.SelectExpired(members, cutoffs).ToList();
+            var expired = new List<ExpiredRun>();
+            foreach (var run in DesktopRunRetention.SelectExpired(members, cutoffs))
+                if (DesktopRunRetention.IsExpired(members.Where(m => m.RootId == run.RootId).ToList(), cutoffs, await LoadBelowAsync(store, run.RootId, ct).ConfigureAwait(false)))
+                    expired.Add(run);
             judgedRoots.UnionWith(roots);
             return expired;
         }
@@ -420,6 +438,19 @@ public sealed class DesktopCellRetentionService(
         return roots.Concat(children).Select(RetentionInstance.From).ToList();
     }
 
+    /// <summary>Every instance at any level below a run's root, whatever flow it is of: a child flow can have any id.</summary>
+    private static async Task<List<RetentionInstance>> LoadBelowAsync(IWorkflowInstanceStore store, string rootId, CancellationToken ct)
+    {
+        var below = new List<RetentionInstance>();
+        for (var parents = new List<string> { rootId }; parents.Count > 0;)
+        {
+            var level = await store.FindManyAsync(new WorkflowInstanceFilter { ParentWorkflowInstanceIds = parents }, ct).ConfigureAwait(false);
+            parents = level.Select(i => i.Id).ToList();
+            below.AddRange(level.Select(RetentionInstance.From));
+        }
+        return below;
+    }
+
     /// <summary>
     /// Deletes one run under its instance locks. Returns the number of instances deleted (0 when
     /// the run is no longer expired or already gone), or <c>null</c> when a lock was busy.
@@ -444,7 +475,7 @@ public sealed class DesktopCellRetentionService(
 
             // Re-read under every lock: nothing in the run can change now.
             run = await LoadRunsAsync(store, new[] { rootId }, ct).ConfigureAwait(false);
-            if (!DesktopRunRetention.IsExpired(run, cutoffs)) return 0;
+            if (!DesktopRunRetention.IsExpired(run, cutoffs, await LoadBelowAsync(store, rootId, ct).ConfigureAwait(false))) return 0;
             // A run pinned to a flow version this cell cannot run belongs to a newer cell: leave it whole.
             if (run.Any(i => i.RequiresEngine > BrainFlows.BrainEngine.ApiVersion)) return 0;
 
