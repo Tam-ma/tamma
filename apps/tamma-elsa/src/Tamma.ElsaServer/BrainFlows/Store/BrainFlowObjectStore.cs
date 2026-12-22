@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Net;
 using System.Security.Cryptography;
@@ -49,6 +50,7 @@ public sealed class RelayBrainFlowObjectStore : IBrainFlowObjectStore, IDisposab
     {
         using var timed = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timed.CancelAfter(_deadline);
+        var started = Stopwatch.GetTimestamp();
         for (var attempt = 1; ; attempt++)
         {
             try
@@ -57,7 +59,10 @@ public sealed class RelayBrainFlowObjectStore : IBrainFlowObjectStore, IDisposab
             }
             catch (Exception ex) when (ex is HttpRequestException or IOException && attempt < Attempts && !timed.IsCancellationRequested)
             {
-                try { await Task.Delay(TimeSpan.FromMilliseconds(500 * attempt), timed.Token).ConfigureAwait(false); }
+                // The relay may say how long to wait. A wait that would pass the deadline is not started.
+                var wait = (ex as RelayBusyException)?.RetryAfter ?? TimeSpan.FromMilliseconds(500 * attempt);
+                if (wait >= _deadline - Stopwatch.GetElapsedTime(started)) throw Unreachable(ex);
+                try { await Task.Delay(wait, timed.Token).ConfigureAwait(false); }
                 catch (OperationCanceledException) when (!ct.IsCancellationRequested) { throw Unreachable(ex); }
             }
             catch (Exception ex) when (ex is not BrainFlowRefusedException && !ct.IsCancellationRequested)
@@ -88,8 +93,10 @@ public sealed class RelayBrainFlowObjectStore : IBrainFlowObjectStore, IDisposab
                 return null;
             case HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden:
                 throw new BrainFlowRefusedException(BrainFlowReasons.AccessDenied, ((int)response.StatusCode).ToString(CultureInfo.InvariantCulture));
+            case HttpStatusCode.BadGateway: // The relay's answer for an object over its size limit: asking again can't help.
+                goto default;
             case >= HttpStatusCode.InternalServerError:
-                throw new HttpRequestException(null, null, response.StatusCode);
+                throw new RelayBusyException(response.StatusCode, RetryAfter(response));
             default:
                 throw new BrainFlowRefusedException(BrainFlowReasons.Unreachable, ((int)response.StatusCode).ToString(CultureInfo.InvariantCulture));
         }
@@ -104,6 +111,18 @@ public sealed class RelayBrainFlowObjectStore : IBrainFlowObjectStore, IDisposab
             buffer.Write(chunk, 0, read);
         }
         return buffer.ToArray();
+    }
+
+    private TimeSpan? RetryAfter(HttpResponseMessage response)
+    {
+        var header = response.Headers.RetryAfter;
+        var wait = header?.Delta ?? (header?.Date is { } at ? at - _time.GetUtcNow() : null);
+        return wait < TimeSpan.Zero ? TimeSpan.Zero : wait;
+    }
+
+    private sealed class RelayBusyException(HttpStatusCode status, TimeSpan? retryAfter) : HttpRequestException(null, null, status)
+    {
+        public TimeSpan? RetryAfter { get; } = retryAfter;
     }
 
     /// <summary>Lowercase hex HMAC-SHA256 over the method, the path as sent, the time and the key id.</summary>

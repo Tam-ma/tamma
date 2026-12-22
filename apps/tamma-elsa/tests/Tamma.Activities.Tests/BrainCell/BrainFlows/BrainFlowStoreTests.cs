@@ -1023,6 +1023,7 @@ public class BrainFlowStoreClientTests
     [TestCase(401, BrainFlowReasons.AccessDenied, 1)]
     [TestCase(403, BrainFlowReasons.AccessDenied, 1)]
     [TestCase(302, BrainFlowReasons.Unreachable, 1)]
+    [TestCase(502, BrainFlowReasons.Unreachable, 1)]
     [TestCase(503, BrainFlowReasons.Unreachable, 3)]
     public async Task Reads_one_object_with_a_signed_request(int status, string? reason, int requests)
     {
@@ -1034,12 +1035,12 @@ public class BrainFlowStoreClientTests
         else
             (await RefusedAsync(store)).Should().Be(reason);
 
-        relay.Seen.Should().HaveCount(requests, "only a server error is tried again, and a redirect is never followed");
+        relay.Seen.Should().HaveCount(requests, "only a server error other than 502 (too large) is tried again, and a redirect is never followed");
         var (path, headers) = relay.Seen[0];
         path.Should().Be("/v1/lite/flow-store/production/index.json");
-        headers[RelayBrainFlowObjectStore.KeyIdHeader].Should().Be("r-test");
-        headers[RelayBrainFlowObjectStore.TimestampHeader].Should().Be("1800000000000");
-        headers[RelayBrainFlowObjectStore.SignatureHeader].Should().Be("bc6de0133c46585a88b0ecdbb2075bf75669d864c09a787344005ed8afc7d9a8");
+        headers["x-tamma-flow-relay-kid"].Should().Be("r-test");
+        headers["x-tamma-flow-relay-ts"].Should().Be("1800000000000");
+        headers["x-tamma-flow-relay-sig"].Should().Be("bc6de0133c46585a88b0ecdbb2075bf75669d864c09a787344005ed8afc7d9a8");
         string.Join(" ", headers.AllKeys.Select(k => headers[k])).Should().NotContain(TestKey);
     }
 
@@ -1050,6 +1051,26 @@ public class BrainFlowStoreClientTests
         await using var relay = new FakeRelay(_ => ++calls == 1 ? 503 : 200);
         using var store = new RelayBrainFlowObjectStore(RelayAt(relay.Url));
         (await store.GetAsync("production/index.json", 100, default)).Should().BeEquivalentTo("hello"u8.ToArray());
+    }
+
+    [Test]
+    public async Task The_relays_retry_after_is_waited_for()
+    {
+        var calls = 0;
+        await using var relay = new FakeRelay(_ => ++calls == 1 ? 503 : 200, retryAfter: "2");
+        using var store = new RelayBrainFlowObjectStore(RelayAt(relay.Url));
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        (await store.GetAsync("production/index.json", 100, default)).Should().BeEquivalentTo("hello"u8.ToArray());
+        watch.Elapsed.Should().BeGreaterThan(TimeSpan.FromSeconds(1.8), "without the header the wait is half a second");
+    }
+
+    [Test]
+    public async Task A_retry_after_past_the_deadline_gives_up_at_once()
+    {
+        await using var relay = new FakeRelay(_ => 503, retryAfter: "3600");
+        using var store = new RelayBrainFlowObjectStore(RelayAt(relay.Url));
+        (await RefusedAsync(store)).Should().Be(BrainFlowReasons.Unreachable);
+        relay.Seen.Should().ContainSingle();
     }
 
     [Test]
@@ -1081,7 +1102,7 @@ public class BrainFlowStoreClientTests
         public string Url { get; }
         public List<(string Path, System.Collections.Specialized.NameValueCollection Headers)> Seen { get; } = new();
 
-        public FakeRelay(Func<string, int> statusFor)
+        public FakeRelay(Func<string, int> statusFor, string? retryAfter = null)
         {
             Url = $"http://localhost:{FreePort()}";
             _listener.Prefixes.Add($"{Url}/");
@@ -1096,6 +1117,7 @@ public class BrainFlowStoreClientTests
                     Seen.Add((http.Request.RawUrl!, http.Request.Headers));
                     http.Response.StatusCode = statusFor(http.Request.RawUrl!);
                     if (http.Response.StatusCode == 302) http.Response.RedirectLocation = $"{Url}/elsewhere";
+                    if (retryAfter is not null) http.Response.AddHeader("Retry-After", retryAfter);
                     http.Response.OutputStream.Write("hello"u8);
                     http.Response.Close();
                 }
