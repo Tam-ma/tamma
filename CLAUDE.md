@@ -562,7 +562,7 @@ In SaaS, the upsert/delete endpoints reject member-role users with 403.
 
 ### Storage
 
-**No prompt text is written in this repo.** `NoPromptTextInSourceTests` fails when system prompt text is added under `apps/tamma-elsa/src`; its two exceptions (the conversation summarizer and the Orchestrator Agent) wait for their stored prompts. The sources are in [Tam-ma/flows](https://github.com/Tam-ma/flows), folder `prompts/`; its CI publishes them to the signed flow store the Brain cells read.
+**No prompt text is written in this repo.** `NoPromptTextInSourceTests` fails when system prompt text is added under `apps/tamma-elsa/src`. It has no exceptions. The sources are in [Tam-ma/flows](https://github.com/Tam-ma/flows), folder `prompts/`; its CI publishes them to the signed flow store the Brain cells read.
 
 - `Tamma.Api` checks the store on an interval (`Services/PromptStore/Published/`): the index's signature, then each file's path, size and SHA-256. The code shared with the engine is `Tamma.FlowStore`.
 - The last good set is kept in `kept_prompt_sets`, `kept_system_prompts` and `kept_prompts` (control plane), so a restart works while the store is offline. A new set is used without a restart.
@@ -573,6 +573,7 @@ In SaaS, the upsert/delete endpoints reject member-role users with 403.
 - Settings: `TAMMA_BRAIN_FLOWS_RELAY_URL`, `TAMMA_BRAIN_FLOWS_RELAY_KEY_ID`, `TAMMA_BRAIN_FLOWS_RELAY_KEY` (required in production), and optionally `TAMMA_BRAIN_FLOWS_CHANNEL` and `TAMMA_BRAIN_FLOWS_REFRESH_MINUTES`.
 - In production the API has its own relay key, made and kept on the server (`flow-relay-api-keys`) and set on the Lite Worker as `FLOW_RELAY_API_KEYS`. Only `.github/workflows/flow-relay-api-key.yml` makes or rotates it; run it once before the first deploy. Nothing is a GitHub secret or variable. Never write `FLOW_RELAY_KEYS`: tamma-brain owns it.
 - `apps/tamma-elsa/contracts/reply-fields.v1.json` lists the fields and values the engine reads from each role and action's reply; the flows repo checks its prompts against it. When `ReplyFieldsFile` fails after a reader changed, run it with `TAMMA_UPDATE_REPLY_FIELDS=1`.
+- A service that lives longer than one request (the Orchestrator Agent, the tool loop's summarizer) reads through `IStoredPromptReader`: a new scope per call, bound to the tenant, so a changed override or a new set reaches the next turn.
 - Tests use a made-up set signed with a test key (`MadeUpPrompts`), never real prompt text.
 
 ### API

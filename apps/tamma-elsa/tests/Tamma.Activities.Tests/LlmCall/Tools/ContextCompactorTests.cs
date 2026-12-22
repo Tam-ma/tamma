@@ -320,11 +320,11 @@ public class ContextCompactorTests
     }
 
     // =====================================================================
-    // BuildSummarizationPrompt Tests
+    // RenderMessages Tests
     // =====================================================================
 
     [Test]
-    public void BuildSummarizationPrompt_IncludesAllMessages()
+    public void RenderMessages_IncludesAllMessages()
     {
         var messages = new List<ConversationMessage>
         {
@@ -333,7 +333,7 @@ public class ContextCompactorTests
             new() { Role = "tool", Content = "config content here", ToolCallId = "t1" }
         };
 
-        var prompt = ContextCompactor.BuildSummarizationPrompt(messages);
+        var prompt = ContextCompactor.RenderMessages(messages);
 
         prompt.Should().Contain("[USER]");
         prompt.Should().Contain("Read the config file");
@@ -342,12 +342,11 @@ public class ContextCompactorTests
         prompt.Should().Contain("[TOOL]");
         prompt.Should().Contain("config content here");
         prompt.Should().Contain("(tool_call_id: t1)");
-        prompt.Should().Contain("---BEGIN CONVERSATION---");
-        prompt.Should().Contain("---END CONVERSATION---");
+        prompt.Should().StartWith("[USER]", "the stored prompt has the instructions");
     }
 
     [Test]
-    public void BuildSummarizationPrompt_TruncatesLongContent()
+    public void RenderMessages_TruncatesLongContent()
     {
         var longContent = new string('x', 3000);
         var messages = new List<ConversationMessage>
@@ -355,7 +354,7 @@ public class ContextCompactorTests
             new() { Role = "user", Content = longContent }
         };
 
-        var prompt = ContextCompactor.BuildSummarizationPrompt(messages);
+        var prompt = ContextCompactor.RenderMessages(messages);
 
         prompt.Should().Contain("...(truncated)");
         // Should contain the first 2000 chars but not the full 3000
@@ -363,7 +362,23 @@ public class ContextCompactorTests
     }
 
     [Test]
-    public void BuildSummarizationPrompt_IncludesToolCallNames()
+    public void RenderMessages_OfALongConversation_ShortensEveryMessage_AndLosesNone()
+    {
+        var messages = Enumerable.Range(0, 200).Select(i => new ConversationMessage
+        {
+            Role = "assistant",
+            Content = $"<m{i}>" + new string('x', 3000),
+            ToolCalls = [new ToolCallInfo($"t{i}", "file_write", new string('y', 5000))],
+        }).ToList();
+
+        var text = ContextCompactor.RenderMessages(messages);
+
+        text.Length.Should().BeLessThanOrEqualTo(ContextCompactor.MaxConversationChars);
+        messages.Select((_, i) => $"<m{i}>").Should().OnlyContain(id => text.Contains(id));
+    }
+
+    [Test]
+    public void RenderMessages_IncludesToolCallNames()
     {
         var messages = new List<ConversationMessage>
         {
@@ -378,7 +393,7 @@ public class ContextCompactorTests
             }
         };
 
-        var prompt = ContextCompactor.BuildSummarizationPrompt(messages);
+        var prompt = ContextCompactor.RenderMessages(messages);
 
         prompt.Should().Contain("file_read");
         prompt.Should().Contain("README.md");
@@ -386,7 +401,7 @@ public class ContextCompactorTests
     }
 
     [Test]
-    public void BuildSummarizationPrompt_NullContent_DoesNotCrash()
+    public void RenderMessages_NullContent_DoesNotCrash()
     {
         var messages = new List<ConversationMessage>
         {
@@ -398,10 +413,10 @@ public class ContextCompactorTests
             }
         };
 
-        var action = () => ContextCompactor.BuildSummarizationPrompt(messages);
+        var action = () => ContextCompactor.RenderMessages(messages);
         action.Should().NotThrow();
 
-        var prompt = ContextCompactor.BuildSummarizationPrompt(messages);
+        var prompt = ContextCompactor.RenderMessages(messages);
         prompt.Should().Contain("[ASSISTANT]");
         prompt.Should().Contain("search_code");
     }

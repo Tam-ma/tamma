@@ -29,11 +29,11 @@ public class ContextCompactor
     /// Delegate for making LLM calls during compaction.
     /// This decouples the compactor from the specific LLM call implementation.
     /// </summary>
-    /// <param name="prompt">The summarization prompt.</param>
+    /// <param name="conversation">The messages to summarize, as text. The caller puts them in the stored prompt.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>The LLM's summary text, or null on failure.</returns>
     public delegate Task<string?> SummarizationCallDelegate(
-        string prompt, CancellationToken cancellationToken);
+        string conversation, CancellationToken cancellationToken);
 
     public ContextCompactor(ILogger<ContextCompactor> logger)
     {
@@ -109,17 +109,16 @@ public class ContextCompactor
             estimatedTokens, contextWindowTokens, messagesToSummarize.Count,
             workflowInstanceId, turnNumber, messages.Count);
 
-        // Build summarization prompt
-        var summaryPrompt = BuildSummarizationPrompt(messagesToSummarize);
+        var conversation = RenderMessages(messagesToSummarize);
         var compactionSw = System.Diagnostics.Stopwatch.StartNew();
 
         try
         {
             _logger.LogDebug(
                 "Summarization LLM call started: WorkflowInstanceId={WorkflowInstanceId}, TurnNumber={TurnNumber}, InputSizeChars={InputSizeChars}",
-                workflowInstanceId, turnNumber, summaryPrompt.Length);
+                workflowInstanceId, turnNumber, conversation.Length);
 
-            var summary = await summarize(summaryPrompt, cancellationToken);
+            var summary = await summarize(conversation, cancellationToken);
 
             compactionSw.Stop();
 
@@ -131,7 +130,7 @@ public class ContextCompactor
                 return (messages, 0, false);
             }
 
-            var summaryTokens = TokenEstimator.EstimateTokens(summaryPrompt) +
+            var summaryTokens = TokenEstimator.EstimateTokens(conversation) +
                                 TokenEstimator.EstimateTokens(summary);
 
             _logger.LogDebug(
@@ -174,37 +173,42 @@ public class ContextCompactor
         }
     }
 
+    /// <summary>The most characters one message is given.</summary>
+    private const int MaxMessageChars = 2000;
+
     /// <summary>
-    /// Build the prompt sent to the LLM for summarizing conversation history.
+    /// The most characters all messages are given. The prompt store cuts a longer value off at its end, which would lose the
+    /// newest messages, so every message is shortened further instead.
     /// </summary>
-    internal static string BuildSummarizationPrompt(List<ConversationMessage> messages)
+    internal const int MaxConversationChars = 100_000;
+
+    /// <summary>The messages as text for the summarizer.</summary>
+    internal static string RenderMessages(List<ConversationMessage> messages)
+    {
+        var limit = MaxMessageChars;
+        var text = RenderMessages(messages, limit);
+        while (text.Length > MaxConversationChars && limit > 50)
+            text = RenderMessages(messages, limit /= 2);
+        return text;
+    }
+
+    private static string RenderMessages(List<ConversationMessage> messages, int limit)
     {
         var sb = new StringBuilder();
-        sb.AppendLine("Summarize the following conversation history between an AI assistant and its tools.");
-        sb.AppendLine("Preserve all key information: what was asked, what files were read/written, what commands");
-        sb.AppendLine("were run, what errors occurred, and what decisions were made. Be concise but complete.");
-        sb.AppendLine();
-        sb.AppendLine("---BEGIN CONVERSATION---");
-        sb.AppendLine();
-
         foreach (var msg in messages)
         {
             sb.AppendLine($"[{msg.Role.ToUpperInvariant()}]");
 
             if (!string.IsNullOrEmpty(msg.Content))
             {
-                // Truncate very long content in the summarization prompt to avoid recursion
-                var content = msg.Content.Length > 2000
-                    ? msg.Content[..2000] + "...(truncated)"
-                    : msg.Content;
-                sb.AppendLine(content);
+                sb.AppendLine(Cut(msg.Content, limit));
             }
 
             if (msg.ToolCalls != null)
             {
                 foreach (var tc in msg.ToolCalls)
                 {
-                    sb.AppendLine($"  -> Tool call: {tc.Name}({tc.ArgumentsJson})");
+                    sb.AppendLine($"  -> Tool call: {tc.Name}({Cut(tc.ArgumentsJson, limit)})");
                 }
             }
 
@@ -216,10 +220,9 @@ public class ContextCompactor
             sb.AppendLine();
         }
 
-        sb.AppendLine("---END CONVERSATION---");
-        sb.AppendLine();
-        sb.AppendLine("Provide a concise summary preserving all essential information:");
-
         return sb.ToString();
     }
+
+    private static string Cut(string? text, int limit)
+        => text is null || text.Length <= limit ? text ?? string.Empty : text[..limit] + "...(truncated)";
 }

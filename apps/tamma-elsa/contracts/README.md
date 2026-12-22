@@ -32,5 +32,10 @@ So a field is missing when `required` is true, its `when` (if any) holds, and ne
 required && (!when || value(when.path) in when.values) && !has(path) && !orElse.some(has)
 ```
 
+`orchestrator/decide-acceptance` is read by the API's Orchestrator (`OrchestratorOutcomeParser`), not by a workflow: either its
+own decision (`acceptance-self`) or a handover to a role (`acceptance-handover`). A reply it cannot read is an escalation. It
+also reads the kind `reject`, which the server turns into an escalation, and `reasoning` when `reasoningSummary` is missing: a
+prompt should ask for neither. `orchestrator/summarize-conversation` replies in plain text, so it is not listed.
+
 The blocker types also ignore `_`, `-` and spaces. Results of agent runs are not in this file: see
 `runner/github-actions/result.schema.json`.

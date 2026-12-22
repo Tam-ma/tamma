@@ -80,6 +80,8 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
     private readonly IToolAuditEmitter? _toolAuditEmitter;
     // Port of Tamma Desktop #595 — the tenant's own dial for this loop's tool calls.
     private readonly IToolLoopDialSource? _dialSource;
+    private readonly Tamma.Api.Services.PromptStore.IStoredPromptReader? _prompts;
+    private readonly Tamma.Data.ITenantContext? _tenantContext;
 
     public InlineToolLoopRunner(
         ILogger<InlineToolLoopRunner>? logger,
@@ -130,7 +132,11 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
         // Port of Tamma Desktop #595 — the tenant's dial, read once per loop. Optional
         // trailing arg: without it (unit compositions, a host with no acceptance rules) the
         // gate keeps its shipped dial. DI supplies TenantToolLoopDialSource in the API.
-        IToolLoopDialSource? dialSource = null)
+        IToolLoopDialSource? dialSource = null,
+        // The stored summarizer prompt. Optional trailing args: without the reader a long
+        // conversation is not compacted. The tenant is the scope's, for a run that names none.
+        Tamma.Api.Services.PromptStore.IStoredPromptReader? prompts = null,
+        Tamma.Data.ITenantContext? tenantContext = null)
     {
         _logger = logger;
         _httpClientFactory = httpClientFactory;
@@ -156,6 +162,8 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
         _scriptedResponder = scriptedResponder;
         _allowlistOptions = allowlistOptions;
         _toolAuditEmitter = toolAuditEmitter;
+        _prompts = prompts;
+        _tenantContext = tenantContext;
     }
 
     /// <summary>The registry a tools-off call runs against: it holds no executor.</summary>
@@ -537,23 +545,34 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
             // CompactIfNeeded handles the "fewer than 6 messages" edge case internally
             if (_contextCompactor != null)
             {
+                var promptOverhead = 0;
                 var (compactedMessages, compactionTokens, wasCompacted) =
                     await _contextCompactor.CompactIfNeeded(
                         messages,
                         loopConfig.ContextWindowTokens,
                         loopConfig.CompactionThreshold,
-                        async (prompt, ct) =>
+                        async (conversation, ct) =>
                         {
-                            // Make a single-turn summarization LLM call using the same provider.
+                            // Make a single-turn summarization LLM call using the same provider, with the
+                            // stored prompt and no tools. Without a prompt it fails like any failed
+                            // summary: the loop goes on with the full conversation.
                             // The scripted provider (2026-08-13) intercepts here too — a scripted
                             // run must never open an HTTP socket, compaction included.
-                            var summaryResponse =
-                                TryScripted(providerName, providerConfig, model, repair, workflowInstanceId)
-                                ?? (dialect == ProviderWireDialect.Anthropic
+                            var summaryResponse = TryScripted(providerName, providerConfig, model, repair, workflowInstanceId);
+                            if (summaryResponse is null)
+                            {
+                                if (_prompts is null) return null;
+                                var prompt = await _prompts.RenderAsync(
+                                    trailContext?.TenantId ?? _tenantContext?.TenantId, "orchestrator", "summarize-conversation",
+                                    new Dictionary<string, string> { ["messages"] = conversation }).ConfigureAwait(false);
+                                promptOverhead = Math.Max(0, TokenEstimator.EstimateTokens(prompt.SystemPrompt)
+                                    + TokenEstimator.EstimateTokens(prompt.UserPrompt) - TokenEstimator.EstimateTokens(conversation));
+                                summaryResponse = dialect == ProviderWireDialect.Anthropic
                                     ? await CallAnthropicMessages(httpClient, providerConfig, model,
-                                        "You are a precise conversation summarizer.", prompt, 2048, 0.3, null)
+                                        prompt.SystemPrompt, prompt.UserPrompt, prompt.MaxTokens, 0.3, null)
                                     : await CallOpenAiCompatible(httpClient, providerConfig, model,
-                                        "You are a precise conversation summarizer.", prompt, 2048, 0.3, null));
+                                        prompt.SystemPrompt, prompt.UserPrompt, prompt.MaxTokens, 0.3, null);
+                            }
 
                             return summaryResponse.Success ? summaryResponse.ResponseText : null;
                         },
@@ -567,7 +586,7 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
                     // observe compaction rather than keeping an uncompacted ref.
                     messages.Clear();
                     messages.AddRange(compactedMessages);
-                    totalPromptTokens += compactionTokens;
+                    totalPromptTokens += compactionTokens + promptOverhead;
                 }
             }
 

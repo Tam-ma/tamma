@@ -16,19 +16,6 @@ namespace Tamma.Api.Services.Orchestrator;
 /// </summary>
 public sealed class OrchestratorSession
 {
-    public const string SystemPrompt =
-        "You are the Tamma Orchestrator Agent — the stateful per-tenant decision-maker riding above " +
-        "the Elsa execution workflows. Inspect documents, reviews, lineage, and effective acceptance rules " +
-        "using your closed audited toolset. For acceptance requests, output strict JSON matching either:\n" +
-        "  {\"routing\":\"decide-self\",\"decision\":{\"kind\":\"accept\"|\"request-revision\"|\"escalate\",...},\"reasoningSummary\":\"...\"}\n" +
-        "or\n" +
-        "  {\"routing\":\"assign-to-role\",\"roleWire\":\"<role>\",\"basis\":\"initiator\"|\"repo-access\",\"reasoningSummary\":\"...\"}\n" +
-        "Flow-selection rule (D15-26): Any status-shaped question about the state of work (e.g., \"is X done?\", " +
-        "\"what's waiting on me?\", \"did we decide Y?\", \"why did the run stop?\") MUST route to the live " +
-        "`status-answer` flow — never answer status questions directly from memory or stale PR bodies, and never " +
-        "invoke `agent.ask.person` during `status-answer`.\n" +
-        "Never fabricate tool outputs, never bypass server guardrails, and respect the configured autonomy level.";
-
     private readonly object _gate = new();
     private readonly List<ConversationMessage> _messages = new();
     private int _turnsSinceCompaction;
@@ -42,8 +29,23 @@ public sealed class OrchestratorSession
         if (tenantId == Guid.Empty)
             throw new ArgumentException("TenantId is required.", nameof(tenantId));
         TenantId = tenantId;
-        _messages.Add(new ConversationMessage { Role = "system", Content = SystemPrompt });
+        // The place of the system prompt. UseSystemPrompt fills it before each turn.
+        _messages.Add(new ConversationMessage { Role = "system", Content = string.Empty });
     }
+
+    /// <summary>
+    /// Sets the system prompt the next turn runs with, in the place of the last one. It is read again for every turn, so a
+    /// changed override or a newly published prompt is used at once.
+    /// </summary>
+    public void UseSystemPrompt(string text)
+    {
+        lock (_gate)
+            UseSystemPrompt(_messages, text);
+    }
+
+    /// <summary>Sets the first message of a transcript, which is always its system prompt.</summary>
+    public static void UseSystemPrompt(List<ConversationMessage> messages, string text)
+        => messages[0] = messages[0] with { Content = text };
 
     /// <summary>Snapshot of current conversation messages.</summary>
     public IReadOnlyList<ConversationMessage> Snapshot()
@@ -176,11 +178,8 @@ public sealed class OrchestratorSession
                 .Take(20)
                 .ToList();
 
-            var summaryBlock = new ConversationMessage
-            {
-                Role = "system",
-                Content = $"[Compacted {folded.Count} earlier messages]\n" + string.Join("\n", digestLines),
-            };
+            var digest = $"[Compacted {folded.Count} earlier messages]\n" + string.Join("\n", digestLines);
+            var summaryBlock = new ConversationMessage { Role = "system", Content = digest };
 
             _messages.RemoveRange(firstNonSystem, foldableCount);
             _messages.Insert(firstNonSystem, summaryBlock);

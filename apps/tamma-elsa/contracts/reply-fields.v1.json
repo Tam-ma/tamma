@@ -206,6 +206,24 @@
         "body"
       ]
     },
+    "orchestrator/decide-acceptance": {
+      "shapes": [
+        "acceptance-handover",
+        "acceptance-self"
+      ],
+      "text": false,
+      "askFor": [
+        "routing",
+        "decision",
+        "kind",
+        "notes",
+        "reason",
+        "detail",
+        "roleWire",
+        "basis",
+        "reasoningSummary"
+      ]
+    },
     "product_owner/analyze-assessment-response": {
       "shapes": [
         "assessment-analysis"
@@ -770,6 +788,101 @@
         "summary": {
           "type": "string",
           "required": false
+        }
+      }
+    },
+    "acceptance-handover": {
+      "reader": "OrchestratorOutcomeParser.ParseAcceptanceOutcome",
+      "fields": {
+        "basis": {
+          "type": "string",
+          "required": false,
+          "values": [
+            "initiator",
+            "repo-access"
+          ],
+          "ignoresCase": true,
+          "otherwise": "initiator"
+        },
+        "reasoning": {
+          "type": "string",
+          "required": false
+        },
+        "reasoningSummary": {
+          "type": "string",
+          "required": false
+        },
+        "roleWire": {
+          "type": "string",
+          "required": true
+        },
+        "routing": {
+          "type": "string",
+          "required": true,
+          "values": [
+            "assign-to-role"
+          ],
+          "ignoresCase": true
+        }
+      }
+    },
+    "acceptance-self": {
+      "reader": "OrchestratorOutcomeParser.ParseAcceptanceOutcome",
+      "fields": {
+        "decision": {
+          "type": "object",
+          "required": true
+        },
+        "decision.detail": {
+          "type": "string",
+          "required": false
+        },
+        "decision.kind": {
+          "type": "string",
+          "required": true,
+          "values": [
+            "accept",
+            "escalate",
+            "reject",
+            "request-revision"
+          ],
+          "ignoresCase": true,
+          "otherwise": "escalate"
+        },
+        "decision.notes": {
+          "type": "string",
+          "required": false
+        },
+        "decision.reason": {
+          "type": "string",
+          "required": false,
+          "values": [
+            "acceptor-judgment",
+            "always-escalate-class",
+            "ambiguity-above-threshold",
+            "blocking-review-violation",
+            "human-required",
+            "reject-requires-human",
+            "rounds-exhausted"
+          ],
+          "ignoresCase": true,
+          "otherwise": "acceptor-judgment"
+        },
+        "reasoning": {
+          "type": "string",
+          "required": false
+        },
+        "reasoningSummary": {
+          "type": "string",
+          "required": false
+        },
+        "routing": {
+          "type": "string",
+          "required": true,
+          "values": [
+            "decide-self"
+          ],
+          "ignoresCase": true
         }
       }
     },
