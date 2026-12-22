@@ -160,6 +160,13 @@ public class ProviderAttemptDiagnostic
     /// <summary>Whether this attempt was skipped due to budget exhaustion.</summary>
     public bool BudgetExhausted { get; set; }
 
+    /// <summary>Why the provider call failed, as the API sent it: one of
+    /// <see cref="Tamma.Core.Text.ProviderFailureReasons"/>. Null is an ordinary failure.</summary>
+    public string? ProviderFailure { get; set; }
+
+    /// <summary>When the provider said to try again, if it did.</summary>
+    public DateTimeOffset? ProviderResetsAt { get; set; }
+
     /// <summary>Port of tamma-desktop #598 — this attempt failed after its tool loop ran a
     /// tool that may change something (<see cref="ChangedTools"/>): the call is not retried
     /// and no other provider runs it.</summary>

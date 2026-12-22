@@ -9,10 +9,8 @@ namespace Tamma.Core.Text;
 /// body is read once, here, where the response arrives, and only the values below leave: never
 /// any of its text. <see cref="Message"/> is Tamma's own sentence built from them.
 ///
-/// <para>The engine and the provider-problem reporter still read a failure's message with
-/// <see cref="AccountRefusal"/> and <see cref="ProviderWire"/>. The sentence uses wording those
-/// readers know, so they answer the same as they did for the provider's own text
-/// (<c>ProviderCallErrorTests</c> checks it).</para>
+/// <para>The sentence is for people. Code uses the typed values, and across the API boundary
+/// <see cref="ProviderFailureReasons"/>; nothing reads the sentence back.</para>
 /// </summary>
 public sealed record ProviderCallError
 {
@@ -59,7 +57,6 @@ public sealed record ProviderCallError
                 case AccountRefusalKind.NotSignedIn: why.Add("the account is not signed in"); break;
             }
             if (KeyRefused) why.Add("the API key was refused");
-            // ProviderWire reads a 403 as a refused key when it names one and no model or policy.
             if (Status == 403 && why.Count == 0) why.Add("the account may not use this model or request");
 
             var text = $"Provider {Provider} answered HTTP {Status}";
@@ -116,13 +113,33 @@ public sealed record ProviderCallError
             Refusal = refusal,
             KeyRefused = refusal == AccountRefusalKind.None
                 && limit != ProviderLimitKind.UsedUp
-                // The prefix keeps a body that starts with one of Tamma's own codes the provider's.
-                && ProviderWire.RefusesAccount("Provider error: " + text, status),
+                && RefusesKey(text, status),
             ResetsAt = HeaderReset(header, at)
                 ?? After(at, retryDelay)
-                ?? After(at, ProviderLimit.RetryWait(text)?.TotalSeconds),
+                ?? After(at, ProviderLimit.RetryWait(text)?.TotalSeconds)
+                ?? ProviderReset.From(text, at),
         };
     }
+
+    /// <summary>
+    /// The provider refused the key: any 401 (authentication), but a 403 only when it says so
+    /// (the key, authentication or billing). A 403 about one model's access, a region or a
+    /// content policy is an ordinary failure of that call: the key works for the rest.
+    /// </summary>
+    private static bool RefusesKey(string text, int status) => status switch
+    {
+        401 => true,
+        403 => KeyWording.IsMatch(text) && !ScopedWording.IsMatch(text),
+        _ => false,
+    };
+
+    private static readonly Regex KeyWording = new(
+        @"api[ _-]?key|x-api-key|authenticat|unauthori[sz]ed|invalid[ _-]?(?:key|token)|credential|billing|payment",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
+
+    private static readonly Regex ScopedWording = new(
+        @"\bmodels?\b|\bregion\b|\bcountry\b|territor|\bpolicy\b|\bpolicies\b",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
 
     private static readonly Regex IdShape = new(
         @"\A[A-Za-z0-9_-]{1,100}\z", RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
@@ -139,7 +156,7 @@ public sealed record ProviderCallError
         if (string.IsNullOrWhiteSpace(value)) return null;
         if (double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var seconds)) return After(now, seconds);
         return DateTimeOffset.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var date)
-            && date > now ? date : null;
+            && After(now, (date - now).TotalSeconds) is not null ? date : null;
     }
 
     /// <summary>A wait of up to a year; anything else is not a wait.</summary>

@@ -3,6 +3,7 @@ using FluentAssertions;
 using NUnit.Framework;
 using Tamma.Activities.LlmCall;
 using Tamma.Activities.LlmCall.Models;
+using Why = Tamma.Core.Text.ProviderFailureReasons;
 
 namespace Tamma.Activities.Tests.LlmCall;
 
@@ -44,18 +45,19 @@ public class ProviderHealthReportTests
         RecordDiagnosticsInlineActivity.NextProvider(new[] { "openai" }, "anthropic", NoneOpen).Should().BeNull("the failed provider is not in it");
     }
 
-    [TestCase("TENANT_NOT_ENTITLED: no plan", null, false)]
-    [TestCase("BUDGET_EXCEEDED: cap reached", "budget", false)]
-    [TestCase("LOOP_EXHAUSTED: 40 turns", null, false)]
-    [TestCase("CONTENT_VALIDATION_FAILED: bad doc", "content_validation", false)]
-    [TestCase("QUOTA_EXHAUSTED: credits used up", "quota", true)]
-    [TestCase("PROVIDER_ERROR: 503 upstream", "transport", true)]
+    [TestCase(Why.TammaDecided, null, false)]
+    [TestCase(Why.TammaDecided, "budget", false)]
+    [TestCase(null, "budget", false)]
+    [TestCase(null, "content_validation", false)]
+    [TestCase(Why.UsedUp, "quota", true)]
+    [TestCase(Why.NoKey, null, true)]
+    [TestCase(Why.Failed, "transport", true)]
     [TestCase(null, "transport", true)]
-    public void OnlyTheProvidersOwnFailures_AreReported(string? error, string? code, bool reported)
+    public void OnlyTheProvidersOwnFailures_AreReported(string? reason, string? code, bool reported)
     {
         RecordDiagnosticsInlineActivity.IsProvidersOwnFailure(new ProviderAttemptDiagnostic
         {
-            ProviderName = "anthropic", Succeeded = false, ErrorMessage = error, FailureCode = code, HttpStatusCode = 403,
+            ProviderName = "anthropic", Succeeded = false, ProviderFailure = reason, FailureCode = code, HttpStatusCode = 403,
         }).Should().Be(reported);
     }
 
@@ -76,20 +78,21 @@ public class ProviderHealthReportTests
         RecordDiagnosticsInlineActivity.ShouldReportSuccess(key, now.AddSeconds(22)).Should().BeFalse();
     }
 
-    private const string PastDue = "PROVIDER_ERROR: Claude Code can't use your Claude subscription, usually because a payment is past due · Pay or renew at https://claude.ai/settings/billing";
-
-    [TestCase(PastDue, 403, true)]
-    [TestCase("PROVIDER_ERROR: Not logged in · Please run /login", 400, true)]
-    [TestCase("ERROR: Your account has been suspended.", 500, true)]
-    [TestCase("TENANT_NOT_ENTITLED: payment is past due on the Tamma plan", 403, false)]
-    [TestCase("QUOTA_EXHAUSTED: You've hit your usage limit", 402, false)]
-    [TestCase("PROVIDER_ERROR: 503 upstream", 503, false)]
-    public void AnAccountRefusal_OpensTheBreakerAtOnce_ForABoundedTime(string error, int status, bool refused)
+    [TestCase(Why.PaymentPastDue, 403, true)]
+    [TestCase(Why.SignedOut, 400, true)]
+    [TestCase(Why.SubscriptionUnusable, 500, true)]
+    [TestCase(Why.KeyRefused, 401, true)]
+    [TestCase(Why.TammaDecided, 403, false)]
+    [TestCase(Why.NoKey, 401, false)]
+    [TestCase(Why.UsedUp, 402, false)]
+    [TestCase(Why.Failed, 503, false)]
+    [TestCase(null, 401, false)]
+    public void AnAccountRefusal_OpensTheBreakerAtOnce_ForABoundedTime(string? reason, int status, bool refused)
     {
         var states = new Dictionary<string, CircuitBreakerState>();
         var diag = new ProviderAttemptDiagnostic
         {
-            ProviderName = "anthropic", Succeeded = false, ErrorMessage = error, FailureCode = "transport", HttpStatusCode = status,
+            ProviderName = "anthropic", Succeeded = false, ProviderFailure = reason, HttpStatusCode = status,
         };
 
         states = RecordDiagnosticsInlineActivity.RecordAttempt(states, "anthropic", diag);
@@ -113,34 +116,41 @@ public class ProviderHealthReportTests
         }
     }
 
+    // The request id is in the message; the reason the API sent is what counts, whatever it says.
+    [TestCase(503, "invalid_grant", Why.Failed, CircuitBreakerStatus.Closed)]
+    [TestCase(403, "region", Why.KeyRefused, CircuitBreakerStatus.Open)]
+    public void TheMessage_IsNotReadBack(int status, string requestId, string reason, CircuitBreakerStatus breaker)
+    {
+        var resetsAt = DateTimeOffset.UtcNow.AddHours(1);
+        var response = JsonSerializer.Deserialize<LlmCallApiResponse>(JsonSerializer.Serialize(new
+        {
+            success = false, failureCode = "PROVIDER_ERROR", httpStatusCode = status,
+            failureReason = $"Provider anthropic answered HTTP {status} (request {requestId}).",
+            providerFailure = reason, providerResetsAt = resetsAt,
+        }))!;
+
+        var diag = CallLlmInlineActivity.MapResponseToVariables(response, "anthropic", null, 1, 10, DateTime.UtcNow).Diagnostic;
+
+        diag.ProviderResetsAt.Should().Be(resetsAt);
+        RecordDiagnosticsInlineActivity.RecordAttempt(new Dictionary<string, CircuitBreakerState>(), "anthropic", diag)["anthropic"]
+            .Status.Should().Be(breaker);
+    }
+
     [Test]
     public void AProviderSetAsideForARefusal_IsNotTheNextProvider()
     {
         var states = RecordDiagnosticsInlineActivity.RecordAttempt(new Dictionary<string, CircuitBreakerState>(), "openai",
-            new ProviderAttemptDiagnostic { ProviderName = "openai", Succeeded = false, ErrorMessage = PastDue, FailureCode = "transport" });
+            new ProviderAttemptDiagnostic { ProviderName = "openai", Succeeded = false, ProviderFailure = Why.PaymentPastDue, FailureCode = "transport" });
 
         RecordDiagnosticsInlineActivity.NextProvider(new[] { "anthropic", "openai", "google" }, "anthropic", states)
             .Should().Be("google");
     }
 
     [Test]
-    public void APlainKeyRefusal_OpensTheBreakerAtOnce()
-    {
-        var states = RecordDiagnosticsInlineActivity.RecordAttempt(new Dictionary<string, CircuitBreakerState>(), "anthropic",
-            new ProviderAttemptDiagnostic
-            {
-                ProviderName = "anthropic", Succeeded = false, HttpStatusCode = 401,
-                ErrorMessage = "PROVIDER_ERROR: {\"error\":{\"type\":\"authentication_error\",\"message\":\"invalid x-api-key\"}}",
-            });
-
-        states["anthropic"].Status.Should().Be(CircuitBreakerStatus.Open);
-    }
-
-    [Test]
     public void TheHold_DoesNotStickAsTheCooldown()
     {
         var states = RecordDiagnosticsInlineActivity.RecordAttempt(new Dictionary<string, CircuitBreakerState>(), "anthropic",
-            new ProviderAttemptDiagnostic { ProviderName = "anthropic", Succeeded = false, ErrorMessage = PastDue, FailureCode = "transport" });
+            new ProviderAttemptDiagnostic { ProviderName = "anthropic", Succeeded = false, ProviderFailure = Why.PaymentPastDue, FailureCode = "transport" });
         states["anthropic"].CooldownPeriod.Should().Be(TimeSpan.FromSeconds(300), "the normal cooldown is kept");
 
         states = CheckCircuitBreakerActivity.RecordSuccess(states, "anthropic");
