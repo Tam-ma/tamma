@@ -310,7 +310,7 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
         {
             var unsupportedMsg = $"{Tamma.Activities.BrainCell.CellCapabilityPolicy.UnsupportedInPoolCode}: "
                 + $"workflow_dispatch is not supported in pool '{capabilities.Pool}'.";
-            await FailAsync(context, request, startedAt, ExecutionModeNames.UnsupportedInPool, unsupportedMsg);
+            await FailAsync(context, request, startedAt, ExecutionModeNames.UnsupportedInPool, AgentRunFailure.UnsupportedInPool, unsupportedMsg);
             return;
         }
 
@@ -334,7 +334,7 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
         if (dispatch is null || collector is null)
         {
             var missing = dispatch is null ? nameof(IAgentDispatchService) : nameof(IAgentResultCollectorService);
-            await FailAsync(context, request, startedAt, mode,
+            await FailAsync(context, request, startedAt, mode, AgentRunFailure.NotConfigured,
                 $"{missing} not registered — WaitForAgentRunActivity requires DI.");
             return false;
         }
@@ -353,14 +353,15 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
         }
         catch (Exception ex)
         {
-            _logger?.LogError(ex, "Agent dispatch threw for {Repository}/{Branch}", request.Repository, request.BranchName);
-            await FailAsync(context, request, startedAt, mode, $"Dispatch error: {ex.Message}");
+            _logger?.LogError("Agent dispatch threw for {Repository}/{Branch} ({ErrorType})",
+                request.Repository, request.BranchName, ex.GetType().Name);
+            await FailAsync(context, request, startedAt, mode, AgentRunFailure.NotDispatched, $"Dispatch error: {ex.Message}");
             return false;
         }
 
         if (!dispatchResult.Success)
         {
-            await FailAsync(context, request, startedAt, mode, dispatchResult.ErrorMessage ?? "Dispatch failed",
+            await FailAsync(context, request, startedAt, mode, AgentRunFailure.NotDispatched, dispatchResult.ErrorMessage ?? "Dispatch failed",
                 dispatchResult.ErrorCode);
             return false;
         }
@@ -444,8 +445,9 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
             $"Agent run timed out after {minutes} minutes with no completion signal",
             request.AgentProvider, ExecutionModeNames.GitHubActions);
         SetResult(context, sentinel);
-        TammaEventEmitter.EmitFailure(context, this, this, _logger, Elapsed(context), sentinel.ErrorMessage!);
-        EmitWait(context, AgentRunWaitEventTypes.TimedOut, new() { ["deadlineMinutes"] = minutes }, sentinel.ErrorMessage);
+        EmitFailed(context, AgentRunFailure.TimedOut, Elapsed(context));
+        EmitWait(context, AgentRunWaitEventTypes.TimedOut, new() { ["deadlineMinutes"] = minutes },
+            AgentRunFailure.Describe(AgentRunFailure.TimedOut));
         await context.CompleteActivityWithOutcomesAsync(OutcomeTimeout);
     }
 
@@ -459,6 +461,8 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
     {
         var request = BuildRequest(context);
         AgentExecutionResult result;
+        // Set when Tamma itself could not get the result; else the result says why it failed.
+        string? reason = null;
 
         var readable = AgentRunCompletionSignal.TryRead(input, out var monitorResult);
         if (readable && monitorResult.WorkflowRunId != 0
@@ -482,6 +486,7 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
         if (!readable)
         {
             _logger?.LogWarning("Unreadable agent-run completion payload for session {SessionId} — failing closed", request.SessionId);
+            reason = AgentRunFailure.SignalUnreadable;
             result = AgentExecutionResult.Failed(
                 "Agent-run completion signal was missing or unreadable",
                 request.AgentProvider, ExecutionModeNames.GitHubActions);
@@ -491,6 +496,7 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
             var collector = context.GetService<IAgentResultCollectorService>();
             if (collector is null)
             {
+                reason = AgentRunFailure.NotConfigured;
                 result = AgentExecutionResult.Failed(
                     "IAgentResultCollectorService not registered — WaitForAgentRunActivity requires DI.",
                     request.AgentProvider, ExecutionModeNames.GitHubActions);
@@ -503,7 +509,9 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
                 }
                 catch (Exception ex)
                 {
-                    _logger?.LogError(ex, "Collect failed for {Repository}/{Branch}", request.Repository, request.BranchName);
+                    _logger?.LogError("Collect failed for {Repository}/{Branch} ({ErrorType})",
+                        request.Repository, request.BranchName, ex.GetType().Name);
+                    reason = AgentRunFailure.CollectFailed;
                     result = AgentExecutionResult.Failed(
                         $"Collect failed: {ex.Message}", request.AgentProvider, ExecutionModeNames.GitHubActions);
                 }
@@ -523,7 +531,7 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
             return true;
 
         SetResult(context, result);
-        EmitEnd(context, result, Elapsed(context));
+        EmitEnd(context, result, Elapsed(context), reason);
         await context.CompleteActivityWithOutcomesAsync(OutcomeReceived);
         return true;
     }
@@ -679,7 +687,7 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
             _logger?.LogInformation("Held session {SessionId} was stopped by {RequestedBy}", stopped.SessionId,
                 stoppedBy ?? "<unknown>");
             SetResult(context, failed);
-            EmitEnd(context, failed, Elapsed(context));
+            EmitEnd(context, failed, Elapsed(context), AgentRunFailure.StoppedByPerson);
             await context.CompleteActivityWithOutcomesAsync(OutcomeReceived);
             return;
         }
@@ -732,16 +740,14 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
         var data = new Dictionary<string, object?>
         {
             ["program"] = program,
-            ["why"] = why,
             ["agentProvider"] = request.AgentProvider,
         };
 
         if (context.GetProperty<object?>(MissingAnswerProperty) is not null)
         {
-            var reason = $"{program} is missing after the person's answer about a missing program, so Tamma does not ask again.";
             data["reason"] = MissingTool.AfterAnswerReason;
-            _logger?.LogWarning("Missing program for session {SessionId} after the answer: {Program}", request.SessionId, program);
-            EmitWait(context, MissingToolEventTypes.Escalated, data, reason);
+            _logger?.LogWarning("A program is missing for session {SessionId} after the person's answer", request.SessionId);
+            EmitWait(context, MissingToolEventTypes.Escalated, data, AgentRunFailure.Describe(MissingTool.AfterAnswerReason));
             return false;
         }
 
@@ -753,6 +759,8 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
         var rerunBookmark = LifecycleBookmarks.ForAgentRunRerun(
             TenantId.GetOrDefault(context), Repository.Get(context), BranchName.Get(context), SessionId.Get(context));
         var holdUntil = DateTimeOffset.UtcNow + ProviderLimitRetry.RerunHold;
+        // The question itself: the person must see which program and why. No other event repeats the why.
+        data["why"] = why;
         data["choices"] = MissingTool.Choices;
         data["rerunBookmark"] = rerunBookmark;
         data["holdUntil"] = holdUntil.ToString("O", CultureInfo.InvariantCulture);
@@ -766,8 +774,8 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
         });
         context.DelayFor(ProviderLimitRetry.RerunHold, OnMissingToolDeadlineAsync);
 
-        _logger?.LogWarning("Missing program for session {SessionId}: {Program}. Asking the person until {HoldUntil}",
-            request.SessionId, program, holdUntil);
+        _logger?.LogWarning("A program is missing for session {SessionId}. Asking the person until {HoldUntil}",
+            request.SessionId, holdUntil);
         EmitWait(context, MissingToolEventTypes.Asked, data);
         return true;
     }
@@ -798,13 +806,13 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
             ["requestedBy"] = requestedBy,
             ["agentProvider"] = request.AgentProvider,
         });
-        _logger?.LogInformation("Missing program {Program} for session {SessionId}: {Answer} (by {RequestedBy})",
-            program, request.SessionId, answer, requestedBy ?? "<unknown>");
+        _logger?.LogInformation("The missing program question for session {SessionId} was answered: {Answer} (by {RequestedBy})",
+            request.SessionId, answer, requestedBy ?? "<unknown>");
 
         if (answer == MissingTool.Stop)
         {
             await EndMissingToolAsync(context, request,
-                $"The person stopped the task: {program} is missing.{(why.Length > 0 ? $" {why}" : "")}");
+                $"The person stopped the task: {program} is missing.{(why.Length > 0 ? $" {why}" : "")}", AgentRunFailure.StoppedByPerson);
             return;
         }
 
@@ -817,13 +825,13 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
         if (!await DispatchAndSuspendAsync(context, BuildRequest(context), DateTime.UtcNow)
             && context.GetVariable<object?>("LastAgentExecutionResult") is AgentExecutionResult failed)
         {
-            var reason = $"The task could not be dispatched again after the person's answer about {program}: {failed.ErrorMessage}";
             EmitWait(context, MissingToolEventTypes.Escalated, new()
             {
                 ["program"] = program,
                 ["agentProvider"] = request.AgentProvider,
-                ["reason"] = MissingTool.NotDispatchedReason,
-            }, reason);
+                ["reason"] = AgentRunFailure.NotDispatched,
+                ["errorCode"] = AgentRunFailure.Code(failed.ErrorCode),
+            }, "The task could not be dispatched again after the person's answer about a missing program.");
         }
     }
 
@@ -840,8 +848,8 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
             ["program"] = program,
             ["agentProvider"] = request.AgentProvider,
             ["reason"] = MissingTool.NoAnswerReason,
-        }, message);
-        await EndMissingToolAsync(context, request, message);
+        }, AgentRunFailure.Describe(AgentRunFailure.NoAnswer));
+        await EndMissingToolAsync(context, request, message, AgentRunFailure.NoAnswer);
     }
 
     /// <summary>
@@ -962,7 +970,7 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
                     "The person stopped the task when the agent asked a question.", request.AgentProvider, ExecutionModeNames.GitHubActions)
                 with { FailureKind = AgentFailureKinds.WaitingOnPerson };
             SetResult(context, stopped);
-            EmitEnd(context, stopped, Elapsed(context));
+            EmitEnd(context, stopped, Elapsed(context), AgentRunFailure.StoppedByPerson);
             await context.CompleteActivityWithOutcomesAsync(OutcomeReceived);
             return;
         }
@@ -974,12 +982,12 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
         if (!await DispatchAndSuspendAsync(context, BuildRequest(context), DateTime.UtcNow)
             && context.GetVariable<object?>("LastAgentExecutionResult") is AgentExecutionResult failed)
         {
-            var reason = $"The task could not be dispatched again after the person answered the agent's question: {failed.ErrorMessage}";
             EmitWait(context, AgentQuestionEventTypes.Escalated, new()
             {
                 ["agentProvider"] = request.AgentProvider,
-                ["reason"] = MissingTool.NotDispatchedReason,
-            }, reason);
+                ["reason"] = AgentRunFailure.NotDispatched,
+                ["errorCode"] = AgentRunFailure.Code(failed.ErrorCode),
+            }, "The task could not be dispatched again after the person answered the agent's question.");
         }
     }
 
@@ -1010,12 +1018,12 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
         catch (JsonException) { return new JsonArray(); }
     }
 
-    private async ValueTask EndMissingToolAsync(ActivityExecutionContext context, AgentExecutionRequest request, string message)
+    private async ValueTask EndMissingToolAsync(ActivityExecutionContext context, AgentExecutionRequest request, string message, string reason)
     {
         var result = AgentExecutionResult.Failed(message, request.AgentProvider, ExecutionModeNames.GitHubActions)
             with { FailureKind = AgentFailureKinds.MissingTool };
         SetResult(context, result);
-        EmitEnd(context, result, Elapsed(context));
+        EmitEnd(context, result, Elapsed(context), reason);
         await context.CompleteActivityWithOutcomesAsync(OutcomeReceived);
     }
 
@@ -1103,15 +1111,15 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
         if (!await DispatchAndSuspendAsync(context, request, DateTime.UtcNow)
             && context.GetVariable<object?>("LastAgentExecutionResult") is AgentExecutionResult failed)
         {
-            var reason = $"The task could not be dispatched again after a provider limit: {failed.ErrorMessage}";
             EmitWait(context, ProviderLimitEventTypes.Escalated, new()
             {
                 ["step"] = ProviderLimitRetry.Person,
                 ["agentProvider"] = request.AgentProvider,
                 ["waits"] = ReadInt(context, LimitWaitsProperty),
                 ["waitedSeconds"] = ReadInt(context, LimitWaitedSecondsProperty),
-                ["reason"] = reason,
-            }, reason);
+                ["reason"] = AgentRunFailure.NotDispatched,
+                ["errorCode"] = AgentRunFailure.Code(failed.ErrorCode),
+            }, "The task could not be dispatched again after a provider limit.");
         }
     }
 
@@ -1128,22 +1136,40 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
         => long.TryParse(context.GetProperty<object?>(property)?.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var v) ? v : 0;
 
     private async ValueTask FailAsync(
-        ActivityExecutionContext context, AgentExecutionRequest request, DateTime startedAt, string mode, string message,
-        string? errorCode = null)
+        ActivityExecutionContext context, AgentExecutionRequest request, DateTime startedAt, string mode, string reason,
+        string message, string? errorCode = null)
     {
-        _logger?.LogError("WaitForAgentRunActivity failed for {Repository}/{Branch}: {Error} ({Code})",
-            request.Repository, request.BranchName, message, errorCode ?? "none");
+        _logger?.LogError("WaitForAgentRunActivity failed for {Repository}/{Branch}: {Reason} ({Code})",
+            request.Repository, request.BranchName, reason, AgentRunFailure.Code(errorCode) ?? "none");
         SetResult(context, AgentExecutionResult.Failed(message, request.AgentProvider, mode) with { ErrorCode = errorCode });
-        TammaEventEmitter.EmitFailure(context, this, this, _logger, DateTime.UtcNow - startedAt, message);
+        EmitFailed(context, reason, DateTime.UtcNow - startedAt, errorCode);
         await context.CompleteActivityWithOutcomesAsync(OutcomeFailed);
     }
 
-    private void EmitEnd(ActivityExecutionContext context, AgentExecutionResult result, TimeSpan elapsed)
+    private void EmitEnd(ActivityExecutionContext context, AgentExecutionResult result, TimeSpan elapsed, string? reason = null)
     {
         if (result.Success)
             TammaEventEmitter.EmitSuccess(context, this, this, _logger, elapsed);
         else
-            TammaEventEmitter.EmitFailure(context, this, this, _logger, elapsed, result.ErrorMessage ?? "unknown");
+            EmitFailed(context, reason ?? AgentRunFailure.ReasonOf(result), elapsed);
+    }
+
+    /// <summary>The activity's failure event: the reason code and its fixed words
+    /// (<see cref="AgentRunFailure"/>), never the text of the agent, a provider or the platform.</summary>
+    private void EmitFailed(ActivityExecutionContext context, string reason, TimeSpan elapsed, string? errorCode = null)
+    {
+        var data = BuildEndData(context);
+        data["reason"] = reason;
+        if (AgentRunFailure.Code(errorCode) is { } code) data["errorCode"] = code;
+        TammaEventEmitter.Emit(context, this, _logger, new TammaEvent
+        {
+            EventType = $"{EventType}.FAILED",
+            Status = "error",
+            Error = AgentRunFailure.Describe(reason),
+            Duration = elapsed,
+            Data = data,
+            Tags = ((ITammaActivity)this).BuildTags(context),
+        });
     }
 
     private void EmitReceived(

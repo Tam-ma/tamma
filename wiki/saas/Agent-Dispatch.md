@@ -112,6 +112,12 @@ A provider already stopped by a limit is not tried again until the task has wait
 
 A new run uses the same branch and session, so it starts from the partial work the stopped run pushed. Each step is recorded on the task's stream: `AGENT_RUN.PROVIDER_LIMIT.WAITING` (`delaySeconds`, `basis`, `resumeAt`), `AGENT_RUN.PROVIDER_LIMIT.REDISPATCHED` (`step` = `switch`, `wait` or `rerun`; a re-run carries `requestedBy`, the person's user id) and `AGENT_RUN.PROVIDER_LIMIT.ESCALATED` (status `error`; a held task adds `heldForRerun`, `rerunBookmark` and `holdUntil`).
 
+### What a failed run records
+
+The activity's events (`AGENT.EXECUTION.FAILED`, `AGENT_RUN.TIMED_OUT` and the `ESCALATED` events) and its logs carry a reason code and fixed words (`AgentRunFailure`), never what the agent, a provider or the platform wrote. That text is only in the activity's `ErrorMessage` output, for the workflow's next step.
+
+`AGENT.EXECUTION.FAILED` has `reason`: the run's `failure_kind`, or `timed_out`, `signal_unreadable`, `collect_failed`, `not_dispatched`, `not_configured`, `unsupported_in_pool`, `stopped_by_person` or `no_answer`. A run that could not be dispatched adds `errorCode`, the API's own code (such as `RUNNER_OUTDATED`). A question the person must answer is the one exception: `AGENT_RUN.QUESTION.ASKED` holds the question, and `AGENT_RUN.MISSING_TOOL.ASKED` the program and why it is needed.
+
 ### A missing program: asked once
 
 The runner tells the agent to install a program it needs into the checkout first (for npm, `npm install --no-save --ignore-scripts <package>`), never for the whole machine. Only when it cannot, the agent ends its reply with `MISSING_TOOL: <program> — <why>`, and the run stops with `failure_kind` `missing_tool` (port of tamma-desktop #538). `WaitForAgentRunActivity` then asks the person once:
