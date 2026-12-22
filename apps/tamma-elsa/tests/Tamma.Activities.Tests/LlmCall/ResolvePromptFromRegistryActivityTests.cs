@@ -158,6 +158,26 @@ public class ResolvePromptFromRegistryActivityTests
         ex.Context["status"].Should().Be(404);
     }
 
+    [TestCase("""{"error":"The prompt was called without: workItemJson.","code":"PROMPT.RENDER.MISSING_VARIABLE"}""", "workItemJson")]
+    [TestCase("not json", "implement-feature")]
+    public async Task CallResolveAsync_AMissingValue_FailsBeforeTheModelCallAndIsNotRetried(string body, string named)
+    {
+        var handler = new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.UnprocessableEntity)
+        {
+            Content = new StringContent(body, System.Text.Encoding.UTF8, "application/json"),
+        });
+
+        using var client = new HttpClient(handler);
+        Func<Task> act = () => ResolvePromptFromRegistryActivity.CallResolveAsync(
+            client, "http://test", "developer", "implement-feature", tenantId: "t-1",
+            variables: new Dictionary<string, object>());
+
+        var ex = (await act.Should().ThrowAsync<TammaError>()).Which;
+        ex.Code.Should().Be("LLM.PROMPT.RENDER.MISSING_VARIABLE");
+        ex.Retryable.Should().BeFalse();
+        ex.Message.Should().Contain(named);
+    }
+
     [Test]
     public async Task CallResolveAsync_500_ThrowsRegistryUnavailableRetryable()
     {

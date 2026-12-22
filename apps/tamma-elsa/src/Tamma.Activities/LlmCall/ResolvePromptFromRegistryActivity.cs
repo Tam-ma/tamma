@@ -243,6 +243,8 @@ public class ResolvePromptFromRegistryActivity : TammaAsyncActivity
     ///   <item><c>LLM.PROMPT.RESOLVE.NO_ROW</c> (non-retryable):
     ///     HTTP 404 (the row genuinely doesn't exist) OR any other 4xx
     ///     (auth/policy — retrying won't help).</item>
+    ///   <item><c>LLM.PROMPT.RENDER.MISSING_VARIABLE</c> (non-retryable): HTTP 422,
+    ///     the prompt needs a value the caller did not give.</item>
     /// </list>
     /// </exception>
     public static async Task<(string Rendered, string SystemPrompt, bool EnableTools, int MaxTokens, string? SystemPromptSha256)> CallResolveAsync(
@@ -304,6 +306,21 @@ public class ResolvePromptFromRegistryActivity : TammaAsyncActivity
                         ["status"] = statusCode,
                     },
                     retryable: true,
+                    severity: TammaErrorSeverity.High);
+            }
+
+            // 422: the prompt exists, but a value it needs was not given. The body names it.
+            if (statusCode == 422)
+            {
+                logger?.LogError("The {Role}/{Action} prompt was called without a value it needs", role, action);
+                string? named = null;
+                try { named = (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("error").GetString(); }
+                catch (Exception ex) when (ex is JsonException or KeyNotFoundException or InvalidOperationException or NotSupportedException) { }
+                throw new TammaError(
+                    "LLM.PROMPT.RENDER.MISSING_VARIABLE",
+                    named ?? $"The prompt for (role='{role}', action='{action}') was called without a value it needs.",
+                    new Dictionary<string, object?> { ["role"] = role, ["action"] = action, ["tenantId"] = tenantId, ["status"] = statusCode },
+                    retryable: false,
                     severity: TammaErrorSeverity.High);
             }
 

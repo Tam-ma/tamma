@@ -19,9 +19,8 @@ namespace Tamma.Activities.Tests.Workflows;
 ///   <item><description>an explicit <b>exhaustion terminal</b> — the guard's False edge
 ///     reaches a LOUD <c>TDD_DEBUG.RETRY.EXHAUSTED</c> emit + a <c>success=false</c>
 ///     failure terminal, NEVER the success path (no silent success);</description></item>
-///   <item><description><b>every dispatched sub-workflow's outcome is routed</b> — the
-///     <c>tdd-cycle</c> result feeds a success gate, and the <c>debugging</c> result
-///     feeds an escalation gate that short-circuits to failure instead of dangling;</description></item>
+///   <item><description>a failed cycle is retried only when another run can help; otherwise the
+///     loop stops at once;</description></item>
 ///   <item><description>run-level <c>TDD_DEBUG.*</c> DCB events at graph boundaries;</description></item>
 ///   <item><description>every activity routes to a terminal (no dangling edge / no hang).</description></item>
 /// </list>
@@ -53,7 +52,7 @@ public class TddWithDebugRetryWorkflowTests
     }
 
     // ================================================================
-    // Sub-workflow mediation — TDD + debugging dispatched (no raw provider call)
+    // Sub-workflow mediation — TDD + diagnosis dispatched (no raw provider call)
     // ================================================================
 
     [Test]
@@ -66,12 +65,12 @@ public class TddWithDebugRetryWorkflowTests
     }
 
     [Test]
-    public void DebugFailure_IsDispatchedToDebuggingWorkflow()
+    public void Failure_IsDiagnosedByTheDebugDiagnosisWorkflow()
     {
         var dispatch = _flowchart.Activities.OfType<DispatchWorkflow>()
-            .FirstOrDefault(d => d.Id == "DispatchTddDebugging");
+            .FirstOrDefault(d => d.Id == "DispatchTddDiagnosis");
         dispatch.Should().NotBeNull();
-        ReadDefinitionId(dispatch!).Should().Be("debugging");
+        ReadDefinitionId(dispatch!).Should().Be("debug-diagnosis");
     }
 
     // ================================================================
@@ -152,7 +151,7 @@ public class TddWithDebugRetryWorkflowTests
     }
 
     // ================================================================
-    // Sub-workflow outcome routing — TDD success gate + debugger escalation gate.
+    // Sub-workflow outcome routing — TDD success gate + can-retry gate.
     // ================================================================
 
     [Test]
@@ -163,37 +162,22 @@ public class TddWithDebugRetryWorkflowTests
 
         // Passed → completed-success emit + success terminal.
         HasEdge("TddSuccess", "True", "EmitCyclePassed").Should().BeTrue();
-        // Failed → capture the real cause → cycle-failed emit → retry guard (the bound).
+        // Failed → capture the real cause → cycle-failed emit → can another run help?
         HasEdge("TddSuccess", "False", "CaptureTddError").Should().BeTrue();
         HasEdge("CaptureTddError", null, "EmitCycleFailed").Should().BeTrue();
-        HasEdge("EmitCycleFailed", null, "TddDebugGuard").Should().BeTrue();
+        HasEdge("EmitCycleFailed", null, "CanRetry").Should().BeTrue();
     }
 
     [Test]
-    public void DebuggerResult_FeedsAnEscalationGate_ThatShortCircuitsToFailure()
+    public void AFailureNoRunCanFix_StopsTheLoop_TheOthersGoBackToItsEntry()
     {
-        // cap.9 — the debugging result is INSPECTED, not blindly looped back.
-        _flowchart.Activities.OfType<FlowDecision>()
-            .Any(d => d.Id == "DebuggerEscalated")
-            .Should().BeTrue("the dispatched debugging outcome must be routed, not dangling");
+        HasEdge("CanRetry", "True", "FailureKnown").Should().BeTrue();
+        HasEdge("FailureKnown", "True", "TddDebugGuard").Should().BeTrue();
+        HasEdge("FailureKnown", "False", "EmitCycleStarted").Should().BeTrue();
 
-        HasEdge("DispatchTddDebugging", null, "DebuggerEscalated").Should().BeTrue();
-
-        // Escalated (debugger success=false) → set reason → loud escalation terminal
-        // (NOT loop back).
-        HasEdge("DebuggerEscalated", "True", "SetReasonEscalated").Should().BeTrue();
-        HasEdge("SetReasonEscalated", null, "EmitDebuggerEscalated").Should().BeTrue();
-        HasEdge("EmitDebuggerEscalated", null, "TddRetryFinishFailure").Should().BeTrue();
-
-        // Not escalated (debugger fixed / soft-fail) → loop back to re-test (via the
-        // STARTED emit, so each cycle dispatch is audited).
-        HasEdge("DebuggerEscalated", "False", "EmitCycleStarted").Should().BeTrue();
-
-        // The escalation gate has only True/False — no dangling.
-        var fromGate = _flowchart.Connections
-            .Where(c => c.Source.Activity.Id == "DebuggerEscalated")
-            .ToList();
-        fromGate.Should().OnlyContain(c => c.Source.Port == "True" || c.Source.Port == "False");
+        HasEdge("CanRetry", "False", "SetReasonStopped").Should().BeTrue();
+        HasEdge("SetReasonStopped", null, "EmitRetryStopped").Should().BeTrue();
+        HasEdge("EmitRetryStopped", null, "TddRetryFinishFailure").Should().BeTrue();
     }
 
     // ================================================================
@@ -229,9 +213,11 @@ public class TddWithDebugRetryWorkflowTests
         _flowchart.Activities.OfType<EmitTddDebugEventActivity>()
             .Any(a => a.Id == "EmitDebugAttempted").Should().BeTrue();
 
-        // increment → emit attempted → dispatch debugging.
+        // increment → emit attempted → diagnose → next cycle.
         HasEdge("IncrTddDebug", null, "EmitDebugAttempted").Should().BeTrue();
-        HasEdge("EmitDebugAttempted", null, "DispatchTddDebugging").Should().BeTrue();
+        HasEdge("EmitDebugAttempted", null, "DispatchTddDiagnosis").Should().BeTrue();
+        HasEdge("DispatchTddDiagnosis", null, "ReadDiagnosis").Should().BeTrue();
+        HasEdge("ReadDiagnosis", null, "EmitCycleStarted").Should().BeTrue();
     }
 
     // ================================================================
@@ -253,39 +239,44 @@ public class TddWithDebugRetryWorkflowTests
 
     // ================================================================
     // Real failure propagation — the failure message carries the actual cause
-    // and distinguishes non-convergence from a debugger escalation (no generic
+    // and distinguishes non-convergence from a stopped loop (no generic
     // "retry limit reached" string; no silent failure).
     // ================================================================
 
     [Test]
-    public void BuildFailureMessage_NotConverged_SurfacesRealCause_AndAttempts()
+    public void BuildFailureMessage_NotConverged_NamesTheLastReason_AndAttempts()
     {
         var msg = TddWithDebugRetryWorkflow.BuildFailureMessage(
             TddDebugEvents.ReasonNotConverged, attempts: 3, maxRetries: 3,
-            lastError: "GREEN phase failed: 2 tests still red in auth.spec.ts");
+            lastReason: "tests-failed");
 
         msg.Should().Contain("did not converge");
         msg.Should().Contain("3/3");
-        msg.Should().Contain("auth.spec.ts", "the REAL underlying cause must be surfaced");
+        msg.Should().Contain("the tests failed on the pushed commit");
         msg.Should().NotBe("TDD debug retry limit reached (3 attempts)",
             "the generic string that dropped the cause must be gone");
     }
 
     [Test]
-    public void BuildFailureMessage_DebuggerEscalated_IsDistinctFromNonConvergence()
-    {
-        var escalated = TddWithDebugRetryWorkflow.BuildFailureMessage(
-            TddDebugEvents.ReasonDebuggerEscalated, 1, 3, "could not fix");
-        var notConverged = TddWithDebugRetryWorkflow.BuildFailureMessage(
-            TddDebugEvents.ReasonNotConverged, 3, 3, "still red");
+    public void BuildFailureMessage_Stopped_NamesTheReason()
+        => TddWithDebugRetryWorkflow.BuildFailureMessage("ci-unsupported", 1, 3, "ci-unsupported")
+            .Should().Be("TDD stopped after 1/3 debug attempt(s) (ci-unsupported): the platform cannot run CI, so the pushed commit could not be tested");
 
-        escalated.Should().Contain("escalated");
-        notConverged.Should().NotContain("escalated");
-        escalated.Should().NotBe(notConverged);
+    [Test]
+    public void ReadAcceptedDiagnosis_TakesOnlyAnAcceptedOneWithHypotheses()
+    {
+        const string hypotheses = """[{"Rank":1,"Description":"off by one","Confidence":0.8,"SuggestedFix":"use <="}]""";
+        Dictionary<string, object> Result(object accepted, string json) => new()
+        { ["accepted"] = accepted, ["hypothesesJson"] = json, ["diagnosisDocumentId"] = "d-1" };
+
+        TddWithDebugRetryWorkflow.ReadAcceptedDiagnosis(Result(true, hypotheses)).Should().Be((hypotheses, "d-1"));
+        TddWithDebugRetryWorkflow.ReadAcceptedDiagnosis(Result(false, hypotheses)).Should().Be(("", ""));
+        TddWithDebugRetryWorkflow.ReadAcceptedDiagnosis(Result(true, "[]")).Should().Be(("", ""));
+        TddWithDebugRetryWorkflow.ReadAcceptedDiagnosis(null).Should().Be(("", ""));
     }
 
     [Test]
-    public void BuildFailureMessage_EmptyError_StillNonEmpty_NoSilentFailure()
+    public void BuildFailureMessage_NoReason_StillNonEmpty_NoSilentFailure()
     {
         var msg = TddWithDebugRetryWorkflow.BuildFailureMessage(
             TddDebugEvents.ReasonNotConverged, 3, 3, "");

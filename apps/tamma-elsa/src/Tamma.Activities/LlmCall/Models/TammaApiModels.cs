@@ -769,6 +769,7 @@ public sealed record AgentRunResultsApiResponse
     [JsonPropertyName("prNumber")] public int? PrNumber { get; init; }
     [JsonPropertyName("prUrl")] public string? PrUrl { get; init; }
     [JsonPropertyName("commitSha")] public string CommitSha { get; init; } = string.Empty;
+    [JsonPropertyName("commitShaFromResult")] public bool CommitShaFromResult { get; init; }
     [JsonPropertyName("filesChanged")] public IReadOnlyList<string> FilesChanged { get; init; } = Array.Empty<string>();
     [JsonPropertyName("commitsCount")] public int CommitsCount { get; init; }
     [JsonPropertyName("checksPassed")] public bool? ChecksPassed { get; init; }

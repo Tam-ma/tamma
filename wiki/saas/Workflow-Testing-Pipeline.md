@@ -5,7 +5,7 @@
 | **Definition ID** | `testing-pipeline` (was `testing` on the old wiki) |
 | **Class** | `TestingWorkflow` |
 | **Source** | `apps/tamma-elsa/src/Tamma.ElsaServer/Workflows/TestingWorkflow.cs` |
-| **Started by** | [CI With Debug Retry](Workflow-CI-With-Debug-Retry) (`CiWithDebugRetryWorkflow.cs:115`), [TDD Cycle](Workflow-TDD-Cycle) (`TddWorkflow.cs:160`, `:246`, `:349`), [Debugging](Workflow-Debugging) (`DebuggingWorkflow.cs:686`, `:839`) and [Mentorship](Workflow-Mentorship) (`MentorshipWorkflow.cs:468`, `:486`). All wait for completion. |
+| **Started by** | [CI With Debug Retry](Workflow-CI-With-Debug-Retry) (`CiWithDebugRetryWorkflow.cs:115`), [TDD Cycle](Workflow-TDD-Cycle) (once per cycle, on the pushed commit), [Debugging](Workflow-Debugging) (`DebuggingWorkflow.cs:686`, `:839`) and [Mentorship](Workflow-Mentorship) (`MentorshipWorkflow.cs:468`, `:486`). All wait for completion. |
 | **Waits** | `WaitForCIResultsActivity` until CI reports or 30 minutes pass; `WaitForAgentRunActivity` while the auto-fix runs in the customer's runner (30 minutes) |
 
 Line references without a path point into the source file above.
@@ -57,9 +57,9 @@ The CI wait is usually resumed by the API's `CiCompletionPollerService`, which s
 | `SessionId` | Guid | Session |
 | `SkillLevel` | int | Default 3; sets gate thresholds |
 | `tenantId` | string | Tenant scope for the CI trigger, the CI wait and the fix run |
-| `maxRetries` | int | Optional; default 3 fix attempts. `1` turns the auto-fix off ([Debugging](Workflow-Debugging) and the TDD RED step do this) |
+| `maxRetries` | int | Optional; default 3 fix attempts. `1` turns the auto-fix off ([Debugging](Workflow-Debugging) and [TDD Cycle](Workflow-TDD-Cycle) do this) |
 | `issueNumber` | int | Optional; the issue the fix run commits under ([CI With Debug Retry](Workflow-CI-With-Debug-Retry) sends it) |
-| `storyId` | string | Optional; the issue number is taken from its tail (`adl-42` → 42) when `issueNumber` is not given ([TDD Cycle](Workflow-TDD-Cycle) sends it) |
+| `storyId` | string | Optional; the issue number is taken from its tail (`adl-42` → 42) when `issueNumber` is not given |
 
 ## Outputs
 

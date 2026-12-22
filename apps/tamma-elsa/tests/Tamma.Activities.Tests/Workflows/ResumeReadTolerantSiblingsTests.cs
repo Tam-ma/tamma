@@ -11,8 +11,8 @@ namespace Tamma.Activities.Tests.Workflows;
 /// <see cref="JsonElement"/> flag (the switch-expression <c>_ =&gt; false</c> arm used to
 /// drop it to <c>false</c>, silently mis-branching a merge/assessment/tdd/review success).
 ///
-/// <para>These exercise the two reads that already expose a pure boundary —
-/// <see cref="AssessmentWorkflow.ReadSuccessFlag"/> and <see cref="TddWorkflow.ExtractPassed"/>.
+/// <para>This exercises the read that already exposes a pure boundary —
+/// <see cref="AssessmentWorkflow.ReadSuccessFlag"/>.
 /// The JsonElement-true case fails before the read-back fix and passes after; boxed-bool
 /// and string behaviour is unchanged (the coercion is fail-closed on unknown shapes). The
 /// remaining inline sibling sites (MergeApproval / ReviewFix <c>ExtractGenerateSuccess</c>,
@@ -58,38 +58,5 @@ public class ResumeReadTolerantSiblingsTests
     {
         AssessmentWorkflow.ReadSuccessFlag(Result("other", true)).Should().BeFalse();
         AssessmentWorkflow.ReadSuccessFlag(null).Should().BeFalse();
-    }
-
-    // ---------------------------------------------------------------------
-    // TddWorkflow.ExtractPassed — dispatched testing-pipeline `passed` flag
-    // ---------------------------------------------------------------------
-
-    [Test]
-    public void ExtractPassed_BoxedBool_ReadsThrough()
-    {
-        TddWorkflow.ExtractPassed(Result("passed", true)).Should().BeTrue();
-        TddWorkflow.ExtractPassed(Result("passed", false)).Should().BeFalse();
-    }
-
-    [Test]
-    public void ExtractPassed_String_IsTolerant()
-    {
-        TddWorkflow.ExtractPassed(Result("passed", "true")).Should().BeTrue();
-        TddWorkflow.ExtractPassed(Result("passed", "false")).Should().BeFalse();
-    }
-
-    [Test]
-    public void ExtractPassed_JsonElement_IsTolerant()
-    {
-        // Fails before the read-back fix (the boxed-bool/string `if`s dropped the JsonElement).
-        TddWorkflow.ExtractPassed(Result("passed", JsonBool(true))).Should().BeTrue();
-        TddWorkflow.ExtractPassed(Result("passed", JsonBool(false))).Should().BeFalse();
-    }
-
-    [Test]
-    public void ExtractPassed_MissingOrNull_IsFalse()
-    {
-        TddWorkflow.ExtractPassed(Result("other", true)).Should().BeFalse();
-        TddWorkflow.ExtractPassed(null).Should().BeFalse();
     }
 }

@@ -22,8 +22,11 @@ internal sealed record Answer(string? Outcome = null, params (string Name, objec
 /// <summary>What one run did.</summary>
 internal sealed record ScriptedRun(
     IReadOnlyList<string> Path, IReadOnlyList<string> Events, IDictionary<string, object> Output,
-    WorkflowStatus Status, IReadOnlyList<string> Incidents)
+    WorkflowStatus Status, IReadOnlyList<string> Incidents, IReadOnlyList<(string Id, IDictionary<string, object> Inputs)> Inputs)
 {
+    /// <summary>The input of each dispatch of this child workflow, in order.</summary>
+    public IReadOnlyList<IDictionary<string, object>> Dispatched(string activityId) => Inputs
+        .Where(i => i.Id == activityId).Select(i => (IDictionary<string, object>)i.Inputs["Input"]).ToList();
     public int Count(string activityId) => Path.Count(p => p == activityId);
     public override string ToString() =>
         $"{Status} incidents=[{string.Join("; ", Incidents)}]\n  path: {string.Join(" ", Path)}\n  events: {string.Join(" ", Events)}\n" +
@@ -46,6 +49,7 @@ internal static class ScriptedWorkflowRunner
     {
         var path = new List<string>();
         var events = new List<string>();
+        var inputs = new List<(string, IDictionary<string, object>)>();
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddSingleton(new Tamma.Activities.Security.ProviderAllowlist());
@@ -60,7 +64,11 @@ internal static class ScriptedWorkflowRunner
                 path.Add(id);
                 if (path.Count > MaxSteps) context.WorkflowExecutionContext.Cancel();
                 if (IsFaked(context.Activity))
-                    context.WorkflowExecutionContext.ExecuteDelegate = c => AnswerAsync(c, script(id, path.Count(p => p == id)), events);
+                    context.WorkflowExecutionContext.ExecuteDelegate = c =>
+                    {
+                        inputs.Add((id, ReadInputs(c)));
+                        return AnswerAsync(c, script(id, path.Count(p => p == id)), events);
+                    };
                 await next(context);
             }))));
         await using var provider = services.BuildServiceProvider();
@@ -69,7 +77,18 @@ internal static class ScriptedWorkflowRunner
             .RunAsync(workflow, new RunWorkflowOptions { Input = input });
         var state = result.WorkflowState;
         return new ScriptedRun(path, events, state.Output, state.Status,
-            state.Incidents.Select(i => $"{i.ActivityId}: {i.Message}").ToList());
+            state.Incidents.Select(i => $"{i.ActivityId}: {i.Message}").ToList(), inputs);
+    }
+
+    // What each input of the step was when it ran.
+    private static Dictionary<string, object> ReadInputs(ActivityExecutionContext context)
+    {
+        var read = new Dictionary<string, object>();
+        foreach (var property in context.Activity.GetType().GetProperties())
+            if (typeof(Input).IsAssignableFrom(property.PropertyType) && property.GetValue(context.Activity) is Input input
+                && context.ExpressionExecutionContext.Get(input.MemoryBlockReference()) is { } value)
+                read[property.Name] = value;
+        return read;
     }
 
     private static bool IsFaked(IActivity activity) =>

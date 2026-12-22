@@ -340,7 +340,7 @@ public class WorkflowStructureTests
     }
 
     [Test]
-    public void TddWithDebugRetryWorkflow_DispatchesToTddCycleAndDebugging()
+    public void TddWithDebugRetryWorkflow_DispatchesToTddCycleAndDiagnosis()
     {
         // Arrange & Act
         var workflow = new TddWithDebugRetryWorkflow();
@@ -350,14 +350,14 @@ public class WorkflowStructureTests
         // Find DispatchWorkflow activities
         var dispatches = flowchart.Activities.OfType<DispatchWorkflow>().ToList();
 
-        // Assert — should dispatch to "tdd-cycle" and "debugging"
+        // Assert — should dispatch to "tdd-cycle" and "debug-diagnosis"
         dispatches.Should().HaveCountGreaterOrEqualTo(2,
-            "TDD retry workflow should dispatch to at least tdd-cycle and debugging");
+            "TDD retry workflow should dispatch to at least tdd-cycle and debug-diagnosis");
 
         // Verify by activity ID (more reliable than extracting Input<string> literals)
         var dispatchIds = dispatches.Select(d => d.Id).ToList();
         dispatchIds.Should().Contain("DispatchTddCycle", "should dispatch to TDD cycle");
-        dispatchIds.Should().Contain("DispatchTddDebugging", "should dispatch to debugging");
+        dispatchIds.Should().Contain("DispatchTddDiagnosis", "should diagnose the failure");
     }
 
     // ================================================================
