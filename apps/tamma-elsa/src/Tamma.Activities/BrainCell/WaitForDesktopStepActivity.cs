@@ -204,7 +204,8 @@ public class WaitForDesktopStepActivity : Activity
             return false;
 
         Outcome.Set(context, OutcomeExpired);
-        ReceiptJson.Set(context, (string?)null);
+        // Only there when the cell found a refusal in a flow this step started.
+        ReceiptJson.Set(context, ReadString(context.WorkflowInput, DesktopStepMailbox.InputReceipt));
         ChildResultsJson.Set(context, (string?)null);
 
         DesktopEventLedger.Append(

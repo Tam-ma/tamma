@@ -309,7 +309,8 @@ public class BrainCellEachChildBridgeTests
 
         var now = Body((await ResumeAsync(parent)).Value!);
         now.Children.Select(c => c.Target).Should().Equal("target-2");
-        now.ChildStates!.Select(s => (s.Target, s.State)).Should().Equal(("target-0", ChildRunState.WaitingForPerson), ("target-2", ChildRunState.Running));
+        now.ChildStates!.Select(s => (s.Target, s.State))
+            .Should().Equal(("target-0", ChildRunState.WaitingForPerson), ("target-1", ChildRunState.Ended), ("target-2", ChildRunState.Running));
         await _cell.NextAsync(At(now.Children[0]), "look", Done("fine"));
 
         await _cell.RespondAsync(waiting, WaitOf(waiting).WaitId, "yes");
@@ -326,6 +327,83 @@ public class BrainCellEachChildBridgeTests
         await _cell.RespondAsync(asked, WaitOf(asked).WaitId, "decline");
         (await JoinedAsync(parent, "escalated")).Decision.Should().BeOfType<InternalCellDecision.NotDelivered>();
         (await ChildrenAsync(parent.ElsaInstanceId)).Should().HaveCount(1, "no new child starts after it");
+    }
+
+    /// <summary>Pushes, but only after a person said yes.</summary>
+    private static BrainFlowFile Pushes() => SampleSubFlows.File("sample-child",
+        Flow("", S("look"), S("send", """ "call": {"type": "git_action", "key": "push"}, "human_approval_action": "git.push" """, "bookkeeping")));
+
+    private async Task RefuseAsync(InternalChildSpawn child)
+    {
+        var asked = await _cell.NextAsync(At(child), "look", Done());
+        await _cell.RespondAsync(asked, WaitOf(asked).WaitId, "decline");
+    }
+
+    /// <summary>The cell's own deadline for a run whose client stays away.</summary>
+    private async Task<bool> DeadlineAsync(string id)
+    {
+        using var scope = _cell.Services.CreateScope();
+        var bridge = (ElsaBrainCellBridgeService)scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
+        return await bridge.ExpireParkedRunAsync(id, DateTimeOffset.UtcNow.AddDays(1), default);
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task A_refusal_counts_also_when_the_client_never_reports_it(bool clientSaysSo)
+    {
+        await CellAsync(Plan(EachChild(each: Parallel, fields: Asks)), Pushes());
+        var parent = await SpawnedAsync(2, new[] { "calls_and_fill" });
+        await RefuseAsync(Body(parent).Children[0]);
+        if (clientSaysSo) (await ResumeAsync(parent, expired: true)).Value!.Decision.Should().BeOfType<InternalCellDecision.NotDelivered>();
+        else (await DeadlineAsync(parent.ElsaInstanceId)).Should().BeTrue();
+
+        (await TryStartAsync(also: new[] { "calls_and_fill" })).Value!.Decision.Should().BeOfType<InternalCellDecision.NotDelivered>();
+        (await ChildrenAsync(parent.ElsaInstanceId)).Should().HaveCount(2).And.OnlyContain(c => c.Status == WorkflowStatus.Finished);
+        _api.Ends(parent.ElsaInstanceId).Should().ContainSingle().Which.ToString().Should().Contain("not_delivered").And.NotContain("run_expired");
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task A_refusal_two_levels_down_counts_too(bool clientSaysSo)
+    {
+        await CellAsync(Plan(Sub("run", "sample-mid")), SampleSubFlows.File("sample-mid", Flow("", S("list"), EachChild(each: Parallel))), Pushes());
+        var root = (await SendAsync((await TryStartAsync(also: new[] { "calls_and_fill" })).Value!, "list", Done())).Value!;
+        var mid = (await SendAsync(At(Body(root).Children.Single()), "list", Done(targets: 2))).Value!;
+        await RefuseAsync(Body(mid).Children[1]);
+        if (clientSaysSo) (await ResumeAsync(root, expired: true)).Ok.Should().BeTrue();
+        else (await DeadlineAsync(root.ElsaInstanceId)).Should().BeTrue();
+
+        (await TryStartAsync(also: new[] { "calls_and_fill" })).Value!.Decision.Should().BeOfType<InternalCellDecision.NotDelivered>();
+        foreach (var id in new[] { root.ElsaInstanceId, mid.ElsaInstanceId })
+            _api.Ends(id).Should().ContainSingle().Which.ToString().Should().Contain("not_delivered");
+    }
+
+    [Test]
+    public async Task A_cancel_stays_a_cancel()
+    {
+        await CellAsync(Plan(EachChild(each: Parallel, fields: Asks)), Pushes());
+        var parent = await SpawnedAsync(2, new[] { "calls_and_fill" });
+        await RefuseAsync(Body(parent).Children[0]);
+        var res = await BridgeAsync(b => b.CancelAsync(new InternalCellCancelRequest { RunId = "run", Caller = Caller(Pool), ElsaInstanceId = parent.ElsaInstanceId }, default));
+        res.Value!.Decision.Should().BeOfType<InternalCellDecision.Halt>().Which.Reason.Code.Should().Be(HaltCode.Cancelled);
+    }
+
+    [Test]
+    public async Task A_client_that_restarts_can_still_report_every_child()
+    {
+        await CellAsync(Plan(EachChild(each: Parallel), S("after")), Child());
+        var parent = await SpawnedAsync(3);
+        await EndChildrenAsync(parent, "fine", "fine", "fine");
+
+        // All it has is what the cell tells it now.
+        var now = Body((await ResumeAsync(parent)).Value!);
+        now.Children.Should().BeEmpty();
+        now.ChildStates!.Select(s => (s.ChildRunId, s.Target, s.State)).Should()
+            .Equal(Body(parent).Children.Select(c => (c.ElsaInstanceId, c.Target, ChildRunState.Ended)));
+        BrainCellWire.Serialize(now.ChildStates![0]).Should().Contain("\"state\":\"ended\"");
+        var active = await BridgeAsync(b => b.ActiveAsync(new InternalCellActiveRequest { Caller = Caller(Pool) }, default));
+        active.Value!.Runs.Single().ChildStates.Should().BeEquivalentTo(now.ChildStates);
+        StageOf(await JoinedAsync(parent, "ok", "ok", "ok")).Should().Be("after");
     }
 
     // ── repeats, crashes and the end of the parent ──────────────────────

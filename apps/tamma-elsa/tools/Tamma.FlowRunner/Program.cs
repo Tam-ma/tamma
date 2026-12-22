@@ -187,7 +187,7 @@ public static class Program
 
         var results = new List<Driver.Result>
         {
-            await RunOneAsync(flow, library, sink, control, new ScriptClient(recording.Replies, sink), recording.Start, ct).ConfigureAwait(false),
+            await RunOneAsync(flow, library, sink, control, new ScriptClient(recording.Replies, sink, recording.Listed), recording.Start, ct).ConfigureAwait(false),
         };
         var left = Outcomes(sink);
         IReadOnlyList<StepOutcome> expected = recording.Outcomes;
@@ -217,7 +217,7 @@ public static class Program
                 return ExitNeedsNewerEngine;
             }
             results.Add(await RunOneAsync(
-                other, otherLibrary, otherSink, RunControl.None, new ScriptClient(recording.Replies, otherSink), recording.Start, ct).ConfigureAwait(false));
+                other, otherLibrary, otherSink, RunControl.None, new ScriptClient(recording.Replies, otherSink, recording.Listed), recording.Start, ct).ConfigureAwait(false));
             expected = left;
             actual = Outcomes(otherSink);
             (expectedEnd, actualEnd) = (actualEnd, End(otherSink));

@@ -637,10 +637,12 @@ Worktrees, branches and merging are the client's work; the cell knows nothing ab
 `count_targets: true`, and its receipt answers with `targets`, a number. When a child flow makes the list,
 `count_targets` is on the `spawn_sub_workflows` answer and `targets` on the receipt that reports the child. No
 number (`items_missing`), zero (`no_targets`) or more than `max` (`too_many_items`) fails the stage before any child
-starts. That costs one step and takes the `failed` route.
+starts. That costs one step and takes the `failed` route. Items that another `for_each` stage reports for the same
+list never stand in for `targets`.
 
 **The answer** is `spawn_sub_workflows` with `for_each`, `output` and one child for each target that starts now. Every
-child and every `child_states` entry has its `target` (`target-0`, `target-1`, …). In `sequential` mode there is one
+child and every `child_states` entry has its `target` (`target-0`, `target-1`, …). `child_states` lists every child of the answer:
+`running`, `waiting_for_person` or `ended`. So a client that restarts can still report the ended ones. In `sequential` mode there is one
 child per answer, and the report on it gets the next one. A child that waits for a person holds up no other in
 `parallel` mode.
 
@@ -660,6 +662,9 @@ child per answer, and the report on it gets the next one. A child that waits for
 **One result for the stage:** `completed` when every child completed and none has a merge conflict, else `escalated`
 when one of them escalated or has a conflict, else `halted`. Only these have a route, never an outcome of the child.
 A refused delivery in any child ends the run as `not_delivered` before any route, once the children that run have ended.
+A part that is already running finishes its own work, including child flows it starts itself, and every push still
+asks a person; only the stage itself starts no further part after a refusal. When the parent expires before the report,
+the refusal still counts: it ends as `not_delivered`, not `run_expired` (so does every `sub_flow` parent). A cancel stays `cancelled`.
 
 **Again.** Only a person starts anything again. `retry`, or a choice that goes back to the stage, starts only the
 parts that did not complete or had a conflict. When none is left the stage passes without starting one. When

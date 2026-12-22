@@ -31,6 +31,12 @@ public sealed record CatalogTargetState
     /// <summary>How many targets a list has, by the stage that made it: the first count a client reported since then.</summary>
     public Dictionary<string, int> Counts { get; init; } = new(StringComparer.Ordinal);
 
+    /// <summary>
+    /// The same, but only as the listing step itself reported it (<c>targets</c>). Only this number starts flows:
+    /// one counted from items never does. Null in a flow without such a stage.
+    /// </summary>
+    public Dictionary<string, int>? Listed { get; init; }
+
     /// <summary>By <c>for_each</c> stage: what it changed, or may have. A stage that changed nothing is not here.</summary>
     public Dictionary<string, CatalogChangedTargets> Changed { get; init; } = new(StringComparer.Ordinal);
 
@@ -282,6 +288,7 @@ public static partial class CatalogFlowPolicy
             Targets = targets with
             {
                 Counts = targets.Counts.Where(c => c.Key != listing.StageId).ToDictionary(c => c.Key, c => c.Value, StringComparer.Ordinal),
+                Listed = targets.Listed?.Where(c => c.Key != listing.StageId).ToDictionary(c => c.Key, c => c.Value, StringComparer.Ordinal),
                 Changed = targets.Changed.ToDictionary(c => c.Key,
                     c => ListOf(stages, stages[IndexOf(stages, c.Key)]) == listing.StageId ? c.Value with { OtherList = true } : c.Value,
                     StringComparer.Ordinal),

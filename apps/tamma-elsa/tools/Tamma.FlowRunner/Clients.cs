@@ -35,6 +35,16 @@ public sealed class StubClient(IReadOnlyList<BrainFlowFile> flows, StubOverrides
         return reply;
     }
 
+    /// <summary>One, or the <c>targets</c> the stubs file gives that stage.</summary>
+    public int? TargetsListedBy(string workflowId, string instanceId, string stageId)
+    {
+        var over = overrides.Next(workflowId, stageId, receipt: true);
+        var count = StubOverrides.Merge(new JsonObject { ["targets"] = 1 }, over?.Receipt)["targets"]?.GetValue<int>();
+        _targets.Remove((instanceId, stageId));
+        if (count is { } listed) _targets[(instanceId, stageId)] = listed;
+        return count;
+    }
+
     private ClientReply? Answer(Directive directive)
     {
         var over = overrides.Next(directive.WorkflowId, directive.StageId, directive.Decision is InternalCellDecision.Execute);
@@ -276,9 +286,13 @@ public sealed class StubOverrides
 /// A receipt is the bridge's <c>StepReceipt</c> wire shape. An answer's <c>wait_id</c> may be
 /// left out: it is taken from the directive.
 /// </remarks>
-public sealed class ScriptClient(IReadOnlyList<ClientReply> replies, EventSink sink) : IStepClient
+/// <param name="listed">Of a recording: how many targets each child flow listed, in order. Without it, one.</param>
+public sealed class ScriptClient(IReadOnlyList<ClientReply> replies, EventSink sink, IReadOnlyList<ListedTargets>? listed = null) : IStepClient
 {
-    private int _next;
+    private int _next, _nextListed;
+
+    public int? TargetsListedBy(string workflowId, string instanceId, string stageId)
+        => listed?.ElementAtOrDefault(_nextListed) is { } next && next.StageId == stageId ? listed[_nextListed++].Count : 1;
 
     public static (StartSpec Start, List<ClientReply> Replies) Load(string json)
     {

@@ -1170,7 +1170,7 @@ public sealed class ActiveRunDto
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<ActiveRunDto>? Children { get; init; }
 
-    /// <summary>While a <c>sub_flow</c> stage runs its child: where that child stands, until it ends.</summary>
+    /// <summary>While a <c>sub_flow</c> stage runs its child: where that child stands, until it ends. With <c>for_each</c>: every child of the round, ended ones too.</summary>
     [JsonPropertyName("child_states")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<ChildStateDto>? ChildStates { get; init; }
@@ -1817,9 +1817,9 @@ public sealed class InternalChildSpawn
     public string? Target { get; init; }
 }
 
-/// <summary>What an unfinished child of a <c>sub_flow</c> stage is doing.</summary>
+/// <summary>What a child of a <c>sub_flow</c> stage is doing. <c>ended</c> only in a stage with <c>for_each</c>.</summary>
 [JsonConverter(typeof(SnakeCaseEnumConverter<ChildRunState>))]
-public enum ChildRunState { Running, WaitingForPerson }
+public enum ChildRunState { Running, WaitingForPerson, Ended }
 
 public sealed class ChildStateDto
 {
@@ -1859,7 +1859,7 @@ public sealed class SpawnSubWorkflowsBody
     [JsonPropertyName("children")] public required List<InternalChildSpawn> Children { get; init; }
 
     /// <summary>
-    /// Of a <c>sub_flow</c>: every unfinished child. <see cref="Children"/> then holds only those at a step,
+    /// Of a <c>sub_flow</c>: every unfinished child, and with <c>for_each</c> the ended ones too. <see cref="Children"/> then holds only those at a step,
     /// because asking again for where the parent is answers this body again.
     /// </summary>
     [JsonPropertyName("child_states")]

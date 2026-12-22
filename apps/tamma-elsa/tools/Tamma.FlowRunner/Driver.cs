@@ -87,6 +87,9 @@ public interface IStepClient
 {
     /// <summary>The reply to <paramref name="directive"/> (an <c>execute</c> or <c>await_human</c>), or null to stop.</summary>
     ClientReply? Reply(Directive directive);
+
+    /// <summary>How many targets the child flow of a stage listed. Asked once, when the cell wants that number with the report on the child.</summary>
+    int? TargetsListedBy(string workflowId, string instanceId, string stageId) => 1;
 }
 
 /// <summary>A directive waiting for the client, from the root run or one of its children.</summary>
@@ -232,12 +235,16 @@ public sealed class Driver(FlowHost host, EventSink sink, IStepClient client, bo
             var (next, fanIn) = await NextAsync(last, _rootId!, ct).ConfigureAwait(false);
             if (fanIn is not null)
             {
-                sink.Emit("bridge.fan_in", new JsonObject
+                var asksTargets = _countTargets.Contains(fanIn.BookmarkToken);
+                var targets = asksTargets ? client.TargetsListedBy(fanIn.WorkflowId, fanIn.ElsaInstanceId, fanIn.StageId) : null;
+                var line = new JsonObject
                 {
                     ["elsa_instance_id"] = fanIn.ElsaInstanceId,
                     ["stage_id"] = fanIn.StageId,
                     ["children"] = JsonNode.Parse(BrainCellWire.Serialize(fanIn.Children)),
-                });
+                };
+                if (asksTargets) line["targets"] = targets;
+                sink.Emit("bridge.fan_in", line);
                 var joined = await CallAsync(b => b.NextStepAsync(new InternalCellNextStepRequest
                 {
                     RunId = runId,
@@ -246,7 +253,7 @@ public sealed class Driver(FlowHost host, EventSink sink, IStepClient client, bo
                     BookmarkToken = fanIn.BookmarkToken,
                     StepSeq = (uint)(interactions + 1),
                     StageId = fanIn.StageId,
-                    Receipt = FanInReceipt(fanIn),
+                    Receipt = FanInReceipt(fanIn, targets),
                     Children = fanIn.Children,
                 }, ct)).ConfigureAwait(false);
                 interactions++;
@@ -339,7 +346,7 @@ public sealed class Driver(FlowHost host, EventSink sink, IStepClient client, bo
     private readonly HashSet<string> _countTargets = new(StringComparer.Ordinal);
 
     /// <summary>What the children did, without a merge conflict: the runner has nothing to bring together.</summary>
-    private StepReceipt FanInReceipt(FanIn fanIn)
+    private StepReceipt FanInReceipt(FanIn fanIn, int? targets)
     {
         var items = fanIn.Children.Where(c => _targetOf.ContainsKey(c.ElsaInstanceId)).Select(c => new StepReceiptItem
         {
@@ -351,11 +358,11 @@ public sealed class Driver(FlowHost host, EventSink sink, IStepClient client, bo
         {
             Status = items.All(i => i.Status == CatalogTargets.Succeeded) ? ReceiptStatus.Succeeded : ReceiptStatus.Failed,
             Items = items.Count > 0 ? items : null,
-            Targets = _countTargets.Contains(fanIn.BookmarkToken) ? 1 : null,
+            Targets = targets,
         };
     }
 
-    private sealed record FanIn(string ElsaInstanceId, string StageId, string BookmarkToken, List<InternalChildResult> Children);
+    private sealed record FanIn(string WorkflowId, string ElsaInstanceId, string StageId, string BookmarkToken, List<InternalChildResult> Children);
 
     /// <summary>What comes next: the directive just returned, else a waiting child's, else the fan-in once every child ended, else the root's.</summary>
     private async Task<(Directive? Directive, FanIn? FanIn)> NextAsync(InternalCellDirectiveResponse? last, string rootId, CancellationToken ct)
@@ -379,7 +386,7 @@ public sealed class Driver(FlowHost host, EventSink sink, IStepClient client, bo
             if (await NextOfAsync(child, isChild: true, ct).ConfigureAwait(false) is var below && below != (null, null))
                 return below;
         if (run.ChildInstanceIds is { Count: > 0 } ids && await host.ChildOutcomesAsync(ids, ct).ConfigureAwait(false) is { } outcomes)
-            return (null, new FanIn(run.ElsaInstanceId, run.StageId, run.BookmarkToken, outcomes));
+            return (null, new FanIn(run.WorkflowId, run.ElsaInstanceId, run.StageId, run.BookmarkToken, outcomes));
         return run.Decision is InternalCellDecision.Execute or InternalCellDecision.AwaitHuman
             ? (new Directive(run.ElsaInstanceId, run.BookmarkToken, run.WorkflowId, run.Decision, isChild, run.FlowId, run.FlowVersion), null)
             : (null, null);

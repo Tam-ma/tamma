@@ -103,16 +103,25 @@ public static partial class CatalogFlowPolicy
     /// may turn that into another way to deliver, so it is not a result to route on: this run ends as not delivered too.
     /// </summary>
     private static CatalogFlowState? Refused(CatalogFlowState state, CatalogStageSpec stage, StepReceipt? receipt)
+        => WithRefusal(state, stage, receipt) is { } refused ? End(refused, DesktopDirectiveKinds.NotDelivered, ReasonDeclined, null) : null;
+
+    private static CatalogFlowState? WithRefusal(CatalogFlowState state, CatalogStageSpec stage, StepReceipt? receipt)
     {
         if (receipt?.ReasonCode is not (ReasonDeclined or ReasonUndoFailed)) return null;
         var undoFailed = receipt.ReasonCode == ReasonUndoFailed;
-        return End(state with
+        return state with
         {
             DeliveryRefused = true,
             UndoFailedStageId = undoFailed ? stage.StageId : null,
             UndoFailedReasonCode = undoFailed ? ReasonUndoFailed : null,
-        }, DesktopDirectiveKinds.NotDelivered, ReasonDeclined, null);
+        };
     }
+
+    /// <summary>The refusal the flows a run started have on record, for a parent that ends before it could take their results; null when there is none.</summary>
+    public static string? RefusalReceiptJson(IReadOnlyCollection<string?> refusals)
+        => (refusals.Contains(ReasonUndoFailed) ? ReasonUndoFailed : refusals.FirstOrDefault(r => r is not null)) is { } reason
+            ? BrainCellWire.Serialize(new StepReceipt { Status = ReceiptStatus.Failed, ReasonCode = reason })
+            : null;
 
     private static CatalogFlowState AfterChildren(CatalogFlowState state, CatalogStageSpec stage, string? result, bool completed)
     {

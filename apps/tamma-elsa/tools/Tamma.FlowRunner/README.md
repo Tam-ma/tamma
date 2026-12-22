@@ -80,7 +80,7 @@ A replay of two versions adds `"run": "a" | "b"`.
 | `client.reply` | `kind` (`receipt` / `answer`), `stage_id`, `receipt` (StepReceipt wire shape) or `wait_id`/`choice`/`answer` (and `expired: true` when the wait expires), `elsa_instance_id`, `child` |
 | `bridge.active` | with `--views`, after each directive: `response`, the caller's active runs with any running children; or `error` |
 | `bridge.events` | with `--views`, once before `run.finished`, however the run ended: `response`, the root run's events; or `error`. Missing only when no run started |
-| `bridge.fan_in` | `elsa_instance_id`, `stage_id`, `children` (id and outcome): every fan-out child ended and the runner reported them to the parent |
+| `bridge.fan_in` | `elsa_instance_id`, `stage_id`, `children` (id and outcome): every fan-out child ended and the runner reported them to the parent. `targets` when it also said how many targets the child listed; a replay says the same |
 | `control.accepted` / `control.rejected` / `control.aborting` | the control line and why |
 | `stub.undeclared` | `workflow_id`, `stage_id`: a dry run met a step whose policy declares no outputs; its receipt says only `succeeded` |
 | `script.mismatch` | `reply_index`, `expected_stage`, `expected_kind`, `script` |
@@ -141,7 +141,8 @@ for the same list. Set `items` to try another ending:
 `{"receipt": {"items": [{"id": "target-0", "status": "failed", "reason_code": "unreachable"}]}}`.
 
 A step that lists targets for a stage with `for_each` and `sub_flow` normally reports one target. Set `targets`
-to start more flows: `{"receipt": {"targets": 3}}`. The runner reports how each of them really ended, never a
+to start more flows: `{"receipt": {"targets": 3}}`. That also works on a `sub_flow` stage whose child makes the
+list; there only `targets` counts. A script file cannot set it: such a child lists one. The runner reports how each of them really ended, never a
 `merge_conflict`. It answers the steps of parallel flows one after the other.
 
 A stage with `after` normally reports every call as done. Set `calls` to try another ending:

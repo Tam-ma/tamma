@@ -208,6 +208,26 @@ public class BrainCellEachChildTests
         Ended(Listed(count, EachChild(each: three, fields: """ "on_fail": {"goto": "undo"} """), Each("undo", "parts", Undo)), DesktopDirectiveKinds.Escalate, reason);
     }
 
+    [TestCase(null)]
+    [TestCase(2)]
+    public void Only_the_number_the_list_reported_starts_flows(int? reported)
+    {
+        var at = List(CatalogFlowPolicy.Initial("sample", Flow("", S("list"), Each("each", "list"), EachChild(each: Parallel))), reported);
+        var items = CatalogFlowPolicy.ReceiptJsonFor(new StepReceipt { Status = ReceiptStatus.Succeeded, ExecutedRole = BrainRole.Developer, Items = Items("ok", "ok") });
+        at = Stored(CatalogFlowPolicy.Advance(at, "Succeeded", items));
+        if (reported is null) Ended(at, DesktopDirectiveKinds.Escalate, "items_missing");
+        else Starts(at).Should().Equal(0, 1);
+    }
+
+    [TestCase(null, null, DesktopDirectiveKinds.Halt, "run_expired")]
+    [TestCase("approval_declined", null, DesktopDirectiveKinds.NotDelivered, "approval_declined")]
+    [TestCase("approval_declined", "undo_failed", DesktopDirectiveKinds.NotDelivered, "undo_failed")]
+    public void An_expiry_ends_with_the_refusal_of_a_child(string? first, string? second, string kind, string reason)
+    {
+        var at = Listed(2, EachChild(each: Parallel));
+        Ended(Stored(CatalogFlowPolicy.Advance(at, WaitForDesktopStepActivity.OutcomeExpired, CatalogFlowPolicy.RefusalReceiptJson(new[] { first, second }))), kind, reason);
+    }
+
     [Test]
     public void Parallel_starts_all_at_once_and_costs_one_step()
     {

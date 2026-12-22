@@ -34,11 +34,18 @@ public static partial class CatalogFlowPolicy
     {
         if (count is not { } n || CountsTargets(state, stage) is null) return state;
         var targets = state.Targets ?? new();
-        return state with { Targets = targets with { Counts = new Dictionary<string, int>(targets.Counts, StringComparer.Ordinal) { [stage.StageId] = n } } };
+        return state with
+        {
+            Targets = targets with
+            {
+                Counts = new Dictionary<string, int>(targets.Counts, StringComparer.Ordinal) { [stage.StageId] = n },
+                Listed = new Dictionary<string, int>(targets.Listed ?? new(), StringComparer.Ordinal) { [stage.StageId] = n },
+            },
+        };
     }
 
     private static int? CountFor(CatalogFlowState state, CatalogStageSpec stage)
-        => state.Targets?.Counts.TryGetValue(ListOf(state.Spec.Stages, stage), out var n) == true ? n : null;
+        => state.Targets?.Listed?.TryGetValue(ListOf(state.Spec.Stages, stage), out var n) == true ? n : null;
 
     private static CatalogParts PartsOf(CatalogFlowState state, CatalogStageSpec stage) => state.Targets?.Parts?.GetValueOrDefault(stage.StageId) ?? new();
 

@@ -327,6 +327,48 @@ public class CatalogFlowRunnerTests
         Lines(output).Last()["detail"]!.GetValue<string>().Should().Be(ending);
     }
 
+    [TestCase(null, 1)]
+    [TestCase(3, 3)]
+    public async Task A_list_a_child_flow_makes_has_as_many_targets_as_the_stub_says(int? targets, int flows)
+    {
+        string Write(string id, string stages, string? outputs)
+        {
+            var path = WriteFlow(id, id, new[] { "desktop", "saas" }, System.Text.Json.JsonSerializer.Deserialize<CatalogFlowSpec>($$"""{ "stages": [{{stages}}] }""")!);
+            if (outputs is null) return path;
+            var json = JsonNode.Parse(File.ReadAllText(path))!;
+            json["customProperties"]!["tamma:subflow"] = JsonNode.Parse($$"""{"inputs": [], "outputs": [{"name": "status", "meaning": "How it went", "codes": ["found"]}{{outputs}}]}""");
+            File.WriteAllText(path, json.ToJsonString());
+            return path;
+        }
+        const string work = """ "title": "x", "role": "developer", "kind": "work", "max_retries": 0 """;
+        Write("sample-lister", $$"""{ "stage_id": "find", {{work}} }""", """, {"name": "parts", "meaning": "What it found"}""");
+        Write("sample-part", $$"""{ "stage_id": "look", {{work}} }""", "");
+        var file = Write("plan", $$"""
+            { "stage_id": "first", {{work}} },
+            { "stage_id": "list", {{work}}, "sub_flow": {"workflow_id": "sample-lister", "version": "1.0.0"} },
+            { "stage_id": "parts", {{work}}, "sub_flow": {"workflow_id": "sample-part", "version": "1.0.0"}, "for_each": {"from_stage": "list", "max": 4} },
+            { "stage_id": "break", {{work}}, "on_fail": {"goto": "undo"} },
+            { "stage_id": "undo", {{work}}, "allowed_tools": ["bash"], "for_each": {"from_stage": "parts"}, "only_on_fail": true }
+            """, null);
+        var stubs = Path.Combine(_tmp, "listed.json");
+        var listed = targets is null ? "" : $$""", "list": {"receipt": {"targets": {{targets}} } }""";
+        await File.WriteAllTextAsync(stubs, $$"""{"steps": {"break": {"receipt": {"status": "failed"} } {{listed}} } }""");
+
+        var (code, output, err) = await RunAsync("dry-run", "--definition", file, "--stubs", stubs);
+        code.Should().Be(0, err + output);
+        err.Should().NotContain("never used");
+        string[] Steps(string text) => Lines(text).Where(e => e["type"]!.GetValue<string>() == "client.reply").Select(e => e["stage_id"]!.GetValue<string>()).ToArray();
+        Steps(output).Should().Equal(new[] { "first", "find" }.Concat(Enumerable.Repeat("look", flows)).Concat(new[] { "break", "undo" }));
+        Lines(output).Last()["detail"]!.GetValue<string>().Should().Be("escalate:failed_and_undone");
+
+        // The number is in the recording, so a replay starts as many.
+        var recording = Path.Combine(_tmp, "listed.jsonl");
+        await File.WriteAllTextAsync(recording, output);
+        var (again, replayed, replayErr) = await RunAsync("replay", "--definition", file, "--recording", recording);
+        again.Should().Be(0, replayErr + replayed);
+        Steps(replayed).Should().Equal(Steps(output));
+    }
+
     [Test]
     public async Task Dry_run_answers_calls_and_leaves_every_text_unfilled()
     {

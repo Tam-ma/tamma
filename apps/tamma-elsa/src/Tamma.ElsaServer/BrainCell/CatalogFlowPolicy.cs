@@ -1105,6 +1105,13 @@ public static partial class CatalogFlowPolicy
     {
         if (state.IsTerminal || state.CurrentStage is not { } stage) return state;
 
+        StepReceipt? receipt = null;
+        if (!string.IsNullOrWhiteSpace(receiptJson))
+        {
+            try { receipt = BrainCellWire.Deserialize<StepReceipt>(receiptJson); }
+            catch (JsonException) { receipt = null; }
+        }
+
         if (string.Equals(outcome, WaitForDesktopStepActivity.OutcomeExpired, StringComparison.Ordinal))
         {
             // The client is gone, so nothing more can run. A run in its finally stages has already ended.
@@ -1113,6 +1120,9 @@ public static partial class CatalogFlowPolicy
                 return Close(state with { UndoFailedStageId = state.UndoFailedStageId ?? stage.StageId, UndoFailedReasonCode = state.UndoFailedReasonCode ?? "run_expired" },
                     new CatalogPendingEnd(DesktopDirectiveKinds.NotDelivered, stage.StageId, null, null));
             }
+            // A person refused a delivery in a flow this stage started, and the client never got to report it.
+            if (stage.SubFlow is not null && WithRefusal(state, stage, receipt) is { } refusedBelow)
+                return Close(refusedBelow, new CatalogPendingEnd(DesktopDirectiveKinds.NotDelivered, stage.StageId, null, null));
             // It ends as it would have, but there is no client left to offer the next flow to.
             return state.PendingEnd is { } end
                 ? Close(state, end with { NextFlow = null })
@@ -1123,13 +1133,6 @@ public static partial class CatalogFlowPolicy
         var nextSteps = state.Steps + 1;
         // What the stage reported last time no longer holds, whatever this receipt says.
         var progressed = NewAttempt(state, stage.StageId) with { Steps = nextSteps, StagesWithResult = routed ? WithResult(state, stage) : state.StagesWithResult };
-
-        StepReceipt? receipt = null;
-        if (!string.IsNullOrWhiteSpace(receiptJson))
-        {
-            try { receipt = BrainCellWire.Deserialize<StepReceipt>(receiptJson); }
-            catch (JsonException) { receipt = null; }
-        }
 
         var refused = receipt is not null && UnfinishedKey(outcome, receipt) is CatalogRouteKeys.Denied or CatalogRouteKeys.NeedsApproval;
         if (!refused) progressed = WithCount(WithNewList(progressed, stage), stage, receipt?.Targets);

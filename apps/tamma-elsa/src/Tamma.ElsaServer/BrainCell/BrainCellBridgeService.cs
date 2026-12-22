@@ -719,7 +719,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                             "Brain cell expiring {ResumeState} instance {InstanceId} at stage {Stage}",
                             resumeState, state.Id, directive.StageId);
                         await CloseExpiredChildrenAsync(state, OpenChildIds(state, directive), held, ct).ConfigureAwait(false);
-                        var expiredInput = new Dictionary<string, object> { [DesktopStepMailbox.InputStepExpired] = "true" };
+                        var expiredInput = await ExpiredInputAsync(state, directive, ct).ConfigureAwait(false);
                         return await ResumeAsync(client!, state, directive.BookmarkId, expiredInput, ct, claimedIsFine: IsSpawningSubFlow(directive))
                             .ConfigureAwait(false);
                     }).ConfigureAwait(false);
@@ -1016,7 +1016,10 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         };
     }
 
-    /// <summary>The unfinished children of a waiting parent: those that wait for something, and what each is doing.</summary>
+    /// <summary>
+    /// The unfinished children of a waiting parent: those that wait for something, and what each is doing. Of a
+    /// stage with a flow per target the states have the finished ones too, since the report names each by its target.
+    /// </summary>
     private async Task<(List<ActiveRunDto> Waiting, List<ChildStateDto> States)> UnfinishedChildrenAsync(
         WorkflowState parent, DesktopStepDirective directive, RunContext? context, CancellationToken ct)
     {
@@ -1026,15 +1029,16 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         {
             var child = (await _instances.FindManyAsync(new WorkflowInstanceFilter { Id = childId }, ct).ConfigureAwait(false))
                 .FirstOrDefault();
-            if (child is null || child.Status == WorkflowStatus.Finished
+            if (child is null || (child.Status == WorkflowStatus.Finished && directive.ForEachJson is null)
                 || !string.Equals(child.ParentWorkflowInstanceId, parent.Id, StringComparison.Ordinal))
                 continue;
-            var run = await ActiveRunOfAsync(child, child.WorkflowState, context, ct).ConfigureAwait(false);
+            var ended = child.Status == WorkflowStatus.Finished;
+            var run = ended ? null : await ActiveRunOfAsync(child, child.WorkflowState, context, ct).ConfigureAwait(false);
             if (run is not null) waiting.Add(run);
             states.Add(new ChildStateDto
             {
                 ChildRunId = childId,
-                State = run?.WaitingFor == "human" || run?.ChildStates?.Any(s => s.State == ChildRunState.WaitingForPerson) == true
+                State = ended ? ChildRunState.Ended : run?.WaitingFor == "human" || run?.ChildStates?.Any(s => s.State == ChildRunState.WaitingForPerson) == true
                     ? ChildRunState.WaitingForPerson
                     : ChildRunState.Running,
                 Target = directive.ForEachJson is not null ? TargetIdOf(directive.ChildRequests![i]) : null,
@@ -1281,6 +1285,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         var halfCancelled = childState.Status == WorkflowStatus.Finished && childState.SubStatus == WorkflowSubStatus.Cancelled;
         if (childState.Status == WorkflowStatus.Finished && !halfCancelled) return;
         var childDirective = DesktopStepMailbox.Read(Prop(childState, DesktopStepMailbox.DirectiveProperty));
+        if (ending == Ending.ParentExpired && await EndRefusedAsync(childClient, childState, childDirective, ct).ConfigureAwait(false)) return;
         await EndAndMarkAsync(childClient, childDirective?.StageId ?? "done", halfCancelled, ending, ct)
             .ConfigureAwait(false);
         _logger.LogInformation("Brain cell child run {InstanceId} ended ({Reason}) with its parent {ParentId}",
@@ -1415,7 +1420,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     /// Closes a run no client came back to: the root is parked at a client step (an
     /// <c>execute</c> or a fan-in), and neither it nor any run below it was updated since
     /// <paramref name="idleBefore"/>. Its children are ended first (<c>parent_expired</c>), then
-    /// the root ends <c>run_expired</c>; a client that comes back later gets that halt.
+    /// the root ends <c>run_expired</c>; a client that comes back later gets that halt. When a person refused a
+    /// delivery in a flow the run started, it ends <c>not_delivered</c> instead.
     ///
     /// <para>A run waiting on a person (an <c>await_human</c> at the root or in a child) is never
     /// closed here: a question waits until it is answered, or until its own timeout. Returns true
@@ -1471,6 +1477,11 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             }
 
             var client = await _runtime.CreateClientAsync(rootId, ct).ConfigureAwait(false);
+            if (await EndRefusedAsync(client, await client.ExportStateAsync(ct).ConfigureAwait(false), directive, ct).ConfigureAwait(false))
+            {
+                _logger.LogInformation("Brain cell run {InstanceId} closed not_delivered at the deadline: a delivery below it was refused", rootId);
+                return true;
+            }
             await EndAndMarkAsync(client, directive!.StageId ?? "done", alreadyCancelled: false, Ending.Expired, ct).ConfigureAwait(false);
             _logger.LogInformation(
                 "Brain cell run {InstanceId} closed run_expired at stage {Stage}: no client came back before the deadline ({Children} children)",
@@ -2070,6 +2081,37 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     }
 
     /// <summary>
+    /// What a run whose client is gone resumes with. When a person refused a delivery in a flow its <c>sub_flow</c>
+    /// stage started, that goes with it: the refusal decides how the run ends. Read it after those flows have ended.
+    /// </summary>
+    private async Task<Dictionary<string, object>> ExpiredInputAsync(WorkflowState state, DesktopStepDirective directive, CancellationToken ct)
+    {
+        var input = new Dictionary<string, object> { [DesktopStepMailbox.InputStepExpired] = "true" };
+        if (!directive.SubFlow && !IsSpawningSubFlow(directive)) return input;
+        var ids = OpenChildIds(state, directive);
+        var refusals = (await ChildrenOfAsync(new[] { state.Id }, ct).ConfigureAwait(false))
+            .Where(c => ids.Contains(c.Id, StringComparer.Ordinal)).Select(c => PropString(c.WorkflowState, PropDeliveryRefused)).ToList();
+        if (CatalogFlowPolicy.RefusalReceiptJson(refusals) is { } receipt) input[DesktopStepMailbox.InputReceipt] = receipt;
+        return input;
+    }
+
+    /// <summary>
+    /// Ends a run past the cell's deadline as not delivered when a person refused a delivery in a flow it started;
+    /// false, with nothing done, when nobody did. The caller holds its lock, and the flows below it have ended.
+    /// </summary>
+    private async Task<bool> EndRefusedAsync(IWorkflowClient client, WorkflowState state, DesktopStepDirective? directive, CancellationToken ct)
+    {
+        if (directive?.BookmarkId is not { } bookmark || state.Status == WorkflowStatus.Finished) return false;
+        var input = await ExpiredInputAsync(state, directive, ct).ConfigureAwait(false);
+        if (!input.ContainsKey(DesktopStepMailbox.InputReceipt)) return false;
+        // The sweep tries again later.
+        if (await ResumeAsync(client, state, bookmark, input, ct, claimedIsFine: true).ConfigureAwait(false) is { } error)
+            throw new InvalidOperationException($"Brain cell run {state.Id} could not end: {error.Code}");
+        await SendEndEventsAsync(await client.ExportStateAsync(ct).ConfigureAwait(false)).ConfigureAwait(false);
+        return true;
+    }
+
+    /// <summary>
     /// Closes or cancels every spawned fan-out child still parked when its parent's suspension
     /// window expires, so no child workflow or bookmark is left orphaned in Postgres. The caller
     /// holds the locks in <paramref name="held"/>.
@@ -2109,10 +2151,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 var closedViaResume = false;
                 if (childDirective?.BookmarkId is not null && IsAtClientStep(childDirective))
                 {
-                    var expiredInput = new Dictionary<string, object>
-                    {
-                        [DesktopStepMailbox.InputStepExpired] = "true",
-                    };
+                    var expiredInput = await ExpiredInputAsync(childState, childDirective, ct).ConfigureAwait(false);
                     var res = await ResumeAsync(childClient, childState, childDirective.BookmarkId, expiredInput, ct, claimedIsFine: IsSpawningSubFlow(childDirective))
                         .ConfigureAwait(false);
                     if (res is null)
