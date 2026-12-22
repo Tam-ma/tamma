@@ -64,6 +64,8 @@ public class BrainCellRoutesCheckerTests
         Refused("wait_expired is the cell's own ending", """ "outcomes": {"wait_expired": "escalate"} """, S("a"));
         Refused("run_expired is the cell's own ending", """ "outcomes": {"run_expired": "complete"} """, S("a"));
         Refused("ask reason is not an id", "", R("a", """ "failed": {"ask": {"reason": "Some text"}} """));
+        Refused("ask reason wait_expired is the cell's own ending", "", R("a", """ "failed": {"ask": {"reason": "wait_expired"}} """));
+        Refused("ask reason run_expired is the cell's own ending", "", R("a", """ "failed": {"ask": {"reason": "run_expired"}} """));
         Refused("a choice is not an id", "", R("a", """ "failed": {"ask": {"choices": {"Some text": "retry"}}} """));
     }
 
