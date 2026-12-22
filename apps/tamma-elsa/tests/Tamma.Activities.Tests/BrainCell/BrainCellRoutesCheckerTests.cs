@@ -170,7 +170,8 @@ public class BrainCellRoutesCheckerTests
         Accepted("", Branch(), S("b"), S("c", """ "reads_stages": ["b"] """));
         Accepted("", Branch(), S("b"), S("c", """ "reads_stages": ["a"] """ + edits));
         Refused("reads_stages 'b' can be skipped", "", Branch(), S("b"), S("c", """ "reads_stages": ["b"] """ + edits));
-        Refused("reads_stages 'c' can be skipped", Loops, S("a"), S("b", """ "reads_stages": ["c"] """ + edits), R("c", """ "revise": {"goto": "b", "loop": "l"} """));
+        // A later stage that sends the run back here is left out until it has run.
+        Accepted(Loops, S("a"), S("b", """ "reads_stages": ["c"] """ + edits), R("c", """ "revise": {"goto": "b", "loop": "l"} """));
         Refused("'b' always runs later", "", R("a", """ "pass": "next" """, """ "reads_stages": ["b"] """), S("b"));
         Refused("'t' runs only at the end", "", S("t", """ "finally": true """), S("a", """ "reads_stages": ["t"] """));
         Accepted("", R("a", """ "failed": {"goto": "u"} """), S("u", Undo + """, "reads_stages": ["a"] """ + edits), S("t", """ "finally": true, "reads_stages": ["a"] """ + edits));

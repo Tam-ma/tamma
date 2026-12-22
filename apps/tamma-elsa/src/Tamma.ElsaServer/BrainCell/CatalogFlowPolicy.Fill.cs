@@ -40,6 +40,10 @@ public static partial class CatalogFlowPolicy
     private static bool HasQuestions(CatalogRoute? route)
         => route is not null && (route.Ask?.QuestionsFrom is not null || HasQuestions(route.Else) || route.Ask?.Choices?.Values.Any(HasQuestions) == true);
 
+    /// <summary>True when an ask on this route takes its questions from <paramref name="stage"/>.</summary>
+    private static bool AsksFrom(CatalogRoute? route, string stage)
+        => route is not null && (route.Ask?.QuestionsFrom?.Stage == stage || AsksFrom(route.Else, stage) || route.Ask?.Choices?.Values.Any(c => AsksFrom(c, stage)) == true);
+
     // ── Waits ───────────────────────────────────────────────────────────
 
     /// <summary>What the current wait shows that only the client has; null for a wait with fixed text.</summary>
