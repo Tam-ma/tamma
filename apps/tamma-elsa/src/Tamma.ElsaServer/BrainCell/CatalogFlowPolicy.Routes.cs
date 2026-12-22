@@ -1,0 +1,760 @@
+using System.Text.Json;
+using Tamma.Activities.BrainCell;
+
+namespace Tamma.ElsaServer.BrainCell;
+
+/// <summary>
+/// Routing for versions that use <c>routes</c> and the fields that go with it (engine 5). Versions
+/// without them never get here: <see cref="CatalogFlowSpec.UsesRoutes"/> decides once per call.
+/// </summary>
+public static partial class CatalogFlowPolicy
+{
+    public const int MaxLoops = 8;
+    public const int MaxLoopCount = 10;
+    public const int MaxOutcomes = 16;
+    public const int MaxRoutes = 16;
+    public const int MaxResults = 16;
+    public const int MaxChoices = 6;
+    public const int MaxChoiceLabel = 40;
+    public const int MaxElses = 3;
+    public const int MaxFinallyStages = 2;
+
+    /// <summary>The outcome of a run that goes past its last stage. Every flow has it.</summary>
+    public const string OutcomeCompleted = "completed";
+
+    public const string ReasonResultNotDeclared = "result_not_declared";
+    public const string ReasonLoopCap = "loop_cap_reached";
+    public const string ReasonAborted = "aborted_by_person";
+    public const string ReasonEscalated = "escalated_by_flow";
+    public const string ReasonHalted = "halted_by_flow";
+    public const string ReasonAsked = "asked_by_flow";
+
+    public const string ChoiceRetry = "retry";
+    public const string ChoiceAbort = "abort";
+    public const string ChoiceDeny = "deny";
+
+    /// <summary>Stands for the end of the run in the checker's graph.</summary>
+    private const int TheEnd = -1;
+
+    /// <summary>The key of a route a person picked, whatever the choice is called.</summary>
+    private const string ChoiceKey = "choice";
+
+    // ── Taking a route ──────────────────────────────────────────────────
+
+    /// <summary>What sends the run on: the route key that fired, and why.</summary>
+    /// <param name="CanUndo">False when the stage's action never happened.</param>
+    /// <param name="ByPerson">True when a person picked this route.</param>
+    private sealed record Cause(string Key, string? Reason, string Message, bool CanUndo = true, bool ByPerson = false);
+
+    private static CatalogFlowState ResultNotDeclared(CatalogFlowState state, CatalogStageSpec stage, bool mayRetry)
+        => FailOrRetry(state, stage, ReasonResultNotDeclared, $"Stage '{stage.StageId}' did not report one of its declared results.", mayRetry);
+
+    /// <summary>The key for a receipt whose step did not run to its end; null when it did.</summary>
+    private static string? UnfinishedKey(string outcome, StepReceipt receipt)
+    {
+        if (outcome == WaitForDesktopStepActivity.OutcomeDenied || receipt.ActionOutcome == ActionOutcome.Denied)
+            return CatalogRouteKeys.Denied;
+        if (outcome == WaitForDesktopStepActivity.OutcomeNeedsApproval || receipt.ActionOutcome == ActionOutcome.NeedsApproval)
+            return CatalogRouteKeys.NeedsApproval;
+        return outcome == WaitForDesktopStepActivity.OutcomeBlocked || receipt.Status == ReceiptStatus.Blocked
+            ? CatalogRouteKeys.Blocked
+            : null;
+    }
+
+    private static CatalogFlowState Take(CatalogFlowState state, CatalogStageSpec stage, string key)
+        => Take(state, stage, key switch
+        {
+            CatalogRouteKeys.Blocked => new Cause(key, "blocked", $"Stage '{stage.StageId}' reported blocked."),
+            CatalogRouteKeys.Denied => new Cause(key, "blocked", $"The action of stage '{stage.StageId}' was refused.", CanUndo: false),
+            CatalogRouteKeys.NeedsApproval => new Cause(key, "approval_missing",
+                $"Stage '{stage.StageId}' returned while its action still needs approval.", CanUndo: false),
+            _ => new Cause(key, null, $"Stage '{stage.StageId}' sent the run here."),
+        });
+
+    private static CatalogFlowState Take(CatalogFlowState state, CatalogStageSpec stage, string key, string reason, string message)
+        => Take(state, stage, new Cause(key, reason, message));
+
+    private static CatalogFlowState Take(CatalogFlowState state, CatalogStageSpec stage, Cause cause)
+        => Take(state, stage, cause, RouteFor(stage, cause.Key));
+
+    /// <summary>
+    /// The one way onto a route, a person's choice included: finally stages and undos have their own
+    /// rules, and those come before whatever the route says.
+    /// </summary>
+    private static CatalogFlowState Take(CatalogFlowState state, CatalogStageSpec stage, Cause cause, CatalogRoute? route)
+    {
+        // Whatever a finally stage reports, the run goes on to the end it already has.
+        if (state.PendingEnd is not null)
+        {
+            var next = NextFinally(state.Spec.Stages, state.StageIndex);
+            return next == TheEnd ? Finish(state) : MoveTo(state, next);
+        }
+        if (state.FailedStageId is not null) return TakeInUndo(state, stage, cause, route?.Kind);
+        if (route is not null) return Follow(state, stage, cause, route);
+
+        switch (cause.Key)
+        {
+            case CatalogRouteKeys.Pass:
+                return Follow(state, stage, cause, CatalogRoute.Of(CatalogRouteKind.Next));
+            case CatalogRouteKeys.Blocked:
+                return Follow(state, stage, cause, new CatalogRoute { Kind = CatalogRouteKind.Ask });
+            case CatalogRouteKeys.NeedsApproval:
+                return state with
+                {
+                    PendingAsk = new CatalogPendingAsk { Key = cause.Key, ReasonCode = cause.Reason!, Approval = true, CanUndo = false },
+                };
+            // A gate comes after the work it guards, so a "no" or no answer is a failure when the gate has a route for one.
+            case CatalogRouteKeys.TimedOut when stage.IsGate:
+            case CatalogRouteKeys.Denied when stage.IsGate && RouteFor(stage, CatalogRouteKeys.Failed) is not null:
+                return Take(state, stage, cause with { Key = CatalogRouteKeys.Failed });
+            // An approval before a step: the step never started, so there is nothing to undo.
+            case CatalogRouteKeys.TimedOut:
+                return End(state, DesktopDirectiveKinds.Halt, cause.Reason, cause.Message);
+            case CatalogRouteKeys.Denied:
+                return End(state, cause.Reason == "approval_declined" ? DesktopDirectiveKinds.NotDelivered : DesktopDirectiveKinds.Escalate,
+                    cause.Reason, cause.Message);
+            default:
+                return End(state, DesktopDirectiveKinds.Escalate, cause.Reason, cause.Message);
+        }
+    }
+
+    /// <summary>The route the flow gives for a key. <c>on_fail</c> is another spelling of <c>failed</c>.</summary>
+    private static CatalogRoute? RouteFor(CatalogStageSpec stage, string key)
+        => stage.Routes?.GetValueOrDefault(key)
+           ?? (key == CatalogRouteKeys.Failed && stage.OnFail is { } onFail ? CatalogRoute.To(onFail.Goto) : null);
+
+    private static CatalogFlowState Follow(CatalogFlowState state, CatalogStageSpec stage, Cause cause, CatalogRoute route)
+    {
+        switch (route.Kind)
+        {
+            case CatalogRouteKind.Next:
+                var next = NextNormal(state.Spec.Stages, state.StageIndex);
+                return next == TheEnd ? End(state, DesktopDirectiveKinds.Complete, null, null) : MoveTo(state, next);
+
+            case CatalogRouteKind.Goto:
+                return FollowGoto(state, stage, cause, route);
+
+            case CatalogRouteKind.End:
+                if (route.Target == OutcomeCompleted) return End(state, DesktopDirectiveKinds.Complete, null, null);
+                return End(state, IsCompleteOutcome(state.Spec, route.Target) ? DesktopDirectiveKinds.Complete : DesktopDirectiveKinds.Escalate,
+                    route.Target, $"The run ended as '{route.Target}'.");
+
+            case CatalogRouteKind.Halt:
+                return End(state, DesktopDirectiveKinds.Halt, ReasonHalted,
+                    cause.Reason is null ? $"Stage '{stage.StageId}' stopped the run." : $"{cause.Message} ({cause.Reason})");
+
+            case CatalogRouteKind.Ask:
+                return state with
+                {
+                    PendingAsk = new CatalogPendingAsk
+                    {
+                        Key = cause.Key,
+                        ReasonCode = route.Ask?.Reason ?? cause.Reason ?? ReasonAsked,
+                        Choices = route.Ask?.Choices,
+                        CanUndo = cause.CanUndo,
+                    },
+                };
+
+            case CatalogRouteKind.Retry:
+                var attempts = new Dictionary<string, int>(state.Attempts, StringComparer.Ordinal);
+                attempts.Remove(stage.StageId);
+                if (route.Attempts is not null) attempts[stage.StageId] = stage.MaxRetries;
+                return state with { Attempts = attempts };
+
+            default:
+                return End(state, DesktopDirectiveKinds.Escalate,
+                    cause.ByPerson ? ReasonAborted : cause.Reason ?? ReasonEscalated, cause.Message);
+        }
+    }
+
+    private static CatalogFlowState FollowGoto(CatalogFlowState state, CatalogStageSpec stage, Cause cause, CatalogRoute route)
+    {
+        var counts = new Dictionary<string, int>(state.LoopCounts ?? new(), StringComparer.Ordinal);
+        foreach (var reset in route.Reset ?? new()) counts.Remove(reset);
+        if (route.Loop is { } loop)
+        {
+            var used = counts.GetValueOrDefault(loop);
+            if (used >= (state.Spec.Loops?.GetValueOrDefault(loop)?.Max ?? 0))
+            {
+                if (route.Else is not null) return Follow(state, stage, cause, route.Else);
+                var capped = cause with
+                {
+                    Key = CatalogRouteKeys.Failed,
+                    Reason = ReasonLoopCap,
+                    Message = $"Stage '{stage.StageId}' used up loop '{loop}'.",
+                    ByPerson = false,
+                };
+                // The failed route itself hit the cap: it cannot be its own way out.
+                return cause.Key == CatalogRouteKeys.Failed
+                    ? End(state, DesktopDirectiveKinds.Escalate, capped.Reason, capped.Message)
+                    : Take(state, stage, capped);
+            }
+            counts[loop] = used + 1;
+        }
+
+        var target = IndexOf(state.Spec.Stages, route.Target);
+        var moved = state with { LoopCounts = counts.Count > 0 ? counts : null };
+        return state.Spec.Stages[target].OnlyOnFail
+            ? EnterUndo(moved, stage, target, cause.Reason ?? CatalogRouteKeys.Failed)
+            : MoveTo(moved, target);
+    }
+
+    private static CatalogFlowState MoveTo(CatalogFlowState state, int index)
+        => state with { StageIndex = index, CurrentStageApproved = false };
+
+    private static CatalogFlowState EnterUndo(CatalogFlowState state, CatalogStageSpec failed, int target, string reason)
+        => MoveTo(state, target) with { FailedStageId = failed.StageId, FailedReasonCode = reason };
+
+    /// <summary>
+    /// Inside an undo the run only moves on to the next undo stage or stops. It counts as undone only
+    /// when every undo stage it went through succeeded.
+    /// </summary>
+    private static CatalogFlowState TakeInUndo(CatalogFlowState state, CatalogStageSpec stage, Cause cause, CatalogRouteKind? route)
+    {
+        var passed = cause.Key == CatalogRouteKeys.Pass
+            || (!CatalogRouteKeys.IsReserved(cause.Key) && route == CatalogRouteKind.Next);
+        if (!passed)
+        {
+            state = state with
+            {
+                UndoFailedStageId = state.UndoFailedStageId ?? stage.StageId,
+                UndoFailedReasonCode = state.UndoFailedReasonCode ?? cause.Reason ?? ReasonEscalated,
+            };
+        }
+
+        var goOn = passed ? route is null or CatalogRouteKind.Next : route == CatalogRouteKind.Next;
+        var next = goOn ? NextInUndo(state.Spec.Stages, state.StageIndex) : TheEnd;
+        if (next != TheEnd) return MoveTo(state, next);
+
+        var kind = route == CatalogRouteKind.Halt ? DesktopDirectiveKinds.Halt : DesktopDirectiveKinds.Escalate;
+        return state.UndoFailedStageId is { } undo
+            ? End(state, kind, ReasonUndoFailed,
+                $"Stage '{state.FailedStageId}' failed ({state.FailedReasonCode}), and undo stage '{undo}' failed too ({state.UndoFailedReasonCode}).")
+            : End(state, kind, ReasonFailedAndUndone,
+                $"Stage '{state.FailedStageId}' failed ({state.FailedReasonCode}). Its undo steps succeeded.");
+    }
+
+    /// <summary>Ends the run, after its finally stages when it has any.</summary>
+    private static CatalogFlowState End(CatalogFlowState state, string kind, string? reason, string? message)
+    {
+        var first = NextFinally(state.Spec.Stages, -1);
+        var end = new CatalogPendingEnd(kind, state.CurrentStageId, reason, message);
+        return first == TheEnd ? Close(state, end) : MoveTo(state, first) with { PendingEnd = end };
+    }
+
+    private static CatalogFlowState Finish(CatalogFlowState state) => Close(state, state.PendingEnd!);
+
+    /// <summary>
+    /// Every ending but a lost client passes here. A run in an undo has failed, so it can never end as
+    /// complete. One that recovered on a normal stage, or that a person let go on, is not in an undo.
+    /// </summary>
+    private static CatalogFlowState Close(CatalogFlowState state, CatalogPendingEnd end)
+    {
+        if (end.Kind == DesktopDirectiveKinds.Complete && state.FailedStageId is not null)
+        {
+            end = end with
+            {
+                Kind = DesktopDirectiveKinds.Escalate,
+                ReasonCode = state.FailedReasonCode,
+                Message = $"Stage '{state.FailedStageId}' failed ({state.FailedReasonCode}).",
+            };
+        }
+        return state with { TerminalKind = end.Kind, TerminalStageId = end.StageId, ReasonCode = end.ReasonCode, Message = end.Message };
+    }
+
+    /// <summary>
+    /// Stops the run before a step it has no budget for. A pause for a person and a gate cost
+    /// nothing, and the budget never cuts an undo or the finally stages short.
+    /// </summary>
+    /// <param name="last">The stage whose undo runs then; null when its action never happened.</param>
+    private static CatalogFlowState RouteBudget(CatalogFlowState state, CatalogStageSpec? last)
+    {
+        if (state.IsTerminal || state.PendingEnd is not null || state.FailedStageId is not null || state.PendingAsk is not null
+            || state.Steps < state.Spec.MaxSteps || state.CurrentStage is not { IsGate: false })
+            return state;
+
+        const string reason = "step_budget_exhausted";
+        return last is not null && UndoOf(state.Spec.Stages, last) is var undo and not TheEnd
+            ? EnterUndo(state, last, undo, reason)
+            : End(state, DesktopDirectiveKinds.Halt, reason, $"Step budget ({state.Spec.MaxSteps}) exhausted.");
+    }
+
+    /// <summary>The first undo stage a stage's failed route can lead to.</summary>
+    private static int UndoOf(List<CatalogStageSpec> stages, CatalogStageSpec stage)
+    {
+        return Find(RouteFor(stage, CatalogRouteKeys.Failed));
+
+        int Find(CatalogRoute? route)
+        {
+            if (route is null) return TheEnd;
+            if (route.Kind == CatalogRouteKind.Goto && IndexOf(stages, route.Target) is var target and >= 0 && stages[target].OnlyOnFail)
+                return target;
+            if (Find(route.Else) is var other and not TheEnd) return other;
+            foreach (var choice in route.Ask?.Choices?.Values ?? Enumerable.Empty<CatalogRoute>())
+                if (Find(choice) is var found and not TheEnd) return found;
+            return TheEnd;
+        }
+    }
+
+    // ── Waiting for a person ────────────────────────────────────────────
+
+    private static CatalogFlowState RouteHumanResponse(CatalogFlowState state, CatalogStageSpec stage, bool timedOut, string? choice)
+    {
+        var expired = new Cause(CatalogRouteKeys.TimedOut, "wait_expired", $"The wait at stage '{stage.StageId}' was not answered in time.",
+            // Before a step, the step never started.
+            CanUndo: stage.IsGate);
+        var id = choice?.ToLowerInvariant() ?? string.Empty;
+
+        if (state.PendingAsk is { } ask)
+        {
+            var answered = state with { PendingAsk = null };
+            if (timedOut)
+            {
+                return ask.CanUndo && UndoOf(state.Spec.Stages, stage) is var undo and not TheEnd
+                    ? EnterUndo(answered, stage, undo, expired.Reason!)
+                    : End(answered, DesktopDirectiveKinds.Halt, expired.Reason, expired.Message);
+            }
+            if (ask.Approval && id == ChoiceDeny)
+                return Take(answered, stage, Declined(stage));
+            // An answer that was not offered changes nothing: the person is asked again.
+            return AskRoutes(ask).TryGetValue(id, out var picked)
+                ? Take(answered, stage, Picked(ask.CanUndo), picked)
+                : state;
+        }
+
+        if (timedOut) return Take(state, stage, expired);
+        if (stage.Choices is { } choices)
+        {
+            return choices.ContainsKey(id) && stage.Routes?.GetValueOrDefault(id) is { } route
+                ? Take(state, stage, Picked(canUndo: true), route)
+                : state;
+        }
+        if (id != ChoiceApprove) return Take(state, stage, Declined(stage));
+        return stage.IsGate ? Take(state, stage, CatalogRouteKeys.Pass) : state with { CurrentStageApproved = true };
+
+        Cause Picked(bool canUndo) => new(ChoiceKey, null, $"A person answered at stage '{stage.StageId}'.", canUndo, ByPerson: true);
+    }
+
+    private static Cause Declined(CatalogStageSpec stage)
+        => new(CatalogRouteKeys.Denied, "approval_declined", $"Approval declined at stage '{stage.StageId}'.", CanUndo: stage.IsGate);
+
+    private static IReadOnlyDictionary<string, CatalogRoute> AskRoutes(CatalogPendingAsk ask)
+        => ask.Choices ?? (ask.Approval
+            ? new Dictionary<string, CatalogRoute>
+            {
+                [ChoiceApprove] = CatalogRoute.Of(CatalogRouteKind.Retry),
+                [ChoiceDeny] = CatalogRoute.Of(CatalogRouteKind.Escalate), // Handled as a refused action.
+            }
+            : new Dictionary<string, CatalogRoute>
+            {
+                [ChoiceRetry] = CatalogRoute.Of(CatalogRouteKind.Retry),
+                [ChoiceAbort] = CatalogRoute.Of(CatalogRouteKind.Escalate),
+            });
+
+    private static CatalogApprovalWait AskWaitOf(CatalogFlowState state, CatalogStageSpec stage, CatalogPendingAsk ask, int timeout)
+    {
+        var approval = ask.Key == CatalogRouteKeys.NeedsApproval;
+        return new CatalogApprovalWait(
+            $"ask-{stage.StageId}-{state.WaitSeq + 1}",
+            stage.StageId,
+            approval ? stage.HumanApprovalAction ?? stage.ActionKey ?? stage.StageId : string.Empty,
+            approval ? $"'{stage.Title}' needs your approval. Allow it?" : $"'{stage.Title}' needs a decision ({ask.ReasonCode}). What should happen next?",
+            OptionsJsonOf(AskRoutes(ask).Keys.ToDictionary(id => id, LabelOf)),
+            timeout,
+            approval ? "action_approval" : "escalation",
+            ask.ReasonCode);
+    }
+
+    private static string LabelOf(string choice) => choice switch
+    {
+        ChoiceRetry => "Try again",
+        ChoiceAbort => "Stop the run",
+        _ => char.ToUpperInvariant(choice[0]) + choice[1..].Replace('_', ' ').Replace('-', ' '),
+    };
+
+    private static string OptionsJsonOf(IReadOnlyDictionary<string, string> labels)
+        => JsonSerializer.Serialize(labels.Select(l => new DesktopWaitOption(l.Key, l.Value)), DesktopStepMailbox.Json);
+
+    // ── Stage order ─────────────────────────────────────────────────────
+
+    private static int Next(List<CatalogStageSpec> stages, int from, Func<CatalogStageSpec, bool> wanted)
+        => from + 1 >= stages.Count ? TheEnd : stages.FindIndex(from + 1, s => wanted(s));
+
+    private static int NextNormal(List<CatalogStageSpec> stages, int from) => Next(stages, from, s => !s.OnlyOnFail && !s.Finally);
+
+    private static int NextFinally(List<CatalogStageSpec> stages, int from) => Next(stages, from, s => s.Finally);
+
+    /// <summary>The undo stage that directly follows; finally stages do not count as being in between.</summary>
+    private static int NextInUndo(List<CatalogStageSpec> stages, int from)
+        => Next(stages, from, s => !s.Finally) is var next and not TheEnd && stages[next].OnlyOnFail ? next : TheEnd;
+
+    private static bool IsCompleteOutcome(CatalogFlowSpec spec, string? outcome)
+        => outcome == OutcomeCompleted || (outcome is not null && spec.Outcomes?.GetValueOrDefault(outcome) == "complete");
+
+    // ── The checker ─────────────────────────────────────────────────────
+
+    /// <summary>Fields a version with routes may not use, on a stage and on the flow.</summary>
+    private static readonly string[] s_replacedStageFields =
+        { "on_revise_stage", "on_pass", "on_revise", "on_exhausted", "on_denied", "on_depth_limit" };
+
+    private static void ValidateRoutes(CatalogFlowSpec spec, string specJson, List<string> errors)
+    {
+        ValidateReplacedFields(specJson, errors);
+
+        if (spec.Loops is { } loops)
+        {
+            if (loops.Count > MaxLoops) errors.Add($"loops: at most {MaxLoops}");
+            foreach (var (name, loop) in loops)
+            {
+                if (!CatalogIds.IsValid(name)) errors.Add("loops: a name is lower-case letters, digits, _ and -, at most 32, starting with a letter");
+                if (loop is not { Max: >= 1 and <= MaxLoopCount }) errors.Add($"loops: max is 1 to {MaxLoopCount}");
+            }
+        }
+        if (spec.Outcomes is { } outcomes)
+        {
+            if (outcomes.Count > MaxOutcomes) errors.Add($"outcomes: at most {MaxOutcomes}");
+            foreach (var (name, end) in outcomes)
+            {
+                if (!CatalogIds.IsValid(name)) errors.Add("outcomes: a name is lower-case letters, digits, _ and -, at most 32, starting with a letter");
+                if (end is not ("complete" or "escalate")) errors.Add("outcomes: each is complete or escalate");
+                if (name == OutcomeCompleted && end != "complete") errors.Add($"outcomes: {OutcomeCompleted} is always complete");
+            }
+        }
+
+        var stages = spec.Stages;
+        if (stages.Count(s => s.Finally) > MaxFinallyStages) errors.Add($"at most {MaxFinallyStages} stages may be finally");
+        if (NextNormal(stages, -1) == TheEnd) errors.Add("catalog spec needs at least one stage without only_on_fail or finally");
+        if (stages.Any(s => s.OnFail is not null) && stages.Any(s => s.Routes?.ContainsKey(CatalogRouteKeys.Failed) == true))
+            errors.Add("a version uses either on_fail or routes.failed, not both");
+
+        for (var i = 0; i < stages.Count; i++) ValidateStageRoutes(spec, i, errors);
+
+        // The graph checks need every target to exist.
+        if (errors.Count > 0) return;
+        ValidateGraph(spec, errors);
+    }
+
+    private static void ValidateReplacedFields(string specJson, List<string> errors)
+    {
+        using var doc = JsonDocument.Parse(specJson);
+        if (doc.RootElement.TryGetProperty("max_revise_rounds", out _))
+            errors.Add("max_revise_rounds cannot be used with routes; name a loop instead");
+        foreach (var stage in doc.RootElement.GetProperty("stages").EnumerateArray())
+            foreach (var field in s_replacedStageFields.Where(f => stage.TryGetProperty(f, out _)))
+                errors.Add($"stage '{stage.GetProperty("stage_id").GetString()}': {field} cannot be used with routes");
+    }
+
+    /// <summary>The reserved keys that can fire on a stage.</summary>
+    private static List<string> ReservedKeysOf(CatalogStageSpec stage)
+    {
+        var keys = new List<string> { CatalogRouteKeys.Failed };
+        if (stage.IsGate)
+        {
+            keys.Add(CatalogRouteKeys.TimedOut);
+            if (stage.Choices is null) keys.AddRange(new[] { CatalogRouteKeys.Pass, CatalogRouteKeys.Denied });
+            return keys;
+        }
+        if (stage.Result is null) keys.Add(CatalogRouteKeys.Pass);
+        keys.AddRange(new[] { CatalogRouteKeys.Revise, CatalogRouteKeys.Blocked, CatalogRouteKeys.Denied, CatalogRouteKeys.NeedsApproval });
+        if (stage.RequiresApproval) keys.Add(CatalogRouteKeys.TimedOut);
+        return keys;
+    }
+
+    private static IEnumerable<string> DeclaredKeysOf(CatalogStageSpec stage)
+        => (stage.Result ?? Enumerable.Empty<string>()).Concat(stage.Choices?.Keys ?? Enumerable.Empty<string>());
+
+    private static void ValidateStageRoutes(CatalogFlowSpec spec, int index, List<string> errors)
+    {
+        var stages = spec.Stages;
+        var stage = stages[index];
+        void Error(string text) => errors.Add($"stage '{stage.StageId}': {text}");
+
+        if (stage.Result is { } results)
+        {
+            if (stage.IsGate) Error("a gate has choices, not a result");
+            if (results.Count is 0 or > MaxResults) Error($"result lists 1 to {MaxResults} values");
+            if (results.Distinct(StringComparer.Ordinal).Count() != results.Count) Error("result repeats a value");
+            ValidateIds("result", results);
+        }
+        if (stage.Choices is { } choices)
+        {
+            if (!stage.IsGate) Error("choices are only allowed on a gate");
+            if (stage.OnlyOnFail) Error("an only_on_fail gate has no choices of its own; it is approved or declined");
+            if (choices.Count is 0 or > MaxChoices) Error($"choices lists 1 to {MaxChoices} choices");
+            if (choices.Values.Any(l => string.IsNullOrWhiteSpace(l) || l.Length > MaxChoiceLabel || l.Any(char.IsControl)))
+                Error($"a choice label is one line of 1 to {MaxChoiceLabel} characters");
+            ValidateIds("choices", choices.Keys);
+        }
+        if (stage.Finally)
+        {
+            if (stage.IsGate) Error("a finally stage cannot be a gate");
+            if (stage.OnlyOnFail) Error("a stage is either finally or only_on_fail");
+            if (stage.OnFail is not null) Error("a finally stage cannot have on_fail");
+        }
+        if (stage.OnFail is { } onFail)
+        {
+            // on_fail means "at once". routes.failed is the spelling for "after the retries".
+            if (stage.MaxRetries > 0) Error("on_fail goes to the undo at once, so max_retries must be 0; use routes.failed to retry first");
+            var target = IndexOf(stages, onFail.Goto);
+            if (stage.OnlyOnFail) Error("an only_on_fail stage cannot have on_fail; a failed undo stops the run");
+            else if (target < 0) Error("on_fail.goto does not match any stage_id");
+            else if (!stages[target].OnlyOnFail) Error("on_fail.goto must name a stage with only_on_fail");
+            else if (target <= index) Error("on_fail.goto must name a later stage");
+        }
+
+        var routes = stage.Routes ?? new();
+        if (routes.Count > MaxRoutes) Error($"routes holds at most {MaxRoutes}");
+        var declared = DeclaredKeysOf(stage).ToHashSet(StringComparer.Ordinal);
+        foreach (var missing in declared.Where(k => !routes.ContainsKey(k)))
+            Error($"routes has no route for '{missing}'");
+
+        var reserved = ReservedKeysOf(stage);
+        foreach (var (key, route) in routes)
+        {
+            if (key is CatalogRouteKeys.HashChanged or CatalogRouteKeys.DepthLimit)
+                Error($"routes.{key} is not supported by this engine yet");
+            else if (!declared.Contains(key) && !reserved.Contains(key))
+                Error(CatalogRouteKeys.IsReserved(key)
+                    ? $"routes.{key} cannot fire on this stage"
+                    : "routes has a key that is not a reserved key, a declared result or a choice");
+            else
+                ValidateRoute(route, key, byPerson: stage.Choices?.ContainsKey(key) == true, elses: 0);
+        }
+
+        void ValidateIds(string field, IEnumerable<string> ids)
+        {
+            foreach (var id in ids)
+            {
+                if (!CatalogIds.IsValid(id)) Error($"{field}: an id is lower-case letters, digits, _ and -, at most 32, starting with a letter");
+                else if (CatalogRouteKeys.IsReserved(id)) Error($"{field}: '{id}' is a reserved key");
+            }
+        }
+
+        void ValidateRoute(CatalogRoute? route, string key, bool byPerson, int elses)
+        {
+            var at = $"routes.{key}";
+            if (route is null or { Kind: CatalogRouteKind.Invalid })
+            {
+                Error($"{at}: {route?.Problem ?? "a route is a word or an object"}");
+                return;
+            }
+            if (stage.Finally && route.Kind != CatalogRouteKind.Next)
+            {
+                Error($"{at}: a finally stage only goes to next");
+                return;
+            }
+            if (stage.OnlyOnFail && route.Kind is not (CatalogRouteKind.Next or CatalogRouteKind.Escalate or CatalogRouteKind.Halt))
+            {
+                Error($"{at}: an only_on_fail stage only goes to next, escalate or halt");
+                return;
+            }
+
+            // A step that did not succeed must not become a finished run without a person's say.
+            var completes = route.Kind == CatalogRouteKind.End
+                ? IsCompleteOutcome(spec, route.Target)
+                : route.Kind == CatalogRouteKind.Next && NextNormal(stages, index) == TheEnd;
+            if (completes && !byPerson && !stage.Finally && !stage.OnlyOnFail && CatalogRouteKeys.IsReserved(key) && key != CatalogRouteKeys.Pass)
+                Error($"{at}: only a pass, a result or a person's choice may complete the run");
+            if (key == CatalogRouteKeys.NeedsApproval && route.Kind == CatalogRouteKind.Next && !byPerson && !stage.Finally)
+                Error($"{at}: an action that still needs approval is not done, so the run cannot go on to next");
+
+            switch (route.Kind)
+            {
+                case CatalogRouteKind.Goto:
+                    ValidateGoto(route, key, at, byPerson, elses);
+                    break;
+                case CatalogRouteKind.End:
+                    if (route.Target != OutcomeCompleted && spec.Outcomes?.ContainsKey(route.Target!) != true)
+                        Error($"{at}: end does not name a declared outcome");
+                    break;
+                case CatalogRouteKind.Retry when !byPerson:
+                    Error($"{at}: retry is only for a person's choice; use max_retries");
+                    break;
+                case CatalogRouteKind.Ask when route.Ask is { } ask:
+                    if (ask.Reason is not null && !CatalogIds.IsValid(ask.Reason)) Error($"{at}: the ask reason is not an id");
+                    if (ask.Choices is null) break;
+                    if (ask.Choices.Count is 0 or > MaxChoices) Error($"{at}: an ask has 1 to {MaxChoices} choices");
+                    foreach (var (id, choice) in ask.Choices)
+                    {
+                        if (!CatalogIds.IsValid(id)) Error($"{at}: a choice is not an id");
+                        ValidateRoute(choice, key, byPerson: true, elses: 0);
+                    }
+                    break;
+            }
+        }
+
+        void ValidateGoto(CatalogRoute route, string key, string at, bool byPerson, int elses)
+        {
+            var target = IndexOf(stages, route.Target);
+            if (target < 0) Error($"{at}: goto does not match any stage_id");
+            else if (stages[target].Finally) Error($"{at}: a finally stage runs by itself, so goto must not name it");
+            else if (stages[target].OnlyOnFail)
+            {
+                if (key is not (CatalogRouteKeys.Failed or CatalogRouteKeys.Denied or CatalogRouteKeys.TimedOut))
+                    Error($"{at}: only failed, denied and timed_out may go to an only_on_fail stage");
+                else if (target <= index) Error($"{at}: an only_on_fail stage must come later than the stage it undoes");
+            }
+            else if (target <= index && route.Loop is null) Error($"{at}: going back needs a loop");
+
+            if (route.Loop is not null && spec.Loops?.ContainsKey(route.Loop) != true) Error($"{at}: loop is not declared");
+            if (route.Reset is { } reset)
+            {
+                if (!byPerson) Error($"{at}: only a person's choice may reset a loop");
+                if (reset.Any(r => spec.Loops?.ContainsKey(r) != true)) Error($"{at}: reset names a loop that is not declared");
+            }
+            if (route.Else is null) return;
+            if (route.Loop is null) Error($"{at}: else needs a loop");
+            else if (route.Else.Loop == route.Loop) Error($"{at}: else must not use the same loop");
+            if (elses >= MaxElses) Error($"{at}: at most {MaxElses} elses");
+            else ValidateRoute(route.Else, key, byPerson, elses + 1);
+        }
+    }
+
+    private static void ValidateGraph(CatalogFlowSpec spec, List<string> errors)
+    {
+        var stages = spec.Stages;
+        var split = stages.Select((_, i) => EdgesOf(spec, i)).ToList();
+        var edges = split.Select(e => e.Ran.Union(e.NotRan).ToHashSet()).ToList();
+        var entry = NextNormal(stages, -1);
+        var reached = Reach(entry);
+
+        for (var i = 0; i < stages.Count; i++)
+        {
+            if (stages[i].Finally || reached.Contains(i)) continue;
+            errors.Add(stages[i].OnlyOnFail
+                ? $"stage '{stages[i].StageId}': only_on_fail, but no failed, denied or timed_out route leads to it"
+                : $"stage '{stages[i].StageId}': no route leads to it");
+        }
+
+        var ends = new HashSet<int> { TheEnd };
+        while (true)
+        {
+            var more = Enumerable.Range(0, stages.Count).Where(i => !ends.Contains(i) && edges[i].Overlaps(ends)).ToList();
+            if (more.Count == 0) break;
+            ends.UnionWith(more);
+        }
+        foreach (var stuck in reached.Where(i => i != TheEnd && !ends.Contains(i)))
+            errors.Add($"stage '{stages[stuck].StageId}': none of its routes ever ends the run");
+
+        ValidateReadsStages(spec, errors, canRunBefore: (from, to) => stages[to].Finally || edges[from].Any(e => e != TheEnd && Reach(e).Contains(to)));
+        for (var i = 0; i < stages.Count; i++)
+        {
+            if (!ChangesSomething(stages[i])) continue;
+            foreach (var read in stages[i].ReadsStages ?? new())
+            {
+                var from = IndexOf(stages, read);
+                if (from >= 0 && from != i && CanSkip(from, i))
+                    errors.Add($"stage '{stages[i].StageId}': reads_stages '{read}' can be skipped on the way here, and this stage changes something");
+            }
+        }
+
+        HashSet<int> Reach(int start) => Walk(start, at => edges[at]);
+
+        // True when some way to the reader has no output of the stage it reads.
+        bool CanSkip(int read, int reader)
+        {
+            // Finally stages all run, one after the other, so only an approval of its own can stop one.
+            if (stages[read].Finally) return stages[read].RequiresApproval;
+            var seen = Walk(entry, at => at == read ? split[at].NotRan
+                // The budget can send a run from a gate to the undo of its failed route.
+                : stages[at].IsGate ? edges[at].Append(UndoOf(stages, stages[at])) : edges[at]);
+            // The budget can end a run after any step, and then the finally stages come next.
+            return stages[reader].Finally
+                ? seen.Any(at => at == TheEnd || (at != read && !stages[at].IsGate))
+                : seen.Contains(reader);
+        }
+
+        HashSet<int> Walk(int start, Func<int, IEnumerable<int>> next)
+        {
+            var seen = new HashSet<int> { start };
+            var queue = new Queue<int>(seen);
+            while (queue.TryDequeue(out var at))
+            {
+                if (at == TheEnd) continue;
+                foreach (var to in next(at))
+                    if (seen.Add(to)) queue.Enqueue(to);
+            }
+            return seen;
+        }
+    }
+
+    /// <summary>True unless the stage has only tools that read. An unknown tool counts as one that changes something.</summary>
+    private static bool ChangesSomething(CatalogStageSpec stage)
+        => stage.AllowedTools?.Any(t => !s_defaultAiTools.Contains(t, StringComparer.Ordinal)) == true
+           || !string.IsNullOrWhiteSpace(stage.ActionKey) || !string.IsNullOrWhiteSpace(stage.HumanApprovalAction);
+
+    /// <summary>Where a run can go from a stage: after a step that ran, and after an approval that kept it from starting.</summary>
+    private sealed record StageEdges(HashSet<int> Ran, HashSet<int> NotRan);
+
+    /// <summary>
+    /// Every stage the run can go to from this one, the defaults included, and <see cref="TheEnd"/>. It
+    /// follows the same fallbacks as <see cref="Take(CatalogFlowState, CatalogStageSpec, Cause, CatalogRoute?)"/>.
+    /// </summary>
+    private static StageEdges EdgesOf(CatalogFlowSpec spec, int index)
+    {
+        var stages = spec.Stages;
+        var stage = stages[index];
+        var edges = new StageEdges(new(), new());
+        if (stage.Finally)
+        {
+            edges.Ran.Add(TheEnd);
+            return edges;
+        }
+
+        var fired = new HashSet<(string Key, bool Ran)>();
+        foreach (var key in ReservedKeysOf(stage).Concat(DeclaredKeysOf(stage)))
+        {
+            // A gate has no step that can fail: it fails only where another key falls back on failed.
+            if (stage.IsGate && key == CatalogRouteKeys.Failed) continue;
+            Fire(key, ran: true);
+            if (!stage.IsGate && stage.RequiresApproval && key is CatalogRouteKeys.Denied or CatalogRouteKeys.TimedOut) Fire(key, ran: false);
+        }
+        return edges;
+
+        void To(int target, bool ran) => (ran ? edges.Ran : edges.NotRan).Add(target);
+
+        void Fire(string key, bool ran)
+        {
+            if (!fired.Add((key, ran))) return;
+            if (RouteFor(stage, key) is { } route) Add(route, key, ran);
+            else if (key == CatalogRouteKeys.Pass) Add(CatalogRoute.Of(CatalogRouteKind.Next), key, ran);
+            else if (key == CatalogRouteKeys.NeedsApproval && !stage.OnlyOnFail) Fire(CatalogRouteKeys.Denied, ran);
+            else if (FallsBackOnFailed(key)) Fire(CatalogRouteKeys.Failed, ran);
+            else To(TheEnd, ran);
+        }
+
+        bool FallsBackOnFailed(string key)
+            => key == CatalogRouteKeys.Revise
+               || (stage.IsGate && (key == CatalogRouteKeys.TimedOut
+                   || (key == CatalogRouteKeys.Denied && RouteFor(stage, CatalogRouteKeys.Failed) is not null)));
+
+        void Add(CatalogRoute route, string key, bool ran)
+        {
+            switch (route.Kind)
+            {
+                case CatalogRouteKind.Next:
+                    To(stage.OnlyOnFail ? NextInUndo(stages, index) : NextNormal(stages, index), ran);
+                    break;
+                case CatalogRouteKind.Goto:
+                    To(IndexOf(stages, route.Target), ran);
+                    if (route.Else is not null) Add(route.Else, key, ran);
+                    else if (route.Loop is null) break;
+                    else if (key == CatalogRouteKeys.Failed) To(TheEnd, ran);
+                    else Fire(CatalogRouteKeys.Failed, ran);
+                    break;
+                case CatalogRouteKind.Ask:
+                    if (route.Ask?.Choices is { } choices)
+                        foreach (var choice in choices.Values) Add(choice, ChoiceKey, ran);
+                    else To(TheEnd, ran);
+                    // Unanswered, it leads to the undo of the failed route.
+                    if (ran && UndoOf(stages, stage) is var undo and not TheEnd) To(undo, ran);
+                    break;
+                case CatalogRouteKind.Retry:
+                    break;
+                default:
+                    To(TheEnd, ran);
+                    break;
+            }
+        }
+    }
+}

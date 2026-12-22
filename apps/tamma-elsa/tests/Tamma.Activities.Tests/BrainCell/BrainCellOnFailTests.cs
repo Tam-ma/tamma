@@ -87,6 +87,15 @@ public class BrainCellOnFailTests
     }
 
     [Test]
+    public void The_budget_does_not_say_the_next_stage_ran()
+    {
+        var state = Pass(Start(1, Stage("a", onFail: "u"), Stage("b", onFail: "u"), Stage("u", undo: true, reads: new[] { "a", "b" })));
+        state.CurrentStageId.Should().Be("u");
+        state.StagesWithResult.Should().Equal("a");
+        CatalogFlowPolicy.StepFor(state).ReadsStages.Should().Equal("a");
+    }
+
+    [Test]
     public void Retries_come_before_undo()
     {
         var state = Break(Start(Stage("a", onFail: "u", retries: 1), Stage("u", undo: true)));
