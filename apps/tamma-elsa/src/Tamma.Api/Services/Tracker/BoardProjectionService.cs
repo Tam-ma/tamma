@@ -18,6 +18,7 @@ namespace Tamma.Api.Services.Tracker;
 /// </summary>
 public sealed class BoardProjectionService(
     IWorkItemRepository workItems,
+    WorkItemVisibility visibility,
     ITenantContext tenantContext)
 {
     public const int DefaultPerColumnLimit = 50;
@@ -32,6 +33,7 @@ public sealed class BoardProjectionService(
 
     public async Task<BoardResponse> GetBoardAsync(
         Guid projectId,
+        Guid? viewerUserId,
         string? groupByWire,
         Guid? iterationId,
         Guid? assigneeId,
@@ -73,6 +75,7 @@ public sealed class BoardProjectionService(
             ColumnKey = columnKey,
             AfterRank = afterRank,
             AfterId = afterId,
+            VisibleTo = await visibility.ForAsync(viewerUserId, projectId),
         });
 
         var grouped = rows

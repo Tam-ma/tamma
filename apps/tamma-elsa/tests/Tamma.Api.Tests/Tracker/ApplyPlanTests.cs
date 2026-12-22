@@ -110,6 +110,7 @@ public class ApplyPlanTests
     private SprintPlanApplyService ApplyService() => new(
         _iterations,
         _workItems,
+        WorkItemVisibilityTests.Unlimited(_projects, _tenantContext),
         new DocumentSprintPlanReader(_documents),
         _tenantContext,
         _trackerEvents,
@@ -162,7 +163,7 @@ public class ApplyPlanTests
             Response = { Body = new MemoryStream() },
         };
         var result = await TrackerEndpoints.ApplySprintPlan(
-            iterationId, new ApplySprintPlanRequest(documentId), service, CancellationToken.None);
+            iterationId, new ApplySprintPlanRequest(documentId), service, new System.Security.Claims.ClaimsPrincipal(), CancellationToken.None);
         await result.ExecuteAsync(http);
         http.Response.Body.Position = 0;
         var raw = await new StreamReader(http.Response.Body).ReadToEndAsync();
@@ -240,7 +241,7 @@ public class ApplyPlanTests
         var doc = await SeedSprintPlanDocAsync(body, DocumentInstanceStatus.Accepted);
 
         _interceptor.Reset();
-        var response = await ApplyService().ApplyAsync(iterA.Id, doc.Id, CancellationToken.None);
+        var response = await ApplyService().ApplyAsync(iterA.Id, null, doc.Id, CancellationToken.None);
 
         response.AppliedCount.Should().Be(2);
         response.NotFoundCount.Should().Be(1);
@@ -283,7 +284,7 @@ public class ApplyPlanTests
             """;
         var doc = await SeedSprintPlanDocAsync(body, DocumentInstanceStatus.Accepted);
 
-        var response = await ApplyService().ApplyAsync(nextIter.Id, doc.Id, CancellationToken.None);
+        var response = await ApplyService().ApplyAsync(nextIter.Id, null, doc.Id, CancellationToken.None);
 
         response.AppliedCount.Should().Be(1);
         response.AlreadyCommittedElsewhereCount.Should().Be(1);
@@ -314,11 +315,11 @@ public class ApplyPlanTests
             """;
         var doc = await SeedSprintPlanDocAsync(body, DocumentInstanceStatus.Accepted);
 
-        await ApplyService().ApplyAsync(iter.Id, doc.Id, CancellationToken.None);
+        await ApplyService().ApplyAsync(iter.Id, null, doc.Id, CancellationToken.None);
         var afterFirst = (await _workItems.GetAsync(item.Id))!;
 
         _interceptor.Reset();
-        var second = await ApplyService().ApplyAsync(iter.Id, doc.Id, CancellationToken.None);
+        var second = await ApplyService().ApplyAsync(iter.Id, null, doc.Id, CancellationToken.None);
         second.AppliedCount.Should().Be(1);
         _interceptor.UpdateCommands.Should().BeEmpty(
             "AC9/D7: second apply of the same accepted SprintPlan must execute 0 UPDATEs");
@@ -352,7 +353,7 @@ public class ApplyPlanTests
             """;
         var doc = await SeedSprintPlanDocAsync(body, DocumentInstanceStatus.Accepted);
 
-        await ApplyService().ApplyAsync(iter.Id, doc.Id, CancellationToken.None);
+        await ApplyService().ApplyAsync(iter.Id, null, doc.Id, CancellationToken.None);
 
         var emitted = await _eventRepo.QueryAsync(_tenantId, type: null, issueNumber: null, limit: 100);
         emitted.Select(e => e.Type).Should().Equal([IterationEvents.PlanApplied]);
@@ -388,7 +389,7 @@ public class ApplyPlanTests
             """;
         var doc = await SeedSprintPlanDocAsync(body, DocumentInstanceStatus.Accepted);
 
-        var response = await ApplyService().ApplyAsync(iter.Id, doc.Id, CancellationToken.None);
+        var response = await ApplyService().ApplyAsync(iter.Id, null, doc.Id, CancellationToken.None);
 
         response.AppliedCount.Should().Be(1);
         response.CarryOverCount.Should().Be(1);

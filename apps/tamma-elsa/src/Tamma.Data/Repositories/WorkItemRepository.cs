@@ -76,6 +76,8 @@ public class WorkItemRepository(
         {
             new NpgsqlParameter("projectId", query.ProjectId),
         };
+        where.Append(query.VisibleTo.Sql("w"));
+        parameters.AddRange(query.VisibleTo.Parameters());
 
         if (query.IterationId is { } iterationId)
         {
@@ -167,7 +169,7 @@ public class WorkItemRepository(
                 FROM (
                     SELECT ch."Status", COUNT(*)::int AS cnt
                     FROM work_items ch
-                    WHERE ch."ParentId" = r."Id"
+                    WHERE ch."ParentId" = r."Id"{{query.VisibleTo.Sql("ch")}}
                     GROUP BY ch."Status"
                 ) c
             ) rollups ON TRUE
@@ -308,7 +310,7 @@ public class WorkItemRepository(
         var tid = RequireTenantId();
         await using var db = await tenantDbFactory.CreateAsync(tid);
 
-        var items = db.WorkItems.AsQueryable();
+        var items = db.WorkItems.AsQueryable().VisibleTo(query.VisibleTo);
         if (query.ProjectId is { } projectId)
             items = items.Where(w => w.ProjectId == projectId);
         if (query.Statuses is { Count: > 0 } statuses)
@@ -365,8 +367,8 @@ public class WorkItemRepository(
         var tid = RequireTenantId();
         await using var db = await tenantDbFactory.CreateAsync(tid);
 
-        var where = new StringBuilder("WHERE TRUE");
-        var parameters = new List<object>();
+        var where = new StringBuilder("WHERE TRUE").Append(query.VisibleTo.Sql("w"));
+        var parameters = new List<object>(query.VisibleTo.Parameters());
 
         if (query.ProjectId is { } projectId)
         {
@@ -470,7 +472,7 @@ public class WorkItemRepository(
                 FROM (
                     SELECT ch."Status", COUNT(*)::int AS cnt
                     FROM work_items ch
-                    WHERE ch."ParentId" = p."Id"
+                    WHERE ch."ParentId" = p."Id"{{query.VisibleTo.Sql("ch")}}
                     GROUP BY ch."Status"
                 ) c
             ) rollups ON TRUE
@@ -495,7 +497,7 @@ public class WorkItemRepository(
             .ToListAsync();
     }
 
-    public async Task<List<WorkItemSubtreeNode>> GetSubtreeAsync(Guid id, int maxDepth)
+    public async Task<List<WorkItemSubtreeNode>> GetSubtreeAsync(Guid id, int maxDepth, WorkItemVisibleTo? visibleTo = null)
     {
         if (maxDepth < 1)
             throw new ArgumentOutOfRangeException(nameof(maxDepth), maxDepth, "maxDepth must be >= 1.");
@@ -509,7 +511,7 @@ public class WorkItemRepository(
         // - `sort_path` uses bytea[] (pure unsigned byte order == COLLATE "C" for ASCII base-62
         //   and UUID hex) so ORDER BY produces DFS pre-order with no second client sort.
         // - LEFT JOIN LATERAL computes direct-child roll-ups in the exact same statement.
-        const string sql = """
+        var sql = $$"""
             WITH RECURSIVE tree AS (
                 SELECT
                     w."Id", w."ProjectId", w."Key",
@@ -523,7 +525,7 @@ public class WorkItemRepository(
                     ARRAY[w."Id"] AS visited_ids,
                     ARRAY[convert_to(w."SiblingRank", 'UTF8'), convert_to(w."Id"::text, 'UTF8')] AS sort_path
                 FROM work_items w
-                WHERE w."Id" = @rootId
+                WHERE w."Id" = @rootId{{visibleTo.Sql("w")}}
                 UNION ALL
                 SELECT
                     c."Id", c."ProjectId", c."Key",
@@ -539,7 +541,7 @@ public class WorkItemRepository(
                 FROM work_items c
                 JOIN tree t ON c."ParentId" = t."Id"
                 WHERE t.depth < @maxDepth
-                  AND NOT (c."Id" = ANY(t.visited_ids))
+                  AND NOT (c."Id" = ANY(t.visited_ids)){{visibleTo.Sql("c")}}
             )
             SELECT
                 t."Id", t."ProjectId", t."Key", t."PreviousKeysJson",
@@ -559,7 +561,7 @@ public class WorkItemRepository(
                 FROM (
                     SELECT ch."Status", COUNT(*)::int AS cnt
                     FROM work_items ch
-                    WHERE ch."ParentId" = t."Id"
+                    WHERE ch."ParentId" = t."Id"{{visibleTo.Sql("ch")}}
                     GROUP BY ch."Status"
                 ) c
             ) rollups ON TRUE
@@ -569,8 +571,7 @@ public class WorkItemRepository(
         var rows = await db.Database
             .SqlQueryRaw<WorkItemSubtreeSqlRow>(
                 sql,
-                new NpgsqlParameter("rootId", id),
-                new NpgsqlParameter("maxDepth", maxDepth))
+                [new NpgsqlParameter("rootId", id), new NpgsqlParameter("maxDepth", maxDepth), .. visibleTo.Parameters()])
             .ToListAsync();
 
         return rows.Select(MapSubtreeRow).ToList();
@@ -1062,8 +1063,8 @@ public class WorkItemRepository(
             {
                 throw new TammaError(
                     "MAX_DEPTH_EXCEEDED",
-                    $"Cannot reparent '{target.Key}' under '{parent.Key}': resulting hierarchy depth "
-                    + $"{resultingMaxDepth} exceeds maximum depth {TrackerHierarchy.MaxDepth} "
+                    $"Cannot reparent '{target.Key}' under '{parent.Key}': the resulting hierarchy "
+                    + $"exceeds maximum depth {TrackerHierarchy.MaxDepth} "
                     + "(MAX_DEPTH_EXCEEDED).",
                     new Dictionary<string, object?>
                     {

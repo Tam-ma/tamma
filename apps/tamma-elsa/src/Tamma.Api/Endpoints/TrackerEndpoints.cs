@@ -35,17 +35,11 @@ namespace Tamma.Api.Endpoints;
 /// reuses <c>SettingsManage</c>, which is owner-only and would 403 every
 /// tenant_admin.</para>
 ///
-/// <para><b>There is NO ownership plane</b> (adversarial review, 2026-07-29).
-/// Nothing in this class or in <see cref="Services.Tracker.TrackerService"/>
-/// checks <c>CreatedByUserId</c> or <c>AssigneeUserId</c> before serving a
-/// write: EVERY tenant member can see and edit EVERY work item in the tenant
-/// today, and AC7's honest degradation means the list is tenant-wide as well.
-/// The handlers below must not be read as scoping anything to a caller's own
-/// work. That is tolerated for the recoverable writes; the HARD delete
-/// (<see cref="DeleteWorkItem"/>, catalogued Destructive/reversible:false, and
-/// emitting no event because 44-5 owns emission — so unrecoverable AND
-/// unaudited) is therefore gated at <c>TrackerManage</c> until an ownership
-/// plane or the audit trail lands.</para>
+/// <para><b>Who may see an item may change it.</b> Every read and write goes
+/// through <see cref="Services.Tracker.WorkItemVisibility"/>; an item the person
+/// may not see is answered like one that does not exist. There is no narrower
+/// rule for "their own" items, so the HARD delete (<see cref="DeleteWorkItem"/>)
+/// stays at <c>TrackerManage</c>.</para>
 ///
 /// <para><b>Concurrency</b> (AC9): every mutation honours <c>If-Match</c>
 /// carrying the row <c>Version</c> and answers <c>409</c> on mismatch; every
@@ -124,7 +118,7 @@ public static class TrackerEndpoints
             return precondition!;
         try
         {
-            var project = await tracker.PatchProjectAsync(projectId, request, ifMatch);
+            var project = await tracker.PatchProjectAsync(projectId, Viewer(http.User), request, ifMatch);
             if (project is null)
                 return NotFound("project", projectId);
             SetETag(http, project.Version);
@@ -149,7 +143,7 @@ public static class TrackerEndpoints
             // A non-empty project trips the work_items FK RESTRICT. Naming the
             // blockers is the whole point — "409" with no list forces the
             // operator to go hunting (plan D11, same posture as the child guard).
-            var blockers = await tracker.ProjectWorkItemsAsync(projectId, BlockerListLimit);
+            var blockers = await tracker.ProjectWorkItemsAsync(projectId, Viewer(http.User), BlockerListLimit);
             if (blockers.Count > 0)
             {
                 return Results.Conflict(new
@@ -224,7 +218,7 @@ public static class TrackerEndpoints
                 TitleContains = q,
                 Cursor = cursor,
                 Limit = limit ?? 100,
-            }, principal.GetUserId());
+            }, Viewer(principal));
 
             return Results.Ok(new WorkItemListResponse(
                 page.Items.Select(w =>
@@ -247,7 +241,7 @@ public static class TrackerEndpoints
     {
         try
         {
-            var item = await tracker.GetWorkItemAsync(id, http.User.GetUserId());
+            var item = await tracker.GetWorkItemAsync(id, Viewer(http.User));
             if (item is null)
                 return NotFound("work item", id);
             SetETag(http, item.Version);
@@ -265,7 +259,7 @@ public static class TrackerEndpoints
     {
         try
         {
-            var item = await tracker.GetWorkItemByKeyAsync(key, http.User.GetUserId());
+            var item = await tracker.GetWorkItemByKeyAsync(key, Viewer(http.User));
             if (item is null)
             {
                 return Results.NotFound(new
@@ -291,7 +285,7 @@ public static class TrackerEndpoints
     {
         try
         {
-            var item = await tracker.CreateWorkItemAsync(request, principal.GetUserId());
+            var item = await tracker.CreateWorkItemAsync(request, principal.GetUserId(), Viewer(principal));
             SetETag(http, item.Version);
             return Results.Created($"/api/work-items/{item.Id}", Map(item));
         }
@@ -311,7 +305,7 @@ public static class TrackerEndpoints
             return precondition!;
         try
         {
-            var item = await tracker.PatchWorkItemAsync(id, request, ifMatch);
+            var item = await tracker.PatchWorkItemAsync(id, Viewer(http.User), request, ifMatch);
             if (item is null)
                 return NotFound("work item", id);
             SetETag(http, item.Version);
@@ -333,7 +327,7 @@ public static class TrackerEndpoints
             return precondition!;
         try
         {
-            var item = await tracker.SetWorkItemStatusAsync(id, request?.Status!, ifMatch, request?.Actor);
+            var item = await tracker.SetWorkItemStatusAsync(id, Viewer(http.User), request?.Status!, ifMatch, request?.Actor);
             if (item is null)
                 return NotFound("work item", id);
             SetETag(http, item.Version);
@@ -369,7 +363,7 @@ public static class TrackerEndpoints
 
         try
         {
-            var item = await tracker.AssignWorkItemAsync(id, request.AssigneeUserId.Value, ifMatch);
+            var item = await tracker.AssignWorkItemAsync(id, Viewer(http.User), request.AssigneeUserId.Value, ifMatch);
             if (item is null)
                 return NotFound("work item", id);
             SetETag(http, item.Version);
@@ -395,7 +389,11 @@ public static class TrackerEndpoints
             // an epic's whole subtree on one click is unrecoverable. The 409
             // NAMES the blocking children so the UI can offer "reparent" or
             // "delete N children" explicitly.
-            var children = await tracker.ChildrenAsync(id, BlockerListLimit);
+            // Children the person may not see are not listed; the database still refuses the delete.
+            var viewer = Viewer(http.User);
+            if (await tracker.GetWorkItemAsync(id, viewer) is null)
+                return NotFound("work item", id);
+            var children = await tracker.ChildrenAsync(id, viewer, BlockerListLimit);
             if (children.Count > 0)
             {
                 return Results.Conflict(new
@@ -410,7 +408,7 @@ public static class TrackerEndpoints
                 });
             }
 
-            var deleted = await tracker.DeleteWorkItemAsync(id, ifMatch);
+            var deleted = await tracker.DeleteWorkItemAsync(id, viewer, ifMatch);
             return deleted ? Results.NoContent() : NotFound("work item", id);
         }
         catch (TammaError te)
@@ -473,7 +471,7 @@ public static class TrackerEndpoints
 
         try
         {
-            var item = await hierarchy.ReparentAsync(id, request.ParentId.Value, ifMatch);
+            var item = await hierarchy.ReparentAsync(id, Viewer(http.User), request.ParentId.Value, ifMatch);
             if (item is null)
                 return NotFound("work item", id);
             SetETag(http, item.Version);
@@ -500,7 +498,7 @@ public static class TrackerEndpoints
 
         try
         {
-            var item = await hierarchy.MoveAsync(id, request?.AfterId, request?.BeforeId, ifMatch);
+            var item = await hierarchy.MoveAsync(id, Viewer(http.User), request?.AfterId, request?.BeforeId, ifMatch);
             if (item is null)
                 return NotFound("work item", id);
             SetETag(http, item.Version);
@@ -519,11 +517,12 @@ public static class TrackerEndpoints
     /// </summary>
     public static async Task<IResult> GetSubtree(
         Guid id,
-        TrackerHierarchyService hierarchy)
+        TrackerHierarchyService hierarchy,
+        ClaimsPrincipal principal)
     {
         try
         {
-            var nodes = await hierarchy.GetSubtreeAsync(id);
+            var nodes = await hierarchy.GetSubtreeAsync(id, Viewer(principal));
             if (nodes.Count == 0)
                 return NotFound("work item", id);
             return Results.Ok(new WorkItemSubtreeResponse(
@@ -552,7 +551,7 @@ public static class TrackerEndpoints
     {
         try
         {
-            var page = await tracker.GetWorkItemTimelineAsync(id, principal.GetUserId(), cursor, limit ?? 50);
+            var page = await tracker.GetWorkItemTimelineAsync(id, Viewer(principal), cursor, limit ?? 50);
             if (page is null)
                 return NotFound("work item", id);
 
@@ -590,6 +589,7 @@ public static class TrackerEndpoints
         Guid projectId,
         ApplyOrderingRequest? request,
         OrderingApplyService orderingApply,
+        ClaimsPrincipal principal,
         CancellationToken ct)
     {
         if (request is null || request.DocumentId is not Guid documentId || documentId == Guid.Empty)
@@ -603,7 +603,7 @@ public static class TrackerEndpoints
 
         try
         {
-            var result = await orderingApply.ApplyAsync(projectId, documentId, ct);
+            var result = await orderingApply.ApplyAsync(projectId, Viewer(principal), documentId, ct);
             return Results.Ok(result);
         }
         catch (TammaError te)
@@ -677,7 +677,7 @@ public static class TrackerEndpoints
 
         try
         {
-            var result = await iterations.PatchAsync(id, request, ifMatch);
+            var result = await iterations.PatchAsync(id, Viewer(http.User), request, ifMatch);
             if (result is null)
                 return NotFound("iteration", id);
             SetETag(http, result.Iteration.Version);
@@ -716,7 +716,8 @@ public static class TrackerEndpoints
     public static async Task<IResult> CommitIterationItems(
         Guid id,
         CommitIterationItemsRequest? request,
-        IterationService iterations)
+        IterationService iterations,
+        ClaimsPrincipal principal)
     {
         if (request?.WorkItemIds is null)
         {
@@ -729,7 +730,7 @@ public static class TrackerEndpoints
 
         try
         {
-            var response = await iterations.CommitItemsAsync(id, request.WorkItemIds);
+            var response = await iterations.CommitItemsAsync(id, Viewer(principal), request.WorkItemIds);
             return Results.Ok(response);
         }
         catch (TammaError te)
@@ -741,11 +742,12 @@ public static class TrackerEndpoints
     public static async Task<IResult> UncommitIterationItem(
         Guid id,
         Guid workItemId,
-        IterationService iterations)
+        IterationService iterations,
+        ClaimsPrincipal principal)
     {
         try
         {
-            var ok = await iterations.UncommitItemAsync(id, workItemId);
+            var ok = await iterations.UncommitItemAsync(id, Viewer(principal), workItemId);
             return ok ? Results.NoContent() : NotFound("work item", workItemId);
         }
         catch (TammaError te)
@@ -756,11 +758,12 @@ public static class TrackerEndpoints
 
     public static async Task<IResult> GetIterationSummary(
         Guid id,
-        IterationService iterations)
+        IterationService iterations,
+        ClaimsPrincipal principal)
     {
         try
         {
-            var summary = await iterations.GetSummaryAsync(id);
+            var summary = await iterations.GetSummaryAsync(id, Viewer(principal));
             return summary is null ? NotFound("iteration", id) : Results.Ok(summary);
         }
         catch (TammaError te)
@@ -778,12 +781,14 @@ public static class TrackerEndpoints
         int? limit,
         string? column,
         string? cursor,
-        BoardProjectionService board)
+        BoardProjectionService board,
+        ClaimsPrincipal principal)
     {
         try
         {
             var response = await board.GetBoardAsync(
                 projectId,
+                Viewer(principal),
                 groupBy,
                 iterationId,
                 assigneeId,
@@ -803,6 +808,7 @@ public static class TrackerEndpoints
         Guid id,
         ApplySprintPlanRequest? request,
         SprintPlanApplyService sprintPlanApply,
+        ClaimsPrincipal principal,
         CancellationToken ct)
     {
         if (request is null || request.DocumentId is not Guid documentId || documentId == Guid.Empty)
@@ -816,7 +822,7 @@ public static class TrackerEndpoints
 
         try
         {
-            var result = await sprintPlanApply.ApplyAsync(id, documentId, ct);
+            var result = await sprintPlanApply.ApplyAsync(id, Viewer(principal), documentId, ct);
             return Results.Ok(result);
         }
         catch (TammaError te)
@@ -926,6 +932,13 @@ public static class TrackerEndpoints
 
     /// <summary>Cap on the blocking-row list carried in a 409 body.</summary>
     private const int BlockerListLimit = 50;
+
+    /// <summary>
+    /// Whose access counts: the person, or null (everything) for the engine's service key only.
+    /// Anyone else without a readable id is nobody and sees no items.
+    /// </summary>
+    private static Guid? Viewer(ClaimsPrincipal principal) =>
+        principal.HasClaim("scope", "service") ? null : principal.GetUserId() ?? Guid.Empty;
 
     private static ProjectResponse Map(ProjectEntity p) => new(
         p.Id, p.Key, p.Name, p.Description, p.RepositoryId, p.EstimateScale, p.NextNumber,
@@ -1117,8 +1130,8 @@ public static class TrackerEndpoints
     /// <summary>The 409 for a project that gained a work item after the pre-check.</summary>
     internal static IResult ProjectNotEmptyRace(Guid projectId) => Results.Conflict(new
     {
-        error = $"Project '{projectId}' gained at least one work item after this request's "
-            + "emptiness check and the database refused the delete (work_items FK RESTRICT). "
+        error = $"Project '{projectId}' still holds at least one work item: one added just now, or one you can't see. "
+            + "The database refused the delete (work_items FK RESTRICT). "
             + "Re-read the project's work items, move or delete them, and retry.",
         code = "TRACKER.PROJECT_NOT_EMPTY",
         retryable = true,
@@ -1127,8 +1140,8 @@ public static class TrackerEndpoints
     /// <summary>The 409 for a work item that gained a child after the pre-check.</summary>
     internal static IResult HasChildrenRace(Guid id) => Results.Conflict(new
     {
-        error = $"Work item '{id}' gained at least one child after this request's child check "
-            + "and the database refused the delete (parent FK RESTRICT). Re-read the children, "
+        error = $"Work item '{id}' still has at least one child: one added just now, or one you can't see. "
+            + "The database refused the delete (parent FK RESTRICT). Re-read the children, "
             + "reparent or delete them, and retry.",
         code = "TRACKER.HAS_CHILDREN",
         retryable = true,

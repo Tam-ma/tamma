@@ -106,6 +106,7 @@ public class ApplyOrderingTests
     private OrderingApplyService ApplyService() => new(
         _projects,
         _workItems,
+        WorkItemVisibilityTests.Unlimited(_projects, _tenantContext),
         new DocumentBacklogOrderingReader(_documents),
         _tenantContext);
 
@@ -147,7 +148,7 @@ public class ApplyOrderingTests
             Response = { Body = new MemoryStream() },
         };
         var result = await TrackerEndpoints.ApplyOrdering(
-            projectId, new ApplyOrderingRequest(documentId), service, CancellationToken.None);
+            projectId, new ApplyOrderingRequest(documentId), service, new System.Security.Claims.ClaimsPrincipal(), CancellationToken.None);
         await result.ExecuteAsync(http);
         http.Response.Body.Position = 0;
         var raw = await new StreamReader(http.Response.Body).ReadToEndAsync();
@@ -259,7 +260,7 @@ public class ApplyOrderingTests
         var doc = await SeedBacklogOrderingDocAsync(body, DocumentInstanceStatus.Accepted);
 
         _interceptor.Reset();
-        var response = await ApplyService().ApplyAsync(projectA.Id, doc.Id, CancellationToken.None);
+        var response = await ApplyService().ApplyAsync(projectA.Id, null, doc.Id, CancellationToken.None);
 
         response.AppliedCount.Should().Be(2);
         response.NotFoundCount.Should().Be(1);
@@ -299,7 +300,7 @@ public class ApplyOrderingTests
             """;
         var doc = await SeedBacklogOrderingDocAsync(body, DocumentInstanceStatus.Accepted);
 
-        await ApplyService().ApplyAsync(project.Id, doc.Id, CancellationToken.None);
+        await ApplyService().ApplyAsync(project.Id, null, doc.Id, CancellationToken.None);
 
         var afterFirst = await _workItems.ListAsync(new WorkItemQuery { ProjectId = project.Id, Limit = 20 });
         afterFirst.Select(w => w.Id).Should().Equal([i4.Id, i2.Id, i1.Id, i3.Id, i5.Id],
@@ -307,7 +308,7 @@ public class ApplyOrderingTests
 
         // Second apply of the exact same accepted document must be a complete NO-OP (0 UPDATEs, byte-identical rows).
         _interceptor.Reset();
-        var secondResponse = await ApplyService().ApplyAsync(project.Id, doc.Id, CancellationToken.None);
+        var secondResponse = await ApplyService().ApplyAsync(project.Id, null, doc.Id, CancellationToken.None);
         secondResponse.AppliedCount.Should().Be(2);
         _interceptor.UpdateCommands.Should().BeEmpty(
             "AC8/D10: re-applying the same accepted document must perform zero writes");
@@ -334,7 +335,7 @@ public class ApplyOrderingTests
         var seeded = await SeedBacklogOrderingDocAsync(body, DocumentInstanceStatus.Accepted);
         var docBefore = (await _documents.GetByIdAsync(_tenantId, seeded.Id, CancellationToken.None))!;
 
-        await ApplyService().ApplyAsync(project.Id, docBefore.Id, CancellationToken.None);
+        await ApplyService().ApplyAsync(project.Id, null, docBefore.Id, CancellationToken.None);
 
         var docAfter = await _documents.GetByIdAsync(_tenantId, docBefore.Id, CancellationToken.None);
         docAfter.Should().NotBeNull();
