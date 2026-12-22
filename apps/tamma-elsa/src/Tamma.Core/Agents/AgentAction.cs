@@ -96,6 +96,10 @@ public enum AgentAction
     [Wire("write-migration")] WriteMigration,
     // add-logging — add structured logging, a trace span or a metric where debugging found a gap.
     [Wire("add-observability")] AddObservability,
+    // dependency-updates — apply the approved updates, group by group.
+    [Wire("update-dependencies")] UpdateDependencies,
+    // ci-health — undo one named change on a branch.
+    [Wire("revert-change")] RevertChange,
 
     // tester
     [Wire("plan-test-strategy")] PlanTestStrategy,
@@ -112,6 +116,8 @@ public enum AgentAction
     [Wire("manage-regression")] ManageRegression,
     // debug-without-data — fake data built from a data shape, never from prod values.
     [Wire("generate-test-data")] GenerateTestData,
+    // ci-health — skip one flaky test, with a link to its issue.
+    [Wire("quarantine-test")] QuarantineTest,
 
     // security
     [Wire("threat-model")] ThreatModel,
@@ -151,6 +157,10 @@ public enum AgentAction
     // project-setup — read-only check: does the project run CI on pull requests, does its
     // .gitignore cover its stack.
     [Wire("check-project-setup")] CheckProjectSetup,
+    // hosting — write the approved hosting plan as code, and the hosting record.
+    [Wire("implement-hosting")] ImplementHosting,
+    // ci-health — why CI failed on the default branch, and which commit did it.
+    [Wire("diagnose-ci-failure")] DiagnoseCiFailure,
 
     // tech_writer
     [Wire("summarize-changes")] SummarizeChanges,

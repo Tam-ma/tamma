@@ -291,8 +291,8 @@ public class HostingWorkflow : WorkflowBase
         createBranch.SetDisplayText("Create Hosting Branch");
         var setBranchFailed = End("SetHostingBranchFailed", "No Branch", HostingFlows.Status.Failed, Reason.NoBranch);
 
-        var writeRun = Run("WriteHosting", "Write Infrastructure And Record (devops/implement-infrastructure)", HostingFlows.WriteTask,
-            AgentAction.ImplementInfrastructure, ctx => hostingBranch.Get(ctx),
+        var writeRun = Run("WriteHosting", "Write Infrastructure And Record (devops/implement-hosting)", HostingFlows.WriteTask,
+            AgentAction.ImplementHosting, ctx => hostingBranch.Get(ctx),
             ctx => HostingFlows.WriteRunJson(HostingFlows.ParsePlan(planJson.Get(ctx))!, request.Get(ctx)), "write");
         // A run that pushed nothing wrote nothing: there is no record to merge.
         var writeLanded = new FlowDecision(ctx =>

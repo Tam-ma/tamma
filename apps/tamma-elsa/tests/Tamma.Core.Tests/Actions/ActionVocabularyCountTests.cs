@@ -24,7 +24,7 @@ public class ActionVocabularyCountTests
     }
 
     [Test]
-    public void AgentAction_plane_has_111_members()
+    public void AgentAction_plane_has_116_members()
     {
         // Derivation: grep -c '\[Wire(' src/Tamma.Core/Agents/AgentAction.cs → 96.
         // 80 → 96 (Story 41-1a): the 16 Epic 41 tokens (incl. the 41-8 Phase B
@@ -39,7 +39,9 @@ public class ActionVocabularyCountTests
         // 108 → 109 (desktop-coding): + tester verify-change.
         // 109 → 110 (prompt audit 2026-12): + tech_writer review-prose.
         // 110 → 111 (Story 41-17A): + senior_developer review-diff.
-        Enum.GetValues<AgentAction>().Should().HaveCount(111);
+        // 111 → 116 (prompts from the store): + update-dependencies, revert-change, quarantine-test,
+        // implement-hosting, diagnose-ci-failure.
+        Enum.GetValues<AgentAction>().Should().HaveCount(116);
     }
 
     [Test]
@@ -84,7 +86,7 @@ public class ActionVocabularyCountTests
         // file; the four [HttpGet] actions are reads and are not catalogued, matching
         // the EngineServiceOnly rule above). They were baselined `no-catalog-member`
         // when 43-8's harnesses landed; they are catalogued now because
-        // POST /api/Mentorship/start DISPATCHES the tamma-autonomous-mentorship Elsa
+        // POST /api/Mentorship/start DISPATCHES the mentorship Elsa
         // workflow rather than merely writing a row, which is the same kind of
         // consequence as effect:schedule.create and effect:agent-dispatch.run.
         // 39 -> 47 (Story 43-12): the per-target merge/deploy zone-ladder edit.
@@ -285,7 +287,8 @@ public class ActionVocabularyCountTests
         // 334 → 335 (review of #758 round 3: + automation:early-document-decision-sweep).
         // 335 → 336 (2026-12-22: + automation:published-prompt-refresher).
         // 336 → 335 (2026-12-22: - automation:agent-seeder).
-        ActionCatalog.All.Should().HaveCount(335);
-        ActionCatalog.ByKey.Should().HaveCount(335);
+        // 335 → 340 — agent-action 111 → 116 (prompts from the store).
+        ActionCatalog.All.Should().HaveCount(340);
+        ActionCatalog.ByKey.Should().HaveCount(340);
     }
 }

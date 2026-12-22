@@ -10,6 +10,7 @@ using Tamma.Activities;
 using Tamma.Activities.ADL;
 using Tamma.Activities.AgentDispatch;
 using Tamma.Activities.CiHealth;
+using Tamma.Api.Services.Agents;
 using Tamma.Core.CiHealth;
 using Tamma.Core.Documents.Resume;
 using FlowEndpoint = Elsa.Workflows.Activities.Flowchart.Models.Endpoint;
@@ -114,12 +115,13 @@ public class CiHealthWorkflow : WorkflowBase
             WorkflowDefinitionId = new("llm-call"),
             Input = new(ctx => new Dictionary<string, object>
             {
-                ["agentRole"] = CiHealthPlan.DiagnoseRole,
-                ["taskPrompt"] = CiHealthPlan.BuildDiagnosisPrompt(
-                    repository.Get(ctx) ?? "", headSha.Get(ctx) ?? "", runUrl.Get(ctx), logTail.Get(ctx), commitsJson.Get(ctx)),
+                ["agentRole"] = AgentRole.Devops.ToWire(),
+                ["action"] = AgentAction.DiagnoseCiFailure.ToWire(),
+                ["variables"] = CiHealthPlan.DiagnosisVariables(
+                    headSha.Get(ctx) ?? "", runUrl.Get(ctx), logTail.Get(ctx), commitsJson.Get(ctx)),
+                ["repository"] = repository.Get(ctx) ?? "",
                 ["sessionId"] = $"ci-health-{CiHealthPlan.ShortSha(headSha.Get(ctx))}",
                 ["tenantId"] = tenantId.Get(ctx) ?? "",
-                ["enableTools"] = false,
             }),
             WaitForCompletion = new(true),
             Result = new(diagnosisLlm),
@@ -145,7 +147,7 @@ public class CiHealthWorkflow : WorkflowBase
         parseDiagnosis.SetDisplayText("Read Diagnosis");
 
         var emitDiagnosed = Emit("EmitDiagnosed", CiHealthEvents.Diagnosed, repository, tenantId, runId, headSha,
-            detail: ctx => $"cause={cause.Get(ctx)}; culprit={culpritSha.Get(ctx)}; revertPr={revertPr.Get(ctx)}; {summary.Get(ctx)}");
+            detail: ctx => $"cause={cause.Get(ctx)}; culprit={culpritSha.Get(ctx)}; revertPr={revertPr.Get(ctx)}");
 
         var fileBroken = new CreateIssuesActivity
         {
@@ -172,7 +174,7 @@ public class CiHealthWorkflow : WorkflowBase
 
         var revertBranch = Branch("CreateRevertBranch", "Create Revert Branch", repository, defaultBranch, tenantId, issueNumber,
             ctx => $"revert {CiHealthPlan.ShortSha(revertSha.Get(ctx))}", branchName);
-        var revertRun = AgentRun("RevertRun", "Revert (agent run)", repository, branchName, issueNumber, tenantId,
+        var revertRun = AgentRun("RevertRun", "Revert (agent run)", AgentRole.Developer, AgentAction.RevertChange, repository, branchName, issueNumber, tenantId,
             ctx => CiHealthPlan.RevertPlanJson(new TammaMerge(revertSha.Get(ctx) ?? "", revertPr.Get(ctx)), headSha.Get(ctx) ?? ""),
             ctx => $"ci-health-revert-{CiHealthPlan.ShortSha(revertSha.Get(ctx))}",
             agentSuccess, agentCommit, agentError);
@@ -221,7 +223,7 @@ public class CiHealthWorkflow : WorkflowBase
 
         var quarantineBranch = Branch("CreateQuarantineBranch", "Create Quarantine Branch", repository, defaultBranch, tenantId, issueNumber,
             ctx => $"quarantine {job.Get(ctx)}", branchName);
-        var quarantineRun = AgentRun("QuarantineRun", "Quarantine Test (agent run)", repository, branchName, issueNumber, tenantId,
+        var quarantineRun = AgentRun("QuarantineRun", "Quarantine Test (agent run)", AgentRole.Tester, AgentAction.QuarantineTest, repository, branchName, issueNumber, tenantId,
             ctx => CiHealthPlan.QuarantinePlanJson(job.Get(ctx) ?? "", issueNumber.Get(ctx), logTail.Get(ctx)),
             ctx => $"ci-health-quarantine-{issueNumber.Get(ctx)}",
             agentSuccess, agentCommit, agentError);
@@ -385,7 +387,8 @@ public class CiHealthWorkflow : WorkflowBase
     }
 
     private static WaitForAgentRunActivity AgentRun(
-        string id, string name, Variable<string> repository, Variable<string> branchName, Variable<int> issueNumber,
+        string id, string name, AgentRole role, AgentAction action,
+        Variable<string> repository, Variable<string> branchName, Variable<int> issueNumber,
         Variable<string> tenantId, Func<ExpressionExecutionContext, string> planJson, Func<ExpressionExecutionContext, string> sessionId,
         Variable<bool> success, Variable<string> commitSha, Variable<string> error)
     {
@@ -398,6 +401,8 @@ public class CiHealthWorkflow : WorkflowBase
             IssueNumber = new Input<int>(ctx => issueNumber.Get(ctx)),
             IssueTitle = new Input<string>(_ => ""),
             Task = new Input<string>("implement"),
+            Role = new Input<string?>(role.ToWire()),
+            Action = new Input<string?>(action.ToWire()),
             PlanJson = new Input<string>(planJson),
             SessionId = new Input<string>(sessionId),
             AgentProvider = new Input<string>("claude-code"),

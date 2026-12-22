@@ -18,6 +18,7 @@ public class MentorshipControllerTests
     private Mock<IMentorshipService> _mockMentorshipService = null!;
     private Mock<IElsaWorkflowService> _mockElsaService = null!;
     private Mock<ILogger<MentorshipController>> _mockLogger = null!;
+    private Tamma.Data.TenantContext _tenant = null!;
     private MentorshipController _controller = null!;
 
     [SetUp]
@@ -27,9 +28,13 @@ public class MentorshipControllerTests
         _mockElsaService = new Mock<IElsaWorkflowService>();
         _mockLogger = new Mock<ILogger<MentorshipController>>();
 
+        _tenant = new Tamma.Data.TenantContext();
+        _tenant.SetTenantId(Guid.NewGuid());
+
         _controller = new MentorshipController(
             _mockMentorshipService.Object,
             _mockElsaService.Object,
+            _tenant,
             _mockLogger.Object);
     }
 
@@ -73,10 +78,24 @@ public class MentorshipControllerTests
         response.WorkflowInstanceId.Should().Be(workflowInstanceId);
         response.Status.Should().Be("started");
         response.CurrentState.Should().Be("INIT_STORY_PROCESSING");
+        _mockElsaService.Verify(s => s.StartWorkflowAsync(
+            "mentorship", It.Is<Dictionary<string, object>>(i => (string)i["tenantId"] == _tenant.TenantId.ToString())), Times.Once);
 
         _mockMentorshipService.Verify(
             s => s.UpdateSessionWorkflowAsync(session.Id, workflowInstanceId),
             Times.Once);
+    }
+
+    [Test]
+    public async Task StartMentorship_WithoutATenant_StartsNothing()
+    {
+        _tenant.ClearTenantId();
+
+        var result = await _controller.StartMentorship(new StartMentorshipRequest { StoryId = "s", JuniorId = "j" });
+
+        result.Result.Should().BeOfType<BadRequestObjectResult>();
+        _mockElsaService.VerifyNoOtherCalls();
+        _mockMentorshipService.VerifyNoOtherCalls();
     }
 
     [Test]

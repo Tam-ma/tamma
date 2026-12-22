@@ -46,6 +46,7 @@ public class ActionGroupMembershipTests
             "agent-action:plan-observability",
             // 39 → 40 (hosting): + check-hosting.
             "agent-action:check-hosting",
+            "agent-action:diagnose-ci-failure",
             // 40 → 41 (project-setup): + check-project-setup.
             "agent-action:check-project-setup",
             // 41 → 43 (runner 1.21.0): the runner agent's planning lists and plan-mode switch.
@@ -79,6 +80,8 @@ public class ActionGroupMembershipTests
             "agent-action:write-migration",
             // 26 → 27 (add-logging): + add-observability.
             "agent-action:add-observability",
+            "agent-action:update-dependencies", "agent-action:revert-change", "agent-action:quarantine-test",
+            "agent-action:implement-hosting",
             "agent-action:write-regression-test", "agent-action:implement-infrastructure",
             "agent-action:design-system", "agent-action:plan-sprint",
             "agent-action:draft-user-flow", "agent-action:author-ui-spec",
@@ -482,9 +485,9 @@ public class ActionGroupMembershipTests
             // 39 → 40 (hosting): + check-hosting.
             // 40 → 41 (project-setup): + check-project-setup.
             // 41 → 43 (runner 1.21.0): + agent.analyze, agent.mode.switch.
-            [ActionGroup.PlanningAndAnalysis] = 44, // 43 → 44: + agent.ask.person
+            [ActionGroup.PlanningAndAnalysis] = 45, // 44 → 45: + diagnose-ci-failure; 43 → 44: + agent.ask.person
             // 24 → 25 (debug flows); 25 → 26 (db flow: + write-migration); 26 → 27 (logging flows: + add-observability).
-            [ActionGroup.Authoring] = 27,
+            [ActionGroup.Authoring] = 31, // 27 → 31 (+ update-dependencies, revert-change, quarantine-test, implement-hosting)
             [ActionGroup.ReviewAndAcceptance] = 37, // 36 → 37 (Story 41-17A: + review-diff); 34 → 35 (db flow: + review-migration); 35 → 36 (+ review-prose)
             [ActionGroup.Docs] = 13,
             [ActionGroup.CodeRead] = 13, // 12 → 13 (+ fs.read.outside, the shell reader); 10 → 12 (runner 1.21.0: + web.fetch, web.search)

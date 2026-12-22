@@ -280,7 +280,7 @@ public class DependencyUpdatesWorkflow : WorkflowBase
         hasUpdates.SetDisplayText("Any Updates?");
 
         var apply = AgentRun("DepsApply", "Apply And Test Groups (agent run)", ApplyTask,
-            AgentRole.Developer.ToWire(), AgentAction.ImplementFix.ToWire(),
+            AgentRole.Developer.ToWire(), AgentAction.UpdateDependencies.ToWire(),
             ctx => DependencyGrouping.ApplyPlanJson(Plan(ctx), baseBranch.Get(ctx)),
             applyOk, applyReport);
 

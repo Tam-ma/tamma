@@ -41,10 +41,6 @@ public class LoggingFlowsTests
     }
 
     [Test]
-    public void DataRules_ForbidSecretsUserDataAndBodies()
-        => LoggingFlow.DataRules.Should().Contain("secrets").And.Contain("user data").And.Contain("request and response bodies");
-
-    [Test]
     public void Gap_NeedsWhereAndMissing()
     {
         LoggingGap.Parse("""{"where":"billing/charge","missing":"no log on retry","why":"blind","sourceIssue":12}""")
@@ -56,13 +52,13 @@ public class LoggingFlowsTests
     }
 
     [Test]
-    public void AddLogging_IssueAndPlan_CarryTheGapAndTheDataRules()
+    public void AddLogging_IssueAndPlan_CarryTheGapAndTheReviewNotes()
     {
         var gap = new LoggingGap("billing/charge", "no log on retry", "could not see retries", 12);
         AddLogging.IssueTitle(gap).Should().Be("Add missing logging: billing/charge");
         AddLogging.IssueBody(gap).Should().Contain("#12").And.Contain("no log on retry");
         var plan = AddLogging.WritePlanJson(gap, "- remove the email field");
-        plan.Should().Contain("billing/charge").And.Contain("dataRules").And.Contain("reviewNotes").And.Contain("remove the email field");
+        plan.Should().Contain("billing/charge").And.NotContain("dataRules").And.Contain("reviewNotes").And.Contain("remove the email field");
         AddLogging.WritePlanJson(gap, null).Should().NotContain("reviewNotes");
     }
 

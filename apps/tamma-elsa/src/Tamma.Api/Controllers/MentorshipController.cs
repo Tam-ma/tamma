@@ -6,6 +6,7 @@ using Tamma.Api.Models;
 using Tamma.Api.Services;
 using Tamma.Core.Actions;
 using Tamma.Core.Interfaces;
+using Tamma.Data;
 
 namespace Tamma.Api.Controllers;
 
@@ -19,6 +20,7 @@ public partial class MentorshipController : ControllerBase
 {
     private readonly IMentorshipService _mentorshipService;
     private readonly IElsaWorkflowService _elsaService;
+    private readonly ITenantContext _tenant;
     private readonly ILogger<MentorshipController> _logger;
 
     /// <summary>
@@ -32,10 +34,12 @@ public partial class MentorshipController : ControllerBase
     public MentorshipController(
         IMentorshipService mentorshipService,
         IElsaWorkflowService elsaService,
+        ITenantContext tenant,
         ILogger<MentorshipController> logger)
     {
         _mentorshipService = mentorshipService;
         _elsaService = elsaService;
+        _tenant = tenant;
         _logger = logger;
     }
 
@@ -74,6 +78,10 @@ public partial class MentorshipController : ControllerBase
                 return BadRequest("Story ID and Junior ID are required");
             }
 
+            // Every step of the workflow runs for a tenant: its prompts, providers and repository.
+            if (_tenant.TenantId is not { } tenantId)
+                return BadRequest("A tenant is required");
+
             // Create mentorship session
             var session = await _mentorshipService.CreateSessionAsync(request.StoryId, request.JuniorId);
 
@@ -82,11 +90,12 @@ public partial class MentorshipController : ControllerBase
             {
                 ["storyId"] = request.StoryId,
                 ["juniorId"] = request.JuniorId,
-                ["sessionId"] = session.Id
+                ["sessionId"] = session.Id,
+                ["tenantId"] = tenantId.ToString(),
             };
 
             var workflowInstanceId = await _elsaService.StartWorkflowAsync(
-                "tamma-autonomous-mentorship",
+                "mentorship",
                 workflowInput);
 
             // Update session with workflow instance ID

@@ -42,12 +42,12 @@ public sealed class CiHealthWorkflowTests
     public void Diagnosis_from_a_failed_llm_call_is_unknown()
     {
         CiHealthWorkflow.ReadDiagnosis(null).Should().Be(CiDiagnosis.Unknown);
-        CiHealthWorkflow.ReadDiagnosis(new Dictionary<string, object> { ["success"] = false, ["llmResponse"] = "{\"cause\":\"code\"}" })
+        CiHealthWorkflow.ReadDiagnosis(new Dictionary<string, object> { ["success"] = false, ["llmResponse"] = """{"summary":"x","data":{"class":"code"}}""" })
             .Should().Be(CiDiagnosis.Unknown);
         CiHealthWorkflow.ReadDiagnosis(new Dictionary<string, object>
         {
             ["success"] = true,
-            ["llmResponse"] = "{\"cause\":\"infra\",\"summary\":\"runner disk full\"}",
+            ["llmResponse"] = """{"summary":"runner disk full","data":{"class":"environment"}}""",
         }).Cause.Should().Be("infra");
     }
 

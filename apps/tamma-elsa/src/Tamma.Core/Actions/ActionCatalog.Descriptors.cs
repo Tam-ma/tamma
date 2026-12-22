@@ -170,6 +170,9 @@ public static partial class ActionCatalog
         // add-logging — writes logging code and a test on a Tamma branch (authoring zone);
         // the data check and the human merge come before anything reaches production.
         Agent(AgentAction.AddObservability, ActionGroup.Authoring, ActionRisk.Mutating, "Add observability", "Add structured logging, a trace span or a metric where debugging found a gap.", min: 25),
+        // dependency-updates and ci-health — code on a Tamma branch; a person merges the pull request.
+        Agent(AgentAction.UpdateDependencies, ActionGroup.Authoring, ActionRisk.Mutating, "Update dependencies", "Apply the approved dependency updates on a branch, group by group.", min: 25),
+        Agent(AgentAction.RevertChange, ActionGroup.Authoring, ActionRisk.Mutating, "Revert a change", "Undo one named change on a branch and run the checks.", min: 25),
         Agent(AgentAction.ResolveConflicts, ActionGroup.Authoring, ActionRisk.Mutating, "Resolve merge conflicts", "Resolve conflicts after merging the base branch into a Tamma branch.", min: 25),
         // user-data-access — real user data in staging/prod, after a person approves (effect:user-data.access). Level 90: top zone; the flow waits for a person whatever the dial.
         Agent(AgentAction.AccessUserData, ActionGroup.CommandExecution, ActionRisk.Mutating, "Access user data", "Use approved, scoped, short-lived access to real user data through the project's own access path; reports counts only.", reversible: false, min: 90),
@@ -189,6 +192,7 @@ public static partial class ActionCatalog
         Agent(AgentAction.WriteRegressionTest, ActionGroup.Authoring, ActionRisk.Mutating, "Write regression test", "Author a regression test pinning a fixed defect (authoring — 43-3 D5.2).", min: 25),
         // debug-without-data — commits fake fixtures built from a data shape (never prod values). Level 25: write code on a branch.
         Agent(AgentAction.GenerateTestData, ActionGroup.Authoring, ActionRisk.Mutating, "Generate test data", "Build fake fixtures from a data shape and replay a failure locally; never copies prod values.", min: 25),
+        Agent(AgentAction.QuarantineTest, ActionGroup.Authoring, ActionRisk.Mutating, "Quarantine a flaky test", "Skip one flaky test on a branch, with a link to its issue.", min: 25),
         Agent(AgentAction.ExploratoryTest, ActionGroup.CiAndTest, ActionRisk.Command, "Exploratory test", "Execute exploratory testing against the system (executing, not writing tests).", min: 30),
         // desktop-coding verify — runs the project's own commands and the change itself; reads logs, traces and data.
         Agent(AgentAction.VerifyChange, ActionGroup.CiAndTest, ActionRisk.Command, "Verify change", "Run the change and check its real output, logs, traces and data, not only the tests.", min: 30),
@@ -223,6 +227,8 @@ public static partial class ActionCatalog
         // to AlwaysHuman has NOT gated Terraform edits (both group descriptions
         // say so).
         Agent(AgentAction.ImplementInfrastructure, ActionGroup.Authoring, ActionRisk.Mutating, "Implement infrastructure", "Author infrastructure-as-code changes (authoring, not deploy-control — 43-3 D5.1).", min: 25),
+        // hosting — like implement-infrastructure: code on a branch; nothing reaches an environment here.
+        Agent(AgentAction.ImplementHosting, ActionGroup.Authoring, ActionRisk.Mutating, "Implement hosting", "Write the approved hosting plan as code, and the project's hosting record.", min: 25),
         Agent(AgentAction.ConfigureCicd, ActionGroup.DeployControl, ActionRisk.Mutating, "Configure CI/CD", "Change CI/CD pipeline configuration.", min: 50),
         // Story 43-12 AC7 — agent-action:deploy / :rollback STAY (they are
         // RolePhaseMap prompt-taxonomy cells, not effect seams; retiring them would
@@ -248,6 +254,7 @@ public static partial class ActionCatalog
         // debug-by-environment — reads logs, metrics and traces (redacted in prod); a read-only runner task. Level 5: read-only analysis.
         Agent(AgentAction.CollectTelemetry, ActionGroup.PlanningAndAnalysis, ActionRisk.ReadOnly, "Collect telemetry", "Read an environment's logs, metrics and traces around a symptom (redacted in prod); changes nothing.", min: 5),
         Agent(AgentAction.CheckProjectSetup, ActionGroup.PlanningAndAnalysis, ActionRisk.ReadOnly, "Check project setup", "Report whether the project runs CI on pull requests and whether its .gitignore covers its stack; changes nothing.", min: 5),
+        Agent(AgentAction.DiagnoseCiFailure, ActionGroup.PlanningAndAnalysis, ActionRisk.ReadOnly, "Diagnose a CI failure", "Find why CI failed on the default branch and which commit did it; changes nothing.", min: 5),
         // server-access — a shell session on a server through the project's own access path (gate: effect:shell.open). Level 80: unbounded execution zone, like tool:shell_execute unsandboxed.
         Agent(AgentAction.AccessServer, ActionGroup.CommandExecution, ActionRisk.Command, "Access a server", "Use a short shell session on a server through the project's own access path; read-only on staging and prod.", reversible: false, min: 80),
 
@@ -780,7 +787,7 @@ public static partial class ActionCatalog
         // SiteKeys are the LIVE attribute-routed patterns verbatim, constraints
         // included ({sessionId:guid}), normalised with a leading slash the way
         // GovernanceHostFixture normalises controller RawText.
-        Effect(ExternalEffect.MentorshipSessionStart, ActionGroup.ModelInvocation, ActionRisk.Command, "Start mentorship session", "Open a mentorship session and dispatch the tamma-autonomous-mentorship workflow — after this completes an autonomous agent run is under way.",
+        Effect(ExternalEffect.MentorshipSessionStart, ActionGroup.ModelInvocation, ActionRisk.Command, "Start mentorship session", "Open a mentorship session and dispatch the mentorship workflow — after this completes an autonomous agent run is under way.",
             "POST /api/Mentorship/start — MentorshipController.StartMentorship", reversible: false, min: 20),
         Effect(ExternalEffect.MentorshipSessionPause, ActionGroup.ModelInvocation, ActionRisk.Mutating, "Pause mentorship session", "Suspend a running mentorship workflow (resume restores it exactly).",
             "POST /api/Mentorship/sessions/{sessionId:guid}/pause — MentorshipController.PauseSession", min: 20),

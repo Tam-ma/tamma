@@ -146,7 +146,7 @@ public sealed class CiHealthPlanTests
     [Test]
     public void Diagnosis_is_read_from_the_answer()
     {
-        var d = CiHealthPlan.ParseDiagnosis("Here: {\"cause\":\"CODE\",\"culpritSha\":\"abcdef1234\",\"summary\":\"The parser broke.\"} done");
+        var d = CiHealthPlan.ParseDiagnosis("""Here: {"summary":"The parser broke.","data":{"class":"CODE","suspect_change":{"ref":"abcdef1234"}}} done""");
         d.Cause.Should().Be("code");
         d.CulpritSha.Should().Be("abcdef1234");
         d.Summary.Should().Be("The parser broke.");
@@ -163,9 +163,20 @@ public sealed class CiHealthPlanTests
     [Test]
     public void A_culprit_that_is_not_a_sha_is_dropped()
     {
-        CiHealthPlan.ParseDiagnosis("{\"cause\":\"code\",\"culpritSha\":\"the last one\",\"summary\":\"x\"}").CulpritSha.Should().BeNull();
-        CiHealthPlan.ParseDiagnosis("{\"cause\":\"weird\",\"summary\":\"x\"}").Cause.Should().Be("unknown");
+        CiHealthPlan.ParseDiagnosis("""{"summary":"x","data":{"class":"code","suspect_change":{"ref":"the last one"}}}""").CulpritSha.Should().BeNull();
+        CiHealthPlan.ParseDiagnosis("""{"summary":"x","data":{"class":"code","suspect_change":null}}""").CulpritSha.Should().BeNull();
     }
+
+    [TestCase("code", "null", "code")]
+    [TestCase("test", "false", "code")]
+    [TestCase("environment", "null", "infra")]
+    [TestCase("service", "null", "infra")]
+    [TestCase("test", "true", "flaky")]
+    [TestCase("cannot_classify", "null", "unknown")]
+    [TestCase("weird", "null", "unknown")]
+    public void The_class_of_the_reply_gives_the_cause(string cls, string intermittent, string cause) =>
+        CiHealthPlan.ParseDiagnosis($"{{\"summary\":\"x\",\"data\":{{\"class\":\"{cls}\",\"intermittent\":{intermittent}}}}}")
+            .Cause.Should().Be(cause);
 
     [Test]
     public void Revert_only_a_single_tamma_merge_named_as_the_code_cause()
@@ -209,7 +220,12 @@ public sealed class CiHealthPlanTests
     [Test]
     public void Plans_name_the_commit_and_the_issue()
     {
-        CiHealthPlan.RevertPlanJson(new TammaMerge("abcdef123", 7), "fff").Should().Contain("git revert --no-commit abcdef123");
-        CiHealthPlan.QuarantinePlanJson("unit", 55, "log").Should().Contain("#55").And.Contain("manage-regression");
+        using var revert = System.Text.Json.JsonDocument.Parse(CiHealthPlan.RevertPlanJson(new TammaMerge("abcdef123", 7), "fff"));
+        revert.RootElement.GetProperty("change").GetString().Should().Contain("abcdef123").And.Contain("#7");
+        revert.RootElement.GetProperty("task").GetString().Should().Contain("fff");
+        using var quarantine = System.Text.Json.JsonDocument.Parse(CiHealthPlan.QuarantinePlanJson("unit", 55, "log"));
+        quarantine.RootElement.GetProperty("job").GetString().Should().Be("unit");
+        quarantine.RootElement.GetProperty("issueNumber").GetInt32().Should().Be(55);
+        quarantine.RootElement.GetProperty("logTail").GetString().Should().Be("log");
     }
 }

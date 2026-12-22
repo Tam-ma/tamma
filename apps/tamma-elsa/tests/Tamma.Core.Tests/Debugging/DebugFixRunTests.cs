@@ -269,7 +269,9 @@ public class DebugFixRunTests
         plan["regressionTestFiles"]!.AsArray().Select(x => x!.GetValue<string>()).Should().Equal("tests/PagerRegressionTests.cs");
         plan["checklist"]!.AsArray().Select(x => x!["check"]!.GetValue<string>()).Should().Equal(DebugChecklist.FixReport);
         plan["afterTheFix"]!.AsArray().Select(x => x!["check"]!.GetValue<string>()).Should().Equal(DebugChecklist.VerifyReport);
-        plan["instructions"]!.GetValue<string>().Should().Contain(".tamma/report.json").And.Contain("\"checks\"").And.Contain("\"verify\"");
+        plan["reportFormat"]!.AsObject().Select(p => p.Key)
+            .Should().Equal("fixed", "summary", "regressionTest", "checks", "verify", "masking");
+        plan.ContainsKey("instructions").Should().BeFalse("how to work is the stored prompt's");
     }
 
     // ── The testing-pipeline auto-fix ──
@@ -370,7 +372,8 @@ public class DebugFixRunTests
         plan["attempt"]!.GetValue<int>().Should().Be(2);
         plan["issues"]!.AsArray().Should().ContainSingle();
         plan["checklist"]!.AsArray().Select(x => x!["check"]!.GetValue<string>()).Should().Equal(DebugChecklist.QualityFixReport);
-        plan["instructions"]!.GetValue<string>().Should().Contain(".tamma/report.json").And.Contain("lint-disable");
+        plan["reportFormat"]!.AsObject().Select(p => p.Key).Should().Equal("fixed", "summary", "checks", "masking");
+        plan.ContainsKey("instructions").Should().BeFalse("how to work is the stored prompt's");
     }
 
     [Test]

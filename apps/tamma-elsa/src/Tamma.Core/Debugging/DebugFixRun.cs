@@ -107,6 +107,7 @@ public static class DebugFixRun
             ["checklist"] = checklist,
             ["afterTheFix"] = after,
             ["masking"] = ToArray(DebugChecklist.MaskingCodes.OrderBy(c => c, StringComparer.Ordinal).ToList()),
+            ["reportFormat"] = ReportFormat(withFix: true),
         };
         return plan.ToJsonString();
     }
@@ -130,7 +131,26 @@ public static class DebugFixRun
             ["summary"] = Cap(summary, 4_000),
             ["checklist"] = checklist,
             ["masking"] = ToArray(masking),
+            ["reportFormat"] = ReportFormat(withFix: false),
         }.ToJsonString();
+    }
+
+    /// <summary>The shape of <c>.tamma/report.json</c>, as <see cref="EvaluateFix"/> reads it.</summary>
+    private static JsonObject ReportFormat(bool withFix)
+    {
+        static JsonArray Checks() => new(new JsonObject
+        {
+            ["check"] = "",
+            ["status"] = "done|failed|unavailable|not_applicable",
+            ["commands"] = new JsonArray(),
+            ["evidence"] = "",
+        });
+        var format = new JsonObject { ["fixed"] = "true|false", ["summary"] = "" };
+        if (withFix) format["regressionTest"] = "";
+        format["checks"] = Checks();
+        if (withFix) format["verify"] = Checks();
+        format["masking"] = new JsonArray();
+        return format;
     }
 
     // ── Verdicts ─────────────────────────────────────────────────────────
