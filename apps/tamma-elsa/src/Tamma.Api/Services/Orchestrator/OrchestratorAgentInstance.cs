@@ -8,7 +8,9 @@ using Tamma.Api.Services.Access;
 using Tamma.Api.Services.Agents;
 using Tamma.Api.Services.Documents;
 using Tamma.Api.Services.Orchestrator.Tools;
+using Tamma.Api.Services.PromptStore;
 using Tamma.Api.Services.StatusAnswer;
+using Tamma.Core;
 using Tamma.Core.Documents;
 using Tamma.Core.Documents.Channels;
 using Tamma.Core.Documents.Policy;
@@ -42,6 +44,12 @@ public sealed class OrchestratorAgentInstance
 {
     private const int MaxAssignmentRerouteAttempts = 2;
 
+    /// <summary>The Orchestrator's role in the prompt store.</summary>
+    internal const string PromptRole = "orchestrator";
+
+    /// <summary>The stored prompt that answers a document acceptance request.</summary>
+    internal const string DecideAcceptance = "decide-acceptance";
+
     private readonly Guid _tenantId;
     private readonly Guid? _ownerUserId;
     private readonly IOrchestratorInbox _inbox;
@@ -49,9 +57,13 @@ public sealed class OrchestratorAgentInstance
     private readonly IOrchestratorConfigService _configService;
     private readonly OrchestratorToolDependencies _toolDeps;
     private readonly DocumentDecisionSubmissionService _decisionSubmission;
+    /// <summary>What the session keeps of an acceptance request, in the closed data blocks the prompts use.</summary>
+    private const string RequestRecord = "[request]\n{{request}}\n[/request]\n[review_facts]\n{{reviewFacts}}\n[/review_facts]";
+
     private readonly EscalationDispositionService _escalationDisposition;
     private readonly ITaskAssignmentService _taskAssignment;
     private readonly IEventRepository _events;
+    private readonly IStoredPromptReader _prompts;
     private readonly TimeProvider _timeProvider;
     private readonly ILogger<OrchestratorAgentInstance> _logger;
     private readonly Func<Guid, GuidanceReply, CancellationToken, Task>? _onGuidanceReply;
@@ -89,6 +101,7 @@ public sealed class OrchestratorAgentInstance
         EscalationDispositionService escalationDisposition,
         ITaskAssignmentService taskAssignment,
         IEventRepository events,
+        IStoredPromptReader prompts,
         ILogger<OrchestratorAgentInstance> logger,
         TimeProvider? timeProvider = null,
         Func<Guid, GuidanceReply, CancellationToken, Task>? onGuidanceReply = null,
@@ -108,6 +121,7 @@ public sealed class OrchestratorAgentInstance
         _escalationDisposition = escalationDisposition ?? throw new ArgumentNullException(nameof(escalationDisposition));
         _taskAssignment = taskAssignment ?? throw new ArgumentNullException(nameof(taskAssignment));
         _events = events ?? throw new ArgumentNullException(nameof(events));
+        _prompts = prompts ?? throw new ArgumentNullException(nameof(prompts));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _timeProvider = timeProvider ?? TimeProvider.System;
         _onGuidanceReply = onGuidanceReply;
@@ -225,10 +239,10 @@ public sealed class OrchestratorAgentInstance
             }
             catch (Exception ex)
             {
-                // Leave item unacked so restart/sweeper redelivers it cleanly.
                 _logger.LogError(ex,
-                    "Orchestrator failed processing inbox item {ItemId} for tenant {TenantId}; left unacked for redelivery.",
+                    "Orchestrator failed processing inbox item {ItemId} for tenant {TenantId}; it stays unacked and is delivered again later.",
                     item.ItemId, _tenantId);
+                _inbox.RetryLater(_tenantId, item.ItemId);
             }
         }
     }
@@ -252,8 +266,9 @@ public sealed class OrchestratorAgentInstance
                 catch (Exception ex)
                 {
                     _logger.LogError(ex,
-                        "Orchestrator failed processing acceptance item {ItemId} for tenant {TenantId}; left unacked for redelivery.",
+                        "Orchestrator failed processing acceptance item {ItemId} for tenant {TenantId}; it stays unacked and is delivered again later.",
                         itemId, _tenantId);
+                    _inbox.RetryLater(_tenantId, itemId);
                 }
                 finally
                 {
@@ -284,8 +299,8 @@ public sealed class OrchestratorAgentInstance
         // acceptance lock while the model works, so escalations and guidance are not queued behind it.
         // The session is read (and handed off) and written back under the turn lock, briefly.
         await _acceptanceLock.WaitAsync(ct).ConfigureAwait(false);
-        List<ConversationMessage>? turnMessages = null;
-        var baseCount = 0;
+        // What the session keeps of this turn. The turn's own list is no source for it: the tool loop may shorten that.
+        List<ConversationMessage>? kept = null;
         try
         {
             TouchActivity();
@@ -380,8 +395,12 @@ public sealed class OrchestratorAgentInstance
             var registry = OrchestratorToolCatalog.Build(toolCtx, _toolDeps);
             var tools = OrchestratorToolCatalog.ToResolvedTools(registry);
 
-            // 4. Append request context (rules + autonomy level ride in the prompt;
-            //    NO host-side `if (autonomy >= X)` branch).
+            // 4. The stored prompt with this request's values (the rules and the autonomy level ride in it;
+            //    NO host-side `if (autonomy >= X)` branch). When it cannot be resolved nothing is decided:
+            //    the error leaves the inbox item unacked and the request open.
+            var values = AcceptanceValues(request, reviewFacts);
+            StoredPromptCall prompt;
+            List<ConversationMessage> turnMessages;
             await _turnLock.WaitAsync(ct).ConfigureAwait(false);
             try
             {
@@ -390,17 +409,26 @@ public sealed class OrchestratorAgentInstance
                 config = (await ResolveConfigAsync(ct).ConfigureAwait(false)).Config;
                 await HandOffIfModelChangedAsync(config, ct).ConfigureAwait(false);
                 Session.CompactIfNeeded(config.MaxSessionTokens, config.CompactAfterTurns);
+                prompt = await _prompts.RenderAsync(_tenantId, PromptRole, DecideAcceptance, values).ConfigureAwait(false);
                 turnMessages = Session.Snapshot().ToList();
             }
             finally
             {
                 _turnLock.Release();
             }
-            baseCount = turnMessages.Count;
-            turnMessages.Add(new ConversationMessage { Role = "user", Content = ComposeAcceptancePrompt(request, reviewFacts) });
+            OrchestratorSession.UseSystemPrompt(turnMessages, prompt.SystemPrompt);
+            turnMessages.Add(new ConversationMessage { Role = "user", Content = prompt.UserPrompt });
+            // The session keeps what was asked, not this turn's instructions: a later turn must not
+            // follow the text of a prompt that has changed since.
+            var requestRecord = new ConversationMessage
+            {
+                Role = "user",
+                Content = PromptStoreService.Render(RequestRecord, values).Rendered,
+            };
 
             var turnResult = await RunTurnAndTrackSpendAsync(
                 config, turnMessages, registry, tools, correlationId, ct).ConfigureAwait(false);
+            kept = [requestRecord, .. turnResult.NewMessages];
 
             var outcome = turnResult.Success
                 ? OrchestratorOutcomeParser.ParseAcceptanceOutcome(turnResult.ResponseText)
@@ -466,11 +494,13 @@ public sealed class OrchestratorAgentInstance
                     break;
                 }
 
-                turnMessages.Add(new ConversationMessage { Role = "user", Content =
-                    $"SERVER ASSIGNMENT REFUSED ({assignResult.Outcome}): {assignResult.RefusalReason}. " +
-                    "Re-route to a valid role with a non-empty eligible audience, or output a decide-self Escalate decision." });
+                var refusal = new ConversationMessage { Role = "user", Content =
+                    $"SERVER ASSIGNMENT REFUSED ({assignResult.Outcome}): {assignResult.RefusalReason}" };
+                turnMessages.Add(refusal);
+                kept.Add(refusal);
                 var retryTurn = await RunTurnAndTrackSpendAsync(
                     config, turnMessages, registry, tools, correlationId, ct).ConfigureAwait(false);
+                kept.AddRange(retryTurn.NewMessages);
                 outcome = retryTurn.Success
                     ? OrchestratorOutcomeParser.ParseAcceptanceOutcome(retryTurn.ResponseText)
                     : new OrchestratorTurnOutcome.DecideSelf(
@@ -523,19 +553,18 @@ public sealed class OrchestratorAgentInstance
         }
         finally
         {
-            if (turnMessages is not null)
-                await KeepAcceptanceTurnAsync(turnMessages, baseCount).ConfigureAwait(false);
+            if (kept is not null) await KeepAcceptanceTurnAsync(kept).ConfigureAwait(false);
             _acceptanceLock.Release();
         }
     }
 
     /// <summary>Writes an acceptance turn's messages back to the session, under the turn lock.</summary>
-    private async Task KeepAcceptanceTurnAsync(List<ConversationMessage> turnMessages, int baseCount)
+    private async Task KeepAcceptanceTurnAsync(List<ConversationMessage> turnMessages)
     {
         await _turnLock.WaitAsync(CancellationToken.None).ConfigureAwait(false);
         try
         {
-            Session.AppendTurnMessages(turnMessages.Skip(baseCount));
+            Session.AppendTurnMessages(turnMessages);
         }
         finally
         {
@@ -559,6 +588,7 @@ public sealed class OrchestratorAgentInstance
             TouchActivity();
             var config = (await ResolveConfigAsync(ct).ConfigureAwait(false)).Config;
             await HandOffIfModelChangedAsync(config, ct).ConfigureAwait(false);
+            Session.UseSystemPrompt(await SystemPromptAsync().ConfigureAwait(false));
             var correlationId = $"escalation:{escalation.EscalationId}";
 
             var toolCtx = new OrchestratorToolContext(
@@ -576,7 +606,7 @@ public sealed class OrchestratorAgentInstance
                 $"Escalation raised (id={escalation.EscalationId}, issue={escalation.IssueId}, outcome={escalation.Outcome}).\n" +
                 $"Lineage:\n{escalation.LineageJson}\n" +
                 "Respond with JSON: {\"routing\":\"disposition\",\"disposition\":\"resolved\"|\"overridden\"|\"abandoned\",\"note\":\"...\",\"reasoningSummary\":\"...\"} " +
-                "or {\"routing\":\"assign-to-role\",\"roleWire\":\"<role>\",\"basis\":\"repo-access\",\"reasoningSummary\":\"...\"}.");
+                "or {\"routing\":\"assign-to-role\",\"roleWire\":\"owner\"|\"admin\"|\"member\",\"basis\":\"repo-access\",\"reasoningSummary\":\"...\"}.");
             Session.CompactIfNeeded(config.MaxSessionTokens, config.CompactAfterTurns);
 
             var turn = await RunTurnAndTrackSpendAsync(
@@ -618,6 +648,13 @@ public sealed class OrchestratorAgentInstance
             var assignRes = await _taskAssignment.AssignAsync(
                 _tenantId, taskRef, roleAssign.RoleWire, roleAssign.Basis.ToWire(), escalation.RulesReference, ct)
                 .ConfigureAwait(false);
+            if (!assignRes.IsAccepted && roleAssign.RoleWire != OrchestratorOutcomeParser.DefaultPersonRole)
+                assignRes = await _taskAssignment.AssignAsync(_tenantId, taskRef, OrchestratorOutcomeParser.DefaultPersonRole,
+                    roleAssign.Basis.ToWire(), escalation.RulesReference, ct).ConfigureAwait(false);
+            // Nobody has it: not handled, so the item is not acknowledged and comes again.
+            if (!assignRes.IsAccepted)
+                throw new TammaError("ORCHESTRATOR.ESCALATION.UNASSIGNED", $"No one could take escalation {escalation.EscalationId}: {assignRes.RefusalReason}",
+                    retryable: true, severity: TammaErrorSeverity.High);
 
             await EmitDecisionMadeAsync(
                 kind: "escalation",
@@ -659,6 +696,7 @@ public sealed class OrchestratorAgentInstance
             TouchActivity();
             var config = (await ResolveConfigAsync(ct).ConfigureAwait(false)).Config;
             await HandOffIfModelChangedAsync(config, ct).ConfigureAwait(false);
+            Session.UseSystemPrompt(await SystemPromptAsync().ConfigureAwait(false));
 
             var toolCtx = new OrchestratorToolContext(
                 TenantId: _tenantId,
@@ -818,8 +856,15 @@ public sealed class OrchestratorAgentInstance
             OrchestratorTurnResult turn;
             try
             {
+                OrchestratorSession.UseSystemPrompt(userMessages, await SystemPromptAsync().ConfigureAwait(false));
                 turn = await RunTurnAndTrackSpendAsync(
                     config, userMessages, registry, tools, correlationId, ct).ConfigureAwait(false);
+            }
+            catch (TammaError ex) when (ex.Code.StartsWith("PROMPT.", StringComparison.Ordinal))
+            {
+                // Without its system prompt the model is not asked. The person gets the same reply as for any failed turn.
+                _logger.LogError("No system prompt for the Orchestrator chat of tenant {TenantId}: {Code}", _tenantId, ex.Code);
+                turn = new OrchestratorTurnResult(false, string.Empty, 0, 0, 0m, ex.Code, "the Orchestrator's prompt could not be read");
             }
             finally
             {
@@ -1206,11 +1251,14 @@ public sealed class OrchestratorAgentInstance
         }
     }
 
+    /// <summary>The Orchestrator's own system prompt for this tenant, read again for every turn.</summary>
+    private Task<string> SystemPromptAsync() => _prompts.RoleSystemAsync(_tenantId, PromptRole);
+
     private List<ConversationMessage> NewUserChat()
     {
-        var chat = new List<ConversationMessage> { new() { Role = "system", Content = OrchestratorSession.SystemPrompt } };
-        if (!string.IsNullOrWhiteSpace(Session.BootstrapContext))
-            chat.Add(new ConversationMessage { Role = "system", Content = Session.BootstrapContext });
+        // The first message is the system prompt's place; each turn fills it.
+        var chat = new List<ConversationMessage> { new() { Role = "system", Content = string.Empty } };
+        if (Session.BootstrapMessage() is { } recentEvents) chat.Add(recentEvents);
         return chat;
     }
 
@@ -1354,7 +1402,8 @@ public sealed class OrchestratorAgentInstance
         AcceptanceRequest request, DocumentTypeKey docType, HumanAcceptanceVerdict verdict, CancellationToken ct)
     {
         var correlationId = request.DecisionSessionId.ToString("D");
-        var role = string.IsNullOrWhiteSpace(verdict.RoleWire) ? "security" : verdict.RoleWire;
+        // The rules name the expertise the decision needs, an agent role; the decision itself goes to people.
+        var role = OrchestratorOutcomeParser.PersonRole(verdict.RoleWire);
         _logger.LogWarning(
             "Acceptance of {DocumentType} {DocumentId} needs a person ({Ids}); assigning to {Role}. tenant {TenantId}",
             docType.ToWire(), request.Document.Id, string.Join(", ", verdict.Ids), role, _tenantId);
@@ -1378,7 +1427,7 @@ public sealed class OrchestratorAgentInstance
                 ["code"] = verdict.Code,
                 ["detail"] = Bounded(verdict.Reason, 1024),
                 ["ids"] = verdict.Ids,
-                ["role"] = role,
+                ["role"] = verdict.RoleWire ?? role,
                 ["documentId"] = request.Document.Id.ToString(),
                 ["documentType"] = docType.ToWire(),
                 ["decisionSessionId"] = correlationId,
@@ -1557,17 +1606,40 @@ public sealed class OrchestratorAgentInstance
         return new ReviewFacts(decision, hasBlocking);
     }
 
-    private static string ComposeAcceptancePrompt(AcceptanceRequest req, ReviewFacts reviewFacts)
+    /// <summary>
+    /// The values of the stored prompt. The lineage lists the documents without their bodies: the prompt has the model read
+    /// those with its tools.
+    /// </summary>
+    private static Dictionary<string, string> AcceptanceValues(AcceptanceRequest req, ReviewFacts reviewFacts) => new()
     {
-        var rulesJson = JsonSerializer.Serialize(req.Rules, AcceptanceRulesJson.Options);
-        return
-            $"AcceptanceRequest (decisionSessionId={req.DecisionSessionId}, issueId={req.IssueId}, " +
-            $"documentId={req.Document.Id}, documentType={req.Document.Type}, roundsUsed={req.RoundsUsed}):\n" +
-            $"Review summary: decision={reviewFacts.Decision.ToWire()}, hasBlockingIssues={reviewFacts.HasBlockingIssues}\n" +
-            $"Effective acceptance rules (autonomyLevel={req.Rules.Rules.AutonomyLevel}, version={req.Rules.Version}):\n{rulesJson}\n" +
-            "Inspect any additional context via your tools (including get_acceptance_rules / document_get / document_lineage), " +
-            "then respond with your JSON routing outcome (decide-self or assign-to-role).";
-    }
+        ["request"] = JsonSerializer.Serialize(new
+        {
+            decisionSessionId = req.DecisionSessionId,
+            issueId = req.IssueId,
+            documentId = req.Document.Id,
+            documentType = req.Document.Type,
+            roundsUsed = req.RoundsUsed,
+        }),
+        ["reviewFacts"] = JsonSerializer.Serialize(new
+        {
+            reviewDocumentId = req.Review.Id,
+            decision = reviewFacts.Decision.ToWire(),
+            hasBlockingIssues = reviewFacts.HasBlockingIssues,
+        }),
+        ["lineage"] = JsonSerializer.Serialize(req.Lineage.Select(d => new
+        {
+            documentId = d.Id,
+            type = d.Type,
+            state = d.State.ToWire(),
+            parentDocumentId = d.ParentDocumentId,
+            supersedesDocumentId = d.SupersedesDocumentId,
+            producedByRole = d.ProducedBy.Role,
+            producedByAction = d.ProducedBy.Action,
+            createdAt = d.CreatedAt,
+        })),
+        ["acceptanceRules"] = JsonSerializer.Serialize(req.Rules, AcceptanceRulesJson.Options),
+        ["autonomyLevel"] = req.Rules.Rules.AutonomyLevel.ToString(System.Globalization.CultureInfo.InvariantCulture),
+    };
 
     private static string DecisionKindWire(AcceptanceDecision decision) => decision switch
     {

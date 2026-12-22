@@ -13,8 +13,7 @@ namespace Tamma.Api.Tests.Orchestrator;
 /// Story 39-17 (AC3 / D11) — proves routing is model-driven (no hard-coded
 /// <c>if (autonomy &gt;= X)</c> threshold branches in <see cref="OrchestratorAgentInstance"/>):
 /// autonomy 70 assigns to role via <see cref="ITaskAssignmentService"/>; autonomy
-/// 100 self-decides; server refusals (<c>RefusedUnknownRole</c> /
-/// <c>RefusedEmptyAudience</c>) feed back into the loop for re-routing.
+/// 100 self-decides; server refusals (<c>RefusedEmptyAudience</c>) feed back into the loop for re-routing.
 /// </summary>
 [TestFixture]
 public class OrchestratorRoutingTests
@@ -26,16 +25,16 @@ public class OrchestratorRoutingTests
 
         // Turn 1: autonomy=70 -> model chooses assign-to-role
         rig.Runner.Enqueue(new ScriptedTurnRunner.ScriptedTurn(
-            """{"routing":"assign-to-role","roleWire":"architect","basis":"repo-access","reasoningSummary":"Autonomy is 70; delegating plan review to architect."}"""));
+            """{"routing":"assign-to-role","roleWire":"admin","basis":"repo-access","reasoningSummary":"Autonomy is 70; delegating plan review to admin."}"""));
         var req70 = OrchestratorTestHarness.MakeRequest(docType: DocumentTypeKey.Findings, autonomyLevel: 70);
         var res70 = await rig.Instance.HandleAcceptanceRequestAsync(req70);
 
         res70.Routing.Should().Be("assign-to-role");
-        res70.AssignedRole.Should().Be("architect");
+        res70.AssignedRole.Should().Be("admin");
         rig.TaskAssignment.Verify(t => t.AssignAsync(
             rig.TenantId,
             It.Is<TaskRef>(tr => tr.DocumentId == req70.Document.Id),
-            "architect",
+            "admin",
             "repo-access",
             It.Is<string?>(s => s != null && s.Contains("autonomy=70")),
             It.IsAny<CancellationToken>()), Times.Once);
@@ -57,24 +56,24 @@ public class OrchestratorRoutingTests
         rig.TaskAssignment.SetupSequence(t => t.AssignAsync(
                 rig.TenantId, It.IsAny<TaskRef>(), It.IsAny<string>(),
                 It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(AssignmentResult.Refused(AssignmentOutcome.RefusedUnknownRole, "Role 'made_up_role' does not exist."))
-            .ReturnsAsync(AssignmentResult.Accepted("tech_lead", new[] { new AudienceMember(Guid.NewGuid(), "tech_lead") }));
+            .ReturnsAsync(AssignmentResult.Refused(AssignmentOutcome.RefusedEmptyAudience, "Nobody holds 'member'."))
+            .ReturnsAsync(AssignmentResult.Accepted("owner", new[] { new AudienceMember(Guid.NewGuid(), "owner") }));
 
         rig.Runner
             .Enqueue(new ScriptedTurnRunner.ScriptedTurn(
-                """{"routing":"assign-to-role","roleWire":"made_up_role","basis":"repo-access","reasoningSummary":"First attempt."}"""))
+                """{"routing":"assign-to-role","roleWire":"member","basis":"repo-access","reasoningSummary":"First attempt."}"""))
             .Enqueue(new ScriptedTurnRunner.ScriptedTurn(
-                """{"routing":"assign-to-role","roleWire":"tech_lead","basis":"repo-access","reasoningSummary":"Re-routed to valid role."}"""));
+                """{"routing":"assign-to-role","roleWire":"owner","basis":"repo-access","reasoningSummary":"Re-routed to valid role."}"""));
 
         var req = OrchestratorTestHarness.MakeRequest(docType: DocumentTypeKey.Findings, autonomyLevel: 70);
         var res = await rig.Instance.HandleAcceptanceRequestAsync(req);
 
         rig.Runner.CallCount.Should().Be(2);
         res.Routing.Should().Be("assign-to-role");
-        res.AssignedRole.Should().Be("tech_lead");
+        res.AssignedRole.Should().Be("owner");
         // Second turn prompt carries the server refusal reason
         rig.Runner.RecordedRequests[1].Messages.Should().Contain(m =>
-            m.Role == "user" && m.Content != null && m.Content.Contains("made_up_role"));
+            m.Role == "user" && m.Content != null && m.Content.Contains("Nobody holds"));
     }
 
     [Test]
@@ -89,7 +88,7 @@ public class OrchestratorRoutingTests
         for (var i = 0; i < 3; i++)
         {
             rig.Runner.Enqueue(new ScriptedTurnRunner.ScriptedTurn(
-                """{"routing":"assign-to-role","roleWire":"architect","basis":"repo-access","reasoningSummary":"Attempt."}"""));
+                """{"routing":"assign-to-role","roleWire":"admin","basis":"repo-access","reasoningSummary":"Attempt."}"""));
         }
 
         var req = OrchestratorTestHarness.MakeRequest(docType: DocumentTypeKey.Findings, autonomyLevel: 70);

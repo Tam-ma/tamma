@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Tamma.Api.Authorization;
 using Tamma.Core.Documents;
 using Tamma.Core.Documents.Policy;
 
@@ -35,12 +36,21 @@ public abstract record OrchestratorTurnOutcome
 /// <summary>
 /// Fail-closed parser for Orchestrator Agent final turn responses (D11).
 /// Strips optional Markdown JSON fences and parses the structured routing payload.
-/// Unparseable acceptance responses fail closed to
+/// An acceptance reply is used only when it has the complete published shape; any other one fails closed to
 /// <see cref="OrchestratorTurnOutcome.DecideSelf"/> carrying
 /// <see cref="AcceptanceDecision.Escalate"/> (<see cref="AcceptanceEscalationReason.AcceptorJudgment"/>).
 /// </summary>
 public static class OrchestratorOutcomeParser
 {
+    /// <summary>
+    /// Who takes a decision when no role people have is named: the tenant's admins and owners, as for an agent's question
+    /// (<see cref="AgentQuestionAudience"/>).
+    /// </summary>
+    internal const string DefaultPersonRole = TenantRoleHierarchy.Admin;
+
+    /// <summary>The role itself when people have it, else <see cref="DefaultPersonRole"/>. The server refuses an agent role such as <c>architect</c>.</summary>
+    internal static string PersonRole(string? roleWire) => TenantRoleHierarchy.IsValid(roleWire) ? roleWire! : DefaultPersonRole;
+
     public static OrchestratorTurnOutcome ParseAcceptanceOutcome(string? rawResponse)
     {
         var cleaned = StripFences(rawResponse);
@@ -56,33 +66,34 @@ public static class OrchestratorOutcomeParser
                 return FailClosedEscalate("Orchestrator response was not a JSON object; escalating.");
 
             var root = doc.RootElement;
-            var routing = GetString(root, "routing")?.Trim().ToLowerInvariant();
-            var reasoning = GetString(root, "reasoningSummary") ?? GetString(root, "reasoning") ?? "Orchestrator decision.";
+            var routing = GetString(root, "routing");
+            var reasoning = GetString(root, "reasoningSummary");
+            if (string.IsNullOrWhiteSpace(reasoning))
+                return FailClosedEscalate("The orchestrator's reply has no reasoningSummary; escalating.");
 
             if (routing == "assign-to-role")
             {
-                var roleWire = GetString(root, "roleWire")?.Trim();
-                if (string.IsNullOrWhiteSpace(roleWire))
-                    return FailClosedEscalate("assign-to-role outcome omitted roleWire; escalating.");
-
-                var basisWire = GetString(root, "basis")?.Trim().ToLowerInvariant();
-                var basis = basisWire == "repo-access"
-                    ? AssignmentBasis.RepoAccess
-                    : AssignmentBasis.Initiator;
-
-                return new OrchestratorTurnOutcome.AssignToRole(roleWire, basis, reasoning);
+                var roleWire = GetString(root, "roleWire");
+                AssignmentBasis? basis = GetString(root, "basis") switch
+                {
+                    "initiator" => AssignmentBasis.Initiator,
+                    "repo-access" => AssignmentBasis.RepoAccess,
+                    _ => null,
+                };
+                return TenantRoleHierarchy.IsValid(roleWire) && basis is { } known
+                    ? new OrchestratorTurnOutcome.AssignToRole(roleWire!, known, reasoning)
+                    : FailClosedEscalate("The orchestrator's assignment names no known role or basis; escalating.");
             }
 
             if (routing == "decide-self")
             {
-                if (!root.TryGetProperty("decision", out var decEl) || decEl.ValueKind != JsonValueKind.Object)
-                    return FailClosedEscalate("decide-self outcome omitted decision object; escalating.");
-
-                var decision = ParseDecision(decEl, reasoning);
-                return new OrchestratorTurnOutcome.DecideSelf(decision, reasoning);
+                return root.TryGetProperty("decision", out var decEl) && decEl.ValueKind == JsonValueKind.Object
+                       && ReadDecision(decEl) is { } decision
+                    ? new OrchestratorTurnOutcome.DecideSelf(decision, reasoning)
+                    : FailClosedEscalate("The orchestrator's decision is incomplete or unknown; escalating.");
             }
 
-            return FailClosedEscalate($"Unrecognized routing '{routing}'; escalating.");
+            return FailClosedEscalate("The orchestrator's reply has no known routing; escalating.");
         }
         catch (JsonException)
         {
@@ -96,7 +107,7 @@ public static class OrchestratorOutcomeParser
         if (string.IsNullOrWhiteSpace(cleaned))
         {
             return new OrchestratorTurnOutcome.AssignToRole(
-                "tech_lead", AssignmentBasis.RepoAccess, "Empty escalation response; routing to tech_lead.");
+                DefaultPersonRole, AssignmentBasis.RepoAccess, "Empty escalation response; it goes to the admins.");
         }
 
         try
@@ -111,12 +122,12 @@ public static class OrchestratorOutcomeParser
                 if (routing == "assign-to-role")
                 {
                     var roleWire = GetString(root, "roleWire")?.Trim();
-                    if (!string.IsNullOrWhiteSpace(roleWire))
+                    if (TenantRoleHierarchy.IsValid(roleWire))
                     {
                         var basis = string.Equals(GetString(root, "basis"), "initiator", StringComparison.OrdinalIgnoreCase)
                             ? AssignmentBasis.Initiator
                             : AssignmentBasis.RepoAccess;
-                        return new OrchestratorTurnOutcome.AssignToRole(roleWire, basis, reasoning);
+                        return new OrchestratorTurnOutcome.AssignToRole(roleWire!, basis, reasoning);
                     }
                 }
 
@@ -124,14 +135,14 @@ public static class OrchestratorOutcomeParser
                 {
                     var dispWire = GetString(root, "disposition")?.Trim().ToLowerInvariant();
                     var note = GetString(root, "note") ?? reasoning;
-                    var disp = dispWire switch
+                    EscalationDisposition? disp = dispWire switch
                     {
                         "resolved" => EscalationDisposition.Resolved,
                         "overridden" => EscalationDisposition.Overridden,
                         "abandoned" => EscalationDisposition.Abandoned,
-                        _ => EscalationDisposition.Resolved,
+                        _ => null,
                     };
-                    return new OrchestratorTurnOutcome.DispositionEscalation(disp, note, reasoning);
+                    if (disp is { } known) return new OrchestratorTurnOutcome.DispositionEscalation(known, note, reasoning);
                 }
             }
         }
@@ -141,31 +152,30 @@ public static class OrchestratorOutcomeParser
         }
 
         return new OrchestratorTurnOutcome.AssignToRole(
-            "tech_lead", AssignmentBasis.RepoAccess, "Unparseable escalation outcome; routing to tech_lead.");
+            DefaultPersonRole, AssignmentBasis.RepoAccess, "Unparseable escalation outcome; it goes to the admins.");
     }
 
-    private static AcceptanceDecision ParseDecision(JsonElement decEl, string fallbackDetail)
+    /// <summary>Null unless the decision has its kind's own fields and none of another kind's.</summary>
+    private static AcceptanceDecision? ReadDecision(JsonElement decEl)
     {
-        var kind = GetString(decEl, "kind")?.Trim().ToLowerInvariant();
-        return kind switch
+        var notes = GetString(decEl, "notes");
+        var reason = GetString(decEl, "reason");
+        var detail = GetString(decEl, "detail");
+        return GetString(decEl, "kind") switch
         {
-            "accept" => new AcceptanceDecision.Accept(),
-            "request-revision" => new AcceptanceDecision.RequestRevision(
-                GetString(decEl, "notes") ?? fallbackDetail),
-            "reject" => new AcceptanceDecision.Reject(
-                GetString(decEl, "reason") ?? fallbackDetail),
-            "escalate" => new AcceptanceDecision.Escalate(
-                ParseEscalationReason(GetString(decEl, "reason")),
-                GetString(decEl, "detail") ?? fallbackDetail),
-            _ => new AcceptanceDecision.Escalate(
-                AcceptanceEscalationReason.AcceptorJudgment,
-                $"Unknown decision kind '{kind}'; failing closed to escalate."),
+            "accept" when !Has("notes") && !Has("reason") && !Has("detail") => new AcceptanceDecision.Accept(),
+            "request-revision" when !string.IsNullOrWhiteSpace(notes) && !Has("reason") && !Has("detail")
+                => new AcceptanceDecision.RequestRevision(notes),
+            // The agent may not claim the decision window expired (Story 41-22, review F2).
+            "escalate" when !string.IsNullOrWhiteSpace(detail) && !Has("notes")
+                            && AcceptanceEscalationReasonExtensions.FromDeciderWire(reason) is var known && known.ToWire() == reason
+                => new AcceptanceDecision.Escalate(known, detail),
+            _ => null,
         };
-    }
 
-    // The agent may not claim the decision window expired (Story 41-22, review F2).
-    private static AcceptanceEscalationReason ParseEscalationReason(string? wire)
-        => AcceptanceEscalationReasonExtensions.FromDeciderWire(wire);
+        bool Has(string name) => decEl.TryGetProperty(name, out var el) && el.ValueKind != JsonValueKind.Null
+            && !(el.ValueKind == JsonValueKind.String && string.IsNullOrWhiteSpace(el.GetString()));
+    }
 
     private static OrchestratorTurnOutcome.DecideSelf FailClosedEscalate(string detail) =>
         new(new AcceptanceDecision.Escalate(AcceptanceEscalationReason.AcceptorJudgment, detail), detail);

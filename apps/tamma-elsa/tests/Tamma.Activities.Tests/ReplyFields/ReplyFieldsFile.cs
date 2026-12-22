@@ -7,8 +7,10 @@ using NUnit.Framework;
 using Tamma.Activities.ADL;
 using Tamma.Activities.Blocker;
 using Tamma.Activities.Tests.Workflows;
+using Tamma.Api.Services.Orchestrator;
 using Tamma.Core.Acceptance;
 using Tamma.Core.Documents;
+using Tamma.Core.Documents.Policy;
 using Tamma.Core.Documents.Types;
 using Tamma.Core.Release;
 using Tamma.ElsaServer.Workflows;
@@ -39,7 +41,7 @@ public class ReplyFieldsFile
     // ── the shapes ──────────────────────────────────────────────────────
 
     /// <summary>The replies in here only have to be accepted; their texts are never exported.</summary>
-    private static readonly Dictionary<string, ReplyShape> Shapes = DocumentShapes().Concat(OtherShapes()).ToDictionary(s => s.Key, s => s.Value);
+    private static readonly Dictionary<string, ReplyShape> Shapes = DocumentShapes().Concat(OtherShapes()).Concat(OrchestratorShapes()).ToDictionary(s => s.Key, s => s.Value);
 
     private static IEnumerable<KeyValuePair<string, ReplyShape>> DocumentShapes()
     {
@@ -256,6 +258,59 @@ public class ReplyFieldsFile
         });
     }
 
+    // ── the Orchestrator's answer to an acceptance request ──────────────
+
+    private const string OrchestratorReader = "Tamma.Api/Services/Orchestrator/OrchestratorTurnOutcome.cs";
+
+    private static IEnumerable<KeyValuePair<string, ReplyShape>> OrchestratorShapes()
+    {
+        yield return new("acceptance-self", new()
+        {
+            Reader = "OrchestratorOutcomeParser.ParseAcceptanceOutcome",
+            Fields = new Dictionary<string, string>
+            {
+                ["routing"] = "string", ["reasoningSummary"] = "string", ["decision"] = "object",
+                ["decision.kind"] = "string", ["decision.notes"] = "string", ["decision.reason"] = "string", ["decision.detail"] = "string",
+            },
+            Good =
+            [
+                """{"routing":"decide-self","decision":{"kind":"accept"},"reasoningSummary":"x"}""",
+                """{"routing":"decide-self","decision":{"kind":"request-revision","notes":"x"},"reasoningSummary":"x"}""",
+                """{"routing":"decide-self","decision":{"kind":"escalate","reason":"rounds-exhausted","detail":"x"},"reasoningSummary":"x"}""",
+            ],
+            Refusals = json => NotRead<OrchestratorTurnOutcome.DecideSelf>(json, o => o.ReasoningSummary),
+            Sources = [OrchestratorReader, "Tamma.Core/Documents/Policy/AcceptanceDecision.cs"],
+            Rules = new Dictionary<string, ReplyShape.Rule>
+            {
+                ["decision.notes"] = new("decision.kind", ["request-revision"]),
+                ["decision.reason"] = new("decision.kind", ["escalate"]),
+                ["decision.detail"] = new("decision.kind", ["escalate"]),
+            },
+        });
+        yield return new("acceptance-handover", new()
+        {
+            Reader = "OrchestratorOutcomeParser.ParseAcceptanceOutcome",
+            Fields = new Dictionary<string, string>
+            {
+                ["routing"] = "string", ["reasoningSummary"] = "string", ["roleWire"] = "string", ["basis"] = "string",
+            },
+            Good = ["""{"routing":"assign-to-role","roleWire":"admin","basis":"repo-access","reasoningSummary":"x"}"""],
+            Refusals = json => NotRead<OrchestratorTurnOutcome.AssignToRole>(json, o => o.ReasoningSummary),
+            Sources = [OrchestratorReader, "Tamma.Api/Authorization/TenantRoleHierarchy.cs"],
+        });
+    }
+
+    /// <summary>A reply that is not complete becomes an escalation with the server's own reason instead of the reply's.</summary>
+    private static IReadOnlyCollection<string> NotRead<T>(string json, Func<T, string> reasoning) where T : OrchestratorTurnOutcome
+        => Refused(OrchestratorOutcomeParser.ParseAcceptanceOutcome(json) is not T read || reasoning(read) != JsonNode.Parse(json)!["reasoningSummary"]?.ToString());
+
+    /// <summary>The replies the server reads itself: no workflow asks for them.</summary>
+    private static readonly Dictionary<string, (string[] Shapes, string[] AskFor)> ReadByTheServer = new()
+    {
+        ["orchestrator/decide-acceptance"] = (["acceptance-handover", "acceptance-self"],
+            ["routing", "decision", "kind", "notes", "reason", "detail", "roleWire", "basis", "reasoningSummary"]),
+    };
+
     /// <summary>What the pairs without a fail-closed reader read. An empty list: the reply is used as text.</summary>
     private static readonly Dictionary<string, string[]> Unbound = new()
     {
@@ -297,11 +352,20 @@ public class ReplyFieldsFile
                 ["askFor"] = new JsonArray(expected.Where(known.Contains).Select(f => (JsonNode)f).ToArray()),
             };
         }
+        foreach (var (cell, (shapes, askFor)) in ReadByTheServer)
+        {
+            cells[cell] = new JsonObject
+            {
+                ["shapes"] = new JsonArray(shapes.Select(s => (JsonNode)s).ToArray()),
+                ["text"] = false,
+                ["askFor"] = new JsonArray(askFor.Select(f => (JsonNode)f).ToArray()),
+            };
+        }
         var file = new JsonObject
         {
             ["schema"] = "tamma.reply-fields.v1",
             ["extraFields"] = "ignored",
-            ["cells"] = cells,
+            ["cells"] = new JsonObject(cells.OrderBy(c => c.Key, StringComparer.Ordinal).Select(c => KeyValuePair.Create(c.Key, c.Value?.DeepClone()))),
             ["shapes"] = new JsonObject(Shapes.OrderBy(s => s.Key, StringComparer.Ordinal).Select(s => KeyValuePair.Create(s.Key, (JsonNode?)s.Value.Export()))),
         };
         return file.ToJsonString(new JsonSerializerOptions { WriteIndented = true, Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping }) + "\n";
@@ -353,6 +417,15 @@ public class ReplyFieldsFile
         NamesReadBy("Tamma.Core/Documents/Types/Review.cs", "FromLegacyVerdictJson(string")
             .Concat(NamesReadBy(helper, "Review MapLegacyCellShape(")).Concat(NamesReadBy(helper, "Review? ReadSummary(")).Distinct()
             .Should().BeEquivalentTo(ReviewShapes.Skip(1).SelectMany(s => Names(Shapes[s])).Distinct());
+    }
+
+    [Test]
+    public void The_acceptance_reader_reads_exactly_the_listed_names()
+    {
+        var read = NamesReadBy(OrchestratorReader, "OrchestratorTurnOutcome ParseAcceptanceOutcome(string?")
+            .Concat(NamesReadBy(OrchestratorReader, "AcceptanceDecision? ReadDecision(JsonElement")).Distinct().ToList();
+        read.Should().BeEquivalentTo(Names(Shapes["acceptance-self"]).Union(Names(Shapes["acceptance-handover"])));
+        read.Should().Contain(ReadByTheServer["orchestrator/decide-acceptance"].AskFor);
     }
 
     private static IEnumerable<string> NamesReadBy(string source, string method)

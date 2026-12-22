@@ -44,22 +44,40 @@ public sealed class PersistedOrchestratorInbox : IOrchestratorInbox, IOrchestrat
 {
     private const int ReplayBatchLimit = 500;
 
+    /// <summary>
+    /// How long an item rests after its handling failed. After that, the next time <see cref="ChannelOutboxSweeper"/>
+    /// publishes the unacked row, it is delivered again.
+    /// </summary>
+    internal static readonly TimeSpan RetryDelay = TimeSpan.FromSeconds(30);
+
+    private sealed class Subscriber
+    {
+        public readonly Channel<OrchestratorInboxItem> Live = Channel.CreateUnbounded<OrchestratorInboxItem>(
+            new UnboundedChannelOptions { SingleReader = true, SingleWriter = false });
+
+        /// <summary>The items it was given. With a time: the handling failed, and it may be given the item again from then on.</summary>
+        public readonly Dictionary<Guid, DateTimeOffset?> Given = new();
+    }
+
     private sealed class TenantHub
     {
         public readonly object Gate = new();
-        public readonly List<Channel<OrchestratorInboxItem>> Subscribers = new();
+        public readonly List<Subscriber> Subscribers = new();
     }
 
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly ILogger<PersistedOrchestratorInbox> _logger;
+    private readonly TimeProvider _time;
     private readonly ConcurrentDictionary<Guid, TenantHub> _hubs = new();
     private readonly Channel<Guid> _activity = Channel.CreateUnbounded<Guid>(
         new UnboundedChannelOptions { SingleReader = false, SingleWriter = false });
 
     public PersistedOrchestratorInbox(
         IServiceScopeFactory scopeFactory,
-        ILogger<PersistedOrchestratorInbox> logger)
+        ILogger<PersistedOrchestratorInbox> logger,
+        TimeProvider? time = null)
     {
+        _time = time ?? TimeProvider.System;
         _scopeFactory = scopeFactory ?? throw new ArgumentNullException(nameof(scopeFactory));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
@@ -119,14 +137,14 @@ public sealed class PersistedOrchestratorInbox : IOrchestratorInbox, IOrchestrat
             return;
 
         var hub = _hubs.GetOrAdd(item.TenantId, _ => new TenantHub());
-        List<Channel<OrchestratorInboxItem>> snapshot;
+        List<Subscriber> snapshot;
         lock (hub.Gate)
         {
-            snapshot = new List<Channel<OrchestratorInboxItem>>(hub.Subscribers);
+            snapshot = new List<Subscriber>(hub.Subscribers);
         }
 
-        foreach (var ch in snapshot)
-            ch.Writer.TryWrite(item);
+        foreach (var subscriber in snapshot)
+            subscriber.Live.Writer.TryWrite(item);
 
         _activity.Writer.TryWrite(item.TenantId);
     }
@@ -139,19 +157,16 @@ public sealed class PersistedOrchestratorInbox : IOrchestratorInbox, IOrchestrat
             throw new ArgumentException("TenantId is required.", nameof(tenantId));
 
         var hub = _hubs.GetOrAdd(tenantId, _ => new TenantHub());
-        var live = Channel.CreateUnbounded<OrchestratorInboxItem>(
-            new UnboundedChannelOptions { SingleReader = true, SingleWriter = false });
+        var subscriber = new Subscriber();
 
         // Register BEFORE scanning DB so no item persisted concurrently is missed.
         lock (hub.Gate)
         {
-            hub.Subscribers.Add(live);
+            hub.Subscribers.Add(subscriber);
         }
 
         try
         {
-            var yielded = new HashSet<Guid>();
-
             // 1. Replay all unacked orchestrator rows in UUID v7 time order.
             List<ChannelOutboxMessage> pendingRows;
             await using (var scope = _scopeFactory.CreateAsyncScope())
@@ -172,17 +187,17 @@ public sealed class PersistedOrchestratorInbox : IOrchestratorInbox, IOrchestrat
                 var item = TryDeserializeInbound(row);
                 if (item is null) continue;
 
-                yielded.Add(item.ItemId);
+                if (!TryGive(hub, subscriber, item.ItemId)) continue;
                 await MarkDeliveredBestEffortAsync(tenantId, row.Id, ct).ConfigureAwait(false);
                 yield return item;
             }
 
             // 2. Tail live persisted notifications (deduplicated against initial replay).
-            await foreach (var item in live.Reader.ReadAllAsync(ct).ConfigureAwait(false))
+            await foreach (var item in subscriber.Live.Reader.ReadAllAsync(ct).ConfigureAwait(false))
             {
                 if (item.TenantId != tenantId || !IsInboundForOrchestrator(item.Message))
                     continue;
-                if (!yielded.Add(item.ItemId))
+                if (!TryGive(hub, subscriber, item.ItemId))
                     continue;
 
                 await MarkDeliveredBestEffortAsync(tenantId, item.ItemId, ct).ConfigureAwait(false);
@@ -193,9 +208,30 @@ public sealed class PersistedOrchestratorInbox : IOrchestratorInbox, IOrchestrat
         {
             lock (hub.Gate)
             {
-                hub.Subscribers.Remove(live);
+                hub.Subscribers.Remove(subscriber);
             }
-            live.Writer.TryComplete();
+            subscriber.Live.Writer.TryComplete();
+        }
+    }
+
+    /// <summary>False while the subscriber has the item, was done with it, or waits to try it again.</summary>
+    private bool TryGive(TenantHub hub, Subscriber subscriber, Guid itemId)
+    {
+        lock (hub.Gate)
+        {
+            if (subscriber.Given.TryGetValue(itemId, out var again) && !(again <= _time.GetUtcNow())) return false;
+            subscriber.Given[itemId] = null;
+            return true;
+        }
+    }
+
+    public void RetryLater(Guid tenantId, Guid itemId)
+    {
+        if (!_hubs.TryGetValue(tenantId, out var hub)) return;
+        lock (hub.Gate)
+        {
+            foreach (var subscriber in hub.Subscribers)
+                if (subscriber.Given.ContainsKey(itemId)) subscriber.Given[itemId] = _time.GetUtcNow() + RetryDelay;
         }
     }
 

@@ -22,6 +22,7 @@ public static class PromptStoreServiceCollectionExtensions
     {
         services.AddScoped<PromptStoreService>();
         services.AddScoped<PromptEventsService>();
+        services.AddSingleton<IStoredPromptReader, StoredPromptReader>();
         // Story 27-2 — process-wide operating mode. Used by handlers that
         // need to pick between the user-scoped and tenant-scoped resolver
         // surfaces on PromptStoreService. Singleton because the value is

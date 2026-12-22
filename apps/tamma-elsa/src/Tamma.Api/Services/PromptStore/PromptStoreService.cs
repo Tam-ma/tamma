@@ -718,6 +718,20 @@ public sealed class PromptStoreService
         return new RenderedPromptPair(system.Rendered, user.Rendered, combined.ToArray());
     }
 
+    /// <summary>For the prompts the server itself calls: the value each must show, or the model would answer without seeing it.</summary>
+    private static readonly Dictionary<(string Role, string Action), string> RequiredVariables = new()
+    {
+        [("orchestrator", "decide-acceptance")] = "request",
+        [("orchestrator", "summarize-conversation")] = "messages",
+    };
+
+    /// <summary>Why a template cannot be used: it is blank, or leaves out a value it must show. Null when it can be.</summary>
+    public static string? WhyUnusable(string role, string? action, string? template)
+        => string.IsNullOrWhiteSpace(template) ? "The template is blank."
+            : action is not null && RequiredVariables.TryGetValue((role, action), out var name) && !template.Contains($"{{{{{name}}}}}", StringComparison.Ordinal)
+                ? $"The template must contain {{{{{name}}}}}."
+                : null;
+
     // -----------------------------------------------------------------------
     // Render + emit (IMP-2)
     // -----------------------------------------------------------------------
@@ -729,7 +743,7 @@ public sealed class PromptStoreService
     /// </summary>
     /// <exception cref="TammaError">
     /// No override and no system default for <c>(role, action)</c> — same as
-    /// <see cref="ResolveRoleActionAsync"/>.
+    /// <see cref="ResolveRoleActionAsync"/> — or a prompt that cannot be used (<see cref="WhyUnusable"/>, or blank once rendered).
     /// </exception>
     public async Task<(ResolvedPrompt Resolved, RenderedPromptPair Rendered)> RenderRoleActionAsync(
         Guid? userId,
@@ -759,6 +773,9 @@ public sealed class PromptStoreService
             systemTemplate: resolved.SystemPrompt,
             userTemplate:   resolved.Template,
             variables:      effective);
+        var problem = WhyUnusable(role, action, resolved.Template)
+            ?? (string.IsNullOrWhiteSpace(rendered.UserPrompt) || string.IsNullOrWhiteSpace(rendered.SystemPrompt) ? "The rendered prompt is blank." : null);
+        if (problem is not null) throw NoPromptError(role, action, userId, tenantId, problem);
         if (missing.Count > 0)
         {
             rendered = rendered with
@@ -792,9 +809,10 @@ public sealed class PromptStoreService
     /// the scope keys in <see cref="TammaError.Context"/> for diagnostics. The
     /// prompt store does not list the pair.
     /// </summary>
-    private static TammaError NoPromptError(string role, string action, Guid? userId, Guid? tenantId)
+    private static TammaError NoPromptError(string role, string action, Guid? userId, Guid? tenantId, string? problem = null)
         => new(
             "PROMPT.RESOLVE.NO_DEFAULT",
+            problem is not null ? $"The prompt for (role='{role}', action='{action}') cannot be used: {problem}" :
             $"No prompt available for (role='{role}', action='{action}'): no override and no system default. " +
             "Resolution is override → system default → error; there is no generic action-default fallback (Story 27-18 / SPEC §7).",
             new Dictionary<string, object?>

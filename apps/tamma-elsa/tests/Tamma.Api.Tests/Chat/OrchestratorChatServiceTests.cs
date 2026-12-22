@@ -159,6 +159,7 @@ public sealed class OrchestratorChatServiceTests
             new EscalationDispositionService(events.Object, NullLogger<EscalationDispositionService>.Instance),
             taskAssignment.Object,
             events.Object,
+            new Tamma.Api.Tests.PromptStore.Published.MadeUpStoredPrompts().Reader,
             NullLogger<OrchestratorAgentInstance>.Instance);
 
         var agents = new Mock<IOrchestratorAgentRegistry>();

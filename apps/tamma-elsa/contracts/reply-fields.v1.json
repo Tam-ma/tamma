@@ -206,6 +206,24 @@
         "body"
       ]
     },
+    "orchestrator/decide-acceptance": {
+      "shapes": [
+        "acceptance-handover",
+        "acceptance-self"
+      ],
+      "text": false,
+      "askFor": [
+        "routing",
+        "decision",
+        "kind",
+        "notes",
+        "reason",
+        "detail",
+        "roleWire",
+        "basis",
+        "reasoningSummary"
+      ]
+    },
     "product_owner/analyze-assessment-response": {
       "shapes": [
         "assessment-analysis"
@@ -770,6 +788,110 @@
         "summary": {
           "type": "string",
           "required": false
+        }
+      }
+    },
+    "acceptance-handover": {
+      "reader": "OrchestratorOutcomeParser.ParseAcceptanceOutcome",
+      "fields": {
+        "basis": {
+          "type": "string",
+          "required": true,
+          "values": [
+            "initiator",
+            "repo-access"
+          ],
+          "ignoresCase": false
+        },
+        "reasoningSummary": {
+          "type": "string",
+          "required": true
+        },
+        "roleWire": {
+          "type": "string",
+          "required": true,
+          "values": [
+            "admin",
+            "member",
+            "owner"
+          ],
+          "ignoresCase": false
+        },
+        "routing": {
+          "type": "string",
+          "required": true,
+          "values": [
+            "assign-to-role"
+          ],
+          "ignoresCase": false
+        }
+      }
+    },
+    "acceptance-self": {
+      "reader": "OrchestratorOutcomeParser.ParseAcceptanceOutcome",
+      "fields": {
+        "decision": {
+          "type": "object",
+          "required": true
+        },
+        "decision.detail": {
+          "type": "string",
+          "required": true,
+          "when": {
+            "decision.kind": [
+              "escalate"
+            ]
+          }
+        },
+        "decision.kind": {
+          "type": "string",
+          "required": true,
+          "values": [
+            "accept",
+            "escalate",
+            "request-revision"
+          ],
+          "ignoresCase": false
+        },
+        "decision.notes": {
+          "type": "string",
+          "required": true,
+          "when": {
+            "decision.kind": [
+              "request-revision"
+            ]
+          }
+        },
+        "decision.reason": {
+          "type": "string",
+          "required": true,
+          "when": {
+            "decision.kind": [
+              "escalate"
+            ]
+          },
+          "values": [
+            "acceptor-judgment",
+            "always-escalate-class",
+            "ambiguity-above-threshold",
+            "blocking-review-violation",
+            "human-required",
+            "reject-requires-human",
+            "rounds-exhausted"
+          ],
+          "ignoresCase": false
+        },
+        "reasoningSummary": {
+          "type": "string",
+          "required": true
+        },
+        "routing": {
+          "type": "string",
+          "required": true,
+          "values": [
+            "decide-self"
+          ],
+          "ignoresCase": false
         }
       }
     },

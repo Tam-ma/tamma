@@ -201,7 +201,7 @@ public sealed class ToolLoopTurnRunner : IOrchestratorTurnRunner
                 loopResult.OutputTokens,
                 costUsd,
                 ErrorCode: "PROVIDER_ERROR",
-                ErrorMessage: loopResult.Response.ErrorMessage);
+                ErrorMessage: loopResult.Response.ErrorMessage) { NewMessages = loopResult.NewMessages };
         }
 
         // Issue #440 — compliance transcript (tenant opt-in; masked; tenant-key encrypted).
@@ -220,6 +220,6 @@ public sealed class ToolLoopTurnRunner : IOrchestratorTurnRunner
             loopResult.Response.ResponseText ?? string.Empty,
             loopResult.InputTokens,
             loopResult.OutputTokens,
-            costUsd);
+            costUsd) { NewMessages = loopResult.NewMessages };
     }
 }

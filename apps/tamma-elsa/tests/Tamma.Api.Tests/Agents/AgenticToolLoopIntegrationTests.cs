@@ -882,8 +882,7 @@ public class AgenticToolLoopIntegrationTests
             async (prompt, ct) =>
             {
                 summarizeCalled = true;
-                // Verify the summarization prompt contains the messages to summarize
-                prompt.Should().Contain("BEGIN CONVERSATION");
+                prompt.Should().StartWith("[USER]", "it is only the messages to summarize");
                 return "Summary: User discussed topics A through F with the assistant.";
             });
 
