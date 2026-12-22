@@ -121,14 +121,6 @@ jobs:
             e2e/playwright-report/
           retention-days: 14
 
-      - name: Upload trace files on failure
-        uses: actions/upload-artifact@v4
-        if: failure()
-        with:
-          name: e2e-traces
-          path: e2e/test-results/**/*.zip
-          retention-days: 14
-
       - name: Summary
         if: always()
         # The three URLs and the job status arrive through env rather than being
