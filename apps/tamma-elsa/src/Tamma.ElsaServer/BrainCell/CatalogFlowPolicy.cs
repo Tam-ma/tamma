@@ -78,6 +78,15 @@ public sealed record CatalogStageSpec
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? OnReviseStage { get; init; }
 
+    /// <summary>
+    /// Stages whose output this stage reads. The client adds those outputs on its own computer; the
+    /// cell only ever names the stages. A later stage may be named only when the flow can loop back
+    /// from it, such as a rework stage that reads the review.
+    /// </summary>
+    [JsonPropertyName("reads_stages")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? ReadsStages { get; init; }
+
     [JsonPropertyName("max_retries")] public int MaxRetries { get; init; } = CatalogFlowPolicy.DefaultMaxRetries;
 
     [JsonPropertyName("brief")]
@@ -138,6 +147,10 @@ public sealed record CatalogFlowState
     public int ReviseRounds { get; init; }
     public int WaitSeq { get; init; }
     public bool CurrentStageApproved { get; init; }
+
+    /// <summary>Index of the furthest stage that has returned a result, or -1 before the first one.</summary>
+    public int FurthestRunIndex { get; init; } = -1;
+
     public Dictionary<string, int> Attempts { get; init; } = new(StringComparer.Ordinal);
 
     /// <summary>Non-null once the run reached a terminal state (<c>complete</c> | <c>not_delivered</c> | <c>escalate</c> | <c>halt</c>).</summary>
@@ -186,6 +199,7 @@ public static class CatalogFlowPolicy
     public const int DefaultMaxRetries = 2;
     public const int MaxStageRetries = 10;
     public const int MaxStages = 64;
+    public const int MaxReadsStages = 8;
 
     public const string ReviewVoteOutputSchema = "review_vote";
     public const string ChoiceApprove = "approve";
@@ -277,7 +291,54 @@ public static class CatalogFlowPolicy
                 errors.Add($"stage '{stage.StageId}': on_revise_stage '{stage.OnReviseStage}' does not match any stage_id");
         }
 
+        ValidateReadsStages(spec.Stages, errors);
         return errors;
+    }
+
+    private static void ValidateReadsStages(List<CatalogStageSpec> stages, List<string> errors)
+    {
+        for (var i = 0; i < stages.Count; i++)
+        {
+            var stage = stages[i];
+            if (stage.ReadsStages is not { Count: > 0 } reads) continue;
+
+            if (!stage.IsAiStage)
+                errors.Add($"stage '{stage.StageId}': reads_stages is only allowed on work and review_vote stages");
+            if (reads.Count > MaxReadsStages)
+                errors.Add($"stage '{stage.StageId}': reads_stages names more than {MaxReadsStages} stages");
+
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var read in reads)
+            {
+                if (!seen.Add(read))
+                {
+                    errors.Add($"stage '{stage.StageId}': reads_stages repeats '{read}'");
+                    continue;
+                }
+
+                var readIndex = stages.FindIndex(s => string.Equals(s.StageId, read, StringComparison.Ordinal));
+                if (readIndex < 0)
+                    errors.Add($"stage '{stage.StageId}': reads_stages '{read}' does not match any stage_id");
+                else if (readIndex == i)
+                    errors.Add($"stage '{stage.StageId}': reads_stages must not name the stage itself");
+                else if (stages[readIndex].IsGate)
+                    errors.Add($"stage '{stage.StageId}': reads_stages '{read}' is a gate, which has no output");
+                else if (readIndex > i && !CanLoopBack(stages, readIndex, i))
+                    errors.Add($"stage '{stage.StageId}': reads_stages '{read}' always runs later");
+            }
+        }
+    }
+
+    /// <summary>True when a stage at or after <paramref name="from"/> can send the run back to <paramref name="to"/> or earlier.</summary>
+    private static bool CanLoopBack(List<CatalogStageSpec> stages, int from, int to)
+    {
+        for (var i = from; i < stages.Count; i++)
+        {
+            if (string.IsNullOrWhiteSpace(stages[i].OnReviseStage)) continue;
+            var target = stages.FindIndex(s => string.Equals(s.StageId, stages[i].OnReviseStage, StringComparison.Ordinal));
+            if (target >= 0 && target <= to) return true;
+        }
+        return false;
     }
 
     public static CatalogFlowSpec ParseSpec(string specJson)
@@ -481,7 +542,18 @@ public static class CatalogFlowPolicy
             MaxRetries = (byte)Math.Clamp(stage.MaxRetries, 0, MaxStageRetries),
             OutputSchema = outputSchema,
             ReviewVote = isReviewVote ? true : null,
+            ReadsStages = ReadsStagesFor(state, stage),
         };
+    }
+
+    /// <summary>The stages to read that have returned a result; a review is left out until the run has looped back from it.</summary>
+    private static List<string>? ReadsStagesFor(CatalogFlowState state, CatalogStageSpec stage)
+    {
+        var ready = stage.ReadsStages?
+            .Where(read => state.Spec.Stages.FindIndex(s => string.Equals(s.StageId, read, StringComparison.Ordinal))
+                is var index && index >= 0 && index <= state.FurthestRunIndex)
+            .ToList();
+        return ready is { Count: > 0 } ? ready : null;
     }
 
     // ── Transitions ─────────────────────────────────────────────────────
@@ -623,6 +695,7 @@ public static class CatalogFlowPolicy
         return state with
         {
             StageIndex = nextIndex,
+            FurthestRunIndex = Math.Max(state.FurthestRunIndex, state.StageIndex),
             CurrentStageApproved = false,
         };
     }
@@ -645,6 +718,7 @@ public static class CatalogFlowPolicy
             return state with
             {
                 StageIndex = targetIndex,
+                FurthestRunIndex = Math.Max(state.FurthestRunIndex, state.StageIndex),
                 ReviseRounds = state.ReviseRounds + 1,
                 CurrentStageApproved = false,
             };
