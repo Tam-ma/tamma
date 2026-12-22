@@ -15,6 +15,7 @@ dotnet run --project apps/tamma-elsa/tools/Tamma.FlowRunner -- <command> [option
             [--store memory] [--flows <dir>]
   replay    --definition <file> --recording <run.jsonl> [--against <file>] [--engine N] [--flows <dir>]
   manifest  --flows <dir>
+  batch     --out <dir> [--parallel N]
 ```
 
 - **dry-run**: every AI turn and Desktop action is stubbed. An `execute` directive gets a
@@ -38,6 +39,12 @@ dotnet run --project apps/tamma-elsa/tools/Tamma.FlowRunner -- <command> [option
   With `--against <file>`, it runs both versions on the same recording and compares them.
 - **manifest**: prints the release manifest of the definitions in `--flows <dir>`, plus what the
   bridge starts: `roots` (`workflow_id`, `flow_id`, `desktop_only`) and `children` (`workflow_id`, `flow_id`).
+- **batch**: many dry runs in one process, which is about twice as fast as a process for each. Stdin
+  has one run per line, `{"id": "a", "args": ["dry-run", "--definition", "…"]}`. Each run writes its
+  events to `<out>/<id>.jsonl`, the same events as on its own. As it ends, one line goes to stdout:
+  `{"id": "a", "exit": 0, "stderr": "…"}`, with the last 2,048 characters of its errors. A run that
+  throws, or whose events file is already there, gets exit 1 and the others carry on. `--parallel` defaults to the number of cores. The batch
+  itself exits 0 once every run has a line, or 2, with nothing started, when a line cannot be used.
 - `--engine N` checks the definition against engine `N`: its `requires.engine` and the engine
   each activity it uses came with. N must be at most the engine this runner implements.
 - `--flows <dir>`: where sub-flow versions come from. The default is the `definitions` folder the
