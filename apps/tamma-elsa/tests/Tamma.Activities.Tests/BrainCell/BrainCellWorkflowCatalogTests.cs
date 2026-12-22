@@ -22,7 +22,7 @@ namespace Tamma.Activities.Tests.BrainCell;
 public class BrainCellWorkflowCatalogTests
 {
     private const string Push = """ "call": {"type": "git_action", "key": "push"} """;
-    private static readonly string[] AllCapabilities = { "full_v3", "for_each", "calls_and_fill", "seats", "for_each_flows", "stage_prompts" };
+    private static readonly string[] AllCapabilities = { "full_v3", "for_each", "calls_and_fill", "seats", "for_each_flows", "stage_prompts", "data_calls" };
 
     private CellPool _pool;
     private TestCell _cell = null!;
@@ -195,6 +195,19 @@ public class BrainCellWorkflowCatalogTests
             SampleSubFlows.File("sample-child", Flow("", S("look", prompt))));
         (await CatalogAsync()).Keys.Should().Equal("adr", "plan", "research");
         (await CatalogAsync(capabilities: AllCapabilities.Where(c => c != "stage_prompts").ToArray())).Keys.Should().Equal("adr");
+    }
+
+    [Test]
+    public async Task A_client_without_data_calls_sees_no_flow_that_has_one_also_in_a_child()
+    {
+        const string call = """ "call": {"type": "tracker_action", "key": "worktree.create"} """;
+        await CellAsync(
+            SampleSubFlows.File("adr", Flow("", S("a"))),
+            SampleSubFlows.File("plan", Flow("", S("a"), S("b", call, "bookkeeping"))),
+            SampleSubFlows.File("research", Flow("", S("first"), Sub("run", "sample-child", Plain))),
+            SampleSubFlows.File("sample-child", Flow("", S("a"), S("b", call, "bookkeeping"))));
+        (await CatalogAsync()).Keys.Should().Equal("adr", "plan", "research");
+        (await CatalogAsync(capabilities: AllCapabilities.Where(c => c != "data_calls").ToArray())).Keys.Should().Equal("adr");
     }
 
     [Test]
