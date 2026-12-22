@@ -81,6 +81,9 @@ public class TddWithDebugRetryWorkflow : WorkflowBase
         // The last diagnosis: its hypotheses (JSON array) and its document id.
         var diagnosis = builder.WithVariable<string>("Diagnosis", "").Persisted();
         var diagnosisDocumentId = builder.WithVariable<string>("DiagnosisDocumentId", "").Persisted();
+        // Its own id per attempt: a diagnosis is a document of its session, and an accepted
+        // document of the same session is returned again instead of a new diagnosis.
+        var diagnosisSessionId = builder.WithVariable<string>("DiagnosisSessionId", "").Persisted();
 
         // DispatchWorkflow result capture
         var tddResult = builder.WithVariable<IDictionary<string, object>?>().Persisted();
@@ -284,7 +287,12 @@ public class TddWithDebugRetryWorkflow : WorkflowBase
             Id = "IncrTddDebug",
             Name = "Increment TDD Debug",
             Variable = tddDebugAttempt,
-            Value = new Input<object?>(ctx => (object)(tddDebugAttempt.Get(ctx) + 1))
+            Value = new Input<object?>(ctx =>
+            {
+                var attempt = tddDebugAttempt.Get(ctx) + 1;
+                diagnosisSessionId.Set(ctx, $"{sessionId.Get(ctx)}-{ctx.GetWorkflowExecutionContext().Id}-{attempt}");
+                return (object)attempt;
+            })
         };
         incrementTddDebug.SetDisplayText("Increment TDD Debug");
 
@@ -315,9 +323,7 @@ public class TddWithDebugRetryWorkflow : WorkflowBase
             WorkflowDefinitionId = new(DebugDiagnosisWorkflow.DebugDiagnosisDefinitionId),
             Input = new(ctx => new Dictionary<string, object>
             {
-                // Its own id per attempt: a diagnosis is a document of its session, and an accepted
-                // document of the same session is returned again instead of a new diagnosis.
-                ["sessionId"] = $"{sessionId.Get(ctx)}-{ctx.GetWorkflowExecutionContext().Id}-{tddDebugAttempt.Get(ctx)}",
+                ["sessionId"] = diagnosisSessionId.Get(ctx) ?? "",
                 ["storyId"] = storyId.Get(ctx) ?? "",
                 ["mode"] = "TddFailure",
                 ["errorContext"] = lastTddError.Get(ctx) ?? "",
