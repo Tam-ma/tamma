@@ -111,7 +111,7 @@ public static class BrainCellEndpoints
 
     /// <summary>Registers what the cell knows of its flows, without a store to read them from.</summary>
     public static IServiceCollection AddBrainFlowState(this IServiceCollection services, BrainFlowStoreOptions flows)
-        => services.AddSingleton(flows).AddSingleton<BrainFlowStoreState>();
+        => services.AddSingleton(flows).AddSingleton<BrainFlowStoreState>().AddSingleton<BrainPrompts>();
 
     /// <summary>Registers the flow store reader. WorkflowSeeder drives it.</summary>
     public static IServiceCollection AddBrainFlowStore(this IServiceCollection services, BrainFlowStoreOptions flows)

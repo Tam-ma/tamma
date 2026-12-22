@@ -163,6 +163,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     public const string PropSeats = "Tamma:BrainCell:Seats";
     /// <summary>"true" when the flow, or a pinned child flow, has a stage that runs a flow per target.</summary>
     public const string PropForEachFlows = "Tamma:BrainCell:ForEachFlows";
+    /// <summary>The prompts that the flow and its pinned child flows name, each with the hash of its text at start: <c>{ "role/action": sha256 }</c>.</summary>
+    public const string PropPrompts = "Tamma:BrainCell:Prompts";
     /// <summary>The flows a run a client started may offer at its end, each with the version pinned at start: <c>{ id: version }</c>.</summary>
     public const string PropNextFlows = "Tamma:BrainCell:NextFlows";
     /// <summary><c>true</c> or <c>false</c>, fixed at start: the flow, or one it starts, can change something outside the run's worktree.</summary>
@@ -243,6 +245,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     private readonly BrainCellFlowRegistry _registry;
     private readonly TammaApiClient? _events;
     private readonly ICellCapabilityPolicy? _capabilities;
+    private readonly BrainPrompts? _prompts;
 
     public ElsaBrainCellBridgeService(
         IWorkflowRuntime runtime,
@@ -258,9 +261,11 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         TimeProvider? time = null,
         BrainCellFlowRegistry? flowRegistry = null,
         TammaApiClient? events = null,
-        ICellCapabilityPolicy? capabilities = null)
+        ICellCapabilityPolicy? capabilities = null,
+        BrainPrompts? prompts = null)
     {
         _events = events;
+        _prompts = prompts;
         _capabilities = capabilities;
         _flowStore = flowStore;
         _registry = flowRegistry ?? BrainCellFlowRegistry.Default;
@@ -353,6 +358,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 if (PropString(existingState, PropSeats) is not null && !BrainCellCapabilities.Has(request.Capabilities, BrainCellCapabilities.Seats))
                     return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required");
                 if (PropString(existingState, PropForEachFlows) is not null && !BrainCellCapabilities.Has(request.Capabilities, BrainCellCapabilities.ForEachFlows))
+                    return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required");
+                if (PropString(existingState, PropPrompts) is not null && !BrainCellCapabilities.Has(request.Capabilities, BrainCellCapabilities.StagePrompts))
                     return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required");
                 await ResendEndEventsAsync(existingState, ct).ConfigureAwait(false);
                 _logger.LogDebug("Brain cell start replay for run {RunId} -> instance {InstanceId}",
@@ -447,6 +454,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                     .ToString(CultureInfo.InvariantCulture);
             }
             foreach (var property in needs.Properties) properties[property] = "true";
+            if (needs.Prompts is { } prompts) properties[PropPrompts] = JsonSerializer.Serialize(prompts);
             properties[PropDeliversChanges] = needs.DeliversChanges ? "true" : "false";
             // Only here: a child's offer is not for the client.
             if (flow.File is { } offering && BrainFlowSubflows.NextFlowsOf(offering) is { Count: > 0 } next)
@@ -510,7 +518,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     private static bool IsSwitchedOff(BrainFlowSet? flows, string definitionId) => flows?.Index.Disabled.Contains(definitionId) == true;
 
     /// <param name="Properties">The run property of each capability it needs; the client has them all.</param>
-    private sealed record StartNeeds(Dictionary<string, PinnedSubflow> Subflows, IReadOnlyList<string> Properties, bool DeliversChanges);
+    private sealed record StartNeeds(Dictionary<string, PinnedSubflow> Subflows, IReadOnlyList<string> Properties, bool DeliversChanges, Dictionary<string, string>? Prompts);
 
     /// <summary>Pins the flows below <paramref name="flow"/> and checks that the client has every capability any of them needs.</summary>
     private async Task<(StartNeeds? Needs, BrainCellResult<InternalCellDirectiveResponse>? Refused)> CheckNeedsAsync(
@@ -519,16 +527,18 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         var (subflows, unavailable) = await PinSubflowsAsync(flows, flow, ct, loaded: loaded).ConfigureAwait(false);
         if (unavailable is not null) return (null, unavailable);
         var below = subflows.Values;
+        var prompts = PromptsOf(flows, flow, below);
         var needed = new (bool Needed, string Property, string Capability)[]
         {
             (RepeatsPerTarget(flow) || below.Any(s => s.ForEach), PropForEach, BrainCellCapabilities.ForEach),
             (NeedsCallsAndFill(flow) || below.Any(s => s.CallsAndFill), PropCallsAndFill, BrainCellCapabilities.CallsAndFill),
             (HasSeats(flow) || below.Any(s => s.Seats), PropSeats, BrainCellCapabilities.Seats),
             (RunsFlowPerTarget(flow) || below.Any(s => s.ForEachFlows), PropForEachFlows, BrainCellCapabilities.ForEachFlows),
+            (prompts is not null, PropPrompts, BrainCellCapabilities.StagePrompts),
         }.Where(n => n.Needed).ToList();
         if (needed.Any(n => !BrainCellCapabilities.Has(capabilities, n.Capability)))
             return (null, BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required"));
-        return (new StartNeeds(subflows, needed.Select(n => n.Property).ToList(), Delivers(flow) || below.Any(s => s.DeliversChanges)), null);
+        return (new StartNeeds(subflows, needed.Select(n => n.Property).ToList(), Delivers(flow) || below.Any(s => s.DeliversChanges), prompts), null);
     }
 
     public async Task<BrainCellResult<WorkflowCatalogResponse>> CatalogAsync(InternalCellCatalogRequest request, CancellationToken ct)
@@ -606,7 +616,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             if (!string.Equals(directive.StageId, request.StageId, StringComparison.Ordinal))
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "stage_mismatch");
             // Every workflow but a catalog flow would keep it as it is, so it must be a closed code, where it means something.
-            if (request.Receipt.ReasonCode is { } reasonCode && !(CatalogFillReasons.IsKnown(reasonCode) && IsCatalogRun(state)))
+            if (request.Receipt.ReasonCode is { } reasonCode && !((CatalogFillReasons.IsKnown(reasonCode) || reasonCode == CatalogFlowPolicy.ReasonPromptInvalid) && IsCatalogRun(state)))
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "invalid_reason_code");
             if (UnaskedField(directive, request.Receipt) is { } unasked)
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, unasked);
@@ -677,8 +687,10 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             if (ended.All(i => i.Status == CatalogTargets.Succeeded)
                 && WaitForDesktopStepActivity.OutcomeForReceipt(BrainCellWire.Serialize(receipt)) != WaitForDesktopStepActivity.OutcomeSucceeded) return "invalid_items";
         }
-        if (receipt is { Items: null, Report: null, Hashes: null, Calls: null, Votes: null, Targets: null }) return null;
+        var promptReason = receipt.ReasonCode == CatalogFlowPolicy.ReasonPromptInvalid;
+        if (!promptReason && receipt is { Items: null, Report: null, Hashes: null, Calls: null, Votes: null, Targets: null }) return null;
         var step = directive is { Kind: DesktopDirectiveKinds.Execute, StepJson: { } json } ? BrainCellWire.Deserialize<InternalStep>(json) : null;
+        if (promptReason && (receipt.Status != ReceiptStatus.Failed || step?.Prompt is null)) return "unexpected_reason_code";
         if (receipt.Targets is { } targets)
         {
             if ((step?.CountTargets ?? directive.CountTargets) != true) return "unexpected_targets";
@@ -791,7 +803,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                     "Brain cell resuming {ResumeState} instance {InstanceId} at stage {Stage}",
                     resumeState, state.Id, directive.StageId);
                 return Envelope(state, directive.BookmarkId,
-                    new InternalCellDecision.Execute(BrainCellWire.Deserialize<InternalStep>(directive.StepJson)));
+                    new InternalCellDecision.Execute(await StepOfAsync(state, directive.StepJson, ct).ConfigureAwait(false)));
             }
 
             // If Elsa's durable DelayFor timer already fired and ended the run with expiry,
@@ -997,7 +1009,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 || (request.ProjectId is not null && context?.ProjectId != request.ProjectId))
                 continue;
 
-            if (await ActiveRunOfAsync(instance, state, context, ct).ConfigureAwait(false) is { } run) runs.Add(run);
+            if (await ActiveRunOfAsync(instance, state, context, withPrompts: false, ct).ConfigureAwait(false) is { } run) runs.Add(run);
             if (runs.Count == MaxActiveRuns) break;
         }
 
@@ -1005,7 +1017,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     }
 
     private async Task<ActiveRunDto?> ActiveRunOfAsync(
-        Elsa.Workflows.Management.Entities.WorkflowInstance instance, WorkflowState state, RunContext? context, CancellationToken ct)
+        Elsa.Workflows.Management.Entities.WorkflowInstance instance, WorkflowState state, RunContext? context, bool withPrompts, CancellationToken ct)
     {
         var directive = DesktopStepMailbox.Read(Prop(state, DesktopStepMailbox.DirectiveProperty));
         if (state.SubStatus != WorkflowSubStatus.Suspended || directive?.BookmarkId is null) return null;
@@ -1014,7 +1026,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         {
             DesktopDirectiveKinds.AwaitHuman when directive.WaitId is not null => ("human", (InternalCellDecision?)AwaitHumanOf(state, directive)),
             DesktopDirectiveKinds.Execute when directive.StepJson is not null
-                => ("step", new InternalCellDecision.Execute(BrainCellWire.Deserialize<InternalStep>(directive.StepJson))),
+                => ("step", new InternalCellDecision.Execute(withPrompts
+                    ? await StepOfAsync(state, directive.StepJson, ct).ConfigureAwait(false) : StepWithoutPromptOf(directive.StepJson))),
             DesktopDirectiveKinds.AwaitChildren => ("children", null),
             _ when IsSpawningSubFlow(directive) => ("children", null),
             _ => (null, null),
@@ -1025,7 +1038,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         List<ActiveRunDto>? children = null;
         List<ChildStateDto>? childStates = null;
         if (waitingFor == "children")
-            (children, childStates) = await UnfinishedChildrenAsync(state, directive, context, ct).ConfigureAwait(false);
+            (children, childStates) = await UnfinishedChildrenAsync(state, directive, context, withPrompts, ct).ConfigureAwait(false);
 
         var workflowId = PropString(state, PropWorkflowId) ?? string.Empty;
         var round = Prop(state, DesktopStepMailbox.RoundProperty) switch
@@ -1066,7 +1079,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     /// stage with a flow per target the states have the finished ones too, since the report names each by its target.
     /// </summary>
     private async Task<(List<ActiveRunDto> Waiting, List<ChildStateDto> States)> UnfinishedChildrenAsync(
-        WorkflowState parent, DesktopStepDirective directive, RunContext? context, CancellationToken ct)
+        WorkflowState parent, DesktopStepDirective directive, RunContext? context, bool withPrompts, CancellationToken ct)
     {
         var waiting = new List<ActiveRunDto>();
         var states = new List<ChildStateDto>();
@@ -1078,7 +1091,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 || !string.Equals(child.ParentWorkflowInstanceId, parent.Id, StringComparison.Ordinal))
                 continue;
             var ended = child.Status == WorkflowStatus.Finished;
-            var run = ended ? null : await ActiveRunOfAsync(child, child.WorkflowState, context, ct).ConfigureAwait(false);
+            var run = ended ? null : await ActiveRunOfAsync(child, child.WorkflowState, context, withPrompts, ct).ConfigureAwait(false);
             if (run is not null) waiting.Add(run);
             states.Add(new ChildStateDto
             {
@@ -1630,7 +1643,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         {
             case DesktopDirectiveKinds.Execute when directive.StepJson is not null:
                 return Envelope(state, directive.BookmarkId,
-                    new InternalCellDecision.Execute(BrainCellWire.Deserialize<InternalStep>(directive.StepJson)));
+                    new InternalCellDecision.Execute(await StepOfAsync(state, directive.StepJson, ct).ConfigureAwait(false)));
 
             case DesktopDirectiveKinds.SpawnRequest when directive is { SubFlow: true, ChildRequests.Count: > 0 }:
                 return await SpawnSubFlowAsync(client, state, directive, ct).ConfigureAwait(false);
@@ -1767,7 +1780,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                     BookmarkToken = childDirective.BookmarkId,
                     WorkflowId = child.WorkflowId,
                     Role = role,
-                    Step = BrainCellWire.Deserialize<InternalStep>(childDirective.StepJson),
+                    Step = await StepOfAsync(childState, childDirective.StepJson, ct).ConfigureAwait(false),
                 });
             }
 
@@ -1828,6 +1841,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             if (pin.Version is { } pv) childFlow[DesktopStepMailbox.FlowVersionProperty] = pv;
             if (pin.Sha256 is { } sha256) childFlow[PropFlowSha256] = sha256;
             if (pin.Catalog) childFlow[PropCatalogFlow] = "true";
+            if (pin.Prompts is { } prompts) childFlow[PropPrompts] = JsonSerializer.Serialize(prompts);
             childFlow[PropRequiresEngine] = pin.RequiresEngine.ToString(CultureInfo.InvariantCulture);
             if (pin.Subflows is { Count: > 0 } own) childFlow[PropSubflows] = JsonSerializer.Serialize(own, BrainCellWire.Options);
         }
@@ -1959,7 +1973,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         if (!BrainRoles.TryParseWire(child.Role, out var role)) return Faulted(parent);
         var requests = directive.ChildInstanceIds!.Zip(directive.ChildRequests).ToDictionary(c => c.First, c => c.Second, StringComparer.Ordinal);
         var asks = PinnedSubflowsOf(parent).GetValueOrDefault(child.WorkflowId)?.TargetInputs ?? new();
-        var (waiting, states) = await UnfinishedChildrenAsync(parent, directive, RunContextOf(parent), ct).ConfigureAwait(false);
+        var (waiting, states) = await UnfinishedChildrenAsync(parent, directive, RunContextOf(parent), withPrompts: true, ct).ConfigureAwait(false);
         return Envelope(parent, directive.BookmarkId!, new InternalCellDecision.SpawnSubWorkflows(new SpawnSubWorkflowsBody
         {
             StageId = directive.StageId,
@@ -2287,7 +2301,9 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         // Of a flow the parent runs per target: which of index and count its contract declares.
         [property: JsonPropertyName("target_inputs"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] List<string>? TargetInputs = null,
         // The flow, or one below it, can change something outside the run's worktree.
-        [property: JsonPropertyName("delivers_changes"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool DeliversChanges = false);
+        [property: JsonPropertyName("delivers_changes"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool DeliversChanges = false,
+        // The prompts of the flow and the ones below it, each with its hash.
+        [property: JsonPropertyName("prompts"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Dictionary<string, string>? Prompts = null);
 
     /// <summary>
     /// The versions a run of <paramref name="flow"/> starts its children on, fixed for the whole run: the
@@ -2329,7 +2345,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 HasSeats(sub) || below.Values.Any(s => s.Seats),
                 RunsFlowPerTarget(sub) || below.Values.Any(s => s.ForEachFlows),
                 RunsFlowPerTarget(flow, subId) ? FactsOf(sub)?.TargetInputs : null,
-                Delivers(sub) || below.Values.Any(s => s.DeliversChanges));
+                Delivers(sub) || below.Values.Any(s => s.DeliversChanges),
+                PromptsOf(flows, sub, below.Values));
         }
         return (pins, null);
     }
@@ -2349,6 +2366,40 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
 
     private bool HasSeats(ResolvedFlow flow)
         => FactsOf(flow)?.Spec is { } spec && CatalogFlowPolicy.NeedsSeats(spec);
+
+    /// <summary>The set has every prompt its versions name (<see cref="BrainPrompts.ResolveAsync"/>). Null when none is named.</summary>
+    private Dictionary<string, string>? PromptsOf(BrainFlowSet? flows, ResolvedFlow flow, IEnumerable<PinnedSubflow> below)
+    {
+        var prompts = BrainPrompts.NamesIn(FactsOf(flow)?.Spec).ToDictionary(n => n, n => flows!.Prompts[n], StringComparer.Ordinal);
+        foreach (var (name, sha256) in below.SelectMany(b => b.Prompts ?? new())) prompts[name] = sha256;
+        return prompts.Count > 0 ? prompts : null;
+    }
+
+    /// <summary>For the list of active runs, which would get too large with the texts of every run.</summary>
+    private static InternalStep StepWithoutPromptOf(string stepJson)
+    {
+        var step = System.Text.Json.Nodes.JsonNode.Parse(stepJson)!.AsObject();
+        step.Remove("prompt");
+        return BrainCellWire.Deserialize<InternalStep>(step.ToJsonString());
+    }
+
+    /// <summary>The step as the client gets it: the run keeps its prompt by hash, and the texts are added here only.</summary>
+    private async Task<InternalStep> StepOfAsync(WorkflowState state, string stepJson, CancellationToken ct)
+    {
+        var step = BrainCellWire.Deserialize<InternalStep>(stepJson);
+        if (step.Prompt is null) return step;
+        var pinned = JsonSerializer.Deserialize<Dictionary<string, string>>(PropString(state, PropPrompts)!)!;
+        for (var i = 0; i < step.Prompt.Parts.Count; i++)
+        {
+            var part = step.Prompt.Parts[i];
+            step.Prompt.Parts[i] = part with
+            {
+                Text = part.Source == InternalPromptPart.FromStep ? step.Brief
+                    : await _prompts!.TextOfAsync(pinned[$"{part.Role}/{part.Action ?? "_system"}"], ct).ConfigureAwait(false),
+            };
+        }
+        return step;
+    }
 
     private bool Delivers(ResolvedFlow flow) => FactsOf(flow)?.DeliversChanges ?? true;
 

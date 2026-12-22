@@ -151,10 +151,19 @@ public sealed class BrainFlowStoreReader
             // Keep the exact signed bytes: Parse normalizes line endings, which would change the hash.
             if (file!.RunsIn(_pool)) files.Add(file with { Json = text, Sha256 = entry.Sha256, Calls = entry.Calls });
         }
-        var (usable, refused) = BrainFlowSubflows.Check(files);
+        // First: a flow that starts one without its prompts cannot start either.
+        var prompts = await scope.ServiceProvider.GetRequiredService<BrainPrompts>().ResolveAsync(index, files, fetch ? FetchPromptAsync : null, ct).ConfigureAwait(false);
+        var (usable, refused) = BrainFlowSubflows.Check(prompts.Files);
         foreach (var caller in refused)
             _logger.LogWarning("Brain flow {Flow} ({Sha256}) skipped: {Problems}", caller.File.Key, caller.File.Sha256, BrainFlowValidator.InvalidSubFlow);
-        return new BrainFlowSet(index, usable, needNewer, complete);
+        return new BrainFlowSet(index, usable, needNewer, complete && prompts.Complete) { Prompts = prompts.Hashes };
+
+        async Task<byte[]?> FetchPromptAsync(BrainPromptIndexEntry entry)
+        {
+            try { return await _store!.GetAsync($"{_options.Channel}/{entry.Path}", entry.Size, ct).ConfigureAwait(false); }
+            // Larger than listed, or than the relay passes on: a bad prompt, not a bad store.
+            catch (BrainFlowRefusedException ex) when (ex.Reason == BrainFlowReasons.WrongHash) { return null; }
+        }
     }
 
     private async Task<string?> KeptFileAsync(BrainFlowIndexEntry entry, CancellationToken ct)

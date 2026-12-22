@@ -93,7 +93,8 @@ public sealed class RelayBrainFlowObjectStore : IBrainFlowObjectStore, IDisposab
                 return null;
             case HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden:
                 throw new BrainFlowRefusedException(BrainFlowReasons.AccessDenied, ((int)response.StatusCode).ToString(CultureInfo.InvariantCulture));
-            case HttpStatusCode.BadGateway: // The relay's answer for an object over its size limit: asking again can't help.
+            case HttpStatusCode.BadGateway: // Asking again can't help. Only the relay's own answer for an object over its limit has this code.
+                if (await IsTooLargeAsync(response, ct).ConfigureAwait(false)) throw new BrainFlowRefusedException(BrainFlowReasons.WrongHash, "too large for the relay");
                 goto default;
             case >= HttpStatusCode.InternalServerError:
                 throw new RelayBusyException(response.StatusCode, RetryAfter(response));
@@ -111,6 +112,15 @@ public sealed class RelayBrainFlowObjectStore : IBrainFlowObjectStore, IDisposab
             buffer.Write(chunk, 0, read);
         }
         return buffer.ToArray();
+    }
+
+    /// <summary>The relay answers <c>{"code":"TOO_LARGE"}</c>; a 502 from anything in between does not.</summary>
+    private static async Task<bool> IsTooLargeAsync(HttpResponseMessage response, CancellationToken ct)
+    {
+        using var body = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+        var start = new byte[256];
+        var length = await body.ReadAtLeastAsync(start, start.Length, throwOnEndOfStream: false, ct).ConfigureAwait(false);
+        return Encoding.UTF8.GetString(start, 0, length).Trim() == """{"code":"TOO_LARGE"}""";
     }
 
     private TimeSpan? RetryAfter(HttpResponseMessage response)

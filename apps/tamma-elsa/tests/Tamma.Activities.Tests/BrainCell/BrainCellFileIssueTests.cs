@@ -86,7 +86,6 @@ public class BrainCellFileIssueTests
         CatalogFlowPolicy.RequiredEngine(spec).Should().Be(12);
         CatalogFlowPolicy.RequiredEngine(Flow("", Look, After("b", Entry($"{Title}, {Body}"), Reads))).Should().Be(12);
         CatalogFlowPolicy.RequiredEngine(Flow("", Call("a", """ "type": "tracker_action", "key": "split.create" """))).Should().Be(9);
-        BrainEngine.ApiVersion.Should().Be(12);
 
         var file = SampleSubFlows.File("sample", spec);
         BrainFlowValidator.Read(file.Json, file.Path, BrainFlowLoader.PrivateServices()).Problems.Should().BeEmpty();

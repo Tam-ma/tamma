@@ -474,8 +474,8 @@ public sealed class StepReceipt
     [JsonPropertyName("status")] public required ReceiptStatus Status { get; init; }
 
     /// <summary>
-    /// With <c>failed</c>, on a step with a text to fill: why the client did not start it
-    /// (<see cref="CatalogFillReasons"/>). Anything else here is ignored.
+    /// With <c>failed</c>, on a step with a text to fill or a prompt: why the client did not start it
+    /// (<see cref="CatalogFillReasons"/>, <see cref="CatalogFlowPolicy.ReasonPromptInvalid"/>).
     /// </summary>
     [JsonPropertyName("reason_code")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -1735,6 +1735,11 @@ public sealed class InternalStep
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public CatalogFill? BriefFill { get; init; }
 
+    /// <summary>What the client gives the model, once it has filled the placeholders and put in the person's own edits. It ends with <see cref="Brief"/>.</summary>
+    [JsonPropertyName("prompt")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public InternalStepPrompt? Prompt { get; init; }
+
     /// <summary>
     /// How many of the last <see cref="ExactCalls"/> come after the model's turn. The client makes them in order,
     /// stops at the first one that is not done, and reports each in the receipt's <c>calls</c>.
@@ -2344,6 +2349,12 @@ public static class BrainCellCapabilities
     /// <c>targets</c> and one item per child. One without it would run them all on the same target.
     /// </summary>
     public const string ForEachFlows = "for_each_flows";
+
+    /// <summary>
+    /// The client completes the prompt a step carries in <c>prompt</c>. One without it would work from
+    /// the brief alone, so the cell does not start such a flow for it.
+    /// </summary>
+    public const string StagePrompts = "stage_prompts";
 
     public static bool Has(IEnumerable<string>? capabilities, string capability)
         => capabilities?.Any(c => string.Equals(c?.Trim(), capability, StringComparison.OrdinalIgnoreCase)) == true;

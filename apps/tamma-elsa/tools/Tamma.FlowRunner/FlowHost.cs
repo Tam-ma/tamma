@@ -60,11 +60,13 @@ public sealed class FlowHost : IAsyncDisposable
             pool == CellPool.Desktop ? CellCapabilityPolicy.Desktop : CellCapabilityPolicy.Saas);
         services.AddSingleton<WorkflowSeedReadiness>();
         services.AddSingleton(scope);
+        services.AddSingleton<Elsa.Common.Services.MemoryStore<Elsa.KeyValues.Entities.SerializedKeyValuePair>>();
         services.AddElsa(elsa =>
         {
             elsa.UseWorkflowManagement();
             elsa.UseWorkflowRuntime();
             elsa.UseScheduling();
+            elsa.Configure<Elsa.KeyValues.Features.KeyValueFeature>();
             elsa.AddActivitiesFrom<WaitForDesktopStepActivity>();
             elsa.AddActivitiesFrom<DesktopCycleInitActivity>();
         });
@@ -112,7 +114,7 @@ public sealed class FlowHost : IAsyncDisposable
             provider.GetRequiredService<WorkflowSeedReadiness>());
         var state = provider.GetRequiredService<BrainFlowStoreState>();
         var files = FilesOf(flow, library, new[] { flow });
-        await seeder.SeedLocalFlowsAsync(files, state, ct).ConfigureAwait(false);
+        await seeder.SeedLocalFlowsAsync(files, state, ct, StandInsFor(files)).ConfigureAwait(false);
         // As in a live cell: an offered flow that cannot run is not offered, and this run goes on without it.
         foreach (var (id, pin) in BrainFlowSubflows.NextFlowsOf(flow))
         {
@@ -122,16 +124,21 @@ public sealed class FlowHost : IAsyncDisposable
                 if (more.Except(files).Any(f => BrainFlowValidator.Validate(f, scope.ServiceProvider).Count > 0)) continue;
             try
             {
-                await seeder.SeedLocalFlowsAsync(more, state, ct).ConfigureAwait(false);
+                await seeder.SeedLocalFlowsAsync(more, state, ct, StandInsFor(more)).ConfigureAwait(false);
                 files = more;
             }
             catch (Exception e) when (e is not OperationCanceledException)
             {
-                await seeder.SeedLocalFlowsAsync(files, state, ct).ConfigureAwait(false);
+                await seeder.SeedLocalFlowsAsync(files, state, ct, StandInsFor(files)).ConfigureAwait(false);
             }
         }
         provider.GetRequiredService<WorkflowSeedReadiness>().MarkReady();
     }
+
+    /// <summary>The runner has no prompt store: each prompt the flows name gets a line that says so.</summary>
+    private static Dictionary<string, string> StandInsFor(IEnumerable<BrainFlowFile> files)
+        => files.SelectMany(f => BrainPrompts.NamesIn(CatalogFlowPolicy.EffectiveSpecOf(f))).Distinct()
+            .ToDictionary(name => name, name => $"---\n---\nStand-in for the prompt {name}.");
 
     /// <summary>These versions and every one a run of them may start: the pinned one of a <c>sub_flow</c>, else all in the declared range.</summary>
     private static List<BrainFlowFile> FilesOf(BrainFlowFile flow, IReadOnlyList<BrainFlowFile> library, IEnumerable<BrainFlowFile> from)
