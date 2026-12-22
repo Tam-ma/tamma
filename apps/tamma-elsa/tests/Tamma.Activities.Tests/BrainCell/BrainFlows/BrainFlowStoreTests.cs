@@ -1009,6 +1009,28 @@ public class BrainFlowStoreClientTests
     };
 
     [Test]
+    public void A_normal_build_trusts_only_the_stores_own_keys()
+    {
+        BrainFlowStoreOptions.TestStoreKey.Should().BeNull("only a build with the property BrainFlowsTestStoreKey has one");
+        Options(s_store).PublicKeys.Should().BeSameAs(BrainFlowStoreOptions.BuiltInKeys);
+        Options(s_store.Append(("BrainFlowsTestStoreKey", TestKey)).Append(("BrainFlows:TestStoreKey", TestKey)).ToArray())
+            .PublicKeys.Should().BeSameAs(BrainFlowStoreOptions.BuiltInKeys, "no setting changes which keys are trusted");
+    }
+
+    [Test]
+    public void A_test_build_trusts_only_its_own_key_and_may_read_over_http()
+    {
+        BrainFlowStoreOptions Build(string key) => BrainFlowStoreOptions.FromConfiguration(new ConfigurationBuilder()
+            .AddInMemoryCollection(s_store.Skip(1).Append(("TAMMA_BRAIN_FLOWS_RELAY_URL", "http://relay:8080/v1/lite/flow-store")).ToDictionary(s => s.Item1, s => s.Item2)).Build(), key);
+
+        var options = Build(TestKey);
+
+        options.PublicKeys.Should().Equal(new Dictionary<string, string> { [BrainFlowStoreOptions.TestKeyId] = TestKey });
+        options.RelayUrl!.Scheme.Should().Be("http");
+        FluentActions.Invoking(() => Build("short")).Should().Throw<InvalidOperationException>().WithMessage("*store key*");
+    }
+
+    [Test]
     public void The_last_good_flows_are_kept_in_the_cells_postgres()
     {
         // The same Elsa persistence Program.cs configures.

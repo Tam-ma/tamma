@@ -16,6 +16,11 @@
     <InternalsVisibleTo Include="Tamma.FlowRunner" />
   </ItemGroup>
 
+  <!-- A test build only (BrainFlowStoreOptions.TestStoreKey): the public key of the test's own flow store. -->
+  <ItemGroup Condition="'$(BrainFlowsTestStoreKey)' != ''">
+    <AssemblyMetadata Include="BrainFlowsTestStoreKey" Value="$(BrainFlowsTestStoreKey)" />
+  </ItemGroup>
+
   <!-- What a Brain flow definition must look like. The definitions themselves come from the flow store. -->
   <ItemGroup>
     <EmbeddedResource Include="..\..\flows\brain\schema\brain-flow.schema.json" LogicalName="brainflow-schema.json" />
