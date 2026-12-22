@@ -18,6 +18,7 @@ using Tamma.Activities.Tests.BrainCell.BrainFlows;
 using Tamma.Activities.Tests.Workflows;
 using Tamma.ElsaServer;
 using Tamma.ElsaServer.BrainCell;
+using Tamma.ElsaServer.Scheduling;
 
 namespace Tamma.Activities.Tests.BrainCell;
 
@@ -91,6 +92,8 @@ public class BrainCellTimerLockRegressionTests
             elsa.AddActivitiesFrom<WaitForDesktopStepActivity>();
             elsa.AddActivitiesFrom<DesktopCycleInitActivity>();
         });
+
+        services.AddSingleFireScheduler();
 
         // Decorate IWorkflowRuntime exactly as Program.cs does.
         var runtimeDesc = services.Last(d => d.ServiceType == typeof(IWorkflowRuntime));
