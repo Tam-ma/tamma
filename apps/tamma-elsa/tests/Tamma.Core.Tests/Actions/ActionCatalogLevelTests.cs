@@ -419,7 +419,8 @@ public class ActionCatalogLevelTests
         // 93 → 94 (2026-12-14: + automation:brain-cell-parked-run-service, ends runs parked at a client step past the deadline — machinery).
         // 94 → 95 (emergency rollback, Story 41-31: + effect:rollback.approval.resume — machinery).
         // 95 → 96 (review of #758: + effect:engine.channel-outbox.acceptance-request — asking the Orchestrator for a decision is machinery).
-        ActionCatalog.All.Count(d => d.IsMachinery).Should().Be(97); // 96 → 97: automation:early-document-decision-sweep (review of #758 round 3)
+        // 97 → 98 (2026-12-22: + automation:published-prompt-refresher).
+        ActionCatalog.All.Count(d => d.IsMachinery).Should().Be(98); // 96 → 97: automation:early-document-decision-sweep (review of #758 round 3)
         // + effect:onboarding.installation-settings.set, + effect:compliance.transcripts.policy.set (#440), + effect:account.self.erase, + the three #438 account self-service effects
         ActionCatalog.All.Where(d => d.IsMachinery).Select(d => d.Key.ToWire())
             .Should().OnlyContain(k => !LevelTable.ContainsKey(k));

@@ -226,6 +226,10 @@ public enum BackgroundActor
     /// waiting and already has a saved answer. Covers an engine process that stopped after saving an
     /// answer and before resuming the gate with it.</summary>
     [Wire("early-document-decision-sweep")] EarlyDocumentDecisionSweep,
+
+    /// <summary><c>Tamma.Api.Services.PromptStore.Published.PublishedPromptRefresher</c> — 2026-12-22:
+    /// checks the signed prompt store on an interval and keeps its last good set in Postgres.</summary>
+    [Wire("published-prompt-refresher")] PublishedPromptRefresher,
 }
 
 /// <summary><see cref="BackgroundActor"/> wire helper.</summary>

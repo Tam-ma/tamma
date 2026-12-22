@@ -163,6 +163,8 @@ public class MachineryInventoryTests
         "automation:brain-cell-parked-run-service",
         // 2026-12-15 (review of #758, 43-11 Amendment 6): re-queues saved document decisions after a restart, no human in the loop.
         "automation:early-document-decision-sweep",
+        // 2026-12-22: reads the signed prompt store, no human in the loop.
+        "automation:published-prompt-refresher",
 
         // ── Task handlers — all 10 platform-task:* ─────────────────────────
         "platform-task:RETIRE_SECRET_VERSION",

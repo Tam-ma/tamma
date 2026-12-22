@@ -1541,6 +1541,11 @@ Amendment 5 made the whole channel-outbox write machinery. That was too broad: t
 - **Why machinery.** It decides nothing. It resumes a waiting document-decision gate only with the answer a decider already gave and the gate accepted as its first answer, when an engine process stopped before resuming the gate with it. The decision itself was governed when it was made.
 - **Pins.** Catalog 334 → 335; `BackgroundActor` 39 → 40; machinery 96 → 97; platform-automation 97 → 98; hosted services 39 → 40; engine-host-only hosted services 10 → 11.
 
+## Amendment 8 — 2026-12-22: the prompt store refresh is machinery
+
+- A new hosted service, `Tamma.Api.Services.PromptStore.Published.PublishedPromptRefresher`, is catalogued as `automation:published-prompt-refresher` (platform automation, mutating) and is **machinery**, like every hosted service. It reads the signed prompt store and keeps the last good set; it decides nothing.
+- **Pins.** Catalog 335 → 336; `BackgroundActor` 40 → 41; machinery 97 → 98; platform-automation 98 → 99; hosted services 40 → 41.
+
 ## Execution order for the follow-up stories (from the nine implementation plans, 2026-08-03)
 
 Derived from each plan's stated dependencies; the plans are next to their

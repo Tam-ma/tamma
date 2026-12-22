@@ -224,7 +224,9 @@ public class ActionWirePinTests
             // 2026-12-14 — ends brain-cell runs parked at a client step past the deadline.
             "brain-cell-parked-run-service",
             // 2026-12-15 (review of #758) — re-queues saved document decisions after a restart.
-            "early-document-decision-sweep");
+            "early-document-decision-sweep",
+            // 2026-12-22 — reads the signed prompt store.
+            "published-prompt-refresher");
     }
 
     [Test]

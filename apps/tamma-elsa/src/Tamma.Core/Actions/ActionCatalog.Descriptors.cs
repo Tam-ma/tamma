@@ -1102,6 +1102,8 @@ public static partial class ActionCatalog
         // answer a decider already gave (and the gate accepted as its first answer).
         Automation(BackgroundActor.EarlyDocumentDecisionSweep, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Saved decision delivery", "Resumes a waiting document-decision gate with the answer already saved for it, when an engine process stopped before resuming it.",
             "Tamma.ElsaServer.Handlers.EarlyDocumentDecisionSweep", reversible: false),
+        Automation(BackgroundActor.PublishedPromptRefresher, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Prompt store refresh", "Reads the signed prompt store and keeps its last good set of prompts.",
+            "Tamma.Api.Services.PromptStore.Published.PublishedPromptRefresher"),
 
         // ── platform-task (8) — all platform-automation ──────────────────────
 
