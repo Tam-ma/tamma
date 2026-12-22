@@ -39,12 +39,14 @@ The store is a cell's only source of flows.
 
 | Variable | `BrainFlows:` key | Meaning |
 |---|---|---|
-| `TAMMA_BRAIN_FLOWS_S3_ENDPOINT` | `S3Endpoint` | needed: S3 API address of the store |
-| `TAMMA_BRAIN_FLOWS_S3_ACCESS_KEY_ID` | `S3AccessKeyId` | needed: read-only credential for the bucket |
-| `TAMMA_BRAIN_FLOWS_S3_SECRET_ACCESS_KEY` | `S3SecretAccessKey` | needed: its secret |
-| `TAMMA_BRAIN_FLOWS_S3_BUCKET` | `S3Bucket` | default `tamma-flows-brain` |
-| `TAMMA_BRAIN_FLOWS_CHANNEL` | `Channel` | the folder in the bucket: `production` (default) or `staging` |
+| `TAMMA_BRAIN_FLOWS_RELAY_URL` | `RelayUrl` | needed: the gateway's read-only relay of the store |
+| `TAMMA_BRAIN_FLOWS_RELAY_KEY_ID` | `RelayKeyId` | needed: the id of the key that signs requests |
+| `TAMMA_BRAIN_FLOWS_RELAY_KEY` | `RelayKey` | needed: that key, 32 bytes in base64url |
+| `TAMMA_BRAIN_FLOWS_CHANNEL` | `Channel` | the store's folder: `production` (default) or `staging` |
 | `TAMMA_BRAIN_FLOWS_REFRESH_MINUTES` | `RefreshMinutes` | minutes between checks, 1–1440, default 5 |
+
+The cell holds no storage credential. It asks the gateway's relay for one object at a time and signs each
+request (HMAC-SHA256 over the path, the time and the key id); the relay refuses anything unsigned.
 
 At startup and on each refresh the cell reads the index and verifies its signature with a key built
 into the cell (current or next). It refuses an index number lower than the highest it has trusted,
