@@ -26,6 +26,9 @@ Usage:
   weigh   dotnet-test-shard.py weights --trx RESULTS.trx > dotnet-test-weights.json
           -> regenerate the weights file from a full local or CI .trx run
 
+The workflow-execution tests of Tamma.Activities.Tests are split the same way, with their own
+times: --weights dotnet-test-weights-workflow-exec.json.
+
 TESTS.txt is the output of
   dotnet vstest <dll> --ListFullyQualifiedTests --ListTestsTargetPath:TESTS.txt
 (one fully-qualified test name per line).
@@ -45,8 +48,14 @@ WEIGHTS_FILE = Path(__file__).with_name("dotnet-test-weights.json")
 
 
 def class_of(fqn: str) -> str:
-    """`Ns.Class.Method(args.with.dots)` -> `Ns.Class`."""
+    """`Ns.Class.Method(args.with.dots)` -> `Ns.Class`.
+
+    A fixture with arguments, `Ns.Class(args).Method`, gives `Ns.Class(`: its tests are only
+    found by a filter that ends in the bracket.
+    """
     head = fqn.split("(", 1)[0].strip()
+    if re.match(r"[^(]*\([^()]*\)\.", fqn):
+        return head + "("
     return head.rsplit(".", 1)[0] if "." in head else head
 
 
@@ -61,7 +70,7 @@ def load_classes(tests_file: Path) -> list[str]:
     return sorted({class_of(n) for n in load_tests(tests_file)})
 
 
-def load_weights() -> dict[str, float]:
+def load_weights(weights_file: Path = WEIGHTS_FILE) -> dict[str, float]:
     """Per-class seconds INCLUDING the per-class setup overhead.
 
     A .trx records each test's own duration but not its fixture's OneTimeSetUp
@@ -71,15 +80,16 @@ def load_weights() -> dict[str, float]:
     by class count). Without it, a shard of many tiny classes looks cheap and
     runs long.
     """
-    if not WEIGHTS_FILE.exists():
+    if not weights_file.exists():
         return {}
-    data = json.loads(WEIGHTS_FILE.read_text())
+    data = json.loads(weights_file.read_text())
     overhead = float(data.get("perClassOverheadSeconds", 0.0))
     return {k: float(v) + overhead for k, v in data.get("classes", {}).items()}
 
 
 def partition(classes: list[str], total: int, weights: dict[str, float]) -> list[list[str]]:
-    known = [weights[c] for c in classes if c in weights]
+    weights = {c: weights[c.rstrip("(")] for c in classes if c.rstrip("(") in weights}
+    known = list(weights.values())
     default = statistics.median(known) if known else 1.0
     weighted = sorted(((weights.get(c, default), c) for c in classes), key=lambda x: (-x[0], x[1]))
     shards: list[list[str]] = [[] for _ in range(total)]
@@ -93,13 +103,13 @@ def partition(classes: list[str], total: int, weights: dict[str, float]) -> list
 
 def filter_for(classes: list[str]) -> str:
     # The trailing '.' stops `Ns.Foo` from also matching `Ns.FooBar`.
-    return "|".join(f"FullyQualifiedName~{c}." for c in sorted(classes))
+    return "|".join(f"FullyQualifiedName~{c[:-1]}\\(" if c.endswith("(") else f"FullyQualifiedName~{c}." for c in sorted(classes))
 
 
 def cmd_filter(a: argparse.Namespace) -> None:
     if not 1 <= a.shard <= a.total:
         sys.exit(f"--shard must be in 1..{a.total}")
-    shards = partition(load_classes(a.tests), a.total, load_weights())
+    shards = partition(load_classes(a.tests), a.total, load_weights(a.weights))
     mine = shards[a.shard - 1]
     if not mine:
         sys.exit(f"shard {a.shard}/{a.total} is empty — lower --total")
@@ -117,17 +127,17 @@ def filter_terms(expr: str) -> list[str]:
     for part in expr.split("|"):
         if not part.startswith(FILTER_PREFIX):
             sys.exit(f"unexpected filter term {part!r}")
-        terms.append(part[len(FILTER_PREFIX):])
+        terms.append(re.sub(r"\\\($", "(", part[len(FILTER_PREFIX):]))
     return terms
 
 
 def cmd_check(a: argparse.Namespace) -> None:
     tests = load_tests(a.tests)
     classes = sorted({class_of(n) for n in tests})
-    weights = load_weights()
-    stale = sorted(weights.keys() - set(classes))
+    weights = load_weights(a.weights)
+    stale = sorted(weights.keys() - {c.rstrip("(") for c in classes})
     if stale:
-        sys.exit("weights reference classes absent from API test discovery: " + ", ".join(stale))
+        sys.exit("weights reference classes absent from test discovery: " + ", ".join(stale))
     shards = partition(classes, a.total, weights)
     # Check the filter STRINGS each shard will run, not the partition they came
     # from: `~` is a substring match, so a class name that is a prefix of
@@ -139,7 +149,7 @@ def cmd_check(a: argparse.Namespace) -> None:
             sys.exit(f"shard {i}/{a.total} is empty — lower --total")
         terms = filter_terms(filter_for(s))
         for t in terms:
-            if FILTER_SPECIAL & set(t):
+            if FILTER_SPECIAL & set(t.removesuffix("(")):
                 sys.exit(f"filter term {t!r} (shard {i}) contains a filter metacharacter")
         shard_terms.append([t.lower() for t in terms])
     for test in tests:
@@ -148,7 +158,8 @@ def cmd_check(a: argparse.Namespace) -> None:
         if len(hits) != 1:
             where = "no shard" if not hits else "shards " + ", ".join(map(str, hits))
             sys.exit(f"test {test} is matched by {where}")
-    known = [weights[c] for c in classes if c in weights]
+    weights = {c: weights[c.rstrip("(")] for c in classes if c.rstrip("(") in weights}
+    known = list(weights.values())
     default = statistics.median(known) if known else 1.0
     unweighted = sum(1 for c in classes if c not in weights)
     for i, s in enumerate(shards, 1):
@@ -168,7 +179,7 @@ def cmd_weights(a: argparse.Namespace) -> None:
         tm = ut.find(f"{p}TestMethod", ns)
         if tm is not None:
             cls = tm.get("className", "")
-            class_by_id[ut.get("id", "")] = cls.split(",", 1)[0].strip()
+            class_by_id[ut.get("id", "")] = cls.split(",", 1)[0].split("(", 1)[0].strip()
     totals: dict[str, float] = {}
     for r in root.iterfind(f".//{p}UnitTestResult", ns):
         cls = class_by_id.get(r.get("testId", ""))
@@ -207,10 +218,12 @@ def main() -> None:
     f.add_argument("--tests", type=Path, required=True)
     f.add_argument("--shard", type=int, required=True)
     f.add_argument("--total", type=int, required=True)
+    f.add_argument("--weights", type=Path, default=WEIGHTS_FILE)
     f.set_defaults(fn=cmd_filter)
     c = sub.add_parser("check")
     c.add_argument("--tests", type=Path, required=True)
     c.add_argument("--total", type=int, required=True)
+    c.add_argument("--weights", type=Path, default=WEIGHTS_FILE)
     c.set_defaults(fn=cmd_check)
     w = sub.add_parser("weights")
     w.add_argument("--trx", type=Path, required=True)
