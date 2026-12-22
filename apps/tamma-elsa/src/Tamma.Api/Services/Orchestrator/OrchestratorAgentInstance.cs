@@ -658,6 +658,9 @@ public sealed class OrchestratorAgentInstance
             }
 
             var roleAssign = (OrchestratorTurnOutcome.AssignToRole)parsed;
+            if (roleAssign.RefusedReply is { } refused)
+                _logger.LogWarning("The orchestrator's reply to escalation {EscalationId} of tenant {TenantId} was refused: {Reason}",
+                    escalation.EscalationId, _tenantId, refused);
             var taskRef = new TaskRef(_tenantId, _ownerUserId, ExtractRepoKey(escalation.IssueId), escalation.IssueId);
             var assignRes = await _taskAssignment.AssignAsync(
                 _tenantId, taskRef, roleAssign.RoleWire, roleAssign.Basis.ToWire(), escalation.RulesReference, ct)
@@ -681,7 +684,8 @@ public sealed class OrchestratorAgentInstance
                 correlationId: correlationId,
                 assignedRole: assignRes.RoleWire,
                 preGated: false,
-                clamped: false).ConfigureAwait(false);
+                clamped: false,
+                refusedReply: roleAssign.RefusedReply).ConfigureAwait(false);
 
             return new OrchestratorEscalationResult(
                 Routing: "assign-to-role",
@@ -1439,7 +1443,8 @@ public sealed class OrchestratorAgentInstance
         string? assignedRole,
         bool preGated,
         bool clamped,
-        Guid? actingUserId = null)
+        Guid? actingUserId = null,
+        string? refusedReply = null)
     {
         var tags = new Dictionary<string, object?>
         {
@@ -1463,6 +1468,7 @@ public sealed class OrchestratorAgentInstance
             ["clamped"] = clamped,
             ["channel"] = ApprovalChannel.Orchestrator.ToWire(),
         };
+        if (refusedReply is not null) data["refusedReply"] = refusedReply;
 
         await _events.AppendAsync(new DomainEvent
         {

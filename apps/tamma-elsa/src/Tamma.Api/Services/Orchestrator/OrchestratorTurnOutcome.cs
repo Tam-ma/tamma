@@ -21,7 +21,11 @@ public abstract record OrchestratorTurnOutcome
     public sealed record AssignToRole(
         string RoleWire,
         AssignmentBasis Basis,
-        string ReasoningSummary) : OrchestratorTurnOutcome;
+        string ReasoningSummary) : OrchestratorTurnOutcome
+    {
+        /// <summary>Set when the agent's reply was refused, so the server chose this role: why, in fixed words.</summary>
+        public string? RefusedReply { get; init; }
+    }
 
     public sealed record DispositionEscalation(
         EscalationDisposition Disposition,
@@ -74,13 +78,7 @@ public static class OrchestratorOutcomeParser
             if (routing == "assign-to-role")
             {
                 var roleWire = GetString(root, "roleWire");
-                AssignmentBasis? basis = GetString(root, "basis") switch
-                {
-                    "initiator" => AssignmentBasis.Initiator,
-                    "repo-access" => AssignmentBasis.RepoAccess,
-                    _ => null,
-                };
-                return TenantRoleHierarchy.IsValid(roleWire) && basis is { } known
+                return TenantRoleHierarchy.IsValid(roleWire) && ReadBasis(GetString(root, "basis")) is { } known
                     ? new OrchestratorTurnOutcome.AssignToRole(roleWire!, known, reasoning)
                     : FailClosedEscalate("The orchestrator's assignment names no known role or basis; escalating.");
             }
@@ -101,59 +99,72 @@ public static class OrchestratorOutcomeParser
         }
     }
 
+    /// <summary>
+    /// Reads the reply of <c>orchestrator/decide-escalation</c>: one flat object that is a disposition or a handover, in the
+    /// exact published shape. Any other reply closes nothing: it goes to the admins with
+    /// <see cref="OrchestratorTurnOutcome.AssignToRole.RefusedReply"/> set.
+    /// </summary>
     public static OrchestratorTurnOutcome ParseEscalationOutcome(string? rawResponse)
     {
         var cleaned = StripFences(rawResponse);
-        if (string.IsNullOrWhiteSpace(cleaned))
-        {
-            return new OrchestratorTurnOutcome.AssignToRole(
-                DefaultPersonRole, AssignmentBasis.RepoAccess, "Empty escalation response; it goes to the admins.");
-        }
+        if (string.IsNullOrWhiteSpace(cleaned)) return Refused("the reply is empty");
 
         try
         {
             using var doc = JsonDocument.Parse(cleaned);
-            if (doc.RootElement.ValueKind == JsonValueKind.Object)
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) return Refused("the reply is not a JSON object");
+
+            var reasoning = GetString(root, "reasoningSummary");
+            if (string.IsNullOrWhiteSpace(reasoning)) return Refused("the reply has no reasoningSummary");
+
+            switch (GetString(root, "routing"))
             {
-                var root = doc.RootElement;
-                var routing = GetString(root, "routing")?.Trim().ToLowerInvariant();
-                var reasoning = GetString(root, "reasoningSummary") ?? GetString(root, "reasoning") ?? "Orchestrator escalation disposition.";
-
-                if (routing == "assign-to-role")
-                {
-                    var roleWire = GetString(root, "roleWire")?.Trim();
-                    if (TenantRoleHierarchy.IsValid(roleWire))
-                    {
-                        var basis = string.Equals(GetString(root, "basis"), "initiator", StringComparison.OrdinalIgnoreCase)
-                            ? AssignmentBasis.Initiator
-                            : AssignmentBasis.RepoAccess;
-                        return new OrchestratorTurnOutcome.AssignToRole(roleWire!, basis, reasoning);
-                    }
-                }
-
-                if (routing == "disposition" || root.TryGetProperty("disposition", out _))
-                {
-                    var dispWire = GetString(root, "disposition")?.Trim().ToLowerInvariant();
-                    var note = GetString(root, "note") ?? reasoning;
-                    EscalationDisposition? disp = dispWire switch
+                case "disposition":
+                    if (IsSet(root, "roleWire") || IsSet(root, "basis")) return Refused("the disposition also names a role or a basis");
+                    EscalationDisposition? disposition = GetString(root, "disposition") switch
                     {
                         "resolved" => EscalationDisposition.Resolved,
                         "overridden" => EscalationDisposition.Overridden,
                         "abandoned" => EscalationDisposition.Abandoned,
                         _ => null,
                     };
-                    if (disp is { } known) return new OrchestratorTurnOutcome.DispositionEscalation(known, note, reasoning);
-                }
+                    if (disposition is not { } known) return Refused("the disposition is missing or unknown");
+                    var note = GetString(root, "note");
+                    return new OrchestratorTurnOutcome.DispositionEscalation(known, string.IsNullOrWhiteSpace(note) ? reasoning : note, reasoning);
+
+                case "assign-to-role":
+                    if (IsSet(root, "disposition") || IsSet(root, "note")) return Refused("the handover also carries a disposition or a note");
+                    var roleWire = GetString(root, "roleWire");
+                    return TenantRoleHierarchy.IsValid(roleWire) && ReadBasis(GetString(root, "basis")) is { } basis
+                        ? new OrchestratorTurnOutcome.AssignToRole(roleWire!, basis, reasoning)
+                        : Refused("the handover names no known role or basis");
+
+                default:
+                    return Refused("the routing is missing or unknown");
             }
         }
         catch (JsonException)
         {
-            // Fall through to safe role assignment.
+            return Refused("the reply is not JSON");
         }
 
-        return new OrchestratorTurnOutcome.AssignToRole(
-            DefaultPersonRole, AssignmentBasis.RepoAccess, "Unparseable escalation outcome; it goes to the admins.");
+        static OrchestratorTurnOutcome.AssignToRole Refused(string why) =>
+            new(DefaultPersonRole, AssignmentBasis.RepoAccess, $"The orchestrator's escalation reply was refused: {why}. It goes to the admins.")
+            { RefusedReply = why };
     }
+
+    private static AssignmentBasis? ReadBasis(string? basis) => basis switch
+    {
+        "initiator" => AssignmentBasis.Initiator,
+        "repo-access" => AssignmentBasis.RepoAccess,
+        _ => null,
+    };
+
+    /// <summary>True when the field is there with a value; null and blank count as left out.</summary>
+    private static bool IsSet(JsonElement root, string name) => root.TryGetProperty(name, out var el)
+        && el.ValueKind != JsonValueKind.Null
+        && !(el.ValueKind == JsonValueKind.String && string.IsNullOrWhiteSpace(el.GetString()));
 
     /// <summary>Null unless the decision has its kind's own fields and none of another kind's.</summary>
     private static AcceptanceDecision? ReadDecision(JsonElement decEl)
@@ -173,8 +184,7 @@ public static class OrchestratorOutcomeParser
             _ => null,
         };
 
-        bool Has(string name) => decEl.TryGetProperty(name, out var el) && el.ValueKind != JsonValueKind.Null
-            && !(el.ValueKind == JsonValueKind.String && string.IsNullOrWhiteSpace(el.GetString()));
+        bool Has(string name) => IsSet(decEl, name);
     }
 
     private static OrchestratorTurnOutcome.DecideSelf FailClosedEscalate(string detail) =>

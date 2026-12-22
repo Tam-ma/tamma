@@ -20,7 +20,9 @@ An earlier version of this page had a hand-drawn diagram of all 28 states here. 
 `INIT -> VALIDATE -> ASSESS -> PLAN -> IMPLEMENT -> MONITOR -> QUALITY -> REVIEW -> MERGE -> REPORT -> PROFILE -> COMPLETED`
 
 ### Bug Fast Path
-`INIT -> VALIDATE -> [BugIssue] -> Debugging -> QUALITY -> ...`
+`INIT -> VALIDATE -> [BugIssue] -> branch -> Debugging -> QUALITY -> ...`
+
+A story whose title or description reads as a bug skips the assessment. The branch `feature/<story id>` is made first, and [Debugging](Workflow-Debugging) gets the story's repository, that branch and the tenant, so its fix is committed there.
 
 ### Assessment Loop (max 3)
 `ASSESS -> [Partial] -> CLARIFY -> ASSESS`
@@ -114,15 +116,9 @@ No guard ends in a merge. A merge is reached only from an approved review that p
 
 ## Current caller and inputs
 
-No in-repo caller starts the code-first definition. The controller starts the seeded definition described below. The code-first testing dispatches also omit the repository and branch, and its code-review dispatch omits the required `repositoryUrl`.
+`POST /api/Mentorship/start` starts this workflow for the signed-in tenant; without a tenant it answers 400. It passes the session, the story, the junior and the tenant. The repository comes from the story, and the testing, code review, blocker diagnosis and debugging children all get it with the branch `feature/<story id>`.
 
-## Legacy JSON definition
-
-There is a second mentorship definition, kept as a JSON file: `apps/tamma-elsa/workflows/autonomous-mentorship.json` (definition id `tamma-autonomous-mentorship`, currently version 4). The page above describes the code-first `mentorship` workflow, not this file.
-
-- It is seeded into the engine at startup from the workflows directory. A file with a newer version than the stored one is imported as a new version; an unchanged file is skipped.
-- Since version 4, its review, merge and completion steps run only after a passed quality gate, an approved review and a confirmed merge. Before that, the flow could fall through to the merge.
-- A session whose merge failed is not marked complete.
+The older JSON definition (`autonomous-mentorship.json`, id `tamma-autonomous-mentorship`) was removed. An engine database that already imported it may still list it; nothing starts it.
 
 ---
 

@@ -86,6 +86,7 @@ public class OrchestratorEscalationToPersonTests
         result.AssignedRole.Should().Be("admin");
         _rig.EmittedEvents.Should().ContainSingle(e => e.Type == TaskEvents.Assigned);
         _rig.EmittedEvents.Should().NotContain(e => e.Type == "ESCALATION.RESOLVED");
+        _rig.EmittedEvents.Should().ContainSingle(e => e.Type == OrchestratorEvents.DecisionMade).Which.Data.Should().Contain("refusedReply");
     }
 
     [Test]

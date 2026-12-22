@@ -396,11 +396,13 @@ public static class DependencyGrouping
         });
 
     /// <summary>The plan slice of the apply run (developer / update-dependencies).</summary>
-    public static string ApplyPlanJson(DependencyPlan plan, string baseBranch)
+    public static string ApplyPlanJson(DependencyPlan plan, string repository, string baseBranch)
         => JsonSerializer.Serialize(new Dictionary<string, object?>
         {
             ["flow"] = "dependency-updates",
             ["step"] = "apply",
+            ["task"] = "Apply the approved dependency updates.",
+            ["repository"] = repository,
             ["baseBranch"] = baseBranch,
             ["approvedUpdates"] = plan.Groups.Select(g => new
             {

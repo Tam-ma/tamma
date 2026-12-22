@@ -944,6 +944,7 @@ public class ContractBindingTests
             ("product_owner", "analyze-assessment-response"),
             ("devops", "deploy"),
             ("devops", "rollback"),
+            ("devops", "diagnose-ci-failure"),
         };
 
     /// <summary>Story 41-31 AC7: emergency-rollback reuses the (devops, rollback) execution cell. It

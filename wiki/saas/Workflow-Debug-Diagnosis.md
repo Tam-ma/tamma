@@ -19,7 +19,7 @@ Finds the likely root cause of a failure. A senior developer produces a `diagnos
 1. **Read Inputs** (line 86). The anchor is `issueId` when given, else `debug#{sessionId}`, else `debug#{storyId}` (line 239).
 2. **Compute Re-Entry Position** (line 113), on the anchor and document type `diagnosis`.
 3. **Fetch Accepted Ambiguity Assessment** (line 128).
-4. **Dispatch Document Lifecycle** (line 140) with `documentType = diagnosis`, `producerRole = senior_developer`, `producerAction = debug-rootcause`. Producer variables: `errorContext`, `stackTrace` (test and reproduction context), `relevantCode`, `recentChanges` (git context, previous iteration, superseded diagnosis id), empty `conventions`. Repair and revise notes go into `errorContext`.
+4. **Dispatch Document Lifecycle** (line 140) with `documentType = diagnosis`, `producerRole = senior_developer`, `producerAction = debug-rootcause`. Producer variables: `errorContext`, `stackTrace` (test and reproduction context), `relevantCode`, `recentChanges` (git context, superseded diagnosis id), `previousAttempts` (what this session already tried), empty `conventions`. Repair and revise notes go into `errorContext`.
 5. **Read Lifecycle Exit** (line 181). Accepted → the hypotheses in the old list format. `accepted` is true only when that list has usable hypotheses.
 6. **Expose Output** (line 202).
 
@@ -34,7 +34,7 @@ Finds the likely root cause of a failure. A senior developer produces a `diagnos
 | `gitContext` | string | Recent git history |
 | `testContext` | string | Test results |
 | `reproductionContext` | string | Reproduction steps |
-| `previousContext` | string | Earlier iteration context |
+| `previousContext` | string | The attempts already made in this session; becomes the `previousAttempts` variable |
 | `supersedesDocumentId` | string | Previous diagnosis id |
 | `tenantId` | string | Tenant scope |
 | `acceptanceRulesJson` | string | Optional rules |

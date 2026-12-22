@@ -648,8 +648,8 @@ public class LlmCallWorkflowExecutionTests
         /// <summary>How many times the ranked chain was asked for.</summary>
         public int RankedAsks { get; private set; }
 
-        /// <summary>The rendered prompt's enableTools; null answers the render with 404.</summary>
-        public bool? RenderEnableTools { get; set; }
+        /// <summary>The rendered prompt's enableTools.</summary>
+        public bool RenderEnableTools { get; set; } = true;
 
         /// <summary>A tenant override's enableTools, answered when the render names a tenant.</summary>
         public bool? TenantOverrideEnableTools { get; set; }
@@ -689,9 +689,7 @@ public class LlmCallWorkflowExecutionTests
             {
                 RenderTenant = request.Headers.TryGetValues("X-Tenant-Id", out var rt) ? rt.FirstOrDefault() : null;
                 var tools = !string.IsNullOrEmpty(RenderTenant) && TenantOverrideEnableTools is bool o ? o : RenderEnableTools;
-                return tools is null
-                    ? new HttpResponseMessage(HttpStatusCode.NotFound)
-                    : Json(new { renderedTemplate = "write it", renderedSystemPrompt = "", enableTools = tools.Value, maxTokens = 4096, systemPromptSha256 = RenderSystemPromptSha256 });
+                return Json(new { renderedTemplate = "say hi", renderedSystemPrompt = "", enableTools = tools, maxTokens = 4096, systemPromptSha256 = RenderSystemPromptSha256 });
             }
             if (request.Method == HttpMethod.Post && request.RequestUri?.AbsolutePath == "/api/engine/events")
             {

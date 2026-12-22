@@ -87,17 +87,17 @@ public class LoggingFlowsTests
     public void PlanSlice_LetsTheAgentChooseTheBackend()
     {
         var plan = ProdLogging.PlanPlanJson();
-        plan.Should().Contain("already use").And.Contain(".tamma/report.json").And.Contain("redaction");
+        plan.Should().Contain("plan-observability");
         // No backend is named by the flow.
         foreach (var product in new[] { "Grafana", "Loki", "Datadog", "Elastic", "CloudWatch", "Sentry", "Tempo" })
             plan.Should().NotContain(product);
     }
 
     [Test]
-    public void ImplementSlice_RequiresRedactionTestAndTheConfigRecord()
+    public void ImplementSlice_CarriesThePlanAndTheReviewNotes()
     {
         var slice = ProdLogging.ImplementPlanJson(new ObservabilityPlan("b", "s", "c", "docs/obs.md"), "- fix");
-        slice.Should().Contain("fake secret").And.Contain("fake email").And.Contain(".tamma/config.json").And.Contain("reviewNotes");
+        slice.Should().Contain("docs/obs.md").And.Contain("reviewNotes").And.NotContain("\"must\"");
     }
 
     [Test]

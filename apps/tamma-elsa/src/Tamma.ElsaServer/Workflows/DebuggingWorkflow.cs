@@ -1010,7 +1010,7 @@ public class DebuggingWorkflow : WorkflowBase
         };
         setResolvedOutputs.SetDisplayText("Set Resolved Outputs");
 
-        // 15. Test-fail branch: record outcome + attempt, then refine hypothesis.
+        // 15. Test-fail branch: record outcome + attempt, then diagnose again.
         // #5: mark the tried hypothesis DidNotFix/MadeWorse + append a FixAttempt.
         var recordFailedAttempt = new SetVariable<string>(attemptsJson,
             ctx => AppendFailedAttempt(
@@ -1297,7 +1297,7 @@ public class DebuggingWorkflow : WorkflowBase
                 new(readFix, emitFixAttempted),
                 new(emitFixAttempted, fixApplied),
 
-                // Accepted -> CI on the fix commit. Run failed -> failed attempt -> refine.
+                // Accepted -> CI on the fix commit. Run failed -> failed attempt -> diagnose again.
                 // Rejected (no commit, no files, no receipt, missing evidence...) -> escalate.
                 new(new Endpoint(fixApplied, FixAccepted), new Endpoint(runTests)),
                 new(new Endpoint(fixApplied, FixRunFailed), new Endpoint(recordFailedAttempt)),

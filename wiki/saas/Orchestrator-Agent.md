@@ -1,13 +1,19 @@
 # Orchestrator Agent
 
-Each tenant has one Orchestrator Agent (`Tamma.Api/Services/Orchestrator/OrchestratorAgentInstance.cs`). It reads one inbox and answers six kinds of message: acceptance requests, escalations, guidance questions from workflows, runner agents' questions for a person, provider problems, and chat from tenant users. Every answer and every tool call is an event on the tenant's stream.
+Each tenant has one Orchestrator Agent (`Tamma.Api/Services/Orchestrator/OrchestratorAgentInstance.cs`). It reads one inbox and answers five kinds of message: acceptance requests, escalations, runner agents' questions for a person, provider problems, and chat from tenant users. Every answer and every tool call is an event on the tenant's stream.
 
 ## The inbox
 
-- Escalations, guidance questions and chat run one at a time, in order.
-- Acceptance turns run on one worker beside the inbox loop, in the order they arrive, so a long acceptance never holds an escalation or a guidance question behind it. An acceptance item is acknowledged when its turn finishes; one that fails stays unacknowledged and is delivered again.
+- Escalations and chat run one at a time, in order.
+- Acceptance turns run on one worker beside the inbox loop, in the order they arrive, so a long acceptance never holds an escalation behind it. An acceptance item is acknowledged when its turn finishes; one that fails stays unacknowledged and is delivered again.
 - The acceptance turn works on a copy of the conversation. Its new messages are added to the conversation when it ends. It reads the config again under the turn lock, so it runs on the current model.
 - When the agent stops (idle eviction or shutdown), it waits for a running acceptance turn to finish. While a turn runs, the agent does not count as idle.
+
+## Escalations
+
+An escalation is decided with the stored prompt `orchestrator/decide-escalation` (a tenant can override it). It gets the escalation's id, issue, outcome and lineage. If the prompt cannot be read, nothing is decided and the escalation is delivered again.
+
+The reply is one flat JSON object: `routing` `disposition` (`disposition` is `resolved`, `overridden` or `abandoned`, `note` optional) or `routing` `assign-to-role` (`roleWire`, `basis`), each with a `reasoningSummary`. Any other reply closes nothing: the escalation goes to the admins, and the reason is in a log warning and in `refusedReply` on the `ORCHESTRATOR.DECISION.MADE` event.
 
 ## An agent's question for a person
 

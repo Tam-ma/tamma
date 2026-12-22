@@ -6,7 +6,7 @@
 
 ## Overview
 
-Epic 12 turns ELSA's LLM activity from a single-turn request/response call into an in-process agentic tool loop. Before, `CallLlmActivity` sent a prompt, got a response, returned. After Story 12-2, `CallLlmInlineActivity` enters a while loop: call LLM → execute any tool calls it returned → feed results back → repeat → exit when the LLM returns a text-only response or `maxSteps` is reached. The entire multi-turn session completes inside one activity invocation, so the workflow graph stays simple (one box) while the LLM does real tool-using work.
+Epic 12 turns ELSA's LLM activity from a single-turn request/response call into an in-process agentic tool loop. Before, `CallLlmActivity` (since removed) sent a prompt, got a response, returned. After Story 12-2, `CallLlmInlineActivity` enters a while loop: call LLM → execute any tool calls it returned → feed results back → repeat → exit when the LLM returns a text-only response or `maxSteps` is reached. The entire multi-turn session completes inside one activity invocation, so the workflow graph stays simple (one box) while the LLM does real tool-using work.
 
 The loop is backward compatible: `EnableToolLoop=false` (default) is a bit-for-bit single-turn call. Turn it on per-activity or per-workflow and the LLM gets a registered tool catalog (`FileRead`, `FileWrite`, `SearchCode`, `ShellExecute`, `RunTests`, `GitOperations`) + safety plumbing from Epic 11 (`ToolCallValidator`, `ActionGate`, `PathValidator`). Story 12-3 adds context compaction — token counter + summarization at 80% of the context window — so long sessions don't blow past model limits. Story 12-4 adds SSE streaming of assistant text + tool calls and parallel execution when the LLM returns independent tool calls in one turn.
 

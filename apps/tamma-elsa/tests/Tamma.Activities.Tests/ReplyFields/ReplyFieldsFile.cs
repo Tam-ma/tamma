@@ -478,7 +478,6 @@ public class ReplyFieldsFile
     [Test]
     public void The_escalation_reader_reads_exactly_the_listed_names()
         => NamesReadBy(OrchestratorReader, "OrchestratorTurnOutcome ParseEscalationOutcome(string?").Distinct()
-            .Except(["reasoning"]) // The older name of reasoningSummary.
             .Should().BeEquivalentTo(Names(Shapes["escalation-disposition"]).Union(Names(Shapes["escalation-handover"])));
 
     private static IEnumerable<string> NamesReadBy(string source, string method)

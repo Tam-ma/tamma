@@ -127,7 +127,7 @@ Other platforms answer `capability_unsupported` for now, and the webhook starter
 
 ## Limits
 
-- The devops diagnosis is an `llm-call` with the devops role and its own prompt. The `devops/diagnose-incident` prompt in the store is the triage panel's lens, so it is not reused here.
+- The diagnosis is an `llm-call` with the stored prompt `devops/diagnose-ci-failure`. The revert is an agent run with `developer/revert-change`, and the quarantine one with `tester/quarantine-test`.
 - A held merge fails the cycle's merge step with `MAIN_RED` rather than waiting.
 - If the ci-health workflow cannot be started, `main_red` stays set and `CI.HEALTH.FAILED` is recorded; a person files the issue.
 - Each repo's ledger is read by `Tags.correlationId = ci-health:<owner/repo>`.
