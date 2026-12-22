@@ -314,11 +314,13 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
         // session transcript retains the agent's answer across turns.
         if (response.Success && !string.IsNullOrEmpty(response.ResponseText))
         {
-            messages.Add(new ConversationMessage
+            var reply = new ConversationMessage
             {
                 Role = "assistant",
                 Content = response.ResponseText,
-            });
+            };
+            messages.Add(reply);
+            attempt.NewMessages.Add(reply);
         }
 
         return new InlineToolLoopResult
@@ -331,6 +333,7 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
             ContentValid = contentValid,
             RepairTurns = repairTurns,
             RepairHistory = repairHistory,
+            NewMessages = attempt.NewMessages,
             ChangedTools = attempt.ChangedTools,
             Attempt = attempt,
         };
@@ -512,6 +515,8 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
         // keep the legacy OpenAI-compatible fallback.
         var dialect = ProviderCatalog.ResolveDialect(providerName);
 
+        // Messages before this index are not new, or already noted in the attempt.
+        var noted = messages.Count;
         var totalPromptTokens = 0;
         var totalCompletionTokens = 0;
         var totalToolCalls = 0;
@@ -584,8 +589,10 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
                 {
                     // Update in-place so caller-owned conversation lists (D3)
                     // observe compaction rather than keeping an uncompacted ref.
+                    changedTools.NewMessages.AddRange(messages.Skip(noted));
                     messages.Clear();
                     messages.AddRange(compactedMessages);
+                    noted = messages.Count;
                     totalPromptTokens += compactionTokens + promptOverhead;
                 }
             }
@@ -1349,6 +1356,7 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
         var totalTokens = totalPromptTokens + totalCompletionTokens;
         var turns = completedTurns;
 
+        changedTools.NewMessages.AddRange(messages.Skip(noted));
         return (lastResponse, totalTokens, turns, exhausted, contentValid, repairTurns, repairHistory);
     }
 

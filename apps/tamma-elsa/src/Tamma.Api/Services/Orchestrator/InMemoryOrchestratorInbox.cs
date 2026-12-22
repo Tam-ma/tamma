@@ -9,13 +9,17 @@ namespace Tamma.Api.Services.Orchestrator;
 /// supporting pending-then-live replay, restart redelivery of unacked items,
 /// idempotent <see cref="AckAsync"/>, and on-demand tenant activity signaling.
 /// </summary>
-public sealed class InMemoryOrchestratorInbox : IOrchestratorInbox
+public sealed class InMemoryOrchestratorInbox(TimeSpan? retryDelay = null) : IOrchestratorInbox
 {
+    private readonly TimeSpan _retryDelay = retryDelay ?? TimeSpan.FromSeconds(30);
+
     private sealed class TenantQueue
     {
         public readonly object Gate = new();
         public readonly LinkedList<OrchestratorInboxItem> Pending = new();
         public readonly HashSet<Guid> AckedIds = new();
+        /// <summary>Items to deliver once more to a subscriber that already had them.</summary>
+        public readonly HashSet<Guid> Again = new();
         public readonly List<Channel<OrchestratorInboxItem>> Subscribers = new();
     }
 
@@ -77,7 +81,9 @@ public sealed class InMemoryOrchestratorInbox : IOrchestratorInbox
 
             await foreach (var item in live.Reader.ReadAllAsync(ct).ConfigureAwait(false))
             {
-                if (!yielded.Add(item.ItemId))
+                bool again;
+                lock (queue.Gate) again = queue.Again.Remove(item.ItemId);
+                if (!yielded.Add(item.ItemId) && !again)
                     continue;
                 yield return item;
             }
@@ -89,6 +95,21 @@ public sealed class InMemoryOrchestratorInbox : IOrchestratorInbox
                 queue.Subscribers.Remove(live);
             }
             live.Writer.TryComplete();
+        }
+    }
+
+    /// <summary>There is no sweeper over this inbox, so it delivers the item again itself.</summary>
+    public void RetryLater(Guid tenantId, Guid itemId) => _ = RetryAsync(tenantId, itemId);
+
+    private async Task RetryAsync(Guid tenantId, Guid itemId)
+    {
+        await Task.Delay(_retryDelay).ConfigureAwait(false);
+        if (!_queues.TryGetValue(tenantId, out var queue)) return;
+        lock (queue.Gate)
+        {
+            if (queue.Pending.FirstOrDefault(p => p.ItemId == itemId) is not { } item) return;
+            queue.Again.Add(itemId);
+            foreach (var ch in queue.Subscribers) ch.Writer.TryWrite(item);
         }
     }
 

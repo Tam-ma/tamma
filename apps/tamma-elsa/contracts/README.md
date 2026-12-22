@@ -33,9 +33,10 @@ required && (!when || value(when.path) in when.values) && !has(path) && !orElse.
 ```
 
 `orchestrator/decide-acceptance` is read by the API's Orchestrator (`OrchestratorOutcomeParser`), not by a workflow: either its
-own decision (`acceptance-self`) or a handover to a role (`acceptance-handover`). A reply it cannot read is an escalation. It
-also reads the kind `reject`, which the server turns into an escalation, and `reasoning` when `reasoningSummary` is missing: a
-prompt should ask for neither. `orchestrator/summarize-conversation` replies in plain text, so it is not listed.
+own decision (`acceptance-self`) or a handover to a role (`acceptance-handover`). Only a complete reply is used: every required
+field, with values spelled exactly as listed. Anything else becomes an escalation to a person, and so does a decision that
+fills `notes`, `reason` or `detail` where its kind does not need it. `orchestrator/summarize-conversation` replies in plain
+text, so it is not listed.
 
 The blocker types also ignore `_`, `-` and spaces. Results of agent runs are not in this file: see
 `runner/github-actions/result.schema.json`.

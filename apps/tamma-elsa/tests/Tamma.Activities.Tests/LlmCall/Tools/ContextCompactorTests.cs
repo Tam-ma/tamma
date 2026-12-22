@@ -346,19 +346,60 @@ public class ContextCompactorTests
     }
 
     [Test]
-    public void RenderMessages_TruncatesLongContent()
+    public void RenderMessages_ThatFit_AreWhole()
     {
-        var longContent = new string('x', 3000);
-        var messages = new List<ConversationMessage>
-        {
-            new() { Role = "user", Content = longContent }
-        };
+        var content = new string('x', 30_000);
+        var arguments = new string('y', 60_000);
 
-        var prompt = ContextCompactor.RenderMessages(messages);
+        var text = ContextCompactor.RenderMessages(
+            [new() { Role = "assistant", Content = content, ToolCalls = [new ToolCallInfo("t1", "file_write", arguments)] }]);
 
-        prompt.Should().Contain("...(truncated)");
-        // Should contain the first 2000 chars but not the full 3000
-        prompt.Should().NotContain(longContent);
+        text.Should().Contain(content).And.Contain(arguments).And.NotContain("truncated");
+    }
+
+    [Test]
+    public void RenderMessages_ThatDoNotFit_ShortensOnlyTheLongest()
+    {
+        var shorter = new string('s', 20_000);
+        var text = ContextCompactor.RenderMessages(
+        [
+            new() { Role = "user", Content = shorter },
+            new() { Role = "assistant", ToolCalls = [new ToolCallInfo("t1", "file_write", new string('y', 200_000))] },
+            new() { Role = "tool", Content = new string('z', 150_000), ToolCallId = "t1" },
+        ]);
+
+        text.Should().Contain(shorter);
+        text.Split("...(truncated)").Should().HaveCount(3);
+        text.Length.Should().BeInRange(ContextCompactor.MaxConversationChars - 10, ContextCompactor.MaxConversationChars);
+    }
+
+    [Test]
+    public void RenderMessages_OfVeryManyMessages_StaysWithinTheLimit_AndKeepsTheNewest()
+    {
+        var messages = Enumerable.Range(0, 20_000).Select(i => new ConversationMessage { Role = "tool", Content = $"<m{i}>", ToolCallId = $"t{i}" }).ToList();
+
+        var text = ContextCompactor.RenderMessages(messages);
+
+        text.Length.Should().BeLessThanOrEqualTo(ContextCompactor.MaxConversationChars);
+        text.Should().Contain("(tool_call_id: t19999)");
+    }
+
+    [TestCase(1)]
+    [TestCase(3)]
+    public async Task CompactIfNeeded_KeepsAToolCallWithItsResults(int resultsInTheTail)
+    {
+        var filler = new string('x', 2000);
+        List<ConversationMessage> messages = [new() { Role = "system", Content = "s" }];
+        for (var i = 0; i < 4; i++) messages.Add(new() { Role = "user", Content = filler });
+        messages.Add(new() { Role = "assistant", ToolCalls = [.. Enumerable.Range(0, resultsInTheTail + 1).Select(i => new ToolCallInfo($"t{i}", "file_read", "{}"))] });
+        for (var i = 0; i <= resultsInTheTail; i++) messages.Add(new() { Role = "tool", Content = "r", ToolCallId = $"t{i}" });
+        while (messages.Count < 6 + 4 + 1) messages.Add(new() { Role = "assistant", Content = "later" });
+
+        var (compacted, _, done) = await _compactor.CompactIfNeeded(messages, 1000, 0.5, (_, _) => Task.FromResult<string?>("summary"));
+
+        done.Should().BeTrue();
+        compacted[2].ToolCalls.Should().HaveCount(resultsInTheTail + 1);
+        compacted.Skip(3).Count(m => m.Role == "tool").Should().Be(resultsInTheTail + 1);
     }
 
     [Test]

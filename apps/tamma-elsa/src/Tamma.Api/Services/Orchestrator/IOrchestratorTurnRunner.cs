@@ -27,7 +27,11 @@ public sealed record OrchestratorTurnResult(
     int OutputTokens,
     decimal CostUsd,
     string? ErrorCode = null,
-    string? ErrorMessage = null);
+    string? ErrorMessage = null)
+{
+    /// <summary>The replies and tool results of this turn, whole, also when the conversation was shortened during it.</summary>
+    public IReadOnlyList<ConversationMessage> NewMessages { get; init; } = [];
+}
 
 /// <summary>
 /// Story 39-17 (D4 / AC7) — abstraction over executing one conversation turn

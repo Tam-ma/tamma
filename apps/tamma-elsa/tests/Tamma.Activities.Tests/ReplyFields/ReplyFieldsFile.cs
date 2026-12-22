@@ -269,7 +269,7 @@ public class ReplyFieldsFile
             Reader = "OrchestratorOutcomeParser.ParseAcceptanceOutcome",
             Fields = new Dictionary<string, string>
             {
-                ["routing"] = "string", ["reasoningSummary"] = "string", ["reasoning"] = "string", ["decision"] = "object",
+                ["routing"] = "string", ["reasoningSummary"] = "string", ["decision"] = "object",
                 ["decision.kind"] = "string", ["decision.notes"] = "string", ["decision.reason"] = "string", ["decision.detail"] = "string",
             },
             Good =
@@ -278,46 +278,31 @@ public class ReplyFieldsFile
                 """{"routing":"decide-self","decision":{"kind":"request-revision","notes":"x"},"reasoningSummary":"x"}""",
                 """{"routing":"decide-self","decision":{"kind":"escalate","reason":"rounds-exhausted","detail":"x"},"reasoningSummary":"x"}""",
             ],
-            Refusals = OwnDecision,
+            Refusals = json => NotRead<OrchestratorTurnOutcome.DecideSelf>(json, o => o.ReasoningSummary),
             Sources = [OrchestratorReader, "Tamma.Core/Documents/Policy/AcceptanceDecision.cs"],
-            Otherwise = new Dictionary<string, string> { ["decision.kind"] = "escalate", ["decision.reason"] = "acceptor-judgment" },
+            Rules = new Dictionary<string, ReplyShape.Rule>
+            {
+                ["decision.notes"] = new("decision.kind", ["request-revision"]),
+                ["decision.reason"] = new("decision.kind", ["escalate"]),
+                ["decision.detail"] = new("decision.kind", ["escalate"]),
+            },
         });
         yield return new("acceptance-handover", new()
         {
             Reader = "OrchestratorOutcomeParser.ParseAcceptanceOutcome",
             Fields = new Dictionary<string, string>
             {
-                ["routing"] = "string", ["reasoningSummary"] = "string", ["reasoning"] = "string", ["roleWire"] = "string", ["basis"] = "string",
+                ["routing"] = "string", ["reasoningSummary"] = "string", ["roleWire"] = "string", ["basis"] = "string",
             },
-            Good = ["""{"routing":"assign-to-role","roleWire":"x","basis":"repo-access","reasoningSummary":"x"}"""],
-            Refusals = Handover,
-            Sources = [OrchestratorReader],
-            Otherwise = new Dictionary<string, string> { ["basis"] = "initiator" },
+            Good = ["""{"routing":"assign-to-role","roleWire":"admin","basis":"repo-access","reasoningSummary":"x"}"""],
+            Refusals = json => NotRead<OrchestratorTurnOutcome.AssignToRole>(json, o => o.ReasoningSummary),
+            Sources = [OrchestratorReader, "Tamma.Api/Authorization/TenantRoleHierarchy.cs"],
         });
     }
 
-    /// <summary>The reader takes any reply: one it cannot read becomes an escalation. So the decision it made is compared with the reply's.</summary>
-    private static IReadOnlyCollection<string> OwnDecision(string json)
-    {
-        var decision = JsonNode.Parse(json)!["decision"] as JsonObject;
-        if (OrchestratorOutcomeParser.ParseAcceptanceOutcome(json) is not OrchestratorTurnOutcome.DecideSelf { Decision: var read }) return ["routing"];
-        var kind = read switch
-        {
-            AcceptanceDecision.Accept => "accept", AcceptanceDecision.RequestRevision => "request-revision",
-            AcceptanceDecision.Reject => "reject", _ => "escalate",
-        };
-        if (!kind.Equals(decision?["kind"]?.ToString(), StringComparison.OrdinalIgnoreCase)) return ["kind"];
-        if (decision!["reason"]?.ToString() is not { } reason || read is AcceptanceDecision.Reject) return [];
-        // Only an escalation keeps its reason; the same function reads it for the other kinds here.
-        var known = read is AcceptanceDecision.Escalate escalate ? escalate.Reason : AcceptanceEscalationReasonExtensions.FromDeciderWire(reason);
-        return Refused(!known.ToWire().Equals(reason, StringComparison.OrdinalIgnoreCase));
-    }
-
-    private static IReadOnlyCollection<string> Handover(string json)
-    {
-        if (OrchestratorOutcomeParser.ParseAcceptanceOutcome(json) is not OrchestratorTurnOutcome.AssignToRole read) return ["routing"];
-        return Refused(JsonNode.Parse(json)!["basis"]?.ToString() is { } basis && !read.Basis.ToWire().Equals(basis, StringComparison.OrdinalIgnoreCase));
-    }
+    /// <summary>A reply that is not complete becomes an escalation with the server's own reason instead of the reply's.</summary>
+    private static IReadOnlyCollection<string> NotRead<T>(string json, Func<T, string> reasoning) where T : OrchestratorTurnOutcome
+        => Refused(OrchestratorOutcomeParser.ParseAcceptanceOutcome(json) is not T read || reasoning(read) != JsonNode.Parse(json)!["reasoningSummary"]?.ToString());
 
     /// <summary>The replies the server reads itself: no workflow asks for them.</summary>
     private static readonly Dictionary<string, (string[] Shapes, string[] AskFor)> ReadByTheServer = new()
@@ -438,7 +423,7 @@ public class ReplyFieldsFile
     public void The_acceptance_reader_reads_exactly_the_listed_names()
     {
         var read = NamesReadBy(OrchestratorReader, "OrchestratorTurnOutcome ParseAcceptanceOutcome(string?")
-            .Concat(NamesReadBy(OrchestratorReader, "AcceptanceDecision ParseDecision(JsonElement")).Distinct().ToList();
+            .Concat(NamesReadBy(OrchestratorReader, "AcceptanceDecision? ReadDecision(JsonElement")).Distinct().ToList();
         read.Should().BeEquivalentTo(Names(Shapes["acceptance-self"]).Union(Names(Shapes["acceptance-handover"])));
         read.Should().Contain(ReadByTheServer["orchestrator/decide-acceptance"].AskFor);
     }

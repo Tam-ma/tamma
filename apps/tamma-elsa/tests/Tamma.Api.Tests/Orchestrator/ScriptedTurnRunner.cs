@@ -69,13 +69,16 @@ public sealed class ScriptedTurnRunner : IOrchestratorTurnRunner
             }
         }
 
+        var added = new List<ConversationMessage>();
         if (turn.Success)
         {
-            request.Messages.Add(new ConversationMessage
+            var reply = new ConversationMessage
             {
                 Role = "assistant",
                 Content = turn.FinalResponse,
-            });
+            };
+            request.Messages.Add(reply);
+            added.Add(reply);
         }
 
         return new OrchestratorTurnResult(
@@ -85,6 +88,6 @@ public sealed class ScriptedTurnRunner : IOrchestratorTurnRunner
             turn.OutputTokens,
             turn.CostUsd,
             turn.ErrorCode,
-            turn.ErrorMessage);
+            turn.ErrorMessage) { NewMessages = added };
     }
 }

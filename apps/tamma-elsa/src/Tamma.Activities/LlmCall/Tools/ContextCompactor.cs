@@ -93,6 +93,8 @@ public class ContextCompactor
         // Split messages
         var systemMessage = messages[0]; // Always the system prompt
         var tailStart = Math.Max(1, messages.Count - preservedTailCount);
+        // A tool result stays with the message that called the tool: providers refuse one without the other.
+        while (tailStart > 1 && messages[tailStart].Role == "tool") tailStart--;
         var messagesToSummarize = messages.Skip(1).Take(tailStart - 1).ToList();
         var preservedTail = messages.Skip(tailStart).ToList();
 
@@ -173,23 +175,34 @@ public class ContextCompactor
         }
     }
 
-    /// <summary>The most characters one message is given.</summary>
-    private const int MaxMessageChars = 2000;
+    private const string CutMarker = "...(truncated)";
 
     /// <summary>
     /// The most characters all messages are given. The prompt store cuts a longer value off at its end, which would lose the
-    /// newest messages, so every message is shortened further instead.
+    /// newest messages, so the longest texts are shortened instead.
     /// </summary>
     internal const int MaxConversationChars = 100_000;
 
-    /// <summary>The messages as text for the summarizer.</summary>
+    /// <summary>The messages as text for the summarizer: whole when they fit, else with the longest texts shortened.</summary>
     internal static string RenderMessages(List<ConversationMessage> messages)
     {
-        var limit = MaxMessageChars;
-        var text = RenderMessages(messages, limit);
-        while (text.Length > MaxConversationChars && limit > 50)
-            text = RenderMessages(messages, limit /= 2);
-        return text;
+        var text = RenderMessages(messages, int.MaxValue);
+        if (text.Length <= MaxConversationChars) return text;
+
+        var lengths = messages.SelectMany(m => (m.ToolCalls ?? []).Select(c => c.ArgumentsJson?.Length ?? 0).Prepend(m.Content?.Length ?? 0))
+            .Order().ToList();
+        // What the texts may take together: shared equally, and what a short one leaves goes to the longer ones.
+        var room = Math.Max(0, MaxConversationChars - (text.Length - lengths.Sum()));
+        var limit = 0;
+        for (var i = 0; i < lengths.Count; i++)
+        {
+            limit = room / (lengths.Count - i);
+            if (lengths[i] > limit) break;
+            room -= lengths[i];
+        }
+        text = RenderMessages(messages, limit);
+        // So many messages that their headings alone are too long: the newest are kept.
+        return text.Length <= MaxConversationChars ? text : text[^MaxConversationChars..];
     }
 
     private static string RenderMessages(List<ConversationMessage> messages, int limit)
@@ -223,6 +236,8 @@ public class ContextCompactor
         return sb.ToString();
     }
 
+    /// <summary>At most <paramref name="limit"/> characters, the marker included.</summary>
     private static string Cut(string? text, int limit)
-        => text is null || text.Length <= limit ? text ?? string.Empty : text[..limit] + "...(truncated)";
+        => text is null || text.Length <= limit ? text ?? string.Empty
+            : limit <= CutMarker.Length ? text[..limit] : text[..(limit - CutMarker.Length)] + CutMarker;
 }

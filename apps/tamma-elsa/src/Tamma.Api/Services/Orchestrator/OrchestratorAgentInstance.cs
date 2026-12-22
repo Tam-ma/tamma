@@ -57,6 +57,9 @@ public sealed class OrchestratorAgentInstance
     private readonly IOrchestratorConfigService _configService;
     private readonly OrchestratorToolDependencies _toolDeps;
     private readonly DocumentDecisionSubmissionService _decisionSubmission;
+    /// <summary>What the session keeps of an acceptance request, in the closed data blocks the prompts use.</summary>
+    private const string RequestRecord = "[request]\n{{request}}\n[/request]\n[review_facts]\n{{reviewFacts}}\n[/review_facts]";
+
     private readonly EscalationDispositionService _escalationDisposition;
     private readonly ITaskAssignmentService _taskAssignment;
     private readonly IEventRepository _events;
@@ -236,10 +239,10 @@ public sealed class OrchestratorAgentInstance
             }
             catch (Exception ex)
             {
-                // Leave item unacked so restart/sweeper redelivers it cleanly.
                 _logger.LogError(ex,
-                    "Orchestrator failed processing inbox item {ItemId} for tenant {TenantId}; left unacked for redelivery.",
+                    "Orchestrator failed processing inbox item {ItemId} for tenant {TenantId}; it stays unacked and is delivered again later.",
                     item.ItemId, _tenantId);
+                _inbox.RetryLater(_tenantId, item.ItemId);
             }
         }
     }
@@ -263,8 +266,9 @@ public sealed class OrchestratorAgentInstance
                 catch (Exception ex)
                 {
                     _logger.LogError(ex,
-                        "Orchestrator failed processing acceptance item {ItemId} for tenant {TenantId}; left unacked for redelivery.",
+                        "Orchestrator failed processing acceptance item {ItemId} for tenant {TenantId}; it stays unacked and is delivered again later.",
                         itemId, _tenantId);
+                    _inbox.RetryLater(_tenantId, itemId);
                 }
                 finally
                 {
@@ -295,9 +299,8 @@ public sealed class OrchestratorAgentInstance
         // acceptance lock while the model works, so escalations and guidance are not queued behind it.
         // The session is read (and handed off) and written back under the turn lock, briefly.
         await _acceptanceLock.WaitAsync(ct).ConfigureAwait(false);
-        List<ConversationMessage>? turnMessages = null;
-        ConversationMessage? requestRecord = null;
-        var baseCount = 0;
+        // What the session keeps of this turn. The turn's own list is no source for it: the tool loop may shorten that.
+        List<ConversationMessage>? kept = null;
         try
         {
             TouchActivity();
@@ -397,6 +400,7 @@ public sealed class OrchestratorAgentInstance
             //    the error leaves the inbox item unacked and the request open.
             var values = AcceptanceValues(request, reviewFacts);
             StoredPromptCall prompt;
+            List<ConversationMessage> turnMessages;
             await _turnLock.WaitAsync(ct).ConfigureAwait(false);
             try
             {
@@ -407,7 +411,6 @@ public sealed class OrchestratorAgentInstance
                 Session.CompactIfNeeded(config.MaxSessionTokens, config.CompactAfterTurns);
                 prompt = await _prompts.RenderAsync(_tenantId, PromptRole, DecideAcceptance, values).ConfigureAwait(false);
                 turnMessages = Session.Snapshot().ToList();
-                baseCount = turnMessages.Count;
             }
             finally
             {
@@ -417,14 +420,15 @@ public sealed class OrchestratorAgentInstance
             turnMessages.Add(new ConversationMessage { Role = "user", Content = prompt.UserPrompt });
             // The session keeps what was asked, not this turn's instructions: a later turn must not
             // follow the text of a prompt that has changed since.
-            requestRecord = new ConversationMessage
+            var requestRecord = new ConversationMessage
             {
                 Role = "user",
-                Content = $"Acceptance request: {values["request"]}\nReview facts: {values["reviewFacts"]}",
+                Content = PromptStoreService.Render(RequestRecord, values).Rendered,
             };
 
             var turnResult = await RunTurnAndTrackSpendAsync(
                 config, turnMessages, registry, tools, correlationId, ct).ConfigureAwait(false);
+            kept = [requestRecord, .. turnResult.NewMessages];
 
             var outcome = turnResult.Success
                 ? OrchestratorOutcomeParser.ParseAcceptanceOutcome(turnResult.ResponseText)
@@ -490,10 +494,13 @@ public sealed class OrchestratorAgentInstance
                     break;
                 }
 
-                turnMessages.Add(new ConversationMessage { Role = "user", Content =
-                    $"SERVER ASSIGNMENT REFUSED ({assignResult.Outcome}): {assignResult.RefusalReason}" });
+                var refusal = new ConversationMessage { Role = "user", Content =
+                    $"SERVER ASSIGNMENT REFUSED ({assignResult.Outcome}): {assignResult.RefusalReason}" };
+                turnMessages.Add(refusal);
+                kept.Add(refusal);
                 var retryTurn = await RunTurnAndTrackSpendAsync(
                     config, turnMessages, registry, tools, correlationId, ct).ConfigureAwait(false);
+                kept.AddRange(retryTurn.NewMessages);
                 outcome = retryTurn.Success
                     ? OrchestratorOutcomeParser.ParseAcceptanceOutcome(retryTurn.ResponseText)
                     : new OrchestratorTurnOutcome.DecideSelf(
@@ -546,8 +553,7 @@ public sealed class OrchestratorAgentInstance
         }
         finally
         {
-            if (turnMessages is not null && requestRecord is not null)
-                await KeepAcceptanceTurnAsync([requestRecord, .. turnMessages.Skip(baseCount + 1)]).ConfigureAwait(false);
+            if (kept is not null) await KeepAcceptanceTurnAsync(kept).ConfigureAwait(false);
             _acceptanceLock.Release();
         }
     }

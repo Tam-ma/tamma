@@ -39,9 +39,9 @@ public class InlineToolLoopRunnerSummaryTests
     public void TearDown() => _log.Dispose();
 
     private async Task<(InlineToolLoopResult Result, List<ConversationMessage> Messages)> RunAsync(
-        Guid? tenant = null, Guid? ambient = null, IStoredPromptReader? prompts = null, bool noReader = false, string filler = "x")
+        Guid? tenant = null, Guid? ambient = null, IStoredPromptReader? prompts = null, bool noReader = false, string filler = "x", int steps = 1)
     {
-        using var client = new HttpClient(new Recorder(_calls));
+        using var client = new HttpClient(new Recorder(_calls, toolSteps: steps - 1));
         using var logs = LoggerFactory.Create(b => b.AddProvider(_log).SetMinimumLevel(LogLevel.Trace));
         var context = new Mock<ITenantContext>();
         context.SetupGet(c => c.TenantId).Returns(ambient);
@@ -55,7 +55,7 @@ public class InlineToolLoopRunnerSummaryTests
 
         var result = await runner.RunConversationAsync(
             "openai", new LlmProviderConfig { ApiKey = "k", BaseUrl = "https://example.test", DefaultModel = "m" }, "m", messages,
-            maxTokens: 256, temperature: 0.1, tools: [], loopConfig: new ToolLoopConfig { MaxSteps = 1, ContextWindowTokens = 1000 },
+            maxTokens: 256, temperature: 0.1, tools: [], loopConfig: new ToolLoopConfig { MaxSteps = steps, ContextWindowTokens = 1000 },
             registryOverride: new Tamma.Activities.LlmCall.Tools.ToolExecutorRegistry([], logs.CreateLogger<ToolExecutorRegistry>()), correlationId: "c",
             trailContext: tenant is null ? null : new AgentTrailContext
             {
@@ -130,6 +130,23 @@ public class InlineToolLoopRunnerSummaryTests
     }
 
     [Test]
+    public async Task TheRunsOwnMessages_AreReportedWhole_AlsoTheOnesSummarizedAway()
+    {
+        var (result, messages) = await RunAsync(Tenant, steps: 5);
+
+        result.Response.Success.Should().BeTrue(result.Response.ErrorMessage);
+        result.NewMessages.Select(m => m.Role).Should().Equal("assistant", "tool", "assistant", "tool", "assistant", "tool", "assistant", "tool", "assistant");
+        result.NewMessages.Where(m => m.Role == "tool").Select(m => m.ToolCallId).Should().Equal("call-0", "call-1", "call-2", "call-3");
+        result.NewMessages[^1].Content.Should().Be(Summary);
+        messages.Should().NotContain(m => m.ToolCallId == "call-0", "the loop shortened its own list");
+        foreach (var call in _calls)
+        {
+            var sent = call.GetProperty("messages").EnumerateArray().Select(m => m.GetProperty("role").GetString()).ToList();
+            sent.Where((role, i) => role == "tool" && sent[i - 1] != "assistant").Should().BeEmpty("a result follows its call");
+        }
+    }
+
+    [Test]
     public async Task NoPromptText_IsLogged()
     {
         await RunAsync(Tenant);
@@ -142,11 +159,19 @@ public class InlineToolLoopRunnerSummaryTests
         public HttpClient CreateClient(string name) => client;
     }
 
-    private sealed class Recorder(List<JsonElement> calls) : HttpMessageHandler
+    private sealed class Recorder(List<JsonElement> calls, int toolSteps) : HttpMessageHandler
     {
+        private int _step;
+
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             calls.Add(JsonDocument.Parse(await request.Content!.ReadAsStringAsync(cancellationToken)).RootElement);
+            if (!Text(calls[^1], "user").StartsWith("Made-up summary") && _step < toolSteps)
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""{"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":null,"tool_calls":[{"id":"call-N","type":"function","function":{"name":"none","arguments":"{\"x\":\"LONG\"}"}}]}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}"""
+                        .Replace("LONG", new string('z', 1500)).Replace("call-N", $"call-{_step++}"), Encoding.UTF8, "application/json"),
+                };
             return new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = new StringContent($$$"""{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"{{{Summary}}}"}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}""",

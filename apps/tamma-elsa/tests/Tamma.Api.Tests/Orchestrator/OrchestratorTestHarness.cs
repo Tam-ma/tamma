@@ -91,7 +91,7 @@ internal static class OrchestratorTestHarness
     {
         public Guid TenantId { get; init; } = Guid.NewGuid();
         public Guid? OwnerUserId { get; init; }
-        public InMemoryOrchestratorInbox Inbox { get; } = new();
+        public InMemoryOrchestratorInbox Inbox { get; } = new(retryDelay: TimeSpan.FromMilliseconds(100));
         public ScriptedTurnRunner Runner { get; } = new();
         public MadeUpStoredPrompts Prompts { get; } = new();
         public List<DomainEvent> EmittedEvents { get; } = new();

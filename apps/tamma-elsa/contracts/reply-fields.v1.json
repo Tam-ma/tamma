@@ -796,25 +796,26 @@
       "fields": {
         "basis": {
           "type": "string",
-          "required": false,
+          "required": true,
           "values": [
             "initiator",
             "repo-access"
           ],
-          "ignoresCase": true,
-          "otherwise": "initiator"
-        },
-        "reasoning": {
-          "type": "string",
-          "required": false
+          "ignoresCase": false
         },
         "reasoningSummary": {
           "type": "string",
-          "required": false
+          "required": true
         },
         "roleWire": {
           "type": "string",
-          "required": true
+          "required": true,
+          "values": [
+            "admin",
+            "member",
+            "owner"
+          ],
+          "ignoresCase": false
         },
         "routing": {
           "type": "string",
@@ -822,7 +823,7 @@
           "values": [
             "assign-to-role"
           ],
-          "ignoresCase": true
+          "ignoresCase": false
         }
       }
     },
@@ -835,7 +836,12 @@
         },
         "decision.detail": {
           "type": "string",
-          "required": false
+          "required": true,
+          "when": {
+            "decision.kind": [
+              "escalate"
+            ]
+          }
         },
         "decision.kind": {
           "type": "string",
@@ -843,19 +849,27 @@
           "values": [
             "accept",
             "escalate",
-            "reject",
             "request-revision"
           ],
-          "ignoresCase": true,
-          "otherwise": "escalate"
+          "ignoresCase": false
         },
         "decision.notes": {
           "type": "string",
-          "required": false
+          "required": true,
+          "when": {
+            "decision.kind": [
+              "request-revision"
+            ]
+          }
         },
         "decision.reason": {
           "type": "string",
-          "required": false,
+          "required": true,
+          "when": {
+            "decision.kind": [
+              "escalate"
+            ]
+          },
           "values": [
             "acceptor-judgment",
             "always-escalate-class",
@@ -865,16 +879,11 @@
             "reject-requires-human",
             "rounds-exhausted"
           ],
-          "ignoresCase": true,
-          "otherwise": "acceptor-judgment"
-        },
-        "reasoning": {
-          "type": "string",
-          "required": false
+          "ignoresCase": false
         },
         "reasoningSummary": {
           "type": "string",
-          "required": false
+          "required": true
         },
         "routing": {
           "type": "string",
@@ -882,7 +891,7 @@
           "values": [
             "decide-self"
           ],
-          "ignoresCase": true
+          "ignoresCase": false
         }
       }
     },

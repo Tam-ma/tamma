@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using Tamma.Activities.LlmCall.Models;
 
 namespace Tamma.Api.Services.Agents;
 
@@ -25,6 +26,9 @@ public sealed class ToolAttempt
     private readonly List<string> _changedTools = new();
     private readonly List<string> _changedFiles = new();
     private readonly List<string> _steps = new();
+
+    /// <summary>The messages the loop added to the conversation, without the summaries that shortened it.</summary>
+    internal List<ConversationMessage> NewMessages { get; } = [];
 
     /// <summary>The tools that may have changed something, each once, in the order they ran.</summary>
     public IReadOnlyList<string> ChangedTools => _changedTools;

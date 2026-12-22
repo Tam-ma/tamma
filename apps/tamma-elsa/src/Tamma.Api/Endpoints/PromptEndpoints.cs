@@ -156,6 +156,8 @@ public static class PromptEndpoints
         {
             return parseError;
         }
+        if (PromptStoreService.WhyUnusable(role, action, req.Template) is { } problem)
+            return Results.BadRequest(new { error = problem });
 
         var userId = TryGetUserId(principal);
         var input = new UpsertPromptInput(
@@ -247,6 +249,8 @@ public static class PromptEndpoints
         ITenantContext tenantContext)
     {
         if (!RoleActionParsing.TryCanonicalRole(role, out var roleError)) return roleError;
+        if (PromptStoreService.WhyUnusable(role, action: null, req.Template) is { } problem)
+            return Results.BadRequest(new { error = problem });
 
         var userId = TryGetUserId(principal);
         var input = new UpsertPromptInput(
