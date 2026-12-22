@@ -2137,10 +2137,7 @@ app.MapHealthChecks("/health/live", new Microsoft.AspNetCore.Diagnostics.HealthC
 {
     Predicate = _ => false
 });
-app.MapHealthChecks("/health/ready", new Microsoft.AspNetCore.Diagnostics.HealthChecks.HealthCheckOptions
-{
-    Predicate = check => check.Tags.Contains("ready")
-});
+app.MapHealthChecks("/health/ready", Tamma.Api.Services.PromptStore.Published.PublishedPromptsHealthCheck.Ready);
 
 // ────────────────────────────────────────────────────────────────────────────
 // Minimal API Endpoints

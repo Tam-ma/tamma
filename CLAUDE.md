@@ -562,12 +562,14 @@ In SaaS, the upsert/delete endpoints reject member-role users with 403.
 **No prompt text is written in this repo.** The sources are in [Tam-ma/flows](https://github.com/Tam-ma/flows), folder `prompts/`; its CI publishes them to the signed flow store the Brain cells read.
 
 - `Tamma.Api` checks the store on an interval (`Services/PromptStore/Published/`): the index's signature, then each file's path, size and SHA-256. The code shared with the engine is `Tamma.FlowStore`.
-- The last good set is kept in `kept_prompt_sets` and `kept_prompts` (control plane), so a restart works while the store is offline. A new set is used without a restart.
+- The last good set is kept in `kept_prompt_sets`, `kept_system_prompts` and `kept_prompts` (control plane), so a restart works while the store is offline. A new set is used without a restart.
 - A request uses one set. An LLM call is two requests (render, then call); the render returns `systemPromptSha256` and the engine sends it back, so both use the same system prompt.
-- Without any set the API starts, `/health/ready` is unhealthy (check `prompts`), and calls that need a prompt fail. A missing or bad file affects only its role and action; the check and the log name it.
+- Without any set the API starts, `/health/ready` is unhealthy (check `prompts`), and calls that need a prompt fail. A missing or bad file affects only its role and action; the `/health/ready` body and the log name it.
 - Which role may do which action comes from the store's list. `AgentAction` and `RolePhaseMap` stay typed for the engine's workflows, and answer in the API until a set was read.
 - Roles `orchestrator`, `sre`, `reviewer`, `researcher`, `dba` and `support` have no typed actions: the store's list is all they have.
 - Settings: `TAMMA_BRAIN_FLOWS_RELAY_URL`, `TAMMA_BRAIN_FLOWS_RELAY_KEY_ID`, `TAMMA_BRAIN_FLOWS_RELAY_KEY` (required in production), and optionally `TAMMA_BRAIN_FLOWS_CHANNEL` and `TAMMA_BRAIN_FLOWS_REFRESH_MINUTES`.
+- In production the API has its own relay key, made and kept on the server (`flow-relay-api-keys`) and set on the Lite Worker as `FLOW_RELAY_API_KEYS`. Only `.github/workflows/flow-relay-api-key.yml` makes or rotates it; run it once before the first deploy. Nothing is a GitHub secret or variable. Never write `FLOW_RELAY_KEYS`: tamma-brain owns it.
+- `apps/tamma-elsa/contracts/reply-fields.v1.json` lists the fields and values the engine reads from each role and action's reply; the flows repo checks its prompts against it. When `ReplyFieldsFile` fails after a reader changed, run it with `TAMMA_UPDATE_REPLY_FIELDS=1`.
 - Tests use a made-up set signed with a test key (`MadeUpPrompts`), never real prompt text.
 
 ### API

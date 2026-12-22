@@ -12,7 +12,7 @@
 #
 # Usage:
 #   render-prod-env.sh <output-file>   # validate + write
-#   render-prod-env.sh --keys          # print every key it writes (for CI)
+#   render-prod-env.sh --keys          # print every key of the server's .env (for CI)
 #   render-prod-env.sh --inputs        # print the env vars it reads (for CI)
 #   render-prod-env.sh --fixed         # print the fixed KEY=value lines it writes (for CI)
 set -euo pipefail
@@ -33,10 +33,6 @@ REQUIRED=(
   CRANL_ENCRYPTION_KEY
   TAMMA_SECRET_STORE_KEK_PRIMARY
   TAMMA_APP_DB_PASSWORD
-  # The signed flow store the API reads its prompts from (the Brain cells' settings).
-  TAMMA_BRAIN_FLOWS_RELAY_URL
-  TAMMA_BRAIN_FLOWS_RELAY_KEY_ID
-  TAMMA_BRAIN_FLOWS_RELAY_KEY
 )
 
 # May be empty (the compose files default them).
@@ -58,6 +54,15 @@ FIXED=(
   # over it before every tool call, instead of running with bypassPermissions.
   # nginx routes /api/runner/channel on api.tamma.dev with the WebSocket upgrade.
   "TAMMA_RUNNER_CHANNEL_URL=https://api.tamma.dev"
+  # The signed flow store the API reads its prompts from (the Brain cells' setting).
+  "TAMMA_BRAIN_FLOWS_RELAY_URL=https://brain.tamma.dev/v1/lite/flow-store"
+)
+
+# Not in the rendered file: made and kept on the server, which adds them to its
+# .env (flow-relay-api-key-server.sh env).
+ON_SERVER=(
+  TAMMA_BRAIN_FLOWS_RELAY_KEY_ID
+  TAMMA_BRAIN_FLOWS_RELAY_KEY
 )
 
 # Derived from the secrets above, so no extra GitHub secret is needed.
@@ -69,7 +74,7 @@ DERIVED=(
 
 case "${1:-}" in
   --keys)
-    printf '%s\n' "${REQUIRED[@]}" "${OPTIONAL[@]}" "${DERIVED[@]}"
+    printf '%s\n' "${REQUIRED[@]}" "${OPTIONAL[@]}" "${DERIVED[@]}" "${ON_SERVER[@]}"
     for kv in "${FIXED[@]}"; do printf '%s\n' "${kv%%=*}"; done
     exit 0
     ;;

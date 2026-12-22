@@ -82,7 +82,9 @@ Settings (the same names as the Brain cells):
 | `TAMMA_BRAIN_FLOWS_CHANNEL` | optional: the store's channel |
 | `TAMMA_BRAIN_FLOWS_REFRESH_MINUTES` | optional: how often the store is checked |
 
-Without a set, from the store or kept, the API starts but `/health/ready` is unhealthy and calls that need a prompt fail with 503 `PROMPT.STORE.UNAVAILABLE`. A missing or bad file makes only its role and action unavailable.
+In production nothing has to be set by hand. The URL is fixed in `scripts/deploy/render-prod-env.sh`. The key is made and kept on the server by the workflow **Flow relay API key** (`.github/workflows/flow-relay-api-key.yml`), which also gives it to the relay. Run it once before the first deploy. To rotate the key, run it with `rotate`, then deploy.
+
+Without a set, from the store or kept, the API starts but `/health/ready` is unhealthy, its body names the missing prompts, and calls that need a prompt fail with 503 `PROMPT.STORE.UNAVAILABLE`. A missing or bad file makes only its role and action unavailable.
 
 Data model:
 

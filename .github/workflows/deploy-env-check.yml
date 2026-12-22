@@ -20,6 +20,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Check deploy writes every required compose variable
         run: bash ci/check-deploy-env.sh
+      - name: The API's flow relay key (server and Cloudflare stubbed)
+        run: bash ci/test-flow-relay-api-key.sh
       # The production nginx config must serve nothing to the bare IP or an
       # unknown host (no plain-HTTP dashboard or /api/), while named hosts work.
       - name: Bare IP and unknown hosts get no app content

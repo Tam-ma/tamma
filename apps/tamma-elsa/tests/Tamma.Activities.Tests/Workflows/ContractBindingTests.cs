@@ -10,8 +10,8 @@ namespace Tamma.Activities.Tests.Workflows;
 ///
 /// <para>Elsa workflows dispatch <c>llm-call</c> with a <c>(role, action)</c> pair and parse the reply
 /// with fail-closed parsers. This table names, per pair, the parser and the JSON fields it requires.
-/// The prompts themselves are in <c>Tam-ma/flows</c>, so whether a prompt asks for those fields cannot be
-/// checked here: change the prompt there together with its parser and this table.</para>
+/// The prompts themselves are in <c>Tam-ma/flows</c>, so whether a prompt asks for those fields is checked
+/// there, against <c>contracts/reply-fields.v1.json</c>, which <c>ReplyFieldsFile</c> writes from this table and the parsers.</para>
 ///
 /// <para><b>Coverage guard</b> (<see cref="EveryDispatchedPair_IsBoundOrExplicitlyAllowlisted"/>):
 /// every pair a compiled workflow dispatches (<see cref="TaxonomyDriftBuildTests.EnumerateAllDispatchPairs"/>)
@@ -405,6 +405,20 @@ public class ContractBindingTests
                 One("\"status\""),
             ]),
         };
+
+    /// <summary>
+    /// The reader of each pair, and the reply fields its prompt has to ask for. No reader for the pairs of
+    /// <see cref="IntentionallyUnbound"/>; <c>ReplyFieldsFile</c> says what those read.
+    /// </summary>
+    internal static IEnumerable<(string Role, string Action, string? Parser, IReadOnlyList<string> Fields)> ReplyReaders()
+    {
+        static IReadOnlyList<string> Names(CellContract c)
+            => c.RequiredTokenGroups.SelectMany(g => g).Where(t => t.StartsWith('"')).Select(t => t.Trim('"')).ToList();
+        return Bindings.Select(b => (b.Key.Role, b.Key.Action, (string?)b.Value.Parser, Names(b.Value)))
+            .Concat(PendingProducerCells.Select(b => (b.Key.Role, b.Key.Action, (string?)b.Value.IntendedContract.Parser, Names(b.Value.IntendedContract))))
+            .Concat(IntentionallyUnbound.Keys.Select(k => (k.Role, k.Action, (string?)null, (IReadOnlyList<string>)[])))
+            .Concat(ReviewProducerDispatchablePairs.Keys.Select(k => (k.Role, k.Action, (string?)null, (IReadOnlyList<string>)[])));
+    }
 
     /// <summary>
     /// The DocumentType-backed subset of <see cref="Bindings"/>:

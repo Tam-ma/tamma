@@ -101,8 +101,8 @@ services:
       IntelligenceServer__ServiceToken: ${INTELLIGENCE_SERVICE_TOKEN:?INTELLIGENCE_SERVICE_TOKEN is required (render-prod-env.sh derives it)}
       # Without the prompt store the API has no prompts.
       TAMMA_BRAIN_FLOWS_RELAY_URL: ${TAMMA_BRAIN_FLOWS_RELAY_URL:?TAMMA_BRAIN_FLOWS_RELAY_URL is required}
-      TAMMA_BRAIN_FLOWS_RELAY_KEY_ID: ${TAMMA_BRAIN_FLOWS_RELAY_KEY_ID:?TAMMA_BRAIN_FLOWS_RELAY_KEY_ID is required}
-      TAMMA_BRAIN_FLOWS_RELAY_KEY: ${TAMMA_BRAIN_FLOWS_RELAY_KEY:?TAMMA_BRAIN_FLOWS_RELAY_KEY is required}
+      TAMMA_BRAIN_FLOWS_RELAY_KEY_ID: ${TAMMA_BRAIN_FLOWS_RELAY_KEY_ID:?TAMMA_BRAIN_FLOWS_RELAY_KEY_ID is required (flow-relay-api-key.yml makes it)}
+      TAMMA_BRAIN_FLOWS_RELAY_KEY: ${TAMMA_BRAIN_FLOWS_RELAY_KEY:?TAMMA_BRAIN_FLOWS_RELAY_KEY is required (flow-relay-api-key.yml makes it)}
     # No exposed ports — reachable via nginx-proxy only
 
   tamma-engine:

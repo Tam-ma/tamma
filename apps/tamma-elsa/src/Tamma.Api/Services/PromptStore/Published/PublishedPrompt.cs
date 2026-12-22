@@ -65,6 +65,8 @@ public sealed class PublishedPromptSet(long seq, string payloadSha256, IEnumerab
 {
     private readonly Dictionary<string, PublishedPrompt> _prompts = prompts.ToDictionary(p => p.Name, StringComparer.Ordinal);
 
+    /// <summary>The name its kept copy has.</summary>
+    public string Store { get; init; } = string.Empty;
     public long Seq { get; } = seq;
     public string PayloadSha256 { get; } = payloadSha256;
     public IReadOnlyCollection<PublishedPrompt> Prompts => _prompts.Values;
@@ -74,6 +76,11 @@ public sealed class PublishedPromptSet(long seq, string payloadSha256, IEnumerab
     public PublishedPrompt? Find(string name) => _prompts.GetValueOrDefault(name);
     public PublishedPrompt? Find(string role, string action) => Find($"{role}/{action}");
     public PublishedPrompt? FindSystem(string role) => Find(role, PublishedPrompt.SystemName);
+
+    /// <summary>The hash of each role's system prompt, by role.</summary>
+    public IReadOnlyDictionary<string, string> SystemPrompts()
+        => Prompts.Where(p => p.Name.EndsWith($"/{PublishedPrompt.SystemName}", StringComparison.Ordinal))
+            .ToDictionary(p => p.Name[..p.Name.IndexOf('/')], p => p.Sha256, StringComparer.Ordinal);
 
     /// <summary>The index has this prompt, also when its file is missing or bad.</summary>
     public bool Lists(string role, string action) => $"{role}/{action}" is var name && (_prompts.ContainsKey(name) || Unavailable.Contains(name));

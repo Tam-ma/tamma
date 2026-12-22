@@ -317,7 +317,7 @@ public class ClassifyBlockerActivity : CodeActivity<BlockerDiagnosisResult>
         return baseSeverity;
     }
 
-    private static BlockerCategory MapStringToBlockerCategory(string value)
+    internal static BlockerCategory MapStringToBlockerCategory(string value)
     {
         var normalized = value.Replace("_", "").Replace("-", "").Replace(" ", "").ToLower();
 

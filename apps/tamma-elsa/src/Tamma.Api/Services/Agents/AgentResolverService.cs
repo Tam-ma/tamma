@@ -246,7 +246,13 @@ public sealed class AgentResolverService : IAgentResolverService
     /// <inheritdoc />
     public async Task<ResolvedAgentConfig> ResolveForRoleAsync(
         string role, string? action = null, CancellationToken ct = default)
-        => await ResolveEntityAsync(role, action, ct);
+    {
+        if (string.IsNullOrWhiteSpace(action)) return await ResolveEntityAsync(role, null, ct);
+        action = RolePhaseMap.NormalizePhase(action);
+        role = RolePhaseMap.NormalizeRole(role);
+        AssertMayDo(action, role);
+        return await ResolveEntityAsync(role, action, ct);
+    }
 
     /// <inheritdoc />
     public async Task<ResolvedAgentConfig> ResolveForRoleAndPhaseAsync(

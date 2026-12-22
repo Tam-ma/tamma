@@ -469,7 +469,6 @@
   "Tamma.Api.Tests.PromptStore.PromptRenderTests": 0.0,
   "Tamma.Api.Tests.PromptStore.PromptStoreServiceSaaSModeTests": 0.09,
   "Tamma.Api.Tests.PromptStore.PromptStoreServiceTests": 0.06,
-  "Tamma.Api.Tests.PromptStore.SystemPromptsTests": 0.03,
   "Tamma.Api.Tests.ProviderSession.ProviderPricingServiceTests": 0.01,
   "Tamma.Api.Tests.ProviderSession.ProviderSessionCleanupTests": 0.0,
   "Tamma.Api.Tests.ProviderSession.ProviderSessionEndpointsIntegrationTests": 33.71,

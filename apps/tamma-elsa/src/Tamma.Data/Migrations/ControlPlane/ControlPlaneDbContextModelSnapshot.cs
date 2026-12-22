@@ -2151,6 +2151,25 @@ namespace Tamma.Data.Migrations.ControlPlane
                     b.ToTable("kept_prompt_sets", (string)null);
                 });
 
+            modelBuilder.Entity("Tamma.Data.Entities.KeptSystemPrompt", b =>
+                {
+                    b.Property<string>("Store")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("Role")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("Sha256")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.HasKey("Store", "Role", "Sha256");
+
+                    b.ToTable("kept_system_prompts", (string)null);
+                });
+
             modelBuilder.Entity("Tamma.Data.Entities.MarginPolicy", b =>
                 {
                     b.Property<Guid>("Id")

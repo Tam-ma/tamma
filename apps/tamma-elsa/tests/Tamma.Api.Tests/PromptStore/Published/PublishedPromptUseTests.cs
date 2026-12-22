@@ -1,6 +1,8 @@
 using System.Text.Json;
 using FluentAssertions;
+using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Moq;
@@ -94,10 +96,69 @@ public class PublishedPromptUseTests
         second.UseSystemPrompt(Role, first.SystemPromptSha256!);
         (await second.ResolveRoleSystemForTenantAsync(Tenant, Role)).Should().Be("system one");
 
-        var unknown = Request();
-        unknown.UseSystemPrompt(Role, new string('0', 64));
-        var act = () => unknown.ResolveRoleSystemForTenantAsync(Tenant, Role);
+    }
+
+    [TestCase(Role + "/" + Action)]
+    [TestCase("tester/_system")]
+    [TestCase(null)]
+    public async Task AHash_IsTakenOnlyWhenItWasPublishedAsThatRolesSystemPrompt(string? other)
+    {
+        Publish(1, "one", files => files["tester/_system"] = SignedPromptStore.File("system of another role"));
+        var request = Request();
+        request.UseSystemPrompt(Role, other is null ? new string('0', 64) : _state.Active!.Find(other)!.Sha256);
+
+        var act = () => request.ResolveRoleSystemForTenantAsync(Tenant, Role);
+
         (await act.Should().ThrowAsync<TammaError>()).Which.Code.Should().Be(PromptStoreService.UnavailableCode);
+    }
+
+    [TestCase(true, TestName = "ARoleWithoutASystemPrompt_NotListed")]
+    [TestCase(false, TestName = "ARoleWithoutASystemPrompt_BadFile")]
+    public async Task ARoleWithoutASystemPrompt_IsAnError_UnlessTheTenantHasItsOwn(bool unlisted)
+    {
+        Publish(1, "one", files => { if (unlisted) files.Remove($"{Role}/_system"); else files[$"{Role}/_system"] = "bad"; });
+        async Task FailsAsync(Func<Task> act)
+        {
+            var error = (await act.Should().ThrowAsync<TammaError>()).Which;
+            error.Code.Should().Be(PromptStoreService.UnavailableCode);
+            error.Message.Should().Contain($"{Role}/_system");
+        }
+
+        await FailsAsync(() => Request().ResolveRoleActionForTenantAsync(Tenant, Role, Action));
+        Override("role-action", Action, new PromptOverride { Template = "own" });
+        await FailsAsync(() => Request().ResolveRoleActionForTenantAsync(Tenant, Role, Action));
+
+        Override("role-system", null, new PromptOverride { Template = "own role text" });
+        (await Request().ResolveRoleActionForTenantAsync(Tenant, Role, Action)).SystemPrompt.Should().Be("own role text");
+    }
+
+    [Test]
+    public async Task ReadyOverHttp_NamesTheMissingPrompts_AndHasNoText()
+    {
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseTestServer();
+        builder.Services.AddSingleton(_state);
+        builder.Services.AddHealthChecks().AddCheck<PublishedPromptsHealthCheck>(PublishedPromptsHealthCheck.Name, tags: ["ready"]);
+        await using var app = builder.Build();
+        app.MapHealthChecks("/health/ready", PublishedPromptsHealthCheck.Ready);
+        await app.StartAsync();
+        using var client = app.GetTestClient();
+
+        using (var none = await client.GetAsync("/health/ready"))
+        {
+            ((int)none.StatusCode).Should().Be(503);
+            (await none.Content.ReadAsStringAsync()).Should().Contain("not checked yet");
+        }
+
+        Publish(3, "one", files => files[$"{Role}/{Action}"] = "bad, secret-looking text");
+        using var some = await client.GetAsync("/health/ready");
+        ((int)some.StatusCode).Should().Be(200);
+        var body = await some.Content.ReadAsStringAsync();
+        body.Should().NotContain("secret-looking").And.NotContain("system one");
+        var prompts = JsonDocument.Parse(body).RootElement.GetProperty("prompts");
+        prompts.GetProperty("status").GetString().Should().Be("Degraded");
+        prompts.GetProperty("details").GetProperty("index").GetInt64().Should().Be(3);
+        prompts.GetProperty("details").GetProperty("missing").EnumerateArray().Select(m => m.GetString()).Should().Contain($"{Role}/{Action}");
     }
 
     [Test]

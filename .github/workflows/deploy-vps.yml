@@ -130,10 +130,15 @@ jobs:
           TAMMA_GITHUB_REPO: ${{ vars.TAMMA_GITHUB_REPO }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           TAMMA_SERVICE_API_KEY: ${{ secrets.TAMMA_SERVICE_API_KEY }}
-          TAMMA_BRAIN_FLOWS_RELAY_URL: ${{ vars.TAMMA_BRAIN_FLOWS_RELAY_URL }}
-          TAMMA_BRAIN_FLOWS_RELAY_KEY_ID: ${{ vars.TAMMA_BRAIN_FLOWS_RELAY_KEY_ID }}
-          TAMMA_BRAIN_FLOWS_RELAY_KEY: ${{ secrets.TAMMA_BRAIN_FLOWS_RELAY_KEY }}
         run: bash scripts/deploy/render-prod-env.sh "$RUNNER_TEMP/prod.env"
+
+      # Made by flow-relay-api-key.yml and kept on the server.
+      - name: Check the server has the API's flow relay key
+        run: |
+          ssh -i ~/.ssh/deploy_key \
+            -p ${{ secrets.VPS_SSH_PORT || 22 }} \
+            ${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }} \
+            "bash -s -- ${{ secrets.VPS_DEPLOY_PATH }} check" < scripts/deploy/flow-relay-api-key-server.sh
 
       - name: Write secrets to VPS
         run: |
@@ -156,12 +161,17 @@ jobs:
               "cat > ${{ secrets.VPS_DEPLOY_PATH }}/secrets/origin-key.pem && chmod 600 ${{ secrets.VPS_DEPLOY_PATH }}/secrets/origin-key.pem"
 
           # Upload to a temp file, then rename, so a dropped connection never
-          # leaves a half-written .env behind.
+          # leaves a half-written .env behind. The server adds its own flow
+          # relay key before the rename.
           ssh -i ~/.ssh/deploy_key \
             -p ${{ secrets.VPS_SSH_PORT || 22 }} \
             ${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }} \
-            "umask 077 && cat > ${{ secrets.VPS_DEPLOY_PATH }}/.env.new && mv ${{ secrets.VPS_DEPLOY_PATH }}/.env.new ${{ secrets.VPS_DEPLOY_PATH }}/.env" \
+            "umask 077 && cat > ${{ secrets.VPS_DEPLOY_PATH }}/.env.new" \
             < "$RUNNER_TEMP/prod.env"
+          ssh -i ~/.ssh/deploy_key \
+            -p ${{ secrets.VPS_SSH_PORT || 22 }} \
+            ${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }} \
+            "bash -s -- ${{ secrets.VPS_DEPLOY_PATH }} env" < scripts/deploy/flow-relay-api-key-server.sh
           rm -f "$RUNNER_TEMP/prod.env"
 
       - name: Sync docker + database files

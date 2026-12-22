@@ -14,11 +14,14 @@ public interface IKeptPrompts
     /// <summary>The kept files with these hashes, by hash.</summary>
     Task<IReadOnlyDictionary<string, byte[]>> FindTextsAsync(IReadOnlyCollection<string> sha256s, CancellationToken ct);
 
-    /// <summary>Keeps the files and the set together. False, and the set is left as it was, when a higher number, or another set with the same number, is kept.</summary>
-    Task<bool> KeepAsync(string store, KeptPromptSet set, IReadOnlyDictionary<string, byte[]> texts, CancellationToken ct);
+    /// <summary>The kept file with this hash, when this store published it as this role's system prompt.</summary>
+    Task<byte[]?> FindSystemPromptAsync(string store, string role, string sha256, CancellationToken ct);
+
+    /// <summary>Keeps the files, the set and which files are the roles' system prompts together. False, and the set is left as it was, when a higher number, or another set with the same number, is kept.</summary>
+    Task<bool> KeepAsync(string store, KeptPromptSet set, IReadOnlyDictionary<string, byte[]> texts, IReadOnlyDictionary<string, string> systemPrompts, CancellationToken ct);
 }
 
-/// <summary><see cref="IKeptPrompts"/> in the control-plane tables <c>kept_prompt_sets</c> and <c>kept_prompts</c>.</summary>
+/// <summary><see cref="IKeptPrompts"/> in the control-plane tables <c>kept_prompt_sets</c>, <c>kept_system_prompts</c> and <c>kept_prompts</c>.</summary>
 public sealed class PostgresKeptPrompts(IDbContextFactory<ControlPlaneDbContext> contexts) : IKeptPrompts
 {
     public async Task<KeptPromptSet?> FindSetAsync(string store, CancellationToken ct)
@@ -35,7 +38,16 @@ public sealed class PostgresKeptPrompts(IDbContextFactory<ControlPlaneDbContext>
             .ToDictionaryAsync(p => p.Sha256, p => p.Content, ct).ConfigureAwait(false);
     }
 
-    public async Task<bool> KeepAsync(string store, KeptPromptSet set, IReadOnlyDictionary<string, byte[]> texts, CancellationToken ct)
+    public async Task<byte[]?> FindSystemPromptAsync(string store, string role, string sha256, CancellationToken ct)
+    {
+        await using var db = await contexts.CreateDbContextAsync(ct).ConfigureAwait(false);
+        return await (from known in db.KeptSystemPrompts
+                      join text in db.KeptPrompts on known.Sha256 equals text.Sha256
+                      where known.Store == store && known.Role == role && known.Sha256 == sha256
+                      select text.Content).FirstOrDefaultAsync(ct).ConfigureAwait(false);
+    }
+
+    public async Task<bool> KeepAsync(string store, KeptPromptSet set, IReadOnlyDictionary<string, byte[]> texts, IReadOnlyDictionary<string, string> systemPrompts, CancellationToken ct)
     {
         await using var db = await contexts.CreateDbContextAsync(ct).ConfigureAwait(false);
         await using var transaction = await db.Database.BeginTransactionAsync(ct).ConfigureAwait(false);
@@ -53,6 +65,11 @@ public sealed class PostgresKeptPrompts(IDbContextFactory<ControlPlaneDbContext>
             WHERE kept_prompt_sets."Seq" < EXCLUDED."Seq"
                OR (kept_prompt_sets."Seq" = EXCLUDED."Seq" AND kept_prompt_sets."PayloadSha256" = EXCLUDED."PayloadSha256")
             """, ct).ConfigureAwait(false);
+        if (kept == 1)
+            foreach (var (role, sha256) in systemPrompts.OrderBy(p => p.Key, StringComparer.Ordinal))
+                await db.Database.ExecuteSqlAsync($"""
+                    INSERT INTO kept_system_prompts ("Store", "Role", "Sha256") VALUES ({store}, {role}, {sha256}) ON CONFLICT DO NOTHING
+                    """, ct).ConfigureAwait(false);
         await transaction.CommitAsync(ct).ConfigureAwait(false);
         return kept == 1;
     }

@@ -209,35 +209,11 @@ public class AssessmentWorkflow : WorkflowBase
                 }
 
                 var text = result!.TryGetValue("llmResponse", out var r) ? r?.ToString() ?? "" : "";
-                try
+                if (ParseQuestions(text, skillLevel.Get(ctx)) is { } questions)
                 {
-                    // Try JSON array of strings: ["Q1","Q2",...]
-                    var arrStart = text.IndexOf('[');
-                    var arrEnd   = text.LastIndexOf(']');
-                    if (arrStart >= 0 && arrEnd > arrStart)
-                    {
-                        var qs = JsonSerializer.Deserialize<List<string>>(text[arrStart..(arrEnd + 1)]);
-                        if (qs?.Count > 0)
-                        {
-                            questionsLlmOk.Set(ctx, true);
-                            return (object)new QuestionSet { Questions = qs, TargetSkillLevel = skillLevel.Get(ctx) };
-                        }
-                    }
-
-                    // Try JSON object: {"questions":["Q1","Q2",...]}
-                    var objStart = text.IndexOf('{');
-                    var objEnd   = text.LastIndexOf('}');
-                    if (objStart >= 0 && objEnd > objStart)
-                    {
-                        var qs = JsonSerializer.Deserialize<QuestionSet>(text[objStart..(objEnd + 1)]);
-                        if (qs?.Questions?.Count > 0)
-                        {
-                            questionsLlmOk.Set(ctx, true);
-                            return (object)qs;
-                        }
-                    }
+                    questionsLlmOk.Set(ctx, true);
+                    return questions;
                 }
-                catch { /* parse failure → fail closed below */ }
 
                 questionsLlmOk.Set(ctx, false);
                 return null;
@@ -355,38 +331,11 @@ public class AssessmentWorkflow : WorkflowBase
                 }
 
                 var text = result!.TryGetValue("llmResponse", out var r) ? r?.ToString() ?? "" : "";
-                try
+                if (ParseAnalysis(text) is { } analysis)
                 {
-                    // Slice JSON object: {"confidence":0.8,"gaps":[...],...}
-                    var jsonStart = text.IndexOf('{');
-                    var jsonEnd   = text.LastIndexOf('}');
-                    if (jsonStart >= 0 && jsonEnd > jsonStart)
-                    {
-                        var element = JsonSerializer.Deserialize<JsonElement>(text[jsonStart..(jsonEnd + 1)]);
-
-                        // Extract numeric confidence (fail if missing/unparseable)
-                        if (!element.TryGetProperty("confidence", out var cv) ||
-                            cv.ValueKind != JsonValueKind.Number)
-                        {
-                            analysisLlmOk.Set(ctx, false);
-                            return null;
-                        }
-
-                        var parsed = new AnalysisResult
-                        {
-                            Confidence = (decimal)cv.GetDouble(),
-                            Rationale  = element.TryGetProperty("rationale", out var rv) ? rv.GetString() ?? "" : "",
-                            Gaps       = ExtractStringList(element, "gaps"),
-                            Strengths  = ExtractStringList(element, "strengths"),
-                            // Status is recomputed by ClassifyResultActivity from Confidence
-                            Status = AssessmentOutcomeStatus.Incorrect,
-                        };
-
-                        analysisLlmOk.Set(ctx, true);
-                        return (object)parsed;
-                    }
+                    analysisLlmOk.Set(ctx, true);
+                    return analysis;
                 }
-                catch { /* parse failure → fail closed below */ }
 
                 analysisLlmOk.Set(ctx, false);
                 return null;
@@ -731,6 +680,57 @@ public class AssessmentWorkflow : WorkflowBase
         {
             return "";
         }
+    }
+
+    /// <summary>The questions of a reply: a JSON list of texts, or an object with one. Null when there are none.</summary>
+    internal static QuestionSet? ParseQuestions(string text, int skillLevel)
+    {
+        try
+        {
+            // Try JSON array of strings: ["Q1","Q2",...]
+            var arrStart = text.IndexOf('[');
+            var arrEnd   = text.LastIndexOf(']');
+            if (arrStart >= 0 && arrEnd > arrStart)
+            {
+                var qs = JsonSerializer.Deserialize<List<string>>(text[arrStart..(arrEnd + 1)]);
+                if (qs?.Count > 0) return new QuestionSet { Questions = qs, TargetSkillLevel = skillLevel };
+            }
+
+            // Try JSON object: {"questions":["Q1","Q2",...]}
+            var objStart = text.IndexOf('{');
+            var objEnd   = text.LastIndexOf('}');
+            if (objStart >= 0 && objEnd > objStart)
+            {
+                var qs = JsonSerializer.Deserialize<QuestionSet>(text[objStart..(objEnd + 1)]);
+                if (qs?.Questions?.Count > 0) return qs;
+            }
+        }
+        catch { /* parse failure → the caller fails closed */ }
+        return null;
+    }
+
+    /// <summary>The analysis of a reply. Null when it has no JSON object with a numeric confidence.</summary>
+    internal static AnalysisResult? ParseAnalysis(string text)
+    {
+        try
+        {
+            // Slice JSON object: {"confidence":0.8,"gaps":[...],...}
+            var jsonStart = text.IndexOf('{');
+            var jsonEnd   = text.LastIndexOf('}');
+            if (jsonStart < 0 || jsonEnd <= jsonStart) return null;
+            var element = JsonSerializer.Deserialize<JsonElement>(text[jsonStart..(jsonEnd + 1)]);
+            if (!element.TryGetProperty("confidence", out var cv) || cv.ValueKind != JsonValueKind.Number) return null;
+            return new AnalysisResult
+            {
+                Confidence = (decimal)cv.GetDouble(),
+                Rationale  = element.TryGetProperty("rationale", out var rv) ? rv.GetString() ?? "" : "",
+                Gaps       = ExtractStringList(element, "gaps"),
+                Strengths  = ExtractStringList(element, "strengths"),
+                // Status is recomputed by ClassifyResultActivity from Confidence
+                Status = AssessmentOutcomeStatus.Incorrect,
+            };
+        }
+        catch { return null; /* parse failure → the caller fails closed */ }
     }
 
     /// <summary>

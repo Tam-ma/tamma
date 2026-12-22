@@ -47,7 +47,7 @@ public sealed class PublishedPromptReader(
 
         var (set, texts) = await BuildAsync(index, fetch: true, ct).ConfigureAwait(false);
         // Not kept: another API process has a newer one, or another one with this number. The next check reads it.
-        if (await kept.KeepAsync(_name, new KeptPromptSet(index.Seq, index.PayloadSha256, index.Envelope), texts, ct).ConfigureAwait(false)) Use(set);
+        if (await kept.KeepAsync(_name, new KeptPromptSet(index.Seq, index.PayloadSha256, index.Envelope), texts, set.SystemPrompts(), ct).ConfigureAwait(false)) Use(set);
     }
 
     private void Use(PublishedPromptSet set)
@@ -82,6 +82,6 @@ public sealed class PublishedPromptReader(
             if (bytes is not null && entry.Lists(bytes) && PublishedPrompt.Read(name, entry.Sha256, bytes) is { } prompt) prompts.Add(prompt);
             else unavailable.Add(name);
         }
-        return (new PublishedPromptSet(index.Seq, index.PayloadSha256, prompts, unavailable), fetched);
+        return (new PublishedPromptSet(index.Seq, index.PayloadSha256, prompts, unavailable) { Store = _name }, fetched);
     }
 }

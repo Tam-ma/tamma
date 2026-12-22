@@ -159,13 +159,18 @@ public sealed class PromptStoreService
         => PublishedSet.Find(role, action)
            ?? (PublishedSet.Lists(role, action) ? throw Unavailable("The prompt's file in the prompt store is missing or bad.", $"{role}/{action}") : null);
 
+    /// <summary>For a prompt that needs one: a role without a system prompt is an error, never an empty text.</summary>
+    private async Task<PublishedPrompt> PublishedSystemAsync(string role)
+        => await FindPublishedSystemAsync(role) ?? throw Unavailable("The prompt store has no system prompt for this role.", $"{role}/{PublishedPrompt.SystemName}");
+
+    /// <summary>Null when the store lists none for this role.</summary>
     private async Task<PublishedPrompt?> FindPublishedSystemAsync(string role)
     {
-        if (_systemPrompt is not { } earlier || earlier.Role != role || (_set ??= _published.Active)?.FindSystem(role)?.Sha256 == earlier.Sha256)
-            return FindPublished(role, PublishedPrompt.SystemName);
         var name = $"{role}/{PublishedPrompt.SystemName}";
-        var texts = _kept is null ? null : await _kept.FindTextsAsync(new[] { earlier.Sha256 }, CancellationToken.None);
-        return texts?.GetValueOrDefault(earlier.Sha256) is { } bytes && Tamma.FlowStore.StoreText.Sha256Of(bytes) == earlier.Sha256
+        if (_systemPrompt is not { } earlier || earlier.Role != role || PublishedSet.FindSystem(role)?.Sha256 == earlier.Sha256)
+            return FindPublished(role, PublishedPrompt.SystemName);
+        var bytes = _kept is null ? null : await _kept.FindSystemPromptAsync(PublishedSet.Store, role, earlier.Sha256, CancellationToken.None);
+        return bytes is not null && Tamma.FlowStore.StoreText.Sha256Of(bytes) == earlier.Sha256
                && PublishedPrompt.Read(name, earlier.Sha256, bytes) is { } prompt
             ? prompt
             : throw Unavailable("The role system prompt this call started with is not kept.", name);
@@ -180,12 +185,12 @@ public sealed class PromptStoreService
     {
         // No fallback tier: fail loud (Story 27-18 / SPEC §7).
         var prompt = FindPublished(role, action) ?? throw NoPromptError(role, action, userId, tenantId);
-        var system = string.IsNullOrWhiteSpace(systemOverride) ? await FindPublishedSystemAsync(role) : null;
+        var system = string.IsNullOrWhiteSpace(systemOverride) ? await PublishedSystemAsync(role) : null;
         return new ResolvedPrompt(
             Role: role,
             Action: action,
             Template: prompt.Body,
-            SystemPrompt: system?.Body ?? systemOverride ?? string.Empty,
+            SystemPrompt: system?.Body ?? systemOverride!,
             Variables: prompt.Variables,
             EnableTools: prompt.EnableTools,
             MaxTokens: prompt.MaxTokens,
@@ -421,8 +426,8 @@ public sealed class PromptStoreService
             if (!string.IsNullOrWhiteSpace(resolved.SystemPrompt)) return resolved;
             var tenantRole = await _repository.GetByTenantAsync(tenantId, "role-system", role, null);
             if (tenantRole is not null) return resolved with { SystemPrompt = tenantRole.Template };
-            var published = await FindPublishedSystemAsync(role);
-            return resolved with { SystemPrompt = published?.Body ?? string.Empty, SystemPromptSha256 = published?.Sha256 };
+            var published = await PublishedSystemAsync(role);
+            return resolved with { SystemPrompt = published.Body, SystemPromptSha256 = published.Sha256 };
         }
 
         // Layer 2: system default role+action. The system prompt follows its own

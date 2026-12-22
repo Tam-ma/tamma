@@ -55,6 +55,7 @@ done
 # and still be read by a compose file.
 ON_IN_PRODUCTION=(
   "TAMMA_RUNNER_CHANNEL_URL=https://api.tamma.dev" # the runner channel (tool approvals over it)
+  "TAMMA_BRAIN_FLOWS_RELAY_URL=https://brain.tamma.dev/v1/lite/flow-store" # the API's prompts
 )
 fixed=$(bash "$RENDER" --fixed)
 for kv in "${ON_IN_PRODUCTION[@]}"; do
@@ -73,6 +74,20 @@ for kv in "${ON_IN_PRODUCTION[@]}"; do
   fi
 done
 
+# The API's relay key is made on the server, never a GitHub secret. The deploy
+# checks it is there, then adds it to the .env; one workflow makes it.
+KEY_SCRIPT=scripts/deploy/flow-relay-api-key-server.sh
+for cmd in check env; do
+  if ! grep -qE "VPS_DEPLOY_PATH \}\} $cmd\" < $KEY_SCRIPT" .github/workflows/deploy-vps.yml; then
+    echo "::error::deploy-vps.yml must run '$KEY_SCRIPT $cmd' on the server"
+    fail=1
+  fi
+done
+if grep -rnE '(secrets|vars)\.TAMMA_BRAIN_FLOWS_RELAY' .github/workflows; then
+  echo "::error::the flow relay settings are not GitHub secrets or variables"
+  fail=1
+fi
+
 # docker-publish runs on every push and PR; only qa-* tags may deploy.
 if ! grep -qF "if: startsWith(github.ref, 'refs/tags/qa-')" .github/workflows/docker-publish.yml; then
   echo "::error::docker-publish.yml's deploy job must stay gated to qa-* tags"
@@ -89,7 +104,6 @@ if env -i PATH="$PATH" POSTGRES_PASSWORD=x GITHUB_APP_ID=1 GITHUB_WEBHOOK_SECRET
     ELSA_ADMIN_PASSWORD=dummy-password-x ELSA_ADMIN_API_KEY=dummy-admin-api-key-0123456789 \
     TAMMA_CONTROL_PLANE_CONNECTION_STRING=x CRANL_ENCRYPTION_KEY="$b64" \
     TAMMA_SECRET_STORE_KEK_PRIMARY="1:$b64" TAMMA_APP_DB_PASSWORD=x \
-    TAMMA_BRAIN_FLOWS_RELAY_URL=x TAMMA_BRAIN_FLOWS_RELAY_KEY_ID=x TAMMA_BRAIN_FLOWS_RELAY_KEY=x \
     bash "$RENDER" "$dry/prod.env" >/dev/null; then
   if ! grep -qE '^INTELLIGENCE_SERVICE_TOKEN=[0-9a-f]{64}$' "$dry/prod.env"; then
     echo "::error::$RENDER did not derive a 64-hex INTELLIGENCE_SERVICE_TOKEN"
