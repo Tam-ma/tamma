@@ -216,6 +216,10 @@ public sealed record DesktopStepDirective
 
     /// <summary>Escalate / halt.</summary>
     public string? Message { get; init; }
+
+    /// <summary>Terminal: a late or repeated answer to the run's last wait gets this ending instead of a bare 409.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ReplayEnding { get; init; }
 }
 
 /// <summary>A child sub-workflow the parent asks the bridge to start at fan-out.</summary>

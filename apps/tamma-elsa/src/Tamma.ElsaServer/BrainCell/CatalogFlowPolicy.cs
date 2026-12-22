@@ -109,6 +109,26 @@ public sealed record CatalogStageSpec
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool OnlyOnFail { get; init; }
 
+    /// <summary>The closed values this step can report in its receipt's <c>result</c>. Each has its own route.</summary>
+    [JsonPropertyName("result")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? Result { get; init; }
+
+    /// <summary>Where the run goes for each result, choice or reserved key (<see cref="CatalogRouteKeys"/>).</summary>
+    [JsonPropertyName("routes")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<string, CatalogRoute>? Routes { get; init; }
+
+    /// <summary>What a gate offers instead of approve and decline: a choice id and its fixed label.</summary>
+    [JsonPropertyName("choices")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<string, string>? Choices { get; init; }
+
+    /// <summary>Runs before every end of the run, after any undo, and never changes how the run ends.</summary>
+    [JsonPropertyName("finally")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Finally { get; init; }
+
     [JsonPropertyName("max_retries")] public int MaxRetries { get; init; } = CatalogFlowPolicy.DefaultMaxRetries;
 
     [JsonPropertyName("brief")]
@@ -149,8 +169,28 @@ public sealed record CatalogFlowSpec
     public string? WorkflowId { get; init; }
 
     [JsonPropertyName("max_steps")] public int MaxSteps { get; init; } = CatalogFlowPolicy.DefaultMaxSteps;
-    [JsonPropertyName("max_revise_rounds")] public int MaxReviseRounds { get; init; } = CatalogFlowPolicy.DefaultMaxReviseRounds;
+
+    /// <summary>Null means the default. A version with routes uses <see cref="Loops"/> instead.</summary>
+    [JsonPropertyName("max_revise_rounds")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? MaxReviseRounds { get; init; }
+
+    /// <summary>Named counters for the routes that name them.</summary>
+    [JsonPropertyName("loops")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<string, CatalogLoop>? Loops { get; init; }
+
+    /// <summary>The ways the run can end, each <c>complete</c> or <c>escalate</c>. <c>completed</c> always exists.</summary>
+    [JsonPropertyName("outcomes")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<string, string>? Outcomes { get; init; }
+
     [JsonPropertyName("stages")] public required List<CatalogStageSpec> Stages { get; init; }
+
+    /// <summary>True when the version uses any routing field, and so follows the routing rules.</summary>
+    [JsonIgnore]
+    public bool UsesRoutes => Loops is not null || Outcomes is not null
+        || Stages.Any(s => s.Routes is not null || s.Result is not null || s.Choices is not null || s.Finally);
 }
 
 /// <summary>
@@ -179,6 +219,17 @@ public sealed record CatalogFlowState
 
     public Dictionary<string, int> Attempts { get; init; } = new(StringComparer.Ordinal);
 
+    // Set only by versions that use routes.
+
+    /// <summary>How often each named loop was taken.</summary>
+    public Dictionary<string, int>? LoopCounts { get; init; }
+    public CatalogPendingAsk? PendingAsk { get; init; }
+    public CatalogPendingEnd? PendingEnd { get; init; }
+
+    /// <summary>The first undo stage that failed, when the flow goes on undoing after it.</summary>
+    public string? UndoFailedStageId { get; init; }
+    public string? UndoFailedReasonCode { get; init; }
+
     /// <summary>Non-null once the run reached a terminal state (<c>complete</c> | <c>not_delivered</c> | <c>escalate</c> | <c>halt</c>).</summary>
     public string? TerminalKind { get; init; }
     public string? TerminalStageId { get; init; }
@@ -203,7 +254,9 @@ public sealed record CatalogApprovalWait(
     string ActionKey,
     string Question,
     string OptionsJson,
-    int TimeoutSeconds);
+    int TimeoutSeconds,
+    string WaitKind = "action_approval",
+    string ReasonCode = "human_approval_required");
 
 /// <summary>
 /// Pure, deterministic execution engine for declarative catalog flows (Epic D15 Waves 2–6).
@@ -216,7 +269,7 @@ public sealed record CatalogApprovalWait(
 /// (<c>executed_role</c>, <c>review_approved</c>, proof fields, zero free-text leakage), enforces
 /// human approval gates, bounds retries and revise loops, and produces clean terminal directives.</para>
 /// </summary>
-public static class CatalogFlowPolicy
+public static partial class CatalogFlowPolicy
 {
     public const int DefaultMaxSteps = 60;
     public const int MaxStepBudget = 500;
@@ -322,6 +375,11 @@ public static class CatalogFlowPolicy
                 errors.Add($"stage '{stage.StageId}': on_revise_stage '{stage.OnReviseStage}' does not match any stage_id");
         }
 
+        if (spec.UsesRoutes)
+        {
+            ValidateRoutes(spec, specJson, errors);
+            return errors;
+        }
         ValidateOnFail(spec.Stages, errors);
         ValidateReadsStages(spec, errors);
         return errors;
@@ -333,13 +391,20 @@ public static class CatalogFlowPolicy
         if (string.IsNullOrWhiteSpace(specJson)) return 1;
         try
         {
-            var stages = JsonSerializer.Deserialize<CatalogFlowSpec>(specJson)?.Stages;
+            var spec = JsonSerializer.Deserialize<CatalogFlowSpec>(specJson);
+            var stages = spec?.Stages;
             var needed = 1;
+            if (spec?.Loops is not null) Need(BrainEngine.SpecLoops);
+            if (spec?.Outcomes is not null) Need(BrainEngine.SpecOutcomes);
             foreach (var stage in stages ?? new List<CatalogStageSpec>())
             {
                 if (stage?.ReadsStages is not null) Need(BrainEngine.SpecReadsStages);
                 if (stage?.OnFail is not null) Need(BrainEngine.SpecOnFail);
                 if (stage?.OnlyOnFail == true) Need(BrainEngine.SpecOnlyOnFail);
+                if (stage?.Result is not null) Need(BrainEngine.SpecResult);
+                if (stage?.Routes is not null) Need(BrainEngine.SpecRoutes);
+                if (stage?.Choices is not null) Need(BrainEngine.SpecChoices);
+                if (stage?.Finally == true) Need(BrainEngine.SpecFinally);
             }
             return needed;
 
@@ -392,15 +457,16 @@ public static class CatalogFlowPolicy
 
     /// <summary>True when only undo stages lie between the two: a run ends after the undo block it entered.</summary>
     private static bool SameUndoBlock(List<CatalogStageSpec> stages, int a, int b)
-        => stages.Skip(Math.Min(a, b)).Take(Math.Abs(a - b) + 1).All(s => s.OnlyOnFail);
+        => stages.Skip(Math.Min(a, b)).Take(Math.Abs(a - b) + 1).All(s => s.OnlyOnFail || s.Finally);
 
     private static int IndexOf(List<CatalogStageSpec> stages, string? stageId)
         => string.IsNullOrWhiteSpace(stageId)
             ? -1
             : stages.FindIndex(s => string.Equals(s.StageId, stageId, StringComparison.Ordinal));
 
-    private static void ValidateReadsStages(CatalogFlowSpec spec, List<string> errors)
+    private static void ValidateReadsStages(CatalogFlowSpec spec, List<string> errors, Func<int, int, bool>? canRunBefore = null)
     {
+        canRunBefore ??= (from, to) => CanRunBefore(spec, from, to);
         var stages = spec.Stages;
         for (var i = 0; i < stages.Count; i++)
         {
@@ -437,11 +503,13 @@ public static class CatalogFlowPolicy
                     errors.Add($"stage '{stage.StageId}': reads_stages must not name the stage itself");
                 else if (stages[readIndex].IsGate)
                     errors.Add($"stage '{stage.StageId}': reads_stages '{read}' is a gate, which has no output");
-                else if (stages[readIndex].OnlyOnFail && !stage.OnlyOnFail)
+                else if (stages[readIndex].OnlyOnFail && !stage.OnlyOnFail && !stage.Finally)
                     errors.Add($"stage '{stage.StageId}': reads_stages '{read}' runs only after a failure");
-                else if (stages[readIndex].OnlyOnFail && !SameUndoBlock(stages, readIndex, i))
+                else if (stages[readIndex].OnlyOnFail && !stage.Finally && !SameUndoBlock(stages, readIndex, i))
                     errors.Add($"stage '{stage.StageId}': reads_stages '{read}' belongs to another undo");
-                else if (!CanRunBefore(spec, readIndex, i))
+                else if (stages[readIndex].Finally && !(stage.Finally && readIndex < i))
+                    errors.Add($"stage '{stage.StageId}': reads_stages '{read}' runs only at the end");
+                else if (!canRunBefore(readIndex, i))
                     errors.Add($"stage '{stage.StageId}': reads_stages '{read}' always runs later");
             }
         }
@@ -455,7 +523,7 @@ public static class CatalogFlowPolicy
     private static bool CanRunBefore(CatalogFlowSpec spec, int from, int to)
     {
         var earliest = from;
-        var budget = Math.Clamp(spec.MaxReviseRounds, 0, MaxReviseRounds);
+        var budget = Math.Clamp(spec.MaxReviseRounds ?? DefaultMaxReviseRounds, 0, MaxReviseRounds);
         for (var round = 0; earliest > to && round < budget; round++)
         {
             var next = earliest;
@@ -480,7 +548,7 @@ public static class CatalogFlowPolicy
         return parsed with
         {
             MaxSteps = Math.Clamp(parsed.MaxSteps <= 0 ? DefaultMaxSteps : parsed.MaxSteps, 1, MaxStepBudget),
-            MaxReviseRounds = Math.Clamp(parsed.MaxReviseRounds, 0, MaxReviseRounds),
+            MaxReviseRounds = parsed.UsesRoutes ? null : Math.Clamp(parsed.MaxReviseRounds ?? DefaultMaxReviseRounds, 0, MaxReviseRounds),
             Stages = parsed.Stages.Select(s => s with
             {
                 MaxRetries = Math.Clamp(s.MaxRetries, 0, MaxStageRetries),
@@ -576,6 +644,7 @@ public static class CatalogFlowPolicy
             ActionOutcome = receipt.ActionOutcome,
             ActionKey = SanitizeIdentifier(receipt.ActionKey),
             ExecutedRole = receipt.ExecutedRole,
+            Result = CatalogIds.IsValid(receipt.Result) ? receipt.Result : null,
         });
     }
 
@@ -590,7 +659,7 @@ public static class CatalogFlowPolicy
         var maxSteps = maxStepsOverride is > 0
             ? Math.Clamp(maxStepsOverride.Value, 1, MaxStepBudget)
             : spec.MaxSteps;
-        var maxRevise = maxReviseRoundsOverride is >= 0
+        var maxRevise = !spec.UsesRoutes && maxReviseRoundsOverride is >= 0
             ? Math.Clamp(maxReviseRoundsOverride.Value, 0, MaxReviseRounds)
             : spec.MaxReviseRounds;
 
@@ -599,7 +668,7 @@ public static class CatalogFlowPolicy
             WorkflowId = string.IsNullOrWhiteSpace(workflowId) ? (spec.WorkflowId ?? "catalog-flow") : workflowId,
             Spec = spec with { WorkflowId = workflowId, MaxSteps = maxSteps, MaxReviseRounds = maxRevise },
             ProtocolVersion = BrainCellProtocolVersion.Normalize(protocolVersion ?? BrainCellProtocolVersion.V3),
-            StageIndex = 0,
+            StageIndex = spec.UsesRoutes ? NextNormal(spec.Stages, -1) : 0,
         };
     }
 
@@ -607,22 +676,25 @@ public static class CatalogFlowPolicy
 
     public static bool IsAwaitingApproval(CatalogFlowState state)
         => state.CurrentStage is { } stage
-           && (stage.IsGate || (!string.IsNullOrWhiteSpace(stage.HumanApprovalAction) && !state.CurrentStageApproved));
+           && (state.PendingAsk is not null || stage.IsGate || (!string.IsNullOrWhiteSpace(stage.HumanApprovalAction) && !state.CurrentStageApproved));
 
     public static CatalogApprovalWait? PendingApprovalOf(CatalogFlowState state)
     {
         if (!IsAwaitingApproval(state) || state.CurrentStage is not { } stage) return null;
+        var timeout = stage.TimeoutSeconds is > 0
+            ? Math.Clamp(stage.TimeoutSeconds.Value, 60, WaitForHumanResponseActivity.MaxTimeoutSeconds)
+            : WaitForHumanResponseActivity.DefaultTimeoutSeconds;
+        if (state.PendingAsk is { } ask) return AskWaitOf(state, stage, ask, timeout);
+
         var actionKey = !string.IsNullOrWhiteSpace(stage.HumanApprovalAction)
             ? stage.HumanApprovalAction!
             : stage.StageId;
         var question = !string.IsNullOrWhiteSpace(stage.HumanApprovalQuestion)
             ? stage.HumanApprovalQuestion!
-            : $"Approve '{stage.Title}' ({actionKey})?";
-        var timeout = stage.TimeoutSeconds is > 0
-            ? Math.Clamp(stage.TimeoutSeconds.Value, 60, WaitForHumanResponseActivity.MaxTimeoutSeconds)
-            : WaitForHumanResponseActivity.DefaultTimeoutSeconds;
+            : stage.Choices is not null ? $"{stage.Title}: what should happen next?" : $"Approve '{stage.Title}' ({actionKey})?";
         var waitId = $"approve-{stage.StageId}-{state.WaitSeq + 1}";
-        return new CatalogApprovalWait(waitId, stage.StageId, actionKey, question, ApprovalOptionsJson, timeout);
+        return new CatalogApprovalWait(waitId, stage.StageId, actionKey, question,
+            stage.Choices is { } choices ? OptionsJsonOf(choices) : ApprovalOptionsJson, timeout);
     }
 
     public static string? StepJsonFor(CatalogFlowState state)
@@ -686,7 +758,7 @@ public static class CatalogFlowPolicy
     {
         var named = stage.ReadsStages?
             .Where(read => state.StagesWithResult.Contains(read, StringComparer.Ordinal)
-                || (!stage.OnlyOnFail && IndexOf(state.Spec.Stages, read) < state.StageIndex))
+                || (!stage.OnlyOnFail && !stage.Finally && IndexOf(state.Spec.Stages, read) < state.StageIndex))
             .ToList();
         return named is { Count: > 0 } ? named : null;
     }
@@ -698,6 +770,8 @@ public static class CatalogFlowPolicy
         if (state.IsTerminal || state.CurrentStage is not { } stage) return state;
 
         var bumped = state with { WaitSeq = state.WaitSeq + 1 };
+        if (state.Spec.UsesRoutes) return RouteBudget(RouteHumanResponse(bumped, stage, timedOut, choice?.Trim()), stage);
+
         var approved = !timedOut && string.Equals(choice?.Trim(), ChoiceApprove, StringComparison.OrdinalIgnoreCase);
         if (!approved && (state.FailedStageId is not null || (stage.IsGate && stage.OnFail is not null)))
         {
@@ -720,7 +794,9 @@ public static class CatalogFlowPolicy
     }
 
     public static CatalogFlowState Advance(CatalogFlowState state, string outcome, string? receiptJson)
-        => WithinBudget(ApplyReceipt(state, outcome, receiptJson), state.CurrentStage);
+        => state.Spec.UsesRoutes
+            ? RouteBudget(ApplyReceipt(state, outcome, receiptJson), state.CurrentStage)
+            : WithinBudget(ApplyReceipt(state, outcome, receiptJson), state.CurrentStage);
 
     /// <summary>
     /// Stops the run before a step it has no budget for, so every step that ran is judged first.
@@ -744,10 +820,16 @@ public static class CatalogFlowPolicy
         if (state.IsTerminal || state.CurrentStage is not { } stage) return state;
 
         if (string.Equals(outcome, WaitForDesktopStepActivity.OutcomeExpired, StringComparison.Ordinal))
-            return Terminal(state, DesktopDirectiveKinds.Halt, "run_expired", "Step suspension window expired.");
+        {
+            // The client is gone, so nothing more can run. A run in its finally stages has already ended.
+            return state.PendingEnd is not null
+                ? Finish(state)
+                : Terminal(state, DesktopDirectiveKinds.Halt, "run_expired", "Step suspension window expired.");
+        }
 
+        var routed = state.Spec.UsesRoutes;
         var nextSteps = state.Steps + 1;
-        var progressed = state with { Steps = nextSteps };
+        var progressed = state with { Steps = nextSteps, StagesWithResult = routed ? WithResult(state) : state.StagesWithResult };
 
         StepReceipt? receipt = null;
         if (!string.IsNullOrWhiteSpace(receiptJson))
@@ -758,6 +840,9 @@ public static class CatalogFlowPolicy
 
         if (receipt is null)
             return FailOrRetry(progressed, stage, "invalid_receipt", $"Stage '{stage.StageId}' returned an unreadable receipt.");
+
+        if (routed && UnfinishedKey(outcome, receipt) is { } unfinished)
+            return Take(progressed, stage, unfinished);
 
         if (outcome is WaitForDesktopStepActivity.OutcomeBlocked or WaitForDesktopStepActivity.OutcomeDenied
             || receipt.Status == ReceiptStatus.Blocked
@@ -796,6 +881,9 @@ public static class CatalogFlowPolicy
         if (outcome == WaitForDesktopStepActivity.OutcomeFailed || receipt.Status == ReceiptStatus.Failed)
             return FailOrRetry(progressed, stage, "stage_failed", $"Stage '{stage.StageId}' failed.");
 
+        if (routed && receipt.Result is not null && stage.Result?.Contains(receipt.Result, StringComparer.Ordinal) != true)
+            return ResultNotDeclared(progressed, stage);
+
         // An undo action counts only when the client says it was done.
         if (stage.OnlyOnFail && !string.IsNullOrWhiteSpace(stage.ActionKey) && receipt.ActionOutcome != ActionOutcome.Done)
             return FailOrRetry(progressed, stage, "missing_action_done", $"Undo stage '{stage.StageId}' did not confirm its action.");
@@ -810,6 +898,12 @@ public static class CatalogFlowPolicy
             || receipt.Status == ReceiptStatus.NeedsRevision)
         {
             return ReviseOrEscalate(progressed, stage);
+        }
+
+        if (routed)
+        {
+            if (stage.Result is null) return Take(progressed, stage, CatalogRouteKeys.Pass);
+            return receipt.Result is { } result ? Take(progressed, stage, result) : ResultNotDeclared(progressed, stage);
         }
 
         return AdvanceToNextStage(progressed);
@@ -892,6 +986,8 @@ public static class CatalogFlowPolicy
     private static CatalogFlowState Fail(
         CatalogFlowState state, CatalogStageSpec stage, string reasonCode, string message, bool canUndo = true)
     {
+        if (state.Spec.UsesRoutes) return Take(state, stage, CatalogRouteKeys.Failed, reasonCode, message);
+
         if (state.FailedStageId is not null)
         {
             return Terminal(state, DesktopDirectiveKinds.Escalate, ReasonUndoFailed,
@@ -920,6 +1016,9 @@ public static class CatalogFlowPolicy
 
     private static CatalogFlowState ReviseOrEscalate(CatalogFlowState state, CatalogStageSpec stage)
     {
+        if (stage.Routes?.ContainsKey(CatalogRouteKeys.Revise) == true)
+            return Take(state, stage, CatalogRouteKeys.Revise, "needs_revision", $"Stage '{stage.StageId}' needs revision.");
+
         if (!string.IsNullOrWhiteSpace(stage.OnReviseStage))
         {
             if (state.ReviseRounds >= state.Spec.MaxReviseRounds)
@@ -975,6 +1074,8 @@ public static class CatalogFlowPolicy
         {
             Kind = DesktopDirectiveKinds.Complete,
             StageId = state.TerminalStageId ?? "done",
+            ReasonCode = state.ReasonCode,
+            ReplayEnding = state.Spec.UsesRoutes,
         },
         DesktopDirectiveKinds.NotDelivered => new DesktopStepDirective
         {
@@ -982,6 +1083,7 @@ public static class CatalogFlowPolicy
             StageId = state.TerminalStageId ?? "done",
             ReasonCode = state.ReasonCode ?? "not_delivered",
             Message = state.Message ?? "Not delivered.",
+            ReplayEnding = state.Spec.UsesRoutes,
         },
         DesktopDirectiveKinds.Halt => new DesktopStepDirective
         {
@@ -989,6 +1091,7 @@ public static class CatalogFlowPolicy
             StageId = state.TerminalStageId ?? "done",
             ReasonCode = state.ReasonCode ?? "step_budget_exhausted",
             Message = state.Message ?? "Halted.",
+            ReplayEnding = state.Spec.UsesRoutes,
         },
         _ => new DesktopStepDirective
         {
@@ -996,6 +1099,7 @@ public static class CatalogFlowPolicy
             StageId = state.TerminalStageId ?? "done",
             ReasonCode = state.ReasonCode ?? "escalated",
             Message = state.Message ?? "Escalated.",
+            ReplayEnding = state.Spec.UsesRoutes,
         },
     };
 
@@ -1019,6 +1123,8 @@ public static class CatalogFlowPolicy
         if (stage is null) return null;
 
         var outputs = new List<StageOutput>();
+        if (stage.Result is { Count: > 0 } results)
+            outputs.Add(StageOutputs.Of("result", results.FirstOrDefault(r => stage.Routes?.GetValueOrDefault(r)?.Kind == CatalogRouteKind.Next) ?? results[0]));
         if (stage.IsAiStage)
             outputs.Add(StageOutputs.Of("executed_role", stage.Role));
 

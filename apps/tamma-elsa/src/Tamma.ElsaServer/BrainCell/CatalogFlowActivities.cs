@@ -124,8 +124,8 @@ public class PrepareCatalogStep : Activity
         {
             StepJson.Set(context, (string?)null);
             WaitId.Set(context, wait.WaitId);
-            WaitKind.Set(context, "action_approval");
-            WaitReasonCode.Set(context, "human_approval_required");
+            WaitKind.Set(context, wait.WaitKind);
+            WaitReasonCode.Set(context, wait.ReasonCode);
             WaitQuestion.Set(context, wait.Question);
             WaitOptionsJson.Set(context, wait.OptionsJson);
             WaitActionKey.Set(context, wait.ActionKey);

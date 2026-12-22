@@ -435,6 +435,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "invalid_autonomy_dial");
         if (BrainCellValidation.ValidateHygieneCounts(request.Receipt.Hygiene) is { } hygieneErr)
             return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, hygieneErr);
+        if (request.Receipt.Result is { } result && !CatalogIds.IsValid(result))
+            return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "invalid_result");
 
         return await WithInstanceLockAsync(request.ElsaInstanceId, ct, async () =>
         {
@@ -618,10 +620,10 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 && request.AnsweredBy == AnsweredBy.Auto)
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "proceed_requires_user");
 
+            // Only a person approves or picks a flow's own choice. Declining a plain approval is always safe.
             if (_registry.IsCatalogDeclarativeFlow(workflowId)
-                && directive.WaitKind == "action_approval"
-                && choice == CatalogFlowPolicy.ChoiceApprove
-                && request.AnsweredBy == AnsweredBy.Auto)
+                && request.AnsweredBy == AnsweredBy.Auto
+                && !CatalogFlowPolicy.IsPlainDecline(directive.Options, choice))
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "approval_requires_user");
 
             var input = new Dictionary<string, object>
@@ -647,10 +649,12 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
 
     /// <summary>
     /// An ending the cell can reach on its own timer, so a late caller gets the result and not a bare 409.
-    /// An unanswered undo approval ends as <see cref="CatalogFlowPolicy.ReasonUndoFailed"/>.
+    /// An unanswered undo approval ends as <see cref="CatalogFlowPolicy.ReasonUndoFailed"/>. A flow with
+    /// routes can end in any way after a wait, so it marks its endings itself.
     /// </summary>
     private static bool IsReplayableEnding(DesktopStepDirective? directive)
-        => directive is { Kind: DesktopDirectiveKinds.Halt, ReasonCode: "wait_expired" or "run_expired" }
+        => directive is { ReplayEnding: true }
+            or { Kind: DesktopDirectiveKinds.Halt, ReasonCode: "wait_expired" or "run_expired" }
             or { Kind: DesktopDirectiveKinds.Escalate, ReasonCode: CatalogFlowPolicy.ReasonUndoFailed };
 
     // ── run / stage events (owning seat only) ───────────────────────────
@@ -1798,6 +1802,9 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         "wait_expired" => HaltCode.WaitExpired,
         "policy_violation" => HaltCode.PolicyViolation,
         "cancelled" => HaltCode.Cancelled,
+        // The flow's own rules stopped the run.
+        CatalogFlowPolicy.ReasonHalted or CatalogFlowPolicy.ReasonFailedAndUndone or CatalogFlowPolicy.ReasonUndoFailed
+            => HaltCode.PolicyViolation,
         _ => HaltCode.StepBudgetExhausted,
     };
 
