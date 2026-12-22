@@ -42,6 +42,15 @@ public abstract record OrchestratorTurnOutcome
 /// </summary>
 public static class OrchestratorOutcomeParser
 {
+    /// <summary>
+    /// Who takes a decision when no role people have is named: the tenant's admins and owners, as for an agent's question
+    /// (<see cref="AgentQuestionAudience"/>).
+    /// </summary>
+    internal const string DefaultPersonRole = TenantRoleHierarchy.Admin;
+
+    /// <summary>The role itself when people have it, else <see cref="DefaultPersonRole"/>. The server refuses an agent role such as <c>architect</c>.</summary>
+    internal static string PersonRole(string? roleWire) => TenantRoleHierarchy.IsValid(roleWire) ? roleWire! : DefaultPersonRole;
+
     public static OrchestratorTurnOutcome ParseAcceptanceOutcome(string? rawResponse)
     {
         var cleaned = StripFences(rawResponse);
@@ -98,7 +107,7 @@ public static class OrchestratorOutcomeParser
         if (string.IsNullOrWhiteSpace(cleaned))
         {
             return new OrchestratorTurnOutcome.AssignToRole(
-                "tech_lead", AssignmentBasis.RepoAccess, "Empty escalation response; routing to tech_lead.");
+                DefaultPersonRole, AssignmentBasis.RepoAccess, "Empty escalation response; it goes to the admins.");
         }
 
         try
@@ -113,12 +122,12 @@ public static class OrchestratorOutcomeParser
                 if (routing == "assign-to-role")
                 {
                     var roleWire = GetString(root, "roleWire")?.Trim();
-                    if (!string.IsNullOrWhiteSpace(roleWire))
+                    if (TenantRoleHierarchy.IsValid(roleWire))
                     {
                         var basis = string.Equals(GetString(root, "basis"), "initiator", StringComparison.OrdinalIgnoreCase)
                             ? AssignmentBasis.Initiator
                             : AssignmentBasis.RepoAccess;
-                        return new OrchestratorTurnOutcome.AssignToRole(roleWire, basis, reasoning);
+                        return new OrchestratorTurnOutcome.AssignToRole(roleWire!, basis, reasoning);
                     }
                 }
 
@@ -126,14 +135,14 @@ public static class OrchestratorOutcomeParser
                 {
                     var dispWire = GetString(root, "disposition")?.Trim().ToLowerInvariant();
                     var note = GetString(root, "note") ?? reasoning;
-                    var disp = dispWire switch
+                    EscalationDisposition? disp = dispWire switch
                     {
                         "resolved" => EscalationDisposition.Resolved,
                         "overridden" => EscalationDisposition.Overridden,
                         "abandoned" => EscalationDisposition.Abandoned,
-                        _ => EscalationDisposition.Resolved,
+                        _ => null,
                     };
-                    return new OrchestratorTurnOutcome.DispositionEscalation(disp, note, reasoning);
+                    if (disp is { } known) return new OrchestratorTurnOutcome.DispositionEscalation(known, note, reasoning);
                 }
             }
         }
@@ -143,7 +152,7 @@ public static class OrchestratorOutcomeParser
         }
 
         return new OrchestratorTurnOutcome.AssignToRole(
-            "tech_lead", AssignmentBasis.RepoAccess, "Unparseable escalation outcome; routing to tech_lead.");
+            DefaultPersonRole, AssignmentBasis.RepoAccess, "Unparseable escalation outcome; it goes to the admins.");
     }
 
     /// <summary>Null unless the decision has its kind's own fields and none of another kind's.</summary>

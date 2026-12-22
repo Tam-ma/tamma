@@ -718,10 +718,11 @@ public sealed class PromptStoreService
         return new RenderedPromptPair(system.Rendered, user.Rendered, combined.ToArray());
     }
 
-    /// <summary>The value a prompt must show, or the model would answer without seeing what it is asked about.</summary>
+    /// <summary>For the prompts the server itself calls: the value each must show, or the model would answer without seeing it.</summary>
     private static readonly Dictionary<(string Role, string Action), string> RequiredVariables = new()
     {
         [("orchestrator", "decide-acceptance")] = "request",
+        [("orchestrator", "summarize-conversation")] = "messages",
     };
 
     /// <summary>Why a template cannot be used: it is blank, or leaves out a value it must show. Null when it can be.</summary>

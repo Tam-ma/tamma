@@ -130,6 +130,18 @@ public class InlineToolLoopRunnerSummaryTests
     }
 
     [Test]
+    public async Task ASavedOverrideWithoutTheMessages_IsNotUsed_AndNothingIsLost()
+    {
+        _prompts.Override(Tenant, "summarize-conversation", "Summarize.");
+
+        var (result, messages) = await RunAsync(Tenant);
+
+        result.Response.Success.Should().BeTrue();
+        _calls.Should().ContainSingle("only the agent's own call is made");
+        messages.Should().HaveCount(12);
+    }
+
+    [Test]
     public async Task TheRunsOwnMessages_AreReportedWhole_AlsoTheOnesSummarizedAway()
     {
         var (result, messages) = await RunAsync(Tenant, steps: 5);

@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using Tamma.Api.Services.Orchestrator.Tools;
+using Tamma.Api.Services.PromptStore;
 using Tamma.Api.Services.Tasks;
 using Tamma.Core.Redaction;
 using Tamma.Data.Entities;
@@ -34,7 +35,8 @@ public sealed record OrchestratorHandoff(string Text, int OpenWorkflows, int Ope
     public async Task<string> ForChatAsync(Func<string, Task<bool>> canReadRepository)
     {
         var allowed = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
-        var sb = new StringBuilder(Header).AppendLine();
+        var budget = MaxChars - Header.Length - BlockChars;
+        var sb = new StringBuilder();
         sb.AppendLine($"Open dispatched workflows ({OpenWorkflows}):");
         var assignmentsStarted = false;
         foreach (var e in Entries)
@@ -54,14 +56,25 @@ public sealed record OrchestratorHandoff(string Text, int OpenWorkflows, int Ope
                     allowed[repo] = full;
                 }
             }
-            if (!TryAppend(sb, full ? e.Head + e.Details : e.Head, MaxChars)) break;
+            if (!TryAppend(sb, full ? e.Head + e.Details : e.Head, budget)) break;
         }
         if (!assignmentsStarted) sb.AppendLine($"Open assignments ({OpenAssignments}):");
-        return Clip(sb.ToString(), MaxChars - 3);
+        return Compose(Header, sb.ToString(), MaxChars);
     }
 
     /// <summary>Every handoff message starts with this, so a newer one replaces it.</summary>
     public const string Marker = "[Handoff]";
+
+    /// <summary>How a handoff message starts, for telling it from other messages.</summary>
+    internal const string Start = Marker + " The Orchestrator's model changed";
+
+    /// <summary>More than the lines around the data take.</summary>
+    private const int BlockChars = 100;
+
+    /// <summary>The server's own words, then everything read from events and workflows as data.</summary>
+    private static string Compose(string header, string data, int maxChars)
+        => header + OrchestratorSession.DataBlock("handoff",
+            Clip(PromptStoreService.EscapeBlockClosers(data.Trim()), Math.Max(0, maxChars - header.Length - BlockChars)));
 
     /// <summary>The newest dispatched workflows whose status is read; older ones are not listed.</summary>
     public const int MaxWorkflows = 20;
@@ -103,7 +116,7 @@ public sealed record OrchestratorHandoff(string Text, int OpenWorkflows, int Ope
         var assignments = await OpenAssignmentsAsync(tenantId, events).ConfigureAwait(false);
 
         var header = new StringBuilder()
-            .AppendLine($"{Marker} The Orchestrator's model changed from {fromModel} to {toModel}. Read this before you act. (as of {asOf:O})")
+            .AppendLine($"{Start} from {fromModel} to {toModel}. Read this before you act. (as of {asOf:O})")
             .AppendLine("Nothing was restarted. Continue each open workflow and assignment where it is; answer any waiting message.")
             .ToString();
 
@@ -134,15 +147,14 @@ public sealed record OrchestratorHandoff(string Text, int OpenWorkflows, int Ope
             items.AppendLine($"... and {heads.Count - shown} more open items not shown here (find them by their ORCHESTRATOR.WORKFLOW.DISPATCHED and TASK.ASSIGNED events).");
 
         // 2. What is left: a third to the context, the rest to the recent events.
-        var left = Math.Max(0, maxChars - header.Length - items.Length - 64);
+        var left = Math.Max(0, maxChars - header.Length - items.Length - 64 - BlockChars);
         var contextText = string.IsNullOrWhiteSpace(context) ? "(none)" : Clip(context, left / 3);
         var eventsBudget = Math.Max(0, left - contextText.Length);
         var recent = new StringBuilder();
         foreach (var line in await RecentEventLinesAsync(tenantId, events).ConfigureAwait(false))
             if (!TryAppend(recent, line + "\n", eventsBudget)) break;
 
-        var text = new StringBuilder(header)
-            .AppendLine()
+        var text = new StringBuilder()
             .AppendLine("Context:").AppendLine(contextText)
             .AppendLine()
             .AppendLine("Recent events:").Append(recent)
@@ -153,7 +165,7 @@ public sealed record OrchestratorHandoff(string Text, int OpenWorkflows, int Ope
         var entries = workflows.Select((w, i) => new Entry(true, heads[i], details[i], w.Repository))
             .Concat(assignments.Select((a, i) => new Entry(false, heads[workflows.Count + i], details[workflows.Count + i], a.Repository)))
             .ToList();
-        return new OrchestratorHandoff(Clip(text, maxChars - 3), workflows.Count, assignments.Count)
+        return new OrchestratorHandoff(Compose(header, text, maxChars), workflows.Count, assignments.Count)
         {
             Header = header,
             Entries = entries,

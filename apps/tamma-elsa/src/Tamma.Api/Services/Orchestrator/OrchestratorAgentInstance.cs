@@ -606,7 +606,7 @@ public sealed class OrchestratorAgentInstance
                 $"Escalation raised (id={escalation.EscalationId}, issue={escalation.IssueId}, outcome={escalation.Outcome}).\n" +
                 $"Lineage:\n{escalation.LineageJson}\n" +
                 "Respond with JSON: {\"routing\":\"disposition\",\"disposition\":\"resolved\"|\"overridden\"|\"abandoned\",\"note\":\"...\",\"reasoningSummary\":\"...\"} " +
-                "or {\"routing\":\"assign-to-role\",\"roleWire\":\"<role>\",\"basis\":\"repo-access\",\"reasoningSummary\":\"...\"}.");
+                "or {\"routing\":\"assign-to-role\",\"roleWire\":\"owner\"|\"admin\"|\"member\",\"basis\":\"repo-access\",\"reasoningSummary\":\"...\"}.");
             Session.CompactIfNeeded(config.MaxSessionTokens, config.CompactAfterTurns);
 
             var turn = await RunTurnAndTrackSpendAsync(
@@ -648,6 +648,13 @@ public sealed class OrchestratorAgentInstance
             var assignRes = await _taskAssignment.AssignAsync(
                 _tenantId, taskRef, roleAssign.RoleWire, roleAssign.Basis.ToWire(), escalation.RulesReference, ct)
                 .ConfigureAwait(false);
+            if (!assignRes.IsAccepted && roleAssign.RoleWire != OrchestratorOutcomeParser.DefaultPersonRole)
+                assignRes = await _taskAssignment.AssignAsync(_tenantId, taskRef, OrchestratorOutcomeParser.DefaultPersonRole,
+                    roleAssign.Basis.ToWire(), escalation.RulesReference, ct).ConfigureAwait(false);
+            // Nobody has it: not handled, so the item is not acknowledged and comes again.
+            if (!assignRes.IsAccepted)
+                throw new TammaError("ORCHESTRATOR.ESCALATION.UNASSIGNED", $"No one could take escalation {escalation.EscalationId}: {assignRes.RefusalReason}",
+                    retryable: true, severity: TammaErrorSeverity.High);
 
             await EmitDecisionMadeAsync(
                 kind: "escalation",
@@ -1251,8 +1258,7 @@ public sealed class OrchestratorAgentInstance
     {
         // The first message is the system prompt's place; each turn fills it.
         var chat = new List<ConversationMessage> { new() { Role = "system", Content = string.Empty } };
-        if (!string.IsNullOrWhiteSpace(Session.BootstrapContext))
-            chat.Add(new ConversationMessage { Role = "system", Content = Session.BootstrapContext });
+        if (Session.BootstrapMessage() is { } recentEvents) chat.Add(recentEvents);
         return chat;
     }
 
@@ -1396,7 +1402,8 @@ public sealed class OrchestratorAgentInstance
         AcceptanceRequest request, DocumentTypeKey docType, HumanAcceptanceVerdict verdict, CancellationToken ct)
     {
         var correlationId = request.DecisionSessionId.ToString("D");
-        var role = string.IsNullOrWhiteSpace(verdict.RoleWire) ? "security" : verdict.RoleWire;
+        // The rules name the expertise the decision needs, an agent role; the decision itself goes to people.
+        var role = OrchestratorOutcomeParser.PersonRole(verdict.RoleWire);
         _logger.LogWarning(
             "Acceptance of {DocumentType} {DocumentId} needs a person ({Ids}); assigning to {Role}. tenant {TenantId}",
             docType.ToWire(), request.Document.Id, string.Join(", ", verdict.Ids), role, _tenantId);
@@ -1420,7 +1427,7 @@ public sealed class OrchestratorAgentInstance
                 ["code"] = verdict.Code,
                 ["detail"] = Bounded(verdict.Reason, 1024),
                 ["ids"] = verdict.Ids,
-                ["role"] = role,
+                ["role"] = verdict.RoleWire ?? role,
                 ["documentId"] = request.Document.Id.ToString(),
                 ["documentType"] = docType.ToWire(),
                 ["decisionSessionId"] = correlationId,

@@ -68,10 +68,12 @@ public class PromptEndpointsUpsertConflictTests
     [TestCase("developer", null, "")]
     [TestCase("developer", null, null)]
     [TestCase("orchestrator", "decide-acceptance", "Decide. {{reviewFacts}}")]
+    [TestCase("orchestrator", "summarize-conversation", "Summarize.")]
     public async Task AnUnusableTemplate_IsRefused_AndNotSaved(string role, string? action, string? template)
     {
         var published = MadeUpPrompts.State(new Dictionary<string, string>(MadeUpPrompts.Files())
         {
+            ["orchestrator/summarize-conversation"] = SignedPromptStore.File("Sum up. {{messages}}", extra: "variables: messages\nenableTools: false\nmaxTokens: 1000\n"),
             ["orchestrator/decide-acceptance"] = SignedPromptStore.File("Decide. {{request}}", extra: "variables: request\nenableTools: false\nmaxTokens: 1000\n"),
         });
         var store = new PromptStoreService(new Mock<IPromptRepository>(MockBehavior.Strict).Object, published);
