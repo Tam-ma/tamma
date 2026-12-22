@@ -394,6 +394,14 @@ public static class AgentConfigValidator
             }
         }
 
+        // The system prompt has one place: the prompt store.
+        if (obj.TryGetProperty("systemPrompt", out _))
+        {
+            errors.Add(
+                $"roles.{role}.systemPrompt is not a setting. "
+                + $"Use PUT /api/prompts/system/{RolePhaseMap.NormalizeRole(role)}.");
+        }
+
         // providerChain shape
         if (obj.TryGetProperty("providerChain", out var chain) &&
             chain.ValueKind == JsonValueKind.Array)

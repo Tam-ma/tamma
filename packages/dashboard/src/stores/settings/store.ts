@@ -2,18 +2,17 @@
  * Settings Zustand Store
  *
  * Central state for all settings UI data: agents config, security config,
- * provider health, diagnostics, and prompt templates.
+ * provider health and diagnostics.
  */
 
 import { create } from 'zustand';
 import type { IAgentsConfig, SecurityConfig, DiagnosticsEvent } from '@tamma/shared';
-import type { HealthStatusEntry, PromptTemplateEntry } from '../../services/settings/settings-api-client.js';
+import type { HealthStatusEntry } from '../../services/settings/settings-api-client.js';
 import {
   agentsApi,
   securityApi,
   healthApi,
   diagnosticsApi,
-  promptsApi,
 } from '../../services/settings/settings-api-client.js';
 
 export interface SettingsState {
@@ -42,13 +41,6 @@ export interface SettingsState {
   diagnosticsLoading: boolean;
   diagnosticsError: string | null;
   loadDiagnostics: (options?: { limit?: number; type?: string; since?: number }) => Promise<void>;
-
-  // Prompts
-  promptTemplates: Record<string, PromptTemplateEntry>;
-  promptsLoading: boolean;
-  promptsError: string | null;
-  loadPromptTemplates: () => Promise<void>;
-  savePromptTemplate: (role: string, template: PromptTemplateEntry) => Promise<void>;
 }
 
 export const useSettingsStore = create<SettingsState>((set) => ({
@@ -125,32 +117,6 @@ export const useSettingsStore = create<SettingsState>((set) => ({
       set({ diagnosticsEvents: events, diagnosticsLoading: false });
     } catch (err) {
       set({ diagnosticsError: err instanceof Error ? err.message : 'Failed to load diagnostics', diagnosticsLoading: false });
-    }
-  },
-
-  // Prompts
-  promptTemplates: {},
-  promptsLoading: false,
-  promptsError: null,
-  loadPromptTemplates: async () => {
-    set({ promptsLoading: true, promptsError: null });
-    try {
-      const templates = await promptsApi.getTemplates();
-      set({ promptTemplates: templates, promptsLoading: false });
-    } catch (err) {
-      set({ promptsError: err instanceof Error ? err.message : 'Failed to load prompt templates', promptsLoading: false });
-    }
-  },
-  savePromptTemplate: async (role: string, template: PromptTemplateEntry) => {
-    set({ promptsLoading: true, promptsError: null });
-    try {
-      await promptsApi.updateTemplate(role, template);
-      // Reload all templates to get consistent state
-      const templates = await promptsApi.getTemplates();
-      set({ promptTemplates: templates, promptsLoading: false });
-    } catch (err) {
-      set({ promptsError: err instanceof Error ? err.message : 'Failed to save prompt template', promptsLoading: false });
-      throw err;
     }
   },
 }));

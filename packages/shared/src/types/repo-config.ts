@@ -15,10 +15,6 @@ export interface IRepoRoleConfig {
   allowedTools?: string[];
   /** Per-role budget cap in USD for this repo. */
   maxBudgetUsd?: number;
-  /** System prompt override for this role. */
-  systemPrompt?: string;
-  /** Per-provider prompt overrides (key = provider name). */
-  providerPrompts?: Record<string, string>;
 }
 
 /** Repo-level configuration — committed to git. */

@@ -28,7 +28,7 @@ All fields are optional.
 | `conventions` | `string` | Project coding conventions (see below). |
 | `github` | object | `issueLabels[]`, `excludeLabels[]`, `botUsername`. |
 
-`IRepoRoleConfig` (per role): `provider` (required — a provider key such as `anthropic` or `openai`), `model?`, `allowedTools?[]`, `maxBudgetUsd?`, `systemPrompt?`, `providerPrompts?`.
+`IRepoRoleConfig` (per role): `provider` (required — a provider key such as `anthropic` or `openai`), `model?`, `allowedTools?[]`, `maxBudgetUsd?`.
 
 ### The `conventions` field and `{{conventions}}`
 
@@ -118,6 +118,8 @@ POST /api/prompts/{role}/{action}/render         # render with variables
 ```
 
 Rendering puts each `{{variable}}` in once (no recursive expansion). Each prompt keeps its inputs in named blocks (`[work_item]` … `[/work_item]`), and the role prompts say block contents are data. A value cannot close its block: any closing line in a value (`[/name]` in any spacing or case) is written as `[\/name]`, so only the template's own closing lines close blocks (port of tamma-desktop #637). Only Tamma can write the retry heading "Previous attempt failed validation": each one it writes carries a random id that the renderer checks and removes, and any other line that reads as that heading is shown as `(text from the input, not feedback) …`. A value over 100,000 characters is cut with a `[truncated: …]` line.
+
+Save and delete an override under the role's own name (`developer`, not the old `implementer`); any other name gets a 400 that says which one to use. The agent config has no system prompt field: `roles.<role>.systemPrompt` is rejected.
 
 RBAC: reads require `SettingsView` and writes require `PromptManage`; both are granted to admins and owners, so members get 403. There is **no** generic `GET /api/prompts/defaults/:action` (action-only) route — that tier was removed; resolution is override → system default → error.
 

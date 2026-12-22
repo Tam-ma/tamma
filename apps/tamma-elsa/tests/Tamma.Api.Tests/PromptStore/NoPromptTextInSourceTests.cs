@@ -20,9 +20,18 @@ public class NoPromptTextInSourceTests
 
     private static readonly string[] Extensions = [".cs", ".json", ".md", ".txt", ".yml", ".yaml"];
 
-    /// <summary>"You are a …" (but not the account page's "You are the only owner …"), or a SystemPrompt set to a text.</summary>
+    private const string Text = @"[$@]*(?:""""""+\s*|"")[^""\s]";
+
+    /// <summary>
+    /// "You are a …" (but not the account page's "You are the only owner …"), a SystemPrompt set to a text in code or
+    /// JSON, or a chat message with the role "system" and a text.
+    /// </summary>
     private static readonly Regex PromptText = new(
-        @"\bYou are (?:an?|the|Tamma)\b(?! only owner)|SystemPrompt\s*=\s*[$@]*""+[^""\s]", RegexOptions.IgnoreCase);
+        @"\bYou are (?:an?|the|Tamma)\b(?! only owner)"
+        + @"|System_?Prompt""?\s*[:=]\s*" + Text
+        + @"|ChatMessage\(\s*(?:Role:\s*)?""system""\s*,\s*(?:Content:\s*)?" + Text
+        + @"|\bRole\s*=\s*""system""\s*,\s*Content\s*=\s*" + Text,
+        RegexOptions.IgnoreCase);
 
     private static readonly Regex CommentLine = new(@"^\s*//.*$", RegexOptions.Multiline);
 
@@ -34,11 +43,35 @@ public class NoPromptTextInSourceTests
             .Where(f => Extensions.Contains(Path.GetExtension(f)))
             .Select(f => (Path: f, Name: Path.GetRelativePath(src, f).Replace('\\', '/')))
             .Where(f => !f.Name.Split('/').Any(part => part is "bin" or "obj" or "node_modules"))
-            .Where(f => PromptText.IsMatch(CommentLine.Replace(File.ReadAllText(f.Path), "")))
+            .Where(f => HasPromptText(File.ReadAllText(f.Path)))
             .Select(f => f.Name);
 
         found.Should().BeEquivalentTo(NotMovedYet);
     }
+
+    [TestCase("Text = \"You are a made-up helper.\"")]
+    [TestCase("SystemPrompt = \"Made-up text.\"")]
+    [TestCase("SystemPrompt = \"\"\"\n    Made-up text.\n    \"\"\"")]
+    [TestCase("new ChatMessage(\"system\", \"Made-up text.\")")]
+    [TestCase("new ChatMessage(\n    Role: \"system\",\n    Content: $\"Made-up {text}.\")")]
+    [TestCase("new() { Role = \"system\", Content = \"Made-up text.\" }")]
+    [TestCase("{ \"systemPrompt\": \"Made-up text.\" }")]
+    [TestCase("{ \"SystemPrompt\" : \"Made-up text.\" }")]
+    [TestCase("{ \"system_prompt\": \"Made-up text.\" }")]
+    public void Each_way_to_write_a_system_prompt_is_caught(string source)
+        => HasPromptText(source).Should().BeTrue();
+
+    [TestCase("// You are a made-up helper.")]
+    [TestCase("SystemPrompt = stored.Body")]
+    [TestCase("SystemPrompt = \"\";")]
+    [TestCase("new ChatMessage(\"system\", stored.Body)")]
+    [TestCase("new ChatMessage(\"user\", \"Made-up text.\")")]
+    [TestCase("{ \"systemPrompt\": \"\" }")]
+    [TestCase("{ \"systemPrompt\": null }")]
+    public void Other_text_is_not(string source)
+        => HasPromptText(source).Should().BeFalse();
+
+    private static bool HasPromptText(string source) => PromptText.IsMatch(CommentLine.Replace(source, ""));
 
     private static string Src()
     {

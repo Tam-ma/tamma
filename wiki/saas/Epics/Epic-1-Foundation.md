@@ -11,7 +11,7 @@ Epic 1 lays the two foundational abstractions that keep Tamma vendor-neutral: an
 
 The epic also delivers the reference implementations the rest of the system boots on: Claude Code as the primary CLI-agent provider, GitHub as the primary Git platform, and the first version of the CLI binary (`tamma start / server / api`) that bundles engine, worker, and service modes. Together these give Tamma a working "one happy path" end-to-end before additional providers and platforms are added.
 
-A third track in Epic 1 adds extensibility: additional AI provider adapters (OpenCode, OpenRouter, Zen MCP delivered; OpenAI / Copilot / Gemini / z.ai / local LLMs still planned), additional Git platforms as ready-but-unimplemented stories (Gitea, Forgejo, Bitbucket, Azure DevOps, plain Git), and an agent-customization layer (`AgentPromptRegistry`, `RoleBasedAgentResolver`) that lets users override per-role prompts without forking the provider.
+A third track in Epic 1 adds extensibility: additional AI provider adapters (OpenCode, OpenRouter, Zen MCP delivered; OpenAI / Copilot / Gemini / z.ai / local LLMs still planned), additional Git platforms as ready-but-unimplemented stories (Gitea, Forgejo, Bitbucket, Azure DevOps, plain Git), and an agent-customization layer (`RoleBasedAgentResolver`) that maps roles to providers; prompts live in the [Prompt Store](Epic-27-Prompt-Store.md).
 
 ## Architecture
 
@@ -30,7 +30,7 @@ The CLI (`@tamma/cli`) wires the provider and platform factories into three runt
 | `OpenRouterProvider` | Multi-model LLM API gateway | `packages/providers/src/openrouter-provider.ts` | Done |
 | `ZenMCPProvider` | LLM API via Zen MCP | `packages/providers/src/zen-mcp-provider.ts` | Done |
 | `SecureAgentProvider` | Generic decorator that adds input/output sanitization + redaction to any `IAgentProvider` | `packages/providers/src/secure-agent-provider.ts` | Done |
-| `AgentPromptRegistry` + `RoleBasedAgentResolver` | Role→agent mapping with per-role prompt overrides | `packages/providers/src/agent-prompt-registry.ts`, `role-based-agent-resolver.ts` | In progress (1-13) |
+| `RoleBasedAgentResolver` | Role→agent mapping | `packages/providers/src/role-based-agent-resolver.ts` | In progress (1-13) |
 | `@tamma/platforms` — `IGitPlatform` | Single interface for repo / branch / PR / issue / comment / commit / CI | `packages/platforms/src/types/git-platform.interface.ts` | Done |
 | `GitHubPlatform` | Octokit-based reference implementation with rate limiter and error mapper | `packages/platforms/src/github/*` | Done |
 | GitLab / Gitea / Forgejo / Bitbucket / Azure DevOps | Story briefs + context XML; code not yet landed | `docs/stories/epic-1/story-1-6`, `story-1-11` | Drafted |
@@ -166,7 +166,7 @@ Every step between `TammaEngine` and the external world goes through an interfac
 - [Epic 4](Epic-4-Event-Sourcing.md) wires `IEventStore` into the engine.
 - [Epic 5](Epic-5-Observability.md) adds structured logging + metrics + dashboard on top of `@tamma/observability`.
 - [Epic 6](Epic-6-Context-Knowledge.md) adds context/RAG/MCP layer consumed by providers.
-- [Epic 9](Epic-9-Agent-Management.md) extends `AgentPromptRegistry` / `RoleBasedAgentResolver` into full multi-agent orchestration.
+- [Epic 9](Epic-9-Agent-Management.md) extends `RoleBasedAgentResolver` into full multi-agent orchestration.
 - [Epic 31](Epic-31-Multi-Git-Platform.md) completes the Git-platform implementations for GitLab / Gitea / Forgejo / Bitbucket / Azure DevOps.
 
 ## Current state
@@ -179,7 +179,7 @@ Every step between `TammaEngine` and the external world goes through an interfac
 - `GitHubPlatform` with rate limiter and error mapper — used in production by the deployed engine.
 - CLI with `start`, `server`, `api`, `init`, `status`, `execute-agent`, `process-issue`, `upgrade` commands.
 - `TammaEngine` orchestrator with state machine (`EngineState` enum) and injectable `IEventStore`.
-- `AgentPromptRegistry` + `RoleBasedAgentResolver` (Story 1-13 in progress — benchmarks and A/B testing still TODO).
+- `RoleBasedAgentResolver` (Story 1-13 in progress — benchmarks and A/B testing still TODO).
 - Marketing site at tamma.dev on Cloudflare Workers (Story 1-12).
 
 **Stubbed / drafted only:**

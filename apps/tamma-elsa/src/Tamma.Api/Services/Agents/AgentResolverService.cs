@@ -129,13 +129,10 @@ public sealed class AgentResolverService : IAgentResolverService
             }
         }
 
-        // 3) The system prompt, when the tenant's agent config sets none
-        if (string.IsNullOrWhiteSpace(resolved.SystemPrompt))
-        {
-            if (_promptStore is null)
-                throw new InvalidOperationException("Agent resolution needs the prompt store for the role's system prompt.");
-            resolved = resolved with { SystemPrompt = await _promptStore.RequireRoleSystemAsync(tenantId, role) };
-        }
+        // 3) The system prompt: only the prompt store has it, the tenant's own included
+        if (_promptStore is null)
+            throw new InvalidOperationException("Agent resolution needs the prompt store for the role's system prompt.");
+        resolved = resolved with { SystemPrompt = await _promptStore.RequireRoleSystemAsync(tenantId, role) };
 
         // 4) Validate
         ValidateResolved(resolved);
@@ -746,7 +743,6 @@ public sealed class AgentResolverService : IAgentResolverService
         var temperature = GetDoubleOrDefault(roleOverride, "temperature", baseConfig.Temperature);
         var maxTokens = GetIntOrDefault(roleOverride, "maxTokens", baseConfig.MaxTokens);
         var tokenBudget = GetIntOrDefault(roleOverride, "tokenBudget", baseConfig.TokenBudget);
-        var systemPrompt = GetStringOrDefault(roleOverride, "systemPrompt", baseConfig.SystemPrompt);
         var handle = GetStringOrDefault(roleOverride, "handle", baseConfig.Handle);
         var tools = GetStringArrayOrDefault(roleOverride, "tools", baseConfig.Tools);
 
@@ -760,7 +756,6 @@ public sealed class AgentResolverService : IAgentResolverService
             MaxTokens = maxTokens,
             TokenBudget = tokenBudget,
             Tools = tools,
-            SystemPrompt = systemPrompt,
             Source = "tenant-override",
         };
     }

@@ -220,14 +220,15 @@ public class AgentResolverServiceTests
     }
 
     [Test]
-    public async Task ResolveAsync_TenantOverride_With_SystemPrompt_Propagates()
+    public async Task ResolveAsync_SystemPromptInTheAgentConfig_IsNotUsed()
     {
         var tenantId = Guid.NewGuid();
         var json = JsonDocument.Parse("""
             {
               "roles": {
                 "developer": {
-                  "systemPrompt": "Custom tenant-specific system prompt."
+                  "model": "made-up-model",
+                  "systemPrompt": "Made-up text."
                 }
               }
             }
@@ -237,7 +238,8 @@ public class AgentResolverServiceTests
 
         var result = await _service.ResolveAsync(tenantId, "developer");
 
-        result.SystemPrompt.Should().Be("Custom tenant-specific system prompt.");
+        result.Model.Should().Be("made-up-model");
+        result.SystemPrompt.Should().Be(MadeUpPrompts.System("developer"));
     }
 
     // -----------------------------------------------------------------------

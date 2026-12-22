@@ -150,6 +150,8 @@ public static class PromptEndpoints
         ITenantContext tenantContext,
         PublishedPromptState published)
     {
+        if (!RoleActionParsing.TryCanonicalRole(role, out var roleError)) return roleError;
+
         if (!RoleActionParsing.TryParsePrompt(role, action, published, out var parseError))
         {
             return parseError;
@@ -206,6 +208,8 @@ public static class PromptEndpoints
         ITenantContext tenantContext,
         PublishedPromptState published)
     {
+        if (!RoleActionParsing.TryCanonicalRole(role, out var roleError)) return roleError;
+
         if (!RoleActionParsing.TryParsePrompt(role, action, published, out var parseError))
         {
             return parseError;
@@ -242,6 +246,8 @@ public static class PromptEndpoints
         ClaimsPrincipal principal,
         ITenantContext tenantContext)
     {
+        if (!RoleActionParsing.TryCanonicalRole(role, out var roleError)) return roleError;
+
         var userId = TryGetUserId(principal);
         var input = new UpsertPromptInput(
             Template: req.Template,
@@ -271,6 +277,8 @@ public static class PromptEndpoints
         ClaimsPrincipal principal,
         ITenantContext tenantContext)
     {
+        if (!RoleActionParsing.TryCanonicalRole(role, out var roleError)) return roleError;
+
         var userId = TryGetUserId(principal);
         // IMP-2: DCB RESET event is emitted inside the store method.
         if (tenantContext.TenantId is not Guid tenantId || tenantId == Guid.Empty)

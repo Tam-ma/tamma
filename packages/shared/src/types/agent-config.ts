@@ -101,10 +101,6 @@ export interface IAgentRoleConfig {
   maxBudgetUsd?: number;
   /** Permission mode for this role */
   permissionMode?: PermissionMode;
-  /** System prompt override for this role */
-  systemPrompt?: string;
-  /** Per-provider prompt overrides (key = provider name) */
-  providerPrompts?: Record<string, string>;
 }
 
 // Also export as AgentRoleConfig for backward compatibility with story spec

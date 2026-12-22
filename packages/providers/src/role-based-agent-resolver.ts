@@ -29,7 +29,6 @@ import type { DiagnosticsQueue } from '@tamma/shared/telemetry';
 import type { IProviderHealthTracker } from './types.js';
 import type { IAgentProviderFactory } from './agent-provider-factory.js';
 import type { IAgentProvider, AgentTaskConfig } from './agent-types.js';
-import type { IAgentPromptRegistry } from './agent-prompt-registry.js';
 import { ProviderChain } from './provider-chain.js';
 import type { IProviderChain } from './provider-chain.js';
 import { SecureAgentProvider } from './secure-agent-provider.js';
@@ -66,8 +65,6 @@ export interface RoleBasedAgentResolverOptions {
   factory: IAgentProviderFactory;
   /** Health tracker for circuit breaker per provider+model */
   health: IProviderHealthTracker;
-  /** Prompt registry for template resolution and rendering */
-  promptRegistry: IAgentPromptRegistry;
   /** Diagnostics queue for instrumentation events */
   diagnostics: DiagnosticsQueue;
   /** Optional cost tracker for budget enforcement */
@@ -112,16 +109,6 @@ export interface IRoleBasedAgentResolver {
   ): Partial<AgentTaskConfig>;
 
   /**
-   * Get a rendered prompt for a role and provider.
-   * Sanitizes variable values to prevent template injection.
-   */
-  getPrompt(
-    role: AgentType,
-    providerName: string,
-    vars?: Record<string, string>,
-  ): string;
-
-  /**
    * Get the agent role mapped to a workflow phase.
    * Synchronous lookup via config.phaseRoleMap then DEFAULT_PHASE_ROLE_MAP.
    */
@@ -146,7 +133,6 @@ export class RoleBasedAgentResolver implements IRoleBasedAgentResolver {
   private readonly config: AgentsConfig;
   private readonly factory: IAgentProviderFactory;
   private readonly health: IProviderHealthTracker;
-  private readonly promptRegistry: IAgentPromptRegistry;
   private readonly diagnostics: DiagnosticsQueue;
   private readonly costTracker: ICostTracker | undefined;
   private readonly sanitizer: IContentSanitizer | undefined;
@@ -169,7 +155,6 @@ export class RoleBasedAgentResolver implements IRoleBasedAgentResolver {
     this.config = options.config;
     this.factory = options.factory;
     this.health = options.health;
-    this.promptRegistry = options.promptRegistry;
     this.diagnostics = options.diagnostics;
     if (options.costTracker !== undefined) {
       this.costTracker = options.costTracker;
@@ -350,29 +335,6 @@ export class RoleBasedAgentResolver implements IRoleBasedAgentResolver {
     }
 
     return result;
-  }
-
-  /**
-   * Get a rendered prompt for a role and provider.
-   *
-   * Sanitizes variable values by stripping `{{` and `}}` to prevent
-   * template injection. Delegates to promptRegistry.render() for
-   * template resolution and interpolation.
-   */
-  getPrompt(
-    role: AgentType,
-    providerName: string,
-    vars?: Record<string, string>,
-  ): string {
-    // Sanitize vars: strip {{ and }} from values to prevent template injection
-    const sanitizedVars: Record<string, string> = {};
-    if (vars !== undefined) {
-      for (const [key, value] of Object.entries(vars)) {
-        sanitizedVars[key] = value.replace(/\{\{/g, '').replace(/\}\}/g, '');
-      }
-    }
-
-    return this.promptRegistry.render(role, providerName, sanitizedVars);
   }
 
   /**

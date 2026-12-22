@@ -186,16 +186,12 @@ describe('Type conformance', () => {
       allowedTools: ['Read', 'Write', 'Edit', 'Bash'],
       maxBudgetUsd: 5.0,
       permissionMode: 'default',
-      systemPrompt: 'You are an expert developer.',
-      providerPrompts: { openrouter: 'Specialized prompt for openrouter' },
     };
 
     expect(config.providerChain).toHaveLength(2);
     expect(config.allowedTools).toHaveLength(4);
     expect(config.maxBudgetUsd).toBe(5.0);
     expect(config.permissionMode).toBe('default');
-    expect(config.systemPrompt).toBeDefined();
-    expect(config.providerPrompts).toBeDefined();
   });
 
   it('should allow PermissionMode in AgentRoleConfig.permissionMode', () => {

@@ -19,7 +19,7 @@ import type { ILogger } from '../contracts/index.js';
  * Interface for content sanitization.
  * Extracted for Dependency Inversion Principle (DIP) consistency with
  * IProviderHealthTracker (9-3), IAgentProviderFactory (9-4),
- * IProviderChain (9-5), IAgentPromptRegistry (9-6).
+ * IProviderChain (9-5).
  */
 export interface IContentSanitizer {
   /**

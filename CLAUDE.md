@@ -546,6 +546,8 @@ For the system prompt `(tenantId, role)`:
 2. The published `role/_system`
 3. Otherwise an error that names the role. There is no built-in text. A caller that sends only a role uses `PromptStoreService.RequireRoleSystemAsync`, which also reads old role names through `RolePhaseMap`.
 
+Overrides live only in `prompt_overrides`, under the role's own name; PUT, DELETE and reset answer 400 for an old or unknown role name. The agent config has no `systemPrompt` field.
+
 **No per-user override layer in SaaS.** Member users see the tenant_admin's resolved prompt without edit access. Per-user personalization on top of tenant prompts is intentionally NOT a feature — keeps audit/compliance simple and avoids "one user's customization broke an agent run" support cases.
 
 ### RBAC
