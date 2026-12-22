@@ -13,6 +13,7 @@ namespace Tamma.FlowRunner;
 ///   sandbox  --definition &lt;file&gt; --script &lt;replies.json&gt; [--engine N] [--break …|--step] [--store memory]
 ///   replay   --definition &lt;file&gt; --recording &lt;run.jsonl&gt; [--against &lt;file&gt;] [--engine N]
 ///   manifest --flows &lt;dir&gt;
+///   batch    --out &lt;dir&gt; [--parallel N]
 /// </code>
 /// Events go to stdout as JSON lines; control lines are read from stdin while paused.
 /// </summary>
@@ -20,6 +21,8 @@ public static class Program
 {
     public const int ExitOk = 0;
     public const int ExitDifferences = 1;
+    /// <summary>A run in a batch that threw; on its own it would have crashed the process.</summary>
+    public const int ExitFailed = 1;
     public const int ExitUsage = 2;
     public const int ExitNeedsNewerEngine = 3;
     public const int ExitNotFinished = 4;
@@ -56,6 +59,9 @@ public static class Program
             await stderr.WriteLineAsync($"{e.Message}\n\n{Options.Usage}").ConfigureAwait(false);
             return ExitUsage;
         }
+
+        if (options.Command == "batch")
+            return await Batch.RunAsync(options.OutDir!, options.Parallel, stdin, stdout, stderr, ct).ConfigureAwait(false);
 
         if (options.Command == "manifest")
         {
@@ -353,9 +359,12 @@ public sealed record Options
                     [--store memory] [--flows <dir>]
           replay    --definition <file> --recording <run.jsonl> [--against <file>] [--engine N] [--flows <dir>]
           manifest  --flows <dir>
+          batch     --out <dir> [--parallel N]
 
         Events are JSON lines on stdout. While paused at a breakpoint, stdin takes:
           resume | step | abort | breakpoints [<activity> ...]
+        A batch reads one dry run per stdin line, {"id": "...", "args": ["dry-run", ...]}, and writes
+        <out>/<id>.jsonl for each, plus one stdout line {"id", "exit", "stderr"} as it ends.
         Exit codes: 0 ok, 1 replay found differences, 2 usage, 3 needs a newer engine, 4 run did not finish.
         """;
 
@@ -366,6 +375,8 @@ public sealed record Options
     public string? Stubs { get; init; }
     public string? Against { get; init; }
     public string? FlowsDir { get; init; }
+    public string? OutDir { get; init; }
+    public int Parallel { get; init; } = Environment.ProcessorCount;
     public int? Engine { get; init; }
     public IReadOnlyList<string> Breakpoints { get; init; } = Array.Empty<string>();
     public bool Step { get; init; }
@@ -380,11 +391,11 @@ public sealed record Options
     {
         if (args.Length == 0) throw new UsageException("no command");
         var command = args[0];
-        if (command is not ("dry-run" or "sandbox" or "replay" or "manifest"))
+        if (command is not ("dry-run" or "sandbox" or "replay" or "manifest" or "batch"))
             throw new UsageException($"unknown command '{command}'");
 
-        string? definition = null, script = null, recording = null, against = null, flows = null, title = null, protocol = null, store = null, stubs = null;
-        int? engine = null;
+        string? definition = null, script = null, recording = null, against = null, flows = null, title = null, protocol = null, store = null, stubs = null, outDir = null;
+        int? engine = null, parallel = null;
         var breaks = new List<string>();
         var labels = new List<string>();
         var capabilities = new List<string>();
@@ -402,6 +413,12 @@ public sealed record Options
                 case "--stubs": stubs = Value(); break;
                 case "--against": against = Value(); break;
                 case "--flows": flows = Value(); break;
+                case "--out": outDir = Value(); break;
+                case "--parallel":
+                    if (!int.TryParse(Value(), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var many) || many is < 1 or > 64)
+                        throw new UsageException("--parallel takes a whole number from 1 to 64");
+                    parallel = many;
+                    break;
                 case "--title": title = Value(); break;
                 case "--label": labels.Add(Value()); break;
                 case "--protocol": protocol = Value(); break;
@@ -429,7 +446,14 @@ public sealed record Options
             }
         }
 
-        if (command != "manifest" && definition is null) throw new UsageException($"{command} needs --definition <file>: the runner has no flows of its own");
+        if (command == "batch")
+        {
+            if (string.IsNullOrWhiteSpace(outDir)) throw new UsageException("batch needs --out <dir>");
+            for (var i = 1; i < args.Length; i += 2)
+                if (args[i] is not ("--out" or "--parallel")) throw new UsageException($"{args[i]} goes into the args of a run, not of the batch");
+        }
+        else if (outDir is not null || parallel is not null) throw new UsageException("--out and --parallel go with batch");
+        if (command is not ("manifest" or "batch") && definition is null) throw new UsageException($"{command} needs --definition <file>: the runner has no flows of its own");
         if (command == "manifest" && flows is null) throw new UsageException("manifest needs --flows <dir>: the runner has no flows of its own");
         if (command == "sandbox" && script is null) throw new UsageException("sandbox needs --script <replies.json>");
         if (command == "replay" && recording is null) throw new UsageException("replay needs --recording <run.jsonl>");
@@ -452,6 +476,8 @@ public sealed record Options
             Stubs = stubs,
             Against = against,
             FlowsDir = flows,
+            OutDir = outDir,
+            Parallel = parallel ?? Environment.ProcessorCount,
             Engine = engine,
             Breakpoints = breaks,
             Step = step,
