@@ -9,7 +9,7 @@ Eight full-runtime suites in `tests/Tamma.Activities.Tests/Workflows` were marke
 selected `[Explicit]` fixtures, so they never ran. Run by hand, 7 suites failed: 6 of
 them on every test, and `AmbiguityThreadingExecutionTests` on 1 of 4. They are now
 tagged `[Category("WorkflowExecution")]` (`ElsaRuntimeHarness.Category`) and run in
-CI's `workflow-exec` slice. They also run in a plain local `dotnet test`.
+CI's `workflow-exec` slices. They also run in a plain local `dotnet test`.
 
 Selecting an `[Explicit]` fixture is tricky: `--filter "FullyQualifiedName~A|FullyQualifiedName~B"`
 and `NUnit.Where` both skip it. Only a filter that names a single class selects it.
