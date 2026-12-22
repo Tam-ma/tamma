@@ -73,7 +73,7 @@ public static class SystemPrompts
     // Role catalogue (derived from the AgentRole taxonomy)
     // -----------------------------------------------------------------------
 
-    /// <summary>The 8 agent roles, as wire strings (from <see cref="AgentRole"/>).</summary>
+    /// <summary>The agent roles, as wire strings (from <see cref="AgentRole"/>).</summary>
     public static readonly IReadOnlyList<string> Roles =
         Enum.GetValues<AgentRole>().Select(r => r.ToWire()).ToArray();
 

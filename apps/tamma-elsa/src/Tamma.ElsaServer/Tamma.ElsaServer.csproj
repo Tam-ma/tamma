@@ -16,9 +16,9 @@
     <InternalsVisibleTo Include="Tamma.FlowRunner" />
   </ItemGroup>
 
-  <!-- A test build only (BrainFlowStoreOptions.TestStoreKey): the public key of the test's own flow store. -->
-  <ItemGroup Condition="'$(BrainFlowsTestStoreKey)' != ''">
-    <AssemblyMetadata Include="BrainFlowsTestStoreKey" Value="$(BrainFlowsTestStoreKey)" />
+  <ItemGroup>
+    <!-- The signed store's index, relay client, options and prompt files; the API reads prompts with the same code. -->
+    <Using Include="Tamma.FlowStore" />
   </ItemGroup>
 
   <!-- What a Brain flow definition must look like. The definitions themselves come from the flow store. -->
@@ -45,8 +45,7 @@
          anchor" overload) rather than inheriting it. No new download. -->
     <PackageReference Include="Cronos" Version="0.11.0" />
 
-    <!-- Brain flow store: Ed25519 index signatures, definition schema -->
-    <PackageReference Include="BouncyCastle.Cryptography" Version="2.6.2" />
+    <!-- Brain flow definition schema -->
     <PackageReference Include="NJsonSchema" Version="11.3.2" />
 
     <!-- ELSA Persistence -->
@@ -69,6 +68,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Tamma.Activities\Tamma.Activities.csproj" />
+    <ProjectReference Include="..\Tamma.FlowStore\Tamma.FlowStore.csproj" />
   </ItemGroup>
 
   <!-- Story 38-4 — rule-1 build-time guardrail (TAMMA001). Referenced as an ANALYZER so

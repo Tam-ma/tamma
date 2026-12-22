@@ -42,6 +42,10 @@ OPTIONAL=(
   TAMMA_GITHUB_REPO
   ANTHROPIC_API_KEY
   TAMMA_SERVICE_API_KEY
+  # The signed flow store the API reads its prompts from (the Brain cells' settings).
+  TAMMA_BRAIN_FLOWS_RELAY_URL
+  TAMMA_BRAIN_FLOWS_RELAY_KEY_ID
+  TAMMA_BRAIN_FLOWS_RELAY_KEY
 )
 
 # Same for every production deploy.

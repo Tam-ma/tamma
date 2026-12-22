@@ -17,4 +17,8 @@
     <ProjectReference Include="..\..\src\Tamma.ElsaServer\Tamma.ElsaServer.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <Using Include="Tamma.FlowStore" />
+  </ItemGroup>
+
 </Project>

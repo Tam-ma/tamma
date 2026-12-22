@@ -1533,6 +1533,23 @@ internal static class TammaModelConfiguration
                 .HasDatabaseName("ux_data_keys_scope");
         });
 
+        // The API's kept copy of the prompt store.
+        modelBuilder.Entity<Entities.KeptPromptSetRow>(entity =>
+        {
+            entity.ToTable("kept_prompt_sets");
+            entity.HasKey(e => e.Store);
+            entity.Property(e => e.Store).HasMaxLength(64);
+            entity.Property(e => e.PayloadSha256).IsRequired().HasMaxLength(64);
+            entity.Property(e => e.Envelope).IsRequired();
+        });
+        modelBuilder.Entity<Entities.KeptPrompt>(entity =>
+        {
+            entity.ToTable("kept_prompts");
+            entity.HasKey(e => e.Sha256);
+            entity.Property(e => e.Sha256).HasMaxLength(64);
+            entity.Property(e => e.Content).IsRequired();
+        });
+
         // Remembered answers to tool approvals (port of tamma-desktop #581).
         modelBuilder.Entity<Entities.ApprovalMemoryEntry>(entity =>
         {

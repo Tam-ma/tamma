@@ -73,6 +73,15 @@ for kv in "${ON_IN_PRODUCTION[@]}"; do
   fi
 done
 
+# The API reads its prompts from the signed flow store. A setting the deploy writes
+# and no compose file reads would leave it without them.
+for k in TAMMA_BRAIN_FLOWS_RELAY_URL TAMMA_BRAIN_FLOWS_RELAY_KEY_ID TAMMA_BRAIN_FLOWS_RELAY_KEY; do
+  if ! grep -qx "$k" <<<"$inputs" || ! grep -qE "\\\$\{${k}[:}?-]" "${COMPOSE_FILES[@]}"; then
+    echo "::error::$k must be written by $RENDER and read by a compose file"
+    fail=1
+  fi
+done
+
 # docker-publish runs on every push and PR; only qa-* tags may deploy.
 if ! grep -qF "if: startsWith(github.ref, 'refs/tags/qa-')" .github/workflows/docker-publish.yml; then
   echo "::error::docker-publish.yml's deploy job must stay gated to qa-* tags"

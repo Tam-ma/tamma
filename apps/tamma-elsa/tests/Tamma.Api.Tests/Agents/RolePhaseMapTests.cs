@@ -31,14 +31,15 @@ public class RolePhaseMapTests
     // -----------------------------------------------------------------------
 
     [Test]
-    public void ValidRoles_Should_Contain_All_Eleven_Roles()
+    public void ValidRoles_Should_Contain_All_Roles()
     {
         // 8 → 11 (Story 41-1a): + scrum_master, project_manager, ux_designer.
         RolePhaseMap.ValidRoles.Should().BeEquivalentTo(new[]
         {
             "developer", "tester", "security", "devops",
             "architect", "product_owner", "senior_developer", "tech_writer",
-            "scrum_master", "project_manager", "ux_designer"
+            "scrum_master", "project_manager", "ux_designer",
+            "orchestrator", "sre", "reviewer", "researcher", "dba", "support"
         });
     }
 
@@ -167,12 +168,28 @@ public class RolePhaseMapTests
     [Test]
     public void GetPrimaryPhaseForRole_Every_Primary_Is_In_That_Roles_Set()
     {
-        foreach (var role in RolePhaseMap.ValidRoles)
+        foreach (var role in RolePhaseMap.EligibleActions.Keys.Select(r => r.ToWire()))
         {
             var primary = RolePhaseMap.GetPrimaryPhaseForRole(role);
             RolePhaseMap.IsRoleEligibleForPhase(primary, role)
                 .Should().BeTrue($"primary action '{primary}' must be in role '{role}'s set");
         }
+    }
+
+    [TestCase("orchestrator")]
+    [TestCase("sre")]
+    [TestCase("reviewer")]
+    [TestCase("researcher")]
+    [TestCase("dba")]
+    [TestCase("support")]
+    public void A_Role_Of_The_Prompt_Store_Is_Its_Own_Role_Without_Typed_Actions(string role)
+    {
+        RolePhaseMap.NormalizeRole(role).Should().Be(role);
+        RolePhaseMap.LegacyRoleAliases.Should().NotContainKey(role);
+        RolePhaseMap.EligibleActions.Keys.Should().NotContain(AgentRoleExtensions.Parse(role));
+        RolePhaseMap.IsRoleEligibleForPhase("context-scan", role).Should().BeFalse();
+        Action primary = () => RolePhaseMap.GetPrimaryPhaseForRole(role);
+        primary.Should().Throw<ArgumentException>().WithMessage($"*{role}*no typed actions*");
     }
 
     [Test]
@@ -197,12 +214,12 @@ public class RolePhaseMapTests
     // -----------------------------------------------------------------------
 
     [Test]
-    public void GetEligibleRolesForPhase_ContextScan_Includes_All_Eleven_Roles()
+    public void GetEligibleRolesForPhase_ContextScan_Includes_Every_Role_With_Typed_Actions()
     {
         // Story 41-1a (D4): the three new roles carry context-scan like the
         // incumbent 8 — no asymmetry in the matrix.
         RolePhaseMap.GetEligibleRolesForPhase("context-scan")
-            .Should().BeEquivalentTo(RolePhaseMap.ValidRoles);
+            .Should().BeEquivalentTo(RolePhaseMap.EligibleActions.Keys.Select(r => r.ToWire()));
     }
 
     [Test]
@@ -595,10 +612,8 @@ public class RolePhaseMapTests
 
     [Test]
     [TestCase("implementer", "developer")]
-    [TestCase("reviewer", "senior_developer")]
     [TestCase("documenter", "tech_writer")]
     [TestCase("analyst", "product_owner")]
-    [TestCase("researcher", "product_owner")]
     public void NormalizeRole_LegacyAlias_Resolves(string legacy, string expected)
     {
         RolePhaseMap.NormalizeRole(legacy).Should().Be(expected);

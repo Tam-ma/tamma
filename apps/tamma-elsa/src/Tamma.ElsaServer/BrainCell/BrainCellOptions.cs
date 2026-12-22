@@ -227,18 +227,6 @@ public sealed class BrainCellOptions
         _ => throw new InvalidOperationException($"{name} must be true/false."),
     };
 
-    /// <summary>Decodes base64url (padding optional). Also accepts standard base64.</summary>
-    public static byte[]? DecodeBase64Url(string? raw)
-    {
-        if (string.IsNullOrWhiteSpace(raw)) return null;
-        var s = raw.Trim().Replace('-', '+').Replace('_', '/').TrimEnd('=');
-        switch (s.Length % 4)
-        {
-            case 2: s += "=="; break;
-            case 3: s += "="; break;
-            case 1: return null;
-        }
-        try { return Convert.FromBase64String(s); }
-        catch (FormatException) { return null; }
-    }
+    /// <inheritdoc cref="StoreText.DecodeBase64Url"/>
+    public static byte[]? DecodeBase64Url(string? raw) => StoreText.DecodeBase64Url(raw);
 }

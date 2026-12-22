@@ -130,6 +130,9 @@ jobs:
           TAMMA_GITHUB_REPO: ${{ vars.TAMMA_GITHUB_REPO }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           TAMMA_SERVICE_API_KEY: ${{ secrets.TAMMA_SERVICE_API_KEY }}
+          TAMMA_BRAIN_FLOWS_RELAY_URL: ${{ vars.TAMMA_BRAIN_FLOWS_RELAY_URL }}
+          TAMMA_BRAIN_FLOWS_RELAY_KEY_ID: ${{ vars.TAMMA_BRAIN_FLOWS_RELAY_KEY_ID }}
+          TAMMA_BRAIN_FLOWS_RELAY_KEY: ${{ secrets.TAMMA_BRAIN_FLOWS_RELAY_KEY }}
         run: bash scripts/deploy/render-prod-env.sh "$RUNNER_TEMP/prod.env"
 
       - name: Write secrets to VPS

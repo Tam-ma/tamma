@@ -89,6 +89,11 @@ public static partial class StatusAnswerWords
         ["project_manager"] = ("the project manager", "مدير المشروع"),
         ["ux_designer"] = ("the UX designer", "مصمم تجربة المستخدم"),
         ["orchestrator"] = ("the orchestrator", "المنسّق"),
+        ["sre"] = ("the reliability engineer", "مهندس الموثوقية"),
+        ["reviewer"] = ("the reviewer", "المراجِع"),
+        ["researcher"] = ("the researcher", "الباحث"),
+        ["dba"] = ("the database administrator", "مدير قواعد البيانات"),
+        ["support"] = ("the support agent", "موظف الدعم"),
     };
 
     private static readonly Dictionary<string, (string En, string Ar)> Documents = new(StringComparer.Ordinal)

@@ -209,6 +209,8 @@ public class ControlPlaneDbContextModelTests
             "approval_memory",
             // GDPR audit item 8 — crypto-shredding data keys (FK-free, DROP-list-excluded).
             "data_keys",
+            // The API's kept copy of the prompt store (FK-free, DROP-list-excluded).
+            "kept_prompt_sets", "kept_prompts",
             // Story 39-20 — tenant-scoped teams, memberships, registered
             // repositories, and direct/team access grants. CP-resident alongside
             // tenants, users, tenant_memberships, and github_installation_repos.
@@ -242,6 +244,7 @@ public class ControlPlaneDbContextModelTests
             + "Story 43-18 adds action_level_overrides. "
             + "Desktop #581 port adds approval_memory. "
             + "GDPR crypto-shredding adds data_keys. "
+            + "The kept prompt store copy adds kept_prompt_sets + kept_prompts. "
             + "Story 39-20 adds teams + team_members + repositories + repo_access_grants.");
     }
 

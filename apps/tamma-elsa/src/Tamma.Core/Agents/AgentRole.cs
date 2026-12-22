@@ -23,6 +23,13 @@ public enum AgentRole
     [Wire("scrum_master")]     ScrumMaster,
     [Wire("project_manager")]  ProjectManager,
     [Wire("ux_designer")]      UxDesigner,
+    // Roles of the prompt store. What each may do is the store's list, so they have no typed actions.
+    [Wire("orchestrator")]     Orchestrator,
+    [Wire("sre")]              Sre,
+    [Wire("reviewer")]         Reviewer,
+    [Wire("researcher")]       Researcher,
+    [Wire("dba")]              Dba,
+    [Wire("support")]          Support,
 }
 
 public static class AgentRoleExtensions

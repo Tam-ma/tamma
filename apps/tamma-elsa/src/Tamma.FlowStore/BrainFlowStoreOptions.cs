@@ -1,11 +1,11 @@
 using System.Reflection;
 using System.Text.RegularExpressions;
-using Tamma.ElsaServer.BrainCell;
+using Microsoft.Extensions.Configuration;
 
-namespace Tamma.ElsaServer.BrainFlows.Store;
+namespace Tamma.FlowStore;
 
 /// <summary>
-/// The signed store this cell gets its Brain flows from, set in the <c>BrainFlows</c> config section or the env vars
+/// The signed store a Brain cell gets its flows from, and <c>Tamma.Api</c> its prompts, set in the <c>BrainFlows</c> config section or the env vars
 /// below (an env var wins):
 /// <list type="table">
 ///   <item><term><c>TAMMA_BRAIN_FLOWS_CHANNEL</c></term><description>The store's folder: <c>production</c> (default) | <c>staging</c>.</description></item>
@@ -58,7 +58,7 @@ public sealed class BrainFlowStoreOptions
 
     internal static BrainFlowStoreOptions FromConfiguration(IConfiguration configuration, string? testStoreKey)
     {
-        if (testStoreKey is not null && BrainCellOptions.DecodeBase64Url(testStoreKey) is not { Length: 32 })
+        if (testStoreKey is not null && StoreText.DecodeBase64Url(testStoreKey) is not { Length: 32 })
             throw new InvalidOperationException("This test build's store key is not 32 bytes in base64url.");
         var section = configuration.GetSection(SectionName);
         string? Pick(string env, string key)
@@ -88,7 +88,7 @@ public sealed class BrainFlowStoreOptions
             throw new InvalidOperationException("TAMMA_BRAIN_FLOWS_RELAY_KEY_ID must be 1 to 32 lowercase letters, digits or '-'.");
         byte[]? key = null;
         if (Need("TAMMA_BRAIN_FLOWS_RELAY_KEY", "RelayKey") is { } secret
-            && (key = BrainCellOptions.DecodeBase64Url(secret)) is not { Length: 32 })
+            && (key = StoreText.DecodeBase64Url(secret)) is not { Length: 32 })
             throw new InvalidOperationException("TAMMA_BRAIN_FLOWS_RELAY_KEY must be 32 bytes in base64url.");
         var minutes = DefaultRefreshMinutes;
         if (Pick("TAMMA_BRAIN_FLOWS_REFRESH_MINUTES", "RefreshMinutes") is { } raw

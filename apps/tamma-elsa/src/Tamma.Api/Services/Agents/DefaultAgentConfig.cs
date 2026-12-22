@@ -229,6 +229,79 @@ public static class DefaultAgentConfig
                     "specifications, design reviews, and accessibility audits.",
                 Source = "platform-default",
             },
+            // These have no SystemPrompt here: their texts are only in the flow store.
+            ["orchestrator"] = new()
+            {
+                Role = "orchestrator",
+                Handle = "tamma-orchestrator",
+                Provider = DefaultProvider,
+                Model = DefaultModel,
+                Temperature = 0.2,
+                MaxTokens = 8192,
+                TokenBudget = 32000,
+                Tools = ReadOnlyRepoTools,
+                Source = "platform-default",
+            },
+            ["sre"] = new()
+            {
+                Role = "sre",
+                Handle = "tamma-sre",
+                Provider = DefaultProvider,
+                Model = DefaultModel,
+                Temperature = 0.2,
+                MaxTokens = 4096,
+                TokenBudget = 16000,
+                Tools = ReadOnlyRepoTools,
+                Source = "platform-default",
+            },
+            ["reviewer"] = new()
+            {
+                Role = "reviewer",
+                Handle = "tamma-reviewer",
+                Provider = DefaultProvider,
+                Model = DefaultModel,
+                Temperature = 0.2,
+                MaxTokens = 8192,
+                TokenBudget = 32000,
+                Tools = ReadOnlyRepoTools,
+                Source = "platform-default",
+            },
+            ["researcher"] = new()
+            {
+                Role = "researcher",
+                Handle = "tamma-researcher",
+                Provider = DefaultProvider,
+                Model = DefaultModel,
+                Temperature = 0.2,
+                MaxTokens = 4096,
+                TokenBudget = 16000,
+                Tools = ReadOnlyRepoTools,
+                Source = "platform-default",
+            },
+            ["dba"] = new()
+            {
+                Role = "dba",
+                Handle = "tamma-dba",
+                Provider = DefaultProvider,
+                Model = DefaultModel,
+                Temperature = 0.2,
+                MaxTokens = 4096,
+                TokenBudget = 16000,
+                Tools = ReadOnlyRepoTools,
+                Source = "platform-default",
+            },
+            ["support"] = new()
+            {
+                Role = "support",
+                Handle = "tamma-support",
+                Provider = DefaultProvider,
+                Model = DefaultModel,
+                Temperature = 0.3,
+                MaxTokens = 4096,
+                TokenBudget = 16000,
+                Tools = Array.Empty<string>(),
+                Source = "platform-default",
+            },
         }.ToFrozenDictionary();
 
     // -----------------------------------------------------------------------

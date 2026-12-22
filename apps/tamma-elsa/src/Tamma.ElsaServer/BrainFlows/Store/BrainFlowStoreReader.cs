@@ -98,12 +98,7 @@ public sealed class BrainFlowStoreReader
     private Task<bool> TrustAsync(BrainFlowIndex index, CancellationToken ct) => LockedAsync(async () =>
     {
         var trusted = await ReadTrustedAsync(ct).ConfigureAwait(false);
-        if (trusted is not null && index.Seq < trusted.Seq)
-            throw new BrainFlowRefusedException(BrainFlowReasons.IndexWentBack, $"{index.Seq} after {trusted.Seq}");
-        if (trusted is not null && index.Seq == trusted.Seq)
-            return index.PayloadSha256 == trusted.PayloadSha256
-                ? true
-                : throw new BrainFlowRefusedException(BrainFlowReasons.IndexChanged, index.Seq.ToString());
+        if (trusted is not null && index.IsKept(trusted.Seq, trusted.PayloadSha256)) return true;
         await WriteAsync(Key("trusted"), JsonSerializer.Serialize(new Trusted(index.Seq, index.PayloadSha256)), ct).ConfigureAwait(false);
         return true;
     }, ct);
@@ -153,18 +148,11 @@ public sealed class BrainFlowStoreReader
             (file!.RunsIn(_pool) ? files : otherPool).Add(file with { Json = text, Sha256 = entry.Sha256, Calls = entry.Calls });
         }
         // First: a flow that starts one without its prompts cannot start either.
-        var prompts = await scope.ServiceProvider.GetRequiredService<BrainPrompts>().ResolveAsync(index, files, fetch ? FetchPromptAsync : null, ct).ConfigureAwait(false);
+        var prompts = await scope.ServiceProvider.GetRequiredService<BrainPrompts>().ResolveAsync(index, files, fetch ? entry => entry.ReadAsync(_store!, _options.Channel, ct) : null, ct).ConfigureAwait(false);
         var (usable, refused) = BrainFlowSubflows.Check(prompts.Files);
         foreach (var caller in refused)
             _logger.LogWarning("Brain flow {Flow} ({Sha256}) skipped: {Problems}", caller.File.Key, caller.File.Sha256, BrainFlowValidator.InvalidSubFlow);
         return new BrainFlowSet(index, usable, needNewer, complete && prompts.Complete) { Prompts = prompts.Hashes, OtherPool = otherPool };
-
-        async Task<byte[]?> FetchPromptAsync(BrainPromptIndexEntry entry)
-        {
-            try { return await _store!.GetAsync($"{_options.Channel}/{entry.Path}", entry.Size, ct).ConfigureAwait(false); }
-            // Larger than listed, or than the relay passes on: a bad prompt, not a bad store.
-            catch (BrainFlowRefusedException ex) when (ex.Reason == BrainFlowReasons.WrongHash) { return null; }
-        }
     }
 
     private async Task<string?> KeptFileAsync(BrainFlowIndexEntry entry, CancellationToken ct)

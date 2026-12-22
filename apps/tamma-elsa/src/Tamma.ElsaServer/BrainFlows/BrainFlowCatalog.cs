@@ -1,4 +1,3 @@
-using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -88,15 +87,8 @@ public static class BrainFlowCatalog
             .ToList());
     }
 
-    /// <summary>The pins of one version. One that is not an exact version is left out, so its caller has no pin.</summary>
-    internal static IReadOnlyDictionary<string, FlowSemVer> ReadCalls(JsonNode? node)
-    {
-        var calls = new Dictionary<string, FlowSemVer>(StringComparer.Ordinal);
-        foreach (var (id, value) in node as JsonObject ?? new JsonObject())
-            if (value is JsonValue v && v.TryGetValue<string>(out var text) && FlowSemVer.TryParse(text, out var version))
-                calls[id] = version;
-        return calls;
-    }
+    /// <inheritdoc cref="BrainFlowIndexEntry.ReadCalls"/>
+    internal static IReadOnlyDictionary<string, FlowSemVer> ReadCalls(JsonNode? node) => BrainFlowIndexEntry.ReadCalls(node);
 
     /// <summary>Reads one definition file. <paramref name="path"/> (<c>&lt;id&gt;/&lt;semver&gt;.json</c>) is checked when given.</summary>
     public static BrainFlowFile Parse(string json, string? path = null)
@@ -169,30 +161,16 @@ public static class BrainFlowCatalog
         };
     }
 
-    /// <summary>
-    /// The lowest engine that meets a <c>requires.engine</c> value (<c>"&gt;=N"</c> or <c>"&gt;=N.M"</c>), or 0 when
-    /// it is not one. Engines are whole numbers and a missing part counts as 0: 1 meets <c>&gt;=1.0</c>, and
-    /// <c>&gt;=1.1</c> needs 2.
-    /// </summary>
-    public static int ParseEngineRequirement(string? text)
-    {
-        if (text is null || !text.StartsWith(">=", StringComparison.Ordinal)) return 0;
-        var parts = new List<int>();
-        foreach (var part in text[2..].Split('.'))
-        {
-            if (!int.TryParse(part, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var n)) return 0;
-            parts.Add(n);
-        }
-        return parts.Skip(1).Any(p => p > 0) && parts[0] < int.MaxValue ? parts[0] + 1 : parts[0];
-    }
+    /// <inheritdoc cref="BrainFlowIndexEntry.ParseEngineRequirement"/>
+    public static int ParseEngineRequirement(string? text) => BrainFlowIndexEntry.ParseEngineRequirement(text);
 
     public static string Sha256Of(string text)
         => Sha256Of(Encoding.UTF8.GetBytes(text.Replace("\r\n", "\n", StringComparison.Ordinal)));
 
-    public static string Sha256Of(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+    public static string Sha256Of(byte[] bytes) => StoreText.Sha256Of(bytes);
 
-    /// <summary>Bytes as text that encodes back to the same bytes; throws <see cref="ArgumentException"/> when they are not UTF-8.</summary>
-    public static string DecodeUtf8(byte[] bytes) => new UTF8Encoding(false, throwOnInvalidBytes: true).GetString(bytes);
+    /// <inheritdoc cref="StoreText.DecodeUtf8"/>
+    public static string DecodeUtf8(byte[] bytes) => StoreText.DecodeUtf8(bytes);
 
     private static IReadOnlyList<BrainFlowFile> Sort(List<BrainFlowFile> files)
         => files.OrderBy(f => f.FlowId, StringComparer.Ordinal).ThenBy(f => f.Version).ToList();

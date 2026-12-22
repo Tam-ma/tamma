@@ -16,7 +16,7 @@ namespace Tamma.Api.Tests.PromptStore;
 public class SystemPromptsTests
 {
     private static readonly string[] Roles =
-        System.Enum.GetValues<AgentRole>().Select(r => r.ToWire()).ToArray();
+        RolePhaseMap.EligibleActions.Keys.Select(r => r.ToWire()).ToArray();
 
     /// <summary>The exact count of jagged (role, action) cells from SPEC §4.</summary>
     private static int ExpectedCellCount =>
