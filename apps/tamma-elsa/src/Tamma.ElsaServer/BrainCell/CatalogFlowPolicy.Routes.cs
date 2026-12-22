@@ -462,6 +462,9 @@ public static partial class CatalogFlowPolicy
     private static bool IsCompleteOutcome(CatalogFlowSpec spec, string? outcome)
         => outcome == OutcomeCompleted || (outcome is not null && spec.Outcomes?.GetValueOrDefault(outcome) == "complete");
 
+    /// <summary>Why the cell ends a run on its own timer. A flow may not use these names: the gateway reads them as such an ending.</summary>
+    private static bool IsTimerEnding(string? name) => name is "wait_expired" or "run_expired";
+
     // ── The checker ─────────────────────────────────────────────────────
 
     /// <summary>Fields a version with routes may not use, on a stage and on the flow.</summary>
@@ -489,6 +492,7 @@ public static partial class CatalogFlowPolicy
                 if (!CatalogIds.IsValid(name)) errors.Add("outcomes: a name is lower-case letters, digits, _ and -, at most 32, starting with a letter");
                 if (end is not ("complete" or "escalate")) errors.Add("outcomes: each is complete or escalate");
                 if (name == OutcomeCompleted && end != "complete") errors.Add($"outcomes: {OutcomeCompleted} is always complete");
+                if (IsTimerEnding(name)) errors.Add($"outcomes: {name} is the cell's own ending");
             }
         }
 
@@ -675,6 +679,7 @@ public static partial class CatalogFlowPolicy
                     break;
                 case CatalogRouteKind.Ask when route.Ask is { } ask:
                     if (ask.Reason is not null && !CatalogIds.IsValid(ask.Reason)) Error($"{at}: the ask reason is not an id");
+                    if (IsTimerEnding(ask.Reason)) Error($"{at}: the ask reason {ask.Reason} is the cell's own ending");
                     if (ask.Choices is null) break;
                     if (ask.Choices.Count is 0 or > MaxChoices) Error($"{at}: an ask has 1 to {MaxChoices} choices");
                     foreach (var (id, choice) in ask.Choices)

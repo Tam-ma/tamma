@@ -61,7 +61,11 @@ public class BrainCellRoutesCheckerTests
         Refused("a name is lower-case", """ "outcomes": {"A b": "complete"} """, S("a"));
         Refused("complete or escalate", """ "outcomes": {"x": "halt"} """, S("a"));
         Refused("always complete", """ "outcomes": {"completed": "escalate"} """, S("a"));
+        Refused("wait_expired is the cell's own ending", """ "outcomes": {"wait_expired": "escalate"} """, S("a"));
+        Refused("run_expired is the cell's own ending", """ "outcomes": {"run_expired": "complete"} """, S("a"));
         Refused("ask reason is not an id", "", R("a", """ "failed": {"ask": {"reason": "Some text"}} """));
+        Refused("ask reason wait_expired is the cell's own ending", "", R("a", """ "failed": {"ask": {"reason": "wait_expired"}} """));
+        Refused("ask reason run_expired is the cell's own ending", "", R("a", """ "failed": {"ask": {"reason": "run_expired"}} """));
         Refused("a choice is not an id", "", R("a", """ "failed": {"ask": {"choices": {"Some text": "retry"}}} """));
     }
 
