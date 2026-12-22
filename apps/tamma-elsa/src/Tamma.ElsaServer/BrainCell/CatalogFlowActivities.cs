@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Elsa.Extensions;
@@ -17,6 +18,28 @@ public static class CatalogFlowActivities
     public const string PrepareTypeName = "Tamma.BrainCell." + nameof(PrepareCatalogStep);
     public const string AdvanceTypeName = "Tamma.BrainCell." + nameof(AdvanceCatalogFlow);
     public const string FinishTypeName = "Tamma.BrainCell." + nameof(FinishCatalogFlow);
+}
+
+/// <summary>Events for the tenant's event stream only; the run ledger the client reads is unchanged. Closed ids and hashes, never text.</summary>
+public static class CatalogFlowEvents
+{
+    /// <summary>A stage was passed over because its <c>when</c> did not hold.</summary>
+    public const string StageSkipped = "BRAIN.STAGE.SKIPPED";
+
+    /// <summary>A gate that binds a hash was answered.</summary>
+    public const string BoundAnswer = "BRAIN.APPROVAL.BOUND";
+
+    internal static void RecordSkipped(ActivityExecutionContext context, CatalogFlowState state)
+    {
+        foreach (var stage in state.JustSkipped)
+            DesktopEventLedger.EmitToEventStream(context, StageSkipped, stage, new Dictionary<string, object?> { ["stageId"] = stage });
+    }
+
+    internal static void RecordBoundAnswer(ActivityExecutionContext context, CatalogBoundAnswer answer)
+        => DesktopEventLedger.EmitToEventStream(context, BoundAnswer, answer.StageId, new Dictionary<string, object?>
+        {
+            ["stageId"] = answer.StageId, ["hashName"] = answer.Name, ["sha256"] = answer.Sha256, ["choice"] = answer.Choice,
+        });
 }
 
 /// <summary>
@@ -73,11 +96,15 @@ public class InitCatalogFlow : CodeActivity
             protocolVersion,
             maxSteps > 0 ? maxSteps : null,
             maxRevise >= 0 ? maxRevise : null,
-            ElsaBrainCellBridgeService.DepthOf(context.WorkflowExecutionContext.Properties));
+            ElsaBrainCellBridgeService.DepthOf(context.WorkflowExecutionContext.Properties),
+            context.TryGetWorkflowInput<string>(CatalogFlowPolicy.FlowInputs, out var inputs) && !string.IsNullOrWhiteSpace(inputs)
+                ? JsonSerializer.Deserialize<Dictionary<string, string>>(inputs)
+                : null);
 
         StateJson.Set(context, CatalogFlowPolicy.Serialize(initial));
         RunContextRules.RecordStart(context, initial.CurrentStageId);
         DesktopFileIssue.RecordFollowUpStart(context, workflowId);
+        CatalogFlowEvents.RecordSkipped(context, initial);
         if (!initial.IsTerminal)
             DesktopEventLedger.Append(context, DesktopRunEventKinds.StageChanged, stageId: initial.CurrentStageId, toStage: initial.CurrentStageId);
     }
@@ -134,7 +161,7 @@ public class PrepareCatalogStep : Activity
             WaitActionKey.Set(context, wait.ActionKey);
             WaitTimeoutSeconds.Set(context, wait.TimeoutSeconds);
             context.WorkflowExecutionContext.Properties[CatalogAnswerRules.Property] =
-                JsonSerializer.Serialize(new CatalogAnswerRule(wait.WaitId, wait.Answers));
+                JsonSerializer.Serialize(new CatalogAnswerRule(wait.WaitId, wait.Answers, wait.Binds));
             await context.CompleteActivityWithOutcomesAsync(OutcomeAwaitHuman);
             return;
         }
@@ -174,11 +201,22 @@ public class AdvanceCatalogFlow : CodeActivity
     protected override void Execute(ActivityExecutionContext context)
     {
         var current = CatalogFlowPolicy.Deserialize(StateJson.Get(context));
-        var next = CatalogFlowPolicy.IsAwaitingApproval(current)
+        var answered = CatalogFlowPolicy.IsAwaitingApproval(current);
+        if (answered && CatalogFlowPolicy.PendingApprovalOf(current) is { TimeoutSeconds: WaitForHumanResponseActivity.NoTimeout })
+        {
+            // Retention left the run alone while it waited; its age counts again from now.
+            var time = context.GetService<TimeProvider>() ?? TimeProvider.System;
+            context.WorkflowExecutionContext.Properties[ElsaBrainCellBridgeService.PropAnsweredAt] =
+                time.GetUtcNow().ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture);
+        }
+        var next = answered
             ? CatalogFlowPolicy.ApplyHumanResponse(current, TimedOut.GetOrDefault(context), Choice.GetOrDefault(context))
             : CatalogFlowPolicy.Advance(current, Outcome.GetOrDefault(context) ?? string.Empty, ReceiptJson.GetOrDefault(context));
 
         NextStateJson.Set(context, CatalogFlowPolicy.Serialize(next));
+        CatalogFlowEvents.RecordSkipped(context, next);
+        if (answered && next.BoundAnswers is { } bound && !ReferenceEquals(bound, current.BoundAnswers))
+            CatalogFlowEvents.RecordBoundAnswer(context, bound[^1]);
 
         if (!next.IsTerminal && !string.Equals(next.CurrentStageId, current.CurrentStageId, StringComparison.Ordinal))
         {

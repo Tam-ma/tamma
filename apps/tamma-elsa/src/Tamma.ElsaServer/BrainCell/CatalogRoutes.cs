@@ -18,7 +18,7 @@ public static class CatalogRouteKeys
     /// <summary>A stage would start a child below the deepest level a run may have.</summary>
     public const string DepthLimit = "depth_limit";
 
-    /// <summary>Reserved, but nothing fires it until hash locks exist.</summary>
+    /// <summary>The step reported another hash than the locked one it must match.</summary>
     public const string HashChanged = "hash_changed";
 
     public static bool IsReserved(string key)
@@ -40,7 +40,10 @@ public enum CatalogRouteKind { Next, Goto, End, Escalate, Halt, Ask, Retry, Inva
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record CatalogLoop
 {
-    [JsonPropertyName("max")] public required int Max { get; init; }
+    /// <summary>Null only when every route into the loop is a person's own choice.</summary>
+    [JsonPropertyName("max")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? Max { get; init; }
 }
 
 /// <summary>A pause for a person. Without choices it offers <c>retry</c> and <c>abort</c>.</summary>
@@ -48,6 +51,9 @@ public sealed record CatalogAsk
 {
     public Dictionary<string, CatalogRoute>? Choices { get; init; }
     public string? Reason { get; init; }
+
+    /// <summary>The run waits until a person answers or cancels it.</summary>
+    public bool NoTimeout { get; init; }
 }
 
 /// <summary>Where a run goes next. See the README's routing section for the JSON forms.</summary>
@@ -139,9 +145,11 @@ public sealed class CatalogRouteConverter : JsonConverter<CatalogRoute>
         if (fields.TryGetValue("ask", out var ask))
         {
             Only(fields, "ask");
-            if (ask.ValueKind != JsonValueKind.Object) throw new FormatException("ask is an object with choices and reason");
+            if (ask.ValueKind != JsonValueKind.Object) throw new FormatException("ask is an object with choices, reason and timeout");
             var inner = Fields(ask);
-            Only(inner, "choices", "reason");
+            Only(inner, "choices", "reason", "timeout");
+            if (inner.ContainsKey("timeout") && Text(inner, "timeout") != CatalogFlowPolicy.NoTimeout)
+                throw new FormatException("timeout is none, or left out");
             return new CatalogRoute
             {
                 Kind = CatalogRouteKind.Ask,
@@ -151,6 +159,7 @@ public sealed class CatalogRouteConverter : JsonConverter<CatalogRoute>
                         ? Fields(choices).ToDictionary(c => c.Key, c => Parse(c.Value), StringComparer.Ordinal)
                         : null,
                     Reason = inner.ContainsKey("reason") ? Text(inner, "reason") : null,
+                    NoTimeout = inner.ContainsKey("timeout"),
                 },
             };
         }
@@ -197,7 +206,7 @@ public sealed class CatalogRouteConverter : JsonConverter<CatalogRoute>
             case CatalogRouteKind.Escalate: writer.WriteStringValue("escalate"); return;
             case CatalogRouteKind.Halt: writer.WriteStringValue("halt"); return;
             case CatalogRouteKind.Retry when value.Attempts is null: writer.WriteStringValue("retry"); return;
-            case CatalogRouteKind.Ask when value.Ask is null or { Choices: null, Reason: null }: writer.WriteStringValue("ask"); return;
+            case CatalogRouteKind.Ask when value.Ask is null or { Choices: null, Reason: null, NoTimeout: false }: writer.WriteStringValue("ask"); return;
             case CatalogRouteKind.Invalid:
                 if (value.Raw is { } raw) raw.WriteTo(writer);
                 else writer.WriteNullValue();
@@ -243,6 +252,7 @@ public sealed class CatalogRouteConverter : JsonConverter<CatalogRoute>
                     writer.WriteEndObject();
                 }
                 if (value.Ask.Reason is not null) writer.WriteString("reason", value.Ask.Reason);
+                if (value.Ask.NoTimeout) writer.WriteString("timeout", CatalogFlowPolicy.NoTimeout);
                 writer.WriteEndObject();
                 break;
         }
@@ -265,6 +275,10 @@ public sealed record CatalogPendingAsk
 
     /// <summary>False when the stage's action never happened, so an unanswered pause has nothing to undo.</summary>
     public bool CanUndo { get; init; }
+
+    /// <summary>It waits until a person answers or cancels the run.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool NoTimeout { get; init; }
 }
 
 /// <summary>How a run ends once its <c>finally</c> stages have run. They never change it.</summary>

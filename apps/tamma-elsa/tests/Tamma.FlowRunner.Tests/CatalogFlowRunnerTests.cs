@@ -152,6 +152,59 @@ public class CatalogFlowRunnerTests
         Lines(declineOut).Last()["detail"]!.GetValue<string>().Should().Be("not_delivered");
     }
 
+    private static IEnumerable<string> Replies(string output) => Lines(output).Where(e => e["type"]!.GetValue<string>() == "client.reply")
+        .Select(r => $"{r["kind"]!.GetValue<string>()}:{r["stage_id"]!.GetValue<string>()}");
+
+    [Test]
+    public async Task Dry_run_sends_inputs_reports_and_hashes()
+    {
+        var spec = System.Text.Json.JsonSerializer.Deserialize<CatalogFlowSpec>("""
+            { "inputs": {"mode": ["short", "full"]}, "hashes": ["plan"],
+              "stages": [
+                { "stage_id": "draft", "title": "Draft", "role": "developer", "kind": "work", "max_retries": 0, "hash": {"lock": "plan"} },
+                { "stage_id": "check", "title": "Check", "role": "developer", "kind": "work", "max_retries": 0,
+                  "when": [{"input": "mode", "in": ["full"]}], "result": ["good", "poor"],
+                  "output": { "report": {"verdict": {"enum": ["good", "poor"]}, "met": {"count": true}}, "result_from": "verdict",
+                              "rules": [{"if": {"eq": ["met", 0]}, "result": "poor"}] },
+                  "routes": {"good": "next", "poor": "escalate"} },
+                { "stage_id": "work", "title": "Work", "role": "developer", "kind": "work", "max_retries": 0, "hash": {"match": "plan"} } ] }
+            """)!;
+        var file = WriteFlow("plan", "Plan", new[] { "desktop", "saas" }, spec);
+
+        var (code, output, err) = await RunAsync("dry-run", "--definition", file);
+        code.Should().Be(0, err + output);
+        Replies(output).Should().Equal("receipt:draft", "receipt:work");
+
+        (code, output, err) = await RunAsync("dry-run", "--definition", file, "--input", "mode=full");
+        code.Should().Be(0, err + output);
+        Replies(output).Should().Equal("receipt:draft", "receipt:check", "receipt:work");
+        Lines(output).Last()["detail"]!.GetValue<string>().Should().Be("complete");
+
+        (await RunAsync("dry-run", "--definition", file, "--input", "mode=other")).Item1.Should().NotBe(0);
+        (await RunAsync("dry-run", "--definition", file, "--input", "mode")).Item1.Should().NotBe(0);
+    }
+
+    [Test]
+    public async Task Dry_run_turns_labels_into_inputs()
+    {
+        var spec = System.Text.Json.JsonSerializer.Deserialize<CatalogFlowSpec>("""
+            { "inputs": {"mode": {"values": ["short", "full", "deep"], "from_labels": {"*": "full", "size: s": "short", "size: xl": "deep"}}},
+              "stages": [ { "stage_id": "work", "title": "Work", "role": "developer", "kind": "work" } ] }
+            """)!;
+        var file = WriteFlow("plan", "Plan", new[] { "desktop", "saas" }, spec);
+
+        async Task<string> ModeAsync(params string[] more)
+        {
+            var (code, output, err) = await RunAsync(new[] { "dry-run", "--definition", file }.Concat(more).ToArray());
+            code.Should().Be(0, err + output);
+            return Lines(output).First(e => e["type"]!.GetValue<string>() == "run.started")["start"]!["inputs"]!["mode"]!.GetValue<string>();
+        }
+        (await ModeAsync()).Should().Be("full", "no label matches");
+        (await ModeAsync("--label", "other")).Should().Be("full");
+        (await ModeAsync("--label", "size: xl", "--label", "size: s")).Should().Be("short", "the first entry in the file wins, not the first label");
+        (await ModeAsync("--label", "size: s", "--input", "mode=deep")).Should().Be("deep");
+    }
+
     [Test]
     public async Task Dry_run_follows_routes_and_can_be_told_the_result()
     {
@@ -176,9 +229,6 @@ public class CatalogFlowRunnerTests
         code.Should().Be(0, err + output);
         Replies(output).Should().Equal("receipt:sort", "receipt:sort", "answer:sort", "receipt:tidy");
         Lines(output).Last()["detail"]!.GetValue<string>().Should().Be("escalate:aborted_by_person");
-
-        static IEnumerable<string> Replies(string output) => Lines(output).Where(e => e["type"]!.GetValue<string>() == "client.reply")
-            .Select(r => $"{r["kind"]!.GetValue<string>()}:{r["stage_id"]!.GetValue<string>()}");
     }
 
     [Test]
@@ -212,6 +262,36 @@ public class CatalogFlowRunnerTests
         events.Last()["detail"]!.GetValue<string>().Should().Be("complete");
         events.Where(e => e["type"]!.GetValue<string>() is "client.reply" or "bridge.fan_in")
             .Select(e => e["stage_id"]!.GetValue<string>()).Should().Equal("sort", "look", "deep", "run", "write");
+    }
+
+    [Test]
+    public async Task Dry_run_reports_targets_and_can_be_told_how_each_ended()
+    {
+        var spec = System.Text.Json.JsonSerializer.Deserialize<CatalogFlowSpec>("""
+            { "stages": [
+                { "stage_id": "list", "title": "List", "role": "developer", "kind": "work" },
+                { "stage_id": "each", "title": "Each", "role": "developer", "kind": "work", "allowed_tools": ["bash"],
+                  "for_each": {"from_stage": "list"}, "on_fail": {"goto": "undo"} },
+                { "stage_id": "undo", "title": "Undo", "role": "developer", "kind": "work", "allowed_tools": ["bash"],
+                  "for_each": {"from_stage": "each"}, "only_on_fail": true } ] }
+            """)!;
+        var file = WriteFlow("plan", "Plan", new[] { "desktop", "saas" }, spec);
+
+        var (code, output, err) = await RunAsync("dry-run", "--definition", file);
+        code.Should().Be(0, err + output);
+        Lines(output).Last()["detail"]!.GetValue<string>().Should().Be("complete");
+
+        var stubs = Path.Combine(_tmp, "partial.json");
+        await File.WriteAllTextAsync(stubs, """
+            {"steps": {"each": {"receipt": {"items": [{"id": "target-0", "status": "succeeded"}, {"id": "target-1", "status": "unknown", "reason_code": "interrupted"}]}}}}
+            """);
+        (code, output, err) = await RunAsync("dry-run", "--definition", file, "--stubs", stubs);
+        code.Should().Be(0, err + output);
+        Lines(output).Where(e => e["type"]!.GetValue<string>() == "client.reply").Select(e => e["stage_id"]!.GetValue<string>())
+            .Should().Equal("list", "each", "undo");
+        Lines(output).Last()["detail"]!.GetValue<string>().Should().Be("escalate:failed_and_undone");
+        Lines(output).Last(e => e["type"]!.GetValue<string>() == "client.reply")["receipt"]!["items"]!.AsArray()
+            .Should().HaveCount(2, "the undo reports the same list");
     }
 
     private string WriteFlow(string definitionId, string name, IReadOnlyList<string> pools, CatalogFlowSpec spec)

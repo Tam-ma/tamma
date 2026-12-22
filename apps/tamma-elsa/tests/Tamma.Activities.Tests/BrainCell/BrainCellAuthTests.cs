@@ -188,6 +188,18 @@ public class BrainCellAuthTests
         bridge.Starts.Should().BeEmpty();
     }
 
+    [TestCase("\"inputs\":{\"mode\":\"x\",\"mode\":\"y\"},")]
+    [TestCase("\"run_id\":\"other\",")]
+    public async Task Pipeline_ANameTwice_IsRefused_BeforeTheBridge(string more)
+    {
+        var body = Encoding.UTF8.GetBytes("{" + more + Encoding.UTF8.GetString(StartBody(Tenant, "desktop"))[1..]);
+        var bridge = new RecordingBridge();
+        var (status, text) = await RunPipelineAsync(body, SignedHeaders(body), bridge);
+        status.Should().Be(400);
+        text.Should().Contain("invalid_body");
+        bridge.Starts.Should().BeEmpty();
+    }
+
     [Test]
     public async Task Pipeline_OversizedBody_Is413()
     {
