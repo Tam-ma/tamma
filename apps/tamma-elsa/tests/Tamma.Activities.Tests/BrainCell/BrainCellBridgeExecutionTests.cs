@@ -1,4 +1,5 @@
 using Elsa.Common.Models;
+using System.Text.Json;
 using Elsa.Extensions;
 using Elsa.Workflows;
 using Elsa.Workflows.Management;
@@ -711,6 +712,20 @@ public class BrainCellBridgeExecutionTests
         spawn.Children.Select(c => c.Step.StageId).Should().AllBe("implement");
         spawnResponse.ElsaInstanceId.Should().Be(start.ElsaInstanceId);
         spawnResponse.BookmarkToken.Should().NotBe(start.BookmarkToken, "the parent now waits on its fan-in bookmark");
+
+        // The fields a sub_flow adds stay out of the issue cycle's messages.
+        using (var wire = JsonDocument.Parse(BrainCellWire.Serialize(spawn)))
+        {
+            wire.RootElement.EnumerateObject().Select(p => p.Name).Should().Equal("stage_id", "await_all", "children");
+            wire.RootElement.GetProperty("children")[0].EnumerateObject().Select(p => p.Name)
+                .Should().Equal("elsa_instance_id", "bookmark_token", "workflow_id", "role", "step");
+        }
+        // Asking again still answers what it did before sub_flow.
+        (await Bridge(b => b.RespondAsync(new InternalCellRespondRequest
+        {
+            RunId = "run", Caller = NextRequest(spawnResponse, "implement", Receipt(ReceiptStatus.Succeeded)).Caller,
+            ElsaInstanceId = spawnResponse.ElsaInstanceId, BookmarkToken = spawnResponse.BookmarkToken, ResumeState = ResumeState.Interrupted,
+        }, default))).Error.Should().Be("not_resumable");
 
         foreach (var child in spawn.Children)
         {

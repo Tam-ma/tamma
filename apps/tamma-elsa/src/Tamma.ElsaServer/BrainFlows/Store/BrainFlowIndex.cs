@@ -10,6 +10,9 @@ namespace Tamma.ElsaServer.BrainFlows.Store;
 public sealed record BrainFlowIndexEntry(
     string FlowId, FlowSemVer Version, string Path, string Sha256, int Size, IReadOnlyDictionary<string, string?> Requires)
 {
+    /// <summary>The exact version of each flow this one starts.</summary>
+    public IReadOnlyDictionary<string, FlowSemVer> Calls { get; init; } = new Dictionary<string, FlowSemVer>();
+
     public string Key => $"{FlowId}@{Version}";
 
     /// <summary>The engine it needs, or null when it needs something this cell does not know (which counts as not met).</summary>
@@ -99,7 +102,12 @@ public sealed record BrainFlowIndex
         var requires = v.GetProperty("requires").EnumerateObject()
             .ToDictionary(r => r.Name, r => r.Value.ValueKind == JsonValueKind.String ? r.Value.GetString() : null, StringComparer.Ordinal);
         return new BrainFlowIndexEntry(flowId, FlowSemVer.Parse(version.Name), v.GetProperty("path").GetString()!,
-            v.GetProperty("sha256").GetString()!, v.GetProperty("size").GetInt32(), requires);
+            v.GetProperty("sha256").GetString()!, v.GetProperty("size").GetInt32(), requires)
+        {
+            Calls = v.TryGetProperty("calls", out var calls) && calls.ValueKind == JsonValueKind.Object
+                ? BrainFlowCatalog.ReadCalls(System.Text.Json.Nodes.JsonObject.Create(calls))
+                : new Dictionary<string, FlowSemVer>(),
+        };
     }
 
     private static bool Verifies(JsonElement signature, byte[] payload, IReadOnlyDictionary<string, string> keys)

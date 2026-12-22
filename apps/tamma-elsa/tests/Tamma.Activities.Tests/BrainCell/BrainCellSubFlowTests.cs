@@ -113,7 +113,7 @@ public class BrainCellSubFlowTests
         file.RequiresEngine.Should().Be(6);
         file.Subflows["sample-child"].ToString().Should().Be("1.0.0");
         BrainFlowValidator.Read(file.Json, file.Path, BrainFlowLoader.PrivateServices()).Problems.Should().BeEmpty();
-        BrainFlowValidator.Read(file.Json.Replace(">=6", ">=5"), file.Path, BrainFlowLoader.PrivateServices()).Problems
+        BrainFlowValidator.Read(file.Json.Replace("\\u003E=6", ">=5"), file.Path, BrainFlowLoader.PrivateServices()).Problems
             .Should().ContainSingle(p => p.Rule == BrainFlowValidator.EngineTooLow, "an engine 5 cell would drop the field and run an empty stage");
     }
 
