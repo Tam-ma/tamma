@@ -41,8 +41,7 @@
          anchor" overload) rather than inheriting it. No new download. -->
     <PackageReference Include="Cronos" Version="0.11.0" />
 
-    <!-- Brain flow store: S3 reads from R2, Ed25519 index signatures, definition schema -->
-    <PackageReference Include="AWSSDK.S3" Version="3.7.415.26" />
+    <!-- Brain flow store: Ed25519 index signatures, definition schema -->
     <PackageReference Include="BouncyCastle.Cryptography" Version="2.6.2" />
     <PackageReference Include="NJsonSchema" Version="11.3.2" />
 

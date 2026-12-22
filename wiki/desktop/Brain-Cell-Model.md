@@ -66,10 +66,10 @@ a new patch, minor or major version. A run stays on the version it started on.
 
 **Where a cell gets them.** Definitions are kept in an internal repository, which deploys them to a
 signed store. None are in the public repository or the cell image. The cell reads the store at startup
-and every `TAMMA_BRAIN_FLOWS_REFRESH_MINUTES` (default 5). It needs `TAMMA_BRAIN_FLOWS_S3_ENDPOINT` and
-a read-only credential in `TAMMA_BRAIN_FLOWS_S3_ACCESS_KEY_ID` and
-`TAMMA_BRAIN_FLOWS_S3_SECRET_ACCESS_KEY`. Optional: `TAMMA_BRAIN_FLOWS_S3_BUCKET` and
-`TAMMA_BRAIN_FLOWS_CHANNEL` (`production` or `staging`).
+and every `TAMMA_BRAIN_FLOWS_REFRESH_MINUTES` (default 5). It reads through the
+gateway's read-only relay (`TAMMA_BRAIN_FLOWS_RELAY_URL`) and signs each request with a key made for
+that alone (`TAMMA_BRAIN_FLOWS_RELAY_KEY_ID` and `TAMMA_BRAIN_FLOWS_RELAY_KEY`), so it holds no storage
+credential. Optional: `TAMMA_BRAIN_FLOWS_CHANNEL` (`production` or `staging`).
 
 The cell checks the index's signature and number, each file's hash, and that the
 definition is valid, names known steps and stays within the safety bounds. It keeps the last good set
