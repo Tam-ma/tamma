@@ -127,7 +127,8 @@ public sealed class AgentResultCollectorService : IAgentResultCollectorService
             AgentModel: ModelIds.IsModelId(response.AgentModel) ? response.AgentModel : null,
             Tests: response.Tests,
             TestCheck: response.TestCheck,
-            ExactCheck: response.ExactCheck);
+            ExactCheck: response.ExactCheck,
+            CommitShaFromResult: response.CommitShaFromResult);
     }
 
     private static bool TryParseRepository(string? repository)

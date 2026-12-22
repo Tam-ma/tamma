@@ -30,7 +30,7 @@ public class TddDebugEventTests
         TddDebugEvents.CyclePassed.Should().Be("TDD_DEBUG.CYCLE.PASSED");
         TddDebugEvents.CycleFailed.Should().Be("TDD_DEBUG.CYCLE.FAILED");
         TddDebugEvents.DebugAttempted.Should().Be("TDD_DEBUG.DEBUG.ATTEMPTED");
-        TddDebugEvents.DebuggerEscalated.Should().Be("TDD_DEBUG.DEBUGGER.ESCALATED");
+        TddDebugEvents.RetryStopped.Should().Be("TDD_DEBUG.RETRY.STOPPED");
         TddDebugEvents.RetryExhausted.Should().Be("TDD_DEBUG.RETRY.EXHAUSTED");
         TddDebugEvents.CompletedSuccess.Should().Be("TDD_DEBUG.COMPLETED.SUCCESS");
     }
@@ -39,7 +39,7 @@ public class TddDebugEventTests
     public void StatusForEvent_ExhaustionAndEscalationAreError_RestAreSuccess()
     {
         TddDebugEvents.StatusForEvent(TddDebugEvents.RetryExhausted).Should().Be("error");
-        TddDebugEvents.StatusForEvent(TddDebugEvents.DebuggerEscalated).Should().Be("error");
+        TddDebugEvents.StatusForEvent(TddDebugEvents.RetryStopped).Should().Be("error");
 
         TddDebugEvents.StatusForEvent(TddDebugEvents.CycleStarted).Should().Be("success");
         TddDebugEvents.StatusForEvent(TddDebugEvents.CyclePassed).Should().Be("success");
@@ -54,8 +54,8 @@ public class TddDebugEventTests
     public void FinishReasons_DistinguishNonConvergenceFromDebuggerCrash()
     {
         TddDebugEvents.ReasonNotConverged.Should().Be("tdd-not-converged");
-        TddDebugEvents.ReasonDebuggerEscalated.Should().Be("debugger-escalated");
-        TddDebugEvents.ReasonNotConverged.Should().NotBe(TddDebugEvents.ReasonDebuggerEscalated);
+        TddDebugEvents.ReasonNoResult.Should().Be("tdd-no-result");
+        TddDebugEvents.ReasonNotConverged.Should().NotBe(TddDebugEvents.ReasonNoResult);
     }
 
     [Test]
@@ -84,7 +84,7 @@ public class TddDebugEventTests
             attempt: 2,
             maxRetries: 3,
             finishReason: null,
-            errorDetail: null);
+            failureReason: null);
 
         evt.EventType.Should().Be("TDD_DEBUG.COMPLETED.SUCCESS");
         evt.Status.Should().Be("success");
@@ -103,10 +103,10 @@ public class TddDebugEventTests
     }
 
     [Test]
-    public void BuildTammaEvent_RetryExhausted_HasErrorStatus_AndSurfacesRealCause()
+    public void BuildTammaEvent_RetryExhausted_HasErrorStatus_AndSaysWhyInFixedWords()
     {
         // The core no-false-success guarantee: an exhausted loop is a LOUD (error)
-        // audit row that carries the REAL underlying failure, not a generic string.
+        // audit row that names the last reason in fixed words.
         var evt = EmitTddDebugEventActivity.BuildTammaEvent(
             TddDebugEvents.RetryExhausted,
             storyId: "story-9",
@@ -116,30 +116,31 @@ public class TddDebugEventTests
             attempt: 3,
             maxRetries: 3,
             finishReason: TddDebugEvents.ReasonNotConverged,
-            errorDetail: "GREEN phase failed: 2 tests still red in auth.spec.ts");
+            failureReason: "tests-failed");
 
         evt.EventType.Should().Be("TDD_DEBUG.RETRY.EXHAUSTED");
         evt.Status.Should().Be("error");
         evt.Data["finishReason"].Should().Be("tdd-not-converged");
-        evt.Data["errorDetail"].Should().Be("GREEN phase failed: 2 tests still red in auth.spec.ts");
+        evt.Data["failureReason"].Should().Be("tests-failed");
+        evt.Data["errorDetail"].Should().Be("the tests failed on the pushed commit");
     }
 
     [Test]
-    public void BuildTammaEvent_DebuggerEscalated_HasErrorStatus_AndReason()
+    public void BuildTammaEvent_RetryStopped_HasErrorStatus_AndReason()
     {
         var evt = EmitTddDebugEventActivity.BuildTammaEvent(
-            TddDebugEvents.DebuggerEscalated,
+            TddDebugEvents.RetryStopped,
             storyId: "story-9",
             issueNumber: 9,
             repository: "owner/repo",
             tenantId: null,
             attempt: 1,
             maxRetries: 3,
-            finishReason: TddDebugEvents.ReasonDebuggerEscalated,
-            errorDetail: "debugger could not produce a fix");
+            finishReason: "stopped-by-person",
+            failureReason: "stopped-by-person");
 
         evt.Status.Should().Be("error");
-        evt.Data["finishReason"].Should().Be("debugger-escalated");
+        evt.Data["finishReason"].Should().Be("stopped-by-person");
     }
 
     [Test]

@@ -130,7 +130,7 @@ public class LoopGraphExecutionTests
     }
 
     [Test]
-    public void TheLoopsAreFound() => FlowchartsWithALoop().Select(c => c.Arguments[0]).Distinct().Count().Should().BeGreaterThanOrEqualTo(24);
+    public void TheLoopsAreFound() => FlowchartsWithALoop().Select(c => c.Arguments[0]).Distinct().Count().Should().BeGreaterThanOrEqualTo(23);
 
     /// <summary>Runs the graph along <paramref name="route"/>, then the shortest way to an end. Null when each step ran once per arrival.</summary>
     private static async Task<string?> WalkAsync(IServiceProvider provider, Flowchart original, IReadOnlyList<Edge> route, bool suspend = false)

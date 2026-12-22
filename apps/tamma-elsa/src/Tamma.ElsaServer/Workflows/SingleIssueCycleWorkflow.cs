@@ -2299,6 +2299,13 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 ["repositoryUrl"] = repository.Get(ctx),
                 ["branchName"] = branchName.Get(ctx),
                 ["issueNumber"] = issueNumber.Get(ctx),
+                // What the task's agent run reported: the retry starts with a diagnosis of it.
+                ["failure"] = string.IsNullOrWhiteSpace(tddAgentError.Get(ctx))
+                    ? "the agent run for the task failed without a reason" : tddAgentError.Get(ctx)!,
+                ["workItemJson"] = workItemJson.Get(ctx) ?? "",
+                ["conventions"] = conventions.Get(ctx) ?? "",
+                ["role"] = PlanRouting.CodingAgentFor(currentTaskKind.Get(ctx)).Role,
+                ["action"] = PlanRouting.CodingAgentFor(currentTaskKind.Get(ctx)).Action,
                 ["tenantId"] = tenantId.Get(ctx),
             }),
             WaitForCompletion = new(true),

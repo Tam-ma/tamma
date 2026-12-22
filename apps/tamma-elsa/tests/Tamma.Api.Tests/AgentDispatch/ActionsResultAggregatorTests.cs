@@ -120,6 +120,7 @@ public class ActionsResultAggregatorTests
         result.AgentSuccess.Should().BeTrue();
         result.PrNumber.Should().Be(7);
         result.CommitSha.Should().Be("abc");
+        result.CommitShaFromResult.Should().BeTrue();
         result.TokensUsed.Should().Be(1000);
         result.FilesChanged.Should().ContainSingle().Which.Should().Be("a.ts");
         result.CredentialSource.Should().Be("installation");
@@ -424,6 +425,7 @@ public class ActionsResultAggregatorTests
 
         result.AgentSuccess.Should().BeFalse();
         result.CommitSha.Should().Be("head-sha");
+        result.CommitShaFromResult.Should().BeFalse("the live head can be someone else's push");
         result.FilesChanged.Should().HaveCount(2);
         result.ErrorMessage.Should().Contain("failure");
         result.ErrorMessage.Should().Contain("no result artifact");

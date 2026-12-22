@@ -108,7 +108,10 @@ public sealed record AgentExecutionResult(
     // The runner's red and green checks; null when not reported.
     AgentTestCheck? TestCheck = null,
     // Final acceptance's verify run: whether each exact string was shown at runtime; null when not reported.
-    IReadOnlyList<AgentExactCheck>? ExactCheck = null)
+    IReadOnlyList<AgentExactCheck>? ExactCheck = null,
+    // True when CommitSha is the one the run's own result names; false when it is the live
+    // branch head read in its place, or there is none.
+    bool CommitShaFromResult = false)
 {
     /// <summary>
     /// Factory for a failed result with minimal context (used when dispatch

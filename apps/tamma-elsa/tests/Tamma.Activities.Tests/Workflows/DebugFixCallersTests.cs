@@ -48,19 +48,8 @@ public class DebugFixCallersTests
     }
 
     [Test]
-    public void TddRetry_ReportsTheDebuggersReason()
-    {
-        TddWithDebugRetryWorkflow.BuildEscalationDetail(Escalated, "3 tests failed")
-            .Should().Be("ci-sha-mismatch: CI passed on 000000000000, not on the fix commit abc123. Last TDD error: 3 tests failed");
-        Source("TddWithDebugRetryWorkflow.cs").Should().Contain("!DebuggingWorkflow.IsResolved(debugResult.Get(ctx))");
-    }
-
-    [Test]
-    public void BothRetries_FileTheFixRunAgainstTheirIssue()
-    {
-        Source("CiWithDebugRetryWorkflow.cs").Should().Contain("[\"issueNumber\"] = issueNumber.Get(ctx)");
-        Source("TddWithDebugRetryWorkflow.cs").Should().Contain("[\"issueNumber\"] = issueNumber.Get(ctx)");
-    }
+    public void CiRetry_FilesTheFixRunAgainstItsIssue()
+        => Source("CiWithDebugRetryWorkflow.cs").Should().Contain("[\"issueNumber\"] = issueNumber.Get(ctx)");
 
     [Test]
     public void EnvironmentDebugging_HandsItsCommittedTestToDebugging_AndReportsWhyItEscalated()

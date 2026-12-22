@@ -5,72 +5,77 @@
 | **Definition ID** | `tdd-cycle` |
 | **Class** | `TddWorkflow` |
 | **Source** | `apps/tamma-elsa/src/Tamma.ElsaServer/Workflows/TddWorkflow.cs` |
-| **Started by** | [TDD With Debug Retry](Workflow-TDD-With-Debug-Retry) (`TddWithDebugRetryWorkflow.cs:162`) and [Mentorship](Workflow-Mentorship) (`MentorshipWorkflow.cs:536`), both wait for completion |
-| **Waits** | None of its own. It waits on each [Testing Pipeline](Workflow-Testing-Pipeline) run. |
-
-Line references without a path point into the source file above.
+| **Rules** | `apps/tamma-elsa/src/Tamma.Core/Debugging/TddTaskRun.cs` |
+| **Started by** | [TDD With Debug Retry](Workflow-TDD-With-Debug-Retry) and [Mentorship](Workflow-Mentorship); both wait for completion |
+| **Waits** | On the agent run (it resumes after a restart) and on the [Testing Pipeline](Workflow-Testing-Pipeline) |
 
 ## Purpose
 
-Runs red-green-refactor for one task: write tests, check they fail, write the code, check the tests pass, maybe refactor, then commit.
+Does one task as one agent run on the task's branch, then tests the commit the run pushed. It succeeds only when that commit is the head of the branch and CI passed on it. What the agent says about its own work is not enough.
 
 ## Steps
 
-1. **Capture inputs** (lines 84-94). Counters start at 0.
-2. **RED.**
-   - **Write Tests** (line 109). On a rewrite it gets the previous test code.
-   - **Validate Test Syntax** (line 134). Invalid → finish with `finishReason = test-syntax-invalid` (line 475). If no compiler is on PATH, the check is skipped.
-   - **Run New Tests** (line 158): dispatch [Testing Pipeline](Workflow-Testing-Pipeline) with `maxRetries` 1, so its auto-fix never runs: RED expects the new tests to fail.
-   - **Check Tests Fail** (line 188). Tests fail → GREEN. Tests pass → rewrite the tests (back to Write Tests), up to 2 rewrites; after that go to GREEN anyway (line 212).
-3. **GREEN.**
-   - **Write Implementation** (line 220).
-   - **Run tests** (line 244): dispatch Testing Pipeline. Every run sends `storyId`, which gives an auto-fix run its issue number, and the `tenantId` the workflow was started with.
-   - Pass → REFACTOR. Fail → write the implementation again, up to 3 tries (line 275). After 3 → finish failed (line 458).
-4. **REFACTOR.**
-   - **Analyze Code** (line 283). Refactor only when there are suggestions and confidence ≥ 0.6 (line 303).
-   - **Apply Refactoring** (line 313) → run tests (line 343). Fail → **Revert Refactoring** (line 369).
-5. **Commit Changes** (line 385). Commit message `feat({storyId}): {taskDescription} [TDD]`. A commit that did not happen → finish with `finishReason = commit-failed` (line 495).
-6. **Update Code Index** (line 421), then success outputs (line 437).
+1. **Init Inputs.** No repository, branch or task → fail with `no-branch`.
+2. **Read Branch Head (before).** The platform is asked for the newest commit. Not readable → fail with `branch-unreadable`; no agent run is spent.
+3. **Do The Task.** One agent run (task `implement`) with the stored prompt of its role and action, `developer` / `implement-feature` when the caller names none. The agent writes the tests and the code and pushes. On a retry the plan has `previousAttempt`: what failed and the diagnosis.
+4. **Read Branch Head (after)** and **Check The Push.**
+   - The run left no result that names its commit → `result-missing`, also when the head moved: someone else may have pushed.
+   - The head did not move → `nothing-pushed`, also when the agent said it was done.
+   - The run reported another commit than the head → `head-mismatch`.
+5. **Test The Pushed Commit.** [Testing Pipeline](Workflow-Testing-Pipeline) with `maxRetries` 1, so it changes nothing itself. A pass counts only when CI ran on the pushed commit.
+6. **Update Code Index**, then the success outputs.
 
 ## Inputs
 
 | Input | Type | Description |
 |-------|------|-------------|
-| `sessionId` | Guid | Session |
-| `storyId` | string | Story or task id |
-| `taskDescription` | string | What to build |
-| `taskFiles` | list | Files in scope |
-| `repositoryUrl` | string | Repository |
-| `branchName` | string | Branch |
-| `skillLevel` | int | Prompt skill level |
+| `taskDescription` | string | The task: its JSON object, or its text |
+| `repositoryUrl`, `branchName` | string | Where to work. Required |
+| `tenantId` | string | Tenant scope |
+| `failure`, `diagnosis` | string | Optional: what the last attempt left |
+| `storyId`, `issueNumber` | string, int | Story or task id, and the issue |
+| `workItemJson`, `conventions` | string | Optional: sent to the agent run |
+| `role`, `action` | string | Optional; both or neither |
+| `sessionId` | string | Optional: the CI session when it is a Guid |
+| `skillLevel` | int | Optional; default 5 |
 
 ## Outputs
 
-| Output | When | Description |
-|--------|------|-------------|
-| `success` | always | `true` only after a commit |
-| `testCount`, `commitSha`, `filesChanged` | success | `filesChanged` is a JSON list of test and code files |
-| `errorMessage` | GREEN or commit failure | |
-| `finishReason` | syntax or commit failure | `test-syntax-invalid` or `commit-failed` |
-| `syntaxErrors` | syntax failure | JSON list |
+| Output | Description |
+|--------|-------------|
+| `success` | `true` only when CI passed on the new head of the branch |
+| `commitSha` | That head; empty on failure |
+| `filesChanged` | JSON list from the run; `[]` on failure |
+| `finishReason` | Why it failed (below); empty on success |
+| `errorMessage` | The same in fixed words |
+| `failure` | The full evidence: the run's error or the test result, credentials removed. Only for the next agent run and the diagnosis, never for events |
+| `retryable` | `true` when another agent run can help |
+
+| `finishReason` | Meaning | Retryable |
+|---|---|---|
+| `run-failed` | The agent run failed | yes |
+| `result-missing` | The run left no result with its commit | yes |
+| `nothing-pushed` | The run finished and the branch has no new commit | yes |
+| `head-mismatch` | The reported commit is not the head of the branch | yes |
+| `tests-failed` | CI failed on the pushed commit | yes |
+| `no-branch` | No repository, branch or task | no |
+| `branch-unreadable` | The head could not be read | no |
+| `run-not-finished` | The run timed out or could not start | no |
+| `stopped-by-person` | A person's answer, or a missing program, ended the run | no |
+| `tests-not-run` | CI did not finish | no |
+| `ci-sha-mismatch` | CI ran on another commit | no |
+| `ci-unsupported` | The platform cannot run CI | no |
 
 ## Dispatches
 
 | Child | When |
 |-------|------|
-| [Testing Pipeline](Workflow-Testing-Pipeline) | After writing tests, after each implementation, after a refactor. Waits. |
+| Agent run ([Agent Dispatch](Agent-Dispatch)) | Once per cycle. Waits. |
+| [Testing Pipeline](Workflow-Testing-Pipeline) | After a new commit was found. Waits. |
 
 ## Events
 
-`CODE.GENERATED.SUCCESS/FAILED` from Write Tests and Write Implementation, and `CODE.REFACTORED.SUCCESS/FAILED` from Apply Refactoring (`apps/tamma-elsa/src/Tamma.Activities/TDD/CodeEvents.cs:43`). `COMMIT.CREATED.SUCCESS/FAILED` from Commit Changes (`apps/tamma-elsa/src/Tamma.Activities/TDD/CommitEvents.cs:36`). The workflow emits nothing itself.
-
-## Known gaps
-
-- **The commit step cannot succeed today.** `CommitChangesActivity` posts `git_commit` to `/api/engine/execute-task`, which is an LLM proxy with no git operation. Every path that does not get a commit SHA emits `COMMIT.CREATED.FAILED` and throws, so the cycle faults at step 5 (`apps/tamma-elsa/src/Tamma.Activities/TDD/CommitChangesActivity.cs:39`). The working implementer is the coding agent run in [Single Issue Cycle](Workflow-Single-Issue-Cycle).
-- The test runs dispatch CI on the remote branch, but the new tests and code are only committed at step 5, so CI does not run them.
-- A GREEN retry passes `TestFailureOutput = null` (line 229), so the model never sees why the tests failed.
-- `codeContext` is never set (line 52), so both writers get no code context.
-- [Mentorship](Workflow-Mentorship) passes an empty `taskDescription` and no repository or branch (`MentorshipWorkflow.cs:536`).
+The workflow emits none of its own. The agent run, the git calls and CI record theirs; [TDD With Debug Retry](Workflow-TDD-With-Debug-Retry) records each cycle.
 
 ---
 

@@ -165,6 +165,7 @@ public sealed class ActionsResultAggregator : IActionsResultAggregator
             PrNumber = prNumber,
             PrUrl = prUrl,
             CommitSha = commitSha,
+            CommitShaFromResult = unusable is null && !string.IsNullOrWhiteSpace(artifact?.CommitSha),
             FilesChanged = filesChanged,
             // The compare-range commit count did not survive the platform
             // abstraction (no base...head compare verb); 0 = "not computed".
