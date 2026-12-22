@@ -23,7 +23,7 @@ public static partial class CatalogFlowPolicy
     [GeneratedRegex(@"\A[a-z][a-z0-9]*(-[a-z0-9]+)*\z", RegexOptions.CultureInvariant)]
     private static partial Regex FlowIdPattern();
 
-    private static bool IsFlowId(string? id) => id is { Length: <= 64 } && FlowIdPattern().IsMatch(id);
+    internal static bool IsFlowId(string? id) => id is { Length: <= 64 } && FlowIdPattern().IsMatch(id);
 
     /// <summary>The names in <c>tamma:subflow</c>: inputs, outputs and codes.</summary>
     [GeneratedRegex(@"\A[a-z][a-z0-9_]{0,63}\z", RegexOptions.CultureInvariant)]

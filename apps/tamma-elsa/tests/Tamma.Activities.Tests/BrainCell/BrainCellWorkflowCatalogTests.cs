@@ -213,7 +213,7 @@ public class BrainCellWorkflowCatalogTests
     [Test]
     public async Task Each_pool_lists_its_own_flows()
     {
-        var flows = new[] { SampleSubFlows.File("plan", Flow("", S("a"))), SampleSubFlows.File("release", Flow("", S("a"))) }
+        var flows = new[] { SampleSubFlows.File("plan", Flow("", S("a"))), SampleSubFlows.File("release", Flow("", S("a")), change: SampleSubFlows.SaasOnly) }
             .Append(SampleFlowCell.Flow(DesktopRequirementsPolicy.WorkflowId)).ToArray();
         await CellAsync(flows);
         (await CatalogAsync()).Keys.Should().Equal("plan", "release");

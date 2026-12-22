@@ -48,6 +48,8 @@ public sealed record BrainFlowFile
     /// <summary>The exact version of each child that <c>sub_flow</c> starts, as the store's index (or a lock file) pins it.</summary>
     public IReadOnlyDictionary<string, FlowSemVer> Calls { get; init; } = new Dictionary<string, FlowSemVer>();
     public required IReadOnlyList<string> Pools { get; init; }
+    /// <summary>It carries <see cref="BrainFlowKeys.Subflow"/>: other flows start it, a client does not.</summary>
+    public bool OnlyForFlows { get; init; }
     /// <summary>Elsa's integer <c>version</c> field in the file (its place in the flow's history, 1-based).</summary>
     public required int ElsaVersion { get; init; }
     /// <summary>The file text, line endings normalized to <c>\n</c>.</summary>
@@ -158,6 +160,7 @@ public static class BrainFlowCatalog
             RequiresEngine = requires,
             Subflows = subflows,
             Pools = pools,
+            OnlyForFlows = props[BrainFlowKeys.Subflow] is not null,
             ElsaVersion = elsaVersion,
             Json = text,
             Path = expectedPath,

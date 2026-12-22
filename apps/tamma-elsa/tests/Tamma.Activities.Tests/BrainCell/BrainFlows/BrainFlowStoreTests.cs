@@ -541,6 +541,74 @@ public class BrainFlowStoreTests
         _logs.Text.Should().Contain("plan@1.1.0").And.Contain(BrainFlowValidator.InvalidSubFlow);
     }
 
+    // ── pools: this cell is a Desktop cell ──────────────────────────────
+
+    private static Published InPools(string version, params string[]? pools)
+    {
+        var json = JsonNode.Parse(SampleSubFlows.File("sample-new", BrainCellRoutesTests.Flow("", BrainCellRoutesTests.S("a")), contract: null, version: version).Json)!;
+        if (pools is null) json["customProperties"]!.AsObject().Remove(BrainFlowKeys.Pools);
+        else json["customProperties"]![BrainFlowKeys.Pools] = new JsonArray(pools.Select(p => (JsonNode)p).ToArray());
+        return new Published("sample-new", version, json.ToJsonString(), """{"engine":">=2"}""");
+    }
+
+    [Test]
+    public async Task A_new_index_opens_a_flow_to_this_pool_and_closes_it_again()
+    {
+        var other = Entry(Loop("1.0.0"));
+        Publish(1, other);
+        await BootAsync();
+        (await StartAsync("sample-new")).Error.Should().Be("CELL.UNSUPPORTED_IN_POOL", "no index names it");
+
+        Publish(2, other, InPools("1.0.0", "saas"));
+        await CheckAsync();
+        (await StartAsync("sample-new")).Error.Should().Be("CELL.UNSUPPORTED_IN_POOL");
+
+        Publish(3, other, InPools("1.0.0", "saas"), InPools("1.1.0", "desktop", "saas"));
+        await CheckAsync();
+        var run = (await StartAsync("sample-new")).Value!;
+        run.FlowVersion.Should().Be("1.1.0");
+
+        Publish(4, other, InPools("1.0.0", "saas"), InPools("1.1.0", "desktop", "saas"), InPools("1.2.0", "saas"));
+        await CheckAsync();
+        (await StartAsync("sample-new")).Error.Should().Be("CELL.UNSUPPORTED_IN_POOL", "an older version does not keep the pool open");
+        (await NextAsync(run, BrainRole.Developer)).Value!.Decision.Should().BeOfType<InternalCellDecision.Complete>();
+    }
+
+    [Test]
+    public async Task A_restart_without_network_keeps_a_closed_pool_closed()
+    {
+        Publish(1, Entry(Loop("1.0.0")), InPools("1.0.0", "desktop", "saas"), InPools("1.1.0", "saas"));
+        await BootAsync();
+        (await StartAsync("sample-new")).Error.Should().Be("CELL.UNSUPPORTED_IN_POOL");
+
+        _store.Down = true;
+        using var restarted = new Restarted(this);
+        await restarted.Seeder.RunSeedLoopAsync(1, TimeSpan.Zero, default);
+        restarted.State.Active!.Complete.Should().BeTrue();
+        restarted.State.Active.VersionsOf("sample-new").Should().ContainSingle("1.0.0 is kept too");
+        BrainCellFlowRegistry.MayStart(restarted.State.Active, "sample-new", CellPool.Desktop).Should().BeFalse();
+    }
+
+    [Test]
+    public async Task A_flow_without_a_known_pool_runs_nowhere([Values("none", "empty", "moon", "desktop+moon")] string pools)
+    {
+        Publish(1, Entry(Loop("1.0.0")), InPools("1.0.0", pools switch { "none" => null, "empty" => Array.Empty<string>(), _ => pools.Split('+') }));
+        await BootAsync();
+        var start = await StartAsync("sample-new");
+        (start.StatusCode, start.Error, start.Reason).Should().Be((503, "flow_unavailable", BrainFlowReasons.NoValidVersion));
+        _cell.GetRequiredService<BrainFlowStoreState>().Active!.Files.Should().NotContain(f => f.FlowId == "sample-new");
+        _logs.Text.Should().Contain("sample-new@1.0.0").And.Contain(BrainFlowValidator.Unreadable);
+    }
+
+    [Test]
+    public async Task A_caller_whose_child_is_not_for_this_pool_is_skipped()
+    {
+        Publish(1, Entry(Loop("1.0.0")), InPools("1.0.0", "saas"),
+            new Published("plan", "1.0.0", SampleSubFlows.File("plan", BrainCellRoutesTests.Flow("", BrainCellRoutesTests.S("first"), SampleSubFlows.Sub("run", "sample-new"))).Json, """{"engine":">=6"}"""));
+        await BootAsync();
+        (await StartAsync("plan")).Reason.Should().Be(BrainFlowReasons.NoValidVersion);
+    }
+
     private Published Unloadable(string version)
         => Entry(Flow, version, Changed(version, d => d["root"]!["activities"]![1]!["type"] = "Elsa.NoSuchActivity"));
 

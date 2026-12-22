@@ -19,7 +19,7 @@ public class BrainCellNextFlowTests
     private static string R(string id, string routes, string more = "") => S(id, $"\"routes\": {{{routes}}}{(more.Length > 0 ? "," + more : "")}");
 
     /// <summary>A flow file that lists <c>sample-next</c>.</summary>
-    internal static BrainFlowFile Offering(string id, string spec, string? version = "1.0.0", string next = "sample-next", string? contract = SampleSubFlows.NoInputs)
+    internal static BrainFlowFile Offering(string id, string spec, string? version = "1.0.0", string next = "sample-next", string? contract = SampleSubFlows.ById)
         => SampleSubFlows.File(id, spec, contract, change: d =>
         {
             if (version is not null) ((JsonObject)(d["requires"]!["flows"] ??= new JsonObject()))[next] = version;

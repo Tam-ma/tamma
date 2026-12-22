@@ -156,7 +156,6 @@ public class BrainCellEngine8BridgeTests
     [Test]
     public async Task The_run_stays_parked_through_every_sweep_until_the_person_answers()
     {
-        // The id of a flow whose runs retention deletes.
         await CellAsync(CellPool.Desktop, SampleSubFlows.File("desktop-triage", Flow(""" "hashes": ["plan"] """, Guarded)));
         var gate = await _cell.NextAsync(await StartAsync("desktop-triage"), "draft", Receipt(Map(("plan", HashA))));
         var wait = WaitOf(gate);

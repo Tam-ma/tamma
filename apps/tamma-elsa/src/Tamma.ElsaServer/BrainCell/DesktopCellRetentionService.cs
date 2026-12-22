@@ -12,19 +12,16 @@ using Tamma.ElsaServer.Workflows;
 namespace Tamma.ElsaServer.BrainCell;
 
 /// <summary>One Desktop workflow instance as the retention rules see it.</summary>
-/// <param name="RootId">The run's root instance: the instance's parent when it has one (a fan-out
-/// child), otherwise itself. The bridge creates every child with <c>ParentId</c> = the root, and
-/// runs are one level deep: a subtask cannot fan out (<c>DesktopCyclePolicy</c>). If that ever
-/// changes, a grandchild must be grouped under its root here.</param>
+/// <param name="RootId">The run's root instance: itself, or the one at the top of its parents.</param>
 /// <param name="WaitsForPerson">At a wait without a deadline (<c>timeout: "none"</c>).</param>
 /// <param name="AnsweredAt">When a person last answered such a wait.</param>
 public sealed record RetentionInstance(
     string Id, string RootId, DateTimeOffset CreatedAt, DateTimeOffset LastUpdated, int RequiresEngine = 1,
     bool WaitsForPerson = false, DateTimeOffset? AnsweredAt = null)
 {
-    public static RetentionInstance From(WorkflowInstance i) => new(
+    public static RetentionInstance From(WorkflowInstance i, string rootId) => new(
         i.Id,
-        string.IsNullOrEmpty(i.ParentWorkflowInstanceId) ? i.Id : i.ParentWorkflowInstanceId,
+        rootId,
         i.CreatedAt,
         i.UpdatedAt,
         ElsaBrainCellBridgeService.RequiresEngineOf(i.WorkflowState),
@@ -42,8 +39,7 @@ public sealed record ExpiredRun(string RootId, IReadOnlyList<string> InstanceIds
 
 /// <summary>
 /// The pure rules of Desktop-cell run retention. A <b>run</b> is a root
-/// <c>desktop-issue-cycle</c> instance plus the fan-out <c>desktop-subtask</c> children whose
-/// parent it is. Runs are keyed by the root's instance id, never by correlation id: the bridge
+/// instance of any flow plus every child below it. Runs are keyed by the root's instance id, never by correlation id: the bridge
 /// scopes a run id per tenant, so two tenants may share one.
 ///
 /// <para>A run expires when either holds:</para>
@@ -60,17 +56,6 @@ public sealed record ExpiredRun(string RootId, IReadOnlyList<string> InstanceIds
 /// </summary>
 public static class DesktopRunRetention
 {
-    /// <summary>Elsa definitions whose instances hold Desktop (Tamma AI) run data.</summary>
-    public static readonly IReadOnlyList<string> DefinitionIds = new[]
-    {
-        DesktopCyclePolicy.RootWorkflowId,
-        DesktopCyclePolicy.ChildWorkflowId,
-        DesktopTriagePolicy.WorkflowId,
-        DesktopRequirementsPolicy.WorkflowId,
-        DesktopCodingPolicy.WorkflowId,
-        DesktopDebugPolicy.WorkflowId,
-    };
-
     /// <summary>Both cutoffs for a sweep at <paramref name="now"/>.</summary>
     public static RetentionCutoffs Cutoffs(DateTimeOffset now, int retentionHours, int maxAgeHours)
     {
@@ -82,13 +67,10 @@ public static class DesktopRunRetention
     }
 
     /// <summary>Whether one run (all its instances) is past retention.</summary>
-    /// <param name="below">Other instances under the run that are not deleted with it, but where a person may be asked.</param>
-    public static bool IsExpired(
-        IReadOnlyCollection<RetentionInstance> run, RetentionCutoffs cutoffs, IReadOnlyCollection<RetentionInstance>? below = null)
+    public static bool IsExpired(IReadOnlyCollection<RetentionInstance> run, RetentionCutoffs cutoffs)
     {
-        var asked = run.Concat(below ?? Array.Empty<RetentionInstance>()).ToList();
-        if (run.Count == 0 || asked.Any(i => i.WaitsForPerson)) return false;
-        var answered = asked.Max(i => i.AnsweredAt) ?? DateTimeOffset.MinValue;
+        if (run.Count == 0 || run.Any(i => i.WaitsForPerson)) return false;
+        var answered = run.Max(i => i.AnsweredAt) ?? DateTimeOffset.MinValue;
         return (run.All(i => i.LastUpdated < cutoffs.Idle) && answered < cutoffs.Idle)
                || (run.Min(i => i.CreatedAt) < cutoffs.MaxAge && answered < cutoffs.MaxAge);
     }
@@ -366,19 +348,10 @@ public sealed class DesktopCellRetentionService(
         {
             await using var scope = scopeFactory.CreateAsyncScope();
             var store = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
-            var found = await store.FindManyAsync(DesktopFilter(ids: ids.ToList()), ct).ConfigureAwait(false);
-            var roots = found
-                .Select(i => RetentionInstance.From(i).RootId)
-                .Where(r => !judgedRoots.Contains(r))
-                .Distinct(StringComparer.Ordinal)
-                .ToList();
+            var roots = (await RootsOfAsync(store, ids, ct).ConfigureAwait(false)).Except(judgedRoots, StringComparer.Ordinal).ToList();
             if (roots.Count == 0) return new List<ExpiredRun>();
 
-            var members = await LoadRunsAsync(store, roots, ct).ConfigureAwait(false);
-            var expired = new List<ExpiredRun>();
-            foreach (var run in DesktopRunRetention.SelectExpired(members, cutoffs))
-                if (DesktopRunRetention.IsExpired(members.Where(m => m.RootId == run.RootId).ToList(), cutoffs, await LoadBelowAsync(store, run.RootId, ct).ConfigureAwait(false)))
-                    expired.Add(run);
+            var expired = DesktopRunRetention.SelectExpired(await LoadRunsAsync(store, roots, ct).ConfigureAwait(false), cutoffs).ToList();
             judgedRoots.UnionWith(roots);
             return expired;
         }
@@ -393,18 +366,18 @@ public sealed class DesktopCellRetentionService(
     /// Candidate instance ids for this sweep: idle instances (oldest update first) and instances
     /// started before the hard cap (oldest first). Read once, sorted by (timestamp, id), so batching
     /// does not drift as runs are deleted. There is no cap here: runs that wait for a person stay in
-    /// front, and would hide the ones behind them. Only ids and times are read.
+    /// front, and would hide the ones behind them. Only ids and times are read; whether an instance is a brain
+    /// run is in its state, so that is checked when it is loaded.
     /// </summary>
     private async Task<IReadOnlyList<string>> SnapshotCandidatesAsync(RetentionCutoffs cutoffs, CancellationToken ct)
     {
         await using var scope = scopeFactory.CreateAsyncScope();
         var store = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
-        var idleFilter = DesktopFilter();
-        idleFilter.BeforeLastUpdated = cutoffs.Idle;
+        var idleFilter = new WorkflowInstanceFilter { BeforeLastUpdated = cutoffs.Idle };
         var idle = await store.SummarizeManyAsync(idleFilter,
             new WorkflowInstanceOrder<DateTimeOffset>(x => x.UpdatedAt, OrderDirection.Ascending), ct).ConfigureAwait(false);
 
-        var oldFilter = DesktopFilter();
+        var oldFilter = new WorkflowInstanceFilter();
         oldFilter.TimestampFilters = new List<TimestampFilter>
         {
             // Elsa treats a midnight timestamp as "the whole day"; step one tick off midnight so
@@ -425,33 +398,41 @@ public sealed class DesktopCellRetentionService(
 
     private static DateTimeOffset OffMidnight(DateTimeOffset t) => t.TimeOfDay == TimeSpan.Zero ? t.AddTicks(-1) : t;
 
-    private static WorkflowInstanceFilter DesktopFilter(ICollection<string>? ids = null, ICollection<string>? parentIds = null) => new()
-    {
-        DefinitionIds = DesktopRunRetention.DefinitionIds.ToList(),
-        Ids = ids,
-        ParentWorkflowInstanceIds = parentIds,
-    };
+    private async Task<List<WorkflowInstance>> FindAsync(IWorkflowInstanceStore store, WorkflowInstanceFilter filter, CancellationToken ct)
+        => (await store.FindManyAsync(filter, ct).ConfigureAwait(false))
+            .Where(i => ElsaBrainCellBridgeService.IsRunOf(i.WorkflowState, options.Pool)).ToList();
 
-    /// <summary>Every instance of the given runs: the roots themselves and their children.</summary>
-    private static async Task<List<RetentionInstance>> LoadRunsAsync(
-        IWorkflowInstanceStore store, IReadOnlyCollection<string> rootIds, CancellationToken ct)
+    /// <summary>The roots of the runs these instances are in. When a parent is gone, its id still names the run.</summary>
+    private async Task<HashSet<string>> RootsOfAsync(IWorkflowInstanceStore store, IReadOnlyCollection<string> ids, CancellationToken ct)
     {
-        var roots = await store.FindManyAsync(DesktopFilter(ids: rootIds.ToList()), ct).ConfigureAwait(false);
-        var children = await store.FindManyAsync(DesktopFilter(parentIds: rootIds.ToList()), ct).ConfigureAwait(false);
-        return roots.Concat(children).Select(RetentionInstance.From).ToList();
+        var roots = new HashSet<string>(StringComparer.Ordinal);
+        var level = await FindAsync(store, new WorkflowInstanceFilter { Ids = ids.ToList() }, ct).ConfigureAwait(false);
+        while (level.Count > 0)
+        {
+            roots.UnionWith(level.Where(i => string.IsNullOrEmpty(i.ParentWorkflowInstanceId)).Select(i => i.Id));
+            var parentIds = level.Select(i => i.ParentWorkflowInstanceId).OfType<string>().Where(p => p.Length > 0).Distinct(StringComparer.Ordinal).ToList();
+            if (parentIds.Count == 0) break;
+            level = await FindAsync(store, new WorkflowInstanceFilter { Ids = parentIds }, ct).ConfigureAwait(false);
+            roots.UnionWith(parentIds.Except(level.Select(i => i.Id), StringComparer.Ordinal));
+        }
+        return roots;
     }
 
-    /// <summary>Every instance at any level below a run's root, whatever flow it is of: a child flow can have any id.</summary>
-    private static async Task<List<RetentionInstance>> LoadBelowAsync(IWorkflowInstanceStore store, string rootId, CancellationToken ct)
+    /// <summary>Every instance of the given runs: the roots themselves and all levels below them.</summary>
+    private async Task<List<RetentionInstance>> LoadRunsAsync(
+        IWorkflowInstanceStore store, IReadOnlyCollection<string> rootIds, CancellationToken ct)
     {
-        var below = new List<RetentionInstance>();
-        for (var parents = new List<string> { rootId }; parents.Count > 0;)
+        var rootOf = rootIds.ToDictionary(id => id, id => id, StringComparer.Ordinal);
+        var run = (await FindAsync(store, new WorkflowInstanceFilter { Ids = rootIds.ToList() }, ct).ConfigureAwait(false))
+            .Select(i => RetentionInstance.From(i, i.Id)).ToList();
+        for (var parents = rootIds.ToList(); parents.Count > 0;)
         {
-            var level = await store.FindManyAsync(new WorkflowInstanceFilter { ParentWorkflowInstanceIds = parents }, ct).ConfigureAwait(false);
+            var level = await FindAsync(store, new WorkflowInstanceFilter { ParentWorkflowInstanceIds = parents }, ct).ConfigureAwait(false);
+            foreach (var child in level) rootOf[child.Id] = rootOf[child.ParentWorkflowInstanceId!];
+            run.AddRange(level.Select(i => RetentionInstance.From(i, rootOf[i.Id])));
             parents = level.Select(i => i.Id).ToList();
-            below.AddRange(level.Select(RetentionInstance.From));
         }
-        return below;
+        return run;
     }
 
     /// <summary>
@@ -469,21 +450,23 @@ public sealed class DesktopCellRetentionService(
         var held = new Stack<IAsyncDisposable>();
         try
         {
-            // Root first: the bridge spawns children only while holding the root's lock, so the
-            // set of children cannot grow once we hold it. Then the children, in id order.
+            // Root first, then everything below it in id order.
             held.Push(await AcquireAsync(distributed, local, rootId, ct).ConfigureAwait(false));
             var run = await LoadRunsAsync(store, new[] { rootId }, ct).ConfigureAwait(false);
-            foreach (var childId in run.Select(i => i.Id).Where(id => id != rootId).Order(StringComparer.Ordinal))
+            var locked = run.Select(i => i.Id).Append(rootId).ToHashSet(StringComparer.Ordinal);
+            foreach (var childId in locked.Where(id => id != rootId).Order(StringComparer.Ordinal))
                 held.Push(await AcquireAsync(distributed, local, childId, ct).ConfigureAwait(false));
 
             // Re-read under every lock: nothing in the run can change now.
             run = await LoadRunsAsync(store, new[] { rootId }, ct).ConfigureAwait(false);
-            if (!DesktopRunRetention.IsExpired(run, cutoffs, await LoadBelowAsync(store, rootId, ct).ConfigureAwait(false))) return 0;
+            // A child started a child of its own before its lock was ours: the next sweep takes the run.
+            if (run.Any(i => !locked.Contains(i.Id))) return null;
+            if (!DesktopRunRetention.IsExpired(run, cutoffs)) return 0;
             // A run pinned to a flow version this cell cannot run belongs to a newer cell: leave it whole.
             if (run.Any(i => i.RequiresEngine > BrainFlows.BrainEngine.ApiVersion)) return 0;
 
             var manager = sp.GetRequiredService<IWorkflowInstanceManager>();
-            return await manager.BulkDeleteAsync(DesktopFilter(ids: run.Select(i => i.Id).ToList()), ct).ConfigureAwait(false);
+            return await manager.BulkDeleteAsync(new WorkflowInstanceFilter { Ids = run.Select(i => i.Id).ToList() }, ct).ConfigureAwait(false);
         }
         catch (TimeoutException)
         {
