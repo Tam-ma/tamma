@@ -1451,6 +1451,11 @@ public class AgentDispatchMediationServiceTests
     }
 
     [Test]
+    public void TheEngineKnowsEveryFailureCodeOfTheApi() =>
+        Tamma.Activities.AgentDispatch.AgentRunFailure.ApiCodes.Should().BeEquivalentTo(
+            typeof(AgentDispatchFailureCodes).GetFields().Select(f => (string)f.GetRawConstantValue()!));
+
+    [Test]
     public async Task PromptRenderer_TakesTheSystemPartFromTheTenantsChosenAgent()
     {
         // A coding run answers with the same identity as a model call for the role: the

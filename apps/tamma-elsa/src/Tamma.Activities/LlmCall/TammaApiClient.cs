@@ -1368,9 +1368,9 @@ public class TammaApiClient
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException)
         {
-            // URL omitted for the same reason as above; the exception type
-            // and message are the operator-useful signal.
-            _logger.LogWarning(ex, "Tamma API GET failed");
+            // URL omitted for the same reason as above. Only the exception type is logged:
+            // its message can quote what the agent or a provider wrote.
+            _logger.LogWarning("Tamma API GET failed ({ExceptionType})", ex.GetType().Name);
             await RecordHealthAsync(false, null, ex.GetType().Name, ct).ConfigureAwait(false);
             return null;
         }
@@ -1413,7 +1413,8 @@ public class TammaApiClient
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException)
         {
-            _logger.LogWarning(ex, "Tamma API POST failed");
+            // The type only, as in GetAsync.
+            _logger.LogWarning("Tamma API POST failed ({ExceptionType})", ex.GetType().Name);
             await RecordHealthAsync(false, null, ex.GetType().Name, ct).ConfigureAwait(false);
             return null;
         }
