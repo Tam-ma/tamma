@@ -130,8 +130,10 @@ A `work` or `review_vote` stage in a catalog spec can list the stages whose outp
 - At most 8 stage ids, each once. Not the stage itself, and not a gate.
 - A later stage is allowed only when the flow can loop back from it within `max_revise_rounds`, such as
   a rework stage that reads the review.
-- The step sent to the client names the listed stages that have returned a result. The outputs stay on
-  the client's computer; the client adds them to the step.
+- The step sent to the client names the listed stages. The outputs stay on the client's computer; the
+  client adds them to the step, and stops a step that changes something when an output is missing.
+- A stage without a result is left out only where that is expected: a later stage before the run has
+  looped back from it, and any stage an undo reads.
 
 ## Undoing after a failure (`on_fail`, engine 4)
 

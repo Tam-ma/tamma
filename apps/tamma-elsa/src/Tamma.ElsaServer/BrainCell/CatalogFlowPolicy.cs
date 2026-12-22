@@ -676,13 +676,19 @@ public static class CatalogFlowPolicy
         };
     }
 
-    /// <summary>The stages to read that have returned a result; a review is left out until the run has looped back from it.</summary>
+    /// <summary>
+    /// The stages to read. One without a result is left out only where the flow allows for that: a
+    /// later stage before the run has looped back from it, or anything an undo reads, since the
+    /// failure may have come before it. Any other one is still named, so the client sees that an
+    /// output is missing and stops a step that changes something.
+    /// </summary>
     private static List<string>? ReadsStagesFor(CatalogFlowState state, CatalogStageSpec stage)
     {
-        var ready = stage.ReadsStages?
-            .Where(read => state.StagesWithResult.Contains(read, StringComparer.Ordinal))
+        var named = stage.ReadsStages?
+            .Where(read => state.StagesWithResult.Contains(read, StringComparer.Ordinal)
+                || (!stage.OnlyOnFail && IndexOf(state.Spec.Stages, read) < state.StageIndex))
             .ToList();
-        return ready is { Count: > 0 } ? ready : null;
+        return named is { Count: > 0 } ? named : null;
     }
 
     // ── Transitions ─────────────────────────────────────────────────────

@@ -80,7 +80,11 @@ public class BrainCellOnFailTests
 
     [Test]
     public void A_failure_in_the_first_change_undoes_only_that_one()
-        => Break(Start(TwoChanges)).CurrentStageId.Should().Be("undo-first");
+    {
+        var state = Break(Start(TwoChanges));
+        state.CurrentStageId.Should().Be("undo-first");
+        CatalogFlowPolicy.StepFor(state).ReadsStages.Should().Equal(new[] { "first" }, "\"second\" never ran, and the undo must not be stopped for that");
+    }
 
     [Test]
     public void Retries_come_before_undo()
