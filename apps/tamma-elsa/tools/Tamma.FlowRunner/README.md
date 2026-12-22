@@ -24,8 +24,8 @@ dotnet run --project apps/tamma-elsa/tools/Tamma.FlowRunner -- <command> [option
   too. `--stubs` changes the answer of chosen steps (see below).
   `--capability` (repeatable) goes into the start request. A `v3` run is full v3 only with
   `--capability full_v3`; without it the bridge runs it as v2, as a live cell does.
-  `--input` (repeatable) sets one of the flow's `inputs`. An input that is left out gets the first value
-  the flow lists. In a script or a recording they are `start.inputs`: `{"mode": "full"}`.
+  `--input` (repeatable) sets one of the flow's `inputs`. An input that is left out gets its value
+  from the `--label`s when it has `from_labels`, else the first value the flow lists. In a script or a recording they are `start.inputs`: `{"mode": "full"}`.
   `--views` also prints what the bridge shows a client (`bridge.active`, `bridge.events`).
 - **sandbox**: replies come from a script file, in order. The store is in memory (`--store memory`;
   there is no other store).

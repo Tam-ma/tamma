@@ -100,6 +100,8 @@ public static class BrainFlowCatalog
     public static BrainFlowFile Parse(string json, string? path = null)
     {
         var text = json.Replace("\r\n", "\n", StringComparison.Ordinal);
+        try { BrainCell.JsonNames.RequireUnique(text); }
+        catch (System.Text.Json.JsonException e) { throw new FormatException($"{path}: {e.Message}"); }
         var root = JsonNode.Parse(text) as JsonObject
                    ?? throw new FormatException($"{path}: not a JSON object");
         var flowId = root["definitionId"]?.GetValue<string>();

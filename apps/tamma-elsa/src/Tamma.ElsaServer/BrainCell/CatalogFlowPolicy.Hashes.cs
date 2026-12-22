@@ -48,10 +48,53 @@ public static partial class CatalogFlowPolicy
         return receipt.Hashes.Count > 1 ? ReasonHashNotDeclared : null;
     }
 
+    /// <summary>Keeps the hash the stage locked. An answer that was given for another value of it is dropped for good.</summary>
     private static CatalogFlowState WithLock(CatalogFlowState state, CatalogStageSpec stage, StepReceipt receipt)
-        => stage.Hash?.Lock is { } name
-            ? state with { Hashes = new Dictionary<string, string>(state.Hashes ?? new(), StringComparer.Ordinal) { [name] = receipt.Hashes![name] } }
-            : state;
+    {
+        if (stage.Hash?.Lock is not { } name) return state;
+        var sha256 = receipt.Hashes![name];
+        var answers = state.BoundAnswers?.Where(b => b.Name != name || b.Sha256 == sha256).ToList();
+        return state with
+        {
+            Hashes = new Dictionary<string, string>(state.Hashes ?? new(), StringComparer.Ordinal) { [name] = sha256 },
+            LockedBy = new Dictionary<string, string>(state.LockedBy ?? new(), StringComparer.Ordinal) { [name] = stage.StageId },
+            BoundAnswers = answers is { Count: > 0 } ? answers : null,
+        };
+    }
+
+    private static CatalogFlowState WithoutLock(CatalogFlowState state, string stageId)
+    {
+        if (state.LockedBy?.ContainsValue(stageId) != true) return state;
+        var kept = state.LockedBy.Where(l => l.Value != stageId).ToDictionary(l => l.Key, l => l.Value, StringComparer.Ordinal);
+        var hashes = state.Hashes?.Where(h => kept.ContainsKey(h.Key)).ToDictionary(h => h.Key, h => h.Value, StringComparer.Ordinal);
+        return state with { LockedBy = kept.Count > 0 ? kept : null, Hashes = hashes is { Count: > 0 } ? hashes : null };
+    }
+
+    /// <summary>
+    /// Why a stage with <c>match</c> may not start: nothing is locked, or a gate of the flow binds the
+    /// hash and the latest answer to what is locked now is not an approval.
+    /// </summary>
+    private static string? MatchProblem(CatalogFlowState state, CatalogStageSpec stage)
+    {
+        if (stage.Hash?.Match is not { } name) return null;
+        if (KeptHash(state, name) is not { } sha256) return $"Stage '{stage.StageId}' has no locked hash to match.";
+        if (state.Spec.Stages.All(s => s.Binds != name)) return null;
+        var latest = state.BoundAnswers?.LastOrDefault(b => b.Name == name);
+        return latest is not null && latest.Sha256 == sha256
+               && IndexOf(state.Spec.Stages, latest.StageId) is var gate and >= 0 && Approves(state.Spec.Stages, gate, latest.Choice)
+            ? null
+            : $"Stage '{stage.StageId}' has no approval of what is locked now.";
+    }
+
+    /// <summary>
+    /// True when an answer lets the run go on: approve on a plain gate, or a choice that goes to the next or
+    /// a later stage. Going back, asking again and ending the run are not approvals.
+    /// </summary>
+    private static bool Approves(List<CatalogStageSpec> stages, int gate, string choice)
+        => stages[gate].Choices is null
+            ? choice == ChoiceApprove
+            : stages[gate].Routes?.GetValueOrDefault(choice) is { } route
+              && (route.Kind == CatalogRouteKind.Next || (route.Kind == CatalogRouteKind.Goto && IndexOf(stages, route.Target) > gate));
 
     private static CatalogFlowState WithBoundAnswer(CatalogFlowState state, CatalogStageSpec stage, string choice)
         => stage.Binds is { } name && KeptHash(state, name) is { } sha256
@@ -104,8 +147,11 @@ public static partial class CatalogFlowPolicy
         for (var i = 0; i < spec.Stages.Count; i++)
         {
             var stage = spec.Stages[i];
-            if ((stage.Hash?.Match ?? stage.Binds) is { } name && graph.CanMissLock(name, i))
+            if ((stage.Hash?.Match ?? stage.Binds) is not { } name) continue;
+            if (graph.CanMissLock(name, i))
                 errors.Add($"stage '{stage.StageId}': hash '{name}' may not be locked yet on the way here");
+            else if (stage.Hash?.Match is not null && spec.Stages.Any(s => s.Binds == name) && graph.CanMissApproval(name, i))
+                errors.Add($"stage '{stage.StageId}': hash '{name}' may not be approved yet on the way here, and a gate binds it");
         }
     }
 }

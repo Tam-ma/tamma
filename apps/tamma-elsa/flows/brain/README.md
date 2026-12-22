@@ -374,7 +374,7 @@ Everything here is a closed id, a count, a bool or a SHA-256. Text stays on the 
 
 ```json
 {
-  "inputs": { "size": { "values": ["small", "large"], "from_labels": { "Size: large": "large" } } },
+  "inputs": { "size": { "values": ["small", "large"], "from_labels": { "Size: large": "large", "*": "small" } } },
   "hashes": ["draft"],
   "loops": { "edits": {} },
   "stages": [
@@ -408,10 +408,13 @@ never stands in for a result the step did not report. Not on a gate or with `sub
 
 ### `inputs` and `when`: stages that may not run
 
-- The start request gives every input one of its values: `"inputs": {"size": "large"}`. There is no
-  default. `from_labels` is for the client, which turns labels into values; the cell never gets a label.
+- The start request gives every input one of its values: `"inputs": {"size": "large"}`. A missing
+  one is refused. `from_labels` is for the client, which turns labels into values; the cell never gets a label.
+- In `from_labels` the first entry in the file's order whose label is there wins, whatever the order of the
+  labels. Labels are compared exactly. `"*"` is needed: it gives the value to use when no label matches.
 - `when` holds if every clause does (up to 4). A clause reads an input, or the latest result of an earlier
-  stage. A stage that did not run or failed has no result, so its clause does not hold.
+  stage. A stage that did not run or failed has no result, so its clause does not hold. When the run comes
+  back to a stage, its earlier result and the hash it locked are gone before its approval is asked.
 - A skipped stage is recorded as skipped, never as done, and costs no step.
 - Only normal stages can have `when`, and at least one must not. A stage that changes something may not read
   a stage that can be skipped.
@@ -424,18 +427,25 @@ never stands in for a result the step did not report. Not on a gate or with `sub
   different one fires `hash_changed` at once, without a retry. Its default is `failed`. A missing one is a
   failed attempt with `hash_missing`.
 - `binds` on a gate records which hash the person's answer was for, and shows it on the wait.
-- The flow lists up to 4 names in `hashes`. The checker wants a passed lock on every way to a `match` or `binds`.
+- When a gate binds N, a stage that matches N starts only if the latest answer to the value locked now is an
+  approval: approve, or a choice that goes to the next or a later stage. A lock with another value drops the
+  answers given before, for good. Without an approval, for example because the gate was skipped, `hash_changed`
+  fires before the step starts. Without a route for it the run then ends as `escalate`, without an undo.
+- The flow lists up to 4 names in `hashes`. The checker wants a passed lock on every way to a `match` or `binds`,
+  and refuses a `match` that comes before the gate that binds it, or after an answer that is not an approval.
 
 ### `timeout: "none"` and loops without `max`
 
 - On a gate, or inside `{"ask": {...}}`: the run waits until the person answers or cancels. An automatic
   `decline` is refused here. `expires_at_ms` is 0. It has no `timed_out` route, and `timeout_seconds` cannot be set with it.
-- **Retention**: such a run is not deleted while it waits, so its data can stay longer than the usual limit.
+- **Retention**: such a run is kept until the person answers or cancels, however long that takes. Its data is
+  closed ids, counts and hashes only.
   Its age counts again from the answer. An `expired` from the client on a parent gets `409 awaiting_human`.
 - A loop without `max` is only for routes a person picks: a gate's `choices`, or a choice of an `ask`. It
   has no `else`. `max_steps` still caps the run.
 
-Refused with `400`, and the run stays where it was: `missing_inputs`, `invalid_inputs`, `unexpected_inputs`,
+Refused with `400`, and the run stays where it was: `invalid_body` for a body in which any object has a name
+twice (a spec with one is refused too), `missing_inputs`, `invalid_inputs`, `unexpected_inputs`,
 `invalid_report`, `unexpected_report`, `invalid_hashes`, `unexpected_hashes`.
 
 ## Callers

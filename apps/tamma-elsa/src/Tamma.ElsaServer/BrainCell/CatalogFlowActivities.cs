@@ -215,7 +215,7 @@ public class AdvanceCatalogFlow : CodeActivity
 
         NextStateJson.Set(context, CatalogFlowPolicy.Serialize(next));
         CatalogFlowEvents.RecordSkipped(context, next);
-        if (next.BoundAnswers is { } bound && !ReferenceEquals(bound, current.BoundAnswers))
+        if (answered && next.BoundAnswers is { } bound && !ReferenceEquals(bound, current.BoundAnswers))
             CatalogFlowEvents.RecordBoundAnswer(context, bound[^1]);
 
         if (!next.IsTerminal && !string.Equals(next.CurrentStageId, current.CurrentStageId, StringComparison.Ordinal))

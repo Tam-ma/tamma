@@ -179,11 +179,11 @@ public sealed class Driver(FlowHost host, EventSink sink, IStepClient client, bo
     /// <summary>The run's instance, once it started.</summary>
     private string? _rootId;
 
-    /// <summary>An input the start leaves out gets the first value the flow lists for it.</summary>
+    /// <summary>An input the start leaves out gets what a client would give for the start's labels, or the first value without <c>from_labels</c>.</summary>
     private static StartSpec WithInputs(StartSpec start, BrainFlowFile flow)
     {
         if (CatalogFlowPolicy.EffectiveSpecOf(flow)?.Inputs is not { } declared) return start;
-        var inputs = declared.ToDictionary(i => i.Key, i => i.Value.Values[0], StringComparer.Ordinal);
+        var inputs = declared.ToDictionary(i => i.Key, i => i.Value.ValueFor(start.Labels), StringComparer.Ordinal);
         foreach (var (name, value) in start.Inputs ?? new Dictionary<string, string>()) inputs[name] = value;
         return start with { Inputs = inputs };
     }

@@ -316,6 +316,11 @@ public sealed record CatalogFlowState
 
     /// <summary>The locked hash of each name.</summary>
     public Dictionary<string, string>? Hashes { get; init; }
+
+    /// <summary>The stage that locked each hash.</summary>
+    public Dictionary<string, string>? LockedBy { get; init; }
+
+    /// <summary>The answers for hashes that are still locked with the same value, the latest last.</summary>
     public List<CatalogBoundAnswer>? BoundAnswers { get; init; }
 
     /// <summary>What this one transition skipped, for the audit trail. Not saved.</summary>
@@ -454,6 +459,7 @@ public static partial class CatalogFlowPolicy
         CatalogFlowSpec? spec;
         try
         {
+            JsonNames.RequireUnique(specJson);
             spec = JsonSerializer.Deserialize<CatalogFlowSpec>(specJson);
         }
         catch (JsonException ex)
@@ -1029,7 +1035,7 @@ public static partial class CatalogFlowPolicy
         var routed = state.Spec.UsesRoutes;
         var nextSteps = state.Steps + 1;
         // What the stage reported last time no longer holds, whatever this receipt says.
-        var progressed = WithoutResult(state, stage.StageId) with { Steps = nextSteps, StagesWithResult = routed ? WithResult(state, stage) : state.StagesWithResult };
+        var progressed = NewAttempt(state, stage.StageId) with { Steps = nextSteps, StagesWithResult = routed ? WithResult(state, stage) : state.StagesWithResult };
 
         StepReceipt? receipt = null;
         if (!string.IsNullOrWhiteSpace(receiptJson))

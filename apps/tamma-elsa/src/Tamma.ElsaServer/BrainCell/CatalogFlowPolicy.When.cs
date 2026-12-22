@@ -9,7 +9,17 @@ namespace Tamma.ElsaServer.BrainCell;
 /// <c>from_labels</c>. The client evaluates that mapping on its own computer; the cell only gets the value.
 /// </summary>
 [JsonConverter(typeof(CatalogInputConverter))]
-public sealed record CatalogInput(IReadOnlyList<string> Values, IReadOnlyDictionary<string, string>? FromLabels = null);
+public sealed record CatalogInput(IReadOnlyList<string> Values, IReadOnlyDictionary<string, string>? FromLabels = null)
+{
+    /// <summary>
+    /// What a client gives for these labels: the first entry in the file's order whose label is there, else
+    /// <c>*</c>. Labels are compared exactly. The cell itself never calls this; the flow runner stands in for a client.
+    /// </summary>
+    public string ValueFor(IReadOnlyCollection<string> labels)
+        => FromLabels is null ? Values[0]
+            : FromLabels.Where(l => l.Key != CatalogFlowPolicy.AnyLabel && labels.Contains(l.Key, StringComparer.Ordinal)).Select(l => l.Value).FirstOrDefault()
+              ?? FromLabels[CatalogFlowPolicy.AnyLabel];
+}
 
 public sealed class CatalogInputConverter : JsonConverter<CatalogInput>
 {
@@ -61,6 +71,9 @@ public static partial class CatalogFlowPolicy
     public const int MaxInputValues = 16;
     public const int MaxInputLabels = 32;
     public const int MaxLabelLength = 100;
+
+    /// <summary>The entry of <c>from_labels</c> for when no label matches.</summary>
+    public const string AnyLabel = "*";
     public const int MaxConditions = 4;
 
     /// <summary>Workflow input: the run's closed input values, a JSON object of name to value.</summary>
@@ -114,8 +127,13 @@ public static partial class CatalogFlowPolicy
             };
         }
         if (index == TheEnd) return End(state, DesktopDirectiveKinds.Complete, null, null);
-        var left = state.SkippedStages?.Where(s => s != stages[index].StageId).ToList();
-        return MoveTo(state, index) with { SkippedStages = left is { Count: > 0 } ? left : null };
+        var stage = stages[index];
+        var left = state.SkippedStages?.Where(s => s != stage.StageId).ToList();
+        state = MoveTo(NewAttempt(state, stage.StageId), index) with { SkippedStages = left is { Count: > 0 } ? left : null };
+        // Before the step starts, and before its own approval is asked.
+        return MatchProblem(state, stage) is { } problem
+            ? Take(state, stage, new Cause(CatalogRouteKeys.HashChanged, ReasonHashChanged, problem, CanUndo: false))
+            : state;
     }
 
     private static CatalogFlowState WithResultOf(CatalogFlowState state, CatalogStageSpec stage, string result)
@@ -127,6 +145,9 @@ public static partial class CatalogFlowPolicy
         var left = state.Results.Where(r => r.Key != stageId).ToDictionary(r => r.Key, r => r.Value, StringComparer.Ordinal);
         return state with { Results = left.Count > 0 ? left : null };
     }
+
+    /// <summary>What an earlier attempt of the stage reported no longer holds: not its result, and not the hash it locked.</summary>
+    private static CatalogFlowState NewAttempt(CatalogFlowState state, string stageId) => WithoutLock(WithoutResult(state, stageId), stageId);
 
     private static bool WasSkipped(CatalogFlowState state, string stageId)
         => state.SkippedStages?.Contains(stageId, StringComparer.Ordinal) == true;
@@ -158,6 +179,7 @@ public static partial class CatalogFlowPolicy
             if (labels.Count is 0 or > MaxInputLabels) errors.Add($"inputs: from_labels maps 1 to {MaxInputLabels} labels");
             if (labels.Keys.Any(l => string.IsNullOrWhiteSpace(l) || l.Length > MaxLabelLength || l.Any(char.IsControl)))
                 errors.Add($"inputs: a label is one line of 1 to {MaxLabelLength} characters");
+            if (!labels.ContainsKey(AnyLabel)) errors.Add($"inputs: from_labels needs a \"{AnyLabel}\" entry, the value to use when no label matches");
             if (labels.Values.Any(v => !values.Contains(v, StringComparer.Ordinal))) errors.Add("inputs: from_labels gives a value the input does not list");
         }
     }

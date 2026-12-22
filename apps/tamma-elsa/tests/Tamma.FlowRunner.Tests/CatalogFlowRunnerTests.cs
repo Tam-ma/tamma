@@ -185,6 +185,27 @@ public class CatalogFlowRunnerTests
     }
 
     [Test]
+    public async Task Dry_run_turns_labels_into_inputs()
+    {
+        var spec = System.Text.Json.JsonSerializer.Deserialize<CatalogFlowSpec>("""
+            { "inputs": {"mode": {"values": ["short", "full", "deep"], "from_labels": {"*": "full", "size: s": "short", "size: xl": "deep"}}},
+              "stages": [ { "stage_id": "work", "title": "Work", "role": "developer", "kind": "work" } ] }
+            """)!;
+        var file = WriteFlow("plan", "Plan", new[] { "desktop", "saas" }, spec);
+
+        async Task<string> ModeAsync(params string[] more)
+        {
+            var (code, output, err) = await RunAsync(new[] { "dry-run", "--definition", file }.Concat(more).ToArray());
+            code.Should().Be(0, err + output);
+            return Lines(output).First(e => e["type"]!.GetValue<string>() == "run.started")["start"]!["inputs"]!["mode"]!.GetValue<string>();
+        }
+        (await ModeAsync()).Should().Be("full", "no label matches");
+        (await ModeAsync("--label", "other")).Should().Be("full");
+        (await ModeAsync("--label", "size: xl", "--label", "size: s")).Should().Be("short", "the first entry in the file wins, not the first label");
+        (await ModeAsync("--label", "size: s", "--input", "mode=deep")).Should().Be("deep");
+    }
+
+    [Test]
     public async Task Dry_run_follows_routes_and_can_be_told_the_result()
     {
         var spec = System.Text.Json.JsonSerializer.Deserialize<CatalogFlowSpec>("""

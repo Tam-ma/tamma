@@ -187,4 +187,30 @@ public class BrainCellOutputTests
         CatalogReport.IsWellFormed(values).Should().BeFalse();
         CatalogFlowPolicy.ReceiptJsonFor(new StepReceipt { Status = ReceiptStatus.Succeeded, Report = values }).Should().NotContain("report");
     }
+
+    // ── one name, one value ─────────────────────────────────────────────
+
+    [TestCase("""{"status":"succeeded","report":{"met":-1,"met":1}}""")]
+    [TestCase("""{"status":"succeeded","report":{"met":-1,"m\u0065t":1}}""")]
+    [TestCase("""{"status":"succeeded","hashes":{"plan":"x","plan":"y"}}""")]
+    [TestCase("""{"status":"succeeded","status":"failed"}""")]
+    [TestCase("""{"status":"succeeded","items":[{"id":"target-0","status":"failed","status":"succeeded"}]}""")]
+    [TestCase("""{"status":"succeeded","something_new":[{"a":1,"a":2}]}""")]
+    public void A_receipt_with_a_name_twice_is_refused(string receipt)
+        => FluentActions.Invoking(() => BrainCellWire.Deserialize<StepReceipt>(System.Text.Encoding.UTF8.GetBytes(receipt).AsSpan()))
+            .Should().Throw<JsonException>();
+
+    [Test]
+    public void The_same_name_in_two_objects_is_fine()
+        => BrainCellWire.Deserialize<StepReceipt>("""{"status":"succeeded","items":[{"id":"target-0","status":"succeeded"},{"id":"target-1","status":"succeeded"}],"report":{"status":true}}"""u8)
+            .Items.Should().HaveCount(2);
+
+    [Test]
+    public void A_spec_with_a_name_twice_is_refused()
+    {
+        CatalogFlowPolicy.ValidateSpec("""{"stages": [{"stage_id": "a", "title": "A", "role": "developer", "kind": "work", "kind": "gate"}]}""")
+            .Should().ContainSingle(e => e.Contains("more than once"));
+        Refused("more than once", """ "loops": {"l": {"max": 1, "max": 9}} """, S("a"));
+        Refused("more than once", """ "inputs": {"mode": {"values": ["x", "y"], "from_labels": {"*": "x", "*": "y"}}} """, S("a"));
+    }
 }

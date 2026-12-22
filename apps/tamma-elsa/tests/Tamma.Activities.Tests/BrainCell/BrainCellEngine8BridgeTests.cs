@@ -69,7 +69,7 @@ public class BrainCellEngine8BridgeTests
     [Test]
     public async Task A_start_gives_every_input_as_a_declared_value()
     {
-        const string mode = """ "inputs": {"mode": {"values": ["short", "full"], "from_labels": {"Size: large": "full"}}} """;
+        const string mode = """ "inputs": {"mode": {"values": ["short", "full"], "from_labels": {"Size: large": "full", "*": "short"}}} """;
         await CellAsync(CellPool.Saas,
             SampleSubFlows.File("plan", Flow(mode, S("a", """ "when": [{"input": "mode", "in": ["full"]}] """), S("b"))),
             SampleSubFlows.File("release", Flow("", S("a"))));
@@ -137,11 +137,11 @@ public class BrainCellEngine8BridgeTests
         S("draft", """ "hash": {"lock": "plan"} """), Gate("confirm", OpenGate), S("do", """ "hash": {"match": "plan"} """),
     };
 
-    private async Task<long> RetainAsync()
+    private async Task<long> RetainAsync(int max = DesktopCellRetentionService.MaxCandidatesPerSweep)
     {
         using var metrics = new DesktopCellRetentionMetrics();
         return await new DesktopCellRetentionService(_cell.Services.GetRequiredService<IServiceScopeFactory>(), _cell.Services.GetRequiredService<BrainCellOptions>(),
-            _clock, metrics, NullLogger<DesktopCellRetentionService>.Instance).SweepOnceAsync(default);
+            _clock, metrics, NullLogger<DesktopCellRetentionService>.Instance) { MaxPerSweep = max }.SweepOnceAsync(default);
     }
 
     private Task<int> CloseParkedAsync() => new BrainCellParkedRunService(_cell.Services.GetRequiredService<IServiceScopeFactory>(),
@@ -220,5 +220,50 @@ public class BrainCellEngine8BridgeTests
         var cancelled = await _cell.Bridge(b => b.CancelAsync(new InternalCellCancelRequest { RunId = "run", Caller = Caller(_pool), ElsaInstanceId = gate.ElsaInstanceId }, default));
         cancelled.Ok.Should().BeTrue($"{cancelled.StatusCode} {cancelled.Error}");
         (await _cell.ExportStateAsync(gate.ElsaInstanceId)).Status.Should().Be(Elsa.Workflows.WorkflowStatus.Finished);
+    }
+
+    [Test]
+    public async Task A_wait_that_opens_while_the_parent_expires_is_kept()
+    {
+        await CellAsync(CellPool.Desktop,
+            SampleSubFlows.File("sample-child", Flow("", S("look"), Gate("ok", """ "timeout": "none" """)), NoInputs),
+            SampleSubFlows.File("desktop-triage", Flow("", Sub("run", "sample-child", Plain))));
+        var parent = await StartAsync("desktop-triage");
+        var child = parent.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>().Subject.Body.Children.Single();
+        BrainCellResult<InternalCellDirectiveResponse>? opened = null;
+
+        using var scope = _cell.Services.CreateScope();
+        var bridge = (ElsaBrainCellBridgeService)scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
+        bridge.BeforeChildLocksForTesting = async () =>
+        {
+            bridge.BeforeChildLocksForTesting = null;
+            opened = await SendAsync(new InternalCellDirectiveResponse
+            {
+                ElsaInstanceId = child.ElsaInstanceId, BookmarkToken = child.BookmarkToken, WorkflowVersion = "", PackVersion = "", Decision = parent.Decision,
+            }, "look", Receipt());
+        };
+        var expired = await bridge.RespondAsync(new InternalCellRespondRequest
+        {
+            RunId = "run", Caller = Caller(_pool), ElsaInstanceId = parent.ElsaInstanceId, BookmarkToken = parent.BookmarkToken,
+            ResumeState = ResumeState.Suspended, Expired = true,
+        }, default);
+
+        var wait = WaitOf(opened!.Value!);
+        (expired.StatusCode, expired.Error).Should().Be((409, "awaiting_human"));
+        (await _cell.RespondAsync(opened.Value!, wait.WaitId, "approve")).Decision.Should().BeOfType<InternalCellDecision.Complete>();
+    }
+
+    [Test]
+    public async Task Waiting_runs_do_not_keep_retention_from_the_runs_behind_them()
+    {
+        await CellAsync(CellPool.Desktop, SampleSubFlows.File("desktop-triage", Flow("", S("look"), Gate("ok", """ "timeout": "none" """))));
+        for (var i = 0; i < 3; i++) WaitOf(await _cell.NextAsync(await StartAsync("desktop-triage"), "look", Receipt()));
+        _clock.Shift = TimeSpan.FromHours(1);
+        var idle = new[] { await StartAsync("desktop-triage"), await StartAsync("desktop-triage"), await StartAsync("desktop-triage") };
+
+        _clock.Shift = TimeSpan.FromDays(60);
+        (await RetainAsync(2)).Should().Be(2, "a sweep deletes no more than its limit");
+        (await RetainAsync(2)).Should().Be(1);
+        foreach (var run in idle) (await ExistsAsync(run.ElsaInstanceId)).Should().BeFalse();
     }
 }

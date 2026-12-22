@@ -107,10 +107,13 @@ public static partial class CatalogFlowPolicy
                     PendingAsk = new CatalogPendingAsk { Key = cause.Key, ReasonCode = cause.Reason!, Approval = true, CanUndo = false },
                 };
             // A gate comes after the work it guards, so a "no" or no answer is a failure when the gate has a route for one.
-            case CatalogRouteKeys.HashChanged:
+            case CatalogRouteKeys.HashChanged when cause.CanUndo:
             case CatalogRouteKeys.TimedOut when stage.IsGate:
             case CatalogRouteKeys.Denied when stage.IsGate && RouteFor(stage, CatalogRouteKeys.Failed) is not null:
                 return Take(state, stage, cause with { Key = CatalogRouteKeys.Failed });
+            // It was noticed before the step started, so there is nothing to undo.
+            case CatalogRouteKeys.HashChanged:
+                return End(state, DesktopDirectiveKinds.Escalate, cause.Reason, cause.Message);
             case CatalogRouteKeys.DepthLimit:
                 return End(state, DesktopDirectiveKinds.Halt, cause.Reason, cause.Message);
             // An approval before a step: the step never started, so there is nothing to undo.
@@ -165,7 +168,7 @@ public static partial class CatalogFlowPolicy
                 var attempts = new Dictionary<string, int>(state.Attempts, StringComparer.Ordinal);
                 attempts.Remove(stage.StageId);
                 if (route.Attempts is not null) attempts[stage.StageId] = stage.MaxRetries;
-                return state with { Attempts = attempts };
+                return NewAttempt(state, stage.StageId) with { Attempts = attempts };
 
             default:
                 return End(state, DesktopDirectiveKinds.Escalate,
@@ -733,6 +736,13 @@ public static partial class CatalogFlowPolicy
         public bool CanMissLock(string hash, int stage)
             => Walk(Entry, at => _stages[at].Hash?.Lock == hash ? _split[at].NotPassed : Edges[at]).Contains(stage);
 
+        /// <summary>
+        /// True when some way to the stage has a gate that binds the hash after it, or one whose answer was not
+        /// an approval. A gate that is skipped does not count here: the run checks that approval itself.
+        /// </summary>
+        public bool CanMissApproval(string hash, int stage)
+            => Walk(Entry, at => _stages[at].Binds == hash ? _split[at].NotApproved : Edges[at], skips: at => _stages[at].Binds != hash).Contains(stage);
+
         /// <summary>True when some way to the reader has no output of the stage it reads.</summary>
         public bool CanSkip(int read, int reader)
         {
@@ -747,14 +757,14 @@ public static partial class CatalogFlowPolicy
                 : seen.Contains(reader);
         }
 
-        private HashSet<int> Walk(int start, Func<int, IEnumerable<int>> next)
+        private HashSet<int> Walk(int start, Func<int, IEnumerable<int>> next, Func<int, bool>? skips = null)
         {
             var seen = new HashSet<int> { start };
             var queue = new Queue<int>(seen);
             while (queue.TryDequeue(out var at))
             {
                 if (at == TheEnd) continue;
-                foreach (var to in next(at).Concat(_skips[at]))
+                foreach (var to in skips?.Invoke(at) == false ? next(at) : next(at).Concat(_skips[at]))
                     if (seen.Add(to)) queue.Enqueue(to);
             }
             return seen;
@@ -769,7 +779,8 @@ public static partial class CatalogFlowPolicy
 
     /// <summary>Where a run can go from a stage: after a step that ran, and after an approval that kept it from starting.</summary>
     /// <param name="NotPassed">The ones it can take without a pass or a result.</param>
-    private sealed record StageEdges(HashSet<int> Ran, HashSet<int> NotRan, HashSet<int> NotPassed);
+    /// <param name="NotApproved">Of a gate: the ones it can take with an answer that is not an approval, or without one.</param>
+    private sealed record StageEdges(HashSet<int> Ran, HashSet<int> NotRan, HashSet<int> NotPassed, HashSet<int> NotApproved);
 
     /// <summary>
     /// Every stage the run can go to from this one, the defaults included, and <see cref="TheEnd"/>. It
@@ -779,7 +790,7 @@ public static partial class CatalogFlowPolicy
     {
         var stages = spec.Stages;
         var stage = stages[index];
-        var edges = new StageEdges(new(), new(), new());
+        var edges = new StageEdges(new(), new(), new(), new());
         if (stage.Finally)
         {
             edges.Ran.Add(TheEnd);
@@ -787,14 +798,22 @@ public static partial class CatalogFlowPolicy
         }
 
         var passed = false;
-        var fired = new HashSet<(string Key, bool Ran, bool Passed)>();
+        var approved = false;
+        var fired = new HashSet<(string Key, bool Ran, bool Passed, bool Approved)>();
         foreach (var key in ReservedKeysOf(stage).Concat(DeclaredKeysOf(stage)))
         {
             // A gate has no step that can fail: it fails only where another key falls back on failed.
             if (stage.IsGate && key == CatalogRouteKeys.Failed) continue;
             // It stays true for the fallbacks of the key, such as a loop that is used up.
             passed = key == CatalogRouteKeys.Pass || !CatalogRouteKeys.IsReserved(key);
+            approved = stage.IsGate && Approves(stages, index, key == CatalogRouteKeys.Pass ? ChoiceApprove : key);
             Fire(key, ran: key != CatalogRouteKeys.DepthLimit);
+            // It can also be noticed before the step starts, and then only a route of its own goes anywhere.
+            if (key == CatalogRouteKeys.HashChanged)
+            {
+                if (RouteFor(stage, key) is null) To(TheEnd, ran: false);
+                else Fire(key, ran: false);
+            }
             if (!stage.IsGate && stage.RequiresApproval && key is CatalogRouteKeys.Denied or CatalogRouteKeys.TimedOut) Fire(key, ran: false);
         }
         // Only versions without routes have it.
@@ -805,11 +824,12 @@ public static partial class CatalogFlowPolicy
         {
             (ran ? edges.Ran : edges.NotRan).Add(target);
             if (!passed) edges.NotPassed.Add(target);
+            if (!approved) edges.NotApproved.Add(target);
         }
 
         void Fire(string key, bool ran)
         {
-            if (!fired.Add((key, ran, passed))) return;
+            if (!fired.Add((key, ran, passed, approved))) return;
             if (RouteFor(stage, key) is { } route) Add(route, key, ran);
             else if (key == CatalogRouteKeys.Pass) Add(CatalogRoute.Of(CatalogRouteKind.Next), key, ran);
             else if (key == CatalogRouteKeys.NeedsApproval && !stage.OnlyOnFail) Fire(CatalogRouteKeys.Denied, ran);

@@ -130,8 +130,9 @@ public class BrainCellHashTests
         var edited = Answer(gate, "edit");
         edited.BoundAnswers.Should().Equal(new CatalogBoundAnswer("g", "plan", HashA, "edit"));
         gate = Send(edited, hashes: Map(("plan", HashB)));
+        gate.BoundAnswers.Should().BeNull("the answer was for what is no longer locked");
         CatalogFlowPolicy.PendingApprovalOf(gate)!.Binds!.Sha256.Should().Be(HashB);
-        Answer(gate, "other").BoundAnswers!.Single().Choice.Should().Be("edit", "that was not offered");
+        Answer(gate, "other").BoundAnswers.Should().BeNull("that was not offered");
         Answer(gate, "yes").BoundAnswers.Should().Equal(new CatalogBoundAnswer("g", "plan", HashB, "yes"));
     }
 
@@ -141,5 +142,94 @@ public class BrainCellHashTests
         var gate = Send(Begin(null, Names, S("a", Lock), Gate("g", Binds), S("c")), hashes: Map(("plan", HashA))) with { Hashes = null };
         Ended(Answer(gate, "approve"), DesktopDirectiveKinds.Escalate, CatalogFlowPolicy.ReasonHashMissing);
         Ended(Answer(gate, "decline"), DesktopDirectiveKinds.NotDelivered, "approval_declined");
+    }
+
+    private const string Again = """ "loops": {"l": {"max": 5}} """;
+
+    /// <summary>The gate comes up only when "a" reports ask.</summary>
+    private static CatalogFlowState Bound(string gate = "", string match = "", string more = "") => Begin(null, $"{Names}, {Again}",
+        S("a", Lock + """, "result": ["ask", "skip"], "routes": {"ask": "next", "skip": "next"} """),
+        Gate("g", Binds + """, "when": [{"stage": "a", "in": ["ask"]}] """ + gate),
+        S("b", Match + """, "result": ["ok", "again"], "routes": {"ok": "next", "again": {"goto": "a", "loop": "l"}""" + match + "}"), S("c"));
+
+    private static CatalogFlowState LockAs(CatalogFlowState s, string result, string hash) => Send(s, result: result, hashes: Map(("plan", hash)));
+
+    [Test]
+    public void A_new_hash_does_not_run_under_an_old_approval()
+    {
+        var approved = Answer(LockAs(Bound(), "ask", HashA), "approve");
+        approved.CurrentStageId.Should().Be("b");
+        var again = LockAs(approved, "again", HashA);
+
+        var changed = LockAs(again, "skip", HashB);
+        Ended(changed, DesktopDirectiveKinds.Escalate, CatalogFlowPolicy.ReasonHashChanged);
+        changed.TerminalStageId.Should().Be("b");
+        changed.BoundAnswers.Should().BeNull();
+        changed.Steps.Should().Be(3, "the step never started");
+
+        LockAs(again, "skip", HashA).CurrentStageId.Should().Be("b", "the same thing is still approved");
+        LockAs(again, "ask", HashB).CurrentStageId.Should().Be("g");
+    }
+
+    [Test]
+    public void Going_back_to_the_old_hash_does_not_bring_its_approval_back()
+    {
+        var state = Bound(match: """, "hash_changed": {"goto": "a", "loop": "l"}""");
+        state = LockAs(Answer(LockAs(state, "ask", HashA), "approve"), "again", HashA);
+        state = LockAs(state, "skip", HashB);
+        state.CurrentStageId.Should().Be("a", "the route of hash_changed is taken before the step starts");
+        LockAs(state, "skip", HashA).CurrentStageId.Should().Be("a");
+    }
+
+    [Test]
+    public void Only_an_answer_that_lets_the_run_go_on_is_an_approval()
+    {
+        const string choices = """, "choices": {"yes": "Go", "edit": "Change"}, "routes": {"yes": "next", "edit": {"goto": "a", "loop": "l"}} """;
+        var gate = LockAs(Bound(choices), "ask", HashA);
+        Answer(gate, "yes").CurrentStageId.Should().Be("b");
+        Ended(LockAs(Answer(gate, "edit"), "skip", HashA), DesktopDirectiveKinds.Escalate, CatalogFlowPolicy.ReasonHashChanged);
+        Ended(LockAs(Bound(), "skip", HashA), DesktopDirectiveKinds.Escalate, CatalogFlowPolicy.ReasonHashChanged);
+    }
+
+    [Test]
+    public void The_checker_wants_the_approval_before_the_match()
+    {
+        const string because = "hash 'plan' may not be approved yet";
+        Refused(because, Names, S("a", Lock), S("b", Match), Gate("g", Binds), S("c"));
+        Refused(because, Names, S("a", Lock), Gate("g", Binds + """, "routes": {"denied": "next"} """), S("b", Match));
+        Accepted(Names, S("a", Lock), Gate("g", Binds), S("b", Match), S("c", Match));
+        Accepted(Names, S("a", Lock), Gate("g", Binds + """, "routes": {"denied": {"goto": "d"}} """), S("b", Match), S("d"));
+    }
+
+    [Test]
+    public void An_unstarted_step_has_nothing_to_undo_and_no_output()
+    {
+        var stages = new[]
+        {
+            S("a", Lock + """, "result": ["ask", "skip"], "routes": {"ask": "next", "skip": "next"} """),
+            Gate("g", Binds + """, "when": [{"stage": "a", "in": ["ask"]}] """),
+            S("b", Match + """, "allowed_tools": ["bash"], "routes": {"failed": {"goto": "u"}} """),
+            S("u", """ "only_on_fail": true, "allowed_tools": ["bash"], "reads_stages": ["b"] """),
+        };
+        Ended(LockAs(Begin(null, Names, stages), "skip", HashA), DesktopDirectiveKinds.Escalate, CatalogFlowPolicy.ReasonHashChanged);
+        var running = Answer(LockAs(Begin(null, Names, stages), "ask", HashA), "approve");
+        Send(running, hashes: Map(("plan", HashB))).CurrentStageId.Should().Be("u");
+
+        // A stage that changes something may not read a step that may never have started.
+        stages[2] = S("b", Match + """, "routes": {"hash_changed": {"goto": "d"}} """);
+        stages[3] = S("d", """ "allowed_tools": ["bash"], "reads_stages": ["b"] """);
+        Refused("reads_stages 'b' can be skipped", Names, stages);
+    }
+
+    [Test]
+    public void A_new_attempt_at_a_lock_forgets_what_that_stage_locked()
+    {
+        var state = Begin(null, $"{Names}, {Again}", S("a", Lock),
+            S("a2", Lock + """, "human_approval_action": "sample.apply", "routes": {"denied": "next"} """),
+            S("b", Match + """, "result": ["ok", "again"], "routes": {"ok": "next", "again": {"goto": "a2", "loop": "l"}} """), S("c"));
+        state = Send(Answer(Send(state, hashes: Map(("plan", HashA))), "approve"), hashes: Map(("plan", HashB)));
+        state = LockAs(state, "again", HashB);
+        state.CurrentStageId.Should().Be("a2");
+        Ended(Answer(state, "decline"), DesktopDirectiveKinds.Escalate, CatalogFlowPolicy.ReasonHashChanged);
     }
 }

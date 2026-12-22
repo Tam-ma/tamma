@@ -616,24 +616,24 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                         return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "not_resumable");
                     if (!string.Equals(directive.BookmarkId, request.BookmarkToken, StringComparison.Ordinal))
                         return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "stale_bookmark");
-                    // Somewhere below, a person has all the time there is. Only a cancel ends that.
-                    if (await HasOpenEndedWaitBelowAsync(state.Id, ct).ConfigureAwait(false))
-                        return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "awaiting_human");
-
-                    _logger.LogDebug(
-                        "Brain cell expiring {ResumeState} instance {InstanceId} at stage {Stage}",
-                        resumeState, state.Id, directive.StageId);
-
-                    await CloseExpiredChildrenAsync(state, OpenChildIds(state, directive), ct).ConfigureAwait(false);
-
-                    var expiredInput = new Dictionary<string, object>
+                    if (BeforeChildLocksForTesting is { } hook) await hook().ConfigureAwait(false);
+                    // A child's next-step and respond lock only the child. With every lock below held, no wait
+                    // can open between the check and the close.
+                    var refused = await WithTreeLockedAsync(new[] { state.Id }, new HashSet<string>(StringComparer.Ordinal), ct, async held =>
                     {
-                        [DesktopStepMailbox.InputStepExpired] = "true",
-                    };
-                    var expiredResume = await ResumeAsync(client!, state, directive.BookmarkId, expiredInput, ct, claimedIsFine: IsSpawningSubFlow(directive))
-                        .ConfigureAwait(false);
-                    if (expiredResume is not null)
-                        return BrainCellResult<InternalCellDirectiveResponse>.Fail(expiredResume.Value.Status, expiredResume.Value.Code);
+                        // Somewhere below, a person has all the time there is. Only a cancel ends that.
+                        if (await HasOpenEndedWaitBelowAsync(state.Id, ct).ConfigureAwait(false)) return (409, "awaiting_human");
+
+                        _logger.LogDebug(
+                            "Brain cell expiring {ResumeState} instance {InstanceId} at stage {Stage}",
+                            resumeState, state.Id, directive.StageId);
+                        await CloseExpiredChildrenAsync(state, OpenChildIds(state, directive), held, ct).ConfigureAwait(false);
+                        var expiredInput = new Dictionary<string, object> { [DesktopStepMailbox.InputStepExpired] = "true" };
+                        return await ResumeAsync(client!, state, directive.BookmarkId, expiredInput, ct, claimedIsFine: IsSpawningSubFlow(directive))
+                            .ConfigureAwait(false);
+                    }).ConfigureAwait(false);
+                    if (refused is not null)
+                        return BrainCellResult<InternalCellDirectiveResponse>.Fail(refused.Value.Status, refused.Value.Code);
 
                     var finished = await client!.ExportStateAsync(ct).ConfigureAwait(false);
                     return await RespondAsync(client, finished, ct).ConfigureAwait(false);
@@ -1328,8 +1328,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             : WithInstanceLockAsync(instanceIds[next], ct, () => WithEveryInstanceLockAsync(instanceIds, ct, action, next + 1));
 
     /// <summary>
-    /// Test seam: runs inside <see cref="ExpireParkedRunAsync"/> after the unlocked read of the
-    /// children and before their locks are taken, so a test can move a child in that window.
+    /// Test seam: runs before the locks of a run's children are taken, when the cell's deadline
+    /// (<see cref="ExpireParkedRunAsync"/>) or the client expires the run, so a test can move a child there.
     /// </summary>
     internal Func<Task>? BeforeChildLocksForTesting { get; set; }
 
@@ -1814,6 +1814,29 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         return (results, null);
     }
 
+    /// <summary>
+    /// Runs <paramref name="action"/> holding the lock of every unfinished run below <paramref name="parentIds"/>,
+    /// whose own locks the caller holds. A child starts only under its parent's lock, so with the parents
+    /// held a level cannot grow. Parents before their children, each level in id order, as the parked-run expiry does.
+    /// </summary>
+    private async Task<(int Status, string Code)?> WithTreeLockedAsync(
+        IReadOnlyList<string> parentIds, HashSet<string> held, CancellationToken ct, Func<IReadOnlySet<string>, Task<(int Status, string Code)?>> action)
+    {
+        var level = (await ChildrenOfAsync(parentIds, ct).ConfigureAwait(false))
+            .Where(c => c.Status != WorkflowStatus.Finished).Select(c => c.Id).Order(StringComparer.Ordinal).ToList();
+        return level.Count == 0 ? await action(held).ConfigureAwait(false) : await LockFromAsync(0).ConfigureAwait(false);
+
+        Task<(int Status, string Code)?> LockFromAsync(int next)
+        {
+            if (next == level.Count) return WithTreeLockedAsync(level, held, ct, action);
+            return WithInstanceLockAsync(level[next], ct, () =>
+            {
+                held.Add(level[next]);
+                return LockFromAsync(next + 1);
+            });
+        }
+    }
+
     private async Task<bool> HasOpenEndedWaitBelowAsync(string instanceId, CancellationToken ct)
     {
         for (var level = await ChildrenOfAsync(new[] { instanceId }, ct).ConfigureAwait(false); level.Count > 0;
@@ -1824,10 +1847,11 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
 
     /// <summary>
     /// Closes or cancels every spawned fan-out child still parked when its parent's suspension
-    /// window expires, so no child workflow or bookmark is left orphaned in Postgres.
+    /// window expires, so no child workflow or bookmark is left orphaned in Postgres. The caller
+    /// holds the locks in <paramref name="held"/>.
     /// </summary>
     private async Task CloseExpiredChildrenAsync(
-        WorkflowState parent, IReadOnlyList<string> childInstanceIds, CancellationToken ct)
+        WorkflowState parent, IReadOnlyList<string> childInstanceIds, IReadOnlySet<string> held, CancellationToken ct)
     {
         var tenantId = PropString(parent, PropTenant) ?? string.Empty;
         var seatId = PropString(parent, PropSeat) ?? string.Empty;
@@ -1835,7 +1859,10 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         foreach (var childId in childInstanceIds)
         {
             if (string.IsNullOrWhiteSpace(childId)) continue;
-            await WithInstanceLockAsync(childId, ct, async () =>
+            // One that is not held had finished, or never started.
+            await (held.Contains(childId) ? CloseAsync() : WithInstanceLockAsync(childId, ct, CloseAsync)).ConfigureAwait(false);
+
+            async Task CloseAsync()
             {
                 var (childClient, childState, childError) = await LoadOwnedAsync(childId, tenantId, seatId, ct)
                     .ConfigureAwait(false);
@@ -1847,7 +1874,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                     return;
 
                 var childDirective = DesktopStepMailbox.Read(Prop(childState, DesktopStepMailbox.DirectiveProperty));
-                await CloseExpiredChildrenAsync(childState, OpenChildIds(childState, childDirective), ct).ConfigureAwait(false);
+                await CloseExpiredChildrenAsync(childState, OpenChildIds(childState, childDirective), held, ct).ConfigureAwait(false);
                 var closedViaResume = false;
                 if (childDirective?.BookmarkId is not null && IsAtClientStep(childDirective))
                 {
@@ -1874,7 +1901,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 _logger.LogDebug(
                     "Closed expired fan-out child instance {ChildInstanceId} for parent {ParentInstanceId}",
                     childId, parent.Id);
-            }).ConfigureAwait(false);
+            }
         }
     }
 

@@ -23,16 +23,16 @@ public class BrainCellWhenTests
     public void Inputs_are_closed_lists_and_labels_map_to_them()
     {
         Accepted(Mode, S("a"));
-        Accepted(""" "inputs": {"mode": {"values": ["short", "full"], "from_labels": {"Size: large": "full"}}} """, S("a"));
+        Accepted(""" "inputs": {"mode": {"values": ["short", "full"], "from_labels": {"Size: large": "full", "*": "short"}}} """, S("a"));
         Refused("inputs: 1 to 16", """ "inputs": {} """, S("a"));
         Refused("a name is lower-case", """ "inputs": {"The Mode": ["x"]} """, S("a"));
         foreach (var values in new[] { "[]", "[\"Free text\"]", "[\"x\", \"x\"]", "[null]", "null" })
             Refused("1 to 16 different ids", $"\"inputs\": {{\"mode\": {values}}}", S("a"));
         foreach (var shape in new[] { "\"x\"", "3", "{\"from_labels\": {}}", "{\"values\": [\"x\"], \"default\": \"x\"}", "[3]" })
             Refused("JSON is invalid", $"\"inputs\": {{\"mode\": {shape}}}", S("a"));
-        Refused("does not list", """ "inputs": {"mode": {"values": ["x"], "from_labels": {"big": "y"}}} """, S("a"));
+        Refused("does not list", """ "inputs": {"mode": {"values": ["x"], "from_labels": {"big": "y", "*": "x"}}} """, S("a"));
         Refused("maps 1 to 32 labels", """ "inputs": {"mode": {"values": ["x"], "from_labels": {}}} """, S("a"));
-        Refused("a label is one line", """ "inputs": {"mode": {"values": ["x"], "from_labels": {" ": "x"}}} """, S("a"));
+        Refused("a label is one line", """ "inputs": {"mode": {"values": ["x"], "from_labels": {" ": "x", "*": "x"}}} """, S("a"));
     }
 
     [Test]
@@ -146,7 +146,7 @@ public class BrainCellWhenTests
     [Test]
     public void Labels_never_reach_the_state()
     {
-        var state = Begin(Map(("mode", "full")), """ "inputs": {"mode": {"values": ["short", "full"], "from_labels": {"Size: large": "full"}}} """, Stages);
+        var state = Begin(Map(("mode", "full")), """ "inputs": {"mode": {"values": ["short", "full"], "from_labels": {"Size: large": "full", "*": "short"}}} """, Stages);
         CatalogFlowPolicy.Serialize(state).Should().NotContainAny("large", "from_labels").And.Contain("\"inputs\":{\"mode\":\"full\"}");
         state.Spec.UsesRoutes.Should().BeTrue();
     }
@@ -266,5 +266,27 @@ public class BrainCellWhenTests
         var json = section.Split("```json")[1].Split("```")[0];
         CatalogFlowPolicy.ValidateSpec(json).Should().BeEmpty();
         CatalogFlowPolicy.RequiredEngine(json).Should().Be(8);
+    }
+
+    [Test]
+    public void A_new_attempt_forgets_the_result_before_its_approval_is_asked()
+    {
+        var state = Begin(null, """ "loops": {"l": {"max": 2}} """,
+            S("a", """ "human_approval_action": "sample.apply", "result": ["ready"], "routes": {"ready": "next", "denied": "next"} """),
+            S("check", """ "result": ["again", "done"], "routes": {"again": {"goto": "a", "loop": "l"}, "done": "next"} """),
+            S("b", """ "when": [{"stage": "a", "in": ["ready"]}] """), S("c"));
+        state = Send(Send(Answer(state, "approve"), result: "ready"), result: "again");
+        state.CurrentStageId.Should().Be("a");
+        state.Results.Should().NotContainKey("a", "it is asked again");
+        state = Send(Answer(state, "decline"), result: "done");
+        state.CurrentStageId.Should().Be("c", "the person said no this time, so 'a' has no result");
+    }
+
+    [Test]
+    public void A_label_table_says_what_to_use_when_no_label_matches()
+    {
+        Accepted(""" "inputs": {"mode": {"values": ["short", "full"], "from_labels": {"*": "short"}}} """, S("a"));
+        Refused("needs a \"*\" entry", """ "inputs": {"mode": {"values": ["short", "full"], "from_labels": {"Size: large": "full"}}} """, S("a"));
+        Refused("does not list", """ "inputs": {"mode": {"values": ["short"], "from_labels": {"*": "full"}}} """, S("a"));
     }
 }

@@ -171,9 +171,10 @@ public sealed class DesktopCellRetentionMetrics : IDisposable
 /// and deletes exactly the instance ids it read. A run whose lock is busy is left for the next
 /// sweep.</para>
 ///
-/// <para>Work is bounded: each sweep takes a fixed snapshot of at most
-/// <see cref="MaxCandidatesPerSweep"/> candidates (oldest first, ties broken by id) and works
-/// through it in batches of <see cref="BatchSize"/>. Logs carry counts only. In any other pool
+/// <para>Work is bounded: each sweep takes a fixed snapshot of the candidates' ids (oldest first,
+/// ties broken by id), works through it in batches of <see cref="BatchSize"/>, and stops after
+/// <see cref="MaxCandidatesPerSweep"/> runs that it deleted, or could not read or delete. Runs it
+/// keeps, such as one that waits for a person, do not count, so they never block the ones behind them. Logs carry counts only. In any other pool
 /// (or with the bridge off) the service does nothing.</para>
 /// </summary>
 public sealed class DesktopCellRetentionService(
@@ -192,6 +193,9 @@ public sealed class DesktopCellRetentionService(
     /// </summary>
     public const int MaxUnreadableBatchesInARow = 2;
     public const int MaxCandidatesPerSweep = 5000;
+
+    /// <summary><see cref="MaxCandidatesPerSweep"/>, unless a test sets a smaller one.</summary>
+    internal int MaxPerSweep { get; init; } = MaxCandidatesPerSweep;
 
     /// <summary>How long a sweep waits for a run instance's lock before leaving the run for later.</summary>
     public static readonly TimeSpan LockTimeout = TimeSpan.FromSeconds(30);
@@ -284,8 +288,10 @@ public sealed class DesktopCellRetentionService(
         long deleted = 0, busy = 0, failed = 0;
         var unreadableInARow = 0;
         var judgedRoots = new HashSet<string>(StringComparer.Ordinal);
+        var handled = 0;
         foreach (var batch in candidateIds.Chunk(BatchSize))
         {
+            if (handled + failed >= MaxPerSweep) break;
             // One unreadable or undeletable run must not block the runs after it: candidates are
             // sorted oldest first, so a run that always fails would otherwise stop every sweep at
             // the same place. A batch that fails is retried one id at a time; a run that fails is
@@ -319,6 +325,7 @@ public sealed class DesktopCellRetentionService(
 
             foreach (var run in expired)
             {
+                if (handled + failed >= MaxPerSweep) break;
                 long? result;
                 try
                 {
@@ -332,8 +339,11 @@ public sealed class DesktopCellRetentionService(
                 }
                 if (result is null) busy++;
                 else deleted += result.Value;
+                if (result != 0) handled++;
             }
         }
+        if (handled + failed >= MaxPerSweep)
+            logger.LogWarning("Desktop run retention reached its limit of {Max} runs; the rest wait for the next sweep.", MaxPerSweep);
 
         metrics.RecordSweep(deleted);
         metrics.RecordBusy(busy);
@@ -381,21 +391,18 @@ public sealed class DesktopCellRetentionService(
 
     /// <summary>
     /// Candidate instance ids for this sweep: idle instances (oldest update first) and instances
-    /// started before the hard cap (oldest first), each capped at
-    /// <see cref="MaxCandidatesPerSweep"/>. Read once, sorted by (timestamp, id), so batching
-    /// does not drift as runs are deleted.
+    /// started before the hard cap (oldest first). Read once, sorted by (timestamp, id), so batching
+    /// does not drift as runs are deleted. There is no cap here: runs that wait for a person stay in
+    /// front, and would hide the ones behind them. Only ids and times are read.
     /// </summary>
     private async Task<IReadOnlyList<string>> SnapshotCandidatesAsync(RetentionCutoffs cutoffs, CancellationToken ct)
     {
         await using var scope = scopeFactory.CreateAsyncScope();
         var store = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
-        var page = PageArgs.FromRange(0, MaxCandidatesPerSweep);
-
         var idleFilter = DesktopFilter();
         idleFilter.BeforeLastUpdated = cutoffs.Idle;
-        var idle = (await store.SummarizeManyAsync(idleFilter, page,
-                new WorkflowInstanceOrder<DateTimeOffset>(x => x.UpdatedAt, OrderDirection.Ascending), ct)
-            .ConfigureAwait(false)).Items;
+        var idle = await store.SummarizeManyAsync(idleFilter,
+            new WorkflowInstanceOrder<DateTimeOffset>(x => x.UpdatedAt, OrderDirection.Ascending), ct).ConfigureAwait(false);
 
         var oldFilter = DesktopFilter();
         oldFilter.TimestampFilters = new List<TimestampFilter>
@@ -404,12 +411,8 @@ public sealed class DesktopCellRetentionService(
             // LessThan stays a plain "CreatedAt < cutoff".
             new() { Column = nameof(WorkflowInstance.CreatedAt), Operator = TimestampFilterOperator.LessThan, Timestamp = OffMidnight(cutoffs.MaxAge) },
         };
-        var old = (await store.SummarizeManyAsync(oldFilter, page,
-                new WorkflowInstanceOrder<DateTimeOffset>(x => x.CreatedAt, OrderDirection.Ascending), ct)
-            .ConfigureAwait(false)).Items;
-
-        if (idle.Count >= MaxCandidatesPerSweep || old.Count >= MaxCandidatesPerSweep)
-            logger.LogWarning("Desktop run retention found over {Max} candidates; the rest wait for the next sweep.", MaxCandidatesPerSweep);
+        var old = await store.SummarizeManyAsync(oldFilter,
+            new WorkflowInstanceOrder<DateTimeOffset>(x => x.CreatedAt, OrderDirection.Ascending), ct).ConfigureAwait(false);
 
         return old.Select(s => (At: s.CreatedAt, s.Id))
             .Concat(idle.Select(s => (At: s.UpdatedAt ?? s.CreatedAt, s.Id)))

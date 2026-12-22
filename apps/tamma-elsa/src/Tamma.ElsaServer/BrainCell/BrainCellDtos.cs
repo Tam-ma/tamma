@@ -2178,8 +2178,12 @@ public static class BrainCellWire
     public static T Deserialize<T>(string json)
         => JsonSerializer.Deserialize<T>(json, Options) ?? throw new JsonException("null payload");
 
+    /// <summary>Reads a request body. A name that an object has twice is refused before anything is used.</summary>
     public static T Deserialize<T>(ReadOnlySpan<byte> json)
-        => JsonSerializer.Deserialize<T>(json, Options) ?? throw new JsonException("null payload");
+    {
+        JsonNames.RequireUnique(json);
+        return JsonSerializer.Deserialize<T>(json, Options) ?? throw new JsonException("null payload");
+    }
 }
 
 /// <summary>The <c>file_issue</c> call's code-comment guidance: the comment prefix and the sites (file:line), when known.</summary>
