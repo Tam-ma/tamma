@@ -1,3 +1,6 @@
+using System.Collections.Concurrent;
+using Tamma.ElsaServer.BrainCell;
+
 namespace Tamma.ElsaServer.BrainFlows.Store;
 
 /// <summary>A verified index with the flow versions this cell can run.</summary>
@@ -36,6 +39,7 @@ public sealed class BrainFlowStoreState(BrainFlowStoreOptions options)
 {
     private volatile BrainFlowSet? _active;
     private volatile Check? _last;
+    private readonly ConcurrentDictionary<string, BrainFlowFacts> _facts = new(StringComparer.Ordinal);
 
     public sealed record Check(DateTimeOffset At, string? Failure);
 
@@ -45,6 +49,9 @@ public sealed class BrainFlowStoreState(BrainFlowStoreOptions options)
     public BrainFlowSet? Active => _active;
     /// <summary>The last check of the store; null before the first.</summary>
     public Check? Last => _last;
+
+    /// <summary>What the file says about the flow, read once per verified file hash.</summary>
+    internal BrainFlowFacts FactsOf(BrainFlowFile file) => _facts.GetOrAdd(file.Sha256, static (_, f) => new BrainFlowFacts(f), file);
 
     internal void Activate(BrainFlowSet set) => _active = set;
     internal void Record(DateTimeOffset at, string? failure) => _last = new Check(at, failure);

@@ -1115,6 +1115,45 @@ public sealed class InternalCellEventsRequest
     [JsonPropertyName("after_seq")] public uint AfterSeq { get; init; }
 }
 
+/// <summary><c>POST /workflows/catalog</c>: what this client may start, given what it would send with a start.</summary>
+public sealed class InternalCellCatalogRequest
+{
+    [JsonPropertyName("caller")] public required InternalCaller Caller { get; init; }
+
+    [JsonPropertyName("protocol_version")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ProtocolVersion { get; init; }
+
+    [JsonPropertyName("capabilities")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? Capabilities { get; init; }
+}
+
+public sealed class WorkflowCatalogResponse
+{
+    [JsonPropertyName("pack_version")] public required string PackVersion { get; init; }
+
+    /// <summary>Sorted by id.</summary>
+    [JsonPropertyName("workflows")] public required List<WorkflowCatalogEntry> Workflows { get; init; }
+}
+
+/// <summary>One flow a client may start. Nothing about its stages, briefs, limits or routes, nor why it is off.</summary>
+public sealed class WorkflowCatalogEntry
+{
+    [JsonPropertyName("id")] public required string Id { get; init; }
+    [JsonPropertyName("title")] public required string Title { get; init; }
+
+    /// <summary>The version a start pins, as the start's own <c>workflow_version</c>.</summary>
+    [JsonPropertyName("workflow_version")] public required string WorkflowVersion { get; init; }
+    [JsonPropertyName("delivers_changes")] public required bool DeliversChanges { get; init; }
+
+    /// <summary>Each once, in stage order.</summary>
+    [JsonPropertyName("roles")] public required IReadOnlyList<BrainRole> Roles { get; init; }
+
+    /// <summary>False when the flow is switched off: its start answers 409 <c>WORKFLOW.NOT_AVAILABLE</c>.</summary>
+    [JsonPropertyName("available")] public required bool Available { get; init; }
+}
+
 /// <summary><c>POST /workflows/active</c>: the caller's unfinished root runs, optionally narrowed.</summary>
 public sealed class InternalCellActiveRequest
 {
@@ -2190,6 +2229,11 @@ public sealed class InternalCellDirectiveResponse
     [JsonPropertyName("pack_version")] public required string PackVersion { get; init; }
     [JsonPropertyName("decision")] public required InternalCellDecision Decision { get; init; }
 
+    /// <summary>On the answer to a start only: whether the run can change something outside its own worktree (<see cref="BrainFlowFacts"/>).</summary>
+    [JsonPropertyName("delivers_changes")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? DeliversChanges { get; set; }
+
     /// <summary>The run's device, thread, project and request, when the start named them.</summary>
     [JsonPropertyName("run_context")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -2318,6 +2362,7 @@ public static class BrainCellWire
     public const string PathRespond = "/internal/brain/v1/workflows/respond";
     public const string PathEvents = "/internal/brain/v1/workflows/events";
     public const string PathEvaluate = "/internal/brain/v1/workflows/evaluate";
+    public const string PathCatalog = "/internal/brain/v1/workflows/catalog";
     public const string PathActive = "/internal/brain/v1/workflows/active";
     public const string PathCancel = "/internal/brain/v1/workflows/cancel";
     public const string PathIntervene = "/internal/brain/v1/workflows/intervene";

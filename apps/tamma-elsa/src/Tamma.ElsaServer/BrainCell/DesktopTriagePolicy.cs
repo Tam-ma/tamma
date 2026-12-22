@@ -125,6 +125,9 @@ public static class DesktopTriagePolicy
         ("devops", BrainRole.Devops),
     ];
 
+    internal static int PanelSeats => s_panelSeats.Length;
+    internal static int SplitReviewSeats => s_splitReviewSeats.Length;
+
     public const string Decompose = "split.decompose";
     public const string SplitDecide = "split.decide";
     public const string CreateChildren = "split.create";

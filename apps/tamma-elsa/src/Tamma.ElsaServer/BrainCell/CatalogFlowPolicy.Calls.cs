@@ -23,6 +23,19 @@ public static partial class CatalogFlowPolicy
     private static bool Delivers(CatalogStageSpec stage) => CallsOf(stage).Any(c => c.Delivers);
 
     /// <summary>
+    /// The stage can change something outside the run's own worktree, or nobody can say that it does not. What a
+    /// child flow does is not looked at here. A gate only asks.
+    /// </summary>
+    internal static bool ReachesOutside(CatalogStageSpec stage)
+        => CallsChange(stage) || (!stage.IsGate
+            && (!string.IsNullOrWhiteSpace(stage.ActionKey) || !string.IsNullOrWhiteSpace(stage.HumanApprovalAction)
+                || stage.ProofKind == CatalogProofKinds.ActionDone || ReachOutside(stage.AllowedTools)));
+
+    /// <summary>Editing files stays in the worktree. A shell, or a tool nobody knows, can do anything.</summary>
+    internal static bool ReachOutside(IEnumerable<string>? tools)
+        => tools?.Any(t => t is not ("edit" or "write") && !s_defaultAiTools.Contains(t, StringComparer.Ordinal)) == true;
+
+    /// <summary>
     /// For the flow that started this one: null while nothing was refused, else <see cref="ReasonDeclined"/>, or
     /// <see cref="ReasonUndoFailed"/> while the undo after it is not done. In a flow that delivers, every
     /// <c>not_delivered</c> ending counts: a gate's "no" may well have been about the push after it.

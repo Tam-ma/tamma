@@ -729,7 +729,7 @@ public class BrainFlowStoreTests
         return result;
     }
 
-    private static void Intercept<T>(IServiceCollection services, Func<string, object?[], Func<object?>, object?> handler) where T : class
+    internal static void Intercept<T>(IServiceCollection services, Func<string, object?[], Func<object?>, object?> handler) where T : class
     {
         var original = services.Last(s => s.ServiceType == typeof(T));
         services.Remove(original);

@@ -291,6 +291,30 @@ public class BrainCellAuthTests
         badOpts.Should().Throw<InvalidOperationException>();
     }
 
+    [Test]
+    public async Task Pipeline_Catalog_EnforcesAuthAndCallerChecks()
+    {
+        var bridge = new RecordingBridge();
+        const string path = BrainCellWire.PathCatalog;
+        byte[] Body(string tenant) => Encoding.UTF8.GetBytes(
+            "{\"caller\":{\"tenant_id\":\"" + tenant + "\",\"seat_id\":\"s\",\"seat_tier\":\"pro\",\"pool\":\"desktop\"}," +
+            "\"protocol_version\":\"v2\",\"capabilities\":[\"seats\"]}");
+        Task<(int Status, string Body)> Send(byte[] body, Headers h) => RunPipelineAsync(body, h, bridge, path, BrainCellEndpoints.Catalog);
+
+        var body = Body(Tenant);
+        (await Send(body, SignedHeaders(body, path: path) with { Sig = null })).Status.Should().Be(401);
+        (await Send(body, SignedHeaders(body))).Status.Should().Be(401, "it is signed for another path");
+        (await Send(body, SignedHeaders(body, path: path) with { Pool = "saas" })).Status.Should().Be(403);
+        var other = Body("tenant-b");
+        (await Send(other, SignedHeaders(other, path: path))).Status.Should().Be(400);
+        bridge.Catalogs.Should().BeEmpty();
+
+        var ok = await Send(body, SignedHeaders(body, path: path));
+        ok.Should().Be((200, "{\"pack_version\":\"p@1\",\"workflows\":[]}"));
+        var seen = bridge.Catalogs.Should().ContainSingle().Subject;
+        (seen.ProtocolVersion, seen.Capabilities!.Single()).Should().Be(("v2", "seats"));
+    }
+
     // ── Protocol v3 signed routes (D14-1) ───────────────────────────────
 
     [Test]
@@ -413,6 +437,13 @@ public class BrainCellAuthTests
         public List<InternalCellFireTriggerRequest> FireTriggers { get; } = new();
         public List<InternalCellPendingTriggersRequest> PendingTriggers { get; } = new();
         public List<InternalCellInterveneRequest> Interventions { get; } = new();
+        public List<InternalCellCatalogRequest> Catalogs { get; } = new();
+
+        public Task<BrainCellResult<WorkflowCatalogResponse>> CatalogAsync(InternalCellCatalogRequest request, CancellationToken ct)
+        {
+            Catalogs.Add(request);
+            return Task.FromResult(BrainCellResult<WorkflowCatalogResponse>.Success(new WorkflowCatalogResponse { PackVersion = "p@1", Workflows = new() }));
+        }
 
         public Task<BrainCellResult<InternalCellDirectiveResponse>> StartAsync(InternalCellStartRequest request, CancellationToken ct)
         {

@@ -44,6 +44,7 @@ public interface IBrainCellBridgeService
     Task<BrainCellResult<RunEventsResponse>> EventsAsync(InternalCellEventsRequest request, CancellationToken ct);
     Task<BrainCellResult<EvaluateResponse>> EvaluateAsync(InternalCellEvaluateRequest request, CancellationToken ct);
     Task<BrainCellResult<OrcDecideResponse>> OrcDecideAsync(InternalCellOrcRequest request, CancellationToken ct);
+    Task<BrainCellResult<WorkflowCatalogResponse>> CatalogAsync(InternalCellCatalogRequest request, CancellationToken ct);
     Task<BrainCellResult<ActiveRunsResponse>> ActiveAsync(InternalCellActiveRequest request, CancellationToken ct);
     Task<BrainCellResult<InternalCellDirectiveResponse>> CancelAsync(InternalCellCancelRequest request, CancellationToken ct);
     Task<BrainCellResult<InternalCellTriggerDecision>> FireTriggerAsync(InternalCellFireTriggerRequest request, CancellationToken ct);
@@ -164,6 +165,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     public const string PropForEachFlows = "Tamma:BrainCell:ForEachFlows";
     /// <summary>The flows a run a client started may offer at its end, each with the version pinned at start: <c>{ id: version }</c>.</summary>
     public const string PropNextFlows = "Tamma:BrainCell:NextFlows";
+    /// <summary><c>true</c> or <c>false</c>, fixed at start: the flow, or one it starts, can change something outside the run's worktree.</summary>
+    public const string PropDeliversChanges = "Tamma:BrainCell:DeliversChanges";
     /// <summary>Set when the run started as protocol v3 with <c>full_v3</c> granted (intervene needs it).</summary>
     public const string PropFullV3 = "Tamma:BrainCell:FullV3";
 
@@ -319,13 +322,9 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             && !await IsHandedOutFollowUpAsync(request.Caller.TenantId, request.RunId, followUpOf, ct).ConfigureAwait(false))
             return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "invalid_follow_up");
         // Desktop-only roots belong to a Desktop thread: they need its run context and protocol v2+.
-        var isDesktopOnly = _registry.IsDesktopOnly(request.WorkflowId);
-        if (isDesktopOnly && request.RunContext is null)
+        if (_registry.IsDesktopOnly(request.WorkflowId) && request.RunContext is null)
             return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, RunContextRules.InvalidCode);
-        if (isDesktopOnly && !BrainCellProtocolVersion.IsAtLeastV2(request.ProtocolVersion))
-            return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "protocol_v2_required");
-        if (RepoGitPolicy.IsRepoWorkflow(request.WorkflowId)
-            && !BrainCellProtocolVersion.IsAtLeastV2(request.ProtocolVersion))
+        if (!SpeaksProtocolOf(request.WorkflowId, request.ProtocolVersion))
             return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "protocol_v2_required");
         if (request.WorkflowId == RepoGitPolicy.GitCommitPushId
             && request.Trigger is not (null or RepoGitPolicy.AgentCommitTrigger or RepoGitPolicy.AgentPushTrigger))
@@ -369,7 +368,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             // are pinned now, to the newest version in each declared range.
             // One set for the whole start: a refresh meanwhile must not mix two indexes.
             var flows = _flowStore.Active;
-            if (flows?.Index.Disabled.Contains(definitionId) == true)
+            if (IsSwitchedOff(flows, definitionId))
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "WORKFLOW.NOT_AVAILABLE");
             var flow = await ResolveFlowAsync(flows, definitionId, range: null, ct).ConfigureAwait(false);
             if (flow is { Row: null })
@@ -437,40 +436,18 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             properties[PropRequiresEngine] = flow.RequiresEngine.ToString(CultureInfo.InvariantCulture);
             if (WorkflowSeeder.ReadCustomString(flowRow.CustomProperties, BrainFlowKeys.FileSha256) is { } flowSha256)
                 properties[PropFlowSha256] = flowSha256;
-            var (subflows, unavailable) = await PinSubflowsAsync(flows, flow, ct).ConfigureAwait(false);
-            if (unavailable is not null) return unavailable;
-            if (subflows.Count > 0)
+            var (needs, refused) = await CheckNeedsAsync(flows, flow, request.Capabilities, ct).ConfigureAwait(false);
+            if (needs is null) return refused!;
+            if (needs.Subflows.Count > 0)
             {
-                properties[PropSubflows] = JsonSerializer.Serialize(subflows, BrainCellWire.Options);
+                properties[PropSubflows] = JsonSerializer.Serialize(needs.Subflows, BrainCellWire.Options);
                 // The run needs every engine its pinned sub-flows need: an older cell must not
                 // drive the parent into spawning a child it cannot run.
-                properties[PropRequiresEngine] = Math.Max(flow.RequiresEngine, subflows.Values.Max(s => s.RequiresEngine))
+                properties[PropRequiresEngine] = Math.Max(flow.RequiresEngine, needs.Subflows.Values.Max(s => s.RequiresEngine))
                     .ToString(CultureInfo.InvariantCulture);
             }
-            if (RepeatsPerTarget(flow) || subflows.Values.Any(s => s.ForEach))
-            {
-                if (!BrainCellCapabilities.Has(request.Capabilities, BrainCellCapabilities.ForEach))
-                    return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required");
-                properties[PropForEach] = "true";
-            }
-            if (NeedsCallsAndFill(flow) || subflows.Values.Any(s => s.CallsAndFill))
-            {
-                if (!BrainCellCapabilities.Has(request.Capabilities, BrainCellCapabilities.CallsAndFill))
-                    return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required");
-                properties[PropCallsAndFill] = "true";
-            }
-            if (HasSeats(flow) || subflows.Values.Any(s => s.Seats))
-            {
-                if (!BrainCellCapabilities.Has(request.Capabilities, BrainCellCapabilities.Seats))
-                    return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required");
-                properties[PropSeats] = "true";
-            }
-            if (RunsFlowPerTarget(flow) || subflows.Values.Any(s => s.ForEachFlows))
-            {
-                if (!BrainCellCapabilities.Has(request.Capabilities, BrainCellCapabilities.ForEachFlows))
-                    return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required");
-                properties[PropForEachFlows] = "true";
-            }
+            foreach (var property in needs.Properties) properties[property] = "true";
+            properties[PropDeliversChanges] = needs.DeliversChanges ? "true" : "false";
             // Only here: a child's offer is not for the client.
             if (flow.File is { } offering && BrainFlowSubflows.NextFlowsOf(offering) is { Count: > 0 } next)
                 properties[PropNextFlows] = JsonSerializer.Serialize(next.ToDictionary(n => n.Key, n => n.Value.ToString()));
@@ -512,11 +489,79 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     /// A start holds the run's start lock only. Starting a child needs the instance's lock too, so that
     /// a client asking for the same run meanwhile does not start it as well.
     /// </summary>
-    private Task<BrainCellResult<InternalCellDirectiveResponse>> RespondToStartAsync(IWorkflowClient client, WorkflowState state, CancellationToken ct)
-        => DesktopStepMailbox.Read(Prop(state, DesktopStepMailbox.DirectiveProperty)) is { SubFlow: true }
-            ? WithInstanceLockAsync(state.Id, ct, async () =>
-                await RespondAsync(client, await client.ExportStateAsync(ct).ConfigureAwait(false), ct).ConfigureAwait(false))
-            : RespondAsync(client, state, ct);
+    private async Task<BrainCellResult<InternalCellDirectiveResponse>> RespondToStartAsync(IWorkflowClient client, WorkflowState state, CancellationToken ct)
+    {
+        var response = DesktopStepMailbox.Read(Prop(state, DesktopStepMailbox.DirectiveProperty)) is { SubFlow: true }
+            ? await WithInstanceLockAsync(state.Id, ct, async () =>
+                await RespondAsync(client, await client.ExportStateAsync(ct).ConfigureAwait(false), ct).ConfigureAwait(false)).ConfigureAwait(false)
+            : await RespondAsync(client, state, ct).ConfigureAwait(false);
+        // Left out for a run from before the cell kept it.
+        if (response.Value is { } answer && PropString(state, PropDeliversChanges) is { } delivers) answer.DeliversChanges = delivers == "true";
+        return response;
+    }
+
+    // ── what a client may start: shared by a start and the catalog ──────
+
+    /// <summary>Desktop-only roots and the repo flows need protocol v2 or later.</summary>
+    private bool SpeaksProtocolOf(string workflowId, string? protocolVersion)
+        => BrainCellProtocolVersion.IsAtLeastV2(protocolVersion)
+           || !(_registry.IsDesktopOnly(workflowId) || RepoGitPolicy.IsRepoWorkflow(workflowId));
+
+    private static bool IsSwitchedOff(BrainFlowSet? flows, string definitionId) => flows?.Index.Disabled.Contains(definitionId) == true;
+
+    /// <param name="Properties">The run property of each capability it needs; the client has them all.</param>
+    private sealed record StartNeeds(Dictionary<string, PinnedSubflow> Subflows, IReadOnlyList<string> Properties, bool DeliversChanges);
+
+    /// <summary>Pins the flows below <paramref name="flow"/> and checks that the client has every capability any of them needs.</summary>
+    private async Task<(StartNeeds? Needs, BrainCellResult<InternalCellDirectiveResponse>? Refused)> CheckNeedsAsync(
+        BrainFlowSet? flows, ResolvedFlow flow, IReadOnlyList<string>? capabilities, CancellationToken ct, ILookup<string, WorkflowDefinition>? loaded = null)
+    {
+        var (subflows, unavailable) = await PinSubflowsAsync(flows, flow, ct, loaded: loaded).ConfigureAwait(false);
+        if (unavailable is not null) return (null, unavailable);
+        var below = subflows.Values;
+        var needed = new (bool Needed, string Property, string Capability)[]
+        {
+            (RepeatsPerTarget(flow) || below.Any(s => s.ForEach), PropForEach, BrainCellCapabilities.ForEach),
+            (NeedsCallsAndFill(flow) || below.Any(s => s.CallsAndFill), PropCallsAndFill, BrainCellCapabilities.CallsAndFill),
+            (HasSeats(flow) || below.Any(s => s.Seats), PropSeats, BrainCellCapabilities.Seats),
+            (RunsFlowPerTarget(flow) || below.Any(s => s.ForEachFlows), PropForEachFlows, BrainCellCapabilities.ForEachFlows),
+        }.Where(n => n.Needed).ToList();
+        if (needed.Any(n => !BrainCellCapabilities.Has(capabilities, n.Capability)))
+            return (null, BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required"));
+        return (new StartNeeds(subflows, needed.Select(n => n.Property).ToList(), Delivers(flow) || below.Any(s => s.DeliversChanges)), null);
+    }
+
+    public async Task<BrainCellResult<WorkflowCatalogResponse>> CatalogAsync(InternalCellCatalogRequest request, CancellationToken ct)
+    {
+        if (_flowStore.Unavailable is { } reason)
+        {
+            _logger.LogWarning("Brain cell cannot list its flows: {Reason}", reason);
+            return BrainCellResult<WorkflowCatalogResponse>.Fail(503, "flow_unavailable");
+        }
+        // One set for the whole answer, as for a start.
+        var flows = _flowStore.Active!;
+        var (protocolVersion, _) = ProtocolOf(_options, request.ProtocolVersion, request.Capabilities);
+        // The rows of every flow at once, children too: the checks below then read memory only.
+        var loaded = (await _definitions.FindManyAsync(new WorkflowDefinitionFilter { DefinitionIds = flows.Files.Select(f => f.FlowId).Distinct().ToList() }, ct)
+            .ConfigureAwait(false)).ToLookup(r => r.DefinitionId, StringComparer.Ordinal);
+        var workflows = new List<WorkflowCatalogEntry>();
+        foreach (var id in _registry.AllRootDefinitionIds.Where(flows.Index.FlowIds.Contains).Order(StringComparer.Ordinal))
+        {
+            if (!_registry.IsAllowedInPool(id, _options.Pool) || !SpeaksProtocolOf(id, request.ProtocolVersion)) continue;
+            if (await ResolveFlowAsync(flows, id, range: null, ct, loaded).ConfigureAwait(false) is not { Row: { } row, File: { } file } flow) continue;
+            if ((await CheckNeedsAsync(flows, flow, request.Capabilities, ct, loaded).ConfigureAwait(false)).Needs is not { } needs) continue;
+            workflows.Add(new WorkflowCatalogEntry
+            {
+                Id = id,
+                Title = row.Name is { Length: > 0 } name ? name : id,
+                WorkflowVersion = VersionText(row.DefinitionId, row.Version),
+                DeliversChanges = needs.DeliversChanges,
+                Roles = _flowStore.FactsOf(file).RolesFor(protocolVersion),
+                Available = !IsSwitchedOff(flows, id),
+            });
+        }
+        return BrainCellResult<WorkflowCatalogResponse>.Success(new WorkflowCatalogResponse { PackVersion = _options.PackVersion, Workflows = workflows });
+    }
 
     // ── next-step ───────────────────────────────────────────────────────
 
@@ -1677,7 +1722,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             || JsonSerializer.Deserialize<Dictionary<string, string>>(json)?.GetValueOrDefault(id) is not { } version
             || !_registry.IsAllowedInPool(id, _options.Pool)) return null;
         var flows = _flowStore.Active;
-        if (flows is null || flows.Index.Disabled.Contains(id)) return null;
+        if (flows is null || IsSwitchedOff(flows, id)) return null;
         return await ResolveFlowAsync(flows, id, FlowVersionRange.Parse(version), ct).ConfigureAwait(false) is { Row: not null }
             ? new NextFlow { WorkflowId = id, Version = version }
             : null;
@@ -2240,7 +2285,9 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         // The same for a stage that runs a flow per target.
         [property: JsonPropertyName("for_each_flows"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool ForEachFlows = false,
         // Of a flow the parent runs per target: which of index and count its contract declares.
-        [property: JsonPropertyName("target_inputs"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] List<string>? TargetInputs = null);
+        [property: JsonPropertyName("target_inputs"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] List<string>? TargetInputs = null,
+        // The flow, or one below it, can change something outside the run's worktree.
+        [property: JsonPropertyName("delivers_changes"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool DeliversChanges = false);
 
     /// <summary>
     /// The versions a run of <paramref name="flow"/> starts its children on, fixed for the whole run: the
@@ -2248,18 +2295,19 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     /// in each declared range. The second value is set when one of them cannot run here.
     /// </summary>
     private async Task<(Dictionary<string, PinnedSubflow> Pins, BrainCellResult<InternalCellDirectiveResponse>? Unavailable)> PinSubflowsAsync(
-        BrainFlowSet? flows, ResolvedFlow flow, CancellationToken ct, int depth = 1)
+        BrainFlowSet? flows, ResolvedFlow flow, CancellationToken ct, int depth = 1, ILookup<string, WorkflowDefinition>? loaded = null)
     {
+        var spec = FactsOf(flow)?.Spec;
         var pins = new Dictionary<string, PinnedSubflow>(StringComparer.Ordinal);
-        foreach (var (subId, declared) in DeclaredSubflows(flow.Row!))
+        foreach (var (subId, declared) in flow.File?.Subflows ?? new Dictionary<string, FlowVersionRange>())
         {
             // Only offered at the end, never started: what it needs is not this run's to have.
-            if (flow.File is { } own && BrainFlowSubflows.IsOnlyOffered(own, subId)) continue;
-            var exact = flow.File is { } file ? BrainFlowSubflows.PinOf(file, subId) : null;
+            if (flow.File is { } own && BrainFlowSubflows.IsOnlyOffered(own, spec, subId)) continue;
+            var exact = flow.File is { } file ? BrainFlowSubflows.PinOf(file, spec, subId) : null;
             var range = exact is null ? declared : FlowVersionRange.Parse(exact.ToString()!);
             var allowed = exact is null || depth < BrainFlowSubflows.MaxDepth
                 && (!_registry.IsRegisteredRoot(subId) || _registry.IsAllowedInPool(subId, _options.Pool));
-            var sub = allowed ? await ResolveFlowAsync(flows, subId, range, ct).ConfigureAwait(false) : null;
+            var sub = allowed ? await ResolveFlowAsync(flows, subId, range, ct, loaded).ConfigureAwait(false) : null;
             if (sub is not { Row: { } subRow })
             {
                 _logger.LogError("Brain cell cannot start {Flow}: no runnable {Sub} version in {Range}", flow.Row!.DefinitionId, subId, range);
@@ -2269,7 +2317,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             }
             var (below, unavailable) = exact is null
                 ? (new Dictionary<string, PinnedSubflow>(), null)
-                : await PinSubflowsAsync(flows, sub, ct, depth + 1).ConfigureAwait(false);
+                : await PinSubflowsAsync(flows, sub, ct, depth + 1, loaded).ConfigureAwait(false);
             if (unavailable is not null) return (pins, unavailable);
             pins[subId] = new PinnedSubflow(sub.Version, subRow.Id,
                 below.Values.Select(s => s.RequiresEngine).Append(sub.RequiresEngine).Max(),
@@ -2280,24 +2328,29 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 NeedsCallsAndFill(sub) || below.Values.Any(s => s.CallsAndFill),
                 HasSeats(sub) || below.Values.Any(s => s.Seats),
                 RunsFlowPerTarget(sub) || below.Values.Any(s => s.ForEachFlows),
-                RunsFlowPerTarget(flow, subId) && sub.File is { } called ? BrainFlowSubflows.TargetInputsOf(called) : null);
+                RunsFlowPerTarget(flow, subId) ? FactsOf(sub)?.TargetInputs : null,
+                Delivers(sub) || below.Values.Any(s => s.DeliversChanges));
         }
         return (pins, null);
     }
 
-    private static bool RepeatsPerTarget(ResolvedFlow flow)
-        => flow.File is { } file && CatalogFlowPolicy.EffectiveSpecOf(file)?.Stages.Any(s => s is { ForEach: not null, SubFlow: null }) == true;
+    private BrainFlowFacts? FactsOf(ResolvedFlow flow) => flow.File is { } file ? _flowStore.FactsOf(file) : null;
+
+    private bool RepeatsPerTarget(ResolvedFlow flow)
+        => FactsOf(flow)?.Spec?.Stages.Any(s => s is { ForEach: not null, SubFlow: null }) == true;
 
     /// <param name="childId">Only a stage that runs this flow.</param>
-    private static bool RunsFlowPerTarget(ResolvedFlow flow, string? childId = null)
-        => flow.File is { } file && CatalogFlowPolicy.EffectiveSpecOf(file)?.Stages
+    private bool RunsFlowPerTarget(ResolvedFlow flow, string? childId = null)
+        => FactsOf(flow)?.Spec?.Stages
             .Any(s => CatalogFlowPolicy.RunsFlowPerTarget(s) && (childId is null || s.SubFlow!.WorkflowId == childId)) == true;
 
-    private static bool NeedsCallsAndFill(ResolvedFlow flow)
-        => flow.File is { } file && CatalogFlowPolicy.EffectiveSpecOf(file) is { } spec && CatalogFlowPolicy.NeedsCallsAndFill(spec);
+    private bool NeedsCallsAndFill(ResolvedFlow flow)
+        => FactsOf(flow)?.Spec is { } spec && CatalogFlowPolicy.NeedsCallsAndFill(spec);
 
-    private static bool HasSeats(ResolvedFlow flow)
-        => flow.File is { } file && CatalogFlowPolicy.EffectiveSpecOf(file) is { } spec && CatalogFlowPolicy.NeedsSeats(spec);
+    private bool HasSeats(ResolvedFlow flow)
+        => FactsOf(flow)?.Spec is { } spec && CatalogFlowPolicy.NeedsSeats(spec);
+
+    private bool Delivers(ResolvedFlow flow) => FactsOf(flow)?.DeliversChanges ?? true;
 
     private static bool DeclaresCatalogSpec(WorkflowDefinition row)
         => row.CustomProperties.ContainsKey(BrainFlowKeys.CatalogSpec);
@@ -2314,27 +2367,19 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     /// Rows from anything else (a Studio edit, a newer cell, a version the set no longer lists) never
     /// start a run. Reads memory and the cell's own database only.
     /// </summary>
-    private async Task<ResolvedFlow?> ResolveFlowAsync(BrainFlowSet? set, string definitionId, FlowVersionRange? range, CancellationToken ct)
+    /// <param name="loaded">The rows by definition id when the caller has them already.</param>
+    private async Task<ResolvedFlow?> ResolveFlowAsync(BrainFlowSet? set, string definitionId, FlowVersionRange? range, CancellationToken ct,
+        ILookup<string, WorkflowDefinition>? loaded = null)
     {
         if (set is null) return null;
         bool InRange(FlowSemVer v) => range is not { } want || want.Matches(v);
-        var rows = (await _definitions.FindManyAsync(new WorkflowDefinitionFilter { DefinitionId = definitionId }, ct)
-            .ConfigureAwait(false)).ToList();
+        var rows = loaded?[definitionId].ToList()
+            ?? (await _definitions.FindManyAsync(new WorkflowDefinitionFilter { DefinitionId = definitionId }, ct).ConfigureAwait(false)).ToList();
         foreach (var file in set.VersionsOf(definitionId).Where(f => InRange(f.Version)))
             if (WorkflowSeeder.RowSeededFrom(rows, file) is { } row)
                 return new ResolvedFlow(row, file.Version.ToString(), file.RequiresEngine, file);
         var needNewer = set.NeedNewerEngine.Where(e => e.FlowId == definitionId && InRange(e.Version)).ToList();
         return needNewer.Count == 0 ? null : new ResolvedFlow(null, null, needNewer.Min(e => e.RequiresEngine!.Value));
-    }
-
-    private static IEnumerable<(string Id, FlowVersionRange Range)> DeclaredSubflows(WorkflowDefinition row)
-    {
-        var json = WorkflowSeeder.ReadCustomString(row.CustomProperties, BrainFlowKeys.Subflows);
-        if (string.IsNullOrWhiteSpace(json)) yield break;
-        var map = JsonSerializer.Deserialize<Dictionary<string, string>>(json) ?? new();
-        foreach (var (id, text) in map)
-            if (FlowVersionRange.TryParse(text, out var range))
-                yield return (id, range);
     }
 
     private static IReadOnlyDictionary<string, PinnedSubflow> PinnedSubflowsOf(WorkflowState state)
@@ -2427,7 +2472,9 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     private static string WorkflowVersionOf(WorkflowState state)
         => PropString(state, PropWorkflowVersion) is { Length: > 0 } pinned
             ? pinned
-            : $"{state.DefinitionId}@{state.DefinitionVersion}";
+            : VersionText(state.DefinitionId, state.DefinitionVersion);
+
+    private static string VersionText(string definitionId, int version) => $"{definitionId}@{version}";
 
     private string PackVersionOf(WorkflowState state)
         => PropString(state, PropPackVersion) is { Length: > 0 } pinned ? pinned : _options.PackVersion;
