@@ -4,9 +4,10 @@
 #   dotnet-test-run.sh other          every test project EXCEPT Tamma.Api.Tests and
 #                                     Tamma.Platforms.IntegrationTests
 #   dotnet-test-run.sh api <I> <N>    shard I of N of Tamma.Api.Tests
-#   dotnet-test-run.sh workflow-exec  the full-runtime Elsa workflow suites in
-#                                     Tamma.Activities.Tests (NUnit category
-#                                     WorkflowExecution, ~1.5 min); `other` skips them
+#   dotnet-test-run.sh workflow-exec <I> <N>
+#                                     shard I of N of the full-runtime Elsa workflow
+#                                     suites in Tamma.Activities.Tests (NUnit category
+#                                     WorkflowExecution); `other` skips them
 #   dotnet-test-run.sh cycle-reentry  SingleIssueCycleCrashReEntryTests in
 #                                     Tamma.Activities.Tests (category CycleReEntry,
 #                                     ~6 min: each test drives the whole cycle);
@@ -30,7 +31,7 @@
 # whose failure must fail the job check their exit status explicitly.
 set -uo pipefail
 
-mode="${1:?usage: dotnet-test-run.sh other | workflow-exec | cycle-reentry | api <shard> <total>}"
+mode="${1:?usage: dotnet-test-run.sh other | workflow-exec <shard> <total> | cycle-reentry | api <shard> <total>}"
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 logs=/tmp/test-logs
 mkdir -p "$logs"
@@ -59,6 +60,38 @@ run_project() {
   echo "::endgroup::"
 }
 
+run_shard() {
+  # $1 = test project name, $2 = shard, $3 = total, $4 = weights file,
+  # $5 = NUnit category to stay within ("" = the whole project)
+  local name="$1" shard="$2" total="$3" weights="$script_dir/$4" category="$5"
+  local dll="tests/$name/bin/Release/net8.0/$name.dll" list="$logs/$name-tests.txt" filter
+  local only=()
+  if [ -n "$category" ]; then only=(--TestCaseFilter:"TestCategory=$category"); fi
+  if ! dotnet vstest "$dll" --ListFullyQualifiedTests --ListTestsTargetPath:"$list" ${only[@]+"${only[@]}"} > "$logs/$name-list.log" 2>&1; then
+    echo "::error::listing $name failed"
+    tail -50 "$logs/$name-list.log"
+    exit 1
+  fi
+  # Prove the partition before running anything: every listed test is matched
+  # by exactly one shard's real --filter string.
+  if ! python3 "$script_dir/dotnet-test-shard.py" check --tests "$list" --total "$total" --weights "$weights"; then
+    echo "::error::shard partition check failed"
+    exit 1
+  fi
+  if ! filter="$(python3 "$script_dir/dotnet-test-shard.py" filter --tests "$list" --shard "$shard" --total "$total" --weights "$weights")"; then
+    echo "::error::computing the filter for shard $shard/$total failed"
+    exit 1
+  fi
+  # `dotnet test --filter ""` would run the whole project in every shard.
+  if [ -z "$filter" ]; then
+    echo "::error::empty filter for shard $shard/$total"
+    exit 1
+  fi
+  if [ -n "$category" ]; then filter="TestCategory=$category&($filter)"; fi
+  # Without this, a filter that matches nothing passes: vstest exits 0.
+  run_project "tests/$name/" --filter "$filter" -- RunConfiguration.TreatNoTestsAsError=true
+}
+
 case "$mode" in
   other)
     for proj in tests/*/; do
@@ -81,37 +114,14 @@ case "$mode" in
     done
     ;;
   workflow-exec)
-    run_project tests/Tamma.Activities.Tests/ --filter "TestCategory=WorkflowExecution"
+    run_shard Tamma.Activities.Tests "${2:?shard index required}" "${3:?shard total required}" \
+      dotnet-test-weights-workflow-exec.json WorkflowExecution
     ;;
   cycle-reentry)
     run_project tests/Tamma.Activities.Tests/ --filter "TestCategory=CycleReEntry"
     ;;
   api)
-    shard="${2:?shard index required}"
-    total="${3:?shard total required}"
-    dll=tests/Tamma.Api.Tests/bin/Release/net8.0/Tamma.Api.Tests.dll
-    list="$logs/api-tests.txt"
-    if ! dotnet vstest "$dll" --ListFullyQualifiedTests --ListTestsTargetPath:"$list" > "$logs/api-list.log" 2>&1; then
-      echo "::error::listing Tamma.Api.Tests failed"
-      tail -50 "$logs/api-list.log"
-      exit 1
-    fi
-    # Prove the partition before running anything: every listed test is matched
-    # by exactly one shard's real --filter string.
-    if ! python3 "$script_dir/dotnet-test-shard.py" check --tests "$list" --total "$total"; then
-      echo "::error::shard partition check failed"
-      exit 1
-    fi
-    if ! filter="$(python3 "$script_dir/dotnet-test-shard.py" filter --tests "$list" --shard "$shard" --total "$total")"; then
-      echo "::error::computing the filter for shard $shard/$total failed"
-      exit 1
-    fi
-    # `dotnet test --filter ""` would run the whole project in every shard.
-    if [ -z "$filter" ]; then
-      echo "::error::empty filter for shard $shard/$total"
-      exit 1
-    fi
-    run_project tests/Tamma.Api.Tests/ --filter "$filter"
+    run_shard Tamma.Api.Tests "${2:?shard index required}" "${3:?shard total required}" dotnet-test-weights.json ""
     ;;
   *)
     echo "unknown mode: $mode" >&2
