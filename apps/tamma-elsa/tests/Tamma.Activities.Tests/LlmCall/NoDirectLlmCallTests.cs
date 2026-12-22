@@ -6,7 +6,6 @@ using Tamma.Activities.AI;
 using Tamma.Activities.Debug;
 using Tamma.Activities.LlmCall;
 using Tamma.Activities.LlmCall.Models;
-using Tamma.Activities.TDD;
 using Tamma.Api.Services.Agents; // RolePhaseMap (compiled into Tamma.Core)
 
 namespace Tamma.Activities.Tests.LlmCall;
@@ -203,10 +202,6 @@ public class NoDirectLlmCallTests
     private static readonly Type[] CutOverActivityTypes =
     {
         typeof(Tamma.Activities.LlmCall.CallLlmActivity),
-        typeof(WriteTestsActivity),
-        typeof(WriteImplementationActivity),
-        typeof(AnalyzeCodeActivity),
-        typeof(ApplyRefactoringActivity),
         // AIDiagnosisActivity retired in Story 39-15 — diagnosis production migrated onto the
         // debug-diagnosis lifecycle binding (produces a typed Diagnosis via the mediated
         // (senior_developer, debug-rootcause) cell), so there is no diagnosis activity to pin here.
@@ -322,9 +317,9 @@ public class NoDirectLlmCallTests
         // 2026-08-13 (engine-driven E2E run 34): the MediatedLlmText call sites now
         // pass CANONICAL wire roles (implementer→developer, reviewer→senior_developer)
         // alongside their taxonomy action — the aliases dropped out of the source, so
-        // the sanity literals are the canonical trio.
+        // the sanity literals are canonical. "tester" left with the TDD cycle's own LLM steps.
         roles.Should().Contain(
-            new[] { "tester", "senior_developer", "developer" },
+            new[] { "senior_developer", "developer" },
             "sanity: the known cut-over role literals must be discovered by the scan");
 
         foreach (var role in roles)

@@ -210,35 +210,6 @@ public class ScriptedCycleScriptValidityTests
     // activities' single-shot calls.)
 
     [Test]
-    public void TddTestGeneration_ParsesThroughWriteTestsActivity()
-    {
-        var result = Tamma.Activities.TDD.WriteTestsActivity.ParseTestGenerationResponse(
-            ScriptedCycleLibrary.TddTestGeneration, new List<string>());
-        result.Success.Should().BeTrue(result.ErrorMessage ?? "");
-        result.TestCount.Should().BeGreaterThan(0);
-        result.TestFiles.Should().NotBeEmpty("CommitChanges needs the authored test files");
-        result.TestFiles.Should().OnlyContain(f => f.StartsWith("src/scripted/"),
-            "the E2E asserts the merged tree carries src/scripted/* files");
-    }
-
-    [Test]
-    public void TddImplementation_ParsesThroughWriteImplementationActivity()
-    {
-        var result = Tamma.Activities.TDD.WriteImplementationActivity.ParseImplementationResponse(
-            ScriptedCycleLibrary.TddImplementation);
-        result.Success.Should().BeTrue(result.ErrorMessage ?? "");
-        result.ImplementationFiles.Should().OnlyContain(f => f.StartsWith("src/scripted/"));
-    }
-
-    [Test]
-    public void TddNoRefactorNeeded_IsAnExplicitNoSuggestionsAnalysis()
-    {
-        using var doc = JsonDocument.Parse(ScriptedCycleLibrary.TddNoRefactorNeeded);
-        doc.RootElement.GetProperty("hasSuggestions").GetBoolean().Should().BeFalse(
-            "a scripted refactor suggestion would make the TDD loop nondeterministic");
-    }
-
-    [Test]
     public void DebugCells_ParseAsTheirConsumersExpect()
     {
         using var hyp = JsonDocument.Parse(ScriptedCycleLibrary.DebugHypotheses);

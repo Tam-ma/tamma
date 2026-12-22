@@ -203,41 +203,6 @@ public class RetryLoopExecutionTests
     }
 
     [Test]
-    public async Task TddWithDebugRetry_WhenEveryCycleFails_SetsItsOutputsAndRecordsExhaustion()
-    {
-        var run = await Run(new TddWithDebugRetryWorkflow(), Input(("maxRetries", 2), ("storyId", "s1")), (id, _) => id switch
-        {
-            "DispatchTddCycle" => Answer.Child(("success", false), ("errorMessage", "2 tests fail")),
-            "DispatchTddDebugging" => Answer.Child(("success", true), ("status", "resolved")),
-            _ => null,
-        });
-
-        run.Count("DispatchTddCycle").Should().Be(3);
-        run.Events.Last().Should().Be(Tamma.Activities.ADL.TddDebugEvents.RetryExhausted);
-        run.Output["success"].Should().Be(false);
-        run.Output["finishReason"].Should().Be("tdd-not-converged");
-        run.Output["tddDebugAttempt"].Should().Be(2);
-    }
-
-    [Test]
-    public async Task Tdd_WhenNoImplementationPasses_SetsItsOutputs()
-    {
-        // The tests also pass before the implementation twice, so both loops run.
-        var run = await Run(new TddWorkflow(), Input(("storyId", "s1")), (id, _) => id switch
-        {
-            "CheckTestsFail" => new("TestsPass"),
-            "DispatchTestsRed" => Answer.Child(("passed", true)),
-            "DispatchTestsGreen" => Answer.Child(("passed", false)),
-            _ => null,
-        });
-
-        run.Count("WriteTests").Should().Be(3);
-        run.Count("WriteImplementation").Should().Be(3);
-        run.Output["success"].Should().Be(false);
-        run.Output["errorMessage"].Should().BeOfType<string>().Which.Should().Contain("GREEN phase failed after 3");
-    }
-
-    [Test]
     public async Task Testing_WhenEveryAutoFixLeavesIssues_SetsItsOutputsAndEscalates()
     {
         var receipt = JsonSerializer.Serialize(new
@@ -548,6 +513,7 @@ public class RetryLoopExecutionTests
         "ReviewPlan" => new(failing == "plan" ? "NeedsAdjustment" : "Approved"),
         "AdjustPlan" => new("Adjusted"),
         "StartImplementation" => new("Started"),
+        "EnsureStoryBranch" => new("Created"),
         "CheckSessionAfterTdd" or "CheckSessionAfterReview" => new("Active"),
         "MonitorProgress" => new(failing == "blocker" ? "Stalled" : "Complete"),
         "DiagnoseBlocker" => new("Hint"),

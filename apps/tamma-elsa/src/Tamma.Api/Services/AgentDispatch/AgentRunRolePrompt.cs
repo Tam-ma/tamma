@@ -46,11 +46,10 @@ public sealed class PromptStoreAgentRunPromptRenderer : IAgentRunPromptRenderer
         // Fails loud (AGENT.RESOLVE.*) when the tenant has no usable agent for the role,
         // the same as a model call; the caller refuses the dispatch.
         var agent = await _agents.ResolveForRoleAsync(role, action, ct).ConfigureAwait(false);
-        var (_, rendered) = await _store.RenderRoleActionAsync(null, tenantId, role, action, variables)
+        // The agent's system prompt is rendered and checked with the task: it is the one sent.
+        var (_, rendered) = await _store.RenderRoleActionAsync(null, tenantId, role, action, variables, agent.SystemPrompt)
             .ConfigureAwait(false);
-        return string.IsNullOrWhiteSpace(agent.SystemPrompt)
-            ? rendered.UserPrompt
-            : $"{agent.SystemPrompt}\n\n{rendered.UserPrompt}";
+        return $"{rendered.SystemPrompt}\n\n{rendered.UserPrompt}";
     }
 }
 
