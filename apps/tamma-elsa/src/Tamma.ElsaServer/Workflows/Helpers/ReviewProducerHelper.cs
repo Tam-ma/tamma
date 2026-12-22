@@ -66,8 +66,9 @@ public static class ReviewProducerHelper
     /// <summary>
     /// Map an <c>llm-call</c> reviewer reply onto a validated unified
     /// <see cref="Review"/> (D4). Order: (1) canonical <see cref="Review"/> JSON;
-    /// (2) the legacy cell shape — top-level <c>issues[]</c> folded with the
-    /// <c>verdict</c> half via <see cref="Review.FromLegacyVerdictJson"/>; (3)
+    /// (2) the cell shapes — top-level <c>issues[]</c> plus either the
+    /// <c>verdict</c> half via <see cref="Review.FromLegacyVerdictJson"/> or the code-review prompts'
+    /// <c>summary</c> object; (3)
     /// anything else → violations. The caller's <paramref name="subject"/> is
     /// authoritative and overrides any subject in the reply. The mapped review is
     /// then validated — a legacy issue with no suggested fix deserializes but FAILS
@@ -97,7 +98,7 @@ public static class ReviewProducerHelper
                 // NEVER a defaulted review.
                 return Fail(
                     "The reviewer reply is neither a canonical review nor a recognised legacy verdict shape " +
-                    "(no usable 'decision'/'verdict', or an out-of-vocabulary severity).");
+                    "(no usable 'decision'/'verdict', no readable 'issues', or an out-of-vocabulary severity).");
             }
         }
         else
@@ -131,18 +132,20 @@ public static class ReviewProducerHelper
     /// <summary>
     /// Map the CURRENT reviewer cell shape (D4): the top-level <c>issues[]</c> array
     /// (<c>task|severity|category|issue|recommendation</c>) plus the <c>verdict</c>
-    /// half delegated to <see cref="Review.FromLegacyVerdictJson"/>. The full-cell
+    /// half delegated to <see cref="Review.FromLegacyVerdictJson"/>, or the code-review
+    /// prompts' <c>summary</c> object (<see cref="ReadSummary"/>). The full-cell
     /// issues mapping lives HERE (39-4 scoped its reader to verdict parity).
     /// </summary>
     private static Review MapLegacyCellShape(string json, ReviewSubject subject)
     {
-        // Verdict half → decision + summary + blockingIssues-derived Critical issues.
-        var verdictReview = Review.FromLegacyVerdictJson(json, subject);
-
         var issues = new List<ReviewIssue>();
+        Review verdictReview;
         using (var doc = JsonDocument.Parse(json))
         {
             var root = doc.RootElement;
+            // Verdict half → decision + summary + blockingIssues-derived Critical issues.
+            var fromSummary = ReadSummary(root, subject);
+            verdictReview = fromSummary ?? Review.FromLegacyVerdictJson(json, subject);
             if (root.ValueKind == JsonValueKind.Object &&
                 root.TryGetProperty("issues", out var arr) && arr.ValueKind == JsonValueKind.Array)
             {
@@ -154,13 +157,13 @@ public static class ReviewProducerHelper
                     var severityRaw = GetString(item, "severity");
                     // Skip a fully-empty issue object; otherwise fail loud on a bad
                     // severity (routed to repair, never clamped).
-                    if (severityRaw is null && GetString(item, "issue") is null && GetString(item, "category") is null)
+                    if (fromSummary is null && severityRaw is null && GetString(item, "issue") is null && GetString(item, "category") is null)
                         continue;
 
                     var severity = ReviewSeverityExtensions.ParseLegacy(severityRaw);
                     var category = GetString(item, "category") ?? string.Empty;
                     var body = GetString(item, "issue") ?? GetString(item, "description") ?? string.Empty;
-                    var fix = GetString(item, "recommendation") ?? GetString(item, "suggestedFix") ?? string.Empty;
+                    var fix = GetString(item, "recommendation") ?? GetString(item, "suggestedFix") ?? GetString(item, "fix") ?? string.Empty;
                     var task = GetString(item, "task");
                     var file = GetString(item, "file");
                     var line = GetString(item, "line");
@@ -176,6 +179,27 @@ public static class ReviewProducerHelper
         var combined = new List<ReviewIssue>(verdictReview.Issues);
         combined.AddRange(issues);
         return verdictReview with { Issues = combined };
+    }
+
+    /// <summary>
+    /// The decision and text of the code-review prompts' shape: <c>{"issues":[…],"summary":{"decision","text"}}</c>.
+    /// Null for any other shape. Every issue must be an object, so none can be dropped from an approval.
+    /// </summary>
+    private static Review? ReadSummary(JsonElement root, ReviewSubject subject)
+    {
+        if (root.TryGetProperty("verdict", out _) ||
+            !root.TryGetProperty("summary", out var summary) || summary.ValueKind != JsonValueKind.Object)
+            return null;
+        if (!root.TryGetProperty("issues", out var issues) || issues.ValueKind != JsonValueKind.Array ||
+            issues.EnumerateArray().Any(i => i.ValueKind != JsonValueKind.Object))
+            throw new TammaError("DOCUMENT.REVIEW.LEGACY_UNPARSEABLE", "The reviewer reply has no list of issue objects.");
+        return new Review
+        {
+            Subject = subject,
+            Decision = ReviewDecisionExtensions.ParseLegacy(GetString(summary, "decision")),
+            Summary = GetString(summary, "text") ?? string.Empty,
+            Issues = [],
+        };
     }
 
     private static DocumentValidationResult ValidateReview(Review review)

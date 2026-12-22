@@ -12,7 +12,7 @@ namespace Tamma.Activities.Tests.ReplyFields;
 /// One JSON shape a reader accepts. Which fields are required and which values are allowed is found by changing good
 /// replies and asking the reader itself, so the exported file cannot say something the code does not do.
 /// </summary>
-internal sealed class ReplyShape
+internal sealed record ReplyShape
 {
     /// <summary>A value no reader knows.</summary>
     private const string Unknown = "zz-no-such-value";
@@ -33,6 +33,21 @@ internal sealed class ReplyShape
     public IReadOnlyCollection<string> Ids { get; init; } = [];
     /// <summary>Fields that make the reader refuse the reply whatever they say.</summary>
     public IReadOnlyCollection<string> Refused { get; init; } = [];
+
+    /// <summary>Fields that are required only sometimes. <see cref="NotProbed"/> proves each rule.</summary>
+    public IReadOnlyDictionary<string, Rule> Rules { get; init; } = new Dictionary<string, Rule>();
+
+    /// <summary>
+    /// The field is required only when the field <paramref name="When"/> has one of the values <paramref name="Is"/> (any
+    /// content when there are none), and not when one of the fields <paramref name="OrElse"/> is there instead.
+    /// </summary>
+    public sealed record Rule(string? When = null, string[]? Is = null, string[]? OrElse = null)
+    {
+        public string[] OrElse { get; } = OrElse ?? [];
+
+        public bool Applies(string reply) => When is null
+            || (Node(reply, When)?.ToString() is { Length: > 0 } value && (Is is null || Is.Contains(value, StringComparer.OrdinalIgnoreCase)));
+    }
 
     /// <summary>The reader takes a reply without any of its fields.</summary>
     public bool Lenient { get; init; }
@@ -81,10 +96,23 @@ internal sealed class ReplyShape
         }
     }
 
-    /// <summary>The fields no good reply has a place for, and those that refuse an unknown value while no allowed one was found.</summary>
+    /// <summary>
+    /// The fields no good reply has a place for, those that refuse an unknown value while no allowed one was found, and
+    /// those whose rule no good reply proves.
+    /// </summary>
     public IEnumerable<string> NotProbed() => Fields.Where(f => Good.All(good => Edit(good, f.Key, Unknown) is null)
         || (Refused.Contains(f.Key) && Accepts(f.Key, Unknown))
-        || (f.Value == "string" && !Ids.Contains(f.Key) && !Refused.Contains(f.Key) && !Accepts(f.Key, Unknown) && Values(f.Key).Count == 0)).Select(f => f.Key);
+        || (f.Value == "string" && !Ids.Contains(f.Key) && !Refused.Contains(f.Key) && !Accepts(f.Key, Unknown) && Values(f.Key).Count == 0)).Select(f => f.Key)
+        .Concat(Rules.Where(r => !IsProven(r.Key, r.Value)).Select(r => $"{r.Key} (rule)"));
+
+    /// <summary>
+    /// The reader refuses a reply without the field where the rule applies, and accepts one without it where it does not,
+    /// and with each of the other fields instead.
+    /// </summary>
+    private bool IsProven(string path, Rule rule)
+        => IsRequired(path)
+           && (rule.When is null || Good.Any(g => HasParent(g, path) && !rule.Applies(g) && Node(g, path) is null))
+           && rule.OrElse.All(other => Good.Any(g => rule.Applies(g) && Node(g, other) is not null && Node(g, path) is null));
 
     public JsonObject Export()
     {
@@ -92,6 +120,12 @@ internal sealed class ReplyShape
         foreach (var (path, type) in Fields.OrderBy(f => f.Key, StringComparer.Ordinal))
         {
             var field = new JsonObject { ["type"] = type, ["required"] = IsRequired(path) };
+            if (Rules.TryGetValue(path, out var rule))
+            {
+                if (rule.When is { } when)
+                    field["when"] = new JsonObject { [when] = new JsonArray((rule.Is ?? ["*"]).Select(v => (JsonNode)v).ToArray()) };
+                if (rule.OrElse.Length > 0) field["orElse"] = new JsonArray(rule.OrElse.Select(v => (JsonNode)v).ToArray());
+            }
             if (Ids.Contains(path)) field["id"] = true;
             else if (Refused.Contains(path)) field["refused"] = true;
             else if (type == "string" && Values(path) is { Count: > 0 } values)
@@ -111,12 +145,36 @@ internal sealed class ReplyShape
         return new JsonObject { ["reader"] = Reader, ["fields"] = fields };
     }
 
-    /// <summary>Every good reply that has it is refused without it.</summary>
+    /// <summary>Every good reply its rule applies to has it, or one of the fields it may have instead, and is refused without them.</summary>
     private bool IsRequired(string path)
     {
         if (Lenient || path.EndsWith("[]", StringComparison.Ordinal)) return false;
-        var without = Good.Select(g => Edit(g, path, null, onlyIfThere: true)).OfType<string>().ToList();
-        return without.Count > 0 && without.All(r => Refusals(r).Count > 0);
+        var rule = Rules.GetValueOrDefault(path) ?? new Rule();
+        var replies = Good.Where(g => HasParent(g, path) && rule.Applies(g)).ToList();
+        return replies.Count > 0 && replies.All(reply =>
+        {
+            var without = reply;
+            foreach (var field in rule.OrElse.Prepend(path)) without = Edit(without, field, null, onlyIfThere: true) ?? without;
+            return without != reply && Refusals(without).Count > 0;
+        });
+    }
+
+    /// <summary>The object this field belongs to is in the reply.</summary>
+    private static bool HasParent(string json, string path)
+        => path.LastIndexOf('.') is var dot && (dot < 0 || Node(json, path[..dot]) is JsonObject);
+
+    /// <summary>The reply with one more field in every object.</summary>
+    public static string WithExtraFields(string json)
+    {
+        var root = JsonNode.Parse(json)!;
+        Add(root);
+        return root.ToJsonString();
+
+        static void Add(JsonNode? node)
+        {
+            foreach (var child in node is JsonObject o ? o.Select(p => p.Value).ToList() : node is JsonArray a ? a.ToList() : []) Add(child);
+            if (node is JsonObject target) target["zz-extra"] = "x";
+        }
     }
 
     /// <summary>The values that do not cause the refusal an unknown one does. None when an unknown one is accepted.</summary>
@@ -157,11 +215,14 @@ internal sealed class ReplyShape
 
     /// <summary>The first text at this path.</summary>
     private static string? Text(string json, string path)
+        => Node(json, path) is JsonValue value && value.TryGetValue<string>(out var text) ? text : null;
+
+    private static JsonNode? Node(string json, string path)
     {
         var at = JsonNode.Parse(json);
         foreach (var step in Regex.Matches(path, @"[^.\[\]]+|\[\]").Select(m => m.Value))
             at = step == "[]" ? (at as JsonArray)?.FirstOrDefault() : (at as JsonObject)?[step];
-        return at is JsonValue value && value.TryGetValue<string>(out var text) ? text : null;
+        return at;
     }
 
     /// <summary>The reply with the first field at this path set, or removed when the value is null. Null when it has no place for it.</summary>

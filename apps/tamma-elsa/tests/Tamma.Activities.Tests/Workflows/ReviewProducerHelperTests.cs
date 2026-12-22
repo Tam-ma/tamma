@@ -84,6 +84,87 @@ public class ReviewProducerHelperTests
         result.Violations.Should().Contain(v => v.Code == ReviewDocumentType.ApproveWithBlockingIssues);
     }
 
+    /// <summary>The reply shape of the five code-review prompts.</summary>
+    private static string CodeReviewReply(
+        string decision = "\"decision\": \"REQUEST_CHANGES\",", string severity = "\"severity\": \"major\",", string fix = "Dispose it.",
+        string text = "Checked every file.")
+        => $$"""
+            {
+              "issues": [
+                {
+                  "file": "src/a.cs",
+                  "line": "12",
+                  {{severity}}
+                  "category": "bug",
+                  "issue": "The stream is never closed.",
+                  "fix": "{{fix}}"
+                }
+              ],
+              "summary": {
+                {{decision}}
+                "text": "{{text}}",
+                "filesReviewed": 1,
+                "issuesBySeverity": {"critical": 0, "major": 1, "minor": 0, "style": 0}
+              }
+            }
+            """;
+
+    private static ReviewSubject DiffSubject() => new() { Kind = "diff", Repository = "acme/shop", PrNumber = 7 };
+
+    [Test]
+    public void MapReviewerReply_CodeReviewPromptShape_IsRead()
+    {
+        var result = ReviewProducerHelper.MapReviewerReply(CodeReviewReply(), DiffSubject());
+
+        result.Violations.Should().BeEmpty();
+        result.Payload!.Decision.Should().Be(ReviewDecision.RequestChanges);
+        result.Payload.Summary.Should().Be("Checked every file.");
+        result.Payload.Subject.Should().Be(DiffSubject());
+        result.Payload.Issues.Should().Equal(
+            new ReviewIssue(ReviewSeverity.Major, "bug", "The stream is never closed.", "Dispose it.", "src/a.cs", "12"));
+    }
+
+    [Test]
+    public void MapReviewerReply_CodeReviewPromptShape_WithoutIssues_Approves()
+    {
+        const string json = """
+            {"issues": [], "summary": {"decision": "APPROVE", "text": "Nothing found.", "filesReviewed": 2,
+             "issuesBySeverity": {"critical": 0, "major": 0, "minor": 0, "style": 0}}}
+            """;
+
+        var result = ReviewProducerHelper.MapReviewerReply(json, DiffSubject());
+
+        result.Violations.Should().BeEmpty();
+        result.Payload!.Decision.Should().Be(ReviewDecision.Approve);
+        result.Payload.Issues.Should().BeEmpty();
+    }
+
+    private static IEnumerable<TestCaseData> RefusedCodeReviewReplies()
+    {
+        TestCaseData Case(string name, string json, string code = ReviewProducerHelper.UnparseableReply)
+            => new TestCaseData(json, code).SetArgDisplayNames(name);
+        yield return Case("no decision", CodeReviewReply(decision: ""));
+        yield return Case("unknown decision", CodeReviewReply(decision: "\"decision\": \"LOOKS_FINE\","));
+        yield return Case("no severity", CodeReviewReply(severity: ""));
+        yield return Case("unknown severity", CodeReviewReply(severity: "\"severity\": \"huge\","));
+        yield return Case("empty fix", CodeReviewReply(fix: " "), ReviewDocumentType.IssueMissingFix);
+        yield return Case("empty text", CodeReviewReply(text: ""), ReviewDocumentType.SummaryRequired);
+        yield return Case("approve with a critical issue",
+            CodeReviewReply("\"decision\": \"APPROVE\",", "\"severity\": \"critical\","), ReviewDocumentType.ApproveWithBlockingIssues);
+        yield return Case("no issues list", """{"summary":{"decision":"APPROVE","text":"x"}}""");
+        yield return Case("an issue that is not an object", """{"issues":["SQL injection"],"summary":{"decision":"APPROVE","text":"x"}}""");
+        yield return Case("an issue with only a fix", """{"issues":[{"file":"a.cs","fix":"x"}],"summary":{"decision":"APPROVE","text":"x"}}""");
+    }
+
+    [TestCaseSource(nameof(RefusedCodeReviewReplies))]
+    public void MapReviewerReply_CodeReviewPromptShape_StaysFailClosed(string reply, string code)
+    {
+        var result = ReviewProducerHelper.MapReviewerReply(reply, DiffSubject());
+
+        result.Payload.Should().BeNull();
+        result.Violations.Should().Contain(v => v.Code == code);
+    }
+
     [TestCase("not json at all")]
     [TestCase("")]
     [TestCase("{}")]

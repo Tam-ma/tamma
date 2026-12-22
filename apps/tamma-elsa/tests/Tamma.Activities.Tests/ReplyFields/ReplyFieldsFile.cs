@@ -43,11 +43,39 @@ public class ReplyFieldsFile
 
     private static IEnumerable<KeyValuePair<string, ReplyShape>> DocumentShapes()
     {
-        foreach (var type in DocumentTypeRegistry.All.Where(t => t is not (ClarificationDocumentType or ReviewDocumentType or TestSpecDocumentType or AcceptanceCriteriaDocumentType or AmbiguityAssessmentDocumentType or FindingsDocumentType)))
+        foreach (var type in DocumentTypeRegistry.All.Where(t => t is not (ClarificationDocumentType or ReviewDocumentType or TestSpecDocumentType or AcceptanceCriteriaDocumentType or AmbiguityAssessmentDocumentType or FindingsDocumentType
+                     or TriageDecisionDocumentType or ThreatModelDocumentType or DiagnosisDocumentType)))
             yield return new(type.Key, ReplyShape.Of(type, type.PayloadClrType.Name));
         yield return new("acceptance-criteria", ReplyShape.Of(new AcceptanceCriteriaDocumentType(), "AcceptanceCriteria",
             """{"issueId":"1","criteria":[{"id":"AC-1","form":"given-when-then","given":"x","when":"x","then":"x","verifiable":true}]}""",
-            """{"issueId":"1","criteria":[{"id":"AC-1","form":"checklist","statement":"x","verifiable":true}]}"""));
+            """{"issueId":"1","criteria":[{"id":"AC-1","form":"checklist","statement":"x","verifiable":true}]}""") with
+        {
+            Rules = new Dictionary<string, ReplyShape.Rule>
+            {
+                ["criteria[].given"] = new("criteria[].form", ["given-when-then"]),
+                ["criteria[].when"] = new("criteria[].form", ["given-when-then"]),
+                ["criteria[].then"] = new("criteria[].form", ["given-when-then"]),
+                ["criteria[].statement"] = new("criteria[].form", ["checklist"]),
+            },
+        });
+        yield return new("triage-decision", ReplyShape.Of(new TriageDecisionDocumentType(), "TriageDecision",
+            """{"kind":"chore","type":"chore","priority":"p2","complexity":"simple","automation":"auto","reasoning":"x","labels":["x"],"comment":"x","split":true,"splitReason":"x"}""",
+            """{"type":"chore","priority":"p2","complexity":"simple","automation":"auto","reasoning":"x"}""") with
+        {
+            Rules = new Dictionary<string, ReplyShape.Rule> { ["kind"] = new(OrElse: ["type"]), ["splitReason"] = new("split", ["true"]) },
+        });
+        yield return new("threat-model", ReplyShape.Of(new ThreatModelDocumentType(), "ThreatModel",
+            """{"assets":[{"id":"A1","name":"x"}],"threats":[{"id":"T1","assetRef":"A1","category":"spoofing","description":"x","mitigation":"x","residualRisk":"high"}],"escalation":"x"}""",
+            """{"assets":[{"id":"A1","name":"x"}],"threats":[{"id":"T1","assetRef":"A1","category":"spoofing","description":"x","mitigation":"x","residualRisk":"low"}]}""") with
+        {
+            Rules = new Dictionary<string, ReplyShape.Rule> { ["escalation"] = new("threats[].residualRisk", ["high", "critical"]) },
+        });
+        yield return new("diagnosis", ReplyShape.Of(new DiagnosisDocumentType(), "Diagnosis",
+            """{"analysisSummary":"x","hypotheses":[{"rank":1,"description":"x","confidence":0.5,"suggestedFix":"x","affectedFiles":["x"]}]}""",
+            """{"analysisSummary":"x","hypotheses":[{"rank":1,"description":"x","confidence":0.5}]}""") with
+        {
+            Rules = new Dictionary<string, ReplyShape.Rule> { ["hypotheses[].affectedFiles"] = new("hypotheses[].suggestedFix") },
+        });
         yield return new("ambiguity-assessment", ReplyShape.Of(new AmbiguityAssessmentDocumentType(), "AmbiguityAssessment",
             """{"score":0.5,"confidence":0.5,"rationale":"x","ambiguities":[{"type":"vague","description":"x","severity":"low","recommendation":"x"}]}"""));
         yield return new("findings", ReplyShape.Of(new FindingsDocumentType(), "Findings",
@@ -57,37 +85,63 @@ public class ReplyFieldsFile
             """{"phase":"questions","questions":["What?"]}""",
             """{"phase":"questions","questions":["What?"],"resolutions":[{"questionId":"Q-1","requirement":"x"}]}"""));
         yield return new("clarification-resolution", ReplyShape.Of(new ClarificationDocumentType(), "Clarification",
-            """{"phase":"resolution","clarifiedRequirement":"x","questions":["What?"],"resolutions":[{"questionId":"Q-1","requirement":"x"}],"remainingAmbiguities":[],"resolved":true}"""));
+            """{"phase":"resolution","clarifiedRequirement":"x","remainingAmbiguities":["x"],"resolved":true}""",
+            """{"phase":"resolution","clarifiedRequirement":"x","questions":["What?"],"resolutions":[{"questionId":"Q-1","requirement":"x"}],"remainingAmbiguities":[],"resolved":true}""") with
+        {
+            Rules = new Dictionary<string, ReplyShape.Rule> { ["questions"] = new("resolutions[]") },
+        });
 
-        // A reviewer's reply is read by ReviewProducerHelper: the review document, or one of the two older verdicts.
+        // A reviewer's reply is read by ReviewProducerHelper: the review document, the code-review prompts' shape, or one
+        // of the two older verdicts.
         var review = ReplyShape.Of(new ReviewDocumentType(), "Review");
         string[] sources = ["Tamma.Core/Documents/Types/Review.cs", "Tamma.Core/Documents/Types/ReviewDocumentType.cs", "Tamma.Core/Documents/DocumentTypeKey.cs"];
-        yield return new("review", new()
+        const string onCommit = """{"subject":{"kind":"diff","repository":"a/b","commitSha":"x"},"decision":"approve","summary":"x","issues":[]}""";
+        yield return new("review", review with
         {
-            Reader = review.Reader, Fields = review.Fields, Good = review.Good, Refusals = review.Refusals, Sources = sources,
+            Good = [.. review.Good, onCommit],
+            Sources = sources,
+            Rules = new Dictionary<string, ReplyShape.Rule>
+            {
+                ["subject.repository"] = new("subject.kind", ["diff"]),
+                ["subject.prNumber"] = new("subject.kind", ["diff"], ["subject.commitSha"]),
+                ["subject.documentId"] = new("subject.kind", ["document"]),
+                ["subject.documentType"] = new("subject.kind", ["document"]),
+            },
         });
         var issues = new Dictionary<string, string>
         {
             ["issues"] = "array", ["issues[]"] = "object", ["issues[].severity"] = "string", ["issues[].category"] = "string",
             ["issues[].issue"] = "string", ["issues[].description"] = "string", ["issues[].recommendation"] = "string",
-            ["issues[].suggestedFix"] = "string", ["issues[].task"] = "string", ["issues[].file"] = "string", ["issues[].line"] = "string",
+            ["issues[].suggestedFix"] = "string", ["issues[].fix"] = "string", ["issues[].task"] = "string", ["issues[].file"] = "string", ["issues[].line"] = "string",
         };
+        var fix = new Dictionary<string, ReplyShape.Rule> { ["issues[].recommendation"] = new(OrElse: ["issues[].suggestedFix", "issues[].fix"]) };
+        string[] Good(string head) => new[] { "recommendation", "suggestedFix", "fix" }
+            .Select(f => $$"""{{{head}},"issues":[{"severity":"major","category":"style","issue":"x","{{f}}":"x"}]}""").ToArray();
+        yield return new("review-summary", new()
+        {
+            Reader = "ReviewProducerHelper.MapReviewerReply", Refusals = Reviewer, Sources = sources, Rules = fix,
+            Fields = new Dictionary<string, string>(issues)
+            {
+                ["summary"] = "object", ["summary.decision"] = "string", ["summary.text"] = "string",
+            },
+            Good = Good(""" "summary":{"decision":"REQUEST_CHANGES","text":"x"} """),
+        });
         yield return new("review-verdict", new()
         {
-            Reader = "ReviewProducerHelper.MapReviewerReply", Refusals = Reviewer, Sources = sources,
+            Rules = fix, Reader = "ReviewProducerHelper.MapReviewerReply", Refusals = Reviewer, Sources = sources,
             Fields = new Dictionary<string, string>(issues)
             {
                 ["verdict"] = "object", ["verdict.decision"] = "string", ["verdict.summary"] = "string",
                 ["verdict.blockingIssues"] = "array", ["verdict.blockingIssues[]"] = "string",
             },
             Refused = ["verdict.blockingIssues[]"], // Read as an issue without a suggested fix.
-            Good = ["""{"verdict":{"decision":"REQUEST_CHANGES","summary":"x"},"issues":[{"severity":"major","category":"style","issue":"x","recommendation":"x"}]}"""],
+            Good = Good(""" "verdict":{"decision":"REQUEST_CHANGES","summary":"x"} """),
         });
         yield return new("review-verdict-text", new()
         {
-            Reader = "ReviewProducerHelper.MapReviewerReply", Refusals = Reviewer, Sources = sources,
+            Rules = fix, Reader = "ReviewProducerHelper.MapReviewerReply", Refusals = Reviewer, Sources = sources,
             Fields = new Dictionary<string, string>(issues) { ["verdict"] = "string", ["comments"] = "string" },
-            Good = ["""{"verdict":"REQUEST_CHANGES","comments":"x","issues":[{"severity":"major","category":"style","issue":"x","recommendation":"x"}]}"""],
+            Good = Good(""" "verdict":"REQUEST_CHANGES","comments":"x" """),
         });
     }
 
@@ -216,7 +270,7 @@ public class ReplyFieldsFile
     /// <summary>The readers that also take, or fall back to, the whole reply as text.</summary>
     private static readonly HashSet<string> AlsoText = ["product_owner/summarize-stakeholder"];
 
-    private static readonly string[] ReviewShapes = ["review", "review-verdict", "review-verdict-text"];
+    private static readonly string[] ReviewShapes = ["review", "review-summary", "review-verdict", "review-verdict-text"];
 
     // ── the file ────────────────────────────────────────────────────────
 
@@ -246,6 +300,7 @@ public class ReplyFieldsFile
         var file = new JsonObject
         {
             ["schema"] = "tamma.reply-fields.v1",
+            ["extraFields"] = "ignored",
             ["cells"] = cells,
             ["shapes"] = new JsonObject(Shapes.OrderBy(s => s.Key, StringComparer.Ordinal).Select(s => KeyValuePair.Create(s.Key, (JsonNode?)s.Value.Export()))),
         };
@@ -275,6 +330,11 @@ public class ReplyFieldsFile
         Shapes.SelectMany(s => s.Value.NotProbed().Select(field => $"{s.Key}: {field}")).Should().BeEmpty();
     }
 
+    [Test]
+    public void Every_reader_ignores_fields_it_does_not_know()
+        => Shapes.SelectMany(s => s.Value.Good.Where(g => s.Value.Refusals(ReplyShape.WithExtraFields(g)).Count > 0).Select(_ => s.Key))
+            .Should().BeEmpty();
+
     /// <summary>These readers have no record to take the names from, so the names come from their code.</summary>
     [TestCase("Tamma.ElsaServer/Workflows/DeploymentPipelineWorkflow.cs", "ParseStageStatus(IDictionary", "stage-status")]
     [TestCase("Tamma.ElsaServer/Workflows/AssessmentWorkflow.cs", "ParseAnalysis(string", "assessment-analysis")]
@@ -283,13 +343,16 @@ public class ReplyFieldsFile
     [TestCase("Tamma.Activities/ADL/ReviewFeedbackPlan.cs", "ReadModelDecisions(string?", "review-threads")]
     [TestCase("Tamma.Core/Release/ReleasePlan.cs", "ParsePlan(string?", "release-plan")]
     [TestCase("Tamma.Activities/Blocker/ClassifyBlockerActivity.cs", "ParseAIDiagnosis(\n        string", "blocker")]
-    [TestCase("Tamma.Core/Documents/Types/Review.cs", "FromLegacyVerdictJson(string", "review-verdict", "review-verdict-text",
-        "Tamma.ElsaServer/Workflows/Helpers/ReviewProducerHelper.cs", "MapLegacyCellShape(string")]
-    public void A_reader_without_a_record_reads_exactly_the_listed_names(string source, string method, params string[] more)
+    public void A_reader_without_a_record_reads_exactly_the_listed_names(string source, string method, string shape)
+        => NamesReadBy(source, method).Distinct().Should().BeEquivalentTo(Names(Shapes[shape]));
+
+    [Test]
+    public void The_reviewer_reader_reads_exactly_the_listed_names()
     {
-        var read = NamesReadBy(source, method).ToList();
-        if (more.Length > 2) read.AddRange(NamesReadBy(more[2], more[3]));
-        read.Distinct().Should().BeEquivalentTo(more.Take(more.Length > 2 ? 2 : 1).SelectMany(s => Names(Shapes[s])).Distinct());
+        const string helper = "Tamma.ElsaServer/Workflows/Helpers/ReviewProducerHelper.cs";
+        NamesReadBy("Tamma.Core/Documents/Types/Review.cs", "FromLegacyVerdictJson(string")
+            .Concat(NamesReadBy(helper, "Review MapLegacyCellShape(")).Concat(NamesReadBy(helper, "Review? ReadSummary(")).Distinct()
+            .Should().BeEquivalentTo(ReviewShapes.Skip(1).SelectMany(s => Names(Shapes[s])).Distinct());
     }
 
     private static IEnumerable<string> NamesReadBy(string source, string method)

@@ -23,6 +23,22 @@ public class ClarificationDocumentTypeTests
 
     private static IEnumerable<string> Codes(DocumentValidationResult r) => r.Violations.Select(v => v.Code);
 
+    /// <summary>The reply shape of product_owner/incorporate-answers. Only the questions phase needs questions.</summary>
+    [Test]
+    public void A_resolution_without_questions_is_valid()
+        => Codes(Validate("""
+            {
+              "phase": "resolution",
+              "clarifiedRequirement": "Export the list as CSV.",
+              "remainingAmbiguities": ["The separator."],
+              "resolved": true
+            }
+            """)).Should().BeEmpty();
+
+    [Test]
+    public void The_questions_phase_without_questions_is_refused()
+        => Codes(Validate("""{"phase":"questions"}""")).Should().Equal(ClarificationDocumentType.NoOpenQuestion);
+
     [Test]
     public void The_resolution_shape_the_contract_prescribes_is_valid()
     {
