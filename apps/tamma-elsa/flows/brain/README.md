@@ -138,6 +138,7 @@ A `work` or `review_vote` stage in a catalog spec can list the stages whose outp
 { "stage_id": "apply", "title": "Apply", "role": "devops", "kind": "work", "reads_stages": ["inspect", "plan"] }
 ```
 
+- A `stage_id` has 1 to 64 characters: ASCII letters, digits, `.`, `_`, `-` and `:`.
 - At most 8 stage ids, each once. Not the stage itself, and not a gate.
 - A later stage is allowed only when the flow can loop back from it within `max_revise_rounds`, such as
   a rework stage that reads the review.

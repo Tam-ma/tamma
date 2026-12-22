@@ -188,7 +188,7 @@ public static partial class CatalogFlowPolicy
             // The name reaches the client: an id only, and a malformed one is not repeated here.
             if (each.FromStage is null || SanitizeIdentifier(each.FromStage) != each.FromStage)
             {
-                Error("for_each.from_stage is not a stage id (letters, digits, . _ - :, at most 64)");
+                Error("for_each.from_stage is not a stage id (ASCII letters, digits, . _ - :, at most 64)");
                 continue;
             }
             var at = $"for_each.from_stage '{each.FromStage}'";

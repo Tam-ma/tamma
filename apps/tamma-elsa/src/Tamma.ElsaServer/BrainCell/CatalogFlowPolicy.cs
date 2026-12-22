@@ -536,6 +536,8 @@ public static partial class CatalogFlowPolicy
         {
             if (string.IsNullOrWhiteSpace(stage.StageId))
                 errors.Add("stage_id is required");
+            else if (SanitizeIdentifier(stage.StageId) != stage.StageId)
+                errors.Add("a stage_id has only ASCII letters, digits and . _ - :, at most 64");
             else if (!ids.Add(stage.StageId))
                 errors.Add($"duplicate stage_id '{stage.StageId}'");
 
@@ -710,7 +712,7 @@ public static partial class CatalogFlowPolicy
                 // The names reach the client: ids only, and a malformed one is not repeated here.
                 if (read is null || SanitizeIdentifier(read) != read)
                 {
-                    errors.Add($"stage '{stage.StageId}': reads_stages holds a value that is not a stage id (letters, digits, . _ - :, at most 64)");
+                    errors.Add($"stage '{stage.StageId}': reads_stages holds a value that is not a stage id (ASCII letters, digits, . _ - :, at most 64)");
                     continue;
                 }
                 if (!seen.Add(read))
@@ -1772,11 +1774,12 @@ public static partial class CatalogFlowPolicy
     private static ModelTier ParseTierOrDefault(string? raw, ModelTier fallback)
         => TryParseTier(raw, out var tier) ? tier : fallback;
 
+    /// <summary>Only what the gateway takes as an id, or it would refuse the step.</summary>
     private static string? SanitizeIdentifier(string? value)
     {
         if (string.IsNullOrWhiteSpace(value)) return null;
         var trimmed = value.Trim();
         if (trimmed.Length > 64) return null;
-        return trimmed.All(c => char.IsLetterOrDigit(c) || c is '.' or '_' or '-' or ':') ? trimmed : null;
+        return trimmed.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or '-' or ':') ? trimmed : null;
     }
 }
