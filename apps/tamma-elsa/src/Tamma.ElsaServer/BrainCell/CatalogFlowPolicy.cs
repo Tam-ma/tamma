@@ -148,8 +148,8 @@ public sealed record CatalogFlowState
     public int WaitSeq { get; init; }
     public bool CurrentStageApproved { get; init; }
 
-    /// <summary>Index of the furthest stage that has returned a result, or -1 before the first one.</summary>
-    public int FurthestRunIndex { get; init; } = -1;
+    /// <summary>Stages that have returned a result, each once. A revision can skip stages, so the position alone does not tell.</summary>
+    public List<string> StagesWithResult { get; init; } = new();
 
     public Dictionary<string, int> Attempts { get; init; } = new(StringComparer.Ordinal);
 
@@ -291,12 +291,30 @@ public static class CatalogFlowPolicy
                 errors.Add($"stage '{stage.StageId}': on_revise_stage '{stage.OnReviseStage}' does not match any stage_id");
         }
 
-        ValidateReadsStages(spec.Stages, errors);
+        ValidateReadsStages(spec, errors);
         return errors;
     }
 
-    private static void ValidateReadsStages(List<CatalogStageSpec> stages, List<string> errors)
+    /// <summary>The engine version a spec needs (<see cref="BrainEngine.SpecFieldsIntroduced"/>); 1 when it cannot be read.</summary>
+    public static int RequiredEngine(string? specJson)
     {
+        if (string.IsNullOrWhiteSpace(specJson)) return 1;
+        try
+        {
+            var stages = JsonSerializer.Deserialize<CatalogFlowSpec>(specJson)?.Stages;
+            return stages?.Any(s => s?.ReadsStages is not null) == true
+                ? BrainEngine.SpecFieldsIntroduced[BrainEngine.SpecReadsStages]
+                : 1;
+        }
+        catch (JsonException)
+        {
+            return 1;
+        }
+    }
+
+    private static void ValidateReadsStages(CatalogFlowSpec spec, List<string> errors)
+    {
+        var stages = spec.Stages;
         for (var i = 0; i < stages.Count; i++)
         {
             var stage = stages[i];
@@ -305,11 +323,20 @@ public static class CatalogFlowPolicy
             if (!stage.IsAiStage)
                 errors.Add($"stage '{stage.StageId}': reads_stages is only allowed on work and review_vote stages");
             if (reads.Count > MaxReadsStages)
+            {
                 errors.Add($"stage '{stage.StageId}': reads_stages names more than {MaxReadsStages} stages");
+                continue;
+            }
 
             var seen = new HashSet<string>(StringComparer.Ordinal);
             foreach (var read in reads)
             {
+                // The names reach the client: ids only, and a malformed one is not repeated here.
+                if (read is null || SanitizeIdentifier(read) != read)
+                {
+                    errors.Add($"stage '{stage.StageId}': reads_stages holds a value that is not a stage id (letters, digits, . _ - :, at most 64)");
+                    continue;
+                }
                 if (!seen.Add(read))
                 {
                     errors.Add($"stage '{stage.StageId}': reads_stages repeats '{read}'");
@@ -323,22 +350,34 @@ public static class CatalogFlowPolicy
                     errors.Add($"stage '{stage.StageId}': reads_stages must not name the stage itself");
                 else if (stages[readIndex].IsGate)
                     errors.Add($"stage '{stage.StageId}': reads_stages '{read}' is a gate, which has no output");
-                else if (readIndex > i && !CanLoopBack(stages, readIndex, i))
+                else if (!CanRunBefore(spec, readIndex, i))
                     errors.Add($"stage '{stage.StageId}': reads_stages '{read}' always runs later");
             }
         }
     }
 
-    /// <summary>True when a stage at or after <paramref name="from"/> can send the run back to <paramref name="to"/> or earlier.</summary>
-    private static bool CanLoopBack(List<CatalogStageSpec> stages, int from, int to)
+    /// <summary>
+    /// True when the run can reach stage <paramref name="to"/> after stage <paramref name="from"/>,
+    /// within the revise budget. Stages run in order; any stage but a gate can send the run to its
+    /// <c>on_revise_stage</c>, which costs one round.
+    /// </summary>
+    private static bool CanRunBefore(CatalogFlowSpec spec, int from, int to)
     {
-        for (var i = from; i < stages.Count; i++)
+        var earliest = from;
+        var budget = Math.Clamp(spec.MaxReviseRounds, 0, MaxReviseRounds);
+        for (var round = 0; earliest > to && round < budget; round++)
         {
-            if (string.IsNullOrWhiteSpace(stages[i].OnReviseStage)) continue;
-            var target = stages.FindIndex(s => string.Equals(s.StageId, stages[i].OnReviseStage, StringComparison.Ordinal));
-            if (target >= 0 && target <= to) return true;
+            var next = earliest;
+            for (var i = earliest; i < spec.Stages.Count; i++)
+            {
+                if (spec.Stages[i].IsGate || string.IsNullOrWhiteSpace(spec.Stages[i].OnReviseStage)) continue;
+                var target = spec.Stages.FindIndex(s => string.Equals(s.StageId, spec.Stages[i].OnReviseStage, StringComparison.Ordinal));
+                if (target >= 0) next = Math.Min(next, target);
+            }
+            if (next == earliest) return false;
+            earliest = next;
         }
-        return false;
+        return earliest <= to;
     }
 
     public static CatalogFlowSpec ParseSpec(string specJson)
@@ -550,8 +589,7 @@ public static class CatalogFlowPolicy
     private static List<string>? ReadsStagesFor(CatalogFlowState state, CatalogStageSpec stage)
     {
         var ready = stage.ReadsStages?
-            .Where(read => state.Spec.Stages.FindIndex(s => string.Equals(s.StageId, read, StringComparison.Ordinal))
-                is var index && index >= 0 && index <= state.FurthestRunIndex)
+            .Where(read => state.StagesWithResult.Contains(read, StringComparer.Ordinal))
             .ToList();
         return ready is { Count: > 0 } ? ready : null;
     }
@@ -695,10 +733,16 @@ public static class CatalogFlowPolicy
         return state with
         {
             StageIndex = nextIndex,
-            FurthestRunIndex = Math.Max(state.FurthestRunIndex, state.StageIndex),
+            StagesWithResult = WithResult(state),
             CurrentStageApproved = false,
         };
     }
+
+    /// <summary>The stages with a result once the current stage has returned one. A gate never has one.</summary>
+    private static List<string> WithResult(CatalogFlowState state)
+        => state.CurrentStage is { IsGate: false } stage && !state.StagesWithResult.Contains(stage.StageId, StringComparer.Ordinal)
+            ? state.StagesWithResult.Append(stage.StageId).ToList()
+            : state.StagesWithResult;
 
     private static CatalogFlowState ReviseOrEscalate(CatalogFlowState state, CatalogStageSpec stage)
     {
@@ -718,7 +762,7 @@ public static class CatalogFlowPolicy
             return state with
             {
                 StageIndex = targetIndex,
-                FurthestRunIndex = Math.Max(state.FurthestRunIndex, state.StageIndex),
+                StagesWithResult = WithResult(state),
                 ReviseRounds = state.ReviseRounds + 1,
                 CurrentStageApproved = false,
             };
@@ -849,7 +893,7 @@ public static class CatalogFlowPolicy
             ["definitionId"] = definitionId,
             ["name"] = name,
             ["version"] = elsaVersion,
-            ["requires"] = new JsonObject { ["engine"] = ">=2" },
+            ["requires"] = new JsonObject { ["engine"] = $">={Math.Max(2, RequiredEngine(specNode.ToJsonString()))}" },
             ["customProperties"] = new JsonObject
             {
                 [BrainFlowKeys.FlowVersion] = flowVersion,

@@ -105,8 +105,9 @@ starts, to the newest version in each pinned range, and recorded on the run. Dir
 
 ## Engine versions
 
-`BrainEngine.ApiVersion` (now 1) rises when the activities, their inputs, the bridge protocol or the
-event shapes change. `BrainEngine.Introduced` records which engine added each activity or input; the
+`BrainEngine.ApiVersion` (now 3) rises when the activities, their inputs, the catalog spec fields, the
+bridge protocol or the event shapes change. `BrainEngine.Introduced` and `SpecFieldsIntroduced` record
+which engine added each activity, input or spec field; the
 catalog's `engines` table lists them, with the bridge protocols each engine speaks. A test fails
 when a file's `requires.engine` is lower than what it uses.
 
@@ -117,6 +118,20 @@ newer cell picks them up where they stopped.
 
 `GET /internal/brain/v1/manifest` on a running cell lists the cell version, engine version, protocol
 versions and every flow version it has, with its hash. It is generated on request.
+
+## Reading earlier steps (`reads_stages`, engine 3)
+
+A `work` or `review_vote` stage in a catalog spec can list the stages whose output it needs:
+
+```json
+{ "stage_id": "apply", "title": "Apply", "role": "devops", "kind": "work", "reads_stages": ["inspect", "plan"] }
+```
+
+- At most 8 stage ids, each once. Not the stage itself, and not a gate.
+- A later stage is allowed only when the flow can loop back from it within `max_revise_rounds`, such as
+  a rework stage that reads the review.
+- The step sent to the client names the listed stages that have returned a result. The outputs stay on
+  the client's computer; the client adds them to the step.
 
 ## Callers
 

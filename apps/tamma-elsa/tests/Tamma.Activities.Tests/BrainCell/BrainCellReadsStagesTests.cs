@@ -1,8 +1,10 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using FluentAssertions;
 using NUnit.Framework;
 using Tamma.Activities.BrainCell;
 using Tamma.ElsaServer.BrainCell;
+using Tamma.ElsaServer.BrainFlows;
 
 namespace Tamma.Activities.Tests.BrainCell;
 
@@ -92,6 +94,121 @@ public class BrainCellReadsStagesTests
 
         CatalogFlowPolicy.StepFor(restored).ReadsStages.Should().Equal("research");
     }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public void A_stage_the_run_jumped_over_is_not_named(bool stored)
+    {
+        // The review sends the run forward, past "extra".
+        var state = CatalogFlowPolicy.Initial("sample", Spec(
+            Stage("review", CatalogStageKinds.ReviewVote, "reviewer", onRevise: "fix"),
+            Stage("extra"),
+            Stage("ok", CatalogStageKinds.Gate),
+            Stage("fix"),
+            Stage("report", reads: new[] { "extra", "fix" })));
+
+        state = CatalogFlowPolicy.Advance(state, WaitForDesktopStepActivity.OutcomeNeedsRevision,
+            Receipt(state, ReceiptStatus.NeedsRevision, false));
+        if (stored)
+            state = JsonSerializer.Deserialize<CatalogFlowState>(
+                JsonSerializer.Serialize(state, CatalogFlowPolicy.StateJson), CatalogFlowPolicy.StateJson)!;
+        state = Pass(state);
+
+        state.CurrentStageId.Should().Be("report");
+        CatalogFlowPolicy.StepFor(state).ReadsStages.Should().Equal("fix");
+    }
+
+    [Test]
+    public void A_failed_try_is_not_a_result()
+    {
+        var state = CatalogFlowPolicy.Initial("sample", Spec(Stage("a"), Stage("b", reads: "a")));
+        state = CatalogFlowPolicy.Advance(state, WaitForDesktopStepActivity.OutcomeFailed, Receipt(state, ReceiptStatus.Failed, true));
+
+        state.CurrentStageId.Should().Be("a");
+        state.StagesWithResult.Should().BeEmpty();
+        CatalogFlowPolicy.StepFor(Pass(state)).ReadsStages.Should().Equal("a");
+    }
+
+    [Test]
+    public void State_stored_before_the_field_existed_still_runs()
+    {
+        var node = JsonSerializer.SerializeToNode(
+            CatalogFlowPolicy.Initial("sample", Spec(Stage("a"), Stage("b"))), CatalogFlowPolicy.StateJson)!.AsObject();
+        node.Remove("stagesWithResult").Should().BeTrue();
+
+        var state = Pass(node.Deserialize<CatalogFlowState>(CatalogFlowPolicy.StateJson)!);
+        CatalogFlowPolicy.StepFor(state).ReadsStages.Should().BeNull();
+    }
+
+    [Test]
+    public void Later_stage_may_be_read_when_two_revisions_lead_back()
+    {
+        var stages = new[]
+        {
+            Stage("a", reads: "c"),
+            Stage("b", CatalogStageKinds.ReviewVote, "reviewer", onRevise: "a"),
+            Stage("c", CatalogStageKinds.ReviewVote, "reviewer", onRevise: "b"),
+        };
+        CatalogFlowPolicy.ValidateSpec(Spec(stages)).Should().BeEmpty();
+        CatalogFlowPolicy.ValidateSpec(JsonSerializer.Serialize(new CatalogFlowSpec { Stages = stages.ToList(), MaxReviseRounds = 1 }))
+            .Should().ContainSingle(e => e.Contains("always runs later"));
+    }
+
+    [Test]
+    public void Later_stage_is_refused_when_only_a_gate_names_the_way_back()
+        => CatalogFlowPolicy.ValidateSpec(Spec(
+                Stage("a", reads: "b"), Stage("b"), Stage("ok", CatalogStageKinds.Gate, onRevise: "a")))
+            .Should().ContainSingle(e => e.Contains("always runs later"));
+
+    [Test]
+    public void A_name_that_is_not_an_id_is_refused_and_not_repeated()
+    {
+        const string text = "confidential notes";
+        CatalogFlowPolicy.ValidateSpec(Spec(Stage(text), Stage("b", reads: text)))
+            .Should().ContainSingle(e => e.Contains("not a stage id")).Which.Should().NotContain(text);
+        CatalogFlowPolicy.ValidateSpec(Spec(Stage("a"), Stage("b", reads: new string[] { null! })))
+            .Should().ContainSingle(e => e.Contains("not a stage id"));
+    }
+
+    [TestCase(true, 2, false)]
+    [TestCase(true, 3, true)]
+    [TestCase(false, 2, false)]
+    [TestCase(false, 3, true)]
+    public void A_definition_that_reads_stages_must_declare_engine_3(bool onWorkflow, int engine, bool accepted)
+    {
+        var plain = new CatalogFlowSpec { Stages = new List<CatalogStageSpec> { Stage("a"), Stage("b") } };
+        var reading = Spec(Stage("a"), Stage("b", reads: "a"));
+        var root = JsonNode.Parse(CatalogFlowPolicy.BuildFlowDefinitionJson("plan", "Plan", new[] { "desktop" }, plain))!.AsObject();
+        var props = root["customProperties"]!.AsObject();
+        root["requires"]!["engine"] = $">={engine}";
+        if (onWorkflow)
+            props[BrainFlowKeys.CatalogSpec] = JsonNode.Parse(reading);
+        else
+            InitOf(root["root"])!["specJson"] = new JsonObject
+            {
+                ["typeName"] = "String",
+                ["expression"] = new JsonObject { ["type"] = "Literal", ["value"] = reading },
+            };
+
+        var problems = BrainFlowValidator.Validate(BrainFlowCatalog.Parse(root.ToJsonString()), BrainFlowLoader.PrivateServices());
+
+        if (accepted) problems.Should().BeEmpty();
+        else problems.Should().ContainSingle().Which.Rule.Should().Be(BrainFlowValidator.EngineTooLow);
+    }
+
+    [Test]
+    public void A_generated_definition_declares_the_engine_its_spec_needs()
+        => BrainFlowCatalog.Parse(CatalogFlowPolicy.BuildFlowDefinitionJson("plan", "Plan", new[] { "desktop" },
+                new CatalogFlowSpec { Stages = new List<CatalogStageSpec> { Stage("a"), Stage("b", reads: "a") } }))
+            .RequiresEngine.Should().Be(3);
+
+    private static JsonObject? InitOf(JsonNode? node) => node switch
+    {
+        JsonObject o when o["type"]?.ToString() == CatalogFlowActivities.InitTypeName && o.ContainsKey("id") => o,
+        JsonObject o => o.Select(p => InitOf(p.Value)).FirstOrDefault(f => f is not null),
+        JsonArray a => a.Select(InitOf).FirstOrDefault(f => f is not null),
+        _ => null,
+    };
 
     [TestCase("missing", "does not match any stage_id")]
     [TestCase("apply", "must not name the stage itself")]
