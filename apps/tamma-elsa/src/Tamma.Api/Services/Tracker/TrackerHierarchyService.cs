@@ -17,6 +17,7 @@ namespace Tamma.Api.Services.Tracker;
 /// </summary>
 public sealed class TrackerHierarchyService(
     IWorkItemRepository workItems,
+    WorkItemVisibility visibility,
     ITenantContext tenantContext,
     ITrackerEventsService? events = null)
 {
@@ -34,17 +35,24 @@ public sealed class TrackerHierarchyService(
             severity: TammaErrorSeverity.Medium);
     }
 
+    /// <summary>The item, or null when it does not exist or the viewer may not see it.</summary>
+    private async Task<WorkItemEntity?> VisibleAsync(Guid id, Guid? viewerUserId) =>
+        await workItems.GetAsync(id) is { } item && await visibility.CanSeeAsync(item, viewerUserId) ? item : null;
+
     /// <summary>
     /// AC1/AC2 — reparent a work item (null detaches to top-level) inside ONE
     /// serialized Postgres transaction against persisted state.
     /// </summary>
-    public async Task<WorkItemEntity?> ReparentAsync(Guid id, Guid? parentId, int? ifMatchVersion)
+    public async Task<WorkItemEntity?> ReparentAsync(Guid id, Guid? viewerUserId, Guid? parentId, int? ifMatchVersion)
     {
         EnsureTenant();
-        var before = _events is NullTrackerEventsService ? null : await workItems.GetAsync(id);
+        if (await VisibleAsync(id, viewerUserId) is not { } before)
+            return null;
+        if (parentId is Guid pid && await VisibleAsync(pid, viewerUserId) is null)
+            throw ParentNotFound(pid);
         var updated = await workItems.ReparentTransactionalAsync(id, parentId, ifMatchVersion);
         if (updated is not null && _events is not NullTrackerEventsService)
-            await _events.EmitWorkItemReparentedAsync(updated, before?.ParentId, updated.ParentId);
+            await _events.EmitWorkItemReparentedAsync(updated, before.ParentId, updated.ParentId);
         return updated;
     }
 
@@ -53,7 +61,7 @@ public sealed class TrackerHierarchyService(
     /// exactly ONE row (<c>Rank</c> only) via <see cref="IWorkItemRepository.SetRanksAsync"/>.
     /// </summary>
     public async Task<WorkItemEntity?> MoveAsync(
-        Guid id, Guid? afterId, Guid? beforeId, int? ifMatchVersion)
+        Guid id, Guid? viewerUserId, Guid? afterId, Guid? beforeId, int? ifMatchVersion)
     {
         EnsureTenant();
 
@@ -76,14 +84,14 @@ public sealed class TrackerHierarchyService(
                 severity: TammaErrorSeverity.Low);
         }
 
-        var target = await workItems.GetAsync(id);
+        var target = await VisibleAsync(id, viewerUserId);
         if (target is null)
             return null;
 
         WorkItemEntity? after = null;
         if (afterId is Guid aid)
         {
-            after = await workItems.GetAsync(aid)
+            after = await VisibleAsync(aid, viewerUserId)
                 ?? throw InvalidNeighbor("afterId", aid, "does not exist in this tenant");
             if (after.ProjectId != target.ProjectId)
                 throw InvalidNeighbor("afterId", aid, "belongs to a different project");
@@ -92,7 +100,7 @@ public sealed class TrackerHierarchyService(
         WorkItemEntity? before = null;
         if (beforeId is Guid bid)
         {
-            before = await workItems.GetAsync(bid)
+            before = await VisibleAsync(bid, viewerUserId)
                 ?? throw InvalidNeighbor("beforeId", bid, "does not exist in this tenant");
             if (before.ProjectId != target.ProjectId)
                 throw InvalidNeighbor("beforeId", bid, "belongs to a different project");
@@ -142,12 +150,14 @@ public sealed class TrackerHierarchyService(
 
     /// <summary>
     /// AC5/AC6 — return the item and its descendants to <see cref="TrackerHierarchy.MaxDepth"/>
-    /// in ONE recursive CTE query with SQL-aggregated direct-child roll-ups.
+    /// in ONE recursive CTE query with SQL-aggregated direct-child roll-ups. A hidden item is left out
+    /// with everything below it; empty when the item itself is hidden.
     /// </summary>
-    public Task<List<WorkItemSubtreeNode>> GetSubtreeAsync(Guid id)
+    public async Task<List<WorkItemSubtreeNode>> GetSubtreeAsync(Guid id, Guid? viewerUserId)
     {
         EnsureTenant();
-        return workItems.GetSubtreeAsync(id, TrackerHierarchy.MaxDepth);
+        return await workItems.GetSubtreeAsync(
+            id, TrackerHierarchy.MaxDepth, await visibility.ForAsync(viewerUserId, null));
     }
 
     /// <summary>
@@ -156,21 +166,23 @@ public sealed class TrackerHierarchyService(
     /// direct children, collecting every violating edge rather than stopping at
     /// the first.
     /// </summary>
-    public Task ValidateKindChangeAsync(WorkItemEntity existing, WorkItemKind newKind)
+    public Task ValidateKindChangeAsync(WorkItemEntity existing, Guid? viewerUserId, WorkItemKind newKind)
     {
         EnsureTenant();
-        return ValidateKindChangeAsync(workItems, existing, newKind);
+        return ValidateKindChangeAsync(workItems, existing, newKind, related => visibility.CanSeeAsync(related, viewerUserId));
     }
 
     /// <summary>
     /// Shared static core so <see cref="TrackerService.PatchWorkItemAsync"/>
-    /// enforces the exact same rule without altering its existing constructor.
+    /// enforces the exact same rule without altering its existing constructor. An item
+    /// <paramref name="canSee"/> refuses still blocks the change, but is not counted or named.
     /// </summary>
     internal static async Task ValidateKindChangeAsync(
-        IWorkItemRepository repo, WorkItemEntity existing, WorkItemKind newKind)
+        IWorkItemRepository repo, WorkItemEntity existing, WorkItemKind newKind, Func<WorkItemEntity, Task<bool>> canSee)
     {
         var newKindWire = newKind.ToWire();
         var violations = new List<HierarchyViolation>();
+        var hiddenViolation = false;
 
         // 1. Validate against current parent (if any).
         if (existing.ParentId is Guid parentId)
@@ -179,7 +191,15 @@ public sealed class TrackerHierarchyService(
             if (parent is not null)
             {
                 var parentKind = WorkItemKindExtensions.Parse(parent.Kind);
-                if (!TrackerHierarchy.CanParent(parentKind, newKind))
+                if (TrackerHierarchy.CanParent(parentKind, newKind))
+                {
+                    // allowed
+                }
+                else if (!await canSee(parent))
+                {
+                    hiddenViolation = true;
+                }
+                else
                 {
                     violations.Add(new HierarchyViolation(
                         Direction: "parent",
@@ -202,7 +222,13 @@ public sealed class TrackerHierarchyService(
         foreach (var child in children)
         {
             var childKind = WorkItemKindExtensions.Parse(child.Kind);
-            if (!TrackerHierarchy.CanParent(newKind, childKind))
+            if (TrackerHierarchy.CanParent(newKind, childKind))
+                continue;
+            if (!await canSee(child))
+            {
+                hiddenViolation = true;
+            }
+            else
             {
                 violations.Add(new HierarchyViolation(
                     Direction: "child",
@@ -215,12 +241,13 @@ public sealed class TrackerHierarchyService(
             }
         }
 
-        if (violations.Count > 0)
+        if (violations.Count > 0 || hiddenViolation)
         {
             throw new TammaError(
                 "KIND_NOT_PERMITTED",
                 $"Cannot change '{existing.Key}' to kind '{newKindWire}': "
-                + $"{violations.Count} hierarchy relationship(s) violate TrackerHierarchy.CanParent "
+                + (violations.Count > 0 ? $"{violations.Count} hierarchy relationship(s)" : "its hierarchy relationships")
+                + " violate TrackerHierarchy.CanParent "
                 + "(KIND_NOT_PERMITTED).",
                 new Dictionary<string, object?>
                 {
@@ -232,6 +259,14 @@ public sealed class TrackerHierarchyService(
                 severity: TammaErrorSeverity.Medium);
         }
     }
+
+    /// <summary>One answer for a parent that does not exist and one the person may not see.</summary>
+    internal static TammaError ParentNotFound(Guid parentId) => new(
+        "TRACKER.PARENT_NOT_FOUND",
+        $"Parent work item '{parentId}' does not exist in this tenant.",
+        new Dictionary<string, object?> { ["parentId"] = parentId },
+        retryable: false,
+        severity: TammaErrorSeverity.Medium);
 
     private static TammaError InvalidNeighbor(string field, Guid id, string reason) => new(
         "TRACKER.INVALID_MOVE_NEIGHBOR",

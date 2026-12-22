@@ -125,21 +125,21 @@ public class TrackerEventsTests
         _projects,
         _workItems,
         _preferences,
-        new InitiatorOnlyTaskAudienceResolver(),
+        WorkItemVisibilityTests.Unlimited(_projects, _tenantContext),
         _tenantContext,
         events);
 
     private TrackerHierarchyService MakeHierarchy(ITrackerEventsService events) =>
-        new(_workItems, _tenantContext, events);
+        new(_workItems, WorkItemVisibilityTests.Unlimited(_projects, _tenantContext), _tenantContext, events);
 
     private OrderingApplyService MakeOrderingApply(ITrackerEventsService events) =>
-        new(_projects, _workItems, new DocumentBacklogOrderingReader(_documents), _tenantContext, events);
+        new(_projects, _workItems, WorkItemVisibilityTests.Unlimited(_projects, _tenantContext), new DocumentBacklogOrderingReader(_documents), _tenantContext, events);
 
     private IterationService MakeIterations(ITrackerEventsService events) =>
-        new(_projects, _iterations, _workItems, _tenantContext, events);
+        new(_projects, _iterations, _workItems, WorkItemVisibilityTests.Unlimited(_projects, _tenantContext), _tenantContext, events);
 
     private SprintPlanApplyService MakePlanApply(ITrackerEventsService events) =>
-        new(_iterations, _workItems, new DocumentSprintPlanReader(_documents), _tenantContext, events, _projects);
+        new(_iterations, _workItems, WorkItemVisibilityTests.Unlimited(_projects, _tenantContext), new DocumentSprintPlanReader(_documents), _tenantContext, events, _projects);
 
     private async Task<List<DomainEvent>> AllEventsAsync()
     {
@@ -174,14 +174,14 @@ public class TrackerEventsTests
         await AssertExactlyOneNewEventAsync(count++, ProjectEvents.Created);
 
         // 2. PROJECT.UPDATED.SUCCESS
-        await tracker.PatchProjectAsync(project.Id, new PatchProjectRequest
+        await tracker.PatchProjectAsync(project.Id, null, new PatchProjectRequest
         {
             Name = Optional<string>.Set("Tamma Renamed"),
         }, ifMatchVersion: null);
         await AssertExactlyOneNewEventAsync(count++, ProjectEvents.Updated);
 
         // 3. PROJECT.ARCHIVED.SUCCESS
-        await tracker.PatchProjectAsync(project.Id, new PatchProjectRequest
+        await tracker.PatchProjectAsync(project.Id, null, new PatchProjectRequest
         {
             Archived = Optional<bool?>.Set(true),
         }, ifMatchVersion: null);
@@ -196,15 +196,15 @@ public class TrackerEventsTests
 
         // 5. WORKITEM.CREATED.SUCCESS
         var epic = await tracker.CreateWorkItemAsync(
-            NewWorkItemReq(project.Id, "Epic 1", "epic"), _actorUserId);
+            NewWorkItemReq(project.Id, "Epic 1", "epic"), _actorUserId, null);
         await AssertExactlyOneNewEventAsync(count++, WorkItemEvents.Created);
 
         var item = await tracker.CreateWorkItemAsync(
-            NewWorkItemReq(project.Id, "Task 1", "task", estimate: 3m), _actorUserId);
+            NewWorkItemReq(project.Id, "Task 1", "task", estimate: 3m), _actorUserId, null);
         await AssertExactlyOneNewEventAsync(count++, WorkItemEvents.Created);
 
         // 6. WORKITEM.UPDATED.SUCCESS
-        await tracker.PatchWorkItemAsync(item.Id, new PatchWorkItemRequest
+        await tracker.PatchWorkItemAsync(item.Id, null, new PatchWorkItemRequest
         {
             Title = Optional<string>.Set("Task 1 Updated"),
         }, ifMatchVersion: null);
@@ -212,26 +212,26 @@ public class TrackerEventsTests
 
         // 7. WORKITEM.LINKED.SUCCESS
         using var extDoc = JsonDocument.Parse("""{"platform":"github","repoFullName":"Tam-ma/tamma","number":42}""");
-        await tracker.PatchWorkItemAsync(item.Id, new PatchWorkItemRequest
+        await tracker.PatchWorkItemAsync(item.Id, null, new PatchWorkItemRequest
         {
             ExternalRef = Optional<JsonElement?>.Set(extDoc.RootElement.Clone()),
         }, ifMatchVersion: null);
         await AssertExactlyOneNewEventAsync(count++, WorkItemEvents.Linked);
 
         // 8. WORKITEM.STATUS_CHANGED.SUCCESS
-        await tracker.SetWorkItemStatusAsync(item.Id, "in_progress", ifMatchVersion: null);
+        await tracker.SetWorkItemStatusAsync(item.Id, null, "in_progress", ifMatchVersion: null);
         await AssertExactlyOneNewEventAsync(count++, WorkItemEvents.StatusChanged);
 
         // 9. WORKITEM.ASSIGNED.SUCCESS
-        await tracker.AssignWorkItemAsync(item.Id, Guid.NewGuid(), ifMatchVersion: null);
+        await tracker.AssignWorkItemAsync(item.Id, null, Guid.NewGuid(), ifMatchVersion: null);
         await AssertExactlyOneNewEventAsync(count++, WorkItemEvents.Assigned);
 
         // 10. WORKITEM.REPARENTED.SUCCESS
-        await hierarchy.ReparentAsync(item.Id, epic.Id, ifMatchVersion: null);
+        await hierarchy.ReparentAsync(item.Id, null, epic.Id, ifMatchVersion: null);
         await AssertExactlyOneNewEventAsync(count++, WorkItemEvents.Reparented);
 
         // 11. WORKITEM.MOVED.SUCCESS
-        await hierarchy.MoveAsync(item.Id, afterId: null, beforeId: epic.Id, ifMatchVersion: null);
+        await hierarchy.MoveAsync(item.Id, null, afterId: null, beforeId: epic.Id, ifMatchVersion: null);
         await AssertExactlyOneNewEventAsync(count++, WorkItemEvents.Moved);
 
         // 12. ITERATION.CREATED.SUCCESS
@@ -240,25 +240,25 @@ public class TrackerEventsTests
         await AssertExactlyOneNewEventAsync(count++, IterationEvents.Created);
 
         // 13. ITERATION.UPDATED.SUCCESS (metadata only)
-        await iterations.PatchAsync(iter.Id, new PatchIterationRequest
+        await iterations.PatchAsync(iter.Id, null, new PatchIterationRequest
         {
             Name = Optional<string>.Set("Sprint 1 Renamed"),
         }, ifMatchVersion: null);
         await AssertExactlyOneNewEventAsync(count++, IterationEvents.Updated);
 
         // 14. ITERATION.STARTED.SUCCESS
-        await iterations.PatchAsync(iter.Id, new PatchIterationRequest
+        await iterations.PatchAsync(iter.Id, null, new PatchIterationRequest
         {
             Status = Optional<string>.Set("active"),
         }, ifMatchVersion: null);
         await AssertExactlyOneNewEventAsync(count++, IterationEvents.Started);
 
         // 15. WORKITEM.COMMITTED.SUCCESS
-        await iterations.CommitItemsAsync(iter.Id, [item.Id]);
+        await iterations.CommitItemsAsync(iter.Id, null, [item.Id]);
         await AssertExactlyOneNewEventAsync(count++, WorkItemEvents.Committed);
 
         // 16. WORKITEM.UNCOMMITTED.SUCCESS
-        await iterations.UncommitItemAsync(iter.Id, item.Id);
+        await iterations.UncommitItemAsync(iter.Id, null, item.Id);
         await AssertExactlyOneNewEventAsync(count++, WorkItemEvents.Uncommitted);
 
         // 17. WORKITEM.ORDERING_APPLIED.FAILED (draft document rejected)
@@ -275,13 +275,13 @@ public class TrackerEventsTests
                 DocumentProducer.Create("product_owner", "prioritize-backlog", "backlog-prioritization"),
                 DocumentTestData.Payload(orderingJson)),
             null, CancellationToken.None);
-        var failedOrdering = () => orderingApply.ApplyAsync(project.Id, draftOrdering.Id, CancellationToken.None);
+        var failedOrdering = () => orderingApply.ApplyAsync(project.Id, null, draftOrdering.Id, CancellationToken.None);
         await failedOrdering.Should().ThrowAsync<TammaError>();
         await AssertExactlyOneNewEventAsync(count++, WorkItemEvents.OrderingApplyFailed);
 
         // 18. WORKITEM.ORDERING_APPLIED.SUCCESS
         await _documents.SetStatusAsync(_tenantId, draftOrdering.Id, DocumentInstanceStatus.Accepted, null, CancellationToken.None);
-        await orderingApply.ApplyAsync(project.Id, draftOrdering.Id, CancellationToken.None);
+        await orderingApply.ApplyAsync(project.Id, null, draftOrdering.Id, CancellationToken.None);
         await AssertExactlyOneNewEventAsync(count++, WorkItemEvents.OrderingApplied);
 
         // 19. ITERATION.PLAN_APPLIED.FAILED (draft document rejected)
@@ -300,17 +300,17 @@ public class TrackerEventsTests
                 DocumentProducer.Create("scrum_master", "plan-sprint", "sprint-planning"),
                 DocumentTestData.Payload(planJson)),
             null, CancellationToken.None);
-        var failedPlan = () => planApply.ApplyAsync(iter.Id, draftPlan.Id, CancellationToken.None);
+        var failedPlan = () => planApply.ApplyAsync(iter.Id, null, draftPlan.Id, CancellationToken.None);
         await failedPlan.Should().ThrowAsync<TammaError>();
         await AssertExactlyOneNewEventAsync(count++, IterationEvents.PlanApplyFailed);
 
         // 20. ITERATION.PLAN_APPLIED.SUCCESS
         await _documents.SetStatusAsync(_tenantId, draftPlan.Id, DocumentInstanceStatus.Accepted, null, CancellationToken.None);
-        await planApply.ApplyAsync(iter.Id, draftPlan.Id, CancellationToken.None);
+        await planApply.ApplyAsync(iter.Id, null, draftPlan.Id, CancellationToken.None);
         await AssertExactlyOneNewEventAsync(count++, IterationEvents.PlanApplied);
 
         // 21. ITERATION.CLOSED.SUCCESS
-        await iterations.PatchAsync(iter.Id, new PatchIterationRequest
+        await iterations.PatchAsync(iter.Id, null, new PatchIterationRequest
         {
             Status = Optional<string>.Set("closed"),
             CarryOver = "to-backlog",
@@ -322,7 +322,7 @@ public class TrackerEventsTests
         await AssertExactlyOneNewEventAsync(count++, IterationEvents.Deleted);
 
         // 23. WORKITEM.DELETED.SUCCESS
-        await tracker.DeleteWorkItemAsync(item.Id, ifMatchVersion: null);
+        await tracker.DeleteWorkItemAsync(item.Id, null, ifMatchVersion: null);
         await AssertExactlyOneNewEventAsync(count++, WorkItemEvents.Deleted);
 
         // Verify ALL 23 distinct constants across ProjectEvents, WorkItemEvents, and IterationEvents were emitted!
@@ -342,7 +342,7 @@ public class TrackerEventsTests
         var project = await tracker.CreateProjectAsync(
             new CreateProjectRequest("TAM", "Tamma", null, null, null), _actorUserId);
         var item = await tracker.CreateWorkItemAsync(
-            NewWorkItemReq(project.Id, "Card 1", "task"), _actorUserId);
+            NewWorkItemReq(project.Id, "Card 1", "task"), _actorUserId, null);
         var iter = await iterations.CreateAsync(
             project.Id, new CreateIterationRequest("Sprint 1", null, null, "planned", null));
 
@@ -386,10 +386,10 @@ public class TrackerEventsTests
         var project = await tracker.CreateProjectAsync(
             new CreateProjectRequest("TAM", "Tamma", null, null, null), _actorUserId);
         var item = await tracker.CreateWorkItemAsync(
-            NewWorkItemReq(project.Id, "Card 1", "task"), _actorUserId);
-        await tracker.SetWorkItemStatusAsync(item.Id, "in_progress", null);
-        await tracker.AssignWorkItemAsync(item.Id, _actorUserId, null);
-        await hierarchy.MoveAsync(item.Id, null, null, null);
+            NewWorkItemReq(project.Id, "Card 1", "task"), _actorUserId, null);
+        await tracker.SetWorkItemStatusAsync(item.Id, null, "in_progress", null);
+        await tracker.AssignWorkItemAsync(item.Id, null, _actorUserId, null);
+        await hierarchy.MoveAsync(item.Id, null, null, null, null);
 
         var all = await AllEventsAsync();
         all.Should().HaveCount(5);
@@ -407,23 +407,23 @@ public class TrackerEventsTests
         var project = await tracker.CreateProjectAsync(
             new CreateProjectRequest("TAM", "Tamma", null, null, null), _actorUserId);
         var epic = await tracker.CreateWorkItemAsync(
-            NewWorkItemReq(project.Id, "Epic", "epic"), _actorUserId);
+            NewWorkItemReq(project.Id, "Epic", "epic"), _actorUserId, null);
         var item = await tracker.CreateWorkItemAsync(
-            NewWorkItemReq(project.Id, "Task", "task", status: "backlog"), _actorUserId);
+            NewWorkItemReq(project.Id, "Task", "task", status: "backlog"), _actorUserId, null);
         var originalRank = item.Rank;
 
         // 1. STATUS_CHANGED: backlog -> in_progress
-        await tracker.SetWorkItemStatusAsync(item.Id, "in_progress", null);
+        await tracker.SetWorkItemStatusAsync(item.Id, null, "in_progress", null);
 
         // 2. ASSIGNED: null -> assigneeA
         var assigneeA = Guid.NewGuid();
-        await tracker.AssignWorkItemAsync(item.Id, assigneeA, null);
+        await tracker.AssignWorkItemAsync(item.Id, null, assigneeA, null);
 
         // 3. REPARENTED: null -> epic.Id
-        await hierarchy.ReparentAsync(item.Id, epic.Id, null);
+        await hierarchy.ReparentAsync(item.Id, null, epic.Id, null);
 
         // 4. MOVED: originalRank -> newRank (before epic)
-        var moved = (await hierarchy.MoveAsync(item.Id, afterId: null, beforeId: epic.Id, null))!;
+        var moved = (await hierarchy.MoveAsync(item.Id, null, afterId: null, beforeId: epic.Id, null))!;
 
         var all = await AllEventsAsync();
 
@@ -468,7 +468,7 @@ public class TrackerEventsTests
 
         // 1. ASSIGNED fails -> AssigneeUserId and Version MUST be rolled back!
         var assignee = Guid.NewGuid();
-        var assignAct = () => tracker.AssignWorkItemAsync(item.Id, assignee, null);
+        var assignAct = () => tracker.AssignWorkItemAsync(item.Id, null, assignee, null);
         await assignAct.Should().ThrowAsync<InvalidOperationException>();
 
         var afterAssign = (await _workItems.GetAsync(item.Id))!;
@@ -476,7 +476,7 @@ public class TrackerEventsTests
         afterAssign.Version.Should().Be(originalVersion);
 
         // 2. STATUS_CHANGED fails -> Status MUST be rolled back!
-        var statusAct = () => tracker.SetWorkItemStatusAsync(item.Id, "in_progress", null);
+        var statusAct = () => tracker.SetWorkItemStatusAsync(item.Id, null, "in_progress", null);
         await statusAct.Should().ThrowAsync<InvalidOperationException>();
 
         var afterStatus = (await _workItems.GetAsync(item.Id))!;
@@ -484,7 +484,7 @@ public class TrackerEventsTests
         afterStatus.Version.Should().Be(originalVersion);
 
         // 3. DELETED fails -> item MUST still exist!
-        var deleteAct = () => tracker.DeleteWorkItemAsync(item.Id, null);
+        var deleteAct = () => tracker.DeleteWorkItemAsync(item.Id, null, null);
         await deleteAct.Should().ThrowAsync<InvalidOperationException>();
 
         (await _workItems.GetAsync(item.Id)).Should().NotBeNull(
@@ -499,7 +499,7 @@ public class TrackerEventsTests
         });
         await _workItems.BulkSetIterationAsync(project.Id, [item.Id], iter.Id);
 
-        var closeAct = () => iterations.PatchAsync(iter.Id, new PatchIterationRequest
+        var closeAct = () => iterations.PatchAsync(iter.Id, null, new PatchIterationRequest
         {
             Status = Optional<string>.Set("closed"),
             CarryOver = "to-backlog",
@@ -521,7 +521,7 @@ public class TrackerEventsTests
         var tracker = MakeTracker(EventsService(failingRepo, logger));
 
         var created = await tracker.CreateWorkItemAsync(
-            NewWorkItemReq(project.Id, "Created despite event-store blip", "task"), _actorUserId);
+            NewWorkItemReq(project.Id, "Created despite event-store blip", "task"), _actorUserId, null);
 
         (await _workItems.GetAsync(created.Id)).Should().NotBeNull(
             "AC6 / D6: best-effort CREATED emission failure must NOT block the mutation");

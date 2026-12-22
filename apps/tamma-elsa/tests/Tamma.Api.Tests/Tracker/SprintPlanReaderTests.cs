@@ -65,13 +65,13 @@ public class SprintPlanReaderTests
         var files = Directory.GetFiles(trackerServicesDir, "*.cs", SearchOption.AllDirectories);
         files.Should().NotBeEmpty();
 
-        // Pre-existing Story 44-2 files that legitimately reference ITaskAudienceResolver
-        // for AC6 assignee picker and AC7 list visibility (never for sprint commitment):
-        var preExisting442AudienceFiles = new HashSet<string>(StringComparer.Ordinal)
+        // The two files that may use ITaskAudienceResolver, both to ask who may read a repository:
+        // the AC6 assignee picker and the one rule for who may see a work item (AC7). Everything
+        // else asks WorkItemVisibility. Neither is the task inbox deciding a sprint commitment.
+        var repositoryAccessFiles = new HashSet<string>(StringComparer.Ordinal)
         {
-            "ITrackerService.cs",
-            "TrackerService.cs",
             "TrackerAssigneeResolver.cs",
+            "WorkItemVisibility.cs",
         };
 
         foreach (var file in files)
@@ -84,7 +84,7 @@ public class SprintPlanReaderTests
             content.Should().NotContain("\"TASK.",
                 $"AC10b: '{fileName}' must not reference any \"TASK.\" event literal");
 
-            if (!preExisting442AudienceFiles.Contains(fileName))
+            if (!repositoryAccessFiles.Contains(fileName))
             {
                 content.Should().NotContain("ITaskAudienceResolver",
                     $"AC10b/D9: '{fileName}' must not import ITaskAudienceResolver — sprint commitment is a tracker write, never a Task-View decision");

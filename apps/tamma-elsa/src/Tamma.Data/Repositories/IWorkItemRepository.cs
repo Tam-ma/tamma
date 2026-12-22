@@ -60,6 +60,9 @@ public sealed record WorkItemQuery
     /// </summary>
     public bool? HasEstimate { get; init; }
 
+    /// <summary>What the person asking may see; null = everything (the engine). Also limits the child counts.</summary>
+    public WorkItemVisibleTo? VisibleTo { get; init; }
+
     public string? AfterRank { get; init; }
     public Guid? AfterId { get; init; }
     public int Limit { get; init; } = 100;
@@ -98,6 +101,9 @@ public sealed record BoardQuery
     public Guid? AssigneeUserId { get; init; }
     public IReadOnlyCollection<string>? Kinds { get; init; }
     public int PerColumnLimit { get; init; } = 50;
+
+    /// <summary>What the person asking may see; null = everything (the engine). Also limits the child counts.</summary>
+    public WorkItemVisibleTo? VisibleTo { get; init; }
 
     /// <summary>Optional single-column scope when paging a column's <c>nextCursor</c>.</summary>
     public string? ColumnKey { get; init; }
@@ -206,7 +212,8 @@ public interface IWorkItemRepository
     /// DFS pre-order by <c>(SiblingRank, Id)</c> so a client renders a tree
     /// without a second sort. Empty list when <paramref name="id"/> does not exist.
     /// </summary>
-    Task<List<WorkItemSubtreeNode>> GetSubtreeAsync(Guid id, int maxDepth);
+    /// <param name="visibleTo">A hidden item is left out with everything below it, and is not counted.</param>
+    Task<List<WorkItemSubtreeNode>> GetSubtreeAsync(Guid id, int maxDepth, WorkItemVisibleTo? visibleTo = null);
 
     /// <summary>
     /// Story 44-3 AC3 — current maximum <c>Rank</c> in <paramref name="projectId"/>
