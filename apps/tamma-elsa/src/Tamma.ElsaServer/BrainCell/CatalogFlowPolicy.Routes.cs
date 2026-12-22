@@ -544,7 +544,8 @@ public static partial class CatalogFlowPolicy
     }
 
     private static IEnumerable<string> DeclaredKeysOf(CatalogStageSpec stage)
-        => stage.SubFlow is not null
+        => RunsFlowPerTarget(stage) ? s_childEndings
+            : stage.SubFlow is not null
             // The child's own outcomes are not known here: BrainFlowSubflows checks them against the child.
             ? s_childEndings.Union(stage.Routes?.Keys.Where(k => !CatalogRouteKeys.IsReserved(k)) ?? Enumerable.Empty<string>())
             : (stage.Result ?? Enumerable.Empty<string>()).Concat(stage.Choices?.Keys ?? Enumerable.Empty<string>());
@@ -880,7 +881,8 @@ public static partial class CatalogFlowPolicy
             // It stays true for the fallbacks of the key, such as a loop that is used up.
             passed = key == CatalogRouteKeys.Pass || !CatalogRouteKeys.IsReserved(key);
             approved = stage.IsGate && Approves(stages, index, key == CatalogRouteKeys.Pass ? ChoiceApprove : key);
-            Fire(key, ran: key != CatalogRouteKeys.DepthLimit);
+            // A stage that runs a flow per target fails only when it could not start: how the flows end has its own keys.
+            Fire(key, ran: key != CatalogRouteKeys.DepthLimit && !(key == CatalogRouteKeys.Failed && RunsFlowPerTarget(stage)));
             // It can also be noticed before the step starts, and then only a route of its own goes anywhere.
             if (key == CatalogRouteKeys.HashChanged)
             {
@@ -901,6 +903,8 @@ public static partial class CatalogFlowPolicy
 
         void To(int target, bool ran, bool byPerson = false)
         {
+            // Without a start, an undo is entered only for earlier work, and one that repeats over these targets is skipped.
+            if (RunsFlowPerTarget(stage) && target != TheEnd && stages[target].OnlyOnFail) ran = true;
             (ran ? edges.Ran : edges.NotRan).Add(target);
             if (!passed) edges.NotPassed.Add(target);
             if (!approved) edges.NotApproved.Add(target);

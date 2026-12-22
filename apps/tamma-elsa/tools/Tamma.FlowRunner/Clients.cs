@@ -24,7 +24,11 @@ public sealed class StubClient(IReadOnlyList<BrainFlowFile> flows, StubOverrides
         var reply = Answer(directive);
         if (directive.Decision is InternalCellDecision.Execute { Step: var step } && reply is ClientReply.Receipt { Body: var receipt })
         {
-            if (step.ForEach is null) _targets.Remove((directive.ElsaInstanceId, step.StageId));
+            if (step.ForEach is null)
+            {
+                _targets.Remove((directive.ElsaInstanceId, step.StageId));
+                if (receipt.Targets is { } listed) _targets[(directive.ElsaInstanceId, step.StageId)] = listed;
+            }
             else if (receipt.Items is { Count: > 0 and var count })
                 _targets[(directive.ElsaInstanceId, step.StageId)] = _targets[(directive.ElsaInstanceId, step.ForEach.FromStage)] = count;
         }
@@ -79,10 +83,19 @@ public sealed class StubClient(IReadOnlyList<BrainFlowFile> flows, StubOverrides
             at[path[^1]] = output.Passing.DeepClone();
         }
         if (directive.Decision is InternalCellDecision.Execute { Step.ForEach: { } each }
-            && _targets.TryGetValue((directive.ElsaInstanceId, each.FromStage), out var count))
+            && CountOf(directive.ElsaInstanceId, flow, each.FromStage) is { } count)
             receipt["items"] = new JsonArray(Enumerable.Range(0, count)
                 .Select(n => (JsonNode)new JsonObject { ["id"] = $"target-{n}", ["status"] = CatalogTargets.Succeeded }).ToArray());
         return receipt;
+    }
+
+    /// <summary>The targets of a stage: as many as it reported, or as the stage it takes its own from. The children of a stage are no step of this client.</summary>
+    private int? CountOf(string instance, BrainFlowFile? flow, string stage)
+    {
+        var stages = flow is null ? null : CatalogFlowPolicy.EffectiveSpecOf(flow)?.Stages;
+        for (string? at = stage; at is not null; at = stages?.FirstOrDefault(s => s.StageId == at)?.ForEach?.FromStage)
+            if (_targets.TryGetValue((instance, at), out var count)) return count;
+        return null;
     }
 }
 

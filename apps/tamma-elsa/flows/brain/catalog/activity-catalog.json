@@ -1,6 +1,6 @@
 {
   "catalog_version": 1,
-  "engine_version": 10,
+  "engine_version": 11,
   "engines": [
     {
       "engine": 1,
@@ -186,6 +186,19 @@
         "stages.seats",
         "stages.pass",
         "stages.routes.end.next_flow"
+      ]
+    },
+    {
+      "engine": 11,
+      "protocol_versions": [
+        "v1",
+        "v2",
+        "v3"
+      ],
+      "activities_added": [],
+      "inputs_added": [],
+      "spec_fields_added": [
+        "stages.for_each with sub_flow"
       ]
     }
   ],

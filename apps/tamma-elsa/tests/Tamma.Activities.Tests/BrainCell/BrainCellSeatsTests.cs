@@ -56,7 +56,6 @@ public class BrainCellSeatsTests
     [Test]
     public void It_needs_engine_10_and_a_review_without_seats_does_not()
     {
-        BrainEngine.ApiVersion.Should().Be(10);
         CatalogFlowPolicy.RequiredEngine(Flow("", Panel())).Should().Be(10);
         CatalogFlowPolicy.RequiredEngine(Flow("", S("a", "", "review_vote"))).Should().Be(1);
         CatalogFlowPolicy.NeedsSeats(CatalogFlowPolicy.ParseSpec(Flow("", Panel()))).Should().BeTrue();

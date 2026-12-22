@@ -598,6 +598,7 @@ public static partial class CatalogFlowPolicy
                 if (stage?.Finally == true) Need(BrainEngine.SpecFinally);
                 if (stage?.SubFlow is not null) Need(BrainEngine.SpecSubFlow);
                 if (stage?.ForEach is not null) Need(BrainEngine.SpecForEach);
+                if (stage is not null && RunsFlowPerTarget(stage)) Need(BrainEngine.SpecForEachFlow);
                 if (stage?.When is not null) Need(BrainEngine.SpecWhen);
                 if (stage?.Output is not null) Need(BrainEngine.SpecOutput);
                 if (stage?.Hash is not null) Need(BrainEngine.SpecHash);
@@ -873,6 +874,7 @@ public static partial class CatalogFlowPolicy
             Report = receipt.Report is { } report && CatalogReport.IsWellFormed(report) ? report : null,
             Hashes = receipt.Hashes is { } hashes && AreWellFormedHashes(hashes) ? hashes : null,
             Items = receipt.Items is { } items && CatalogTargets.AreValid(items, CatalogForEach.MaxTargets) ? items : null,
+            Targets = receipt.Targets is >= 0 and <= CatalogReport.MaxCount ? receipt.Targets : null,
             Calls = receipt.Calls is { } calls && CatalogCalls.AreWellFormed(calls) ? calls : null,
             Votes = receipt.Votes is { } votes && votes.Fits(MaxSeats) ? votes : null,
             ReasonCode = CatalogFillReasons.IsKnown(receipt.ReasonCode) ? receipt.ReasonCode : null,
@@ -947,12 +949,13 @@ public static partial class CatalogFlowPolicy
             Text: WaitTextOf(state, stage));
     }
 
-    /// <summary>The wire step, or the request for a child (<see cref="WaitForDesktopStepActivity.SubFlowJson"/>).</summary>
+    /// <summary>The wire step, or the request for a child or one per target (<see cref="WaitForDesktopStepActivity.SubFlowJson"/>).</summary>
     public static string? StepJsonFor(CatalogFlowState state)
         => state.IsTerminal || IsAwaitingApproval(state) ? null
+            : state.CurrentStage is { } parts && RunsFlowPerTarget(parts) ? PartsJsonFor(state, parts)
             : state.CurrentStage is { SubFlow: { } sub } stage
                 ? WaitForDesktopStepActivity.SubFlowJson(
-                    new DesktopChildRequest(sub.WorkflowId, stage.Role, SafeIssueJson(), sub.Inputs, ReadsStagesFor(state, stage)))
+                    new DesktopChildRequest(sub.WorkflowId, stage.Role, SafeIssueJson(), sub.Inputs, ReadsStagesFor(state, stage)), CountsTargets(state, stage))
                 : BrainCellWire.Serialize(StepFor(state));
 
     public static InternalStep StepFor(CatalogFlowState state)
@@ -1005,6 +1008,7 @@ public static partial class CatalogFlowPolicy
             ReviewVote = isReviewVote ? true : null,
             ReadsStages = ReadsStagesFor(state, stage),
             ForEach = stage.ForEach,
+            CountTargets = CountsTargets(state, stage),
             Output = stage.Output,
             Hash = StepHashOf(state, stage),
             Seats = stage.Seats?.Select(s => BrainRoles.TryParseWire(s, out var seat) ? seat : throw new InvalidOperationException($"Stage '{stage.StageId}' has a seat with a non-canonical role.")).ToList(),
@@ -1032,7 +1036,15 @@ public static partial class CatalogFlowPolicy
     // ── Transitions ─────────────────────────────────────────────────────
 
     /// <summary>Goes past every stage the cell does not hand out. An undo is the last thing the depth limit can lead to.</summary>
-    private static CatalogFlowState Settled(CatalogFlowState state) => PastEmptyUndos(AtDepthLimit(state));
+    private static CatalogFlowState Settled(CatalogFlowState state)
+    {
+        while (true)
+        {
+            var next = PastPartsWithoutAStart(AtDepthLimit(state));
+            if (ReferenceEquals(next, state)) return PastEmptyUndos(state);
+            state = next;
+        }
+    }
 
     public static CatalogFlowState ApplyHumanResponse(CatalogFlowState state, bool timedOut, string? choice)
         => Settled(ApplyAnswer(state, timedOut, choice));
@@ -1120,8 +1132,9 @@ public static partial class CatalogFlowPolicy
         }
 
         var refused = receipt is not null && UnfinishedKey(outcome, receipt) is CatalogRouteKeys.Denied or CatalogRouteKeys.NeedsApproval;
-        if (!refused) progressed = WithNewList(progressed, stage);
+        if (!refused) progressed = WithCount(WithNewList(progressed, stage), stage, receipt?.Targets);
 
+        if (RunsFlowPerTarget(stage)) return ApplyPartResults(state, progressed, stage, receipt);
         if (stage.SubFlow is not null) return ApplyChildResult(progressed, stage, outcome, receipt);
 
         if (receipt is null)
@@ -1490,6 +1503,8 @@ public static partial class CatalogFlowPolicy
         if (stage.Hash is { } hash) outputs.Add(StageOutputs.Of("hashes", new JsonObject { [hash.Name] = StageOutputs.Sha256 }));
         if (stage.IsAiStage)
             outputs.Add(StageOutputs.Of("executed_role", stage.Role));
+        if (spec!.Stages.Any(s => RunsFlowPerTarget(s) && ListOf(spec.Stages, s) == stage.StageId))
+            outputs.Add(StageOutputs.Of("targets", 1));
         if (stage.ForEach is not null)
             outputs.Add(StageOutputs.Of("items", new JsonArray(new JsonObject { ["id"] = "target-0", ["status"] = CatalogTargets.Succeeded })));
 

@@ -246,7 +246,7 @@ public sealed class Driver(FlowHost host, EventSink sink, IStepClient client, bo
                     BookmarkToken = fanIn.BookmarkToken,
                     StepSeq = (uint)(interactions + 1),
                     StageId = fanIn.StageId,
-                    Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded },
+                    Receipt = FanInReceipt(fanIn),
                     Children = fanIn.Children,
                 }, ct)).ConfigureAwait(false);
                 interactions++;
@@ -334,6 +334,27 @@ public sealed class Driver(FlowHost host, EventSink sink, IStepClient client, bo
         }
     }
 
+    /// <summary>The target of each child that has one, and the fan-ins that must say how many targets the child listed: from the bridge's answers.</summary>
+    private readonly Dictionary<string, string> _targetOf = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _countTargets = new(StringComparer.Ordinal);
+
+    /// <summary>What the children did, without a merge conflict: the runner has nothing to bring together.</summary>
+    private StepReceipt FanInReceipt(FanIn fanIn)
+    {
+        var items = fanIn.Children.Where(c => _targetOf.ContainsKey(c.ElsaInstanceId)).Select(c => new StepReceiptItem
+        {
+            Id = _targetOf[c.ElsaInstanceId],
+            Status = c.Outcome switch { ChildOutcome.Completed => CatalogTargets.Succeeded, ChildOutcome.Escalated => CatalogTargets.Failed, _ => CatalogTargets.Unknown },
+            ReasonCode = c.Outcome switch { ChildOutcome.Completed => null, ChildOutcome.Escalated => "failed", _ => "interrupted" },
+        }).ToList();
+        return new StepReceipt
+        {
+            Status = items.All(i => i.Status == CatalogTargets.Succeeded) ? ReceiptStatus.Succeeded : ReceiptStatus.Failed,
+            Items = items.Count > 0 ? items : null,
+            Targets = _countTargets.Contains(fanIn.BookmarkToken) ? 1 : null,
+        };
+    }
+
     private sealed record FanIn(string ElsaInstanceId, string StageId, string BookmarkToken, List<InternalChildResult> Children);
 
     /// <summary>What comes next: the directive just returned, else a waiting child's, else the fan-in once every child ended, else the root's.</summary>
@@ -367,6 +388,12 @@ public sealed class Driver(FlowHost host, EventSink sink, IStepClient client, bo
     private async Task DirectedAsync(BrainCellResult<InternalCellDirectiveResponse> result, bool root, CancellationToken ct)
     {
         Directed(result, root);
+        if (result.Value is { Decision: InternalCellDecision.SpawnSubWorkflows { Body: var spawned } } answer)
+        {
+            foreach (var child in spawned.ChildStates ?? new())
+                if (child.Target is { } target) _targetOf[child.ChildRunId] = target;
+            if (spawned.CountTargets == true) _countTargets.Add(answer.BookmarkToken);
+        }
         if (views && result.Ok)
             View("bridge.active", await host.BridgeAsync(b => b.ActiveAsync(new InternalCellActiveRequest { Caller = FlowHost.Caller(host.Options.Pool) }, ct)).ConfigureAwait(false));
     }

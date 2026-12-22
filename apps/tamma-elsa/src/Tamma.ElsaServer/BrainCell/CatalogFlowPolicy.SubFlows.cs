@@ -50,6 +50,8 @@ public static partial class CatalogFlowPolicy
                     else if (value.AsSpan().IndexOfAny('{', '}') >= 0)
                         Error("sub_flow.inputs: a value may not hold { or }; the cell passes no run-time data to a child");
                 }
+                if (stage.ForEach is not null)
+                    foreach (var name in TargetInputs.Where(inputs.ContainsKey)) Error($"sub_flow.inputs: the cell gives '{name}' itself with for_each");
             }
 
             if (stage.OnlyOnFail) Error("an only_on_fail stage cannot run another flow yet");
@@ -64,11 +66,13 @@ public static partial class CatalogFlowPolicy
                          ("human_approval_action", stage.HumanApprovalAction is not null),
                          ("human_approval_question", stage.HumanApprovalQuestion is not null),
                          ("on_revise_stage", stage.OnReviseStage is not null), ("result", stage.Result is not null), ("choices", stage.Choices is not null),
-                         ("output", stage.Output is not null), ("hash", stage.Hash is not null),
+                         ("output", stage.Output is not null && stage.ForEach is null), ("hash", stage.Hash is not null),
                          ("call", stage.Call is not null), ("after", stage.After is not null), ("questions_from", stage.QuestionsFrom is not null),
                          ("seats", stage.Seats is not null), ("pass", stage.Pass is not null),
                      })
                 if (set) Error($"{field} cannot be used with sub_flow: the stage runs no step of its own");
+            if (stage.ForEach is not null && stage.Output is { } output && output is not { Local: not null, Report: null, Rules: null, ResultFrom: null })
+                Error("with sub_flow, output has only local");
             if (stage.ReadsStages is not null) Error("reads_stages cannot be used with sub_flow; use sub_flow.reads_stages");
         }
     }
@@ -86,26 +90,32 @@ public static partial class CatalogFlowPolicy
             Status = taken ? ReceiptStatus.Succeeded : ReceiptStatus.Failed,
             Result = taken || child.Outcome != OutcomeCompleted ? child.FlowOutcome ?? child.Outcome : OutcomeEscalated,
             ReasonCode = child.Refusal,
+            Targets = taken && child.Outcome == OutcomeCompleted ? receipt.Targets : null,
         });
     }
 
     /// <summary>The child ended. It may have changed something already, so the stage never runs again by itself.</summary>
     private static CatalogFlowState ApplyChildResult(CatalogFlowState state, CatalogStageSpec stage, string outcome, StepReceipt? receipt)
-    {
-        // A person refused a push, a pull request or a merge somewhere below. No route may turn that into another
-        // way to deliver, so it is not a result to route on: this run ends as not delivered too.
-        if (receipt?.ReasonCode is ReasonDeclined or ReasonUndoFailed)
-        {
-            var undoFailed = receipt.ReasonCode == ReasonUndoFailed;
-            return End(state with
-            {
-                DeliveryRefused = true,
-                UndoFailedStageId = undoFailed ? stage.StageId : null,
-                UndoFailedReasonCode = undoFailed ? ReasonUndoFailed : null,
-            }, DesktopDirectiveKinds.NotDelivered, ReasonDeclined, null);
-        }
+        => Refused(state, stage, receipt) ?? AfterChildren(state, stage, receipt?.Result, completed: outcome == WaitForDesktopStepActivity.OutcomeSucceeded);
 
-        var result = receipt?.Result;
+    /// <summary>
+    /// The end of the run when a person refused a push, a pull request or a merge somewhere below; else null. No route
+    /// may turn that into another way to deliver, so it is not a result to route on: this run ends as not delivered too.
+    /// </summary>
+    private static CatalogFlowState? Refused(CatalogFlowState state, CatalogStageSpec stage, StepReceipt? receipt)
+    {
+        if (receipt?.ReasonCode is not (ReasonDeclined or ReasonUndoFailed)) return null;
+        var undoFailed = receipt.ReasonCode == ReasonUndoFailed;
+        return End(state with
+        {
+            DeliveryRefused = true,
+            UndoFailedStageId = undoFailed ? stage.StageId : null,
+            UndoFailedReasonCode = undoFailed ? ReasonUndoFailed : null,
+        }, DesktopDirectiveKinds.NotDelivered, ReasonDeclined, null);
+    }
+
+    private static CatalogFlowState AfterChildren(CatalogFlowState state, CatalogStageSpec stage, string? result, bool completed)
+    {
         var halted = result == OutcomeHalted;
         var notFinished = new Cause(halted ? OutcomeHalted : OutcomeEscalated, halted ? ReasonChildHalted : ReasonChildEscalated,
             $"The flow started by stage '{stage.StageId}' did not finish.");
@@ -117,7 +127,7 @@ public static partial class CatalogFlowPolicy
                 ? Take(WithResultOf(state, stage, result!), stage, result!)
                 : Take(WithResultOf(state, stage, notFinished.Key), stage, notFinished);
         }
-        return outcome == WaitForDesktopStepActivity.OutcomeSucceeded
+        return completed
             ? AdvanceToNextStage(state)
             : Fail(state, stage, notFinished.Reason!, notFinished.Message);
     }

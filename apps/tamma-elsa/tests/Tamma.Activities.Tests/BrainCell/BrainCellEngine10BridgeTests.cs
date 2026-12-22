@@ -499,7 +499,7 @@ public class BrainCellEngine10BridgeTests
     }
 
     /// <summary>The event API: like the real one, it keeps the first event with an id and ignores the others.</summary>
-    private sealed class EventApi : HttpMessageHandler
+    internal sealed class EventApi : HttpMessageHandler
     {
         private readonly Dictionary<Guid, JsonElement> _saved = new();
         public bool Down { get; set; }

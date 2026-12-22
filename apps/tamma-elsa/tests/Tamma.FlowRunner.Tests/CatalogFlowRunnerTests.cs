@@ -294,6 +294,39 @@ public class CatalogFlowRunnerTests
             .Should().HaveCount(2, "the undo reports the same list");
     }
 
+    [TestCase("", "", "list,look,look,look,check", "complete")]
+    [TestCase(""", "mode": "parallel" """, "", "list,look,look,look,check", "complete")]
+    // A child that fails stops the others, and the undo reports the whole list.
+    [TestCase("", """ "look": [{}, {"receipt": {"status": "failed"}}], """, "list,look,look,undo", "escalate:failed_and_undone")]
+    [TestCase(""", "on_error": "continue" """, """ "look": [{}, {"receipt": {"status": "failed"}}], """, "list,look,look,look,undo", "escalate:failed_and_undone")]
+    public async Task Dry_run_starts_a_flow_per_target(string each, string stub, string stages, string ending)
+    {
+        var spec = System.Text.Json.JsonSerializer.Deserialize<CatalogFlowSpec>($$"""
+            { "stages": [
+                { "stage_id": "list", "title": "List", "role": "developer", "kind": "work" },
+                { "stage_id": "parts", "title": "Parts", "role": "developer", "kind": "work", "sub_flow": {"workflow_id": "sample-part", "version": "1.0.0"},
+                  "for_each": {"from_stage": "list", "max": 4 {{each}} }, "on_fail": {"goto": "undo"} },
+                { "stage_id": "check", "title": "Check", "role": "developer", "kind": "work" },
+                { "stage_id": "undo", "title": "Undo", "role": "developer", "kind": "work", "allowed_tools": ["bash"],
+                  "for_each": {"from_stage": "parts"}, "only_on_fail": true } ] }
+            """)!;
+        var child = WriteFlow("sample-part", "Part", new[] { "desktop", "saas" }, System.Text.Json.JsonSerializer.Deserialize<CatalogFlowSpec>(
+            """{ "stages": [ { "stage_id": "look", "title": "Look", "role": "developer", "kind": "work", "max_retries": 0 } ] }""")!);
+        var json = JsonNode.Parse(File.ReadAllText(child))!;
+        json["customProperties"]!["tamma:subflow"] = JsonNode.Parse("""{"inputs": [], "outputs": [{"name": "status", "meaning": "How it went", "codes": ["found"]}]}""");
+        File.WriteAllText(child, json.ToJsonString());
+        var file = WriteFlow("plan", "Plan", new[] { "desktop", "saas" }, spec);
+        var stubs = Path.Combine(_tmp, "targets.json");
+        await File.WriteAllTextAsync(stubs, $$"""{"steps": { {{stub}} "list": {"receipt": {"targets": 3} } } }""");
+
+        var (code, output, err) = await RunAsync("dry-run", "--definition", file, "--stubs", stubs);
+        code.Should().Be(0, err + output);
+        string.Join(",", Lines(output).Where(e => e["type"]!.GetValue<string>() == "client.reply").Select(e => e["stage_id"]!.GetValue<string>())).Should().Be(stages);
+        if (stages.EndsWith("undo", StringComparison.Ordinal))
+            Lines(output).Last(e => e["type"]!.GetValue<string>() == "client.reply")["receipt"]!["items"]!.AsArray().Should().HaveCount(3);
+        Lines(output).Last()["detail"]!.GetValue<string>().Should().Be(ending);
+    }
+
     [Test]
     public async Task Dry_run_answers_calls_and_leaves_every_text_unfilled()
     {

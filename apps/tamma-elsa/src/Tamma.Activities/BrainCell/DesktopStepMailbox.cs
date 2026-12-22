@@ -171,6 +171,18 @@ public sealed record DesktopStepDirective
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool SubFlow { get; init; }
 
+    /// <summary>Of such a stage with <c>for_each</c>: the wire object, shown to the client. Then there is a child per target.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ForEachJson { get; init; }
+
+    /// <summary>With <see cref="ForEachJson"/>: the wire <c>output</c>, when the stage has one.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? OutputJson { get; init; }
+
+    /// <summary>The client reports how many targets the one child listed.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? CountTargets { get; init; }
+
     /// <summary>Complete or escalate of a catalog flow: the outcome it declared, when it ended on one.</summary>
     public string? FlowOutcome { get; init; }
 
@@ -239,12 +251,16 @@ public sealed record DesktopStepDirective
 /// <summary>A child sub-workflow the parent asks the bridge to start at fan-out.</summary>
 /// <param name="Inputs">Of a <c>sub_flow</c>: fixed text from the caller's flow file.</param>
 /// <param name="ReadsStages">Of a <c>sub_flow</c>: earlier stages of the parent whose outputs the client hands to the child.</param>
+/// <param name="Target">Of a <c>sub_flow</c> with <c>for_each</c>: the number of its target, from 0.</param>
+/// <param name="Count">With <paramref name="Target"/>: how many targets there are.</param>
 public sealed record DesktopChildRequest(
     string WorkflowId,
     string Role,
     string IssueJson,
     IReadOnlyDictionary<string, string>? Inputs = null,
-    IReadOnlyList<string>? ReadsStages = null);
+    IReadOnlyList<string>? ReadsStages = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? Target = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? Count = null);
 
 /// <summary>
 /// A verified child completion delivered at fan-in. For an escalated child the bridge also copies

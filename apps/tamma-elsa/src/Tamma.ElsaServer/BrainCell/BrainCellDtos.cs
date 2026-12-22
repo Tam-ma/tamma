@@ -463,7 +463,7 @@ public sealed class StepReceiptItem
     /// <summary><c>succeeded</c> | <c>failed</c> | <c>skipped</c> | <c>unknown</c>.</summary>
     [JsonPropertyName("status")] public string? Status { get; init; }
 
-    /// <summary>Why it did not succeed; left out on <c>succeeded</c>.</summary>
+    /// <summary>Why it did not succeed; left out on <c>succeeded</c>. <c>merge_conflict</c> is only for a child flow that completed.</summary>
     [JsonPropertyName("reason_code")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ReasonCode { get; init; }
@@ -525,6 +525,14 @@ public sealed class StepReceipt
     [JsonPropertyName("items")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<StepReceiptItem>? Items { get; init; }
+
+    /// <summary>
+    /// Of a step or child with <c>count_targets</c>, and only there: how many targets its output lists. The cell
+    /// needs the number before it can start a flow for each of them.
+    /// </summary>
+    [JsonPropertyName("targets")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? Targets { get; init; }
 
     /// <summary>Of a step with <c>after_calls</c>, and only there: how each of those calls ended.</summary>
     [JsonPropertyName("calls")]
@@ -1762,6 +1770,11 @@ public sealed class InternalStep
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public CatalogForEach? ForEach { get; init; }
 
+    /// <summary>A later stage starts a flow for each target this step lists: the receipt says how many in <c>targets</c>.</summary>
+    [JsonPropertyName("count_targets")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? CountTargets { get; init; }
+
     /// <summary>What the receipt's <c>report</c> must hold, and the caps the client checks on the output it keeps.</summary>
     [JsonPropertyName("output")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -1797,6 +1810,11 @@ public sealed class InternalChildSpawn
     [JsonPropertyName("reads_stages")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<string>? ReadsStages { get; init; }
+
+    /// <summary>Of a <c>sub_flow</c> with <c>for_each</c>: the target this child is for, <c>target-0</c> up.</summary>
+    [JsonPropertyName("target")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Target { get; init; }
 }
 
 /// <summary>What an unfinished child of a <c>sub_flow</c> stage is doing.</summary>
@@ -1810,6 +1828,11 @@ public sealed class ChildStateDto
 
     /// <summary><c>waiting_for_person</c> also when a flow the child started waits for one.</summary>
     [JsonPropertyName("state")] public required ChildRunState State { get; init; }
+
+    /// <summary>Of a <c>sub_flow</c> with <c>for_each</c>: the target this child is for.</summary>
+    [JsonPropertyName("target")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Target { get; init; }
 }
 
 public sealed class EscalationDirective
@@ -1842,6 +1865,21 @@ public sealed class SpawnSubWorkflowsBody
     [JsonPropertyName("child_states")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<ChildStateDto>? ChildStates { get; init; }
+
+    /// <summary>One child per target. The receipt at the end has <c>items</c>, one for each child of this answer.</summary>
+    [JsonPropertyName("for_each")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public CatalogForEach? ForEach { get; init; }
+
+    /// <summary>With <see cref="ForEach"/>: caps on the output that stays on the computer. Only the client checks them.</summary>
+    [JsonPropertyName("output")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public CatalogOutput? Output { get; init; }
+
+    /// <summary>A later stage starts a flow for each target this child lists: the receipt says how many in <c>targets</c>.</summary>
+    [JsonPropertyName("count_targets")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? CountTargets { get; init; }
 }
 
 public sealed class WaitOption
@@ -2256,6 +2294,12 @@ public static class BrainCellCapabilities
     /// ask a single reviewer, so the cell does not start such a flow for it.
     /// </summary>
     public const string Seats = "seats";
+
+    /// <summary>
+    /// The client runs several children of one stage, also at the same time, each for its own target, and reports
+    /// <c>targets</c> and one item per child. One without it would run them all on the same target.
+    /// </summary>
+    public const string ForEachFlows = "for_each_flows";
 
     public static bool Has(IEnumerable<string>? capabilities, string capability)
         => capabilities?.Any(c => string.Equals(c?.Trim(), capability, StringComparison.OrdinalIgnoreCase)) == true;

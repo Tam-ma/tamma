@@ -119,13 +119,16 @@ public static class Program
                     return ExitUsage;
                 }
                 // The stub repeats a step per target, so a flow that needs that can start.
-                var repeats = library.Prepend(flow).Any(f => CatalogFlowPolicy.EffectiveSpecOf(f)?.Stages.Any(s => s.ForEach is not null) == true);
+                var repeats = library.Prepend(flow).Any(f => CatalogFlowPolicy.EffectiveSpecOf(f)?.Stages.Any(s => s is { ForEach: not null, SubFlow: null }) == true);
+                // And the driver reports a child per target.
+                var perTarget = library.Prepend(flow).Any(f => CatalogFlowPolicy.EffectiveSpecOf(f)?.Stages.Any(CatalogFlowPolicy.RunsFlowPerTarget) == true);
                 // It also answers for calls, and never fills a text.
                 var calls = library.Prepend(flow).Any(f => CatalogFlowPolicy.EffectiveSpecOf(f) is { } spec && CatalogFlowPolicy.NeedsCallsAndFill(spec));
                 // And for a panel: every seat approves, unless a stub says otherwise.
                 var seats = library.Prepend(flow).Any(f => CatalogFlowPolicy.EffectiveSpecOf(f) is { } spec && CatalogFlowPolicy.NeedsSeats(spec));
                 var capabilities = options.Capabilities
                     .Union(seats ? new[] { BrainCellCapabilities.Seats } : Array.Empty<string>())
+                    .Union(perTarget ? new[] { BrainCellCapabilities.ForEachFlows } : Array.Empty<string>())
                     .Union(repeats ? new[] { BrainCellCapabilities.ForEach } : Array.Empty<string>())
                     .Union(calls ? new[] { BrainCellCapabilities.CallsAndFill } : Array.Empty<string>()).ToList();
                 var start = new StartSpec(options.Title, options.Labels, options.Protocol, capabilities, null, options.Inputs);
