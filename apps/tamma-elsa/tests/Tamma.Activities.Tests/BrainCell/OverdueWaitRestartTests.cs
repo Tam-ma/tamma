@@ -1,5 +1,4 @@
 using System.Reflection;
-using Elsa.Common;
 using Elsa.Common.Services;
 using Elsa.Extensions;
 using Elsa.Scheduling;
@@ -11,10 +10,12 @@ using Elsa.Workflows.Management.Stores;
 using Elsa.Workflows.Runtime;
 using Elsa.Workflows.Runtime.Entities;
 using FluentAssertions;
+using Medallion.Threading;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging.Abstractions;
+using Moq;
 using NUnit.Framework;
 using Tamma.Activities.BrainCell;
 using Tamma.Activities.Tests.BrainCell.BrainFlows;
@@ -59,11 +60,31 @@ public class OverdueWaitRestartTests
 
         disk.SavesToFail = 2;
         await using var cell = await StartCellAsync(disk, s => s.Replace(ServiceDescriptor.Singleton<IScheduler>(sp => new SingleFireScheduler(
-            sp.GetRequiredService<IServiceScopeFactory>(), sp.GetRequiredService<ICronParser>(), sp.GetRequiredService<ISystemClock>(),
+            sp.GetRequiredService<IServiceScopeFactory>(), sp.GetRequiredService<ICronParser>(), TimeProvider.System,
             NullLogger<SingleFireScheduler>.Instance) { RetryDelay = TimeSpan.FromMilliseconds(50) })));
 
         await ExpectExpiredOnceAsync(cell, disk, instances);
         disk.SavesToFail.Should().BeNegative("both failures were used up");
+    }
+
+    /// <summary>The runtime schedules the wait again itself when another cell holds the run's lock too long.</summary>
+    [Test]
+    public async Task AnOverdueWait_WhoseRunIsLocked_ExpiresLater()
+    {
+        var disk = new Stores();
+        var instances = await ParkOverdueRunsAsync(disk, 1);
+
+        var attempts = 0;
+        var runLock = new Mock<IDistributedLock>();
+        runLock.Setup(l => l.AcquireAsync(It.IsAny<TimeSpan?>(), It.IsAny<CancellationToken>())).Returns(() =>
+            Interlocked.Increment(ref attempts) == 1
+                ? throw new TimeoutException("Another cell holds the lock.")
+                : ValueTask.FromResult(Mock.Of<IDistributedSynchronizationHandle>()));
+        var locks = Mock.Of<IDistributedLockProvider>(p => p.CreateLock(It.IsAny<string>()) == runLock.Object);
+        await using var cell = await StartCellAsync(disk, s => s.AddSingleFireScheduler(), locks);
+
+        await ExpectExpiredOnceAsync(cell, disk, instances);
+        attempts.Should().BeGreaterThan(1);
     }
 
     /// <summary>Runs a cell that stops while its runs wait, and returns once the waits are overdue.</summary>
@@ -98,7 +119,8 @@ public class OverdueWaitRestartTests
         public MemoryStore<StoredBookmark> Bookmarks { get; } = new();
     }
 
-    private static async Task<ServiceProvider> StartCellAsync(Stores disk, Action<IServiceCollection> scheduler)
+    private static async Task<ServiceProvider> StartCellAsync(
+        Stores disk, Action<IServiceCollection> scheduler, IDistributedLockProvider? locks = null)
     {
         var services = new ServiceCollection();
         services.AddLogging();
@@ -119,7 +141,7 @@ public class OverdueWaitRestartTests
             elsa.AddActivitiesFrom<DesktopCycleInitActivity>();
         });
         scheduler(services);
-        LockRuntime(services);
+        LockRuntime(services, locks);
         services.AddSingleton(new BrainCellOptions
         {
             Enabled = true, Pool = CellPool.Desktop, CellId = "desktop-cell-1",
@@ -136,15 +158,16 @@ public class OverdueWaitRestartTests
     }
 
     /// <summary>Wraps the runtime as Program.cs does.</summary>
-    private static void LockRuntime(IServiceCollection services)
+    private static void LockRuntime(IServiceCollection services, IDistributedLockProvider? locks)
     {
         var elsa = services.Last(d => d.ServiceType == typeof(IWorkflowRuntime));
         services.Remove(elsa);
         services.Add(new ServiceDescriptor(typeof(IWorkflowRuntime), sp => new DistributedLockingWorkflowRuntime(
             (IWorkflowRuntime)(elsa.ImplementationFactory?.Invoke(sp) ?? ActivatorUtilities.CreateInstance(sp, elsa.ImplementationType!)),
-            distributedLocks: null,
+            locks,
             sp.GetRequiredService<BrainCellInstanceLocks>(),
-            workflowScheduler: sp.GetRequiredService<IWorkflowScheduler>()), elsa.Lifetime));
+            workflowScheduler: sp.GetRequiredService<IWorkflowScheduler>(),
+            timeoutRescheduleDelay: TimeSpan.FromMilliseconds(50)), elsa.Lifetime));
     }
 
     private static readonly InternalCaller Caller = new()
@@ -221,7 +244,7 @@ public class OverdueWaitRestartTests
                 if (((CancellationToken)args![1]!) is { IsCancellationRequested: true } ct)
                     return ValueTask.FromCanceled(ct);
                 if (Interlocked.Decrement(ref _disk.SavesToFail) >= 0)
-                    return ValueTask.FromException(new TimeoutException("The database is away."));
+                    return ValueTask.FromException(new IOException("The database is away."));
                 return _inner.SaveAsync(Copy((WorkflowInstance)args[0]!)!);
             }
             var result = method.Invoke(_inner, args);

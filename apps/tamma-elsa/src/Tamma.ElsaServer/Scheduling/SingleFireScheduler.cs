@@ -1,4 +1,3 @@
-using Elsa.Common;
 using Elsa.Scheduling;
 using Elsa.Scheduling.Schedules;
 using Elsa.Scheduling.Tasks;
@@ -23,11 +22,13 @@ namespace Tamma.ElsaServer.Scheduling;
 /// bookmarks and triggers at startup.</para>
 /// </summary>
 public sealed class SingleFireScheduler(
-    IServiceScopeFactory scopes, ICronParser cron, ISystemClock clock, ILogger<SingleFireScheduler> logger) : IScheduler, IDisposable
+    IServiceScopeFactory scopes, ICronParser cron, TimeProvider time, ILogger<SingleFireScheduler> logger) : IScheduler, IDisposable
 {
     /// <summary>A .NET timer cannot wait longer than 49 days, so a long wait is split up.</summary>
     private static readonly TimeSpan LongestTimer = TimeSpan.FromDays(1);
     private static readonly TimeSpan LongestRetryDelay = TimeSpan.FromMinutes(5);
+    /// <summary>Elsa's pause before a recurring task whose next time has already passed.</summary>
+    private static readonly TimeSpan LatePause = TimeSpan.FromSeconds(1);
 
     private readonly object _gate = new();
     private readonly Dictionary<string, Job> _jobs = new(StringComparer.Ordinal);
@@ -42,7 +43,7 @@ public sealed class SingleFireScheduler(
         public ITask Task => task;
         public ISchedule Schedule => schedule;
         public IReadOnlyCollection<string> Keys => keys;
-        public Timer? Timer { get; set; }
+        public ITimer? Timer { get; set; }
         public int Failures { get; set; }
     }
 
@@ -103,12 +104,12 @@ public sealed class SingleFireScheduler(
 
     private void Arm(Job job, DateTimeOffset at)
     {
-        var wait = at - clock.UtcNow;
+        var wait = at - time.GetUtcNow();
         if (wait > LongestTimer) wait = LongestTimer;
         if (wait < TimeSpan.Zero) wait = TimeSpan.Zero;
 
         job.Timer?.Dispose();
-        job.Timer = new Timer(_ => Tick(job, at), null, (long)Math.Ceiling(wait.TotalMilliseconds), Timeout.Infinite);
+        job.Timer = time.CreateTimer(_ => Tick(job, at), null, TimeSpan.FromMilliseconds(Math.Ceiling(wait.TotalMilliseconds)), Timeout.InfiniteTimeSpan);
     }
 
     private void Tick(Job job, DateTimeOffset at)
@@ -118,7 +119,7 @@ public sealed class SingleFireScheduler(
             // Cleared or replaced while the tick was on its way.
             if (_jobs.GetValueOrDefault(job.Name) != job) return;
             // Part of a long wait, or a timer a moment early (cron would then run the same occurrence twice).
-            if (clock.UtcNow < at)
+            if (time.GetUtcNow() < at)
             {
                 Arm(job, at);
                 return;
@@ -129,8 +130,8 @@ public sealed class SingleFireScheduler(
 
     private async Task RunAsync(Job job)
     {
-        var startedAt = clock.UtcNow;
-        var retry = false;
+        var startedAt = time.GetUtcNow();
+        bool retry = false, gone = false;
         try
         {
             await using var scope = scopes.CreateAsyncScope();
@@ -138,13 +139,16 @@ public sealed class SingleFireScheduler(
         }
         catch (WorkflowInstanceNotFoundException)
         {
+            gone = true;
             logger.LogInformation("Scheduled task {Name}: its run no longer exists", job.Name);
         }
         catch (Exception ex)
         {
             // Starting a run is not retried: the failed attempt may have left one behind.
             retry = job.Task is ResumeWorkflowTask;
-            logger.LogError(ex, "Scheduled task {Name} failed{Retry}", job.Name, retry ? "; it will be tried again" : string.Empty);
+            // Not the message: it can hold workflow input.
+            logger.LogError("Scheduled task {Name} failed ({ErrorType}){Retry}\n{Stack}",
+                job.Name, ex.GetType().Name, retry ? "; it will be tried again" : string.Empty, ex.StackTrace);
         }
 
         lock (_gate)
@@ -157,22 +161,25 @@ public sealed class SingleFireScheduler(
                 // If the wait was settled some other way, the retry finds no bookmark and does nothing.
                 _jobs[job.Name] = job;
                 var delay = RetryDelay * Math.Pow(2, Math.Min(job.Failures++, 10));
-                Arm(job, clock.UtcNow + (delay < LongestRetryDelay ? delay : LongestRetryDelay));
+                Arm(job, time.GetUtcNow() + (delay < LongestRetryDelay ? delay : LongestRetryDelay));
                 return;
             }
             if (current is null) return;
             job.Failures = 0;
-            if (NextAfter(job.Schedule, startedAt) is { } next) Arm(job, next);
+            // As with Elsa's scheduler, a cron wait another cell settled keeps ticking here, doing nothing, until a restart.
+            if (!gone && NextAfter(job.Schedule, startedAt) is { } next) Arm(job, next);
             else Remove(job.Name);
         }
     }
 
-    private DateTimeOffset? NextAfter(ISchedule schedule, DateTimeOffset startedAt) => schedule switch
+    private DateTimeOffset? NextAfter(ISchedule schedule, DateTimeOffset startedAt)
     {
-        RecurringSchedule recurring => startedAt + recurring.Interval,
-        CronSchedule c => NextOccurrence(c),
-        _ => null,
-    };
+        if (schedule is CronSchedule c) return NextOccurrence(c);
+        if (schedule is not RecurringSchedule recurring) return null;
+        var now = time.GetUtcNow();
+        var next = startedAt + recurring.Interval;
+        return next > now ? next : now + LatePause;
+    }
 
     /// <summary>Null when the expression has no occurrence left.</summary>
     private DateTimeOffset? NextOccurrence(CronSchedule schedule)
