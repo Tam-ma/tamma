@@ -369,9 +369,10 @@ jobs:
       # builds the whole solution (it runs every other test project).
       - name: Restore
         run: |
-          if [ "${{ matrix.slice }}" = "other" ]; then
+          slice="${{ matrix.slice }}"
+          if [ "$slice" = "other" ]; then
             dotnet restore Tamma.sln
-          elif [[ "${{ matrix.slice }}" == workflow-exec-* ]] || [ "${{ matrix.slice }}" = "cycle-reentry" ]; then
+          elif [[ "$slice" == workflow-exec-* ]] || [ "$slice" = "cycle-reentry" ]; then
             dotnet restore tests/Tamma.Activities.Tests/Tamma.Activities.Tests.csproj
           else
             dotnet restore tests/Tamma.Api.Tests/Tamma.Api.Tests.csproj
@@ -379,9 +380,10 @@ jobs:
 
       - name: Build
         run: |
-          if [ "${{ matrix.slice }}" = "other" ]; then
+          slice="${{ matrix.slice }}"
+          if [ "$slice" = "other" ]; then
             dotnet build Tamma.sln --no-restore -c Release
-          elif [[ "${{ matrix.slice }}" == workflow-exec-* ]] || [ "${{ matrix.slice }}" = "cycle-reentry" ]; then
+          elif [[ "$slice" == workflow-exec-* ]] || [ "$slice" = "cycle-reentry" ]; then
             dotnet build tests/Tamma.Activities.Tests/Tamma.Activities.Tests.csproj --no-restore -c Release
           else
             dotnet build tests/Tamma.Api.Tests/Tamma.Api.Tests.csproj --no-restore -c Release
