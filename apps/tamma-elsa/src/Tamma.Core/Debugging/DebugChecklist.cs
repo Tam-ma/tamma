@@ -70,21 +70,4 @@ public static class DebugChecklist
         "weakened_test",      // an assertion is loosened so it no longer checks the behaviour
         "symptom_suppressed", // the error, log or status is hidden without fixing the cause
     };
-
-    /// <summary>One sentence per check, used in the runner's instructions.</summary>
-    public static readonly IReadOnlyDictionary<string, string> Describe = new Dictionary<string, string>(StringComparer.Ordinal)
-    {
-        ["error_handling"] = "where the failure starts, make it loud and handled; never swallow it, catch everything or turn the feature off",
-        ["logging"] = "add the log line that would have shown this bug, with the project's own logger; ids, counts and error codes, no secrets or user data",
-        ["tracing"] = "add a trace span or metric where the path had none and needed one, with the project's own tools",
-        ["regression_test"] = "a regression test that fails without the fix and passes with it",
-        ["failure_path_tests"] = "tests for the failure path: the error is raised, handled and logged",
-        ["repro"] = "run the reproduction (the regression test or the failing tests) again: it passes now",
-        ["logs"] = "read the logs of the test run again: the error is gone, no new noise, no secrets",
-        ["data"] = "check the stored data the path touches: no corrupted records are left",
-        ["traces"] = "the trace shows the fixed path",
-        ["fix_issues"] = "fix each listed issue at its cause; name the files you changed and why",
-        ["tests"] = "add or update tests for the behaviour you changed",
-        ["rerun_checks"] = "run the project's tests and every check that reported an issue (linter, coverage, security audit) again: they pass",
-    };
 }

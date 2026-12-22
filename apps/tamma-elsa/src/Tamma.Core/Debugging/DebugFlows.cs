@@ -73,12 +73,6 @@ public static class DebugFlows
             ["redacted"] = env == DebugEnvironment.Prod,
             ["attachDebugger"] = MayAttach(env) ? "allowed" : "not-allowed",
             ["serverShell"] = "not-allowed",
-            ["instructions"] =
-                $"Read the {env} environment's logs, metrics and traces around the symptom, using the tools this project " +
-                "already uses. Change no files. Never copy user data, secrets or request bodies: keep the redaction " +
-                "markers the source left and describe values by shape only. If the project has no logs or telemetry you " +
-                "can query, say so (telemetry: missing) and stop. Write .tamma/report.json as " +
-                "{\"telemetry\":\"available|missing\",\"evidence\":\"redacted excerpts\",\"missingSignal\":\"the fields or spans that would have shown the cause, without values\",\"attached\":false}.",
         };
         return plan.ToJsonString();
     }
@@ -94,10 +88,6 @@ public static class DebugFlows
             ["symptom"] = Cap(symptom, 8_000),
             ["evidence"] = Cap(evidence, MaxEvidenceChars),
             ["attachDebugger"] = "allowed",
-            ["instructions"] =
-                "Reproduce the failure in this checkout. Commit a failing test (or a script under the project's test " +
-                "folders) that shows it. Use the debugger and tools this project already uses. Do not fix the bug. " +
-                "Write .tamma/report.json as {\"reproduced\":true|false,\"how\":\"the test and the command that runs it\"}.",
         };
         if (!string.IsNullOrWhiteSpace(previousNotes)) plan["previousAttempt"] = Cap(previousNotes, 4_000);
         return plan.ToJsonString();
@@ -110,11 +100,6 @@ public static class DebugFlows
             ["kind"] = "debug-rebuild",
             ["symptom"] = Cap(symptom, 8_000),
             ["evidence"] = Cap(evidence, MaxEvidenceChars),
-            ["instructions"] =
-                "Rebuild the failing path from the redacted evidence and the code in this checkout: the request " +
-                "sequence, the code path and the data shape (types, nulls, sizes, counts). Use the schema in the repo. " +
-                "Change no files. Never copy values from the evidence. Write .tamma/report.json as " +
-                "{\"enoughSignal\":true|false,\"path\":\"…\",\"requestSequence\":\"…\",\"dataShape\":\"…\",\"missingSignal\":\"fields that would have shown the cause, without values\"}.",
         }.ToJsonString();
 
     /// <summary>The plan of the fake-data and reproduction run (tester / generate-test-data).</summary>
@@ -126,11 +111,6 @@ public static class DebugFlows
             ["attempt"] = attempt,
             ["symptom"] = Cap(symptom, 8_000),
             ["rebuild"] = Cap(rebuildJson, MaxEvidenceChars),
-            ["instructions"] =
-                "Generate fake data with the data shape above as fixtures or a seed script in the project's test " +
-                "folders. Build it from the shape only: copy no value from the evidence, and keep redaction markers as " +
-                "markers. Seed it and replay the request sequence locally. Commit the fixtures. " +
-                "Write .tamma/report.json as {\"reproduced\":true|false,\"how\":\"the fixtures and the command that replays the failure\"}.",
         };
         if (!string.IsNullOrWhiteSpace(previousNotes)) plan["previousAttempt"] = Cap(previousNotes, 4_000);
         return plan.ToJsonString();
@@ -143,9 +123,6 @@ public static class DebugFlows
             ["kind"] = "debug-regression-test",
             ["symptom"] = Cap(symptom, 8_000),
             ["reproduction"] = Cap(reproduceNotes, 8_000),
-            ["instructions"] =
-                "Turn the reproduction above into a regression test that fails now and passes once the bug is fixed. " +
-                "Use the fake fixtures already on this branch. Do not fix the bug. Commit the test.",
         }.ToJsonString();
 
     /// <summary>The error text handed to the <c>debugging</c> workflow: the symptom, the

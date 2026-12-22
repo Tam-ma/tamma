@@ -75,17 +75,12 @@ public static class DebugFixRun
             ["defect"] = Cap(defect, 8_000),
             ["hypothesis"] = Cap(hypothesis, 4_000),
             ["errors"] = Cap(errors, DebugFlows.MaxEvidenceChars),
-            ["instructions"] =
-                "Write a regression test that reproduces the defect above: it fails now and passes once the defect " +
-                "is fixed. Use the project's test framework and layout. Do not fix the defect. Run the test and " +
-                "confirm it fails for the reason the defect gives. Write .tamma/report.json as " +
-                "{\"reproduced\":true|false,\"how\":\"the test and the command that runs it\",\"testFiles\":[\"path\"]}.",
         }.ToJsonString();
 
     /// <summary>
     /// The plan of the fix run (developer / implement-fix). It names the root cause, the
-    /// failures, the regression test already on the branch (if any), the checklist and the
-    /// receipt the runner must write.
+    /// failures, the regression test already on the branch (if any), and the checklist. How to
+    /// work and the receipt to write are the stored prompt's.
     /// </summary>
     public static string FixPlanJson(
         string? defect, string? rootCause, string? suggestedFix, IReadOnlyList<string>? affectedFiles,
@@ -93,10 +88,10 @@ public static class DebugFixRun
     {
         var checklist = new JsonArray();
         foreach (var code in DebugChecklist.FixReport)
-            checklist.Add(new JsonObject { ["check"] = code, ["mustRun"] = DebugChecklist.FixMustRun.Contains(code), ["what"] = DebugChecklist.Describe[code] });
+            checklist.Add(new JsonObject { ["check"] = code, ["mustRun"] = DebugChecklist.FixMustRun.Contains(code) });
         var after = new JsonArray();
         foreach (var code in DebugChecklist.VerifyReport)
-            after.Add(new JsonObject { ["check"] = code, ["mustRun"] = DebugChecklist.VerifyMustRun.Contains(code), ["what"] = DebugChecklist.Describe[code] });
+            after.Add(new JsonObject { ["check"] = code, ["mustRun"] = DebugChecklist.VerifyMustRun.Contains(code) });
 
         var plan = new JsonObject
         {
@@ -112,29 +107,19 @@ public static class DebugFixRun
             ["checklist"] = checklist,
             ["afterTheFix"] = after,
             ["masking"] = ToArray(DebugChecklist.MaskingCodes.OrderBy(c => c, StringComparer.Ordinal).ToList()),
-            ["instructions"] =
-                "Fix the defect at the root cause named above. Do every checklist step, then every afterTheFix step, " +
-                "and record each in the receipt with the commands you ran and a short summary of what they showed. " +
-                "A step you could not do is reported as unavailable or not_applicable, never left out; a mustRun step " +
-                "must be done. Keep the regression test on the branch passing; if regressionTestFiles is empty, add one. " +
-                "Do not weaken, skip or delete a test. List under masking any way the change hides the symptom (" +
-                string.Join(", ", DebugChecklist.MaskingCodes.OrderBy(c => c, StringComparer.Ordinal)) + "); it should be empty. " +
-                "Write .tamma/report.json as {\"fixed\":true|false,\"summary\":\"one line\",\"regressionTest\":\"path\"," +
-                "\"checks\":[{\"check\":\"error_handling\",\"status\":\"done|failed|unavailable|not_applicable\",\"commands\":[\"…\"],\"evidence\":\"…\"}]," +
-                "\"verify\":[{\"check\":\"repro\",\"status\":\"…\",\"commands\":[\"…\"],\"evidence\":\"…\"}],\"masking\":[]}.",
         };
         return plan.ToJsonString();
     }
 
     /// <summary>
     /// The plan of a testing-pipeline auto-fix run (developer / implement-fix, task fix). It
-    /// lists the issues CI reported, the quality checklist and the receipt the runner must write.
+    /// lists the issues CI reported, and the quality checklist.
     /// </summary>
     public static string QualityFixPlanJson(string? issuesJson, string? summary, int attempt)
     {
         var checklist = new JsonArray();
         foreach (var code in DebugChecklist.QualityFixReport)
-            checklist.Add(new JsonObject { ["check"] = code, ["mustRun"] = DebugChecklist.QualityFixMustRun.Contains(code), ["what"] = DebugChecklist.Describe[code] });
+            checklist.Add(new JsonObject { ["check"] = code, ["mustRun"] = DebugChecklist.QualityFixMustRun.Contains(code) });
         var masking = DebugChecklist.MaskingCodes.OrderBy(c => c, StringComparer.Ordinal).ToList();
 
         return new JsonObject
@@ -145,14 +130,6 @@ public static class DebugFixRun
             ["summary"] = Cap(summary, 4_000),
             ["checklist"] = checklist,
             ["masking"] = ToArray(masking),
-            ["instructions"] =
-                "Fix each issue above at its cause. Do every checklist step and record each in the receipt with the " +
-                "commands you ran and a short summary of what they showed. A step you could not do is reported as " +
-                "unavailable or not_applicable, never left out; a mustRun step must be done. Do not weaken, skip or " +
-                "delete a test, and do not add lint-disable comments, coverage exclusions or audit ignores to hide an " +
-                "issue. List under masking any way the change hides an issue (" + string.Join(", ", masking) + "); it " +
-                "should be empty. Write .tamma/report.json as {\"fixed\":true|false,\"summary\":\"one line\"," +
-                "\"checks\":[{\"check\":\"fix_issues\",\"status\":\"done|failed|unavailable|not_applicable\",\"commands\":[\"…\"],\"evidence\":\"…\"}],\"masking\":[]}.",
         }.ToJsonString();
     }
 

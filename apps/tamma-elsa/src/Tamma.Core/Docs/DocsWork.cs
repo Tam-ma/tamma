@@ -77,8 +77,7 @@ public static class DocsWork
 
     /// <summary>
     /// The plan slice the writer runs on: the task (or, for an impact check, a generated
-    /// docs task), plus the reviewer's notes when this is a revision. The writer puts docs
-    /// where the project already keeps them.
+    /// docs task) as <c>request</c>, plus the reviewer's <c>notes</c> when this is a revision.
     /// </summary>
     public static string WritePlanJson(string? mode, string? taskJson, string? reviewNotes)
     {
@@ -94,12 +93,9 @@ public static class DocsWork
 
         task["kind"] = "docs";
         if (task["id"] is null) task["id"] = mode == ModeImpact ? "docs-impact" : "docs";
-        if (task["description"] is null)
-            task["description"] = "Update the project's documentation for the changes on this branch.";
-        task["where"] = "Put the docs where this project already keeps them. Do not change code.";
-        if (!string.IsNullOrWhiteSpace(reviewNotes))
-            task["reviewNotes"] = reviewNotes.Trim();
-        return task.ToJsonString();
+        var plan = new JsonObject { ["request"] = task };
+        if (!string.IsNullOrWhiteSpace(reviewNotes)) plan["notes"] = reviewNotes.Trim();
+        return plan.ToJsonString();
     }
 
     /// <summary>The reviewer's verdict: approve, changes, or none (no usable verdict).</summary>
