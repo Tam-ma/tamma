@@ -68,6 +68,15 @@ export abstract class BaseEmbeddingProvider implements IEmbeddingProvider {
   }
 
   /**
+   * Why a call failed, for an error message. A JSON parse error quotes the answer, which can
+   * repeat the text that was sent, so it is named and not copied.
+   */
+  protected failureText(error: unknown): string {
+    if (error instanceof SyntaxError) return 'the answer was not valid JSON';
+    return error instanceof Error ? error.message : String(error);
+  }
+
+  /**
    * Sleep for a specified duration (for rate limiting)
    */
   protected async sleep(ms: number): Promise<void> {

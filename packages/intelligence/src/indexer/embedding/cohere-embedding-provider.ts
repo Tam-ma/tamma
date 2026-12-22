@@ -41,13 +41,6 @@ interface CohereEmbeddingResponse {
 }
 
 /**
- * Cohere API error response type
- */
-interface CohereErrorResponse {
-  message: string;
-}
-
-/**
  * Cohere embedding provider implementation
  */
 export class CohereEmbeddingProvider extends BaseEmbeddingProvider {
@@ -158,8 +151,6 @@ export class CohereEmbeddingProvider extends BaseEmbeddingProvider {
       clearTimeout(timeoutId);
 
       if (!response.ok) {
-        const errorData = (await response.json().catch(() => null)) as CohereErrorResponse | null;
-
         // Handle rate limiting
         if (response.status === 429) {
           const retryAfter = response.headers.get('retry-after');
@@ -174,11 +165,11 @@ export class CohereEmbeddingProvider extends BaseEmbeddingProvider {
         }
 
         throw new EmbeddingError(
-          `Cohere API error: ${errorData?.message || response.statusText}`,
+          // Never the body: it can repeat the text it was sent.
+          `Cohere API error: HTTP ${response.status}`,
           {
             context: {
               status: response.status,
-              error: errorData?.message,
             },
             retryable: response.status >= 500,
           },
@@ -208,9 +199,9 @@ export class CohereEmbeddingProvider extends BaseEmbeddingProvider {
       }
 
       throw new EmbeddingError(
-        `Cohere API request failed: ${(error as Error).message}`,
+        `Cohere API request failed: ${this.failureText(error)}`,
         {
-          cause: error instanceof Error ? error : new Error(String(error)),
+          ...(error instanceof SyntaxError ? {} : { cause: error instanceof Error ? error : new Error(String(error)) }),
           retryable: true,
         },
       );
