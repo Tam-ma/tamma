@@ -50,11 +50,13 @@ public sealed class StepReceiptCall
 
 /// <param name="Type"><c>text</c>, <c>bool</c> or <c>text_list</c>.</param>
 /// <param name="Fill">Whether <c>{"fill": "…"}</c> may stand for the value, or for an entry of the list.</param>
-/// <param name="Values">The only values there are, also after filling. Null when <see cref="CatalogCalls.IsRef"/> decides.</param>
-internal sealed record CallParam(string Type, bool Fill = false, IReadOnlyList<string>? Values = null, bool Required = false);
+/// <param name="Values">The only values there are, also after filling.</param>
+/// <param name="MaxChars">Free text of 1 to this many characters, before and after filling. Without it a <c>text</c> is a branch name (<see cref="CatalogCalls.IsRef"/>).</param>
+internal sealed record CallParam(string Type, bool Fill = false, IReadOnlyList<string>? Values = null, bool Required = false, int? MaxChars = null);
 
 /// <param name="Changes">Running it twice could do something twice.</param>
-internal sealed record CallKey(string Key, bool Changes = true, bool Delivers = false, IReadOnlyDictionary<string, CallParam>? Params = null);
+/// <param name="SinceEngine">The engine that introduced the key, when it came after its type.</param>
+internal sealed record CallKey(string Key, bool Changes = true, bool Delivers = false, IReadOnlyDictionary<string, CallParam>? Params = null, int? SinceEngine = null);
 
 /// <summary>
 /// The calls a flow file may name: what the coded flows send today, and nothing else. Exported in the
@@ -64,6 +66,10 @@ public static partial class CatalogCalls
 {
     public const int MaxAfter = 4;
     public const int MaxListValues = 16;
+    public const int MaxIssueTitle = 200;
+
+    /// <summary>Files an issue for work the flow defers, so that it is not lost.</summary>
+    public const string FileIssue = "file_issue";
 
     public const string GitAction = "git_action";
     public const string TrackerAction = "tracker_action";
@@ -114,6 +120,15 @@ public static partial class CatalogCalls
             }),
             new(DesktopTriagePolicy.CreateChildren),
             new(DesktopTriagePolicy.Unmark),
+            new(FileIssue, SinceEngine: BrainFlows.BrainEngine.SpecFieldsIntroduced[BrainFlows.BrainEngine.SpecFileIssue],
+                Params: new Dictionary<string, CallParam>(StringComparer.Ordinal)
+                {
+                    ["title"] = new("text", Fill: true, Required: true, MaxChars: MaxIssueTitle),
+                    ["body"] = new("text", Fill: true, Required: true, MaxChars: CatalogFlowPolicy.MaxTemplate),
+                    // What a coded flow puts on a deferred finding. No automation label: triage still decides about the issue.
+                    ["labels"] = new("text_list", Fill: true, Values: new[] { DesktopFileIssue.KnownIssueLabel, DesktopFileIssue.TechDebtLabel }
+                        .Concat(Enum.GetValues<TriagePriority>().Select(TriageLabels.ForPriority)).Order(StringComparer.Ordinal).ToList()),
+                }),
         },
         [HygieneAction] = Enum.GetValues<HygieneOp>().Select(o => new CallKey(Wire(o), Changes: o == HygieneOp.Apply)).ToList(),
         [ProjectProbe] = Enum.GetValues<ProjectProbeKind>().Select(p => new CallKey(Wire(p), Changes: false)).ToList(),
@@ -167,12 +182,7 @@ public static partial class CatalogCalls
             types.Add(new JsonObject
             {
                 ["type"] = type, ["since_engine"] = sinceEngine,
-                ["keys"] = new JsonArray(keys.OrderBy(k => k.Key, StringComparer.Ordinal).Select(k => (JsonNode)new JsonObject
-                {
-                    ["key"] = k.Key, ["changes_something"] = k.Changes, ["delivers"] = k.Delivers,
-                    ["params"] = new JsonObject((k.Params ?? new Dictionary<string, CallParam>()).OrderBy(p => p.Key, StringComparer.Ordinal)
-                        .Select(p => KeyValuePair.Create(p.Key, (JsonNode?)DescribeParam(p.Value)))),
-                }).ToArray()),
+                ["keys"] = new JsonArray(keys.OrderBy(k => k.Key, StringComparer.Ordinal).Select(k => (JsonNode)DescribeKey(k)).ToArray()),
             });
         }
         types.Add(new JsonObject
@@ -182,9 +192,21 @@ public static partial class CatalogCalls
         });
         return types;
 
+        static JsonObject DescribeKey(CallKey k)
+        {
+            var key = new JsonObject { ["key"] = k.Key };
+            if (k.SinceEngine is { } since) key["since_engine"] = since;
+            key["changes_something"] = k.Changes;
+            key["delivers"] = k.Delivers;
+            key["params"] = new JsonObject((k.Params ?? new Dictionary<string, CallParam>()).OrderBy(p => p.Key, StringComparer.Ordinal)
+                .Select(p => KeyValuePair.Create(p.Key, (JsonNode?)DescribeParam(p.Value))));
+            return key;
+        }
+
         static JsonObject DescribeParam(CallParam p)
         {
             var param = new JsonObject { ["type"] = p.Type, ["required"] = p.Required, ["fill"] = p.Fill };
+            if (p.MaxChars is { } max) param["max_chars"] = max;
             if (p.Values is { } values) param["values"] = new JsonArray(values.Select(v => (JsonNode)v).ToArray());
             return param;
         }

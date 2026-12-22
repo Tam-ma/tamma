@@ -300,6 +300,46 @@ public class BrainCellEngine10BridgeTests
         EndOf(ChildOf(root)).GetProperty("data").GetProperty("flowId").GetString().Should().Be("sample-child");
     }
 
+    private const string AskOrStop = """
+        "max_retries": 0, "routes": {"blocked": "halt", "failed": {"ask": {"choices": {"again": "retry", "stop": "halt"}}}}
+        """;
+
+    [Test]
+    public async Task A_run_a_person_stops_says_cancelled_everywhere_and_again()
+    {
+        await PlanAsync(S("a", AskOrStop));
+        var at = await StartAsync("run-1");
+        var asked = await _cell.NextAsync(at, "a", Done(status: ReceiptStatus.Failed));
+        var waitId = ((InternalCellDecision.AwaitHuman)asked.Decision).Wait.WaitId;
+        var stopped = Wire(await _cell.RespondAsync(asked, waitId, "stop"));
+        stopped.Should().Be("""{"kind":"halt","body":{"code":"cancelled","message":"A person stopped the run at stage 'a'."}}""");
+        Wire(await _cell.RespondAsync(asked, waitId, "stop")).Should().Be(stopped);
+        Wire((await TryStartAsync(runId: "run-1")).Value!).Should().Be(stopped);
+        Wire((await CancelAsync(at.ElsaInstanceId)).Value!).Should().Be(stopped);
+        var data = EndOf(at).GetProperty("data");
+        (data.GetProperty("outcome").GetString(), data.GetProperty("reasonCode").GetString()).Should().Be(("halted", "cancelled"));
+    }
+
+    [Test]
+    public async Task A_run_the_flow_stops_is_still_a_policy_violation()
+    {
+        await PlanAsync(S("a", AskOrStop));
+        Wire(await _cell.NextAsync(await StartAsync(), "a", Done(status: ReceiptStatus.Blocked))).Should().Contain("\"code\":\"policy_violation\"");
+    }
+
+    [Test]
+    public async Task A_child_a_person_stops_is_halted_for_its_parent()
+    {
+        await CellAsync(SampleSubFlows.File("plan", Flow("", S("first"),
+                SampleSubFlows.Sub("run", "sample-child", """ "routes": {"completed": "complete", "escalated": "escalate", "halted": "next"} """), S("after"))),
+            SampleSubFlows.File("sample-child", Flow("", S("a", AskOrStop))));
+        var root = await _cell.NextAsync(await StartAsync(), "first", Done());
+        var asked = await _cell.NextAsync(ChildOf(root), "a", Done(status: ReceiptStatus.Failed));
+        var child = await _cell.RespondAsync(asked, ((InternalCellDecision.AwaitHuman)asked.Decision).Wait.WaitId, "stop");
+        var next = await SendAsync(root, "run", Done(), new() { new InternalChildResult { ElsaInstanceId = child.ElsaInstanceId, Outcome = ChildOutcome.Halted } });
+        Wire(next.Value!).Should().Contain("\"stage_id\":\"after\"");
+    }
+
     [Test]
     public async Task A_run_whose_client_is_gone_has_one_event_at_every_level()
     {

@@ -200,7 +200,7 @@ public static partial class CatalogFlowPolicy
             if (value.EnumerateObject().Count() != 1 || !value.TryGetProperty("fill", out var text) || text.ValueKind != JsonValueKind.String)
                 error($"{at}: an object holds only fill, a text");
             else
-                ValidateTemplate(spec, stage, new CatalogFill { Fill = text.GetString()! }, MaxTemplate, at, error, closedOnly: param.Values is not null);
+                ValidateTemplate(spec, stage, new CatalogFill { Fill = text.GetString()! }, param.MaxChars ?? MaxTemplate, at, error, closedOnly: param.Values is not null);
             return;
         }
 
@@ -208,6 +208,10 @@ public static partial class CatalogFlowPolicy
         {
             case "bool" when value.ValueKind is not (JsonValueKind.True or JsonValueKind.False):
                 error($"{at} is true or false");
+                break;
+            case "text" when param.MaxChars is { } max:
+                if (value.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(value.GetString()) || value.GetString()!.Length > max)
+                    error($"{at} is a text of 1 to {max} characters");
                 break;
             case "text" when value.ValueKind != JsonValueKind.String || !CatalogCalls.IsRef(value.GetString()):
                 error($"{at} is a branch name");
