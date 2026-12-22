@@ -792,23 +792,23 @@ public class TammaApiClient
     }
 
     /// <summary>
-    /// Report a failed provider call to the tenant's shared breaker. <paramref name="failureCode"/>,
-    /// <paramref name="httpStatus"/> and <paramref name="fallback"/> (the provider the work moves
-    /// to next) let the API tell a problem in the chat (port of tamma-desktop #630).
+    /// Report a failed provider call to the tenant's shared breaker. <paramref name="reason"/>
+    /// (one of <see cref="Tamma.Core.Text.ProviderFailureReasons"/>), <paramref name="resetsAt"/>
+    /// and <paramref name="fallback"/> (the provider the work moves to next) let the API tell a
+    /// problem in the chat (port of tamma-desktop #630).
     /// </summary>
     public virtual Task<bool> RecordProviderFailureAsync(
         string providerKey,
-        string? error = null,
+        string? reason = null,
         string? tenantId = null,
         CancellationToken ct = default,
-        string? failureCode = null,
-        int? httpStatus = null,
+        DateTimeOffset? resetsAt = null,
         string? fallback = null,
         bool held = false,
         IReadOnlyList<string>? chain = null)
     {
         var url = $"{_baseUrl}/api/providers/health/providers/{Uri.EscapeDataString(providerKey)}/failure";
-        return PostVoidAsync(url, new { error, failureCode, httpStatus, fallback, held, chain }, tenantId, ct);
+        return PostVoidAsync(url, new { reason, resetsAt, fallback, held, chain }, tenantId, ct);
     }
 
     public virtual Task<bool> RecordProviderSuccessAsync(
@@ -1126,12 +1126,11 @@ public class TammaApiClient
             // F5 — record the denial before the fail-loud throw, so a caller that
             // catches the HttpRequestException can still tell policy from outage.
             await TryRecordGovernanceDenialAsync(response, ct).ConfigureAwait(false);
-            var body = await SafeReadBodyAsync(response, ct).ConfigureAwait(false);
+            // The body can repeat the document, so only the status is logged and thrown.
             _logger.LogWarning(
-                "Tamma API POST /api/engine/documents returned {Status}: {Body}",
-                (int)response.StatusCode, body);
+                "Tamma API POST /api/engine/documents returned {Status}", (int)response.StatusCode);
             throw new HttpRequestException(
-                $"Persist document failed: HTTP {(int)response.StatusCode}. {body}");
+                $"Persist document failed: HTTP {(int)response.StatusCode}.");
         }
     }
 
@@ -1164,24 +1163,11 @@ public class TammaApiClient
         {
             // F5 — see PersistDocumentAsync.
             await TryRecordGovernanceDenialAsync(response, ct).ConfigureAwait(false);
-            var responseBody = await SafeReadBodyAsync(response, ct).ConfigureAwait(false);
             _logger.LogWarning(
-                "Tamma API POST /api/engine/documents/{Id}/status returned {Status}: {Body}",
-                documentId, (int)response.StatusCode, responseBody);
+                "Tamma API POST /api/engine/documents/{Id}/status returned {Status}",
+                documentId, (int)response.StatusCode);
             throw new HttpRequestException(
-                $"Set document status failed: HTTP {(int)response.StatusCode}. {responseBody}");
-        }
-    }
-
-    private static async Task<string> SafeReadBodyAsync(HttpResponseMessage response, CancellationToken ct)
-    {
-        try
-        {
-            return await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-        }
-        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or IOException)
-        {
-            return "(response body unavailable)";
+                $"Set document status failed: HTTP {(int)response.StatusCode}.");
         }
     }
 

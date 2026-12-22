@@ -154,8 +154,7 @@ public class ProviderHealthEndpointsIntegrationTests
     {
         var resp = await _client.PostAsJsonAsync("/api/providers/health/providers/anthropic/failure", new
         {
-            error = "PROVIDER_ERROR: Claude Code can't use your Claude subscription, usually because a payment is past due · Pay or renew at https://claude.ai/settings/billing",
-            httpStatus = 403,
+            reason = Tamma.Core.Text.ProviderFailureReasons.PaymentPastDue,
         });
         resp.EnsureSuccessStatusCode();
 
@@ -173,12 +172,23 @@ public class ProviderHealthEndpointsIntegrationTests
     {
         var resp = await _client.PostAsJsonAsync("/api/providers/health/providers/anthropic/failure", new
         {
-            error = "PROVIDER_ERROR: {\"error\":{\"type\":\"authentication_error\",\"message\":\"invalid x-api-key\"}}",
-            httpStatus = 401,
+            reason = Tamma.Core.Text.ProviderFailureReasons.KeyRefused,
         });
         resp.EnsureSuccessStatusCode();
 
         (await GetStateAsync("anthropic")).RootElement.GetProperty("state").GetString().Should().Be("Open");
+    }
+
+    [Test]
+    public async Task AnErrorTextInTheReport_IsNotRead()
+    {
+        (await _client.PostAsJsonAsync("/api/providers/health/providers/anthropic/failure", new
+        {
+            error = "Provider anthropic answered HTTP 503 (request invalid_grant).",
+            reason = Tamma.Core.Text.ProviderFailureReasons.Failed,
+        })).EnsureSuccessStatusCode();
+
+        (await GetStateAsync("anthropic")).RootElement.GetProperty("state").GetString().Should().Be("Closed");
     }
 
     [Test]
@@ -227,7 +237,7 @@ public class ProviderHealthEndpointsIntegrationTests
     public async Task AQuotaFailure_ShowsInTheList_AndASuccessClearsIt()
     {
         var resp = await _client.PostAsJsonAsync("/api/providers/health/providers/anthropic/failure",
-            new { error = "QUOTA_EXHAUSTED: credits used up", failureCode = "quota", httpStatus = 402, fallback = "openai" });
+            new { reason = Tamma.Core.Text.ProviderFailureReasons.UsedUp, fallback = "openai" });
         resp.StatusCode.Should().Be(HttpStatusCode.OK);
 
         var problem = (await ListAsync())["anthropic"].GetProperty("problem");

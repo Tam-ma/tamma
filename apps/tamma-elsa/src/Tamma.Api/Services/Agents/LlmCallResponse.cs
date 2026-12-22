@@ -87,6 +87,13 @@ public sealed record LlmCallResponse
     /// success or when no HTTP call was made.</summary>
     public int? HttpStatusCode { get; init; }
 
+    /// <summary>Why the provider call failed, one of
+    /// <see cref="Tamma.Core.Text.ProviderFailureReasons"/>. <c>null</c> on success.</summary>
+    public string? ProviderFailure { get; init; }
+
+    /// <summary>When the provider said to try again, if it did.</summary>
+    public DateTimeOffset? ProviderResetsAt { get; init; }
+
     /// <summary>Port of tamma-desktop #598 — the call failed after its tool loop ran a tool
     /// that may change something: the engine runs it again on no provider.</summary>
     public bool NoFailover { get; init; }

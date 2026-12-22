@@ -157,10 +157,7 @@ public class AgentRunRerunApiTests
         StatusOf(result).Should().Be(StatusCodes.Status502BadGateway);
     }
 
-
     // ── tamma-desktop #897: the person's re-run is the SaaS's Continue, and lifts the hold ──
-
-    private const string PastDue = "PROVIDER_ERROR: Claude Code can't use your Claude subscription, usually because a payment is past due · Pay or renew at https://claude.ai/settings/billing";
 
     private sealed class Stream
     {
@@ -185,7 +182,7 @@ public class AgentRunRerunApiTests
             });
         stream.Reporter = new ProviderProblemReporter(events.Object, Mock.Of<IProviderProblemPublisher>(), NullLogger<ProviderProblemReporter>.Instance);
         foreach (var tenant in tenants)
-            await stream.Reporter.ReportFailureAsync(tenant, provider, new ProviderFailureReport(null, 403, PastDue, null), Held(provider));
+            await stream.Reporter.ReportFailureAsync(tenant, provider, new ProviderFailureReport(Tamma.Core.Text.ProviderFailureReasons.PaymentPastDue, null), Held(provider));
         return stream;
     }
 
