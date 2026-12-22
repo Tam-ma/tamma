@@ -124,7 +124,7 @@ public static partial class CatalogFlowPolicy
             case CatalogRouteKeys.TimedOut:
                 return End(state, DesktopDirectiveKinds.Halt, cause.Reason, cause.Message);
             case CatalogRouteKeys.Denied:
-                return End(state, cause.Reason == "approval_declined" ? DesktopDirectiveKinds.NotDelivered : DesktopDirectiveKinds.Escalate,
+                return End(state, cause.Reason == ReasonDeclined ? DesktopDirectiveKinds.NotDelivered : DesktopDirectiveKinds.Escalate,
                     cause.Reason, cause.Message);
             default:
                 return End(state, DesktopDirectiveKinds.Escalate, cause.Reason, cause.Message);
@@ -169,7 +169,8 @@ public static partial class CatalogFlowPolicy
                         CanUndo = cause.CanUndo,
                         NeverStarted = cause.NeverStarted is not null,
                         NoTimeout = route.Ask?.NoTimeout == true,
-                        Orchestrator = route.Ask?.Orchestrator == true,
+                        // What comes after a person's "no" is the person's to say.
+                        Orchestrator = route.Ask?.Orchestrator == true && cause.Reason != ReasonDeclined,
                         QuestionsFrom = route.Ask?.QuestionsFrom,
                     },
                 };
@@ -414,7 +415,7 @@ public static partial class CatalogFlowPolicy
 
     private static CatalogFlowState Decline(CatalogFlowState state, CatalogStageSpec stage)
         => Take(state with { DeliveryRefused = Delivers(stage) }, stage,
-            new Cause(CatalogRouteKeys.Denied, "approval_declined", $"Approval declined at stage '{stage.StageId}'.", CanUndo: stage.IsGate));
+            new Cause(CatalogRouteKeys.Denied, ReasonDeclined, $"Approval declined at stage '{stage.StageId}'.", CanUndo: stage.IsGate));
 
     private static IReadOnlyDictionary<string, CatalogRoute> AskRoutes(CatalogPendingAsk ask)
         => ask.Choices ?? (ask.Approval

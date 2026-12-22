@@ -510,7 +510,10 @@ pause before the person is asked.
   `answered_by: "auto"` for a marked option only, and refuses any other with `400 approval_requires_user`.
 - A person may still pick every option. Without `answers`, only a person answers, as before.
 - Refused on a `needs_approval` route and together with `questions_from`: those are for the person.
-- `max_steps` caps how often it can send the run round.
+- After a person declined an approval, the ask on the `denied` (or a gate's `failed`) route is the person's alone.
+- When a person stopped or cancelled the child flow, such an ask on `halted` is not asked: the run ends as `cancelled`.
+- Its answer counts as a person's choice does for loops: it may use a loop without `max` and `reset`. `max_steps` caps
+  how often it can send the run round.
 
 ## Calls, filled text and local questions (engine 9)
 

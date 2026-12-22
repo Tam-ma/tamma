@@ -66,6 +66,32 @@ public class BrainCellOrchestratorAskTests
         wait.OptionsJson.Should().Be("""[{"id":"x","label":"X"}]""");
     }
 
+    [TestCase("denied", true)]
+    [TestCase("declined", false)]
+    public void After_a_persons_no_only_a_person_answers(string how, bool orchestrator)
+    {
+        var s = Begin(null, "", S("work", """ "human_approval_action": "sample.apply", "routes": {"denied": {"ask": {"answers": "orchestrator"}}} """), S("last"));
+        s = how == "declined" ? Answer(s, "decline") : Send(Answer(s, "approve"), action: ActionOutcome.Denied);
+        var wait = CatalogFlowPolicy.PendingApprovalOf(s)!;
+        wait.Answers.Should().Be(orchestrator ? CatalogAnswerRules.Orchestrator : CatalogAnswerRules.PersonOnly);
+        wait.OptionsJson.Contains("orchestrator").Should().Be(orchestrator);
+    }
+
+    [TestCase(true, true)]
+    [TestCase(true, false)]
+    [TestCase(false, true)]
+    public void A_child_a_person_stopped_stops_the_run_and_any_other_halt_is_asked(bool byPerson, bool orchestrator)
+    {
+        var ask = orchestrator ? """{"ask": {"answers": "orchestrator"}}""" : "\"ask\"";
+        var s = Begin(null, "", S("work", """ "max_retries": 0, "sub_flow": {"workflow_id": "other", "version": "1.0.0"}, "routes": {"completed": "next", "escalated": "ask", "halted": """ + ask + "}"), S("last"));
+        var receipt = CatalogFlowPolicy.ChildReceiptJson(new StepReceipt { Status = ReceiptStatus.Failed },
+            new DesktopChildResult("child", CatalogFlowPolicy.OutcomeHalted, Stopped: byPerson));
+        s = Stored(CatalogFlowPolicy.Advance(s, WaitForDesktopStepActivity.OutcomeForReceipt(receipt), receipt));
+
+        if (byPerson && orchestrator) Ended(s, DesktopDirectiveKinds.Halt, CatalogFlowPolicy.ReasonCancelled);
+        else CatalogFlowPolicy.PendingApprovalOf(s)!.Answers.Should().Be(orchestrator ? CatalogAnswerRules.Orchestrator : CatalogAnswerRules.PersonOnly);
+    }
+
     [Test]
     public void The_checker_keeps_approvals_and_questions_with_the_person()
     {
