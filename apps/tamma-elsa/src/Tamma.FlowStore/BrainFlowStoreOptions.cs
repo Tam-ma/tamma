@@ -5,7 +5,7 @@ using Microsoft.Extensions.Configuration;
 namespace Tamma.FlowStore;
 
 /// <summary>
-/// The signed store this cell gets its Brain flows from, set in the <c>BrainFlows</c> config section or the env vars
+/// The signed store a Brain cell gets its flows from, and <c>Tamma.Api</c> its prompts, set in the <c>BrainFlows</c> config section or the env vars
 /// below (an env var wins):
 /// <list type="table">
 ///   <item><term><c>TAMMA_BRAIN_FLOWS_CHANNEL</c></term><description>The store's folder: <c>production</c> (default) | <c>staging</c>.</description></item>

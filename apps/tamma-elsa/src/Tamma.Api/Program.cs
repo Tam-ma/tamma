@@ -422,7 +422,7 @@ builder.Services.AddHttpClient("github-identity", client =>
 builder.Services.AddScoped<Tamma.Api.Middleware.ProxyHeaderAuthMiddleware>();
 // Hardening workstreams — ported from the deleted TS API services.
 // Each extension method owns its own service registrations.
-builder.Services.AddPromptStoreServices();
+builder.Services.AddPromptStoreServices(builder.Configuration);
 // Story 39-5 — acceptance-rules resolver + events + tool factory. The service
 // implements IAcceptanceRulesResolver (consumed by the 39-17 tool factory and,
 // in later stories, the 39-6 workflow). The GetAcceptanceRulesTool itself is NOT
@@ -4327,6 +4327,10 @@ using (var scope = app.Services.CreateScope())
             //   * data_keys (crypto-shredding): the keys that decrypt tenant events
             //     and audit PII. Tenant schemas are not dropped here, so wiping the
             //     keys would make surviving rows unreadable. Pinned by DataKeyRingTests.
+            //   * kept_prompt_sets + kept_prompts: the last verified prompts of the flow
+            //     store. Wiping them would leave the API without prompts when the store
+            //     is down at a deploy, and forget the index number it must not go below.
+            //     Pinned by KeptPromptsTests.
             // Excluded tables carry NO FK to wiped tables (a cascade from
             // tenants would defeat the exclusion) and use IF NOT EXISTS
             // idempotent migrations (they persist while the migration history

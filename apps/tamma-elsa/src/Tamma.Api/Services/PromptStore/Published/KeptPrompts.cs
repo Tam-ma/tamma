@@ -1,0 +1,58 @@
+using Microsoft.EntityFrameworkCore;
+using Tamma.Data;
+
+namespace Tamma.Api.Services.PromptStore.Published;
+
+/// <summary>The index of the last verified set: its number, its hash and the signed envelope.</summary>
+public sealed record KeptPromptSet(long Seq, string PayloadSha256, string Envelope);
+
+/// <summary>The last verified prompts, so that a restart works while the flow store cannot be reached.</summary>
+public interface IKeptPrompts
+{
+    Task<KeptPromptSet?> FindSetAsync(string store, CancellationToken ct);
+
+    /// <summary>The kept files with these hashes, by hash.</summary>
+    Task<IReadOnlyDictionary<string, byte[]>> FindTextsAsync(IReadOnlyCollection<string> sha256s, CancellationToken ct);
+
+    /// <summary>Keeps the files and the set together. False, and the set is left as it was, when a higher number is kept.</summary>
+    Task<bool> KeepAsync(string store, KeptPromptSet set, IReadOnlyDictionary<string, byte[]> texts, CancellationToken ct);
+}
+
+/// <summary><see cref="IKeptPrompts"/> in the control-plane tables <c>kept_prompt_sets</c> and <c>kept_prompts</c>.</summary>
+public sealed class PostgresKeptPrompts(IDbContextFactory<ControlPlaneDbContext> contexts) : IKeptPrompts
+{
+    public async Task<KeptPromptSet?> FindSetAsync(string store, CancellationToken ct)
+    {
+        await using var db = await contexts.CreateDbContextAsync(ct).ConfigureAwait(false);
+        return await db.KeptPromptSets.AsNoTracking().Where(s => s.Store == store)
+            .Select(s => new KeptPromptSet(s.Seq, s.PayloadSha256, s.Envelope)).FirstOrDefaultAsync(ct).ConfigureAwait(false);
+    }
+
+    public async Task<IReadOnlyDictionary<string, byte[]>> FindTextsAsync(IReadOnlyCollection<string> sha256s, CancellationToken ct)
+    {
+        await using var db = await contexts.CreateDbContextAsync(ct).ConfigureAwait(false);
+        return await db.KeptPrompts.AsNoTracking().Where(p => sha256s.Contains(p.Sha256))
+            .ToDictionaryAsync(p => p.Sha256, p => p.Content, ct).ConfigureAwait(false);
+    }
+
+    public async Task<bool> KeepAsync(string store, KeptPromptSet set, IReadOnlyDictionary<string, byte[]> texts, CancellationToken ct)
+    {
+        await using var db = await contexts.CreateDbContextAsync(ct).ConfigureAwait(false);
+        await using var transaction = await db.Database.BeginTransactionAsync(ct).ConfigureAwait(false);
+        // In one order, so that two API processes keeping the same files wait for each other instead of deadlocking.
+        foreach (var (sha256, content) in texts.OrderBy(t => t.Key, StringComparer.Ordinal))
+            await db.Database.ExecuteSqlAsync($"""
+                INSERT INTO kept_prompts ("Sha256", "Content") VALUES ({sha256}, {content})
+                ON CONFLICT ("Sha256") DO UPDATE SET "Content" = EXCLUDED."Content"
+                """, ct).ConfigureAwait(false);
+        var kept = await db.Database.ExecuteSqlAsync($"""
+            INSERT INTO kept_prompt_sets ("Store", "Seq", "PayloadSha256", "Envelope")
+            VALUES ({store}, {set.Seq}, {set.PayloadSha256}, {set.Envelope})
+            ON CONFLICT ("Store") DO UPDATE
+            SET "Seq" = EXCLUDED."Seq", "PayloadSha256" = EXCLUDED."PayloadSha256", "Envelope" = EXCLUDED."Envelope"
+            WHERE kept_prompt_sets."Seq" <= EXCLUDED."Seq"
+            """, ct).ConfigureAwait(false);
+        await transaction.CommitAsync(ct).ConfigureAwait(false);
+        return kept == 1;
+    }
+}

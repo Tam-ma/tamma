@@ -264,7 +264,7 @@ public static class RolePhaseMap
     // -----------------------------------------------------------------------
 
     /// <summary>
-    /// The 11 agent roles, as wire strings, derived from <see cref="AgentRole"/>.
+    /// The agent roles, as wire strings, derived from <see cref="AgentRole"/>.
     /// Kept as <see cref="FrozenSet{T}"/> of string so string-keyed callers
     /// compile unchanged.
     /// </summary>
@@ -295,8 +295,8 @@ public static class RolePhaseMap
     /// written by the deleted TS engine still use these names; instead of
     /// 400-ing, we accept them transparently and translate to the canonical
     /// C# role at validation / resolution time. Unmapped entries
-    /// (<c>analyst</c>, <c>researcher</c>) fall back to <c>product_owner</c>,
-    /// the closest equivalent in the new grid.
+    /// (<c>analyst</c>) fall back to <c>product_owner</c>, the closest
+    /// equivalent in the new grid.
     ///
     /// <para>Story 41-1a (D3): the <c>scrum_master</c> alias was REMOVED when
     /// <see cref="AgentRole.ScrumMaster"/> became a first-class role — a stored
@@ -308,15 +308,12 @@ public static class RolePhaseMap
         new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
             ["implementer"] = "developer",
-            ["reviewer"] = "senior_developer",
             ["tester"] = "tester",
             ["architect"] = "architect",
             ["documenter"] = "tech_writer",
             ["analyst"] = "product_owner",
-            // ["scrum_master"] — removed by Story 41-1a (D3): scrum_master is now
-            // a first-class AgentRole and resolves via ValidRoles, not this table.
+            // scrum_master, reviewer and researcher are roles of their own now.
             ["planner"] = "senior_developer",
-            ["researcher"] = "product_owner",
             // Story D15-2: canonical BrainRole "pentester" maps onto the security AgentRole
             // for SaaS taxonomy eligibility (assess-vulnerability, code-review-security, etc.).
             ["pentester"] = "security",
@@ -373,7 +370,9 @@ public static class RolePhaseMap
 
     /// <summary>
     /// The typed per-role eligibility matrix (SPEC §4) — the authoritative
-    /// source of which <c>(role, action)</c> pairs are valid. Exposed read-only
+    /// source of which <c>(role, action)</c> pairs are valid. A role of the prompt
+    /// store without typed actions (<see cref="AgentRole.Orchestrator"/> and the ones
+    /// after it) has no entry. Exposed read-only
     /// so structure-building consumers (e.g. the prompt-store jagged taxonomy in
     /// <c>SystemPrompts</c>, Story 27-18) iterate the SAME source the resolver
     /// validates against, rather than maintaining a parallel copy.
@@ -392,7 +391,9 @@ public static class RolePhaseMap
     {
         AssertValidRole(role);
         var parsed = AgentRoleExtensions.Parse(role);
-        return s_primaryAction[parsed].ToWire();
+        return s_primaryAction.TryGetValue(parsed, out var action)
+            ? action.ToWire()
+            : throw new ArgumentException($"Role '{role}' has no typed actions, so it has no primary one.", nameof(role));
     }
 
     /// <summary>

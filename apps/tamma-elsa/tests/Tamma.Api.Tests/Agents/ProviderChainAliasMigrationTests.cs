@@ -270,7 +270,7 @@ public class ProviderChainAliasMigrationTests
         // than the ordinal ValidRoles set. Only names promoted into ValidRoles
         // lose their case tolerance.
         RolePhaseMap.NormalizeRole("ANALYST").Should().Be("product_owner");
-        RolePhaseMap.NormalizeRole("Researcher").Should().Be("product_owner");
+        RolePhaseMap.NormalizeRole("Analyst").Should().Be("product_owner");
     }
 
     [Test]

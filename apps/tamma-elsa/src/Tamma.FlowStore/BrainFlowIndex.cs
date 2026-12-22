@@ -74,6 +74,8 @@ public sealed record BrainFlowIndex
     public IReadOnlySet<string> Disabled { get; init; } = new HashSet<string>();
     /// <summary>The prompts, by <c>&lt;role&gt;/&lt;action&gt;</c> and <c>&lt;role&gt;/_system</c>. An index may have none.</summary>
     public IReadOnlyDictionary<string, BrainPromptIndexEntry> Prompts { get; init; } = new Dictionary<string, BrainPromptIndexEntry>();
+    /// <summary>The names in the prompt list whose entry cannot be read; they are not in <see cref="Prompts"/>.</summary>
+    public IReadOnlyList<string> UnreadablePrompts { get; init; } = Array.Empty<string>();
 
     /// <summary>
     /// Opens an envelope: a trusted key must have signed it, and it must be this target and channel.
@@ -112,6 +114,7 @@ public sealed record BrainFlowIndex
                     .Select(v => Entry(flow.Name, v))
                     .Where(v => v.Version <= active));
             }
+            var (prompts, unreadable) = PromptsIn(root);
             return new BrainFlowIndex
             {
                 Seq = root.GetProperty("seq").GetInt64(),
@@ -121,7 +124,8 @@ public sealed record BrainFlowIndex
                 Versions = versions.OrderBy(v => v.FlowId, StringComparer.Ordinal).ThenBy(v => v.Version).ToList(),
                 FlowIds = ids,
                 Disabled = disabled,
-                Prompts = PromptsIn(root),
+                Prompts = prompts,
+                UnreadablePrompts = unreadable,
             };
         }
         catch (Exception ex) when (ex is not BrainFlowRefusedException)
@@ -142,17 +146,19 @@ public sealed record BrainFlowIndex
             : throw new BrainFlowRefusedException(BrainFlowReasons.IndexChanged, Seq.ToString());
 
     /// <summary>An entry that cannot be read is left out: only the flows that name it are unavailable.</summary>
-    private static Dictionary<string, BrainPromptIndexEntry> PromptsIn(JsonElement root)
+    private static (Dictionary<string, BrainPromptIndexEntry> Prompts, List<string> Unreadable) PromptsIn(JsonElement root)
     {
         var prompts = new Dictionary<string, BrainPromptIndexEntry>(StringComparer.Ordinal);
-        if (!root.TryGetProperty("prompts", out var listed) || listed.ValueKind != JsonValueKind.Object) return prompts;
+        var unreadable = new List<string>();
+        if (!root.TryGetProperty("prompts", out var listed) || listed.ValueKind != JsonValueKind.Object) return (prompts, unreadable);
         foreach (var prompt in listed.EnumerateObject())
             if (prompt.Value.ValueKind == JsonValueKind.Object
                 && prompt.Value.TryGetProperty("path", out var path) && path.ValueKind == JsonValueKind.String
                 && prompt.Value.TryGetProperty("sha256", out var sha256) && sha256.ValueKind == JsonValueKind.String
                 && prompt.Value.TryGetProperty("size", out var size) && size.ValueKind == JsonValueKind.Number && size.TryGetInt32(out var bytes))
                 prompts[prompt.Name] = new BrainPromptIndexEntry(path.GetString()!, sha256.GetString()!, bytes);
-        return prompts;
+            else unreadable.Add(prompt.Name);
+        return (prompts, unreadable);
     }
 
     private static BrainFlowIndexEntry Entry(string flowId, JsonProperty version)

@@ -34,8 +34,8 @@ public class PromptFileLoaderTests
 
         templates.Should().HaveCount(ExpectedCellCount,
             "there must be exactly one embedded prompt file per RolePhaseMap taxonomy cell");
-        systemPrompts.Should().HaveCount(RolePhaseMap.ValidRoles.Count,
-            "every role must ship a Prompts/{role}/_system.md identity preamble");
+        systemPrompts.Should().HaveCount(RolePhaseMap.EligibleActions.Count,
+            "every role with typed actions must ship a Prompts/{role}/_system.md identity preamble");
     }
 
     [Test]

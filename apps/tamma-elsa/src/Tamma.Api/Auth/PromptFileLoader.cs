@@ -28,7 +28,7 @@ namespace Tamma.Api.Auth;
 ///         naming the missing cell;</item>
 ///   <item>a file whose <c>(role, action)</c> is NOT in the taxonomy (or whose
 ///         role directory is unknown) → <c>PROMPT.SEED.UNKNOWN_CELL</c>;</item>
-///   <item>a role with no <c>_system.md</c> → <c>PROMPT.SEED.MISSING_SYSTEM_PROMPT</c>;</item>
+///   <item>a role with typed actions and no <c>_system.md</c> → <c>PROMPT.SEED.MISSING_SYSTEM_PROMPT</c>;</item>
 ///   <item>malformed front matter → <c>PROMPT.SEED.MALFORMED_FILE</c> naming the
 ///         file path.</item>
 /// </list>
@@ -128,8 +128,8 @@ internal static class PromptFileLoader
                 Version: ParseInt(file.Path, "version", cellFm["version"]));
         }
 
-        // Every role must ship its identity preamble.
-        foreach (var role in RolePhaseMap.ValidRoles)
+        // Every role with typed actions must ship its identity preamble. The others' prompts are only in the flow store.
+        foreach (var role in RolePhaseMap.EligibleActions.Keys.Select(r => r.ToWire()))
         {
             if (!systemPrompts.ContainsKey(role))
             {

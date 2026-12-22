@@ -109,6 +109,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Tamma.Core\Tamma.Core.csproj" />
+    <ProjectReference Include="..\Tamma.FlowStore\Tamma.FlowStore.csproj" />
     <ProjectReference Include="..\Tamma.Data\Tamma.Data.csproj" />
     <ProjectReference Include="..\Tamma.Activities\Tamma.Activities.csproj" />
     <!-- Story 31-2: platform abstraction + per-tenant resolver. The Api

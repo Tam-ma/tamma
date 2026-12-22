@@ -250,6 +250,13 @@ services:
       # engine accepts (the same value nginx injects as ELSA_ADMIN_API_KEY).
       Elsa__ApiKey: ${ELSA_ADMIN_API_KEY:?ELSA_ADMIN_API_KEY is required}
       TAMMA_SERVICE_API_KEY: ${TAMMA_SERVICE_API_KEY:-}
+      # The signed flow store the API reads its prompts from, through the gateway's
+      # read-only relay. Without these it uses the copy it kept in Postgres.
+      TAMMA_BRAIN_FLOWS_RELAY_URL: ${TAMMA_BRAIN_FLOWS_RELAY_URL:-}
+      TAMMA_BRAIN_FLOWS_RELAY_KEY_ID: ${TAMMA_BRAIN_FLOWS_RELAY_KEY_ID:-}
+      TAMMA_BRAIN_FLOWS_RELAY_KEY: ${TAMMA_BRAIN_FLOWS_RELAY_KEY:-}
+      TAMMA_BRAIN_FLOWS_CHANNEL: ${TAMMA_BRAIN_FLOWS_CHANNEL:-}
+      TAMMA_BRAIN_FLOWS_REFRESH_MINUTES: ${TAMMA_BRAIN_FLOWS_REFRESH_MINUTES:-}
       # Terms/Privacy version ids recorded when a user signs up. Empty = placeholders.
       Legal__TermsVersion: ${LEGAL_TERMS_VERSION:-}
       Legal__PrivacyVersion: ${LEGAL_PRIVACY_VERSION:-}

@@ -70,7 +70,11 @@ POST       /api/admin/conventions/{role}/{action}/reset
 
 ## Prompt-override store
 
-Tamma ships immutable **system default** prompts as repo files — `apps/tamma-elsa/src/Tamma.Api/Prompts/{role}/{action}.md` (one per taxonomy cell, front matter carrying variables/enableTools/maxTokens/version) plus `Prompts/{role}/_system.md` role identity preambles — embedded in the binary and loaded at startup (fail-loud on any drift between files and the taxonomy). Tenants override them. Data model:
+Tamma ships immutable **system default** prompts as repo files — `apps/tamma-elsa/src/Tamma.Api/Prompts/{role}/{action}.md` (one per taxonomy cell, front matter carrying variables/enableTools/maxTokens/version) plus `Prompts/{role}/_system.md` role identity preambles — embedded in the binary and loaded at startup (fail-loud on any drift between files and the taxonomy). Tenants override them.
+
+The API also reads the prompts published in the signed flow store and keeps the last good set in Postgres; the embedded files are still what it uses. Settings (the same names as the Brain cells): `TAMMA_BRAIN_FLOWS_RELAY_URL`, `TAMMA_BRAIN_FLOWS_RELAY_KEY_ID`, `TAMMA_BRAIN_FLOWS_RELAY_KEY`, and optionally `TAMMA_BRAIN_FLOWS_CHANNEL` and `TAMMA_BRAIN_FLOWS_REFRESH_MINUTES`. Without them the store is not read and the log says which are missing.
+
+Data model:
 
 ```
 System defaults (shipped, immutable):
