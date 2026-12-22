@@ -30,6 +30,8 @@ public static partial class CatalogFlowPolicy
     public const string ReasonAborted = "aborted_by_person";
     public const string ReasonEscalated = "escalated_by_flow";
     public const string ReasonHalted = "halted_by_flow";
+    /// <summary>A person's own choice led to <c>halt</c>. The client then says that the person stopped the run.</summary>
+    public const string ReasonCancelled = "cancelled";
     public const string ReasonAsked = "asked_by_flow";
 
     public const string ChoiceRetry = "retry";
@@ -47,8 +49,9 @@ public static partial class CatalogFlowPolicy
     /// <summary>What sends the run on: the route key that fired, and why.</summary>
     /// <param name="CanUndo">False when the stage's action never happened.</param>
     /// <param name="ByPerson">True when a person picked this route.</param>
+    /// <param name="Stops">True when a person stopped the run: what they picked is itself <c>halt</c>, not a loop that then ran out, or they stopped the flow this one started.</param>
     /// <param name="NeverStarted">Why the step did not even start, if so: then only the undo of earlier work may run.</param>
-    private sealed record Cause(string Key, string? Reason, string Message, bool CanUndo = true, bool ByPerson = false, string? NeverStarted = null);
+    private sealed record Cause(string Key, string? Reason, string Message, bool CanUndo = true, bool ByPerson = false, bool Stops = false, string? NeverStarted = null);
 
     private static CatalogFlowState ResultNotDeclared(CatalogFlowState state, CatalogStageSpec stage, bool mayRetry)
         => FailOrRetry(state, stage, ReasonResultNotDeclared, $"Stage '{stage.StageId}' did not report one of its declared results.", mayRetry);
@@ -147,6 +150,9 @@ public static partial class CatalogFlowPolicy
                 if (route.Target == OutcomeCompleted) return End(state, DesktopDirectiveKinds.Complete, null, null, nextFlow: route.NextFlow);
                 return End(state, IsCompleteOutcome(state.Spec, route.Target) ? DesktopDirectiveKinds.Complete : DesktopDirectiveKinds.Escalate,
                     route.Target, $"The run ended as '{route.Target}'.", route.Target, route.NextFlow);
+
+            case CatalogRouteKind.Halt when cause.Stops:
+                return End(state, DesktopDirectiveKinds.Halt, ReasonCancelled, $"A person stopped the run at stage '{stage.StageId}'.");
 
             case CatalogRouteKind.Halt:
                 return End(state, DesktopDirectiveKinds.Halt, ReasonHalted,
@@ -380,7 +386,7 @@ public static partial class CatalogFlowPolicy
             // An answer that was not offered changes nothing: the person is asked again.
             return AskRoutes(ask).TryGetValue(id, out var picked)
                 ? Take(answered with { DeliveryRefused = refusing && picked.Kind != CatalogRouteKind.Retry }, stage,
-                    Picked(ask.CanUndo) with { NeverStarted = ask.NeverStarted ? ask.ReasonCode : null }, picked)
+                    Picked(ask.CanUndo, picked) with { NeverStarted = ask.NeverStarted ? ask.ReasonCode : null }, picked)
                 : state;
         }
 
@@ -395,13 +401,14 @@ public static partial class CatalogFlowPolicy
         if (stage.Choices is { } choices)
         {
             return choices.ContainsKey(id) && stage.Routes?.GetValueOrDefault(id) is { } route
-                ? Take(WithAnswers(state, stage), stage, Picked(canUndo: true), route)
+                ? Take(WithAnswers(state, stage), stage, Picked(canUndo: true, route), route)
                 : state;
         }
         if (id != ChoiceApprove) return Decline(state, stage);
         return stage.IsGate ? Take(WithAnswers(state, stage), stage, CatalogRouteKeys.Pass) : state with { CurrentStageApproved = true };
 
-        Cause Picked(bool canUndo) => new(ChoiceKey, null, $"A person answered at stage '{stage.StageId}'.", canUndo, ByPerson: true);
+        Cause Picked(bool canUndo, CatalogRoute to)
+            => new(ChoiceKey, null, $"A person answered at stage '{stage.StageId}'.", canUndo, ByPerson: true, Stops: to.Kind == CatalogRouteKind.Halt);
     }
 
     private static CatalogFlowState Decline(CatalogFlowState state, CatalogStageSpec stage)

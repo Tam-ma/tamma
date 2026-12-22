@@ -607,6 +607,7 @@ public static partial class CatalogFlowPolicy
                 if (stage?.Routes?.Values.Any(HasOpenEndedAsk) == true) Need(BrainEngine.SpecAskTimeout);
                 if (stage?.Call is not null) Need(BrainEngine.SpecCall);
                 if (stage?.After is not null) Need(BrainEngine.SpecAfter);
+                if (stage is not null && CallsOf(stage).Any(c => c is { Type: CatalogCalls.TrackerAction, Key: CatalogCalls.FileIssue })) Need(BrainEngine.SpecFileIssue);
                 if (stage?.Brief?.Template is not null) Need(BrainEngine.SpecBriefFill);
                 if (stage?.HumanApprovalQuestion?.Template is not null) Need(BrainEngine.SpecQuestionFill);
                 if (stage?.QuestionsFrom is not null) Need(BrainEngine.SpecQuestionsFrom);

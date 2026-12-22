@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Tamma.Activities.BrainCell;
 
 namespace Tamma.ElsaServer.BrainCell;
@@ -12,6 +13,10 @@ public sealed record CatalogParts
     /// <summary>Not completed in this attempt of the stage, which is still going on.</summary>
     public List<int> Escalated { get; init; } = new();
     public List<int> Halted { get; init; } = new();
+
+    /// <summary>Those of <see cref="Halted"/> that a person stopped.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<int>? Stopped { get; init; }
 }
 
 /// <summary>Stages that run one child flow per target (<c>for_each</c> with <c>sub_flow</c>, engine 11).</summary>
@@ -98,12 +103,13 @@ public static partial class CatalogFlowPolicy
         var items = children.Select((child, i) =>
         {
             var id = CatalogTargets.IdOf(child.Target!.Value);
-            var (status, reason) = results.Single(r => r.InstanceId == childIds[i]).Outcome switch
+            var ended = results.Single(r => r.InstanceId == childIds[i]);
+            var (status, reason) = ended.Outcome switch
             {
                 OutcomeCompleted when receipt.Items!.Any(item => item.Id == id && item.ReasonCode == CatalogTargets.MergeConflict) => (CatalogTargets.Failed, CatalogTargets.MergeConflict),
                 OutcomeCompleted => (CatalogTargets.Succeeded, null),
                 OutcomeEscalated => (CatalogTargets.Failed, "failed"),
-                _ => (CatalogTargets.Unknown, "interrupted"),
+                _ => (CatalogTargets.Unknown, ended.Stopped ? ReasonCancelled : "interrupted"),
             };
             return new StepReceiptItem { Id = id, Status = status, ReasonCode = reason };
         }).ToList();
@@ -127,12 +133,14 @@ public static partial class CatalogFlowPolicy
             CatalogTargets.Failed => OutcomeEscalated,
             _ => OutcomeHalted,
         });
+        var stopped = how[OutcomeHalted].Where(n => receipt?.Items?.Any(i => i.Id == CatalogTargets.IdOf(n) && i.ReasonCode == ReasonCancelled) == true).ToList();
         var parts = PartsOf(before, stage);
         parts = new CatalogParts
         {
             Done = parts.Done.Concat(how[OutcomeCompleted]).Order().ToList(),
             Escalated = parts.Escalated.Concat(how[OutcomeEscalated]).ToList(),
             Halted = parts.Halted.Concat(how[OutcomeHalted]).ToList(),
+            Stopped = stopped.Count > 0 ? (parts.Stopped ?? new()).Concat(stopped).ToList() : parts.Stopped,
         };
         var targets = before.Targets!;
         var changed = targets.Changed.GetValueOrDefault(stage.StageId) ?? new();
@@ -165,6 +173,6 @@ public static partial class CatalogFlowPolicy
                 Parts = new Dictionary<string, CatalogParts>(state.Targets.Parts ?? new(), StringComparer.Ordinal) { [stage.StageId] = new CatalogParts { Done = parts.Done } },
             },
         };
-        return AfterChildren(state, stage, result, completed: result == OutcomeCompleted);
+        return AfterChildren(state, stage, result, completed: result == OutcomeCompleted, stopped: parts.Stopped?.Count == parts.Halted.Count);
     }
 }

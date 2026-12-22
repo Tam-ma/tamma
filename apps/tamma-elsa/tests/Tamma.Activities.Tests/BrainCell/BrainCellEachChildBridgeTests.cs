@@ -110,8 +110,8 @@ public class BrainCellEachChildBridgeTests
             Status = status ?? (reported.All(r => r == "ok") ? ReceiptStatus.Succeeded : ReceiptStatus.Failed),
             Items = children.Zip(reported).Where(c => c.Second != "none").Select(c => new StepReceiptItem
             {
-                Id = c.First.Target, Status = c.Second switch { "ok" => "succeeded", "halted" => "unknown", _ => "failed" },
-                ReasonCode = c.Second switch { "ok" => null, "halted" => "interrupted", "conflict" => "merge_conflict", _ => "failed" },
+                Id = c.First.Target, Status = c.Second switch { "ok" => "succeeded", "halted" or "cancelled" => "unknown", _ => "failed" },
+                ReasonCode = c.Second switch { "ok" => null, "halted" => "interrupted", "cancelled" => "cancelled", "conflict" => "merge_conflict", _ => "failed" },
             }).ToList(),
         }, children.Zip(outcomes ?? reported).Select(c => new InternalChildResult
         {
@@ -125,6 +125,47 @@ public class BrainCellEachChildBridgeTests
         var res = await JoinAsync(parent, reported);
         res.Ok.Should().BeTrue($"fan-in failed: {res.StatusCode} {res.Error}");
         return res.Value!;
+    }
+
+    private const string Halts = """ "routes": {"completed": "next", "escalated": "halt", "halted": "halt"} """;
+
+    /// <summary>One child ends as told: <c>person</c> stops it, or it reports a result of its own.</summary>
+    private async Task EndAsync(InternalChildSpawn child, string how)
+    {
+        var at = await _cell.NextAsync(At(child), "look", Done(how == "person" ? "wait" : how));
+        if (how == "person") await _cell.RespondAsync(at, WaitOf(at).WaitId, "no");
+    }
+
+    private static string CodeOf(InternalCellDirectiveResponse at)
+        => JsonSerializer.Serialize(at.Decision.Should().BeOfType<InternalCellDecision.Halt>().Subject.Reason.Code, BrainCellWire.Options).Trim('"');
+
+    // The client's own words for it never count.
+    [TestCase("cancelled", "person", "fine")]
+    [TestCase("cancelled", "person", "person")]
+    [TestCase("policy_violation", "person", "stopped")]
+    [TestCase("policy_violation", "person", "gave_up")]
+    [TestCase("policy_violation", "stopped", "fine")]
+    public async Task The_stage_is_cancelled_only_when_nothing_but_a_person_stopped_its_children(string code, string first, string second)
+    {
+        await CellAsync(Plan(EachChild(fields: Halts, each: Parallel), S("after")), Child());
+        var at = await SpawnedAsync(2);
+        await EndAsync(Body(at).Children[0], first);
+        await EndAsync(Body(at).Children[1], second);
+        static string Said(string how) => how switch { "fine" => "ok", "gave_up" => "escalated", "stopped" => "cancelled", _ => "halted" };
+        CodeOf(await JoinedAsync(at, Said(first), Said(second))).Should().Be(code);
+    }
+
+    [TestCase("cancelled", "person", "fine")]
+    [TestCase("policy_violation", "person", "stopped")]
+    [TestCase("policy_violation", "stopped", "person")]
+    public async Task One_child_after_the_other_counts_the_same(string code, string first, string second)
+    {
+        await CellAsync(Plan(EachChild(fields: Halts, each: """ "max": 8, "on_error": "continue" """), S("after")), Child());
+        var at = await SpawnedAsync(2);
+        await EndAsync(Body(at).Children.Single(), first);
+        at = await JoinedAsync(at, "halted");
+        await EndAsync(Body(at).Children.Single(), second);
+        CodeOf(await JoinedAsync(at, second == "fine" ? "ok" : "halted")).Should().Be(code);
     }
 
     private static void Is(BrainCellResult<InternalCellDirectiveResponse> res, int status, string code) => (res.StatusCode, res.Error).Should().Be((status, code));

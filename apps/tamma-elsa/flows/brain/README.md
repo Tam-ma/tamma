@@ -200,7 +200,7 @@ Ids match `^[a-z][a-z0-9_-]{0,31}$`.
 | `"next"` | The next stage in the list that is not `only_on_fail` or `finally`. After the last one the run is `completed`. |
 | `{"goto": S, "loop": L, "else": R, "reset": [L]}` | Go to stage S. Going back, or to the same stage, needs a `loop`. At the loop's cap the run takes `else` (at most 3 in a chain). Without one the stage fails for good with `loop_cap_reached`. |
 | `{"end": O}`, `"complete"` | End with outcome O; `"complete"` is `{"end": "completed"}`. |
-| `"escalate"`, `"halt"` | End the run, without a pause. |
+| `"escalate"`, `"halt"` | End the run, without a pause. For `halt` the client gets the code `policy_violation`, or `cancelled` when a person picked it (see below). |
 | `"ask"`, `{"ask": {"choices": {C: R}, "reason": X}}` | Pause for a person. Plain `ask` offers `retry` and `abort` (`aborted_by_person`). |
 | `"retry"`, `{"retry": {"attempts": 1}}` | Only as a person's choice. Runs the stage again with all its retries; with `attempts: 1`, one more failure uses them up. |
 
@@ -237,6 +237,12 @@ At run time:
 - A pause waits as long as an approval does (`timeout_seconds`, else an hour; engine 8 adds `none`) and survives a restart.
   Unanswered, it ends the run with `wait_expired`, after the undo the stage's `failed` route has.
   An answer that comes late or twice gets the run's ending.
+- **Who stopped the run.** A person's own choice, in an `ask` or among a gate's `choices`, whose route is `halt` ends the
+  run with the halt code `cancelled`: the person stopped it. Any other `halt` is the flow's and stays
+  `policy_violation`, also when the person's choice was a `loop` that ran out and its `else` is `halt`. A plain
+  "no" to an approval is a declined approval, not a stop. Either way a flow above sees `halted`.
+  When its own `halted` route is `halt`, it ends as `cancelled` too if a person stopped or cancelled the child. With a
+  child per target, that holds only when every child that did not complete was stopped by a person. The cell reads this from its own record.
 - Only a person can answer: `answered_by` must be `user`, and leaving it out is refused with
   `400 approval_requires_user`. The one exception is `decline` on a plain approval, which may be `auto`.
 - Once a receipt says `action_outcome: done`, the engine does not run the stage again by itself. A result
@@ -499,6 +505,8 @@ run is made: an older client would leave out a call, or show a template as it is
   `catalog/activity-catalog.json`; anything else is refused. A `verify_gate` has `checks` instead of a key.
 - A param is a literal or, where the catalog says `"fill": true`, a text to fill. A param with a fixed list of
   values takes only an enum or an input as placeholder; the client compares the filled value with the list.
+  A param with `max_chars` is free text of 1 to that many characters, before filling (checked here) and after (checked by the client).
+- A key with a `since_engine` of its own needs that engine; the others need the one of their type.
 - On the wire the calls are the last entries of the step's `exact_calls`. `after_calls` says how many of them come
   after the model's turn.
 
@@ -527,13 +535,30 @@ The client stops at the first call that is not done. For `after` its receipt lis
 - **A refusal in a child ends every flow above it as `not_delivered` too**, before any of their routes is looked
   at. Those flows run their `finally` stages, but no undo of their own.
 
+### `file_issue`: an issue for deferred work (engine 12)
+
+When a flow puts something off (tech debt, a known issue), this call files it as an issue, so that it is not lost:
+
+```json
+{ "stage_id": "defer", "title": "File the rest", "role": "developer", "kind": "bookkeeping", "reads_stages": ["review"],
+  "call": { "type": "tracker_action", "key": "file_issue", "params": {
+    "title": { "fill": "Later: {review.summary}" }, "body": { "fill": "{review.details}" }, "labels": ["tech-debt", "tamma:p3"] } } }
+```
+
+- `title` (up to 200 characters) and `body` (up to 4,000) are required. Both are plain text or a text to fill.
+- `labels` is optional: `tech-debt`, `known-issue` and `tamma:p0` to `tamma:p3`. None of them says how the issue is
+  worked on, so triage still looks at it.
+- It changes something and delivers nothing. The client asks the person where that is needed; a "no" takes `denied`.
+- A client that does not know the key says so and files nothing. The call then never counts as done: as a stage's
+  `call` it comes back `blocked`, which asks the person unless the stage has a `blocked` route.
+
 ### `{"fill": "…"}`: text only the client fills
 
 - Allowed for `brief`, `human_approval_question` and the params above. A placeholder is `{stage.field}` or
   `{input.name}`. The stage is in `reads_stages` and declares the field in its `output`; the flow declares the input.
 - The cell checks the placeholders when the flow loads and never fills them. The step carries `brief_fill` (its
   `brief` is then only the title), the wait carries `question_fill`, `questions_from` and the `reads_stages` they need.
-- A question has at most 1,000 characters, any other text 4,000, both before filling (checked here) and after
+- A question has at most 1,000 characters, a param its `max_chars`, any other text 4,000, both before filling (checked here) and after
   (checked by the client). A text that is too long is refused, never cut.
 - In a version that needs engine 9, any other text with `{` or `}` is refused.
 

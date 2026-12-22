@@ -106,7 +106,7 @@ public class BrainCellEachChildTests
         var spec = Flow("", S("list"), EachChild());
         CatalogFlowPolicy.RequiredEngine(spec).Should().Be(11);
         CatalogFlowPolicy.RequiredEngine(Flow("", S("list"), Each("each", "list"), Sub("run", "sample-child"))).Should().Be(7);
-        BrainEngine.ApiVersion.Should().Be(11);
+        BrainEngine.ApiVersion.Should().BeGreaterThanOrEqualTo(11);
 
         var file = SampleSubFlows.File("sample", spec);
         BrainFlowValidator.Read(file.Json, file.Path, BrainFlowLoader.PrivateServices()).Problems.Should().BeEmpty();

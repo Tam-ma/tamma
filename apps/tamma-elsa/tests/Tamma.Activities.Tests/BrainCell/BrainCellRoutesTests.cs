@@ -311,7 +311,26 @@ public class BrainCellRoutesTests
         }
         state = Break(state);
         Answer(state, "go-on").CurrentStageId.Should().Be("b");
-        Ended(Answer(state, "undo"), DesktopDirectiveKinds.Halt, CatalogFlowPolicy.ReasonHalted);
+        Ended(Answer(state, "undo"), DesktopDirectiveKinds.Halt, CatalogFlowPolicy.ReasonCancelled);
+    }
+
+    [Test]
+    public void A_run_a_person_stops_is_cancelled_and_one_the_flow_stops_is_halted()
+    {
+        const string loops = """ "loops": {"l": {"max": 1}} """;
+        var asked = Break(Start(loops, S("a", """
+            "max_retries": 0, "routes": {"failed": {"ask": {"choices": {"stop": "halt", "again": {"goto": "a", "loop": "l", "else": "halt"}}}}}
+            """), S("f", """ "finally": true """)));
+        Ended(Pass(Answer(asked, "stop")), DesktopDirectiveKinds.Halt, CatalogFlowPolicy.ReasonCancelled);
+        // The person asked for another try. That there is none left is the flow's rule.
+        var capped = Answer(Break(Answer(asked, "again")), "again");
+        Ended(Pass(capped), DesktopDirectiveKinds.Halt, CatalogFlowPolicy.ReasonHalted);
+        Ended(Pass(Stored(CatalogFlowPolicy.ApplyHumanResponse(asked, true, null))), DesktopDirectiveKinds.Halt, "wait_expired");
+
+        var gate = Start("", Gate("g", """ "choices": {"go": "Go", "stop": "Stop"}, "routes": {"go": "next", "stop": "halt"} """), S("b"));
+        Ended(Answer(gate, "stop"), DesktopDirectiveKinds.Halt, CatalogFlowPolicy.ReasonCancelled);
+        // A plain "no" is a declined approval, wherever the flow sends it.
+        Ended(Answer(Start("", Gate("g", """ "routes": {"denied": "halt"} """), S("b")), "decline"), DesktopDirectiveKinds.Halt, CatalogFlowPolicy.ReasonHalted);
     }
 
     [Test]
