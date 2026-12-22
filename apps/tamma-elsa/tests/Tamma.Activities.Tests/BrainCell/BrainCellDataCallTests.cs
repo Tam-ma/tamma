@@ -31,6 +31,10 @@ public class BrainCellDataCallTests
     private static string Data(string id, string? items = FromDraft, string fields = Reads, string key = "tracker.issue.create") => Call(id, Entry(key, items), fields);
     private static string For(string key) => PlainKeys.Contains(key) ? Data("b", null, "", key) : Data("b", key: key);
 
+    /// <summary>With retries to spend, so that only the rule for calls can keep it from being made again.</summary>
+    private static string WithRetries(string key) => PlainKeys.Contains(key)
+        ? Data("b", null, """ "max_retries": 3 """, key) : Data("b", fields: Reads + """, "max_retries": 3 """, key: key);
+
     private static CatalogFlowState AtCall(params string[] stages) => Send(Begin(null, "", stages));
     private static CatalogFlowState Report(CatalogFlowState s, ActionOutcome? outcome, ReceiptStatus status = ReceiptStatus.Succeeded)
         => Send(s, status, action: outcome, role: null);
@@ -41,7 +45,7 @@ public class BrainCellDataCallTests
     public void The_client_gets_where_the_list_is(string key)
     {
         Accepted("", S("draft"), For(key));
-        var step = CatalogFlowPolicy.StepFor(AtCall(S("draft"), For(key)));
+        var step = CatalogFlowPolicy.StepFor(AtCall(S("draft"), WithRetries(key)));
         BrainCellWire.Serialize(step.ExactCalls.Should().ContainSingle().Subject).Should().Be(
             $$$$"""{"type":"tracker_action","action":"{{{{key}}}}","params":{"items":{"from":"draft.issues"}}}""");
         step.ReadsStages.Should().Equal("draft");
@@ -74,10 +78,13 @@ public class BrainCellDataCallTests
         var call = new CatalogCall { Type = "tracker_action", Key = key };
         (call.Changes, call.Delivers).Should().Be((true, false));
 
-        var at = AtCall(S("draft"), For(key), S("next"));
+        var at = AtCall(S("draft"), WithRetries(key), S("next"));
+        at.CurrentStage!.MaxRetries.Should().Be(3);
+        CatalogFlowPolicy.StepFor(at).MaxRetries.Should().Be(0);
         Report(at, ActionOutcome.Done).CurrentStageId.Should().Be("next");
         Ended(Report(at, null), DesktopDirectiveKinds.Escalate, "missing_action_done");
         Ended(Report(at, null, ReceiptStatus.Failed), DesktopDirectiveKinds.Escalate, "stage_failed");
+        Ended(Stored(CatalogFlowPolicy.Advance(at, WaitForDesktopStepActivity.OutcomeSucceeded, null)), DesktopDirectiveKinds.Escalate, "invalid_receipt");
         Ended(Report(at, ActionOutcome.Denied), DesktopDirectiveKinds.Escalate, "blocked");
         Answer(Report(at, ActionOutcome.NeedsApproval), "approve").CurrentStageId.Should().Be("b");
         // What a client that does not know the key answers: a person decides.
