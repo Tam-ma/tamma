@@ -105,7 +105,7 @@ starts, to the newest version in each pinned range, and recorded on the run. Dir
 
 ## Engine versions
 
-`BrainEngine.ApiVersion` (now 3) rises when the activities, their inputs, the catalog spec fields, the
+`BrainEngine.ApiVersion` (now 4) rises when the activities, their inputs, the catalog spec fields, the
 bridge protocol or the event shapes change. `BrainEngine.Introduced` and `SpecFieldsIntroduced` record
 which engine added each activity, input or spec field; the
 catalog's `engines` table lists them, with the bridge protocols each engine speaks. A test fails
@@ -132,6 +132,23 @@ A `work` or `review_vote` stage in a catalog spec can list the stages whose outp
   a rework stage that reads the review.
 - The step sent to the client names the listed stages that have returned a result. The outputs stay on
   the client's computer; the client adds them to the step.
+
+## Undoing after a failure (`on_fail`, engine 4)
+
+```json
+{ "stage_id": "apply",  "title": "Apply",  "role": "devops", "kind": "work", "on_fail": { "goto": "undo" } },
+{ "stage_id": "undo",   "title": "Undo",   "role": "devops", "kind": "work", "only_on_fail": true, "reads_stages": ["apply"] }
+```
+
+- When a stage has used its retries, the run goes to `on_fail.goto`: a later stage marked `only_on_fail`.
+- `only_on_fail` stages that follow each other run in order, then the run ends. Put a failure report
+  there too. A run without a failure skips them.
+- The run then ends as `escalate` with the reason `failed_and_undone`, never as `complete`. If an undo
+  stage fails or its approval is refused, the run stops with `undo_failed` and names both stages.
+- A refused action, or a "no" to a stage's own approval, ends the run without undo: that stage changed
+  nothing. After an earlier change, use a gate stage with its own `on_fail`; it covers a "no" and an
+  expired wait.
+- The step budget does not cut an undo short.
 
 ## Callers
 

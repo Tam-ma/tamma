@@ -9,7 +9,7 @@ namespace Tamma.ElsaServer.BrainFlows;
 public static class BrainEngine
 {
     /// <summary>This cell's engine API version.</summary>
-    public const int ApiVersion = 3;
+    public const int ApiVersion = 4;
 
     /// <summary>Bridge protocol versions this cell speaks (<c>/internal/brain/v1/*</c>).</summary>
     public static readonly IReadOnlyList<string> ProtocolVersions = new[]
@@ -47,6 +47,10 @@ public static class BrainEngine
     /// <summary>The <c>reads_stages</c> field of a catalog spec stage.</summary>
     public const string SpecReadsStages = "stages.reads_stages";
 
+    /// <summary>The failure route of a catalog spec stage, and the mark on the stages it leads to.</summary>
+    public const string SpecOnFail = "stages.on_fail";
+    public const string SpecOnlyOnFail = "stages.only_on_fail";
+
     /// <summary>
     /// The engine version that introduced a field of the declarative catalog spec. An older cell
     /// drops a field it does not know without saying so, so a definition must declare the engine.
@@ -54,6 +58,8 @@ public static class BrainEngine
     public static readonly IReadOnlyDictionary<string, int> SpecFieldsIntroduced = new Dictionary<string, int>(StringComparer.Ordinal)
     {
         [SpecReadsStages] = 3,
+        [SpecOnFail] = 4,
+        [SpecOnlyOnFail] = 4,
     };
 
     /// <summary>The engine version a definition needs to use <paramref name="activityType"/> (and the input, when given).</summary>
