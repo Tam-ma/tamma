@@ -635,12 +635,10 @@ public class RunnerContractTests
     }
 
     [Test]
-    public void TheReviewInstructions_ListTheErrorHandlingCategory_LikeTheReviewPrompts()
+    public void TheReviewInstructions_ListTheErrorHandlingCategory()
     {
         var category = "bug|security|safety|error-handling|performance|convention|test-coverage";
         ReadRunnerFile("tamma-agent.yml").Should().Contain($"\"category\":\"{category}\"");
-        File.ReadAllText(Path.Combine(ElsaRoot(), "src", "Tamma.Api", "Prompts", "senior_developer", "code-review.md"))
-            .Should().Contain($"\"category\": \"{category}\"");
     }
 
     private static (int Exit, string Stdout) RunModelSeam(string seam, string fileName, string content, string? extra)
@@ -985,11 +983,8 @@ public class RunnerContractTests
     }
 
     [Test]
-    public void ReviewVerdict_IsOneContract_InThePrompt_TheRunner_AndTheFilter()
+    public void ReviewVerdict_IsOneContract_InTheRunner_AndTheFilter()
     {
-        var prompt = File.ReadAllText(Path.Combine(ElsaRoot(),
-            "src", "Tamma.Api", "Prompts", "senior_developer", "code-review.md"));
-        prompt.Should().Contain("\"summary\": {").And.Contain("\"decision\": \"APPROVE|REQUEST_CHANGES");
         ReadRunnerFile("tamma-agent.yml").Should().Contain("\"summary\":{\"decision\":\"APPROVE|REQUEST_CHANGES\"");
         ReadRunnerFile("scripts", "run-claude-code.sh").Should().Contain(".summary.decision");
     }

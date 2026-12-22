@@ -1,14 +1,14 @@
 using Microsoft.AspNetCore.Http;
 using Tamma.Api.Services.Agents;
 using Tamma.Api.Services.Conventions;
+using Tamma.Api.Services.PromptStore.Published;
 
 namespace Tamma.Api.Endpoints;
 
 /// <summary>
-/// Shared <c>(role, action)</c> boundary-parsing helper used by both
-/// <see cref="ConventionStoreEndpoints"/> and <see cref="PromptEndpoints"/>
-/// (I-5: lift TryParsePair out of <see cref="ConventionStoreEndpoints"/> so both
-/// surfaces validate the same taxonomy contract at the HTTP boundary).
+/// <c>(role, action)</c> checks at the HTTP boundary: <see cref="TryParsePair"/> for
+/// <see cref="ConventionStoreEndpoints"/>, <see cref="TryParsePrompt"/> for
+/// <see cref="PromptEndpoints"/>.
 ///
 /// <para>
 /// Validates two things:
@@ -77,5 +77,28 @@ internal static class RoleActionParsing
         }
 
         return true;
+    }
+
+    /// <summary>
+    /// The prompt endpoints' check: a known role, and an action the prompt store lists for it. Conventions stay on
+    /// the typed <see cref="TryParsePair"/>: their store is keyed by <see cref="AgentAction"/>.
+    /// </summary>
+    internal static bool TryParsePrompt(string? role, string? action, PublishedPromptState published, out IResult error)
+    {
+        error = Results.Empty;
+        if (string.IsNullOrWhiteSpace(role) || string.IsNullOrWhiteSpace(action))
+        {
+            error = Results.BadRequest(new { error = "Both role and action are required.", code = "INVALID_ROLE_ACTION" });
+            return false;
+        }
+
+        var knownRole = RolePhaseMap.NormalizeRole(role);
+        if (RolePhaseMap.ValidRoles.Contains(knownRole) && published.MayDo(knownRole, action)) return true;
+        var known = RolePhaseMap.ValidRoles.Contains(knownRole)
+                    && (RolePhaseMap.ValidActions.Contains(action) || RolePhaseMap.ValidRoles.Any(r => published.MayDo(r, action)));
+        error = known
+            ? Results.BadRequest(new { error = $"Role '{role}' has no action '{action}'.", code = "INELIGIBLE_ROLE_ACTION" })
+            : Results.BadRequest(new { error = $"Unknown role or action: '{role}', '{action}'.", code = "INVALID_ROLE_ACTION" });
+        return false;
     }
 }

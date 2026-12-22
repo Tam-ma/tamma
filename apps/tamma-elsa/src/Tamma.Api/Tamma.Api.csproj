@@ -73,14 +73,6 @@
     <EmbeddedResource Include="Auth/common-passwords.txt">
       <LogicalName>Tamma.Api.Auth.common-passwords.txt</LogicalName>
     </EmbeddedResource>
-    <!-- System prompt registry files (one per RolePhaseMap (role, action) cell
-         plus one _system.md per role). Loaded at static init by
-         Auth/PromptFileLoader.cs; the LogicalName keeps the path verbatim
-         (forward slashes) so role/action parsing is deterministic instead of
-         relying on MSBuild's default resource-name mangling. -->
-    <EmbeddedResource Include="Prompts/**/*.md">
-      <LogicalName>Prompts/%(RecursiveDir)%(Filename)%(Extension)</LogicalName>
-    </EmbeddedResource>
   </ItemGroup>
 
   <!-- Story 40-1 AC7 — the canonical GitHub Actions runner set, embedded so the

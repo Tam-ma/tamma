@@ -15,6 +15,14 @@ public class KeptPromptSetRow
     public string Envelope { get; set; } = null!;
 }
 
+/// <summary>A role's system prompt the store published at some time, so that a hash is never taken for another role's or another kind of file.</summary>
+public class KeptSystemPrompt
+{
+    public string Store { get; set; } = null!;
+    public string Role { get; set; } = null!;
+    public string Sha256 { get; set; } = null!;
+}
+
 /// <summary>One prompt file, byte for byte, by its hash.</summary>
 public class KeptPrompt
 {

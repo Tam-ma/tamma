@@ -28,10 +28,7 @@ public sealed class ConventionStoreSeederOptions
 ///
 /// <para><b>Single source of truth / anti-drift.</b> The <c>(role, action)</c>
 /// keyset comes from <see cref="ConventionSeedSpecs.Build"/>, which iterates
-/// <c>RolePhaseMap.EligibleActions</c> — the IDENTICAL iteration the prompt
-/// registry (<c>PromptFileLoader.Build</c> behind <c>SystemPrompts</c>) uses. The two seeds
-/// share one source, so they cannot drift; an anti-drift test pins the three
-/// keysets (prompt registry, convention seed, taxonomy) set-equal.</para>
+/// <c>RolePhaseMap.EligibleActions</c>; an anti-drift test pins the two set-equal.</para>
 ///
 /// <para><b>DbContext / DB targeting (unified-tenancy Phase 3).</b>
 /// System-default rows are NOT tenant bound (<c>tenant_id IS NULL</c>) — they

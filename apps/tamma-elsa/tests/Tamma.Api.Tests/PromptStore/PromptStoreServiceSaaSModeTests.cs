@@ -2,6 +2,7 @@ using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
 using NUnit.Framework;
 using Tamma.Api.Services.PromptStore;
+using Tamma.Api.Tests.PromptStore.Published;
 using Tamma.Api.Tests.Infrastructure;
 using Tamma.Core;
 using Tamma.Data;
@@ -48,7 +49,7 @@ public class PromptStoreServiceSaaSModeTests
         // on top — they don't rely on the ambient id for row selection.
         tc.SetTenantId(AmbientTenant);
         _repo = new PromptRepository(_fx.Factory, tc);
-        _service = new PromptStoreService(_repo);
+        _service = new PromptStoreService(_repo, MadeUpPrompts.State());
     }
 
     [TearDown]
@@ -91,7 +92,7 @@ public class PromptStoreServiceSaaSModeTests
         var resolved = await _service.ResolveRoleActionForTenantAsync(tenantId, Role, Action);
 
         resolved.Template.Should().Be("TENANT-OVERRIDDEN");
-        resolved.SystemPrompt.Should().Be(Tamma.Api.Auth.SystemPrompts.RoleSystemPrompts[Role]);
+        resolved.SystemPrompt.Should().Be(MadeUpPrompts.System(Role));
     }
 
     [Test]
@@ -107,7 +108,7 @@ public class PromptStoreServiceSaaSModeTests
         var resolved = await _service.ResolveRoleActionForTenantAsync(tenantId, Role, Action);
 
         resolved.Source.Should().Be(PromptSource.SystemRoleAction);
-        resolved.Template.Should().Be(Tamma.Api.Auth.SystemPrompts.GetRoleAction(Role, Action)!.Template);
+        resolved.Template.Should().Be(MadeUpPrompts.Task(Role, Action));
         resolved.SystemPrompt.Should().Be("TENANT ROLE PROMPT");
     }
 
@@ -116,7 +117,7 @@ public class PromptStoreServiceSaaSModeTests
     {
         var resolved = await _service.ResolveRoleActionForTenantAsync(AmbientTenant, Role, Action);
 
-        resolved.SystemPrompt.Should().Be(Tamma.Api.Auth.SystemPrompts.GetRoleAction(Role, Action)!.SystemPrompt);
+        resolved.SystemPrompt.Should().Be(MadeUpPrompts.System(Role));
     }
 
     [Test]
@@ -128,7 +129,7 @@ public class PromptStoreServiceSaaSModeTests
 
         resolved.Should().NotBeNull();
         resolved.Source.Should().Be(PromptSource.SystemRoleAction);
-        resolved.Template.Should().Contain("implementation plan");
+        resolved.Template.Should().Be(MadeUpPrompts.Task(Role, Action));
     }
 
     [Test]
@@ -221,7 +222,7 @@ public class PromptStoreServiceSaaSModeTests
         var acmeResolved = await _service.ResolveRoleActionForTenantAsync(acme, Role, Action);
         var foreignContext = new TenantContext();
         foreignContext.SetTenantId(globex);
-        var foreignStore = new PromptStoreService(new PromptRepository(_fx.Factory, foreignContext));
+        var foreignStore = new PromptStoreService(new PromptRepository(_fx.Factory, foreignContext), MadeUpPrompts.State());
         Assert.ThrowsAsync<InvalidOperationException>(() => _service.ResolveRoleActionForTenantAsync(globex, Role, Action));
         var globexResolved = await foreignStore.ResolveRoleActionForTenantAsync(globex, Role, Action);
 

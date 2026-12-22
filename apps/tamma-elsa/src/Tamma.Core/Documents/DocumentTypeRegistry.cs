@@ -5,7 +5,7 @@ namespace Tamma.Core.Documents;
 
 /// <summary>
 /// The fail-loud, static, immutable document type registry (Story 39-2 AC4;
-/// Design Decision D3). Mirrors the <c>SystemPrompts</c> / <c>RolePhaseMap</c>
+/// Design Decision D3). Mirrors the <c>RolePhaseMap</c>
 /// facade shape: a pure <see cref="BuildIndex"/> core validates the registration
 /// list at static init (a bad registration refuses to load), and
 /// <see cref="Resolve(string)"/> never returns null or a silent default.
@@ -106,7 +106,7 @@ public static class DocumentTypeRegistry
     }
 
     /// <summary>
-    /// Pure core (PromptFileLoader.Build style): build the key→type index from a
+    /// Pure core: build the key→type index from a
     /// registration list, validating each type. Test-drivable with fakes.
     /// </summary>
     /// <exception cref="TammaError">

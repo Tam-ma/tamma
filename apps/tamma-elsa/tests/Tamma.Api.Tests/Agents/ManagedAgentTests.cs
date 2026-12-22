@@ -12,6 +12,7 @@ using Tamma.Api.Services.Providers;
 using Tamma.Api.Services.Security;
 using Tamma.Data.Entities;
 using Tamma.Data.Repositories;
+using Tamma.Api.Tests.PromptStore.Published;
 
 namespace Tamma.Api.Tests.Agents;
 
@@ -1165,6 +1166,30 @@ public class ManagedAgentTests
         run.HttpStatusCode.Should().Be(422);
         _runner.VerifyNoOtherCalls();
         AssertExactlyOneTerminalFailed();
+    }
+
+    [Test]
+    public async Task RunAsync_ActionTheStoreDoesNotListForTheRole_WithoutAPhase_FailsWith_AgentUnresolved()
+    {
+        var agents = new Mock<IAgentRepository>(MockBehavior.Strict);
+        var registry = new Mock<IAgentRegistryService>(MockBehavior.Strict);
+        var prompts = MadeUpPrompts.State(new Dictionary<string, string>
+        {
+            ["developer/_system"] = SignedPromptStore.File("x"), ["developer/implement-feature"] = SignedPromptStore.File("x"),
+        });
+        var resolver = new AgentResolverService(Mock.Of<IAgentConfigRepository>(), null, NullLogger<AgentResolverService>.Instance,
+            registry.Object, agents.Object, _events, prompts: prompts);
+        var sut = new ManagedAgent(
+            _gate.Object, _budget.Object, resolver, _credentials.Object,
+            _runner.Object, _pricing.Object, _markup, _usage, _events, NullLogger<ManagedAgent>.Instance);
+
+        var run = await sut.RunAsync(Req(Guid.NewGuid(), "developer", "self-review"));
+
+        run.FailureCode.Should().Be(AgentRunFailureCodes.AgentUnresolved);
+        run.HttpStatusCode.Should().Be(422);
+        run.FailureReason.Should().Contain("self-review");
+        registry.VerifyNoOtherCalls();
+        _runner.VerifyNoOtherCalls();
     }
 
     // -------------------------------------------------------------------

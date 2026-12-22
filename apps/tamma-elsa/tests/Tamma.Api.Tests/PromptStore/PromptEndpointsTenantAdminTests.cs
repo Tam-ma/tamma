@@ -7,6 +7,7 @@ using Tamma.Api.Auth;
 using Tamma.Api.Dtos.Prompts;
 using Tamma.Api.Endpoints;
 using Tamma.Api.Services.PromptStore;
+using Tamma.Api.Tests.PromptStore.Published;
 using Tamma.Api.Tests.Infrastructure;
 using Tamma.Data;
 using Tamma.Data.Entities;
@@ -56,7 +57,7 @@ public class PromptEndpointsTenantAdminTests
             new TenantContext(),
             new PlatformEventRepository(_fx.Cp));
         var events = new PromptEventsService(eventRepo);
-        _store = new PromptStoreService(repo, events);
+        _store = new PromptStoreService(repo, MadeUpPrompts.State(), events);
     }
 
     [TearDown]
@@ -114,7 +115,7 @@ public class PromptEndpointsTenantAdminTests
             MaxTokens: null);
 
         var result = await PromptEndpoints.UpsertPrompt(
-            "developer", "plan-implementation", req, _store, principal, tc);
+            "developer", "plan-implementation", req, _store, principal, tc, published: MadeUpPrompts.State());
 
         result.Should().NotBeNull();
 
@@ -153,7 +154,7 @@ public class PromptEndpointsTenantAdminTests
         // IResult unwrapping but still covers the dispatch path).
         var memberPrincipal = PrincipalWithUserId(Guid.NewGuid(), "member");
         var result = await PromptEndpoints.GetPrompt(
-            "developer", "plan-implementation", _store, memberPrincipal, tc);
+            "developer", "plan-implementation", _store, memberPrincipal, tc, published: MadeUpPrompts.State());
         result.Should().NotBeNull();
         await AssertOkAsync(result);
 
@@ -176,7 +177,7 @@ public class PromptEndpointsTenantAdminTests
 
         var admin = PrincipalWithUserId(Guid.NewGuid(), "owner");
         var result = await PromptEndpoints.DeletePrompt(
-            "developer", "plan-implementation", _store, admin, tc);
+            "developer", "plan-implementation", _store, admin, tc, published: MadeUpPrompts.State());
 
         result.Should().NotBeNull();
 
@@ -220,7 +221,7 @@ public class PromptEndpointsTenantAdminTests
         var principal = PrincipalWithUserId(userId, "owner");
 
         var result = await PromptEndpoints.GetPrompt(
-            "developer", "deploy", _store, principal, tc);
+            "developer", "deploy", _store, principal, tc, published: MadeUpPrompts.State());
 
         var (status, body) = await ExecuteAsync(result);
         status.Should().Be(StatusCodes.Status400BadRequest, "ineligible pair → 400 INELIGIBLE_ROLE_ACTION");
@@ -234,7 +235,7 @@ public class PromptEndpointsTenantAdminTests
         var principal = PrincipalWithUserId(Guid.NewGuid(), "owner");
 
         var result = await PromptEndpoints.GetPrompt(
-            "not-a-role", "plan-implementation", _store, principal, tc);
+            "not-a-role", "plan-implementation", _store, principal, tc, published: MadeUpPrompts.State());
 
         var (status, body) = await ExecuteAsync(result);
         status.Should().Be(StatusCodes.Status400BadRequest);
@@ -251,7 +252,7 @@ public class PromptEndpointsTenantAdminTests
         var req = new RenderPromptRequest(new Dictionary<string, System.Text.Json.JsonElement>());
 
         var result = await PromptEndpoints.RenderPrompt(
-            "developer", "deploy", req, _store, principal, tc);
+            "developer", "deploy", req, _store, principal, tc, published: MadeUpPrompts.State());
 
         var (status, body) = await ExecuteAsync(result);
         status.Should().Be(StatusCodes.Status400BadRequest);
@@ -267,7 +268,7 @@ public class PromptEndpointsTenantAdminTests
         var req = new UpsertPromptRequest(Template: "X", SystemPrompt: null, Variables: null, EnableTools: null, MaxTokens: null);
 
         var result = await PromptEndpoints.UpsertPrompt(
-            "developer", "deploy", req, _store, principal, tc);
+            "developer", "deploy", req, _store, principal, tc, published: MadeUpPrompts.State());
 
         var (status, body) = await ExecuteAsync(result);
         status.Should().Be(StatusCodes.Status400BadRequest);
@@ -282,7 +283,7 @@ public class PromptEndpointsTenantAdminTests
         var principal = PrincipalWithUserId(userId, "admin");
 
         var result = await PromptEndpoints.DeletePrompt(
-            "developer", "deploy", _store, principal, tc);
+            "developer", "deploy", _store, principal, tc, published: MadeUpPrompts.State());
 
         var (status, body) = await ExecuteAsync(result);
         status.Should().Be(StatusCodes.Status400BadRequest);
@@ -299,7 +300,7 @@ public class PromptEndpointsTenantAdminTests
         var principal = PrincipalWithUserId(Guid.NewGuid(), "member");
 
         var result = await PromptEndpoints.GetPrompt(
-            "developer", "deploy", _store, principal, tc);
+            "developer", "deploy", _store, principal, tc, published: MadeUpPrompts.State());
 
         var (status, body) = await ExecuteAsync(result);
         status.Should().Be(StatusCodes.Status400BadRequest);
@@ -318,10 +319,10 @@ public class PromptEndpointsTenantAdminTests
 
         var tcA = new TenantContext();
         tcA.SetTenantId(acme);
-        var storeA = new PromptStoreService(new PromptRepository(_fx.Factory, tcA));
+        var storeA = new PromptStoreService(new PromptRepository(_fx.Factory, tcA), MadeUpPrompts.State());
         var tcG = new TenantContext();
         tcG.SetTenantId(globex);
-        var storeG = new PromptStoreService(new PromptRepository(_fx.Factory, tcG));
+        var storeG = new PromptStoreService(new PromptRepository(_fx.Factory, tcG), MadeUpPrompts.State());
 
         var adminA = PrincipalWithUserId(Guid.NewGuid(), "admin");
         var adminG = PrincipalWithUserId(Guid.NewGuid(), "admin");
@@ -329,23 +330,23 @@ public class PromptEndpointsTenantAdminTests
         await PromptEndpoints.UpsertPrompt(
             "developer", "plan-implementation",
             new UpsertPromptRequest(Template: "ACME-PROMPT", SystemPrompt: null, Variables: null, EnableTools: null, MaxTokens: null),
-            storeA, adminA, tcA);
+            storeA, adminA, tcA, published: MadeUpPrompts.State());
 
         await PromptEndpoints.UpsertPrompt(
             "developer", "plan-implementation",
             new UpsertPromptRequest(Template: "GLOBEX-PROMPT", SystemPrompt: null, Variables: null, EnableTools: null, MaxTokens: null),
-            storeG, adminG, tcG);
+            storeG, adminG, tcG, published: MadeUpPrompts.State());
 
         // Acme's GET sees Acme's row only
         var acmeMember = PrincipalWithUserId(Guid.NewGuid(), "member");
         var acmeRes = await PromptEndpoints.GetPrompt(
-            "developer", "plan-implementation", storeA, acmeMember, tcA);
+            "developer", "plan-implementation", storeA, acmeMember, tcA, published: MadeUpPrompts.State());
         await AssertOkAsync(acmeRes);
 
         // Globex's GET sees Globex's row only
         var globexMember = PrincipalWithUserId(Guid.NewGuid(), "member");
         var globexRes = await PromptEndpoints.GetPrompt(
-            "developer", "plan-implementation", storeG, globexMember, tcG);
+            "developer", "plan-implementation", storeG, globexMember, tcG, published: MadeUpPrompts.State());
         await AssertOkAsync(globexRes);
 
         // Verify the persisted rows via the service surface — the GET path
@@ -392,7 +393,7 @@ public class PromptEndpointsTenantAdminTests
 
         var memberPrincipal = PrincipalWithUserId(memberUserId, "member");
         var result = await PromptEndpoints.GetPrompt(
-            "developer", "plan-implementation", _store, memberPrincipal, tc);
+            "developer", "plan-implementation", _store, memberPrincipal, tc, published: MadeUpPrompts.State());
         await AssertOkAsync(result);
 
         var resolved = await _store.ResolveRoleActionForTenantAsync(
@@ -413,7 +414,7 @@ public class PromptEndpointsTenantAdminTests
             SystemPrompt: null, Variables: null, EnableTools: null, MaxTokens: null);
 
         var result = await PromptEndpoints.UpsertPrompt(
-            "developer", "plan-implementation", req, _store, principal, tc);
+            "developer", "plan-implementation", req, _store, principal, tc, published: MadeUpPrompts.State());
         ((IStatusCodeHttpResult)result).StatusCode.Should().Be(404);
         (await _store.ListUserOverridesAsync(userId)).Should().BeEmpty();
     }

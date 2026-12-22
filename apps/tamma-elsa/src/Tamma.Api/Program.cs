@@ -1456,6 +1456,7 @@ builder.Services.AddHealthChecks()
         name: "db-role-least-privilege",
         failureStatus: Microsoft.Extensions.Diagnostics.HealthChecks.HealthStatus.Unhealthy,
         tags: new[] { "ready" })
+    .AddCheck<Tamma.Api.Services.PromptStore.Published.PublishedPromptsHealthCheck>(name: "prompts", tags: new[] { "ready" })
     // Unhealthy on /health while runner tool calls are not approved automatically because their
     // records cannot be saved (not on /health/ready: the database is the cause, not this pod).
     .AddCheck<Tamma.Api.Services.RunnerChannel.RunnerApprovalRecordsHealthCheck>(
@@ -2136,10 +2137,7 @@ app.MapHealthChecks("/health/live", new Microsoft.AspNetCore.Diagnostics.HealthC
 {
     Predicate = _ => false
 });
-app.MapHealthChecks("/health/ready", new Microsoft.AspNetCore.Diagnostics.HealthChecks.HealthCheckOptions
-{
-    Predicate = check => check.Tags.Contains("ready")
-});
+app.MapHealthChecks("/health/ready", Tamma.Api.Services.PromptStore.Published.PublishedPromptsHealthCheck.Ready);
 
 // ────────────────────────────────────────────────────────────────────────────
 // Minimal API Endpoints

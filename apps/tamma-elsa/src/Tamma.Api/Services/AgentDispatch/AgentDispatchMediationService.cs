@@ -62,6 +62,8 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
     /// coarsening the miss into a hard trigger failure.</summary>
     internal const string DispatchAcceptedPrefix = PlatformErrorText.DispatchAcceptedPrefix;
 
+    private readonly Tamma.Api.Services.PromptStore.Published.PublishedPromptState? _prompts;
+
     public AgentDispatchMediationService(
         IGitRepoAuthorizer authorizer,
         IPlatformResolver platformResolver,
@@ -71,8 +73,10 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
         ILogger<AgentDispatchMediationService> logger,
         IAgentRunWaitRecorder? waitRecorder = null,
         IAgentRunPromptRenderer? promptRenderer = null,
-        Tamma.Api.Services.RunnerChannel.RunnerChannelOptions? runnerChannel = null)
+        Tamma.Api.Services.RunnerChannel.RunnerChannelOptions? runnerChannel = null,
+        Tamma.Api.Services.PromptStore.Published.PublishedPromptState? prompts = null)
     {
+        _prompts = prompts;
         // Optional: without it (or with no public URL) runs are dispatched with no channel.
         _runnerChannel = runnerChannel;
         // Optional: without it, a dispatch that names a role and action fails closed.
@@ -591,7 +595,7 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
     private async Task<(DispatchAgentRunRequest? Body, string? Error)> AddRolePromptAsync(
         Guid? tenantId, DispatchAgentRunRequest body, CancellationToken ct)
     {
-        if (AgentRunRolePrompt.Validate(body.Role, body.Action) is { } invalid)
+        if (AgentRunRolePrompt.Validate(body.Role, body.Action, _prompts) is { } invalid)
             return (null, invalid);
         var role = body.Role!.Trim();
         var action = body.Action!.Trim();

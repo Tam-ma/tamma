@@ -594,8 +594,7 @@ public class DesktopDebugPolicyTests
         foreach (var stage in new[] { P.Intake, P.Gather, P.Instrument, P.Reproduce, P.Hypothesize, P.Experiment, P.RootCauseStage, P.RootCauseReview, P.Fix, P.Verify, P.Review })
         {
             var (role, action) = P.StagePrompts[stage];
-            var path = Path.Combine(RepoRoot(), "apps", "tamma-elsa", "src", "Tamma.Api", "Prompts", role, action + ".md");
-            File.Exists(path).Should().BeTrue($"{stage} uses {role}/{action}");
+            Tamma.Api.Services.Agents.RolePhaseMap.IsRoleEligibleForPhase(action, role).Should().BeTrue($"{stage} uses {role}/{action}");
             P.StepFor(P.Initial() with { Stage = stage, Hypotheses = new[] { new DebugHypothesis("h1", 1) } })
                 .Brief.Should().Contain($"{role} `{action}`");
         }

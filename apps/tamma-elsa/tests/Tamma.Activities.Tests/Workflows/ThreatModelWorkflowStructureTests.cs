@@ -157,20 +157,6 @@ public class ThreatModelWorkflowStructureTests
     }
 
     [Test]
-    public void TheTemplate_KeepsToolsOff_AndDeclaresEveryVariableTheBindingSends()
-    {
-        var template = Tamma.Api.Auth.SystemPrompts.GetRoleAction(
-            AgentRole.Security.ToWire(), AgentAction.ThreatModel.ToWire());
-
-        template.Should().NotBeNull();
-        template!.EnableTools.Should().BeFalse("the template is what keeps this cell's tools off");
-        template.Variables.Should().Contain(new[] { "workItemJson", "planJson", "contextFindings", "conventions" },
-            "every producer variable the binding sends must be declared, or it is dropped at render");
-        template.Template.Should().Contain("{{contextFindings}}")
-            .And.Contain("credit no mitigation that the inputs do not state");
-    }
-
-    [Test]
     public void EveryPathThatDispatches_ReadsTheConsumedDocuments()
     {
         var connections = Flowchart().Connections;

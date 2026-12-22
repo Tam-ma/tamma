@@ -1,55 +1,24 @@
 using FluentAssertions;
 using NUnit.Framework;
-using Tamma.Api.Auth;
 using Tamma.Core.Documents;
 using Tamma.ElsaServer.Workflows.Helpers;
 
 namespace Tamma.Activities.Tests.Workflows;
 
 /// <summary>
-/// Prompt-cell ↔ caller-parser CONTRACT drift test.
+/// What each prompt's caller needs back.
 ///
-/// <para><b>Why this exists:</b> Elsa workflows dispatch <c>llm-call</c> with a
-/// <c>(role, action)</c> pair and then parse the reply with FAIL-CLOSED parsers
-/// (<c>ResearchParsing</c>, <c>AmbiguityParsing</c>, <c>DecompositionParsing</c>,
-/// <c>ClarifyParsing</c>, <c>DesignParsing</c>, <c>PlanValidationHelper</c>, inline
-/// validators…). The prompt body that TELLS the model which JSON fields to emit
-/// lives in a separate artifact — <c>Prompts/{role}/{action}.md</c>, loaded by
-/// <c>PromptFileLoader</c> and resolved via <see cref="SystemPrompts.GetRoleAction"/>.
-/// Nothing bound the two: a cell could be reused (or its template rewritten) with a
-/// reply shape the caller's parser fails closed on, and no test noticed until
-/// runtime. Commit <c>580d355</c> fixed exactly two such taxonomy collisions
-/// (<c>propose-design</c> and <c>incorporate-answers</c> had to be minted because a
-/// shared cell was being parsed two different ways). This test turns that
-/// convention into a build gate.</para>
+/// <para>Elsa workflows dispatch <c>llm-call</c> with a <c>(role, action)</c> pair and parse the reply
+/// with fail-closed parsers. This table names, per pair, the parser and the JSON fields it requires.
+/// The prompts themselves are in <c>Tam-ma/flows</c>, so whether a prompt asks for those fields is checked
+/// there, against <c>contracts/reply-fields.v1.json</c>, which <c>ReplyFieldsFile</c> writes from this table and the parsers.</para>
 ///
-/// <para><b>Mechanism — two halves:</b></para>
-/// <list type="number">
-///   <item><b>Binding satisfaction</b> (<see cref="EveryBoundCell_TemplateStillCarriesEveryParserRequiredToken"/>):
-///   a hand-maintained map pins, per parser-backed <c>(role, action)</c> cell, the
-///   JSON field tokens the caller's parser slices. The system template for that
-///   cell must literally contain every token (each requirement is a group of
-///   ALTERNATIVES — e.g. <c>"tasks"|"steps"</c> — satisfied by any one member,
-///   mirroring parsers that accept several spellings). Editing a template out of
-///   its contract fails the build naming the cell, the missing token, and the
-///   parser that fails closed on it.</item>
-///   <item><b>Coverage guard</b> (<see cref="EveryDispatchedPair_IsBoundOrExplicitlyAllowlisted"/>):
-///   re-uses <see cref="TaxonomyDriftBuildTests.EnumerateAllDispatchPairs"/> (the
-///   reflection over compiled workflow graphs) to enumerate every <c>(role, action)</c>
-///   an <c>llm-call</c> dispatch actually emits, and asserts each pair is EITHER in
-///   the binding map OR in an explicit, justified allowlist of pairs whose callers
-///   consume free text / lenient-with-fallback output. A NEW dispatch pair that is
-///   neither fails the build, forcing its author to declare the contract (or the
-///   absence of one) the day the dispatch is written — this is what catches the
-///   next cell-reuse-with-a-different-shape.</item>
-/// </list>
+/// <para><b>Coverage guard</b> (<see cref="EveryDispatchedPair_IsBoundOrExplicitlyAllowlisted"/>):
+/// every pair a compiled workflow dispatches (<see cref="TaxonomyDriftBuildTests.EnumerateAllDispatchPairs"/>)
+/// is either in the binding map or in an allowlist with its reason, so a new dispatch has to declare its
+/// contract.</para>
 ///
-/// <para><b>Known pre-existing violations</b> are baselined in
-/// <see cref="KnownContractViolations"/> (a ratchet: entries may only be removed,
-/// and a stale entry — one whose template now satisfies its contract — fails the
-/// build so the baseline cannot rot).</para>
-///
-/// <para><b>Contract declared, dispatch pending</b> is a fourth state, recorded in
+/// <para><b>Contract declared, dispatch pending</b> is a third state, recorded in
 /// <see cref="PendingProducerCells"/> (Story 41-1b AC6). A producing cell that no
 /// compiled workflow dispatches yet cannot be a live <see cref="Bindings"/> entry —
 /// the stale-classification guard in
@@ -295,8 +264,7 @@ public class ContractBindingTests
             // The shipped template — which instructed a markdown issue-comment report
             // (## Summary / ### Key Findings / ### Action Items) with NO JSON fence at all, so a
             // produce through the cell could not even be INGESTED — was rewritten to the prose
-            // envelope in the same change (version 1 → 2), and its
-            // TemplateExampleConformanceTests.KnownNonConformingTemplates baseline deleted.
+            // envelope in the same change (version 1 → 2).
             [("architect", "write-adr")] = new("ProseDocumentType.Validate",
             [
                 One("\"kind\""), One("\"audience\""), One("\"title\""), One("\"body\""),
@@ -308,8 +276,7 @@ public class ContractBindingTests
             // IncidentDiagnosisWorkflow binds (devops, incident-rootcause), the cell 41-1a minted
             // for it; the shape authority is DiagnosisDocumentType.Validate, token-for-token the
             // (senior_developer, debug-rootcause) entry. The template already instructed the
-            // Diagnosis wire, so it is unchanged; its TemplateExampleConformanceTests pending
-            // entry moved here.
+            // Diagnosis wire, so it is unchanged.
             [("devops", "incident-rootcause")] = new("DiagnosisDocumentType.Validate",
             [
                 One("\"analysisSummary\""), One("\"hypotheses\""), One("\"rank\""),
@@ -439,51 +406,28 @@ public class ContractBindingTests
             ]),
         };
 
-    // ====================================================================
-    // Exposed surfaces for TemplateExampleConformanceTests
-    // ====================================================================
-
     /// <summary>
-    /// Every bound cell key, whatever its parser authority. Exposed so
-    /// <see cref="TemplateExampleConformanceTests"/> can assert its
-    /// non-conformance baseline lists ONLY unbound cells — derived from the SAME
-    /// <see cref="Bindings"/> map, so there is no second hand-maintained list to drift.
+    /// The reader of each pair, and the reply fields its prompt has to ask for. No reader for the pairs of
+    /// <see cref="IntentionallyUnbound"/>; <c>ReplyFieldsFile</c> says what those read.
     /// </summary>
-    internal static IReadOnlyCollection<(string Role, string Action)> AllBoundCells =>
-        Bindings.Keys.ToList();
+    internal static IEnumerable<(string Role, string Action, string? Parser, IReadOnlyList<string> Fields)> ReplyReaders()
+    {
+        static IReadOnlyList<string> Names(CellContract c)
+            => c.RequiredTokenGroups.SelectMany(g => g).Where(t => t.StartsWith('"')).Select(t => t.Trim('"')).ToList();
+        return Bindings.Select(b => (b.Key.Role, b.Key.Action, (string?)b.Value.Parser, Names(b.Value)))
+            .Concat(PendingProducerCells.Select(b => (b.Key.Role, b.Key.Action, (string?)b.Value.IntendedContract.Parser, Names(b.Value.IntendedContract))))
+            .Concat(IntentionallyUnbound.Keys.Select(k => (k.Role, k.Action, (string?)null, (IReadOnlyList<string>)[])))
+            .Concat(ReviewProducerDispatchablePairs.Keys.Select(k => (k.Role, k.Action, (string?)null, (IReadOnlyList<string>)[])));
+    }
 
     /// <summary>
     /// The DocumentType-backed subset of <see cref="Bindings"/>:
     /// (role, action) → the <c>"XxxDocumentType.Validate"</c> authority string.
-    /// <see cref="TemplateExampleConformanceTests"/> sweeps exactly this set — a new
-    /// lifecycle binding joins the example-conformance gate the day its Bindings
-    /// entry is written, with no second map to update.
     /// </summary>
     internal static IReadOnlyDictionary<(string Role, string Action), string> DocumentTypeValidatedCells =>
         Bindings
             .Where(kv => kv.Value.Parser.EndsWith("DocumentType.Validate", StringComparison.Ordinal))
             .ToDictionary(kv => kv.Key, kv => kv.Value.Parser);
-
-    // ====================================================================
-    // Known pre-existing contract violations — a RATCHET, not an escape hatch
-    // ====================================================================
-
-    /// <summary>
-    /// Cells whose shipped template ALREADY fails its callers' parser contract
-    /// (discovered while authoring this test). Baselining keeps the build green
-    /// while making the debt explicit and un-growable: (a) any NEW violation still
-    /// fails, (b) a baselined cell whose template is fixed makes its entry STALE
-    /// and fails until the entry is deleted. Entries may only ever be REMOVED.
-    /// </summary>
-    private static readonly IReadOnlyDictionary<(string Role, string Action), string> KnownContractViolations =
-        new Dictionary<(string, string), string>
-        {
-            // EMPTY — the three violations discovered while authoring this test
-            // ((tester, write-tests) and (devops, deploy)/(devops, rollback), whose
-            // templates instructed file-format output their parsers fail closed on)
-            // have been fixed: the templates now instruct the JSON shapes their
-            // callers' parsers require. Entries may only ever be REMOVED, never added.
-        };
 
     // ====================================================================
     // Allowlist — dispatched pairs that are INTENTIONALLY unbound
@@ -565,71 +509,6 @@ public class ContractBindingTests
             // only via the panel producer's policy-selected dispatch (ReviewerSelectionHelper
             // .AllDispatchablePairs, doc-type-aware).
         };
-
-    // ====================================================================
-    // Test 1 — binding satisfaction
-    // ====================================================================
-
-    [Test]
-    public void EveryBoundCell_TemplateStillCarriesEveryParserRequiredToken()
-    {
-        var violations = new List<string>();
-        var staleBaseline = new List<string>();
-
-        foreach (var ((role, action), contract) in Bindings)
-        {
-            var template = SystemPrompts.GetRoleAction(role, action);
-            template.Should().NotBeNull(
-                $"the binding map pins ({role}, {action}) but SystemPrompts has no template for that " +
-                "cell — the prompt file was removed or the cell left the taxonomy; update the binding map");
-
-            var missingGroups = contract.RequiredTokenGroups
-                .Where(group => !group.Any(alt => template!.Template.Contains(alt, StringComparison.Ordinal)))
-                .Select(group => string.Join(" | ", group))
-                .ToList();
-
-            var isBaselined = KnownContractViolations.ContainsKey((role, action));
-
-            if (missingGroups.Count > 0 && !isBaselined)
-            {
-                violations.AddRange(missingGroups.Select(g =>
-                    $"  ({role}, {action}): the prompt no longer asks for {g}, which {contract.Parser} " +
-                    "fails closed on (or slices as part of its reply contract). Restore the field in " +
-                    $"Prompts/{role}/{action}.md or change the parser AND this binding together."));
-            }
-
-            if (missingGroups.Count == 0 && isBaselined)
-            {
-                staleBaseline.Add(
-                    $"  ({role}, {action}): baselined as a known contract violation but its template now " +
-                    "satisfies the contract — delete its KnownContractViolations entry (the ratchet only turns one way).");
-            }
-        }
-
-        violations.Should().BeEmpty(
-            "every parser-backed (role, action) prompt cell must mention the JSON fields its callers' " +
-            "fail-closed parsers require. Broken contracts:" + Environment.NewLine +
-            string.Join(Environment.NewLine, violations));
-
-        staleBaseline.Should().BeEmpty(
-            "KnownContractViolations must list ONLY cells that still violate their contract:" +
-            Environment.NewLine + string.Join(Environment.NewLine, staleBaseline));
-    }
-
-    [Test]
-    public void KnownContractViolations_OnlyBaselineBoundCells()
-    {
-        // A baseline entry for a cell that is not even in the binding map is dead
-        // weight (nothing checks it) — reject it so the ratchet stays meaningful.
-        var orphans = KnownContractViolations.Keys
-            .Where(k => !Bindings.ContainsKey(k))
-            .Select(k => $"  ({k.Role}, {k.Action})")
-            .ToList();
-
-        orphans.Should().BeEmpty(
-            "every KnownContractViolations entry must correspond to a binding-map cell:" +
-            Environment.NewLine + string.Join(Environment.NewLine, orphans));
-    }
 
     // ====================================================================
     // Data-driven dispatch allowlist (Story 39-6 D3)
@@ -874,17 +753,11 @@ public class ContractBindingTests
     /// <para>It is not a free pass.
     /// <see cref="EveryPendingProducerCell_IsUndispatched_AndClassifiedNowhereElse"/>
     /// fails the day a compiled site starts emitting the pair — forcing the entry to
-    /// GRADUATE into <see cref="Bindings"/>, where the template-token gate takes over —
+    /// GRADUATE into <see cref="Bindings"/>, the live table —
     /// and <see cref="EveryPendingProducerCell_IntendedContractIsCarriedByItsDocumentType"/>
     /// checks every declared token group against the REAL <c>RenderContract()</c> of the
     /// type that will validate the reply, so the contract pinned here is one the binding
     /// story can adopt without rewriting it.</para>
-    ///
-    /// <para>Template SHAPE conformance is a DIFFERENT gate:
-    /// <c>TemplateExampleConformanceTests</c> owns whether each cell's shipped worked
-    /// example validates — its <c>ConformingUnboundCells</c> map for the cells whose
-    /// templates already instruct the right wire, its <c>KnownNonConformingTemplates</c>
-    /// ratchet for the ones whose binding story still has to rewrite them.</para>
     /// </summary>
     private static readonly IReadOnlyDictionary<(string Role, string Action), PendingProducerCell>
         PendingProducerCells = new Dictionary<(string, string), PendingProducerCell>
@@ -894,31 +767,25 @@ public class ContractBindingTests
             // AcceptanceCriteriaAuthoringWorkflow now dispatches the pair, so
             // EveryPendingProducerCell_IsUndispatched_AndClassifiedNowhereElse would fail on a
             // surviving entry here. Its IntendedContract moved VERBATIM into Bindings above —
-            // exactly the graduation this table was built to force — and the template-token gate
-            // (EveryBoundCell_TemplateStillCarriesEveryParserRequiredToken) plus the
-            // example-conformance gate now own the cell. 6 entries → 5.
+            // exactly the graduation this table was built to force. 6 entries → 5.
 
             // GRADUATED (Story 41-3, 2026-08-01): (product_owner, prioritize-backlog).
             // BacklogPrioritizationWorkflow now dispatches the pair, so
             // EveryPendingProducerCell_IsUndispatched_AndClassifiedNowhereElse would fail on a
             // surviving entry here. Its IntendedContract (the six BacklogOrdering token groups)
-            // moved VERBATIM into Bindings above, and the template-token gate plus the
-            // example-conformance gate now own the cell. 5 entries → 4.
+            // moved VERBATIM into Bindings above. 5 entries → 4.
 
             // GRADUATED (Story 41-13, 2026-12-14): (tester, plan-test-strategy).
             // TestPlanAuthoringWorkflow now dispatches the pair. Its IntendedContract moved into
-            // Bindings above, plus one token ("acceptanceCriteriaRefs", the AC2 trace field), and
-            // the template-token and example-conformance gates now own the cell. 4 entries → 3.
+            // Bindings above, plus one token ("acceptanceCriteriaRefs", the AC2 trace field). 4 entries → 3.
 
             // GRADUATED (Story 41-19, 2026-12-15): (security, threat-model).
             // ThreatModelWorkflow now dispatches the pair. Its IntendedContract moved VERBATIM into
-            // Bindings above, and the template-token and example-conformance gates now own the
-            // cell. 3 entries → 2.
+            // Bindings above. 3 entries → 2.
 
             // SprintPlan.cs "Producing cell (41-1b D4)" — role + template minted by 41-1a.
             // Template already instructs the SprintPlan wire (rewritten with author-ui-spec
-            // in the 2026-07-29 pass); TemplateExampleConformanceTests.ConformingUnboundCells
-            // holds it to that shape until 41-6 binds it.
+            // in the 2026-07-29 pass).
             [("scrum_master", "plan-sprint")] = new(
                 new CellContract("SprintPlanDocumentType.Validate",
                 [
@@ -968,16 +835,16 @@ public class ContractBindingTests
             pending.Justification.Should().NotBeNullOrWhiteSpace(
                 $"({role}, {action}) must say why it is not a live binding today");
 
-            if (SystemPrompts.GetRoleAction(role, action) is null)
+            if (!Tamma.Api.Services.Agents.RolePhaseMap.IsRoleEligibleForPhase(action, role))
                 problems.Add(
-                    $"  ({role}, {action}): no shipped template — the cell is not in the taxonomy " +
-                    "(SystemPrompts has no entry); fix the key or delete the entry");
+                    $"  ({role}, {action}): the cell is not in the taxonomy; " +
+                    "fix the key or delete the entry");
 
             if (dispatched.Contains((role, action)))
                 problems.Add(
                     $"  ({role}, {action}): a compiled llm-call dispatch site NOW emits this pair — " +
                     $"{pending.OwningStory} has landed, so GRADUATE the entry: move its IntendedContract " +
-                    "verbatim into Bindings (the template-token gate then checks it) and delete it here");
+                    "verbatim into Bindings and delete it here");
 
             if (reviewDispatchable.Contains((role, action)))
                 problems.Add(

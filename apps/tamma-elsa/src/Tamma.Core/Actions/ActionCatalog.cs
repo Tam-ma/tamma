@@ -17,7 +17,7 @@ namespace Tamma.Core.Actions;
 /// by line).
 ///
 /// <para>
-/// FAIL-LOUD AT STATIC INIT (the <c>PromptFileLoader</c> posture, 43-2 D7):
+/// FAIL-LOUD AT STATIC INIT (43-2 D7):
 /// <see cref="BuildIndex"/> throws on any of nine inconsistency classes, each
 /// with its own <c>ACTION.CATALOG.*</c> code naming the offending member —
 /// adding an <see cref="AgentAction"/> member without a descriptor is a boot

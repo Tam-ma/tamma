@@ -71,7 +71,7 @@ public class ResolveConflictsPromptActivity : Activity
 
         try
         {
-            var (rendered, system, _, _) = await ResolvePromptFromRegistryActivity.CallResolveAsync(
+            var (rendered, system, _, _, _) = await ResolvePromptFromRegistryActivity.CallResolveAsync(
                 httpClient, callbackUrl!, role, action,
                 TenantId.GetOrDefault(context) ?? "", variables, logger).ConfigureAwait(false);
             if (string.IsNullOrWhiteSpace(rendered))

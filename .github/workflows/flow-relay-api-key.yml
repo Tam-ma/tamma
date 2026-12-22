@@ -1,0 +1,59 @@
+# Gives the SaaS API its own read key for the flow store relay: made and kept on
+# the server, set on the Lite Worker (tamma-brain-lite) as FLOW_RELAY_API_KEYS.
+# Run it once before the first deploy that needs the key, and to rotate the key.
+#
+# tamma-brain's Lite deploy waits while a run of this file is in progress, so it
+# is not a reusable workflow: such a run would be listed under its caller. This
+# one waits in turn while a Lite deploy is queued or running.
+name: Flow relay API key
+
+on:
+  workflow_dispatch:
+    inputs:
+      rotate:
+        description: 'Bring in a new key. The old one works until the next rotation. Deploy after it.'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# One at a time, and never during a deploy, which reads the key on the server.
+concurrency:
+  group: vps-deploy-production
+  cancel-in-progress: false
+
+jobs:
+  key:
+    name: Set the API's relay key
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Configure SSH
+        env:
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_PORT: ${{ secrets.VPS_SSH_PORT || 22 }}
+        run: |
+          mkdir -p ~/.ssh
+          (umask 077; printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/deploy_key)
+          ssh-keyscan -p "$VPS_PORT" "$VPS_HOST" >> ~/.ssh/known_hosts 2>/dev/null
+      - name: Make the key, set it on the Worker, and read the store with it
+        env:
+          VPS_TARGET: ${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }}
+          VPS_PORT: ${{ secrets.VPS_SSH_PORT || 22 }}
+          VPS_DEPLOY_PATH: ${{ secrets.VPS_DEPLOY_PATH }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          GH_TOKEN: ${{ github.token }}
+          ROTATE: ${{ inputs.rotate }}
+        run: VPS_KEY_FILE=~/.ssh/deploy_key bash scripts/deploy/flow-relay-api-key.sh
+      - name: Remove the SSH key
+        if: always()
+        run: rm -f ~/.ssh/deploy_key

@@ -6,8 +6,7 @@ namespace Tamma.Core.Tracking;
 /// a vocabulary exactly. Carries the offending member's name so tests assert on
 /// a type + property rather than a message substring. Raised from a static
 /// initializer, so a bad rule set is a <see cref="TypeInitializationException"/>
-/// at first touch and the process refuses to serve — the
-/// <c>PromptFileLoader</c>/<c>SystemPrompts</c> posture.
+/// at first touch and the process refuses to serve.
 /// </summary>
 public sealed class TrackerVocabularyException : Exception
 {

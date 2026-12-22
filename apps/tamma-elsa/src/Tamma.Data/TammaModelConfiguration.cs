@@ -1542,6 +1542,14 @@ internal static class TammaModelConfiguration
             entity.Property(e => e.PayloadSha256).IsRequired().HasMaxLength(64);
             entity.Property(e => e.Envelope).IsRequired();
         });
+        modelBuilder.Entity<Entities.KeptSystemPrompt>(entity =>
+        {
+            entity.ToTable("kept_system_prompts");
+            entity.HasKey(e => new { e.Store, e.Role, e.Sha256 });
+            entity.Property(e => e.Store).HasMaxLength(64);
+            entity.Property(e => e.Role).HasMaxLength(64);
+            entity.Property(e => e.Sha256).HasMaxLength(64);
+        });
         modelBuilder.Entity<Entities.KeptPrompt>(entity =>
         {
             entity.ToTable("kept_prompts");

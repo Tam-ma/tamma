@@ -1,5 +1,7 @@
 # Epic 27: Prompt Store — Multi-Tenant Prompt Management
 
+> The default prompts are no longer in code: the API reads them from the signed flow store ([how](../Usage-and-Configuration#prompt-override-store)). The `SystemPrompts` registry this page describes was removed.
+
 **Status:** 5 of 7 stories shipped (27-1 schema, 27-2 service, 27-3 API, 27-4 admin UI, 27-6 Elsa integration, 27-7 event sourcing). 27-5 tenant UI still drafted.
 **Stories:** 7 (27-1 through 27-7)
 **Layer:** Layer 4 (integration / UI)

@@ -89,7 +89,8 @@ public static class LlmCallEndpoints
         CancellationToken ct,
         IAutonomyGate? autonomyGate = null,
         IGovernancePrincipalResolver? principals = null,
-        HttpContext? http = null)
+        HttpContext? http = null,
+        Tamma.Api.Services.PromptStore.PromptStoreService? prompts = null)
     {
         var logger = loggerFactory.CreateLogger("Tamma.Api.Endpoints.LlmCallEndpoints");
 
@@ -142,6 +143,9 @@ public static class LlmCallEndpoints
             };
             return mapper.ToHttpResult(unresolved);
         }
+
+        // The same request scope resolves the prompt, so this reaches it.
+        if (!string.IsNullOrWhiteSpace(request.SystemPromptSha256)) prompts?.UseSystemPrompt(request.Role, request.SystemPromptSha256);
 
         var managedRequest = ManagedAgentRequest.From(request, authoritativeTenantId, documentValidation);
 

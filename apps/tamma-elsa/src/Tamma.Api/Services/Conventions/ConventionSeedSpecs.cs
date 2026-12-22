@@ -15,13 +15,8 @@ public sealed record ConventionSeedSpec(string Role, string Action, string Body)
 /// Pure (DB-free) source of the convention system-default seed set.
 ///
 /// <para><b>Single source of truth.</b> The <c>(role, action)</c> keyset is
-/// derived by iterating <see cref="RolePhaseMap.EligibleActions"/> — the
-/// IDENTICAL iteration <c>PromptFileLoader.Build</c> (behind <c>SystemPrompts</c>) uses for
-/// the prompt registry. Both the prompt seed (in code) and the convention seed
-/// (DB rows) thus key off the same frozen taxonomy and CANNOT drift; the
-/// anti-drift test (Story 27-16 AC2/AC5) asserts the three keysets — prompt
-/// registry, convention seed, <see cref="RolePhaseMap.EligibleActions"/> — are
-/// set-equal.</para>
+/// derived by iterating <see cref="RolePhaseMap.EligibleActions"/>; the anti-drift
+/// test (Story 27-16 AC2/AC5) asserts the two are set-equal.</para>
 ///
 /// <para>Exposed as a pure static method so the anti-drift test can call it
 /// WITHOUT a database; the <see cref="ConventionStoreSeeder"/> consumes the same

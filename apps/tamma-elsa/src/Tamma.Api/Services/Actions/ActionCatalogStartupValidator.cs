@@ -16,8 +16,7 @@ namespace Tamma.Api.Services.Actions;
 /// (bidirectional, per the epic's drift rule). Four checks, each with its own
 /// <c>ACTION.CATALOG.*</c> code, run to completion and thrown as ONE aggregated
 /// <see cref="TammaError"/> naming every offender — a developer who has added
-/// three tools sees three names, not one boot per name (the
-/// <c>PromptFileLoader</c> posture).
+/// three tools sees three names, not one boot per name.
 ///
 /// <para><b>HOST ASYMMETRY IS DELIBERATE (D2), not an oversight:</b> this
 /// hosted service is registered in <b>Tamma.Api only</b>. <c>Tamma.ElsaServer</c>

@@ -834,6 +834,9 @@ public class ControlPlaneDbContext : DbContext
     /// <summary>The last verified index of the prompt store, one per store.</summary>
     public DbSet<KeptPromptSetRow> KeptPromptSets => Set<KeptPromptSetRow>();
 
+    /// <summary>Which files were published as which role's system prompt.</summary>
+    public DbSet<KeptSystemPrompt> KeptSystemPrompts => Set<KeptSystemPrompt>();
+
     /// <summary>The prompt files of the kept indexes, by hash.</summary>
     public DbSet<KeptPrompt> KeptPrompts => Set<KeptPrompt>();
 

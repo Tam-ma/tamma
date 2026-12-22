@@ -199,24 +199,6 @@ public class DiffReviewWorkflowStructureTests
     // ── the cell ─────────────────────────────────────────────────────
 
     [Test]
-    public void TheCell_RepliesWithTheReviewWire_AndDeclaresEveryVariableTheBindingSends()
-    {
-        var template = Tamma.Api.Auth.SystemPrompts.GetRoleAction(
-            AgentRole.SeniorDeveloper.ToWire(), AgentAction.ReviewDiff.ToWire());
-
-        template.Should().NotBeNull();
-        template!.EnableTools.Should().BeFalse("the binding hands the model the diff; it reads nothing else");
-        template.Template.Should().Contain("\"subject\"").And.Contain("\"decision\"").And.Contain("\"suggestedFix\"")
-            .And.Contain("\"kind\": \"diff\"");
-
-        var sent = System.Text.Json.JsonSerializer.Deserialize<System.Collections.Generic.Dictionary<string, object>>(
-            (string)DispatchInput()["producerVariablesJson"])!;
-        template.Variables.Should().Contain(sent.Keys,
-            "a supplied but undeclared variable is dropped at render, and the model never sees it");
-        template.Variables.Should().Contain("repairNotes");
-    }
-
-    [Test]
     public void TheCell_IsTheSeniorDevelopers_AndTheIncumbentKeepsCodeReview()
     {
         Tamma.Api.Services.Agents.RolePhaseMap.EligibleActions[AgentRole.SeniorDeveloper].Should().Contain(AgentAction.ReviewDiff);
@@ -227,25 +209,18 @@ public class DiffReviewWorkflowStructureTests
             p.Workflow == "CodeReviewWorkflow" && p.Role == "senior_developer" && p.Action == "code-review");
         TaxonomyDriftBuildTests.EnumerateAllDispatchPairs().Should().NotContain(p =>
             p.Workflow == "CodeReviewWorkflow" && p.Action == AgentAction.ReviewDiff.ToWire());
-        Tamma.Api.Auth.SystemPrompts.GetRoleAction("senior_developer", "code-review")!.Template
-            .Should().Contain("\"issuesBySeverity\"", "the runner verdict wire is unchanged");
     }
 
-    [TestCase("AnalyzeChanges", "code-review", new[] { "prDescription", "reviewCommentsJson", "diff" })]
-    [TestCase("GenerateGuidance", "mentor-feedback", new[] { "analysis", "skillLevel" })]
-    public void AC6b_TheIncumbentsDispatches_SupplyExactlyTheseKeys_AllDeclared(string dispatchId, string action, string[] keys)
+    [TestCase("AnalyzeChanges", new[] { "prDescription", "reviewCommentsJson", "diff" })]
+    [TestCase("GenerateGuidance", new[] { "analysis", "skillLevel" })]
+    public void AC6b_TheIncumbentsDispatches_SupplyExactlyTheseKeys(string dispatchId, string[] keys)
     {
-        // AC6b: every variable CodeReviewWorkflow hands its two llm-call dispatches is declared by the
-        // target template, or it is dropped at render. Pinned as the exact key set, so a key added to
-        // the dispatch without the template has to change this test too.
+        // AC6b: a variable the prompt does not declare is dropped at render. Pinned as the exact key set,
+        // so a key added here is a reminder to add it to the prompt in Tam-ma/flows too.
         var input = TaxonomyDriftBuildTests.MaterializeDispatchInput("CodeReviewWorkflow", dispatchId);
         input.Should().NotBeNull();
         var supplied = ((System.Collections.Generic.IDictionary<string, object>)input!["variables"]).Keys;
         supplied.Should().BeEquivalentTo(keys);
-
-        var template = Tamma.Api.Auth.SystemPrompts.GetRoleAction("senior_developer", action);
-        template.Should().NotBeNull();
-        template!.Variables.Should().Contain(supplied, $"(senior_developer, {action}) must declare every key it is sent");
     }
 
     [Test]

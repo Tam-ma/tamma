@@ -209,7 +209,8 @@ public static class AgentEndpoints
         CreateAgentRequest req,
         IAgentRepository agents,
         ClaimsPrincipal principal,
-        ITenantContext tenantContext)
+        ITenantContext tenantContext,
+        Tamma.Api.Services.PromptStore.Published.PublishedPromptState? published = null)
     {
         if (string.IsNullOrWhiteSpace(req.Name))
         {
@@ -242,7 +243,7 @@ public static class AgentEndpoints
         // Story 32-17 — visibility-aware validation: a public persona carrying a
         // populated prompts block is rejected (PROMPTS_NOT_ALLOWED_ON_PUBLIC)
         // before any row/event is written; private agents may carry prompts.
-        var (valid, errors) = AgentConfigValidator.Validate(configJson, visibility);
+        var (valid, errors) = AgentConfigValidator.Validate(configJson, visibility, published);
         if (!valid)
         {
             return Results.BadRequest(new { valid = false, errors });
@@ -316,7 +317,8 @@ public static class AgentEndpoints
         PublishVersionRequest req,
         IAgentRepository agents,
         ClaimsPrincipal principal,
-        ITenantContext tenantContext)
+        ITenantContext tenantContext,
+        Tamma.Api.Services.PromptStore.Published.PublishedPromptState? published = null)
     {
         var agent = await agents.GetByIdAsync(id);
         if (agent is null || !CanSeeAgent(agent, principal, tenantContext))
@@ -337,7 +339,7 @@ public static class AgentEndpoints
         // Story 32-17 — AC2 applies to publish-version too: validate the new
         // version's config against the EXISTING agent's visibility so a public
         // persona can't smuggle prompts in via a later version.
-        var (valid, errors) = AgentConfigValidator.Validate(configJson, agent.Visibility);
+        var (valid, errors) = AgentConfigValidator.Validate(configJson, agent.Visibility, published);
         if (!valid)
         {
             return Results.BadRequest(new { valid = false, errors });

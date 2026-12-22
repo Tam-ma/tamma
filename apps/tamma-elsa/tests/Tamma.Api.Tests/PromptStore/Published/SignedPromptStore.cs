@@ -84,12 +84,18 @@ internal sealed class InMemoryKeptPrompts : IKeptPrompts
     public Task<IReadOnlyDictionary<string, byte[]>> FindTextsAsync(IReadOnlyCollection<string> sha256s, CancellationToken ct)
         => Task.FromResult<IReadOnlyDictionary<string, byte[]>>(Texts.Where(t => sha256s.Contains(t.Key)).ToDictionary(t => t.Key, t => t.Value));
 
-    public Task<bool> KeepAsync(string store, KeptPromptSet set, IReadOnlyDictionary<string, byte[]> texts, CancellationToken ct)
+    public HashSet<(string Store, string Role, string Sha256)> SystemPrompts { get; } = new();
+
+    public Task<byte[]?> FindSystemPromptAsync(string store, string role, string sha256, CancellationToken ct)
+        => Task.FromResult(SystemPrompts.Contains((store, role, sha256)) ? Texts.GetValueOrDefault(sha256) : null);
+
+    public Task<bool> KeepAsync(string store, KeptPromptSet set, IReadOnlyDictionary<string, byte[]> texts, IReadOnlyDictionary<string, string> systemPrompts, CancellationToken ct)
     {
         BeforeKeep?.Invoke();
         foreach (var (sha256, content) in texts) Texts[sha256] = content;
         if (Sets.TryGetValue(store, out var kept) && (kept.Seq > set.Seq || (kept.Seq == set.Seq && kept.PayloadSha256 != set.PayloadSha256))) return Task.FromResult(false);
         Sets[store] = set;
+        foreach (var (role, sha256) in systemPrompts) SystemPrompts.Add((store, role, sha256));
         return Task.FromResult(true);
     }
 }

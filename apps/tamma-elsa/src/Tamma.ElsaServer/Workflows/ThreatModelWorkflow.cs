@@ -32,7 +32,7 @@ namespace Tamma.ElsaServer.Workflows;
 /// <c>AcceptanceGuardrails.Clamp</c> enforces it inside the lifecycle. A fully mitigated model can be
 /// accepted automatically. This binding adds no branch of its own for it.</para>
 ///
-/// <para><b>Tools off.</b> The template, <c>Prompts/security/threat-model.md</c>, declares
+/// <para><b>Tools off.</b> The prompt, <c>security/threat-model</c> in the prompt store, declares
 /// <c>enableTools: false</c> and this binding does not opt in. The model must credit only the
 /// mitigations the plan contains; reading the code would let it credit ones the plan does not.</para>
 ///

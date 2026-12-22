@@ -26,6 +26,8 @@ public record PromptResponse(string? Role, string? Action, string Template, stri
 /// <param name="EnableTools">Whether tool use is enabled for this prompt.</param>
 /// <param name="MaxTokens">Maximum response tokens for this prompt.</param>
 /// <param name="UnresolvedVariables">Variables referenced by the template but not provided.</param>
+/// <param name="SystemPromptSha256">The published role system prompt used, by hash; null for a tenant's own. The
+/// engine sends it with the LLM call this prompt is for, so both use the same text.</param>
 public record RenderedPromptResponse(
     string Role,
     string Action,
@@ -34,7 +36,8 @@ public record RenderedPromptResponse(
     string RenderedSystemPrompt,
     bool EnableTools,
     int MaxTokens,
-    string[] UnresolvedVariables);
+    string[] UnresolvedVariables,
+    string? SystemPromptSha256 = null);
 
 /// <summary>
 /// Bulk payload returned by <c>GET /api/prompts/system</c>. Exposes the

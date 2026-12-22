@@ -154,25 +154,6 @@ public class ExploratoryCharterWorkflowStructureTests
     }
 
     [Test]
-    public void TheCell_AsksForACharterOnly_NeverForSessionResults()
-    {
-        // This cell has tools off twice over: the template says so, and the binding does not opt in
-        // to producer tools (ProducerToolsOptInTests). Without tools the cell cannot
-        // exercise the system, so a reply that reported observations would be made up; the
-        // template must say so, and must not claim tools.
-        var template = Tamma.Api.Auth.SystemPrompts.GetRoleAction(
-            AgentRole.Tester.ToWire(), AgentAction.ExploratoryTest.ToWire());
-
-        template.Should().NotBeNull();
-        template!.EnableTools.Should().BeFalse("the template is what keeps this cell's tools off");
-        template.Template.Should().Contain("No session has been run")
-            .And.Contain("do not report results, observations or defects")
-            .And.Contain("Charter only: no session has been run.");
-        template.Variables.Should().Contain(new[] { "workItemJson", "testTarget", "contextFindings", "conventions" },
-            "every producer variable the binding sends must be declared, or it is dropped at render");
-    }
-
-    [Test]
     public void EveryPathThatDispatches_ReadsTheConsumedDocuments()
     {
         // Review: the re-entry path (FreshRun = False) skipped the test-plan and criteria reads, so a

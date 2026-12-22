@@ -182,17 +182,6 @@ public class TestPlanAuthoringWorkflowStructureTests
     }
 
     [Test]
-    public void TheCell_IsReadOnly_AndDeclaresNoTools()
-    {
-        // Review F7: plan-test-strategy is a read-only step (ActionCatalog) and issue text reaches
-        // this prompt, so the template declares no tools.
-        var template = Tamma.Api.Auth.SystemPrompts.GetRoleAction("tester", "plan-test-strategy");
-        template.Should().NotBeNull();
-        template!.EnableTools.Should().BeFalse();
-        template.Version.Should().Be(5);
-    }
-
-    [Test]
     public void Registry_DeclaresTheProducingEdge()
     {
         // Clause (f).

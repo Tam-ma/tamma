@@ -130,7 +130,7 @@ public class PromptEndpointsIntegrationTests
         action.GetString().Should().Be("plan-implementation");
 
         root.TryGetProperty("version", out var version).Should().BeTrue();
-        version.GetInt32().Should().Be(1, "system defaults are unversioned (default 1)");
+        version.GetInt32().Should().Be(1, "the made-up prompt is version 1");
 
         root.TryGetProperty("renderedTemplate", out _).Should().BeTrue(
             "field name must match TS contract — earlier port renamed to userPrompt");

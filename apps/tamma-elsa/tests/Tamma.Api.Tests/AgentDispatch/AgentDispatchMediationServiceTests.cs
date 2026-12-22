@@ -8,6 +8,7 @@ using Tamma.Api.Services.AgentDispatch;
 using Tamma.Api.Services.Agents;
 using Tamma.Api.Services.Git;
 using Tamma.Api.Services.PromptStore;
+using Tamma.Api.Tests.PromptStore.Published;
 using Tamma.Data.Entities;
 using Tamma.Data.Repositories;
 using Tamma.Platforms.Abstractions;
@@ -1439,14 +1440,14 @@ public class AgentDispatchMediationServiceTests
         repo.Setup(r => r.GetByTenantAsync(tenantWithoutOverride, "role-system", "developer", null))
             .ReturnsAsync((PromptOverride?)null);
         var renderer = new PromptStoreAgentRunPromptRenderer(
-            new PromptStoreService(repo.Object), AgentWithSystemPrompt("Agent preamble.").Object);
+            new PromptStoreService(repo.Object, MadeUpPrompts.State()), AgentWithSystemPrompt("Agent preamble.").Object);
         var variables = AgentRunRolePrompt.Variables("developer", null, null);
 
         var own = await renderer.RenderAsync(_tenant, "developer", "implement-feature", variables, default);
         var other = await renderer.RenderAsync(tenantWithoutOverride, "developer", "implement-feature", variables, default);
 
         own.Should().Be("Agent preamble.\n\nTenant override for developer.");
-        other.Should().StartWith("Agent preamble.\n\nImplement the current task").And.NotContain("Tenant override");
+        other.Should().StartWith("Agent preamble.\n\nMade-up task developer/implement-feature.").And.NotContain("Tenant override");
     }
 
     [Test]
@@ -1460,7 +1461,7 @@ public class AgentDispatchMediationServiceTests
         repo.Setup(r => r.GetByTenantAsync(_tenant, "role-system", "developer", null))
             .ReturnsAsync(new PromptOverride { Template = "Store role prompt." });
         var renderer = new PromptStoreAgentRunPromptRenderer(
-            new PromptStoreService(repo.Object), AgentWithSystemPrompt("Custom agent prompt.").Object);
+            new PromptStoreService(repo.Object, MadeUpPrompts.State()), AgentWithSystemPrompt("Custom agent prompt.").Object);
 
         var prompt = await renderer.RenderAsync(
             _tenant, "developer", "implement-feature", AgentRunRolePrompt.Variables("developer", null, null), default);
@@ -1475,7 +1476,7 @@ public class AgentDispatchMediationServiceTests
         agents.Setup(a => a.ResolveForRoleAsync("developer", "implement-feature", It.IsAny<CancellationToken>()))
             .ThrowsAsync(new Tamma.Core.TammaError("AGENT.RESOLVE.NO_ENABLED_DEFAULT", "no agent"));
         var renderer = new PromptStoreAgentRunPromptRenderer(
-            new PromptStoreService(new Mock<IPromptRepository>(MockBehavior.Strict).Object), agents.Object);
+            new PromptStoreService(new Mock<IPromptRepository>(MockBehavior.Strict).Object, MadeUpPrompts.State()), agents.Object);
 
         var act = () => renderer.RenderAsync(
             _tenant, "developer", "implement-feature", AgentRunRolePrompt.Variables("developer", null, null), default);

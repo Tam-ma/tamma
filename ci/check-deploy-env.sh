@@ -55,6 +55,7 @@ done
 # and still be read by a compose file.
 ON_IN_PRODUCTION=(
   "TAMMA_RUNNER_CHANNEL_URL=https://api.tamma.dev" # the runner channel (tool approvals over it)
+  "TAMMA_BRAIN_FLOWS_RELAY_URL=https://brain.tamma.dev/v1/lite/flow-store" # the API's prompts
 )
 fixed=$(bash "$RENDER" --fixed)
 for kv in "${ON_IN_PRODUCTION[@]}"; do
@@ -73,14 +74,19 @@ for kv in "${ON_IN_PRODUCTION[@]}"; do
   fi
 done
 
-# The API reads its prompts from the signed flow store. A setting the deploy writes
-# and no compose file reads would leave it without them.
-for k in TAMMA_BRAIN_FLOWS_RELAY_URL TAMMA_BRAIN_FLOWS_RELAY_KEY_ID TAMMA_BRAIN_FLOWS_RELAY_KEY; do
-  if ! grep -qx "$k" <<<"$inputs" || ! grep -qE "\\\$\{${k}[:}?-]" "${COMPOSE_FILES[@]}"; then
-    echo "::error::$k must be written by $RENDER and read by a compose file"
+# The API's relay key is made on the server, never a GitHub secret. The deploy
+# checks it is there, then adds it to the .env; one workflow makes it.
+KEY_SCRIPT=scripts/deploy/flow-relay-api-key-server.sh
+for cmd in check env; do
+  if ! grep -qE "VPS_DEPLOY_PATH \}\} $cmd\" < $KEY_SCRIPT" .github/workflows/deploy-vps.yml; then
+    echo "::error::deploy-vps.yml must run '$KEY_SCRIPT $cmd' on the server"
     fail=1
   fi
 done
+if grep -rnE '(secrets|vars)\.TAMMA_BRAIN_FLOWS_RELAY' .github/workflows; then
+  echo "::error::the flow relay settings are not GitHub secrets or variables"
+  fail=1
+fi
 
 # docker-publish runs on every push and PR; only qa-* tags may deploy.
 if ! grep -qF "if: startsWith(github.ref, 'refs/tags/qa-')" .github/workflows/docker-publish.yml; then

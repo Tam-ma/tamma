@@ -1,0 +1,2349 @@
+{
+  "schema": "tamma.reply-fields.v1",
+  "extraFields": "ignored",
+  "cells": {
+    "architect/code-review-architecture": {
+      "shapes": [
+        "review",
+        "review-summary",
+        "review-verdict",
+        "review-verdict-text"
+      ],
+      "text": false,
+      "askFor": []
+    },
+    "architect/context-scan": {
+      "shapes": [],
+      "text": true,
+      "askFor": []
+    },
+    "architect/plan-review": {
+      "shapes": [
+        "review",
+        "review-summary",
+        "review-verdict",
+        "review-verdict-text"
+      ],
+      "text": false,
+      "askFor": []
+    },
+    "architect/plan-system-design": {
+      "shapes": [
+        "plan"
+      ],
+      "text": false,
+      "askFor": [
+        "tasks",
+        "files"
+      ]
+    },
+    "architect/propose-design": {
+      "shapes": [
+        "design"
+      ],
+      "text": false,
+      "askFor": [
+        "summary",
+        "recommendation",
+        "constraintEvaluation",
+        "alternatives",
+        "name",
+        "tradeoffs"
+      ]
+    },
+    "architect/triage-tech-debt": {
+      "shapes": [
+        "triage-decision"
+      ],
+      "text": false,
+      "askFor": [
+        "kind",
+        "priority",
+        "complexity",
+        "automation",
+        "reasoning"
+      ]
+    },
+    "architect/write-adr": {
+      "shapes": [
+        "prose"
+      ],
+      "text": false,
+      "askFor": [
+        "kind",
+        "audience",
+        "title",
+        "body"
+      ]
+    },
+    "developer/code-review": {
+      "shapes": [
+        "review",
+        "review-summary",
+        "review-verdict",
+        "review-verdict-text"
+      ],
+      "text": false,
+      "askFor": []
+    },
+    "developer/context-scan": {
+      "shapes": [],
+      "text": true,
+      "askFor": []
+    },
+    "developer/review-feasibility": {
+      "shapes": [
+        "review",
+        "review-summary",
+        "review-verdict",
+        "review-verdict-text"
+      ],
+      "text": false,
+      "askFor": []
+    },
+    "developer/triage-context-scan": {
+      "shapes": [
+        "findings"
+      ],
+      "text": false,
+      "askFor": [
+        "summary",
+        "findings",
+        "title",
+        "relevance",
+        "confidence",
+        "citations",
+        "overallConfidence"
+      ]
+    },
+    "developer/triage-defect": {
+      "shapes": [
+        "review",
+        "review-summary",
+        "review-verdict",
+        "review-verdict-text"
+      ],
+      "text": false,
+      "askFor": []
+    },
+    "devops/context-scan": {
+      "shapes": [],
+      "text": true,
+      "askFor": []
+    },
+    "devops/deploy": {
+      "shapes": [
+        "stage-status"
+      ],
+      "text": false,
+      "askFor": [
+        "status"
+      ]
+    },
+    "devops/diagnose-incident": {
+      "shapes": [
+        "review",
+        "review-summary",
+        "review-verdict",
+        "review-verdict-text"
+      ],
+      "text": false,
+      "askFor": []
+    },
+    "devops/incident-rootcause": {
+      "shapes": [
+        "diagnosis"
+      ],
+      "text": false,
+      "askFor": [
+        "analysisSummary",
+        "hypotheses",
+        "rank",
+        "description",
+        "confidence",
+        "suggestedFix",
+        "affectedFiles"
+      ]
+    },
+    "devops/plan-incident-response": {
+      "shapes": [
+        "plan"
+      ],
+      "text": false,
+      "askFor": [
+        "tasks",
+        "files"
+      ]
+    },
+    "devops/review-operability": {
+      "shapes": [
+        "review",
+        "review-summary",
+        "review-verdict",
+        "review-verdict-text"
+      ],
+      "text": false,
+      "askFor": []
+    },
+    "devops/rollback": {
+      "shapes": [
+        "stage-status"
+      ],
+      "text": false,
+      "askFor": [
+        "status"
+      ]
+    },
+    "devops/write-postmortem": {
+      "shapes": [
+        "prose"
+      ],
+      "text": false,
+      "askFor": [
+        "kind",
+        "audience",
+        "title",
+        "body"
+      ]
+    },
+    "product_owner/analyze-assessment-response": {
+      "shapes": [
+        "assessment-analysis"
+      ],
+      "text": false,
+      "askFor": [
+        "confidence",
+        "gaps",
+        "strengths",
+        "rationale"
+      ]
+    },
+    "product_owner/clarify-requirements": {
+      "shapes": [
+        "clarification-questions"
+      ],
+      "text": false,
+      "askFor": []
+    },
+    "product_owner/define-acceptance-criteria": {
+      "shapes": [
+        "acceptance-criteria"
+      ],
+      "text": false,
+      "askFor": [
+        "issueId",
+        "criteria",
+        "id",
+        "form",
+        "given",
+        "when",
+        "then",
+        "statement",
+        "verifiable",
+        "scopeRef"
+      ]
+    },
+    "product_owner/generate-assessment-questions": {
+      "shapes": [
+        "question-list",
+        "questions"
+      ],
+      "text": false,
+      "askFor": [
+        "questions"
+      ]
+    },
+    "product_owner/incorporate-answers": {
+      "shapes": [
+        "clarification-resolution"
+      ],
+      "text": false,
+      "askFor": [
+        "clarifiedRequirement",
+        "remainingAmbiguities",
+        "resolved"
+      ]
+    },
+    "product_owner/prioritize-backlog": {
+      "shapes": [
+        "backlog-ordering"
+      ],
+      "text": false,
+      "askFor": [
+        "items",
+        "itemId",
+        "rank",
+        "rationale",
+        "value",
+        "effort"
+      ]
+    },
+    "product_owner/research": {
+      "shapes": [
+        "findings"
+      ],
+      "text": false,
+      "askFor": [
+        "summary",
+        "findings",
+        "title",
+        "relevance",
+        "confidence",
+        "citations",
+        "overallConfidence"
+      ]
+    },
+    "product_owner/review-acceptance": {
+      "shapes": [
+        "acceptance-decision"
+      ],
+      "text": false,
+      "askFor": []
+    },
+    "product_owner/review-scope": {
+      "shapes": [
+        "review",
+        "review-summary",
+        "review-verdict",
+        "review-verdict-text"
+      ],
+      "text": false,
+      "askFor": []
+    },
+    "product_owner/score-ambiguity": {
+      "shapes": [
+        "ambiguity-assessment"
+      ],
+      "text": false,
+      "askFor": [
+        "score",
+        "confidence",
+        "rationale",
+        "ambiguities",
+        "type",
+        "description",
+        "severity",
+        "recommendation"
+      ]
+    },
+    "product_owner/summarize-stakeholder": {
+      "shapes": [
+        "stakeholder-summary"
+      ],
+      "text": true,
+      "askFor": []
+    },
+    "product_owner/triage-intake": {
+      "shapes": [
+        "triage-decision"
+      ],
+      "text": false,
+      "askFor": [
+        "kind",
+        "priority",
+        "complexity",
+        "automation",
+        "reasoning"
+      ]
+    },
+    "project_manager/coordinate-release": {
+      "shapes": [
+        "release-plan"
+      ],
+      "text": false,
+      "askFor": []
+    },
+    "scrum_master/plan-sprint": {
+      "shapes": [
+        "sprint-plan"
+      ],
+      "text": false,
+      "askFor": [
+        "sprintId",
+        "capacity",
+        "committed",
+        "issueId",
+        "ownerRole",
+        "estimate",
+        "carryOver",
+        "reason"
+      ]
+    },
+    "scrum_master/synthesize-standup": {
+      "shapes": [
+        "findings"
+      ],
+      "text": false,
+      "askFor": [
+        "summary",
+        "findings",
+        "title",
+        "relevance",
+        "confidence",
+        "citations",
+        "overallConfidence",
+        "blocker",
+        "owningRole"
+      ]
+    },
+    "security/assess-vulnerability": {
+      "shapes": [
+        "review",
+        "review-summary",
+        "review-verdict",
+        "review-verdict-text"
+      ],
+      "text": false,
+      "askFor": []
+    },
+    "security/code-review-security": {
+      "shapes": [
+        "review",
+        "review-summary",
+        "review-verdict",
+        "review-verdict-text"
+      ],
+      "text": false,
+      "askFor": []
+    },
+    "security/context-scan": {
+      "shapes": [],
+      "text": true,
+      "askFor": []
+    },
+    "security/plan-review-security": {
+      "shapes": [
+        "review",
+        "review-summary",
+        "review-verdict",
+        "review-verdict-text"
+      ],
+      "text": false,
+      "askFor": []
+    },
+    "security/threat-model": {
+      "shapes": [
+        "threat-model"
+      ],
+      "text": false,
+      "askFor": [
+        "assets",
+        "threats",
+        "id",
+        "assetRef",
+        "category",
+        "description",
+        "mitigation",
+        "residualRisk",
+        "escalation"
+      ]
+    },
+    "senior_developer/code-review": {
+      "shapes": [
+        "review",
+        "review-summary",
+        "review-verdict",
+        "review-verdict-text"
+      ],
+      "text": true,
+      "askFor": []
+    },
+    "senior_developer/create-tasks": {
+      "shapes": [
+        "plan"
+      ],
+      "text": false,
+      "askFor": [
+        "tasks"
+      ]
+    },
+    "senior_developer/debug-rootcause": {
+      "shapes": [
+        "diagnosis"
+      ],
+      "text": false,
+      "askFor": [
+        "analysisSummary",
+        "hypotheses",
+        "rank",
+        "description",
+        "confidence",
+        "suggestedFix",
+        "affectedFiles"
+      ]
+    },
+    "senior_developer/decompose-issue": {
+      "shapes": [
+        "decomposition"
+      ],
+      "text": false,
+      "askFor": [
+        "summary",
+        "subtasks",
+        "id",
+        "title",
+        "description",
+        "acceptanceCriteria",
+        "estimateHours",
+        "complexity",
+        "dependsOn"
+      ]
+    },
+    "senior_developer/mentor-feedback": {
+      "shapes": [],
+      "text": true,
+      "askFor": []
+    },
+    "senior_developer/plan-review": {
+      "shapes": [
+        "review",
+        "review-summary",
+        "review-verdict",
+        "review-verdict-text"
+      ],
+      "text": false,
+      "askFor": []
+    },
+    "senior_developer/resolve-blocker": {
+      "shapes": [
+        "blocker"
+      ],
+      "text": false,
+      "askFor": []
+    },
+    "senior_developer/review-diff": {
+      "shapes": [
+        "review"
+      ],
+      "text": false,
+      "askFor": [
+        "subject",
+        "kind",
+        "decision",
+        "summary",
+        "issues",
+        "severity",
+        "category",
+        "suggestedFix"
+      ]
+    },
+    "senior_developer/triage-pr": {
+      "shapes": [
+        "review-threads"
+      ],
+      "text": false,
+      "askFor": []
+    },
+    "tech_writer/review-prose": {
+      "shapes": [
+        "review",
+        "review-summary",
+        "review-verdict",
+        "review-verdict-text"
+      ],
+      "text": false,
+      "askFor": []
+    },
+    "tech_writer/summarize-changes": {
+      "shapes": [],
+      "text": true,
+      "askFor": []
+    },
+    "tech_writer/write-release-notes": {
+      "shapes": [],
+      "text": true,
+      "askFor": []
+    },
+    "tester/code-review-coverage": {
+      "shapes": [
+        "review",
+        "review-summary",
+        "review-verdict",
+        "review-verdict-text"
+      ],
+      "text": false,
+      "askFor": []
+    },
+    "tester/context-scan": {
+      "shapes": [],
+      "text": true,
+      "askFor": []
+    },
+    "tester/exploratory-test": {
+      "shapes": [
+        "findings"
+      ],
+      "text": false,
+      "askFor": [
+        "summary",
+        "findings",
+        "title",
+        "relevance",
+        "confidence",
+        "citations",
+        "overallConfidence"
+      ]
+    },
+    "tester/plan-test-strategy": {
+      "shapes": [
+        "test-plan"
+      ],
+      "text": false,
+      "askFor": [
+        "scope",
+        "riskAreas",
+        "name",
+        "rank",
+        "rationale",
+        "strategyLines",
+        "description",
+        "coverageTarget",
+        "riskAreaRef",
+        "acceptanceCriteriaRefs",
+        "environments",
+        "entryCriteria",
+        "exitCriteria"
+      ]
+    },
+    "tester/review-testability": {
+      "shapes": [
+        "review",
+        "review-summary",
+        "review-verdict",
+        "review-verdict-text"
+      ],
+      "text": false,
+      "askFor": []
+    },
+    "tester/triage-defect": {
+      "shapes": [
+        "review",
+        "review-summary",
+        "review-verdict",
+        "review-verdict-text"
+      ],
+      "text": false,
+      "askFor": []
+    },
+    "tester/write-tests": {
+      "shapes": [
+        "test-spec"
+      ],
+      "text": false,
+      "askFor": [
+        "testCases"
+      ]
+    },
+    "ux_designer/author-ui-spec": {
+      "shapes": [
+        "ux-spec"
+      ],
+      "text": false,
+      "askFor": [
+        "flows",
+        "screens",
+        "id",
+        "name",
+        "entryState",
+        "successState",
+        "errorStates",
+        "acceptanceCriteriaRefs",
+        "flowRef",
+        "a11yRequirements"
+      ]
+    },
+    "ux_designer/review-design": {
+      "shapes": [
+        "review",
+        "review-summary",
+        "review-verdict",
+        "review-verdict-text"
+      ],
+      "text": false,
+      "askFor": []
+    }
+  },
+  "shapes": {
+    "acceptance-criteria": {
+      "reader": "AcceptanceCriteriaDocumentType.Validate",
+      "fields": {
+        "criteria": {
+          "type": "array",
+          "required": true
+        },
+        "criteria[]": {
+          "type": "object",
+          "required": false
+        },
+        "criteria[].form": {
+          "type": "string",
+          "required": true,
+          "values": [
+            "checklist",
+            "given-when-then"
+          ],
+          "ignoresCase": false
+        },
+        "criteria[].given": {
+          "type": "string",
+          "required": true,
+          "when": {
+            "criteria[].form": [
+              "given-when-then"
+            ]
+          }
+        },
+        "criteria[].id": {
+          "type": "string",
+          "required": true
+        },
+        "criteria[].scopeRef": {
+          "type": "string",
+          "required": false
+        },
+        "criteria[].statement": {
+          "type": "string",
+          "required": true,
+          "when": {
+            "criteria[].form": [
+              "checklist"
+            ]
+          }
+        },
+        "criteria[].then": {
+          "type": "string",
+          "required": true,
+          "when": {
+            "criteria[].form": [
+              "given-when-then"
+            ]
+          }
+        },
+        "criteria[].verifiable": {
+          "type": "boolean",
+          "required": true
+        },
+        "criteria[].when": {
+          "type": "string",
+          "required": true,
+          "when": {
+            "criteria[].form": [
+              "given-when-then"
+            ]
+          }
+        },
+        "issueId": {
+          "type": "string",
+          "required": true
+        }
+      }
+    },
+    "acceptance-decision": {
+      "reader": "FinalAcceptance.ReadDecision",
+      "fields": {
+        "decision": {
+          "type": "string",
+          "required": true,
+          "values": [
+            "accept",
+            "gaps",
+            "unsure"
+          ],
+          "ignoresCase": true
+        },
+        "gaps": {
+          "type": "array",
+          "required": true
+        },
+        "gaps[]": {
+          "type": "object",
+          "required": false
+        },
+        "gaps[].criterionId": {
+          "type": "string",
+          "required": true
+        },
+        "gaps[].missing": {
+          "type": "string",
+          "required": true
+        },
+        "summary": {
+          "type": "string",
+          "required": false
+        }
+      }
+    },
+    "ambiguity-assessment": {
+      "reader": "AmbiguityAssessmentDocumentType.Validate",
+      "fields": {
+        "ambiguities": {
+          "type": "array",
+          "required": false
+        },
+        "ambiguities[]": {
+          "type": "object",
+          "required": false
+        },
+        "ambiguities[].description": {
+          "type": "string",
+          "required": true
+        },
+        "ambiguities[].recommendation": {
+          "type": "string",
+          "required": false
+        },
+        "ambiguities[].severity": {
+          "type": "string",
+          "required": true,
+          "values": [
+            "high",
+            "low",
+            "medium"
+          ],
+          "ignoresCase": false
+        },
+        "ambiguities[].type": {
+          "type": "string",
+          "required": true,
+          "values": [
+            "contradictory",
+            "implicit",
+            "missing",
+            "unspecified",
+            "vague"
+          ],
+          "ignoresCase": false
+        },
+        "confidence": {
+          "type": "number",
+          "required": false
+        },
+        "rationale": {
+          "type": "string",
+          "required": true
+        },
+        "score": {
+          "type": "number",
+          "required": true
+        }
+      }
+    },
+    "assessment-analysis": {
+      "reader": "AssessmentWorkflow.ParseAnalysisResult",
+      "fields": {
+        "confidence": {
+          "type": "number",
+          "required": true
+        },
+        "gaps": {
+          "type": "array",
+          "required": false
+        },
+        "gaps[]": {
+          "type": "string",
+          "required": false
+        },
+        "rationale": {
+          "type": "string",
+          "required": false
+        },
+        "strengths": {
+          "type": "array",
+          "required": false
+        },
+        "strengths[]": {
+          "type": "string",
+          "required": false
+        }
+      }
+    },
+    "backlog-ordering": {
+      "reader": "BacklogOrderingDocumentType.Validate",
+      "fields": {
+        "items": {
+          "type": "array",
+          "required": true
+        },
+        "items[]": {
+          "type": "object",
+          "required": false
+        },
+        "items[].effort": {
+          "type": "string",
+          "required": true
+        },
+        "items[].itemId": {
+          "type": "string",
+          "required": true
+        },
+        "items[].rank": {
+          "type": "integer",
+          "required": true
+        },
+        "items[].rationale": {
+          "type": "string",
+          "required": true
+        },
+        "items[].value": {
+          "type": "string",
+          "required": true
+        }
+      }
+    },
+    "blocker": {
+      "reader": "ClassifyBlockerActivity.ParseAIDiagnosis",
+      "fields": {
+        "blocker_type": {
+          "type": "string",
+          "required": false,
+          "values": [
+            "architectureconfusion",
+            "conceptualmisunderstanding",
+            "debuggingstuck",
+            "dependencyissue",
+            "designdecisionparalysis",
+            "environmentissue",
+            "externaldependency",
+            "integrationissue",
+            "motivationissue",
+            "personalblocker",
+            "requirementsunclear",
+            "technicalknowledgegap",
+            "testingchallenge"
+          ],
+          "ignoresCase": true,
+          "otherwise": "technicalknowledgegap"
+        },
+        "confidence": {
+          "type": "number",
+          "required": false
+        },
+        "evidence": {
+          "type": "array",
+          "required": false
+        },
+        "evidence[]": {
+          "type": "string",
+          "required": false
+        },
+        "recommended_approach": {
+          "type": "string",
+          "required": false
+        },
+        "recommended_intervention": {
+          "type": "string",
+          "required": false
+        },
+        "root_cause": {
+          "type": "string",
+          "required": false
+        }
+      }
+    },
+    "clarification-questions": {
+      "reader": "ClarificationDocumentType.Validate",
+      "fields": {
+        "clarifiedRequirement": {
+          "type": "string",
+          "required": false
+        },
+        "phase": {
+          "type": "string",
+          "required": true,
+          "values": [
+            "questions",
+            "resolution"
+          ],
+          "ignoresCase": false
+        },
+        "questions": {
+          "type": "array",
+          "required": true
+        },
+        "questions[]": {
+          "type": "string",
+          "required": false
+        },
+        "remainingAmbiguities": {
+          "type": "array",
+          "required": false
+        },
+        "remainingAmbiguities[]": {
+          "type": "string",
+          "required": false
+        },
+        "resolutions": {
+          "type": "array",
+          "required": false
+        },
+        "resolutions[]": {
+          "type": "object",
+          "required": false
+        },
+        "resolutions[].questionId": {
+          "type": "string",
+          "required": false
+        },
+        "resolutions[].requirement": {
+          "type": "string",
+          "required": false
+        },
+        "resolved": {
+          "type": "boolean",
+          "required": false
+        }
+      }
+    },
+    "clarification-resolution": {
+      "reader": "ClarificationDocumentType.Validate",
+      "fields": {
+        "clarifiedRequirement": {
+          "type": "string",
+          "required": true
+        },
+        "phase": {
+          "type": "string",
+          "required": true,
+          "values": [
+            "questions",
+            "resolution"
+          ],
+          "ignoresCase": false
+        },
+        "questions": {
+          "type": "array",
+          "required": true,
+          "when": {
+            "resolutions[]": [
+              "*"
+            ]
+          }
+        },
+        "questions[]": {
+          "type": "string",
+          "required": false
+        },
+        "remainingAmbiguities": {
+          "type": "array",
+          "required": false
+        },
+        "remainingAmbiguities[]": {
+          "type": "string",
+          "required": false
+        },
+        "resolutions": {
+          "type": "array",
+          "required": false
+        },
+        "resolutions[]": {
+          "type": "object",
+          "required": false
+        },
+        "resolutions[].questionId": {
+          "type": "string",
+          "required": true,
+          "id": true
+        },
+        "resolutions[].requirement": {
+          "type": "string",
+          "required": true
+        },
+        "resolved": {
+          "type": "boolean",
+          "required": false
+        }
+      }
+    },
+    "decomposition": {
+      "reader": "DecompositionDocumentType.Validate",
+      "fields": {
+        "subtasks": {
+          "type": "array",
+          "required": true
+        },
+        "subtasks[]": {
+          "type": "object",
+          "required": false
+        },
+        "subtasks[].acceptanceCriteria": {
+          "type": "string",
+          "required": false
+        },
+        "subtasks[].complexity": {
+          "type": "string",
+          "required": false,
+          "values": [
+            "high",
+            "low",
+            "medium"
+          ],
+          "ignoresCase": false
+        },
+        "subtasks[].dependsOn": {
+          "type": "array",
+          "required": false
+        },
+        "subtasks[].dependsOn[]": {
+          "type": "string",
+          "required": false,
+          "id": true
+        },
+        "subtasks[].description": {
+          "type": "string",
+          "required": false
+        },
+        "subtasks[].estimateHours": {
+          "type": "number",
+          "required": true
+        },
+        "subtasks[].id": {
+          "type": "string",
+          "required": true,
+          "id": true
+        },
+        "subtasks[].title": {
+          "type": "string",
+          "required": false
+        },
+        "summary": {
+          "type": "string",
+          "required": true
+        }
+      }
+    },
+    "design": {
+      "reader": "DesignDocumentType.Validate",
+      "fields": {
+        "alternatives": {
+          "type": "array",
+          "required": true
+        },
+        "alternatives[]": {
+          "type": "object",
+          "required": false
+        },
+        "alternatives[].id": {
+          "type": "string",
+          "required": true,
+          "id": true
+        },
+        "alternatives[].name": {
+          "type": "string",
+          "required": false
+        },
+        "alternatives[].tradeoffs": {
+          "type": "string",
+          "required": true
+        },
+        "constraintEvaluation": {
+          "type": "string",
+          "required": false
+        },
+        "recommendation": {
+          "type": "string",
+          "required": false
+        },
+        "recommendedAlternativeId": {
+          "type": "string",
+          "required": true,
+          "id": true
+        },
+        "summary": {
+          "type": "string",
+          "required": true
+        }
+      }
+    },
+    "diagnosis": {
+      "reader": "DiagnosisDocumentType.Validate",
+      "fields": {
+        "analysisSummary": {
+          "type": "string",
+          "required": false
+        },
+        "hypotheses": {
+          "type": "array",
+          "required": false
+        },
+        "hypotheses[]": {
+          "type": "object",
+          "required": false
+        },
+        "hypotheses[].affectedFiles": {
+          "type": "array",
+          "required": true,
+          "when": {
+            "hypotheses[].suggestedFix": [
+              "*"
+            ]
+          }
+        },
+        "hypotheses[].affectedFiles[]": {
+          "type": "string",
+          "required": false
+        },
+        "hypotheses[].confidence": {
+          "type": "number",
+          "required": false
+        },
+        "hypotheses[].description": {
+          "type": "string",
+          "required": false
+        },
+        "hypotheses[].rank": {
+          "type": "integer",
+          "required": false
+        },
+        "hypotheses[].suggestedFix": {
+          "type": "string",
+          "required": false
+        }
+      }
+    },
+    "findings": {
+      "reader": "FindingsDocumentType.Validate",
+      "fields": {
+        "findings": {
+          "type": "array",
+          "required": true
+        },
+        "findings[]": {
+          "type": "object",
+          "required": false
+        },
+        "findings[].blocker": {
+          "type": "object",
+          "required": false
+        },
+        "findings[].blocker.issueId": {
+          "type": "string",
+          "required": false
+        },
+        "findings[].blocker.owningRole": {
+          "type": "string",
+          "required": true,
+          "values": [
+            "architect",
+            "dba",
+            "developer",
+            "devops",
+            "orchestrator",
+            "product_owner",
+            "project_manager",
+            "researcher",
+            "reviewer",
+            "scrum_master",
+            "security",
+            "senior_developer",
+            "sre",
+            "support",
+            "tech_writer",
+            "tester",
+            "ux_designer"
+          ],
+          "ignoresCase": false
+        },
+        "findings[].citations": {
+          "type": "array",
+          "required": true
+        },
+        "findings[].citations[]": {
+          "type": "string",
+          "required": false
+        },
+        "findings[].confidence": {
+          "type": "number",
+          "required": false
+        },
+        "findings[].rank": {
+          "type": "integer",
+          "required": false
+        },
+        "findings[].relevance": {
+          "type": "number",
+          "required": false
+        },
+        "findings[].summary": {
+          "type": "string",
+          "required": false
+        },
+        "findings[].title": {
+          "type": "string",
+          "required": false
+        },
+        "overallConfidence": {
+          "type": "number",
+          "required": false
+        },
+        "summary": {
+          "type": "string",
+          "required": true
+        },
+        "topic": {
+          "type": "string",
+          "required": false
+        }
+      }
+    },
+    "plan": {
+      "reader": "PlanDocumentType.Validate",
+      "fields": {
+        "files": {
+          "type": "array",
+          "required": false
+        },
+        "files[]": {
+          "type": "string",
+          "required": false
+        },
+        "tasks": {
+          "type": "array",
+          "required": true
+        },
+        "tasks[]": {
+          "type": "object",
+          "required": false
+        },
+        "tasks[].dependsOn": {
+          "type": "array",
+          "required": false
+        },
+        "tasks[].dependsOn[]": {
+          "type": "string",
+          "required": false,
+          "id": true
+        },
+        "tasks[].description": {
+          "type": "string",
+          "required": false
+        },
+        "tasks[].docType": {
+          "type": "string",
+          "required": false
+        },
+        "tasks[].files": {
+          "type": "array",
+          "required": true
+        },
+        "tasks[].files[]": {
+          "type": "string",
+          "required": false
+        },
+        "tasks[].id": {
+          "type": "string",
+          "required": true,
+          "id": true
+        },
+        "tasks[].kind": {
+          "type": "string",
+          "required": false,
+          "values": [
+            "chore",
+            "code",
+            "design",
+            "docs",
+            "infra",
+            "investigation",
+            "test"
+          ],
+          "ignoresCase": true
+        },
+        "tasks[].testing": {
+          "type": "string",
+          "required": true
+        }
+      }
+    },
+    "prose": {
+      "reader": "ProseDocumentType.Validate",
+      "fields": {
+        "audience": {
+          "type": "string",
+          "required": true,
+          "values": [
+            "developer",
+            "engineering",
+            "ops",
+            "stakeholder",
+            "team",
+            "user"
+          ],
+          "ignoresCase": false
+        },
+        "body": {
+          "type": "string",
+          "required": true
+        },
+        "kind": {
+          "type": "string",
+          "required": true,
+          "values": [
+            "adr",
+            "api-docs",
+            "changelog",
+            "postmortem",
+            "release-notes",
+            "retro-narrative",
+            "roadmap",
+            "runbook",
+            "status-update",
+            "user-docs"
+          ],
+          "ignoresCase": false
+        },
+        "title": {
+          "type": "string",
+          "required": true
+        }
+      }
+    },
+    "question-list": {
+      "reader": "AssessmentWorkflow.ParseQuestionsResult",
+      "fields": {
+        "[]": {
+          "type": "string",
+          "required": false
+        }
+      }
+    },
+    "questions": {
+      "reader": "AssessmentWorkflow.ParseQuestionsResult",
+      "fields": {
+        "questions": {
+          "type": "array",
+          "required": true
+        },
+        "questions[]": {
+          "type": "string",
+          "required": false
+        }
+      }
+    },
+    "release-plan": {
+      "reader": "ReleasePlan.ParsePlan",
+      "fields": {
+        "blockers": {
+          "type": "array",
+          "required": false
+        },
+        "blockers[]": {
+          "type": "string",
+          "required": false
+        },
+        "bump": {
+          "type": "string",
+          "required": true,
+          "values": [
+            "major",
+            "minor",
+            "patch"
+          ],
+          "ignoresCase": true
+        },
+        "summary": {
+          "type": "string",
+          "required": false
+        }
+      }
+    },
+    "review": {
+      "reader": "ReviewDocumentType.Validate",
+      "fields": {
+        "aggregatedFrom": {
+          "type": "array",
+          "required": false
+        },
+        "aggregatedFrom[]": {
+          "type": "uuid",
+          "required": false
+        },
+        "decision": {
+          "type": "string",
+          "required": true,
+          "values": [
+            "approve",
+            "needs-discussion",
+            "request-changes"
+          ],
+          "ignoresCase": false
+        },
+        "issues": {
+          "type": "array",
+          "required": true
+        },
+        "issues[]": {
+          "type": "object",
+          "required": false
+        },
+        "issues[].category": {
+          "type": "string",
+          "required": true
+        },
+        "issues[].description": {
+          "type": "string",
+          "required": false
+        },
+        "issues[].file": {
+          "type": "string",
+          "required": false
+        },
+        "issues[].line": {
+          "type": "string",
+          "required": false
+        },
+        "issues[].severity": {
+          "type": "string",
+          "required": true,
+          "values": [
+            "critical",
+            "major",
+            "minor",
+            "suggestion"
+          ],
+          "ignoresCase": false
+        },
+        "issues[].suggestedFix": {
+          "type": "string",
+          "required": true
+        },
+        "subject": {
+          "type": "object",
+          "required": true
+        },
+        "subject.commitSha": {
+          "type": "string",
+          "required": false
+        },
+        "subject.documentId": {
+          "type": "uuid",
+          "required": true,
+          "when": {
+            "subject.kind": [
+              "document"
+            ]
+          }
+        },
+        "subject.documentType": {
+          "type": "string",
+          "required": true,
+          "when": {
+            "subject.kind": [
+              "document"
+            ]
+          }
+        },
+        "subject.kind": {
+          "type": "string",
+          "required": true,
+          "values": [
+            "diff",
+            "document"
+          ],
+          "ignoresCase": false
+        },
+        "subject.prNumber": {
+          "type": "integer",
+          "required": true,
+          "when": {
+            "subject.kind": [
+              "diff"
+            ]
+          },
+          "orElse": [
+            "subject.commitSha"
+          ]
+        },
+        "subject.repository": {
+          "type": "string",
+          "required": true,
+          "when": {
+            "subject.kind": [
+              "diff"
+            ]
+          }
+        },
+        "summary": {
+          "type": "string",
+          "required": true
+        }
+      }
+    },
+    "review-summary": {
+      "reader": "ReviewProducerHelper.MapReviewerReply",
+      "fields": {
+        "issues": {
+          "type": "array",
+          "required": true
+        },
+        "issues[]": {
+          "type": "object",
+          "required": false
+        },
+        "issues[].category": {
+          "type": "string",
+          "required": true
+        },
+        "issues[].description": {
+          "type": "string",
+          "required": false
+        },
+        "issues[].file": {
+          "type": "string",
+          "required": false
+        },
+        "issues[].fix": {
+          "type": "string",
+          "required": false
+        },
+        "issues[].issue": {
+          "type": "string",
+          "required": false
+        },
+        "issues[].line": {
+          "type": "string",
+          "required": false
+        },
+        "issues[].recommendation": {
+          "type": "string",
+          "required": true,
+          "orElse": [
+            "issues[].suggestedFix",
+            "issues[].fix"
+          ]
+        },
+        "issues[].severity": {
+          "type": "string",
+          "required": true,
+          "values": [
+            "blocker",
+            "critical",
+            "info",
+            "major",
+            "minor",
+            "style",
+            "suggestion"
+          ],
+          "ignoresCase": true
+        },
+        "issues[].suggestedFix": {
+          "type": "string",
+          "required": false
+        },
+        "issues[].task": {
+          "type": "string",
+          "required": false
+        },
+        "summary": {
+          "type": "object",
+          "required": true
+        },
+        "summary.decision": {
+          "type": "string",
+          "required": true,
+          "values": [
+            "APPROVED",
+            "COMMENT",
+            "CONCERNS",
+            "NEEDS_DISCUSSION",
+            "REQUEST_CHANGES",
+            "approve",
+            "needs-discussion",
+            "request-changes"
+          ],
+          "ignoresCase": true
+        },
+        "summary.text": {
+          "type": "string",
+          "required": true
+        }
+      }
+    },
+    "review-threads": {
+      "reader": "ReviewFeedbackPlan.ParseTriage",
+      "fields": {
+        "threads": {
+          "type": "array",
+          "required": true
+        },
+        "threads[]": {
+          "type": "object",
+          "required": false
+        },
+        "threads[].decision": {
+          "type": "string",
+          "required": true,
+          "values": [
+            "answer",
+            "decline",
+            "fix",
+            "needs-human"
+          ],
+          "ignoresCase": true,
+          "otherwise": "needs-human"
+        },
+        "threads[].reply": {
+          "type": "string",
+          "required": true
+        },
+        "threads[].threadId": {
+          "type": "string",
+          "required": true,
+          "id": true
+        }
+      }
+    },
+    "review-verdict": {
+      "reader": "ReviewProducerHelper.MapReviewerReply",
+      "fields": {
+        "issues": {
+          "type": "array",
+          "required": false
+        },
+        "issues[]": {
+          "type": "object",
+          "required": false
+        },
+        "issues[].category": {
+          "type": "string",
+          "required": true
+        },
+        "issues[].description": {
+          "type": "string",
+          "required": false
+        },
+        "issues[].file": {
+          "type": "string",
+          "required": false
+        },
+        "issues[].fix": {
+          "type": "string",
+          "required": false
+        },
+        "issues[].issue": {
+          "type": "string",
+          "required": false
+        },
+        "issues[].line": {
+          "type": "string",
+          "required": false
+        },
+        "issues[].recommendation": {
+          "type": "string",
+          "required": true,
+          "orElse": [
+            "issues[].suggestedFix",
+            "issues[].fix"
+          ]
+        },
+        "issues[].severity": {
+          "type": "string",
+          "required": true,
+          "values": [
+            "blocker",
+            "critical",
+            "info",
+            "major",
+            "minor",
+            "style",
+            "suggestion"
+          ],
+          "ignoresCase": true
+        },
+        "issues[].suggestedFix": {
+          "type": "string",
+          "required": false
+        },
+        "issues[].task": {
+          "type": "string",
+          "required": false
+        },
+        "verdict": {
+          "type": "object",
+          "required": true
+        },
+        "verdict.blockingIssues": {
+          "type": "array",
+          "required": false
+        },
+        "verdict.blockingIssues[]": {
+          "type": "string",
+          "required": false,
+          "refused": true
+        },
+        "verdict.decision": {
+          "type": "string",
+          "required": true,
+          "values": [
+            "APPROVED",
+            "COMMENT",
+            "CONCERNS",
+            "NEEDS_DISCUSSION",
+            "REQUEST_CHANGES",
+            "approve",
+            "needs-discussion",
+            "request-changes"
+          ],
+          "ignoresCase": true
+        },
+        "verdict.summary": {
+          "type": "string",
+          "required": true
+        }
+      }
+    },
+    "review-verdict-text": {
+      "reader": "ReviewProducerHelper.MapReviewerReply",
+      "fields": {
+        "comments": {
+          "type": "string",
+          "required": true
+        },
+        "issues": {
+          "type": "array",
+          "required": false
+        },
+        "issues[]": {
+          "type": "object",
+          "required": false
+        },
+        "issues[].category": {
+          "type": "string",
+          "required": true
+        },
+        "issues[].description": {
+          "type": "string",
+          "required": false
+        },
+        "issues[].file": {
+          "type": "string",
+          "required": false
+        },
+        "issues[].fix": {
+          "type": "string",
+          "required": false
+        },
+        "issues[].issue": {
+          "type": "string",
+          "required": false
+        },
+        "issues[].line": {
+          "type": "string",
+          "required": false
+        },
+        "issues[].recommendation": {
+          "type": "string",
+          "required": true,
+          "orElse": [
+            "issues[].suggestedFix",
+            "issues[].fix"
+          ]
+        },
+        "issues[].severity": {
+          "type": "string",
+          "required": true,
+          "values": [
+            "blocker",
+            "critical",
+            "info",
+            "major",
+            "minor",
+            "style",
+            "suggestion"
+          ],
+          "ignoresCase": true
+        },
+        "issues[].suggestedFix": {
+          "type": "string",
+          "required": false
+        },
+        "issues[].task": {
+          "type": "string",
+          "required": false
+        },
+        "verdict": {
+          "type": "string",
+          "required": true,
+          "values": [
+            "APPROVED",
+            "COMMENT",
+            "CONCERNS",
+            "NEEDS_DISCUSSION",
+            "REQUEST_CHANGES",
+            "approve",
+            "needs-discussion",
+            "request-changes"
+          ],
+          "ignoresCase": true
+        }
+      }
+    },
+    "sprint-plan": {
+      "reader": "SprintPlanDocumentType.Validate",
+      "fields": {
+        "capacity": {
+          "type": "number",
+          "required": true
+        },
+        "carryOver": {
+          "type": "array",
+          "required": false
+        },
+        "carryOver[]": {
+          "type": "object",
+          "required": false
+        },
+        "carryOver[].issueId": {
+          "type": "string",
+          "required": true
+        },
+        "carryOver[].reason": {
+          "type": "string",
+          "required": true
+        },
+        "committed": {
+          "type": "array",
+          "required": true
+        },
+        "committed[]": {
+          "type": "object",
+          "required": false
+        },
+        "committed[].estimate": {
+          "type": "number",
+          "required": true
+        },
+        "committed[].issueId": {
+          "type": "string",
+          "required": true
+        },
+        "committed[].ownerRole": {
+          "type": "string",
+          "required": true,
+          "values": [
+            "architect",
+            "dba",
+            "developer",
+            "devops",
+            "orchestrator",
+            "product_owner",
+            "project_manager",
+            "researcher",
+            "reviewer",
+            "scrum_master",
+            "security",
+            "senior_developer",
+            "sre",
+            "support",
+            "tech_writer",
+            "tester",
+            "ux_designer"
+          ],
+          "ignoresCase": false
+        },
+        "sprintId": {
+          "type": "string",
+          "required": true
+        }
+      }
+    },
+    "stage-status": {
+      "reader": "DeploymentPipelineWorkflow.ParseStageStatus",
+      "fields": {
+        "status": {
+          "type": "string",
+          "required": true,
+          "values": [
+            "success"
+          ],
+          "ignoresCase": true,
+          "otherwise": "failed"
+        }
+      }
+    },
+    "stakeholder-summary": {
+      "reader": "ContextGatheringWorkflow.ExtractPO",
+      "fields": {
+        "links": {
+          "type": "array",
+          "required": false
+        },
+        "summary": {
+          "type": "string",
+          "required": false
+        }
+      }
+    },
+    "test-plan": {
+      "reader": "TestPlanDocumentType.Validate",
+      "fields": {
+        "entryCriteria": {
+          "type": "array",
+          "required": true
+        },
+        "entryCriteria[]": {
+          "type": "string",
+          "required": false
+        },
+        "environments": {
+          "type": "array",
+          "required": false
+        },
+        "environments[]": {
+          "type": "string",
+          "required": false
+        },
+        "exitCriteria": {
+          "type": "array",
+          "required": true
+        },
+        "exitCriteria[]": {
+          "type": "string",
+          "required": false
+        },
+        "riskAreas": {
+          "type": "array",
+          "required": true
+        },
+        "riskAreas[]": {
+          "type": "object",
+          "required": false
+        },
+        "riskAreas[].name": {
+          "type": "string",
+          "required": true,
+          "id": true
+        },
+        "riskAreas[].rank": {
+          "type": "integer",
+          "required": true
+        },
+        "riskAreas[].rationale": {
+          "type": "string",
+          "required": false
+        },
+        "scope": {
+          "type": "string",
+          "required": true
+        },
+        "strategyLines": {
+          "type": "array",
+          "required": true
+        },
+        "strategyLines[]": {
+          "type": "object",
+          "required": false
+        },
+        "strategyLines[].acceptanceCriteriaRefs": {
+          "type": "array",
+          "required": false
+        },
+        "strategyLines[].acceptanceCriteriaRefs[]": {
+          "type": "string",
+          "required": false
+        },
+        "strategyLines[].coverageTarget": {
+          "type": "string",
+          "required": true
+        },
+        "strategyLines[].description": {
+          "type": "string",
+          "required": false
+        },
+        "strategyLines[].riskAreaRef": {
+          "type": "string",
+          "required": true,
+          "id": true
+        }
+      }
+    },
+    "test-spec": {
+      "reader": "TestSpecDocumentType.Validate",
+      "fields": {
+        "testCases": {
+          "type": "array",
+          "required": true
+        },
+        "testCases[]": {
+          "type": "object",
+          "required": false
+        },
+        "testCases[].behavior": {
+          "type": "string",
+          "required": true
+        },
+        "testCases[].id": {
+          "type": "string",
+          "required": false
+        },
+        "testCases[].notes": {
+          "type": "string",
+          "required": false
+        },
+        "testCases[].taskId": {
+          "type": "string",
+          "required": true
+        }
+      }
+    },
+    "threat-model": {
+      "reader": "ThreatModelDocumentType.Validate",
+      "fields": {
+        "assets": {
+          "type": "array",
+          "required": true
+        },
+        "assets[]": {
+          "type": "object",
+          "required": false
+        },
+        "assets[].id": {
+          "type": "string",
+          "required": true,
+          "id": true
+        },
+        "assets[].name": {
+          "type": "string",
+          "required": false
+        },
+        "escalation": {
+          "type": "string",
+          "required": true,
+          "when": {
+            "threats[].residualRisk": [
+              "high",
+              "critical"
+            ]
+          }
+        },
+        "threats": {
+          "type": "array",
+          "required": true
+        },
+        "threats[]": {
+          "type": "object",
+          "required": false
+        },
+        "threats[].assetRef": {
+          "type": "string",
+          "required": true,
+          "id": true
+        },
+        "threats[].category": {
+          "type": "string",
+          "required": true,
+          "values": [
+            "denial-of-service",
+            "elevation-of-privilege",
+            "information-disclosure",
+            "repudiation",
+            "spoofing",
+            "tampering"
+          ],
+          "ignoresCase": false
+        },
+        "threats[].description": {
+          "type": "string",
+          "required": false
+        },
+        "threats[].id": {
+          "type": "string",
+          "required": false
+        },
+        "threats[].mitigation": {
+          "type": "string",
+          "required": true
+        },
+        "threats[].residualRisk": {
+          "type": "string",
+          "required": true,
+          "values": [
+            "critical",
+            "high",
+            "low",
+            "medium"
+          ],
+          "ignoresCase": false
+        }
+      }
+    },
+    "triage-decision": {
+      "reader": "TriageDecisionDocumentType.Validate",
+      "fields": {
+        "automation": {
+          "type": "string",
+          "required": true,
+          "values": [
+            "assist",
+            "auto",
+            "needs-human",
+            "tamma-assist",
+            "tamma-auto"
+          ],
+          "ignoresCase": true
+        },
+        "comment": {
+          "type": "string",
+          "required": false
+        },
+        "complexity": {
+          "type": "string",
+          "required": true,
+          "values": [
+            "complex",
+            "epic",
+            "medium",
+            "simple",
+            "trivial"
+          ],
+          "ignoresCase": true
+        },
+        "kind": {
+          "type": "string",
+          "required": true,
+          "orElse": [
+            "type"
+          ],
+          "values": [
+            "backend-bug",
+            "chore",
+            "design",
+            "docs",
+            "feature",
+            "investigation",
+            "question",
+            "security-bug",
+            "test",
+            "ui-bug"
+          ],
+          "ignoresCase": true
+        },
+        "labels": {
+          "type": "array",
+          "required": false
+        },
+        "labels[]": {
+          "type": "string",
+          "required": false
+        },
+        "priority": {
+          "type": "string",
+          "required": true,
+          "values": [
+            "critical",
+            "high",
+            "low",
+            "medium",
+            "normal",
+            "p0",
+            "p1",
+            "p2",
+            "p3",
+            "urgent"
+          ],
+          "ignoresCase": true
+        },
+        "reasoning": {
+          "type": "string",
+          "required": true
+        },
+        "split": {
+          "type": "boolean",
+          "required": false
+        },
+        "splitReason": {
+          "type": "string",
+          "required": true,
+          "when": {
+            "split": [
+              "true"
+            ]
+          }
+        },
+        "type": {
+          "type": "string",
+          "required": false,
+          "values": [
+            "bug",
+            "chore",
+            "docs",
+            "feature",
+            "question",
+            "security"
+          ],
+          "ignoresCase": true
+        }
+      }
+    },
+    "ux-spec": {
+      "reader": "UxSpecDocumentType.Validate",
+      "fields": {
+        "flows": {
+          "type": "array",
+          "required": true
+        },
+        "flows[]": {
+          "type": "object",
+          "required": false
+        },
+        "flows[].acceptanceCriteriaRefs": {
+          "type": "array",
+          "required": false
+        },
+        "flows[].acceptanceCriteriaRefs[]": {
+          "type": "string",
+          "required": false
+        },
+        "flows[].entryState": {
+          "type": "string",
+          "required": true
+        },
+        "flows[].errorStates": {
+          "type": "array",
+          "required": true
+        },
+        "flows[].errorStates[]": {
+          "type": "string",
+          "required": false
+        },
+        "flows[].id": {
+          "type": "string",
+          "required": true,
+          "id": true
+        },
+        "flows[].name": {
+          "type": "string",
+          "required": false
+        },
+        "flows[].successState": {
+          "type": "string",
+          "required": true
+        },
+        "screens": {
+          "type": "array",
+          "required": false
+        },
+        "screens[]": {
+          "type": "object",
+          "required": false
+        },
+        "screens[].a11yRequirements": {
+          "type": "array",
+          "required": true
+        },
+        "screens[].a11yRequirements[]": {
+          "type": "string",
+          "required": false
+        },
+        "screens[].flowRef": {
+          "type": "string",
+          "required": true,
+          "id": true
+        },
+        "screens[].id": {
+          "type": "string",
+          "required": false
+        }
+      }
+    }
+  }
+}

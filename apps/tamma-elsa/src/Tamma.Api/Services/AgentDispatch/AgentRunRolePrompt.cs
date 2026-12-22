@@ -3,6 +3,7 @@ using System.Text.Json.Nodes;
 using Tamma.Activities.LlmCall.Tools;
 using Tamma.Api.Services.Agents;
 using Tamma.Api.Services.PromptStore;
+using Tamma.Api.Services.PromptStore.Published;
 
 namespace Tamma.Api.Services.AgentDispatch;
 
@@ -75,20 +76,22 @@ public static class AgentRunRolePrompt
         => !string.IsNullOrWhiteSpace(role) || !string.IsNullOrWhiteSpace(action);
 
     /// <summary>
-    /// Both must be set, be known <see cref="AgentRole"/> / <see cref="AgentAction"/> wires,
-    /// and be an eligible pair in <see cref="RolePhaseMap"/>. Returns the reason when not.
+    /// Both must be set, the role must be known, and the prompt store must list the action for it
+    /// (the typed <see cref="RolePhaseMap"/> without a store). Returns the reason when not.
     /// </summary>
-    public static string? Validate(string? role, string? action)
+    public static string? Validate(string? role, string? action, PublishedPromptState? published = null)
     {
         if (string.IsNullOrWhiteSpace(role) || string.IsNullOrWhiteSpace(action))
             return "An agent run needs both a role and an action, or neither.";
-        if (!RolePhaseMap.ValidRoles.Contains(role.Trim()))
+        role = role.Trim();
+        action = action.Trim();
+        if (!RolePhaseMap.ValidRoles.Contains(role))
             return "Unknown agent role.";
-        if (!RolePhaseMap.ValidActions.Contains(action.Trim()))
-            return "Unknown agent action.";
-        if (!RolePhaseMap.IsRoleEligibleForPhase(action.Trim(), role.Trim()))
-            return $"Role '{role}' may not perform action '{action}'.";
-        return null;
+        published ??= new PublishedPromptState();
+        if (published.MayDo(role, action)) return null;
+        return RolePhaseMap.ValidActions.Contains(action) || RolePhaseMap.ValidRoles.Any(r => published.MayDo(r, action))
+            ? $"Role '{role}' may not perform action '{action}'."
+            : "Unknown agent action.";
     }
 
     /// <summary>The variables the coding prompts read (role, workItemJson, planJson,

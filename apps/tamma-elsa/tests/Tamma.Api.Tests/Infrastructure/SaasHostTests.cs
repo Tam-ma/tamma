@@ -91,6 +91,7 @@ public class SaasHostTests
 
         using var ready = await client.GetAsync("/health/ready");
         Assert.That(ready.StatusCode, Is.EqualTo(HttpStatusCode.OK));
+        Assert.That(await ready.Content.ReadAsStringAsync(), Does.Contain("\"prompts\":{\"status\":\"Healthy\"").And.Contain("\"missing\":[]"));
         var tenant = Guid.NewGuid();
         client.DefaultRequestHeaders.Authorization = new("Bearer", await TenantTestSession.TokenAsync(factory.Services, tenant));
         using var verified = await client.GetAsync("/api/auth/role-check?service=admin");

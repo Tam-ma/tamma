@@ -12,7 +12,6 @@ using Elsa.Workflows.Runtime.Activities;
 using FluentAssertions;
 using NUnit.Framework;
 using Tamma.Activities.Documents;
-using Tamma.Api.Auth;
 using Tamma.Api.Services.Agents;
 using Tamma.Core.Documents;
 using Tamma.Core.Documents.Resume;
@@ -318,66 +317,6 @@ public class BacklogPrioritizationWorkflowStructureTests
                 .Should().Be("0192a8b0-1111-7abc-8def-000000000001",
                     "a per-item read that is not tenant-scoped reads another tenant's backlog evidence");
         }
-    }
-
-    // ====================================================================
-    // Story AC7(c) — the carrier must be DECLARED *and* PLACED
-    // ====================================================================
-
-    [Test]
-    public void TheRewrittenCell_DeclaresEveryVariableItPlaces_AndPlacesEveryVariableItDeclares()
-    {
-        // PromptStoreService.Render (:559-589) substitutes on the BODY's {{…}} occurrences, not on
-        // the front-matter list. So the two halves fail in opposite, equally silent ways:
-        //   • declared but not placed  ⇒ the value is computed, handed over, and never rendered;
-        //   • placed but not declared  ⇒ the front matter lies, and the (39-15 render-drop) rule
-        //     that a producer variable must name a DECLARED carrier stops meaning anything.
-        // Neither is caught by the token gate (which only greps the body) nor by the conformance
-        // gate (which only validates the JSON fence), and PromptFileLoader does not cross-check
-        // them either — so this is the pin.
-        var cell = SystemPrompts.GetRoleAction("product_owner", "prioritize-backlog");
-        cell.Should().NotBeNull();
-
-        var declared = cell!.Variables.ToHashSet(StringComparer.Ordinal);
-        declared.Should().BeEquivalentTo(new[] { "itemsJson", "repoContext", "evidence" });
-
-        var placed = System.Text.RegularExpressions.Regex
-            .Matches(cell.Template, @"\{\{([^}]{1,64})\}\}")
-            .Select(m => m.Groups[1].Value.Trim())
-            .ToHashSet(StringComparer.Ordinal);
-
-        placed.Should().BeEquivalentTo(declared,
-            "every declared variable must appear as a {{placeholder}} in the BODY (a declared-but-" +
-            "unplaced carrier is a silent no-op) and every placeholder must be declared (a placed-" +
-            "but-undeclared one leaks a literal {{…}} into the rendered prompt)");
-    }
-
-    [Test]
-    public void TheRewrittenCell_CarriesTheDispatchesFeedbackVariable()
-    {
-        // The two artifacts are edited in different files by different hands; this ties them.
-        var input = TaxonomyDriftBuildTests.MaterializeDispatchInput(
-            "BacklogPrioritizationWorkflow", "DispatchLifecycle");
-        var carrier = input!["feedbackVariableName"] as string;
-
-        SystemPrompts.GetRoleAction("product_owner", "prioritize-backlog")!.Variables
-            .Should().Contain(carrier!,
-                "repair/revise notes land in feedbackVariableName — a carrier the cell does not " +
-                "declare is dropped at render, so every repair turn re-prompts blind");
-        SystemPrompts.GetRoleAction("product_owner", "prioritize-backlog")!.Template
-            .Should().Contain("{{" + carrier + "}}");
-    }
-
-    [Test]
-    public void TheRewrittenCell_HasHeadroomForNRationales_AndRecordsTheRewrite()
-    {
-        var cell = SystemPrompts.GetRoleAction("product_owner", "prioritize-backlog")!;
-        cell.MaxTokens.Should().BeGreaterThan(2048,
-            "AC7(d) — 2048 tokens cannot emit a rationale plus two estimates for every item of a " +
-            "real backlog; the shipped single-item template did not need the room and this one does");
-        cell.Version.Should().BeGreaterThanOrEqualTo(2, "AC7(e) — the rewrite is a version bump");
-        cell.EnableTools.Should().BeFalse(
-            "ranking is a judgement over supplied context, not a tool-using task");
     }
 
     // ====================================================================

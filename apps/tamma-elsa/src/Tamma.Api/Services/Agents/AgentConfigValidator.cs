@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using Tamma.Api.Services.PromptStore.Published;
 using Tamma.Api.Services.Security;
 using Tamma.Data.Entities;
 
@@ -157,7 +158,7 @@ public static class AgentConfigValidator
     /// absent (allowed for both visibilities). The same overload backs BOTH the
     /// create and publish-version write paths so the invariant holds on both.
     /// </summary>
-    public static (bool Valid, string[] Errors) Validate(string configJson, AgentVisibility visibility)
+    public static (bool Valid, string[] Errors) Validate(string configJson, AgentVisibility visibility, PublishedPromptState? published = null)
     {
         var (baseValid, baseErrors) = Validate(configJson);
         var errors = new List<string>(baseErrors);
@@ -167,7 +168,7 @@ public static class AgentConfigValidator
         var prompts = AgentPromptSet.TryRead(configJson);
         if (prompts is { IsEmpty: false })
         {
-            ValidatePromptSet(prompts, visibility, errors);
+            ValidatePromptSet(prompts, visibility, published ?? new PublishedPromptState(), errors);
         }
 
         return (errors.Count == 0, errors.ToArray());
@@ -178,7 +179,7 @@ public static class AgentConfigValidator
     /// only for a present-and-non-empty <see cref="AgentPromptSet"/>.
     /// </summary>
     private static void ValidatePromptSet(
-        AgentPromptSet prompts, AgentVisibility visibility, List<string> errors)
+        AgentPromptSet prompts, AgentVisibility visibility, PublishedPromptState published, List<string> errors)
     {
         // AC2 — public personas are prompt-free (rule 4).
         if (visibility == AgentVisibility.Public)
@@ -206,7 +207,7 @@ public static class AgentConfigValidator
             }
 
             // Key must parse as a valid "<role>:<action>" taxonomy cell.
-            if (!IsValidRoleActionKey(key))
+            if (!IsValidRoleActionKey(key, published))
             {
                 errors.Add(
                     $"PROMPTS_INVALID_KEY: byRoleAction key '{key}' must be a valid "
@@ -224,12 +225,10 @@ public static class AgentConfigValidator
     }
 
     /// <summary>
-    /// True when <paramref name="key"/> is <c>"&lt;role&gt;:&lt;action&gt;"</c>
-    /// with both tokens valid per the Epic 27 taxonomy AND the pair an eligible
-    /// cell (e.g. <c>developer:deploy</c> — known tokens, no cell — is rejected).
-    /// Mirrors <c>RoleActionParsing.TryParsePair</c> without the HTTP boundary.
+    /// True when <paramref name="key"/> is <c>"&lt;role&gt;:&lt;action&gt;"</c> of a known role and an
+    /// action the prompt store lists for it (e.g. <c>developer:deploy</c> is rejected).
     /// </summary>
-    private static bool IsValidRoleActionKey(string key)
+    private static bool IsValidRoleActionKey(string key, PublishedPromptState published)
     {
         var sep = key.IndexOf(':');
         if (sep <= 0 || sep >= key.Length - 1)
@@ -240,19 +239,8 @@ public static class AgentConfigValidator
         var roleToken = key[..sep];
         var actionToken = key[(sep + 1)..];
 
-        string roleWire;
-        string actionWire;
-        try
-        {
-            roleWire = AgentRoleExtensions.Parse(roleToken).ToWire();
-            actionWire = AgentActionExtensions.Parse(actionToken).ToWire();
-        }
-        catch (ArgumentException)
-        {
-            return false;
-        }
-
-        return RolePhaseMap.IsRoleEligibleForPhase(actionWire, roleWire);
+        roleToken = RolePhaseMap.NormalizeRole(roleToken);
+        return RolePhaseMap.ValidRoles.Contains(roleToken) && published.MayDo(roleToken, RolePhaseMap.NormalizePhase(actionToken));
     }
 
     /// <summary>

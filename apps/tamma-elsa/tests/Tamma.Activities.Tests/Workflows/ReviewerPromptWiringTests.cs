@@ -1,7 +1,6 @@
 using System.Text.Json;
 using FluentAssertions;
 using NUnit.Framework;
-using Tamma.Api.Auth;
 using Tamma.Core.Documents;
 using Tamma.ElsaServer.Workflows;
 using Tamma.ElsaServer.Workflows.Helpers;
@@ -9,39 +8,12 @@ using Tamma.ElsaServer.Workflows.Helpers;
 namespace Tamma.Activities.Tests.Workflows;
 
 /// <summary>
-/// Prompt audit 2026-12 — the document-review prompts and the workflows that call
-/// them agree on what goes in and what comes back: the subject and the repair notes
-/// reach the prompt, and the reply shape the prompts ask for is the one the
-/// workflows read.
+/// Prompt audit 2026-12 — what the document-review workflows send their prompts (the
+/// subject, the repair notes) and how they read the replies.
 /// </summary>
 [TestFixture]
 public class ReviewerPromptWiringTests
 {
-    private static readonly (string Role, string Action)[] DocumentReviewCells =
-    {
-        ("architect", "plan-review"), ("senior_developer", "plan-review"),
-        ("developer", "review-feasibility"), ("tester", "review-testability"),
-        ("security", "plan-review-security"), ("devops", "review-operability"),
-        ("product_owner", "review-scope"), ("architect", "assess-technical-risk"),
-        ("ux_designer", "review-design"), ("ux_designer", "audit-accessibility"),
-        ("developer", "triage-defect"), ("tester", "triage-defect"),
-        ("security", "assess-vulnerability"), ("devops", "diagnose-incident"),
-    };
-
-    [Test]
-    public void EveryDocumentReviewCell_DeclaresTheSubjectAndTheRepairNotes()
-    {
-        foreach (var (role, action) in DocumentReviewCells)
-        {
-            var cell = SystemPrompts.GetRoleAction(role, action);
-            cell.Should().NotBeNull($"{role}/{action} is a taxonomy cell");
-            cell!.Variables.Should().Contain("subjectJson",
-                $"{role}/{action} copies the subject into its reply, so it has to receive it");
-            cell.Variables.Should().Contain(ReviewProducerHelper.DefaultFeedbackVariable,
-                $"{role}/{action} has to render the variable that repair notes are written to");
-        }
-    }
-
     [Test]
     public void BuildCallVariables_AddsTheSubject_AndKeepsTheCallersVariables()
     {
@@ -142,22 +114,9 @@ public class ReviewerPromptWiringTests
     }
 
     [Test]
-    public void EveryDocumentReviewCell_DeclaresTheWorkItem()
-    {
-        foreach (var (role, action) in DocumentReviewCells.Append(("tech_writer", "review-prose")))
-        {
-            var cell = SystemPrompts.GetRoleAction(role, action)!;
-            cell.Variables.Should().Contain("workItemJson", $"{role}/{action} reviews a document against its work item");
-            cell.Template.Should().Contain("{{workItemJson}}");
-        }
-    }
-
-    [Test]
     public void TechWriterDocumentReview_UsesReviewProse_NotThePrDocsReview()
     {
         Tamma.Api.Services.Agents.RolePhaseMap.GetReviewActionForRole(Tamma.Api.Services.Agents.AgentRole.TechWriter)
             .Should().Be(Tamma.Api.Services.Agents.AgentAction.ReviewProse);
-        var cell = SystemPrompts.GetRoleAction("tech_writer", "review-prose")!;
-        cell.Variables.Should().Contain(new[] { "subjectJson", "planJson", ReviewProducerHelper.DefaultFeedbackVariable });
     }
 }

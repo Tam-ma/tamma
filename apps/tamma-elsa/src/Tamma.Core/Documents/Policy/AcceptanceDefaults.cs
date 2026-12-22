@@ -26,8 +26,7 @@ namespace Tamma.Core.Documents.Policy;
 /// a base-row <c>PUT</c> still cannot erase the derived floor — CD-1).</para>
 ///
 /// <para>The static constructor calls <see cref="AcceptanceRules.Validate"/> on
-/// every per-type default — an invalid default REFUSES to load (the fail-loud
-/// posture of <c>PromptFileLoader</c>). Every value here is pinned by
+/// every per-type default — an invalid default REFUSES to load. Every value here is pinned by
 /// <c>AcceptanceDefaultsDriftTests</c>.</para>
 /// </summary>
 public static class AcceptanceDefaults
