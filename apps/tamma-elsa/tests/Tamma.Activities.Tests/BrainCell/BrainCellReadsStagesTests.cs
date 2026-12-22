@@ -97,7 +97,7 @@ public class BrainCellReadsStagesTests
 
     [TestCase(false)]
     [TestCase(true)]
-    public void A_stage_the_run_jumped_over_is_not_named(bool stored)
+    public void A_stage_the_run_jumped_over_is_still_named_so_the_client_sees_the_gap(bool stored)
     {
         // The review sends the run forward, past "extra".
         var state = CatalogFlowPolicy.Initial("sample", Spec(
@@ -115,7 +115,7 @@ public class BrainCellReadsStagesTests
         state = Pass(state);
 
         state.CurrentStageId.Should().Be("report");
-        CatalogFlowPolicy.StepFor(state).ReadsStages.Should().Equal("fix");
+        CatalogFlowPolicy.StepFor(state).ReadsStages.Should().Equal("extra", "fix");
     }
 
     [Test]
