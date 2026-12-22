@@ -100,7 +100,12 @@ public sealed record CatalogStageSpec
 
     [JsonPropertyName("human_approval_question")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public string? HumanApprovalQuestion { get; init; }
+    public CatalogText? HumanApprovalQuestion { get; init; }
+
+    /// <summary>Of a gate: the client shows these questions from its own output of an earlier stage.</summary>
+    [JsonPropertyName("questions_from")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public CatalogQuestionsFrom? QuestionsFrom { get; init; }
 
     [JsonPropertyName("on_revise_stage")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -190,7 +195,7 @@ public sealed record CatalogStageSpec
 
     [JsonPropertyName("brief")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public string? Brief { get; init; }
+    public CatalogText? Brief { get; init; }
 
     [JsonPropertyName("output_schema")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -203,6 +208,16 @@ public sealed record CatalogStageSpec
     [JsonPropertyName("action_key")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ActionKey { get; init; }
+
+    /// <summary>The one call a bookkeeping stage makes, from the activity catalog's list.</summary>
+    [JsonPropertyName("call")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public CatalogCall? Call { get; init; }
+
+    /// <summary>Calls the client makes after the model's turn of a work stage, in order. It stops at the first one that is not done.</summary>
+    [JsonPropertyName("after")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<CatalogCall>? After { get; init; }
 
     [JsonPropertyName("timeout_seconds")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -259,7 +274,8 @@ public sealed record CatalogFlowSpec
     [JsonIgnore]
     public bool UsesRoutes => Loops is not null || Outcomes is not null || Inputs is not null || Hashes is not null
         || Stages.Any(s => s.Routes is not null || s.Result is not null || s.Choices is not null || s.Finally
-            || s.When is not null || s.Output is not null || s.Hash is not null || s.Binds is not null || s.Timeout is not null);
+            || s.When is not null || s.Output is not null || s.Hash is not null || s.Binds is not null || s.Timeout is not null
+            || s.Call is not null || s.After is not null || s.Brief?.Template is not null || s.HumanApprovalQuestion?.Template is not null || s.QuestionsFrom is not null);
 }
 
 /// <summary>
@@ -293,6 +309,9 @@ public sealed record CatalogFlowState
 
     /// <summary>What the <c>for_each</c> stages reported. Null while none has.</summary>
     public CatalogTargetState? Targets { get; init; }
+
+    /// <summary>The stages with an <c>after</c> call that changed something, or may have. Null while there is none.</summary>
+    public List<string>? CalledStages { get; init; }
 
     // Set only by versions that use routes.
 
@@ -357,7 +376,8 @@ public sealed record CatalogApprovalWait(
     string WaitKind = "action_approval",
     string ReasonCode = "human_approval_required",
     string Answers = CatalogAnswerRules.PersonOnly,
-    HashBinding? Binds = null);
+    HashBinding? Binds = null,
+    CatalogWaitText? Text = null);
 
 /// <summary>Whose answer a wait takes. Saved with the wait, so nothing has to guess it from the choices.</summary>
 public static class CatalogAnswerRules
@@ -386,12 +406,16 @@ public static class CatalogAnswerRules
     /// <summary>The hash this wait's answer is given for, if any.</summary>
     public static HashBinding? BindingFor(string? savedJson, string? waitId) => Read(savedJson, waitId)?.Binds;
 
+    /// <summary>What this wait shows that only the client has, if anything.</summary>
+    public static CatalogWaitText? TextFor(string? savedJson, string? waitId) => Read(savedJson, waitId)?.Text;
+
     private static CatalogAnswerRule? Read(string? savedJson, string? waitId)
         => savedJson is not null && JsonSerializer.Deserialize<CatalogAnswerRule>(savedJson) is { } saved && saved.WaitId == waitId ? saved : null;
 }
 
 public sealed record CatalogAnswerRule(
-    string WaitId, string Rule, [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] HashBinding? Binds = null);
+    string WaitId, string Rule, [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] HashBinding? Binds = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] CatalogWaitText? Text = null);
 
 /// <summary>
 /// Pure, deterministic execution engine for declarative catalog flows (Epic D15 Waves 2–6).
@@ -511,6 +535,7 @@ public static partial class CatalogFlowPolicy
                 errors.Add($"stage '{stage.StageId}': on_revise_stage '{stage.OnReviseStage}' does not match any stage_id");
         }
 
+        ValidateRawTexts(specJson, errors);
         ValidateSubFlows(spec.Stages, errors);
         ValidateForEach(spec.Stages, errors);
         if (spec.UsesRoutes)
@@ -557,6 +582,12 @@ public static partial class CatalogFlowPolicy
                 if (stage?.Binds is not null) Need(BrainEngine.SpecBinds);
                 if (stage?.Timeout is not null) Need(BrainEngine.SpecTimeout);
                 if (stage?.Routes?.Values.Any(HasOpenEndedAsk) == true) Need(BrainEngine.SpecAskTimeout);
+                if (stage?.Call is not null) Need(BrainEngine.SpecCall);
+                if (stage?.After is not null) Need(BrainEngine.SpecAfter);
+                if (stage?.Brief?.Template is not null) Need(BrainEngine.SpecBriefFill);
+                if (stage?.HumanApprovalQuestion?.Template is not null) Need(BrainEngine.SpecQuestionFill);
+                if (stage?.QuestionsFrom is not null) Need(BrainEngine.SpecQuestionsFrom);
+                if (stage?.Routes?.Values.Any(HasQuestions) == true) Need(BrainEngine.SpecAskQuestionsFrom);
             }
             return needed;
 
@@ -631,8 +662,8 @@ public static partial class CatalogFlowPolicy
             var stage = stages[i];
             if (stage.Reads is not { Count: > 0 } reads) continue;
 
-            if (!stage.IsAiStage && stage.SubFlow is null)
-                errors.Add($"stage '{stage.StageId}': reads_stages is only allowed on work and review_vote stages");
+            if (!stage.IsAiStage && stage.SubFlow is null && stage.Call is null && !AsksLocalText(stage))
+                errors.Add($"stage '{stage.StageId}': reads_stages is only allowed on work and review_vote stages, a stage with call, and a gate that shows a filled text or questions");
             if (reads.Count > MaxReadsStages)
             {
                 errors.Add($"stage '{stage.StageId}': reads_stages names more than {MaxReadsStages} stages");
@@ -659,7 +690,7 @@ public static partial class CatalogFlowPolicy
                     errors.Add($"stage '{stage.StageId}': reads_stages '{read}' does not match any stage_id");
                 else if (readIndex == i)
                     errors.Add($"stage '{stage.StageId}': reads_stages must not name the stage itself");
-                else if (stages[readIndex].IsGate)
+                else if (stages[readIndex] is { IsGate: true, QuestionsFrom: null })
                     errors.Add($"stage '{stage.StageId}': reads_stages '{read}' is a gate, which has no output");
                 else if (stages[readIndex].OnlyOnFail && !stage.OnlyOnFail && !stage.Finally)
                     errors.Add($"stage '{stage.StageId}': reads_stages '{read}' runs only after a failure");
@@ -817,6 +848,8 @@ public static partial class CatalogFlowPolicy
             Report = receipt.Report is { } report && CatalogReport.IsWellFormed(report) ? report : null,
             Hashes = receipt.Hashes is { } hashes && AreWellFormedHashes(hashes) ? hashes : null,
             Items = receipt.Items is { } items && CatalogTargets.AreValid(items, CatalogForEach.MaxTargets) ? items : null,
+            Calls = receipt.Calls is { } calls && CatalogCalls.AreWellFormed(calls) ? calls : null,
+            ReasonCode = CatalogFillReasons.IsKnown(receipt.ReasonCode) ? receipt.ReasonCode : null,
         });
     }
 
@@ -874,8 +907,8 @@ public static partial class CatalogFlowPolicy
         var actionKey = !string.IsNullOrWhiteSpace(stage.HumanApprovalAction)
             ? stage.HumanApprovalAction!
             : stage.StageId;
-        var question = !string.IsNullOrWhiteSpace(stage.HumanApprovalQuestion)
-            ? stage.HumanApprovalQuestion!
+        var question = !string.IsNullOrWhiteSpace(stage.HumanApprovalQuestion?.Plain)
+            ? stage.HumanApprovalQuestion!.Plain!
             : stage.Choices is not null ? $"{stage.Title}: what should happen next?" : $"Approve '{stage.Title}' ({actionKey})?";
         var waitId = $"approve-{stage.StageId}-{state.WaitSeq + 1}";
         return new CatalogApprovalWait(waitId, stage.StageId, actionKey, question,
@@ -884,7 +917,8 @@ public static partial class CatalogFlowPolicy
             // Only a run a client started itself keeps the old rule: a child's approval needs an explicit person.
             Answers: !state.Spec.UsesRoutes && state.Depth <= 1 ? CatalogAnswerRules.Unrouted
                 : stage.Choices is null && stage.Timeout != NoTimeout ? CatalogAnswerRules.PlainApproval : CatalogAnswerRules.PersonOnly,
-            Binds: stage.Binds is { } name && KeptHash(state, name) is { } sha256 ? new HashBinding { Name = name, Sha256 = sha256 } : null);
+            Binds: stage.Binds is { } name && KeptHash(state, name) is { } sha256 ? new HashBinding { Name = name, Sha256 = sha256 } : null,
+            Text: WaitTextOf(state, stage));
     }
 
     /// <summary>The wire step, or the request for a child (<see cref="WaitForDesktopStepActivity.SubFlowJson"/>).</summary>
@@ -918,13 +952,14 @@ public static partial class CatalogFlowPolicy
         {
             calls.Add(new ExactCall.TrackerAction(stage.ActionKey!));
         }
+        calls.AddRange(CallsOf(stage).Select(c => CatalogCalls.ToWire(c, stage.StageId)));
 
         var isReviewVote = stage.Kind == CatalogStageKinds.ReviewVote;
         var outputSchema = !string.IsNullOrWhiteSpace(stage.OutputSchema)
             ? stage.OutputSchema
             : isReviewVote ? ReviewVoteOutputSchema : null;
 
-        var brief = !string.IsNullOrWhiteSpace(stage.Brief) ? stage.Brief! : stage.Title;
+        var brief = !string.IsNullOrWhiteSpace(stage.Brief?.Plain) ? stage.Brief!.Plain! : stage.Title;
         if (state.ReviseRounds > 0 && stage.IsAiStage)
             brief = $"{brief} (Revision round {state.ReviseRounds}.)";
 
@@ -934,9 +969,12 @@ public static partial class CatalogFlowPolicy
             Role = role,
             RecommendedTier = tier,
             Brief = brief,
+            BriefFill = stage.Brief?.Template,
+            AfterCalls = stage.After?.Count,
             AcceptanceChecks = stage.AcceptanceChecks?.ToList() ?? new List<string>(),
             ExactCalls = calls,
-            MaxRetries = (byte)Math.Clamp(stage.MaxRetries, 0, MaxStageRetries),
+            // The client does not repeat such a step by itself either.
+            MaxRetries = CallsChange(stage) ? (byte)0 : (byte)Math.Clamp(stage.MaxRetries, 0, MaxStageRetries),
             OutputSchema = outputSchema,
             ReviewVote = isReviewVote ? true : null,
             ReadsStages = ReadsStagesFor(state, stage),
@@ -1053,7 +1091,12 @@ public static partial class CatalogFlowPolicy
         if (stage.SubFlow is not null) return ApplyChildResult(progressed, stage, outcome, receipt?.Result);
 
         if (receipt is null)
-            return FailOrRetry(stage.ForEach is null ? progressed : WithTargets(progressed, stage, items: null), stage, "invalid_receipt", $"Stage '{stage.StageId}' returned an unreadable receipt.", mayRetry: stage.ForEach is null);
+            return FailOrRetry(stage.ForEach is not null ? WithTargets(progressed, stage, items: null) : CallsChange(stage) ? WithCalled(progressed, stage) : progressed,
+                stage, "invalid_receipt", $"Stage '{stage.StageId}' returned an unreadable receipt.", mayRetry: stage.ForEach is null && !CallsChange(stage));
+
+        // The client fills every text before it starts the step, and filling it again gives the same.
+        if (NotFilled(stage, receipt) is { } notFilled)
+            return Fail(progressed, stage, notFilled, $"Stage '{stage.StageId}' did not start: a text could not be filled ({notFilled}).", canUndo: false);
 
         var targets = stage.ForEach is null ? null : CatalogTargets.CountOf(receipt.Items);
         if (targets is not null)
@@ -1062,6 +1105,10 @@ public static partial class CatalogFlowPolicy
             // Refused halfway: earlier targets were changed, so this is a failure with something to undo.
             if (refused && targets is { Reported: true, MayHaveChanged: true }) return FailTargets(progressed, stage, targets);
         }
+
+        if (CallsOf(stage).Any() && TakeRefusal(progressed, stage, receipt, UnfinishedKey(outcome, receipt)) is { } afterRefusal)
+            return RouteBudget(afterRefusal, null);
+        if (MayHaveCalled(stage, receipt)) progressed = WithCalled(progressed, stage);
 
         // A refused or unapproved action did not happen, so a spent budget has nothing of this stage to undo.
         if (routed && UnfinishedKey(outcome, receipt) is { } unfinished)
@@ -1075,7 +1122,7 @@ public static partial class CatalogFlowPolicy
 
         // Running the stage again would do a confirmed action twice, so what is wrong with it is final. That
         // holds for a target changed by any attempt: only a person may start another one.
-        var mayRetry = (!routed || receipt.ActionOutcome != ActionOutcome.Done) && !MayHaveChanged(progressed, stage);
+        var mayRetry = (!routed || receipt.ActionOutcome != ActionOutcome.Done) && !MayHaveChanged(progressed, stage) && !RepeatsACall(progressed, stage);
 
         if (outcome is WaitForDesktopStepActivity.OutcomeBlocked or WaitForDesktopStepActivity.OutcomeDenied
             || receipt.Status == ReceiptStatus.Blocked
@@ -1123,6 +1170,8 @@ public static partial class CatalogFlowPolicy
         if (HashDiffers(progressed, stage, receipt))
             return Take(progressed, stage, CatalogRouteKeys.HashChanged, ReasonHashChanged, $"Stage '{stage.StageId}' did not work on what was locked.");
 
+        if (TakeUnfinishedCalls(progressed, stage, receipt, mayRetry) is { } unfinishedCalls) return unfinishedCalls;
+
         if (outcome == WaitForDesktopStepActivity.OutcomeFailed || receipt.Status == ReceiptStatus.Failed)
             return FailOrRetry(progressed, stage, "stage_failed", $"Stage '{stage.StageId}' failed.", mayRetry);
 
@@ -1137,6 +1186,8 @@ public static partial class CatalogFlowPolicy
         var (proofState, proofReason) = EvaluateProof(stage, receipt);
         if (proofState == ProofOutcome.Failed)
             return FailOrRetry(progressed, stage, proofReason!, $"Stage '{stage.StageId}' failed proof validation ({proofReason}).", mayRetry);
+        if (stage.Call is not null && proofState != ProofOutcome.NeedsRevision && receipt.ActionOutcome != ActionOutcome.Done)
+            return FailOrRetry(progressed, stage, "missing_action_done", $"Stage '{stage.StageId}' did not confirm its call.", mayRetry);
 
         if (proofState == ProofOutcome.NeedsRevision
             || outcome == WaitForDesktopStepActivity.OutcomeNeedsRevision
@@ -1201,6 +1252,12 @@ public static partial class CatalogFlowPolicy
                     return (ProofOutcome.Failed, "missing_action_done");
                 break;
         }
+
+        var checks = ChecksToProve(stage, receipt).ToHashSet(StringComparer.Ordinal);
+        if (checks.Contains(CatalogCalls.Tests) && receipt.TestsPassed is null) return (ProofOutcome.Failed, "missing_tests_passed");
+        if (checks.Contains(CatalogCalls.Lint) && receipt.LintPassed is null) return (ProofOutcome.Failed, "missing_lint_passed");
+        if ((checks.Contains(CatalogCalls.Tests) && receipt.TestsPassed == false) || (checks.Contains(CatalogCalls.Lint) && receipt.LintPassed == false))
+            return (ProofOutcome.NeedsRevision, null);
 
         return (ProofOutcome.Passed, null);
     }
@@ -1411,6 +1468,7 @@ public static partial class CatalogFlowPolicy
                 outputs.Add(StageOutputs.ActionDone);
                 break;
         }
+        outputs.AddRange(PassingCalls(stage).Where(o => outputs.All(known => known.Field != o.Field)).ToList());
 
         return outputs;
     }

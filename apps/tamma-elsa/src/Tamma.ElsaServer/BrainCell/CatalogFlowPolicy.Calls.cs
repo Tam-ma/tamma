@@ -1,0 +1,223 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+
+namespace Tamma.ElsaServer.BrainCell;
+
+/// <summary>Calls the client runs without a model: <c>call</c> and <c>after</c> (engine 9).</summary>
+public static partial class CatalogFlowPolicy
+{
+    /// <summary>The receipt does not say how the calls of <c>after</c> ended, so any of them may have happened.</summary>
+    public const string ReasonCallsMissing = "calls_missing";
+    /// <summary>Not every call of <c>after</c> is done.</summary>
+    public const string ReasonCallsIncomplete = "calls_incomplete";
+
+    private const string ReasonDeclined = "approval_declined";
+
+    private static IEnumerable<CatalogCall> CallsOf(CatalogStageSpec stage)
+        => stage.Call is { } call ? new[] { call } : stage.After?.OfType<CatalogCall>() ?? Enumerable.Empty<CatalogCall>();
+
+    /// <summary>The stage has a call that must not happen twice by itself.</summary>
+    private static bool CallsChange(CatalogStageSpec stage) => CallsOf(stage).Any(c => c.Changes);
+
+    /// <summary>The stage pushes, opens a pull request or merges.</summary>
+    private static bool Delivers(CatalogStageSpec stage) => CallsOf(stage).Any(c => c.Delivers);
+
+    internal static bool Delivers(CatalogFlowSpec spec) => spec.Stages.Any(Delivers);
+
+    /// <summary>True when the run can go on to a normal stage from here, a person's choices included.</summary>
+    internal static bool LeadsToAnotherStep(CatalogFlowSpec spec, CatalogRoute? route) => route is not null && (route.Kind switch
+    {
+        CatalogRouteKind.Next => true,
+        CatalogRouteKind.Goto => IndexOf(spec.Stages, route.Target) is var to and >= 0 && !spec.Stages[to].OnlyOnFail,
+        _ => false,
+    } || LeadsToAnotherStep(spec, route.Else) || route.Ask?.Choices?.Values.Any(c => LeadsToAnotherStep(spec, c)) == true);
+
+    // ── What a receipt says about the calls ─────────────────────────────
+
+    /// <summary>The status of each call of <c>after</c>, in its order; null when the receipt does not have them all.</summary>
+    private static List<string>? StatusesIn(CatalogStageSpec stage, StepReceipt receipt)
+        => stage.After is { } after && receipt.Calls is { } calls && CatalogCalls.AreValid(calls, after.Count)
+            ? Enumerable.Range(0, after.Count).Select(i => calls.Single(c => c.Id == CatalogCalls.IdOf(i)).Status).ToList()
+            : null;
+
+    /// <summary>A call of <c>after</c> that changes something is done, or nobody can say that it is not.</summary>
+    private static bool MayHaveCalled(CatalogStageSpec stage, StepReceipt receipt)
+        => stage.After is { } after && after.Where((call, i) => call.Changes
+            && (StatusesIn(stage, receipt)?[i] ?? CatalogCalls.Unknown) is CatalogCalls.Done or CatalogCalls.Unknown).Any();
+
+    private static CatalogFlowState WithCalled(CatalogFlowState state, CatalogStageSpec stage)
+        => state.CalledStages?.Contains(stage.StageId, StringComparer.Ordinal) == true ? state
+            : state with { CalledStages = (state.CalledStages ?? new()).Append(stage.StageId).ToList() };
+
+    /// <summary>Another attempt could repeat a call. That holds for a call of any earlier attempt too: only a person may start one.</summary>
+    private static bool RepeatsACall(CatalogFlowState state, CatalogStageSpec stage)
+        => stage.Call?.Changes == true || state.CalledStages?.Contains(stage.StageId, StringComparer.Ordinal) == true;
+
+    /// <summary>
+    /// What a refused or unapproved call leads to; null when the receipt has none. A "no" to a push, a pull
+    /// request or a merge ends the run as not delivered, whatever was done before it. Any other call that is
+    /// refused after one that happened is a failure, with something to undo.
+    /// </summary>
+    private static CatalogFlowState? TakeRefusal(CatalogFlowState state, CatalogStageSpec stage, StepReceipt receipt, string? unfinished)
+    {
+        var statuses = StatusesIn(stage, receipt);
+        var key = statuses?.Contains(CatalogCalls.Denied) == true ? CatalogRouteKeys.Denied
+            : statuses?.Contains(CatalogCalls.NeedsApproval) == true && unfinished != CatalogRouteKeys.Denied ? CatalogRouteKeys.NeedsApproval
+            : unfinished;
+        if (key is not (CatalogRouteKeys.Denied or CatalogRouteKeys.NeedsApproval)) return null;
+
+        if (key == CatalogRouteKeys.Denied && RefusesDelivery())
+            return Take(state, stage, new Cause(key, ReasonDeclined, $"The delivery at stage '{stage.StageId}' was refused."));
+        return statuses is not null && MayHaveCalled(stage, receipt) ? FailCalls(WithCalled(state, stage), stage) : Take(state, stage, key);
+
+        // Without a word on which call it was, it counts as the one that delivers.
+        bool RefusesDelivery() => stage.After is { } after && statuses?.Contains(CatalogCalls.Denied) == true
+            ? after.Where((call, i) => call.Delivers && statuses[i] == CatalogCalls.Denied).Any()
+            : Delivers(stage);
+    }
+
+    private static CatalogFlowState FailCalls(CatalogFlowState state, CatalogStageSpec stage, bool mayRetry = false)
+        => FailOrRetry(state, stage, ReasonCallsIncomplete, $"Stage '{stage.StageId}' did not finish all its calls.", mayRetry);
+
+    /// <summary>Where the run goes when a call of <c>after</c> is not done; null when all are, or when the model's turn failed before them.</summary>
+    private static CatalogFlowState? TakeUnfinishedCalls(CatalogFlowState state, CatalogStageSpec stage, StepReceipt receipt, bool mayRetry)
+    {
+        if (stage.After is not { } after) return null;
+        if (StatusesIn(stage, receipt) is not { } statuses)
+            return FailOrRetry(state, stage, ReasonCallsMissing, $"Stage '{stage.StageId}' did not report its calls.", mayRetry);
+        var first = statuses.FindIndex(s => s != CatalogCalls.Done);
+        if (first < 0) return null;
+        if (!MayHaveCalled(stage, receipt))
+        {
+            if (after[first].Type == CatalogCalls.VerifyGate && statuses[first] == CatalogCalls.Failed) return ReviseOrEscalate(state, stage, mayRetry);
+            if (first == 0 && statuses.All(s => s == CatalogCalls.Skipped) && receipt.Status != ReceiptStatus.Succeeded) return null;
+        }
+        return FailCalls(state, stage, mayRetry);
+    }
+
+    /// <summary>The checks whose flags the receipt must carry. Those of <c>after</c> count once every call is done.</summary>
+    private static IEnumerable<string> ChecksToProve(CatalogStageSpec stage, StepReceipt receipt)
+        => stage.Call is not null || StatusesIn(stage, receipt)?.All(s => s == CatalogCalls.Done) == true
+            ? CallsOf(stage).SelectMany(c => c.Checks ?? new())
+            : Enumerable.Empty<string>();
+
+    // ── The checker ─────────────────────────────────────────────────────
+
+    private static void ValidateCalls(CatalogFlowSpec spec, List<string> errors)
+    {
+        foreach (var stage in spec.Stages)
+        {
+            void Error(string text) => errors.Add($"stage '{stage.StageId}': {text}");
+
+            if (stage.Call is not null)
+            {
+                if (!stage.IsBookkeeping) Error("call is only allowed on a bookkeeping stage");
+                if (stage.ActionKey is not null) Error("a stage has either call or action_key");
+            }
+            if (stage.After is { } after)
+            {
+                if (stage.Kind != CatalogStageKinds.Work) Error("after is only allowed on a work stage");
+                if (stage.ForEach is not null) Error("after cannot be used with for_each");
+                if (after.Count is 0 or > CatalogCalls.MaxAfter) Error($"after has 1 to {CatalogCalls.MaxAfter} calls");
+                if (after.Any(c => c is null)) Error("after holds an entry that is not a call");
+            }
+            foreach (var call in CallsOf(stage)) ValidateCall(spec, stage, call, Error);
+
+            if (!Delivers(stage)) continue;
+            if (stage.OnlyOnFail || stage.Finally) Error("a push, a pull request or a merge cannot be on an only_on_fail or finally stage");
+            // Otherwise a "no" to a push could turn into, say, a merge on the computer.
+            if (stage.Routes?.GetValueOrDefault(CatalogRouteKeys.Denied) is { } denied
+                && !(denied is { Kind: CatalogRouteKind.Goto, Else: null } && IndexOf(spec.Stages, denied.Target) is var undo and >= 0 && spec.Stages[undo].OnlyOnFail))
+                Error("routes.denied may only go to an only_on_fail stage: a refused push, pull request or merge ends the run as not delivered");
+            foreach (var key in new[] { CatalogRouteKeys.NeedsApproval, CatalogRouteKeys.TimedOut })
+                if (LeadsToAnotherStep(spec, stage.Routes?.GetValueOrDefault(key)))
+                    Error($"routes.{key} must not lead to another step: nobody approved the push, pull request or merge");
+        }
+    }
+
+    private static void ValidateCall(CatalogFlowSpec spec, CatalogStageSpec stage, CatalogCall call, Action<string> error)
+    {
+        if (!CatalogCalls.IsType(call.Type))
+        {
+            error("a call's type is not a call type of the activity catalog");
+            return;
+        }
+        if (call.Type == CatalogCalls.VerifyGate)
+        {
+            if (call.Key is not null) error("a verify_gate has checks, not a key");
+            if (call.Params is not null) error("a verify_gate has checks, not params");
+            if (call.Checks is not { Count: > 0 } checks || checks.Distinct(StringComparer.Ordinal).Count() != checks.Count
+                || checks.Any(c => !CatalogCalls.Checks.Contains(c, StringComparer.Ordinal)))
+                error($"checks lists one or more different ones of {string.Join(", ", CatalogCalls.Checks)}");
+            return;
+        }
+        if (call.Checks is not null) error("checks is only for verify_gate");
+        if (call.Known is not { } known)
+        {
+            error($"the key of a {call.Type} is not in the activity catalog");
+            return;
+        }
+
+        var schema = known.Params ?? new Dictionary<string, CallParam>();
+        var given = call.Params ?? new();
+        if (given.Keys.Any(name => !schema.ContainsKey(name))) error($"{known.Key} has no param of a name that is given");
+        foreach (var (name, param) in schema)
+        {
+            if (given.TryGetValue(name, out var value)) ValidateParam(spec, stage, value, param, $"param '{name}' of {known.Key}", error);
+            else if (param.Required) error($"{known.Key} needs param '{name}'");
+        }
+    }
+
+    private static void ValidateParam(CatalogFlowSpec spec, CatalogStageSpec stage, JsonElement value, CallParam param, string at, Action<string> error)
+    {
+        if (value.ValueKind == JsonValueKind.Object)
+        {
+            if (!param.Fill)
+            {
+                error($"{at} takes no fill");
+                return;
+            }
+            if (value.EnumerateObject().Count() != 1 || !value.TryGetProperty("fill", out var text) || text.ValueKind != JsonValueKind.String)
+                error($"{at}: an object holds only fill, a text");
+            else
+                ValidateTemplate(spec, stage, new CatalogFill { Fill = text.GetString()! }, MaxTemplate, at, error, closedOnly: param.Values is not null);
+            return;
+        }
+
+        switch (param.Type)
+        {
+            case "bool" when value.ValueKind is not (JsonValueKind.True or JsonValueKind.False):
+                error($"{at} is true or false");
+                break;
+            case "text" when value.ValueKind != JsonValueKind.String || !CatalogCalls.IsRef(value.GetString()):
+                error($"{at} is a branch name");
+                break;
+            case "text_list" when value.ValueKind != JsonValueKind.Array || value.GetArrayLength() is 0 or > CatalogCalls.MaxListValues:
+                error($"{at} is a list of 1 to {CatalogCalls.MaxListValues} values");
+                break;
+            case "text_list":
+                foreach (var entry in value.EnumerateArray())
+                {
+                    if (entry.ValueKind == JsonValueKind.Object) ValidateParam(spec, stage, entry, param, at, error);
+                    else if (entry.ValueKind != JsonValueKind.String || param.Values?.Contains(entry.GetString(), StringComparer.Ordinal) == false)
+                        error($"{at} holds a value that is not in the activity catalog");
+                }
+                break;
+        }
+    }
+
+    // ── Dry runs ────────────────────────────────────────────────────────
+
+    private static IEnumerable<StageOutput> PassingCalls(CatalogStageSpec stage)
+    {
+        if (stage.Call is not null) yield return StageOutputs.ActionDone;
+        if (stage.After is { } after)
+        {
+            yield return StageOutputs.Of("calls", new JsonArray(after
+                .Select((_, i) => (JsonNode)new JsonObject { ["id"] = CatalogCalls.IdOf(i), ["status"] = CatalogCalls.Done }).ToArray()));
+        }
+        var checks = CallsOf(stage).SelectMany(c => c.Checks ?? new()).ToHashSet(StringComparer.Ordinal);
+        if (checks.Contains(CatalogCalls.Tests)) yield return StageOutputs.TestsPassed;
+        if (checks.Contains(CatalogCalls.Lint)) yield return StageOutputs.LintPassed;
+    }
+}

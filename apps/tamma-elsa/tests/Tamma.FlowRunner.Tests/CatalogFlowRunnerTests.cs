@@ -294,6 +294,38 @@ public class CatalogFlowRunnerTests
             .Should().HaveCount(2, "the undo reports the same list");
     }
 
+    [Test]
+    public async Task Dry_run_answers_calls_and_leaves_every_text_unfilled()
+    {
+        var spec = System.Text.Json.JsonSerializer.Deserialize<CatalogFlowSpec>("""
+            { "stages": [
+                { "stage_id": "draft", "title": "Draft", "role": "developer", "kind": "work",
+                  "output": {"report": {"files": {"count": true}}, "local": {"questions": {"max_items": 5}}} },
+                { "stage_id": "ask", "title": "Ask", "role": "developer", "kind": "gate", "reads_stages": ["draft"],
+                  "human_approval_question": {"fill": "Tidy {draft.files} files?"}, "questions_from": {"stage": "draft", "field": "questions"} },
+                { "stage_id": "write", "title": "Write", "role": "developer", "kind": "work", "reads_stages": ["draft"],
+                  "brief": {"fill": "Tidy {draft.files} files"},
+                  "after": [{"type": "verify_gate", "checks": ["tests", "lint"]}, {"type": "git_action", "key": "commit"}] },
+                { "stage_id": "send", "title": "Send", "role": "developer", "kind": "bookkeeping", "call": {"type": "git_action", "key": "push"} } ] }
+            """)!;
+        var file = WriteFlow("plan", "Plan", new[] { "desktop", "saas" }, spec);
+
+        var (code, output, err) = await RunAsync("dry-run", "--definition", file);
+        code.Should().Be(0, err + output);
+        var events = Lines(output);
+        events.Last()["detail"]!.GetValue<string>().Should().Be("complete");
+        events.Where(e => e["type"]!.GetValue<string>() == "client.reply").Select(e => e["stage_id"]!.GetValue<string>())
+            .Should().Equal("draft", "ask", "write", "send");
+
+        var stubs = Path.Combine(_tmp, "partial-calls.json");
+        await File.WriteAllTextAsync(stubs, """
+            {"steps": {"write": {"receipt": {"calls": [{"id": "call-0", "status": "done"}, {"id": "call-1", "status": "unknown"}]}}}}
+            """);
+        (code, output, err) = await RunAsync("dry-run", "--definition", file, "--stubs", stubs);
+        code.Should().Be(0, err + output);
+        Lines(output).Last()["detail"]!.GetValue<string>().Should().Be("escalate:calls_incomplete");
+    }
+
     private string WriteFlow(string definitionId, string name, IReadOnlyList<string> pools, CatalogFlowSpec spec)
     {
         var dir = Directory.CreateDirectory(Path.Combine(_tmp, "definitions", definitionId));

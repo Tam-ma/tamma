@@ -161,6 +161,7 @@ public static partial class CatalogFlowPolicy
                         Choices = route.Ask?.Choices,
                         CanUndo = cause.CanUndo,
                         NoTimeout = route.Ask?.NoTimeout == true,
+                        QuestionsFrom = route.Ask?.QuestionsFrom,
                     },
                 };
 
@@ -236,6 +237,11 @@ public static partial class CatalogFlowPolicy
         var goOn = passed ? route is null or CatalogRouteKind.Next : route == CatalogRouteKind.Next;
         var next = goOn ? NextInUndo(state.Spec.Stages, state.StageIndex) : TheEnd;
         if (next != TheEnd) return MoveTo(state, next);
+
+        // A person said no to a push, a pull request or a merge, and what led up to it was undone.
+        if (state.UndoFailedStageId is null && state.FailedReasonCode == ReasonDeclined
+            && Delivers(state.Spec.Stages[IndexOf(state.Spec.Stages, state.FailedStageId)]))
+            return End(state, DesktopDirectiveKinds.NotDelivered, ReasonDeclined, $"The delivery at stage '{state.FailedStageId}' was refused. Its undo steps succeeded.");
 
         var kind = route == CatalogRouteKind.Halt ? DesktopDirectiveKinds.Halt : DesktopDirectiveKinds.Escalate;
         return state.UndoFailedStageId is { } undo
@@ -320,6 +326,8 @@ public static partial class CatalogFlowPolicy
             CanUndo: stage.IsGate);
         var id = choice?.ToLowerInvariant() ?? string.Empty;
 
+        if (!timedOut && CatalogFillReasons.IsKnown(id) && WaitTextOf(state, stage) is not null) return NotShown(state, stage, id);
+
         if (state.PendingAsk is { } ask)
         {
             var answered = state with { PendingAsk = null };
@@ -348,11 +356,11 @@ public static partial class CatalogFlowPolicy
         if (stage.Choices is { } choices)
         {
             return choices.ContainsKey(id) && stage.Routes?.GetValueOrDefault(id) is { } route
-                ? Take(state, stage, Picked(canUndo: true), route)
+                ? Take(WithAnswers(state, stage), stage, Picked(canUndo: true), route)
                 : state;
         }
         if (id != ChoiceApprove) return Take(state, stage, Declined(stage));
-        return stage.IsGate ? Take(state, stage, CatalogRouteKeys.Pass) : state with { CurrentStageApproved = true };
+        return stage.IsGate ? Take(WithAnswers(state, stage), stage, CatalogRouteKeys.Pass) : state with { CurrentStageApproved = true };
 
         Cause Picked(bool canUndo) => new(ChoiceKey, null, $"A person answered at stage '{stage.StageId}'.", canUndo, ByPerson: true);
     }
@@ -379,12 +387,13 @@ public static partial class CatalogFlowPolicy
         return new CatalogApprovalWait(
             $"ask-{stage.StageId}-{state.WaitSeq + 1}",
             stage.StageId,
-            approval ? stage.HumanApprovalAction ?? stage.ActionKey ?? stage.StageId : string.Empty,
+            approval ? stage.HumanApprovalAction ?? stage.ActionKey ?? stage.Call?.Key ?? stage.StageId : string.Empty,
             approval ? $"'{stage.Title}' needs your approval. Allow it?" : $"'{stage.Title}' needs a decision ({ask.ReasonCode}). What should happen next?",
             OptionsJsonOf(AskRoutes(ask).Keys.ToDictionary(id => id, LabelOf)),
             ask.NoTimeout ? WaitForHumanResponseActivity.NoTimeout : timeout,
             approval ? "action_approval" : "escalation",
-            ask.ReasonCode);
+            ask.ReasonCode,
+            Text: WaitTextOf(state, stage));
     }
 
     private static string LabelOf(string choice) => choice switch
@@ -453,6 +462,8 @@ public static partial class CatalogFlowPolicy
         ValidateWhen(spec, errors);
         ValidateOutputs(stages, errors);
         ValidateHashes(spec, errors);
+        ValidateCalls(spec, errors);
+        ValidateTexts(spec, errors);
         for (var i = 0; i < stages.Count; i++) ValidateStageRoutes(spec, i, errors);
 
         // The graph checks need every target to exist.
@@ -680,7 +691,9 @@ public static partial class CatalogFlowPolicy
 
         for (var i = 0; i < stages.Count; i++)
             if (RepeatsChanges(stages[i]) && graph.RunsAgainByItself(i))
-                errors.Add($"stage '{stages[i].StageId}': only a person's choice may run a for_each stage that changes something again");
+                errors.Add(stages[i].ForEach is not null
+                    ? $"stage '{stages[i].StageId}': only a person's choice may run a for_each stage that changes something again"
+                    : $"stage '{stages[i].StageId}': only a person's choice may run a stage again whose call or after changes something");
 
         var ends = new HashSet<int> { TheEnd };
         while (true)
@@ -695,12 +708,12 @@ public static partial class CatalogFlowPolicy
         ValidateReadsStages(spec, errors, canRunBefore: (from, to) => stages[to].Finally || graph.Edges[from].Any(e => e != TheEnd && graph.Reach(e).Contains(to)));
         for (var i = 0; i < stages.Count; i++)
         {
-            if (!ChangesSomething(stages[i])) continue;
-            foreach (var read in stages[i].Reads ?? new())
+            var changes = ChangesSomething(stages[i]);
+            foreach (var read in changes ? stages[i].Reads ?? new() : NeededBy(stages[i]).Distinct().ToList())
             {
                 var from = IndexOf(stages, read);
                 if (from >= 0 && from != i && graph.CanSkip(from, i))
-                    errors.Add($"stage '{stages[i].StageId}': reads_stages '{read}' can be skipped on the way here, and this stage changes something");
+                    errors.Add($"stage '{stages[i].StageId}': reads_stages '{read}' can be skipped on the way here, and {(changes ? "this stage changes something" : "a text of this stage needs it")}");
             }
         }
         ValidateHashesAreLocked(spec, graph, errors);
@@ -780,7 +793,7 @@ public static partial class CatalogFlowPolicy
     private static bool ChangesSomething(CatalogStageSpec stage)
         => stage.SubFlow is not null
            || stage.AllowedTools?.Any(t => !s_defaultAiTools.Contains(t, StringComparer.Ordinal)) == true
-           || !string.IsNullOrWhiteSpace(stage.ActionKey) || !string.IsNullOrWhiteSpace(stage.HumanApprovalAction);
+           || !string.IsNullOrWhiteSpace(stage.ActionKey) || !string.IsNullOrWhiteSpace(stage.HumanApprovalAction) || CallsChange(stage);
 
     /// <summary>Where a run can go from a stage: after a step that ran, and after an approval that kept it from starting.</summary>
     /// <param name="NotPassed">The ones it can take without a pass or a result.</param>
@@ -808,8 +821,8 @@ public static partial class CatalogFlowPolicy
         var fired = new HashSet<(string Key, bool Ran, bool Passed, bool Approved)>();
         foreach (var key in ReservedKeysOf(stage).Concat(DeclaredKeysOf(stage)))
         {
-            // A gate has no step that can fail: it fails only where another key falls back on failed.
-            if (stage.IsGate && key == CatalogRouteKeys.Failed) continue;
+            // A gate has no step that can fail: it fails where another key falls back on failed, or when the client cannot show its question.
+            if (stage.IsGate && key == CatalogRouteKeys.Failed && !AsksLocalText(stage)) continue;
             // It stays true for the fallbacks of the key, such as a loop that is used up.
             passed = key == CatalogRouteKeys.Pass || !CatalogRouteKeys.IsReserved(key);
             approved = stage.IsGate && Approves(stages, index, key == CatalogRouteKeys.Pass ? ChoiceApprove : key);
@@ -825,6 +838,8 @@ public static partial class CatalogFlowPolicy
         // The cell skips an undo that repeats over targets when none was changed.
         // A skipped step locked and approved nothing.
         passed = approved = false;
+        // The question before the step could not be shown.
+        if (!stage.IsGate && AsksLocalText(stage)) To(TheEnd, ran: false);
         if (stage.OnlyOnFail && stage.ForEach is not null) Fire(CatalogRouteKeys.Pass, ran: false);
         // Only versions without routes have it.
         if (!stage.IsGate && IndexOf(stages, stage.OnReviseStage) is var revise and >= 0) To(revise, ran: true);
@@ -872,7 +887,8 @@ public static partial class CatalogFlowPolicy
                         foreach (var choice in choices.Values) Add(choice, ChoiceKey, ran, byPerson: true);
                     else To(TheEnd, ran);
                     // Unanswered, it leads to the undo of the failed route.
-                    if (ran && route.Ask?.NoTimeout != true && UndoOf(stages, stage) is var undo and not TheEnd) To(undo, ran);
+                    if (ran && (route.Ask?.NoTimeout != true || route.Ask.QuestionsFrom is not null) && UndoOf(stages, stage) is var undo and not TheEnd) To(undo, ran);
+                    else if (route.Ask?.QuestionsFrom is not null) To(TheEnd, ran);
                     break;
                 case CatalogRouteKind.Retry:
                     break;

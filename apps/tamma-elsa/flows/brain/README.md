@@ -111,7 +111,7 @@ stages takes the exact versions the index pins for it instead. Directives, event
 
 ## Engine versions
 
-`BrainEngine.ApiVersion` (now 8) rises when the activities, their inputs, the catalog spec fields, the
+`BrainEngine.ApiVersion` (now 9) rises when the activities, their inputs, the catalog spec fields, the
 bridge protocol or the event shapes change. `BrainEngine.Introduced` and `SpecFieldsIntroduced` record
 which engine added each activity, input or spec field; the
 catalog's `engines` table lists them, with the bridge protocols each engine speaks. A test fails
@@ -461,6 +461,87 @@ never stands in for a result the step did not report. Not on a gate or with `sub
 Refused with `400`, and the run stays where it was: `invalid_body` for a body in which any object has a name
 twice (a spec with one is refused too), `missing_inputs`, `invalid_inputs`, `unexpected_inputs`,
 `invalid_report`, `unexpected_report`, `invalid_hashes`, `unexpected_hashes`.
+
+## Calls, filled text and local questions (engine 9)
+
+```json
+{
+  "stages": [
+    { "stage_id": "draft", "title": "Draft", "role": "architect", "kind": "work",
+      "output": { "report": { "files": { "count": true } }, "local": { "questions": { "max_items": 5 } } } },
+    { "stage_id": "confirm", "title": "Confirm", "role": "product_owner", "kind": "gate", "reads_stages": ["draft"],
+      "human_approval_question": { "fill": "Tidy {draft.files} files?" },
+      "questions_from": { "stage": "draft", "field": "questions", "dedupe": true } },
+    { "stage_id": "tidy", "title": "Tidy", "role": "developer", "kind": "work",
+      "after": [ { "type": "verify_gate", "checks": ["tests", "lint"] }, { "type": "git_action", "key": "commit" } ] },
+    { "stage_id": "send", "title": "Send", "role": "developer", "kind": "bookkeeping",
+      "call": { "type": "git_action", "key": "push" } }
+  ]
+}
+```
+
+The client must declare the capability `calls_and_fill` when it starts a flow with any of these fields, or a flow
+with such a child flow at any level. Without it the start is refused with `422 client_update_required` and no
+run is made: an older client would leave out a call, or show a template as it is.
+
+### `call` and `after`: what the client does without a model
+
+- `call` is on a `bookkeeping` stage, instead of `action_key`. `after` is on a `work` stage: 1 to 4 calls after
+  the model's turn, in order. It cannot be used with `for_each`.
+- A call is `{"type", "key", "params"}`. The types, their keys, and each key's params are the `calls` section of
+  `catalog/activity-catalog.json`; anything else is refused. A `verify_gate` has `checks` instead of a key.
+- A param is a literal or, where the catalog says `"fill": true`, a text to fill. A param with a fixed list of
+  values takes only an enum or an input as placeholder; the client compares the filled value with the list.
+- On the wire the calls are the last entries of the step's `exact_calls`. `after_calls` says how many of them come
+  after the model's turn.
+
+The client stops at the first call that is not done. For `after` its receipt lists every call:
+
+```json
+"calls": [ { "id": "call-0", "status": "done" }, { "id": "call-1", "status": "needs_approval" } ]
+```
+
+`status` is `done`, `needs_approval`, `denied`, `failed`, `skipped` or `unknown`. A list on another step is
+`400 unexpected_calls`; one that is not complete or has another id or status is `400 invalid_calls`.
+
+- **Only `done` is done.** A `call` is done when the receipt's `action_outcome` is `done`. A stage with `after`
+  passes only when every call is.
+- **Nothing is called twice by itself.** A step with a call that changes something has `max_retries` 0. Once such a
+  call is done or unknown, or the receipt leaves out `calls`, there is no retry: the stage goes to `failed` with
+  `calls_incomplete` or `calls_missing`. The checker refuses every automatic way back over such a stage, as for
+  `for_each`. Only a person's own choice may go back.
+- A `verify_gate` that fails before anything was changed is a `revise`, like any other failed check.
+- **A refused push, pull request or merge ends the run as `not_delivered`** (`approval_declined`), also when an
+  earlier call was done. `routes.denied` may only go to an `only_on_fail` stage, and the run still ends as
+  `not_delivered`. `needs_approval` and `timed_out` may not lead to another step. Such a call cannot be on an
+  `only_on_fail` or `finally` stage. A caller sees such a child as `escalated`, so that route may not lead to
+  another step either.
+
+### `{"fill": "…"}`: text only the client fills
+
+- Allowed for `brief`, `human_approval_question` and the params above. A placeholder is `{stage.field}` or
+  `{input.name}`. The stage is in `reads_stages` and declares the field in its `output`; the flow declares the input.
+- The cell checks the placeholders when the flow loads and never fills them. The step carries `brief_fill` (its
+  `brief` is then only the title), the wait carries `question_fill`, `questions_from` and the `reads_stages` they need.
+- A question has at most 1,000 characters, any other text 4,000, both before filling (checked here) and after
+  (checked by the client). A text that is too long is refused, never cut.
+- In a version that needs engine 9, any other text with `{` or `}` is refused.
+
+### `questions_from`: questions the client keeps
+
+- On a gate, for a stage in its `reads_stages`, or inside `{"ask": {...}}`, also for the stage itself. `field` is an
+  entry of that stage's `output.local` with `max_items`. With `dedupe` the client leaves out what it asked before.
+- The questions and the answers stay on the computer. The cell gets the choice.
+
+### When a text cannot be filled
+
+The client does not start the step or show the question, and gives a `reason_code`: `fill_too_long` or
+`missing_stage_output`.
+
+- For a step it is in a `failed` receipt. The stage fails at once: no retry, and nothing to undo for it.
+- For a question it is in the respond request, instead of `choice`. The gate fails, and nothing is approved. Its
+  `failed` route may not go on. Anything else is refused with `400`: `invalid_reason_code`, or
+  `unexpected_reason_code` on a wait without such a text.
 
 ## Callers
 

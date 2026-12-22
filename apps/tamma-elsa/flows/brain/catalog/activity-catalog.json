@@ -1,6 +1,6 @@
 {
   "catalog_version": 1,
-  "engine_version": 8,
+  "engine_version": 9,
   "engines": [
     {
       "engine": 1,
@@ -153,6 +153,24 @@
         "stages.binds",
         "stages.timeout",
         "stages.routes.ask.timeout"
+      ]
+    },
+    {
+      "engine": 9,
+      "protocol_versions": [
+        "v1",
+        "v2",
+        "v3"
+      ],
+      "activities_added": [],
+      "inputs_added": [],
+      "spec_fields_added": [
+        "stages.call",
+        "stages.after",
+        "stages.brief.fill",
+        "stages.human_approval_question.fill",
+        "stages.questions_from",
+        "stages.routes.ask.questions_from"
       ]
     }
   ],
@@ -1881,6 +1899,218 @@
       ],
       "suspends": true,
       "description": "Suspend on a durable bookmark for a user decision or approval, with an automatic expiry timer"
+    }
+  ],
+  "calls": [
+    {
+      "type": "git_action",
+      "since_engine": 9,
+      "keys": [
+        {
+          "key": "apply",
+          "changes_something": true,
+          "delivers": false,
+          "params": {}
+        },
+        {
+          "key": "commit",
+          "changes_something": true,
+          "delivers": false,
+          "params": {}
+        },
+        {
+          "key": "git-commit-push.commit",
+          "changes_something": true,
+          "delivers": false,
+          "params": {}
+        },
+        {
+          "key": "git-commit-push.push",
+          "changes_something": true,
+          "delivers": true,
+          "params": {}
+        },
+        {
+          "key": "hygiene-check",
+          "changes_something": false,
+          "delivers": false,
+          "params": {}
+        },
+        {
+          "key": "merge",
+          "changes_something": true,
+          "delivers": true,
+          "params": {}
+        },
+        {
+          "key": "open_pull_request",
+          "changes_something": true,
+          "delivers": true,
+          "params": {
+            "allow_detached": {
+              "type": "bool",
+              "required": false,
+              "fill": false
+            },
+            "base_ref": {
+              "type": "text",
+              "required": false,
+              "fill": false
+            }
+          }
+        },
+        {
+          "key": "propose",
+          "changes_something": false,
+          "delivers": false,
+          "params": {}
+        },
+        {
+          "key": "push",
+          "changes_something": true,
+          "delivers": true,
+          "params": {}
+        },
+        {
+          "key": "stage",
+          "changes_something": true,
+          "delivers": false,
+          "params": {}
+        }
+      ]
+    },
+    {
+      "type": "hygiene_action",
+      "since_engine": 9,
+      "keys": [
+        {
+          "key": "apply",
+          "changes_something": true,
+          "delivers": false,
+          "params": {}
+        },
+        {
+          "key": "propose",
+          "changes_something": false,
+          "delivers": false,
+          "params": {}
+        },
+        {
+          "key": "scan",
+          "changes_something": false,
+          "delivers": false,
+          "params": {}
+        }
+      ]
+    },
+    {
+      "type": "project_probe",
+      "since_engine": 9,
+      "keys": [
+        {
+          "key": "agent_instructions",
+          "changes_something": false,
+          "delivers": false,
+          "params": {}
+        },
+        {
+          "key": "check_discovery",
+          "changes_something": false,
+          "delivers": false,
+          "params": {}
+        },
+        {
+          "key": "git_remote",
+          "changes_something": false,
+          "delivers": false,
+          "params": {}
+        },
+        {
+          "key": "git_status",
+          "changes_something": false,
+          "delivers": false,
+          "params": {}
+        },
+        {
+          "key": "hygiene_scan",
+          "changes_something": false,
+          "delivers": false,
+          "params": {}
+        },
+        {
+          "key": "project_type",
+          "changes_something": false,
+          "delivers": false,
+          "params": {}
+        }
+      ]
+    },
+    {
+      "type": "tracker_action",
+      "since_engine": 9,
+      "keys": [
+        {
+          "key": "labels.write",
+          "changes_something": true,
+          "delivers": false,
+          "params": {
+            "labels": {
+              "type": "text_list",
+              "required": true,
+              "fill": true,
+              "values": [
+                "tamma:assist",
+                "tamma:auto",
+                "tamma:backend-bug",
+                "tamma:cause-unknown",
+                "tamma:chore",
+                "tamma:design",
+                "tamma:docs",
+                "tamma:error",
+                "tamma:feature",
+                "tamma:investigation",
+                "tamma:needs-human",
+                "tamma:p0",
+                "tamma:p1",
+                "tamma:p2",
+                "tamma:p3",
+                "tamma:question",
+                "tamma:security-bug",
+                "tamma:split",
+                "tamma:test",
+                "tamma:ui-bug"
+              ]
+            }
+          }
+        },
+        {
+          "key": "split.create",
+          "changes_something": true,
+          "delivers": false,
+          "params": {}
+        },
+        {
+          "key": "triage.mark",
+          "changes_something": true,
+          "delivers": false,
+          "params": {}
+        },
+        {
+          "key": "triage.unmark",
+          "changes_something": true,
+          "delivers": false,
+          "params": {}
+        }
+      ]
+    },
+    {
+      "type": "verify_gate",
+      "since_engine": 9,
+      "checks": [
+        "tests",
+        "lint",
+        "build"
+      ]
     }
   ]
 }

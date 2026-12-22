@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 
 namespace Tamma.ElsaServer.BrainCell;
@@ -471,6 +472,14 @@ public sealed class StepReceiptItem
 public sealed class StepReceipt
 {
     [JsonPropertyName("status")] public required ReceiptStatus Status { get; init; }
+
+    /// <summary>
+    /// With <c>failed</c>, on a step with a text to fill: why the client did not start it
+    /// (<see cref="CatalogFillReasons"/>). Anything else here is ignored.
+    /// </summary>
+    [JsonPropertyName("reason_code")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ReasonCode { get; init; }
     [JsonPropertyName("documents")] public List<DocumentSummary> Documents { get; init; } = new();
 
     [JsonPropertyName("tests_passed")]
@@ -516,6 +525,11 @@ public sealed class StepReceipt
     [JsonPropertyName("items")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<StepReceiptItem>? Items { get; init; }
+
+    /// <summary>Of a step with <c>after_calls</c>, and only there: how each of those calls ended.</summary>
+    [JsonPropertyName("calls")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<StepReceiptCall>? Calls { get; init; }
 
     /// <summary>
     /// Of a stage with <c>output</c>, and only there: the values it declares. Each is an id from a declared
@@ -1058,6 +1072,11 @@ public sealed class InternalCellRespondRequest
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Choice { get; init; }
 
+    /// <summary>Instead of a choice, on a wait with <c>question_fill</c> or <c>questions_from</c>: why the client could not show it.</summary>
+    [JsonPropertyName("reason_code")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ReasonCode { get; init; }
+
     [JsonPropertyName("answer")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Answer { get; init; }
@@ -1367,7 +1386,9 @@ public abstract record ExactCall
     public sealed record ProjectProbe(IReadOnlyList<ProjectProbeKind> Probes) : ExactCall;
     public sealed record HygieneAction(HygieneOp Action) : ExactCall;
     public sealed record DoneFacts(IReadOnlyList<string> Checks) : ExactCall;
-    public sealed record TrackerAction(string Action) : ExactCall;
+
+    /// <param name="Params">Each value is a literal or <c>{"fill": "…"}</c>, which only the client fills.</param>
+    public sealed record TrackerAction(string Action, IReadOnlyDictionary<string, JsonElement>? Params = null) : ExactCall;
 
     /// <summary>Structural equality over the list fields (records compare lists by reference).</summary>
     public static bool SameAs(ExactCall a, ExactCall b) => (a, b) switch
@@ -1384,6 +1405,9 @@ public abstract record ExactCall
                                       && x.CodeComment.Prefix == y.CodeComment.Prefix && x.CodeComment.Sites.SequenceEqual(y.CodeComment.Sites),
         (ProjectProbe x, ProjectProbe y) => x.Probes.SequenceEqual(y.Probes),
         (DoneFacts x, DoneFacts y) => x.Checks.SequenceEqual(y.Checks),
+        (TrackerAction x, TrackerAction y) => x.Action == y.Action && (x.Params?.Count ?? 0) == (y.Params?.Count ?? 0)
+            && (x.Params is null || x.Params.All(p => y.Params!.TryGetValue(p.Key, out var other)
+                && JsonNode.DeepEquals(JsonNode.Parse(p.Value.GetRawText()), JsonNode.Parse(other.GetRawText())))),
         _ => a.Equals(b),
     };
 }
@@ -1470,8 +1494,14 @@ public sealed class ExactCallConverter : JsonConverter<ExactCall>
                 call = new ExactCall.DoneFacts(StrList(o, "checks"));
                 break;
             case "tracker_action":
-                allowed = new[] { "type", "action" };
-                call = new ExactCall.TrackerAction(Str(o, "action"));
+                allowed = new[] { "type", "action", "params" };
+                IReadOnlyDictionary<string, JsonElement>? args = null;
+                if (o.TryGetProperty("params", out var given) && given.ValueKind != JsonValueKind.Null)
+                {
+                    if (given.ValueKind != JsonValueKind.Object) throw new JsonException("'params' must be an object");
+                    args = given.Clone().EnumerateObject().ToDictionary(p => p.Name, p => p.Value, StringComparer.Ordinal);
+                }
+                call = new ExactCall.TrackerAction(Str(o, "action"), args);
                 break;
             default:
                 throw new JsonException("unknown exact_call type");
@@ -1557,6 +1587,16 @@ public sealed class ExactCallConverter : JsonConverter<ExactCall>
             case ExactCall.TrackerAction ta:
                 writer.WriteString("type", "tracker_action");
                 writer.WriteString("action", ta.Action);
+                if (ta.Params is { Count: > 0 } args)
+                {
+                    writer.WriteStartObject("params");
+                    foreach (var (name, value2) in args)
+                    {
+                        writer.WritePropertyName(name);
+                        value2.WriteTo(writer);
+                    }
+                    writer.WriteEndObject();
+                }
                 break;
             default:
                 throw new JsonException("unknown exact_call variant");
@@ -1637,6 +1677,20 @@ public sealed class InternalStep
     [JsonPropertyName("role")] public required BrainRole Role { get; init; }
     [JsonPropertyName("recommended_tier")] public required ModelTier RecommendedTier { get; init; }
     [JsonPropertyName("brief")] public required string Brief { get; init; }
+
+    /// <summary>The brief as a template. The client fills it and uses it instead of <see cref="Brief"/>, which is then only the stage's title.</summary>
+    [JsonPropertyName("brief_fill")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public CatalogFill? BriefFill { get; init; }
+
+    /// <summary>
+    /// How many of the last <see cref="ExactCalls"/> come after the model's turn. The client makes them in order,
+    /// stops at the first one that is not done, and reports each in the receipt's <c>calls</c>.
+    /// </summary>
+    [JsonPropertyName("after_calls")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? AfterCalls { get; init; }
+
     [JsonPropertyName("acceptance_checks")] public List<string> AcceptanceChecks { get; init; } = new();
     [JsonPropertyName("exact_calls")] public List<ExactCall> ExactCalls { get; init; } = new();
     [JsonPropertyName("max_retries")] public byte MaxRetries { get; init; }
@@ -1789,6 +1843,22 @@ public sealed class InternalAwaitHuman
     public string? ReasonCode { get; init; }
 
     [JsonPropertyName("question")] public required string Question { get; init; }
+
+    /// <summary>The question as a template. The client fills it and shows it instead of <see cref="Question"/>.</summary>
+    [JsonPropertyName("question_fill")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public CatalogFill? QuestionFill { get; init; }
+
+    /// <summary>The client shows these questions from its own output. The answers stay there too; only the choice is sent.</summary>
+    [JsonPropertyName("questions_from")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public CatalogQuestionsFrom? QuestionsFrom { get; init; }
+
+    /// <summary>The stages whose output the two fields above need.</summary>
+    [JsonPropertyName("reads_stages")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? ReadsStages { get; init; }
+
     [JsonPropertyName("options")] public List<WaitOption> Options { get; init; } = new();
 
     [JsonPropertyName("action_key")]
@@ -2127,6 +2197,13 @@ public static class BrainCellCapabilities
     /// run the step once, so it cannot start a flow that uses it, itself or in a child flow.
     /// </summary>
     public const string ForEach = "for_each";
+
+    /// <summary>
+    /// The client makes the calls of <c>after_calls</c> and reports each, fills <c>brief_fill</c>, <c>question_fill</c>
+    /// and call <c>params</c>, and shows <c>questions_from</c>. One without it would leave out a call or show a
+    /// template, so the cell does not start such a flow for it.
+    /// </summary>
+    public const string CallsAndFill = "calls_and_fill";
 
     public static bool Has(IEnumerable<string>? capabilities, string capability)
         => capabilities?.Any(c => string.Equals(c?.Trim(), capability, StringComparison.OrdinalIgnoreCase)) == true;

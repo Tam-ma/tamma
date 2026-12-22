@@ -215,7 +215,7 @@ public class BrainCellWhenTests
     [Test]
     public void Every_new_field_needs_engine_8()
     {
-        BrainEngine.ApiVersion.Should().Be(8);
+        BrainEngine.ApiVersion.Should().BeGreaterThanOrEqualTo(8);
         const string loops = """ "loops": {"l": {}} """;
         var lone = new[]
         {

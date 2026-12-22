@@ -40,6 +40,34 @@ public class BrainFlowSubflowsTests
     }
 
     [Test]
+    public void A_refused_delivery_in_a_child_leads_to_no_other_step()
+    {
+        const string because = "must not lead to another step";
+        string To(string route) => $"\"routes\": {{\"completed\": \"next\", \"escalated\": {route}, \"halted\": \"halt\"}}";
+        BrainFlowFile Calling(string route, string child = "sample-child") => SampleSubFlows.File("sample-caller", Flow("",
+            S("first", """ "on_fail": {"goto": "undo"} """), Sub("run", child, To(route)), S("merge"), S("undo", """ "only_on_fail": true """)));
+        BrainFlowFile Child(string key) => SampleSubFlows.File("sample-child", Flow("", S("look"), BrainCellCallTests.Git("send", key)));
+
+        foreach (var route in new[] { "\"next\"", """{"goto": "merge"}""", """{"ask": {"choices": {"yes": "next", "no": "escalate"}}}""" })
+        {
+            Why(Calling(route), Child("push")).Should().Contain(because, route);
+            Why(Calling(route, "sample-mid"), SampleSubFlows.File("sample-mid", Flow("", S("look"), Sub("run", "sample-child", Plain))), Child("push")).Should().Contain(because);
+            Why(Calling(route), Child("commit")).Should().NotContain(because);
+        }
+        foreach (var route in new[] { "\"escalate\"", """{"goto": "undo"}""" }) Why(Calling(route), Child("push")).Should().BeEmpty();
+    }
+
+    [Test]
+    public void Plain_text_with_a_brace_is_refused_from_engine_9_on()
+    {
+        IEnumerable<string> Problems(string brief, int engine) => BrainFlowValidator.Validate(SampleSubFlows.File("sample-flow",
+            Flow("", S("look", $"\"brief\": \"{brief}\"")), contract: null, change: d => d["requires"]!["engine"] = $">={engine}"), BrainFlowLoader.PrivateServices()).Select(p => p.Rule);
+        Problems("Look at {this}", 8).Should().BeEmpty("older versions stay as they are");
+        Problems("Look at {this}", 9).Should().Equal(BrainFlowValidator.InvalidCatalogSpec);
+        Problems("Look at this", 9).Should().BeEmpty();
+    }
+
+    [Test]
     public void A_missing_child_takes_down_every_caller_above_it()
         => Refused(Caller("sample-b", "sample-a"), Caller("sample-c", "sample-b"), Leaf()).Should().Equal("sample-a@1.0.0", "sample-b@1.0.0");
 

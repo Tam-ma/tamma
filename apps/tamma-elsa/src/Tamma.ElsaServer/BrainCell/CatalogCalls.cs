@@ -1,0 +1,192 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
+using Tamma.Core.Documents.Types;
+
+namespace Tamma.ElsaServer.BrainCell;
+
+/// <summary>
+/// One call the client runs without a model: a bookkeeping stage's <c>call</c>, or one of a work stage's
+/// <c>after</c>. <see cref="CatalogCalls"/> lists every type, its keys and their params.
+/// </summary>
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed record CatalogCall
+{
+    [JsonPropertyName("type")] public required string Type { get; init; }
+
+    /// <summary>Which action. A <c>verify_gate</c> has <see cref="Checks"/> instead.</summary>
+    [JsonPropertyName("key")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Key { get; init; }
+
+    [JsonPropertyName("checks")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? Checks { get; init; }
+
+    /// <summary>Each value is a literal or <c>{"fill": "…"}</c>.</summary>
+    [JsonPropertyName("params")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<string, JsonElement>? Params { get; init; }
+
+    [JsonIgnore] internal CallKey? Known => Type == CatalogCalls.VerifyGate ? CatalogCalls.Verify : CatalogCalls.Find(Type, Key);
+
+    /// <summary>A key nobody knows counts as one that changes something.</summary>
+    [JsonIgnore] public bool Changes => Known?.Changes ?? true;
+
+    /// <summary>Takes the work out of the computer or into the main branch; a person's "no" to it ends the run as not delivered.</summary>
+    [JsonIgnore] public bool Delivers => Known?.Delivers ?? false;
+}
+
+/// <summary>How one call of <c>after</c> ended. Closed values only.</summary>
+public sealed class StepReceiptCall
+{
+    /// <summary><c>call-0</c> for the first call of <c>after</c>, and so on.</summary>
+    [JsonPropertyName("id")] public required string Id { get; init; }
+
+    /// <summary><c>done</c>, <c>needs_approval</c>, <c>denied</c>, <c>failed</c>, <c>skipped</c> or <c>unknown</c>. Only <c>done</c> counts as done.</summary>
+    [JsonPropertyName("status")] public required string Status { get; init; }
+}
+
+/// <param name="Type"><c>text</c>, <c>bool</c> or <c>text_list</c>.</param>
+/// <param name="Fill">Whether <c>{"fill": "…"}</c> may stand for the value, or for an entry of the list.</param>
+/// <param name="Values">The only values there are, also after filling. Null when <see cref="CatalogCalls.IsRef"/> decides.</param>
+internal sealed record CallParam(string Type, bool Fill = false, IReadOnlyList<string>? Values = null, bool Required = false);
+
+/// <param name="Changes">Running it twice could do something twice.</param>
+internal sealed record CallKey(string Key, bool Changes = true, bool Delivers = false, IReadOnlyDictionary<string, CallParam>? Params = null);
+
+/// <summary>
+/// The calls a flow file may name: what the coded flows send today, and nothing else. Exported in the
+/// activity catalog, so the flow checker of another repository reads the same list.
+/// </summary>
+public static partial class CatalogCalls
+{
+    public const int MaxAfter = 4;
+    public const int MaxListValues = 16;
+
+    public const string GitAction = "git_action";
+    public const string TrackerAction = "tracker_action";
+    public const string HygieneAction = "hygiene_action";
+    public const string ProjectProbe = "project_probe";
+    public const string VerifyGate = "verify_gate";
+
+    public const string Done = "done";
+    public const string NeedsApproval = "needs_approval";
+    public const string Denied = "denied";
+    public const string Failed = "failed";
+    public const string Skipped = "skipped";
+    public const string Unknown = "unknown";
+    public static readonly IReadOnlyList<string> Statuses = new[] { Done, NeedsApproval, Denied, Failed, Skipped, Unknown };
+
+    public const string Tests = "tests";
+    public const string Lint = "lint";
+    public const string Build = "build";
+    public static readonly IReadOnlyList<string> Checks = new[] { Tests, Lint, Build };
+
+    internal static readonly CallKey Verify = new(VerifyGate, Changes: false);
+
+    private static readonly IReadOnlyDictionary<string, IReadOnlyList<CallKey>> s_keys = new Dictionary<string, IReadOnlyList<CallKey>>(StringComparer.Ordinal)
+    {
+        [GitAction] = new CallKey[]
+        {
+            new("commit"),
+            new("push", Delivers: true),
+            new("open_pull_request", Delivers: true, Params: new Dictionary<string, CallParam>(StringComparer.Ordinal)
+            {
+                // Never filled: the branch to merge into must not come from what a model wrote.
+                ["base_ref"] = new("text"), ["allow_detached"] = new("bool"),
+            }),
+            new("merge", Delivers: true),
+            new(RepoGitPolicy.Stage),
+            new(RepoGitPolicy.HygieneCheck, Changes: false),
+            new(RepoGitPolicy.Propose, Changes: false),
+            new(RepoGitPolicy.Apply),
+            new($"{RepoGitPolicy.GitCommitPushId}.{RepoGitPolicy.Commit}"),
+            new($"{RepoGitPolicy.GitCommitPushId}.{RepoGitPolicy.Push}", Delivers: true),
+        },
+        [TrackerAction] = new CallKey[]
+        {
+            new(DesktopTriagePolicy.Mark),
+            new(DesktopTriagePolicy.WriteLabels, Params: new Dictionary<string, CallParam>(StringComparer.Ordinal)
+            {
+                ["labels"] = new("text_list", Fill: true, Values: TriageLabels.AllowedFinalLabels.Order(StringComparer.Ordinal).ToList(), Required: true),
+            }),
+            new(DesktopTriagePolicy.CreateChildren),
+            new(DesktopTriagePolicy.Unmark),
+        },
+        [HygieneAction] = Enum.GetValues<HygieneOp>().Select(o => new CallKey(Wire(o), Changes: o == HygieneOp.Apply)).ToList(),
+        [ProjectProbe] = Enum.GetValues<ProjectProbeKind>().Select(p => new CallKey(Wire(p), Changes: false)).ToList(),
+    };
+
+    public static bool IsType(string? type) => type == VerifyGate || (type is not null && s_keys.ContainsKey(type));
+
+    /// <summary>The keys of a type that has them.</summary>
+    public static IEnumerable<string> KeysOf(string type) => s_keys[type].Select(k => k.Key);
+
+    internal static CallKey? Find(string? type, string? key)
+        => type is not null && key is not null && s_keys.TryGetValue(type, out var keys) ? keys.FirstOrDefault(k => k.Key == key) : null;
+
+    private static string Wire<T>(T value) where T : struct, Enum => JsonNamingPolicy.SnakeCaseLower.ConvertName(value.ToString());
+
+    /// <summary>A branch or remote branch name, written so that no git command can read it as an option.</summary>
+    internal static bool IsRef(string? value) => value is not null && RefPattern().IsMatch(value) && !value.Contains("..", StringComparison.Ordinal);
+
+    [GeneratedRegex(@"\A[A-Za-z0-9][A-Za-z0-9._/-]{0,199}\z", RegexOptions.CultureInvariant)]
+    private static partial Regex RefPattern();
+
+    /// <summary>The call as the client gets it. Params that have a field of their own on the wire keep it.</summary>
+    public static ExactCall ToWire(CatalogCall call, string stageId) => call.Type switch
+    {
+        VerifyGate => new ExactCall.VerifyGate(stageId, call.Checks!),
+        GitAction => new ExactCall.GitAction(call.Key!,
+            call.Params?.TryGetValue("base_ref", out var baseRef) == true ? baseRef.GetString() : null,
+            call.Params?.TryGetValue("allow_detached", out var detached) == true ? detached.GetBoolean() : null),
+        TrackerAction => new ExactCall.TrackerAction(call.Key!, call.Params),
+        HygieneAction => new ExactCall.HygieneAction(Enum.GetValues<HygieneOp>().Single(o => Wire(o) == call.Key)),
+        ProjectProbe => new ExactCall.ProjectProbe(new[] { Enum.GetValues<ProjectProbeKind>().Single(p => Wire(p) == call.Key) }),
+        _ => throw new InvalidOperationException("unknown call type"),
+    };
+
+    /// <summary>One status for each call of <c>after</c>, each once.</summary>
+    public static bool AreValid(IReadOnlyList<StepReceiptCall> calls, int count)
+        => calls.Count == count && AreWellFormed(calls);
+
+    internal static bool AreWellFormed(IReadOnlyList<StepReceiptCall> calls)
+        => calls.Count <= MaxAfter && calls.All(c => c is not null && Statuses.Contains(c.Status, StringComparer.Ordinal))
+           && calls.Select(c => c.Id).ToHashSet(StringComparer.Ordinal).SetEquals(Enumerable.Range(0, calls.Count).Select(IdOf));
+
+    public static string IdOf(int index) => $"call-{index}";
+
+    /// <summary>The closed list as data for the activity catalog.</summary>
+    internal static JsonArray Describe(int sinceEngine)
+    {
+        var types = new JsonArray();
+        foreach (var (type, keys) in s_keys.OrderBy(k => k.Key, StringComparer.Ordinal))
+        {
+            types.Add(new JsonObject
+            {
+                ["type"] = type, ["since_engine"] = sinceEngine,
+                ["keys"] = new JsonArray(keys.OrderBy(k => k.Key, StringComparer.Ordinal).Select(k => (JsonNode)new JsonObject
+                {
+                    ["key"] = k.Key, ["changes_something"] = k.Changes, ["delivers"] = k.Delivers,
+                    ["params"] = new JsonObject((k.Params ?? new Dictionary<string, CallParam>()).OrderBy(p => p.Key, StringComparer.Ordinal)
+                        .Select(p => KeyValuePair.Create(p.Key, (JsonNode?)DescribeParam(p.Value)))),
+                }).ToArray()),
+            });
+        }
+        types.Add(new JsonObject
+        {
+            ["type"] = VerifyGate, ["since_engine"] = sinceEngine,
+            ["checks"] = new JsonArray(Checks.Select(c => (JsonNode)c).ToArray()),
+        });
+        return types;
+
+        static JsonObject DescribeParam(CallParam p)
+        {
+            var param = new JsonObject { ["type"] = p.Type, ["required"] = p.Required, ["fill"] = p.Fill };
+            if (p.Values is { } values) param["values"] = new JsonArray(values.Select(v => (JsonNode)v).ToArray());
+            return param;
+        }
+    }
+}

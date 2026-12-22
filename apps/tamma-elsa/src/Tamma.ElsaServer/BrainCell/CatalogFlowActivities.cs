@@ -161,7 +161,7 @@ public class PrepareCatalogStep : Activity
             WaitActionKey.Set(context, wait.ActionKey);
             WaitTimeoutSeconds.Set(context, wait.TimeoutSeconds);
             context.WorkflowExecutionContext.Properties[CatalogAnswerRules.Property] =
-                JsonSerializer.Serialize(new CatalogAnswerRule(wait.WaitId, wait.Answers, wait.Binds));
+                JsonSerializer.Serialize(new CatalogAnswerRule(wait.WaitId, wait.Answers, wait.Binds, wait.Text));
             await context.CompleteActivityWithOutcomesAsync(OutcomeAwaitHuman);
             return;
         }

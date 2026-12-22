@@ -80,10 +80,11 @@ public static class BrainFlowSubflows
             }
         }
 
-        bool RepeatsChanges(BrainFlowFile file, int level)
-            => specs[file.Key] is { } spec && (CatalogFlowPolicy.HasRepeatedChanges(spec)
+        // The flow itself, or one below it.
+        bool Anywhere(BrainFlowFile file, Func<CatalogFlowSpec, bool> holds, int level = 1)
+            => specs[file.Key] is { } spec && (holds(spec)
                 || (level < MaxDepth && SubFlowsOf(spec).Any(s => PinOf(file, s) is { } pin
-                    && byKey.TryGetValue($"{s.WorkflowId}@{pin}", out var below) && RepeatsChanges(below, level + 1))));
+                    && byKey.TryGetValue($"{s.WorkflowId}@{pin}", out var below) && Anywhere(below, holds, level + 1))));
 
         IEnumerable<string> CallProblems(CatalogStageSpec stage, CatalogSubFlow sub, BrainFlowFile child, CatalogFlowSpec caller)
         {
@@ -115,8 +116,12 @@ public static class BrainFlowSubflows
             if (!contract.GivesData && caller.Stages.Any(s => s.ForEach?.FromStage == stage.StageId))
                 yield return $"a for_each takes its targets from {child.Key}, which declares no output but its codes";
             if (!caller.UsesRoutes) yield break;
-            if (CatalogFlowPolicy.RunsAgainByItself(caller, stage) && RepeatsChanges(child, level: 1))
-                yield return $"only a person's choice may run {child.Key} again: it has a for_each stage that changes something";
+            if (CatalogFlowPolicy.RunsAgainByItself(caller, stage) && Anywhere(child, CatalogFlowPolicy.HasRepeatedChanges))
+                yield return $"only a person's choice may run {child.Key} again: it has a stage whose for_each, call or after changes something";
+            // The child ends as escalated here when a person refused its push, pull request or merge.
+            if (Anywhere(child, CatalogFlowPolicy.Delivers)
+                && CatalogFlowPolicy.LeadsToAnotherStep(caller, stage.Routes?.GetValueOrDefault(CatalogFlowPolicy.OutcomeEscalated)))
+                yield return $"the route for '{CatalogFlowPolicy.OutcomeEscalated}' must not lead to another step: {child.Key} pushes, opens a pull request or merges, and a person may have refused that";
             own.Add(CatalogFlowPolicy.OutcomeCompleted);
             var routed = stage.Routes?.Keys.Where(k => !CatalogRouteKeys.IsReserved(k)).ToList() ?? new List<string>();
             foreach (var missing in own.Except(routed))

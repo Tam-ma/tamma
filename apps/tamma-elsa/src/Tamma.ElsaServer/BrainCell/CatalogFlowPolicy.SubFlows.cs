@@ -63,6 +63,7 @@ public static partial class CatalogFlowPolicy
                          ("human_approval_question", stage.HumanApprovalQuestion is not null),
                          ("on_revise_stage", stage.OnReviseStage is not null), ("result", stage.Result is not null), ("choices", stage.Choices is not null),
                          ("output", stage.Output is not null), ("hash", stage.Hash is not null),
+                         ("call", stage.Call is not null), ("after", stage.After is not null), ("questions_from", stage.QuestionsFrom is not null),
                      })
                 if (set) Error($"{field} cannot be used with sub_flow: the stage runs no step of its own");
             if (stage.ReadsStages is not null) Error("reads_stages cannot be used with sub_flow; use sub_flow.reads_stages");
