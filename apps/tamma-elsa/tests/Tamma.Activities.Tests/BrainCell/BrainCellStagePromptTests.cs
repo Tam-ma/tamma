@@ -88,7 +88,7 @@ public class BrainCellStagePromptTests
         var spec = Flow("", S("a", Prompt));
         CatalogFlowPolicy.RequiredEngine(spec).Should().Be(13);
         CatalogFlowPolicy.RequiredEngine(Flow("", S("a"))).Should().Be(1);
-        BrainEngine.ApiVersion.Should().Be(13);
+        BrainEngine.ApiVersion.Should().BeGreaterThanOrEqualTo(13);
 
         var file = SampleSubFlows.File("sample", spec);
         BrainFlowValidator.Read(file.Json, file.Path, BrainFlowLoader.PrivateServices()).Problems.Should().BeEmpty();

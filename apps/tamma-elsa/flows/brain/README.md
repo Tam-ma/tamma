@@ -133,7 +133,7 @@ stages takes the exact versions the index pins for it instead. Directives, event
 
 ## Engine versions
 
-`BrainEngine.ApiVersion` (now 13) rises when the activities, their inputs, the catalog spec fields, the
+`BrainEngine.ApiVersion` (now 14) rises when the activities, their inputs, the catalog spec fields, the
 bridge protocol or the event shapes change. `BrainEngine.Introduced` and `SpecFieldsIntroduced` record
 which engine added each activity, input or spec field; the
 catalog's `engines` table lists them, with the bridge protocols each engine speaks. A test fails
@@ -155,6 +155,7 @@ A `work` or `review_vote` stage in a catalog spec can list the stages whose outp
 { "stage_id": "apply", "title": "Apply", "role": "devops", "kind": "work", "reads_stages": ["inspect", "plan"] }
 ```
 
+- A `stage_id` has 1 to 64 characters: ASCII letters, digits, `.`, `_`, `-` and `:`.
 - At most 8 stage ids, each once. Not the stage itself, and not a gate.
 - A later stage is allowed only when the flow can loop back from it within `max_revise_rounds`, such as
   a rework stage that reads the review.
@@ -181,6 +182,7 @@ A `work` or `review_vote` stage in a catalog spec can list the stages whose outp
 - The step budget does not cut an undo short. When it runs out after a stage with `on_fail`, the run
   cannot finish, so it goes to that undo.
 - An undo stage with an `action_key` counts only when the client reports the action as done.
+  A version that needs engine 14 uses `call` instead.
 
 ## Routing (`routes`, engine 5)
 
@@ -516,11 +518,11 @@ run is made: an older client would leave out a call, or show a template as it is
 
 ### `call` and `after`: what the client does without a model
 
-- `call` is on a `bookkeeping` stage, instead of `action_key`. `after` is on a `work` stage: 1 to 4 calls after
+- `call` is on a `bookkeeping` stage, instead of `action_key` (which engine 14 no longer takes). `after` is on a `work` stage: 1 to 4 calls after
   the model's turn, in order. It cannot be used with `for_each`.
 - A call is `{"type", "key", "params"}`. The types, their keys, and each key's params are the `calls` section of
   `catalog/activity-catalog.json`; anything else is refused. A `verify_gate` has `checks` instead of a key.
-- A param is a literal or, where the catalog says `"fill": true`, a text to fill. A param with a fixed list of
+- A param is a literal or, where the catalog says `"fill": true`, a text to fill. A `data` param is neither (engine 14). A param with a fixed list of
   values takes only an enum or an input as placeholder; the client compares the filled value with the list.
   A param with `max_chars` is free text of 1 to that many characters, before filling (checked here) and after (checked by the client).
 - A key with a `since_engine` of its own needs that engine; the others need the one of their type.
@@ -794,6 +796,49 @@ The receipt is then `failed` with the `reason_code` `prompt.template_invalid`, s
 
 The client must declare the capability `stage_prompts`, also when only a child flow has such a stage. Without it:
 `422 client_update_required`, no run is made, and the catalog leaves the flow out.
+
+## Calls on an earlier stage's list (`items`, engine 14)
+
+An `action_key` tells the client only a name. These `call` keys also say what to work on:
+
+```json
+{
+  "stages": [
+    { "stage_id": "draft_issues", "title": "Draft the issues", "role": "product_owner", "kind": "work",
+      "result": ["some", "none"], "routes": { "some": "next", "none": { "goto": "report" } } },
+    { "stage_id": "create_issues", "title": "Create the issues", "role": "product_owner", "kind": "bookkeeping", "reads_stages": ["draft_issues"],
+      "call": { "type": "tracker_action", "key": "tracker.issue.create", "params": { "items": { "from": "draft_issues.issues" } } } },
+    { "stage_id": "report", "title": "Report", "role": "product_owner", "kind": "work" }
+  ]
+}
+```
+
+On the wire: `{"type":"tracker_action","action":"tracker.issue.create","params":{"items":{"from":"draft_issues.issues"}}}`.
+
+`from` means the list at `data.issues` of that stage's reply. Only the client has it: the cell never sees what is in it.
+
+| Key | Fields of an item (`?` = optional) |
+|---|---|
+| `tracker.issue.create` | `ref?`, `title` (1 to 200 characters), `body` (1 to 20,000), `labels?`, `assignees?`, `parent?`, `blocked_by?` |
+| `tracker.issue.comment` | `issue`, `body` |
+| `tracker.issue.label` | `issue`, `add?`, `remove?` |
+| `tracker.doc.publish` | `title`, `file` |
+| `forge.pr.comment` | `pr?`, `body`, `reply_to?` |
+| `forge.pr.review.comment` | `pr?`, `verdict` (`approve`, `request_changes` or `comment`), `body`, `comments?`: a list of `path`, `line`, `body` |
+| `git.branch.delete.local` | `branch` |
+| `worktree.create`, `worktree.remove.clean` | no params |
+
+- All have the type `tracker_action`. The same list, with each field's type and limits, is in the activity catalog. The client
+  checks the items against it: 1 to 50 of them.
+- `items` is required, and takes no literal and no `fill`. Its stage is in `reads_stages`, is not a gate, and cannot be
+  skipped on the way.
+- The checker cannot see whether the list is empty. The flow routes around the call then, as in the example.
+- Each changes something and delivers nothing, so the rules of `call` hold: it passes only when the client reports
+  `action_outcome: done`, and nothing is called twice by itself. A "no" takes `denied`. They are also allowed in `after`.
+- **A version that says it needs engine 14 may not have an `action_key`.** Older versions keep working as they do.
+
+The client must declare the capability `data_calls`, next to `calls_and_fill`, also when only a child flow has such a call.
+Without it: `422 client_update_required`, no run is made, and the catalog leaves the flow out.
 
 ## The workflow catalog
 

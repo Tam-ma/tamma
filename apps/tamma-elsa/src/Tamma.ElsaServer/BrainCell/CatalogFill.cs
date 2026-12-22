@@ -95,13 +95,13 @@ public static partial class CatalogPlaceholders
         var found = new List<Placeholder>();
         foreach (Match match in Pattern().Matches(template))
         {
-            var inner = match.Groups[1].Value;
-            // A stage id may hold dots, a field name never does.
-            var dot = inner.LastIndexOf('.');
-            if (dot <= 0 || !CatalogIds.IsValid(inner[(dot + 1)..])) return null;
-            var from = inner[..dot];
-            found.Add(new Placeholder(from == Input ? null : from, inner[(dot + 1)..]));
+            if (Split(match.Groups[1].Value) is not { } path) return null;
+            found.Add(new Placeholder(path.Stage == Input ? null : path.Stage, path.Field));
         }
         return found;
     }
+
+    /// <summary>The two names of <c>stage.field</c>. A stage id may hold dots, a field name never does.</summary>
+    internal static (string Stage, string Field)? Split(string path)
+        => path.LastIndexOf('.') is var dot and > 0 && CatalogIds.IsValid(path[(dot + 1)..]) ? (path[..dot], path[(dot + 1)..]) : null;
 }
