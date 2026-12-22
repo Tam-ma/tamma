@@ -13,6 +13,26 @@
     "caller": {
       "$ref": "#/definitions/InternalCaller"
     },
+    "capabilities": {
+      "description": "The client's `capabilities`, as sent.",
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "string"
+      }
+    },
+    "inputs": {
+      "description": "The start's `inputs` (Tamma #800), as the client sent them.",
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
     "issue": {
       "$ref": "#/definitions/IssueContext"
     },
@@ -21,6 +41,16 @@
       "type": [
         "string",
         "null"
+      ]
+    },
+    "run_context": {
+      "anyOf": [
+        {
+          "$ref": "#/definitions/RunContext"
+        },
+        {
+          "type": "null"
+        }
       ]
     },
     "run_id": {
@@ -104,6 +134,48 @@
           "type": "string"
         }
       }
+    },
+    "RunContext": {
+      "description": "Client-side ids of a run, for lookup and display only (ownership stays tenant + seat). Opaque ids; the cell enforces their formats.",
+      "type": "object",
+      "required": [
+        "device_id",
+        "origin",
+        "thread_id"
+      ],
+      "properties": {
+        "device_id": {
+          "type": "string"
+        },
+        "origin": {
+          "$ref": "#/definitions/RunOrigin"
+        },
+        "project_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "request_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "thread_id": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "RunOrigin": {
+      "description": "What started a run on the client.",
+      "type": "string",
+      "enum": [
+        "chat",
+        "issue",
+        "connector"
+      ]
     },
     "SeatTier": {
       "description": "Commercial seat tier, carried in the verified seat token.",
