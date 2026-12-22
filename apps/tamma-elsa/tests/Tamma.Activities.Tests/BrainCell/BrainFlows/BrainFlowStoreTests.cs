@@ -290,14 +290,14 @@ public class BrainFlowStoreTests
         }
         var reads = _store.Reads;
 
-        using var restarted = new Restarted(this, missing: "TAMMA_BRAIN_FLOWS_S3_SECRET_ACCESS_KEY");
+        using var restarted = new Restarted(this, missing: "TAMMA_BRAIN_FLOWS_RELAY_KEY");
         await restarted.Seeder.RunSeedLoopAsync(1, TimeSpan.Zero, default);
 
         _cell.GetRequiredService<WorkflowSeedReadiness>().IsReady.Should().BeTrue(_logs.Text);
         _store.Reads.Should().Be(reads);
         restarted.State.Last!.Failure.Should().Be(BrainFlowReasons.NotConfigured);
         restarted.State.Active?.Index.Seq.Should().Be(5);
-        _logs.Text.Should().Contain("TAMMA_BRAIN_FLOWS_S3_SECRET_ACCESS_KEY is not set")
+        _logs.Text.Should().Contain("TAMMA_BRAIN_FLOWS_RELAY_KEY is not set")
             .And.Contain(hasKept ? "its last good flows, index 5" : "refuses every run");
         var health = Health(restarted.State);
         if (hasKept)
@@ -852,6 +852,24 @@ public class BrainFlowStoreTests
     private void AssertLogsHoldNoContent()
         => _logs.Text.Should().NotContain("Test sample").And.NotContain("NoSuchActivity").And.NotContain("\"root\"").And.NotContain("<html>");
 
+    [Test]
+    public async Task A_flow_that_is_switched_off_cannot_start_and_a_run_already_going_carries_on()
+    {
+        Publish(1, Loop("1.0.0"));
+        await CheckAsync();
+        var going = (await StartAsync()).Value!;
+
+        _store.Objects["production/index.json"] = Seal(2, _key, new[] { Entry(Loop("1.0.0")) }, enabled: false);
+        await CheckAsync();
+        var refused = await StartAsync();
+        (refused.StatusCode, refused.Error).Should().Be((409, "WORKFLOW.NOT_AVAILABLE"));
+        (await NextAsync(going)).Ok.Should().BeTrue();
+
+        _store.Objects["production/index.json"] = Seal(3, _key, new[] { Entry(Loop("1.0.0")) }, enabled: true);
+        await CheckAsync();
+        (await StartAsync()).Ok.Should().BeTrue();
+    }
+
     // ── flows and the store ─────────────────────────────────────────────
 
     private sealed record Published(string FlowId, string Version, string Json, string Requires, string? Calls = null);
@@ -893,7 +911,7 @@ public class BrainFlowStoreTests
     private static byte[] Seal(long seq, Signer signer, BrainFlowFile[] files, string target = "brain", string channel = "production")
         => Seal(seq, signer, files.Select(f => Entry(f)).ToArray(), target, channel);
 
-    private static byte[] Seal(long seq, Signer signer, Published[] files, string target = "brain", string channel = "production", string? active = null)
+    private static byte[] Seal(long seq, Signer signer, Published[] files, string target = "brain", string channel = "production", string? active = null, bool? enabled = null)
     {
         var flows = new JsonObject();
         foreach (var flow in files.GroupBy(f => f.FlowId))
@@ -910,6 +928,7 @@ public class BrainFlowStoreTests
                 if (f.Calls is not null) versions[f.Version]!["calls"] = JsonNode.Parse(f.Calls);
             }
             flows[flow.Key] = new JsonObject { ["source"] = "brain", ["active"] = active ?? flow.Last().Version, ["versions"] = versions };
+            if (enabled is { } on) flows[flow.Key]!["enabled"] = on;
         }
         var payload = Encoding.UTF8.GetBytes(new JsonObject
         {
@@ -972,7 +991,7 @@ public class BrainFlowStoreTests
     }
 }
 
-/// <summary>The settings, and the S3 client against a local HTTP listener.</summary>
+/// <summary>The settings, and the relay client against a local HTTP listener.</summary>
 [TestFixture]
 public class BrainFlowStoreClientTests
 {
@@ -980,10 +999,13 @@ public class BrainFlowStoreClientTests
         => BrainFlowStoreOptions.FromConfiguration(new ConfigurationBuilder()
             .AddInMemoryCollection(settings.ToDictionary(s => s.Key, s => s.Value)).Build());
 
+    /// <summary>The key of the test vector agreed with the relay: bytes 0 to 31.</summary>
+    private const string TestKey = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8";
+
     private static readonly (string, string?)[] s_store =
     {
-        ("TAMMA_BRAIN_FLOWS_S3_ENDPOINT", "https://store.example"),
-        ("TAMMA_BRAIN_FLOWS_S3_ACCESS_KEY_ID", "id"), ("TAMMA_BRAIN_FLOWS_S3_SECRET_ACCESS_KEY", "hidden-value"),
+        ("TAMMA_BRAIN_FLOWS_RELAY_URL", "https://relay.example/v1/lite/flow-store"),
+        ("TAMMA_BRAIN_FLOWS_RELAY_KEY_ID", "r-test"), ("TAMMA_BRAIN_FLOWS_RELAY_KEY", TestKey),
     };
 
     [Test]
@@ -1003,7 +1025,7 @@ public class BrainFlowStoreClientTests
     [Test]
     public void Without_any_setting_the_needed_ones_are_listed()
         => Options().Missing.Should().Equal(
-            "TAMMA_BRAIN_FLOWS_S3_ENDPOINT", "TAMMA_BRAIN_FLOWS_S3_ACCESS_KEY_ID", "TAMMA_BRAIN_FLOWS_S3_SECRET_ACCESS_KEY");
+            "TAMMA_BRAIN_FLOWS_RELAY_URL", "TAMMA_BRAIN_FLOWS_RELAY_KEY_ID", "TAMMA_BRAIN_FLOWS_RELAY_KEY");
 
     [Test]
     public async Task A_host_that_is_no_brain_cell_has_no_store_reader_and_ignores_the_settings([Values] bool cell)
@@ -1020,81 +1042,155 @@ public class BrainFlowStoreClientTests
     }
 
     [Test]
-    public void The_store_needs_only_an_endpoint_and_a_credential()
+    public void The_store_needs_only_the_relays_address_and_key()
     {
         var options = Options(s_store);
-        (options.Channel, options.Bucket, options.Refresh).Should().Be(("production", "tamma-flows-brain", TimeSpan.FromMinutes(5)));
-        options.ToString().Should().NotContain("hidden-value");
+        (options.Channel, options.RelayKeyId, options.RelayKey.Length, options.Refresh).Should().Be(("production", "r-test", 32, TimeSpan.FromMinutes(5)));
+        options.ToString().Should().NotContain(TestKey);
         options.PublicKeys.Should().HaveCount(2).And.OnlyContain(k => BrainCellOptions.DecodeBase64Url(k.Value)!.Length == 32);
     }
 
-    [TestCase("TAMMA_BRAIN_FLOWS_S3_ENDPOINT", "http://store.example")]
+    [TestCase("TAMMA_BRAIN_FLOWS_RELAY_URL", "http://relay.example")]
+    [TestCase("TAMMA_BRAIN_FLOWS_RELAY_URL", "https://relay.example/x?key=1")]
+    [TestCase("TAMMA_BRAIN_FLOWS_RELAY_KEY_ID", "Not An Id")]
+    [TestCase("TAMMA_BRAIN_FLOWS_RELAY_KEY", "secret-too-short")]
     [TestCase("TAMMA_BRAIN_FLOWS_CHANNEL", "nightly")]
     [TestCase("TAMMA_BRAIN_FLOWS_REFRESH_MINUTES", "0")]
     public void A_bad_setting_is_named_and_the_credential_is_not(string key, string? value)
         => FluentActions.Invoking(() => Options(s_store.Where(s => s.Item1 != key).Append((key, value)).ToArray()))
-            .Should().Throw<InvalidOperationException>().Which.Message.Should().Contain(key).And.NotContain("hidden-value");
+            .Should().Throw<InvalidOperationException>().Which.Message.Should().Contain(key).And.NotContain(TestKey).And.NotContain("secret-too-short");
 
-    [TestCase("TAMMA_BRAIN_FLOWS_S3_ENDPOINT", null)]
-    [TestCase("TAMMA_BRAIN_FLOWS_S3_ACCESS_KEY_ID", null)]
-    [TestCase("TAMMA_BRAIN_FLOWS_S3_SECRET_ACCESS_KEY", " ")]
+    [TestCase("TAMMA_BRAIN_FLOWS_RELAY_URL", null)]
+    [TestCase("TAMMA_BRAIN_FLOWS_RELAY_KEY_ID", null)]
+    [TestCase("TAMMA_BRAIN_FLOWS_RELAY_KEY", " ")]
     public void A_missing_setting_is_listed_and_does_not_stop_the_cell(string key, string? value)
         => Options(s_store.Where(s => s.Item1 != key).Append((key, value)).ToArray()).Missing.Should().Equal(key);
 
-    [TestCase(200, null)]
-    [TestCase(404, null)]
-    [TestCase(403, BrainFlowReasons.AccessDenied)]
-    [TestCase(500, BrainFlowReasons.Unreachable)]
-    public async Task Reads_one_object_with_a_signed_request(int status, string? reason)
+    /// <summary>The vector both sides test, so a change on one side fails there.</summary>
+    [Test]
+    public void The_signature_is_the_one_agreed_with_the_relay()
+        => RelayBrainFlowObjectStore.Sign(BrainCellOptions.DecodeBase64Url(TestKey)!, "/v1/lite/flow-store/production/index.json", "1800000000000", "r-test")
+            .Should().Be("bc6de0133c46585a88b0ecdbb2075bf75669d864c09a787344005ed8afc7d9a8");
+
+    [TestCase(200, null, 1)]
+    [TestCase(404, null, 1)]
+    [TestCase(400, BrainFlowReasons.Unreachable, 1)]
+    [TestCase(401, BrainFlowReasons.AccessDenied, 1)]
+    [TestCase(403, BrainFlowReasons.AccessDenied, 1)]
+    [TestCase(302, BrainFlowReasons.Unreachable, 1)]
+    [TestCase(502, BrainFlowReasons.Unreachable, 1)]
+    [TestCase(503, BrainFlowReasons.Unreachable, 3)]
+    public async Task Reads_one_object_with_a_signed_request(int status, string? reason, int requests)
     {
-        var port = FreePort();
-        using var listener = new HttpListener();
-        listener.Prefixes.Add($"http://localhost:{port}/");
-        listener.Start();
-        string? path = null, authorization = null;
-        var serve = Task.Run(async () =>
-        {
-            while (listener.IsListening)
-            {
-                HttpListenerContext http;
-                try { http = await listener.GetContextAsync(); }
-                catch (Exception ex) when (ex is HttpListenerException or ObjectDisposedException) { return; }
-                (path, authorization) = (http.Request.Url!.AbsolutePath, http.Request.Headers["Authorization"]);
-                http.Response.StatusCode = status;
-                var body = status == 200 ? "hello" : $"<Error><Code>{(status == 404 ? "NoSuchKey" : "Other")}</Code></Error>";
-                http.Response.OutputStream.Write(Encoding.UTF8.GetBytes(body));
-                http.Response.Close();
-            }
-        });
-        using var store = new S3BrainFlowObjectStore(new BrainFlowStoreOptions
-        {
-            Endpoint = new Uri($"http://localhost:{port}"), AccessKeyId = "id", SecretAccessKey = "hidden-value",
-        });
+        await using var relay = new FakeRelay(_ => status);
+        using var store = new RelayBrainFlowObjectStore(RelayAt(relay.Url), new FixedTime());
 
         if (reason is null)
             (await store.GetAsync("production/index.json", 100, default)).Should().BeEquivalentTo(status == 200 ? "hello"u8.ToArray() : null);
         else
-            (await FluentActions.Awaiting(() => store.GetAsync("production/index.json", 100, default))
-                .Should().ThrowAsync<BrainFlowRefusedException>()).Which.Reason.Should().Be(reason);
-        if (status == 200)
-            (await FluentActions.Awaiting(() => store.GetAsync("production/index.json", 4, default))
-                .Should().ThrowAsync<BrainFlowRefusedException>()).Which.Reason.Should().Be(BrainFlowReasons.WrongHash);
+            (await RefusedAsync(store)).Should().Be(reason);
 
-        path.Should().Be("/tamma-flows-brain/production/index.json");
-        authorization.Should().StartWith("AWS4-HMAC-SHA256 Credential=id/").And.Contain("/auto/s3/").And.NotContain("hidden-value");
-        listener.Stop();
-        await serve;
+        relay.Seen.Should().HaveCount(requests, "only a server error other than 502 (too large) is tried again, and a redirect is never followed");
+        var (path, headers) = relay.Seen[0];
+        path.Should().Be("/v1/lite/flow-store/production/index.json");
+        headers["x-tamma-flow-relay-kid"].Should().Be("r-test");
+        headers["x-tamma-flow-relay-ts"].Should().Be("1800000000000");
+        headers["x-tamma-flow-relay-sig"].Should().Be("bc6de0133c46585a88b0ecdbb2075bf75669d864c09a787344005ed8afc7d9a8");
+        string.Join(" ", headers.AllKeys.Select(k => headers[k])).Should().NotContain(TestKey);
+    }
+
+    [Test]
+    public async Task A_relay_that_recovers_is_read_on_the_next_try()
+    {
+        var calls = 0;
+        await using var relay = new FakeRelay(_ => ++calls == 1 ? 503 : 200);
+        using var store = new RelayBrainFlowObjectStore(RelayAt(relay.Url));
+        (await store.GetAsync("production/index.json", 100, default)).Should().BeEquivalentTo("hello"u8.ToArray());
+    }
+
+    [Test]
+    public async Task The_relays_retry_after_is_waited_for()
+    {
+        var calls = 0;
+        await using var relay = new FakeRelay(_ => ++calls == 1 ? 503 : 200, retryAfter: "2");
+        using var store = new RelayBrainFlowObjectStore(RelayAt(relay.Url));
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        (await store.GetAsync("production/index.json", 100, default)).Should().BeEquivalentTo("hello"u8.ToArray());
+        watch.Elapsed.Should().BeGreaterThan(TimeSpan.FromSeconds(1.8), "without the header the wait is half a second");
+    }
+
+    [Test]
+    public async Task A_retry_after_past_the_deadline_gives_up_at_once()
+    {
+        await using var relay = new FakeRelay(_ => 503, retryAfter: "3600");
+        using var store = new RelayBrainFlowObjectStore(RelayAt(relay.Url));
+        (await RefusedAsync(store)).Should().Be(BrainFlowReasons.Unreachable);
+        relay.Seen.Should().ContainSingle();
+    }
+
+    [Test]
+    public async Task An_object_larger_than_expected_is_refused()
+    {
+        await using var relay = new FakeRelay(_ => 200);
+        using var store = new RelayBrainFlowObjectStore(RelayAt(relay.Url));
+        (await RefusedAsync(store, maxBytes: 4)).Should().Be(BrainFlowReasons.WrongHash);
+    }
+
+    private static BrainFlowStoreOptions RelayAt(string origin) => new()
+    {
+        RelayUrl = new Uri($"{origin}/v1/lite/flow-store"), RelayKeyId = "r-test", RelayKey = BrainCellOptions.DecodeBase64Url(TestKey)!,
+    };
+
+    private static async Task<string> RefusedAsync(RelayBrainFlowObjectStore store, int maxBytes = 1000)
+        => (await FluentActions.Awaiting(() => store.GetAsync("production/index.json", maxBytes, default).WaitAsync(TimeSpan.FromSeconds(8)))
+            .Should().ThrowAsync<BrainFlowRefusedException>()).Which.Reason;
+
+    private sealed class FixedTime : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => DateTimeOffset.FromUnixTimeMilliseconds(1800000000000);
+    }
+
+    private sealed class FakeRelay : IAsyncDisposable
+    {
+        private readonly HttpListener _listener = new();
+        private readonly Task _serve;
+        public string Url { get; }
+        public List<(string Path, System.Collections.Specialized.NameValueCollection Headers)> Seen { get; } = new();
+
+        public FakeRelay(Func<string, int> statusFor, string? retryAfter = null)
+        {
+            Url = $"http://localhost:{FreePort()}";
+            _listener.Prefixes.Add($"{Url}/");
+            _listener.Start();
+            _serve = Task.Run(async () =>
+            {
+                while (_listener.IsListening)
+                {
+                    HttpListenerContext http;
+                    try { http = await _listener.GetContextAsync(); }
+                    catch (Exception ex) when (ex is HttpListenerException or ObjectDisposedException) { return; }
+                    Seen.Add((http.Request.RawUrl!, http.Request.Headers));
+                    http.Response.StatusCode = statusFor(http.Request.RawUrl!);
+                    if (http.Response.StatusCode == 302) http.Response.RedirectLocation = $"{Url}/elsewhere";
+                    if (retryAfter is not null) http.Response.AddHeader("Retry-After", retryAfter);
+                    http.Response.OutputStream.Write("hello"u8);
+                    http.Response.Close();
+                }
+            });
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            _listener.Stop();
+            await _serve;
+        }
     }
 
     [Test]
     public async Task A_store_that_does_not_answer_is_unreachable()
     {
-        using var store = new S3BrainFlowObjectStore(new BrainFlowStoreOptions
-        {
-            Endpoint = new Uri($"http://localhost:{FreePort()}"), AccessKeyId = "id", SecretAccessKey = "hidden-value",
-        });
-        (await FluentActions.Awaiting(() => store.GetAsync("production/index.json", 100, default))
-            .Should().ThrowAsync<BrainFlowRefusedException>()).Which.Reason.Should().Be(BrainFlowReasons.Unreachable);
+        using var store = new RelayBrainFlowObjectStore(RelayAt($"http://localhost:{FreePort()}"));
+        (await RefusedAsync(store)).Should().Be(BrainFlowReasons.Unreachable);
     }
 
     [Test]
@@ -1111,12 +1207,9 @@ public class BrainFlowStoreClientTests
             await stream.WriteAsync("HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nhello"u8.ToArray());
             await Task.Delay(Timeout.Infinite, done.Token).ContinueWith(_ => { });
         });
-        using var store = new S3BrainFlowObjectStore(new BrainFlowStoreOptions
-        {
-            Endpoint = new Uri($"http://localhost:{((IPEndPoint)listener.LocalEndpoint).Port}"), AccessKeyId = "id", SecretAccessKey = "hidden-value",
-        }, deadline: TimeSpan.FromSeconds(1));
-        (await FluentActions.Awaiting(() => store.GetAsync("production/index.json", 1000, default).WaitAsync(TimeSpan.FromSeconds(8)))
-            .Should().ThrowAsync<BrainFlowRefusedException>()).Which.Reason.Should().Be(BrainFlowReasons.Unreachable);
+        using var store = new RelayBrainFlowObjectStore(
+            RelayAt($"http://localhost:{((IPEndPoint)listener.LocalEndpoint).Port}"), deadline: TimeSpan.FromSeconds(1));
+        (await RefusedAsync(store)).Should().Be(BrainFlowReasons.Unreachable);
         done.Cancel();
         await serve;
     }

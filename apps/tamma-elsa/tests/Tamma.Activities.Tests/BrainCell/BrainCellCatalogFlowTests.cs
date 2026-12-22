@@ -665,8 +665,8 @@ public class BrainCellCatalogFlowTests
         }
     }
 
-    private static BrainFlowFile RoutedFlow() => BrainFlowCatalog.Parse(
-        CatalogFlowPolicy.BuildFlowDefinitionJson("emergency-rollback", "Emergency Rollback", new[] { "saas" }, JsonSerializer.Deserialize<CatalogFlowSpec>("""
+    private static BrainFlowFile RoutedFlow(string id = "emergency-rollback", string pool = "saas") => BrainFlowCatalog.Parse(
+        CatalogFlowPolicy.BuildFlowDefinitionJson(id, "Routed flow", new[] { pool }, JsonSerializer.Deserialize<CatalogFlowSpec>("""
             { "loops": {"redo": {"max": 1}}, "outcomes": {"declined": "escalate"},
               "stages": [
                 { "stage_id": "sort", "title": "Sort", "role": "devops", "kind": "work", "max_retries": 0, "result": ["ready", "unclear"],
@@ -674,7 +674,7 @@ public class BrainCellCatalogFlowTests
                 { "stage_id": "confirm", "title": "Confirm", "role": "devops", "kind": "gate", "choices": {"yes": "Go ahead", "stop": "Stop"},
                   "routes": {"yes": "next", "stop": {"end": "declined"}} },
                 { "stage_id": "tidy", "title": "Tidy", "role": "devops", "kind": "work", "max_retries": 0, "finally": true } ] }
-            """)!), "emergency-rollback/1.0.0.json");
+            """)!), $"{id}/1.0.0.json");
 
     private static StepReceipt Devops(string? result = null, ReceiptStatus status = ReceiptStatus.Succeeded)
         => new() { Status = status, ExecutedRole = BrainRole.Devops, Result = result };
@@ -688,6 +688,43 @@ public class BrainCellCatalogFlowTests
         }, default));
 
     private static InternalAwaitHuman WaitOf(InternalCellDirectiveResponse at) => at.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+
+    /// <summary>The version decides, not the id: these ids also have their own C# policy, for versions without a spec.</summary>
+    [TestCaseSource(nameof(CodedIds))]
+    [Category(ElsaRuntimeHarness.Category)]
+    public async Task A_version_with_a_catalog_spec_runs_as_one_under_a_coded_id(string id)
+    {
+        await using var cell = await BuildCellAsync(CellPool.Desktop, new[] { RoutedFlow(id, "desktop") });
+        var started = await cell.Bridge(b => b.StartAsync(StartRequest(id, CellPool.Desktop), default));
+        started.Ok.Should().BeTrue($"start failed: {started.StatusCode} {started.Error}");
+        var start = started.Value!;
+
+        // The result routes: "unclear" goes back once, "ready" goes on.
+        var again = await cell.NextAsync(start, "sort", Devops("unclear"));
+        again.Decision.Should().BeOfType<InternalCellDecision.Execute>().Which.Step.StageId.Should().Be("sort");
+        var gate = await cell.NextAsync(again, "sort", Devops("ready"));
+        var wait = WaitOf(gate);
+        wait.Options.Select(o => o.Id).Should().Equal("yes", "stop");
+
+        // Its stages are its own, so the coded labels of the id do not show.
+        var active = await cell.Bridge(b => b.ActiveAsync(new InternalCellActiveRequest { Caller = Caller(CellPool.Desktop), ThreadId = "thread-1" }, default));
+        active.Value!.Runs.Should().ContainSingle().Which.StageLabel.Should().Be("Waiting for you");
+
+        // The catalog's own answer rules hold too.
+        (await cell.Bridge(b => b.RespondAsync(new InternalCellRespondRequest
+        {
+            RunId = "run-catalog", Caller = Caller(CellPool.Desktop), ElsaInstanceId = gate.ElsaInstanceId, BookmarkToken = gate.BookmarkToken,
+            WaitId = wait.WaitId, Choice = "yes", AnsweredBy = AnsweredBy.Auto,
+        }, default))).Error.Should().Be("approval_requires_user");
+
+        var tidy = await cell.RespondAsync(gate, wait.WaitId, "yes", "Private answer");
+        (await cell.NextAsync(tidy, "tidy", Devops())).Decision.Should().BeOfType<InternalCellDecision.Complete>();
+
+        JsonSerializer.Serialize(await cell.ExportStateAsync(start.ElsaInstanceId)).Should()
+            .NotContain("Private answer").And.NotContain("Private summary").And.NotContain("private-label");
+    }
+
+    private static IEnumerable<string> CodedIds() => ElsaBrainCellBridgeService.RootWorkflows.Keys;
 
     [Test]
     [Category(ElsaRuntimeHarness.Category)]

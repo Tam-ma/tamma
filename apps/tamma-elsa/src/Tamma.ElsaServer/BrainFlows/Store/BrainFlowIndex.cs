@@ -43,6 +43,8 @@ public sealed record BrainFlowIndex
     /// <summary>The versions not newer than their flow's <c>active</c>, by flow, oldest first.</summary>
     public required IReadOnlyList<BrainFlowIndexEntry> Versions { get; init; }
     public required IReadOnlySet<string> FlowIds { get; init; }
+    /// <summary>The flows switched off with <c>"enabled": false</c>: nobody can start one. Without the flag a flow is on.</summary>
+    public IReadOnlySet<string> Disabled { get; init; } = new HashSet<string>();
 
     /// <summary>
     /// Opens an envelope: a trusted key must have signed it, and it must be this target and channel.
@@ -71,9 +73,11 @@ public sealed record BrainFlowIndex
 
             var versions = new List<BrainFlowIndexEntry>();
             var ids = new HashSet<string>(StringComparer.Ordinal);
+            var disabled = new HashSet<string>(StringComparer.Ordinal);
             foreach (var flow in root.GetProperty("flows").EnumerateObject())
             {
                 ids.Add(flow.Name);
+                if (flow.Value.TryGetProperty("enabled", out var enabled) && !enabled.GetBoolean()) disabled.Add(flow.Name);
                 var active = FlowSemVer.Parse(flow.Value.GetProperty("active").GetString()!);
                 versions.AddRange(flow.Value.GetProperty("versions").EnumerateObject()
                     .Select(v => Entry(flow.Name, v))
@@ -87,6 +91,7 @@ public sealed record BrainFlowIndex
                 Envelope = text,
                 Versions = versions.OrderBy(v => v.FlowId, StringComparer.Ordinal).ThenBy(v => v.Version).ToList(),
                 FlowIds = ids,
+                Disabled = disabled,
             };
         }
         catch (Exception ex) when (ex is not BrainFlowRefusedException)
