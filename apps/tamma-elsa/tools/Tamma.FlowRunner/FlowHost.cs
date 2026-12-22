@@ -118,6 +118,8 @@ public sealed class FlowHost : IAsyncDisposable
         {
             if (library.FirstOrDefault(f => f.FlowId == id && f.Version == pin && f.FlowId != flow.FlowId) is not { } offered) continue;
             var more = FilesOf(flow, library, files.Append(offered));
+            using (var scope = provider.CreateScope())
+                if (more.Except(files).Any(f => BrainFlowValidator.Validate(f, scope.ServiceProvider).Count > 0)) continue;
             try
             {
                 await seeder.SeedLocalFlowsAsync(more, state, ct).ConfigureAwait(false);
