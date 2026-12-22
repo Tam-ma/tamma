@@ -8,6 +8,7 @@
 import { useRef, useState, type FormEvent, type JSX } from 'react';
 import { ApiError } from '../../api/client';
 import { searchLogs, type LogEntry, type LogSearchParams } from '../../api/logs';
+import { When } from '../../lib/When';
 
 const LEVELS = ['Fatal', 'Error', 'Warning', 'Information', 'Debug', 'Verbose'] as const;
 const RANGES: { label: string; hours: number }[] = [
@@ -89,14 +90,14 @@ export function LogsPage(): JSX.Element {
     setLevels((prev) => (prev.includes(level) ? prev.filter((l) => l !== level) : [...prev, level]));
 
   return (
-    <div className="p-6 space-y-4">
-      <h1 className="text-xl font-semibold text-gray-900">Logs</h1>
+    <div className="space-y-4">
+      <h1 className="text-2xl font-bold text-gray-900">Logs</h1>
       <p className="text-sm text-gray-600">Your organization&apos;s logs only. Secrets are hidden.</p>
       <form onSubmit={onSubmit} className="flex flex-wrap gap-3 items-end">
         <label className="flex flex-col text-sm">
           Search
           <input
-            className="border rounded px-2 py-1 w-64"
+            className="border border-gray-300 rounded px-2 py-1 w-64"
             placeholder="words in the message"
             value={text}
             maxLength={200}
@@ -105,7 +106,7 @@ export function LogsPage(): JSX.Element {
         </label>
         <label className="flex flex-col text-sm">
           Time
-          <select className="border rounded px-2 py-1" value={hours} onChange={(e) => setHours(Number(e.target.value))}>
+          <select className="border border-gray-300 rounded px-2 py-1" value={hours} onChange={(e) => setHours(Number(e.target.value))}>
             {RANGES.map((r) => (
               <option key={r.hours} value={r.hours}>
                 {r.label}
@@ -116,7 +117,7 @@ export function LogsPage(): JSX.Element {
         <label className="flex flex-col text-sm">
           Request or run id
           <input
-            className="border rounded px-2 py-1 w-56"
+            className="border border-gray-300 rounded px-2 py-1 w-56"
             value={correlationId}
             onChange={(e) => setCorrelationId(e.target.value)}
           />
@@ -130,7 +131,7 @@ export function LogsPage(): JSX.Element {
             </label>
           ))}
         </fieldset>
-        <button type="submit" className="px-3 py-1.5 rounded bg-gray-900 text-white text-sm">
+        <button type="submit" className="px-3 py-1.5 rounded bg-action text-on-action text-sm">
           Search
         </button>
       </form>
@@ -147,7 +148,7 @@ export function LogsPage(): JSX.Element {
           <table className="text-sm w-full">
             <thead className="text-left text-gray-600">
               <tr>
-                <th className="px-2 py-1 whitespace-nowrap">Time (UTC)</th>
+                <th className="px-2 py-1 whitespace-nowrap">Time</th>
                 <th className="px-2 py-1">Level</th>
                 <th className="px-2 py-1">Message</th>
                 <th className="px-2 py-1">Source</th>
@@ -157,7 +158,7 @@ export function LogsPage(): JSX.Element {
             <tbody>
               {entries.map((e, i) => (
                 <tr key={`${e.timestamp}-${i}`} className="border-t align-top" data-testid="log-row">
-                  <td className="px-2 py-1 whitespace-nowrap font-mono text-xs">{e.timestamp.replace('T', ' ').slice(0, 23)}</td>
+                  <td className="px-2 py-1 whitespace-nowrap text-xs"><When at={e.timestamp} seconds /></td>
                   <td className={`px-2 py-1 ${levelClass[e.level] ?? 'text-gray-700'}`}>{e.level}</td>
                   <td className="px-2 py-1 break-words">
                     <div className="whitespace-pre-wrap">{e.message}</div>

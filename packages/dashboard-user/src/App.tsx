@@ -15,6 +15,7 @@
  *                                         invitee may have no account, 45-3)
  *   /invites/pending                      public (?inviteId=; informational, 45-3)
  *   /                                     AuthGuard → AppLayout → DashboardHome
+ *   /sources/:kind/:id                    AuthGuard → AppLayout → SourcePage (issue #779; a status answer's source)
  *   /alerts                               AuthGuard → AppLayout → TenantAlertFeed
  *   /settings/billing                     AuthGuard → AppLayout → PlanPricingPage
  *   /settings/models                      AuthGuard → AppLayout → ModelSettingsPage (Story 46-3;
@@ -73,6 +74,7 @@ import { ModelSettingsPage } from './pages/models/ModelSettingsPage';
 // Story 39-19 — Orchestrator Chat & Task View.
 import { OrchestratorChat } from './pages/chat/OrchestratorChat';
 import { TaskView } from './pages/tasks/TaskView';
+import { SourcePage } from './pages/sources/SourcePage';
 import { NotFoundPage } from './pages/NotFoundPage';
 
 import type { JSX } from 'react';
@@ -96,6 +98,7 @@ export const ROUTE_PATHS: string[] = [
   '/',
   '/chat',
   '/tasks',
+  '/sources/event/1',
   '/task-graph',
   '/logs',
   '/alerts',
@@ -164,6 +167,8 @@ export function App(): JSX.Element {
             {/* Story 39-19 — Orchestrator Chat & Task View (MemberAccess, per-user scoped). */}
             <Route path="/chat" element={<OrchestratorChat />} />
             <Route path="/tasks" element={<TaskView />} />
+            {/* Issue #779 — a source of a status answer (MemberAccess; checked per person by the API). */}
+            <Route path="/sources/:kind/:id" element={<SourcePage />} />
             {/* Story 2-15 (#138) — task dependency graph (MemberAccess, tenant-scoped). */}
             <Route path="/task-graph" element={<TaskGraphPage />} />
             <Route

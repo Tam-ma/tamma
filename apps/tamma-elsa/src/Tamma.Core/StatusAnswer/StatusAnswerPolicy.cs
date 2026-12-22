@@ -39,6 +39,12 @@ public static class StatusAnswerPolicy
     /// <summary>Longest text taken from one record into the reply.</summary>
     public const int MaxRecordChars = 300;
 
+    /// <summary>The source page: the most text of one document, the most steps of one run, and how
+    /// long it waits for the platform before it leaves the issue or pull request link out.</summary>
+    public const int MaxPageChars = 40_000;
+    public const int MaxRunSteps = 20;
+    public static readonly TimeSpan LinkReadLimit = TimeSpan.FromSeconds(3);
+
     /// <summary>
     /// Event families that say nothing about the work: left out in the query, so a long chat cannot
     /// push the real events out of the <see cref="EventRows"/> window. Tasks are read from the inbox.

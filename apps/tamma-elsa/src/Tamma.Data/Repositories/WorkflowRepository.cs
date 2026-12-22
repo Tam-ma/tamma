@@ -155,6 +155,7 @@ public class WorkflowRepository(
             query = query.Where(i => i.DefinitionId == definitionId.Value);
         var total = await query.CountAsync();
         var instances = await query
+            .Include(i => i.Definition)
             .OrderByDescending(i => i.CreatedAt)
             .Skip((page - 1) * pageSize)
             .Take(pageSize)

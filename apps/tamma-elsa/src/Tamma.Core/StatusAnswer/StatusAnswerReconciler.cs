@@ -136,7 +136,8 @@ public static class StatusAnswerReconciler
                             ArtifactKind: artifactKind,
                             ArtifactTitle: secondary.Title,
                             ArtifactLink: secondary.Link,
-                            StaleClaim: $"{secondary.State}: {secondary.Summary}".Trim(':', ' '),
+                            StaleClaim: string.IsNullOrWhiteSpace(secondary.Summary)
+                                ? StatusAnswerWords.State(secondary.State, arabic: false) : secondary.Summary,
                             AuthoritativeSourceId: winner.SourceId,
                             AuthoritativeLink: winner.Link,
                             AuthoritativeState: winner.State,
@@ -196,10 +197,10 @@ public static class StatusAnswerReconciler
     private static string DefaultNextStep(StatusSourceRecord winner, string section) => section switch
     {
         "waiting" when !string.IsNullOrWhiteSpace(winner.WaitingOn) =>
-            $"Awaiting {winner.WaitingOn} to unblock {winner.Title}.",
-        "waiting" => $"Inspect {winner.Title} ({winner.State}) and resolve blocker.",
-        "done" => $"No action required on {winner.Title} ({winner.State}).",
-        _ => $"Continue tracking {winner.Title} ({winner.State}).",
+            $"{winner.Title}: continues after {StatusAnswerWords.Who(winner.WaitingOn, arabic: false)}{(winner.WaitingOn == StatusAnswerWords.OutsideStep ? string.Empty : " acts")}.",
+        "waiting" => $"{winner.Title}: someone needs to look at why it is \"{StatusAnswerWords.State(winner.State, arabic: false)}\".",
+        "done" => $"{winner.Title}: nothing to do.",
+        _ => $"{winner.Title}: goes on by itself.",
     };
 
     private static int AuthorityRank(StatusSourceKind kind) => kind switch

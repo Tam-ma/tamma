@@ -91,7 +91,7 @@ export function ForgotPasswordPage(): JSX.Element {
               <button
                 type="submit"
                 disabled={submitting}
-                className="w-full px-4 py-2.5 text-sm font-medium text-white bg-gray-900 hover:bg-gray-800 disabled:bg-gray-400 rounded-md"
+                className="w-full px-4 py-2.5 text-sm font-medium text-on-action bg-action hover:bg-action-hover disabled:opacity-50 rounded-md"
               >
                 {submitting ? 'Sending...' : 'Send reset link'}
               </button>

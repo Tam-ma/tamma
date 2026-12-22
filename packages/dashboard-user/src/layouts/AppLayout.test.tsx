@@ -65,6 +65,26 @@ describe('AppLayout sidebar', () => {
     expect(hrefs).not.toContain('/settings');
   });
 
+  it.each([
+    ['/', 'Dashboard'],
+    ['/chat', 'Chat'],
+    ['/sources/run/wf-1', 'Chat'],
+    ['/tasks', 'Tasks'],
+    ['/task-graph', 'Task graph'],
+    ['/settings/alerts', 'Alerts'],
+    ['/onboarding/platforms/github/install', 'Platforms'],
+    ['/settings/api-keys', 'API keys'],
+  ])('marks the current page: %s is under %s', (path, label) => {
+    const { container } = render(
+      <MemoryRouter initialEntries={[path]}>
+        <AppLayout>
+          <p>content</p>
+        </AppLayout>
+      </MemoryRouter>,
+    );
+    expect(Array.from(container.querySelectorAll('[aria-current=page]')).map((a) => a.textContent)).toEqual([label]);
+  });
+
   it('renders children in place of the outlet when given', () => {
     const { getByText } = render(
       <MemoryRouter>

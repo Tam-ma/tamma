@@ -15,59 +15,56 @@
  * the shell), otherwise the routed <Outlet />.
  */
 
-import { Link, Outlet } from 'react-router-dom';
+import { Link, Outlet, useLocation } from 'react-router-dom';
 import { useAuth } from '../hooks/useAuth';
 import { ProviderHealthControl } from '../components/provider-health/ProviderHealthControl';
 
 import type { JSX, ReactNode } from 'react';
 
+/** The sidebar. `also`: other pages that belong to the entry (every path here is pinned in ROUTE_PATHS). */
+const NAV: Array<{ to: string; label: string; also?: string[] }> = [
+  { to: '/', label: 'Dashboard' },
+  { to: '/chat', label: 'Chat', also: ['/sources'] },
+  { to: '/tasks', label: 'Tasks' },
+  { to: '/task-graph', label: 'Task graph' },
+  { to: '/alerts', label: 'Alerts', also: ['/settings/alerts'] },
+  { to: '/logs', label: 'Logs' },
+  { to: '/settings/platforms', label: 'Platforms', also: ['/onboarding'] },
+  { to: '/settings/models', label: 'Models' },
+  { to: '/settings/billing', label: 'Billing' },
+  { to: '/settings/organization', label: 'Organization' },
+  { to: '/settings/profile', label: 'Profile' },
+  { to: '/settings/api-keys', label: 'API keys' },
+];
+
+const isUnder = (pathname: string, page: string): boolean => pathname === page || pathname.startsWith(`${page}/`);
+
 export function AppLayout({ children }: { children?: ReactNode }): JSX.Element {
   const { user, logout } = useAuth();
+  const { pathname } = useLocation();
 
   return (
     <div className="min-h-screen flex bg-gray-50">
       <aside className="w-56 bg-white border-r border-gray-200 p-4">
         <div className="font-bold text-gray-900 mb-6">Tamma</div>
         <nav className="flex flex-col gap-1 text-sm">
-          <Link to="/" className="px-2 py-1.5 rounded hover:bg-gray-100">
-            Dashboard
-          </Link>
-          {/* Story 39-19 — Orchestrator Chat & Task View (pinned in ROUTE_PATHS). */}
-          <Link to="/chat" className="px-2 py-1.5 rounded hover:bg-gray-100">
-            Chat
-          </Link>
-          <Link to="/tasks" className="px-2 py-1.5 rounded hover:bg-gray-100">
-            Tasks
-          </Link>
-          <Link to="/task-graph" className="px-2 py-1.5 rounded hover:bg-gray-100">
-            Task graph
-          </Link>
-          <Link to="/alerts" className="px-2 py-1.5 rounded hover:bg-gray-100">
-            Alerts
-          </Link>
-          <Link to="/logs" className="px-2 py-1.5 rounded hover:bg-gray-100">
-            Logs
-          </Link>
-          <Link to="/settings/platforms" className="px-2 py-1.5 rounded hover:bg-gray-100">
-            Platforms
-          </Link>
-          {/* Story 46-3 — tenant model settings (route pinned in ROUTE_PATHS). */}
-          <Link to="/settings/models" className="px-2 py-1.5 rounded hover:bg-gray-100">
-            Models
-          </Link>
-          <Link to="/settings/billing" className="px-2 py-1.5 rounded hover:bg-gray-100">
-            Billing
-          </Link>
-          {/* Issue #438 — account settings (routes pinned in ROUTE_PATHS). */}
-          <Link to="/settings/organization" className="px-2 py-1.5 rounded hover:bg-gray-100">
-            Organization
-          </Link>
-          <Link to="/settings/profile" className="px-2 py-1.5 rounded hover:bg-gray-100">
-            Profile
-          </Link>
-          <Link to="/settings/api-keys" className="px-2 py-1.5 rounded hover:bg-gray-100">
-            API keys
-          </Link>
+          {NAV.map(({ to, label, also }) => {
+            const current = to === '/' ? pathname === '/' : [to, ...(also ?? [])].some((p) => isUnder(pathname, p));
+            return (
+              <Link
+                key={to}
+                to={to}
+                aria-current={current ? 'page' : undefined}
+                className={`px-2 py-1.5 rounded border-s-2 ${
+                  current
+                    ? 'bg-gray-100 border-indigo-600 font-semibold text-gray-900'
+                    : 'border-transparent text-gray-700 hover:bg-gray-100'
+                }`}
+              >
+                {label}
+              </Link>
+            );
+          })}
         </nav>
       </aside>
 

@@ -47,6 +47,35 @@ public interface IStatusAnswerSourceGatherer
         IReadOnlyCollection<StatusSourceKind>? additionalSources,
         int attempt,
         CancellationToken ct = default);
+
+    /// <summary>
+    /// Reads one source again for the page a status answer links to (<see cref="StatusSourcePage"/>),
+    /// with the per-person checks of <see cref="GatherAsync"/>. Null when it does not exist or the
+    /// person may not see it; the two are never told apart.
+    /// </summary>
+    Task<StatusSourceDetails?> ReadSourceAsync(
+        Guid tenantId, Guid actingUserId, string kind, string id, CancellationToken ct = default)
+        => Task.FromResult<StatusSourceDetails?>(null);
+}
+
+/// <summary>A source as its page shows it: the record, its text, what happened, and links to the real thing.</summary>
+public sealed record StatusSourceDetails(
+    StatusSourceRecord Record,
+    IReadOnlyList<StatusSourceSection> Sections,
+    IReadOnlyList<StatusSourceStep> Steps,
+    IReadOnlyList<StatusSourceLink> Links);
+
+public sealed record StatusSourceStep(DateTimeOffset At, string Text);
+
+public sealed record StatusSourceLink(string Label, string Url);
+
+/// <summary>The kinds of source that have a page at <c>/sources/{kind}/{id}</c> in the customer dashboard.</summary>
+public static class StatusSourcePage
+{
+    public const string Event = "event";
+    public const string Document = "document";
+    public const string Run = "run";
+    public const string WorkItem = "work-item";
 }
 
 /// <summary>

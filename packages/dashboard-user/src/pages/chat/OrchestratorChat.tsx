@@ -25,6 +25,17 @@ import type {
   UserChannel,
 } from '../../api/userChannel';
 import { useUserChannel } from '../../hooks/useUserChannel';
+import { ChatText } from '../../lib/chatText';
+import { ago } from '../../lib/When';
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** `/chat?conversation={uuid}` deep link (status-answer links); anything else is ignored. */
+function conversationFromLocation(): string | null {
+  if (typeof window === 'undefined') return null;
+  const id = new URLSearchParams(window.location.search).get('conversation');
+  return id !== null && UUID_RE.test(id) ? id.toLowerCase() : null;
+}
 
 function newUuid(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -48,7 +59,9 @@ export interface OrchestratorChatProps {
 
 export function OrchestratorChat({ channelFactory }: OrchestratorChatProps = {}): JSX.Element {
   const [conversations, setConversations] = useState<ChatConversationSummary[]>([]);
-  const [activeConversationId, setActiveConversationId] = useState<string>(() => newUuid());
+  const [activeConversationId, setActiveConversationId] = useState<string>(
+    () => conversationFromLocation() ?? newUuid(),
+  );
   const [messages, setMessages] = useState<ChatMessageItem[]>([]);
   const [streamingText, setStreamingText] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
@@ -58,6 +71,8 @@ export function OrchestratorChat({ channelFactory }: OrchestratorChatProps = {})
   const [error, setError] = useState<string | null>(null);
   const [offlineReason, setOfflineReason] = useState<string | null>(null);
 
+  const [deepLinked] = useState<string | null>(() => conversationFromLocation());
+
   const loadConversations = useCallback(async () => {
     setLoadingList(true);
     try {
@@ -66,7 +81,9 @@ export function OrchestratorChat({ channelFactory }: OrchestratorChatProps = {})
       setConversations(list);
       if (list.length > 0) {
         setActiveConversationId((prev) =>
-          list.some((c) => c.conversationId === prev) ? prev : list[0]!.conversationId,
+          list.some((c) => c.conversationId === prev) || prev === deepLinked
+            ? prev
+            : list[0]!.conversationId,
         );
       }
     } catch (err) {
@@ -74,7 +91,7 @@ export function OrchestratorChat({ channelFactory }: OrchestratorChatProps = {})
     } finally {
       setLoadingList(false);
     }
-  }, []);
+  }, [deepLinked]);
 
   const loadConversationHistory = useCallback(async (convId: string) => {
     setLoadingMessages(true);
@@ -144,14 +161,16 @@ export function OrchestratorChat({ channelFactory }: OrchestratorChatProps = {})
   }, [loadConversations]);
 
   useEffect(() => {
-    const exists = conversations.some((c) => c.conversationId === activeConversationId);
+    const exists =
+      conversations.some((c) => c.conversationId === activeConversationId) ||
+      activeConversationId === deepLinked;
     if (exists) {
       void loadConversationHistory(activeConversationId);
     } else {
       setMessages([]);
       setStreamingText(null);
     }
-  }, [activeConversationId, conversations, loadConversationHistory]);
+  }, [activeConversationId, conversations, deepLinked, loadConversationHistory]);
 
   const isConnected = connectionState === 'connected';
 
@@ -228,7 +247,7 @@ export function OrchestratorChat({ channelFactory }: OrchestratorChatProps = {})
           <button
             type="button"
             onClick={handleNewConversation}
-            className="px-3 py-1.5 text-sm bg-gray-900 text-white rounded hover:bg-gray-800"
+            className="px-3 py-1.5 text-sm bg-action text-on-action rounded hover:bg-action-hover"
           >
             New conversation
           </button>
@@ -267,9 +286,9 @@ export function OrchestratorChat({ channelFactory }: OrchestratorChatProps = {})
             Conversations
           </h2>
           {loadingList ? (
-            <p className="text-xs text-gray-400">Loading…</p>
+            <p className="text-xs text-gray-500">Loading…</p>
           ) : conversations.length === 0 ? (
-            <p className="text-xs text-gray-400">No conversations yet.</p>
+            <p className="text-xs text-gray-500">No conversations yet.</p>
           ) : (
             <ul className="space-y-1">
               {conversations.map((conv) => (
@@ -277,23 +296,18 @@ export function OrchestratorChat({ channelFactory }: OrchestratorChatProps = {})
                   <button
                     type="button"
                     onClick={() => setActiveConversationId(conv.conversationId)}
+                    aria-current={conv.conversationId === activeConversationId ? 'true' : undefined}
                     className={`w-full text-left px-2.5 py-2 rounded text-xs transition ${
                       conv.conversationId === activeConversationId
-                        ? 'bg-gray-900 text-white'
+                        ? 'bg-gray-100 text-gray-900 ring-1 ring-inset ring-gray-300'
                         : 'hover:bg-gray-100 text-gray-800'
                     }`}
                   >
                     <div className="truncate font-medium">
                       {conv.lastSnippet || 'Conversation'}
                     </div>
-                    <div
-                      className={`mt-0.5 text-[11px] ${
-                        conv.conversationId === activeConversationId
-                          ? 'text-gray-300'
-                          : 'text-gray-500'
-                      }`}
-                    >
-                      {conv.messageCount} messages
+                    <div className="mt-0.5 text-[11px] text-gray-600">
+                      {conv.messageCount} messages, {ago(conv.lastActivityAt)}
                     </div>
                   </button>
                 </li>
@@ -327,7 +341,7 @@ export function OrchestratorChat({ channelFactory }: OrchestratorChatProps = {})
                       }
                       className={`max-w-[85%] rounded-lg px-3.5 py-2.5 text-sm whitespace-pre-wrap ${
                         isUser
-                          ? 'ml-auto bg-gray-900 text-white'
+                          ? 'ml-auto bg-action text-on-action'
                           : isConfirmation
                             ? 'mr-auto bg-indigo-50 border border-indigo-300 text-indigo-950'
                             : 'mr-auto bg-gray-100 text-gray-900'
@@ -338,13 +352,14 @@ export function OrchestratorChat({ channelFactory }: OrchestratorChatProps = {})
                           Workflow dispatch confirmation
                         </div>
                       )}
-                      <div>{m.content}</div>
+                      <div dir="auto">{isUser ? m.content : <ChatText text={m.content} conversationId={m.conversationId} />}</div>
                     </div>
                   );
                 })}
                 {streamingText !== null && (
                   <div
                     data-testid="chat-streaming-message"
+                    dir="auto"
                     className="max-w-[85%] mr-auto rounded-lg px-3.5 py-2.5 text-sm bg-gray-100 text-gray-900 whitespace-pre-wrap"
                   >
                     {streamingText}
@@ -371,7 +386,7 @@ export function OrchestratorChat({ channelFactory }: OrchestratorChatProps = {})
             <button
               type="submit"
               disabled={!isConnected || sending || draft.trim().length === 0}
-              className="px-4 py-2 text-sm font-medium bg-gray-900 text-white rounded hover:bg-gray-800 disabled:opacity-50"
+              className="px-4 py-2 text-sm font-medium bg-action text-on-action rounded hover:bg-action-hover disabled:opacity-50"
             >
               {sending ? 'Sending…' : 'Send'}
             </button>

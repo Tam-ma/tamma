@@ -69,7 +69,7 @@ describe('ConnectedPlatforms', () => {
     });
     expect(screen.getByText(/primary/i)).toBeInTheDocument();
     expect(screen.getByText('https://gitea.example.com')).toBeInTheDocument();
-    expect(screen.getByText('connected')).toBeInTheDocument();
+    expect(screen.getByRole('cell', { name: 'Connected' })).toBeInTheDocument();
   });
 
   it('calls /api/onboarding/installations exactly once', async () => {

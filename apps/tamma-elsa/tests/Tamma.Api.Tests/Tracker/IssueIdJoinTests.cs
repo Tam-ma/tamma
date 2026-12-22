@@ -175,7 +175,7 @@ public class IssueIdJoinTests
             RequestServices = new ServiceCollection().AddLogging().AddOptions().BuildServiceProvider(),
             Response = { Body = new MemoryStream() },
         };
-        var result = await TrackerEndpoints.GetTimeline(created.Id, cursor: null, limit: 50, tracker);
+        var result = await TrackerEndpoints.GetTimeline(created.Id, cursor: null, limit: 50, tracker, new System.Security.Claims.ClaimsPrincipal());
         await result.ExecuteAsync(http);
         http.Response.Body.Position = 0;
         var body = JsonDocument.Parse(await new StreamReader(http.Response.Body).ReadToEndAsync()).RootElement;

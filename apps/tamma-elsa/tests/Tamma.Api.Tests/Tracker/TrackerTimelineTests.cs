@@ -105,7 +105,7 @@ public class TrackerTimelineTests
             RequestServices = new ServiceCollection().AddLogging().AddOptions().BuildServiceProvider(),
             Response = { Body = new MemoryStream() },
         };
-        var result = await TrackerEndpoints.GetTimeline(id, cursor, limit, tracker);
+        var result = await TrackerEndpoints.GetTimeline(id, cursor, limit, tracker, new System.Security.Claims.ClaimsPrincipal());
         await result.ExecuteAsync(http);
         http.Response.Body.Position = 0;
         var raw = await new StreamReader(http.Response.Body).ReadToEndAsync();

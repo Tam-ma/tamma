@@ -133,7 +133,7 @@ export function InviteAcceptPage(): JSX.Element {
         <div className="mt-4 space-y-2">
           <Link
             to={`/login?redirect=${redirect}`}
-            className="block w-full px-4 py-2.5 text-sm font-medium text-white bg-gray-900 hover:bg-gray-800 rounded-md"
+            className="block w-full px-4 py-2.5 text-sm font-medium text-on-action bg-action hover:bg-action-hover rounded-md"
           >
             Sign in
           </Link>
@@ -223,7 +223,7 @@ function HomeLink(): JSX.Element {
   return (
     <Link
       to="/"
-      className="mt-4 inline-block px-4 py-2 text-sm font-medium text-white bg-gray-900 rounded-md"
+      className="mt-4 inline-block px-4 py-2 text-sm font-medium text-on-action bg-action rounded-md"
     >
       Go to dashboard
     </Link>

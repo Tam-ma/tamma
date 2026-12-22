@@ -85,8 +85,8 @@ public sealed class StatusAnswerReplyTests
             Record("old", "issue:9", "cancelled", "Dropped idea"),
             Record("login", "event:1", "succeeded", "Some operation")).RenderedReply;
 
-        reply.Should().Contain("PR #4: open").And.NotContain("**Done**").And.NotContain("Dropped idea");
-        reply.Should().Contain("**Other activity**\n- Some operation: succeeded", "an operation that succeeded is not finished work");
+        reply.Should().Contain("PR #4: Open").And.NotContain("**Done**").And.NotContain("Dropped idea");
+        reply.Should().Contain("**Other activity**\n- Some operation: Succeeded", "an operation that succeeded is not finished work");
     }
 
     [Test]
@@ -101,9 +101,9 @@ public sealed class StatusAnswerReplyTests
         };
 
         Answer("What's waiting on me?", records).RenderedReply
-            .Should().Contain("ADR-12: waiting (waiting on owner)").And.NotContain("Done thing").And.NotContain("Cancelled run");
-        Answer("Why did the run fail?", records).RenderedReply.Should().Contain("Build: failed").And.NotContain("ADR-12");
-        Answer("Why did the run stop?", records).RenderedReply.Should().Contain("Cancelled run: cancelled");
+            .Should().Contain("ADR-12: Waiting on the owner").And.NotContain("Done thing").And.NotContain("Cancelled run");
+        Answer("Why did the run fail?", records).RenderedReply.Should().Contain("Build: Failed").And.NotContain("ADR-12");
+        Answer("Why did the run stop?", records).RenderedReply.Should().Contain("Cancelled run: Cancelled");
         Answer("What's done so far?", records).RenderedReply.Should().Contain("Done thing").And.NotContain("ADR-12");
         Answer("What's waiting on me?", records[2]).RenderedReply.Should().StartWith("Nothing is waiting.").And.Contain("not found in event store");
     }
@@ -125,7 +125,7 @@ public sealed class StatusAnswerReplyTests
     public void An_Arabic_question_gets_an_Arabic_reply_that_passes_the_claim_check()
     {
         var draft = Answer("ما حالة D15؟", Record("e1", "issue:D15", "waiting", "D15", waitingOn: "owner"));
-        draft.RenderedReply.Should().Contain("**بانتظار**").And.Contain("بانتظار owner").And.Contain("https://dash.example/e1")
+        draft.RenderedReply.Should().Contain("**بانتظار**").And.Contain("D15: بانتظار المالك").And.Contain("https://dash.example/e1")
             .And.NotContain("Waiting").And.NotContain("source");
 
         Answer("ما حالة D16؟").RenderedReply.Should().Contain("غير موجود في").And.Contain("سجل الأحداث");

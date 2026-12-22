@@ -3253,6 +3253,8 @@ app.MapGet("/api/chat/conversations", ChatEndpoints.ListConversations)
     .RequireAuthorization("MemberAccess");
 app.MapGet("/api/chat/conversations/{conversationId:guid}", ChatEndpoints.GetConversation)
     .RequireAuthorization("MemberAccess");
+app.MapGet("/api/chat/sources/{kind}/{id}", ChatEndpoints.GetSource)
+    .RequireAuthorization("MemberAccess");
 app.MapGet("/api/tasks", TaskEndpoints.ListTasks)
     .RequireAuthorization("MemberAccess");
 app.MapGet("/api/tasks/{sessionId:guid}", TaskEndpoints.GetTask)

@@ -20,6 +20,8 @@ import {
   type AlertSeverity,
   type AlertStatus,
 } from '../../api/alerts';
+import { When } from '../../lib/When';
+import { words } from '../../lib/words';
 
 const SEVERITIES: AlertSeverity[] = ['critical', 'warning', 'info'];
 const STATUSES: AlertStatus[] = ['active', 'acknowledged', 'resolved'];
@@ -176,7 +178,7 @@ export function TenantAlertFeed(): JSX.Element {
         <button
           type="button"
           onClick={() => void refresh()}
-          className="ml-auto px-3 py-1.5 text-sm bg-gray-900 text-white rounded hover:bg-gray-800"
+          className="ml-auto px-3 py-1.5 text-sm bg-action text-on-action rounded hover:bg-action-hover"
         >
           Refresh
         </button>
@@ -214,13 +216,13 @@ export function TenantAlertFeed(): JSX.Element {
               {alerts.map((a) => (
                 <tr key={a.id} className="hover:bg-gray-50">
                   <td className="px-3 py-2 whitespace-nowrap text-gray-700">
-                    {new Date(a.createdAt).toLocaleString()}
+                    <When at={a.createdAt} />
                   </td>
                   <td className="px-3 py-2">
                     <SeverityPill severity={a.severity} />
                   </td>
                   <td className="px-3 py-2 text-gray-900">{a.title}</td>
-                  <td className="px-3 py-2 text-gray-700">{a.status}</td>
+                  <td className="px-3 py-2 text-gray-700">{words(a.status)}</td>
                   {canMutate && (
                     <td className="px-3 py-2 text-right whitespace-nowrap">
                       {a.status === 'active' && (
@@ -274,7 +276,7 @@ export function TenantAlertFeed(): JSX.Element {
             <button
               type="button"
               onClick={() => void doAck()}
-              className="px-3 py-1 text-sm bg-gray-900 text-white rounded"
+              className="px-3 py-1 text-sm bg-action text-on-action rounded"
             >
               Acknowledge
             </button>
@@ -329,7 +331,7 @@ function SeverityPill({ severity }: { severity: AlertSeverity }): JSX.Element {
     <span
       className={`inline-flex px-2 py-0.5 text-xs font-medium rounded ${colors[severity]}`}
     >
-      {severity}
+      {words(severity)}
     </span>
   );
 }

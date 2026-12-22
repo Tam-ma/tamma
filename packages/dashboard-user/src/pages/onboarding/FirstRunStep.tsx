@@ -170,7 +170,7 @@ export function FirstRunStep({ client }: FirstRunStepProps = {}): JSX.Element {
             <button
               type="submit"
               disabled={!canStart}
-              className="px-4 py-2 text-sm font-medium text-white bg-gray-900 rounded-md disabled:opacity-50"
+              className="px-4 py-2 text-sm font-medium text-on-action bg-action rounded-md disabled:opacity-50"
             >
               {starting ? 'Starting…' : 'Start first run'}
             </button>

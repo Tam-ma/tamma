@@ -33,7 +33,7 @@ export function InstallError(): JSX.Element {
       </p>
       <Link
         to="/onboarding/platforms"
-        className="mt-4 inline-block px-4 py-2 text-sm font-medium text-white bg-gray-900 rounded-md"
+        className="mt-4 inline-block px-4 py-2 text-sm font-medium text-on-action bg-action rounded-md"
       >
         Back to platform setup
       </Link>
