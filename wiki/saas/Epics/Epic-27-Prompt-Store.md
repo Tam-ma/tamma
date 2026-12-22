@@ -13,7 +13,7 @@ Epic 27 is the prompt management plane. Every Elsa workflow that calls an LLM re
 
 The 6-week Wave-A sprint delivered the schema, service, API, Elsa integration, event sourcing, and — as of 2026-04-22 — the full admin UI (Story 27-4). The one remaining story is the per-tenant UI (27-5) where tenant-admins edit their overrides in a non-admin dashboard shell. Convention templates (20 language/framework starters) remain static in code by design.
 
-This epic also **supersedes** Epic 9 Story 9-6 (Agent Prompt Registry). The in-process `AgentPromptRegistry` at `packages/providers/src/agent-prompt-registry.ts` delegates to the Prompt Store API; Epic 9 Story 9-8 (Unified Agent Resolver) depends on Epic 27.
+This epic also **supersedes** Epic 9 Story 9-6 (Agent Prompt Registry). The in-process `AgentPromptRegistry` is removed; Epic 9 Story 9-8 (Unified Agent Resolver) depends on Epic 27.
 
 ## Architecture
 

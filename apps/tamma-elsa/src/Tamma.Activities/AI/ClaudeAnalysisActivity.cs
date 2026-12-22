@@ -86,17 +86,16 @@ public class ClaudeAnalysisActivity : CodeActivity<ClaudeAnalysisOutput>
 
         try
         {
-            var systemPrompt = GetSystemPrompt(analysisType, skillLevel);
+            var instructions = GetInstructions(analysisType, skillLevel);
             var userPrompt = GetUserPrompt(analysisType, content, additionalContext);
 
             var useMock = _configuration?.GetValue<bool>("Anthropic:UseMock") ?? false;
 
-            // The composed system+user prompt is this legacy activity's authoritative
-            // instruction; route it through the mediated call-LLM endpoint.
+            // This is the task; the API adds the role's system prompt from the prompt store.
             var response = useMock
                 ? SimulateClaudeResponse(analysisType)
                 : await MediatedLlmText.CompleteAsync(
-                    context, "senior_developer", $"{systemPrompt}\n\n{userPrompt}", context.CancellationToken,
+                    context, "senior_developer", $"{instructions}\n\n{userPrompt}", context.CancellationToken,
                     action: "code-review");
 
             var result = ParseResponse(response, analysisType);
@@ -128,11 +127,8 @@ public class ClaudeAnalysisActivity : CodeActivity<ClaudeAnalysisOutput>
         }
     }
 
-    private string GetSystemPrompt(AnalysisType type, int skillLevel)
+    private static string GetInstructions(AnalysisType type, int skillLevel)
     {
-        var basePrompt = "You are Tamma, an AI mentorship assistant for junior developers. " +
-            "Be constructive, focus on learning opportunities, and adapt your language complexity to the developer's skill level.";
-
         var skillDescription = skillLevel switch
         {
             1 => "The developer is a complete beginner. Use simple terms and explain concepts thoroughly.",
@@ -161,7 +157,7 @@ public class ClaudeAnalysisActivity : CodeActivity<ClaudeAnalysisOutput>
             _ => ""
         };
 
-        return $"{basePrompt}\n\n{skillDescription}\n\n{typeSpecificPrompt}";
+        return $"{skillDescription}\n\n{typeSpecificPrompt}";
     }
 
     private string GetUserPrompt(AnalysisType type, string content, string? additionalContext)

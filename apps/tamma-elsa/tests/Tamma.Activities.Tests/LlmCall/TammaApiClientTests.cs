@@ -35,54 +35,23 @@ public class TammaApiClientTests
     }
 
     [Test]
-    public async Task ResolveAgentAsync_ReturnsParsedResult_OnSuccessfulResponse()
-    {
-        var payload = new AgentResolveResult(
-            Role: "developer",
-            Handle: "tamma-developer",
-            Provider: "anthropic",
-            Model: "claude-sonnet-4",
-            Temperature: 0.5,
-            MaxTokens: 4096,
-            TokenBudget: 16384,
-            Tools: new[] { "Read", "Write" },
-            SystemPrompt: "You are a developer",
-            Source: "platform-default",
-            Phase: null,
-            MaxBudgetUsd: 1.5m,
-            PermissionMode: "default",
-            AllowedTools: null);
-        var handler = new StubHttpMessageHandler(HttpStatusCode.OK, JsonSerializer.Serialize(payload));
-        var client = BuildClient(handler);
-
-        var result = await client.ResolveAgentAsync("developer");
-
-        result.Should().NotBeNull();
-        result!.Role.Should().Be("developer");
-        result.Provider.Should().Be("anthropic");
-        result.Model.Should().Be("claude-sonnet-4");
-        handler.LastRequest!.RequestUri!.AbsolutePath
-            .Should().Be("/api/v1/agents/developer/resolve");
-    }
-
-    [Test]
-    public async Task ResolveAgentAsync_ReturnsNull_On5xx()
+    public async Task GetProviderHealthAsync_ReturnsNull_On5xx()
     {
         var handler = new StubHttpMessageHandler(HttpStatusCode.InternalServerError, "{}");
         var client = BuildClient(handler);
 
-        var result = await client.ResolveAgentAsync("developer");
+        var result = await client.GetProviderHealthAsync("anthropic");
 
         result.Should().BeNull();
     }
 
     [Test]
-    public async Task ResolveAgentAsync_ReturnsNull_OnNetworkException()
+    public async Task GetProviderHealthAsync_ReturnsNull_OnNetworkException()
     {
         var handler = new StubHttpMessageHandler(new HttpRequestException("connection refused"));
         var client = BuildClient(handler);
 
-        var result = await client.ResolveAgentAsync("developer");
+        var result = await client.GetProviderHealthAsync("anthropic");
 
         result.Should().BeNull();
     }

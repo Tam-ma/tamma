@@ -92,8 +92,6 @@ describe('normalizeAgentsConfig - config.agents present', () => {
         providerChain: [{ provider: 'claude-code' }],
         maxBudgetUsd: 5.0,
         permissionMode: 'bypassPermissions',
-        systemPrompt: 'You are a senior developer.',
-        providerPrompts: { 'claude-code': 'Specialized prompt' },
       },
       roles: {
         implementer: {

@@ -70,7 +70,7 @@ internal static class MediatedLlmText
             EnableToolLoop = false,
             // 2026-08-13 (engine-driven E2E run 33): honour the SAME deployment-tier
             // provider selection the llm-call workflow applies (LlmCallWorkflow's
-            // ResolveChain: caller > DB chain > Llm:DefaultProviderChain). This
+            // ResolveChain: caller > API chain > Llm:DefaultProviderChain). This
             // direct path passed NO provider, so ManagedAgent fell back to the
             // persona's provider — the two mediation paths chose DIFFERENT
             // providers for the same role, and a deployment whose selected chain

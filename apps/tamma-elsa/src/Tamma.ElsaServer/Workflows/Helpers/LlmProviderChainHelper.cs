@@ -7,8 +7,8 @@ namespace Tamma.ElsaServer.Workflows.Helpers;
 /// <c>LlmCallWorkflow.ResolveChain</c>, extracted so it is unit-testable
 /// without an Elsa execution context.
 ///
-/// <para><b>Precedence</b> (first non-empty wins): caller-supplied chain →
-/// DB agent-config chain → <c>Llm:DefaultProviderChain</c> configuration →
+/// <para><b>Precedence</b> (first non-empty wins): caller-supplied chain, else the
+/// API's chain → <c>Llm:DefaultProviderChain</c> configuration →
 /// the hardcoded default (<c>anthropic, openai, openrouter</c>).</para>
 ///
 /// <para><b>Allowlist.</b> The chain is filtered through the DI-configured
@@ -32,7 +32,6 @@ public static class LlmProviderChainHelper
     /// <summary>Resolve + filter the chain. Throws on an all-rejected chain.</summary>
     public static List<string> Resolve(
         IReadOnlyList<string>? callerChain,
-        IReadOnlyList<string>? dbChain,
         IReadOnlyList<string>? configChain,
         ProviderAllowlist allowlist)
     {
@@ -40,7 +39,6 @@ public static class LlmProviderChainHelper
 
         var chain =
             FirstNonEmpty(callerChain)
-            ?? FirstNonEmpty(dbChain)
             ?? FirstNonEmpty(configChain)
             ?? HardcodedDefaultChain;
 

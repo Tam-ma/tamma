@@ -217,10 +217,10 @@ public sealed class LlmProxyService : ILlmProxyService
 
             if (!response.IsSuccessStatusCode)
             {
-                var errorBody = await SafeReadString(response);
+                // Never the body: it can repeat the prompt it was sent.
                 _logger.LogWarning(
-                    "Upstream LLM error: status={Status} body={Body}",
-                    (int)response.StatusCode, Truncate(errorBody, 500));
+                    "Upstream LLM error: status={Status} provider={Provider} providerRequestId={ProviderRequestId}",
+                    (int)response.StatusCode, ProviderKey, ProviderRequestId(response));
 
                 await RecordDiagnosticAsync(
                     tenantId, model, billingMode, callId, sw.Elapsed.TotalMilliseconds,
@@ -466,14 +466,10 @@ public sealed class LlmProxyService : ILlmProxyService
         }
     }
 
-    private static async Task<string> SafeReadString(HttpResponseMessage response)
-    {
-        try { return await response.Content.ReadAsStringAsync(); }
-        catch { return string.Empty; }
-    }
-
-    private static string Truncate(string s, int max)
-        => string.IsNullOrEmpty(s) ? s : s.Length <= max ? s : s[..max];
+    private static string? ProviderRequestId(HttpResponseMessage response)
+        => response.Headers.TryGetValues("request-id", out var ids) || response.Headers.TryGetValues("x-request-id", out ids)
+            ? ids.FirstOrDefault()
+            : null;
 
     private static ChatResponse Error(string reason, string detail) =>
         new(

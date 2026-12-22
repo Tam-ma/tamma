@@ -157,6 +157,15 @@ public class AgentConfigValidatorTests
     }
 
     [Test]
+    public void RoleSystemPrompt_IsRejected_AndPointsAtThePromptStore()
+    {
+        var (valid, errors) = Validate("""{ "roles": { "implementer": { "systemPrompt": "Made-up text." } } }""");
+        valid.Should().BeFalse();
+        errors.Should().ContainSingle().Which.Should().Be(
+            "roles.implementer.systemPrompt is not a setting. Use PUT /api/prompts/system/developer.");
+    }
+
+    [Test]
     public void Rag_NotObject_IsRejected()
     {
         var (valid, errors) = Validate("""{ "rag": "yes" }""");

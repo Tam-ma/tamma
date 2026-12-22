@@ -93,7 +93,8 @@ public static class AgentResolverServiceCollectionExtensions
             sp.GetService<IMissingConfigRecorder>(),
             sp.GetRequiredService<IPersonaPromptResolver>(),
             sp.GetRequiredService<ICustomAgentPromptResolver>(),
-            sp.GetService<Tamma.Api.Services.PromptStore.Published.PublishedPromptState>()));
+            sp.GetService<Tamma.Api.Services.PromptStore.Published.PublishedPromptState>(),
+            sp.GetRequiredService<Tamma.Api.Services.PromptStore.PromptStoreService>()));
         return services;
     }
 }

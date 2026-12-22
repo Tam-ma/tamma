@@ -86,14 +86,14 @@ public class CrossEpicIntegrationTests
         }
 
         // Resolve both tenants
-        ResolvedAgentConfig resolvedA;
-        ResolvedAgentConfig resolvedB;
-        using (var scope = ApiTestFixture.Factory.Services.CreateScope())
+        async Task<ResolvedAgentConfig> ResolveAsync(Guid tenant)
         {
-            var resolver = scope.ServiceProvider.GetRequiredService<IAgentResolverService>();
-            resolvedA = await resolver.ResolveAsync(_tenantA, "developer");
-            resolvedB = await resolver.ResolveAsync(_tenantB, "developer");
+            using var scope = ApiTestFixture.Factory.Services.CreateScope();
+            scope.ServiceProvider.GetRequiredService<ITenantContext>().SetTenantId(tenant);
+            return await scope.ServiceProvider.GetRequiredService<IAgentResolverService>().ResolveAsync(tenant, "developer");
         }
+        var resolvedA = await ResolveAsync(_tenantA);
+        var resolvedB = await ResolveAsync(_tenantB);
 
         resolvedA.Provider.Should().Be("openai");
         resolvedA.Model.Should().Be("gpt-4o");
@@ -263,6 +263,7 @@ public class CrossEpicIntegrationTests
         ResolvedAgentConfig resolved;
         using (var scope = ApiTestFixture.Factory.Services.CreateScope())
         {
+            scope.ServiceProvider.GetRequiredService<ITenantContext>().SetTenantId(_tenantA);
             var resolver = scope.ServiceProvider.GetRequiredService<IAgentResolverService>();
             resolved = await resolver.ResolveAsync(_tenantA, "developer");
         }

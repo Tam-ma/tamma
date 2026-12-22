@@ -324,7 +324,7 @@ tamma/
   - Story 9-3: ProviderHealthTracker (circuit breaker with configurable thresholds and half-open probing)
   - Story 9-4: AgentProviderFactory (creates providers by name, wrapAsAgent for LLM-to-agent adaptation)
   - Story 9-5: ProviderChain (ordered fallback with health, budget, and instrumentation)
-  - Story 9-6: AgentPromptRegistry (six-level template resolution with variable interpolation)
+  - Story 9-6: AgentPromptRegistry (removed; replaced by the prompt store, Epic 27)
   - Story 9-7: Content sanitization (ContentSanitizer, validateUrl, evaluateAction, secureFetch, SecureAgentProvider)
   - Story 9-8: RoleBasedAgentResolver (phase-to-role-to-provider mapping, engine-facing API)
   - Story 9-9: Engine integration (orchestrator uses resolver for phase-aware agent selection)
@@ -368,8 +368,6 @@ Multi-agent configuration schema, provider health tracking, prompt registry, con
 | `agents.defaults.allowedTools` | `string[]` | Tools all roles may use by default |
 | `agents.defaults.maxBudgetUsd` | `number` | Default per-role budget ceiling in USD (0-100) |
 | `agents.defaults.permissionMode` | `'default' \| 'bypassPermissions'` | Permission enforcement mode |
-| `agents.defaults.systemPrompt` | `string` | Default system prompt (overridden by role templates) |
-| `agents.defaults.providerPrompts` | `Record<string, string>` | Provider-specific default prompts |
 | `agents.roles` | `Record<AgentType, Partial<IAgentRoleConfig>>` | Per-role overrides merged with defaults |
 | `agents.phaseRoleMap` | `Record<WorkflowPhase, AgentType>` | Override phase-to-role mappings |
 
