@@ -169,6 +169,7 @@ public static partial class CatalogFlowPolicy
                         CanUndo = cause.CanUndo,
                         NeverStarted = cause.NeverStarted is not null,
                         NoTimeout = route.Ask?.NoTimeout == true,
+                        Orchestrator = route.Ask?.Orchestrator == true,
                         QuestionsFrom = route.Ask?.QuestionsFrom,
                     },
                 };
@@ -436,12 +437,23 @@ public static partial class CatalogFlowPolicy
             stage.StageId,
             approval ? stage.HumanApprovalAction ?? stage.ActionKey ?? stage.Call?.Key ?? stage.StageId : string.Empty,
             approval ? $"'{stage.Title}' needs your approval. Allow it?" : $"'{stage.Title}' needs a decision ({ask.ReasonCode}). What should happen next?",
-            OptionsJsonOf(AskRoutes(ask).Keys.ToDictionary(id => id, LabelOf)),
+            OptionsJsonOf(AskRoutes(ask).Keys.ToDictionary(id => id, LabelOf),
+                id => ask.Orchestrator && !approval && KeepsGoing(state, AskRoutes(ask)[id])),
             ask.NoTimeout ? WaitForHumanResponseActivity.NoTimeout : timeout,
             approval ? "action_approval" : "escalation",
             ask.ReasonCode,
+            ask.Orchestrator && !approval ? CatalogAnswerRules.Orchestrator : CatalogAnswerRules.PersonOnly,
             Text: WaitTextOf(state, stage));
     }
+
+    /// <summary>False when picking this route could end the run, also once a loop has run out. Only a person ends a run.</summary>
+    private static bool KeepsGoing(CatalogFlowState state, CatalogRoute? route)
+        => route is not null
+           && route.Kind is CatalogRouteKind.Next or CatalogRouteKind.Goto or CatalogRouteKind.Retry or CatalogRouteKind.Ask
+           && (route.Kind != CatalogRouteKind.Next || NextNormal(state.Spec.Stages, state.StageIndex) != TheEnd)
+           // An only_on_fail stage undoes the work and then ends the run.
+           && (route.Kind != CatalogRouteKind.Goto || state.Spec.Stages.Find(s => s.StageId == route.Target)?.OnlyOnFail == false)
+           && (route.Loop is null || state.Spec.Loops?.GetValueOrDefault(route.Loop)?.Max is null || KeepsGoing(state, route.Else));
 
     private static string LabelOf(string choice) => choice switch
     {
@@ -450,8 +462,8 @@ public static partial class CatalogFlowPolicy
         _ => char.ToUpperInvariant(choice[0]) + choice[1..].Replace('_', ' ').Replace('-', ' '),
     };
 
-    private static string OptionsJsonOf(IReadOnlyDictionary<string, string> labels)
-        => JsonSerializer.Serialize(labels.Select(l => new DesktopWaitOption(l.Key, l.Value)), DesktopStepMailbox.Json);
+    private static string OptionsJsonOf(IReadOnlyDictionary<string, string> labels, Func<string, bool>? orchestrator = null)
+        => JsonSerializer.Serialize(labels.Select(l => new DesktopWaitOption(l.Key, l.Value, orchestrator?.Invoke(l.Key) == true)), DesktopStepMailbox.Json);
 
     // ── Stage order ─────────────────────────────────────────────────────
 
@@ -687,6 +699,8 @@ public static partial class CatalogFlowPolicy
                 case CatalogRouteKind.Ask when route.Ask is { } ask:
                     if (ask.Reason is not null && !CatalogIds.IsValid(ask.Reason)) Error($"{at}: the ask reason is not an id");
                     if (IsTimerEnding(ask.Reason)) Error($"{at}: the ask reason {ask.Reason} is the cell's own ending");
+                    if (ask.Orchestrator && ask.QuestionsFrom is not null) Error($"{at}: questions_from asks the person, so answers must not be orchestrator");
+                    if (ask.Orchestrator && key == CatalogRouteKeys.NeedsApproval) Error($"{at}: only a person approves, so answers must not be orchestrator");
                     if (ask.Choices is null) break;
                     if (ask.Choices.Count is 0 or > MaxChoices) Error($"{at}: an ask has 1 to {MaxChoices} choices");
                     foreach (var (id, choice) in ask.Choices)
@@ -783,6 +797,10 @@ public static partial class CatalogFlowPolicy
     private static bool HasOpenEndedAsk(CatalogRoute? route)
         => route is not null
            && (route.Ask?.NoTimeout == true || HasOpenEndedAsk(route.Else) || route.Ask?.Choices?.Values.Any(HasOpenEndedAsk) == true);
+
+    private static bool HasOrchestratorAsk(CatalogRoute? route)
+        => route is not null
+           && (route.Ask?.Orchestrator == true || HasOrchestratorAsk(route.Else) || route.Ask?.Choices?.Values.Any(HasOrchestratorAsk) == true);
 
     /// <summary>The flows a version may offer at its end.</summary>
     public static IReadOnlyList<string> NextFlowsOf(CatalogFlowSpec? spec)

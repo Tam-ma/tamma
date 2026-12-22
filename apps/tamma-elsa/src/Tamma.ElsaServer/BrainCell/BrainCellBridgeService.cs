@@ -855,7 +855,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
 
             if (isCatalog && request.ReasonCode is null
                 && !CatalogAnswerRules.Allows(
-                    CatalogAnswerRules.For(PropString(state, CatalogAnswerRules.Property), directive.WaitId), request.AnsweredBy, choice))
+                    CatalogAnswerRules.For(PropString(state, CatalogAnswerRules.Property), directive.WaitId), request.AnsweredBy, choice,
+                    directive.Options?.Any(o => o.Orchestrator && string.Equals(o.Id, choice, StringComparison.OrdinalIgnoreCase)) == true))
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "approval_requires_user");
 
             var input = new Dictionary<string, object>
@@ -1689,7 +1690,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             ReasonCode = directive.WaitReasonCode,
             Question = directive.Question ?? string.Empty,
             Options = directive.Options?
-                .Select(o => new WaitOption { Id = o.Id, Label = o.Label })
+                .Select(o => new WaitOption { Id = o.Id, Label = o.Label, Orchestrator = o.Orchestrator })
                 .ToList() ?? new List<WaitOption>(),
             ActionKey = directive.ActionKey,
             Assumed = directive.Assumed == true ? true : null,

@@ -546,6 +546,28 @@ public class BrainCellCatalogFlowTests
 
     [Test]
     [Category(ElsaRuntimeHarness.Category)]
+    public async Task The_Orchestrator_answers_a_marked_option_and_no_other()
+    {
+        await using var saas = await BuildCellAsync(CellPool.Saas, new[] { AnswerFlow("""
+            { "stage_id": "sort", "title": "Sort", "role": "devops", "kind": "work", "max_retries": 0,
+              "routes": {"failed": {"ask": {"answers": "orchestrator", "timeout": "none", "choices": {"again": "retry", "stop": "escalate"}}}} }
+            """) });
+        var start = (await saas.Bridge(b => b.StartAsync(StartRequest("emergency-rollback", CellPool.Saas), default))).Value!;
+        var asked = await saas.NextAsync(start, "sort", Devops(status: ReceiptStatus.Failed));
+        BrainCellWire.Serialize(WaitOf(asked).Options).Should().Be(
+            """[{"id":"again","label":"Again","orchestrator":true},{"id":"stop","label":"Stop"}]""");
+
+        (await WireRespondAsync(saas, asked, "stop", "\"auto\"")).Error.Should().Be("approval_requires_user");
+        (await WireRespondAsync(saas, asked, "again", "")).Error.Should().Be("approval_requires_user", "nobody said who answered");
+        var again = (await WireRespondAsync(saas, asked, "again", "\"auto\"")).Value!;
+        again.Decision.Should().BeOfType<InternalCellDecision.Execute>().Which.Step.StageId.Should().Be("sort");
+
+        var second = await saas.NextAsync(again, "sort", Devops(status: ReceiptStatus.Failed));
+        (await WireRespondAsync(saas, second, "stop", "\"user\"")).Value!.Decision.Should().BeOfType<InternalCellDecision.Escalate>();
+    }
+
+    [Test]
+    [Category(ElsaRuntimeHarness.Category)]
     public async Task An_own_choice_called_decline_is_not_a_plain_no()
     {
         await using var saas = await BuildCellAsync(CellPool.Saas, new[] { AnswerFlow("""

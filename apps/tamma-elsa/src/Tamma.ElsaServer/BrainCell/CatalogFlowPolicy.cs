@@ -414,14 +414,17 @@ public static class CatalogAnswerRules
     public const string PlainApproval = "plain_approval";
     /// <summary>An approval in a version without routes, in a run a client started itself: anything but an automatic approve.</summary>
     public const string Unrouted = "unrouted";
+    /// <summary>An ask the client's Orchestrator may answer too, but only with an option marked for it.</summary>
+    public const string Orchestrator = "orchestrator";
 
     /// <summary>Workflow property holding the <see cref="CatalogAnswerRule"/> of the current wait.</summary>
     public const string Property = "Tamma:BrainCell:CatalogAnswerRule";
 
     /// <summary>Who may give this answer. A missing <paramref name="by"/> is not a person.</summary>
-    public static bool Allows(string? rule, AnsweredBy? by, string choice) => by == AnsweredBy.User || rule switch
+    public static bool Allows(string? rule, AnsweredBy? by, string choice, bool marked = false) => by == AnsweredBy.User || rule switch
     {
         PlainApproval => by == AnsweredBy.Auto && choice == CatalogFlowPolicy.ChoiceDecline,
+        Orchestrator => by == AnsweredBy.Auto && marked,
         Unrouted => by != AnsweredBy.Auto || choice != CatalogFlowPolicy.ChoiceApprove,
         _ => false,
     };
@@ -613,6 +616,7 @@ public static partial class CatalogFlowPolicy
                 if (stage?.Binds is not null) Need(BrainEngine.SpecBinds);
                 if (stage?.Timeout is not null) Need(BrainEngine.SpecTimeout);
                 if (stage?.Routes?.Values.Any(HasOpenEndedAsk) == true) Need(BrainEngine.SpecAskTimeout);
+                if (stage?.Routes?.Values.Any(HasOrchestratorAsk) == true) Need(BrainEngine.SpecAskAnswers);
                 if (stage?.Call is not null) Need(BrainEngine.SpecCall);
                 if (stage?.After is not null) Need(BrainEngine.SpecAfter);
                 if (stage is not null) needed = CallsOf(stage).Select(c => c.Known?.SinceEngine ?? 1).Append(needed).Max();
