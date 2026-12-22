@@ -92,14 +92,6 @@ public sealed record ProviderCallError
         "RESOURCE_EXHAUSTED", "INTERNAL", "UNAVAILABLE", "DEADLINE_EXCEEDED",
     };
 
-    /// <summary>Read a failed response and drop its body.</summary>
-    public static async Task<ProviderCallError> ReadAsync(
-        HttpResponseMessage response, string provider, CancellationToken ct = default)
-    {
-        var body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-        return Read(provider, (int)response.StatusCode, body, name => Header(response, name), DateTimeOffset.UtcNow);
-    }
-
     /// <summary>Read an error body. <paramref name="header"/> gives a response header or null.</summary>
     public static ProviderCallError Read(
         string provider, int status, string? body, Func<string, string?>? header = null, DateTimeOffset? now = null)
@@ -131,9 +123,6 @@ public sealed record ProviderCallError
                 ?? After(at, ProviderLimit.RetryWait(text)?.TotalSeconds),
         };
     }
-
-    private static string? Header(HttpResponseMessage response, string name) =>
-        response.Headers.TryGetValues(name, out var values) ? values.FirstOrDefault() : null;
 
     private static readonly Regex IdShape = new(
         @"\A[A-Za-z0-9_-]{1,100}\z", RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
@@ -191,30 +180,4 @@ public sealed record ProviderCallError
     private static string? Text(JsonElement element, string name) =>
         element.ValueKind == JsonValueKind.Object && element.TryGetProperty(name, out var value)
         && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
-}
-
-/// <summary>Reads a provider's successful reply without letting its text out in an exception.</summary>
-public static class ProviderReply
-{
-    /// <summary>
-    /// The reply as JSON. A reply that is not JSON throws an <see cref="InvalidDataException"/>
-    /// with the status only: the JSON reader's own exception quotes the text it stopped at, so it
-    /// is neither passed on nor kept as the inner exception.
-    /// </summary>
-    public static async Task<JsonElement> ReadJsonAsync(HttpResponseMessage response, CancellationToken ct = default)
-    {
-        var body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-        JsonElement? json = null;
-        try
-        {
-            using var doc = JsonDocument.Parse(body);
-            json = doc.RootElement.Clone();
-        }
-        catch (JsonException)
-        {
-            // Thrown below, outside the catch, without this exception.
-        }
-        return json ?? throw new InvalidDataException(
-            $"The provider answered HTTP {(int)response.StatusCode} with a reply that is not JSON.");
-    }
 }

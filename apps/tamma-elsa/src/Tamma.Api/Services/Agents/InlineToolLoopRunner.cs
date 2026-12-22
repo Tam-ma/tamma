@@ -1439,10 +1439,10 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
 
         if (!response.IsSuccessStatusCode)
         {
-            return Failed(await ProviderCallError.ReadAsync(response, config.Name, ct));
+            return Failed(await ProviderResponse.ReadErrorAsync(response, config.Name, ct));
         }
 
-        var result = await ProviderReply.ReadJsonAsync(response, ct);
+        var result = await ProviderResponse.ReadJsonAsync(response, ct);
         return ParseAnthropicResponse(result, statusCode);
     }
 
@@ -1470,10 +1470,10 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
 
         if (!response.IsSuccessStatusCode)
         {
-            return Failed(await ProviderCallError.ReadAsync(response, config.Name, ct));
+            return Failed(await ProviderResponse.ReadErrorAsync(response, config.Name, ct));
         }
 
-        var result = await ProviderReply.ReadJsonAsync(response, ct);
+        var result = await ProviderResponse.ReadJsonAsync(response, ct);
         return ParseOpenAiResponse(result, statusCode);
     }
 
@@ -1773,10 +1773,10 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
 
         if (!response.IsSuccessStatusCode)
         {
-            return Failed(await ProviderCallError.ReadAsync(response, config.Name));
+            return Failed(await ProviderResponse.ReadErrorAsync(response, config.Name));
         }
 
-        var result = await ProviderReply.ReadJsonAsync(response);
+        var result = await ProviderResponse.ReadJsonAsync(response);
         return ParseAnthropicResponse(result, statusCode);
     }
 
@@ -1808,10 +1808,10 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
 
         if (!response.IsSuccessStatusCode)
         {
-            return Failed(await ProviderCallError.ReadAsync(response, config.Name));
+            return Failed(await ProviderResponse.ReadErrorAsync(response, config.Name));
         }
 
-        var result = await ProviderReply.ReadJsonAsync(response);
+        var result = await ProviderResponse.ReadJsonAsync(response);
         return ParseOpenAiResponse(result, statusCode);
     }
 

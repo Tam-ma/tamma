@@ -189,6 +189,21 @@ public class ProviderErrorBodyLeakTests
             events.Object, _loggers.CreateLogger<ManagedAgent>());
     }
 
+    // The JSON reader's own exception quotes the text it stopped at.
+    [TestCase("text MARKER-7f3a")]
+    [TestCase("false MARKER-7f3a")]
+    [TestCase("nope MARKER-7f3a")]
+    [TestCase("data: {\"error\":\"MARKER-7f3a\"}")]
+    [TestCase("")]
+    public async Task AReplyThatIsNotJson_ThrowsWithoutItsText(string body)
+    {
+        using var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body) };
+        var act = async () => await ProviderResponse.ReadJsonAsync(response);
+        var thrown = (await act.Should().ThrowAsync<InvalidDataException>()).Which;
+        thrown.ToString().Should().NotContain(Marker).And.Contain("HTTP 200");
+        thrown.InnerException.Should().BeNull();
+    }
+
     private sealed class Answer(int status, string type, string body) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>

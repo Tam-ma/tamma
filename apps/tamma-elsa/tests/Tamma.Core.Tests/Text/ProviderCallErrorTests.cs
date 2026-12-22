@@ -1,4 +1,3 @@
-using System.Net;
 using FluentAssertions;
 using NUnit.Framework;
 using Tamma.Core.Text;
@@ -93,20 +92,5 @@ public class ProviderCallErrorTests
         ProviderWire.IsProvidersOwn(after).Should().BeTrue();
         AccountRefusal.Classify(after).Should().Be(AccountRefusal.Classify(before));
         ProviderWire.RefusesAccount(after, status).Should().Be(ProviderWire.RefusesAccount(before, status));
-    }
-
-    // The JSON reader's own exception quotes the text it stopped at.
-    [TestCase("text MARKER-7f3a")]
-    [TestCase("false MARKER-7f3a")]
-    [TestCase("nope MARKER-7f3a")]
-    [TestCase("data: {\"error\":\"MARKER-7f3a\"}")]
-    [TestCase("")]
-    public async Task AReplyThatIsNotJson_ThrowsWithoutItsText(string body)
-    {
-        using var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body) };
-        var act = async () => await ProviderReply.ReadJsonAsync(response);
-        var thrown = (await act.Should().ThrowAsync<InvalidDataException>()).Which;
-        thrown.ToString().Should().NotContain(Marker).And.Contain("HTTP 200");
-        thrown.InnerException.Should().BeNull();
     }
 }
