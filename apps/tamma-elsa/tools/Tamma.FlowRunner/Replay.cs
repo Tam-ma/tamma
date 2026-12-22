@@ -3,12 +3,13 @@ using System.Text.Json.Nodes;
 namespace Tamma.FlowRunner;
 
 /// <summary>A recorded run: the start request, the client's replies and the steps' outcomes, from runner JSON lines.</summary>
-public sealed record Recording(StartSpec Start, IReadOnlyList<ClientReply> Replies, IReadOnlyList<StepOutcome> Outcomes, StepOutcome? End, string? FlowId, string? FlowVersion)
+public sealed record Recording(StartSpec Start, IReadOnlyList<ClientReply> Replies, IReadOnlyList<StepOutcome> Outcomes, StepOutcome? End, string? FlowId, string? FlowVersion,
+    IReadOnlyList<ListedTargets> Listed)
 {
     /// <summary>
     /// Reads a recording: the JSON lines a runner wrote (<c>dry-run</c>, <c>sandbox</c> or a cell
     /// trace in the same shape). Uses <c>run.started</c> (its <c>start</c>), every
-    /// <c>client.reply</c>, every <c>stage.finished</c>, and <c>run.finished</c> when there is one. Lines of a second run (<c>run</c> =
+    /// <c>client.reply</c>, the <c>targets</c> of every <c>bridge.fan_in</c>, every <c>stage.finished</c>, and <c>run.finished</c> when there is one. Lines of a second run (<c>run</c> =
     /// <c>"b"</c>) are ignored.
     /// </summary>
     public static Recording Parse(IEnumerable<string> lines)
@@ -18,6 +19,7 @@ public sealed record Recording(StartSpec Start, IReadOnlyList<ClientReply> Repli
         string? flowId = null, flowVersion = null;
         var replies = new List<ClientReply>();
         var outcomes = new List<StepOutcome>();
+        var listed = new List<ListedTargets>();
         foreach (var raw in lines)
         {
             if (string.IsNullOrWhiteSpace(raw)) continue;
@@ -33,6 +35,9 @@ public sealed record Recording(StartSpec Start, IReadOnlyList<ClientReply> Repli
                 case "client.reply":
                     replies.Add(ClientReply.FromJson(line));
                     break;
+                case "bridge.fan_in" when line.ContainsKey("targets"):
+                    listed.Add(new ListedTargets(line["stage_id"]?.GetValue<string>() ?? "", line["targets"]?.GetValue<int>()));
+                    break;
                 case "stage.finished":
                     outcomes.Add(StepOutcome.From(line));
                     break;
@@ -42,9 +47,12 @@ public sealed record Recording(StartSpec Start, IReadOnlyList<ClientReply> Repli
             }
         }
         if (start is null) throw new FormatException("the recording has no run.started line");
-        return new Recording(start, replies, outcomes, end, flowId, flowVersion);
+        return new Recording(start, replies, outcomes, end, flowId, flowVersion, listed);
     }
 }
+
+/// <summary>How many targets the child flow of a stage listed; null when the client did not say.</summary>
+public sealed record ListedTargets(string StageId, int? Count);
 
 /// <summary>One step's result: which activity, its n-th run in this flow, and the port it left by.</summary>
 public sealed record StepOutcome(string ActivityId, string ActivityType, string Outcome)

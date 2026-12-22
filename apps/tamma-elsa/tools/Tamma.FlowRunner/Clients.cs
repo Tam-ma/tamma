@@ -24,11 +24,25 @@ public sealed class StubClient(IReadOnlyList<BrainFlowFile> flows, StubOverrides
         var reply = Answer(directive);
         if (directive.Decision is InternalCellDecision.Execute { Step: var step } && reply is ClientReply.Receipt { Body: var receipt })
         {
-            if (step.ForEach is null) _targets.Remove((directive.ElsaInstanceId, step.StageId));
+            if (step.ForEach is null)
+            {
+                _targets.Remove((directive.ElsaInstanceId, step.StageId));
+                if (receipt.Targets is { } listed) _targets[(directive.ElsaInstanceId, step.StageId)] = listed;
+            }
             else if (receipt.Items is { Count: > 0 and var count })
                 _targets[(directive.ElsaInstanceId, step.StageId)] = _targets[(directive.ElsaInstanceId, step.ForEach.FromStage)] = count;
         }
         return reply;
+    }
+
+    /// <summary>One, or the <c>targets</c> the stubs file gives that stage.</summary>
+    public int? TargetsListedBy(string workflowId, string instanceId, string stageId)
+    {
+        var over = overrides.Next(workflowId, stageId, receipt: true);
+        var count = StubOverrides.Merge(new JsonObject { ["targets"] = 1 }, over?.Receipt)["targets"]?.GetValue<int>();
+        _targets.Remove((instanceId, stageId));
+        if (count is { } listed) _targets[(instanceId, stageId)] = listed;
+        return count;
     }
 
     private ClientReply? Answer(Directive directive)
@@ -79,10 +93,19 @@ public sealed class StubClient(IReadOnlyList<BrainFlowFile> flows, StubOverrides
             at[path[^1]] = output.Passing.DeepClone();
         }
         if (directive.Decision is InternalCellDecision.Execute { Step.ForEach: { } each }
-            && _targets.TryGetValue((directive.ElsaInstanceId, each.FromStage), out var count))
+            && CountOf(directive.ElsaInstanceId, flow, each.FromStage) is { } count)
             receipt["items"] = new JsonArray(Enumerable.Range(0, count)
                 .Select(n => (JsonNode)new JsonObject { ["id"] = $"target-{n}", ["status"] = CatalogTargets.Succeeded }).ToArray());
         return receipt;
+    }
+
+    /// <summary>The targets of a stage: as many as it reported, or as the stage it takes its own from. The children of a stage are no step of this client.</summary>
+    private int? CountOf(string instance, BrainFlowFile? flow, string stage)
+    {
+        var stages = flow is null ? null : CatalogFlowPolicy.EffectiveSpecOf(flow)?.Stages;
+        for (string? at = stage; at is not null; at = stages?.FirstOrDefault(s => s.StageId == at)?.ForEach?.FromStage)
+            if (_targets.TryGetValue((instance, at), out var count)) return count;
+        return null;
     }
 }
 
@@ -263,9 +286,13 @@ public sealed class StubOverrides
 /// A receipt is the bridge's <c>StepReceipt</c> wire shape. An answer's <c>wait_id</c> may be
 /// left out: it is taken from the directive.
 /// </remarks>
-public sealed class ScriptClient(IReadOnlyList<ClientReply> replies, EventSink sink) : IStepClient
+/// <param name="listed">Of a recording: how many targets each child flow listed, in order. Without it, one.</param>
+public sealed class ScriptClient(IReadOnlyList<ClientReply> replies, EventSink sink, IReadOnlyList<ListedTargets>? listed = null) : IStepClient
 {
-    private int _next;
+    private int _next, _nextListed;
+
+    public int? TargetsListedBy(string workflowId, string instanceId, string stageId)
+        => listed?.ElementAtOrDefault(_nextListed) is { } next && next.StageId == stageId ? listed[_nextListed++].Count : 1;
 
     public static (StartSpec Start, List<ClientReply> Replies) Load(string json)
     {

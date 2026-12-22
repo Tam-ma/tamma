@@ -53,11 +53,10 @@ public class BrainCellForEachTests
     }
 
     [Test]
-    public void Only_a_work_stage_with_a_step_of_its_own_repeats()
+    public void Only_a_work_stage_repeats()
     {
         foreach (var kind in new[] { "gate", "review_vote", "bookkeeping" })
             Refused("for_each is only allowed on a work stage", "", S("list"), Each("each", "list", kind: kind));
-        Refused("for_each cannot be used with sub_flow", "", S("list"), Sub("each", "sample-child", """ "for_each": {"from_stage": "list"} """));
         Refused("a finally stage cannot have for_each", "", S("list"), Each("each", "list", """ "finally": true """));
     }
 

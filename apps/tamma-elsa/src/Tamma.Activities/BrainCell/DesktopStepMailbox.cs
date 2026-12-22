@@ -171,6 +171,18 @@ public sealed record DesktopStepDirective
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool SubFlow { get; init; }
 
+    /// <summary>Of such a stage with <c>for_each</c>: the wire object, shown to the client. Then there is a child per target.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ForEachJson { get; init; }
+
+    /// <summary>With <see cref="ForEachJson"/>: the wire <c>output</c>, when the stage has one.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? OutputJson { get; init; }
+
+    /// <summary>The client reports how many targets the one child listed.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? CountTargets { get; init; }
+
     /// <summary>Complete or escalate of a catalog flow: the outcome it declared, when it ended on one.</summary>
     public string? FlowOutcome { get; init; }
 
@@ -207,6 +219,10 @@ public sealed record DesktopStepDirective
     /// <summary>Complete: the workflow the client should start next with the document.</summary>
     public string? NextWorkflowId { get; init; }
 
+    /// <summary>Complete of a catalog flow: the flow the client may offer the person next. The bridge looks up whether it can start.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? NextFlowId { get; init; }
+
     /// <summary>Complete: the wire <c>CodingResult</c> JSON (<c>desktop-coding</c>).</summary>
     public string? CodingResultJson { get; init; }
 
@@ -235,12 +251,16 @@ public sealed record DesktopStepDirective
 /// <summary>A child sub-workflow the parent asks the bridge to start at fan-out.</summary>
 /// <param name="Inputs">Of a <c>sub_flow</c>: fixed text from the caller's flow file.</param>
 /// <param name="ReadsStages">Of a <c>sub_flow</c>: earlier stages of the parent whose outputs the client hands to the child.</param>
+/// <param name="Target">Of a <c>sub_flow</c> with <c>for_each</c>: the number of its target, from 0.</param>
+/// <param name="Count">With <paramref name="Target"/>: how many targets there are.</param>
 public sealed record DesktopChildRequest(
     string WorkflowId,
     string Role,
     string IssueJson,
     IReadOnlyDictionary<string, string>? Inputs = null,
-    IReadOnlyList<string>? ReadsStages = null);
+    IReadOnlyList<string>? ReadsStages = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? Target = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? Count = null);
 
 /// <summary>
 /// A verified child completion delivered at fan-in. For an escalated child the bridge also copies
@@ -458,6 +478,26 @@ public static class DesktopEventLedger
         AddToEventStream(context, eventType, status, time.GetUtcNow(), stageId, new Dictionary<string, object?>(data));
     }
 
+    /// <summary>
+    /// Ends a catalog run: <c>run.finished</c> in the ledger as ever, and the run's one end event in the
+    /// tenant's stream (<see cref="BrainRunEndEvent"/>).
+    /// </summary>
+    public static void AppendRunEnd(ActivityExecutionContext context, string stageId, string outcome, string? reasonCode, string? flowOutcome)
+    {
+        var time = context.GetService<TimeProvider>() ?? TimeProvider.System;
+        var props = context.WorkflowExecutionContext.Properties;
+        AppendTo(props, new DesktopRunEvent
+        {
+            AtMs = time.GetUtcNow().ToUnixTimeMilliseconds(), Kind = DesktopRunEventKinds.RunFinished,
+            StageId = stageId, Outcome = outcome, ReasonCode = reasonCode,
+        });
+        props[BrainRunEndEvent.EndProperty] = flowOutcome ?? string.Empty;
+        var end = BrainRunEndEvent.From(context.WorkflowExecutionContext.Id, props)!;
+        end.ActivityId = context.Activity.Id;
+        end.ActivityName = context.Activity.Name ?? context.Activity.Type;
+        AddToEventStream(context, end);
+    }
+
     /// <summary>Milliseconds since <paramref name="startedAtMs"/> (0 or less = not known → null).</summary>
     public static long? WaitedMs(ActivityExecutionContext context, long startedAtMs)
     {
@@ -470,7 +510,7 @@ public static class DesktopEventLedger
         ActivityExecutionContext context, string eventType, string status, DateTimeOffset now, string? stage,
         Dictionary<string, object?> data)
     {
-        var tammaEvent = new TammaEvent
+        AddToEventStream(context, new TammaEvent
         {
             EventType = eventType,
             Status = status,
@@ -484,8 +524,11 @@ public static class DesktopEventLedger
                 ["component"] = "brain-cell",
                 ["stage"] = stage ?? string.Empty,
             },
-        };
+        });
+    }
 
+    private static void AddToEventStream(ActivityExecutionContext context, TammaEvent tammaEvent)
+    {
         var transient = context.WorkflowExecutionContext.TransientProperties;
         if (!transient.TryGetValue(EventDrain.EventsKey, out var existing) || existing is not List<TammaEvent> events)
         {
@@ -520,10 +563,12 @@ public static class DesktopEventLedger
 
     public static List<DesktopRunEvent> ReadEvents(WorkflowState state, uint afterSeq = 0)
     {
-        var raw = state.Properties.TryGetValue(DesktopStepMailbox.EventsProperty, out var v) ? v : null;
-        var all = ReadFromProperty(raw);
+        var all = ReadEvents(state.Properties);
         return afterSeq == 0 ? all : all.Where(e => e.Seq > afterSeq).ToList();
     }
+
+    internal static List<DesktopRunEvent> ReadEvents(IDictionary<string, object> props)
+        => ReadFromProperty(props.TryGetValue(DesktopStepMailbox.EventsProperty, out var raw) ? raw : null);
 
     private static List<DesktopRunEvent> ReadFromProperty(object? value)
     {

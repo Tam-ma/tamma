@@ -217,6 +217,8 @@ public class AdvanceCatalogFlow : CodeActivity
         // Kept apart from the directive, which a cancel or an expiry replaces.
         if (CatalogFlowPolicy.RefusalOf(next) is { } refusal)
             context.WorkflowExecutionContext.Properties[ElsaBrainCellBridgeService.PropDeliveryRefused] = refusal;
+        if (next.JustReported is { } reported)
+            context.WorkflowExecutionContext.Properties[BrainRunEndEvent.LastReportProperty] = JsonSerializer.Serialize(reported);
         CatalogFlowEvents.RecordSkipped(context, next);
         if (answered && next.BoundAnswers is { } bound && !ReferenceEquals(bound, current.BoundAnswers))
             CatalogFlowEvents.RecordBoundAnswer(context, bound[^1]);
@@ -252,11 +254,7 @@ public class FinishCatalogFlow : CodeActivity
         context.WorkflowExecutionContext.Properties[DesktopStepMailbox.DirectiveProperty] = DesktopStepMailbox.Serialize(directive);
         context.WorkflowExecutionContext.Output[DesktopStepMailbox.OutcomeOutput] = outcome;
 
-        DesktopEventLedger.Append(
-            context,
-            DesktopRunEventKinds.RunFinished,
-            stageId: directive.StageId,
-            outcome: outcome,
-            reasonCode: directive.ReasonCode);
+        DesktopEventLedger.AppendRunEnd(context, directive.StageId, outcome, directive.ReasonCode,
+            final.EndOutcome ?? (directive.Kind == DesktopDirectiveKinds.Complete ? CatalogFlowPolicy.OutcomeCompleted : null));
     }
 }

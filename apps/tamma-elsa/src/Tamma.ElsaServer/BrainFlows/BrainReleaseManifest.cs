@@ -60,8 +60,8 @@ public sealed record BrainReleaseManifest
                 RequiresEngine = f.RequiresEngine,
                 Pools = f.Pools,
                 Sha256 = f.Sha256,
-                Calls = f.Subflows.ToDictionary(kv => kv.Key, kv => kv.Value.ToString()),
-                CalledBy = files.Where(o => BrainFlowSubflows.PinOf(o, f.FlowId) is { } pin
+                Calls = f.Subflows.Where(kv => !BrainFlowSubflows.IsOnlyOffered(f, kv.Key)).ToDictionary(kv => kv.Key, kv => kv.Value.ToString()),
+                CalledBy = files.Where(o => !BrainFlowSubflows.IsOnlyOffered(o, f.FlowId)).Where(o => BrainFlowSubflows.PinOf(o, f.FlowId) is { } pin
                         ? pin == f.Version
                         : o.Subflows.TryGetValue(f.FlowId, out var range) && range.Matches(f.Version))
                     .Select(o => o.Key).ToList(),

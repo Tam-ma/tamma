@@ -11,7 +11,7 @@ public static partial class CatalogFlowPolicy
     /// <summary>Not every call of <c>after</c> is done.</summary>
     public const string ReasonCallsIncomplete = "calls_incomplete";
 
-    private const string ReasonDeclined = "approval_declined";
+    public const string ReasonDeclined = "approval_declined";
 
     private static IEnumerable<CatalogCall> CallsOf(CatalogStageSpec stage)
         => stage.Call is { } call ? new[] { call } : stage.After?.OfType<CatalogCall>() ?? Enumerable.Empty<CatalogCall>();

@@ -112,8 +112,8 @@ public class WaitForDesktopStepActivity : Activity
             throw new InvalidOperationException("WaitForDesktopStepActivity requires a StageId.");
 
         var children = ParseChildRequests(FanOutJson.GetOrDefault(context));
-        var subFlow = children.Count == 0 ? SubFlowOf(StepJson.GetOrDefault(context)) : null;
-        if (subFlow is not null) children = new[] { subFlow };
+        var subFlow = children.Count == 0 ? SubFlowsOf(StepJson.GetOrDefault(context)) : null;
+        if (subFlow is not null) children = subFlow.Children;
         if (children.Count > 0)
         {
             var spawn = context.CreateBookmark(new CreateBookmarkArgs
@@ -129,6 +129,9 @@ public class WaitForDesktopStepActivity : Activity
                 ChildRequests = children,
                 AwaitAll = AwaitAll.GetOrDefault(context),
                 SubFlow = subFlow is not null,
+                ForEachJson = subFlow?.ForEachJson,
+                OutputJson = subFlow?.OutputJson,
+                CountTargets = subFlow?.CountTargets,
             });
             StartWait(context, stage, "fan_out", children.Count);
             _logger?.LogInformation("Brain step {Stage}: fan-out of {Count} children requested", stage, children.Count);
@@ -201,7 +204,8 @@ public class WaitForDesktopStepActivity : Activity
             return false;
 
         Outcome.Set(context, OutcomeExpired);
-        ReceiptJson.Set(context, (string?)null);
+        // Only there when the cell found a refusal in a flow this step started.
+        ReceiptJson.Set(context, ReadString(context.WorkflowInput, DesktopStepMailbox.InputReceipt));
         ChildResultsJson.Set(context, (string?)null);
 
         DesktopEventLedger.Append(
@@ -261,7 +265,7 @@ public class WaitForDesktopStepActivity : Activity
 
         context.SetProperty(ChildIdsProperty, JsonSerializer.Serialize(ids));
         var subFlow = ParseChildRequests(FanOutJson.GetOrDefault(context)).Count == 0
-            ? SubFlowOf(StepJson.GetOrDefault(context))
+            ? SubFlowsOf(StepJson.GetOrDefault(context))
             : null;
         var fanIn = context.CreateBookmark(new CreateBookmarkArgs
         {
@@ -276,7 +280,10 @@ public class WaitForDesktopStepActivity : Activity
             ChildInstanceIds = ids,
             AwaitAll = AwaitAll.GetOrDefault(context),
             SubFlow = subFlow is not null,
-            ChildRequests = subFlow is null ? null : new[] { subFlow },
+            ChildRequests = subFlow?.Children,
+            ForEachJson = subFlow?.ForEachJson,
+            OutputJson = subFlow?.OutputJson,
+            CountTargets = subFlow?.CountTargets,
         });
     }
 
@@ -441,19 +448,36 @@ public class WaitForDesktopStepActivity : Activity
     }
 
     /// <summary>The <see cref="StepJson"/> of a stage that starts another flow instead of handing out a step.</summary>
-    public static string SubFlowJson(DesktopChildRequest child)
-        => JsonSerializer.Serialize(new Dictionary<string, DesktopChildRequest> { [SubFlowKey] = child }, DesktopStepMailbox.Json);
+    public static string SubFlowJson(DesktopChildRequest child, bool? countTargets = null)
+        => JsonSerializer.Serialize(new SubFlowRequest(SubFlow: child, CountTargets: countTargets), DesktopStepMailbox.Json);
+
+    /// <summary>The same for a stage that starts a flow per target. The wire objects are kept as text for the bridge.</summary>
+    public static string SubFlowsJson(IReadOnlyList<DesktopChildRequest> children, string forEachJson, string? outputJson)
+        => children.Count == 0
+            ? throw new InvalidOperationException("A stage that runs a flow per target has none to start.")
+            : JsonSerializer.Serialize(new SubFlowRequest(SubFlows: children, ForEachJson: forEachJson, OutputJson: outputJson), DesktopStepMailbox.Json);
+
+    private sealed record SubFlowRequest(
+        [property: JsonPropertyName(SubFlowKey)] DesktopChildRequest? SubFlow = null,
+        [property: JsonPropertyName("sub_flows")] IReadOnlyList<DesktopChildRequest>? SubFlows = null,
+        [property: JsonPropertyName("for_each_json")] string? ForEachJson = null,
+        [property: JsonPropertyName("output_json")] string? OutputJson = null,
+        [property: JsonPropertyName("count_targets")] bool? CountTargets = null)
+    {
+        [JsonIgnore] public IReadOnlyList<DesktopChildRequest> Children => SubFlows ?? new[] { SubFlow! };
+    }
 
     /// <summary>The child <see cref="SubFlowJson"/> asks for; null for a step.</summary>
-    public static DesktopChildRequest? SubFlowOf(string? stepJson)
+    public static DesktopChildRequest? SubFlowOf(string? stepJson) => SubFlowsOf(stepJson)?.SubFlow;
+
+    /// <summary>The children <see cref="SubFlowJson"/> or <see cref="SubFlowsJson"/> asks for; null for a step.</summary>
+    private static SubFlowRequest? SubFlowsOf(string? stepJson)
     {
         if (string.IsNullOrWhiteSpace(stepJson)) return null;
         try
         {
-            using var doc = JsonDocument.Parse(stepJson);
-            return doc.RootElement.ValueKind == JsonValueKind.Object && doc.RootElement.TryGetProperty(SubFlowKey, out var child)
-                ? child.Deserialize<DesktopChildRequest>(DesktopStepMailbox.Json)
-                : null;
+            return JsonSerializer.Deserialize<SubFlowRequest>(stepJson, DesktopStepMailbox.Json) is { } asked
+                && (asked.SubFlow is not null || asked.SubFlows is { Count: > 0 }) ? asked : null;
         }
         catch (JsonException) { return null; }
     }

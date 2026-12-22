@@ -81,7 +81,8 @@ public class BrainCellRoutesCheckerTests
     }
 
     [TestCase(""" {"goto": "b", "next": 1} """, "may be used together")]
-    [TestCase(""" {"end": "completed", "next_flow": "other"} """, "next_flow is not supported")]
+    [TestCase(""" {"end": "completed", "next_flow": 1} """, "next_flow is a string")]
+    [TestCase(""" {"goto": "b", "next_flow": "other"} """, "may be used together")]
     [TestCase(""" {"retry": {"attempts": 2}} """, "retry takes only")]
     [TestCase(""" {} """, "holds goto, end, ask or retry")]
     [TestCase(""" "later" """, "not a route word")]

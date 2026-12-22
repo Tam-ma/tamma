@@ -119,10 +119,16 @@ public static class Program
                     return ExitUsage;
                 }
                 // The stub repeats a step per target, so a flow that needs that can start.
-                var repeats = library.Prepend(flow).Any(f => CatalogFlowPolicy.EffectiveSpecOf(f)?.Stages.Any(s => s.ForEach is not null) == true);
+                var repeats = library.Prepend(flow).Any(f => CatalogFlowPolicy.EffectiveSpecOf(f)?.Stages.Any(s => s is { ForEach: not null, SubFlow: null }) == true);
+                // And the driver reports a child per target.
+                var perTarget = library.Prepend(flow).Any(f => CatalogFlowPolicy.EffectiveSpecOf(f)?.Stages.Any(CatalogFlowPolicy.RunsFlowPerTarget) == true);
                 // It also answers for calls, and never fills a text.
                 var calls = library.Prepend(flow).Any(f => CatalogFlowPolicy.EffectiveSpecOf(f) is { } spec && CatalogFlowPolicy.NeedsCallsAndFill(spec));
+                // And for a panel: every seat approves, unless a stub says otherwise.
+                var seats = library.Prepend(flow).Any(f => CatalogFlowPolicy.EffectiveSpecOf(f) is { } spec && CatalogFlowPolicy.NeedsSeats(spec));
                 var capabilities = options.Capabilities
+                    .Union(seats ? new[] { BrainCellCapabilities.Seats } : Array.Empty<string>())
+                    .Union(perTarget ? new[] { BrainCellCapabilities.ForEachFlows } : Array.Empty<string>())
                     .Union(repeats ? new[] { BrainCellCapabilities.ForEach } : Array.Empty<string>())
                     .Union(calls ? new[] { BrainCellCapabilities.CallsAndFill } : Array.Empty<string>()).ToList();
                 var start = new StartSpec(options.Title, options.Labels, options.Protocol, capabilities, null, options.Inputs);
@@ -181,7 +187,7 @@ public static class Program
 
         var results = new List<Driver.Result>
         {
-            await RunOneAsync(flow, library, sink, control, new ScriptClient(recording.Replies, sink), recording.Start, ct).ConfigureAwait(false),
+            await RunOneAsync(flow, library, sink, control, new ScriptClient(recording.Replies, sink, recording.Listed), recording.Start, ct).ConfigureAwait(false),
         };
         var left = Outcomes(sink);
         IReadOnlyList<StepOutcome> expected = recording.Outcomes;
@@ -211,7 +217,7 @@ public static class Program
                 return ExitNeedsNewerEngine;
             }
             results.Add(await RunOneAsync(
-                other, otherLibrary, otherSink, RunControl.None, new ScriptClient(recording.Replies, otherSink), recording.Start, ct).ConfigureAwait(false));
+                other, otherLibrary, otherSink, RunControl.None, new ScriptClient(recording.Replies, otherSink, recording.Listed), recording.Start, ct).ConfigureAwait(false));
             expected = left;
             actual = Outcomes(otherSink);
             (expectedEnd, actualEnd) = (actualEnd, End(otherSink));
@@ -338,8 +344,10 @@ public static class Program
         var parent = Path.GetDirectoryName(Path.GetDirectoryName(Path.GetFullPath(definition)));
         if (parent is not null && Path.GetFileName(parent) == "definitions" && Directory.Exists(parent))
             return BrainFlowCatalog.LoadDirectory(parent);
-        if (flow.Subflows.Count > 0)
-            throw new FormatException($"{flow.Key} starts {string.Join(", ", flow.Subflows.Keys)}, and the runner has no flows of its own: "
+        // A flow it only offers at its end need not be here.
+        var started = flow.Subflows.Keys.Where(id => !BrainFlowSubflows.IsOnlyOffered(flow, id)).ToList();
+        if (started.Count > 0)
+            throw new FormatException($"{flow.Key} starts {string.Join(", ", started)}, and the runner has no flows of its own: "
                 + "pass --flows <dir>, or keep the file in a definitions folder (definitions/<id>/<x.y.z>.json)");
         return Array.Empty<BrainFlowFile>();
     }

@@ -10,8 +10,14 @@ namespace Tamma.ElsaServer.BrainCell;
 public sealed record CatalogForEach
 {
     public const int MaxTargets = 32;
+    /// <summary>With <c>sub_flow</c> the client works on every target at the same time, so there are fewer.</summary>
+    public const int MaxFlows = 8;
     public const string Sequential = "sequential";
+    /// <summary>Only with <c>sub_flow</c>.</summary>
+    public const string Parallel = "parallel";
     public const string Stop = "stop";
+    /// <summary>Only with <c>sub_flow</c>.</summary>
+    public const string Continue = "continue";
 
     [JsonPropertyName("from_stage")] public required string FromStage { get; init; }
     [JsonPropertyName("max")] public int Max { get; init; } = MaxTargets;
@@ -25,8 +31,17 @@ public sealed record CatalogTargetState
     /// <summary>How many targets a list has, by the stage that made it: the first count a client reported since then.</summary>
     public Dictionary<string, int> Counts { get; init; } = new(StringComparer.Ordinal);
 
+    /// <summary>
+    /// The same, but only as the listing step itself reported it (<c>targets</c>). Only this number starts flows:
+    /// one counted from items never does. Null in a flow without such a stage.
+    /// </summary>
+    public Dictionary<string, int>? Listed { get; init; }
+
     /// <summary>By <c>for_each</c> stage: what it changed, or may have. A stage that changed nothing is not here.</summary>
     public Dictionary<string, CatalogChangedTargets> Changed { get; init; } = new(StringComparer.Ordinal);
+
+    /// <summary>By stage that runs a flow per target: which of them ended, and how. Null in a flow without one.</summary>
+    public Dictionary<string, CatalogParts>? Parts { get; init; }
 }
 
 public sealed record CatalogChangedTargets
@@ -45,9 +60,14 @@ public sealed record CatalogChangedTargets
 public static class CatalogTargets
 {
     public const string Succeeded = "succeeded";
-    private const string Failed = "failed";
+    public const string Failed = "failed";
     private const string Skipped = "skipped";
-    private const string Unknown = "unknown";
+    public const string Unknown = "unknown";
+
+    /// <summary>Of a child flow that completed: the client could not bring its part together with the others.</summary>
+    public const string MergeConflict = "merge_conflict";
+
+    public static string IdOf(int target) => $"target-{target}";
 
     /// <summary>Why a target did not succeed. For the ones marked true nobody can say whether it was changed.</summary>
     private static readonly IReadOnlyDictionary<string, bool> s_reasons = new Dictionary<string, bool>(StringComparer.Ordinal)
@@ -64,6 +84,15 @@ public static class CatalogTargets
                ? i.ReasonCode is null
                : i.Status is Failed or Skipped or Unknown && i.ReasonCode is not null && s_reasons.ContainsKey(i.ReasonCode)))
            && items.Select(i => i.Id).ToHashSet(StringComparer.Ordinal).SetEquals(Enumerable.Range(0, items.Count).Select(n => $"target-{n}"));
+
+    /// <summary>One item for each of the child flows that ran, and every value is a known one. A flow that ran was not skipped.</summary>
+    public static bool AreValidFor(IReadOnlyList<StepReceiptItem> items, IReadOnlyList<int> targets)
+        => items.Count == targets.Count
+           && items.All(i => i is not null && (i.Status == Succeeded
+               ? i.ReasonCode is null
+               : i.ReasonCode is not null && ((i.Status == Failed && i.ReasonCode == MergeConflict)
+                   || (i.Status is Failed or Unknown && s_reasons.ContainsKey(i.ReasonCode)))))
+           && items.Select(i => i.Id).ToHashSet(StringComparer.Ordinal).SetEquals(targets.Select(IdOf));
 
     public static TargetCounts CountOf(IReadOnlyList<StepReceiptItem>? items)
     {
@@ -141,11 +170,19 @@ public static partial class CatalogFlowPolicy
             if (stage.ForEach is not { } each) continue;
             void Error(string text) => errors.Add($"stage '{stage.StageId}': {text}");
 
-            if (each.Max is < 1 or > CatalogForEach.MaxTargets) Error($"for_each.max is 1 to {CatalogForEach.MaxTargets}");
-            if (each.Mode != CatalogForEach.Sequential) Error($"for_each.mode is {CatalogForEach.Sequential}; this engine has no other");
-            if (each.OnError != CatalogForEach.Stop) Error($"for_each.on_error is {CatalogForEach.Stop}; this engine has no other");
-            if (stage.SubFlow is not null) Error("for_each cannot be used with sub_flow");
-            else if (stage.Kind != CatalogStageKinds.Work) Error("for_each is only allowed on a work stage");
+            var max = stage.SubFlow is null ? CatalogForEach.MaxTargets : CatalogForEach.MaxFlows;
+            if (each.Max < 1 || each.Max > max) Error($"for_each.max is 1 to {max}{(stage.SubFlow is null ? "" : " with sub_flow, and must be given")}");
+            if (stage.SubFlow is not null)
+            {
+                if (each.Mode is not (CatalogForEach.Sequential or CatalogForEach.Parallel)) Error($"for_each.mode is {CatalogForEach.Sequential} or {CatalogForEach.Parallel}");
+                if (each.OnError is not (CatalogForEach.Stop or CatalogForEach.Continue)) Error($"for_each.on_error is {CatalogForEach.Stop} or {CatalogForEach.Continue}");
+            }
+            else
+            {
+                if (each.Mode != CatalogForEach.Sequential) Error($"for_each.mode is {CatalogForEach.Sequential}; only a stage with sub_flow has another");
+                if (each.OnError != CatalogForEach.Stop) Error($"for_each.on_error is {CatalogForEach.Stop}; only a stage with sub_flow has another");
+            }
+            if (stage.Kind != CatalogStageKinds.Work) Error("for_each is only allowed on a work stage");
             if (stage.Finally) Error("a finally stage cannot have for_each");
 
             // The name reaches the client: an id only, and a malformed one is not repeated here.
@@ -251,9 +288,11 @@ public static partial class CatalogFlowPolicy
             Targets = targets with
             {
                 Counts = targets.Counts.Where(c => c.Key != listing.StageId).ToDictionary(c => c.Key, c => c.Value, StringComparer.Ordinal),
+                Listed = targets.Listed?.Where(c => c.Key != listing.StageId).ToDictionary(c => c.Key, c => c.Value, StringComparer.Ordinal),
                 Changed = targets.Changed.ToDictionary(c => c.Key,
                     c => ListOf(stages, stages[IndexOf(stages, c.Key)]) == listing.StageId ? c.Value with { OtherList = true } : c.Value,
                     StringComparer.Ordinal),
+                Parts = targets.Parts?.Where(p => ListOf(stages, stages[IndexOf(stages, p.Key)]) != listing.StageId).ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal),
             },
         };
     }

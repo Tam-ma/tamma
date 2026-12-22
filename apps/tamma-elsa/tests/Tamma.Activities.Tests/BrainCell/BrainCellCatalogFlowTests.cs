@@ -10,6 +10,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using NUnit.Framework;
 using Tamma.Activities.BrainCell;
+using Tamma.Activities.Core;
 using Tamma.Activities.Tests.Workflows;
 using Tamma.ElsaServer;
 using Tamma.ElsaServer.BrainCell;
@@ -1019,7 +1020,7 @@ public class BrainCellCatalogFlowTests
         RunContext = new RunContext { DeviceId = "dev-1", ThreadId = "thread-1", Origin = RunOrigin.Chat },
     };
 
-    internal static async Task<TestCell> BuildCellAsync(CellPool pool, IReadOnlyList<BrainFlowFile> flows, TimeProvider? clock = null)
+    internal static async Task<TestCell> BuildCellAsync(CellPool pool, IReadOnlyList<BrainFlowFile> flows, TimeProvider? clock = null, HttpMessageHandler? eventApi = null, Action<IServiceCollection>? change = null)
     {
         var services = new ServiceCollection();
         services.AddLogging();
@@ -1035,7 +1036,13 @@ public class BrainCellCatalogFlowTests
             elsa.UseScheduling();
             elsa.AddActivitiesFrom<WaitForDesktopStepActivity>();
             elsa.AddActivitiesFrom<DesktopCycleInitActivity>();
+            if (eventApi is not null) elsa.UseWorkflows(w => w.UseTammaEventPersistence());
         });
+        // With an API to send to, the run's events go out as in a real cell.
+        if (eventApi is not null)
+            services.AddSingleton(sp => new Tamma.Activities.LlmCall.TammaApiClient(new HttpClient(eventApi),
+                NullLogger<Tamma.Activities.LlmCall.TammaApiClient>.Instance, new ConfigurationBuilder()
+                    .AddInMemoryCollection(new Dictionary<string, string?> { ["Tamma:ApiUrl"] = "http://tamma.test" }).Build()));
         services.AddSingleton(new BrainCellOptions
         {
             Enabled = true,
@@ -1049,6 +1056,7 @@ public class BrainCellCatalogFlowTests
         services.AddBrainFlowState(new BrainFlowStoreOptions());
         services.AddSingleton<BrainCellInstanceLocks>();
         services.AddScoped<IBrainCellBridgeService, ElsaBrainCellBridgeService>();
+        change?.Invoke(services);
 
         var provider = services.BuildServiceProvider();
         await ElsaRuntimeHarness.StartAsync(provider);
