@@ -24,7 +24,7 @@ public sealed record CatalogCall
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<string>? Checks { get; init; }
 
-    /// <summary>Each value is a literal or <c>{"fill": "…"}</c>.</summary>
+    /// <summary>Each value is a literal, <c>{"fill": "…"}</c>, or for a <c>data</c> param <c>{"from": "stage.field"}</c>.</summary>
     [JsonPropertyName("params")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public Dictionary<string, JsonElement>? Params { get; init; }
@@ -48,11 +48,17 @@ public sealed class StepReceiptCall
     [JsonPropertyName("status")] public required string Status { get; init; }
 }
 
-/// <param name="Type"><c>text</c>, <c>bool</c> or <c>text_list</c>.</param>
+/// <param name="Type"><c>text</c>, <c>bool</c>, <c>text_list</c> or <c>data</c>: a list in the reply of an earlier stage, which only the client has.</param>
 /// <param name="Fill">Whether <c>{"fill": "…"}</c> may stand for the value, or for an entry of the list.</param>
 /// <param name="Values">The only values there are, also after filling.</param>
 /// <param name="MaxChars">Free text of 1 to this many characters, before and after filling. Without it a <c>text</c> is a branch name (<see cref="CatalogCalls.IsRef"/>).</param>
-internal sealed record CallParam(string Type, bool Fill = false, IReadOnlyList<string>? Values = null, bool Required = false, int? MaxChars = null);
+/// <param name="Item">Of a <c>data</c> param: the fields of one entry of the list. The client checks them.</param>
+internal sealed record CallParam(string Type, bool Fill = false, IReadOnlyList<string>? Values = null, bool Required = false, int? MaxChars = null,
+    IReadOnlyDictionary<string, ItemField>? Item = null);
+
+/// <param name="Type"><c>text</c>, <c>text_list</c>, <c>number</c>, <c>id</c> (a text or a whole number), <c>id_list</c>, or <c>list</c> with <paramref name="Item"/>.</param>
+internal sealed record ItemField(string Type, bool Required = false, int? MaxChars = null, IReadOnlyList<string>? Values = null,
+    IReadOnlyDictionary<string, ItemField>? Item = null);
 
 /// <param name="Changes">Running it twice could do something twice.</param>
 /// <param name="SinceEngine">The engine that introduced the key, when it came after its type.</param>
@@ -67,6 +73,11 @@ public static partial class CatalogCalls
     public const int MaxAfter = 4;
     public const int MaxListValues = 16;
     public const int MaxIssueTitle = 200;
+    public const int MaxItemBody = 20_000;
+    public const int MaxDataItems = 50;
+
+    /// <summary>The type of a param that names a list in the reply of an earlier stage.</summary>
+    public const string Data = "data";
 
     /// <summary>Files an issue for work the flow defers, so that it is not lost.</summary>
     public const string FileIssue = "file_issue";
@@ -129,10 +140,32 @@ public static partial class CatalogCalls
                     ["labels"] = new("text_list", Fill: true, Values: new[] { DesktopFileIssue.KnownIssueLabel, DesktopFileIssue.TechDebtLabel }
                         .Concat(Enum.GetValues<TriagePriority>().Select(TriageLabels.ForPriority)).Order(StringComparer.Ordinal).ToList()),
                 }),
+            OnItems("tracker.issue.create", ("ref", new("id")), ("title", new("text", true, MaxIssueTitle)), ("body", Body), ("labels", new("text_list")),
+                ("assignees", new("text_list")), ("parent", new("id")), ("blocked_by", new("id_list"))),
+            OnItems("tracker.issue.comment", ("issue", new("id", true)), ("body", Body)),
+            OnItems("tracker.issue.label", ("issue", new("id", true)), ("add", new("text_list")), ("remove", new("text_list"))),
+            OnItems("tracker.doc.publish", ("title", new("text", true, MaxIssueTitle)), ("file", new("text", true))),
+            OnItems("forge.pr.comment", ("pr", new("id")), ("body", Body), ("reply_to", new("id"))),
+            OnItems("forge.pr.review.comment", ("pr", new("id")), ("verdict", new("text", true, Values: new[] { "approve", "request_changes", "comment" })), ("body", Body),
+                ("comments", new("list", Item: Fields(("path", new("text", true)), ("line", new("number", true)), ("body", Body))))),
+            OnItems("git.branch.delete.local", ("branch", new("text", true))),
+            new("worktree.create", SinceEngine: DataCallsEngine),
+            new("worktree.remove.clean", SinceEngine: DataCallsEngine),
         },
         [HygieneAction] = Enum.GetValues<HygieneOp>().Select(o => new CallKey(Wire(o), Changes: o == HygieneOp.Apply)).ToList(),
         [ProjectProbe] = Enum.GetValues<ProjectProbeKind>().Select(p => new CallKey(Wire(p), Changes: false)).ToList(),
     };
+
+    private static int DataCallsEngine => BrainFlows.BrainEngine.SpecFieldsIntroduced[BrainFlows.BrainEngine.SpecDataCalls];
+
+    private static ItemField Body => new("text", true, MaxItemBody);
+
+    /// <summary>A call for each entry of the one list it names.</summary>
+    private static CallKey OnItems(string key, params (string Name, ItemField Field)[] item) => new(key, SinceEngine: DataCallsEngine,
+        Params: new Dictionary<string, CallParam>(StringComparer.Ordinal) { ["items"] = new(Data, Required: true, Item: Fields(item)) });
+
+    private static IReadOnlyDictionary<string, ItemField> Fields(params (string Name, ItemField Field)[] fields)
+        => fields.ToDictionary(f => f.Name, f => f.Field, StringComparer.Ordinal);
 
     public static bool IsType(string? type) => type == VerifyGate || (type is not null && s_keys.ContainsKey(type));
 
@@ -208,7 +241,25 @@ public static partial class CatalogCalls
             var param = new JsonObject { ["type"] = p.Type, ["required"] = p.Required, ["fill"] = p.Fill };
             if (p.MaxChars is { } max) param["max_chars"] = max;
             if (p.Values is { } values) param["values"] = new JsonArray(values.Select(v => (JsonNode)v).ToArray());
+            if (p.Item is { } item)
+            {
+                param["min_items"] = 1;
+                param["max_items"] = MaxDataItems;
+                param["item"] = DescribeFields(item);
+            }
             return param;
+        }
+
+        static JsonObject DescribeFields(IReadOnlyDictionary<string, ItemField> fields)
+            => new(fields.OrderBy(f => f.Key, StringComparer.Ordinal).Select(f => KeyValuePair.Create(f.Key, (JsonNode?)DescribeField(f.Value))));
+
+        static JsonObject DescribeField(ItemField f)
+        {
+            var field = new JsonObject { ["type"] = f.Type, ["required"] = f.Required };
+            if (f.MaxChars is { } max) field["max_chars"] = max;
+            if (f.Values is { } values) field["values"] = new JsonArray(values.Select(v => (JsonNode)v).ToArray());
+            if (f.Item is { } item) field["item"] = DescribeFields(item);
+            return field;
         }
     }
 }

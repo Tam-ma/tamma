@@ -95,7 +95,9 @@ public class BrainCellCallTests
     {
         var sent = new[] { "commit", "push", "open_pull_request", "merge", "stage", "hygiene-check", "propose", "apply", "git-commit-push.commit", "git-commit-push.push" };
         CatalogCalls.KeysOf("git_action").Should().BeEquivalentTo(sent);
-        CatalogCalls.KeysOf("tracker_action").Should().BeEquivalentTo("triage.mark", "labels.write", "split.create", "triage.unmark", "file_issue");
+        CatalogCalls.KeysOf("tracker_action").Should().BeEquivalentTo("triage.mark", "labels.write", "split.create", "triage.unmark", "file_issue",
+            "tracker.issue.create", "tracker.issue.comment", "tracker.issue.label", "tracker.doc.publish", "forge.pr.comment", "forge.pr.review.comment",
+            "git.branch.delete.local", "worktree.create", "worktree.remove.clean");
         CatalogCalls.KeysOf("git_action").Where(k => new CatalogCall { Type = "git_action", Key = k }.Delivers)
             .Should().BeEquivalentTo("push", "open_pull_request", "merge", "git-commit-push.push");
     }
