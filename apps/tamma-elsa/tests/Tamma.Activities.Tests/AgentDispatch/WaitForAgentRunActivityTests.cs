@@ -13,6 +13,7 @@ using Elsa.Workflows.State;
 using FluentAssertions;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using NUnit.Framework;
@@ -76,6 +77,7 @@ public class WaitForAgentRunActivityTests
         _collector.Setup(c => c.CollectAsync(It.IsAny<AgentExecutionRequest>(), It.IsAny<AgentMonitorResult>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync((AgentExecutionRequest r, AgentMonitorResult m, CancellationToken _) => Collected(r, m));
         _buffer = new PendingAgentRunCompletionBuffer();
+        Logs.Lines.Clear();
         _capture = new CapturingHandler();
         _localWorkDir = Path.Combine(Path.GetTempPath(), "tamma-wait-agent-run-tests", Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(_localWorkDir);
@@ -519,7 +521,8 @@ public class WaitForAgentRunActivityTests
 
         Terminal(result).Should().Be("Failed");
         PostedEvents(ProviderLimitEventTypes.Escalated).Should().ContainSingle()
-            .Which.GetProperty("error").GetString().Should().Contain("502 bad gateway");
+            .Which.GetProperty("error").GetString().Should().Be("The task could not be dispatched again after a provider limit.");
+        AssertTextStaysInTheOutput(result, "502 bad gateway", "not_dispatched");
     }
 
     [Test]
@@ -727,7 +730,8 @@ public class WaitForAgentRunActivityTests
         PostedEvents(ProviderLimitEventTypes.Redispatched).Should().ContainSingle()
             .Which.GetProperty("data").GetProperty("step").GetString().Should().Be("rerun");
         PostedEvents(ProviderLimitEventTypes.Escalated).Last()
-            .GetProperty("error").GetString().Should().Contain("502 bad gateway");
+            .GetProperty("error").GetString().Should().Be("The task could not be dispatched again after a provider limit.");
+        AssertTextStaysInTheOutput(result, "502 bad gateway", "not_dispatched");
     }
 
     // ── A missing program: asked once, the answer acted on (port of tamma-desktop #538) ──
@@ -1117,7 +1121,8 @@ public class WaitForAgentRunActivityTests
         Terminal(result).Should().Be("Failed");
         var escalated = PostedEvents(AgentQuestionEventTypes.Escalated).Should().ContainSingle().Subject;
         escalated.GetProperty("data").GetProperty("reason").GetString().Should().Be("not_dispatched");
-        escalated.GetProperty("error").GetString().Should().Contain("502 bad gateway");
+        escalated.GetProperty("error").GetString().Should().StartWith("The task could not be dispatched again after the person");
+        AssertTextStaysInTheOutput(result, "502 bad gateway", "not_dispatched");
     }
 
     [TestCase("")]
@@ -1151,7 +1156,8 @@ public class WaitForAgentRunActivityTests
         PostedEvents(ProviderLimitEventTypes.Escalated).Should().BeEmpty("this was not a provider limit");
         var escalated = PostedEvents(MissingToolEventTypes.Escalated).Should().ContainSingle().Subject;
         escalated.GetProperty("data").GetProperty("reason").GetString().Should().Be("not_dispatched");
-        escalated.GetProperty("error").GetString().Should().Contain("502 bad gateway");
+        escalated.GetProperty("error").GetString().Should().StartWith("The task could not be dispatched again after the person");
+        AssertTextStaysInTheOutput(result, "502 bad gateway", "not_dispatched");
     }
 
     [Test]
@@ -1197,6 +1203,12 @@ public class WaitForAgentRunActivityTests
         ended.WorkflowState.Bookmarks.Should().BeEmpty();
         PostedEvents(MissingToolEventTypes.Escalated).Should().ContainSingle("the question is closed on the stream")
             .Which.GetProperty("data").GetProperty("reason").GetString().Should().Be("no_answer");
+        Output(ended, "error").Should().Contain("a global install is refused");
+        FailedEvent().GetProperty("data").GetProperty("reason").GetString().Should().Be("no_answer");
+        // Only the question itself carries the agent's explanation.
+        _capture.Bodies.SelectMany(b => JsonDocument.Parse(b).RootElement.GetProperty("events").EnumerateArray())
+            .Where(e => e.GetRawText().Contains("a global install is refused")).Select(Type)
+            .Should().Equal(MissingToolEventTypes.Asked);
     }
 
     [Test]
@@ -1517,7 +1529,93 @@ public class WaitForAgentRunActivityTests
         WaitEvents().Should().BeEmpty("there was no run, so there was no wait");
     }
 
+    // ── The text of the agent, a provider or the platform never reaches an event or a log ──
+
+    private const string TheirText = "made-up provider said: key rejected";
+
+    private JsonElement FailedEvent() => PostedEvents("AGENT.EXECUTION.FAILED").Should().ContainSingle().Subject;
+
+    /// <summary>The text is in the activity's output, and in no event and no log; the failure event has the code and its words.</summary>
+    private void AssertTextStaysInTheOutput(RunWorkflowResult result, string text, string reason)
+    {
+        Output(result, "error").Should().Contain(text, "the next step still gets it");
+        string.Join("\n", _capture.Bodies).Should().NotContain(text);
+        Logs.Lines.Should().NotBeEmpty("the activity's logger is connected");
+        string.Join("\n", Logs.Lines).Should().NotContain(text);
+        FailedEvent().GetProperty("data").GetProperty("reason").GetString().Should().Be(reason);
+        FailedEvent().GetProperty("error").GetString().Should().Be(AgentRunFailure.Describe(reason));
+    }
+
+    [TestCase(null, "agent_failed")]
+    [TestCase(AgentFailureKinds.AgentFailed, "agent_failed")]
+    [TestCase("text that is no failure kind", "agent_failed")]
+    public async Task AFailedRun_IsRecordedByItsReason(string? kind, string reason)
+    {
+        _collector.Setup(c => c.CollectAsync(It.IsAny<AgentExecutionRequest>(), It.IsAny<AgentMonitorResult>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((AgentExecutionRequest r, AgentMonitorResult m, CancellationToken _) =>
+                Collected(r, m) with { FailureKind = kind, ErrorMessage = TheirText });
+        await using var sp = BuildProvider("github_actions");
+        var (s0, wf) = await RunAsync(sp);
+
+        var ended = await ResumeAsync(sp, wf, s0.WorkflowState, ResultBookmarkId(s0), Completion(501, "failure"));
+
+        AssertTextStaysInTheOutput(ended, TheirText, reason);
+    }
+
+    [Test]
+    public async Task AResultThatCannotBeCollected_IsRecordedByItsReason()
+    {
+        _collector.Setup(c => c.CollectAsync(It.IsAny<AgentExecutionRequest>(), It.IsAny<AgentMonitorResult>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException(TheirText));
+        await using var sp = BuildProvider("github_actions");
+        var (s0, wf) = await RunAsync(sp);
+
+        var ended = await ResumeAsync(sp, wf, s0.WorkflowState, ResultBookmarkId(s0), Completion(502, "success"));
+
+        AssertTextStaysInTheOutput(ended, TheirText, "collect_failed");
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task ADispatchThatFails_IsRecordedByItsReason_AndTheApisCode(bool throws)
+    {
+        var setup = _dispatch.Setup(d => d.DispatchAsync(It.IsAny<AgentExecutionRequest>(), It.IsAny<CancellationToken>()));
+        if (throws) setup.ThrowsAsync(new InvalidOperationException(TheirText));
+        else setup.ReturnsAsync(new AgentDispatchResult(false, null, TheirText, DateTime.UtcNow, ErrorCode: "RUNNER_OUTDATED"));
+        await using var sp = BuildProvider("github_actions");
+
+        var (result, _) = await RunAsync(sp);
+
+        Terminal(result).Should().Be("Failed");
+        AssertTextStaysInTheOutput(result, TheirText, "not_dispatched");
+        if (!throws) FailedEvent().GetProperty("data").GetProperty("errorCode").GetString().Should().Be("RUNNER_OUTDATED");
+    }
+
+    [Test]
+    public void OnlyACodeIsRecordedAsTheErrorCode()
+    {
+        AgentRunFailure.Code("DISPATCH_REJECTED").Should().Be("DISPATCH_REJECTED");
+        AgentRunFailure.Code(TheirText).Should().BeNull();
+        AgentRunFailure.Describe(TheirText).Should().Be("The agent run failed.");
+    }
+
     // ── Harness ─────────────────────────────────────────────────────────
+
+    // Static: the workflow is built by a static helper. The tests of a class do not run in parallel.
+    private static readonly RecordingLogs Logs = new();
+
+    private sealed class RecordingLogs : ILoggerProvider, ILogger
+    {
+        public List<string> Lines { get; } = new();
+        public ILogger CreateLogger(string categoryName) => this;
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => true;
+        public void Log<TState>(LogLevel level, EventId id, TState state, Exception? ex, Func<TState, Exception?, string> format)
+        {
+            lock (Lines) Lines.Add($"{format(state, ex)} {ex}");
+        }
+        public void Dispose() { }
+    }
 
     private List<JsonElement> WaitEvents() =>
         _capture.Bodies
@@ -1558,7 +1656,7 @@ public class WaitForAgentRunActivityTests
         string mode, bool registerFactory = true, bool registerDispatch = true, bool registerCollector = true)
     {
         var services = new ServiceCollection();
-        services.AddLogging();
+        services.AddLogging(b => b.AddProvider(Logs).SetMinimumLevel(LogLevel.Debug));
         services.AddElsa(elsa =>
         {
             elsa.AddActivity<WaitForAgentRunActivity>();
@@ -1609,7 +1707,7 @@ public class WaitForAgentRunActivityTests
         var commitSha = new Variable<string>("AgentCommitSha", "");
         var model = new Variable<string?>("AgentModel", null);
 
-        var wait = new WaitForAgentRunActivity
+        var wait = new WaitForAgentRunActivity(new LoggerFactory([Logs]).CreateLogger<WaitForAgentRunActivity>())
         {
             Id = "Wait",
             Repository = new Input<string>(Repo),
