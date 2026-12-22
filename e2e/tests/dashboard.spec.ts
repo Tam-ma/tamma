@@ -1,5 +1,5 @@
 /**
- * Dashboard UI tests — verify the React SPA at app.tamma.dev.
+ * Dashboard UI tests — verify the React SPA at admin.tamma.dev.
  *
  * Tests that the dashboard loads, renders navigation, and handles
  * authentication correctly. Designed to fail clearly when the
