@@ -16,6 +16,13 @@ public static partial class CatalogFlowPolicy
     private static IEnumerable<CatalogCall> CallsOf(CatalogStageSpec stage)
         => stage.Call is { } call ? new[] { call } : stage.After?.OfType<CatalogCall>() ?? Enumerable.Empty<CatalogCall>();
 
+    /// <summary>The first engine whose versions may not have an <c>action_key</c>.</summary>
+    private const int ActionKeyRefusedSince = 14;
+
+    /// <summary>True for a version whose client must know the calls of <see cref="BrainFlows.BrainEngine.SpecDataCalls"/>.</summary>
+    public static bool NeedsDataCalls(CatalogFlowSpec spec)
+        => spec.Stages.SelectMany(CallsOf).Any(c => c.Known?.SinceEngine == BrainFlows.BrainEngine.SpecFieldsIntroduced[BrainFlows.BrainEngine.SpecDataCalls]);
+
     /// <summary>The stage has a call that must not happen twice by itself.</summary>
     private static bool CallsChange(CatalogStageSpec stage) => CallsOf(stage).Any(c => c.Changes);
 
@@ -136,6 +143,21 @@ public static partial class CatalogFlowPolicy
 
     // ── The checker ─────────────────────────────────────────────────────
 
+    /// <summary>The refusals for <c>action_key</c> in a version that says it needs engine 14. Only <c>call</c> says what is done and proves it.</summary>
+    public static IEnumerable<string> ActionKeyProblems(string? specJson, int declaredEngine)
+    {
+        if (declaredEngine < ActionKeyRefusedSince || string.IsNullOrWhiteSpace(specJson)) return Array.Empty<string>();
+        try
+        {
+            return (JsonSerializer.Deserialize<CatalogFlowSpec>(specJson)?.Stages ?? new()).Where(s => s?.ActionKey is not null)
+                .Select(s => $"stage '{s.StageId}': action_key is not allowed from engine {ActionKeyRefusedSince} on; use call").ToList();
+        }
+        catch (JsonException)
+        {
+            return Array.Empty<string>(); // ValidateSpec says what is wrong with it.
+        }
+    }
+
     private static void ValidateCalls(CatalogFlowSpec spec, List<string> errors)
     {
         foreach (var stage in spec.Stages)
@@ -203,6 +225,17 @@ public static partial class CatalogFlowPolicy
 
     private static void ValidateParam(CatalogFlowSpec spec, CatalogStageSpec stage, JsonElement value, CallParam param, string at, Action<string> error)
     {
+        if (param.Type == CatalogCalls.Data)
+        {
+            if (value.ValueKind != JsonValueKind.Object || value.EnumerateObject().Count() != 1 || !value.TryGetProperty("from", out var from)
+                || from.ValueKind != JsonValueKind.String || CatalogPlaceholders.Split(from.GetString()!) is not { } path)
+                error($"{at} is {{\"from\": \"stage.field\"}}, and nothing else");
+            else if (stage.ReadsStages?.Contains(path.Stage, StringComparer.Ordinal) != true)
+                error($"{at} names a stage that is not in reads_stages");
+            else if (IndexOf(spec.Stages, path.Stage) is var read and >= 0 && spec.Stages[read].IsGate)
+                error($"{at} names a gate, which has no list");
+            return;
+        }
         if (value.ValueKind == JsonValueKind.Object)
         {
             if (!param.Fill)

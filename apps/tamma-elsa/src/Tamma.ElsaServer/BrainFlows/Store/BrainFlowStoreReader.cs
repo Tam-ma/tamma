@@ -81,7 +81,7 @@ public sealed class BrainFlowStoreReader
     public Task KeepAsync(BrainFlowSet set, CancellationToken ct) => LockedAsync(async () =>
     {
         if (await ReadAsync(Key("index"), ct).ConfigureAwait(false) is { } kept && SeqOf(kept) > set.Index.Seq) return false;
-        foreach (var file in set.Files)
+        foreach (var file in set.Files.Concat(set.OtherPool)) // A restart must still know which pools are closed.
             if (await ReadAsync(FileKey(file.Sha256), ct).ConfigureAwait(false) != file.Json)
                 await WriteAsync(FileKey(file.Sha256), file.Json, ct).ConfigureAwait(false);
         await WriteAsync(Key("index"), set.Index.Envelope, ct).ConfigureAwait(false);
@@ -111,6 +111,7 @@ public sealed class BrainFlowStoreReader
         using var scope = _scopes.CreateScope();
         var files = new List<BrainFlowFile>();
         var needNewer = new List<BrainFlowIndexEntry>();
+        var otherPool = new List<BrainFlowFile>();
         var complete = true;
         foreach (var entry in index.Versions)
         {
@@ -144,14 +145,14 @@ public sealed class BrainFlowStoreReader
                 continue;
             }
             // Keep the exact signed bytes: Parse normalizes line endings, which would change the hash.
-            if (file!.RunsIn(_pool)) files.Add(file with { Json = text, Sha256 = entry.Sha256, Calls = entry.Calls });
+            (file!.RunsIn(_pool) ? files : otherPool).Add(file with { Json = text, Sha256 = entry.Sha256, Calls = entry.Calls });
         }
         // First: a flow that starts one without its prompts cannot start either.
         var prompts = await scope.ServiceProvider.GetRequiredService<BrainPrompts>().ResolveAsync(index, files, fetch ? entry => entry.ReadAsync(_store!, _options.Channel, ct) : null, ct).ConfigureAwait(false);
         var (usable, refused) = BrainFlowSubflows.Check(prompts.Files);
         foreach (var caller in refused)
             _logger.LogWarning("Brain flow {Flow} ({Sha256}) skipped: {Problems}", caller.File.Key, caller.File.Sha256, BrainFlowValidator.InvalidSubFlow);
-        return new BrainFlowSet(index, usable, needNewer, complete && prompts.Complete) { Prompts = prompts.Hashes };
+        return new BrainFlowSet(index, usable, needNewer, complete && prompts.Complete) { Prompts = prompts.Hashes, OtherPool = otherPool };
     }
 
     private async Task<string?> KeptFileAsync(BrainFlowIndexEntry entry, CancellationToken ct)

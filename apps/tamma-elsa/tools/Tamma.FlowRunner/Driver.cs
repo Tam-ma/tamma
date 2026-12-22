@@ -167,7 +167,7 @@ public sealed class Driver(FlowHost host, EventSink sink, IStepClient client, bo
 
     public async Task<Result> RunAsync(StartSpec start, CancellationToken ct)
     {
-        var workflowId = RootWorkflowIdFor(host.Flow.FlowId);
+        var workflowId = BrainCellFlowRegistry.IsOnlyForFlows(host.Flow) ? null : RootWorkflowIdFor(host.Flow.FlowId);
         if (workflowId is null)
             return Finish(new Result("not_a_root", $"{host.Flow.FlowId} is only started by another flow; run that flow", 0));
 
@@ -460,9 +460,6 @@ public sealed class Driver(FlowHost host, EventSink sink, IStepClient client, bo
 
     /// <summary>The bridge <c>workflow_id</c> a client starts the flow with, or null when it is not a root.</summary>
     public static string? RootWorkflowIdFor(string flowId)
-    {
-        var legacy = ElsaBrainCellBridgeService.RootWorkflows.FirstOrDefault(kv => kv.Value == flowId).Key;
-        if (legacy is not null) return legacy;
-        return BrainCellFlowRegistry.Default.IsRegisteredRoot(flowId) ? flowId : null;
-    }
+        => ElsaBrainCellBridgeService.RootWorkflows.FirstOrDefault(kv => kv.Value == flowId).Key
+           ?? (BrainCellFlowRegistry.IsCatalogFlow(flowId) ? flowId : null);
 }

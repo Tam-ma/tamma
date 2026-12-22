@@ -1439,7 +1439,7 @@ public abstract record ExactCall
     public sealed record HygieneAction(HygieneOp Action) : ExactCall;
     public sealed record DoneFacts(IReadOnlyList<string> Checks) : ExactCall;
 
-    /// <param name="Params">Each value is a literal or <c>{"fill": "…"}</c>, which only the client fills.</param>
+    /// <param name="Params">Each value is a literal, <c>{"fill": "…"}</c>, which only the client fills, or <c>{"from": "stage.field"}</c>, a list only the client has.</param>
     public sealed record TrackerAction(string Action, IReadOnlyDictionary<string, JsonElement>? Params = null) : ExactCall;
 
     /// <summary>Structural equality over the list fields (records compare lists by reference).</summary>
@@ -2355,6 +2355,12 @@ public static class BrainCellCapabilities
     /// the brief alone, so the cell does not start such a flow for it.
     /// </summary>
     public const string StagePrompts = "stage_prompts";
+
+    /// <summary>
+    /// The client makes the calls that take a list from an earlier stage's reply (<c>{"from": "stage.field"}</c>) and the
+    /// worktree calls. One without it cannot make them, so the cell does not start such a flow for it.
+    /// </summary>
+    public const string DataCalls = "data_calls";
 
     public static bool Has(IEnumerable<string>? capabilities, string capability)
         => capabilities?.Any(c => string.Equals(c?.Trim(), capability, StringComparison.OrdinalIgnoreCase)) == true;

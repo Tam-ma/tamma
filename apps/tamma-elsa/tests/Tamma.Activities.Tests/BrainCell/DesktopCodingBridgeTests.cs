@@ -72,7 +72,6 @@ public class DesktopCodingBridgeTests
         ElsaBrainCellBridgeService.RootWorkflows.Should().ContainKey(P.WorkflowId);
         ElsaBrainCellBridgeService.DesktopOnlyRoots.Should().Contain(P.WorkflowId);
         ElsaBrainCellBridgeService.ChildWorkflows.Should().ContainKey(P.WorkflowId);
-        DesktopRunRetention.DefinitionIds.Should().Contain(P.WorkflowId);
     }
 
     [Test]

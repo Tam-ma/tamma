@@ -19,7 +19,7 @@ namespace Tamma.Activities.Tests.BrainCell;
 public class BrainProtocolContractTests
 {
     /// <summary>SHA-256 of the file at the tamma-brain commit named in the README.</summary>
-    private const string PinnedSha256 = "8bd54b35688b36a11aad75a820f745f0625db4762623c03cec522894bbacd370";
+    private const string PinnedSha256 = "7afe532c2f193e79d8b2dc3a6333798a25125016bbac9c1508fa836ac5fe1c13";
 
     private static readonly string FilePath = Path.Combine(
         AppContext.BaseDirectory, "BrainCell", "Fixtures", "contract", "brain-protocol-contract.v1.json");
@@ -209,6 +209,26 @@ public class BrainProtocolContractTests
                 foreach (var field in WireFields(type)) Collect(field.GetValue(value));
             }
         }
+    }
+
+    /// <summary>As the cell sends it: the last part of a prompt is the step's own brief.</summary>
+    [Test]
+    public void In_every_example_with_a_prompt_the_step_part_is_the_brief()
+    {
+        var steps = With(Contract()).ToList();
+        steps.Should().NotBeEmpty();
+        foreach (var step in steps)
+        {
+            var last = step["prompt"]!["parts"]!.AsArray()[^1]!;
+            ((string?)last["source"], (string?)last["text"]).Should().Be(("step", (string?)step["brief"]), step["stage_id"]?.ToString());
+        }
+
+        static IEnumerable<JsonObject> With(JsonNode? node) => node switch
+        {
+            JsonObject o => (o["prompt"] is JsonObject ? new[] { o } : Array.Empty<JsonObject>()).Concat(o.SelectMany(f => With(f.Value))),
+            JsonArray a => a.SelectMany(With),
+            _ => Enumerable.Empty<JsonObject>(),
+        };
     }
 
     [Test]

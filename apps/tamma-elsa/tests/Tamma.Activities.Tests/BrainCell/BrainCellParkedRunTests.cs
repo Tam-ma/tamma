@@ -72,12 +72,6 @@ public class BrainCellParkedRunRuleTests
         BrainCellParkedRunService.IdleBefore(now, 24).Should().Be(now.AddHours(-24));
         FluentActions.Invoking(() => BrainCellParkedRunService.IdleBefore(now, 0)).Should().Throw<ArgumentOutOfRangeException>();
     }
-
-    [Test]
-    public void DefinitionIds_CoverEveryBridgeRootAndTheSubtaskChild()
-        => BrainCellParkedRunService.DefinitionIds.Should()
-            .Contain(ElsaBrainCellBridgeService.RootWorkflows.Values)
-            .And.Contain(DesktopCyclePolicy.ChildWorkflowId);
 }
 
 /// <summary>

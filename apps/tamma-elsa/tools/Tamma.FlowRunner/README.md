@@ -27,7 +27,7 @@ dotnet run --project apps/tamma-elsa/tools/Tamma.FlowRunner -- <command> [option
   `--capability full_v3`; without it the bridge runs it as v2, as a live cell does. A dry run
   declares `for_each` by itself when the flow, or one it may start, uses it; a sandbox script needs it in its own `start.capabilities` for a flow that uses it.
   The same goes for `calls_and_fill` with `call`, `after`, `fill` and `questions_from`, and for `seats`,
-  for `for_each_flows` when a stage has both `for_each` and `sub_flow`, and for `stage_prompts` with `prompt`.
+  for `for_each_flows` when a stage has both `for_each` and `sub_flow`, for `stage_prompts` with `prompt`, and for `data_calls` with a call of engine 14.
   The runner has no prompt store: a step's `prompt` has stand-in texts.
   `--input` (repeatable) sets one of the flow's `inputs`. An input that is left out gets its value from the
   `--label`s when it has `from_labels`, else the first value the flow lists. In a script or a recording they
@@ -41,6 +41,8 @@ dotnet run --project apps/tamma-elsa/tools/Tamma.FlowRunner -- <command> [option
   With `--against <file>`, it runs both versions on the same recording and compares them.
 - **manifest**: prints the release manifest of the definitions in `--flows <dir>`, plus what the
   bridge starts: `roots` (`workflow_id`, `flow_id`, `desktop_only`) and `children` (`workflow_id`, `flow_id`).
+  The roots are the coded flows and every other flow in the folder. A flow with `tamma:subflow` is one of the
+  `children` instead: a dry run of it alone ends as `not_a_root`; `desktop_only` is of its newest version.
 - **batch**: many dry runs in one process, which is about twice as fast as a process for each. Stdin
   has one run per line, `{"id": "a", "args": ["dry-run", "--definition", "…"]}`. Each run writes its
   events to `<out>/<id>.jsonl`, the same events as on its own. As it ends, one line goes to stdout:

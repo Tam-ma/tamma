@@ -76,6 +76,7 @@ public static class BrainFlowValidator
                 needed = Math.Max(needed, BrainCell.CatalogFlowPolicy.RequiredEngine(spec));
                 problems.AddRange(BrainCell.CatalogFlowPolicy.ValidateSpec(spec).Select(e => new BrainFlowProblem(InvalidCatalogSpec, e)));
                 if (BrainCell.CatalogFlowPolicy.BraceProblem(spec, file.RequiresEngine) is { } brace) problems.Add(new BrainFlowProblem(InvalidCatalogSpec, brace));
+                problems.AddRange(BrainCell.CatalogFlowPolicy.ActionKeyProblems(spec, file.RequiresEngine).Select(e => new BrainFlowProblem(InvalidCatalogSpec, e)));
             }
         }
         if (needed > file.RequiresEngine)
@@ -88,6 +89,7 @@ public static class BrainFlowValidator
                 problems.Add(new BrainFlowProblem(InvalidCatalogSpec, err));
             if (BrainCell.CatalogFlowPolicy.BraceProblem(file.CatalogSpecJson, file.RequiresEngine) is { } brace)
                 problems.Add(new BrainFlowProblem(InvalidCatalogSpec, brace));
+            problems.AddRange(BrainCell.CatalogFlowPolicy.ActionKeyProblems(file.CatalogSpecJson, file.RequiresEngine).Select(e => new BrainFlowProblem(InvalidCatalogSpec, e)));
         }
         if (problems.Count == 0) problems.AddRange(BrainFlowSubflows.ProblemsIn(file));
         if (problems.Count > 0) return problems;

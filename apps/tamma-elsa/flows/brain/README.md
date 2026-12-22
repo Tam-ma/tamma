@@ -24,8 +24,8 @@ Tamma adds:
 | `requires.engine` | `">=N"`: the lowest cell engine API version that can run this version (`">=N.0"` means the same). |
 | `requires.flows` | Sub-workflows this flow starts, each pinned to a range: `{"desktop-subtask": "^1.0.0"}`. A sub-workflow not listed here is not started. |
 | `customProperties["tamma:flowVersion"]` | This version, `major.minor.patch`. Must match the file name. |
-| `customProperties["tamma:pools"]` | `["desktop"]` or `["desktop", "saas"]`: which cells load it. |
-| `customProperties["tamma:subflow"]` | Set when other flows may start this one with `sub_flow`: its inputs and outputs. |
+| `customProperties["tamma:pools"]` | `["desktop"]`, `["saas"]` or both: which cells may run it (see [Who may start a flow](#who-may-start-a-flow)). |
+| `customProperties["tamma:subflow"]` | Set when only other flows start this one, with `sub_flow`: its inputs and outputs. |
 | `customProperties["tamma:rollbackOf"]` | Set on a rollback: the earlier version it republishes. |
 | `version` | Elsa's integer version: the file's place in the flow's history (1, 2, 3 …). |
 
@@ -63,6 +63,23 @@ table), so a restart needs no network, and starting a run never waits for it.
 `test-store`. That image trusts this key and no other, and its relay may be plain http. It is a build
 argument, not a setting, so a published image can't be switched to it.
 
+### Who may start a flow
+
+The cell has no list of flows. A flow in the index can be started where its newest valid version allows it:
+
+- `tamma:pools` names the pools. A new version can open a pool or close it; an older version does not keep a pool open.
+  A run in progress keeps its version, and so its pools.
+- A version without `tamma:pools`, or with a name that is no pool, is not valid and runs nowhere.
+- A child flow (`sub_flow`) needs this pool too, in the version that is pinned. Otherwise its caller can't start.
+- A version for `["desktop"]` only needs a `run_context` and protocol v2 or later.
+- For another pool, or an id that is not in the index, the answer is `422 CELL.UNSUPPORTED_IN_POOL` on a Desktop
+  cell and `404 unknown_workflow` on a SaaS cell.
+- A version with `tamma:subflow` is only for other flows: a client can't start it (the same answers), and the flow list leaves it out.
+- Until the cell has loaded its flows it can't tell, so a start answers `503 flow_unavailable`.
+
+The seven coded flows (`RootWorkflows`) and `desktop-subtask`, which only a fan-out starts, keep their lists in code. A file
+under one of these ids can't change who may start it.
+
 A flow whose index entry says `"enabled": false` can't be started (`409 WORKFLOW.NOT_AVAILABLE`); runs already going
 carry on. Without the flag it is on.
 A new run takes the newest version, up to the flow's active one, that this cell's engine supports and
@@ -95,7 +112,7 @@ turns ready once it has a set. While the definitions are being seeded the `reaso
 `seeding_failed` when that gave up.
 
 A ready cell with no valid version of one flow refuses that flow only, with `503 flow_unavailable` and
-a `reason` of `not_in_store` or `no_valid_version`. If every version needs a newer engine, the answer is
+a `reason` of `no_valid_version`, or `not_in_store` for a coded flow the index does not have. If every version needs a newer engine, the answer is
 `409 needs_newer_cell`.
 
 ## Versions
@@ -119,7 +136,7 @@ stages takes the exact versions the index pins for it instead. Directives, event
 
 ## Engine versions
 
-`BrainEngine.ApiVersion` (now 13) rises when the activities, their inputs, the catalog spec fields, the
+`BrainEngine.ApiVersion` (now 14) rises when the activities, their inputs, the catalog spec fields, the
 bridge protocol or the event shapes change. `BrainEngine.Introduced` and `SpecFieldsIntroduced` record
 which engine added each activity, input or spec field; the
 catalog's `engines` table lists them, with the bridge protocols each engine speaks. A test fails
@@ -141,6 +158,7 @@ A `work` or `review_vote` stage in a catalog spec can list the stages whose outp
 { "stage_id": "apply", "title": "Apply", "role": "devops", "kind": "work", "reads_stages": ["inspect", "plan"] }
 ```
 
+- A `stage_id` has 1 to 64 characters: ASCII letters, digits, `.`, `_`, `-` and `:`.
 - At most 8 stage ids, each once. Not the stage itself, and not a gate.
 - A later stage is allowed only when the flow can loop back from it within `max_revise_rounds`, such as
   a rework stage that reads the review.
@@ -167,6 +185,7 @@ A `work` or `review_vote` stage in a catalog spec can list the stages whose outp
 - The step budget does not cut an undo short. When it runs out after a stage with `on_fail`, the run
   cannot finish, so it goes to that undo.
 - An undo stage with an `action_key` counts only when the client reports the action as done.
+  A version that needs engine 14 uses `call` instead.
 
 ## Routing (`routes`, engine 5)
 
@@ -502,11 +521,11 @@ run is made: an older client would leave out a call, or show a template as it is
 
 ### `call` and `after`: what the client does without a model
 
-- `call` is on a `bookkeeping` stage, instead of `action_key`. `after` is on a `work` stage: 1 to 4 calls after
+- `call` is on a `bookkeeping` stage, instead of `action_key` (which engine 14 no longer takes). `after` is on a `work` stage: 1 to 4 calls after
   the model's turn, in order. It cannot be used with `for_each`.
 - A call is `{"type", "key", "params"}`. The types, their keys, and each key's params are the `calls` section of
   `catalog/activity-catalog.json`; anything else is refused. A `verify_gate` has `checks` instead of a key.
-- A param is a literal or, where the catalog says `"fill": true`, a text to fill. A param with a fixed list of
+- A param is a literal or, where the catalog says `"fill": true`, a text to fill. A `data` param is neither (engine 14). A param with a fixed list of
   values takes only an enum or an input as placeholder; the client compares the filled value with the list.
   A param with `max_chars` is free text of 1 to that many characters, before filling (checked here) and after (checked by the client).
 - A key with a `since_engine` of its own needs that engine; the others need the one of their type.
@@ -780,6 +799,49 @@ The receipt is then `failed` with the `reason_code` `prompt.template_invalid`, s
 
 The client must declare the capability `stage_prompts`, also when only a child flow has such a stage. Without it:
 `422 client_update_required`, no run is made, and the catalog leaves the flow out.
+
+## Calls on an earlier stage's list (`items`, engine 14)
+
+An `action_key` tells the client only a name. These `call` keys also say what to work on:
+
+```json
+{
+  "stages": [
+    { "stage_id": "draft_issues", "title": "Draft the issues", "role": "product_owner", "kind": "work",
+      "result": ["some", "none"], "routes": { "some": "next", "none": { "goto": "report" } } },
+    { "stage_id": "create_issues", "title": "Create the issues", "role": "product_owner", "kind": "bookkeeping", "reads_stages": ["draft_issues"],
+      "call": { "type": "tracker_action", "key": "tracker.issue.create", "params": { "items": { "from": "draft_issues.issues" } } } },
+    { "stage_id": "report", "title": "Report", "role": "product_owner", "kind": "work" }
+  ]
+}
+```
+
+On the wire: `{"type":"tracker_action","action":"tracker.issue.create","params":{"items":{"from":"draft_issues.issues"}}}`.
+
+`from` means the list at `data.issues` of that stage's reply. Only the client has it: the cell never sees what is in it.
+
+| Key | Fields of an item (`?` = optional) |
+|---|---|
+| `tracker.issue.create` | `ref?`, `title` (1 to 200 characters), `body` (1 to 20,000), `labels?`, `assignees?`, `parent?`, `blocked_by?` |
+| `tracker.issue.comment` | `issue`, `body` |
+| `tracker.issue.label` | `issue`, `add?`, `remove?` |
+| `tracker.doc.publish` | `title`, `file` |
+| `forge.pr.comment` | `pr?`, `body`, `reply_to?` |
+| `forge.pr.review.comment` | `pr?`, `verdict` (`approve`, `request_changes` or `comment`), `body`, `comments?`: a list of `path`, `line`, `body` |
+| `git.branch.delete.local` | `branch` |
+| `worktree.create`, `worktree.remove.clean` | no params |
+
+- All have the type `tracker_action`. The same list, with each field's type and limits, is in the activity catalog. The client
+  checks the items against it: 1 to 50 of them.
+- `items` is required, and takes no literal and no `fill`. Its stage is in `reads_stages`, is not a gate, and cannot be
+  skipped on the way.
+- The checker cannot see whether the list is empty. The flow routes around the call then, as in the example.
+- Each changes something and delivers nothing, so the rules of `call` hold: it passes only when the client reports
+  `action_outcome: done`, and nothing is called twice by itself. A "no" takes `denied`. They are also allowed in `after`.
+- **A version that says it needs engine 14 may not have an `action_key`.** Older versions keep working as they do.
+
+The client must declare the capability `data_calls`, next to `calls_and_fill`, also when only a child flow has such a call.
+Without it: `422 client_update_required`, no run is made, and the catalog leaves the flow out.
 
 ## The workflow catalog
 

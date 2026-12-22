@@ -129,7 +129,10 @@ public static class Program
                 var seats = library.Prepend(flow).Any(f => CatalogFlowPolicy.EffectiveSpecOf(f) is { } spec && CatalogFlowPolicy.NeedsSeats(spec));
                 // It runs no model, so a prompt changes nothing.
                 var prompts = library.Prepend(flow).Any(f => BrainPrompts.NamesIn(CatalogFlowPolicy.EffectiveSpecOf(f)).Any());
+                // It answers for every call alike, and has no lists to read.
+                var dataCalls = library.Prepend(flow).Any(f => CatalogFlowPolicy.EffectiveSpecOf(f) is { } spec && CatalogFlowPolicy.NeedsDataCalls(spec));
                 var capabilities = options.Capabilities
+                    .Union(dataCalls ? new[] { BrainCellCapabilities.DataCalls } : Array.Empty<string>())
                     .Union(prompts ? new[] { BrainCellCapabilities.StagePrompts } : Array.Empty<string>())
                     .Union(seats ? new[] { BrainCellCapabilities.Seats } : Array.Empty<string>())
                     .Union(perTarget ? new[] { BrainCellCapabilities.ForEachFlows } : Array.Empty<string>())
@@ -271,17 +274,20 @@ public static class Program
     private static string ManifestText(IReadOnlyList<BrainFlowFile> files)
     {
         var manifest = JsonNode.Parse(BrainReleaseManifest.For(BrainCellOptions.DefaultPackVersion, files).ToFileText())!.AsObject();
-        var registry = BrainCellFlowRegistry.Default;
+        var newest = files.GroupBy(f => f.FlowId, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.MaxBy(f => f.Version), StringComparer.Ordinal);
         manifest["roots"] = new JsonArray(ElsaBrainCellBridgeService.RootWorkflows.Values
-            .Union(registry.AllRootDefinitionIds, StringComparer.Ordinal)
+            .Union(newest.Values.Where(f => BrainCellFlowRegistry.IsCatalogFlow(f!.FlowId) && !f.OnlyForFlows).Select(f => f!.FlowId).Order(StringComparer.Ordinal), StringComparer.Ordinal)
             .Select(flow => (Flow: flow, Workflow: Driver.RootWorkflowIdFor(flow)!))
             .Select(w => (JsonNode)new JsonObject
             {
                 ["workflow_id"] = w.Workflow,
                 ["flow_id"] = w.Flow,
-                ["desktop_only"] = registry.IsDesktopOnly(w.Workflow),
+                ["desktop_only"] = BrainCellFlowRegistry.IsDesktopOnly(w.Workflow, newest.GetValueOrDefault(w.Flow)),
             }).ToArray());
-        manifest["children"] = new JsonArray(ElsaBrainCellBridgeService.ChildWorkflows.Select(w => (JsonNode)new JsonObject
+        manifest["children"] = new JsonArray(ElsaBrainCellBridgeService.ChildWorkflows
+            .Concat(newest.Values.Where(f => BrainCellFlowRegistry.IsCatalogFlow(f!.FlowId) && f.OnlyForFlows)
+                .Select(f => KeyValuePair.Create(f!.FlowId, f.FlowId)).OrderBy(f => f.Key, StringComparer.Ordinal))
+            .Select(w => (JsonNode)new JsonObject
         {
             ["workflow_id"] = w.Key,
             ["flow_id"] = w.Value,

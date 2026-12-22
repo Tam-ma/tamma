@@ -81,7 +81,6 @@ public sealed class FlowHost : IAsyncDisposable
             PackVersion = "tamma-flow-runner",
             EnableFullV3 = true, // a run is full v3 only when its start also declares the capability
         });
-        services.AddSingleton(BrainCellFlowRegistry.Default);
         services.AddBrainFlowState(new BrainFlowStoreOptions());
         services.AddSingleton<BrainCellInstanceLocks>();
         services.AddScoped<IBrainCellBridgeService, ElsaBrainCellBridgeService>();

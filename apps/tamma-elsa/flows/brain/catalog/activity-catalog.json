@@ -1,6 +1,6 @@
 {
   "catalog_version": 1,
-  "engine_version": 13,
+  "engine_version": 14,
   "engines": [
     {
       "engine": 1,
@@ -225,6 +225,19 @@
       "inputs_added": [],
       "spec_fields_added": [
         "stages.prompt"
+      ]
+    },
+    {
+      "engine": 14,
+      "protocol_versions": [
+        "v1",
+        "v2",
+        "v3"
+      ],
+      "activities_added": [],
+      "inputs_added": [],
+      "spec_fields_added": [
+        "tracker_action data_calls"
       ]
     }
   ],
@@ -2137,6 +2150,111 @@
           }
         },
         {
+          "key": "forge.pr.comment",
+          "since_engine": 14,
+          "changes_something": true,
+          "delivers": false,
+          "params": {
+            "items": {
+              "type": "data",
+              "required": true,
+              "fill": false,
+              "min_items": 1,
+              "max_items": 50,
+              "item": {
+                "body": {
+                  "type": "text",
+                  "required": true,
+                  "max_chars": 20000
+                },
+                "pr": {
+                  "type": "id",
+                  "required": false
+                },
+                "reply_to": {
+                  "type": "id",
+                  "required": false
+                }
+              }
+            }
+          }
+        },
+        {
+          "key": "forge.pr.review.comment",
+          "since_engine": 14,
+          "changes_something": true,
+          "delivers": false,
+          "params": {
+            "items": {
+              "type": "data",
+              "required": true,
+              "fill": false,
+              "min_items": 1,
+              "max_items": 50,
+              "item": {
+                "body": {
+                  "type": "text",
+                  "required": true,
+                  "max_chars": 20000
+                },
+                "comments": {
+                  "type": "list",
+                  "required": false,
+                  "item": {
+                    "body": {
+                      "type": "text",
+                      "required": true,
+                      "max_chars": 20000
+                    },
+                    "line": {
+                      "type": "number",
+                      "required": true
+                    },
+                    "path": {
+                      "type": "text",
+                      "required": true
+                    }
+                  }
+                },
+                "pr": {
+                  "type": "id",
+                  "required": false
+                },
+                "verdict": {
+                  "type": "text",
+                  "required": true,
+                  "values": [
+                    "approve",
+                    "request_changes",
+                    "comment"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        {
+          "key": "git.branch.delete.local",
+          "since_engine": 14,
+          "changes_something": true,
+          "delivers": false,
+          "params": {
+            "items": {
+              "type": "data",
+              "required": true,
+              "fill": false,
+              "min_items": 1,
+              "max_items": 50,
+              "item": {
+                "branch": {
+                  "type": "text",
+                  "required": true
+                }
+              }
+            }
+          }
+        },
+        {
           "key": "labels.write",
           "changes_something": true,
           "delivers": false,
@@ -2177,6 +2295,134 @@
           "params": {}
         },
         {
+          "key": "tracker.doc.publish",
+          "since_engine": 14,
+          "changes_something": true,
+          "delivers": false,
+          "params": {
+            "items": {
+              "type": "data",
+              "required": true,
+              "fill": false,
+              "min_items": 1,
+              "max_items": 50,
+              "item": {
+                "file": {
+                  "type": "text",
+                  "required": true
+                },
+                "title": {
+                  "type": "text",
+                  "required": true,
+                  "max_chars": 200
+                }
+              }
+            }
+          }
+        },
+        {
+          "key": "tracker.issue.comment",
+          "since_engine": 14,
+          "changes_something": true,
+          "delivers": false,
+          "params": {
+            "items": {
+              "type": "data",
+              "required": true,
+              "fill": false,
+              "min_items": 1,
+              "max_items": 50,
+              "item": {
+                "body": {
+                  "type": "text",
+                  "required": true,
+                  "max_chars": 20000
+                },
+                "issue": {
+                  "type": "id",
+                  "required": true
+                }
+              }
+            }
+          }
+        },
+        {
+          "key": "tracker.issue.create",
+          "since_engine": 14,
+          "changes_something": true,
+          "delivers": false,
+          "params": {
+            "items": {
+              "type": "data",
+              "required": true,
+              "fill": false,
+              "min_items": 1,
+              "max_items": 50,
+              "item": {
+                "assignees": {
+                  "type": "text_list",
+                  "required": false
+                },
+                "blocked_by": {
+                  "type": "id_list",
+                  "required": false
+                },
+                "body": {
+                  "type": "text",
+                  "required": true,
+                  "max_chars": 20000
+                },
+                "labels": {
+                  "type": "text_list",
+                  "required": false
+                },
+                "parent": {
+                  "type": "id",
+                  "required": false
+                },
+                "ref": {
+                  "type": "id",
+                  "required": false
+                },
+                "title": {
+                  "type": "text",
+                  "required": true,
+                  "max_chars": 200
+                }
+              }
+            }
+          }
+        },
+        {
+          "key": "tracker.issue.label",
+          "since_engine": 14,
+          "changes_something": true,
+          "delivers": false,
+          "params": {
+            "items": {
+              "type": "data",
+              "required": true,
+              "fill": false,
+              "min_items": 1,
+              "max_items": 50,
+              "item": {
+                "add": {
+                  "type": "text_list",
+                  "required": false
+                },
+                "issue": {
+                  "type": "id",
+                  "required": true
+                },
+                "remove": {
+                  "type": "text_list",
+                  "required": false
+                }
+              }
+            }
+          }
+        },
+        {
           "key": "triage.mark",
           "changes_something": true,
           "delivers": false,
@@ -2184,6 +2430,20 @@
         },
         {
           "key": "triage.unmark",
+          "changes_something": true,
+          "delivers": false,
+          "params": {}
+        },
+        {
+          "key": "worktree.create",
+          "since_engine": 14,
+          "changes_something": true,
+          "delivers": false,
+          "params": {}
+        },
+        {
+          "key": "worktree.remove.clean",
+          "since_engine": 14,
           "changes_something": true,
           "delivers": false,
           "params": {}

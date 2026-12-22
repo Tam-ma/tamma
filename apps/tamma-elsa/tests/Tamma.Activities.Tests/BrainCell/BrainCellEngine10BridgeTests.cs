@@ -204,7 +204,7 @@ public class BrainCellEngine10BridgeTests
         await _cell.DisposeAsync();
 
         _pool = CellPool.Desktop;
-        await CellAsync(Offers(), Release());
+        await CellAsync(Offers(), SampleSubFlows.File("release", Flow("", S("ship")), change: SampleSubFlows.SaasOnly));
         (await EndOfPlanAsync()).Should().Be(plain, "that flow does not run in this pool");
     }
 

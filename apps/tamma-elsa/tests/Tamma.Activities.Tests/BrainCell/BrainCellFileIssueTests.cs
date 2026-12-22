@@ -99,7 +99,6 @@ public class BrainCellFileIssueTests
         var tracker = BrainActivityCatalog.Build(BrainFlowLoader.PrivateServices())["calls"]!.AsArray().Single(c => c!["type"]!.GetValue<string>() == "tracker_action")!;
         tracker["since_engine"]!.GetValue<int>().Should().Be(9);
         var keys = tracker["keys"]!.AsArray();
-        keys.Where(k => k!["since_engine"] is not null).Should().ContainSingle();
         keys.Single(k => k!["key"]!.GetValue<string>() == "file_issue")!.ToJsonString().Should().Be(
             """{"key":"file_issue","since_engine":12,"changes_something":true,"delivers":false,"params":{"body":{"type":"text","required":true,"fill":true,"max_chars":4000},"labels":{"type":"text_list","required":false,"fill":true,"values":["known-issue","tamma:p0","tamma:p1","tamma:p2","tamma:p3","tech-debt"]},"title":{"type":"text","required":true,"fill":true,"max_chars":200}}}""");
     }

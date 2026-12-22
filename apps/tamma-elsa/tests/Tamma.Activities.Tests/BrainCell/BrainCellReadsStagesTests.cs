@@ -160,6 +160,20 @@ public class BrainCellReadsStagesTests
                 Stage("a", reads: "b"), Stage("b"), Stage("ok", CatalogStageKinds.Gate, onRevise: "a")))
             .Should().ContainSingle(e => e.Contains("always runs later"));
 
+    /// <summary>The gateway takes no other ids, so a step of such a stage would never arrive.</summary>
+    [Test]
+    public void A_stage_id_is_ascii()
+    {
+        var longest = new string('a', 64);
+        foreach (var id in new[] { "Draft.2_a-b:c", longest })
+            CatalogFlowPolicy.ValidateSpec(Spec(Stage(id), Stage("b", reads: id))).Should().BeEmpty(id);
+        foreach (var id in new[] { "café", "stage٣", "two words", " a", longest + "a" })
+        {
+            CatalogFlowPolicy.ValidateSpec(Spec(Stage(id))).Should().ContainSingle(id).Which.Should().StartWith("a stage_id has only ASCII letters");
+            CatalogFlowPolicy.ValidateSpec(Spec(Stage(id), Stage("b", reads: id))).Should().Contain(e => e.Contains("reads_stages holds a value that is not a stage id"), id);
+        }
+    }
+
     [Test]
     public void A_name_that_is_not_an_id_is_refused_and_not_repeated()
     {
