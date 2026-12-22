@@ -843,11 +843,11 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 && !directive.Options.Any(o => string.Equals(o.Id, choice, StringComparison.OrdinalIgnoreCase)))
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "invalid_choice");
 
-            if (directive.StageId == DesktopCyclePolicy.Accept && choice == "accept" && request.AnsweredBy != AnsweredBy.User)
+            var isCatalog = IsCatalogRun(state);
+            if (!isCatalog && directive.StageId == DesktopCyclePolicy.Accept && choice == "accept" && request.AnsweredBy != AnsweredBy.User)
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "accept_requires_user");
 
             var workflowId = PropString(state, PropWorkflowId) ?? string.Empty;
-            var isCatalog = IsCatalogRun(state);
             if (!isCatalog && workflowId == DesktopRequirementsPolicy.WorkflowId
                 && choice == DesktopRequirementsPolicy.ChoiceProceed
                 && request.AnsweredBy == AnsweredBy.Auto)

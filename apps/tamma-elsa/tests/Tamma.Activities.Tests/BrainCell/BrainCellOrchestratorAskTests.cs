@@ -55,6 +55,20 @@ public class BrainCellOrchestratorAskTests
         => AskOf(Asks(""" "on": "next", "again": "retry" """)).Marked.Should().Equal("again");
 
     [Test]
+    public void A_choice_after_which_nothing_may_run_is_for_a_person()
+    {
+        const string inputs = """ "inputs": {"size": ["small", "large"]} """;
+        var stages = new[]
+        {
+            Asks(""" "on": "next", "over": {"goto": "last"}, "again": "retry" """),
+            S("last", """ "when": [{"input": "size", "in": ["large"]}] """),
+        };
+        var wait = CatalogFlowPolicy.PendingApprovalOf(Fail(Begin(Map(("size", "small")), inputs, stages)))!;
+        JsonSerializer.Deserialize<List<DesktopWaitOption>>(wait.OptionsJson, DesktopStepMailbox.Json)!
+            .Where(o => o.Orchestrator).Select(o => o.Id).Should().Equal("again");
+    }
+
+    [Test]
     public void Without_choices_only_retry_is_marked()
         => AskOf(S("work", """ "max_retries": 0, "routes": {"failed": {"ask": {"answers": "orchestrator"}}} """)).Marked.Should().Equal("retry");
 
@@ -90,6 +104,35 @@ public class BrainCellOrchestratorAskTests
 
         if (byPerson && orchestrator) Ended(s, DesktopDirectiveKinds.Halt, CatalogFlowPolicy.ReasonCancelled);
         else CatalogFlowPolicy.PendingApprovalOf(s)!.Answers.Should().Be(orchestrator ? CatalogAnswerRules.Orchestrator : CatalogAnswerRules.PersonOnly);
+    }
+
+    [Test]
+    public void A_persons_no_still_counts_after_a_loop_ran_out()
+    {
+        const string ask = """{"ask": {"answers": "orchestrator"}}""";
+        var s = Begin(null, """ "loops": {"l": {"max": 1}} """, S("work"),
+            Gate("g", """ "routes": {"denied": {"goto": "work", "loop": "l"}, "failed": """ + ask + "}"), S("last"));
+        s = Answer(Send(Answer(Send(s), "decline")), "decline");
+        var wait = CatalogFlowPolicy.PendingApprovalOf(s)!;
+        (wait.ReasonCode, wait.Answers).Should().Be((CatalogFlowPolicy.ReasonLoopCap, CatalogAnswerRules.PersonOnly));
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public void A_stopped_child_still_counts_after_a_loop_ran_out(bool byPerson)
+    {
+        var s = Begin(null, """ "loops": {"l": {"max": 1}} """, S("a"),
+            S("work", """
+                "max_retries": 0, "sub_flow": {"workflow_id": "other", "version": "1.0.0"}, "routes": {"completed": "next", "escalated": "ask",
+                "halted": {"goto": "fix", "loop": "l", "else": {"ask": {"answers": "orchestrator"}}}}
+                """), S("last"), S("fix", """ "routes": {"pass": {"goto": "work", "loop": "l", "else": "next"}} """));
+        s = s with { LoopCounts = new() { ["l"] = 1 } };
+        var receipt = CatalogFlowPolicy.ChildReceiptJson(new StepReceipt { Status = ReceiptStatus.Failed },
+            new DesktopChildResult("child", CatalogFlowPolicy.OutcomeHalted, Stopped: byPerson));
+        s = CatalogFlowPolicy.Advance(Send(s), WaitForDesktopStepActivity.OutcomeForReceipt(receipt), receipt);
+
+        if (byPerson) Ended(s, DesktopDirectiveKinds.Halt, CatalogFlowPolicy.ReasonCancelled);
+        else CatalogFlowPolicy.PendingApprovalOf(s)!.Answers.Should().Be(CatalogAnswerRules.Orchestrator);
     }
 
     [Test]

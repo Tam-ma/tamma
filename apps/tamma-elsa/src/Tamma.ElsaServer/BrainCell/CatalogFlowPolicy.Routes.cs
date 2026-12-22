@@ -51,7 +51,10 @@ public static partial class CatalogFlowPolicy
     /// <param name="ByPerson">True when a person picked this route.</param>
     /// <param name="Stops">True when a person stopped the run: what they picked is itself <c>halt</c>, not a loop that then ran out, or they stopped the flow this one started.</param>
     /// <param name="NeverStarted">Why the step did not even start, if so: then only the undo of earlier work may run.</param>
-    private sealed record Cause(string Key, string? Reason, string Message, bool CanUndo = true, bool ByPerson = false, bool Stops = false, string? NeverStarted = null);
+    /// <param name="Declined">A person said no to an approval. It stays set through a loop that ran out.</param>
+    /// <param name="ChildStopped">Nothing but a person stopped the flow this stage started. It stays set likewise.</param>
+    private sealed record Cause(string Key, string? Reason, string Message, bool CanUndo = true, bool ByPerson = false, bool Stops = false, string? NeverStarted = null,
+        bool Declined = false, bool ChildStopped = false);
 
     private static CatalogFlowState ResultNotDeclared(CatalogFlowState state, CatalogStageSpec stage, bool mayRetry)
         => FailOrRetry(state, stage, ReasonResultNotDeclared, $"Stage '{stage.StageId}' did not report one of its declared results.", mayRetry);
@@ -158,6 +161,10 @@ public static partial class CatalogFlowPolicy
                 return End(state, DesktopDirectiveKinds.Halt, ReasonHalted,
                     cause.Reason is null ? $"Stage '{stage.StageId}' stopped the run." : $"{cause.Message} ({cause.Reason})");
 
+            // The Orchestrator does not start again what a person stopped.
+            case CatalogRouteKind.Ask when cause.ChildStopped && route.Ask?.Orchestrator == true:
+                return End(state, DesktopDirectiveKinds.Halt, ReasonCancelled, $"A person stopped the flow of stage '{stage.StageId}'.");
+
             case CatalogRouteKind.Ask:
                 return state with
                 {
@@ -170,7 +177,7 @@ public static partial class CatalogFlowPolicy
                         NeverStarted = cause.NeverStarted is not null,
                         NoTimeout = route.Ask?.NoTimeout == true,
                         // What comes after a person's "no" is the person's to say.
-                        Orchestrator = route.Ask?.Orchestrator == true && cause.Reason != ReasonDeclined,
+                        Orchestrator = route.Ask?.Orchestrator == true && !cause.Declined,
                         QuestionsFrom = route.Ask?.QuestionsFrom,
                     },
                 };
@@ -415,7 +422,7 @@ public static partial class CatalogFlowPolicy
 
     private static CatalogFlowState Decline(CatalogFlowState state, CatalogStageSpec stage)
         => Take(state with { DeliveryRefused = Delivers(stage) }, stage,
-            new Cause(CatalogRouteKeys.Denied, ReasonDeclined, $"Approval declined at stage '{stage.StageId}'.", CanUndo: stage.IsGate));
+            new Cause(CatalogRouteKeys.Denied, ReasonDeclined, $"Approval declined at stage '{stage.StageId}'.", CanUndo: stage.IsGate, Declined: true));
 
     private static IReadOnlyDictionary<string, CatalogRoute> AskRoutes(CatalogPendingAsk ask)
         => ask.Choices ?? (ask.Approval
@@ -439,7 +446,7 @@ public static partial class CatalogFlowPolicy
             approval ? stage.HumanApprovalAction ?? stage.ActionKey ?? stage.Call?.Key ?? stage.StageId : string.Empty,
             approval ? $"'{stage.Title}' needs your approval. Allow it?" : $"'{stage.Title}' needs a decision ({ask.ReasonCode}). What should happen next?",
             OptionsJsonOf(AskRoutes(ask).Keys.ToDictionary(id => id, LabelOf),
-                id => ask.Orchestrator && !approval && KeepsGoing(state, AskRoutes(ask)[id])),
+                id => ask.Orchestrator && !approval && KeepsGoing(state, stage, AskRoutes(ask)[id])),
             ask.NoTimeout ? WaitForHumanResponseActivity.NoTimeout : timeout,
             approval ? "action_approval" : "escalation",
             ask.ReasonCode,
@@ -447,14 +454,22 @@ public static partial class CatalogFlowPolicy
             Text: WaitTextOf(state, stage));
     }
 
-    /// <summary>False when picking this route could end the run, also once a loop has run out. Only a person ends a run.</summary>
-    private static bool KeepsGoing(CatalogFlowState state, CatalogRoute? route)
-        => route is not null
-           && route.Kind is CatalogRouteKind.Next or CatalogRouteKind.Goto or CatalogRouteKind.Retry or CatalogRouteKind.Ask
-           && (route.Kind != CatalogRouteKind.Next || NextNormal(state.Spec.Stages, state.StageIndex) != TheEnd)
-           // An only_on_fail stage undoes the work and then ends the run.
-           && (route.Kind != CatalogRouteKind.Goto || state.Spec.Stages.Find(s => s.StageId == route.Target)?.OnlyOnFail == false)
-           && (route.Loop is null || state.Spec.Loops?.GetValueOrDefault(route.Loop)?.Max is null || KeepsGoing(state, route.Else));
+    /// <summary>
+    /// False when picking this route could end the run, also once a loop has run out, or would start a step
+    /// whose locked hash has no approval. Both are for a person.
+    /// </summary>
+    private static bool KeepsGoing(CatalogFlowState state, CatalogStageSpec stage, CatalogRoute? route)
+        => route?.Kind switch
+        {
+            CatalogRouteKind.Ask => true,
+            CatalogRouteKind.Retry => MatchProblem(state, stage) is null,
+            CatalogRouteKind.Next => !MayRunNothing(state.Spec.Stages, NextNormal(state.Spec.Stages, state.StageIndex)),
+            // An only_on_fail stage undoes the work and then ends the run.
+            CatalogRouteKind.Goto => IndexOf(state.Spec.Stages, route.Target) is var to and >= 0
+                && !state.Spec.Stages[to].OnlyOnFail && !MayRunNothing(state.Spec.Stages, to)
+                && (route.Loop is null || state.Spec.Loops?.GetValueOrDefault(route.Loop)?.Max is null || KeepsGoing(state, stage, route.Else)),
+            _ => false,
+        };
 
     private static string LabelOf(string choice) => choice switch
     {

@@ -172,6 +172,20 @@ public class BrainCellHashTests
     }
 
     [Test]
+    public void The_Orchestrator_does_not_start_a_step_whose_hash_has_no_approval()
+    {
+        const string ask = """, "hash_changed": {"ask": {"answers": "orchestrator", "choices": {"try": "retry", "lock": {"goto": "a", "loop": "l", "else": "ask"}}}}""";
+        static string Options(CatalogFlowState s) => CatalogFlowPolicy.PendingApprovalOf(s)!.OptionsJson;
+
+        // The gate was skipped: nobody approved what is locked.
+        Options(LockAs(Bound(match: ask), "skip", HashA)).Should().Be("""[{"id":"try","label":"Try"},{"id":"lock","label":"Lock","orchestrator":true}]""");
+
+        // Approved, and the step reported another hash: a retry still has to match the approved one.
+        var approved = Answer(LockAs(Bound(match: ask), "ask", HashA), "approve");
+        Options(Send(approved, result: "ok", hashes: Map(("plan", HashB)))).Should().Contain("""{"id":"try","label":"Try","orchestrator":true}""");
+    }
+
+    [Test]
     public void Going_back_to_the_old_hash_does_not_bring_its_approval_back()
     {
         var state = Bound(match: """, "hash_changed": {"goto": "a", "loop": "l"}""");

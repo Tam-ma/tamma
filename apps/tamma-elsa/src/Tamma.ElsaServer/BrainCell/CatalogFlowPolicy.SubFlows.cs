@@ -124,23 +124,20 @@ public static partial class CatalogFlowPolicy
             ? BrainCellWire.Serialize(new StepReceipt { Status = ReceiptStatus.Failed, ReasonCode = reason })
             : null;
 
-    /// <param name="stopped">Nothing but a person stopped what was started. A <c>halted</c> route that is <c>halt</c>, or an ask the Orchestrator may answer, then passes that on.</param>
+    /// <param name="stopped">Nothing but a person stopped what was started. A <c>halted</c> route that is <c>halt</c>, or leads to an ask the Orchestrator may answer, then passes that on.</param>
     private static CatalogFlowState AfterChildren(CatalogFlowState state, CatalogStageSpec stage, string? result, bool completed, bool stopped)
     {
         var halted = result == OutcomeHalted;
-        var onHalted = RouteFor(stage, OutcomeHalted);
-        // The Orchestrator does not start again what a person stopped.
-        var stopsHere = halted && stopped && onHalted is { Kind: CatalogRouteKind.Ask, Ask.Orchestrator: true };
         var notFinished = new Cause(halted ? OutcomeHalted : OutcomeEscalated, halted ? ReasonChildHalted : ReasonChildEscalated,
             $"The flow started by stage '{stage.StageId}' did not finish.",
-            Stops: stopsHere || (halted && stopped && onHalted?.Kind == CatalogRouteKind.Halt));
+            Stops: halted && stopped && RouteFor(stage, OutcomeHalted)?.Kind == CatalogRouteKind.Halt, ChildStopped: halted && stopped);
         if (state.Spec.UsesRoutes)
         {
             var known = result is not (null or OutcomeEscalated or OutcomeHalted) && !CatalogRouteKeys.IsReserved(result)
                 && stage.Routes?.ContainsKey(result) == true;
             return known
                 ? Take(WithResultOf(state, stage, result!), stage, result!)
-                : Take(WithResultOf(state, stage, notFinished.Key), stage, notFinished, stopsHere ? CatalogRoute.Of(CatalogRouteKind.Halt) : RouteFor(stage, notFinished.Key));
+                : Take(WithResultOf(state, stage, notFinished.Key), stage, notFinished);
         }
         return completed
             ? AdvanceToNextStage(state)
