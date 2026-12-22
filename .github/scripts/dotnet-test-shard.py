@@ -50,8 +50,8 @@ WEIGHTS_FILE = Path(__file__).with_name("dotnet-test-weights.json")
 def class_of(fqn: str) -> str:
     """`Ns.Class.Method(args.with.dots)` -> `Ns.Class`.
 
-    A fixture with arguments, `Ns.Class(args).Method`, gives `Ns.Class(`: its tests are only
-    found by a filter that ends in the bracket.
+    A fixture with arguments, `Ns.Class(args).Method`, gives `Ns.Class(`: no `.` follows its
+    name, so filter_for() must not add one.
     """
     head = fqn.split("(", 1)[0].strip()
     if re.match(r"[^(]*\([^()]*\)\.", fqn):
@@ -102,8 +102,10 @@ def partition(classes: list[str], total: int, weights: dict[str, float]) -> list
 
 
 def filter_for(classes: list[str]) -> str:
-    # The trailing '.' stops `Ns.Foo` from also matching `Ns.FooBar`.
-    return "|".join(f"FullyQualifiedName~{c[:-1]}\\(" if c.endswith("(") else f"FullyQualifiedName~{c}." for c in sorted(classes))
+    # The trailing '.' stops `Ns.Foo` from also matching `Ns.FooBar`. A fixture with arguments
+    # gets no ending at all: the NUnit adapter counts brackets inside names, so an escaped `\(`
+    # swallows the filter's own closing bracket. `check` refuses a name that then matches twice.
+    return "|".join(f"FullyQualifiedName~{c[:-1]}" if c.endswith("(") else f"FullyQualifiedName~{c}." for c in sorted(classes))
 
 
 def cmd_filter(a: argparse.Namespace) -> None:
@@ -127,7 +129,7 @@ def filter_terms(expr: str) -> list[str]:
     for part in expr.split("|"):
         if not part.startswith(FILTER_PREFIX):
             sys.exit(f"unexpected filter term {part!r}")
-        terms.append(re.sub(r"\\\($", "(", part[len(FILTER_PREFIX):]))
+        terms.append(part[len(FILTER_PREFIX):])
     return terms
 
 
@@ -149,7 +151,7 @@ def cmd_check(a: argparse.Namespace) -> None:
             sys.exit(f"shard {i}/{a.total} is empty — lower --total")
         terms = filter_terms(filter_for(s))
         for t in terms:
-            if FILTER_SPECIAL & set(t.removesuffix("(")):
+            if FILTER_SPECIAL & set(t):
                 sys.exit(f"filter term {t!r} (shard {i}) contains a filter metacharacter")
         shard_terms.append([t.lower() for t in terms])
     for test in tests:
