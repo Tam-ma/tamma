@@ -28,16 +28,16 @@ public static class ProviderHoldEventTypes
 }
 
 /// <summary>
-/// What the engine says about a failed provider call (all optional). <see cref="Held"/> is a
+/// What the engine says about a failed provider call (all optional). <see cref="Reason"/> is one
+/// of <see cref="Tamma.Core.Text.ProviderFailureReasons"/>. <see cref="Held"/> is a
 /// failure that runs on no other provider (#598): the work waits for this one, so no list of
 /// other providers is told. <see cref="Chain"/> is the run's provider chain, so the list of
 /// providers that can't take work names only providers the work could use.
 /// </summary>
 public sealed record ProviderFailureReport(
-    string? FailureCode,
-    int? HttpStatus,
-    string? Error,
+    string? Reason,
     string? Fallback,
+    DateTimeOffset? ResetsAt = null,
     bool Held = false,
     IReadOnlyList<string>? Chain = null);
 
@@ -61,10 +61,10 @@ public sealed class OutboxProviderProblemPublisher(ChannelOutboxService outbox) 
 /// and successful provider call to the breaker endpoints; this decides which of them is news.
 ///
 /// <list type="bullet">
-///   <item>Out of usage (<c>quota</c>), a refused key (HTTP 401/403, or no usable key) and a
-///     billing or sign-in refusal (a payment past due, an unusable subscription) are news at
-///     once. Out of usage records when it resets, when the provider's error says so
-///     (<see cref="Tamma.Core.Text.ProviderReset"/>).</item>
+///   <item>Out of usage, a refused key (or no usable key) and a billing or sign-in refusal
+///     (a payment past due, an unusable subscription) are news at once. Out of usage records
+///     when it resets, when the provider said so within
+///     <see cref="Tamma.Core.Text.ProviderReset.Horizon"/>.</item>
 ///   <item>Any other failure is news only when it opens the provider's breaker
 ///     (not responding).</item>
 ///   <item>A success is news only when the provider's latest reported problem is still open.</item>
@@ -90,55 +90,17 @@ public sealed class ProviderProblemReporter(
     internal const int Scan = 1000;
 
     /// <summary>The problem a failed call shows, or null when it is not news by itself.</summary>
-    public static string? Classify(ProviderFailureReport report, CircuitBreakerStatus after)
+    public static string? Classify(ProviderFailureReport report, CircuitBreakerStatus after) => report.Reason switch
     {
-        // A billing or sign-in refusal from the provider fails on every call, so it is news at
-        // once, and before the limit words (a past-due text links to ".../billing").
-        if (IsProviderWire(report.Error))
-        {
-            switch (Tamma.Core.Text.AccountRefusal.Classify(report.Error))
-            {
-                case Tamma.Core.Text.AccountRefusalKind.BillingPastDue:
-                    return ProviderProblems.PaymentDue;
-                case Tamma.Core.Text.AccountRefusalKind.SubscriptionUnusable:
-                    return ProviderProblems.SubscriptionUnusable;
-                case Tamma.Core.Text.AccountRefusalKind.SignInExpired:
-                case Tamma.Core.Text.AccountRefusalKind.NotSignedIn:
-                    return ProviderProblems.NeedsKey;
-            }
-        }
-        if (string.Equals(report.FailureCode, "quota", StringComparison.Ordinal)
-            || (report.Error?.TrimStart().StartsWith(Tamma.Core.Text.ProviderWire.QuotaExhausted, StringComparison.Ordinal) ?? false))
-            return ProviderProblems.OutOfUsage;
-        if (report.Error?.TrimStart().StartsWith(Tamma.Core.Text.ProviderWire.CredentialUnavailable, StringComparison.Ordinal) ?? false)
-            return ProviderProblems.NeedsKey;
-        // A 401/403 is the provider refusing the key only when no Tamma gate answered it
-        // (TENANT_NOT_ENTITLED is a 403 from Tamma itself, with no provider call), and a 403 only
-        // when it says so: one about a model's access, a region or a policy is no refused key.
-        if (report.HttpStatus is 401 or 403 && Tamma.Core.Text.ProviderWire.RefusesAccount(report.Error, report.HttpStatus))
-            return ProviderProblems.NeedsKey;
-        if (!IsProviderWire(report.Error)) return null;
-        if (after.State == CircuitBreakerState.Open)
-            return ProviderProblems.NotResponding;
-        return null;
-    }
-
-    /// <summary>
-    /// True when the provider refused the account itself (a payment past due, an unusable
-    /// subscription, a lost sign-in, or its key: HTTP 401/403): every call fails the same way,
-    /// so the provider is taken out of rotation at once for
-    /// <see cref="Tamma.Core.Text.AccountRefusal.Hold"/>.
-    /// </summary>
-    public static bool IsAccountRefusal(ProviderFailureReport report) =>
-        Tamma.Core.Text.ProviderWire.RefusesAccount(report.Error, report.HttpStatus);
-
-    /// <summary>
-    /// True when the failure came from the provider: its message does not start with one of
-    /// Tamma's own codes (entitlement, spend cap, config). The engine reads the same rule
-    /// (<see cref="Tamma.Core.Text.ProviderWire"/>), so an error that starts with "ERROR:" is
-    /// the provider's in both places.
-    /// </summary>
-    internal static bool IsProviderWire(string? error) => Tamma.Core.Text.ProviderWire.IsProvidersOwn(error);
+        Tamma.Core.Text.ProviderFailureReasons.PaymentPastDue => ProviderProblems.PaymentDue,
+        Tamma.Core.Text.ProviderFailureReasons.SubscriptionUnusable => ProviderProblems.SubscriptionUnusable,
+        Tamma.Core.Text.ProviderFailureReasons.SignedOut
+            or Tamma.Core.Text.ProviderFailureReasons.KeyRefused
+            or Tamma.Core.Text.ProviderFailureReasons.NoKey => ProviderProblems.NeedsKey,
+        Tamma.Core.Text.ProviderFailureReasons.UsedUp => ProviderProblems.OutOfUsage,
+        Tamma.Core.Text.ProviderFailureReasons.TammaDecided => null,
+        _ => after.State == CircuitBreakerState.Open ? ProviderProblems.NotResponding : null,
+    };
 
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, SemaphoreSlim> Gates = new();
 
@@ -182,7 +144,8 @@ public sealed class ProviderProblemReporter(
             var until = problem switch
             {
                 ProviderProblems.NotResponding => after.CircuitOpenUntil,
-                ProviderProblems.OutOfUsage => Tamma.Core.Text.ProviderReset.From(report.Error, now),
+                ProviderProblems.OutOfUsage =>
+                    report.ResetsAt is { } at && at > now && at <= now + Tamma.Core.Text.ProviderReset.Horizon ? at : null,
                 _ => null,
             };
             // Other providers that still can't take work: a problem whose time to be back has

@@ -69,7 +69,27 @@ public class LlmCallResponseMapperTests
         resp.ToolCalls.Should().ContainSingle().Which.Name.Should().Be("read_file");
         resp.FailureCode.Should().BeNull();
         resp.FailureReason.Should().BeNull();
+        resp.ProviderFailure.Should().BeNull();
         resp.HttpStatusCode.Should().BeNull();
+    }
+
+    [TestCase(503, "overloaded", "invalid_grant", Tamma.Core.Text.ProviderFailureReasons.Failed)]
+    [TestCase(403, "{\"error\":{\"type\":\"authentication_error\"}}", "region", Tamma.Core.Text.ProviderFailureReasons.KeyRefused)]
+    public void ToResponse_Failure_CarriesTheTypedReason(int status, string body, string requestId, string reason)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var error = Tamma.Core.Text.ProviderCallError.Read("anthropic", status, body,
+            n => n switch { "request-id" => requestId, "retry-after" => "60", _ => null }, now);
+
+        var resp = _mapper.ToResponse(new AgentRunResult
+        {
+            Success = false, CorrelationId = "c", FailureCode = AgentRunFailureCodes.ProviderError,
+            FailureReason = error.Message, HttpStatusCode = status, ProviderError = error,
+        });
+
+        resp.FailureReason.Should().Contain(requestId);
+        resp.ProviderFailure.Should().Be(reason);
+        resp.ProviderResetsAt.Should().Be(now.AddSeconds(60));
     }
 
     [Test]

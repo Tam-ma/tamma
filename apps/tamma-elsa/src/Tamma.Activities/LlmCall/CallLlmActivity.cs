@@ -195,6 +195,8 @@ public class CallLlmActivity : Activity
             PromptTokens = response?.Usage.PromptTokens ?? 0,
             CompletionTokens = response?.Usage.CompletionTokens ?? 0,
             CredentialSource = response?.CredentialSource,
+            ProviderFailure = success ? null : response?.ProviderFailure,
+            ProviderResetsAt = success ? null : response?.ProviderResetsAt,
         };
 
         var normalized = new NormalizedLlmResponse

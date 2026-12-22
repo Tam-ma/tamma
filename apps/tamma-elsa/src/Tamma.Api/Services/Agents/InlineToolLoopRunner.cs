@@ -13,6 +13,7 @@ using Tamma.Activities.ToolExecution;
 using Tamma.Api.Services.Providers;
 using Tamma.Core;
 using Tamma.Core.Actions;
+using Tamma.Core.Text;
 
 namespace Tamma.Api.Services.Agents;
 
@@ -1438,16 +1439,10 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
 
         if (!response.IsSuccessStatusCode)
         {
-            var errorBody = await response.Content.ReadAsStringAsync(ct);
-            return new NormalizedLlmResponse
-            {
-                Success = false,
-                HttpStatusCode = statusCode,
-                ErrorMessage = $"Anthropic API error {statusCode}: {Truncate(errorBody)}"
-            };
+            return Failed(await ProviderResponse.ReadErrorAsync(response, config.Name, ct));
         }
 
-        var result = await response.Content.ReadFromJsonAsync<JsonElement>(cancellationToken: ct);
+        var result = await ProviderResponse.ReadJsonAsync(response, ct);
         return ParseAnthropicResponse(result, statusCode);
     }
 
@@ -1475,16 +1470,10 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
 
         if (!response.IsSuccessStatusCode)
         {
-            var errorBody = await response.Content.ReadAsStringAsync(ct);
-            return new NormalizedLlmResponse
-            {
-                Success = false,
-                HttpStatusCode = statusCode,
-                ErrorMessage = $"OpenAI-compatible API error {statusCode}: {Truncate(errorBody)}"
-            };
+            return Failed(await ProviderResponse.ReadErrorAsync(response, config.Name, ct));
         }
 
-        var result = await response.Content.ReadFromJsonAsync<JsonElement>(cancellationToken: ct);
+        var result = await ProviderResponse.ReadJsonAsync(response, ct);
         return ParseOpenAiResponse(result, statusCode);
     }
 
@@ -1784,16 +1773,10 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
 
         if (!response.IsSuccessStatusCode)
         {
-            var errorBody = await response.Content.ReadAsStringAsync();
-            return new NormalizedLlmResponse
-            {
-                Success = false,
-                HttpStatusCode = statusCode,
-                ErrorMessage = $"Anthropic API error {statusCode}: {Truncate(errorBody)}"
-            };
+            return Failed(await ProviderResponse.ReadErrorAsync(response, config.Name));
         }
 
-        var result = await response.Content.ReadFromJsonAsync<JsonElement>();
+        var result = await ProviderResponse.ReadJsonAsync(response);
         return ParseAnthropicResponse(result, statusCode);
     }
 
@@ -1825,16 +1808,10 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
 
         if (!response.IsSuccessStatusCode)
         {
-            var errorBody = await response.Content.ReadAsStringAsync();
-            return new NormalizedLlmResponse
-            {
-                Success = false,
-                HttpStatusCode = statusCode,
-                ErrorMessage = $"OpenAI-compatible API error {statusCode}: {Truncate(errorBody)}"
-            };
+            return Failed(await ProviderResponse.ReadErrorAsync(response, config.Name));
         }
 
-        var result = await response.Content.ReadFromJsonAsync<JsonElement>();
+        var result = await ProviderResponse.ReadJsonAsync(response);
         return ParseOpenAiResponse(result, statusCode);
     }
 
@@ -2152,11 +2129,13 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
         }
     }
 
-    // 2,000: long enough that a provider's limit body keeps its retry hint and status
-    // (Gemini's 429 puts "Please retry in 36.5s" past 500), which ProviderLimit reads.
-    private static string Truncate(string? s, int max = 2000)
+    /// <summary>A failed call. The provider's error body can repeat the prompt, so only the
+    /// values <see cref="ProviderCallError"/> read from it go on.</summary>
+    private static NormalizedLlmResponse Failed(ProviderCallError error) => new()
     {
-        if (string.IsNullOrEmpty(s)) return "(empty)";
-        return s.Length > max ? s[..max] + "..." : s;
-    }
+        Success = false,
+        HttpStatusCode = error.Status,
+        ErrorMessage = error.Message,
+        ProviderError = error,
+    };
 }

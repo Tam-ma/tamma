@@ -219,6 +219,17 @@ public sealed class IntelligenceHttpClient : IIntelligenceHttpClient
                 (int)resp.StatusCode, path);
             return DegradedEnvelope();
         }
+        if (!resp.IsSuccessStatusCode)
+        {
+            // Its error text can repeat an embedding provider's, and with it the indexed or
+            // searched text: pass on the status only.
+            _logger.LogWarning("Intelligence sidecar refused {Path} with {Status}", path, (int)resp.StatusCode);
+            return JsonSerializer.SerializeToElement(new
+            {
+                error = "The knowledge service refused the request.",
+                status = (int)resp.StatusCode,
+            });
+        }
         var text = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
         if (string.IsNullOrWhiteSpace(text))
             return DegradedEnvelope();
@@ -228,9 +239,10 @@ public sealed class IntelligenceHttpClient : IIntelligenceHttpClient
             // Clone the root so it remains valid after `doc` is disposed.
             return doc.RootElement.Clone();
         }
-        catch (JsonException ex)
+        catch (JsonException)
         {
-            _logger.LogWarning(ex, "Failed to parse intelligence sidecar response from {Path}", path);
+            // The exception quotes the body it stopped at, so it is not logged.
+            _logger.LogWarning("Failed to parse intelligence sidecar response from {Path}", path);
             return DegradedEnvelope();
         }
     }

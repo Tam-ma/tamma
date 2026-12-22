@@ -212,6 +212,13 @@ public sealed record LlmCallApiResponse
     [JsonPropertyName("failureReason")] public string? FailureReason { get; init; }
     [JsonPropertyName("httpStatusCode")] public int? HttpStatusCode { get; init; }
 
+    /// <summary>Why the provider call failed, one of
+    /// <see cref="Tamma.Core.Text.ProviderFailureReasons"/>. <c>null</c> on success.</summary>
+    [JsonPropertyName("providerFailure")] public string? ProviderFailure { get; init; }
+
+    /// <summary>When the provider said to try again, if it did.</summary>
+    [JsonPropertyName("providerResetsAt")] public DateTimeOffset? ProviderResetsAt { get; init; }
+
     /// <summary>Port of tamma-desktop #598 — the call failed after its tool loop ran a tool
     /// that may change something: it is run again on no provider.</summary>
     [JsonPropertyName("noFailover")] public bool NoFailover { get; init; }

@@ -201,10 +201,10 @@ public class RecordDiagnosticsActivity : CodeActivity<string>
                 }
                 else if (DiagnosticFailureCodes.CountsAsProviderFailure(diagnostic))
                 {
-                    // The status and code let the API hold a refused account (tamma-desktop #897).
+                    // The reason lets the API hold a refused account (tamma-desktop #897).
                     await apiClient.RecordProviderFailureAsync(
-                        providerName, diagnostic.ErrorMessage, accountId, context.CancellationToken,
-                        diagnostic.FailureCode, diagnostic.HttpStatusCode)
+                        providerName, diagnostic.ProviderFailure, accountId, context.CancellationToken,
+                        diagnostic.ProviderResetsAt)
                         .ConfigureAwait(false);
                 }
                 // Story 39-9 (AC5, D6) — else: a content_validation failure is NEVER
