@@ -16,7 +16,8 @@ public static class BrainFlowSubflows
     public sealed record RefusedFlow(BrainFlowFile File, IReadOnlyList<BrainFlowProblem> Problems);
 
     /// <summary>What a flow that may be called says about itself (<see cref="BrainFlowKeys.Subflow"/>): its inputs, and which are required.</summary>
-    private sealed record Contract(IReadOnlyDictionary<string, bool> Inputs);
+    /// <param name="GivesData">It has an output besides the codes that say how it ended.</param>
+    private sealed record Contract(IReadOnlyDictionary<string, bool> Inputs, bool GivesData);
 
     /// <summary>
     /// The exact version of <paramref name="childId"/> a caller runs: the version its <c>sub_flow</c>
@@ -74,12 +75,17 @@ public static class BrainFlowSubflows
                     yield return $"{at}: {sub.WorkflowId}@{pin} is not here";
                     continue;
                 }
-                foreach (var problem in CallProblems(stage, sub, child, specs[file.Key]!.UsesRoutes)) yield return $"{at}: {problem}";
+                foreach (var problem in CallProblems(stage, sub, child, specs[file.Key]!)) yield return $"{at}: {problem}";
                 foreach (var problem in Problems(child, path.Append(sub.WorkflowId).ToArray())) yield return problem;
             }
         }
 
-        IEnumerable<string> CallProblems(CatalogStageSpec stage, CatalogSubFlow sub, BrainFlowFile child, bool routes)
+        bool RepeatsChanges(BrainFlowFile file, int level)
+            => specs[file.Key] is { } spec && (CatalogFlowPolicy.HasRepeatedChanges(spec)
+                || (level < MaxDepth && SubFlowsOf(spec).Any(s => PinOf(file, s) is { } pin
+                    && byKey.TryGetValue($"{s.WorkflowId}@{pin}", out var below) && RepeatsChanges(below, level + 1))));
+
+        IEnumerable<string> CallProblems(CatalogStageSpec stage, CatalogSubFlow sub, BrainFlowFile child, CatalogFlowSpec caller)
         {
             var (contract, wrong) = ReadContract(child);
             if (specs[child.Key] is not { } spec || contract is null || wrong is not null)
@@ -94,14 +100,23 @@ public static class BrainFlowSubflows
             foreach (var name in inputs.Keys.Where(n => !contract.Inputs.ContainsKey(n)))
                 yield return $"{child.Key} does not declare input '{name}'";
 
-            // The message that starts a child carries its first step.
-            if (spec.Stages.FirstOrDefault(s => !s.OnlyOnFail && !s.Finally) is not { RequiresApproval: false, SubFlow: null })
+            foreach (var (name, declared) in spec.Inputs ?? new())
+                if (!inputs.TryGetValue(name, out var given) || !declared.Values.Contains(given, StringComparer.Ordinal))
+                    yield return $"{child.Key} needs one of the declared values for input '{name}'";
+
+            // The message that starts a child carries its first step, whichever stages are skipped.
+            var normal = spec.Stages.Where(s => !s.OnlyOnFail && !s.Finally).ToList();
+            if (!normal.Take(normal.FindIndex(s => s.When is null) + 1).All(s => s is { RequiresApproval: false, SubFlow: null }))
                 yield return $"{child.Key} must start with a step of its own, not with an approval or another flow";
 
             var own = spec.Outcomes?.Keys.ToList() ?? new List<string>();
             foreach (var taken in own.Where(o => o is CatalogFlowPolicy.OutcomeEscalated or CatalogFlowPolicy.OutcomeHalted))
                 yield return $"{child.Key} declares the outcome '{taken}', which already means that a flow did not finish";
-            if (!routes) yield break;
+            if (!contract.GivesData && caller.Stages.Any(s => s.ForEach?.FromStage == stage.StageId))
+                yield return $"a for_each takes its targets from {child.Key}, which declares no output but its codes";
+            if (!caller.UsesRoutes) yield break;
+            if (CatalogFlowPolicy.RunsAgainByItself(caller, stage) && RepeatsChanges(child, level: 1))
+                yield return $"only a person's choice may run {child.Key} again: it has a for_each stage that changes something";
             own.Add(CatalogFlowPolicy.OutcomeCompleted);
             var routed = stage.Routes?.Keys.Where(k => !CatalogRouteKeys.IsReserved(k)).ToList() ?? new List<string>();
             foreach (var missing in own.Except(routed))
@@ -133,7 +148,7 @@ public static class BrainFlowSubflows
             var outputs = node["outputs"]!.AsArray();
             if (outputs.Select(o => o!["name"]!.GetValue<string>()).Distinct(StringComparer.Ordinal).Count() != outputs.Count)
                 return (null, "an output is listed twice");
-            return outputs.Any(o => o!["codes"] is not null) ? (new Contract(inputs), null) : (null, "one output lists its codes");
+            return outputs.Any(o => o!["codes"] is not null) ? (new Contract(inputs, outputs.Any(o => o!["codes"] is null)), null) : (null, "one output lists its codes");
         }
         catch (Exception ex) when (ex is InvalidOperationException or NullReferenceException)
         {

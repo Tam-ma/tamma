@@ -1,6 +1,6 @@
 {
   "catalog_version": 1,
-  "engine_version": 6,
+  "engine_version": 8,
   "engines": [
     {
       "engine": 1,
@@ -119,6 +119,40 @@
       "inputs_added": [],
       "spec_fields_added": [
         "stages.sub_flow"
+      ]
+    },
+    {
+      "engine": 7,
+      "protocol_versions": [
+        "v1",
+        "v2",
+        "v3"
+      ],
+      "activities_added": [],
+      "inputs_added": [],
+      "spec_fields_added": [
+        "stages.for_each"
+      ]
+    },
+    {
+      "engine": 8,
+      "protocol_versions": [
+        "v1",
+        "v2",
+        "v3"
+      ],
+      "activities_added": [],
+      "inputs_added": [],
+      "spec_fields_added": [
+        "inputs",
+        "hashes",
+        "loops without max",
+        "stages.when",
+        "stages.output",
+        "stages.hash",
+        "stages.binds",
+        "stages.timeout",
+        "stages.routes.ask.timeout"
       ]
     }
   ],

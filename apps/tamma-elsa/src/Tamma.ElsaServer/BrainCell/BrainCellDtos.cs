@@ -449,6 +449,25 @@ public sealed class ChildRunSummary
     public string? SummaryId { get; init; }
 }
 
+/// <summary>
+/// How one target of a <c>for_each</c> step ended. Closed values only (<see cref="CatalogTargets"/>): the
+/// target's name stays on the client's computer. Nullable, so a wrong list is answered with its own code.
+/// </summary>
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed class StepReceiptItem
+{
+    /// <summary><c>target-0</c>, <c>target-1</c>, …</summary>
+    [JsonPropertyName("id")] public string? Id { get; init; }
+
+    /// <summary><c>succeeded</c> | <c>failed</c> | <c>skipped</c> | <c>unknown</c>.</summary>
+    [JsonPropertyName("status")] public string? Status { get; init; }
+
+    /// <summary>Why it did not succeed; left out on <c>succeeded</c>.</summary>
+    [JsonPropertyName("reason_code")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ReasonCode { get; init; }
+}
+
 public sealed class StepReceipt
 {
     [JsonPropertyName("status")] public required ReceiptStatus Status { get; init; }
@@ -492,6 +511,24 @@ public sealed class StepReceipt
     [JsonPropertyName("result")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Result { get; init; }
+
+    /// <summary>Of a <c>for_each</c> stage, and only there: how each target ended. An empty list is sent as <c>[]</c>; left out means not reported.</summary>
+    [JsonPropertyName("items")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<StepReceiptItem>? Items { get; init; }
+
+    /// <summary>
+    /// Of a stage with <c>output</c>, and only there: the values it declares. Each is an id from a declared
+    /// list, a count, a bool or a sha256. Never free text.
+    /// </summary>
+    [JsonPropertyName("report")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<string, JsonElement>? Report { get; init; }
+
+    /// <summary>Of a stage with <c>hash</c>, and only there: the name of the hash and its sha256 in lower-case hex.</summary>
+    [JsonPropertyName("hashes")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<string, string>? Hashes { get; init; }
 
     /// <summary>Repo-hygiene contract v1: the step outcome (e.g. <c>staged</c>, <c>secret-staged</c>).</summary>
     [JsonPropertyName("outcome")]
@@ -977,6 +1014,11 @@ public sealed class InternalCellStartRequest
     [JsonPropertyName("client_facts")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public ClientStartFacts? ClientFacts { get; init; }
+
+    /// <summary>A value for every input the flow declares. The client works them out; label text never comes here.</summary>
+    [JsonPropertyName("inputs")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<string, string>? Inputs { get; init; }
 }
 
 public sealed class InternalChildResult
@@ -1565,6 +1607,30 @@ public sealed class ExactCallConverter : JsonConverter<ExactCall>
         => Req(o, name).Deserialize<T>(options);
 }
 
+/// <summary>The hash a step reports in its receipt's <c>hashes</c>: one it locks, or one it must match.</summary>
+public sealed class InternalStepHash
+{
+    [JsonPropertyName("lock")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Lock { get; init; }
+
+    [JsonPropertyName("match")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Match { get; init; }
+
+    /// <summary>With <c>match</c>: the locked value.</summary>
+    [JsonPropertyName("sha256")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Sha256 { get; init; }
+}
+
+/// <summary>The locked hash an answer is given for. The client shows the person what it belongs to.</summary>
+public sealed record HashBinding
+{
+    [JsonPropertyName("name")] public required string Name { get; init; }
+    [JsonPropertyName("sha256")] public required string Sha256 { get; init; }
+}
+
 public sealed class InternalStep
 {
     [JsonPropertyName("stage_id")] public required string StageId { get; init; }
@@ -1618,6 +1684,20 @@ public sealed class InternalStep
     [JsonPropertyName("reads_stages")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<string>? ReadsStages { get; init; }
+
+    /// <summary>The client repeats this step once per target that an earlier stage listed, and sends one receipt with <c>items</c>.</summary>
+    [JsonPropertyName("for_each")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public CatalogForEach? ForEach { get; init; }
+
+    /// <summary>What the receipt's <c>report</c> must hold, and the caps the client checks on the output it keeps.</summary>
+    [JsonPropertyName("output")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public CatalogOutput? Output { get; init; }
+
+    [JsonPropertyName("hash")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public InternalStepHash? Hash { get; init; }
 
     /// <summary>
     /// D15-2b: exact final <c>tamma:</c> labels supplied by Brain on <c>labels.write</c>
@@ -1725,7 +1805,13 @@ public sealed class InternalAwaitHuman
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? AssumptionReason { get; init; }
 
+    /// <summary>0 when the wait has no deadline.</summary>
     [JsonPropertyName("expires_at_ms")] public required long ExpiresAtMs { get; init; }
+
+    /// <summary>The locked hash this approval is for.</summary>
+    [JsonPropertyName("binds")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public HashBinding? Binds { get; init; }
 
     /// <summary>The open questions, each with suggested answers (<c>desktop-requirements</c> <c>ask</c>).</summary>
     [JsonPropertyName("questions")]
@@ -2036,6 +2122,12 @@ public static class BrainCellCapabilities
     /// </summary>
     public const string FileIssue = "file_issue";
 
+    /// <summary>
+    /// The client repeats a step that carries <c>for_each</c>. One without it would ignore the field and
+    /// run the step once, so it cannot start a flow that uses it, itself or in a child flow.
+    /// </summary>
+    public const string ForEach = "for_each";
+
     public static bool Has(IEnumerable<string>? capabilities, string capability)
         => capabilities?.Any(c => string.Equals(c?.Trim(), capability, StringComparison.OrdinalIgnoreCase)) == true;
 }
@@ -2089,11 +2181,14 @@ public static class BrainCellWire
 
     public static string Serialize<T>(T value) => JsonSerializer.Serialize(value, Options);
 
-    public static T Deserialize<T>(string json)
-        => JsonSerializer.Deserialize<T>(json, Options) ?? throw new JsonException("null payload");
+    public static T Deserialize<T>(string json) => Deserialize<T>(System.Text.Encoding.UTF8.GetBytes(json).AsSpan());
 
+    /// <summary>Reads a message, such as a request body. A name that an object has twice is refused before anything is used (<see cref="JsonNames"/>).</summary>
     public static T Deserialize<T>(ReadOnlySpan<byte> json)
-        => JsonSerializer.Deserialize<T>(json, Options) ?? throw new JsonException("null payload");
+    {
+        JsonNames.RequireUnique(json);
+        return JsonSerializer.Deserialize<T>(json, Options) ?? throw new JsonException("null payload");
+    }
 }
 
 /// <summary>The <c>file_issue</c> call's code-comment guidance: the comment prefix and the sites (file:line), when known.</summary>

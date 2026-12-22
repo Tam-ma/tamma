@@ -10,7 +10,7 @@ dotnet run --project apps/tamma-elsa/tools/Tamma.FlowRunner -- <command> [option
 
   dry-run   --definition <file> [--engine N] [--break <activity>]... [--step]
             [--title <text>] [--label <label>]... [--protocol v1|v2|v3] [--flows <dir>]
-            [--stubs <stubs.json>] [--capability <name>]... [--views]
+            [--stubs <stubs.json>] [--capability <name>]... [--input <name=value>]... [--views]
   sandbox   --definition <file> --script <replies.json> [--engine N] [--break <activity>]... [--step]
             [--store memory] [--flows <dir>]
   replay    --definition <file> --recording <run.jsonl> [--against <file>] [--engine N] [--flows <dir>]
@@ -24,7 +24,11 @@ dotnet run --project apps/tamma-elsa/tools/Tamma.FlowRunner -- <command> [option
   first option, except an escalation, where the stub stops the run. Fan-out children are driven
   too. `--stubs` changes the answer of chosen steps (see below).
   `--capability` (repeatable) goes into the start request. A `v3` run is full v3 only with
-  `--capability full_v3`; without it the bridge runs it as v2, as a live cell does.
+  `--capability full_v3`; without it the bridge runs it as v2, as a live cell does. A dry run
+  declares `for_each` by itself when the flow, or one it may start, uses it; a sandbox script needs it in its own `start.capabilities` for a flow that uses it.
+  `--input` (repeatable) sets one of the flow's `inputs`. An input that is left out gets its value from the
+  `--label`s when it has `from_labels`, else the first value the flow lists. In a script or a recording they
+  are `start.inputs`: `{"mode": "full"}`.
   `--views` also prints what the bridge shows a client (`bridge.active`, `bridge.events`).
 - **sandbox**: replies come from a script file, in order. The store is in memory (`--store memory`;
   there is no other store).
@@ -129,6 +133,10 @@ To try a failure or an escalation in a dry run, name the steps that should answe
 The `client.reply` events of a plain dry run show what each step normally reports. Any other
 `StepReceipt` field may be set too, such as `review_issues`. A stage that
 repeats an earlier value, such as `coding.red_tests_sha256`, needs the same override on both stages.
+
+A stage with `for_each` normally reports one target that succeeded, or as many as an earlier step reported
+for the same list. Set `items` to try another ending:
+`{"receipt": {"items": [{"id": "target-0", "status": "failed", "reason_code": "unreachable"}]}}`.
 
 ## Adding a stage or a policy
 

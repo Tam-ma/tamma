@@ -16,7 +16,22 @@ namespace Tamma.FlowRunner;
 /// <param name="flows">The flow and the sub-flow versions it may start.</param>
 public sealed class StubClient(IReadOnlyList<BrainFlowFile> flows, StubOverrides overrides, EventSink sink) : IStepClient
 {
+    /// <summary>How many targets a stage reported or listed, by instance and stage, so that a later step over them reports as many.</summary>
+    private readonly Dictionary<(string Instance, string Stage), int> _targets = new();
+
     public ClientReply? Reply(Directive directive)
+    {
+        var reply = Answer(directive);
+        if (directive.Decision is InternalCellDecision.Execute { Step: var step } && reply is ClientReply.Receipt { Body: var receipt })
+        {
+            if (step.ForEach is null) _targets.Remove((directive.ElsaInstanceId, step.StageId));
+            else if (receipt.Items is { Count: > 0 and var count })
+                _targets[(directive.ElsaInstanceId, step.StageId)] = _targets[(directive.ElsaInstanceId, step.ForEach.FromStage)] = count;
+        }
+        return reply;
+    }
+
+    private ClientReply? Answer(Directive directive)
     {
         var over = overrides.Next(directive.WorkflowId, directive.StageId, directive.Decision is InternalCellDecision.Execute);
         return directive.Decision switch
@@ -63,6 +78,10 @@ public sealed class StubClient(IReadOnlyList<BrainFlowFile> flows, StubOverrides
             foreach (var part in path[..^1]) at = (JsonObject)(at[part] ??= new JsonObject());
             at[path[^1]] = output.Passing.DeepClone();
         }
+        if (directive.Decision is InternalCellDecision.Execute { Step.ForEach: { } each }
+            && _targets.TryGetValue((directive.ElsaInstanceId, each.FromStage), out var count))
+            receipt["items"] = new JsonArray(Enumerable.Range(0, count)
+                .Select(n => (JsonNode)new JsonObject { ["id"] = $"target-{n}", ["status"] = CatalogTargets.Succeeded }).ToArray());
         return receipt;
     }
 }
