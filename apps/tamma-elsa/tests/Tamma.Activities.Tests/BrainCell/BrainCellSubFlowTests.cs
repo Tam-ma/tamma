@@ -159,6 +159,14 @@ public class BrainCellSubFlowTests
     }
 
     [Test]
+    public void Going_back_for_a_revision_never_passes_a_child()
+    {
+        Refused("cannot go back over a stage with sub_flow", "", S("a"), Sub("run", "sample-child"), S("check", """ "on_revise_stage": "a" """));
+        Refused("cannot go back over a stage with sub_flow", "", Sub("run", "sample-child"), S("check", """ "on_revise_stage": "run" """));
+        Accepted("", Sub("run", "sample-child"), S("a"), S("check", """ "on_revise_stage": "a" """));
+    }
+
+    [Test]
     public void An_outcome_without_a_route_counts_as_escalated()
         => Ended(Start(Sub("run", "sample-child", Outcomes), S("a"), S("b")), "other").PendingAsk!.ReasonCode.Should().Be("child_escalated");
 

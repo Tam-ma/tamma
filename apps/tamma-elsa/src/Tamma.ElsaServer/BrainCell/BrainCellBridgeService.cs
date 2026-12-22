@@ -307,6 +307,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                     return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "run_id_conflict");
                 var existingClient = await _runtime.CreateClientAsync(existing.Id, ct).ConfigureAwait(false);
                 var existingState = await existingClient.ExportStateAsync(ct).ConfigureAwait(false);
+                if (NeedsNewerCell(existingState) is { } tooOld) return tooOld;
                 _logger.LogDebug("Brain cell start replay for run {RunId} -> instance {InstanceId}",
                     request.RunId, existingState.Id);
                 return await RespondToStartAsync(existingClient, existingState, ct).ConfigureAwait(false);

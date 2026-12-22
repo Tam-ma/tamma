@@ -80,6 +80,23 @@ public class BrainCellSubFlowBridgeTests
         return await call(bridge);
     }
 
+    private Task<BrainCellResult<InternalCellDirectiveResponse>> AnswerAsync(
+        InternalCellDirectiveResponse at, string waitId, string choice, AnsweredBy? by)
+        => BridgeAsync(b => b.RespondAsync(new InternalCellRespondRequest
+        {
+            RunId = "run", Caller = Caller(Pool), ElsaInstanceId = at.ElsaInstanceId, BookmarkToken = at.BookmarkToken,
+            WaitId = waitId, Choice = choice, AnsweredBy = by,
+        }, default));
+
+    private async Task SetPropertyAsync(string instanceId, string key, string value)
+    {
+        using var scope = _cell.Services.CreateScope();
+        var store = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
+        var instance = (await store.FindAsync(new WorkflowInstanceFilter { Id = instanceId }))!;
+        instance.WorkflowState.Properties[key] = value;
+        await store.SaveAsync(instance);
+    }
+
     private static StepReceipt Step(string? result = null, ReceiptStatus status = ReceiptStatus.Succeeded)
         => new() { Status = status, ExecutedRole = BrainRole.Developer, Result = result };
 
@@ -316,6 +333,40 @@ public class BrainCellSubFlowBridgeTests
 
         await _cell.RespondAsync(waiting, ((InternalCellDecision.AwaitHuman)waiting.Decision).Wait.WaitId, "no");
         StageOf((await JoinAsync(parent, child.ElsaInstanceId, ChildOutcome.Halted)).Value!).Should().Be("stop");
+    }
+
+    [Test]
+    public async Task An_approval_in_a_child_needs_an_explicit_person()
+    {
+        await CellAsync(SampleSubFlows.File("plan", Flow("", Sub("run", "sample-child"))),
+            SampleSubFlows.File("sample-child", Flow("", S("look"), Gate("ok"), S("after"))));
+        var waiting = await _cell.NextAsync(ChildOf(await StartAsync()), "look", Step());
+        var waitId = ((InternalCellDecision.AwaitHuman)waiting.Decision).Wait.WaitId;
+
+        foreach (var by in new AnsweredBy?[] { null, AnsweredBy.Auto })
+        {
+            var refused = await AnswerAsync(waiting, waitId, "approve", by);
+            (refused.StatusCode, refused.Error).Should().Be((400, "approval_requires_user"), $"answered_by was {by?.ToString() ?? "missing"}");
+        }
+        var approved = await AnswerAsync(waiting, waitId, "approve", AnsweredBy.User);
+        approved.Ok.Should().BeTrue(approved.Error);
+        StageOf(approved.Value!).Should().Be("after");
+    }
+
+    [Test]
+    public async Task Starting_again_a_run_that_needs_a_newer_cell_leaves_it_untouched()
+    {
+        await CellAsync(Parent(), Child());
+        var parent = await StartAsync(runId: "run-newer");
+        await SetPropertyAsync(parent.ElsaInstanceId, ElsaBrainCellBridgeService.PropRequiresEngine, "99");
+
+        var again = await TryStartAsync("plan", "run-newer");
+        (again.StatusCode, again.Error, again.RequiredEngine).Should().Be((409, "needs_newer_cell", 99));
+
+        await SetPropertyAsync(parent.ElsaInstanceId, ElsaBrainCellBridgeService.PropRequiresEngine, BrainEngine.ApiVersion.ToString());
+        var resumed = await TryStartAsync("plan", "run-newer");
+        resumed.Ok.Should().BeTrue(resumed.Error);
+        ChildOf(resumed.Value!).ElsaInstanceId.Should().Be(ChildOf(parent).ElsaInstanceId, "the same child, not a second one");
     }
 
     // ── three levels ────────────────────────────────────────────────────

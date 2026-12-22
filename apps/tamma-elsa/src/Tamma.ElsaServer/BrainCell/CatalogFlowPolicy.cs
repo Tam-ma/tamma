@@ -300,7 +300,7 @@ public static class CatalogAnswerRules
     public const string PersonOnly = "person_only";
     /// <summary>A plain approve/decline in a version with routes: also an explicit automatic decline.</summary>
     public const string PlainApproval = "plain_approval";
-    /// <summary>An approval in a version without routes: anything but an automatic approve.</summary>
+    /// <summary>An approval in a version without routes, in a run a client started itself: anything but an automatic approve.</summary>
     public const string Unrouted = "unrouted";
 
     /// <summary>Workflow property holding the <see cref="CatalogAnswerRule"/> of the current wait.</summary>
@@ -505,6 +505,9 @@ public static partial class CatalogFlowPolicy
             var revise = IndexOf(stages, stage.OnReviseStage);
             if (revise >= 0 && stages[revise].OnlyOnFail != stage.OnlyOnFail)
                 errors.Add($"stage '{stage.StageId}': on_revise_stage cannot cross between normal and only_on_fail stages");
+            // Going back over it would run the child a second time without anyone asking for it.
+            if (revise >= 0 && stages.Skip(revise).Take(i - revise).Any(s => s.SubFlow is not null))
+                errors.Add($"stage '{stage.StageId}': on_revise_stage cannot go back over a stage with sub_flow");
         }
 
         for (var i = 0; i < stages.Count; i++)
@@ -773,7 +776,8 @@ public static partial class CatalogFlowPolicy
         var waitId = $"approve-{stage.StageId}-{state.WaitSeq + 1}";
         return new CatalogApprovalWait(waitId, stage.StageId, actionKey, question,
             stage.Choices is { } choices ? OptionsJsonOf(choices) : ApprovalOptionsJson, timeout,
-            Answers: !state.Spec.UsesRoutes ? CatalogAnswerRules.Unrouted
+            // Only a run a client started itself keeps the old rule: a child's approval needs an explicit person.
+            Answers: !state.Spec.UsesRoutes && state.Depth <= 1 ? CatalogAnswerRules.Unrouted
                 : stage.Choices is null ? CatalogAnswerRules.PlainApproval : CatalogAnswerRules.PersonOnly);
     }
 
