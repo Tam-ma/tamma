@@ -59,7 +59,7 @@ public static partial class CatalogFlowPolicy
         if (state.PendingAsk is { } ask)
         {
             var answered = state with { PendingAsk = null };
-            return ask.CanUndo && UndoOf(state.Spec.Stages, stage) is var undo and not TheEnd
+            return UndoAfter(state, stage, ask) is var undo and not TheEnd
                 ? EnterUndo(answered, stage, undo, reason)
                 : End(answered, Tamma.Activities.BrainCell.DesktopDirectiveKinds.Escalate, reason, message);
         }
@@ -129,7 +129,7 @@ public static partial class CatalogFlowPolicy
 
         bool GoesOn(CatalogStageSpec gate, CatalogRoute? route) => route is not null && (route.Kind == CatalogRouteKind.Next
             || (route.Kind == CatalogRouteKind.Goto && IndexOf(spec.Stages, route.Target) is var to && to > IndexOf(spec.Stages, gate.StageId) && !spec.Stages[to].OnlyOnFail)
-            || GoesOn(gate, route.Else));
+            || GoesOn(gate, route.Else) || route.Ask?.Choices?.Values.Any(c => GoesOn(gate, c)) == true);
 
         static IEnumerable<CatalogAsk> AsksIn(CatalogRoute? route)
             => route is null ? Enumerable.Empty<CatalogAsk>()

@@ -313,6 +313,10 @@ public sealed record CatalogFlowState
     /// <summary>The stages with an <c>after</c> call that changed something, or may have. Null while there is none.</summary>
     public List<string>? CalledStages { get; init; }
 
+    /// <summary>A person refused a push, a pull request or a merge, here or in a child. The run can only end as not delivered.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool DeliveryRefused { get; init; }
+
     // Set only by versions that use routes.
 
     /// <summary>How often each named loop was taken.</summary>
@@ -1015,7 +1019,7 @@ public static partial class CatalogFlowPolicy
 
         var bumped = state with { WaitSeq = state.WaitSeq + 1 };
         if (state.Spec.UsesRoutes) return RouteBudget(RouteHumanResponse(bumped, stage, timedOut, choice?.Trim()),
-            (state.PendingAsk?.CanUndo ?? stage.IsGate) ? stage : null);
+            (state.PendingAsk is { } ask ? ask.CanUndo || ask.NeverStarted : stage.IsGate) ? stage : null, state.PendingAsk?.NeverStarted == true);
 
         var approved = !timedOut && string.Equals(choice?.Trim(), ChoiceApprove, StringComparison.OrdinalIgnoreCase);
         if (!approved && (state.FailedStageId is not null || (stage.IsGate && stage.OnFail is not null)))
@@ -1068,6 +1072,11 @@ public static partial class CatalogFlowPolicy
         if (string.Equals(outcome, WaitForDesktopStepActivity.OutcomeExpired, StringComparison.Ordinal))
         {
             // The client is gone, so nothing more can run. A run in its finally stages has already ended.
+            if (state is { PendingEnd: null, DeliveryRefused: true })
+            {
+                return Close(state with { UndoFailedStageId = state.UndoFailedStageId ?? stage.StageId, UndoFailedReasonCode = state.UndoFailedReasonCode ?? "run_expired" },
+                    new CatalogPendingEnd(DesktopDirectiveKinds.NotDelivered, stage.StageId, null, null));
+            }
             return state.PendingEnd is not null
                 ? Finish(state)
                 : Terminal(state, DesktopDirectiveKinds.Halt, "run_expired", "Step suspension window expired.");
@@ -1088,7 +1097,7 @@ public static partial class CatalogFlowPolicy
         var refused = receipt is not null && UnfinishedKey(outcome, receipt) is CatalogRouteKeys.Denied or CatalogRouteKeys.NeedsApproval;
         if (!refused) progressed = WithNewList(progressed, stage);
 
-        if (stage.SubFlow is not null) return ApplyChildResult(progressed, stage, outcome, receipt?.Result);
+        if (stage.SubFlow is not null) return ApplyChildResult(progressed, stage, outcome, receipt);
 
         if (receipt is null)
             return FailOrRetry(stage.ForEach is not null ? WithTargets(progressed, stage, items: null) : CallsChange(stage) ? WithCalled(progressed, stage) : progressed,
@@ -1096,7 +1105,11 @@ public static partial class CatalogFlowPolicy
 
         // The client fills every text before it starts the step, and filling it again gives the same.
         if (NotFilled(stage, receipt) is { } notFilled)
-            return Fail(progressed, stage, notFilled, $"Stage '{stage.StageId}' did not start: a text could not be filled ({notFilled}).", canUndo: false);
+        {
+            var message = $"Stage '{stage.StageId}' did not start: a text could not be filled ({notFilled}).";
+            // It returned nothing, so what it did in an earlier attempt, if any, is all there is.
+            return RouteBudget(Fail(progressed with { StagesWithResult = state.StagesWithResult }, stage, notFilled, message, canUndo: false), stage, neverStarted: true);
+        }
 
         var targets = stage.ForEach is null ? null : CatalogTargets.CountOf(receipt.Items);
         if (targets is not null)
@@ -1297,7 +1310,8 @@ public static partial class CatalogFlowPolicy
     private static CatalogFlowState Fail(
         CatalogFlowState state, CatalogStageSpec stage, string reasonCode, string message, bool canUndo = true)
     {
-        if (state.Spec.UsesRoutes) return Take(state, stage, CatalogRouteKeys.Failed, reasonCode, message);
+        if (state.Spec.UsesRoutes)
+            return Take(state, stage, new Cause(CatalogRouteKeys.Failed, reasonCode, message, canUndo, NeverStarted: canUndo ? null : reasonCode));
 
         if (state.FailedStageId is not null)
         {

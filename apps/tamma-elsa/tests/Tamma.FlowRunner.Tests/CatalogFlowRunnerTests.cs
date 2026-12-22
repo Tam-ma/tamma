@@ -252,7 +252,7 @@ public class CatalogFlowRunnerTests
         var call = (string id, string version) => $$""", "sub_flow": {"workflow_id": "{{id}}", "version": "{{version}}"}""";
         Flow("sample-leaf", step("look", ""));
         Flow("sample-mid", step("sort", "") + "," + step("deep", call("sample-leaf", "1.0.0")));
-        var file = Flow("plan", step("run", call("sample-mid", "^1.0.0")) + "," + step("write", ""), subflow: null);
+        var file = Flow("plan", step("first", "") + "," + step("run", call("sample-mid", "^1.0.0")) + "," + step("write", ""), subflow: null);
         Directory.CreateDirectory(Path.Combine(_tmp, "subflows"));
         File.WriteAllText(Path.Combine(_tmp, "subflows", "lock.json"), """{"calls": {"brain/plan/1.0.0.json": {"sample-mid": "1.0.0"}}}""");
 
@@ -261,7 +261,7 @@ public class CatalogFlowRunnerTests
         var events = Lines(output);
         events.Last()["detail"]!.GetValue<string>().Should().Be("complete");
         events.Where(e => e["type"]!.GetValue<string>() is "client.reply" or "bridge.fan_in")
-            .Select(e => e["stage_id"]!.GetValue<string>()).Should().Equal("sort", "look", "deep", "run", "write");
+            .Select(e => e["stage_id"]!.GetValue<string>()).Should().Equal("first", "sort", "look", "deep", "run", "write");
     }
 
     [Test]

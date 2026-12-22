@@ -22,15 +22,35 @@ public static partial class CatalogFlowPolicy
     /// <summary>The stage pushes, opens a pull request or merges.</summary>
     private static bool Delivers(CatalogStageSpec stage) => CallsOf(stage).Any(c => c.Delivers);
 
-    internal static bool Delivers(CatalogFlowSpec spec) => spec.Stages.Any(Delivers);
+    /// <summary>
+    /// For the flow that started this one: null while nothing was refused, else <see cref="ReasonDeclined"/>, or
+    /// <see cref="ReasonUndoFailed"/> while the undo after it is not done. In a flow that delivers, every
+    /// <c>not_delivered</c> ending counts: a gate's "no" may well have been about the push after it.
+    /// </summary>
+    public static string? RefusalOf(CatalogFlowState state)
+    {
+        if (state.IsTerminal)
+        {
+            return state.TerminalKind == Tamma.Activities.BrainCell.DesktopDirectiveKinds.NotDelivered && (state.DeliveryRefused || state.Spec.Stages.Any(Delivers))
+                ? state.ReasonCode == ReasonUndoFailed ? ReasonUndoFailed : ReasonDeclined
+                : null;
+        }
+        if (!state.DeliveryRefused || state.PendingAsk is not null) return null;
+        return state.UndoFailedStageId is not null || (state.FailedStageId is not null && state.PendingEnd is null) ? ReasonUndoFailed : ReasonDeclined;
+    }
 
-    /// <summary>True when the run can go on to a normal stage from here, a person's choices included.</summary>
-    internal static bool LeadsToAnotherStep(CatalogFlowSpec spec, CatalogRoute? route) => route is not null && (route.Kind switch
+    /// <summary>
+    /// True when the run can go on to a normal stage from here, a person's choices included. A loop that ran out
+    /// without an <c>else</c> takes the stage's <c>failed</c> route.
+    /// </summary>
+    private static bool LeadsToAnotherStep(CatalogFlowSpec spec, CatalogStageSpec stage, CatalogRoute? route, bool inFailed = false) => route is not null && (route.Kind switch
     {
         CatalogRouteKind.Next => true,
         CatalogRouteKind.Goto => IndexOf(spec.Stages, route.Target) is var to and >= 0 && !spec.Stages[to].OnlyOnFail,
         _ => false,
-    } || LeadsToAnotherStep(spec, route.Else) || route.Ask?.Choices?.Values.Any(c => LeadsToAnotherStep(spec, c)) == true);
+    } || LeadsToAnotherStep(spec, stage, route.Else, inFailed)
+      || (route is { Loop: not null, Else: null } && !inFailed && LeadsToAnotherStep(spec, stage, RouteFor(stage, CatalogRouteKeys.Failed), inFailed: true))
+      || route.Ask?.Choices?.Values.Any(c => LeadsToAnotherStep(spec, stage, c, inFailed)) == true);
 
     // ── What a receipt says about the calls ─────────────────────────────
 
@@ -67,7 +87,7 @@ public static partial class CatalogFlowPolicy
         if (key is not (CatalogRouteKeys.Denied or CatalogRouteKeys.NeedsApproval)) return null;
 
         if (key == CatalogRouteKeys.Denied && RefusesDelivery())
-            return Take(state, stage, new Cause(key, ReasonDeclined, $"The delivery at stage '{stage.StageId}' was refused."));
+            return Take(state with { DeliveryRefused = true }, stage, new Cause(key, ReasonDeclined, $"The delivery at stage '{stage.StageId}' was refused."));
         return statuses is not null && MayHaveCalled(stage, receipt) ? FailCalls(WithCalled(state, stage), stage) : Take(state, stage, key);
 
         // Without a word on which call it was, it counts as the one that delivers.
@@ -127,10 +147,10 @@ public static partial class CatalogFlowPolicy
             if (stage.OnlyOnFail || stage.Finally) Error("a push, a pull request or a merge cannot be on an only_on_fail or finally stage");
             // Otherwise a "no" to a push could turn into, say, a merge on the computer.
             if (stage.Routes?.GetValueOrDefault(CatalogRouteKeys.Denied) is { } denied
-                && !(denied is { Kind: CatalogRouteKind.Goto, Else: null } && IndexOf(spec.Stages, denied.Target) is var undo and >= 0 && spec.Stages[undo].OnlyOnFail))
-                Error("routes.denied may only go to an only_on_fail stage: a refused push, pull request or merge ends the run as not delivered");
+                && !(denied is { Kind: CatalogRouteKind.Goto, Loop: null, Else: null } && IndexOf(spec.Stages, denied.Target) is var undo and >= 0 && spec.Stages[undo].OnlyOnFail))
+                Error("routes.denied may only go to an only_on_fail stage, without a loop: a refused push, pull request or merge ends the run as not delivered");
             foreach (var key in new[] { CatalogRouteKeys.NeedsApproval, CatalogRouteKeys.TimedOut })
-                if (LeadsToAnotherStep(spec, stage.Routes?.GetValueOrDefault(key)))
+                if (LeadsToAnotherStep(spec, stage, stage.Routes?.GetValueOrDefault(key)))
                     Error($"routes.{key} must not lead to another step: nobody approved the push, pull request or merge");
         }
     }

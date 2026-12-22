@@ -152,6 +152,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     public const string PropFileIssue = "Tamma:BrainCell:FileIssue";
     /// <summary>"true" when the flow, or a pinned child flow, has a <c>for_each</c> stage: only a client that knows it gets the run's steps.</summary>
     public const string PropForEach = "Tamma:BrainCell:ForEach";
+    /// <summary>Set once a person refused a push, a pull request or a merge in this run or below it (<see cref="CatalogFlowPolicy.RefusalOf"/>).</summary>
+    public const string PropDeliveryRefused = "Tamma:BrainCell:DeliveryRefused";
     /// <summary>"true" when the flow, or a pinned child flow, has calls, text to fill or questions that only a newer client knows.</summary>
     public const string PropCallsAndFill = "Tamma:BrainCell:CallsAndFill";
     /// <summary>Set when the run started as protocol v3 with <c>full_v3</c> granted (intervene needs it).</summary>
@@ -521,6 +523,9 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "stale_bookmark");
             if (!string.Equals(directive.StageId, request.StageId, StringComparison.Ordinal))
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "stage_mismatch");
+            // Every workflow but a catalog flow would keep it as it is, so it must be a closed code, where it means something.
+            if (request.Receipt.ReasonCode is { } reasonCode && !(CatalogFillReasons.IsKnown(reasonCode) && IsCatalogRun(state)))
+                return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "invalid_reason_code");
             if (UnaskedField(directive, request.Receipt) is { } unasked)
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, unasked);
 
@@ -1417,7 +1422,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             return Envelope(state, TerminalToken(state), directive.Kind switch
             {
                 DesktopDirectiveKinds.Complete => new InternalCellDecision.Complete(CompleteBodyOf(directive)),
-                DesktopDirectiveKinds.NotDelivered => new InternalCellDecision.NotDelivered(),
+                DesktopDirectiveKinds.NotDelivered => new InternalCellDecision.NotDelivered(
+                    directive.ReasonCode == CatalogFlowPolicy.ReasonUndoFailed ? new NotDeliveredBody { ReasonCode = CatalogFlowPolicy.ReasonUndoFailed } : null),
                 DesktopDirectiveKinds.Halt => new InternalCellDecision.Halt(new HaltReason
                 {
                     Code = ParseHaltCode(directive.ReasonCode),
@@ -1777,7 +1783,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             DesktopDirectiveKinds.Complete => CatalogFlowPolicy.OutcomeCompleted,
             DesktopDirectiveKinds.Escalate or DesktopDirectiveKinds.NotDelivered => CatalogFlowPolicy.OutcomeEscalated,
             _ => CatalogFlowPolicy.OutcomeHalted,
-        }, FlowOutcome: final?.FlowOutcome);
+        }, FlowOutcome: final?.FlowOutcome, Refusal: PropString(child, PropDeliveryRefused));
     }
 
     // ── fan-in verification ─────────────────────────────────────────────

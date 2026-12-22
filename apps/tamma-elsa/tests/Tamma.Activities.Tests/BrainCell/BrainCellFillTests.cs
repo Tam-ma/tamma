@@ -319,4 +319,56 @@ public class BrainCellFillTests
         CatalogFlowPolicy.ValidateSpec(spec).Should().BeEmpty();
         CatalogFlowPolicy.RequiredEngine(spec).Should().Be(9);
     }
+
+    [Test]
+    public void No_choice_or_fallback_goes_on_from_a_question_that_was_never_shown()
+    {
+        const string because = "routes.failed must not go on";
+        const string loops = """ "loops": {"l": {"max": 1}, "m": {"max": 1}} """;
+        string Failed(string route) => Asking("{draft.files}", Reads + $", \"routes\": {{\"failed\": {route}}}");
+        void No(string route) => Refused(because, loops, Draft, Failed(route), Git("c", "commit"));
+        No("""{"ask": {"choices": {"go": "next", "stop": "escalate"}}}""");
+        No("""{"ask": {"choices": {"go": {"goto": "c"}, "stop": "escalate"}}}""");
+        No("""{"ask": {"choices": {"more": {"ask": {"choices": {"go": "next", "stop": "halt"}}}, "stop": "halt"}}}""");
+        No("""{"ask": {"choices": {"again": {"goto": "draft", "loop": "l", "else": "next"}, "stop": "halt"}}}""");
+        No("""{"goto": "draft", "loop": "l", "else": {"ask": {"choices": {"go": "next", "stop": "halt"}}}}""");
+        Accepted(loops, Draft, Failed("""{"ask": {"choices": {"again": {"goto": "draft", "loop": "l"}, "show": "retry", "stop": "halt"}}}"""), Git("c", "commit"));
+    }
+
+    [TestCase(""" "on_fail": {"goto": "ub"} """)]
+    [TestCase(""" "routes": {"failed": {"goto": "ub"}} """)]
+    public void A_step_that_never_started_is_not_undone(string failed)
+    {
+        var routed = failed.Contains("routes");
+        string FailedTo(string undo) => routed ? $"\"routes\": {{\"failed\": {{\"goto\": \"{undo}\"}}}}" : $"\"on_fail\": {{\"goto\": \"{undo}\"}}";
+        const string undo = """ "only_on_fail": true """;
+        var b = S("b", $"\"brief\": {Text("{draft.files}")}, {Reads}, {failed}");
+        CatalogFlowState End(params string[] stages) => NotFilled(Drafted(stages), "fill_too_long", role: null);
+
+        Ended(End(b, S("ub", undo)), DesktopDirectiveKinds.Escalate, "fill_too_long");
+        // A finally stage still runs.
+        var last = End(b, S("ub", undo), S("f", """ "finally": true """));
+        last.CurrentStageId.Should().Be("f");
+        Ended(Send(last), DesktopDirectiveKinds.Escalate, "fill_too_long");
+
+        // Earlier work has an undo of its own on the same way: only that one runs.
+        var s = Send(Drafted(S("a", FailedTo("ua")), b, S("ub", undo), S("ua", undo)));
+        s = NotFilled(s, "fill_too_long", role: null);
+        (s.CurrentStageId, s.FailedStageId, s.FailedReasonCode).Should().Be(("ua", "b", "fill_too_long"));
+        Ended(Send(s), DesktopDirectiveKinds.Escalate, "failed_and_undone");
+
+        // One undo for both.
+        s = NotFilled(Send(Drafted(S("a", FailedTo("ub")), b, S("ub", undo))), "fill_too_long", role: null);
+        s.CurrentStageId.Should().Be("ub");
+    }
+
+    [Test]
+    public void A_persons_choice_does_not_undo_a_step_that_never_started_either()
+    {
+        var b = S("b", $"\"brief\": {Text("{draft.files}")}, {Reads}, \"routes\": {{\"failed\": {{\"ask\": {{\"choices\": {{\"undo\": {{\"goto\": \"u\"}}, \"stop\": \"halt\"}} }} }} }}");
+        var asked = NotFilled(Drafted(b, S("u", """ "only_on_fail": true """)), "fill_too_long", role: null);
+        Ended(Answer(asked, "undo"), DesktopDirectiveKinds.Escalate, "fill_too_long");
+        // After a real failure the same choice does undo.
+        Answer(CatalogRun.Fail(Drafted(b, S("u", """ "only_on_fail": true """))), "undo").CurrentStageId.Should().Be("u");
+    }
 }

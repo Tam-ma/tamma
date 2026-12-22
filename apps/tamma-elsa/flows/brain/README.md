@@ -262,7 +262,8 @@ The stage has no step of its own, so fields such as `skill`, `allowed_tools`, `r
 `only_on_fail` or `finally` stage yet.
 
 **The child** says what it takes and gives in `customProperties["tamma:subflow"]`, and starts with a step
-of its own (not a gate, an approval or another `sub_flow`):
+of its own (not a gate, an approval or another `sub_flow`). No flow may start with a `sub_flow`, also not after
+stages that `when` can skip: a run's first answer has no room for a child.
 
 ```json
 { "inputs":  [{ "name": "target", "meaning": "What to look at", "required": true }],
@@ -287,7 +288,8 @@ anything else fails it for good.
 | halted, cancelled, expired or broken | `halted` |
 
 The result comes from the cell's own record. The client's claim only has to agree on whether the child
-completed (else `409 child_outcome_mismatch`). A child is never started again by itself, since it may
+completed (else `409 child_outcome_mismatch`). One ending is not routed at all: a refused delivery, see
+engine 9 below. A child is never started again by itself, since it may
 already have changed something; a `loop` or a person's `retry` starts a new one.
 `escalated`, `halted`, `failed` and `depth_limit` may go to an `only_on_fail` stage, and none of them may
 complete the run by itself.
@@ -512,10 +514,13 @@ The client stops at the first call that is not done. For `after` its receipt lis
   `for_each`. Only a person's own choice may go back.
 - A `verify_gate` that fails before anything was changed is a `revise`, like any other failed check.
 - **A refused push, pull request or merge ends the run as `not_delivered`** (`approval_declined`), also when an
-  earlier call was done. `routes.denied` may only go to an `only_on_fail` stage, and the run still ends as
-  `not_delivered`. `needs_approval` and `timed_out` may not lead to another step. Such a call cannot be on an
-  `only_on_fail` or `finally` stage. A caller sees such a child as `escalated`, so that route may not lead to
-  another step either.
+  earlier call was done. `routes.denied` may only go to an `only_on_fail` stage, without a `loop`. The run still
+  ends as `not_delivered` after that undo. `needs_approval` and `timed_out` may not lead to another step. Such a
+  call cannot be on an `only_on_fail` or `finally` stage.
+- If that undo fails, the run still ends as `not_delivered`, and the answer says so:
+  `{"kind": "not_delivered", "body": {"reason_code": "undo_failed"}}`. Without a failed undo there is no `body`.
+- **A refusal in a child ends every flow above it as `not_delivered` too**, before any of their routes is looked
+  at. Those flows run their `finally` stages, but no undo of their own.
 
 ### `{"fill": "…"}`: text only the client fills
 
@@ -538,10 +543,13 @@ The client stops at the first call that is not done. For `after` its receipt lis
 The client does not start the step or show the question, and gives a `reason_code`: `fill_too_long` or
 `missing_stage_output`.
 
-- For a step it is in a `failed` receipt. The stage fails at once: no retry, and nothing to undo for it.
+- For a step it is in a `failed` receipt. The stage fails at once: no retry, and nothing to undo for it. An undo
+  on its way runs only for earlier work, and `finally` stages run as always.
 - For a question it is in the respond request, instead of `choice`. The gate fails, and nothing is approved. Its
-  `failed` route may not go on. Anything else is refused with `400`: `invalid_reason_code`, or
-  `unexpected_reason_code` on a wait without such a text.
+  `failed` route may not go on, and neither may a choice or fallback of an `ask` on that route. Anything else is
+  refused with `400`: `invalid_reason_code`, or `unexpected_reason_code` on a wait without such a text.
+- A receipt's `reason_code` must be one of these two as well, and only a catalog flow takes one. Anything else is
+  `400 invalid_reason_code`, and nothing of it is stored.
 
 ## Callers
 

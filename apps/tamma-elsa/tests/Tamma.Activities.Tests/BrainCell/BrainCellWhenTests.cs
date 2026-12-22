@@ -91,7 +91,7 @@ public class BrainCellWhenTests
         IEnumerable<string> Check(string inputs, params string[] childStages)
         {
             var child = SampleSubFlows.File("sample-child", Flow(Mode, childStages), contract);
-            var parent = SampleSubFlows.File("sample", Flow("", Sub("run", "sample-child", Plain, inputs: inputs)));
+            var parent = SampleSubFlows.File("sample", Flow("", S("first"), Sub("run", "sample-child", Plain, inputs: inputs)));
             return BrainFlowSubflows.Check(new[] { child, parent }).Refused.SelectMany(r => r.Problems).Select(p => p.Detail);
         }
 

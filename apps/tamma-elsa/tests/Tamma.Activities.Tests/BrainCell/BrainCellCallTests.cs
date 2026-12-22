@@ -229,7 +229,7 @@ public class BrainCellCallTests
         var undoing = Refuse("push", """ "routes": {"denied": {"goto": "u"}} """);
         undoing.CurrentStageId.Should().Be("u");
         Ended(Send(undoing), DesktopDirectiveKinds.NotDelivered, "approval_declined");
-        Ended(Fail(undoing), DesktopDirectiveKinds.Escalate, CatalogFlowPolicy.ReasonUndoFailed);
+        Ended(Fail(undoing), DesktopDirectiveKinds.NotDelivered, CatalogFlowPolicy.ReasonUndoFailed);
         Ended(Send(Refuse("commit", """ "routes": {"denied": {"goto": "u"}} """)), DesktopDirectiveKinds.Escalate, CatalogFlowPolicy.ReasonFailedAndUndone);
     }
 
@@ -373,7 +373,7 @@ public class BrainCellCallTests
     public void A_caller_does_not_run_a_flow_with_such_a_call_again_by_itself()
     {
         var child = SampleSubFlows.File("sample-child", Flow("", S("look"), Git("save", "commit")), SampleSubFlows.NoInputs);
-        BrainFlowFile Caller(string routes) => SampleSubFlows.File("plan", Flow(""" "loops": {"again": {"max": 1}} """, SampleSubFlows.Sub("run", "sample-child", routes)));
+        BrainFlowFile Caller(string routes) => SampleSubFlows.File("plan", Flow(""" "loops": {"again": {"max": 1}} """, S("first"), SampleSubFlows.Sub("run", "sample-child", routes)));
         const string rest = """ "escalated": "escalate", "halted": "halt" """;
         BrainFlowSubflows.Check(new[] { child, Caller($"\"routes\": {{\"completed\": \"next\", {rest}}}") }).Refused.Should().BeEmpty();
         BrainFlowSubflows.Check(new[] { child, Caller("""
@@ -451,5 +451,46 @@ public class BrainCellCallTests
         CatalogCalls.AreValid(List(("call-0", "Some free text")), 1).Should().BeFalse();
         CatalogFlowPolicy.ReceiptJsonFor(new StepReceipt { Status = ReceiptStatus.Succeeded, Calls = List(("call-0", "Some free text")) }).Should().NotContain("free text");
         CatalogFlowPolicy.ReceiptJsonFor(new StepReceipt { Status = ReceiptStatus.Failed, ReasonCode = "Some free text" }).Should().NotContain("free text");
+    }
+
+    [Test]
+    public void A_loop_that_runs_out_does_not_turn_a_refused_delivery_into_another_one()
+    {
+        const string loops = """ "loops": {"l": {"max": 1}} """;
+        const string denied = "may only go to an only_on_fail stage";
+        const string onward = "must not lead to another step";
+        string[] Stages(string routes) => new[] { Git("a", "push", $"\"routes\": {{{routes}}}"), Git("local", "merge"), S("u", Undo) };
+        Refused(denied, loops, Stages(""" "denied": {"goto": "u", "loop": "l"}, "failed": {"goto": "local"} """));
+        Refused(denied, loops, Stages(""" "denied": {"goto": "u", "loop": "l", "else": {"goto": "local"}} """));
+        Refused(denied, loops, Stages(""" "denied": {"goto": "u", "loop": "l", "else": "escalate"} """));
+        // A used-up loop without an else takes the failed route, also after an approval that never came.
+        Refused(onward, loops, Git("a", "push", """ "human_approval_action": "ship", "routes": {"timed_out": {"goto": "u", "loop": "l"}, "failed": {"goto": "local"}} """), Git("local", "merge"), S("u", Undo));
+        Accepted("", Stages(""" "denied": {"goto": "u"}, "failed": {"goto": "local"} """));
+    }
+
+    [Test]
+    public void A_persons_own_choice_against_a_delivery_is_a_refusal_too()
+    {
+        var asked = Done(Begin(null, "", Git("a", "push", """ "routes": {"needs_approval": {"ask": {"choices": {"yes": "retry", "no": "escalate", "stop": "halt"}}}} """)), ActionOutcome.NeedsApproval);
+        Ended(Answer(asked, "no"), DesktopDirectiveKinds.NotDelivered, "approval_declined");
+        Ended(Answer(asked, "stop"), DesktopDirectiveKinds.NotDelivered, "approval_declined");
+        Answer(asked, "yes").CurrentStageId.Should().Be("a");
+    }
+
+    [Test]
+    public void A_failed_undo_after_a_refusal_is_not_delivered_and_says_that_the_undo_failed()
+    {
+        CatalogFlowState Refuse(string undo, params string[] more)
+            => Done(Begin(null, "", new[] { Git("a", "push", """ "routes": {"denied": {"goto": "u"}} """), S("u", undo) }.Concat(more).ToArray()), ActionOutcome.Denied);
+        foreach (var undo in new[] { Undo, Undo + """, "routes": {"failed": "halt"} """, Undo + """, "routes": {"failed": "escalate"} """ })
+            Ended(Fail(Refuse(undo)), DesktopDirectiveKinds.NotDelivered, "undo_failed");
+        // A later undo stage and the finally stages still run, and change nothing about it.
+        var later = Fail(Refuse(Undo + """, "routes": {"failed": "next"} """, S("v", Undo), S("f", """ "finally": true """)));
+        later.CurrentStageId.Should().Be("v");
+        later = Send(later);
+        later.CurrentStageId.Should().Be("f");
+        Ended(Send(later), DesktopDirectiveKinds.NotDelivered, "undo_failed");
+        // The client is gone halfway through the undo: nobody can say that it is done.
+        Ended(Stored(CatalogFlowPolicy.Advance(Refuse(Undo), WaitForDesktopStepActivity.OutcomeExpired, null)), DesktopDirectiveKinds.NotDelivered, "undo_failed");
     }
 }

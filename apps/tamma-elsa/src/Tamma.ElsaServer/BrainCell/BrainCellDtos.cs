@@ -1969,6 +1969,13 @@ public sealed class CompleteBody
     public NarrationCue? Narration { get; init; }
 }
 
+/// <summary>Sent with <c>not_delivered</c> only when the undo after a refused push, pull request or merge failed.</summary>
+public sealed class NotDeliveredBody
+{
+    /// <summary><c>undo_failed</c>: some of the work that led up to it may still be there.</summary>
+    [JsonPropertyName("reason_code")] public required string ReasonCode { get; init; }
+}
+
 // ─── InternalCellDecision (adjacently tagged: kind + body) ──────────────────
 
 [JsonConverter(typeof(InternalCellDecisionConverter))]
@@ -1994,7 +2001,8 @@ public abstract record InternalCellDecision
         public override string Kind => KindComplete;
     }
 
-    public sealed record NotDelivered : InternalCellDecision
+    /// <param name="Body">Only when there is something besides "not delivered" to tell the person.</param>
+    public sealed record NotDelivered(NotDeliveredBody? Body = null) : InternalCellDecision
     {
         public override string Kind => KindNotDelivered;
     }
@@ -2041,7 +2049,8 @@ public sealed class InternalCellDecisionConverter : JsonConverter<InternalCellDe
             InternalCellDecision.KindExecute => new InternalCellDecision.Execute(Body<InternalStep>()),
             InternalCellDecision.KindComplete => new InternalCellDecision.Complete(
                 body.ValueKind == JsonValueKind.Object ? body.Deserialize<CompleteBody>(options) : null),
-            InternalCellDecision.KindNotDelivered => new InternalCellDecision.NotDelivered(),
+            InternalCellDecision.KindNotDelivered => new InternalCellDecision.NotDelivered(
+                body.ValueKind == JsonValueKind.Object ? body.Deserialize<NotDeliveredBody>(options) : null),
             InternalCellDecision.KindEscalate => new InternalCellDecision.Escalate(Body<EscalationDirective>()),
             InternalCellDecision.KindHalt => new InternalCellDecision.Halt(Body<HaltReason>()),
             InternalCellDecision.KindSpawnSubWorkflows => new InternalCellDecision.SpawnSubWorkflows(Body<SpawnSubWorkflowsBody>()),
@@ -2079,6 +2088,10 @@ public sealed class InternalCellDecisionConverter : JsonConverter<InternalCellDe
             case InternalCellDecision.Complete { Body: { } completeBody }:
                 writer.WritePropertyName("body");
                 JsonSerializer.Serialize(writer, completeBody, options);
+                break;
+            case InternalCellDecision.NotDelivered { Body: { } notDeliveredBody }:
+                writer.WritePropertyName("body");
+                JsonSerializer.Serialize(writer, notDeliveredBody, options);
                 break;
             case InternalCellDecision.Complete:
             case InternalCellDecision.NotDelivered:

@@ -40,21 +40,19 @@ public class BrainFlowSubflowsTests
     }
 
     [Test]
-    public void A_refused_delivery_in_a_child_leads_to_no_other_step()
+    public void No_flow_can_start_with_another_flow()
     {
-        const string because = "must not lead to another step";
-        string To(string route) => $"\"routes\": {{\"completed\": \"next\", \"escalated\": {route}, \"halted\": \"halt\"}}";
-        BrainFlowFile Calling(string route, string child = "sample-child") => SampleSubFlows.File("sample-caller", Flow("",
-            S("first", """ "on_fail": {"goto": "undo"} """), Sub("run", child, To(route)), S("merge"), S("undo", """ "only_on_fail": true """)));
-        BrainFlowFile Child(string key) => SampleSubFlows.File("sample-child", Flow("", S("look"), BrainCellCallTests.Git("send", key)));
-
-        foreach (var route in new[] { "\"next\"", """{"goto": "merge"}""", """{"ask": {"choices": {"yes": "next", "no": "escalate"}}}""" })
-        {
-            Why(Calling(route), Child("push")).Should().Contain(because, route);
-            Why(Calling(route, "sample-mid"), SampleSubFlows.File("sample-mid", Flow("", S("look"), Sub("run", "sample-child", Plain))), Child("push")).Should().Contain(because);
-            Why(Calling(route), Child("commit")).Should().NotContain(because);
-        }
-        foreach (var route in new[] { "\"escalate\"", """{"goto": "undo"}""" }) Why(Calling(route), Child("push")).Should().BeEmpty();
+        const string because = "must not start with another flow";
+        const string inputs = """ "inputs": {"mode": ["short", "full"]} """;
+        const string some = """ "when": [{"input": "mode", "in": ["full"]}] """;
+        string Main(string top, params string[] stages) => Why(SampleSubFlows.File("sample-caller", Flow(top, stages)), Leaf());
+        Main("", Sub("run", "sample-child", Plain), S("b")).Should().Contain(because);
+        Main(inputs, S("a", some), Sub("run", "sample-child", Plain), S("b")).Should().Contain(because, "the first stage can be skipped");
+        Main(inputs, Sub("run", "sample-child", Plain + "," + some), S("b")).Should().Contain(because);
+        Main("", S("a"), Sub("run", "sample-child", Plain)).Should().BeEmpty();
+        Main("", Gate("a", """ "routes": {"pass": "next"} """), Sub("run", "sample-child", Plain)).Should().BeEmpty("a main flow may start with a question");
+        // One file by itself is refused too, before it is ever published.
+        BrainFlowSubflows.ProblemsIn(SampleSubFlows.File("sample-caller", Flow("", Sub("run", "sample-child", Plain)))).Should().Contain(p => p.Detail.Contains(because));
     }
 
     [Test]
@@ -119,9 +117,9 @@ public class BrainFlowSubflowsTests
         var child = SampleSubFlows.File("sample-child", Flow(""" "outcomes": {"found": "complete"} """, S("look", """ "routes": {"pass": {"end": "found"}} """)));
         string With(string more) => $$""" "routes": {{{more}}"completed": "next", "escalated": "escalate", "halted": "halt"} """;
         var ok = With("\"found\": \"next\",");
-        Refused(SampleSubFlows.File("sample-caller", Flow("", Sub("run", "sample-child", ok), S("b"))), child).Should().BeEmpty();
-        Why(SampleSubFlows.File("sample-caller", Flow("", Sub("run", "sample-child", With("")), S("b"))), child).Should().Contain("no route for the outcome 'found'");
-        Why(SampleSubFlows.File("sample-caller", Flow("", Sub("run", "sample-child", ok), S("b"))), Leaf()).Should().Contain("'found'").And.Contain("has no such outcome");
+        Refused(SampleSubFlows.File("sample-caller", Flow("", S("first"), Sub("run", "sample-child", ok), S("b"))), child).Should().BeEmpty();
+        Why(SampleSubFlows.File("sample-caller", Flow("", S("first"), Sub("run", "sample-child", With("")), S("b"))), child).Should().Contain("no route for the outcome 'found'");
+        Why(SampleSubFlows.File("sample-caller", Flow("", S("first"), Sub("run", "sample-child", ok), S("b"))), Leaf()).Should().Contain("'found'").And.Contain("has no such outcome");
 
         var clash = SampleSubFlows.File("sample-child", Flow(""" "outcomes": {"escalated": "complete"} """, S("look")));
         Why(Caller("sample-child"), clash).Should().Contain("'escalated'");
@@ -133,7 +131,7 @@ public class BrainFlowSubflowsTests
         var services = BrainFlowLoader.PrivateServices();
         IEnumerable<string> Rules(Action<JsonObject> change)
         {
-            var f = SampleSubFlows.File("sample", Flow("", Sub("run", "sample-child", version: "^1.0.0")), change: change);
+            var f = SampleSubFlows.File("sample", Flow("", S("first"), Sub("run", "sample-child", version: "^1.0.0")), change: change);
             return BrainFlowValidator.Read(f.Json, f.Path, services).Problems.Select(p => p.Rule);
         }
         Rules(_ => { }).Should().BeEmpty();

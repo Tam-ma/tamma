@@ -291,6 +291,10 @@ public sealed record CatalogPendingAsk
     /// <summary>False when the stage's action never happened, so an unanswered pause has nothing to undo.</summary>
     public bool CanUndo { get; init; }
 
+    /// <summary>The step did not even start, so only the undo of earlier work may run.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool NeverStarted { get; init; }
+
     /// <summary>It waits until a person answers or cancels the run.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool NoTimeout { get; init; }
