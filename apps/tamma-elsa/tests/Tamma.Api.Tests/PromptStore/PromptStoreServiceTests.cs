@@ -2,6 +2,7 @@ using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
 using NUnit.Framework;
 using Tamma.Api.Services.PromptStore;
+using Tamma.Api.Services.PromptStore.Published;
 using Tamma.Api.Tests.PromptStore.Published;
 using Tamma.Api.Tests.Infrastructure;
 using Tamma.Core;
@@ -122,6 +123,7 @@ public class PromptStoreServiceTests
     [TestCase("  ")]
     public async Task RenderRoleActionAsync_ARequiredVariableWithoutAValue_FailsAndNamesIt(string? value)
     {
+        var tenantId = Guid.Parse("11111111-2222-3333-4444-555555555555");
         var files = MadeUpPrompts.Files();
         files[$"{Role}/{Action}"] = SignedPromptStore.File(MadeUpPrompts.Task(Role, Action),
             extra: "variables: workItemJson, contextFindings, conventions\nrequired: workItemJson\n");
@@ -129,20 +131,20 @@ public class PromptStoreServiceTests
         var variables = new Dictionary<string, string> { ["conventions"] = "private value" };
         if (value is not null) variables["workItemJson"] = value;
 
-        var error = (await service.Invoking(s => s.RenderRoleActionAsync(null, Guid.NewGuid(), Role, Action, variables))
+        var error = (await service.Invoking(s => s.RenderRoleActionAsync(null, tenantId, Role, Action, variables))
             .Should().ThrowAsync<TammaError>()).Which;
 
         error.Code.Should().Be(PromptStoreService.MissingVariableCode);
         error.Retryable.Should().BeFalse();
         error.Message.Should().Contain("workItemJson").And.NotContain("private value").And.NotContain("Made-up");
         variables["workItemJson"] = "{}";
-        await service.Invoking(s => s.RenderRoleActionAsync(null, Guid.NewGuid(), Role, Action, variables)).Should().NotThrowAsync();
+        await service.Invoking(s => s.RenderRoleActionAsync(null, tenantId, Role, Action, variables)).Should().NotThrowAsync();
     }
 
     [Test]
     public async Task RenderRoleActionAsync_AnUndeclaredPlaceholderNobodyFilled_FailsAndNamesIt()
     {
-        var tenantId = Guid.NewGuid();
+        var tenantId = Guid.Parse("11111111-2222-3333-4444-555555555555");
         await _service.UpsertRoleActionForTenantAsync(tenantId, null, Role, Action,
             new UpsertPromptInput(Template: "Do {{workItemJson}} with {{typo}}", SystemPrompt: null, Variables: new[] { "workItemJson" }, EnableTools: null, MaxTokens: null));
 
