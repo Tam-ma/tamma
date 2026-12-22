@@ -1,6 +1,6 @@
 {
   "catalog_version": 1,
-  "engine_version": 4,
+  "engine_version": 5,
   "engines": [
     {
       "engine": 1,
@@ -88,6 +88,24 @@
       "spec_fields_added": [
         "stages.on_fail",
         "stages.only_on_fail"
+      ]
+    },
+    {
+      "engine": 5,
+      "protocol_versions": [
+        "v1",
+        "v2",
+        "v3"
+      ],
+      "activities_added": [],
+      "inputs_added": [],
+      "spec_fields_added": [
+        "loops",
+        "outcomes",
+        "stages.result",
+        "stages.routes",
+        "stages.choices",
+        "stages.finally"
       ]
     }
   ],

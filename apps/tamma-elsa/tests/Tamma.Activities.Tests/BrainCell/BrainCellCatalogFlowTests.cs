@@ -665,6 +665,103 @@ public class BrainCellCatalogFlowTests
         }
     }
 
+    private static BrainFlowFile RoutedFlow() => BrainFlowCatalog.Parse(
+        CatalogFlowPolicy.BuildFlowDefinitionJson("emergency-rollback", "Emergency Rollback", new[] { "saas" }, JsonSerializer.Deserialize<CatalogFlowSpec>("""
+            { "loops": {"redo": {"max": 1}}, "outcomes": {"declined": "escalate"},
+              "stages": [
+                { "stage_id": "sort", "title": "Sort", "role": "devops", "kind": "work", "max_retries": 0, "result": ["ready", "unclear"],
+                  "routes": {"ready": "next", "unclear": {"goto": "sort", "loop": "redo"}, "failed": "ask"} },
+                { "stage_id": "confirm", "title": "Confirm", "role": "devops", "kind": "gate", "choices": {"yes": "Go ahead", "stop": "Stop"},
+                  "routes": {"yes": "next", "stop": {"end": "declined"}} },
+                { "stage_id": "tidy", "title": "Tidy", "role": "devops", "kind": "work", "max_retries": 0, "finally": true } ] }
+            """)!), "emergency-rollback/1.0.0.json");
+
+    private static StepReceipt Devops(string? result = null, ReceiptStatus status = ReceiptStatus.Succeeded)
+        => new() { Status = status, ExecutedRole = BrainRole.Devops, Result = result };
+
+    private static async Task<BrainCellResult<InternalCellDirectiveResponse>> TryRespondAsync(
+        TestCell cell, InternalCellDirectiveResponse at, string waitId, string choice, AnsweredBy by = AnsweredBy.User)
+        => await cell.Bridge(b => b.RespondAsync(new InternalCellRespondRequest
+        {
+            RunId = "run-catalog", Caller = Caller(CellPool.Saas), ElsaInstanceId = at.ElsaInstanceId, BookmarkToken = at.BookmarkToken,
+            WaitId = waitId, Choice = choice, AnsweredBy = by,
+        }, default));
+
+    private static InternalAwaitHuman WaitOf(InternalCellDirectiveResponse at) => at.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+
+    [Test]
+    [Category(ElsaRuntimeHarness.Category)]
+    public async Task A_routed_flow_runs_through_the_bridge()
+    {
+        await using var saas = await BuildCellAsync(CellPool.Saas, new[] { RoutedFlow() });
+        var start = (await saas.Bridge(b => b.StartAsync(StartRequest("emergency-rollback", CellPool.Saas), default))).Value!;
+
+        // A malformed result is refused and leaves the run where it is.
+        var refused = await saas.Bridge(b => b.NextStepAsync(new InternalCellNextStepRequest
+        {
+            RunId = "run-catalog", Caller = Caller(CellPool.Saas), ElsaInstanceId = start.ElsaInstanceId, BookmarkToken = start.BookmarkToken,
+            StepSeq = 1, StageId = "sort", Receipt = Devops("Some private text"),
+        }, default));
+        (refused.StatusCode, refused.Error).Should().Be((400, "invalid_result"));
+
+        var again = await saas.NextAsync(start, "sort", Devops("unclear"));
+        again.Decision.Should().BeOfType<InternalCellDecision.Execute>().Which.Step.StageId.Should().Be("sort");
+
+        // Not declared: a failed attempt, and this stage asks when it fails.
+        var asked = await saas.NextAsync(again, "sort", Devops("other"));
+        var ask = WaitOf(asked);
+        (ask.Kind, ask.ReasonCode).Should().Be((HumanWaitKind.Escalation, "result_not_declared"));
+        ask.Options.Select(o => o.Id).Should().Equal("retry", "abort");
+        (await TryRespondAsync(saas, asked, ask.WaitId, "retry", AnsweredBy.Auto)).Error.Should().Be("approval_requires_user");
+
+        var retried = (await TryRespondAsync(saas, asked, ask.WaitId, "retry")).Value!;
+        (await TryRespondAsync(saas, asked, ask.WaitId, "retry")).Error.Should().Be("not_awaiting_human", "the answer was already used");
+
+        var gate = await saas.NextAsync(retried, "sort", Devops("ready"));
+        var wait = WaitOf(gate);
+        wait.Options.Select(o => o.Label).Should().Equal("Go ahead", "Stop");
+        (await TryRespondAsync(saas, gate, wait.WaitId, "yes", AnsweredBy.Auto)).Error.Should().Be("approval_requires_user");
+        (await TryRespondAsync(saas, gate, wait.WaitId, "approve")).Error.Should().Be("invalid_choice");
+
+        var tidy = (await TryRespondAsync(saas, gate, wait.WaitId, "stop")).Value!;
+        tidy.Decision.Should().BeOfType<InternalCellDecision.Execute>().Which.Step.StageId.Should().Be("tidy");
+        var end = await saas.NextAsync(tidy, "tidy", Devops(status: ReceiptStatus.Failed));
+        end.Decision.Should().BeOfType<InternalCellDecision.Escalate>().Which.Directive.ReasonCode.Should().Be("declined");
+
+        // The answer that ended the run, sent again, gets the same ending.
+        (await TryRespondAsync(saas, gate, wait.WaitId, "stop")).Value!.Decision.Should().BeOfType<InternalCellDecision.Escalate>();
+
+        var state = JsonSerializer.Serialize(await saas.ExportStateAsync(start.ElsaInstanceId));
+        state.Should().NotContain("private text").And.NotContain("\"other\"");
+    }
+
+    [Test]
+    [Category(ElsaRuntimeHarness.Category)]
+    public async Task A_late_answer_to_an_expired_ask_gets_the_ending()
+    {
+        var clock = new ShiftedClock();
+        var flow = BrainFlowCatalog.Parse(CatalogFlowPolicy.BuildFlowDefinitionJson("emergency-rollback", "Emergency Rollback", new[] { "saas" }, new CatalogFlowSpec
+        {
+            Stages = new()
+            {
+                new() { StageId = "apply", Title = "Apply", Role = "devops", Kind = CatalogStageKinds.Work, MaxRetries = 0, Routes = new() { ["pass"] = CatalogRoute.Of(CatalogRouteKind.Next) } },
+            },
+        }), "emergency-rollback/1.0.0.json");
+        await using var saas = await BuildCellAsync(CellPool.Saas, new[] { flow }, clock);
+
+        var start = (await saas.Bridge(b => b.StartAsync(StartRequest("emergency-rollback", CellPool.Saas), default))).Value!;
+        var asked = await saas.NextAsync(start, "apply", Devops(status: ReceiptStatus.Blocked));
+        var wait = WaitOf(asked);
+        wait.ExpiresAtMs.Should().BePositive();
+
+        clock.Shift = TimeSpan.FromDays(30);
+        for (var i = 0; i < 2; i++)
+        {
+            var late = (await TryRespondAsync(saas, asked, wait.WaitId, "retry")).Value!;
+            late.Decision.Should().BeOfType<InternalCellDecision.Halt>().Which.Reason.Code.Should().Be(HaltCode.WaitExpired);
+        }
+    }
+
     [Test]
     public void CT2_Bounded_revise_cap_step_budget_and_wait_expiry_terminate_cleanly()
     {

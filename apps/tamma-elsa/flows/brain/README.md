@@ -105,7 +105,7 @@ starts, to the newest version in each pinned range, and recorded on the run. Dir
 
 ## Engine versions
 
-`BrainEngine.ApiVersion` (now 4) rises when the activities, their inputs, the catalog spec fields, the
+`BrainEngine.ApiVersion` (now 5) rises when the activities, their inputs, the catalog spec fields, the
 bridge protocol or the event shapes change. `BrainEngine.Introduced` and `SpecFieldsIntroduced` record
 which engine added each activity, input or spec field; the
 catalog's `engines` table lists them, with the bridge protocols each engine speaks. A test fails
@@ -153,6 +153,80 @@ A `work` or `review_vote` stage in a catalog spec can list the stages whose outp
 - The step budget does not cut an undo short. When it runs out after a stage with `on_fail`, the run
   cannot finish, so it goes to that undo.
 - An undo stage with an `action_key` counts only when the client reports the action as done.
+
+## Routing (`routes`, engine 5)
+
+Without routes a run goes straight down the list. With them, each stage says where the run goes next:
+
+```json
+{
+  "loops": { "redo": { "max": 2 } },
+  "outcomes": { "declined": "escalate" },
+  "stages": [
+    { "stage_id": "draft", "title": "Draft", "role": "architect", "kind": "work", "result": ["ready", "unclear"],
+      "routes": { "ready": "next", "unclear": { "goto": "draft", "loop": "redo", "else": "ask" }, "failed": "ask" } },
+    { "stage_id": "confirm", "title": "Confirm", "role": "product_owner", "kind": "gate",
+      "choices": { "yes": "Go ahead", "edit": "Change the draft", "stop": "Stop" },
+      "routes": { "yes": "next", "edit": { "goto": "draft", "loop": "redo" }, "stop": { "end": "declined" } } },
+    { "stage_id": "tidy", "title": "Tidy up", "role": "developer", "kind": "work", "finally": true }
+  ]
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `result` (stage) | The values the step can report in its receipt's `result`, up to 16. A missing or undeclared one is a failed attempt (`result_not_declared`). A malformed one is refused with `400 invalid_result`. |
+| `choices` (gate) | What the person can pick instead of approve and decline: up to 6 ids, each with a label of up to 40 characters. |
+| `routes` (stage) | A route for every result and choice, and for any reserved key below. |
+| `loops` (flow) | Up to 8 named counters, `max` 1 to 10. Routes that name the same loop share it. |
+| `outcomes` (flow) | Up to 16 ways to end, each `complete` or `escalate`. `completed` always exists. An outcome shows as the `reason_code` of `run.finished`. |
+| `finally` (stage) | Runs before the run ends, after any undo. At most 2, in list order. |
+
+Ids match `^[a-z][a-z0-9_-]{0,31}$`.
+
+| Route | Meaning |
+|---|---|
+| `"next"` | The next stage in the list that is not `only_on_fail` or `finally`. After the last one the run is `completed`. |
+| `{"goto": S, "loop": L, "else": R, "reset": [L]}` | Go to stage S. Going back, or to the same stage, needs a `loop`. At the loop's cap the run takes `else` (at most 3 in a chain). Without one the stage fails for good with `loop_cap_reached`. |
+| `{"end": O}`, `"complete"` | End with outcome O; `"complete"` is `{"end": "completed"}`. |
+| `"escalate"`, `"halt"` | End the run, without a pause. |
+| `"ask"`, `{"ask": {"choices": {C: R}, "reason": X}}` | Pause for a person. Plain `ask` offers `retry` and `abort` (`aborted_by_person`). |
+| `"retry"`, `{"retry": {"attempts": 1}}` | Only as a person's choice. Runs the stage again with all its retries; with `attempts: 1`, one more failure uses them up. |
+
+| Reserved key | Fires when | Without a route |
+|---|---|---|
+| `pass` | the step succeeded, or a plain gate was approved; not with `result` or `choices` | `next` |
+| `revise` | the step needs revision, or its proof is false | a retry if one is left, then `failed` |
+| `failed` | the retries are used up | `escalate` |
+| `blocked` | the client is blocked | `ask` |
+| `denied` | the action was refused, or an approval declined | end without undo; on a gate, `failed` when it has a route |
+| `needs_approval` | the action still needs approval | ask: approve runs the stage again, deny is `denied` |
+| `timed_out` | the wait of a gate, or of a stage's own approval, ran out | on a gate `failed`; else `halt` |
+
+`hash_changed`, `depth_limit` and `next_flow` are reserved and refused for now.
+
+What the checker also refuses:
+
+- A stage no route leads to, or one that can never end the run.
+- `reset` or `retry` on a route no person picked.
+- `only_on_fail` as a target of anything but `failed`, `denied` or `timed_out`. Inside an undo, routes are
+  `next`, `escalate` or `halt`; a failure there always ends as `undo_failed`.
+- A stage that changes something (it has a tool other than `read`, `grep` and `glob`) and reads a stage
+  the run can skip on the way. A stage that only reads may do that.
+- `failed`, `blocked` and the like completing the run, unless a person picked it. An action that still
+  needs approval cannot go to `next` either.
+- `on_revise_stage` and `max_revise_rounds`. `on_fail` still works in place of `routes.failed`, but not
+  both in one version. It goes to the undo at once, so it needs `max_retries: 0`. Leaving the field out
+  means 2 retries.
+
+At run time:
+
+- A pause waits as long as an approval does (`timeout_seconds`, else an hour) and survives a restart.
+  Unanswered, it ends the run with `wait_expired`, after the undo the stage's `failed` route has.
+  An answer that comes late or twice gets the run's ending. Only a person can answer.
+- `max_steps` caps the whole run. Pauses and gates cost nothing. An undo and `finally` still run.
+- Whatever a `finally` stage reports, the ending and its reason stay. It is skipped only when the run
+  is cancelled or the client never comes back.
 
 ## Callers
 

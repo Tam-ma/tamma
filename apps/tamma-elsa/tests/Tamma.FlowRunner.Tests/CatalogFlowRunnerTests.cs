@@ -152,6 +152,35 @@ public class CatalogFlowRunnerTests
         Lines(declineOut).Last()["detail"]!.GetValue<string>().Should().Be("not_delivered");
     }
 
+    [Test]
+    public async Task Dry_run_follows_routes_and_can_be_told_the_result()
+    {
+        var spec = System.Text.Json.JsonSerializer.Deserialize<CatalogFlowSpec>("""
+            { "loops": {"redo": {"max": 1}},
+              "stages": [
+                { "stage_id": "sort", "title": "Sort", "role": "developer", "kind": "work", "max_retries": 0, "result": ["unclear", "ready"],
+                  "routes": {"unclear": {"goto": "sort", "loop": "redo", "else": "ask"}, "ready": "next"} },
+                { "stage_id": "work", "title": "Work", "role": "developer", "kind": "work" },
+                { "stage_id": "tidy", "title": "Tidy", "role": "developer", "kind": "work", "finally": true } ] }
+            """)!;
+        var file = WriteFlow("plan", "Plan", new[] { "desktop", "saas" }, spec);
+
+        var (code, output, err) = await RunAsync("dry-run", "--definition", file);
+        code.Should().Be(0, err + output);
+        Replies(output).Should().Equal("receipt:sort", "receipt:work", "receipt:tidy");
+        Lines(output).Last()["detail"]!.GetValue<string>().Should().Be("complete");
+
+        var stubs = Path.Combine(_tmp, "unclear.json");
+        await File.WriteAllTextAsync(stubs, """{"steps":{"sort":{"receipt":{"result":"unclear"}}}}""");
+        (code, output, err) = await RunAsync("dry-run", "--definition", file, "--stubs", stubs);
+        code.Should().Be(0, err + output);
+        Replies(output).Should().Equal("receipt:sort", "receipt:sort", "answer:sort", "receipt:tidy");
+        Lines(output).Last()["detail"]!.GetValue<string>().Should().Be("escalate:aborted_by_person");
+
+        static IEnumerable<string> Replies(string output) => Lines(output).Where(e => e["type"]!.GetValue<string>() == "client.reply")
+            .Select(r => $"{r["kind"]!.GetValue<string>()}:{r["stage_id"]!.GetValue<string>()}");
+    }
+
     private string WriteFlow(string definitionId, string name, IReadOnlyList<string> pools, CatalogFlowSpec spec)
     {
         var dir = Directory.CreateDirectory(Path.Combine(_tmp, "definitions", definitionId));
