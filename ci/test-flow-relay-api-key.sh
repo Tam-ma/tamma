@@ -12,7 +12,7 @@ mkdir -p "$work/bin"
 
 cat > "$work/bin/ssh" <<'EOF'
 #!/usr/bin/env bash
-[ -z "${CLOUDFLARE_API_TOKEN:-}${CLOUDFLARE_ACCOUNT_ID:-}" ] || { echo "ssh sees the Cloudflare token" >> "$WORLD/faults"; }
+[ -z "${CLOUDFLARE_API_TOKEN:-}${CLOUDFLARE_ACCOUNT_ID:-}${GH_TOKEN:-}" ] || { echo "ssh sees a token" >> "$WORLD/faults"; }
 printf '%s\n' "$*" >> "$WORLD/argv"
 while [ "$1" != bash ]; do shift; done
 exec bash -c "$*"
@@ -30,12 +30,29 @@ case "$1 $2" in
 "secret put")
   [ "$3 $4 $5" = "FLOW_RELAY_API_KEYS --name tamma-brain-lite" ] || { echo "wrote $3" >> "$WORLD/faults"; exit 1; }
   echo put >> "$WORLD/puts"
+  [ "$(cat "$WORLD/last")" = idle ] || echo "wrote without asking for Lite deploys right before" >> "$WORLD/faults"
+  echo asked-for > "$WORLD/last"
   value="$(cat)"
   if [ "$(wc -l < "$WORLD/puts")" -gt "${LOSE_PUTS:-0}" ]; then printf '%s' "$value" > "$WORLD/worker/$3"; fi ;;
 *) exit 1 ;;
 esac
 EOF
-chmod +x "$work/bin/ssh" "$work/bin/npx"
+# Each call takes the next line of $WORLD/lite: a run's status, `broken` or
+# `down`. Without lines, no deploy is open.
+cat > "$work/bin/gh" <<'EOF'
+#!/usr/bin/env bash
+[ "$*" = "api repos/Tam-ma/tamma-brain/actions/workflows/deploy-lite.yml/runs?per_page=100" ] && [ "$GH_TOKEN" = test-gh ] || exit 1
+next="$(head -1 "$WORLD/lite")"
+sed 1d "$WORLD/lite" > "$WORLD/lite.rest" && mv "$WORLD/lite.rest" "$WORLD/lite"
+echo busy > "$WORLD/last"
+case "$next" in
+down) exit 1 ;;
+broken) echo '{"message":"Not Found"}' ;;
+"" | completed) echo idle > "$WORLD/last"; echo '{"workflow_runs":[{"status":"completed"}]}' ;;
+*) echo "{\"workflow_runs\":[{\"status\":\"completed\"},{\"status\":\"$next\"}]}" ;;
+esac
+EOF
+chmod +x "$work/bin/ssh" "$work/bin/npx" "$work/bin/gh"
 
 # The relay checks the signature with its own code (openssl), not the probe's.
 cat > "$work/relay.py" <<'EOF'
@@ -67,14 +84,14 @@ new_world() {
   export WORLD="$work/$1"
   mkdir -p "$WORLD/worker" "$WORLD/the server"
   printf 'brain-key' > "$WORLD/worker/FLOW_RELAY_KEYS"
-  : > "$WORLD/faults"; : > "$WORLD/argv"; : > "$WORLD/puts"; : > "$WORLD/log"
+  : > "$WORLD/faults"; : > "$WORLD/argv"; : > "$WORLD/puts"; : > "$WORLD/log"; : > "$WORLD/lite"
   echo "$WORLD" > "$work/world"
   server="$WORLD/the server"
 }
 run() {
   : > "$WORLD/puts"
   env PATH="$work/bin:$PATH" VPS_TARGET=user@host VPS_KEY_FILE=none VPS_DEPLOY_PATH="$server" \
-    CLOUDFLARE_API_TOKEN=test-token CLOUDFLARE_ACCOUNT_ID=test-account \
+    CLOUDFLARE_API_TOKEN=test-token CLOUDFLARE_ACCOUNT_ID=test-account GH_TOKEN=test-gh LITE_WAIT=30 LITE_POLL=0 \
     RELAY_URL="http://127.0.0.1:$(cat "$work/port")/v1/lite/flow-store" RELAY_WAIT=0 "$@" \
     bash scripts/deploy/flow-relay-api-key.sh >> "$WORLD/log" 2>&1
 }
@@ -141,10 +158,50 @@ rm "$WORLD/worker/FLOW_RELAY_KEYS"
 if run; then fail "a Worker without FLOW_RELAY_KEYS passed"; fi
 [ ! -s "$WORLD/puts" ] && [ -z "$(ls -A "$server")" ] || fail "something was changed without FLOW_RELAY_KEYS"
 
+# Lists the relay refuses: refused on the server, and by the check before the write.
+k="$(printf 'A%.0s' $(seq 43))"
+long="api-$(printf 'a%.0s' $(seq 29))"
 new_world damaged
-echo broken > "$server/flow-relay-api-keys"
-if run; then fail "a damaged key file passed"; fi
-[ "$(cat "$server/flow-relay-api-keys")" = broken ] && [ ! -s "$WORLD/puts" ] || fail "a damaged key file was replaced"
+for list in broken "" "r-a:$k" "apix:$k" "API-A:$k" "api-a_b:$k" "$long:$k" "api-a:${k}A" "api-a:${k%A}" "api-a:${k%A}B" "api-a:${k%A}=" \
+  "api-a:$k"$'\n'"api-a:$k" "api-a:$k"$'\n'"r-b:$k" "api-a:$k"$'\n'"api-b:$k"$'\n'"api-c:$k"; do
+  printf '%s\n' "$list" > "$server/flow-relay-api-keys"
+  cp "$server/flow-relay-api-keys" "$WORLD/before"
+  if run ROTATE=true; then fail "a damaged key file passed"; fi
+  cmp -s "$WORLD/before" "$server/flow-relay-api-keys" && [ ! -s "$WORLD/puts" ] && [ ! -e "$server/flow-relay-api-keys.new" ] \
+    || fail "a damaged key file changed something"
+  if deploy; then fail "a deploy with a damaged key file passed"; fi
+  if bash scripts/deploy/flow-relay-api-key-server.sh . verify < "$WORLD/before" 2>/dev/null; then fail "verify passed a bad list"; fi
+done
+printf '%s\n' "${long%a}:$k" "api-b:$k" | bash scripts/deploy/flow-relay-api-key-server.sh . verify || fail "verify refused a good list"
+
+# The check before the write is made in the job too, whatever the server prints.
+new_world bad-answer
+mkdir "$WORLD/bin"
+printf '#!/usr/bin/env bash\ncat >/dev/null; echo "r-a:%s"\n' "$k" > "$WORLD/bin/ssh"
+chmod +x "$WORLD/bin/ssh"
+if run PATH="$WORLD/bin:$work/bin:$PATH"; then fail "a bad list from the server passed"; fi
+[ ! -s "$WORLD/puts" ] || fail "a bad list was written"
+
+new_world lite-busy
+printf 'queued\nin_progress\ncompleted\nin_progress\ncompleted\n' > "$WORLD/lite"
+run || { cat "$WORLD/log"; fail "waiting for a Lite deploy"; }
+[ ! -s "$WORLD/lite" ] || fail "it did not wait for every Lite deploy"
+checks "waiting for a Lite deploy"
+
+for answer in down broken; do
+  new_world "lite-$answer"
+  echo "$answer" > "$WORLD/lite"
+  if run; then fail "it went on without knowing the Lite deploys ($answer)"; fi
+  grep -q "Could not read tamma-brain's Lite deploy runs" "$WORLD/log" || fail "no clear message ($answer)"
+  [ ! -s "$WORLD/puts" ] && [ -z "$(ls -A "$server")" ] || fail "something was changed ($answer)"
+done
+
+# One that starts after the first look, and does not end in time.
+new_world lite-stuck
+printf 'completed\nqueued\nqueued\n' > "$WORLD/lite"
+if run LITE_WAIT=0; then fail "it did not stop for a Lite deploy that goes on"; fi
+grep -q "still queued or running" "$WORLD/log" || fail "no clear message for a Lite deploy that goes on"
+[ ! -s "$WORLD/puts" ] || fail "it wrote during a Lite deploy"
 
 # The signature tamma-brain's Worker and the C# reader also test against.
 signed="$(python3 -I -c '

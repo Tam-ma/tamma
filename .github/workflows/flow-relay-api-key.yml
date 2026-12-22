@@ -3,7 +3,8 @@
 # Run it once before the first deploy that needs the key, and to rotate the key.
 #
 # tamma-brain's Lite deploy waits while a run of this file is in progress, so it
-# is not a reusable workflow: such a run would be listed under its caller.
+# is not a reusable workflow: such a run would be listed under its caller. This
+# one waits in turn while a Lite deploy is queued or running.
 name: Flow relay API key
 
 on:
@@ -27,7 +28,7 @@ jobs:
     name: Set the API's relay key
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     environment: production
     steps:
       - uses: actions/checkout@v4
@@ -50,6 +51,7 @@ jobs:
           VPS_DEPLOY_PATH: ${{ secrets.VPS_DEPLOY_PATH }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          GH_TOKEN: ${{ github.token }}
           ROTATE: ${{ inputs.rotate }}
         run: VPS_KEY_FILE=~/.ssh/deploy_key bash scripts/deploy/flow-relay-api-key.sh
       - name: Remove the SSH key

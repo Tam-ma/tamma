@@ -11,6 +11,8 @@
 #   commit            keeps the new key, once the relay has accepted it
 #   check             fails when there is no key
 #   env               adds the API's key to .env.new and makes that the .env
+#   verify            fails when the list on stdin breaks the relay's rules
+#                     (flow-relay-api-key.sh runs this one, in the job)
 #
 # Only `prepare` prints keys, and only for the pipe that sets the Worker.
 set -euo pipefail
@@ -19,15 +21,22 @@ cd "$1"
 keys=flow-relay-api-keys
 bad() { echo "::error::$1" >&2; exit 1; }
 
+# The relay's own rules (docs/LITE-CLOUDFLARE.md in tamma-brain). It serves
+# nobody, the Brain cells included, while a list breaks one: 1 or 2 keys, ids of
+# at most 32 of [a-z0-9-] starting with `api-`, no id twice, keys of exactly 32
+# bytes. The last of a key's 43 characters holds 4 bits, so only 16 are valid.
+valid() {
+  ! grep -qvE '^api-[a-z0-9-]{0,28}:[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$' <<<"$1" \
+    && [ "$(wc -l <<<"$1")" -le 2 ] \
+    && [ -z "$(cut -d: -f1 <<<"$1" | sort | uniq -d)" ]
+}
+
 # The keys in a file, checked. A damaged file is never replaced: the API may
 # hold its key.
 read_keys() {
   local list
   list="$(cat "$1")"
-  if [ "$(grep -cE '^[a-z0-9-]{1,32}:[A-Za-z0-9_-]{43}$' <<<"$list")" != "$(wc -l <<<"$list" | tr -d ' ')" ] \
-    || [ "$(wc -l <<<"$list")" -gt 2 ]; then
-    bad "$1 on the server is damaged; nothing was changed."
-  fi
+  valid "$list" || bad "$1 on the server is damaged; nothing was changed."
   printf '%s\n' "$list"
 }
 
@@ -69,5 +78,6 @@ check | env)
     mv .env.new .env
   fi
   ;;
+verify) valid "$(cat)" || bad "The key list breaks the relay's rules; the Worker was not changed." ;;
 *) bad "unknown command" ;;
 esac
