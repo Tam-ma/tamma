@@ -113,10 +113,12 @@ public sealed class ToolDispatchRepositoryPinTests
             .Should().BeEquivalentTo(InputNotEvaluable, "a dispatch whose input can't be read is not checked for its repository");
 
     [Test]
-    public void The_debugging_workflow_passes_the_repository_to_its_diagnosis()
+    public void Every_workflow_that_starts_a_diagnosis_passes_the_repository_and_the_tenant()
     {
         var dispatches = TaxonomyDriftBuildTests.EnumerateDispatches("debug-diagnosis");
-        dispatches.Should().ContainSingle();
-        dispatches[0].Input.Should().NotBeNull().And.ContainKey("repository");
+        dispatches.Select(d => d.DispatchId).Should().Contain("DispatchTddDiagnosis").And.HaveCountGreaterThanOrEqualTo(2);
+        foreach (var dispatch in dispatches)
+            dispatch.Input.Should().NotBeNull($"{dispatch.Workflow}.{dispatch.DispatchId} must be checkable")
+                .And.ContainKeys("repository", "tenantId");
     }
 }
