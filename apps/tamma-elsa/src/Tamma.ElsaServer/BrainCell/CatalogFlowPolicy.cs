@@ -390,6 +390,10 @@ public static class CatalogFlowPolicy
             errors.Add("catalog spec needs at least one stage without only_on_fail");
     }
 
+    /// <summary>True when only undo stages lie between the two: a run ends after the undo block it entered.</summary>
+    private static bool SameUndoBlock(List<CatalogStageSpec> stages, int a, int b)
+        => stages.Skip(Math.Min(a, b)).Take(Math.Abs(a - b) + 1).All(s => s.OnlyOnFail);
+
     private static int IndexOf(List<CatalogStageSpec> stages, string? stageId)
         => string.IsNullOrWhiteSpace(stageId)
             ? -1
@@ -435,6 +439,8 @@ public static class CatalogFlowPolicy
                     errors.Add($"stage '{stage.StageId}': reads_stages '{read}' is a gate, which has no output");
                 else if (stages[readIndex].OnlyOnFail && !stage.OnlyOnFail)
                     errors.Add($"stage '{stage.StageId}': reads_stages '{read}' runs only after a failure");
+                else if (stages[readIndex].OnlyOnFail && !SameUndoBlock(stages, readIndex, i))
+                    errors.Add($"stage '{stage.StageId}': reads_stages '{read}' belongs to another undo");
                 else if (!CanRunBefore(spec, readIndex, i))
                     errors.Add($"stage '{stage.StageId}': reads_stages '{read}' always runs later");
             }
@@ -699,7 +705,7 @@ public static class CatalogFlowPolicy
         if (approved)
         {
             return stage.IsGate
-                ? AdvanceToNextStage(bumped)
+                ? WithinBudget(AdvanceToNextStage(bumped), stage)
                 : bumped with { CurrentStageApproved = true };
         }
 
@@ -708,6 +714,26 @@ public static class CatalogFlowPolicy
     }
 
     public static CatalogFlowState Advance(CatalogFlowState state, string outcome, string? receiptJson)
+        => WithinBudget(ApplyReceipt(state, outcome, receiptJson), state.CurrentStage);
+
+    /// <summary>
+    /// Stops the run before a step it has no budget for, so every step that ran is judged first.
+    /// Gates cost nothing, and the budget never cuts an undo short.
+    /// </summary>
+    private static CatalogFlowState WithinBudget(CatalogFlowState state, CatalogStageSpec? last)
+    {
+        if (state.IsTerminal || state.FailedStageId is not null || state.Steps < state.Spec.MaxSteps
+            || state.CurrentStage is not { IsGate: false })
+            return state;
+
+        const string reason = "step_budget_exhausted";
+        var message = $"Step budget ({state.Spec.MaxSteps}) exhausted.";
+        return last?.OnFail is not null
+            ? Fail(state, last, reason, message)
+            : Terminal(state, DesktopDirectiveKinds.Halt, reason, message);
+    }
+
+    private static CatalogFlowState ApplyReceipt(CatalogFlowState state, string outcome, string? receiptJson)
     {
         if (state.IsTerminal || state.CurrentStage is not { } stage) return state;
 
@@ -716,10 +742,6 @@ public static class CatalogFlowPolicy
 
         var nextSteps = state.Steps + 1;
         var progressed = state with { Steps = nextSteps };
-        // The step budget must not cut an undo short; undo stages only run forward or within their own caps.
-        if (nextSteps > state.Spec.MaxSteps && state.FailedStageId is null)
-            return Terminal(progressed, DesktopDirectiveKinds.Halt, "step_budget_exhausted",
-                $"Step budget ({state.Spec.MaxSteps}) exhausted.");
 
         StepReceipt? receipt = null;
         if (!string.IsNullOrWhiteSpace(receiptJson))
@@ -741,6 +763,13 @@ public static class CatalogFlowPolicy
             return Fail(progressed, stage, "blocked", message, canUndo: !denied);
         }
 
+        // The action is still waiting for an approval, so it has not happened.
+        if (outcome == WaitForDesktopStepActivity.OutcomeNeedsApproval || receipt.ActionOutcome == ActionOutcome.NeedsApproval)
+        {
+            return Fail(progressed, stage, "approval_missing",
+                $"Stage '{stage.StageId}' returned while its action still needs approval.", canUndo: false);
+        }
+
         // Validate executed_role integrity (CT-2).
         if (stage.IsAiStage)
         {
@@ -760,6 +789,10 @@ public static class CatalogFlowPolicy
 
         if (outcome == WaitForDesktopStepActivity.OutcomeFailed || receipt.Status == ReceiptStatus.Failed)
             return FailOrRetry(progressed, stage, "stage_failed", $"Stage '{stage.StageId}' failed.");
+
+        // An undo action counts only when the client says it was done.
+        if (stage.OnlyOnFail && !string.IsNullOrWhiteSpace(stage.ActionKey) && receipt.ActionOutcome != ActionOutcome.Done)
+            return FailOrRetry(progressed, stage, "missing_action_done", $"Undo stage '{stage.StageId}' did not confirm its action.");
 
         // Check review_vote / proof fields.
         var (proofState, proofReason) = EvaluateProof(stage, receipt);

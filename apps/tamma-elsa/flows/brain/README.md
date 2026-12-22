@@ -148,7 +148,9 @@ A `work` or `review_vote` stage in a catalog spec can list the stages whose outp
 - A refused action, or a "no" to a stage's own approval, ends the run without undo: that stage changed
   nothing. After an earlier change, use a gate stage with its own `on_fail`; it covers a "no" and an
   expired wait.
-- The step budget does not cut an undo short.
+- The step budget does not cut an undo short. When it runs out after a stage with `on_fail`, the run
+  cannot finish, so it goes to that undo.
+- An undo stage with an `action_key` counts only when the client reports the action as done.
 
 ## Callers
 

@@ -148,6 +148,70 @@ public class BrainCellOnFailTests
     }
 
     [Test]
+    public void A_step_that_ran_on_the_last_of_the_budget_is_still_undone()
+    {
+        var stages = new[] { Stage("a"), Stage("b", onFail: "u"), Stage("c"), Stage("u", undo: true) };
+        Break(Pass(Start(2, stages))).CurrentStageId.Should().Be("u");
+
+        // "b" changed something and "c" can no longer run.
+        var stopped = Pass(Pass(Start(2, stages)));
+        stopped.CurrentStageId.Should().Be("u");
+        stopped.FailedReasonCode.Should().Be("step_budget_exhausted");
+    }
+
+    [Test]
+    public void The_budget_stops_before_the_next_step_and_never_before_a_gate()
+    {
+        Pass(Start(1, Stage("a"), Stage("b"))).ReasonCode.Should().Be("step_budget_exhausted");
+        Pass(Start(1, Stage("a"))).TerminalKind.Should().Be(DesktopDirectiveKinds.Complete);
+
+        var gate = Pass(Start(1, Stage("a"), Stage("ok", kind: CatalogStageKinds.Gate), Stage("b")));
+        gate.CurrentStageId.Should().Be("ok");
+        CatalogFlowPolicy.ApplyHumanResponse(gate, false, "approve").ReasonCode.Should().Be("step_budget_exhausted");
+    }
+
+    [Test]
+    public void An_action_still_waiting_for_approval_is_not_done()
+    {
+        var start = Start(TwoChanges);
+        var waiting = Send(start, WaitForDesktopStepActivity.OutcomeNeedsApproval, ReceiptStatus.Succeeded, ActionOutcome.NeedsApproval);
+        waiting.TerminalKind.Should().Be(DesktopDirectiveKinds.Escalate);
+        waiting.ReasonCode.Should().Be("approval_missing");
+
+        Send(Break(start), WaitForDesktopStepActivity.OutcomeNeedsApproval, ReceiptStatus.Succeeded, ActionOutcome.NeedsApproval)
+            .ReasonCode.Should().Be(CatalogFlowPolicy.ReasonUndoFailed);
+    }
+
+    [TestCase(null, CatalogFlowPolicy.ReasonUndoFailed)]
+    [TestCase(ActionOutcome.Done, CatalogFlowPolicy.ReasonFailedAndUndone)]
+    public void An_undo_action_must_be_confirmed(ActionOutcome? action, string reason)
+    {
+        var undo = Stage("u", undo: true, kind: CatalogStageKinds.Bookkeeping) with { ActionKey = "sample.undo" };
+        var state = Break(Start(Stage("a", onFail: "u"), undo));
+        CatalogFlowPolicy.Advance(state, WaitForDesktopStepActivity.OutcomeSucceeded,
+                BrainCellWire.Serialize(new StepReceipt { Status = ReceiptStatus.Succeeded, ActionOutcome = action }))
+            .ReasonCode.Should().Be(reason);
+    }
+
+    [Test]
+    public void A_wrong_role_an_unreadable_receipt_and_a_used_up_revision_all_lead_to_undo()
+    {
+        var start = Start(TwoChanges);
+        CatalogFlowPolicy.Advance(start, WaitForDesktopStepActivity.OutcomeSucceeded, "not json").CurrentStageId.Should().Be("undo-first");
+        CatalogFlowPolicy.Advance(start, WaitForDesktopStepActivity.OutcomeSucceeded,
+            BrainCellWire.Serialize(new StepReceipt { Status = ReceiptStatus.Succeeded })).CurrentStageId.Should().Be("undo-first");
+
+        var looping = CatalogFlowPolicy.Initial("sample", JsonSerializer.Serialize(new CatalogFlowSpec
+        {
+            MaxReviseRounds = 0,
+            Stages = new() { Stage("a"), Stage("b", onFail: "u", onRevise: "a"), Stage("u", undo: true) },
+        }));
+        var revised = Send(Pass(looping), WaitForDesktopStepActivity.OutcomeNeedsRevision, ReceiptStatus.NeedsRevision);
+        revised.CurrentStageId.Should().Be("u");
+        revised.FailedReasonCode.Should().Be("revise_cap_reached");
+    }
+
+    [Test]
     public void The_failure_survives_storing_the_state()
     {
         var state = Break(Start(TwoChanges));
@@ -168,6 +232,8 @@ public class BrainCellOnFailTests
             .Should().ContainSingle(e => e.Contains("cannot cross"));
         Problems(Stage("a", onFail: "u"), Stage("u", undo: true), Stage("b", reads: "u"))
             .Should().ContainSingle(e => e.Contains("runs only after a failure"));
+        Problems(Stage("a", onFail: "u"), Stage("u", undo: true), Stage("b", onFail: "v"), Stage("v", undo: true, reads: "u"))
+            .Should().ContainSingle(e => e.Contains("belongs to another undo"));
         Problems(TwoChanges).Should().BeEmpty();
     }
 
