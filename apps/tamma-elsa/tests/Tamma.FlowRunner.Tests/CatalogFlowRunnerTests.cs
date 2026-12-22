@@ -181,6 +181,39 @@ public class CatalogFlowRunnerTests
             .Select(r => $"{r["kind"]!.GetValue<string>()}:{r["stage_id"]!.GetValue<string>()}");
     }
 
+    [Test]
+    public async Task Dry_run_walks_into_the_flows_a_flow_starts()
+    {
+        const string contract = """
+            {"inputs": [{"name": "target", "meaning": "What to look at", "required": false}],
+             "outputs": [{"name": "status", "meaning": "How it went", "codes": ["found"]}]}
+            """;
+        var step = (string id, string more) => $$"""{ "stage_id": "{{id}}", "title": "{{id}}", "role": "developer", "kind": "work"{{more}} }""";
+        string Flow(string id, string stages, string? subflow = contract)
+        {
+            var spec = System.Text.Json.JsonSerializer.Deserialize<CatalogFlowSpec>($$"""{ "stages": [{{stages}}] }""")!;
+            var path = WriteFlow(id, id, new[] { "desktop", "saas" }, spec);
+            if (subflow is null) return path;
+            var json = JsonNode.Parse(File.ReadAllText(path))!;
+            json["customProperties"]!["tamma:subflow"] = JsonNode.Parse(subflow);
+            File.WriteAllText(path, json.ToJsonString());
+            return path;
+        }
+        var call = (string id, string version) => $$""", "sub_flow": {"workflow_id": "{{id}}", "version": "{{version}}"}""";
+        Flow("sample-leaf", step("look", ""));
+        Flow("sample-mid", step("sort", "") + "," + step("deep", call("sample-leaf", "1.0.0")));
+        var file = Flow("plan", step("run", call("sample-mid", "^1.0.0")) + "," + step("write", ""), subflow: null);
+        Directory.CreateDirectory(Path.Combine(_tmp, "subflows"));
+        File.WriteAllText(Path.Combine(_tmp, "subflows", "lock.json"), """{"calls": {"brain/plan/1.0.0.json": {"sample-mid": "1.0.0"}}}""");
+
+        var (code, output, err) = await RunAsync("dry-run", "--definition", file);
+        code.Should().Be(0, err + output);
+        var events = Lines(output);
+        events.Last()["detail"]!.GetValue<string>().Should().Be("complete");
+        events.Where(e => e["type"]!.GetValue<string>() is "client.reply" or "bridge.fan_in")
+            .Select(e => e["stage_id"]!.GetValue<string>()).Should().Equal("sort", "look", "deep", "run", "write");
+    }
+
     private string WriteFlow(string definitionId, string name, IReadOnlyList<string> pools, CatalogFlowSpec spec)
     {
         var dir = Directory.CreateDirectory(Path.Combine(_tmp, "definitions", definitionId));

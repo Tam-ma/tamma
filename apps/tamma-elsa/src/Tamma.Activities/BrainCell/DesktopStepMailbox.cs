@@ -164,6 +164,16 @@ public sealed record DesktopStepDirective
 
     public bool AwaitAll { get; init; } = true;
 
+    /// <summary>
+    /// Spawn request or await children: one child a catalog stage runs (<c>sub_flow</c>).
+    /// <see cref="ChildRequests"/> then stays set while waiting, so a client that lost the answer gets it again.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool SubFlow { get; init; }
+
+    /// <summary>Complete or escalate of a catalog flow: the outcome it declared, when it ended on one.</summary>
+    public string? FlowOutcome { get; init; }
+
     /// <summary><see cref="DesktopDirectiveKinds.AwaitHuman"/> fields.</summary>
     public string? WaitId { get; init; }
     public string? WaitKind { get; init; }
@@ -223,7 +233,14 @@ public sealed record DesktopStepDirective
 }
 
 /// <summary>A child sub-workflow the parent asks the bridge to start at fan-out.</summary>
-public sealed record DesktopChildRequest(string WorkflowId, string Role, string IssueJson);
+/// <param name="Inputs">Of a <c>sub_flow</c>: fixed text from the caller's flow file.</param>
+/// <param name="ReadsStages">Of a <c>sub_flow</c>: earlier stages of the parent whose outputs the client hands to the child.</param>
+public sealed record DesktopChildRequest(
+    string WorkflowId,
+    string Role,
+    string IssueJson,
+    IReadOnlyDictionary<string, string>? Inputs = null,
+    IReadOnlyList<string>? ReadsStages = null);
 
 /// <summary>
 /// A verified child completion delivered at fan-in. For an escalated child the bridge also copies
@@ -231,13 +248,15 @@ public sealed record DesktopChildRequest(string WorkflowId, string Role, string 
 /// its reason code, message and the stage it stopped at. All three are absent for other outcomes
 /// and in results stored before they existed.
 /// </summary>
+/// <param name="FlowOutcome">Of a <c>sub_flow</c> child: the outcome its flow declared, from the cell's record.</param>
 public sealed record DesktopChildResult(
     string InstanceId,
     string Outcome,
     string? ReasonCode = null,
     string? Message = null,
     string? StageId = null,
-    string? DeferralsJson = null);
+    string? DeferralsJson = null,
+    string? FlowOutcome = null);
 
 /// <summary>
 /// One lifecycle or stage event persisted inside the cell's workflow instance state

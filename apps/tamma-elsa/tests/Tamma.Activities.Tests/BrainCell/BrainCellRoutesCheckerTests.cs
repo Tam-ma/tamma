@@ -37,7 +37,7 @@ public class BrainCellRoutesCheckerTests
         Refused("routes.pass cannot fire", "", S("a", """ "result": ["x"], "routes": {"x": "next", "pass": "next"} """));
         Refused("routes.pass cannot fire", "", Gate("g", """ "choices": {"x": "X"}, "routes": {"x": "next", "pass": "next"} """));
         Refused("routes.hash_changed is not supported", "", R("a", """ "hash_changed": "ask" """));
-        Refused("routes.depth_limit is not supported", "", R("a", """ "depth_limit": "halt" """));
+        Refused("routes.depth_limit cannot fire", "", R("a", """ "depth_limit": "halt" """));
     }
 
     [Test]
@@ -104,7 +104,7 @@ public class BrainCellRoutesCheckerTests
     public void Else_chains_are_short_and_change_the_loop()
     {
         static string Chain(params string[] loops)
-            => loops.Reverse().Aggregate("\"ask\"", (rest, loop) => $"{{\"goto\": \"a\", \"loop\": \"{loop}\", \"else\": {rest}}}");
+            => loops.AsEnumerable().Reverse().Aggregate("\"ask\"", (rest, loop) => $"{{\"goto\": \"a\", \"loop\": \"{loop}\", \"else\": {rest}}}");
         Accepted(Loops, R("a", $"\"failed\": {Chain("l", "m", "n")}"));
         Refused("at most 3 elses", Loops, R("a", $"\"failed\": {Chain("l", "m", "n", "o")}"));
         Refused("must not use the same loop", Loops, R("a", $"\"failed\": {Chain("l", "l")}"));

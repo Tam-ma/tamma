@@ -84,6 +84,7 @@ public static class Program
         {
             flow = LoadDefinition(options.Definition!);
             library = LoadLibrary(flow, options.Definition!, options.FlowsDir);
+            flow = WithCalls(flow, library);
         }
         catch (Exception e) when (IsUnreadable(e))
         {
@@ -189,6 +190,7 @@ public static class Program
             {
                 other = LoadDefinition(options.Against);
                 otherLibrary = LoadLibrary(other, options.Against, options.FlowsDir);
+                other = WithCalls(other, otherLibrary);
             }
             catch (Exception e) when (IsUnreadable(e))
             {
@@ -313,6 +315,10 @@ public static class Program
         var parsed = BrainFlowCatalog.Parse(json);
         return relative == parsed.Path ? BrainFlowCatalog.Parse(json, relative) : parsed;
     }
+
+    /// <summary>The exact versions of its children are next to the library (<c>subflows/lock.json</c>), not in the definition.</summary>
+    private static BrainFlowFile WithCalls(BrainFlowFile flow, IReadOnlyList<BrainFlowFile> library)
+        => library.FirstOrDefault(f => f.Key == flow.Key) is { } listed ? flow with { Calls = listed.Calls } : flow;
 
     /// <summary>
     /// Every flow version the run may pin as a sub-flow: <c>--flows &lt;dir&gt;</c>, else the

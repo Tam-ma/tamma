@@ -20,6 +20,11 @@ public static class BrainFlowKeys
     public const string RequiresEngine = "tamma:requiresEngine";
     /// <summary>Sub-flows it starts, each pinned to a compatible range: <c>{ "desktop-subtask": "^1.0.0" }</c>.</summary>
     public const string Subflows = "tamma:subflows";
+    /// <summary>
+    /// What a flow that others may start says about itself: <c>inputs</c> (name, meaning, required) and
+    /// <c>outputs</c> (name, meaning, codes). Without it no <c>sub_flow</c> may name the flow.
+    /// </summary>
+    public const string Subflow = "tamma:subflow";
     /// <summary>Pools whose cells load it: <c>["desktop"]</c> or <c>["desktop", "saas"]</c>.</summary>
     public const string Pools = "tamma:pools";
     /// <summary>Declarative catalog flow specification (<see cref="CatalogFlowSpec"/> JSON) editable in Studio.</summary>
@@ -40,6 +45,8 @@ public sealed record BrainFlowFile
     public required FlowSemVer Version { get; init; }
     public required int RequiresEngine { get; init; }
     public required IReadOnlyDictionary<string, FlowVersionRange> Subflows { get; init; }
+    /// <summary>The exact version of each child that <c>sub_flow</c> starts, as the store's index (or a lock file) pins it.</summary>
+    public IReadOnlyDictionary<string, FlowSemVer> Calls { get; init; } = new Dictionary<string, FlowSemVer>();
     public required IReadOnlyList<string> Pools { get; init; }
     /// <summary>Elsa's integer <c>version</c> field in the file (its place in the flow's history, 1-based).</summary>
     public required int ElsaVersion { get; init; }
@@ -64,11 +71,30 @@ public sealed record BrainFlowFile
 /// </summary>
 public static class BrainFlowCatalog
 {
-    /// <summary>Reads every <c>&lt;id&gt;/&lt;semver&gt;.json</c> under <paramref name="definitionsDir"/>.</summary>
+    /// <summary>
+    /// Reads every <c>&lt;id&gt;/&lt;semver&gt;.json</c> under <paramref name="definitionsDir"/>. The exact
+    /// versions of their children come from <c>../subflows/lock.json</c> when there is one, which is where
+    /// the flows repository takes the index's pins from.
+    /// </summary>
     public static IReadOnlyList<BrainFlowFile> LoadDirectory(string definitionsDir)
-        => Sort(Directory.GetFiles(definitionsDir, "*.json", SearchOption.AllDirectories)
+    {
+        var lockFile = System.IO.Path.Combine(System.IO.Path.GetFullPath(definitionsDir), "..", "subflows", "lock.json");
+        var calls = File.Exists(lockFile) ? JsonNode.Parse(File.ReadAllText(lockFile))?["calls"] as JsonObject : null;
+        return Sort(Directory.GetFiles(definitionsDir, "*.json", SearchOption.AllDirectories)
             .Select(p => Parse(File.ReadAllText(p), System.IO.Path.GetRelativePath(definitionsDir, p)))
+            .Select(f => f with { Calls = ReadCalls(calls?[$"brain/{f.Path}"]) })
             .ToList());
+    }
+
+    /// <summary>The pins of one version. One that is not an exact version is left out, so its caller has no pin.</summary>
+    internal static IReadOnlyDictionary<string, FlowSemVer> ReadCalls(JsonNode? node)
+    {
+        var calls = new Dictionary<string, FlowSemVer>(StringComparer.Ordinal);
+        foreach (var (id, value) in node as JsonObject ?? new JsonObject())
+            if (value is JsonValue v && v.TryGetValue<string>(out var text) && FlowSemVer.TryParse(text, out var version))
+                calls[id] = version;
+        return calls;
+    }
 
     /// <summary>Reads one definition file. <paramref name="path"/> (<c>&lt;id&gt;/&lt;semver&gt;.json</c>) is checked when given.</summary>
     public static BrainFlowFile Parse(string json, string? path = null)

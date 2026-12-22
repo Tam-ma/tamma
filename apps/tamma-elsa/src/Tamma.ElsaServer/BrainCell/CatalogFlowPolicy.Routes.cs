@@ -107,6 +107,8 @@ public static partial class CatalogFlowPolicy
             case CatalogRouteKeys.TimedOut when stage.IsGate:
             case CatalogRouteKeys.Denied when stage.IsGate && RouteFor(stage, CatalogRouteKeys.Failed) is not null:
                 return Take(state, stage, cause with { Key = CatalogRouteKeys.Failed });
+            case CatalogRouteKeys.DepthLimit:
+                return End(state, DesktopDirectiveKinds.Halt, cause.Reason, cause.Message);
             // An approval before a step: the step never started, so there is nothing to undo.
             case CatalogRouteKeys.TimedOut:
                 return End(state, DesktopDirectiveKinds.Halt, cause.Reason, cause.Message);
@@ -137,7 +139,7 @@ public static partial class CatalogFlowPolicy
             case CatalogRouteKind.End:
                 if (route.Target == OutcomeCompleted) return End(state, DesktopDirectiveKinds.Complete, null, null);
                 return End(state, IsCompleteOutcome(state.Spec, route.Target) ? DesktopDirectiveKinds.Complete : DesktopDirectiveKinds.Escalate,
-                    route.Target, $"The run ended as '{route.Target}'.");
+                    route.Target, $"The run ended as '{route.Target}'.", route.Target);
 
             case CatalogRouteKind.Halt:
                 return End(state, DesktopDirectiveKinds.Halt, ReasonHalted,
@@ -235,10 +237,10 @@ public static partial class CatalogFlowPolicy
     }
 
     /// <summary>Ends the run, after its finally stages when it has any.</summary>
-    private static CatalogFlowState End(CatalogFlowState state, string kind, string? reason, string? message)
+    private static CatalogFlowState End(CatalogFlowState state, string kind, string? reason, string? message, string? outcome = null)
     {
         var first = NextFinally(state.Spec.Stages, -1);
-        var end = new CatalogPendingEnd(kind, state.CurrentStageId, reason, message);
+        var end = new CatalogPendingEnd(kind, state.CurrentStageId, reason, message, outcome);
         return first == TheEnd ? Close(state, end) : MoveTo(state, first) with { PendingEnd = end };
     }
 
@@ -257,9 +259,13 @@ public static partial class CatalogFlowPolicy
                 Kind = DesktopDirectiveKinds.Escalate,
                 ReasonCode = state.FailedReasonCode,
                 Message = $"Stage '{state.FailedStageId}' failed ({state.FailedReasonCode}).",
+                Outcome = null,
             };
         }
-        return state with { TerminalKind = end.Kind, TerminalStageId = end.StageId, ReasonCode = end.ReasonCode, Message = end.Message };
+        return state with
+        {
+            TerminalKind = end.Kind, TerminalStageId = end.StageId, ReasonCode = end.ReasonCode, Message = end.Message, EndOutcome = end.Outcome,
+        };
     }
 
     /// <summary>
@@ -448,6 +454,11 @@ public static partial class CatalogFlowPolicy
     private static List<string> ReservedKeysOf(CatalogStageSpec stage)
     {
         var keys = new List<string> { CatalogRouteKeys.Failed };
+        if (stage.SubFlow is not null)
+        {
+            keys.Add(CatalogRouteKeys.DepthLimit);
+            return keys;
+        }
         if (stage.IsGate)
         {
             keys.Add(CatalogRouteKeys.TimedOut);
@@ -461,7 +472,10 @@ public static partial class CatalogFlowPolicy
     }
 
     private static IEnumerable<string> DeclaredKeysOf(CatalogStageSpec stage)
-        => (stage.Result ?? Enumerable.Empty<string>()).Concat(stage.Choices?.Keys ?? Enumerable.Empty<string>());
+        => stage.SubFlow is not null
+            // The child's own outcomes are not known here: BrainFlowSubflows checks them against the child.
+            ? s_childEndings.Union(stage.Routes?.Keys.Where(k => !CatalogRouteKeys.IsReserved(k)) ?? Enumerable.Empty<string>())
+            : (stage.Result ?? Enumerable.Empty<string>()).Concat(stage.Choices?.Keys ?? Enumerable.Empty<string>());
 
     private static void ValidateStageRoutes(CatalogFlowSpec spec, int index, List<string> errors)
     {
@@ -511,7 +525,7 @@ public static partial class CatalogFlowPolicy
         var reserved = ReservedKeysOf(stage);
         foreach (var (key, route) in routes)
         {
-            if (key is CatalogRouteKeys.HashChanged or CatalogRouteKeys.DepthLimit)
+            if (key is CatalogRouteKeys.HashChanged)
                 Error($"routes.{key} is not supported by this engine yet");
             else if (!declared.Contains(key) && !reserved.Contains(key))
                 Error(CatalogRouteKeys.IsReserved(key)
@@ -529,6 +543,9 @@ public static partial class CatalogFlowPolicy
                 else if (CatalogRouteKeys.IsReserved(id)) Error($"{field}: '{id}' is a reserved key");
             }
         }
+
+        // The child did not finish, whatever its flow calls that.
+        bool IsUnfinishedChild(string key) => stage.SubFlow is not null && key is OutcomeEscalated or OutcomeHalted;
 
         void ValidateRoute(CatalogRoute? route, string key, bool byPerson, int elses)
         {
@@ -553,7 +570,8 @@ public static partial class CatalogFlowPolicy
             var completes = route.Kind == CatalogRouteKind.End
                 ? IsCompleteOutcome(spec, route.Target)
                 : route.Kind == CatalogRouteKind.Next && NextNormal(stages, index) == TheEnd;
-            if (completes && !byPerson && !stage.Finally && !stage.OnlyOnFail && CatalogRouteKeys.IsReserved(key) && key != CatalogRouteKeys.Pass)
+            if (completes && !byPerson && !stage.Finally && !stage.OnlyOnFail
+                && ((CatalogRouteKeys.IsReserved(key) && key != CatalogRouteKeys.Pass) || IsUnfinishedChild(key)))
                 Error($"{at}: only a pass, a result or a person's choice may complete the run");
             if (key == CatalogRouteKeys.NeedsApproval && route.Kind == CatalogRouteKind.Next && !byPerson && !stage.Finally)
                 Error($"{at}: an action that still needs approval is not done, so the run cannot go on to next");
@@ -590,7 +608,8 @@ public static partial class CatalogFlowPolicy
             else if (stages[target].Finally) Error($"{at}: a finally stage runs by itself, so goto must not name it");
             else if (stages[target].OnlyOnFail)
             {
-                if (key is not (CatalogRouteKeys.Failed or CatalogRouteKeys.Denied or CatalogRouteKeys.TimedOut))
+                if (key is not (CatalogRouteKeys.Failed or CatalogRouteKeys.Denied or CatalogRouteKeys.TimedOut or CatalogRouteKeys.DepthLimit)
+                    && !IsUnfinishedChild(key))
                     Error($"{at}: only failed, denied and timed_out may go to an only_on_fail stage");
                 else if (target <= index) Error($"{at}: an only_on_fail stage must come later than the stage it undoes");
             }
@@ -640,7 +659,7 @@ public static partial class CatalogFlowPolicy
         for (var i = 0; i < stages.Count; i++)
         {
             if (!ChangesSomething(stages[i])) continue;
-            foreach (var read in stages[i].ReadsStages ?? new())
+            foreach (var read in stages[i].Reads ?? new())
             {
                 var from = IndexOf(stages, read);
                 if (from >= 0 && from != i && CanSkip(from, i))
@@ -680,7 +699,8 @@ public static partial class CatalogFlowPolicy
 
     /// <summary>True unless the stage has only tools that read. An unknown tool counts as one that changes something.</summary>
     private static bool ChangesSomething(CatalogStageSpec stage)
-        => stage.AllowedTools?.Any(t => !s_defaultAiTools.Contains(t, StringComparer.Ordinal)) == true
+        => stage.SubFlow is not null
+           || stage.AllowedTools?.Any(t => !s_defaultAiTools.Contains(t, StringComparer.Ordinal)) == true
            || !string.IsNullOrWhiteSpace(stage.ActionKey) || !string.IsNullOrWhiteSpace(stage.HumanApprovalAction);
 
     /// <summary>Where a run can go from a stage: after a step that ran, and after an approval that kept it from starting.</summary>
@@ -706,7 +726,7 @@ public static partial class CatalogFlowPolicy
         {
             // A gate has no step that can fail: it fails only where another key falls back on failed.
             if (stage.IsGate && key == CatalogRouteKeys.Failed) continue;
-            Fire(key, ran: true);
+            Fire(key, ran: key != CatalogRouteKeys.DepthLimit);
             if (!stage.IsGate && stage.RequiresApproval && key is CatalogRouteKeys.Denied or CatalogRouteKeys.TimedOut) Fire(key, ran: false);
         }
         return edges;

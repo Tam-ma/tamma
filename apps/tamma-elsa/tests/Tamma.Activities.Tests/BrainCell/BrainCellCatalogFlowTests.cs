@@ -608,7 +608,7 @@ public class BrainCellCatalogFlowTests
         (await saas.ExportStateAsync(declined.ElsaInstanceId)).Output[DesktopStepMailbox.OutcomeOutput].Should().Be("not_delivered");
     }
 
-    private sealed class ShiftedClock : TimeProvider
+    internal sealed class ShiftedClock : TimeProvider
     {
         public TimeSpan Shift { get; set; }
         public override DateTimeOffset GetUtcNow() => base.GetUtcNow() + Shift;
@@ -1005,10 +1005,10 @@ public class BrainCellCatalogFlowTests
         },
     };
 
-    private static InternalCaller Caller(CellPool pool)
+    internal static InternalCaller Caller(CellPool pool)
         => new() { TenantId = "tenant-d15", SeatId = "seat-d15", SeatTier = SeatTier.Pro, Pool = pool };
 
-    private static InternalCellStartRequest StartRequest(string workflowId, CellPool pool, string title = "Catalog test") => new()
+    internal static InternalCellStartRequest StartRequest(string workflowId, CellPool pool, string title = "Catalog test") => new()
     {
         RunId = "run-" + Guid.NewGuid().ToString("N")[..10],
         Caller = Caller(pool),
@@ -1019,7 +1019,7 @@ public class BrainCellCatalogFlowTests
         RunContext = new RunContext { DeviceId = "dev-1", ThreadId = "thread-1", Origin = RunOrigin.Chat },
     };
 
-    private static async Task<TestCell> BuildCellAsync(CellPool pool, IReadOnlyList<BrainFlowFile> flows, TimeProvider? clock = null)
+    internal static async Task<TestCell> BuildCellAsync(CellPool pool, IReadOnlyList<BrainFlowFile> flows, TimeProvider? clock = null)
     {
         var services = new ServiceCollection();
         services.AddLogging();
@@ -1065,8 +1065,10 @@ public class BrainCellCatalogFlowTests
         return new TestCell(provider, pool);
     }
 
-    private sealed class TestCell(ServiceProvider provider, CellPool pool) : IAsyncDisposable
+    internal sealed class TestCell(ServiceProvider provider, CellPool pool) : IAsyncDisposable
     {
+        public IServiceProvider Services => provider;
+
         public async Task<BrainCellResult<T>> Bridge<T>(Func<IBrainCellBridgeService, Task<BrainCellResult<T>>> call)
         {
             using var scope = provider.CreateScope();

@@ -442,6 +442,11 @@ public sealed class ChildRunSummary
     [JsonPropertyName("child_run_id")] public required string ChildRunId { get; init; }
     [JsonPropertyName("outcome")] public required ChildOutcome Outcome { get; init; }
     [JsonPropertyName("completion_proof")] public required string CompletionProof { get; init; }
+
+    /// <summary>A random id under which the client keeps what the child wrote; that text never leaves the computer.</summary>
+    [JsonPropertyName("summary_id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? SummaryId { get; init; }
 }
 
 public sealed class StepReceipt
@@ -1091,6 +1096,11 @@ public sealed class ActiveRunDto
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<ActiveRunDto>? Children { get; init; }
 
+    /// <summary>While a <c>sub_flow</c> stage runs its child: where that child stands, until it ends.</summary>
+    [JsonPropertyName("child_states")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<ChildStateDto>? ChildStates { get; init; }
+
     /// <summary>Clarifying rounds so far (<c>desktop-requirements</c>); 0 elsewhere.</summary>
     [JsonPropertyName("round")] public uint Round { get; init; }
 
@@ -1625,6 +1635,29 @@ public sealed class InternalChildSpawn
     [JsonPropertyName("workflow_id")] public required string WorkflowId { get; init; }
     [JsonPropertyName("role")] public required BrainRole Role { get; init; }
     [JsonPropertyName("step")] public required InternalStep Step { get; init; }
+
+    /// <summary>Of a <c>sub_flow</c>: the child's inputs, fixed text from the parent's flow file.</summary>
+    [JsonPropertyName("inputs")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<string, string>? Inputs { get; init; }
+
+    /// <summary>Of a <c>sub_flow</c>: earlier stages of the parent whose outputs the client hands to the child.</summary>
+    [JsonPropertyName("reads_stages")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? ReadsStages { get; init; }
+}
+
+/// <summary>What an unfinished child of a <c>sub_flow</c> stage is doing.</summary>
+[JsonConverter(typeof(SnakeCaseEnumConverter<ChildRunState>))]
+public enum ChildRunState { Running, WaitingForPerson }
+
+public sealed class ChildStateDto
+{
+    /// <summary>The child's Elsa instance id, the only id the cell has for it.</summary>
+    [JsonPropertyName("child_run_id")] public required string ChildRunId { get; init; }
+
+    /// <summary><c>waiting_for_person</c> also when a flow the child started waits for one.</summary>
+    [JsonPropertyName("state")] public required ChildRunState State { get; init; }
 }
 
 public sealed class EscalationDirective
@@ -1649,6 +1682,14 @@ public sealed class SpawnSubWorkflowsBody
     [JsonPropertyName("stage_id")] public required string StageId { get; init; }
     [JsonPropertyName("await_all")] public required bool AwaitAll { get; init; }
     [JsonPropertyName("children")] public required List<InternalChildSpawn> Children { get; init; }
+
+    /// <summary>
+    /// Of a <c>sub_flow</c>: every unfinished child. <see cref="Children"/> then holds only those at a step,
+    /// because asking again for where the parent is answers this body again.
+    /// </summary>
+    [JsonPropertyName("child_states")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<ChildStateDto>? ChildStates { get; init; }
 }
 
 public sealed class WaitOption

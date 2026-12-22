@@ -26,6 +26,9 @@ namespace Tamma.Activities.BrainCell;
 /// fan-in bookmark. The next <c>next-step</c> delivers the gateway-verified child outcomes
 /// (<see cref="DesktopStepMailbox.InputChildren"/>).</para>
 ///
+/// <para>A <see cref="StepJson"/> made by <see cref="SubFlowJson"/> is a fan-out of one child (a catalog
+/// stage with <c>sub_flow</c>), so flow files need no other wiring for it.</para>
+///
 /// <para><b>Outcomes.</b> <c>Succeeded</c> / <c>NeedsRevision</c> / <c>Failed</c> /
 /// <c>Blocked</c> mirror the receipt status, with two fail-closed rules: a <c>succeeded</c>
 /// receipt that reports a failing gate flag (<c>tests_passed</c>, <c>lint_passed</c> or
@@ -52,6 +55,7 @@ public class WaitForDesktopStepActivity : Activity
     public const string SpawnBookmarkName = "tamma-brain-spawn";
     public const string FanInBookmarkName = "tamma-brain-fan-in";
 
+    private const string SubFlowKey = "sub_flow";
     private const string ChildIdsProperty = "Tamma:BrainCell:ChildIds";
     private const string StepWaitStartedAtMsProperty = "Tamma:BrainCell:StepWaitStartedAtMs";
     private const string RequiredFlagsProperty = "Tamma:BrainCell:RequiredFlags";
@@ -108,6 +112,8 @@ public class WaitForDesktopStepActivity : Activity
             throw new InvalidOperationException("WaitForDesktopStepActivity requires a StageId.");
 
         var children = ParseChildRequests(FanOutJson.GetOrDefault(context));
+        var subFlow = children.Count == 0 ? SubFlowOf(StepJson.GetOrDefault(context)) : null;
+        if (subFlow is not null) children = new[] { subFlow };
         if (children.Count > 0)
         {
             var spawn = context.CreateBookmark(new CreateBookmarkArgs
@@ -122,6 +128,7 @@ public class WaitForDesktopStepActivity : Activity
                 BookmarkId = spawn.Id,
                 ChildRequests = children,
                 AwaitAll = AwaitAll.GetOrDefault(context),
+                SubFlow = subFlow is not null,
             });
             StartWait(context, stage, "fan_out", children.Count);
             _logger?.LogInformation("Brain step {Stage}: fan-out of {Count} children requested", stage, children.Count);
@@ -157,27 +164,7 @@ public class WaitForDesktopStepActivity : Activity
     private async ValueTask OnReceiptAsync(ActivityExecutionContext context)
     {
         var stage = StageId.Get(context);
-        if (string.Equals(
-                ReadString(context.WorkflowInput, DesktopStepMailbox.InputStepExpired),
-                "true",
-                StringComparison.OrdinalIgnoreCase))
-        {
-            Outcome.Set(context, OutcomeExpired);
-            ReceiptJson.Set(context, (string?)null);
-            ChildResultsJson.Set(context, (string?)null);
-
-            DesktopEventLedger.Append(
-                context,
-                DesktopRunEventKinds.HumanWaitExpired,
-                stageId: stage,
-                reasonCode: "suspension_expired",
-                waitedMs: DesktopEventLedger.WaitedMs(context, context.GetProperty<long>(StepWaitStartedAtMsProperty)));
-            EndWait(context, stage, OutcomeExpired);
-
-            _logger?.LogInformation("Brain step {Stage}: client suspension window expired; terminating workflow", stage);
-            await context.CompleteActivityWithOutcomesAsync(OutcomeExpired);
-            return;
-        }
+        if (await ExpiredAsync(context, stage)) return;
 
         var receipt = ReadString(context.WorkflowInput, DesktopStepMailbox.InputReceipt);
         // An instance suspended before this property existed has none: it keeps the old routing.
@@ -202,6 +189,32 @@ public class WaitForDesktopStepActivity : Activity
 
         _logger?.LogInformation("Brain step {Stage}: receipt routed {Outcome}", stage, outcome);
         await context.CompleteActivityWithOutcomesAsync(outcome);
+    }
+
+    /// <summary>Ends the wait when the resume says the suspension window expired.</summary>
+    private async ValueTask<bool> ExpiredAsync(ActivityExecutionContext context, string stage)
+    {
+        if (!string.Equals(
+                ReadString(context.WorkflowInput, DesktopStepMailbox.InputStepExpired),
+                "true",
+                StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        Outcome.Set(context, OutcomeExpired);
+        ReceiptJson.Set(context, (string?)null);
+        ChildResultsJson.Set(context, (string?)null);
+
+        DesktopEventLedger.Append(
+            context,
+            DesktopRunEventKinds.HumanWaitExpired,
+            stageId: stage,
+            reasonCode: "suspension_expired",
+            waitedMs: DesktopEventLedger.WaitedMs(context, context.GetProperty<long>(StepWaitStartedAtMsProperty)));
+        EndWait(context, stage, OutcomeExpired);
+
+        _logger?.LogInformation("Brain step {Stage}: client suspension window expired; terminating workflow", stage);
+        await context.CompleteActivityWithOutcomesAsync(OutcomeExpired);
+        return true;
     }
 
     /// <summary>The cell starts waiting on the Desktop client: record it (DCB) and when.</summary>
@@ -232,6 +245,8 @@ public class WaitForDesktopStepActivity : Activity
     private async ValueTask OnChildrenSpawnedAsync(ActivityExecutionContext context)
     {
         var stage = StageId.Get(context);
+        if (await ExpiredAsync(context, stage)) return;
+
         var ids = ParseStringArray(ReadString(context.WorkflowInput, DesktopStepMailbox.InputSpawnedChildIds));
         if (ids.Count == 0)
         {
@@ -245,6 +260,9 @@ public class WaitForDesktopStepActivity : Activity
         }
 
         context.SetProperty(ChildIdsProperty, JsonSerializer.Serialize(ids));
+        var subFlow = ParseChildRequests(FanOutJson.GetOrDefault(context)).Count == 0
+            ? SubFlowOf(StepJson.GetOrDefault(context))
+            : null;
         var fanIn = context.CreateBookmark(new CreateBookmarkArgs
         {
             BookmarkName = FanInBookmarkName,
@@ -257,6 +275,8 @@ public class WaitForDesktopStepActivity : Activity
             BookmarkId = fanIn.Id,
             ChildInstanceIds = ids,
             AwaitAll = AwaitAll.GetOrDefault(context),
+            SubFlow = subFlow is not null,
+            ChildRequests = subFlow is null ? null : new[] { subFlow },
         });
     }
 
@@ -264,24 +284,7 @@ public class WaitForDesktopStepActivity : Activity
     private async ValueTask OnFanInAsync(ActivityExecutionContext context)
     {
         var stage = StageId.Get(context);
-        if (string.Equals(ReadString(context.WorkflowInput, DesktopStepMailbox.InputStepExpired), "true", StringComparison.OrdinalIgnoreCase))
-        {
-            Outcome.Set(context, OutcomeExpired);
-            ReceiptJson.Set(context, (string?)null);
-            ChildResultsJson.Set(context, (string?)null);
-
-            DesktopEventLedger.Append(
-                context,
-                DesktopRunEventKinds.HumanWaitExpired,
-                stageId: stage,
-                reasonCode: "suspension_expired",
-                waitedMs: DesktopEventLedger.WaitedMs(context, context.GetProperty<long>(StepWaitStartedAtMsProperty)));
-            EndWait(context, stage, OutcomeExpired);
-
-            _logger?.LogInformation("Brain fan-in step {Stage}: client suspension window expired; terminating workflow", stage);
-            await context.CompleteActivityWithOutcomesAsync(OutcomeExpired);
-            return;
-        }
+        if (await ExpiredAsync(context, stage)) return;
 
         var receipt = ReadString(context.WorkflowInput, DesktopStepMailbox.InputReceipt);
         var childrenJson = ReadString(context.WorkflowInput, DesktopStepMailbox.InputChildren);
@@ -435,6 +438,24 @@ public class WaitForDesktopStepActivity : Activity
         if (string.IsNullOrWhiteSpace(receiptJson)) return OutcomeFailed;
         var own = OutcomeForReceipt(receiptJson);
         return own == OutcomeBlocked ? OutcomeFailed : own;
+    }
+
+    /// <summary>The <see cref="StepJson"/> of a stage that starts another flow instead of handing out a step.</summary>
+    public static string SubFlowJson(DesktopChildRequest child)
+        => JsonSerializer.Serialize(new Dictionary<string, DesktopChildRequest> { [SubFlowKey] = child }, DesktopStepMailbox.Json);
+
+    /// <summary>The child <see cref="SubFlowJson"/> asks for; null for a step.</summary>
+    public static DesktopChildRequest? SubFlowOf(string? stepJson)
+    {
+        if (string.IsNullOrWhiteSpace(stepJson)) return null;
+        try
+        {
+            using var doc = JsonDocument.Parse(stepJson);
+            return doc.RootElement.ValueKind == JsonValueKind.Object && doc.RootElement.TryGetProperty(SubFlowKey, out var child)
+                ? child.Deserialize<DesktopChildRequest>(DesktopStepMailbox.Json)
+                : null;
+        }
+        catch (JsonException) { return null; }
     }
 
     // ── Helpers ─────────────────────────────────────────────────────────
