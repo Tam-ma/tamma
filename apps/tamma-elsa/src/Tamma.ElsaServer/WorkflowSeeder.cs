@@ -140,14 +140,34 @@ public class WorkflowSeeder : BackgroundService
     }
 
     /// <summary>Seeds definition files that did not come from the store (the runner, tests) as the set new runs start on.</summary>
-    internal async Task SeedLocalFlowsAsync(IReadOnlyList<BrainFlowFile> files, BrainFlowStoreState state, CancellationToken ct = default)
+    internal async Task SeedLocalFlowsAsync(IReadOnlyList<BrainFlowFile> files, BrainFlowStoreState state, CancellationToken ct = default,
+        IReadOnlyDictionary<string, string>? prompts = null)
     {
         if (BrainFlowSubflows.Check(files).Refused.FirstOrDefault() is { } wrong)
             throw new InvalidOperationException($"{wrong.File.Key} cannot start its sub-flows: {wrong.Problems[0].Detail}");
-        var set = BrainFlowSet.Local(files);
+        var set = await WithPromptsAsync(BrainFlowSet.Local(files), prompts ?? new Dictionary<string, string>(), ct).ConfigureAwait(false);
         await SeedFlowSetAsync(set, state, keep: false, ct).ConfigureAwait(false);
         if (set.Files.Except(state.Active!.Files).FirstOrDefault() is { } refused)
             throw new InvalidOperationException($"Elsa does not publish {refused.Key}");
+    }
+
+    /// <param name="prompts">Prompt files by name.</param>
+    private async Task<BrainFlowSet> WithPromptsAsync(BrainFlowSet set, IReadOnlyDictionary<string, string> prompts, CancellationToken ct)
+    {
+        using var scope = _scopeFactory.CreateScope();
+        var store = scope.ServiceProvider.GetRequiredService<BrainPrompts>();
+        var entries = new Dictionary<string, BrainPromptIndexEntry>(StringComparer.Ordinal);
+        foreach (var (name, text) in prompts)
+        {
+            var bytes = System.Text.Encoding.UTF8.GetBytes(text);
+            entries[name] = new BrainPromptIndexEntry(name, BrainFlowCatalog.Sha256Of(bytes), bytes.Length);
+            await store.KeepAsync(entries[name].Sha256, text, ct).ConfigureAwait(false);
+        }
+        var index = set.Index with { Prompts = entries };
+        var resolved = await store.ResolveAsync(index, set.Files, fetch: null, ct).ConfigureAwait(false);
+        return set.Files.Except(resolved.Files).FirstOrDefault() is { } without
+            ? throw new InvalidOperationException($"{without.Key} names a prompt that is not here")
+            : set with { Index = index, Prompts = resolved.Hashes };
     }
 
     /// <summary>Seeds a verified set (its versions oldest first) and makes it what new runs start on.</summary>

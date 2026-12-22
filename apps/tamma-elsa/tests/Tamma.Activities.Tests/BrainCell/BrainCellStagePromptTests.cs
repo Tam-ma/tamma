@@ -17,12 +17,14 @@ using static Tamma.Activities.Tests.BrainCell.SampleSubFlows;
 
 namespace Tamma.Activities.Tests.BrainCell;
 
-/// <summary>A stage that names a prompt of the prompt store (<c>prompt</c>), engine 13. The client resolves it.</summary>
+/// <summary>A stage that names a prompt of the prompt store (<c>prompt</c>), engine 13. The step carries its text in parts.</summary>
 [TestFixture]
 [Category(ElsaRuntimeHarness.Category)]
 public class BrainCellStagePromptTests
 {
     private const string Pair = """{"role":"security","action":"threat-model"}""";
+    /// <summary>What the run keeps: no texts.</summary>
+    private const string Parts = """{"parts":[{"source":"role","role":"security"},{"source":"action","role":"security","action":"threat-model"},{"source":"step"}]}""";
     private const string Prompt = $""" "brief": "Look at the sample.", "prompt": {Pair} """;
 
     private static string With(string prompt) => $""" "brief": "Look at the sample.", "prompt": {prompt} """;
@@ -40,25 +42,16 @@ public class BrainCellStagePromptTests
     }
 
     [Test]
-    public void Every_file_of_the_prompt_store_can_be_named_and_nothing_else()
+    public void Only_the_form_of_the_names_is_checked()
     {
-        var folder = PromptFolder();
-        var files = Directory.GetFiles(folder, "*.md", SearchOption.AllDirectories)
-            .Select(f => (Role: Path.GetFileName(Path.GetDirectoryName(f))!, Action: Path.GetFileNameWithoutExtension(f))).ToList();
-        files.Should().HaveCountGreaterThan(100);
-        foreach (var (role, action) in files)
+        foreach (var name in new[] { "made-up", "threat_model", "9", new string('a', 64) })
+            Accepted("", S("a", With($$"""{"role":"{{name}}","action":"{{name}}"}""")));
+        foreach (var name in new[] { "", " ", "Security", "a/b", "..", "a.md", "a\\n", new string('a', 65) })
         {
-            var problems = Problems("", S("a", With($$"""{"role":"{{role}}","action":"{{action}}"}""")));
-            if (action == "_system") problems.Should().NotBeEmpty($"{role}/{action} is a preamble, not a prompt");
-            else problems.Should().BeEmpty($"{role}/{action} is a file of the store");
+            Refused("prompt.role and prompt.action are", "", S("a", With($$"""{"role":"{{name}}","action":"threat-model"}""")));
+            Refused("prompt.role and prompt.action are", "", S("a", With($$"""{"role":"security","action":"{{name}}"}""")));
         }
-        foreach (var pair in new[]
-                 {
-                     """{"role":"tester","action":"threat-model"}""", """{"role":"security","action":"made-up"}""",
-                     """{"role":"made-up","action":"threat-model"}""", """{"role":"Security","action":"threat-model"}""",
-                     """{"role":"security","action":"threat_model"}""", """{"role":"","action":""}""", """{"role":null,"action":"threat-model"}""",
-                 })
-            Refused("prompt names no prompt of the prompt store", "", S("a", With(pair)));
+        Refused("prompt.role and prompt.action are", "", S("a", With("""{"role":null,"action":"threat-model"}""")));
     }
 
     [Test]
@@ -111,7 +104,7 @@ public class BrainCellStagePromptTests
     {
         var step = Step(s);
         ((string)step["stage_id"]!).Should().Be(stage);
-        step["prompt"]!.ToJsonString().Should().Be(Pair);
+        step["prompt"]!.ToJsonString().Should().Be(Parts);
         return step;
     }
 
@@ -168,7 +161,7 @@ public class BrainCellStagePromptTests
 
     // ── the client could not use it ─────────────────────────────────────
 
-    private static CatalogFlowState Unusable(CatalogFlowState s, string reason = "prompt.not_found", string? items = null)
+    private static CatalogFlowState Unusable(CatalogFlowState s, string reason = "prompt.template_invalid", string? items = null)
     {
         var receipt = CatalogFlowPolicy.ReceiptJsonFor(new StepReceipt
         {
@@ -178,10 +171,10 @@ public class BrainCellStagePromptTests
         return Stored(CatalogFlowPolicy.Advance(s, WaitForDesktopStepActivity.OutcomeForReceipt(receipt), receipt));
     }
 
-    [TestCase("prompt.not_found")]
-    [TestCase("prompt.template_invalid")]
-    public void The_step_fails_with_the_reason_and_takes_no_retry(string reason)
+    [Test]
+    public void The_step_fails_with_the_reason_and_takes_no_retry()
     {
+        const string reason = "prompt.template_invalid";
         const string retries = Prompt + """, "max_retries": 2 """;
         Ended(Unusable(Begin(null, "", S("a", retries), S("b")), reason), DesktopDirectiveKinds.Escalate, reason);
         Ended(Unusable(Send(Begin(null, "", S("list"), Each("each", "list", retries))), reason), DesktopDirectiveKinds.Escalate, reason);
@@ -196,10 +189,10 @@ public class BrainCellStagePromptTests
     public void What_was_done_before_is_undone_and_a_step_that_never_started_is_not(string failed)
     {
         var undo = S("undo", """ "only_on_fail": true, "reads_stages": ["a", "b"] """);
-        Ended(Unusable(Begin(null, "", S("a", $"{Prompt}, {failed}"), S("b", failed), undo)), DesktopDirectiveKinds.Escalate, "prompt.not_found");
+        Ended(Unusable(Begin(null, "", S("a", $"{Prompt}, {failed}"), S("b", failed), undo)), DesktopDirectiveKinds.Escalate, "prompt.template_invalid");
 
         var s = Unusable(Send(Begin(null, "", S("a", failed), S("b", $"{Prompt}, {failed}"), undo)));
-        (s.CurrentStageId, s.FailedStageId, s.FailedReasonCode).Should().Be(("undo", "b", "prompt.not_found"));
+        (s.CurrentStageId, s.FailedStageId, s.FailedReasonCode).Should().Be(("undo", "b", "prompt.template_invalid"));
         Step(s)["reads_stages"]!.ToJsonString().Should().Be("[\"a\"]", "b left nothing to read");
         Ended(Send(s), DesktopDirectiveKinds.Escalate, "failed_and_undone");
 
@@ -244,6 +237,10 @@ public class BrainCellStagePromptTests
         return (await scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>().FindManyAsync(new WorkflowInstanceFilter())).Count();
     }
 
+    /// <summary>Three texts, the last of them the brief exactly as sent.</summary>
+    private static bool HasTexts(InternalStep step)
+        => step.Prompt is { Parts: [{ Text.Length: > 0 }, { Text.Length: > 0 }, var last] } && last.Text == step.Brief;
+
     private static void NeedsUpdate(BrainCellResult<InternalCellDirectiveResponse> res) => (res.StatusCode, res.Error).Should().Be((422, "client_update_required"));
 
     [Test]
@@ -255,9 +252,40 @@ public class BrainCellStagePromptTests
 
         var started = await StartAsync("run-1", "stage_prompts");
         started.Ok.Should().BeTrue(started.Error);
-        BrainCellWire.Serialize<InternalCellDecision>(started.Value!.Decision).Should().Contain($"\"prompt\":{Pair}");
+        ((InternalCellDecision.Execute)started.Value!.Decision).Step.Should().Match<InternalStep>(step => HasTexts(step));
+        BrainCellWire.Serialize(((InternalCellDecision.Execute)started.Value.Decision).Step.Prompt!).Should().Be(
+            """{"parts":[{"source":"role","role":"security","text":"Made-up text of security/_system for {{target}}.\n"},{"source":"action","role":"security","action":"threat-model","text":"Made-up text of security/threat-model for {{target}}.\n"},{"source":"step","text":"Look at the sample."}]}""");
         NeedsUpdate(await StartAsync("run-1"));
         (await RunsAsync()).Should().Be(1);
+        var again = (await StartAsync("run-1", "stage_prompts")).Value!;
+        HasTexts(((InternalCellDecision.Execute)again.Decision).Step).Should().BeTrue("a start sent again gets the whole step");
+    }
+
+    [Test]
+    public async Task The_list_of_active_runs_leaves_the_prompt_out_also_of_a_child()
+    {
+        _cell = await BuildCellAsync(CellPool.Saas, new[]
+        {
+            SampleSubFlows.File("plan", Flow("", S("a", Prompt), Sub("run", "sample-child", Plain))),
+            SampleSubFlows.File("sample-child", Flow("", S("look", Prompt))),
+        });
+        async Task<ActiveRunDto> ActiveAsync()
+            => (await _cell!.Bridge(b => b.ActiveAsync(new InternalCellActiveRequest { Caller = Caller(CellPool.Saas) }, default))).Value!.Runs.Single();
+        static void HasNone(ActiveRunDto run, string stage)
+        {
+            var step = ((InternalCellDecision.Execute)run.Decision!).Step;
+            (step.StageId, step.Brief, step.Prompt).Should().Be((stage, "Look at the sample.", null));
+        }
+
+        var at = (await StartAsync("run-1", "stage_prompts")).Value!;
+        HasNone(await ActiveAsync(), "a");
+        var spawned = await _cell.Bridge(b => b.NextStepAsync(new InternalCellNextStepRequest
+        {
+            RunId = "run-1", Caller = Caller(CellPool.Saas), ElsaInstanceId = at.ElsaInstanceId, BookmarkToken = at.BookmarkToken!, StepSeq = 1, StageId = "a",
+            Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded, ExecutedRole = BrainRole.Developer },
+        }, default));
+        spawned.Ok.Should().BeTrue(spawned.Error);
+        HasNone((await ActiveAsync()).Children!.Single(), "look");
     }
 
     [Test]
@@ -284,7 +312,7 @@ public class BrainCellStagePromptTests
             next.Ok.Should().BeTrue(next.Error);
             var child = next.Value!.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>().Subject.Body.Children.Single();
             (id, token) = (child.ElsaInstanceId, child.BookmarkToken);
-            if (stage == "a") BrainCellWire.Serialize(child.Step).Should().Contain($"\"prompt\":{Pair}");
+            if (stage == "a") HasTexts(child.Step).Should().BeTrue();
         }
     }
 
@@ -304,10 +332,10 @@ public class BrainCellStagePromptTests
             (res.StatusCode, res.Error).Should().Be((400, code));
         }
 
-        await Refuses("plain", ReceiptStatus.Failed, "prompt.not_found", "unexpected_reason_code");
+        await Refuses("plain", ReceiptStatus.Failed, "prompt.template_invalid", "unexpected_reason_code");
         at = (await Send("plain", ReceiptStatus.Succeeded, null)).Value!;
-        await Refuses("a", ReceiptStatus.Succeeded, "prompt.not_found", "unexpected_reason_code");
-        foreach (var other in new[] { "prompt_not_found", "prompt.other" }) await Refuses("a", ReceiptStatus.Failed, other, "invalid_reason_code");
+        await Refuses("a", ReceiptStatus.Succeeded, "prompt.template_invalid", "unexpected_reason_code");
+        foreach (var other in new[] { "prompt_template_invalid", "prompt.not_found" }) await Refuses("a", ReceiptStatus.Failed, other, "invalid_reason_code");
 
         var end = await Send("a", ReceiptStatus.Failed, "prompt.template_invalid");
         end.Ok.Should().BeTrue(end.Error);
@@ -322,10 +350,52 @@ public class BrainCellStagePromptTests
         (await StartAsync("run-1")).Ok.Should().BeTrue();
     }
 
-    private static string PromptFolder()
+    [Test]
+    public async Task The_last_part_is_the_brief_as_sent_in_a_retry_a_revise_round_and_a_step_per_target()
     {
-        for (var at = new DirectoryInfo(AppContext.BaseDirectory); at is not null; at = at.Parent)
-            if (Path.Combine(at.FullName, "src", "Tamma.Api", "Prompts") is var folder && Directory.Exists(folder)) return folder;
-        throw new DirectoryNotFoundException("src/Tamma.Api/Prompts");
+        var briefs = await BriefsAsync(
+            new[] { S("a", Prompt + """, "max_retries": 1 """), S("check", Prompt + """, "on_revise_stage": "a" """), S("list", Prompt), Each("each", "list", Prompt) },
+            ("a", ReceiptStatus.Failed), ("a", ReceiptStatus.Succeeded), ("check", ReceiptStatus.NeedsRevision), ("a", ReceiptStatus.Succeeded),
+            ("check", ReceiptStatus.Succeeded), ("list", ReceiptStatus.Succeeded), ("each", null));
+        briefs[3].Should().Contain("Revision round 1");
+    }
+
+    [Test]
+    public async Task With_a_template_the_last_part_is_the_unfilled_brief()
+    {
+        var filled = $$""" "brief": {"fill": "Use {a.notes}"}, "reads_stages": ["a"], "prompt": {{Pair}} """;
+        var briefs = await BriefsAsync(
+            new[]
+            {
+                S("a", Prompt + """, "output": {"local": {"notes": {"max_chars": 100}}} """),
+                S("b", filled + """, "max_retries": 1 """), S("vote", filled + """, "seats": ["tester", "devops"], "pass": "all" """, "review_vote"),
+            },
+            ("a", ReceiptStatus.Succeeded), ("b", ReceiptStatus.Failed), ("b", ReceiptStatus.Succeeded), ("vote", null));
+        briefs.Should().Equal("Look at the sample.", "b", "b", "vote");
+    }
+
+    /// <summary>The briefs of a run through the bridge. Each step's last part must be its brief.</summary>
+    private async Task<List<string>> BriefsAsync(string[] stages, params (string Stage, ReceiptStatus? Reply)[] path)
+    {
+        Accepted("", stages);
+        _cell = await BuildCellAsync(CellPool.Saas, new[] { SampleSubFlows.File("plan", Flow("", stages)) });
+        var res = await StartAsync("run-1", "stage_prompts", "calls_and_fill", "seats", "for_each");
+        var briefs = new List<string>();
+        foreach (var (stage, reply) in path)
+        {
+            res.Ok.Should().BeTrue(res.Error);
+            var at = res.Value!;
+            var step = ((InternalCellDecision.Execute)at.Decision).Step;
+            step.StageId.Should().Be(stage);
+            HasTexts(step).Should().BeTrue(stage);
+            briefs.Add(step.Brief);
+            if (reply is { } status)
+                res = await _cell.Bridge(b => b.NextStepAsync(new InternalCellNextStepRequest
+                {
+                    RunId = "run-1", Caller = Caller(CellPool.Saas), ElsaInstanceId = at.ElsaInstanceId, BookmarkToken = at.BookmarkToken!, StepSeq = 1, StageId = stage,
+                    Receipt = new StepReceipt { Status = status, ExecutedRole = BrainRole.Developer },
+                }, default));
+        }
+        return briefs;
     }
 }

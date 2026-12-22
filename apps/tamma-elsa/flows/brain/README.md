@@ -578,8 +578,8 @@ The client does not start the step or show the question, and gives a `reason_cod
 - For a question it is in the respond request, instead of `choice`. The gate fails, and nothing is approved. Its
   `failed` route may not go on, and neither may a choice or fallback of an `ask` on that route. Anything else is
   refused with `400`: `invalid_reason_code`, or `unexpected_reason_code` on a wait without such a text.
-- A receipt's `reason_code` must be one of these two as well, or one of the two for a `prompt` (engine 13), and only a catalog flow takes one. Anything else is
-  `400 invalid_reason_code`, and nothing of it is stored.
+- A receipt's `reason_code` must be one of these two as well, or the one for a `prompt` (engine 13), and only a catalog flow
+  takes one. Anything else is `400 invalid_reason_code`, and nothing of it is stored.
 
 ## Panels, offered flows and the end event (engine 10)
 
@@ -711,8 +711,8 @@ The client must declare the capability `for_each_flows`, also when only a child 
 
 ## A stored prompt for a step (`prompt`, engine 13)
 
-A stage can name a prompt of the prompt store (`src/Tamma.Api/Prompts/<role>/<action>.md`) instead of repeating its
-guidance in the brief:
+A stage can name a prompt of the prompt store instead of repeating its guidance in the brief. The prompts are in
+`Tam-ma/flows`, next to the flows, and the cell reads their texts from the same signed store.
 
 ```json
 { "stage_id": "threats", "title": "Threat model", "role": "security", "kind": "work", "reads_stages": ["design"],
@@ -720,32 +720,59 @@ guidance in the brief:
   "brief": "Input: the design. Output: one entry per threat. Done when every asset in the design has one." }
 ```
 
-- Only on `work` and `review_vote` stages, also with `seats` or `for_each`, and not with `sub_flow`. It has `role` and
-  `action` and no other field, and the pair must be in the prompt store's list (`RolePhaseMap.EligibleActions`).
+- Only on `work` and `review_vote` stages, also with `seats` or `for_each`, and not with `sub_flow`.
+- `prompt` has `role` and `action`, each 1 to 64 characters of `a-z`, `0-9`, `-` and `_`, and no other field. The checker
+  looks at the form only: the check of `Tam-ma/flows` makes sure the prompt exists.
 - `prompt.role` only finds the prompt. The stage's `role` still says who does the work.
 - The `brief` is required next to it. It says what is specific to this step: its inputs, its outputs, and when it is done.
 
-**On the wire** the step has the same `prompt`, next to `stage_id`, `brief` and `reads_stages`, each time it is sent. It is
-left out on a step without one. The cell never sends the prompt's text or its variables.
+**On the wire** the step has the prompt in parts, in their final order, next to `stage_id`, `brief` and `reads_stages`. It is
+left out on a step without one, and in the answer of `/workflows/active`, which would get too large with it.
 
-**The client** finds the text and fills in its variables:
+```json
+"brief": "Input: the design. …",
+"prompt": { "parts": [
+  { "source": "role", "role": "security", "text": "…" },
+  { "source": "action", "role": "security", "action": "threat-model", "text": "… {{planJson}} …" },
+  { "source": "step", "text": "Input: the design. …" } ] }
+```
 
-1. The project's edit of the prompt, else the person's, else the built-in one.
-2. The step's brief comes after it. Where the two differ on the output format, the brief wins.
-3. With `seats`, every seat gets it. With `for_each`, every target does.
-4. A prompt that is missing or cannot be filled is a failed step. The client never leaves it out and works from the brief alone.
+- The `step` part is always exactly the step's `brief`, also in a retry or a revise round. With a `brief_fill`, that is the
+  unfilled one: the filled text takes its place in this part only.
+- `{{name}}` placeholders go out as they are.
+- A text is never empty and at most 64 KiB, and a step's texts together at most 128 KiB.
 
-The receipt is then `failed` with one of these codes, spelled with the dot:
+**The client** completes it before the model sees it:
 
-| `reason_code` | Meaning |
-|---|---|
-| `prompt.not_found` | there is no such prompt on this client |
-| `prompt.template_invalid` | the prompt is there but could not be filled |
+1. For the `role` and the `action` part it uses the project's edit of that prompt, else the person's, else the text sent.
+2. It fills the placeholders, and the `brief_fill`.
+3. It keeps the order. The step's part comes last and wins where the parts differ on the output format.
+4. With `seats`, every seat gets it. With `for_each`, every target does.
+5. If it cannot, the step fails. It never leaves the prompt out and works from the brief alone.
+
+The receipt is then `failed` with the `reason_code` `prompt.template_invalid`, spelled with the dot:
 
 - The stage fails at once with that reason and takes its `failed` route or `on_fail`. No retry is spent, since trying again
-  finds the same prompt; a person's `retry` still runs it again. Only earlier work is undone.
-- On a receipt that is not `failed`, or for a step without `prompt`, the codes are `400 unexpected_reason_code`, and the run
+  gives the same prompt; a person's `retry` still runs it again. Only earlier work is undone.
+- On a receipt that is not `failed`, or for a step without `prompt`, the code is `400 unexpected_reason_code`, and the run
   stays where it is.
+
+**In the store** the index lists the prompts beside `flows`. An index without `prompts` is valid.
+
+```json
+"prompts": {
+  "security/_system": { "path": "prompts/security/_system/<sha256>.md", "sha256": "…", "size": 1530, "version": 4 },
+  "security/threat-model": { "path": "prompts/security/threat-model/<sha256>.md", "sha256": "…", "size": 2210, "version": 2,
+    "variables": ["planJson"] } }
+```
+
+- A step needs both: `<role>/_system` and `<role>/<action>`. The cell checks the size and the hash of each it loads.
+- A file is its front matter, then the text. The cell sends the text up to the first line that is exactly
+  `## Standalone input and reply`, or all of it when there is no such line.
+- A prompt that is missing, wrong or empty makes only the flows that name it unavailable, and those that start them: they are
+  not in the catalog and cannot start. The log names the prompt, never its text.
+- A run keeps the hashes of its start, for its child flows too, and the texts are in the cell's database by hash. So it uses
+  the same texts to its end, also after a new index, after a restart, or on another cell with the same database.
 
 The client must declare the capability `stage_prompts`, also when only a child flow has such a stage. Without it:
 `422 client_update_required`, no run is made, and the catalog leaves the flow out.

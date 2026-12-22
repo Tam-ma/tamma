@@ -1,6 +1,7 @@
 using System.Text.Json.Nodes;
 using Tamma.ElsaServer.BrainCell;
 using Tamma.ElsaServer.BrainFlows;
+using Tamma.ElsaServer.BrainFlows.Store;
 
 namespace Tamma.FlowRunner;
 
@@ -126,8 +127,8 @@ public static class Program
                 var calls = library.Prepend(flow).Any(f => CatalogFlowPolicy.EffectiveSpecOf(f) is { } spec && CatalogFlowPolicy.NeedsCallsAndFill(spec));
                 // And for a panel: every seat approves, unless a stub says otherwise.
                 var seats = library.Prepend(flow).Any(f => CatalogFlowPolicy.EffectiveSpecOf(f) is { } spec && CatalogFlowPolicy.NeedsSeats(spec));
-                // It runs no model, so it needs no prompt either.
-                var prompts = library.Prepend(flow).Any(f => CatalogFlowPolicy.EffectiveSpecOf(f) is { } spec && CatalogFlowPolicy.NeedsStagePrompts(spec));
+                // It runs no model, so a prompt changes nothing.
+                var prompts = library.Prepend(flow).Any(f => BrainPrompts.NamesIn(CatalogFlowPolicy.EffectiveSpecOf(f)).Any());
                 var capabilities = options.Capabilities
                     .Union(prompts ? new[] { BrainCellCapabilities.StagePrompts } : Array.Empty<string>())
                     .Union(seats ? new[] { BrainCellCapabilities.Seats } : Array.Empty<string>())

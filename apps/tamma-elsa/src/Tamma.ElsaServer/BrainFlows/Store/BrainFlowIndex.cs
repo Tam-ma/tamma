@@ -45,6 +45,8 @@ public sealed record BrainFlowIndex
     public required IReadOnlySet<string> FlowIds { get; init; }
     /// <summary>The flows switched off with <c>"enabled": false</c>: nobody can start one. Without the flag a flow is on.</summary>
     public IReadOnlySet<string> Disabled { get; init; } = new HashSet<string>();
+    /// <summary>The prompts, by <c>&lt;role&gt;/&lt;action&gt;</c> and <c>&lt;role&gt;/_system</c>. An index may have none.</summary>
+    public IReadOnlyDictionary<string, BrainPromptIndexEntry> Prompts { get; init; } = new Dictionary<string, BrainPromptIndexEntry>();
 
     /// <summary>
     /// Opens an envelope: a trusted key must have signed it, and it must be this target and channel.
@@ -92,6 +94,7 @@ public sealed record BrainFlowIndex
                 Versions = versions.OrderBy(v => v.FlowId, StringComparer.Ordinal).ThenBy(v => v.Version).ToList(),
                 FlowIds = ids,
                 Disabled = disabled,
+                Prompts = PromptsIn(root),
             };
         }
         catch (Exception ex) when (ex is not BrainFlowRefusedException)
@@ -99,6 +102,20 @@ public sealed record BrainFlowIndex
             // The message of a JSON error can quote the document: name the error type only.
             throw new BrainFlowRefusedException(BrainFlowReasons.BadIndex, ex.GetType().Name);
         }
+    }
+
+    /// <summary>An entry that cannot be read is left out: only the flows that name it are unavailable.</summary>
+    private static Dictionary<string, BrainPromptIndexEntry> PromptsIn(JsonElement root)
+    {
+        var prompts = new Dictionary<string, BrainPromptIndexEntry>(StringComparer.Ordinal);
+        if (!root.TryGetProperty("prompts", out var listed) || listed.ValueKind != JsonValueKind.Object) return prompts;
+        foreach (var prompt in listed.EnumerateObject())
+            if (prompt.Value.ValueKind == JsonValueKind.Object
+                && prompt.Value.TryGetProperty("path", out var path) && path.ValueKind == JsonValueKind.String
+                && prompt.Value.TryGetProperty("sha256", out var sha256) && sha256.ValueKind == JsonValueKind.String
+                && prompt.Value.TryGetProperty("size", out var size) && size.ValueKind == JsonValueKind.Number && size.TryGetInt32(out var bytes))
+                prompts[prompt.Name] = new BrainPromptIndexEntry(path.GetString()!, sha256.GetString()!, bytes);
+        return prompts;
     }
 
     private static BrainFlowIndexEntry Entry(string flowId, JsonProperty version)

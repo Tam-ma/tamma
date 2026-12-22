@@ -1020,6 +1020,9 @@ public class BrainCellCatalogFlowTests
         RunContext = new RunContext { DeviceId = "dev-1", ThreadId = "thread-1", Origin = RunOrigin.Chat },
     };
 
+    /// <summary>A prompt file for tests; its body is <c>Made-up text of {name} for {{target}}.</c></summary>
+    internal static string MadeUpPrompt(string name) => $"---\nversion: 1\n---\nMade-up text of {name} for {{{{target}}}}.\n";
+
     internal static async Task<TestCell> BuildCellAsync(CellPool pool, IReadOnlyList<BrainFlowFile> flows, TimeProvider? clock = null, HttpMessageHandler? eventApi = null, Action<IServiceCollection>? change = null)
     {
         var services = new ServiceCollection();
@@ -1029,11 +1032,13 @@ public class BrainCellCatalogFlowTests
         services.AddSingleton<ICellCapabilityPolicy>(
             pool == CellPool.Desktop ? CellCapabilityPolicy.Desktop : CellCapabilityPolicy.Saas);
         services.AddSingleton<WorkflowSeedReadiness>();
+        services.AddSingleton<Elsa.Common.Services.MemoryStore<Elsa.KeyValues.Entities.SerializedKeyValuePair>>();
         services.AddElsa(elsa =>
         {
             elsa.UseWorkflowManagement();
             elsa.UseWorkflowRuntime();
             elsa.UseScheduling();
+            elsa.Configure<Elsa.KeyValues.Features.KeyValueFeature>();
             elsa.AddActivitiesFrom<WaitForDesktopStepActivity>();
             elsa.AddActivitiesFrom<DesktopCycleInitActivity>();
             if (eventApi is not null) elsa.UseWorkflows(w => w.UseTammaEventPersistence());
@@ -1067,7 +1072,8 @@ public class BrainCellCatalogFlowTests
             NullLogger<WorkflowSeeder>.Instance,
             provider.GetRequiredService<BrainCellOptions>(),
             provider.GetRequiredService<WorkflowSeedReadiness>());
-        await seeder.SeedLocalFlowsAsync(flows, provider.GetRequiredService<BrainFlowStoreState>());
+        var prompts = flows.SelectMany(f => BrainPrompts.NamesIn(CatalogFlowPolicy.EffectiveSpecOf(f))).Distinct().ToDictionary(n => n, MadeUpPrompt);
+        await seeder.SeedLocalFlowsAsync(flows, provider.GetRequiredService<BrainFlowStoreState>(), default, prompts);
         provider.GetRequiredService<WorkflowSeedReadiness>().MarkReady();
 
         return new TestCell(provider, pool);

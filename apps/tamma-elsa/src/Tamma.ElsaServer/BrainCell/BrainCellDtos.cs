@@ -475,7 +475,7 @@ public sealed class StepReceipt
 
     /// <summary>
     /// With <c>failed</c>, on a step with a text to fill or a prompt: why the client did not start it
-    /// (<see cref="CatalogFillReasons"/>, <see cref="CatalogPromptReasons"/>).
+    /// (<see cref="CatalogFillReasons"/>, <see cref="CatalogFlowPolicy.ReasonPromptInvalid"/>).
     /// </summary>
     [JsonPropertyName("reason_code")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -1735,10 +1735,10 @@ public sealed class InternalStep
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public CatalogFill? BriefFill { get; init; }
 
-    /// <summary>The stored prompt to put before the brief. The client finds and fills it, or fails the step (<see cref="CatalogPromptReasons"/>).</summary>
+    /// <summary>What the client gives the model, once it has filled the placeholders and put in the person's own edits. It ends with <see cref="Brief"/>.</summary>
     [JsonPropertyName("prompt")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public CatalogStagePrompt? Prompt { get; init; }
+    public InternalStepPrompt? Prompt { get; init; }
 
     /// <summary>
     /// How many of the last <see cref="ExactCalls"/> come after the model's turn. The client makes them in order,
@@ -2351,7 +2351,7 @@ public static class BrainCellCapabilities
     public const string ForEachFlows = "for_each_flows";
 
     /// <summary>
-    /// The client finds and fills the stored prompt a step names in <c>prompt</c>. One without it would work from
+    /// The client completes the prompt a step carries in <c>prompt</c>. One without it would work from
     /// the brief alone, so the cell does not start such a flow for it.
     /// </summary>
     public const string StagePrompts = "stage_prompts";

@@ -1,13 +1,9 @@
-using System.Collections.Frozen;
 using System.Text.Json.Serialization;
-using Tamma.Api.Services.Agents;
+using System.Text.RegularExpressions;
 
 namespace Tamma.ElsaServer.BrainCell;
 
-/// <summary>
-/// A prompt of the prompt store, by name. The client finds the text, with the person's or the project's
-/// edits, and fills it in: neither the text nor its variables go through the cell.
-/// </summary>
+/// <summary>A prompt of the prompt store, by name.</summary>
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record CatalogStagePrompt
 {
@@ -15,24 +11,53 @@ public sealed record CatalogStagePrompt
     [JsonPropertyName("action")] public required string Action { get; init; }
 }
 
-/// <summary>Why the client could not use a step's prompt. The dot is part of the code.</summary>
-public static class CatalogPromptReasons
+/// <summary>The prompt of a step, in the order the client puts it together: the role's text, the action's, the step's own brief.</summary>
+public sealed record InternalStepPrompt
 {
-    public const string NotFound = "prompt.not_found";
-    public const string TemplateInvalid = "prompt.template_invalid";
+    [JsonPropertyName("parts")] public required List<InternalPromptPart> Parts { get; init; }
 
-    public static bool IsKnown(string? reason) => reason is NotFound or TemplateInvalid;
+    /// <summary>As the run keeps it: without the texts. The bridge adds them when it sends the step.</summary>
+    internal static InternalStepPrompt? Of(CatalogStagePrompt? prompt) => prompt is null ? null : new InternalStepPrompt
+    {
+        Parts = new()
+        {
+            new() { Source = InternalPromptPart.FromRole, Role = prompt.Role },
+            new() { Source = InternalPromptPart.FromAction, Role = prompt.Role, Action = prompt.Action },
+            new() { Source = InternalPromptPart.FromStep },
+        },
+    };
+}
+
+public sealed record InternalPromptPart
+{
+    public const string FromRole = "role";
+    public const string FromAction = "action";
+    public const string FromStep = "step";
+
+    [JsonPropertyName("source")] public required string Source { get; init; }
+
+    [JsonPropertyName("role")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Role { get; init; }
+
+    [JsonPropertyName("action")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Action { get; init; }
+
+    /// <summary>With its <c>{{name}}</c> placeholders, which the client fills. Of the step: exactly its <c>brief</c>.</summary>
+    [JsonPropertyName("text")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Text { get; init; }
 }
 
 /// <summary>A stage that names a stored prompt (<c>prompt</c>, engine 13).</summary>
 public static partial class CatalogFlowPolicy
 {
-    /// <summary>The prompt store's list. Tamma.Api does not start unless it has exactly one prompt file for each of these.</summary>
-    private static readonly FrozenSet<(string Role, string Action)> s_storedPrompts = RolePhaseMap.EligibleActions
-        .SelectMany(role => role.Value.Select(action => (role.Key.ToWire(), action.ToWire()))).ToFrozenSet();
+    /// <summary>The client could not complete the prompt's template. The dot is part of the code.</summary>
+    public const string ReasonPromptInvalid = "prompt.template_invalid";
 
-    /// <summary>True for a version whose client must know <c>prompt</c>.</summary>
-    public static bool NeedsStagePrompts(CatalogFlowSpec spec) => spec.Stages.Any(s => s.Prompt is not null);
+    [GeneratedRegex(@"\A[a-z0-9_-]{1,64}\z", RegexOptions.CultureInvariant)]
+    private static partial Regex PromptNamePattern();
 
     private static void ValidatePrompts(List<CatalogStageSpec> stages, List<string> errors)
     {
@@ -43,16 +68,15 @@ public static partial class CatalogFlowPolicy
             void Error(string text) => errors.Add($"stage '{stage.StageId}': {text}");
 
             if (!stage.IsAiStage) Error("prompt is only allowed on work and review_vote stages");
-            if (!s_storedPrompts.Contains((prompt.Role, prompt.Action))) Error("prompt names no prompt of the prompt store");
+            if (new[] { prompt.Role, prompt.Action }.Any(name => name is null || !PromptNamePattern().IsMatch(name)))
+                Error("prompt.role and prompt.action are 1 to 64 characters of a-z, 0-9, - and _");
             if (stage.Brief?.Template is null && string.IsNullOrWhiteSpace(stage.Brief?.Plain)) Error("a stage with prompt needs a brief of its own");
         }
     }
 
-    /// <summary>Why the client did not start the step, when it could not use its prompt. Not believed once something was done.</summary>
-    private static string? PromptProblem(CatalogStageSpec stage, StepReceipt receipt)
-        => receipt is { Status: ReceiptStatus.Failed, ActionOutcome: null } && stage.Prompt is not null && CatalogPromptReasons.IsKnown(receipt.ReasonCode)
+    /// <summary>The client did not start the step, since it could not complete its prompt. Not believed once something was done.</summary>
+    private static bool PromptFailed(CatalogStageSpec stage, StepReceipt receipt)
+        => receipt is { Status: ReceiptStatus.Failed, ActionOutcome: null, ReasonCode: ReasonPromptInvalid } && stage.Prompt is not null
            && (receipt.Items is null || !CatalogTargets.CountOf(receipt.Items).MayHaveChanged)
-           && (receipt.Calls is null || StatusesIn(stage, receipt)?.All(s => s == CatalogCalls.Skipped) == true)
-            ? receipt.ReasonCode
-            : null;
+           && (receipt.Calls is null || StatusesIn(stage, receipt)?.All(s => s == CatalogCalls.Skipped) == true);
 }

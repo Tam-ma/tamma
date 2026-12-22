@@ -10,6 +10,9 @@ namespace Tamma.ElsaServer.BrainFlows.Store;
 public sealed record BrainFlowSet(
     BrainFlowIndex Index, IReadOnlyList<BrainFlowFile> Files, IReadOnlyList<BrainFlowIndexEntry> NeedNewerEngine, bool Complete)
 {
+    /// <summary>The hash of every prompt that <see cref="Files"/> name.</summary>
+    public IReadOnlyDictionary<string, string> Prompts { get; init; } = new Dictionary<string, string>();
+
     /// <summary>The versions of a flow a run may start on, newest first.</summary>
     public IEnumerable<BrainFlowFile> VersionsOf(string flowId)
         => Files.Where(f => f.FlowId == flowId).OrderByDescending(f => f.Version);

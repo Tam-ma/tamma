@@ -883,6 +883,154 @@ public class BrainFlowStoreTests
         (await StartAsync()).Ok.Should().BeTrue();
     }
 
+    // ── stored prompts ──────────────────────────────────────────────────
+
+    private const string RolePrompt = "sample/_system";
+    private const string ActionPrompt = "sample/look";
+
+    private static string PromptFile(string body) => $"---\nversion: 1\nvariables: [target]\n---\n{body}";
+
+    /// <summary>"plan" names <see cref="ActionPrompt"/>, "research" starts a child that does, and "spec" names none.</summary>
+    private void PublishPrompts(long seq, string? role, string? action, Action<JsonObject>? change = null, string brief = "Look.")
+    {
+        var named = BrainCellRoutesTests.S("a", $$""" "brief": "{{brief}}", "prompt": {"role":"sample","action":"look"} """);
+        var files = new[]
+        {
+            Entry(SampleSubFlows.File("plan", BrainCellRoutesTests.Flow("", named, BrainCellRoutesTests.S("b", """ "brief": "Again.", "prompt": {"role":"sample","action":"look"} """))), """{"engine":">=13"}"""),
+            Six(SampleSubFlows.File("research", BrainCellRoutesTests.Flow("", BrainCellRoutesTests.S("first"), SampleSubFlows.Sub("run", "sample-child", version: "^1.0.0"))), """{"sample-child": "1.0.0"}"""),
+            Entry(SampleSubFlows.File("sample-child", BrainCellRoutesTests.Flow("", named)), """{"engine":">=13"}"""),
+            Entry(SampleSubFlows.File("spec", BrainCellRoutesTests.Flow("", BrainCellRoutesTests.S("a"))), """{"engine":">=2"}"""),
+        };
+        foreach (var f in files) _store.Put($"production/flows/{f.FlowId}/{f.Version}.json", f.Json);
+        var prompts = new JsonObject();
+        foreach (var (name, text) in new[] { (RolePrompt, role), (ActionPrompt, action) })
+        {
+            if (text is null) continue;
+            var bytes = Encoding.UTF8.GetBytes(text);
+            var sha256 = BrainFlowCatalog.Sha256Of(bytes);
+            _store.Put($"production/prompts/{name}/{sha256}.md", text);
+            prompts[name] = new JsonObject { ["path"] = $"prompts/{name}/{sha256}.md", ["sha256"] = sha256, ["size"] = bytes.Length, ["version"] = 1 };
+        }
+        change?.Invoke(prompts);
+        _store.Objects["production/index.json"] = Seal(seq, _key, files, prompts: prompts);
+    }
+
+    private async Task<BrainCellResult<InternalCellDirectiveResponse>> StartWithPromptsAsync(string flow, IServiceProvider? cell = null)
+    {
+        using var scope = (cell ?? _cell).CreateScope();
+        return await scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>().StartAsync(new InternalCellStartRequest
+        {
+            RunId = "run-" + Guid.NewGuid().ToString("N")[..8], Caller = Caller(), WorkflowId = flow, Issue = new IssueContext { Title = "Sample" },
+            ProtocolVersion = "v2", Capabilities = new() { BrainCellCapabilities.StagePrompts },
+            RunContext = new RunContext { DeviceId = "dev-1", ThreadId = "thread-1", ProjectId = "prj-1", RequestId = "msg-1", Origin = RunOrigin.Chat },
+        }, default);
+    }
+
+    private static string[] Texts(InternalStep step) => step.Prompt!.Parts.Select(p => p.Text!).ToArray();
+    private static string[] Texts(InternalCellDirectiveResponse at) => Texts(((InternalCellDecision.Execute)at.Decision).Step);
+
+    private async Task OnlyFlowsWithoutThePromptStartAsync()
+    {
+        Failure().Should().BeNull("the index is good");
+        foreach (var flow in new[] { "plan", "research" }) (await StartWithPromptsAsync(flow)).Ok.Should().BeFalse(flow);
+        (await StartWithPromptsAsync("spec")).Ok.Should().BeTrue();
+        _logs.Text.Should().Contain("plan@1.0.0").And.NotContain("Secret text");
+    }
+
+    [Test]
+    public async Task A_step_carries_the_texts_of_the_store_without_front_matter_and_unfilled()
+    {
+        PublishPrompts(1, PromptFile("Secret text one."), PromptFile("Secret text two for {{target}}."));
+        await BootAsync();
+        var start = await StartWithPromptsAsync("plan");
+        start.Ok.Should().BeTrue(start.Error);
+        Texts(start.Value!).Should().Equal("Secret text one.", "Secret text two for {{target}}.", "Look.");
+
+        using var scope = _cell.CreateScope();
+        var run = await scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>().FindAsync(new WorkflowInstanceFilter { Id = start.Value!.ElsaInstanceId });
+        JsonSerializer.Serialize(run!.WorkflowState.Properties).Should().NotContain("Secret text", "the run keeps the hashes only");
+        _logs.Text.Should().NotContain("Secret text");
+    }
+
+    [Test]
+    public async Task A_run_and_its_children_keep_the_texts_of_its_start()
+    {
+        PublishPrompts(1, PromptFile("Role 1"), PromptFile("Action 1"));
+        await BootAsync();
+        var plan = (await StartWithPromptsAsync("plan")).Value!;
+        var research = (await StartWithPromptsAsync("research")).Value!;
+
+        PublishPrompts(2, PromptFile("Role 1"), PromptFile("Action 2"));
+        await CheckAsync();
+        _store.Down = true;
+
+        Texts((await StartWithPromptsAsync("plan")).Value!).Should().Equal("Role 1", "Action 2", "Look.");
+        Texts((await NextAsync(plan, BrainRole.Developer)).Value!).Should().Equal("Role 1", "Action 1", "Again.");
+        var child = (await NextAsync(research, BrainRole.Developer)).Value!.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>().Subject.Body.Children.Single();
+        Texts(child.Step).Should().Equal("Role 1", "Action 1", "Look.");
+
+        // Another process on this database: nothing read before, no store.
+        var other = new BrainPrompts(_cell.GetRequiredService<IServiceScopeFactory>(), _cell.GetRequiredService<ILogger<BrainPrompts>>());
+        (await other.TextOfAsync(BrainFlowCatalog.Sha256Of(Encoding.UTF8.GetBytes(PromptFile("Action 1"))), default)).Should().Be("Action 1");
+        using var restarted = new Restarted(this);
+        await restarted.Seeder.RunSeedLoopAsync(1, TimeSpan.Zero, default);
+        restarted.State.Active!.Prompts.Should().HaveCount(2, "the kept index names them too");
+        restarted.State.Active.Files.Should().Contain(f => f.FlowId == "plan");
+    }
+
+    [Test]
+    public async Task A_missing_or_bad_prompt_takes_out_only_the_flows_that_need_it()
+    {
+        var large = PromptFile(new string('x', BrainPrompts.MaxTextBytes));
+        var text = PromptFile("Secret text");
+        var cases = new Action<long>[]
+        {
+            seq => PublishPrompts(seq, text, null),
+            seq => PublishPrompts(seq, null, text),
+            seq => PublishPrompts(seq, text, large),
+            seq => PublishPrompts(seq, text, "Secret text without front matter"),
+            seq => PublishPrompts(seq, text, PromptFile("## Standalone input and reply\nSecret text")),
+            seq => PublishPrompts(seq, text, PromptFile("Secret text a"), p => p[ActionPrompt]!["size"] = 5),
+            seq => PublishPrompts(seq, text, PromptFile("Secret text b"), p => p[ActionPrompt]!["sha256"] = new string('0', 64)),
+            seq => PublishPrompts(seq, text, PromptFile("Secret text c"), p => p[ActionPrompt]!["path"] = "prompts/none.md"),
+            seq => PublishPrompts(seq, text, text, p => p[ActionPrompt] = "not an entry"),
+            // Each is small enough, all together are not.
+            seq => PublishPrompts(seq, PromptFile(new string('x', 65_000)), PromptFile(new string('y', 65_000)), brief: new string('z', 3_000)),
+        };
+        for (var i = 0; i < cases.Length; i++)
+        {
+            cases[i](i + 1);
+            if (i == 0) await BootAsync();
+            else await CheckAsync();
+            _cell.GetRequiredService<BrainFlowStoreState>().Active?.Index.Seq.Should().Be(i + 1, _logs.Text);
+            Failure().Should().BeNull($"case {i}: {_logs.Text}");
+            await OnlyFlowsWithoutThePromptStartAsync();
+        }
+    }
+
+    [Test]
+    public async Task A_prompt_that_was_not_there_yet_is_tried_again()
+    {
+        PublishPrompts(1, PromptFile("Role"), PromptFile("Action"));
+        var key = _store.Objects.Keys.Single(k => k.StartsWith("production/prompts/sample/look/"));
+        _store.Objects.Remove(key, out var bytes);
+        await BootAsync();
+        (await StartWithPromptsAsync("plan")).Ok.Should().BeFalse();
+
+        _store.Objects[key] = bytes!;
+        await CheckAsync();
+        (await StartWithPromptsAsync("plan")).Ok.Should().BeTrue();
+    }
+
+    [TestCase("Text.\n", "Text.\n")]
+    [TestCase("Text.\n\n## Standalone input and reply\n\nInput: {{x}}\n## More\n", "Text.")]
+    [TestCase("Text.\n### Standalone input and reply\nAll of it.", "Text.\n### Standalone input and reply\nAll of it.")]
+    [TestCase("Text.\n## Standalone input and reply, or not\nAll of it.", "Text.\n## Standalone input and reply, or not\nAll of it.")]
+    [TestCase("a\n## Standalone input and reply\nb\n## Standalone input and reply\nc", "a")]
+    [TestCase("\n## Standalone input and reply\nb", null)]
+    [TestCase(" \n", null)]
+    public void The_part_for_use_without_a_flow_is_cut_off(string body, string? sent) => BrainPrompts.BodyOf(PromptFile(body)).Should().Be(sent);
+
     // ── flows and the store ─────────────────────────────────────────────
 
     private sealed record Published(string FlowId, string Version, string Json, string Requires, string? Calls = null);
@@ -924,7 +1072,7 @@ public class BrainFlowStoreTests
     private static byte[] Seal(long seq, Signer signer, BrainFlowFile[] files, string target = "brain", string channel = "production")
         => Seal(seq, signer, files.Select(f => Entry(f)).ToArray(), target, channel);
 
-    private static byte[] Seal(long seq, Signer signer, Published[] files, string target = "brain", string channel = "production", string? active = null, bool? enabled = null)
+    private static byte[] Seal(long seq, Signer signer, Published[] files, string target = "brain", string channel = "production", string? active = null, bool? enabled = null, JsonNode? prompts = null)
     {
         var flows = new JsonObject();
         foreach (var flow in files.GroupBy(f => f.FlowId))
@@ -943,11 +1091,13 @@ public class BrainFlowStoreTests
             flows[flow.Key] = new JsonObject { ["source"] = "brain", ["active"] = active ?? flow.Last().Version, ["versions"] = versions };
             if (enabled is { } on) flows[flow.Key]!["enabled"] = on;
         }
-        var payload = Encoding.UTF8.GetBytes(new JsonObject
+        var index = new JsonObject
         {
             ["schema"] = "tamma.flow-index.v1", ["target"] = target, ["channel"] = channel, ["seq"] = seq, ["commit"] = new string('0', 40),
             ["flows"] = flows, ["unknown_field"] = true,
-        }.ToJsonString());
+        };
+        if (prompts is not null) index["prompts"] = prompts;
+        var payload = Encoding.UTF8.GetBytes(index.ToJsonString());
         return Encoding.UTF8.GetBytes(new JsonObject
         {
             ["schema"] = "tamma.signed-flow-index.v1", ["payload"] = Base64Url(payload),

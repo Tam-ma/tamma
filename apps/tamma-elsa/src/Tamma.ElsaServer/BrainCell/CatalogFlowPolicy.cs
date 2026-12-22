@@ -885,7 +885,7 @@ public static partial class CatalogFlowPolicy
             Targets = receipt.Targets is >= 0 and <= CatalogReport.MaxCount ? receipt.Targets : null,
             Calls = receipt.Calls is { } calls && CatalogCalls.AreWellFormed(calls) ? calls : null,
             Votes = receipt.Votes is { } votes && votes.Fits(MaxSeats) ? votes : null,
-            ReasonCode = CatalogFillReasons.IsKnown(receipt.ReasonCode) || CatalogPromptReasons.IsKnown(receipt.ReasonCode) ? receipt.ReasonCode : null,
+            ReasonCode = CatalogFillReasons.IsKnown(receipt.ReasonCode) || receipt.ReasonCode == ReasonPromptInvalid ? receipt.ReasonCode : null,
         });
     }
 
@@ -1007,7 +1007,7 @@ public static partial class CatalogFlowPolicy
             RecommendedTier = tier,
             Brief = brief,
             BriefFill = stage.Brief?.Template,
-            Prompt = stage.Prompt,
+            Prompt = InternalStepPrompt.Of(stage.Prompt),
             AfterCalls = stage.After?.Count,
             AcceptanceChecks = stage.AcceptanceChecks?.ToList() ?? new List<string>(),
             ExactCalls = calls,
@@ -1161,12 +1161,12 @@ public static partial class CatalogFlowPolicy
             return RouteBudget(Fail(progressed with { StagesWithResult = state.StagesWithResult }, stage, notFilled, message, canUndo: false), stage, neverStarted: true);
         }
 
-        // Trying again finds the same prompt, so this takes no retry. Earlier work, also of this stage, is still undone.
-        if (PromptProblem(stage, receipt) is { } promptProblem)
+        // Trying again gives the same prompt, so this takes no retry. Earlier work, also of this stage, is still undone.
+        if (PromptFailed(stage, receipt))
         {
             var ranBefore = state.StagesWithResult.Count > 0 || state.Attempts.ContainsKey(stage.StageId);
-            var failed = Fail(progressed with { StagesWithResult = state.StagesWithResult }, stage, promptProblem,
-                $"Stage '{stage.StageId}' did not start: its prompt could not be used ({promptProblem}).", canUndo: !routed && ranBefore);
+            var failed = Fail(progressed with { StagesWithResult = state.StagesWithResult }, stage, ReasonPromptInvalid,
+                $"Stage '{stage.StageId}' did not start: its prompt could not be completed.", canUndo: !routed && ranBefore);
             return routed ? RouteBudget(failed, stage, neverStarted: true) : failed with { StagesWithResult = state.StagesWithResult };
         }
 
