@@ -72,7 +72,8 @@ public class InitCatalogFlow : CodeActivity
             specJson,
             protocolVersion,
             maxSteps > 0 ? maxSteps : null,
-            maxRevise >= 0 ? maxRevise : null);
+            maxRevise >= 0 ? maxRevise : null,
+            ElsaBrainCellBridgeService.DepthOf(context.WorkflowExecutionContext.Properties));
 
         StateJson.Set(context, CatalogFlowPolicy.Serialize(initial));
         RunContextRules.RecordStart(context, initial.CurrentStageId);

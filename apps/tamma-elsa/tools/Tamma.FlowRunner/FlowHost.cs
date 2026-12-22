@@ -110,11 +110,23 @@ public sealed class FlowHost : IAsyncDisposable
             NullLogger<WorkflowSeeder>.Instance,
             provider.GetRequiredService<BrainCellOptions>(),
             provider.GetRequiredService<WorkflowSeedReadiness>());
-        var files = flow.Subflows
-            .SelectMany(pin => library.Where(f => f.FlowId == pin.Key && f.FlowId != flow.FlowId && pin.Value.Matches(f.Version)))
-            .Prepend(flow).ToList();
+        var files = FilesOf(flow, library);
         await seeder.SeedLocalFlowsAsync(files, provider.GetRequiredService<BrainFlowStoreState>(), ct).ConfigureAwait(false);
         provider.GetRequiredService<WorkflowSeedReadiness>().MarkReady();
+    }
+
+    /// <summary>The flow and every version a run of it may start: the pinned one of a <c>sub_flow</c>, else all in the declared range.</summary>
+    private static List<BrainFlowFile> FilesOf(BrainFlowFile flow, IReadOnlyList<BrainFlowFile> library)
+    {
+        var files = new List<BrainFlowFile> { flow };
+        for (var i = 0; i < files.Count; i++)
+            foreach (var (id, range) in files[i].Subflows)
+            {
+                var pin = BrainFlowSubflows.PinOf(files[i], id);
+                files.AddRange(library.Where(f => f.FlowId == id && f.FlowId != flow.FlowId
+                    && (pin is { } exact ? f.Version == exact : range.Matches(f.Version)) && files.All(have => have.Key != f.Key)).ToList());
+            }
+        return files;
     }
 
     /// <summary>How each fan-out child ended, for the fan-in; null while any is unfinished.</summary>

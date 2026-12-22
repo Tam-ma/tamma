@@ -15,9 +15,11 @@ public static class CatalogRouteKeys
     public const string NeedsApproval = "needs_approval";
     public const string TimedOut = "timed_out";
 
-    /// <summary>Reserved, but nothing fires them until hash locks and sub-flows exist.</summary>
-    public const string HashChanged = "hash_changed";
+    /// <summary>A stage would start a child below the deepest level a run may have.</summary>
     public const string DepthLimit = "depth_limit";
+
+    /// <summary>Reserved, but nothing fires it until hash locks exist.</summary>
+    public const string HashChanged = "hash_changed";
 
     public static bool IsReserved(string key)
         => key is Pass or Revise or Failed or Blocked or Denied or NeedsApproval or TimedOut or HashChanged or DepthLimit;
@@ -266,4 +268,5 @@ public sealed record CatalogPendingAsk
 }
 
 /// <summary>How a run ends once its <c>finally</c> stages have run. They never change it.</summary>
-public sealed record CatalogPendingEnd(string Kind, string StageId, string? ReasonCode, string? Message);
+/// <param name="Outcome">The declared outcome, when a route named one.</param>
+public sealed record CatalogPendingEnd(string Kind, string StageId, string? ReasonCode, string? Message, string? Outcome = null);

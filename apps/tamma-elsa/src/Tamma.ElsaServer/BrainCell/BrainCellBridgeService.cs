@@ -153,6 +153,16 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     /// <summary>Set when the run started as protocol v3 with <c>full_v3</c> granted (intervene needs it).</summary>
     public const string PropFullV3 = "Tamma:BrainCell:FullV3";
 
+    /// <summary>Set on a child a <c>sub_flow</c> stage started: its level (the run a client started is 1).</summary>
+    public const string PropDepth = "Tamma:BrainCell:Depth";
+
+    /// <summary>The level of the run with these properties.</summary>
+    public static int DepthOf(IDictionary<string, object> properties)
+        => properties.TryGetValue(PropDepth, out var raw)
+           && int.TryParse(DesktopStepMailbox.ExtractString(raw), NumberStyles.None, CultureInfo.InvariantCulture, out var depth)
+            ? depth
+            : 1;
+
     /// <summary>Most runs <c>/workflows/active</c> returns.</summary>
     public const int MaxActiveRuns = 50;
 
@@ -303,9 +313,10 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                     return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "run_id_conflict");
                 var existingClient = await _runtime.CreateClientAsync(existing.Id, ct).ConfigureAwait(false);
                 var existingState = await existingClient.ExportStateAsync(ct).ConfigureAwait(false);
+                if (NeedsNewerCell(existingState) is { } tooOld) return tooOld;
                 _logger.LogDebug("Brain cell start replay for run {RunId} -> instance {InstanceId}",
                     request.RunId, existingState.Id);
-                return await RespondAsync(existingClient, existingState, ct).ConfigureAwait(false);
+                return await RespondToStartAsync(existingClient, existingState, ct).ConfigureAwait(false);
             }
 
             // The version this run keeps (D14-1 AC5): v3 only when the cell's EnableFullV3 gate is
@@ -380,21 +391,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             properties[PropRequiresEngine] = flow.RequiresEngine.ToString(CultureInfo.InvariantCulture);
             if (WorkflowSeeder.ReadCustomString(flowRow.CustomProperties, BrainFlowKeys.FileSha256) is { } flowSha256)
                 properties[PropFlowSha256] = flowSha256;
-            var subflows = new Dictionary<string, PinnedSubflow>(StringComparer.Ordinal);
-            foreach (var (subId, subRange) in DeclaredSubflows(flowRow))
-            {
-                var sub = await ResolveFlowAsync(flows, subId, subRange, ct).ConfigureAwait(false);
-                if (sub is not { Row: { } subRow })
-                {
-                    _logger.LogError("Brain cell cannot start {Flow}: no runnable {Sub} version in {Range}", definitionId, subId, subRange);
-                    return sub is { Row: null }
-                        ? BrainCellResult<InternalCellDirectiveResponse>.NeedsNewerCell(sub.RequiresEngine)
-                        : BrainCellResult<InternalCellDirectiveResponse>.Fail(503, "subflow_unavailable");
-                }
-                subflows[subId] = new PinnedSubflow(sub.Version, subRow.Id, sub.RequiresEngine,
-                    WorkflowSeeder.ReadCustomString(subRow.CustomProperties, BrainFlowKeys.FileSha256),
-                    DeclaresCatalogSpec(subRow));
-            }
+            var (subflows, unavailable) = await PinSubflowsAsync(flows, flow, ct).ConfigureAwait(false);
+            if (unavailable is not null) return unavailable;
             if (subflows.Count > 0)
             {
                 properties[PropSubflows] = JsonSerializer.Serialize(subflows, BrainCellWire.Options);
@@ -417,13 +415,14 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 "Brain cell started {WorkflowId} instance {InstanceId} for run {RunId}",
                 request.WorkflowId, state.Id, request.RunId);
 
-            var response = await RespondAsync(client, state, ct).ConfigureAwait(false);
+            var response = await RespondToStartAsync(client, state, ct).ConfigureAwait(false);
             var startDecisionAllowed = !response.Ok
                 || response.Value!.Decision is InternalCellDecision.Execute
                 || (request.WorkflowId == DesktopTriagePolicy.WorkflowId
                     && response.Value.Decision is InternalCellDecision.Complete)
                 || (isCatalog
-                    && response.Value.Decision is InternalCellDecision.AwaitHuman or InternalCellDecision.Complete)
+                    && response.Value.Decision is InternalCellDecision.AwaitHuman or InternalCellDecision.Complete
+                        or InternalCellDecision.SpawnSubWorkflows)
                 || (fullV3Active && response.Value.Decision is InternalCellDecision.AwaitHuman
                     or InternalCellDecision.Halt or InternalCellDecision.Complete);
             if (!startDecisionAllowed)
@@ -435,6 +434,16 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             return response;
         }).ConfigureAwait(false);
     }
+
+    /// <summary>
+    /// A start holds the run's start lock only. Starting a child needs the instance's lock too, so that
+    /// a client asking for the same run meanwhile does not start it as well.
+    /// </summary>
+    private Task<BrainCellResult<InternalCellDirectiveResponse>> RespondToStartAsync(IWorkflowClient client, WorkflowState state, CancellationToken ct)
+        => DesktopStepMailbox.Read(Prop(state, DesktopStepMailbox.DirectiveProperty)) is { SubFlow: true }
+            ? WithInstanceLockAsync(state.Id, ct, async () =>
+                await RespondAsync(client, await client.ExportStateAsync(ct).ConfigureAwait(false), ct).ConfigureAwait(false))
+            : RespondAsync(client, state, ct);
 
     // ── next-step ───────────────────────────────────────────────────────
 
@@ -504,6 +513,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                     if (fanIn.Error is not null)
                         return BrainCellResult<InternalCellDirectiveResponse>.Fail(fanIn.Error.Value.Status, fanIn.Error.Value.Code);
                     input[DesktopStepMailbox.InputChildren] = JsonSerializer.Serialize(fanIn.Results, DesktopStepMailbox.Json);
+                    if (directive.SubFlow)
+                        input[DesktopStepMailbox.InputReceipt] = CatalogFlowPolicy.ChildReceiptJson(request.Receipt, fanIn.Results.Single());
                     break;
 
                 default:
@@ -561,8 +572,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
 
                 if (request.Expired)
                 {
-                    if (directive is null || directive.BookmarkId is null
-                        || (directive.Kind != DesktopDirectiveKinds.Execute && directive.Kind != DesktopDirectiveKinds.AwaitChildren))
+                    if (directive?.BookmarkId is null || !IsAtClientStep(directive))
                         return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "not_resumable");
                     if (!string.Equals(directive.BookmarkId, request.BookmarkToken, StringComparison.Ordinal))
                         return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "stale_bookmark");
@@ -571,16 +581,13 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                         "Brain cell expiring {ResumeState} instance {InstanceId} at stage {Stage}",
                         resumeState, state.Id, directive.StageId);
 
-                    if (directive.Kind == DesktopDirectiveKinds.AwaitChildren && directive.ChildInstanceIds is { Count: > 0 })
-                    {
-                        await CloseExpiredChildrenAsync(state, directive.ChildInstanceIds, ct).ConfigureAwait(false);
-                    }
+                    await CloseExpiredChildrenAsync(state, OpenChildIds(state, directive), ct).ConfigureAwait(false);
 
                     var expiredInput = new Dictionary<string, object>
                     {
                         [DesktopStepMailbox.InputStepExpired] = "true",
                     };
-                    var expiredResume = await ResumeAsync(client!, state, directive.BookmarkId, expiredInput, ct)
+                    var expiredResume = await ResumeAsync(client!, state, directive.BookmarkId, expiredInput, ct, claimedIsFine: IsSpawningSubFlow(directive))
                         .ConfigureAwait(false);
                     if (expiredResume is not null)
                         return BrainCellResult<InternalCellDirectiveResponse>.Fail(expiredResume.Value.Status, expiredResume.Value.Code);
@@ -588,6 +595,12 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                     var finished = await client!.ExportStateAsync(ct).ConfigureAwait(false);
                     return await RespondAsync(client, finished, ct).ConfigureAwait(false);
                 }
+
+                // The client lost the answer that started a child: answer it again.
+                if (directive is { SubFlow: true, BookmarkId: not null })
+                    return string.Equals(directive.BookmarkId, request.BookmarkToken, StringComparison.Ordinal)
+                        ? await RespondAsync(client!, state, ct).ConfigureAwait(false)
+                        : BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "stale_bookmark");
 
                 if (directive is null || directive.Kind != DesktopDirectiveKinds.Execute
                     || directive.BookmarkId is null || directive.StepJson is null)
@@ -813,26 +826,16 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             DesktopDirectiveKinds.Execute when directive.StepJson is not null
                 => ("step", new InternalCellDecision.Execute(BrainCellWire.Deserialize<InternalStep>(directive.StepJson))),
             DesktopDirectiveKinds.AwaitChildren => ("children", null),
+            _ when IsSpawningSubFlow(directive) => ("children", null),
             _ => (null, null),
         };
         if (waitingFor is null) return null;
 
+        // A client that lost the spawn response still gets each child's pending step and token.
         List<ActiveRunDto>? children = null;
+        List<ChildStateDto>? childStates = null;
         if (waitingFor == "children")
-        {
-            // A client that lost the spawn response still gets each child's pending step and token.
-            children = new List<ActiveRunDto>();
-            foreach (var childId in directive.ChildInstanceIds ?? Array.Empty<string>())
-            {
-                var child = (await _instances.FindManyAsync(new WorkflowInstanceFilter { Id = childId }, ct).ConfigureAwait(false))
-                    .FirstOrDefault();
-                if (child is null || child.Status == WorkflowStatus.Finished
-                    || !string.Equals(child.ParentWorkflowInstanceId, state.Id, StringComparison.Ordinal))
-                    continue;
-                if (await ActiveRunOfAsync(child, child.WorkflowState, context, ct).ConfigureAwait(false) is { } c)
-                    children.Add(c);
-            }
-        }
+            (children, childStates) = await UnfinishedChildrenAsync(state, directive, context, ct).ConfigureAwait(false);
 
         var workflowId = PropString(state, PropWorkflowId) ?? string.Empty;
         var round = Prop(state, DesktopStepMailbox.RoundProperty) switch
@@ -859,12 +862,39 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             Decision = decision,
             ChildInstanceIds = waitingFor == "children" ? directive.ChildInstanceIds?.ToList() : null,
             Children = children,
+            ChildStates = directive.SubFlow ? childStates : null,
             Round = (uint)Math.Max(0, round),
             BookmarkToken = directive.BookmarkId,
             RunContext = context,
             StartedAtMs = instance.CreatedAt.ToUnixTimeMilliseconds(),
             UpdatedAtMs = instance.UpdatedAt.ToUnixTimeMilliseconds(),
         };
+    }
+
+    /// <summary>The unfinished children of a waiting parent: those that wait for something, and what each is doing.</summary>
+    private async Task<(List<ActiveRunDto> Waiting, List<ChildStateDto> States)> UnfinishedChildrenAsync(
+        WorkflowState parent, DesktopStepDirective directive, RunContext? context, CancellationToken ct)
+    {
+        var waiting = new List<ActiveRunDto>();
+        var states = new List<ChildStateDto>();
+        foreach (var childId in directive.ChildInstanceIds ?? Array.Empty<string>())
+        {
+            var child = (await _instances.FindManyAsync(new WorkflowInstanceFilter { Id = childId }, ct).ConfigureAwait(false))
+                .FirstOrDefault();
+            if (child is null || child.Status == WorkflowStatus.Finished
+                || !string.Equals(child.ParentWorkflowInstanceId, parent.Id, StringComparison.Ordinal))
+                continue;
+            var run = await ActiveRunOfAsync(child, child.WorkflowState, context, ct).ConfigureAwait(false);
+            if (run is not null) waiting.Add(run);
+            states.Add(new ChildStateDto
+            {
+                ChildRunId = childId,
+                State = run?.WaitingFor == "human" || run?.ChildStates?.Any(s => s.State == ChildRunState.WaitingForPerson) == true
+                    ? ChildRunState.WaitingForPerson
+                    : ChildRunState.Running,
+            });
+        }
+        return (waiting, states);
     }
 
     /// <summary>A short, plain label for a stage, for the client's thread view.</summary>
@@ -952,10 +982,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             var directive = DesktopStepMailbox.Read(Prop(state, DesktopStepMailbox.DirectiveProperty));
             var stageId = directive?.StageId ?? "done";
             // Every child this run started, not only the ones a fan-in recorded.
-            var children = (await _instances.FindManyAsync(new WorkflowInstanceFilter
-            {
-                ParentWorkflowInstanceIds = new List<string> { state.Id },
-            }, ct).ConfigureAwait(false)).ToList();
+            var children = await ChildrenOfAsync(new[] { state.Id }, ct).ConfigureAwait(false);
             foreach (var child in children)
                 await CancelChildAsync(state, child.Id, Ending.ParentCancelled, ct).ConfigureAwait(false);
 
@@ -1069,8 +1096,20 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     private async Task CancelChildAsync(WorkflowState parent, string childId, Ending ending, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(childId)) return;
-        await WithInstanceLockAsync(childId, ct, () => EndChildLockedAsync(parent, childId, ending, ct)).ConfigureAwait(false);
+        await WithInstanceLockAsync(childId, ct, async () =>
+        {
+            // What the child started ends first: once the child is marked, a retry stops at it.
+            var child = (await _instances.FindManyAsync(new WorkflowInstanceFilter { Id = childId }, ct).ConfigureAwait(false)).FirstOrDefault();
+            if (child is not null)
+                foreach (var grandchild in await ChildrenOfAsync(new[] { childId }, ct).ConfigureAwait(false))
+                    await CancelChildAsync(child.WorkflowState, grandchild.Id, ending, ct).ConfigureAwait(false);
+            await EndChildLockedAsync(parent, childId, ending, ct).ConfigureAwait(false);
+        }).ConfigureAwait(false);
     }
+
+    /// <summary>Every run these runs started, finished ones too.</summary>
+    private async Task<List<WorkflowInstance>> ChildrenOfAsync(IEnumerable<string> parentIds, CancellationToken ct)
+        => (await _instances.FindManyAsync(new WorkflowInstanceFilter { ParentWorkflowInstanceIds = parentIds.ToList() }, ct).ConfigureAwait(false)).ToList();
 
     /// <summary>Ends one child of <paramref name="parent"/>. The caller holds the child's lock.</summary>
     private async Task EndChildLockedAsync(WorkflowState parent, string childId, Ending ending, CancellationToken ct)
@@ -1166,7 +1205,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
 
     /// <summary>
     /// Closes a run no client came back to: the root is parked at a client step (an
-    /// <c>execute</c> or a fan-in), and neither it nor any of its children was updated since
+    /// <c>execute</c> or a fan-in), and neither it nor any run below it was updated since
     /// <paramref name="idleBefore"/>. Its children are ended first (<c>parent_expired</c>), then
     /// the root ends <c>run_expired</c>; a client that comes back later gets that halt.
     ///
@@ -1188,24 +1227,24 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 || RequiresEngineOf(root.WorkflowState) > BrainEngine.ApiVersion)
                 return false;
             var directive = DesktopStepMailbox.Read(Prop(root.WorkflowState, DesktopStepMailbox.DirectiveProperty));
-            if (directive is null
-                || (directive.Kind != DesktopDirectiveKinds.Execute && directive.Kind != DesktopDirectiveKinds.AwaitChildren))
-                return false;
+            if (!IsAtClientStep(directive)) return false;
 
-            var children = (await _instances.FindManyAsync(new WorkflowInstanceFilter
-            {
-                ParentWorkflowInstanceIds = new List<string> { rootId },
-            }, ct).ConfigureAwait(false)).ToList();
+            // Every level below the root, parents before their children.
+            var children = new List<WorkflowInstance>();
+            for (var level = await ChildrenOfAsync(new[] { rootId }, ct).ConfigureAwait(false); level.Count > 0;
+                 level = await ChildrenOfAsync(level.Select(c => c.Id), ct).ConfigureAwait(false))
+                children.AddRange(level.OrderBy(c => c.Id, StringComparer.Ordinal));
             if (children.Any(c => !IsIdleChild(c, idleBefore))) return false;
             // A run with any part pinned to a flow version this cell cannot run waits for a newer cell.
             if (children.Any(c => RequiresEngineOf(c.WorkflowState) > BrainEngine.ApiVersion)) return false;
             if (BeforeChildLocksForTesting is { } hook) await hook().ConfigureAwait(false);
 
             // A child's next-step and respond lock only the child, so the root's lock does not
-            // stop a child from moving. Take every child's lock (fixed order, after the root's,
+            // stop a child from moving. Take every child's lock (fixed order, each after its parent's,
             // as a cancel does), re-read each one, and end none if any of them moved.
             var before = children.ToDictionary(c => c.Id, c => c.UpdatedAt, StringComparer.Ordinal);
-            var childIds = before.Keys.Order(StringComparer.Ordinal).ToList();
+            var childIds = children.Select(c => c.Id).ToList();
+            var parents = children.Append(root).ToDictionary(c => c.Id, c => c.WorkflowState, StringComparer.Ordinal);
             var childrenEnded = await WithEveryInstanceLockAsync(childIds, ct, async () =>
             {
                 if (childIds.Count == 0) return true;
@@ -1213,8 +1252,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 if (now.Count != childIds.Count
                     || now.Any(c => !IsIdleChild(c, idleBefore) || c.UpdatedAt != before[c.Id]))
                     return false;
-                foreach (var childId in childIds)
-                    await EndChildLockedAsync(root.WorkflowState, childId, Ending.ParentExpired, ct).ConfigureAwait(false);
+                foreach (var child in Enumerable.Reverse(children))
+                    await EndChildLockedAsync(parents[child.ParentWorkflowInstanceId!], child.Id, Ending.ParentExpired, ct).ConfigureAwait(false);
                 return true;
             }).ConfigureAwait(false);
             if (!childrenEnded)
@@ -1224,10 +1263,10 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             }
 
             var client = await _runtime.CreateClientAsync(rootId, ct).ConfigureAwait(false);
-            await EndAndMarkAsync(client, directive.StageId ?? "done", alreadyCancelled: false, Ending.Expired, ct).ConfigureAwait(false);
+            await EndAndMarkAsync(client, directive!.StageId ?? "done", alreadyCancelled: false, Ending.Expired, ct).ConfigureAwait(false);
             _logger.LogInformation(
                 "Brain cell run {InstanceId} closed run_expired at stage {Stage}: no client came back before the deadline ({Children} children)",
-                rootId, directive.StageId, children.Count);
+                rootId, directive!.StageId, children.Count);
             return true;
         }).ConfigureAwait(false);
     }
@@ -1325,6 +1364,12 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 return Envelope(state, directive.BookmarkId,
                     new InternalCellDecision.Execute(BrainCellWire.Deserialize<InternalStep>(directive.StepJson)));
 
+            case DesktopDirectiveKinds.SpawnRequest when directive is { SubFlow: true, ChildRequests.Count: 1 }:
+                return await SpawnSubFlowAsync(client, state, directive, ct).ConfigureAwait(false);
+
+            case DesktopDirectiveKinds.AwaitChildren when directive is { SubFlow: true, ChildRequests.Count: 1 }:
+                return await SubFlowEnvelopeAsync(state, directive, ct).ConfigureAwait(false);
+
             case DesktopDirectiveKinds.SpawnRequest when directive.ChildRequests is { Count: > 0 }:
                 return await SpawnAsync(client, state, directive, ct).ConfigureAwait(false);
 
@@ -1415,59 +1460,9 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                     || !BrainRoles.TryParseWire(child.Role, out var role))
                     throw new InvalidOperationException("fan-out names an unknown child workflow or role");
 
-                // The child runs the sub-flow version the parent pinned at start; a parent from before
-                // flow versions (no pin) keeps the published one.
-                var pin = PinnedSubflowsOf(parentState).TryGetValue(definitionId, out var p) ? p : null;
-                var parentProtocol = PropString(parentState, PropProtocolVersion) ?? BrainCellWire.ProtocolVersion;
-                // The request's text stays on the computer in a catalog flow, as a child too.
-                var childIssueJson = pin is { Catalog: true } ? CatalogFlowPolicy.SafeIssueJson() : child.IssueJson;
-                var childInput = new Dictionary<string, object>
-                {
-                    [DesktopStepMailbox.InputIssueJson] = childIssueJson,
-                    [DesktopStepMailbox.InputProtocolVersion] = parentProtocol,
-                };
-                var fileIssue = PropString(parentState, PropFileIssue) == "true";
-                if (fileIssue) childInput[DesktopFileIssue.InputSupported] = true;
                 var childClient = await _runtime.CreateClientAsync(ct).ConfigureAwait(false);
                 started.Add(childClient);
-                // The published row can be anything (a Studio edit, another version): never start a new run's child on it.
-                if (pin is null && PropString(parentState, PropFlowSha256) is not null)
-                    throw new InvalidOperationException($"the flow starts {definitionId} but does not list it in requires.flows");
-                var childFlow = new Dictionary<string, object> { [DesktopStepMailbox.FlowIdProperty] = definitionId };
-                if (pin is not null)
-                {
-                    if (pin.Version is { } pv) childFlow[DesktopStepMailbox.FlowVersionProperty] = pv;
-                    if (pin.Sha256 is { } sha256) childFlow[PropFlowSha256] = sha256;
-                    if (pin.Catalog) childFlow[PropCatalogFlow] = "true";
-                    childFlow[PropRequiresEngine] = pin.RequiresEngine.ToString(CultureInfo.InvariantCulture);
-                }
-                await childClient.CreateAndRunInstanceAsync(new CreateAndRunWorkflowInstanceRequest
-                {
-                    WorkflowDefinitionHandle = pin is not null
-                        ? WorkflowDefinitionHandle.ByDefinitionVersionId(pin.DefinitionVersionId)
-                        : WorkflowDefinitionHandle.ByDefinitionId(definitionId, Elsa.Common.Models.VersionOptions.Published),
-                    ParentId = parentState.Id,
-                    CorrelationId = parentState.CorrelationId,
-                    Input = childInput,
-                    Properties = new Dictionary<string, object>(childFlow)
-                    {
-                        [PropFileIssue] = fileIssue ? "true" : string.Empty,
-                        // A v3 parent's children are v3 with full_v3 too (intervene checks both).
-                        [PropFullV3] = PropString(parentState, PropFullV3) == "true" ? "true" : string.Empty,
-                        [PropTenant] = PropString(parentState, PropTenant)!,
-                        [PropSeat] = PropString(parentState, PropSeat) ?? string.Empty,
-                        [PropPool] = PropString(parentState, PropPool)!,
-                        [PropRunId] = PropString(parentState, PropRunId) ?? string.Empty,
-                        [PropWorkflowId] = child.WorkflowId,
-                        // Children are pinned to the PARENT's versions (the gateway checks this).
-                        [PropWorkflowVersion] = WorkflowVersionOf(parentState),
-                        [PropPackVersion] = PackVersionOf(parentState),
-                        [PropParentInstance] = parentState.Id,
-                        [PropIssueJson] = childIssueJson,
-                        [PropProtocolVersion] = parentProtocol,
-                        [PropRunContext] = PropString(parentState, PropRunContext) ?? string.Empty,
-                    },
-                }, ct).ConfigureAwait(false);
+                await childClient.CreateAndRunInstanceAsync(ChildRequestOf(parentState, child, definitionId), ct).ConfigureAwait(false);
 
                 var childState = await childClient.ExportStateAsync(ct).ConfigureAwait(false);
                 var childDirective = DesktopStepMailbox.Read(Prop(childState, DesktopStepMailbox.DirectiveProperty));
@@ -1515,6 +1510,189 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         }));
     }
 
+    /// <summary>How a child of <paramref name="parentState"/> starts: on the version the parent pinned, with the parent's owner.</summary>
+    private CreateAndRunWorkflowInstanceRequest ChildRequestOf(WorkflowState parentState, DesktopChildRequest child, string definitionId)
+    {
+        var parentProtocol = PropString(parentState, PropProtocolVersion) ?? BrainCellWire.ProtocolVersion;
+        // The child runs the sub-flow version the parent pinned at start; a parent from before
+        // flow versions (no pin) keeps the published one.
+        var pin = PinnedSubflowsOf(parentState).TryGetValue(definitionId, out var p) ? p : null;
+        // The request's text stays on the computer in a catalog flow, as a child too.
+        var childIssueJson = pin is { Catalog: true } ? CatalogFlowPolicy.SafeIssueJson() : child.IssueJson;
+        var childInput = new Dictionary<string, object>
+        {
+            [DesktopStepMailbox.InputIssueJson] = childIssueJson,
+            [DesktopStepMailbox.InputProtocolVersion] = parentProtocol,
+        };
+        var fileIssue = PropString(parentState, PropFileIssue) == "true";
+        if (fileIssue) childInput[DesktopFileIssue.InputSupported] = true;
+        // The published row can be anything (a Studio edit, another version): never start a new run's child on it.
+        if (pin is null && PropString(parentState, PropFlowSha256) is not null)
+            throw new InvalidOperationException($"the flow starts {definitionId} but does not list it in requires.flows");
+        var childFlow = new Dictionary<string, object> { [DesktopStepMailbox.FlowIdProperty] = definitionId };
+        if (pin is not null)
+        {
+            if (pin.Version is { } pv) childFlow[DesktopStepMailbox.FlowVersionProperty] = pv;
+            if (pin.Sha256 is { } sha256) childFlow[PropFlowSha256] = sha256;
+            if (pin.Catalog) childFlow[PropCatalogFlow] = "true";
+            childFlow[PropRequiresEngine] = pin.RequiresEngine.ToString(CultureInfo.InvariantCulture);
+            if (pin.Subflows is { Count: > 0 } own) childFlow[PropSubflows] = JsonSerializer.Serialize(own, BrainCellWire.Options);
+        }
+        return new CreateAndRunWorkflowInstanceRequest
+        {
+            WorkflowDefinitionHandle = pin is not null
+                ? WorkflowDefinitionHandle.ByDefinitionVersionId(pin.DefinitionVersionId)
+                : WorkflowDefinitionHandle.ByDefinitionId(definitionId, Elsa.Common.Models.VersionOptions.Published),
+            ParentId = parentState.Id,
+            CorrelationId = parentState.CorrelationId,
+            Input = childInput,
+            Properties = new Dictionary<string, object>(childFlow)
+            {
+                [PropFileIssue] = fileIssue ? "true" : string.Empty,
+                // A v3 parent's children are v3 with full_v3 too (intervene checks both).
+                [PropFullV3] = PropString(parentState, PropFullV3) == "true" ? "true" : string.Empty,
+                [PropTenant] = PropString(parentState, PropTenant)!,
+                [PropSeat] = PropString(parentState, PropSeat) ?? string.Empty,
+                [PropPool] = PropString(parentState, PropPool)!,
+                [PropRunId] = PropString(parentState, PropRunId) ?? string.Empty,
+                [PropWorkflowId] = child.WorkflowId,
+                // Children are pinned to the PARENT's versions (the gateway checks this).
+                [PropWorkflowVersion] = WorkflowVersionOf(parentState),
+                [PropPackVersion] = PackVersionOf(parentState),
+                [PropParentInstance] = parentState.Id,
+                [PropIssueJson] = childIssueJson,
+                [PropProtocolVersion] = parentProtocol,
+                [PropRunContext] = PropString(parentState, PropRunContext) ?? string.Empty,
+            },
+        };
+    }
+
+    // ── sub_flow: one child of a catalog stage ──────────────────────────
+
+    /// <summary>
+    /// A run of the catalog engine: a version with a catalog spec, or any flow a <c>sub_flow</c> stage started.
+    /// A run from before the stamp is one exactly when its id is.
+    /// </summary>
+    private bool IsCatalogRun(WorkflowState state)
+        => PropString(state, PropCatalogFlow) == "true" || Prop(state, PropDepth) is not null
+           || _registry.IsCatalogDeclarativeFlow(PropString(state, PropWorkflowId) ?? string.Empty);
+
+    private static bool IsSpawningSubFlow(DesktopStepDirective? directive)
+        => directive is { Kind: DesktopDirectiveKinds.SpawnRequest, SubFlow: true };
+
+    /// <summary>The run waits on its client: a step, its children, or a child whose start was cut off.</summary>
+    internal static bool IsAtClientStep(DesktopStepDirective? directive)
+        => directive is { Kind: DesktopDirectiveKinds.Execute or DesktopDirectiveKinds.AwaitChildren } || IsSpawningSubFlow(directive);
+
+    /// <summary>The children a waiting run may have, also one whose start was cut off.</summary>
+    private static IReadOnlyList<string> OpenChildIds(WorkflowState state, DesktopStepDirective? directive)
+        => IsSpawningSubFlow(directive) ? new[] { SubFlowChildId(state, directive!) }
+            : directive is { Kind: DesktopDirectiveKinds.AwaitChildren, ChildInstanceIds: { } ids } ? ids
+            : Array.Empty<string>();
+
+    /// <summary>
+    /// The child's id follows from the wait that asks for it, which is saved before the child starts:
+    /// asking again after a crash finds the same child, and coming back to the stage makes a new one.
+    /// </summary>
+    private static string SubFlowChildId(WorkflowState parent, DesktopStepDirective directive)
+        => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+            System.Text.Encoding.UTF8.GetBytes($"{parent.Id}:{directive.BookmarkId}")))[..32].ToLowerInvariant();
+
+    /// <summary>Test seam: runs after a <c>sub_flow</c> child was saved and before its parent knows it.</summary>
+    internal Func<Task>? BeforeFanOutResumeForTesting { get; set; }
+
+    /// <summary>
+    /// Starts the child of a <c>sub_flow</c> stage, or finds the one an earlier try started, and moves the
+    /// parent on to wait for it. When it fails, the child stays: the next try picks it up.
+    /// The caller holds the parent's lock.
+    /// </summary>
+    private async Task<BrainCellResult<InternalCellDirectiveResponse>> SpawnSubFlowAsync(
+        IWorkflowClient parent, WorkflowState parentState, DesktopStepDirective directive, CancellationToken ct)
+    {
+        var child = directive.ChildRequests!.Single();
+        var childId = SubFlowChildId(parentState, directive);
+        try
+        {
+            var existing = (await _instances.FindManyAsync(new WorkflowInstanceFilter { Id = childId }, ct).ConfigureAwait(false)).FirstOrDefault();
+            if (existing is not null && DesktopStepMailbox.Read(Prop(existing.WorkflowState, DesktopStepMailbox.DirectiveProperty)) is null)
+            {
+                // Cut off before its first step was saved, so no client was ever given anything of it.
+                await _bookmarks.DeleteAsync(new BookmarkFilter { WorkflowInstanceId = childId }, ct).ConfigureAwait(false);
+                await _instances.DeleteAsync(new WorkflowInstanceFilter { Id = childId }, ct).ConfigureAwait(false);
+                existing = null;
+            }
+            if (existing is null)
+            {
+                var request = ChildRequestOf(parentState, child, child.WorkflowId);
+                request.Properties![PropDepth] = (DepthOf(parentState.Properties) + 1).ToString(CultureInfo.InvariantCulture);
+                var childClient = await _runtime.CreateClientAsync(childId, ct).ConfigureAwait(false);
+                await childClient.CreateAndRunInstanceAsync(request, ct).ConfigureAwait(false);
+                var childState = await childClient.ExportStateAsync(ct).ConfigureAwait(false);
+                if (DesktopStepMailbox.Read(Prop(childState, DesktopStepMailbox.DirectiveProperty)) is null)
+                    throw new InvalidOperationException("child did not reach a first step");
+            }
+            if (BeforeFanOutResumeForTesting is { } hook) await hook().ConfigureAwait(false);
+
+            var resumed = await ResumeAsync(parent, parentState, directive.BookmarkId!, new Dictionary<string, object>
+            {
+                [DesktopStepMailbox.InputSpawnedChildIds] = JsonSerializer.Serialize(new[] { childId }),
+            }, ct, claimedIsFine: true).ConfigureAwait(false);
+            if (resumed is not null) throw new InvalidOperationException($"parent fan-out resume failed: {resumed.Value.Code}");
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogError(ex, "Brain cell could not start the sub-flow of instance {InstanceId}; the next request tries again", parentState.Id);
+            return BrainCellResult<InternalCellDirectiveResponse>.Fail(500, "fan_out_failed");
+        }
+
+        var after = await parent.ExportStateAsync(ct).ConfigureAwait(false);
+        return DesktopStepMailbox.Read(Prop(after, DesktopStepMailbox.DirectiveProperty)) is { Kind: DesktopDirectiveKinds.AwaitChildren, BookmarkId: not null } awaiting
+            ? await SubFlowEnvelopeAsync(after, awaiting, ct).ConfigureAwait(false)
+            : Faulted(after);
+    }
+
+    /// <summary>The parent waits for its child: what the child is doing now, and its step when it has one.</summary>
+    private async Task<BrainCellResult<InternalCellDirectiveResponse>> SubFlowEnvelopeAsync(
+        WorkflowState parent, DesktopStepDirective directive, CancellationToken ct)
+    {
+        var child = directive.ChildRequests!.Single();
+        if (!BrainRoles.TryParseWire(child.Role, out var role)) return Faulted(parent);
+        var (waiting, states) = await UnfinishedChildrenAsync(parent, directive, RunContextOf(parent), ct).ConfigureAwait(false);
+        return Envelope(parent, directive.BookmarkId!, new InternalCellDecision.SpawnSubWorkflows(new SpawnSubWorkflowsBody
+        {
+            StageId = directive.StageId,
+            AwaitAll = directive.AwaitAll,
+            Children = waiting.Where(c => c.Decision is InternalCellDecision.Execute).Select(c => new InternalChildSpawn
+            {
+                ElsaInstanceId = c.ElsaInstanceId,
+                BookmarkToken = c.BookmarkToken,
+                WorkflowId = child.WorkflowId,
+                Role = role,
+                Step = ((InternalCellDecision.Execute)c.Decision!).Step,
+                Inputs = child.Inputs is { Count: > 0 } inputs ? new Dictionary<string, string>(inputs) : null,
+                ReadsStages = child.ReadsStages is { Count: > 0 } reads ? reads.ToList() : null,
+            }).ToList(),
+            ChildStates = states,
+        }));
+    }
+
+    /// <summary>
+    /// How a finished <c>sub_flow</c> child ended, from the cell's own record. Only a run that finished
+    /// complete is <c>completed</c>; one that delivered nothing, was undone or gave up is <c>escalated</c>,
+    /// and one that was halted, cancelled, expired or broke is <c>halted</c>.
+    /// </summary>
+    private static DesktopChildResult SubFlowResultOf(WorkflowState child)
+    {
+        var final = DesktopStepMailbox.Read(Prop(child, DesktopStepMailbox.DirectiveProperty));
+        if (child.SubStatus != WorkflowSubStatus.Finished) final = null;
+        return new DesktopChildResult(child.Id, final?.Kind switch
+        {
+            DesktopDirectiveKinds.Complete => CatalogFlowPolicy.OutcomeCompleted,
+            DesktopDirectiveKinds.Escalate or DesktopDirectiveKinds.NotDelivered => CatalogFlowPolicy.OutcomeEscalated,
+            _ => CatalogFlowPolicy.OutcomeHalted,
+        }, FlowOutcome: final?.FlowOutcome);
+    }
+
     // ── fan-in verification ─────────────────────────────────────────────
 
     private async Task<(List<DesktopChildResult> Results, (int Status, string Code)? Error)> VerifyFanInAsync(
@@ -1549,6 +1727,16 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 return (new(), (409, "fan_in_mismatch"));
             if (childState!.Status != WorkflowStatus.Finished)
                 return (new(), (409, "child_not_finished"));
+
+            if (directive.SubFlow)
+            {
+                // The client says only whether the child completed; the cell knows how it ended otherwise.
+                var ended = SubFlowResultOf(childState);
+                if (ended.Outcome == CatalogFlowPolicy.OutcomeCompleted != (child.Outcome == ChildOutcome.Completed))
+                    return (new(), (409, "child_outcome_mismatch"));
+                results.Add(ended);
+                continue;
+            }
 
             var actual = childState.Output.TryGetValue(DesktopStepMailbox.OutcomeOutput, out var o) ? o?.ToString() : null;
             // A cancel that stopped after Elsa cancelled the child, before the bridge wrote its
@@ -1605,15 +1793,15 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                     return;
 
                 var childDirective = DesktopStepMailbox.Read(Prop(childState, DesktopStepMailbox.DirectiveProperty));
+                await CloseExpiredChildrenAsync(childState, OpenChildIds(childState, childDirective), ct).ConfigureAwait(false);
                 var closedViaResume = false;
-                if (childDirective?.BookmarkId is not null
-                    && (childDirective.Kind == DesktopDirectiveKinds.Execute || childDirective.Kind == DesktopDirectiveKinds.AwaitChildren))
+                if (childDirective?.BookmarkId is not null && IsAtClientStep(childDirective))
                 {
                     var expiredInput = new Dictionary<string, object>
                     {
                         [DesktopStepMailbox.InputStepExpired] = "true",
                     };
-                    var res = await ResumeAsync(childClient, childState, childDirective.BookmarkId, expiredInput, ct)
+                    var res = await ResumeAsync(childClient, childState, childDirective.BookmarkId, expiredInput, ct, claimedIsFine: IsSpawningSubFlow(childDirective))
                         .ConfigureAwait(false);
                     if (res is null)
                     {
@@ -1641,10 +1829,12 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     /// <summary>
     /// Resumes <paramref name="bookmarkId"/> exactly once: wait until the stored state can
     /// continue it (<see cref="ResumeGuard"/>), claim it atomically in the bookmark store, run.
+    /// With <paramref name="claimedIsFine"/> a missing row is a claim that a crash cut off: the caller
+    /// holds the instance's lock and the saved state still waits on the bookmark.
     /// </summary>
     private async Task<(int Status, string Code)?> ResumeAsync(
         IWorkflowClient client, WorkflowState state, string bookmarkId, IDictionary<string, object> input,
-        CancellationToken ct)
+        CancellationToken ct, bool claimedIsFine = false)
     {
         if (!await ResumeGuard.WaitUntilResumableAsync(client, bookmarkId, ct).ConfigureAwait(false))
             return (409, "instance_state_not_ready");
@@ -1653,10 +1843,10 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         // A missing row means another delivery already claimed it.
         var stored = (await _bookmarks.FindManyAsync(new BookmarkFilter { BookmarkId = bookmarkId }, ct)
             .ConfigureAwait(false)).FirstOrDefault();
-        if (stored is null) return (409, "bookmark_claimed");
+        if (stored is null && !claimedIsFine) return (409, "bookmark_claimed");
         var claimed = await _bookmarks.DeleteAsync(new BookmarkFilter { BookmarkId = bookmarkId }, ct)
             .ConfigureAwait(false) > 0;
-        if (!claimed) return (409, "bookmark_claimed");
+        if (!claimed && !claimedIsFine) return (409, "bookmark_claimed");
 
         try
         {
@@ -1667,7 +1857,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         }
         catch
         {
-            await _bookmarks.SaveAsync(stored, CancellationToken.None).ConfigureAwait(false);
+            if (stored is not null) await _bookmarks.SaveAsync(stored, CancellationToken.None).ConfigureAwait(false);
             throw;
         }
         return null;
@@ -1681,22 +1871,55 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         [property: JsonPropertyName("definition_version_id")] string DefinitionVersionId,
         [property: JsonPropertyName("requires_engine")] int RequiresEngine,
         [property: JsonPropertyName("sha256")] string? Sha256 = null,
+        [property: JsonPropertyName("subflows"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        Dictionary<string, PinnedSubflow>? Subflows = null,
         [property: JsonPropertyName("catalog")] bool Catalog = false);
+
+    /// <summary>
+    /// The versions a run of <paramref name="flow"/> starts its children on, fixed for the whole run: the
+    /// exact pins of a caller with <c>sub_flow</c> stages (and of the flows below it), otherwise the newest
+    /// in each declared range. The second value is set when one of them cannot run here.
+    /// </summary>
+    private async Task<(Dictionary<string, PinnedSubflow> Pins, BrainCellResult<InternalCellDirectiveResponse>? Unavailable)> PinSubflowsAsync(
+        BrainFlowSet? flows, ResolvedFlow flow, CancellationToken ct, int depth = 1)
+    {
+        var pins = new Dictionary<string, PinnedSubflow>(StringComparer.Ordinal);
+        foreach (var (subId, declared) in DeclaredSubflows(flow.Row!))
+        {
+            var exact = flow.File is { } file ? BrainFlowSubflows.PinOf(file, subId) : null;
+            var range = exact is null ? declared : FlowVersionRange.Parse(exact.ToString()!);
+            var allowed = exact is null || depth < BrainFlowSubflows.MaxDepth
+                && (!_registry.IsRegisteredRoot(subId) || _registry.IsAllowedInPool(subId, _options.Pool));
+            var sub = allowed ? await ResolveFlowAsync(flows, subId, range, ct).ConfigureAwait(false) : null;
+            if (sub is not { Row: { } subRow })
+            {
+                _logger.LogError("Brain cell cannot start {Flow}: no runnable {Sub} version in {Range}", flow.Row!.DefinitionId, subId, range);
+                return (pins, sub is { Row: null }
+                    ? BrainCellResult<InternalCellDirectiveResponse>.NeedsNewerCell(sub.RequiresEngine)
+                    : BrainCellResult<InternalCellDirectiveResponse>.Fail(503, "subflow_unavailable"));
+            }
+            var (below, unavailable) = exact is null
+                ? (new Dictionary<string, PinnedSubflow>(), null)
+                : await PinSubflowsAsync(flows, sub, ct, depth + 1).ConfigureAwait(false);
+            if (unavailable is not null) return (pins, unavailable);
+            pins[subId] = new PinnedSubflow(sub.Version, subRow.Id,
+                below.Values.Select(s => s.RequiresEngine).Append(sub.RequiresEngine).Max(),
+                WorkflowSeeder.ReadCustomString(subRow.CustomProperties, BrainFlowKeys.FileSha256),
+                below.Count > 0 ? below : null,
+                DeclaresCatalogSpec(subRow));
+        }
+        return (pins, null);
+    }
 
     private static bool DeclaresCatalogSpec(WorkflowDefinition row)
         => row.CustomProperties.ContainsKey(BrainFlowKeys.CatalogSpec);
-
-    /// <summary>A run from before the stamp is a catalog run exactly when its id is.</summary>
-    private bool IsCatalogRun(WorkflowState state)
-        => PropString(state, PropCatalogFlow) == "true"
-           || _registry.IsCatalogDeclarativeFlow(PropString(state, PropWorkflowId) ?? string.Empty);
 
     /// <summary>
     /// The definition row a run of <paramref name="definitionId"/> starts on. <c>Row</c> is null
     /// when every version in range needs a newer engine (<c>RequiresEngine</c> names the lowest);
     /// the result is null when the cell has no version in range at all.
     /// </summary>
-    private sealed record ResolvedFlow(WorkflowDefinition? Row, string? Version, int RequiresEngine);
+    private sealed record ResolvedFlow(WorkflowDefinition? Row, string? Version, int RequiresEngine, BrainFlowFile? File = null);
 
     /// <summary>
     /// The newest version of the verified set in range, on the row seeded from exactly that file.
@@ -1711,7 +1934,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             .ConfigureAwait(false)).ToList();
         foreach (var file in set.VersionsOf(definitionId).Where(f => InRange(f.Version)))
             if (WorkflowSeeder.RowSeededFrom(rows, file) is { } row)
-                return new ResolvedFlow(row, file.Version.ToString(), file.RequiresEngine);
+                return new ResolvedFlow(row, file.Version.ToString(), file.RequiresEngine, file);
         var needNewer = set.NeedNewerEngine.Where(e => e.FlowId == definitionId && InRange(e.Version)).ToList();
         return needNewer.Count == 0 ? null : new ResolvedFlow(null, null, needNewer.Min(e => e.RequiresEngine!.Value));
     }
@@ -1828,7 +2051,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         "policy_violation" => HaltCode.PolicyViolation,
         "cancelled" => HaltCode.Cancelled,
         // The flow's own rules stopped the run.
-        CatalogFlowPolicy.ReasonHalted or CatalogFlowPolicy.ReasonFailedAndUndone or CatalogFlowPolicy.ReasonUndoFailed
+        CatalogFlowPolicy.ReasonHalted or CatalogFlowPolicy.ReasonDepthLimit or CatalogFlowPolicy.ReasonFailedAndUndone or CatalogFlowPolicy.ReasonUndoFailed
             => HaltCode.PolicyViolation,
         _ => HaltCode.StepBudgetExhausted,
     };

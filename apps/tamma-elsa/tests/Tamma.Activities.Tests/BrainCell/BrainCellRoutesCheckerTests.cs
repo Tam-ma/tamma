@@ -37,7 +37,7 @@ public class BrainCellRoutesCheckerTests
         Refused("routes.pass cannot fire", "", S("a", """ "result": ["x"], "routes": {"x": "next", "pass": "next"} """));
         Refused("routes.pass cannot fire", "", Gate("g", """ "choices": {"x": "X"}, "routes": {"x": "next", "pass": "next"} """));
         Refused("routes.hash_changed is not supported", "", R("a", """ "hash_changed": "ask" """));
-        Refused("routes.depth_limit is not supported", "", R("a", """ "depth_limit": "halt" """));
+        Refused("routes.depth_limit cannot fire", "", R("a", """ "depth_limit": "halt" """));
     }
 
     [Test]

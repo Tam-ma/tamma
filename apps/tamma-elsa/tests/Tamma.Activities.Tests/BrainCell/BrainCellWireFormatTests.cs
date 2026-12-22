@@ -124,6 +124,11 @@ public class BrainCellWireFormatTests
             StageId = "implement", AwaitAll = true, Children = new(),
         })).Should().Be("{\"kind\":\"spawn_sub_workflows\",\"body\":{\"stage_id\":\"implement\",\"await_all\":true,\"children\":[]}}");
 
+        BrainCellWire.Serialize(new ChildStateDto { ChildRunId = "c1", State = ChildRunState.WaitingForPerson })
+            .Should().Be("{\"child_run_id\":\"c1\",\"state\":\"waiting_for_person\"}");
+        BrainCellWire.Serialize(new ChildRunSummary { ChildRunId = "c1", Outcome = ChildOutcome.Completed, CompletionProof = "p", SummaryId = "s1" })
+            .Should().Be("{\"child_run_id\":\"c1\",\"outcome\":\"completed\",\"completion_proof\":\"p\",\"summary_id\":\"s1\"}");
+
         BrainCellWire.Serialize<InternalCellDecision>(new InternalCellDecision.Halt(new HaltReason
         {
             Code = HaltCode.StepBudgetExhausted, Message = "m",

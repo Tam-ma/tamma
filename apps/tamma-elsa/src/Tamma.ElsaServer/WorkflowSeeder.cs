@@ -142,6 +142,8 @@ public class WorkflowSeeder : BackgroundService
     /// <summary>Seeds definition files that did not come from the store (the runner, tests) as the set new runs start on.</summary>
     internal async Task SeedLocalFlowsAsync(IReadOnlyList<BrainFlowFile> files, BrainFlowStoreState state, CancellationToken ct = default)
     {
+        if (BrainFlowSubflows.Check(files).Refused.FirstOrDefault() is { } wrong)
+            throw new InvalidOperationException($"{wrong.File.Key} cannot start its sub-flows: {wrong.Problems[0].Detail}");
         var set = BrainFlowSet.Local(files);
         await SeedFlowSetAsync(set, state, keep: false, ct).ConfigureAwait(false);
         if (set.Files.Except(state.Active!.Files).FirstOrDefault() is { } refused)

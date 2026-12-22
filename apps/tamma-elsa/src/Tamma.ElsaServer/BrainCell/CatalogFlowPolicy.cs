@@ -37,6 +37,28 @@ public sealed record CatalogOnFail
     [JsonPropertyName("goto")] public required string Goto { get; init; }
 }
 
+/// <summary>
+/// The flow a stage runs as a child. Everything here is fixed in the flow file: no run-time value goes
+/// through the cell. The child declares the inputs it takes in <see cref="BrainFlowKeys.Subflow"/>.
+/// </summary>
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed record CatalogSubFlow
+{
+    [JsonPropertyName("workflow_id")] public required string WorkflowId { get; init; }
+
+    /// <summary>An exact version, or a <c>^</c>/<c>~</c> range whose exact version the index pins.</summary>
+    [JsonPropertyName("version")] public required string Version { get; init; }
+
+    [JsonPropertyName("inputs")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<string, string>? Inputs { get; init; }
+
+    /// <summary>Earlier stages of the caller whose output the client gives the child.</summary>
+    [JsonPropertyName("reads_stages")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? ReadsStages { get; init; }
+}
+
 /// <summary>One declarative stage inside a catalog flow specification.</summary>
 public sealed record CatalogStageSpec
 {
@@ -129,6 +151,11 @@ public sealed record CatalogStageSpec
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool Finally { get; init; }
 
+    /// <summary>Runs another flow as a child instead of a step of its own.</summary>
+    [JsonPropertyName("sub_flow")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public CatalogSubFlow? SubFlow { get; init; }
+
     [JsonPropertyName("max_retries")] public int MaxRetries { get; init; } = CatalogFlowPolicy.DefaultMaxRetries;
 
     [JsonPropertyName("brief")]
@@ -154,6 +181,7 @@ public sealed record CatalogStageSpec
     [JsonIgnore] public bool IsAiStage => Kind is CatalogStageKinds.Work or CatalogStageKinds.ReviewVote;
     [JsonIgnore] public bool IsBookkeeping => Kind == CatalogStageKinds.Bookkeeping;
     [JsonIgnore] public bool IsGate => Kind == CatalogStageKinds.Gate;
+    [JsonIgnore] public List<string>? Reads => SubFlow is null ? ReadsStages : SubFlow.ReadsStages;
     [JsonIgnore] public bool RequiresApproval => IsGate || !string.IsNullOrWhiteSpace(HumanApprovalAction);
 }
 
@@ -204,6 +232,9 @@ public sealed record CatalogFlowState
     public required CatalogFlowSpec Spec { get; init; }
     public string ProtocolVersion { get; init; } = BrainCellProtocolVersion.V3;
 
+    /// <summary>1 for a run a client started, 2 for its child, 3 for the child's child.</summary>
+    public int Depth { get; init; } = 1;
+
     public int StageIndex { get; init; }
     public int Steps { get; init; }
     public int ReviseRounds { get; init; }
@@ -236,6 +267,9 @@ public sealed record CatalogFlowState
     public string? ReasonCode { get; init; }
     public string? Message { get; init; }
 
+    /// <summary>The declared outcome the run ended with, when a route named one.</summary>
+    public string? EndOutcome { get; init; }
+
     [JsonIgnore] public bool IsTerminal => TerminalKind is not null;
 
     [JsonIgnore]
@@ -266,7 +300,7 @@ public static class CatalogAnswerRules
     public const string PersonOnly = "person_only";
     /// <summary>A plain approve/decline in a version with routes: also an explicit automatic decline.</summary>
     public const string PlainApproval = "plain_approval";
-    /// <summary>An approval in a version without routes: anything but an automatic approve.</summary>
+    /// <summary>An approval in a version without routes, in a run a client started itself: anything but an automatic approve.</summary>
     public const string Unrouted = "unrouted";
 
     /// <summary>Workflow property holding the <see cref="CatalogAnswerRule"/> of the current wait.</summary>
@@ -404,6 +438,7 @@ public static partial class CatalogFlowPolicy
                 errors.Add($"stage '{stage.StageId}': on_revise_stage '{stage.OnReviseStage}' does not match any stage_id");
         }
 
+        ValidateSubFlows(spec.Stages, errors);
         if (spec.UsesRoutes)
         {
             ValidateRoutes(spec, specJson, errors);
@@ -434,6 +469,7 @@ public static partial class CatalogFlowPolicy
                 if (stage?.Routes is not null) Need(BrainEngine.SpecRoutes);
                 if (stage?.Choices is not null) Need(BrainEngine.SpecChoices);
                 if (stage?.Finally == true) Need(BrainEngine.SpecFinally);
+                if (stage?.SubFlow is not null) Need(BrainEngine.SpecSubFlow);
             }
             return needed;
 
@@ -469,6 +505,9 @@ public static partial class CatalogFlowPolicy
             var revise = IndexOf(stages, stage.OnReviseStage);
             if (revise >= 0 && stages[revise].OnlyOnFail != stage.OnlyOnFail)
                 errors.Add($"stage '{stage.StageId}': on_revise_stage cannot cross between normal and only_on_fail stages");
+            // Going back over it would run the child a second time without anyone asking for it.
+            if (revise >= 0 && stages.Skip(revise).Take(i - revise).Any(s => s.SubFlow is not null))
+                errors.Add($"stage '{stage.StageId}': on_revise_stage cannot go back over a stage with sub_flow");
         }
 
         for (var i = 0; i < stages.Count; i++)
@@ -500,9 +539,9 @@ public static partial class CatalogFlowPolicy
         for (var i = 0; i < stages.Count; i++)
         {
             var stage = stages[i];
-            if (stage.ReadsStages is not { Count: > 0 } reads) continue;
+            if (stage.Reads is not { Count: > 0 } reads) continue;
 
-            if (!stage.IsAiStage)
+            if (!stage.IsAiStage && stage.SubFlow is null)
                 errors.Add($"stage '{stage.StageId}': reads_stages is only allowed on work and review_vote stages");
             if (reads.Count > MaxReadsStages)
             {
@@ -607,6 +646,17 @@ public static partial class CatalogFlowPolicy
         }
     }
 
+    /// <summary>
+    /// The spec a run of <paramref name="flow"/> uses: the one written on its init activity, else the
+    /// workflow's. Null when it has none, or one that is not valid.
+    /// </summary>
+    public static CatalogFlowSpec? EffectiveSpecOf(BrainFlowFile flow)
+    {
+        var literal = FindInitSpecLiteral(JsonNode.Parse(flow.Json)?["root"]);
+        try { return (literal ?? flow.CatalogSpecJson) is { } json && !string.IsNullOrWhiteSpace(json) ? ParseSpec(json) : null; }
+        catch (FormatException) { return null; }
+    }
+
     private static string? FindInitSpecLiteral(JsonNode? node)
     {
         switch (node)
@@ -682,7 +732,8 @@ public static partial class CatalogFlowPolicy
         string specJson,
         string? protocolVersion = null,
         int? maxStepsOverride = null,
-        int? maxReviseRoundsOverride = null)
+        int? maxReviseRoundsOverride = null,
+        int depth = 1)
     {
         var spec = ParseSpec(specJson);
         var maxSteps = maxStepsOverride is > 0
@@ -692,13 +743,14 @@ public static partial class CatalogFlowPolicy
             ? Math.Clamp(maxReviseRoundsOverride.Value, 0, MaxReviseRounds)
             : spec.MaxReviseRounds;
 
-        return new CatalogFlowState
+        return AtDepthLimit(new CatalogFlowState
         {
+            Depth = depth,
             WorkflowId = string.IsNullOrWhiteSpace(workflowId) ? (spec.WorkflowId ?? "catalog-flow") : workflowId,
             Spec = spec with { WorkflowId = workflowId, MaxSteps = maxSteps, MaxReviseRounds = maxRevise },
             ProtocolVersion = BrainCellProtocolVersion.Normalize(protocolVersion ?? BrainCellProtocolVersion.V3),
             StageIndex = spec.UsesRoutes ? NextNormal(spec.Stages, -1) : 0,
-        };
+        });
     }
 
     // ── Stage preparation (ExecuteStep / AwaitHuman / Terminal) ─────────
@@ -724,12 +776,18 @@ public static partial class CatalogFlowPolicy
         var waitId = $"approve-{stage.StageId}-{state.WaitSeq + 1}";
         return new CatalogApprovalWait(waitId, stage.StageId, actionKey, question,
             stage.Choices is { } choices ? OptionsJsonOf(choices) : ApprovalOptionsJson, timeout,
-            Answers: !state.Spec.UsesRoutes ? CatalogAnswerRules.Unrouted
+            // Only a run a client started itself keeps the old rule: a child's approval needs an explicit person.
+            Answers: !state.Spec.UsesRoutes && state.Depth <= 1 ? CatalogAnswerRules.Unrouted
                 : stage.Choices is null ? CatalogAnswerRules.PlainApproval : CatalogAnswerRules.PersonOnly);
     }
 
+    /// <summary>The wire step, or the request for a child (<see cref="WaitForDesktopStepActivity.SubFlowJson"/>).</summary>
     public static string? StepJsonFor(CatalogFlowState state)
-        => state.IsTerminal || IsAwaitingApproval(state) ? null : BrainCellWire.Serialize(StepFor(state));
+        => state.IsTerminal || IsAwaitingApproval(state) ? null
+            : state.CurrentStage is { SubFlow: { } sub } stage
+                ? WaitForDesktopStepActivity.SubFlowJson(
+                    new DesktopChildRequest(sub.WorkflowId, stage.Role, SafeIssueJson(), sub.Inputs, ReadsStagesFor(state, stage)))
+                : BrainCellWire.Serialize(StepFor(state));
 
     public static InternalStep StepFor(CatalogFlowState state)
     {
@@ -787,7 +845,7 @@ public static partial class CatalogFlowPolicy
     /// </summary>
     private static List<string>? ReadsStagesFor(CatalogFlowState state, CatalogStageSpec stage)
     {
-        var named = stage.ReadsStages?
+        var named = stage.Reads?
             .Where(read => state.StagesWithResult.Contains(read, StringComparer.Ordinal)
                 || (!stage.OnlyOnFail && !stage.Finally && IndexOf(state.Spec.Stages, read) < state.StageIndex))
             .ToList();
@@ -797,6 +855,9 @@ public static partial class CatalogFlowPolicy
     // ── Transitions ─────────────────────────────────────────────────────
 
     public static CatalogFlowState ApplyHumanResponse(CatalogFlowState state, bool timedOut, string? choice)
+        => AtDepthLimit(ApplyAnswer(state, timedOut, choice));
+
+    private static CatalogFlowState ApplyAnswer(CatalogFlowState state, bool timedOut, string? choice)
     {
         if (state.IsTerminal || state.CurrentStage is not { } stage) return state;
 
@@ -826,9 +887,10 @@ public static partial class CatalogFlowPolicy
     }
 
     public static CatalogFlowState Advance(CatalogFlowState state, string outcome, string? receiptJson)
-        => state.Spec.UsesRoutes
-            ? RouteBudget(ApplyReceipt(state, outcome, receiptJson), state.CurrentStage)
-            : WithinBudget(ApplyReceipt(state, outcome, receiptJson), state.CurrentStage);
+        => AtDepthLimit(Budgeted(ApplyReceipt(state, outcome, receiptJson), state.CurrentStage));
+
+    private static CatalogFlowState Budgeted(CatalogFlowState state, CatalogStageSpec? last)
+        => state.Spec.UsesRoutes ? RouteBudget(state, last) : WithinBudget(state, last);
 
     /// <summary>
     /// Stops the run before a step it has no budget for, so every step that ran is judged first.
@@ -869,6 +931,8 @@ public static partial class CatalogFlowPolicy
             try { receipt = BrainCellWire.Deserialize<StepReceipt>(receiptJson); }
             catch (JsonException) { receipt = null; }
         }
+
+        if (stage.SubFlow is not null) return ApplyChildResult(progressed, stage, outcome, receipt?.Result);
 
         if (receipt is null)
             return FailOrRetry(progressed, stage, "invalid_receipt", $"Stage '{stage.StageId}' returned an unreadable receipt.");
@@ -1113,6 +1177,7 @@ public static partial class CatalogFlowPolicy
             StageId = state.TerminalStageId ?? "done",
             ReasonCode = state.ReasonCode,
             ReplayEnding = state.Spec.UsesRoutes,
+            FlowOutcome = state.EndOutcome,
         },
         DesktopDirectiveKinds.NotDelivered => new DesktopStepDirective
         {
@@ -1137,6 +1202,7 @@ public static partial class CatalogFlowPolicy
             ReasonCode = state.ReasonCode ?? "escalated",
             Message = state.Message ?? "Escalated.",
             ReplayEnding = state.Spec.UsesRoutes,
+            FlowOutcome = state.EndOutcome,
         },
     };
 
@@ -1205,12 +1271,15 @@ public static partial class CatalogFlowPolicy
         int elsaVersion = 1)
     {
         var specNode = JsonSerializer.SerializeToNode(spec)!;
+        var requires = new JsonObject { ["engine"] = $">={Math.Max(2, RequiredEngine(specNode.ToJsonString()))}" };
+        foreach (var sub in spec.Stages.Select(s => s.SubFlow).OfType<CatalogSubFlow>())
+            ((JsonObject)(requires["flows"] ??= new JsonObject()))[sub.WorkflowId] = sub.Version;
         var root = new JsonObject
         {
             ["definitionId"] = definitionId,
             ["name"] = name,
             ["version"] = elsaVersion,
-            ["requires"] = new JsonObject { ["engine"] = $">={Math.Max(2, RequiredEngine(specNode.ToJsonString()))}" },
+            ["requires"] = requires,
             ["customProperties"] = new JsonObject
             {
                 [BrainFlowKeys.FlowVersion] = flowVersion,
