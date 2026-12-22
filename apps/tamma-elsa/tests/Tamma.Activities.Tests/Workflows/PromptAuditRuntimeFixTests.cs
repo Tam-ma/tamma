@@ -82,7 +82,7 @@ public class PromptAuditRuntimeFixTests
     {
         var vars = JsonSerializer.Deserialize<Dictionary<string, string>>(
             TaskReviewWorkflow.BuildReviewVariablesJson("[]", "P", "W", "C", Array.Empty<(string, string?)>()))!;
-        vars.Should().ContainKeys("workItemJson", "planJson", "contextFindings", "previousReviews");
+        vars.Keys.Should().BeEquivalentTo("tasksJson", "planJson", "workItemJson", "conventions", "previousReviews");
     }
 
     [Test]
