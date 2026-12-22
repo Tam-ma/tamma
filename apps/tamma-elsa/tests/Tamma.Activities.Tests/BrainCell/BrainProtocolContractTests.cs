@@ -19,7 +19,7 @@ namespace Tamma.Activities.Tests.BrainCell;
 public class BrainProtocolContractTests
 {
     /// <summary>SHA-256 of the file at the tamma-brain commit named in the README.</summary>
-    private const string PinnedSha256 = "b777d57940088bb0aae11571d98887bc202571f5eb2cacd14d30dbc319469268";
+    private const string PinnedSha256 = "a58b944c731af9c8ce896a1d6aa0e26e730ff0e7236328d029e1236e491e174d";
 
     private static readonly string FilePath = Path.Combine(
         AppContext.BaseDirectory, "BrainCell", "Fixtures", "contract", "brain-protocol-contract.v1.json");
@@ -89,6 +89,12 @@ public class BrainProtocolContractTests
             Example_round_trips_unchanged(answer.ToJsonString(), typeof(InternalCellRespondRequest));
         }
     }
+
+    [TestCase("cell_catalog_request", typeof(InternalCellCatalogRequest))]
+    [TestCase("cell_catalog_response", typeof(WorkflowCatalogResponse))]
+    [TestCase("cell_start_response", typeof(InternalCellDirectiveResponse))]
+    public void The_catalog_and_the_start_answer_round_trip_unchanged(string name, Type type)
+        => Example_round_trips_unchanged(Contract()["full"]![name]!.ToJsonString(), type);
 
     [Test]
     public void A_malformed_result_is_not_an_id_and_the_agreed_ones_are()
