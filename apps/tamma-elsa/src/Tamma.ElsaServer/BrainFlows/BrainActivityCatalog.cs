@@ -87,6 +87,8 @@ public static class BrainActivityCatalog
             ["engine_version"] = BrainEngine.ApiVersion,
             ["engines"] = EngineTable(descriptors),
             ["activities"] = activities,
+            // What a catalog spec's call and after may name.
+            ["calls"] = BrainCell.CatalogCalls.Describe(BrainEngine.SpecFieldsIntroduced[BrainEngine.SpecCall]),
         };
     }
 

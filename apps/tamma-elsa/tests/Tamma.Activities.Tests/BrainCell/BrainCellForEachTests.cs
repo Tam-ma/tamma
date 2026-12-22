@@ -132,7 +132,7 @@ public class BrainCellForEachTests
     [Test]
     public void A_child_gives_targets_only_when_it_declares_an_output_for_them()
     {
-        var parent = SampleSubFlows.File("plan", Flow("", Sub("list", "sample-child"), Each("each", "list")));
+        var parent = SampleSubFlows.File("plan", Flow("", S("first"), Sub("list", "sample-child"), Each("each", "list")));
         BrainFlowSubflows.Check(new[] { parent, Leaf() }).Refused.Single().Problems.Single().Detail.Should().Contain("declares no output");
         const string lists = """
             { "inputs": [], "outputs": [ { "name": "status", "meaning": "How it ended.", "codes": ["done"] }, { "name": "targets", "meaning": "What it found." } ] }
@@ -447,7 +447,7 @@ public class BrainCellForEachTests
     public void A_caller_does_not_repeat_a_child_that_changes_targets_by_itself()
     {
         BrainFlowFile Caller(string failed) => SampleSubFlows.File("plan", Flow(""" "loops": {"l": {"max": 2}} """,
-            Sub("run", "sample-child", Plain), S("verify", $"\"routes\": {{\"failed\": {failed}}}")));
+            S("first"), Sub("run", "sample-child", Plain), S("verify", $"\"routes\": {{\"failed\": {failed}}}")));
         BrainFlowFile Child(string fields) => SampleSubFlows.File("sample-child", Flow("", S("list"), Each("each", "list", fields)));
         const string back = """{"goto": "run", "loop": "l"}""";
         IReadOnlyList<BrainFlowSubflows.RefusedFlow> Check(string failed, string fields) => BrainFlowSubflows.Check(new[] { Caller(failed), Child(fields) }).Refused;

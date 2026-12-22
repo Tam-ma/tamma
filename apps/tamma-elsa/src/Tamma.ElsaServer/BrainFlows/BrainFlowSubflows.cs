@@ -43,7 +43,7 @@ public static class BrainFlowSubflows
         var byKey = files.ToDictionary(f => f.Key, StringComparer.Ordinal);
         var specs = files.ToDictionary(f => f.Key, CatalogFlowPolicy.EffectiveSpecOf, StringComparer.Ordinal);
         var refused = files
-            .Select(f => new RefusedFlow(f, Problems(f, new[] { f.FlowId }).Distinct()
+            .Select(f => new RefusedFlow(f, StartProblems(f.Key, specs[f.Key]).Concat(Problems(f, new[] { f.FlowId })).Distinct()
                 .Select(detail => new BrainFlowProblem(BrainFlowValidator.InvalidSubFlow, detail)).ToList()))
             .Where(r => r.Problems.Count > 0).ToList();
         return (files.Except(refused.Select(r => r.File)).ToList(), refused);
@@ -80,10 +80,11 @@ public static class BrainFlowSubflows
             }
         }
 
-        bool RepeatsChanges(BrainFlowFile file, int level)
-            => specs[file.Key] is { } spec && (CatalogFlowPolicy.HasRepeatedChanges(spec)
+        // The flow itself, or one below it.
+        bool Anywhere(BrainFlowFile file, Func<CatalogFlowSpec, bool> holds, int level = 1)
+            => specs[file.Key] is { } spec && (holds(spec)
                 || (level < MaxDepth && SubFlowsOf(spec).Any(s => PinOf(file, s) is { } pin
-                    && byKey.TryGetValue($"{s.WorkflowId}@{pin}", out var below) && RepeatsChanges(below, level + 1))));
+                    && byKey.TryGetValue($"{s.WorkflowId}@{pin}", out var below) && Anywhere(below, holds, level + 1))));
 
         IEnumerable<string> CallProblems(CatalogStageSpec stage, CatalogSubFlow sub, BrainFlowFile child, CatalogFlowSpec caller)
         {
@@ -105,8 +106,7 @@ public static class BrainFlowSubflows
                     yield return $"{child.Key} needs one of the declared values for input '{name}'";
 
             // The message that starts a child carries its first step, whichever stages are skipped.
-            var normal = spec.Stages.Where(s => !s.OnlyOnFail && !s.Finally).ToList();
-            if (!normal.Take(normal.FindIndex(s => s.When is null) + 1).All(s => s is { RequiresApproval: false, SubFlow: null }))
+            if (!MayComeFirst(spec).All(s => s is { RequiresApproval: false, SubFlow: null }))
                 yield return $"{child.Key} must start with a step of its own, not with an approval or another flow";
 
             var own = spec.Outcomes?.Keys.ToList() ?? new List<string>();
@@ -115,8 +115,8 @@ public static class BrainFlowSubflows
             if (!contract.GivesData && caller.Stages.Any(s => s.ForEach?.FromStage == stage.StageId))
                 yield return $"a for_each takes its targets from {child.Key}, which declares no output but its codes";
             if (!caller.UsesRoutes) yield break;
-            if (CatalogFlowPolicy.RunsAgainByItself(caller, stage) && RepeatsChanges(child, level: 1))
-                yield return $"only a person's choice may run {child.Key} again: it has a for_each stage that changes something";
+            if (CatalogFlowPolicy.RunsAgainByItself(caller, stage) && Anywhere(child, CatalogFlowPolicy.HasRepeatedChanges))
+                yield return $"only a person's choice may run {child.Key} again: it has a stage whose for_each, call or after changes something";
             own.Add(CatalogFlowPolicy.OutcomeCompleted);
             var routed = stage.Routes?.Keys.Where(k => !CatalogRouteKeys.IsReserved(k)).ToList() ?? new List<string>();
             foreach (var missing in own.Except(routed))
@@ -126,11 +126,27 @@ public static class BrainFlowSubflows
         }
     }
 
-    /// <summary>What one file can get wrong by itself: its own contract, and children it does not list.</summary>
+    /// <summary>The stages a run may begin with: every normal one up to the first that cannot be skipped.</summary>
+    private static IEnumerable<CatalogStageSpec> MayComeFirst(CatalogFlowSpec spec)
+    {
+        var normal = spec.Stages.Where(s => !s.OnlyOnFail && !s.Finally).ToList();
+        return normal.Take(normal.FindIndex(s => s.When is null) + 1);
+    }
+
+    /// <summary>The answer to a start is a step or a question. The gateway cannot take a child there.</summary>
+    private static IEnumerable<string> StartProblems(string key, CatalogFlowSpec? spec)
+    {
+        if (spec is not null && MayComeFirst(spec).FirstOrDefault(s => s.SubFlow is not null) is { } stage)
+            yield return $"{key} must not start with another flow: put a step of its own that always runs before stage '{stage.StageId}'";
+    }
+
+    /// <summary>What one file can get wrong by itself: how it starts, its own contract, and children it does not list.</summary>
     public static IEnumerable<BrainFlowProblem> ProblemsIn(BrainFlowFile file)
     {
         if (ReadContract(file).Problem is { } wrong)
             yield return new BrainFlowProblem(BrainFlowValidator.InvalidSubFlow, $"{BrainFlowKeys.Subflow}: {wrong}");
+        foreach (var problem in StartProblems(file.Key, CatalogFlowPolicy.EffectiveSpecOf(file)))
+            yield return new BrainFlowProblem(BrainFlowValidator.InvalidSubFlow, problem);
         foreach (var sub in SubFlowsOf(CatalogFlowPolicy.EffectiveSpecOf(file)))
             if (!file.Subflows.TryGetValue(sub.WorkflowId, out var listed) || listed.ToString() != sub.Version)
                 yield return new BrainFlowProblem(BrainFlowValidator.InvalidSubFlow, $"requires.flows must list {sub.WorkflowId} as {sub.Version}");

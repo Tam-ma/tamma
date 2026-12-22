@@ -101,8 +101,8 @@ public class BrainCellEngine8BridgeTests
             """;
         await CellAsync(CellPool.Saas,
             SampleSubFlows.File("sample-child", Flow(""" "inputs": {"mode": ["short", "full"]} """, S("a", """ "when": [{"input": "mode", "in": ["full"]}] """), S("b")), contract),
-            SampleSubFlows.File("plan", Flow("", Sub("run", "sample-child", Plain, inputs: """{"mode": "short", "note": "Look closely"}"""))));
-        var child = (await StartAsync("plan")).Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>().Subject.Body.Children.Single();
+            SampleSubFlows.File("plan", Flow("", S("first"), Sub("run", "sample-child", Plain, inputs: """{"mode": "short", "note": "Look closely"}"""))));
+        var child = (await _cell.NextAsync(await StartAsync("plan"), "first", Receipt())).Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>().Subject.Body.Children.Single();
         child.Step.StageId.Should().Be("b");
     }
 
@@ -191,8 +191,8 @@ public class BrainCellEngine8BridgeTests
     {
         await CellAsync(CellPool.Desktop,
             SampleSubFlows.File("sample-child", Flow("", S("look"), Gate("ok", """ "timeout": "none" """)), NoInputs),
-            SampleSubFlows.File("desktop-triage", Flow("", Sub("run", "sample-child", Plain))));
-        var parent = await StartAsync("desktop-triage");
+            SampleSubFlows.File("desktop-triage", Flow("", S("first"), Sub("run", "sample-child", Plain))));
+        var parent = await _cell.NextAsync(await StartAsync("desktop-triage"), "first", Receipt());
         var child = parent.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>().Subject.Body.Children.Single();
         var waiting = await SendAsync(new InternalCellDirectiveResponse
         {
@@ -227,8 +227,8 @@ public class BrainCellEngine8BridgeTests
     {
         await CellAsync(CellPool.Desktop,
             SampleSubFlows.File("sample-child", Flow("", S("look"), Gate("ok", """ "timeout": "none" """)), NoInputs),
-            SampleSubFlows.File("desktop-triage", Flow("", Sub("run", "sample-child", Plain))));
-        var parent = await StartAsync("desktop-triage");
+            SampleSubFlows.File("desktop-triage", Flow("", S("first"), Sub("run", "sample-child", Plain))));
+        var parent = await _cell.NextAsync(await StartAsync("desktop-triage"), "first", Receipt());
         var child = parent.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>().Subject.Body.Children.Single();
         BrainCellResult<InternalCellDirectiveResponse>? opened = null;
 

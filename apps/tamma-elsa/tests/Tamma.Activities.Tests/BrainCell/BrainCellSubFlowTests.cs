@@ -108,7 +108,7 @@ public class BrainCellSubFlowTests
     {
         CatalogFlowPolicy.RequiredEngine(Flow("", Sub("run", "sample-child"))).Should().Be(6);
 
-        var file = SampleSubFlows.File("sample", Flow("", Sub("run", "sample-child")));
+        var file = SampleSubFlows.File("sample", Flow("", S("first"), Sub("run", "sample-child")));
         file.RequiresEngine.Should().Be(6);
         file.Subflows["sample-child"].ToString().Should().Be("1.0.0");
         BrainFlowValidator.Read(file.Json, file.Path, BrainFlowLoader.PrivateServices()).Problems.Should().BeEmpty();

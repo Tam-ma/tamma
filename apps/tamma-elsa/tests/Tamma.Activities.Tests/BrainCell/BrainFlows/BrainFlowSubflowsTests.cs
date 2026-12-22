@@ -40,6 +40,32 @@ public class BrainFlowSubflowsTests
     }
 
     [Test]
+    public void No_flow_can_start_with_another_flow()
+    {
+        const string because = "must not start with another flow";
+        const string inputs = """ "inputs": {"mode": ["short", "full"]} """;
+        const string some = """ "when": [{"input": "mode", "in": ["full"]}] """;
+        string Main(string top, params string[] stages) => Why(SampleSubFlows.File("sample-caller", Flow(top, stages)), Leaf());
+        Main("", Sub("run", "sample-child", Plain), S("b")).Should().Contain(because);
+        Main(inputs, S("a", some), Sub("run", "sample-child", Plain), S("b")).Should().Contain(because, "the first stage can be skipped");
+        Main(inputs, Sub("run", "sample-child", Plain + "," + some), S("b")).Should().Contain(because);
+        Main("", S("a"), Sub("run", "sample-child", Plain)).Should().BeEmpty();
+        Main("", Gate("a", """ "routes": {"pass": "next"} """), Sub("run", "sample-child", Plain)).Should().BeEmpty("a main flow may start with a question");
+        // One file by itself is refused too, before it is ever published.
+        BrainFlowSubflows.ProblemsIn(SampleSubFlows.File("sample-caller", Flow("", Sub("run", "sample-child", Plain)))).Should().Contain(p => p.Detail.Contains(because));
+    }
+
+    [Test]
+    public void Plain_text_with_a_brace_is_refused_from_engine_9_on()
+    {
+        IEnumerable<string> Problems(string brief, int engine) => BrainFlowValidator.Validate(SampleSubFlows.File("sample-flow",
+            Flow("", S("look", $"\"brief\": \"{brief}\"")), contract: null, change: d => d["requires"]!["engine"] = $">={engine}"), BrainFlowLoader.PrivateServices()).Select(p => p.Rule);
+        Problems("Look at {this}", 8).Should().BeEmpty("older versions stay as they are");
+        Problems("Look at {this}", 9).Should().Equal(BrainFlowValidator.InvalidCatalogSpec);
+        Problems("Look at this", 9).Should().BeEmpty();
+    }
+
+    [Test]
     public void A_missing_child_takes_down_every_caller_above_it()
         => Refused(Caller("sample-b", "sample-a"), Caller("sample-c", "sample-b"), Leaf()).Should().Equal("sample-a@1.0.0", "sample-b@1.0.0");
 
@@ -91,9 +117,9 @@ public class BrainFlowSubflowsTests
         var child = SampleSubFlows.File("sample-child", Flow(""" "outcomes": {"found": "complete"} """, S("look", """ "routes": {"pass": {"end": "found"}} """)));
         string With(string more) => $$""" "routes": {{{more}}"completed": "next", "escalated": "escalate", "halted": "halt"} """;
         var ok = With("\"found\": \"next\",");
-        Refused(SampleSubFlows.File("sample-caller", Flow("", Sub("run", "sample-child", ok), S("b"))), child).Should().BeEmpty();
-        Why(SampleSubFlows.File("sample-caller", Flow("", Sub("run", "sample-child", With("")), S("b"))), child).Should().Contain("no route for the outcome 'found'");
-        Why(SampleSubFlows.File("sample-caller", Flow("", Sub("run", "sample-child", ok), S("b"))), Leaf()).Should().Contain("'found'").And.Contain("has no such outcome");
+        Refused(SampleSubFlows.File("sample-caller", Flow("", S("first"), Sub("run", "sample-child", ok), S("b"))), child).Should().BeEmpty();
+        Why(SampleSubFlows.File("sample-caller", Flow("", S("first"), Sub("run", "sample-child", With("")), S("b"))), child).Should().Contain("no route for the outcome 'found'");
+        Why(SampleSubFlows.File("sample-caller", Flow("", S("first"), Sub("run", "sample-child", ok), S("b"))), Leaf()).Should().Contain("'found'").And.Contain("has no such outcome");
 
         var clash = SampleSubFlows.File("sample-child", Flow(""" "outcomes": {"escalated": "complete"} """, S("look")));
         Why(Caller("sample-child"), clash).Should().Contain("'escalated'");
@@ -105,7 +131,7 @@ public class BrainFlowSubflowsTests
         var services = BrainFlowLoader.PrivateServices();
         IEnumerable<string> Rules(Action<JsonObject> change)
         {
-            var f = SampleSubFlows.File("sample", Flow("", Sub("run", "sample-child", version: "^1.0.0")), change: change);
+            var f = SampleSubFlows.File("sample", Flow("", S("first"), Sub("run", "sample-child", version: "^1.0.0")), change: change);
             return BrainFlowValidator.Read(f.Json, f.Path, services).Problems.Select(p => p.Rule);
         }
         Rules(_ => { }).Should().BeEmpty();

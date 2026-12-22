@@ -249,6 +249,7 @@ public sealed record DesktopChildRequest(
 /// and in results stored before they existed.
 /// </summary>
 /// <param name="FlowOutcome">Of a <c>sub_flow</c> child: the outcome its flow declared, from the cell's record.</param>
+/// <param name="Refusal">Of a <c>sub_flow</c> child: a push, a pull request or a merge in it, or below it, was refused. A closed code.</param>
 public sealed record DesktopChildResult(
     string InstanceId,
     string Outcome,
@@ -256,7 +257,8 @@ public sealed record DesktopChildResult(
     string? Message = null,
     string? StageId = null,
     string? DeferralsJson = null,
-    string? FlowOutcome = null);
+    string? FlowOutcome = null,
+    string? Refusal = null);
 
 /// <summary>
 /// One lifecycle or stage event persisted inside the cell's workflow instance state

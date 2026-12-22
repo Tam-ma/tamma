@@ -63,6 +63,7 @@ public static partial class CatalogFlowPolicy
                          ("human_approval_question", stage.HumanApprovalQuestion is not null),
                          ("on_revise_stage", stage.OnReviseStage is not null), ("result", stage.Result is not null), ("choices", stage.Choices is not null),
                          ("output", stage.Output is not null), ("hash", stage.Hash is not null),
+                         ("call", stage.Call is not null), ("after", stage.After is not null), ("questions_from", stage.QuestionsFrom is not null),
                      })
                 if (set) Error($"{field} cannot be used with sub_flow: the stage runs no step of its own");
             if (stage.ReadsStages is not null) Error("reads_stages cannot be used with sub_flow; use sub_flow.reads_stages");
@@ -81,12 +82,27 @@ public static partial class CatalogFlowPolicy
         {
             Status = taken ? ReceiptStatus.Succeeded : ReceiptStatus.Failed,
             Result = taken || child.Outcome != OutcomeCompleted ? child.FlowOutcome ?? child.Outcome : OutcomeEscalated,
+            ReasonCode = child.Refusal,
         });
     }
 
     /// <summary>The child ended. It may have changed something already, so the stage never runs again by itself.</summary>
-    private static CatalogFlowState ApplyChildResult(CatalogFlowState state, CatalogStageSpec stage, string outcome, string? result)
+    private static CatalogFlowState ApplyChildResult(CatalogFlowState state, CatalogStageSpec stage, string outcome, StepReceipt? receipt)
     {
+        // A person refused a push, a pull request or a merge somewhere below. No route may turn that into another
+        // way to deliver, so it is not a result to route on: this run ends as not delivered too.
+        if (receipt?.ReasonCode is ReasonDeclined or ReasonUndoFailed)
+        {
+            var undoFailed = receipt.ReasonCode == ReasonUndoFailed;
+            return End(state with
+            {
+                DeliveryRefused = true,
+                UndoFailedStageId = undoFailed ? stage.StageId : null,
+                UndoFailedReasonCode = undoFailed ? ReasonUndoFailed : null,
+            }, DesktopDirectiveKinds.NotDelivered, ReasonDeclined, null);
+        }
+
+        var result = receipt?.Result;
         var halted = result == OutcomeHalted;
         var notFinished = new Cause(halted ? OutcomeHalted : OutcomeEscalated, halted ? ReasonChildHalted : ReasonChildEscalated,
             $"The flow started by stage '{stage.StageId}' did not finish.");

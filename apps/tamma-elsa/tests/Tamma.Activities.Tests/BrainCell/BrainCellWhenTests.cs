@@ -91,7 +91,7 @@ public class BrainCellWhenTests
         IEnumerable<string> Check(string inputs, params string[] childStages)
         {
             var child = SampleSubFlows.File("sample-child", Flow(Mode, childStages), contract);
-            var parent = SampleSubFlows.File("sample", Flow("", Sub("run", "sample-child", Plain, inputs: inputs)));
+            var parent = SampleSubFlows.File("sample", Flow("", S("first"), Sub("run", "sample-child", Plain, inputs: inputs)));
             return BrainFlowSubflows.Check(new[] { child, parent }).Refused.SelectMany(r => r.Problems).Select(p => p.Detail);
         }
 
@@ -215,7 +215,7 @@ public class BrainCellWhenTests
     [Test]
     public void Every_new_field_needs_engine_8()
     {
-        BrainEngine.ApiVersion.Should().Be(8);
+        BrainEngine.ApiVersion.Should().BeGreaterThanOrEqualTo(8);
         const string loops = """ "loops": {"l": {}} """;
         var lone = new[]
         {

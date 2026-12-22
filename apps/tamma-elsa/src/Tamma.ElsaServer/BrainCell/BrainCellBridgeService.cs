@@ -152,6 +152,10 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     public const string PropFileIssue = "Tamma:BrainCell:FileIssue";
     /// <summary>"true" when the flow, or a pinned child flow, has a <c>for_each</c> stage: only a client that knows it gets the run's steps.</summary>
     public const string PropForEach = "Tamma:BrainCell:ForEach";
+    /// <summary>Set once a person refused a push, a pull request or a merge in this run or below it (<see cref="CatalogFlowPolicy.RefusalOf"/>).</summary>
+    public const string PropDeliveryRefused = "Tamma:BrainCell:DeliveryRefused";
+    /// <summary>"true" when the flow, or a pinned child flow, has calls, text to fill or questions that only a newer client knows.</summary>
+    public const string PropCallsAndFill = "Tamma:BrainCell:CallsAndFill";
     /// <summary>Set when the run started as protocol v3 with <c>full_v3</c> granted (intervene needs it).</summary>
     public const string PropFullV3 = "Tamma:BrainCell:FullV3";
 
@@ -331,6 +335,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 if (NeedsNewerCell(existingState) is { } tooOld) return tooOld;
                 if (PropString(existingState, PropForEach) is not null && !BrainCellCapabilities.Has(request.Capabilities, BrainCellCapabilities.ForEach))
                     return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required");
+                if (PropString(existingState, PropCallsAndFill) is not null && !BrainCellCapabilities.Has(request.Capabilities, BrainCellCapabilities.CallsAndFill))
+                    return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required");
                 _logger.LogDebug("Brain cell start replay for run {RunId} -> instance {InstanceId}",
                     request.RunId, existingState.Id);
                 return await RespondToStartAsync(existingClient, existingState, ct).ConfigureAwait(false);
@@ -428,6 +434,12 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                     return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required");
                 properties[PropForEach] = "true";
             }
+            if (NeedsCallsAndFill(flow) || subflows.Values.Any(s => s.CallsAndFill))
+            {
+                if (!BrainCellCapabilities.Has(request.Capabilities, BrainCellCapabilities.CallsAndFill))
+                    return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required");
+                properties[PropCallsAndFill] = "true";
+            }
             var client = await _runtime.CreateClientAsync(ct).ConfigureAwait(false);
             await client.CreateAndRunInstanceAsync(new CreateAndRunWorkflowInstanceRequest
             {
@@ -511,6 +523,9 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "stale_bookmark");
             if (!string.Equals(directive.StageId, request.StageId, StringComparison.Ordinal))
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "stage_mismatch");
+            // Every workflow but a catalog flow would keep it as it is, so it must be a closed code, where it means something.
+            if (request.Receipt.ReasonCode is { } reasonCode && !(CatalogFillReasons.IsKnown(reasonCode) && IsCatalogRun(state)))
+                return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "invalid_reason_code");
             if (UnaskedField(directive, request.Receipt) is { } unasked)
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, unasked);
 
@@ -568,12 +583,17 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     /// </summary>
     private static string? UnaskedField(DesktopStepDirective directive, StepReceipt receipt)
     {
-        if (receipt is { Items: null, Report: null, Hashes: null }) return null;
+        if (receipt is { Items: null, Report: null, Hashes: null, Calls: null }) return null;
         var step = directive is { Kind: DesktopDirectiveKinds.Execute, StepJson: { } json } ? BrainCellWire.Deserialize<InternalStep>(json) : null;
         if (receipt.Items is { } items)
         {
             if (step?.ForEach is not { } each) return "unexpected_items";
             if (!CatalogTargets.AreValid(items, each.Max)) return "invalid_items";
+        }
+        if (receipt.Calls is { } calls)
+        {
+            if (step?.AfterCalls is not { } count) return "unexpected_calls";
+            if (!CatalogCalls.AreValid(calls, count)) return "invalid_calls";
         }
         if (receipt.Report is not null && step?.Output is null) return "unexpected_report";
         return receipt.Hashes is not null && step?.Hash is null ? "unexpected_hashes" : null;
@@ -586,10 +606,11 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     {
         if (request.ResumeState is not null)
         {
-            if (!string.IsNullOrWhiteSpace(request.WaitId) || !string.IsNullOrWhiteSpace(request.Choice))
+            if (!string.IsNullOrWhiteSpace(request.WaitId) || !string.IsNullOrWhiteSpace(request.Choice) || request.ReasonCode is not null)
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "invalid_response");
         }
-        else if (string.IsNullOrWhiteSpace(request.WaitId) || string.IsNullOrWhiteSpace(request.Choice))
+        else if (string.IsNullOrWhiteSpace(request.WaitId) || string.IsNullOrWhiteSpace(request.Choice) == request.ReasonCode is null
+                 || (request.ReasonCode is not null && request.Answer is not null))
         {
             return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "invalid_response");
         }
@@ -684,8 +705,17 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             if (!string.Equals(directive.WaitId, request.WaitId, StringComparison.Ordinal))
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "wait_id_mismatch");
 
-            var choice = request.Choice!.Trim().ToLowerInvariant();
-            if (directive.Options is { Count: > 0 }
+            // Not an answer: the client could not show the question, so nobody was asked.
+            if (request.ReasonCode is { } notShown)
+            {
+                if (!CatalogFillReasons.IsKnown(notShown))
+                    return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "invalid_reason_code");
+                if (!IsCatalogRun(state) || CatalogAnswerRules.TextFor(PropString(state, CatalogAnswerRules.Property), directive.WaitId) is null)
+                    return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "unexpected_reason_code");
+            }
+
+            var choice = (request.ReasonCode ?? request.Choice!).Trim().ToLowerInvariant();
+            if (request.ReasonCode is null && directive.Options is { Count: > 0 }
                 && !directive.Options.Any(o => string.Equals(o.Id, choice, StringComparison.OrdinalIgnoreCase)))
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "invalid_choice");
 
@@ -699,7 +729,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 && request.AnsweredBy == AnsweredBy.Auto)
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "proceed_requires_user");
 
-            if (isCatalog
+            if (isCatalog && request.ReasonCode is null
                 && !CatalogAnswerRules.Allows(
                     CatalogAnswerRules.For(PropString(state, CatalogAnswerRules.Property), directive.WaitId), request.AnsweredBy, choice))
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "approval_requires_user");
@@ -708,7 +738,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             {
                 [DesktopStepMailbox.InputHumanWaitId] = request.WaitId!,
                 [DesktopStepMailbox.InputHumanChoice] = choice,
-                [DesktopStepMailbox.InputHumanAnsweredBy] = request.AnsweredBy == AnsweredBy.Auto ? "auto" : "user",
+                [DesktopStepMailbox.InputHumanAnsweredBy] = request.AnsweredBy == AnsweredBy.Auto || request.ReasonCode is not null ? "auto" : "user",
             };
             // Triage, requirements, debug, catalog declarative flows, and waits with answer_stays_local
             // keep free-text answers on the computer; the cell keeps only the choice.
@@ -1392,7 +1422,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             return Envelope(state, TerminalToken(state), directive.Kind switch
             {
                 DesktopDirectiveKinds.Complete => new InternalCellDecision.Complete(CompleteBodyOf(directive)),
-                DesktopDirectiveKinds.NotDelivered => new InternalCellDecision.NotDelivered(),
+                DesktopDirectiveKinds.NotDelivered => new InternalCellDecision.NotDelivered(
+                    directive.ReasonCode == CatalogFlowPolicy.ReasonUndoFailed ? new NotDeliveredBody { ReasonCode = CatalogFlowPolicy.ReasonUndoFailed } : null),
                 DesktopDirectiveKinds.Halt => new InternalCellDecision.Halt(new HaltReason
                 {
                     Code = ParseHaltCode(directive.ReasonCode),
@@ -1435,8 +1466,13 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     }
 
     private static InternalCellDecision.AwaitHuman AwaitHumanOf(WorkflowState state, DesktopStepDirective directive)
-        => new(new InternalAwaitHuman
+    {
+        var text = CatalogAnswerRules.TextFor(PropString(state, CatalogAnswerRules.Property), directive.WaitId);
+        return new(new InternalAwaitHuman
         {
+            QuestionFill = text?.Question,
+            QuestionsFrom = text?.QuestionsFrom,
+            ReadsStages = text?.ReadsStages,
             WaitId = directive.WaitId!,
             StageId = directive.StageId,
             Kind = ParseWaitKind(directive.WaitKind),
@@ -1454,9 +1490,10 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 ? qs.Select(q => new WaitQuestion { Id = q.Id, Text = q.Text, Options = q.Options.ToList() }).ToList()
                 : null,
             AllowAutoAnswer = directive.AllowAutoAnswer,
-            AnswerStaysLocal = directive.AnswerStaysLocal,
+            AnswerStaysLocal = directive.AnswerStaysLocal || text?.QuestionsFrom is not null,
             PollIntervalMs = directive.PollIntervalMs,
         });
+    }
 
     /// <summary>
     /// Only a run that finished with a document (desktop-requirements, desktop-debug), a coding
@@ -1746,7 +1783,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             DesktopDirectiveKinds.Complete => CatalogFlowPolicy.OutcomeCompleted,
             DesktopDirectiveKinds.Escalate or DesktopDirectiveKinds.NotDelivered => CatalogFlowPolicy.OutcomeEscalated,
             _ => CatalogFlowPolicy.OutcomeHalted,
-        }, FlowOutcome: final?.FlowOutcome);
+        }, FlowOutcome: final?.FlowOutcome, Refusal: PropString(child, PropDeliveryRefused));
     }
 
     // ── fan-in verification ─────────────────────────────────────────────
@@ -1966,7 +2003,9 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         Dictionary<string, PinnedSubflow>? Subflows = null,
         [property: JsonPropertyName("catalog")] bool Catalog = false,
         // The flow, or one below it, has a for_each stage.
-        [property: JsonPropertyName("for_each"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool ForEach = false);
+        [property: JsonPropertyName("for_each"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool ForEach = false,
+        // The same for call, after, fill and questions_from.
+        [property: JsonPropertyName("calls_and_fill"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool CallsAndFill = false);
 
     /// <summary>
     /// The versions a run of <paramref name="flow"/> starts its children on, fixed for the whole run: the
@@ -2000,13 +2039,17 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 WorkflowSeeder.ReadCustomString(subRow.CustomProperties, BrainFlowKeys.FileSha256),
                 below.Count > 0 ? below : null,
                 DeclaresCatalogSpec(subRow),
-                RepeatsPerTarget(sub) || below.Values.Any(s => s.ForEach));
+                RepeatsPerTarget(sub) || below.Values.Any(s => s.ForEach),
+                NeedsCallsAndFill(sub) || below.Values.Any(s => s.CallsAndFill));
         }
         return (pins, null);
     }
 
     private static bool RepeatsPerTarget(ResolvedFlow flow)
         => flow.File is { } file && CatalogFlowPolicy.EffectiveSpecOf(file)?.Stages.Any(s => s.ForEach is not null) == true;
+
+    private static bool NeedsCallsAndFill(ResolvedFlow flow)
+        => flow.File is { } file && CatalogFlowPolicy.EffectiveSpecOf(file) is { } spec && CatalogFlowPolicy.NeedsCallsAndFill(spec);
 
     private static bool DeclaresCatalogSpec(WorkflowDefinition row)
         => row.CustomProperties.ContainsKey(BrainFlowKeys.CatalogSpec);

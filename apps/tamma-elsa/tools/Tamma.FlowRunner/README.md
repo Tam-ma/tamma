@@ -26,6 +26,7 @@ dotnet run --project apps/tamma-elsa/tools/Tamma.FlowRunner -- <command> [option
   `--capability` (repeatable) goes into the start request. A `v3` run is full v3 only with
   `--capability full_v3`; without it the bridge runs it as v2, as a live cell does. A dry run
   declares `for_each` by itself when the flow, or one it may start, uses it; a sandbox script needs it in its own `start.capabilities` for a flow that uses it.
+  The same goes for `calls_and_fill` with `call`, `after`, `fill` and `questions_from`.
   `--input` (repeatable) sets one of the flow's `inputs`. An input that is left out gets its value from the
   `--label`s when it has `from_labels`, else the first value the flow lists. In a script or a recording they
   are `start.inputs`: `{"mode": "full"}`.
@@ -137,6 +138,10 @@ repeats an earlier value, such as `coding.red_tests_sha256`, needs the same over
 A stage with `for_each` normally reports one target that succeeded, or as many as an earlier step reported
 for the same list. Set `items` to try another ending:
 `{"receipt": {"items": [{"id": "target-0", "status": "failed", "reason_code": "unreachable"}]}}`.
+
+A stage with `after` normally reports every call as done. Set `calls` to try another ending:
+`{"receipt": {"calls": [{"id": "call-0", "status": "done"}, {"id": "call-1", "status": "needs_approval"}]}}`.
+The runner never fills a text: it prints the template.
 
 ## Adding a stage or a policy
 

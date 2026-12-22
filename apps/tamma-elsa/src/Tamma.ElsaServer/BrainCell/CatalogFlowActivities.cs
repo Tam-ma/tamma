@@ -161,7 +161,7 @@ public class PrepareCatalogStep : Activity
             WaitActionKey.Set(context, wait.ActionKey);
             WaitTimeoutSeconds.Set(context, wait.TimeoutSeconds);
             context.WorkflowExecutionContext.Properties[CatalogAnswerRules.Property] =
-                JsonSerializer.Serialize(new CatalogAnswerRule(wait.WaitId, wait.Answers, wait.Binds));
+                JsonSerializer.Serialize(new CatalogAnswerRule(wait.WaitId, wait.Answers, wait.Binds, wait.Text));
             await context.CompleteActivityWithOutcomesAsync(OutcomeAwaitHuman);
             return;
         }
@@ -214,6 +214,9 @@ public class AdvanceCatalogFlow : CodeActivity
             : CatalogFlowPolicy.Advance(current, Outcome.GetOrDefault(context) ?? string.Empty, ReceiptJson.GetOrDefault(context));
 
         NextStateJson.Set(context, CatalogFlowPolicy.Serialize(next));
+        // Kept apart from the directive, which a cancel or an expiry replaces.
+        if (CatalogFlowPolicy.RefusalOf(next) is { } refusal)
+            context.WorkflowExecutionContext.Properties[ElsaBrainCellBridgeService.PropDeliveryRefused] = refusal;
         CatalogFlowEvents.RecordSkipped(context, next);
         if (answered && next.BoundAnswers is { } bound && !ReferenceEquals(bound, current.BoundAnswers))
             CatalogFlowEvents.RecordBoundAnswer(context, bound[^1]);

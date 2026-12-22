@@ -124,8 +124,8 @@ public static partial class CatalogFlowPolicy
     public const string ReasonTargetsUnknown = "targets_unknown";
     public const string ReasonPlanChanged = "plan_changed";
 
-    /// <summary>Running this stage again could change a target twice.</summary>
-    private static bool RepeatsChanges(CatalogStageSpec stage) => stage.ForEach is not null && ChangesSomething(stage);
+    /// <summary>Running this stage again could change a target twice, or make a call twice.</summary>
+    private static bool RepeatsChanges(CatalogStageSpec stage) => (stage.ForEach is not null && ChangesSomething(stage)) || CallsChange(stage);
 
     internal static bool HasRepeatedChanges(CatalogFlowSpec spec) => spec.Stages.Any(RepeatsChanges);
 

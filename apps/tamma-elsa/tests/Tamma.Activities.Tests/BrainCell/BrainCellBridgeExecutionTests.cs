@@ -1598,4 +1598,25 @@ public class BrainCellBridgeExecutionTests
             public ValueTask DisposeAsync() { Dispose(); return ValueTask.CompletedTask; }
         }
     }
+
+    [Test]
+    public async Task A_workflow_without_reasons_or_calls_takes_neither_and_stores_no_text_of_them()
+    {
+        var start = await StartAsync("Closed codes only");
+        async Task RefusedAsync(string code, StepReceipt receipt)
+        {
+            var res = await Bridge(b => b.NextStepAsync(new InternalCellNextStepRequest
+            {
+                RunId = "run", Caller = Caller(), ElsaInstanceId = start.ElsaInstanceId, BookmarkToken = start.BookmarkToken,
+                StepSeq = 1, StageId = "plan", Receipt = receipt,
+            }, default));
+            (res.StatusCode, res.Error).Should().Be((400, code));
+        }
+        foreach (var reason in new[] { "private free text", "fill_too_long", "" })
+            await RefusedAsync("invalid_reason_code", new StepReceipt { Status = ReceiptStatus.Succeeded, ReasonCode = reason });
+        await RefusedAsync("unexpected_calls", new StepReceipt { Status = ReceiptStatus.Succeeded, Calls = new() { new StepReceiptCall { Id = "private free text", Status = "done" } } });
+        await RefusedAsync("unexpected_calls", new StepReceipt { Status = ReceiptStatus.Succeeded, Calls = new() });
+        System.Text.Json.JsonSerializer.Serialize((await StoredStateAsync(start.ElsaInstanceId)).Properties).Should().NotContain("private free text");
+        ExpectExecute(await NextAsync(start, "plan", Receipt(ReceiptStatus.Succeeded)), "implement");
+    }
 }

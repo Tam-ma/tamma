@@ -418,7 +418,7 @@ public sealed class Driver(FlowHost host, EventSink sink, IStepClient client, bo
     private static string? TerminalOf(InternalCellDecision decision) => decision switch
     {
         InternalCellDecision.Complete => "complete",
-        InternalCellDecision.NotDelivered => "not_delivered",
+        InternalCellDecision.NotDelivered n => n.Body is null ? "not_delivered" : $"not_delivered:{n.Body.ReasonCode}",
         InternalCellDecision.Escalate e => $"escalate:{e.Directive.ReasonCode}",
         InternalCellDecision.Halt h => $"halt:{JsonSerializer.SerializeToNode(h.Reason.Code, BrainCellWire.Options)}",
         _ => decision.Kind,

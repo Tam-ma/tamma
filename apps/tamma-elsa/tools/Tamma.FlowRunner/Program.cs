@@ -120,8 +120,12 @@ public static class Program
                 }
                 // The stub repeats a step per target, so a flow that needs that can start.
                 var repeats = library.Prepend(flow).Any(f => CatalogFlowPolicy.EffectiveSpecOf(f)?.Stages.Any(s => s.ForEach is not null) == true);
-                var start = new StartSpec(options.Title, options.Labels, options.Protocol,
-                    repeats ? options.Capabilities.Union(new[] { BrainCellCapabilities.ForEach }).ToList() : options.Capabilities, null, options.Inputs);
+                // It also answers for calls, and never fills a text.
+                var calls = library.Prepend(flow).Any(f => CatalogFlowPolicy.EffectiveSpecOf(f) is { } spec && CatalogFlowPolicy.NeedsCallsAndFill(spec));
+                var capabilities = options.Capabilities
+                    .Union(repeats ? new[] { BrainCellCapabilities.ForEach } : Array.Empty<string>())
+                    .Union(calls ? new[] { BrainCellCapabilities.CallsAndFill } : Array.Empty<string>()).ToList();
+                var start = new StartSpec(options.Title, options.Labels, options.Protocol, capabilities, null, options.Inputs);
                 var client = new StubClient(library.Prepend(flow).ToList(), stubs, sink);
                 Driver.Result result;
                 try

@@ -45,11 +45,10 @@ public class BrainCellSubFlowBridgeTests
         """;
 
     /// <summary>Each stage after the child stands for one route, so the next step tells which was taken.</summary>
-    private static BrainFlowFile Parent(string child = "sample-child", string before = "", string id = "plan") => SampleSubFlows.File(id, Flow("",
-        (before.Length > 0 ? new[] { before } : Array.Empty<string>())
-        .Append(Sub("run", child, Routes, inputs: """{"target": "docs"}""", more: before.Length > 0 ? """, "reads_stages": ["first"] """ : ""))
-        .Append(S("after", """ "reads_stages": ["run"], "routes": {"pass": "complete"} """)).Append(S("other", """ "routes": {"pass": "complete"} """))
-        .Append(S("gave", """ "routes": {"pass": "complete"} """)).Append(S("stop")).ToArray()));
+    private static BrainFlowFile Parent() => SampleSubFlows.File("plan", Flow("",
+        S("first"), Sub("run", "sample-child", Routes, inputs: """{"target": "docs"}""", more: """, "reads_stages": ["first"] """),
+        S("after", """ "reads_stages": ["run"], "routes": {"pass": "complete"} """), S("other", """ "routes": {"pass": "complete"} """),
+        S("gave", """ "routes": {"pass": "complete"} """), S("stop")));
 
     // ── calls ───────────────────────────────────────────────────────────
 
@@ -62,13 +61,20 @@ public class BrainCellSubFlowBridgeTests
         return res.Value!;
     }
 
-    private Task<BrainCellResult<InternalCellDirectiveResponse>> TryStartAsync(string flow, string? runId, Func<Task>? crash = null)
+    /// <summary>Starts a run and takes it past its small step <c>first</c>, to the child; <paramref name="crash"/> happens there.</summary>
+    private async Task<BrainCellResult<InternalCellDirectiveResponse>> TryStartAsync(string flow, string? runId, Func<Task>? crash = null)
     {
         var r = StartRequest(flow, Pool);
-        return BridgeAsync(b => b.StartAsync(new InternalCellStartRequest
+        var started = await BridgeAsync(b => b.StartAsync(new InternalCellStartRequest
         {
             RunId = runId ?? r.RunId, Caller = r.Caller, WorkflowId = flow, Issue = r.Issue, ProtocolVersion = r.ProtocolVersion,
             Capabilities = r.Capabilities, RunContext = r.RunContext,
+        }, default));
+        if (started.Value is not { Decision: InternalCellDecision.Execute { Step.StageId: "first" } } first) return started;
+        return await BridgeAsync(b => b.NextStepAsync(new InternalCellNextStepRequest
+        {
+            RunId = runId ?? r.RunId, Caller = r.Caller, ElsaInstanceId = first.ElsaInstanceId, BookmarkToken = first.BookmarkToken,
+            StepSeq = 1, StageId = "first", Receipt = Step(),
         }, default), crash);
     }
 
@@ -152,9 +158,8 @@ public class BrainCellSubFlowBridgeTests
     [Test]
     public async Task A_child_runs_and_the_parent_goes_on_with_its_result()
     {
-        await CellAsync(Parent(before: S("first")), Child());
-        var first = await StartAsync();
-        var parent = await _cell.NextAsync(first, "first", Step());
+        await CellAsync(Parent(), Child());
+        var parent = await StartAsync();
 
         var body = Spawned(parent);
         (body.StageId, body.AwaitAll).Should().Be(("run", true));
@@ -220,7 +225,7 @@ public class BrainCellSubFlowBridgeTests
     [TestCaseSource(nameof(NotCompleted))]
     public async Task A_child_that_ended_another_way_is_never_completed(string[] stages, string how, ReceiptStatus second, string stage)
     {
-        await CellAsync(SampleSubFlows.File("plan", Flow("", Sub("run", "sample-child", """
+        await CellAsync(SampleSubFlows.File("plan", Flow("", S("first"), Sub("run", "sample-child", """
             "routes": { "completed": {"goto": "after"}, "escalated": {"goto": "gave"}, "halted": {"goto": "stop"} }
             """), S("after"), S("gave"), S("stop"))), SampleSubFlows.File("sample-child", Flow("", stages)));
         var parent = await StartAsync();
@@ -338,7 +343,7 @@ public class BrainCellSubFlowBridgeTests
     [Test]
     public async Task An_approval_in_a_child_needs_an_explicit_person()
     {
-        await CellAsync(SampleSubFlows.File("plan", Flow("", Sub("run", "sample-child"))),
+        await CellAsync(SampleSubFlows.File("plan", Flow("", S("first"), Sub("run", "sample-child"))),
             SampleSubFlows.File("sample-child", Flow("", S("look"), Gate("ok"), S("after"))));
         var waiting = await _cell.NextAsync(ChildOf(await StartAsync()), "look", Step());
         var waitId = ((InternalCellDecision.AwaitHuman)waiting.Decision).Wait.WaitId;
@@ -374,7 +379,7 @@ public class BrainCellSubFlowBridgeTests
     /// <summary>plan → sample-mid → sample-child.</summary>
     private async Task<(InternalCellDirectiveResponse Root, InternalCellDirectiveResponse Mid, InternalCellDirectiveResponse Leaf)> ThreeLevelsAsync()
     {
-        await CellAsync(SampleSubFlows.File("plan", Flow("", Sub("run", "sample-mid"), S("after"))),
+        await CellAsync(SampleSubFlows.File("plan", Flow("", S("first"), Sub("run", "sample-mid"), S("after"))),
             SampleSubFlows.File("sample-mid", Flow("", S("first"), Sub("deep", "sample-child"), S("last"))), Leaf());
         var root = await StartAsync();
         var mid = await _cell.NextAsync(ChildOf(root), "first", Step());
@@ -429,7 +434,7 @@ public class BrainCellSubFlowBridgeTests
     [Test]
     public async Task A_question_two_levels_down_shows_at_the_top_and_keeps_the_run_open()
     {
-        await CellAsync(SampleSubFlows.File("plan", Flow("", Sub("run", "sample-mid"))),
+        await CellAsync(SampleSubFlows.File("plan", Flow("", S("first"), Sub("run", "sample-mid"))),
             SampleSubFlows.File("sample-mid", Flow("", S("first"), Sub("deep", "sample-child"))),
             SampleSubFlows.File("sample-child", Flow("", S("look"), Gate("ok"))));
         var root = await StartAsync();

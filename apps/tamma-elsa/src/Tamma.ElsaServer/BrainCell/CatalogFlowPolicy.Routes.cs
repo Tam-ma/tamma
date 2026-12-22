@@ -47,7 +47,8 @@ public static partial class CatalogFlowPolicy
     /// <summary>What sends the run on: the route key that fired, and why.</summary>
     /// <param name="CanUndo">False when the stage's action never happened.</param>
     /// <param name="ByPerson">True when a person picked this route.</param>
-    private sealed record Cause(string Key, string? Reason, string Message, bool CanUndo = true, bool ByPerson = false);
+    /// <param name="NeverStarted">Why the step did not even start, if so: then only the undo of earlier work may run.</param>
+    private sealed record Cause(string Key, string? Reason, string Message, bool CanUndo = true, bool ByPerson = false, string? NeverStarted = null);
 
     private static CatalogFlowState ResultNotDeclared(CatalogFlowState state, CatalogStageSpec stage, bool mayRetry)
         => FailOrRetry(state, stage, ReasonResultNotDeclared, $"Stage '{stage.StageId}' did not report one of its declared results.", mayRetry);
@@ -157,10 +158,12 @@ public static partial class CatalogFlowPolicy
                     PendingAsk = new CatalogPendingAsk
                     {
                         Key = cause.Key,
-                        ReasonCode = route.Ask?.Reason ?? cause.Reason ?? ReasonAsked,
+                        ReasonCode = route.Ask?.Reason ?? cause.Reason ?? cause.NeverStarted ?? ReasonAsked,
                         Choices = route.Ask?.Choices,
                         CanUndo = cause.CanUndo,
+                        NeverStarted = cause.NeverStarted is not null,
                         NoTimeout = route.Ask?.NoTimeout == true,
+                        QuestionsFrom = route.Ask?.QuestionsFrom,
                     },
                 };
 
@@ -205,10 +208,37 @@ public static partial class CatalogFlowPolicy
 
         var target = IndexOf(state.Spec.Stages, route.Target);
         var moved = state with { LoopCounts = counts.Count > 0 ? counts : null };
-        return state.Spec.Stages[target].OnlyOnFail
-            ? EnterUndo(moved, stage, target, cause.Reason ?? CatalogRouteKeys.Failed)
-            : Arrive(moved, target);
+        if (!state.Spec.Stages[target].OnlyOnFail) return Arrive(moved, target);
+        var reason = cause.Reason ?? cause.NeverStarted ?? CatalogRouteKeys.Failed;
+        if (cause.NeverStarted is not null) target = UndoOfEarlierWork(state, stage, target);
+        return target == TheEnd ? End(moved, DesktopDirectiveKinds.Escalate, reason, cause.Message) : EnterUndo(moved, stage, target, reason);
     }
+
+    /// <summary>
+    /// For a step that never started: the first undo stage from <paramref name="from"/> on that belongs to
+    /// something that did run. That is where the failed route of an earlier stage leads, or the <c>for_each</c>
+    /// it undoes. A gate's failed route is about the work before the gate.
+    /// </summary>
+    private static int UndoOfEarlierWork(CatalogFlowState state, CatalogStageSpec stage, int from)
+    {
+        var stages = state.Spec.Stages;
+        var before = stages.Take(IndexOf(stages, stage.StageId)).ToList();
+        for (var undo = from; undo != TheEnd; undo = NextInUndo(stages, undo))
+        {
+            if (stages.Any(s => Ran(s) && (UndoOf(stages, s) == undo || (s.ForEach is not null && stages[undo].ForEach?.FromStage == s.StageId)))
+                || before.Where((s, i) => s.IsGate && !WasSkipped(state, s.StageId) && UndoOf(stages, s) == undo && before.Take(i).Any(Ran)).Any())
+                return undo;
+        }
+        return TheEnd;
+
+        bool Ran(CatalogStageSpec s) => state.StagesWithResult.Contains(s.StageId, StringComparer.Ordinal);
+    }
+
+    /// <summary>The undo stage for a pause that nobody could answer.</summary>
+    private static int UndoAfter(CatalogFlowState state, CatalogStageSpec stage, CatalogPendingAsk ask)
+        => (ask.CanUndo || ask.NeverStarted) && UndoOf(state.Spec.Stages, stage) is var undo and not TheEnd
+            ? ask.NeverStarted ? UndoOfEarlierWork(state, stage, undo) : undo
+            : TheEnd;
 
     private static CatalogFlowState MoveTo(CatalogFlowState state, int index)
         => state with { StageIndex = index, CurrentStageApproved = false };
@@ -261,6 +291,14 @@ public static partial class CatalogFlowPolicy
     /// </summary>
     private static CatalogFlowState Close(CatalogFlowState state, CatalogPendingEnd end)
     {
+        // A person said no to a push, a pull request or a merge. No route and no failed undo makes that anything else.
+        if (state.DeliveryRefused)
+        {
+            const string refused = "A push, a pull request or a merge was refused.";
+            end = state.UndoFailedStageId is { } undo
+                ? end with { Kind = DesktopDirectiveKinds.NotDelivered, ReasonCode = ReasonUndoFailed, Message = $"{refused} Its undo failed at stage '{undo}' ({state.UndoFailedReasonCode}).", Outcome = null }
+                : end with { Kind = DesktopDirectiveKinds.NotDelivered, ReasonCode = ReasonDeclined, Message = refused, Outcome = null };
+        }
         if (end.Kind == DesktopDirectiveKinds.Complete && state.FailedStageId is not null)
         {
             end = end with
@@ -282,14 +320,17 @@ public static partial class CatalogFlowPolicy
     /// nothing, and the budget never cuts an undo or the finally stages short.
     /// </summary>
     /// <param name="last">The stage whose undo runs then; null when its action never happened.</param>
-    private static CatalogFlowState RouteBudget(CatalogFlowState state, CatalogStageSpec? last)
+    /// <param name="neverStarted">The step of that stage did not even start, so only the undo of earlier work runs.</param>
+    private static CatalogFlowState RouteBudget(CatalogFlowState state, CatalogStageSpec? last, bool neverStarted = false)
     {
         if (state.IsTerminal || state.PendingEnd is not null || state.FailedStageId is not null || state.PendingAsk is not null
             || state.Steps < state.Spec.MaxSteps || state.CurrentStage is not { IsGate: false })
             return state;
 
         const string reason = "step_budget_exhausted";
-        return last is not null && UndoOf(state.Spec.Stages, last) is var undo and not TheEnd
+        var undo = last is null ? TheEnd : UndoOf(state.Spec.Stages, last);
+        if (neverStarted && undo != TheEnd) undo = UndoOfEarlierWork(state, last!, undo);
+        return last is not null && undo != TheEnd
             ? EnterUndo(state, last, undo, reason)
             : End(state, DesktopDirectiveKinds.Halt, reason, $"Step budget ({state.Spec.MaxSteps}) exhausted.");
     }
@@ -320,20 +361,25 @@ public static partial class CatalogFlowPolicy
             CanUndo: stage.IsGate);
         var id = choice?.ToLowerInvariant() ?? string.Empty;
 
+        if (!timedOut && CatalogFillReasons.IsKnown(id) && WaitTextOf(state, stage) is not null) return NotShown(state, stage, id);
+
         if (state.PendingAsk is { } ask)
         {
-            var answered = state with { PendingAsk = null };
+            // Whatever a person picks here instead of trying again leaves the push, pull request or merge refused.
+            var refusing = state.DeliveryRefused || (ask.Key == CatalogRouteKeys.NeedsApproval && Delivers(stage));
+            var answered = state with { PendingAsk = null, DeliveryRefused = false };
             if (timedOut)
             {
-                return ask.CanUndo && UndoOf(state.Spec.Stages, stage) is var undo and not TheEnd
+                return UndoAfter(state, stage, ask) is var undo and not TheEnd
                     ? EnterUndo(answered, stage, undo, expired.Reason!)
                     : End(answered, DesktopDirectiveKinds.Halt, expired.Reason, expired.Message);
             }
             if (ask.Approval && id == ChoiceDeny)
-                return Take(answered, stage, Declined(stage));
+                return Decline(answered, stage);
             // An answer that was not offered changes nothing: the person is asked again.
             return AskRoutes(ask).TryGetValue(id, out var picked)
-                ? Take(answered, stage, Picked(ask.CanUndo), picked)
+                ? Take(answered with { DeliveryRefused = refusing && picked.Kind != CatalogRouteKind.Retry }, stage,
+                    Picked(ask.CanUndo) with { NeverStarted = ask.NeverStarted ? ask.ReasonCode : null }, picked)
                 : state;
         }
 
@@ -348,17 +394,18 @@ public static partial class CatalogFlowPolicy
         if (stage.Choices is { } choices)
         {
             return choices.ContainsKey(id) && stage.Routes?.GetValueOrDefault(id) is { } route
-                ? Take(state, stage, Picked(canUndo: true), route)
+                ? Take(WithAnswers(state, stage), stage, Picked(canUndo: true), route)
                 : state;
         }
-        if (id != ChoiceApprove) return Take(state, stage, Declined(stage));
-        return stage.IsGate ? Take(state, stage, CatalogRouteKeys.Pass) : state with { CurrentStageApproved = true };
+        if (id != ChoiceApprove) return Decline(state, stage);
+        return stage.IsGate ? Take(WithAnswers(state, stage), stage, CatalogRouteKeys.Pass) : state with { CurrentStageApproved = true };
 
         Cause Picked(bool canUndo) => new(ChoiceKey, null, $"A person answered at stage '{stage.StageId}'.", canUndo, ByPerson: true);
     }
 
-    private static Cause Declined(CatalogStageSpec stage)
-        => new(CatalogRouteKeys.Denied, "approval_declined", $"Approval declined at stage '{stage.StageId}'.", CanUndo: stage.IsGate);
+    private static CatalogFlowState Decline(CatalogFlowState state, CatalogStageSpec stage)
+        => Take(state with { DeliveryRefused = Delivers(stage) }, stage,
+            new Cause(CatalogRouteKeys.Denied, "approval_declined", $"Approval declined at stage '{stage.StageId}'.", CanUndo: stage.IsGate));
 
     private static IReadOnlyDictionary<string, CatalogRoute> AskRoutes(CatalogPendingAsk ask)
         => ask.Choices ?? (ask.Approval
@@ -379,12 +426,13 @@ public static partial class CatalogFlowPolicy
         return new CatalogApprovalWait(
             $"ask-{stage.StageId}-{state.WaitSeq + 1}",
             stage.StageId,
-            approval ? stage.HumanApprovalAction ?? stage.ActionKey ?? stage.StageId : string.Empty,
+            approval ? stage.HumanApprovalAction ?? stage.ActionKey ?? stage.Call?.Key ?? stage.StageId : string.Empty,
             approval ? $"'{stage.Title}' needs your approval. Allow it?" : $"'{stage.Title}' needs a decision ({ask.ReasonCode}). What should happen next?",
             OptionsJsonOf(AskRoutes(ask).Keys.ToDictionary(id => id, LabelOf)),
             ask.NoTimeout ? WaitForHumanResponseActivity.NoTimeout : timeout,
             approval ? "action_approval" : "escalation",
-            ask.ReasonCode);
+            ask.ReasonCode,
+            Text: WaitTextOf(state, stage));
     }
 
     private static string LabelOf(string choice) => choice switch
@@ -453,6 +501,8 @@ public static partial class CatalogFlowPolicy
         ValidateWhen(spec, errors);
         ValidateOutputs(stages, errors);
         ValidateHashes(spec, errors);
+        ValidateCalls(spec, errors);
+        ValidateTexts(spec, errors);
         for (var i = 0; i < stages.Count; i++) ValidateStageRoutes(spec, i, errors);
 
         // The graph checks need every target to exist.
@@ -680,7 +730,9 @@ public static partial class CatalogFlowPolicy
 
         for (var i = 0; i < stages.Count; i++)
             if (RepeatsChanges(stages[i]) && graph.RunsAgainByItself(i))
-                errors.Add($"stage '{stages[i].StageId}': only a person's choice may run a for_each stage that changes something again");
+                errors.Add(stages[i].ForEach is not null
+                    ? $"stage '{stages[i].StageId}': only a person's choice may run a for_each stage that changes something again"
+                    : $"stage '{stages[i].StageId}': only a person's choice may run a stage again whose call or after changes something");
 
         var ends = new HashSet<int> { TheEnd };
         while (true)
@@ -695,12 +747,12 @@ public static partial class CatalogFlowPolicy
         ValidateReadsStages(spec, errors, canRunBefore: (from, to) => stages[to].Finally || graph.Edges[from].Any(e => e != TheEnd && graph.Reach(e).Contains(to)));
         for (var i = 0; i < stages.Count; i++)
         {
-            if (!ChangesSomething(stages[i])) continue;
-            foreach (var read in stages[i].Reads ?? new())
+            var changes = ChangesSomething(stages[i]);
+            foreach (var read in changes ? stages[i].Reads ?? new() : NeededBy(stages[i]).Distinct().ToList())
             {
                 var from = IndexOf(stages, read);
                 if (from >= 0 && from != i && graph.CanSkip(from, i))
-                    errors.Add($"stage '{stages[i].StageId}': reads_stages '{read}' can be skipped on the way here, and this stage changes something");
+                    errors.Add($"stage '{stages[i].StageId}': reads_stages '{read}' can be skipped on the way here, and {(changes ? "this stage changes something" : "a text of this stage needs it")}");
             }
         }
         ValidateHashesAreLocked(spec, graph, errors);
@@ -780,7 +832,7 @@ public static partial class CatalogFlowPolicy
     private static bool ChangesSomething(CatalogStageSpec stage)
         => stage.SubFlow is not null
            || stage.AllowedTools?.Any(t => !s_defaultAiTools.Contains(t, StringComparer.Ordinal)) == true
-           || !string.IsNullOrWhiteSpace(stage.ActionKey) || !string.IsNullOrWhiteSpace(stage.HumanApprovalAction);
+           || !string.IsNullOrWhiteSpace(stage.ActionKey) || !string.IsNullOrWhiteSpace(stage.HumanApprovalAction) || CallsChange(stage);
 
     /// <summary>Where a run can go from a stage: after a step that ran, and after an approval that kept it from starting.</summary>
     /// <param name="NotPassed">The ones it can take without a pass or a result.</param>
@@ -808,8 +860,8 @@ public static partial class CatalogFlowPolicy
         var fired = new HashSet<(string Key, bool Ran, bool Passed, bool Approved)>();
         foreach (var key in ReservedKeysOf(stage).Concat(DeclaredKeysOf(stage)))
         {
-            // A gate has no step that can fail: it fails only where another key falls back on failed.
-            if (stage.IsGate && key == CatalogRouteKeys.Failed) continue;
+            // A gate has no step that can fail: it fails where another key falls back on failed, or when the client cannot show its question.
+            if (stage.IsGate && key == CatalogRouteKeys.Failed && !AsksLocalText(stage)) continue;
             // It stays true for the fallbacks of the key, such as a loop that is used up.
             passed = key == CatalogRouteKeys.Pass || !CatalogRouteKeys.IsReserved(key);
             approved = stage.IsGate && Approves(stages, index, key == CatalogRouteKeys.Pass ? ChoiceApprove : key);
@@ -825,6 +877,8 @@ public static partial class CatalogFlowPolicy
         // The cell skips an undo that repeats over targets when none was changed.
         // A skipped step locked and approved nothing.
         passed = approved = false;
+        // The question before the step could not be shown.
+        if (!stage.IsGate && AsksLocalText(stage)) To(TheEnd, ran: false);
         if (stage.OnlyOnFail && stage.ForEach is not null) Fire(CatalogRouteKeys.Pass, ran: false);
         // Only versions without routes have it.
         if (!stage.IsGate && IndexOf(stages, stage.OnReviseStage) is var revise and >= 0) To(revise, ran: true);
@@ -872,7 +926,8 @@ public static partial class CatalogFlowPolicy
                         foreach (var choice in choices.Values) Add(choice, ChoiceKey, ran, byPerson: true);
                     else To(TheEnd, ran);
                     // Unanswered, it leads to the undo of the failed route.
-                    if (ran && route.Ask?.NoTimeout != true && UndoOf(stages, stage) is var undo and not TheEnd) To(undo, ran);
+                    if (ran && (route.Ask?.NoTimeout != true || route.Ask.QuestionsFrom is not null) && UndoOf(stages, stage) is var undo and not TheEnd) To(undo, ran);
+                    else if (route.Ask?.QuestionsFrom is not null) To(TheEnd, ran);
                     break;
                 case CatalogRouteKind.Retry:
                     break;

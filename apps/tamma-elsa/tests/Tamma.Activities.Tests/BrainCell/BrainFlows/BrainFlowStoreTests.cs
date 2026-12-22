@@ -496,7 +496,7 @@ public class BrainFlowStoreTests
     // ── flows that start other flows ────────────────────────────────────
 
     private static BrainFlowFile PlanCaller(string version, string child = "^1.0.0")
-        => SampleSubFlows.File("plan", BrainCellRoutesTests.Flow("", SampleSubFlows.Sub("run", "sample-child", version: child)), version: version);
+        => SampleSubFlows.File("plan", BrainCellRoutesTests.Flow("", BrainCellRoutesTests.S("first"), SampleSubFlows.Sub("run", "sample-child", version: child)), version: version);
 
     private static Published Six(BrainFlowFile file, string? calls = null)
         => Entry(file, """{"engine":">=6"}""") with { Calls = calls };
@@ -508,7 +508,7 @@ public class BrainFlowStoreTests
             Entry(SampleSubFlows.Leaf(version: "1.1.0"), """{"engine":">=2"}"""));
         await BootAsync();
 
-        var body = (await StartAsync("plan")).Value!.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>().Subject.Body;
+        var body = (await NextAsync((await StartAsync("plan")).Value!, BrainRole.Developer)).Value!.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>().Subject.Body;
         (await RunPropertyAsync(body.Children.Single().ElsaInstanceId, DesktopStepMailbox.FlowVersionProperty)).Should().Be("1.0.0");
     }
 
@@ -835,14 +835,14 @@ public class BrainFlowStoreTests
         }, default);
     }
 
-    private async Task<BrainCellResult<InternalCellDirectiveResponse>> NextAsync(InternalCellDirectiveResponse current)
+    private async Task<BrainCellResult<InternalCellDirectiveResponse>> NextAsync(InternalCellDirectiveResponse current, BrainRole? role = null)
     {
         using var scope = _cell.CreateScope();
         return await scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>().NextStepAsync(new InternalCellNextStepRequest
         {
             RunId = "run", Caller = Caller(), ElsaInstanceId = current.ElsaInstanceId, BookmarkToken = current.BookmarkToken, StepSeq = 1,
             StageId = ((InternalCellDecision.Execute)current.Decision).Step.StageId,
-            Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded },
+            Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded, ExecutedRole = role },
         }, default);
     }
 
