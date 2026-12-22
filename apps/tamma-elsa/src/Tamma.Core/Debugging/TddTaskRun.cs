@@ -19,12 +19,17 @@ public static class TddTaskRun
         public const string RunFailed = "run-failed";
         public const string RunNotFinished = "run-not-finished";
         public const string StoppedByPerson = "stopped-by-person";
+        public const string ResultMissing = "result-missing";
         public const string NothingPushed = "nothing-pushed";
         public const string HeadMismatch = "head-mismatch";
         public const string TestsFailed = "tests-failed";
         public const string TestsNotRun = "tests-not-run";
         public const string CiShaMismatch = DebugFixRun.Reason.CiShaMismatch;
         public const string CiUnsupported = DebugFixRun.Reason.CiUnsupported;
+        /// <summary>The retry loop started with a failure its caller already had.</summary>
+        public const string EarlierFailure = "earlier-failure";
+        /// <summary>The cycle ended without a result.</summary>
+        public const string NoResult = "tdd-no-result";
     }
 
     private const int MaxFailureChars = 8_000;
@@ -35,7 +40,7 @@ public static class TddTaskRun
     /// commit failed the tests. Everything else needs a person or a working platform.
     /// </summary>
     public static bool IsRetryable(string? reason) =>
-        reason is Reason.RunFailed or Reason.NothingPushed or Reason.HeadMismatch or Reason.TestsFailed;
+        reason is Reason.RunFailed or Reason.ResultMissing or Reason.NothingPushed or Reason.HeadMismatch or Reason.TestsFailed;
 
     /// <summary>
     /// The run's plan: the task itself (its JSON object, or its text as <c>description</c>) and,
@@ -69,16 +74,15 @@ public static class TddTaskRun
 
     /// <summary>
     /// Did the run leave a new commit on the branch? Null when it did. The two heads are read from
-    /// the platform; <paramref name="reportedSha"/> is the run's own claim and can only add a
-    /// failure (a commit that never reached the branch, or a head someone else pushed).
+    /// the platform; <paramref name="reportedSha"/> is the commit the run's own result names, empty
+    /// when it has none. Without it a moved head proves nothing: someone else may have pushed.
     /// </summary>
     public static string? JudgePush(string? headBefore, string? headAfter, string? reportedSha)
     {
+        if (string.IsNullOrWhiteSpace(reportedSha)) return Reason.ResultMissing;
         if (string.IsNullOrWhiteSpace(headBefore) || string.IsNullOrWhiteSpace(headAfter)) return Reason.BranchUnreadable;
         if (DebugFixRun.CiRanOn(headAfter, headBefore)) return Reason.NothingPushed;
-        return string.IsNullOrWhiteSpace(reportedSha) || DebugFixRun.CiRanOn(headAfter, reportedSha)
-            ? null
-            : Reason.HeadMismatch;
+        return DebugFixRun.CiRanOn(headAfter, reportedSha) ? null : Reason.HeadMismatch;
     }
 
     /// <summary>The verdict of CI on the pushed commit. Null when it passed on exactly that commit.</summary>
@@ -94,25 +98,37 @@ public static class TddTaskRun
             _ => Reason.TestsFailed,
         };
 
-    /// <summary>What the next attempt, the debugger and the person are told.</summary>
-    public static string Describe(string? reason, string? runError = null, string? pushedSha = null,
+    /// <summary>
+    /// The reason in fixed words, for events, errors and the person. It never has text an agent,
+    /// a provider or CI wrote; that is in <see cref="Failure"/>.
+    /// </summary>
+    public static string Describe(string? reason) => reason switch
+    {
+        Reason.EarlierFailure => "an earlier run of the task failed",
+        Reason.NoResult => "the TDD cycle ended without a result",
+        Reason.NoBranch => "no repository, branch or task was given, so there is nothing to work on",
+        Reason.BranchUnreadable => "the head of the branch could not be read, so a push could not be checked",
+        Reason.RunFailed => "the agent run failed",
+        Reason.RunNotFinished => "the agent run timed out or could not be started",
+        Reason.StoppedByPerson => "the agent run stopped on a person's answer or a missing program",
+        Reason.ResultMissing => "the agent run left no result that names its commit, so a push cannot be shown to be its own",
+        Reason.NothingPushed => "the agent run finished but pushed no commit to the branch",
+        Reason.HeadMismatch => "the commit the agent run reported is not the head of the branch",
+        Reason.TestsFailed => "the tests failed on the pushed commit",
+        Reason.TestsNotRun => "CI did not finish on the pushed commit",
+        Reason.CiShaMismatch => "CI ran on another commit than the pushed one",
+        Reason.CiUnsupported => "the platform cannot run CI, so the pushed commit could not be tested",
+        _ => "the TDD cycle failed",
+    };
+
+    /// <summary>
+    /// The full evidence: the reason, the run's error and what CI said. Only the next agent run and
+    /// the diagnosis get it; it is never put in an event or an error.
+    /// </summary>
+    public static string Failure(string? reason, string? runError = null, string? pushedSha = null,
         IDictionary<string, object>? ciOutput = null)
     {
-        var text = reason switch
-        {
-            Reason.NoBranch => "no repository, branch or task was given, so there is nothing to work on",
-            Reason.BranchUnreadable => "the head of the branch could not be read, so a push could not be checked",
-            Reason.RunFailed => "the agent run failed",
-            Reason.RunNotFinished => "the agent run timed out or could not be started",
-            Reason.StoppedByPerson => "the agent run stopped on a person's answer or a missing program",
-            Reason.NothingPushed => "the agent run finished but pushed no commit to the branch",
-            Reason.HeadMismatch => "the commit the agent run reported is not the head of the branch",
-            Reason.TestsFailed => "the tests failed on the pushed commit",
-            Reason.TestsNotRun => "CI did not finish on the pushed commit",
-            Reason.CiShaMismatch => "CI ran on another commit than the pushed one",
-            Reason.CiUnsupported => "the platform cannot run CI, so the pushed commit could not be tested",
-            _ => reason ?? "",
-        };
+        var text = Describe(reason);
         if (!string.IsNullOrWhiteSpace(pushedSha)) text += $" ({pushedSha.Trim()})";
         if (!string.IsNullOrWhiteSpace(runError)) text += $": {runError.Trim()}";
         if (reason is Reason.TestsFailed or Reason.TestsNotRun)

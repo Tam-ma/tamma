@@ -9,7 +9,8 @@ namespace Tamma.Core.Tests.Debugging;
 public class TddTaskRunTests
 {
     [TestCase("a", "b", "b", null)]
-    [TestCase("a", "b", "", null)]
+    [TestCase("a", "b", "", TddTaskRun.Reason.ResultMissing)]
+    [TestCase("a", "a", "", TddTaskRun.Reason.ResultMissing)]
     [TestCase("a", "a", "a", TddTaskRun.Reason.NothingPushed)]
     [TestCase("a", "a", "b", TddTaskRun.Reason.NothingPushed)]
     [TestCase("a", "b", "c", TddTaskRun.Reason.HeadMismatch)]
@@ -41,6 +42,17 @@ public class TddTaskRunTests
         plan.Should().NotContain(token);
         plan.Length.Should().BeLessThan(20_000);
         JsonNode.Parse(plan)!["previousAttempt"]!["diagnosis"]!.AsArray().Count.Should().BeInRange(1, 49);
+    }
+
+    [Test]
+    public void Describe_IsFixedWords_AndOnlyFailureHasTheEvidence()
+    {
+        var ci = new Dictionary<string, object> { ["teachingFeedback"] = "expected 3 but was 4" };
+        TddTaskRun.Failure(TddTaskRun.Reason.TestsFailed, "the agent said", "abc", ci)
+            .Should().Be("the tests failed on the pushed commit (abc): the agent said\nteachingFeedback: expected 3 but was 4");
+        TddTaskRun.Describe(TddTaskRun.Reason.TestsFailed).Should().Be("the tests failed on the pushed commit");
+        TddTaskRun.Describe("text that is no reason code").Should().Be("the TDD cycle failed");
+        TddTaskRun.IsRetryable(TddTaskRun.Reason.ResultMissing).Should().BeTrue();
     }
 
     [TestCase("", false)]

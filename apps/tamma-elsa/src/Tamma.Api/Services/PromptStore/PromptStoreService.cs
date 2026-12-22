@@ -741,6 +741,8 @@ public sealed class PromptStoreService
     /// The endpoint delegates here so the DCB audit event for a render is emitted
     /// from the service layer rather than the handler body (IMP-2 pattern).
     /// </summary>
+    /// <param name="systemPrompt">The system prompt that is sent in place of the resolved one (the
+    /// tenant's chosen agent has its own). It is rendered and checked the same way.</param>
     /// <exception cref="TammaError">
     /// No override and no system default for <c>(role, action)</c> — same as
     /// <see cref="ResolveRoleActionAsync"/> — or a prompt that cannot be used (<see cref="WhyUnusable"/>, or blank once rendered).
@@ -750,11 +752,13 @@ public sealed class PromptStoreService
         Guid? tenantId,
         string role,
         string action,
-        IReadOnlyDictionary<string, string> variables)
+        IReadOnlyDictionary<string, string> variables,
+        string? systemPrompt = null)
     {
         if (tenantId is not Guid tid || tid == Guid.Empty)
             throw new InvalidOperationException("Rendering a prompt requires a tenant.");
         var resolved = await ResolveRoleActionForTenantAsync(tid, role, action);
+        if (!string.IsNullOrWhiteSpace(systemPrompt)) resolved = resolved with { SystemPrompt = systemPrompt };
 
         // A required variable without a value fails here, before any model call. The published
         // prompt names them, also when the tenant replaced its text; the server's own prompts

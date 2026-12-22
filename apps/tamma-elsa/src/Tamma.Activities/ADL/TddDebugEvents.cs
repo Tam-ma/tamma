@@ -56,7 +56,7 @@ public static class TddDebugEvents
     /// the cycle ended without one. Never empty on a failure.
     /// </summary>
     public const string ReasonNotConverged = "tdd-not-converged";
-    public const string ReasonNoResult = "tdd-no-result";
+    public const string ReasonNoResult = Tamma.Core.Debugging.TddTaskRun.Reason.NoResult;
 
     /// <summary>
     /// Parse a tenant id from the loose string form threaded through the workflow

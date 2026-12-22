@@ -37,7 +37,8 @@ namespace Tamma.ElsaServer.Workflows;
 /// Inputs:  taskDescription (the task's JSON or text), repositoryUrl, branchName, tenantId,
 ///          failure and diagnosis (what the last attempt left, on a retry), storyId, issueNumber,
 ///          workItemJson, conventions, role, action, sessionId, skillLevel
-/// Outputs: success, commitSha, filesChanged, finishReason, errorMessage, retryable
+/// Outputs: success, commitSha, filesChanged, finishReason, errorMessage (fixed words), failure (the
+///          full evidence, for the next run and the diagnosis only), retryable
 /// </summary>
 [ResumeBehavior(ResumeMode.BookmarkSuspend, SuspendActivities = new[] { typeof(WaitForAgentRunActivity) })]
 public class TddWorkflow : WorkflowBase
@@ -69,16 +70,17 @@ public class TddWorkflow : WorkflowBase
         var runError = builder.WithVariable<string?>("RunError", null).Persisted();
         var runFailureKind = builder.WithVariable<string?>("RunFailureKind", null).Persisted();
         var runCommit = builder.WithVariable<string>("RunCommit", "").Persisted();
+        var runCommitIsItsOwn = builder.WithVariable<bool>("RunCommitIsItsOwn", false).Persisted();
         var runFiles = builder.WithVariable<string>("RunFiles", "[]").Persisted();
         var testResult = builder.WithVariable<IDictionary<string, object>?>().Persisted();
         // Empty while nothing went wrong; set by the step that found the problem.
         var finishReason = builder.WithVariable<string>("FinishReason", "").Persisted();
-        var errorMessage = builder.WithVariable<string>("ErrorMessage", "").Persisted();
+        var failure = builder.WithVariable<string>("Failure", "").Persisted();
 
         string Fail(ExpressionExecutionContext ctx, string? reason, string? error = null, string? sha = null,
             IDictionary<string, object>? ci = null)
         {
-            if (reason is not null) errorMessage.Set(ctx, TddTaskRun.Describe(reason, error, sha, ci));
+            if (reason is not null) failure.Set(ctx, TddTaskRun.Failure(reason, error, sha, ci));
             return reason ?? "";
         }
 
@@ -164,6 +166,7 @@ public class TddWorkflow : WorkflowBase
             ErrorMessage = new Output<string?>(runError),
             FailureKind = new Output<string?>(runFailureKind),
             CommitSha = new Output<string>(runCommit),
+            CommitShaFromResult = new Output<bool>(runCommitIsItsOwn),
             FilesChangedJson = new Output<string>(runFiles),
         };
         doTask.SetDisplayText("Do The Task (agent run)");
@@ -185,7 +188,8 @@ public class TddWorkflow : WorkflowBase
         var readHeadAfter = ReadHead("ReadHeadAfter", "Read Branch Head (after)", headAfter);
 
         var checkPush = new SetVariable<string>(finishReason, ctx =>
-            Fail(ctx, TddTaskRun.JudgePush(headBefore.Get(ctx), headAfter.Get(ctx), runCommit.Get(ctx))))
+            Fail(ctx, TddTaskRun.JudgePush(headBefore.Get(ctx), headAfter.Get(ctx),
+                runCommitIsItsOwn.Get(ctx) ? runCommit.Get(ctx) : null)))
         { Id = "CheckPush", Name = "Check The Push" };
         checkPush.SetDisplayText("Check The Push");
         var commitPushed = NoProblem("CommitPushed", "New Commit On The Branch?");
@@ -244,7 +248,8 @@ public class TddWorkflow : WorkflowBase
                     Out("commitSha", ctx => success ? headAfter.Get(ctx) ?? "" : ""),
                     Out("filesChanged", ctx => success ? runFiles.Get(ctx) ?? "[]" : "[]"),
                     Out("finishReason", ctx => finishReason.Get(ctx) ?? ""),
-                    Out("errorMessage", ctx => success ? "" : errorMessage.Get(ctx) ?? ""),
+                    Out("errorMessage", ctx => success ? "" : TddTaskRun.Describe(finishReason.Get(ctx))),
+                    Out("failure", ctx => success ? "" : failure.Get(ctx) ?? ""),
                     Out("retryable", ctx => !success && TddTaskRun.IsRetryable(finishReason.Get(ctx))),
                 }
             };

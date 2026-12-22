@@ -27,8 +27,8 @@ public class TddCycleExecutionTests
         return input;
     }
 
-    private static Answer Ran(string commit = Pushed) =>
-        new("Received", ("Success", true), ("CommitSha", commit), ("FilesChangedJson", """["src/total.cs"]"""));
+    private static Answer Ran(string commit = Pushed, bool fromResult = true) =>
+        new("Received", ("Success", true), ("CommitSha", commit), ("CommitShaFromResult", fromResult), ("FilesChangedJson", """["src/total.cs"]"""));
 
     private static Answer Ci(string conclusion, string sha) =>
         Answer.Child(("passed", conclusion == "success"), ("ciConclusion", conclusion), ("headSha", sha), ("teachingFeedback", "1 of 9 tests failed"));
@@ -57,7 +57,6 @@ public class TddCycleExecutionTests
 
     [TestCase(Before, TestName = "The agent says done and reports the old commit")]
     [TestCase("ccccccc3", TestName = "The agent says done and reports a commit it never pushed")]
-    [TestCase("", TestName = "The agent says done and reports no commit")]
     public async Task DoneButNothingPushed_IsAFailure(string reported)
     {
         var run = await Cycle(id => id switch
@@ -72,6 +71,19 @@ public class TddCycleExecutionTests
         run.Output["retryable"].Should().Be(true);
         run.Output["commitSha"].Should().Be("");
         run.Output["errorMessage"].ToString().Should().Contain("pushed no commit");
+        run.Count("RunTests").Should().Be(0);
+    }
+
+    [TestCase(Pushed, false, TestName = "The result is missing and the live head stood in for its commit")]
+    [TestCase("", true, TestName = "The result names no commit")]
+    public async Task AMovedBranch_WithoutTheRunsOwnCommit_IsAFailure(string commit, bool fromResult)
+    {
+        // The branch moved, and CI would pass: it can be someone else's push.
+        var run = await Cycle(id => id == "DoTask" ? Ran(commit, fromResult) : null);
+
+        run.Output["success"].Should().Be(false, run.ToString());
+        run.Output["finishReason"].Should().Be("result-missing");
+        run.Output["retryable"].Should().Be(true);
         run.Count("RunTests").Should().Be(0);
     }
 
@@ -96,7 +108,8 @@ public class TddCycleExecutionTests
         run.Output["success"].Should().Be(false, run.ToString());
         run.Output["finishReason"].Should().Be(reason);
         run.Output["retryable"].Should().Be(retryable);
-        if (retryable) run.Output["errorMessage"].ToString().Should().Contain("1 of 9 tests failed");
+        run.Output["errorMessage"].ToString().Should().NotContain("1 of 9 tests failed");
+        if (retryable) run.Output["failure"].ToString().Should().Contain("1 of 9 tests failed");
     }
 
     [Test]
@@ -105,7 +118,8 @@ public class TddCycleExecutionTests
         var failed = await Cycle(id => id == "DoTask" ? new("Received", ("Success", false), ("ErrorMessage", "build broke")) : null);
         failed.Output["finishReason"].Should().Be("run-failed", failed.ToString());
         failed.Output["retryable"].Should().Be(true);
-        failed.Output["errorMessage"].ToString().Should().Contain("build broke");
+        failed.Output["errorMessage"].Should().Be("the agent run failed");
+        failed.Output["failure"].ToString().Should().Contain("build broke");
 
         var stopped = await Cycle(id => id == "DoTask"
             ? new("Received", ("Success", false), ("FailureKind", Tamma.Activities.AgentDispatch.Models.AgentFailureKinds.WaitingOnPerson)) : null);
@@ -143,7 +157,7 @@ public class TddCycleExecutionTests
         new(Input(more)) { ["planJson"] = """{"id":"T1"}""", ["failure"] = "2 tests fail" };
 
     private static readonly Answer NotYet = Answer.Child(
-        ("success", false), ("retryable", true), ("finishReason", "nothing-pushed"), ("errorMessage", "pushed no commit to the branch"));
+        ("success", false), ("retryable", true), ("finishReason", "nothing-pushed"), ("errorMessage", "pushed no commit"), ("failure", "the second run said: key rejected"));
 
     [Test]
     public async Task AFailedTask_IsDiagnosedFirst_ThenRetriedUntilItsCommitPasses()
@@ -156,6 +170,33 @@ public class TddCycleExecutionTests
             .Equal("DispatchTddDiagnosis", "DispatchTddCycle", "DispatchTddDiagnosis", "DispatchTddCycle");
         run.Output["success"].Should().Be(true);
         run.Output["commitSha"].Should().Be(Pushed);
+    }
+
+    [Test]
+    public async Task TheFailuresOwnText_ReachesTheNextRunAndTheDiagnosis_ButNoEventOrError()
+    {
+        const string first = "2 tests fail", second = "the second run said: key rejected";
+        var run = await Retry(Failed(("maxRetries", 2)), (id, _) => id == "DispatchTddCycle" ? NotYet : null);
+
+        run.Dispatched("DispatchTddDiagnosis").Select(i => i["errorContext"]).Should().Equal(first, second);
+        run.Dispatched("DispatchTddCycle").Select(i => i["failure"]).Should().Equal(first, second);
+
+        var events = run.Inputs.Where(i => i.Id.StartsWith("Emit", StringComparison.Ordinal)).ToList();
+        events.Should().NotBeEmpty();
+        var saved = string.Join("\n", events.SelectMany(e => e.Inputs.Values).Append(run.Output["errorMessage"]));
+        saved.Should().NotContain(first).And.NotContain(second).And.NotContain("key rejected");
+        events.Single(e => e.Id == "EmitRetryExhausted").Inputs["FailureReason"].Should().Be("nothing-pushed");
+        events.First(e => e.Id == "EmitDebugAttempted").Inputs["FailureReason"].Should().Be("earlier-failure");
+    }
+
+    [Test]
+    public async Task EachFailure_GetsItsOwnDiagnosis()
+    {
+        // A diagnosis is stored under its session: the same session would return the first one again.
+        var run = await Retry(Failed(("maxRetries", 3)), (id, _) => id == "DispatchTddCycle" ? NotYet : null);
+
+        run.Dispatched("DispatchTddDiagnosis").Select(i => i["sessionId"]).Should().HaveCount(3).And.OnlyHaveUniqueItems();
+        run.Dispatched("DispatchTddCycle").Select(i => i["sessionId"]).Distinct().Should().ContainSingle();
     }
 
     [Test]

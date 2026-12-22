@@ -244,23 +244,23 @@ public class TddWithDebugRetryWorkflowTests
     // ================================================================
 
     [Test]
-    public void BuildFailureMessage_NotConverged_SurfacesRealCause_AndAttempts()
+    public void BuildFailureMessage_NotConverged_NamesTheLastReason_AndAttempts()
     {
         var msg = TddWithDebugRetryWorkflow.BuildFailureMessage(
             TddDebugEvents.ReasonNotConverged, attempts: 3, maxRetries: 3,
-            lastError: "GREEN phase failed: 2 tests still red in auth.spec.ts");
+            lastReason: "tests-failed");
 
         msg.Should().Contain("did not converge");
         msg.Should().Contain("3/3");
-        msg.Should().Contain("auth.spec.ts", "the REAL underlying cause must be surfaced");
+        msg.Should().Contain("the tests failed on the pushed commit");
         msg.Should().NotBe("TDD debug retry limit reached (3 attempts)",
             "the generic string that dropped the cause must be gone");
     }
 
     [Test]
     public void BuildFailureMessage_Stopped_NamesTheReason()
-        => TddWithDebugRetryWorkflow.BuildFailureMessage("ci-unsupported", 1, 3, "no CI here")
-            .Should().Be("TDD stopped after 1/3 debug attempt(s) (ci-unsupported): no CI here");
+        => TddWithDebugRetryWorkflow.BuildFailureMessage("ci-unsupported", 1, 3, "ci-unsupported")
+            .Should().Be("TDD stopped after 1/3 debug attempt(s) (ci-unsupported): the platform cannot run CI, so the pushed commit could not be tested");
 
     [Test]
     public void ReadAcceptedDiagnosis_TakesOnlyAnAcceptedOneWithHypotheses()
@@ -276,7 +276,7 @@ public class TddWithDebugRetryWorkflowTests
     }
 
     [Test]
-    public void BuildFailureMessage_EmptyError_StillNonEmpty_NoSilentFailure()
+    public void BuildFailureMessage_NoReason_StillNonEmpty_NoSilentFailure()
     {
         var msg = TddWithDebugRetryWorkflow.BuildFailureMessage(
             TddDebugEvents.ReasonNotConverged, 3, 3, "");

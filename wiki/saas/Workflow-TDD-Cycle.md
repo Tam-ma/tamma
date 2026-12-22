@@ -19,6 +19,7 @@ Does one task as one agent run on the task's branch, then tests the commit the r
 2. **Read Branch Head (before).** The platform is asked for the newest commit. Not readable → fail with `branch-unreadable`; no agent run is spent.
 3. **Do The Task.** One agent run (task `implement`) with the stored prompt of its role and action, `developer` / `implement-feature` when the caller names none. The agent writes the tests and the code and pushes. On a retry the plan has `previousAttempt`: what failed and the diagnosis.
 4. **Read Branch Head (after)** and **Check The Push.**
+   - The run left no result that names its commit → `result-missing`, also when the head moved: someone else may have pushed.
    - The head did not move → `nothing-pushed`, also when the agent said it was done.
    - The run reported another commit than the head → `head-mismatch`.
 5. **Test The Pushed Commit.** [Testing Pipeline](Workflow-Testing-Pipeline) with `maxRetries` 1, so it changes nothing itself. A pass counts only when CI ran on the pushed commit.
@@ -46,12 +47,14 @@ Does one task as one agent run on the task's branch, then tests the commit the r
 | `commitSha` | That head; empty on failure |
 | `filesChanged` | JSON list from the run; `[]` on failure |
 | `finishReason` | Why it failed (below); empty on success |
-| `errorMessage` | The same in words, with the run's error or the test result. Credentials are removed |
+| `errorMessage` | The same in fixed words |
+| `failure` | The full evidence: the run's error or the test result, credentials removed. Only for the next agent run and the diagnosis, never for events |
 | `retryable` | `true` when another agent run can help |
 
 | `finishReason` | Meaning | Retryable |
 |---|---|---|
 | `run-failed` | The agent run failed | yes |
+| `result-missing` | The run left no result with its commit | yes |
 | `nothing-pushed` | The run finished and the branch has no new commit | yes |
 | `head-mismatch` | The reported commit is not the head of the branch | yes |
 | `tests-failed` | CI failed on the pushed commit | yes |

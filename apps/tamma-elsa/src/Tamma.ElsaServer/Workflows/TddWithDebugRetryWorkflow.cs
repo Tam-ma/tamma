@@ -8,6 +8,7 @@ using Elsa.Workflows.Memory;
 using Elsa.Workflows.Models;
 using Elsa.Workflows.Runtime.Activities;
 using Tamma.Activities.ADL;
+using Tamma.Core.Debugging;
 using Tamma.ElsaServer.Workflows.Helpers;
 using FlowEndpoint = Elsa.Workflows.Activities.Flowchart.Models.Endpoint;
 using FlowConnection = Elsa.Workflows.Activities.Flowchart.Models.Connection;
@@ -71,8 +72,10 @@ public class TddWithDebugRetryWorkflow : WorkflowBase
         // tdd-cycle and debugging dispatches so retries correlate into ONE TDD session
         // (instead of a fresh Guid per dispatch). Lets resumed runs dedupe.
         var sessionId = builder.WithVariable<string>("SessionId", "").Persisted();
-        // What failed last, in words. Empty until something failed; the next run and the caller get it.
+        // What failed last, with what the agent and CI said. Empty until something failed. Only the
+        // next run and the diagnosis get it; events and the caller get lastReason in fixed words.
         var lastTddError = builder.WithVariable<string>("LastTddError", "").Persisted();
+        var lastReason = builder.WithVariable<string>("LastReason", "").Persisted();
         // tdd-not-converged (budget used up), or the cycle's own reason when no other run can help.
         var finishReason = builder.WithVariable<string>("FinishReason", TddDebugEvents.ReasonNotConverged).Persisted();
         // The last diagnosis: its hypotheses (JSON array) and its document id.
@@ -115,6 +118,7 @@ public class TddWithDebugRetryWorkflow : WorkflowBase
                 role.Set(ctx, ctx.GetInput<string>("role") ?? "");
                 action.Set(ctx, ctx.GetInput<string>("action") ?? "");
                 lastTddError.Set(ctx, ctx.GetInput<string>("failure") ?? "");
+                lastReason.Set(ctx, string.IsNullOrWhiteSpace(ctx.GetInput<string>("failure")) ? "" : TddTaskRun.Reason.EarlierFailure);
 
                 // Reset the retry counter on every entry (full budget per invocation).
                 tddDebugAttempt.Set(ctx, 0);
@@ -229,14 +233,19 @@ public class TddWithDebugRetryWorkflow : WorkflowBase
         emitCompletedSuccess.SetDisplayText("Emit TDD_DEBUG.COMPLETED.SUCCESS");
 
         // ================================================================
-        // DCB: TDD_DEBUG.CYCLE.FAILED (failure path) — also captures the REAL error
-        //      detail so the eventual failure terminal can surface the cause.
+        // DCB: TDD_DEBUG.CYCLE.FAILED (failure path) — also captures the reason
+        //      and the full evidence for the next round.
         // ================================================================
         var captureTddError = new SetVariable
         {
             Id = "CaptureTddError", Name = "Capture TDD Error",
             Variable = lastTddError,
-            Value = new Input<object?>(ctx => (object)GetTddErrorOutput(tddResult.Get(ctx)))
+            Value = new Input<object?>(ctx =>
+            {
+                var (reason, failure) = ReadFailure(tddResult.Get(ctx));
+                lastReason.Set(ctx, reason);
+                return (object)failure;
+            })
         };
         captureTddError.SetDisplayText("Capture TDD Error");
 
@@ -250,7 +259,7 @@ public class TddWithDebugRetryWorkflow : WorkflowBase
             TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
             Attempt = new Input<int>(ctx => tddDebugAttempt.Get(ctx)),
             MaxRetries = new Input<int>(ctx => maxRetries.Get(ctx)),
-            ErrorDetail = new Input<string?>(ctx => lastTddError.Get(ctx)),
+            FailureReason = new Input<string?>(ctx => lastReason.Get(ctx)),
         };
         emitCycleFailed.SetDisplayText("Emit TDD_DEBUG.CYCLE.FAILED");
 
@@ -292,7 +301,7 @@ public class TddWithDebugRetryWorkflow : WorkflowBase
             TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
             Attempt = new Input<int>(ctx => tddDebugAttempt.Get(ctx)),
             MaxRetries = new Input<int>(ctx => maxRetries.Get(ctx)),
-            ErrorDetail = new Input<string?>(ctx => lastTddError.Get(ctx)),
+            FailureReason = new Input<string?>(ctx => lastReason.Get(ctx)),
         };
         emitDebugAttempted.SetDisplayText("Emit TDD_DEBUG.DEBUG.ATTEMPTED");
 
@@ -306,7 +315,9 @@ public class TddWithDebugRetryWorkflow : WorkflowBase
             WorkflowDefinitionId = new(DebugDiagnosisWorkflow.DebugDiagnosisDefinitionId),
             Input = new(ctx => new Dictionary<string, object>
             {
-                ["sessionId"] = sessionId.Get(ctx) ?? "",
+                // Its own id per attempt: a diagnosis is a document of its session, and an accepted
+                // document of the same session is returned again instead of a new diagnosis.
+                ["sessionId"] = $"{sessionId.Get(ctx)}-{ctx.GetWorkflowExecutionContext().Id}-{tddDebugAttempt.Get(ctx)}",
                 ["storyId"] = storyId.Get(ctx) ?? "",
                 ["mode"] = "TddFailure",
                 ["errorContext"] = lastTddError.Get(ctx) ?? "",
@@ -343,8 +354,7 @@ public class TddWithDebugRetryWorkflow : WorkflowBase
         {
             Id = "SetReasonStopped", Name = "Set Reason Stopped",
             Variable = finishReason,
-            Value = new Input<object?>(ctx => (object)(tddResult.Get(ctx)?.TryGetValue("finishReason", out var r) == true
-                && !string.IsNullOrWhiteSpace(r?.ToString()) ? r!.ToString()! : TddDebugEvents.ReasonNoResult))
+            Value = new Input<object?>(ctx => (object)(lastReason.Get(ctx) ?? TddDebugEvents.ReasonNoResult))
         };
         setReasonStopped.SetDisplayText("Set Reason Stopped");
 
@@ -359,7 +369,7 @@ public class TddWithDebugRetryWorkflow : WorkflowBase
             Attempt = new Input<int>(ctx => tddDebugAttempt.Get(ctx)),
             MaxRetries = new Input<int>(ctx => maxRetries.Get(ctx)),
             FinishReason = new Input<string?>(ctx => finishReason.Get(ctx)),
-            ErrorDetail = new Input<string?>(ctx => lastTddError.Get(ctx)),
+            FailureReason = new Input<string?>(ctx => lastReason.Get(ctx)),
         };
         emitRetryStopped.SetDisplayText("Emit TDD_DEBUG.RETRY.STOPPED");
 
@@ -385,7 +395,7 @@ public class TddWithDebugRetryWorkflow : WorkflowBase
             Attempt = new Input<int>(ctx => tddDebugAttempt.Get(ctx)),
             MaxRetries = new Input<int>(ctx => maxRetries.Get(ctx)),
             FinishReason = new Input<string?>(_ => TddDebugEvents.ReasonNotConverged),
-            ErrorDetail = new Input<string?>(ctx => lastTddError.Get(ctx)),
+            FailureReason = new Input<string?>(ctx => lastReason.Get(ctx)),
         };
         emitRetryExhausted.SetDisplayText("Emit TDD_DEBUG.RETRY.EXHAUSTED");
 
@@ -408,7 +418,7 @@ public class TddWithDebugRetryWorkflow : WorkflowBase
         finishSuccessOutputs.SetDisplayText("Finish Success");
 
         // ================================================================
-        // Finish: Failure outputs — surfaces the REAL failure detail + finishReason +
+        // Finish: Failure outputs — surfaces the last reason in fixed words + finishReason +
         // attempts. No generic "limit reached" string; no false success.
         // ================================================================
         var finishFailureOutputs = new Sequence
@@ -418,7 +428,7 @@ public class TddWithDebugRetryWorkflow : WorkflowBase
             Activities =
             {
                 WithLabel(new SetOutput { Id = "SetTddRetryFailed", Name = "Set Failed", OutputName = new("success"), OutputValue = new(_ => (object)false) }, "Set Failed"),
-                WithLabel(new SetOutput { Id = "SetTddRetryErrorMsg", Name = "Set Error Message", OutputName = new("errorMessage"), OutputValue = new(ctx => (object)BuildFailureMessage(finishReason.Get(ctx), tddDebugAttempt.Get(ctx), maxRetries.Get(ctx), lastTddError.Get(ctx))) }, "Set Error Message"),
+                WithLabel(new SetOutput { Id = "SetTddRetryErrorMsg", Name = "Set Error Message", OutputName = new("errorMessage"), OutputValue = new(ctx => (object)BuildFailureMessage(finishReason.Get(ctx), tddDebugAttempt.Get(ctx), maxRetries.Get(ctx), lastReason.Get(ctx))) }, "Set Error Message"),
                 WithLabel(new SetOutput { Id = "SetTddRetryReason", Name = "Set Finish Reason", OutputName = new("finishReason"), OutputValue = new(ctx => (object)finishReason.Get(ctx)) }, "Set Finish Reason"),
                 WithLabel(new SetOutput { Id = "SetTddRetryAttemptsFail", Name = "Set Attempts", OutputName = new("tddDebugAttempt"), OutputValue = new(ctx => (object)tddDebugAttempt.Get(ctx)) }, "Set Attempts")
             }
@@ -502,25 +512,25 @@ public class TddWithDebugRetryWorkflow : WorkflowBase
         => new(new FlowEndpoint(source, outcome), new FlowEndpoint(target));
 
     /// <summary>
-    /// Extract the real underlying TDD failure detail from the dispatched
-    /// <c>tdd-cycle</c> result (its <c>errorMessage</c> / <c>finishReason</c> output),
-    /// so the orchestrator can surface the cause instead of a generic string. Never
-    /// returns empty (no silent failure).
+    /// The reason code and the full evidence of a failed <c>tdd-cycle</c> result. Neither is ever
+    /// empty, so a failure is never silent. Pure.
     /// </summary>
-    private static string GetTddErrorOutput(IDictionary<string, object>? result)
+    public static (string Reason, string Failure) ReadFailure(IDictionary<string, object>? result)
     {
-        if (result == null) return "TDD cycle failed with no result (sub-workflow did not complete)";
-        if (result.TryGetValue("errorMessage", out var err) && !string.IsNullOrWhiteSpace(err?.ToString()))
-            return err!.ToString()!;
-        if (result.TryGetValue("finishReason", out var reason) && !string.IsNullOrWhiteSpace(reason?.ToString()))
-            return $"TDD cycle failed ({reason})";
-        return "TDD cycle failed with unknown error";
+        result ??= new Dictionary<string, object>();
+        var reason = LifecycleBindingHelper.ReadString(result, "finishReason");
+        if (string.IsNullOrWhiteSpace(reason)) reason = TddTaskRun.Reason.NoResult;
+        var failure = LifecycleBindingHelper.ReadString(result, "failure");
+        return (reason, string.IsNullOrWhiteSpace(failure) ? TddTaskRun.Describe(reason) : failure);
     }
 
-    /// <summary>The failure message: how far the loop got and the last real failure. Pure.</summary>
-    public static string BuildFailureMessage(string finishReason, int attempts, int maxRetries, string? lastError)
+    /// <summary>
+    /// The failure message: how far the loop got and the last reason in fixed words. Never text an
+    /// agent, a provider or CI wrote. Pure.
+    /// </summary>
+    public static string BuildFailureMessage(string finishReason, int attempts, int maxRetries, string? lastReason)
     {
-        var detail = string.IsNullOrWhiteSpace(lastError) ? "TDD cycle failed" : lastError;
+        var detail = TddTaskRun.Describe(lastReason);
         return finishReason == TddDebugEvents.ReasonNotConverged
             ? $"TDD did not converge after {attempts}/{maxRetries} debug attempt(s): {detail}"
             : $"TDD stopped after {attempts}/{maxRetries} debug attempt(s) ({finishReason}): {detail}";

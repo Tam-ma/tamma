@@ -84,7 +84,7 @@ public class TddDebugEventTests
             attempt: 2,
             maxRetries: 3,
             finishReason: null,
-            errorDetail: null);
+            failureReason: null);
 
         evt.EventType.Should().Be("TDD_DEBUG.COMPLETED.SUCCESS");
         evt.Status.Should().Be("success");
@@ -103,10 +103,10 @@ public class TddDebugEventTests
     }
 
     [Test]
-    public void BuildTammaEvent_RetryExhausted_HasErrorStatus_AndSurfacesRealCause()
+    public void BuildTammaEvent_RetryExhausted_HasErrorStatus_AndSaysWhyInFixedWords()
     {
         // The core no-false-success guarantee: an exhausted loop is a LOUD (error)
-        // audit row that carries the REAL underlying failure, not a generic string.
+        // audit row that names the last reason in fixed words.
         var evt = EmitTddDebugEventActivity.BuildTammaEvent(
             TddDebugEvents.RetryExhausted,
             storyId: "story-9",
@@ -116,12 +116,13 @@ public class TddDebugEventTests
             attempt: 3,
             maxRetries: 3,
             finishReason: TddDebugEvents.ReasonNotConverged,
-            errorDetail: "GREEN phase failed: 2 tests still red in auth.spec.ts");
+            failureReason: "tests-failed");
 
         evt.EventType.Should().Be("TDD_DEBUG.RETRY.EXHAUSTED");
         evt.Status.Should().Be("error");
         evt.Data["finishReason"].Should().Be("tdd-not-converged");
-        evt.Data["errorDetail"].Should().Be("GREEN phase failed: 2 tests still red in auth.spec.ts");
+        evt.Data["failureReason"].Should().Be("tests-failed");
+        evt.Data["errorDetail"].Should().Be("the tests failed on the pushed commit");
     }
 
     [Test]
@@ -136,7 +137,7 @@ public class TddDebugEventTests
             attempt: 1,
             maxRetries: 3,
             finishReason: "stopped-by-person",
-            errorDetail: "debugger could not produce a fix");
+            failureReason: "stopped-by-person");
 
         evt.Status.Should().Be("error");
         evt.Data["finishReason"].Should().Be("stopped-by-person");

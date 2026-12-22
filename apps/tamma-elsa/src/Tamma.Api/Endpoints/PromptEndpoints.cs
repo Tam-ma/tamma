@@ -328,6 +328,8 @@ public static class PromptEndpoints
         var variables = new Dictionary<string, string>();
         foreach (var (key, value) in req.Variables ?? new Dictionary<string, System.Text.Json.JsonElement>())
         {
+            // null is no value: the variable counts as not sent.
+            if (value.ValueKind is System.Text.Json.JsonValueKind.Null or System.Text.Json.JsonValueKind.Undefined) continue;
             variables[key] = value.ValueKind == System.Text.Json.JsonValueKind.String
                 ? value.GetString() ?? string.Empty
                 : value.GetRawText();

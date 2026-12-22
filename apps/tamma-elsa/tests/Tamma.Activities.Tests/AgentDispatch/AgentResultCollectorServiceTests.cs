@@ -137,6 +137,15 @@ public class AgentResultCollectorServiceTests
         result.FailureKind.Should().Be(expected);
     }
 
+    [TestCase("true", true)]
+    [TestCase("false", false)]
+    public void WhereTheCommitCameFrom_TravelsOnTheWire_AndReachesTheResult(string wire, bool expected)
+    {
+        var response = System.Text.Json.JsonSerializer.Deserialize<AgentRunResultsApiResponse>(
+            $$"""{"success":true,"agentSuccess":true,"commitSha":"abc","commitShaFromResult":{{wire}}}""");
+        AgentResultCollectorService.MapResponse(response, "claude-code").CommitShaFromResult.Should().Be(expected);
+    }
+
     [Test]
     public void Phases_TravelOnTheWire_AndReachTheResult()
     {
