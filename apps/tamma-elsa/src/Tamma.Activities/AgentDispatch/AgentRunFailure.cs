@@ -1,4 +1,4 @@
-using System.Text.RegularExpressions;
+using System.Collections.Frozen;
 using Tamma.Activities.AgentDispatch.Models;
 
 namespace Tamma.Activities.AgentDispatch;
@@ -8,7 +8,7 @@ namespace Tamma.Activities.AgentDispatch;
 /// the agent, a provider or the platform wrote stays in the activity's <c>ErrorMessage</c>
 /// output, for the workflow's next step.
 /// </summary>
-public static partial class AgentRunFailure
+public static class AgentRunFailure
 {
     public const string TimedOut = "timed_out";
     public const string SignalUnreadable = "signal_unreadable";
@@ -47,10 +47,14 @@ public static partial class AgentRunFailure
         _ => "The agent run failed.",
     };
 
-    /// <summary>The API's failure code (<c>RUNNER_OUTDATED</c>); null for anything that is not one.</summary>
-    public static string? Code(string? errorCode) =>
-        errorCode is not null && ErrorCode().IsMatch(errorCode) ? errorCode : null;
+    /// <summary>The failure codes the API gives a run. An API test keeps them equal to its own.</summary>
+    public static readonly FrozenSet<string> ApiCodes = new[]
+    {
+        "REPO_NOT_AUTHORIZED", "WORKFLOW_NOT_FOUND", "RUN_NOT_FOUND", "DISPATCH_REJECTED",
+        "ACTIONS_NOT_CONFIGURED", "RUNNER_OUTDATED", "PLATFORM_ERROR", "capability_unsupported",
+    }.ToFrozenSet(StringComparer.Ordinal);
 
-    [GeneratedRegex(@"\A[A-Z][A-Z0-9_]{0,63}\z")]
-    private static partial Regex ErrorCode();
+    /// <summary>The API's failure code; null for anything that is not one of <see cref="ApiCodes"/>.</summary>
+    public static string? Code(string? errorCode) =>
+        errorCode is not null && ApiCodes.Contains(errorCode) ? errorCode : null;
 }

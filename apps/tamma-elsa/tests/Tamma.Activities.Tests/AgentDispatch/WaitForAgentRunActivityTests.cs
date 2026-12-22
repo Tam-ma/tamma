@@ -1575,27 +1575,30 @@ public class WaitForAgentRunActivityTests
         AssertTextStaysInTheOutput(ended, TheirText, "collect_failed");
     }
 
-    [TestCase(false)]
-    [TestCase(true)]
-    public async Task ADispatchThatFails_IsRecordedByItsReason_AndTheApisCode(bool throws)
+    [TestCase(false, "RUNNER_OUTDATED")]
+    [TestCase(false, "capability_unsupported")]
+    [TestCase(true, null)]
+    public async Task ADispatchThatFails_IsRecordedByItsReason_AndTheApisCode(bool throws, string? code)
     {
         var setup = _dispatch.Setup(d => d.DispatchAsync(It.IsAny<AgentExecutionRequest>(), It.IsAny<CancellationToken>()));
         if (throws) setup.ThrowsAsync(new InvalidOperationException(TheirText));
-        else setup.ReturnsAsync(new AgentDispatchResult(false, null, TheirText, DateTime.UtcNow, ErrorCode: "RUNNER_OUTDATED"));
+        else setup.ReturnsAsync(new AgentDispatchResult(false, null, TheirText, DateTime.UtcNow, ErrorCode: code));
         await using var sp = BuildProvider("github_actions");
 
         var (result, _) = await RunAsync(sp);
 
         Terminal(result).Should().Be("Failed");
         AssertTextStaysInTheOutput(result, TheirText, "not_dispatched");
-        if (!throws) FailedEvent().GetProperty("data").GetProperty("errorCode").GetString().Should().Be("RUNNER_OUTDATED");
+        if (!throws) FailedEvent().GetProperty("data").GetProperty("errorCode").GetString().Should().Be(code);
     }
 
     [Test]
     public void OnlyACodeIsRecordedAsTheErrorCode()
     {
         AgentRunFailure.Code("DISPATCH_REJECTED").Should().Be("DISPATCH_REJECTED");
+        AgentRunFailure.Code("capability_unsupported").Should().Be("capability_unsupported");
         AgentRunFailure.Code(TheirText).Should().BeNull();
+        AgentRunFailure.Code("SOME_OTHER_TEXT").Should().BeNull();
         AgentRunFailure.Describe(TheirText).Should().Be("The agent run failed.");
     }
 
