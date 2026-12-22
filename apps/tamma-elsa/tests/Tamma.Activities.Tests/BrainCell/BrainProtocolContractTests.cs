@@ -61,23 +61,63 @@ public class BrainProtocolContractTests
     [Test]
     public void Every_call_type_this_cell_can_send_is_in_the_contract()
     {
-        var sent = typeof(ExactCall).GetNestedTypes().Where(t => t.IsSubclassOf(typeof(ExactCall)));
-        var agreed = Contract()["exact_calls"]!.AsArray()
-            .Select(c => JsonSerializer.Deserialize<ExactCall>(c!.ToJsonString(), BrainCellWire.Options)!.GetType())
-            .Distinct();
+        var sent = typeof(ExactCall).Assembly.GetTypes().Where(t => !t.IsAbstract && t.IsSubclassOf(typeof(ExactCall)));
+        var agreed = Values().OfType<ExactCall>().Select(c => c.GetType()).Distinct();
         sent.Should().BeEquivalentTo(agreed);
     }
 
-    /// <summary>Each optional field of a call has an example that sets it.</summary>
+    /// <summary>
+    /// Every field of every object in a message, nested ones included, is set by some example. A field
+    /// counts as set when it differs from its type's default, so one that is never written cannot pass.
+    /// </summary>
     [Test]
-    public void Every_call_field_this_cell_can_send_is_in_the_contract()
+    public void Every_field_this_cell_can_send_is_in_the_contract()
     {
-        var calls = Contract()["exact_calls"]!.AsArray()
-            .Select(c => JsonSerializer.Deserialize<ExactCall>(c!.ToJsonString(), BrainCellWire.Options)!)
-            .ToLookup(c => c.GetType());
-        foreach (var type in typeof(ExactCall).GetNestedTypes().Where(t => t.IsSubclassOf(typeof(ExactCall))))
-        foreach (var field in type.GetProperties(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly))
-            calls[type].Any(c => field.GetValue(c) is not null).Should().BeTrue($"no example sets {type.Name}.{field.Name}");
+        var examples = Values().ToLookup(v => v.GetType());
+        var missing = examples
+            .SelectMany(type => WireFields(type.Key)
+                .Where(field => type.All(v => IsDefault(field, v)))
+                .Select(field => $"{type.Key.Name}.{field.Name}"));
+        missing.Should().BeEmpty("each needs an example in the contract file");
+        examples.Select(t => t.Key).Should().Contain(new[]
+        {
+            typeof(NarrationCue), typeof(StepRetryPolicy), typeof(StepApprovalPolicy), typeof(CheckSpec),
+            typeof(FileIssueCodeComment), typeof(EscalationDirective),
+        });
+    }
+
+    private static bool IsDefault(PropertyInfo field, object owner)
+    {
+        var value = field.GetValue(owner);
+        return value is null
+            || (field.PropertyType.IsValueType && Nullable.GetUnderlyingType(field.PropertyType) is null
+                && value.Equals(Activator.CreateInstance(field.PropertyType)));
+    }
+
+    private static IEnumerable<PropertyInfo> WireFields(Type type)
+        => type.GetProperties(BindingFlags.Public | BindingFlags.Instance).Where(p => p.GetIndexParameters().Length == 0);
+
+    /// <summary>Every object in the parsed examples, nested ones included.</summary>
+    private static List<object> Values()
+    {
+        var found = new List<object>();
+        foreach (var example in Examples())
+            Collect(JsonSerializer.Deserialize((string)example.Arguments[0]!, (Type)example.Arguments[1]!, BrainCellWire.Options));
+        return found;
+
+        void Collect(object? value)
+        {
+            if (value is null or string) return;
+            if (value is System.Collections.IEnumerable items)
+            {
+                foreach (var item in items) Collect(item);
+            }
+            else if (value.GetType() is { IsClass: true } type && type.Assembly == typeof(ExactCall).Assembly)
+            {
+                found.Add(value);
+                foreach (var field in WireFields(type)) Collect(field.GetValue(value));
+            }
+        }
     }
 
     [Test]
