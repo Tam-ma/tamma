@@ -367,13 +367,7 @@ export class PgVectorStore extends BaseVectorStore {
       await client.query('COMMIT');
     } catch (error) {
       await client.query('ROLLBACK');
-      const cause = error instanceof Error ? error : undefined;
-      throw new VectorStoreError(
-        `Failed to upsert documents: ${cause?.message ?? 'Unknown error'}`,
-        VectorStoreErrorCode.PROVIDER_ERROR,
-        'pgvector',
-        cause ? { cause } : undefined,
-      );
+      throw error;
     } finally {
       client.release();
     }

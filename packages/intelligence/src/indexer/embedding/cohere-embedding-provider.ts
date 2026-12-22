@@ -151,6 +151,8 @@ export class CohereEmbeddingProvider extends BaseEmbeddingProvider {
       clearTimeout(timeoutId);
 
       if (!response.ok) {
+        await this.discard(response);
+
         // Handle rate limiting
         if (response.status === 429) {
           const retryAfter = response.headers.get('retry-after');
@@ -166,7 +168,7 @@ export class CohereEmbeddingProvider extends BaseEmbeddingProvider {
 
         throw new EmbeddingError(
           // Never the body: it can repeat the text it was sent.
-          `Cohere API error: HTTP ${response.status}`,
+          `Cohere API error: ${this.statusText(response.status)}`,
           {
             context: {
               status: response.status,
@@ -201,7 +203,6 @@ export class CohereEmbeddingProvider extends BaseEmbeddingProvider {
       throw new EmbeddingError(
         `Cohere API request failed: ${this.failureText(error)}`,
         {
-          ...(error instanceof SyntaxError ? {} : { cause: error instanceof Error ? error : new Error(String(error)) }),
           retryable: true,
         },
       );

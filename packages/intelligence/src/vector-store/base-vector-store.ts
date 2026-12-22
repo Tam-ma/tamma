@@ -21,6 +21,7 @@ import type {
   MMRSearchQuery,
   SearchResult,
 } from './interfaces.js';
+import { errorCode } from '../error-code.js';
 import {
   VectorStoreError,
   VectorStoreErrorCode,
@@ -197,6 +198,24 @@ export abstract class BaseVectorStore implements IVectorStore {
     return this.doCollectionExists(name);
   }
 
+  /**
+   * Runs an operation on documents. A database's own error can quote the row or the query, so
+   * only its code goes on.
+   */
+  private async guarded<T>(operation: string, work: () => Promise<T>): Promise<T> {
+    try {
+      return await work();
+    } catch (error) {
+      if (error instanceof VectorStoreError) throw error;
+      const code = errorCode(error);
+      throw new VectorStoreError(
+        `The vector store failed to ${operation} documents${code === undefined ? '' : ` (${code})`}`,
+        VectorStoreErrorCode.PROVIDER_ERROR,
+        this.provider,
+      );
+    }
+  }
+
   // === Document Operations ===
 
   async upsert(collection: string, documents: VectorDocument[]): Promise<void> {
@@ -218,7 +237,7 @@ export abstract class BaseVectorStore implements IVectorStore {
     });
 
     const startTime = Date.now();
-    await this.doUpsert(collection, documents);
+    await this.guarded('upsert', () => this.doUpsert(collection, documents));
 
     // Invalidate cache for this collection
     this.cache.invalidate(`^${collection}:`);
@@ -245,7 +264,7 @@ export abstract class BaseVectorStore implements IVectorStore {
     });
 
     const startTime = Date.now();
-    await this.doDelete(collection, ids);
+    await this.guarded('delete', () => this.doDelete(collection, ids));
 
     // Invalidate cache for this collection
     this.cache.invalidate(`^${collection}:`);
@@ -265,7 +284,7 @@ export abstract class BaseVectorStore implements IVectorStore {
       return [];
     }
 
-    return this.doGet(collection, ids);
+    return this.guarded('get', () => this.doGet(collection, ids));
   }
 
   async count(collection: string, filter?: MetadataFilter): Promise<number> {
@@ -275,7 +294,7 @@ export abstract class BaseVectorStore implements IVectorStore {
       validateMetadataFilter(filter);
     }
 
-    return this.doCount(collection, filter);
+    return this.guarded('count', () => this.doCount(collection, filter));
   }
 
   // === Search Operations ===
@@ -304,7 +323,7 @@ export abstract class BaseVectorStore implements IVectorStore {
     });
 
     const startTime = Date.now();
-    const results = await this.doSearch(collection, query);
+    const results = await this.guarded('search', () => this.doSearch(collection, query));
 
     this.logger.debug('Search completed', {
       provider: this.provider,
@@ -340,7 +359,7 @@ export abstract class BaseVectorStore implements IVectorStore {
     });
 
     const startTime = Date.now();
-    const results = await this.doHybridSearch(collection, query);
+    const results = await this.guarded('search', () => this.doHybridSearch(collection, query));
 
     this.logger.debug('Hybrid search completed', {
       provider: this.provider,
@@ -375,7 +394,7 @@ export abstract class BaseVectorStore implements IVectorStore {
     });
 
     const startTime = Date.now();
-    const results = await this.doMMRSearch(collection, query);
+    const results = await this.guarded('search', () => this.doMMRSearch(collection, query));
 
     this.logger.debug('MMR search completed', {
       provider: this.provider,

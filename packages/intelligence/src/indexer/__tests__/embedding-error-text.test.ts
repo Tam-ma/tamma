@@ -19,7 +19,7 @@ function everythingIn(error: unknown): string {
   return parts.join('\n');
 }
 
-async function failureOf(answer: () => Response, Provider: new () => CohereEmbeddingProvider | OllamaEmbeddingProvider | OpenAIEmbeddingProvider): Promise<unknown> {
+async function failureOf(answer: () => Response | Promise<Response>, Provider: new () => CohereEmbeddingProvider | OllamaEmbeddingProvider | OpenAIEmbeddingProvider): Promise<unknown> {
   vi.useFakeTimers();
   vi.stubGlobal('fetch', vi.fn(async () => answer()));
   const provider = new Provider();
@@ -56,5 +56,29 @@ describe.each([
 
     expect((error as Error).message).toContain('not valid JSON');
     expect(everythingIn(error)).not.toContain(MARKER);
+  });
+
+  it('names a failed connection by its code and keeps the message out, which can hold the key', async () => {
+    const error = await failureOf(() => {
+      throw new TypeError(`Bearer ${MARKER} is an invalid header value`, {
+        cause: Object.assign(new Error(MARKER), { code: 'ECONNREFUSED' }),
+      });
+    }, Provider);
+
+    expect((error as Error).message).toContain('ECONNREFUSED');
+    expect(everythingIn(error)).not.toContain(MARKER);
+  });
+
+  it('frees the connection of every failed answer', async () => {
+    const answers: Response[] = [];
+    await failureOf(() => {
+      const answer = new Response(MARKER, { status: 500 });
+      vi.spyOn(answer.body!, 'cancel');
+      answers.push(answer);
+      return answer;
+    }, Provider);
+
+    expect(answers).toHaveLength(4);
+    for (const answer of answers) expect(answer.body!.cancel).toHaveBeenCalledOnce();
   });
 });

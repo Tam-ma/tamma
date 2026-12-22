@@ -124,6 +124,8 @@ export class OllamaEmbeddingProvider extends BaseEmbeddingProvider {
       clearTimeout(timeoutId);
 
       if (!response.ok) {
+        await this.discard(response);
+
         // Retry on server errors
         if (response.status >= 500 && retries > 0) {
           await this.sleep(1000 * (4 - retries)); // Exponential backoff
@@ -132,7 +134,7 @@ export class OllamaEmbeddingProvider extends BaseEmbeddingProvider {
 
         throw new EmbeddingError(
           // Never the body: it can repeat the text it was sent.
-          `Ollama API error: HTTP ${response.status}${response.status === 404 ? `. Is the model '${this.model}' installed?` : ''}`,
+          `Ollama API error: ${this.statusText(response.status)}${response.status === 404 ? `. Is the model '${this.model}' installed?` : ''}`,
           {
             context: {
               status: response.status,
@@ -172,7 +174,6 @@ export class OllamaEmbeddingProvider extends BaseEmbeddingProvider {
       throw new EmbeddingError(
         `Ollama API request failed: ${this.failureText(error)}. Is Ollama running?`,
         {
-          ...(error instanceof SyntaxError ? {} : { cause: error instanceof Error ? error : new Error(String(error)) }),
           retryable: true,
         },
       );
