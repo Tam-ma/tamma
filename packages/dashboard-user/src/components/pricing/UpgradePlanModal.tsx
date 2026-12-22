@@ -30,6 +30,7 @@ import {
   type SubscribeResponse,
 } from '../../api/pricing';
 import { ApiError } from '../../api/client';
+import { When } from '../../lib/When';
 
 interface DeltaLine {
   metric: string;
@@ -263,7 +264,7 @@ export function UpgradePlanModal({
             </p>
             {result.scheduledEffectiveAt !== null && (
               <p className="text-sm text-gray-600">
-                Takes effect {new Date(result.scheduledEffectiveAt).toLocaleString()}.
+                Takes effect <When at={result.scheduledEffectiveAt} />.
               </p>
             )}
             {result.warnings.length > 0 && (
@@ -280,7 +281,7 @@ export function UpgradePlanModal({
               <button
                 type="button"
                 onClick={dismiss}
-                className="px-3 py-1.5 text-sm bg-blue-600 text-white rounded hover:bg-blue-700"
+                className="px-3 py-1.5 text-sm bg-action text-on-action rounded hover:bg-action-hover"
               >
                 Done
               </button>
@@ -308,9 +309,9 @@ export function UpgradePlanModal({
 
         {selectedPlan && (
           <div className="space-y-2 mb-4">
-            <h3 className="text-sm font-semibold text-gray-800">Entitlement changes</h3>
+            <h3 className="text-sm font-semibold text-gray-800">What changes in your plan</h3>
             {delta.length === 0 ? (
-              <p className="text-sm text-gray-500">No entitlement changes for this plan.</p>
+              <p className="text-sm text-gray-500">This plan includes the same as your current one.</p>
             ) : (
               <ul className="space-y-1">
                 {delta.map((d) => (
@@ -372,7 +373,7 @@ export function UpgradePlanModal({
               type="button"
               disabled={!selectedPlan || submitting || selectedPlan.planId === currentPlanId}
               onClick={() => void commit()}
-              className="px-3 py-1.5 text-sm bg-blue-600 text-white rounded hover:bg-blue-700 disabled:opacity-50"
+              className="px-3 py-1.5 text-sm bg-action text-on-action rounded hover:bg-action-hover disabled:opacity-50"
             >
               {submitting ? 'Subscribing…' : 'Confirm change'}
             </button>

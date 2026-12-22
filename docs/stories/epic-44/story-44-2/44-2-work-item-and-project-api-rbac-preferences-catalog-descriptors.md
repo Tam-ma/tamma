@@ -236,17 +236,12 @@ token. The behaviour was never at risk. The override is KEPT (explicitness, and
 defence against a future change that makes the type nullable-shaped, at which
 point the STJ default flips) and the comment now states the true mechanism.
 
-**B7. (MINOR) Visibility keys on the CREATOR, not the assignee — recorded, not
-fixed.** `TrackerService` builds `TaskRef(tenantId, item.CreatedByUserId, …)`, so
-once 39-20's real resolver lands, an item ASSIGNED TO the viewer but created by
-someone else is filtered out of that viewer's own list. **Not fixed here because
-it is not a one-liner:** `TaskRef` carries exactly ONE principal axis
-(`InitiatorUserId`) and Story 39-20 owns that shape — there is no assignee axis
-to add, and passing an assignee AS the initiator would lie to the resolver.
-**Constraint on 39-20:** widen `TaskRef` (or add an assignee-aware overload) in
-the same change that swaps the DI registration. Today's behaviour is pinned by
-`Visibility_is_keyed_on_the_creator_not_the_assignee`, which is written to FAIL
-when 39-20 lands, as the reminder.
+**B7. (MINOR) Visibility keyed on the CREATOR, not the assignee: fixed in
+#787.** `TaskRef` carries one principal (`InitiatorUserId`), so an item assigned
+to the viewer but created by someone else was filtered out of their list.
+`TrackerService.CanSeeAsync` now lets an assignee see their item before it asks
+the resolver, so no assignee is passed as the initiator. Pinned by
+`The_creator_and_the_assignee_both_see_an_item`.
 
 **B8. (MINOR) Estimate/scale coherence now applies to the PROJECT write too.** It
 was enforced on work-item writes only, so an admin could set `estimateScale` to

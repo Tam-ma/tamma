@@ -214,7 +214,7 @@ describe('UpgradePlanModal', () => {
     );
 
     fireEvent.change(screen.getByLabelText('Choose a plan'), { target: { value: 'pro' } });
-    expect(screen.getByText('Entitlement changes')).toBeInTheDocument();
+    expect(screen.getByText('What changes in your plan')).toBeInTheDocument();
     expect(screen.getByText('Seats')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Confirm change' }));

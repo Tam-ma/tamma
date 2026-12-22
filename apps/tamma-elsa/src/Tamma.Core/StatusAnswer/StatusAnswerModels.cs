@@ -102,7 +102,8 @@ public sealed record StatusClassification(
 
 /// <summary>
 /// One source snapshot actually read during Step 2 (<c>gather</c>, <c>researcher</c>, read-only level 0)
-/// in a specific <c>status-answer</c> run.
+/// in a specific <c>status-answer</c> run. <c>ObservedAt</c> is how fresh the state is (a live read is
+/// now); <c>ChangedAt</c> is when the thing itself last changed, null when that is not known.
 /// </summary>
 public sealed record StatusSourceRecord(
     string SourceId,
@@ -120,7 +121,8 @@ public sealed record StatusSourceRecord(
     string? Repository = null,
     int? PullRequestNumber = null,
     string? IssueId = null,
-    string? ArtifactKind = null)
+    string? ArtifactKind = null,
+    DateTimeOffset? ChangedAt = null)
 {
     public bool IsAuthoritativeLiveSource => Kind.IsAuthoritativeLiveSource();
 }

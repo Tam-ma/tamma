@@ -22,6 +22,8 @@ export interface DashboardSummary {
 export interface DashboardRun {
   id: string;
   definitionId: string;
+  /** The workflow's name, e.g. `code-review`; the id is not readable. */
+  definitionName: string | null;
   status: string;
   currentActivity: string | null;
   createdAt: string;

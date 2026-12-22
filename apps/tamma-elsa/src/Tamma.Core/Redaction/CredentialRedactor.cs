@@ -41,8 +41,21 @@ public static class CredentialRedactor
     // accepts quoted keys (JSON form like "password":"…").
     private static readonly Regex KeyValuePairAssignment = new(
         @"(?<key>[""']?(?i:api[_-]?key|apikey|password|passwd|pwd|secret|token|x[_-]?api[_-]?key)[""']?\s*[=:]\s*)" +
-        @"(?<q>[""']?)(?<value>[^""'\s,;)\]}]+)\k<q>",
+        // Not a value that is redacted already, so checking a text twice does not change it.
+        @"(?<q>[""']?)(?!\[REDACTED\])(?<value>[^""'\s,;)\]}]+)\k<q>",
         RegexOptions.Compiled, TimeSpan.FromMilliseconds(200));
+
+    // The end of a field name, without separators and in lower case. "tokens" is a count, not a credential.
+    private static readonly Regex CredentialName = new(
+        @"(?:(?:apikey|password|passwd|pwd|passphrase|secret|connectionstring|privatekey|secretkey|accesskey|signingkey|encryptionkey|authorization|credential)s?|token)(?:value|hash)?$",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(200));
+
+    /// <summary>
+    /// Whether a field's name says its value is a credential: <c>apiKey</c>, <c>x-api-key</c>,
+    /// <c>DB_PASSWORD</c>. A plain word as its value matches no pattern above, so the name decides.
+    /// </summary>
+    public static bool NamesCredential(string? name) =>
+        name is not null && CredentialName.IsMatch(new string(name.Where(char.IsLetterOrDigit).ToArray()).ToLowerInvariant());
 
     // Tamma + provider API-key prefix tokens — these ship with a recognisable
     // prefix so we can redact them even when the surrounding key name doesn't

@@ -15,6 +15,7 @@ import {
   revokeMyApiKey,
   type ApiKeyEntry,
 } from '../../api/account';
+import { When } from '../../lib/When';
 
 const MAX_LABEL = 100;
 
@@ -146,7 +147,7 @@ export function ApiKeysPage(): JSX.Element {
           <button
             type="submit"
             disabled={creating || label.trim().length === 0}
-            className="px-4 py-2 text-sm font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-md disabled:opacity-50"
+            className="px-4 py-2 text-sm font-medium text-on-action bg-action hover:bg-action-hover rounded-md disabled:opacity-50"
           >
             {creating ? 'Creating…' : 'Create key'}
           </button>
@@ -178,9 +179,9 @@ export function ApiKeysPage(): JSX.Element {
                 <tr key={k.id} className="border-b border-gray-100 last:border-0">
                   <td className="px-4 py-3 font-medium text-gray-900">{k.label ?? '—'}</td>
                   <td className="px-4 py-3 text-gray-500 font-mono text-xs">{k.keyPrefix}…</td>
-                  <td className="px-4 py-3 text-gray-500">{new Date(k.createdAt).toLocaleDateString()}</td>
+                  <td className="px-4 py-3 text-gray-500"><When at={k.createdAt} dateOnly /></td>
                   <td className="px-4 py-3 text-gray-500">
-                    {k.lastUsedAt !== null ? new Date(k.lastUsedAt).toLocaleDateString() : 'Never'}
+                    {k.lastUsedAt !== null ? <When at={k.lastUsedAt} dateOnly /> : 'Never'}
                   </td>
                   <td className="px-4 py-3 text-right">
                     <button

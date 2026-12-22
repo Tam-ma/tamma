@@ -15,6 +15,7 @@
 import { useCallback, useEffect, useState, type JSX } from 'react';
 import { ApiError } from '../../api/client';
 import {
+  getTask,
   listTasks,
   submitTaskDecision,
   type DecisionKind,
@@ -22,18 +23,26 @@ import {
 } from '../../api/tasks';
 import type { UserChannel } from '../../api/userChannel';
 import { useUserChannel } from '../../hooks/useUserChannel';
+import { When } from '../../lib/When';
+import { words } from '../../lib/words';
 
-function formatAge(isoTimestamp: string): string {
-  const then = Date.parse(isoTimestamp);
-  if (Number.isNaN(then)) return '—';
-  const diffSec = Math.max(0, Math.floor((Date.now() - then) / 1000));
-  if (diffSec < 60) return `${diffSec}s ago`;
-  const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `${diffMin}m ago`;
-  const diffHr = Math.floor(diffMin / 60);
-  if (diffHr < 24) return `${diffHr}h ago`;
-  const diffDay = Math.floor(diffHr / 24);
-  return `${diffDay}d ago`;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** `/tasks?session={uuid}` deep link (status-answer links): highlights that row. */
+function sessionFromLocation(): string | null {
+  if (typeof window === 'undefined') return null;
+  const id = new URLSearchParams(window.location.search).get('session');
+  return id !== null && UUID_RE.test(id) ? id.toLowerCase() : null;
+}
+
+/** One task the person may see, or null when there is none. */
+async function findTask(sessionId: string): Promise<TaskViewItem | null> {
+  try {
+    return await getTask(sessionId);
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 404) return null;
+    throw err;
+  }
 }
 
 const DECISION_KINDS: Array<{ value: DecisionKind; label: string }> = [
@@ -48,11 +57,24 @@ export interface TaskViewProps {
   channelFactory?: () => UserChannel;
 }
 
+/** Who a task is for, in the words the chat uses. */
+const ROLES: Record<string, string> = {
+  tenant_owner: 'the owner',
+  tenant_admin: 'an admin',
+  owner: 'the owner',
+  admin: 'an admin',
+  member: 'a member',
+};
+
 export function TaskView({ channelFactory }: TaskViewProps = {}): JSX.Element {
   const [tasks, setTasks] = useState<TaskViewItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [linkedSession] = useState<string | null>(() => sessionFromLocation());
+  // Set when the linked task is not in the inbox: the decided task, or that there is none to show.
+  const [linkedTask, setLinkedTask] = useState<TaskViewItem | null>(null);
+  const [linkMissing, setLinkMissing] = useState(false);
 
   const [activeTask, setActiveTask] = useState<TaskViewItem | null>(null);
   const [decisionKind, setDecisionKind] = useState<DecisionKind>('accept');
@@ -65,13 +87,18 @@ export function TaskView({ channelFactory }: TaskViewProps = {}): JSX.Element {
     setError(null);
     try {
       const resp = await listTasks(false);
-      setTasks(resp?.items ?? []);
+      const items = resp?.items ?? [];
+      setTasks(items);
+      const elsewhere = linkedSession !== null && !items.some((t) => t.sessionId.toLowerCase() === linkedSession);
+      const found = elsewhere ? await findTask(linkedSession) : null;
+      setLinkedTask(found);
+      setLinkMissing(elsewhere && found === null);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load tasks');
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [linkedSession]);
 
   const { connectionState } = useUserChannel({
     channelFactory,
@@ -113,7 +140,7 @@ export function TaskView({ channelFactory }: TaskViewProps = {}): JSX.Element {
       });
       setTasks((prev) => prev.filter((t) => t.sessionId !== sessionId));
       setActiveTask(null);
-      setNotice(`Decision '${decisionKind}' submitted.`);
+      setNotice(`Your decision was sent: ${words(decisionKind)}.`);
     } catch (err) {
       if (err instanceof ApiError && (err.status === 404 || err.status === 409)) {
         // Idempotent single completion: someone else already resolved this gate.
@@ -146,7 +173,7 @@ export function TaskView({ channelFactory }: TaskViewProps = {}): JSX.Element {
           <button
             type="button"
             onClick={() => void refresh()}
-            className="px-3 py-1.5 text-sm bg-gray-900 text-white rounded hover:bg-gray-800"
+            className="px-3 py-1.5 text-sm bg-action text-on-action rounded hover:bg-action-hover"
           >
             Refresh
           </button>
@@ -169,6 +196,25 @@ export function TaskView({ channelFactory }: TaskViewProps = {}): JSX.Element {
         </div>
       )}
 
+      {!loading && linkedTask !== null && (
+        <section
+          data-testid="task-link-decided"
+          className="p-3 text-sm bg-white border border-gray-200 rounded-md text-gray-900"
+        >
+          <h2 className="font-medium">The task you opened is no longer pending</h2>
+          <p className="mt-1 text-gray-700">
+            {words(linkedTask.documentType ?? linkedTask.taskType)}
+            {linkedTask.issueId !== null && ` · ${linkedTask.issueId}`} · {words(linkedTask.status)} · for the {words(linkedTask.assignedRole).toLowerCase()}
+          </p>
+        </section>
+      )}
+
+      {!loading && linkMissing && (
+        <p role="status" data-testid="task-link-missing" className="text-sm text-gray-600">
+          The task you opened does not exist, or you do not have access to it.
+        </p>
+      )}
+
       {loading ? (
         <p className="text-sm text-gray-500">Loading tasks…</p>
       ) : tasks.length === 0 ? (
@@ -179,24 +225,30 @@ export function TaskView({ channelFactory }: TaskViewProps = {}): JSX.Element {
             <thead className="bg-gray-50 text-xs uppercase text-gray-600">
               <tr>
                 <th className="px-3 py-2 text-left">Type</th>
-                <th className="px-3 py-2 text-left">Subject / Lineage</th>
+                <th className="px-3 py-2 text-left">Document</th>
                 <th className="px-3 py-2 text-left">Workflow</th>
-                <th className="px-3 py-2 text-left">Age</th>
-                <th className="px-3 py-2 text-left">Autonomy context</th>
+                <th className="px-3 py-2 text-left">Assigned</th>
+                <th className="px-3 py-2 text-left">Why it needs you</th>
                 <th className="px-3 py-2 text-right">Action</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-100">
               {tasks.map((task) => (
-                <tr key={task.sessionId} className="hover:bg-gray-50">
+                <tr
+                  key={task.sessionId}
+                  data-linked={task.sessionId.toLowerCase() === linkedSession ? 'true' : undefined}
+                  className={`hover:bg-gray-50 ${
+                    task.sessionId.toLowerCase() === linkedSession ? 'bg-indigo-50 ring-1 ring-indigo-300' : ''
+                  }`}
+                >
                   <td className="px-3 py-2 whitespace-nowrap font-medium text-gray-900">
-                    <div>{task.taskType}</div>
+                    <div>{words(task.taskType)}</div>
                     <div className="text-xs text-gray-500">
-                      role: {task.assignedRole} ({task.eligibilityBasis})
+                      for {ROLES[task.assignedRole] ?? `the ${words(task.assignedRole).toLowerCase()}`}
                     </div>
                   </td>
                   <td className="px-3 py-2 text-gray-800">
-                    <div>{task.documentType ?? 'document'}</div>
+                    <div>{words(task.documentType ?? 'document')}</div>
                     {task.lineageUrl && (
                       <a
                         href={task.lineageUrl}
@@ -204,7 +256,7 @@ export function TaskView({ channelFactory }: TaskViewProps = {}): JSX.Element {
                         rel="noreferrer"
                         className="text-xs text-indigo-700 hover:underline"
                       >
-                        View lineage ({task.issueId})
+                        View history ({task.issueId})
                       </a>
                     )}
                   </td>
@@ -212,7 +264,7 @@ export function TaskView({ channelFactory }: TaskViewProps = {}): JSX.Element {
                     {task.correlationId ?? task.issueId ?? '—'}
                   </td>
                   <td className="px-3 py-2 text-gray-600 whitespace-nowrap">
-                    {formatAge(task.assignedAt)}
+                    <When at={task.assignedAt} />
                   </td>
                   <td className="px-3 py-2 text-gray-700">
                     {task.autonomyContext ?? '—'}
@@ -221,7 +273,7 @@ export function TaskView({ channelFactory }: TaskViewProps = {}): JSX.Element {
                     <button
                       type="button"
                       onClick={() => openDecisionModal(task)}
-                      className="px-3 py-1 text-xs font-medium bg-gray-900 text-white rounded hover:bg-gray-800"
+                      className="px-3 py-1 text-xs font-medium bg-action text-on-action rounded hover:bg-action-hover"
                     >
                       Act
                     </button>
@@ -256,7 +308,7 @@ export function TaskView({ channelFactory }: TaskViewProps = {}): JSX.Element {
             </div>
 
             <p className="text-xs text-gray-600">
-              {activeTask.issueId ?? activeTask.sessionId} — {activeTask.documentType ?? activeTask.taskType}
+              {activeTask.issueId ?? activeTask.sessionId} — {words(activeTask.documentType ?? activeTask.taskType)}
             </p>
 
             <label className="block text-xs text-gray-700">
@@ -311,7 +363,7 @@ export function TaskView({ channelFactory }: TaskViewProps = {}): JSX.Element {
                 type="button"
                 disabled={submitting}
                 onClick={() => void handleSubmitDecision()}
-                className="px-3 py-1.5 text-sm bg-gray-900 text-white rounded hover:bg-gray-800 disabled:opacity-50"
+                className="px-3 py-1.5 text-sm bg-action text-on-action rounded hover:bg-action-hover disabled:opacity-50"
               >
                 {submitting ? 'Submitting…' : 'Submit decision'}
               </button>

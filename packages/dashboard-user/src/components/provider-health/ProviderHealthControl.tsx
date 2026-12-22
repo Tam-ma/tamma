@@ -1,6 +1,6 @@
 /**
  * One provider-health control in the top bar (port of tamma-desktop #630).
- * A green check (no number) when every provider can take work; otherwise a
+ * "✓ AI providers ready" when every provider can take work; otherwise a
  * warning with the number that can't. Clicking it opens a list of every
  * provider with its own icon and colour, and a link to the model settings.
  * Provider problems themselves are told by the Orchestrator in the chat; this
@@ -116,7 +116,9 @@ export function ProviderHealthControl(): JSX.Element | null {
     .sort((a, b) => a.row.providerKey.localeCompare(b.row.providerKey));
   const issues = listed.filter((x) => isIssue(x.status)).length;
   const summary =
-    issues === 0
+    rows.length === 0
+      ? 'No provider has run yet'
+      : issues === 0
       ? 'Every provider can take work'
       : `${issues} provider${issues === 1 ? '' : 's'} can't take work`;
 
@@ -131,11 +133,17 @@ export function ProviderHealthControl(): JSX.Element | null {
         title={summary}
         onClick={() => setOpen((v) => !v)}
         className={`flex items-center gap-1 px-2 py-1 rounded hover:bg-gray-100 ${
-          issues === 0 ? 'text-green-600' : 'text-amber-600'
-        }`}
+          rows.length === 0 ? 'text-gray-600' : issues === 0 ? 'text-green-700' : 'text-amber-700'
+        } text-sm whitespace-nowrap`}
       >
-        <span aria-hidden="true">{issues === 0 ? '✓' : '⚠'}</span>
-        {issues > 0 && <span data-testid="provider-health-count">{issues}</span>}
+        {rows.length > 0 && <span aria-hidden="true">{issues === 0 ? '✓' : '⚠'}</span>}
+        {rows.length === 0 && 'No AI provider used yet'}
+        {rows.length > 0 && issues === 0 && 'AI providers ready'}
+        {issues > 0 && (
+          <span>
+            <span data-testid="provider-health-count">{issues}</span> AI provider{issues === 1 ? '' : 's'} can&apos;t work
+          </span>
+        )}
       </button>
       {open && (
         <div

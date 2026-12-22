@@ -113,12 +113,10 @@ public static class StatusAnswerFormatter
     private static void AddFact(List<StatusClaim> claims, ReconciledFact fact, bool ar)
     {
         var src = fact.WinningSource;
-        var waiting = string.IsNullOrWhiteSpace(fact.WaitingOn) ? string.Empty
-            : ar ? $" (بانتظار {Clean(fact.WaitingOn)})" : $" (waiting on {Clean(fact.WaitingOn)})";
         var summary = string.IsNullOrWhiteSpace(src.Summary) ? string.Empty : $" — {Clean(src.Summary)}";
         claims.Add(new StatusClaim(
             Section: fact.Section,
-            Statement: $"{Clean(src.Title)}: {State(src.State, ar)}{waiting}{summary}",
+            Statement: $"{Clean(src.Title)}: {StatusAnswerWords.Status(src.State, fact.WaitingOn, ar)}{summary}",
             SourceId: src.SourceId,
             SourceLink: src.Link,
             WaitingOn: fact.WaitingOn));
@@ -162,15 +160,15 @@ public static class StatusAnswerFormatter
 
         if (staleArtifacts.Count > 0)
         {
-            sb.Append("**").Append(ar ? "مستندات أو أوصاف طلبات دمج قديمة" : "Stale docs / PR bodies flagged").Append("**\n");
+            sb.Append("**").Append(ar ? "مستندات أو أوصاف طلبات دمج قديمة" : "Out of date").Append("**\n");
             foreach (var stale in staleArtifacts)
             {
                 var fix = staleFixes?.FirstOrDefault(f =>
                     string.Equals(f.Artifact.ArtifactSourceId, stale.ArtifactSourceId, StringComparison.Ordinal));
-                var fixNote = fix is not null ? $" (fix-stale: {fix.ActionTaken})" : string.Empty;
+                var fixNote = fix is not null ? FixNote(fix.ActionTaken, ar) : string.Empty;
                 sb.Append(ar
-                    ? $"- {Clean(stale.ArtifactTitle)} ({Link(stale.ArtifactLink)}) ما زال يقول «{Clean(stale.StaleClaim)}»، والحالة الحالية `{State(stale.AuthoritativeState, ar)}` (المصدر: {Link(stale.AuthoritativeLink)}){fixNote}.\n"
-                    : $"- {Clean(stale.ArtifactTitle)} ({Link(stale.ArtifactLink)}) still says \"{Clean(stale.StaleClaim)}\", superseded by live state `{Clean(stale.AuthoritativeState)}` (source: {Link(stale.AuthoritativeLink)}){fixNote}.\n");
+                    ? $"- {Clean(stale.ArtifactTitle)} ({Link(stale.ArtifactLink)}) ما زال يقول «{Clean(stale.StaleClaim)}»، والحالة الحالية «{StatusAnswerWords.State(stale.AuthoritativeState, ar)}» (المصدر: {Link(stale.AuthoritativeLink)}).{fixNote}\n"
+                    : $"- {Clean(stale.ArtifactTitle)} ({Link(stale.ArtifactLink)}) still says \"{Clean(stale.StaleClaim)}\", but it is now \"{StatusAnswerWords.State(stale.AuthoritativeState, ar)}\" (source: {Link(stale.AuthoritativeLink)}).{fixNote}\n");
             }
             sb.Append('\n');
         }
@@ -207,6 +205,16 @@ public static class StatusAnswerFormatter
     private static string Names(IEnumerable<StatusSourceKind> kinds, bool ar) =>
         string.Join(ar ? "، " : ", ", kinds.Select(k => ar ? k.ToArabicName() : k.ToDisplayName()));
 
+    private static string FixNote(string action, bool ar) => (action, ar) switch
+    {
+        ("updated_pr_body", false) => " Tamma added a note to it.",
+        ("updated_pr_body", true) => " أضاف تمّا ملاحظة إليه.",
+        ("already_corrected" or "already_reconciled", false) => " It has been corrected since.",
+        ("already_corrected" or "already_reconciled", true) => " صُحّح بعد ذلك.",
+        (_, false) => " It still needs to be corrected.",
+        (_, true) => " ما زال يحتاج إلى تصحيح.",
+    };
+
     private static string Heading(string section, bool ar) => (section, ar) switch
     {
         ("done", false) => "Done",
@@ -217,25 +225,5 @@ public static class StatusAnswerFormatter
         ("waiting", true) => "بانتظار",
         ("next", true) => "التالي",
         (_, true) => "نشاط آخر",
-    };
-
-    private static string State(string state, bool ar) => !ar ? Clean(state) : state.Trim().ToLowerInvariant() switch
-    {
-        "done" or "completed" or "finished" => "مكتمل",
-        "merged" => "مدموج",
-        "closed" => "مغلق",
-        "decided" or "approved" or "accepted" => "تمت الموافقة",
-        "rejected" => "مرفوض",
-        "failed" or "faulted" => "فشل",
-        "stopped" => "متوقف",
-        "cancelled" or "canceled" => "ملغى",
-        "waiting" or "pending" or "suspended" => "بالانتظار",
-        "awaiting_approval" => "بانتظار الموافقة",
-        "awaiting_review" => "بانتظار المراجعة",
-        "blocked" => "معطّل",
-        "running" or "in_progress" => "قيد التنفيذ",
-        "open" => "مفتوح",
-        "draft" => "مسودة",
-        _ => Clean(state),
     };
 }

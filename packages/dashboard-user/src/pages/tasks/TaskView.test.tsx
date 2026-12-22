@@ -79,7 +79,7 @@ describe('TaskView', () => {
       expect(screen.getByText('autonomy level 65: Design requires human acceptance')).toBeInTheDocument();
     });
 
-    const lineageLink = screen.getByRole('link', { name: /view lineage/i });
+    const lineageLink = screen.getByRole('link', { name: /view history/i });
     expect(lineageLink).toHaveAttribute('href', SAMPLE_TASK.lineageUrl);
 
     await user.click(screen.getByRole('button', { name: 'Act' }));
@@ -87,7 +87,7 @@ describe('TaskView', () => {
     await user.click(screen.getByRole('button', { name: 'Submit decision' }));
 
     await waitFor(() => {
-      expect(screen.getByTestId('task-notice')).toHaveTextContent("Decision 'accept' submitted.");
+      expect(screen.getByTestId('task-notice')).toHaveTextContent('Your decision was sent: Accept.');
     });
 
     const postCall = fetchMock.mock.calls.find(
@@ -153,5 +153,41 @@ describe('TaskView', () => {
     });
 
     await waitFor(() => expect(listCalls).toBeGreaterThanOrEqual(2));
+  });
+
+  it('highlights the task named by ?session=, shows it when it is already decided, and says when there is none', async () => {
+    const stub = (items: unknown[], one: unknown = null): void => {
+      globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+        const single = String(input).includes(`/api/tasks/${SAMPLE_TASK.sessionId}`);
+        return new Response(JSON.stringify(single ? (one ?? { error: 'task_not_found' }) : { items, count: items.length }), {
+          status: single && one === null ? 404 : 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }) as unknown as typeof fetch;
+    };
+    const mock = createMockTaskChannel();
+
+    stub([SAMPLE_TASK]);
+    window.history.pushState({}, '', `/tasks?session=${SAMPLE_TASK.sessionId}`);
+    const { container, unmount } = render(<TaskView channelFactory={() => mock.channel} />);
+    await waitFor(() => expect(container.querySelector('tr[data-linked="true"]')).not.toBeNull());
+    expect(screen.queryByTestId('task-link-missing')).toBeNull();
+    unmount();
+
+    stub([], { ...SAMPLE_TASK, status: 'completed' });
+    const decided = render(<TaskView channelFactory={() => mock.channel} />);
+    const card = await screen.findByTestId('task-link-decided');
+    expect(card).toHaveTextContent('Design');
+    expect(card).toHaveTextContent('acme/web#42');
+    expect(card).toHaveTextContent('Completed');
+    expect(card.querySelector('button')).toBeNull();
+    expect(screen.queryByTestId('task-link-missing')).toBeNull();
+    decided.unmount();
+
+    stub([]);
+    window.history.pushState({}, '', `/tasks?session=${SAMPLE_TASK.sessionId}`);
+    render(<TaskView channelFactory={() => mock.channel} />);
+    await waitFor(() => expect(screen.getByTestId('task-link-missing')).toBeInTheDocument());
+    window.history.pushState({}, '', '/');
   });
 });

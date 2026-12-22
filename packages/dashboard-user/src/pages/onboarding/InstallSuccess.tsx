@@ -42,7 +42,7 @@ export function InstallSuccess(): JSX.Element {
       )}
       <Link
         to="/settings/platforms"
-        className="mt-4 inline-block px-4 py-2 text-sm font-medium text-white bg-gray-900 rounded-md"
+        className="mt-4 inline-block px-4 py-2 text-sm font-medium text-on-action bg-action rounded-md"
       >
         View connected platforms
       </Link>

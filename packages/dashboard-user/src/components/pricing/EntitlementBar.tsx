@@ -36,7 +36,7 @@ export function EntitlementBar({ line }: { line: ResolvedEntitlementLine }): JSX
           <span className="text-xs font-medium text-emerald-700">Unlimited</span>
         ) : (
           <span className={`text-xs ${line.isOver ? 'text-red-700 font-semibold' : 'text-gray-500'}`}>
-            {line.currentUsage ?? '—'} / {line.limitValue}
+            {line.currentUsage?.toLocaleString() ?? '—'} / {line.limitValue?.toLocaleString()}
             {line.isOver ? ' (over limit)' : ''}
           </span>
         )}

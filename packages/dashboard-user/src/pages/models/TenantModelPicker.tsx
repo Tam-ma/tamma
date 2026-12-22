@@ -354,7 +354,7 @@ export function TenantModelPicker(props: TenantModelPickerProps): JSX.Element {
                 void handleSave();
               }}
               disabled={selection.trim() === '' || saving}
-              className="px-3 py-1.5 text-sm font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-md disabled:opacity-50"
+              className="px-3 py-1.5 text-sm font-medium text-on-action bg-action hover:bg-action-hover rounded-md disabled:opacity-50"
             >
               {saving ? 'Saving…' : 'Save override'}
             </button>

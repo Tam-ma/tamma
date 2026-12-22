@@ -108,6 +108,8 @@ public static class UserDashboardEndpoints
             {
                 id = i.Id,
                 definitionId = i.DefinitionId,
+                // Not loaded only when a caller hands in instances of its own.
+                definitionName = i.Definition?.Name,
                 status = i.Status,
                 currentActivity = i.CurrentActivity,
                 createdAt = i.CreatedAt,
