@@ -45,7 +45,7 @@ public class DependencyUpdatesWorkflowTests
 
         var apply = Run("DepsApply");
         apply.Role.Expression!.Value.Should().Be("developer");
-        apply.Action.Expression!.Value.Should().Be("implement-fix");
+        apply.Action.Expression!.Value.Should().Be("update-dependencies");
         apply.Task.Expression!.Value.Should().Be(DependencyUpdatesWorkflow.ApplyTask);
 
         var source = File.ReadAllText(Path.Combine(TestContext.CurrentContext.TestDirectory,
