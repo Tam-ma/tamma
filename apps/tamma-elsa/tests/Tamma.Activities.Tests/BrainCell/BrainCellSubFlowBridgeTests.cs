@@ -1,0 +1,476 @@
+using System.Text.Json;
+using Elsa.Workflows;
+using Elsa.Workflows.Management;
+using Elsa.Workflows.Management.Entities;
+using Elsa.Workflows.Management.Filters;
+using Elsa.Workflows.Runtime;
+using Elsa.Workflows.Runtime.Filters;
+using FluentAssertions;
+using Microsoft.Extensions.DependencyInjection;
+using NUnit.Framework;
+using Tamma.Activities.BrainCell;
+using Tamma.Activities.Tests.Workflows;
+using Tamma.ElsaServer.BrainCell;
+using Tamma.ElsaServer.BrainFlows;
+using static Tamma.Activities.Tests.BrainCell.BrainCellCatalogFlowTests;
+using static Tamma.Activities.Tests.BrainCell.BrainCellRoutesTests;
+using static Tamma.Activities.Tests.BrainCell.SampleSubFlows;
+
+namespace Tamma.Activities.Tests.BrainCell;
+
+/// <summary>A flow that runs another flow, on the real Elsa runtime through the bridge.</summary>
+[TestFixture]
+[Category(ElsaRuntimeHarness.Category)]
+public class BrainCellSubFlowBridgeTests
+{
+    private const CellPool Pool = CellPool.Saas;
+    private TestCell _cell = null!;
+
+    [TearDown]
+    public async Task TearDown() => await _cell.DisposeAsync();
+
+    // ── flows ───────────────────────────────────────────────────────────
+
+    private const string Outcomes = """ "outcomes": {"found": "complete", "missing": "escalate"} """;
+
+    /// <summary>One step whose result picks each way a child can end; <c>wait</c> pauses for a person.</summary>
+    private static BrainFlowFile Child(string id = "sample-child") => SampleSubFlows.File(id, Flow(Outcomes, S("look", """
+        "result": ["found", "missing", "plain", "gave_up", "stopped", "wait"],
+        "routes": { "found": {"end": "found"}, "missing": {"end": "missing"}, "plain": "complete", "gave_up": "escalate", "stopped": "halt",
+                    "wait": {"ask": {"choices": {"yes": {"end": "found"}, "no": "halt"}}}, "failed": "escalate" }
+        """)), Contract);
+
+    private const string Routes = """
+        "routes": { "found": {"goto": "after"}, "missing": {"goto": "other"}, "completed": {"goto": "after"}, "escalated": {"goto": "gave"}, "halted": {"goto": "stop"} }
+        """;
+
+    /// <summary>Each stage after the child stands for one route, so the next step tells which was taken.</summary>
+    private static BrainFlowFile Parent(string child = "sample-child", string before = "", string id = "plan") => SampleSubFlows.File(id, Flow("",
+        (before.Length > 0 ? new[] { before } : Array.Empty<string>())
+        .Append(Sub("run", child, Routes, inputs: """{"target": "docs"}""", more: before.Length > 0 ? """, "reads_stages": ["first"] """ : ""))
+        .Append(S("after", """ "reads_stages": ["run"], "routes": {"pass": "complete"} """)).Append(S("other", """ "routes": {"pass": "complete"} """))
+        .Append(S("gave", """ "routes": {"pass": "complete"} """)).Append(S("stop")).ToArray()));
+
+    // ── calls ───────────────────────────────────────────────────────────
+
+    private async Task CellAsync(params BrainFlowFile[] flows) => _cell = await BuildCellAsync(Pool, flows);
+
+    private async Task<InternalCellDirectiveResponse> StartAsync(string flow = "plan", string? runId = null)
+    {
+        var res = await TryStartAsync(flow, runId);
+        res.Ok.Should().BeTrue($"start failed: {res.StatusCode} {res.Error}");
+        return res.Value!;
+    }
+
+    private Task<BrainCellResult<InternalCellDirectiveResponse>> TryStartAsync(string flow, string? runId, Func<Task>? crash = null)
+    {
+        var r = StartRequest(flow, Pool);
+        return BridgeAsync(b => b.StartAsync(new InternalCellStartRequest
+        {
+            RunId = runId ?? r.RunId, Caller = r.Caller, WorkflowId = flow, Issue = r.Issue, ProtocolVersion = r.ProtocolVersion,
+            Capabilities = r.Capabilities, RunContext = r.RunContext,
+        }, default), crash);
+    }
+
+    private async Task<BrainCellResult<T>> BridgeAsync<T>(Func<ElsaBrainCellBridgeService, Task<BrainCellResult<T>>> call, Func<Task>? crash = null)
+    {
+        using var scope = _cell.Services.CreateScope();
+        var bridge = (ElsaBrainCellBridgeService)scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
+        bridge.BeforeFanOutResumeForTesting = crash;
+        return await call(bridge);
+    }
+
+    private static StepReceipt Step(string? result = null, ReceiptStatus status = ReceiptStatus.Succeeded)
+        => new() { Status = status, ExecutedRole = BrainRole.Developer, Result = result };
+
+    private static SpawnSubWorkflowsBody Spawned(InternalCellDirectiveResponse at)
+        => at.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>().Subject.Body;
+
+    private static InternalCellDirectiveResponse ChildOf(InternalCellDirectiveResponse parent) => At(Spawned(parent).Children.Single());
+
+    /// <summary>Where a child stands, in the shape the helpers take.</summary>
+    private static InternalCellDirectiveResponse At(InternalChildSpawn c) => new()
+    {
+        ElsaInstanceId = c.ElsaInstanceId, BookmarkToken = c.BookmarkToken, WorkflowVersion = "x", PackVersion = "x",
+        Decision = new InternalCellDecision.Execute(c.Step),
+    };
+
+    private static InternalCaller Other(string tenant = "tenant-d15", string seat = "seat-d15")
+        => new() { TenantId = tenant, SeatId = seat, SeatTier = SeatTier.Pro, Pool = Pool };
+
+    private Task<BrainCellResult<InternalCellDirectiveResponse>> JoinAsync(InternalCellDirectiveResponse parent, string childId,
+        ChildOutcome outcome, StepReceipt? receipt = null, InternalCaller? caller = null, string? token = null, string stage = "run")
+        => BridgeAsync(b => b.NextStepAsync(new InternalCellNextStepRequest
+        {
+            RunId = "run", Caller = caller ?? Caller(Pool), ElsaInstanceId = parent.ElsaInstanceId, BookmarkToken = token ?? parent.BookmarkToken,
+            StepSeq = 2, StageId = stage, Receipt = receipt ?? new StepReceipt { Status = ReceiptStatus.Succeeded },
+            Children = new() { new InternalChildResult { ElsaInstanceId = childId, Outcome = outcome } },
+        }, default));
+
+    private Task<BrainCellResult<InternalCellDirectiveResponse>> CancelAsync(string id, InternalCaller? caller = null)
+        => BridgeAsync(b => b.CancelAsync(new InternalCellCancelRequest { RunId = "run", Caller = caller ?? Caller(Pool), ElsaInstanceId = id }, default));
+
+    private Task<BrainCellResult<InternalCellDirectiveResponse>> ResumeAsync(InternalCellDirectiveResponse at, bool expired = false)
+        => BridgeAsync(b => b.RespondAsync(new InternalCellRespondRequest
+        {
+            RunId = "run", Caller = Caller(Pool), ElsaInstanceId = at.ElsaInstanceId, BookmarkToken = at.BookmarkToken,
+            ResumeState = ResumeState.Interrupted, Expired = expired,
+        }, default));
+
+    private async Task<ActiveRunDto> ActiveAsync(string rootId)
+        => (await BridgeAsync(b => b.ActiveAsync(new InternalCellActiveRequest { Caller = Caller(Pool) }, default))).Value!.Runs.Single(r => r.ElsaInstanceId == rootId);
+
+    private static string StageOf(InternalCellDirectiveResponse at) => at.Decision.Should().BeOfType<InternalCellDecision.Execute>().Subject.Step.StageId;
+
+    private async Task<List<WorkflowInstance>> InstancesAsync()
+    {
+        using var scope = _cell.Services.CreateScope();
+        return (await scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>().FindManyAsync(new WorkflowInstanceFilter())).ToList();
+    }
+
+    private async Task<int> LiveAsync() => (await InstancesAsync()).Count(i => i.Status == WorkflowStatus.Running);
+
+    // ── a run with a child ──────────────────────────────────────────────
+
+    [Test]
+    public async Task A_child_runs_and_the_parent_goes_on_with_its_result()
+    {
+        await CellAsync(Parent(before: S("first")), Child());
+        var first = await StartAsync();
+        var parent = await _cell.NextAsync(first, "first", Step());
+
+        var body = Spawned(parent);
+        (body.StageId, body.AwaitAll).Should().Be(("run", true));
+        var child = body.Children.Single();
+        (child.WorkflowId, child.Role, child.Step.StageId).Should().Be(("sample-child", BrainRole.Developer, "look"));
+        child.Inputs.Should().Equal(new Dictionary<string, string> { ["target"] = "docs" });
+        child.ReadsStages.Should().Equal("first");
+        body.ChildStates!.Single().Should().BeEquivalentTo(new { ChildRunId = child.ElsaInstanceId, State = ChildRunState.Running });
+
+        var childState = await _cell.ExportStateAsync(child.ElsaInstanceId);
+        foreach (var owned in new[] { ElsaBrainCellBridgeService.PropTenant, ElsaBrainCellBridgeService.PropSeat, ElsaBrainCellBridgeService.PropPool })
+            ElsaBrainCellBridgeService.PropString(childState, owned).Should().Be(ElsaBrainCellBridgeService.PropString(await _cell.ExportStateAsync(parent.ElsaInstanceId), owned));
+
+        (await JoinAsync(parent, child.ElsaInstanceId, ChildOutcome.Completed)).Error.Should().Be("child_not_finished");
+        (await _cell.NextAsync(At(child), "look", Step("found"))).Decision.Should().BeOfType<InternalCellDecision.Complete>();
+
+        var after = (await JoinAsync(parent, child.ElsaInstanceId, ChildOutcome.Completed)).Value!;
+        StageOf(after).Should().Be("after");
+        after.Decision.Should().BeOfType<InternalCellDecision.Execute>().Which.Step.ReadsStages.Should().Equal("run");
+        (await _cell.NextAsync(after, "after", Step())).Decision.Should().BeOfType<InternalCellDecision.Complete>();
+    }
+
+    [TestCase("found", ChildOutcome.Completed, "after")]
+    [TestCase("plain", ChildOutcome.Completed, "after")]
+    [TestCase("missing", ChildOutcome.Escalated, "other")]
+    [TestCase("gave_up", ChildOutcome.Escalated, "gave")]
+    [TestCase("stopped", ChildOutcome.Halted, "stop")]
+    public async Task The_cells_own_record_picks_the_route(string result, ChildOutcome claimed, string stage)
+    {
+        await CellAsync(Parent(), Child());
+        var parent = await StartAsync();
+        var child = ChildOf(parent);
+        await _cell.NextAsync(child, "look", Step(result));
+
+        var wrong = claimed == ChildOutcome.Completed ? ChildOutcome.Halted : ChildOutcome.Completed;
+        (await JoinAsync(parent, child.ElsaInstanceId, wrong)).Error.Should().Be("child_outcome_mismatch");
+        // What the client says in its own receipt never picks the route.
+        StageOf((await JoinAsync(parent, child.ElsaInstanceId, claimed, new StepReceipt { Status = ReceiptStatus.Succeeded, Result = "missing" })).Value!)
+            .Should().Be(stage);
+    }
+
+    [Test]
+    public async Task A_completed_child_the_client_could_not_use_is_not_completed()
+    {
+        await CellAsync(Parent(), Child());
+        var parent = await StartAsync();
+        await _cell.NextAsync(ChildOf(parent), "look", Step("found"));
+        StageOf((await JoinAsync(parent, ChildOf(parent).ElsaInstanceId, ChildOutcome.Completed, new StepReceipt { Status = ReceiptStatus.Failed })).Value!)
+            .Should().Be("gave");
+    }
+
+    /// <summary>Endings that must never pass for completed.</summary>
+    private static IEnumerable<TestCaseData> NotCompleted()
+    {
+        const string undo = """ "only_on_fail": true """;
+        yield return new TestCaseData(new[] { S("look"), Gate("ok") }, "decline", ReceiptStatus.Succeeded, "gave").SetName("{m}(not_delivered)");
+        yield return new TestCaseData(new[] { S("look", """ "on_fail": {"goto": "u"} """), S("u", undo) }, "undo", ReceiptStatus.Succeeded, "gave").SetName("{m}(failed_and_undone)");
+        yield return new TestCaseData(new[] { S("look", """ "on_fail": {"goto": "u"} """), S("u", undo) }, "undo", ReceiptStatus.Failed, "gave").SetName("{m}(undo_failed)");
+        yield return new TestCaseData(new[] { S("look"), S("b") }, "cancel", ReceiptStatus.Succeeded, "stop").SetName("{m}(cancelled)");
+        yield return new TestCaseData(new[] { S("look"), S("b") }, "expire", ReceiptStatus.Succeeded, "stop").SetName("{m}(expired)");
+    }
+
+    [TestCaseSource(nameof(NotCompleted))]
+    public async Task A_child_that_ended_another_way_is_never_completed(string[] stages, string how, ReceiptStatus second, string stage)
+    {
+        await CellAsync(SampleSubFlows.File("plan", Flow("", Sub("run", "sample-child", """
+            "routes": { "completed": {"goto": "after"}, "escalated": {"goto": "gave"}, "halted": {"goto": "stop"} }
+            """), S("after"), S("gave"), S("stop"))), SampleSubFlows.File("sample-child", Flow("", stages)));
+        var parent = await StartAsync();
+        var child = ChildOf(parent);
+        switch (how)
+        {
+            case "decline":
+                var gate = await _cell.NextAsync(child, "look", Step());
+                await _cell.RespondAsync(gate, ((InternalCellDecision.AwaitHuman)gate.Decision).Wait.WaitId, "decline");
+                break;
+            case "undo":
+                await _cell.NextAsync(await _cell.NextAsync(child, "look", Step(status: ReceiptStatus.Failed)), "u", Step(status: second));
+                break;
+            case "cancel":
+                (await CancelAsync(child.ElsaInstanceId)).Ok.Should().BeTrue();
+                break;
+            case "expire":
+                (await ResumeAsync(child, expired: true)).Ok.Should().BeTrue();
+                break;
+        }
+        (await JoinAsync(parent, child.ElsaInstanceId, ChildOutcome.Completed)).Error.Should().Be("child_outcome_mismatch");
+        StageOf((await JoinAsync(parent, child.ElsaInstanceId, ChildOutcome.Halted)).Value!).Should().Be(stage);
+    }
+
+    // ── results that do not belong here ─────────────────────────────────
+
+    [Test]
+    public async Task Only_this_parents_child_is_accepted_from_its_owner_and_once()
+    {
+        await CellAsync(Parent(), Child());
+        var parent = await StartAsync();
+        var child = ChildOf(parent);
+        var otherParent = await StartAsync();
+        await _cell.NextAsync(child, "look", Step("found"));
+        await _cell.NextAsync(ChildOf(otherParent), "look", Step("found"));
+
+        (await JoinAsync(parent, "made-up", ChildOutcome.Completed)).Error.Should().Be("fan_in_mismatch");
+        (await JoinAsync(parent, ChildOf(otherParent).ElsaInstanceId, ChildOutcome.Completed)).Error.Should().Be("fan_in_mismatch");
+        (await JoinAsync(parent, child.ElsaInstanceId, ChildOutcome.Completed, caller: Other(tenant: "tenant-x"))).StatusCode.Should().Be(404);
+        (await JoinAsync(parent, child.ElsaInstanceId, ChildOutcome.Completed, caller: Other(seat: "seat-x"))).StatusCode.Should().Be(404);
+        (await JoinAsync(parent, child.ElsaInstanceId, ChildOutcome.Completed, stage: "after")).Error.Should().Be("stage_mismatch");
+
+        var after = (await JoinAsync(parent, child.ElsaInstanceId, ChildOutcome.Completed)).Value!;
+        (await JoinAsync(parent, child.ElsaInstanceId, ChildOutcome.Completed)).Error.Should().Be("stale_bookmark", "a repeat changes nothing");
+        (await JoinAsync(after, child.ElsaInstanceId, ChildOutcome.Completed, stage: "after")).Error.Should().Be("children_only_at_fan_in", "a late one neither");
+        StageOf((await ResumeAsync(after)).Value!).Should().Be("after");
+    }
+
+    [Test]
+    public async Task Only_the_owner_can_drive_or_cancel_a_child()
+    {
+        await CellAsync(Parent(), Child());
+        var child = ChildOf(await StartAsync());
+        foreach (var caller in new[] { Other(tenant: "tenant-x"), Other(seat: "seat-x") })
+        {
+            (await BridgeAsync(b => b.NextStepAsync(new InternalCellNextStepRequest
+            {
+                RunId = "run", Caller = caller, ElsaInstanceId = child.ElsaInstanceId, BookmarkToken = child.BookmarkToken, StepSeq = 1, StageId = "look", Receipt = Step("found"),
+            }, default))).StatusCode.Should().Be(404);
+            (await CancelAsync(child.ElsaInstanceId, caller)).StatusCode.Should().Be(404);
+            (await BridgeAsync(b => b.EventsAsync(new InternalCellEventsRequest { RunId = "run", Caller = caller, ElsaInstanceId = child.ElsaInstanceId }, default)))
+                .StatusCode.Should().Be(404);
+        }
+    }
+
+    [Test]
+    public async Task No_text_from_a_childs_client_reaches_the_cell()
+    {
+        await CellAsync(Parent(), Child());
+        var parent = await StartAsync();
+        var waiting = await _cell.NextAsync(ChildOf(parent), "look", new StepReceipt
+        {
+            Status = ReceiptStatus.Succeeded, ExecutedRole = BrainRole.Developer, Result = "wait", Notes = "PRIVATE_NOTE",
+        });
+        var wait = ((InternalCellDecision.AwaitHuman)waiting.Decision).Wait;
+        // The child is not one of the registered jobs, and its waits still follow the catalog rules.
+        (await BridgeAsync(b => b.RespondAsync(new InternalCellRespondRequest
+        {
+            RunId = "run", Caller = Caller(Pool), ElsaInstanceId = waiting.ElsaInstanceId, BookmarkToken = waiting.BookmarkToken,
+            WaitId = wait.WaitId, Choice = "yes", AnsweredBy = AnsweredBy.Auto,
+        }, default))).Error.Should().Be("approval_requires_user");
+        await _cell.RespondAsync(waiting, wait.WaitId, "yes", "PRIVATE_ANSWER");
+        await JoinAsync(parent, waiting.ElsaInstanceId, ChildOutcome.Completed, new StepReceipt { Status = ReceiptStatus.Succeeded, Notes = "PRIVATE_JOIN" });
+
+        foreach (var instance in await InstancesAsync())
+            JsonSerializer.Serialize(instance.WorkflowState).Should().NotContain("PRIVATE_").And.NotContain("Private summary");
+    }
+
+    // ── waiting for a person ────────────────────────────────────────────
+
+    [Test]
+    public async Task The_parent_shows_that_a_child_waits_for_a_person()
+    {
+        await CellAsync(Parent(), Child());
+        var parent = await StartAsync();
+        var child = ChildOf(parent);
+        (await ActiveAsync(parent.ElsaInstanceId)).ChildStates!.Single().State.Should().Be(ChildRunState.Running);
+
+        var waiting = await _cell.NextAsync(child, "look", Step("wait"));
+        var active = await ActiveAsync(parent.ElsaInstanceId);
+        active.WaitingFor.Should().Be("children");
+        active.ChildStates!.Single().Should().BeEquivalentTo(new { ChildRunId = child.ElsaInstanceId, State = ChildRunState.WaitingForPerson });
+        active.Children!.Single().Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>();
+        BrainCellWire.Serialize(active).Should().Contain("\"state\":\"waiting_for_person\"");
+
+        // Asking again for where the parent is says the same.
+        var again = Spawned((await ResumeAsync(parent)).Value!);
+        again.ChildStates!.Single().State.Should().Be(ChildRunState.WaitingForPerson);
+        again.Children.Should().BeEmpty("no child is at a step");
+
+        await _cell.RespondAsync(waiting, ((InternalCellDecision.AwaitHuman)waiting.Decision).Wait.WaitId, "no");
+        StageOf((await JoinAsync(parent, child.ElsaInstanceId, ChildOutcome.Halted)).Value!).Should().Be("stop");
+    }
+
+    // ── three levels ────────────────────────────────────────────────────
+
+    /// <summary>plan → sample-mid → sample-child.</summary>
+    private async Task<(InternalCellDirectiveResponse Root, InternalCellDirectiveResponse Mid, InternalCellDirectiveResponse Leaf)> ThreeLevelsAsync()
+    {
+        await CellAsync(SampleSubFlows.File("plan", Flow("", Sub("run", "sample-mid"), S("after"))),
+            SampleSubFlows.File("sample-mid", Flow("", S("first"), Sub("deep", "sample-child"), S("last"))), Leaf());
+        var root = await StartAsync();
+        var mid = await _cell.NextAsync(ChildOf(root), "first", Step());
+        return (root, mid, ChildOf(mid));
+    }
+
+    [Test]
+    public async Task A_child_can_start_a_child()
+    {
+        var (root, mid, leaf) = await ThreeLevelsAsync();
+        (await ActiveAsync(root.ElsaInstanceId)).Children!.Single().Children!.Single().ElsaInstanceId.Should().Be(leaf.ElsaInstanceId);
+
+        await _cell.NextAsync(leaf, "look", Step());
+        (await JoinAsync(root, leaf.ElsaInstanceId, ChildOutcome.Completed)).Error.Should().Be("fan_in_mismatch", "a grandchild belongs to its own parent");
+        var last = (await JoinAsync(mid, leaf.ElsaInstanceId, ChildOutcome.Completed, stage: "deep")).Value!;
+        await _cell.NextAsync(last, "last", Step());
+        StageOf((await JoinAsync(root, mid.ElsaInstanceId, ChildOutcome.Completed)).Value!).Should().Be("after");
+    }
+
+    [Test]
+    public async Task Cancelling_the_root_cancels_every_level()
+    {
+        var (root, _, leaf) = await ThreeLevelsAsync();
+        (await CancelAsync(root.ElsaInstanceId)).Value!.Decision.Should().BeOfType<InternalCellDecision.Halt>();
+        (await LiveAsync()).Should().Be(0);
+        (await BridgeAsync(b => b.NextStepAsync(new InternalCellNextStepRequest
+        {
+            RunId = "run", Caller = Caller(Pool), ElsaInstanceId = leaf.ElsaInstanceId, BookmarkToken = leaf.BookmarkToken, StepSeq = 1, StageId = "look", Receipt = Step(),
+        }, default))).Error.Should().Be("instance_finished");
+    }
+
+    [Test]
+    public async Task When_the_root_expires_every_level_ends()
+    {
+        var (root, _, _) = await ThreeLevelsAsync();
+        (await ResumeAsync(root, expired: true)).Value!.Decision.Should().BeOfType<InternalCellDecision.Halt>().Which.Reason.Code.Should().Be(HaltCode.RunExpired);
+        (await LiveAsync()).Should().Be(0);
+    }
+
+    [Test]
+    public async Task The_deadline_for_forgotten_runs_ends_every_level()
+    {
+        var (root, _, _) = await ThreeLevelsAsync();
+        using (var scope = _cell.Services.CreateScope())
+        {
+            var bridge = (ElsaBrainCellBridgeService)scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
+            (await bridge.ExpireParkedRunAsync(root.ElsaInstanceId, DateTimeOffset.UtcNow.AddDays(1), default)).Should().BeTrue();
+        }
+        (await LiveAsync()).Should().Be(0);
+    }
+
+    [Test]
+    public async Task A_question_two_levels_down_shows_at_the_top_and_keeps_the_run_open()
+    {
+        await CellAsync(SampleSubFlows.File("plan", Flow("", Sub("run", "sample-mid"))),
+            SampleSubFlows.File("sample-mid", Flow("", S("first"), Sub("deep", "sample-child"))),
+            SampleSubFlows.File("sample-child", Flow("", S("look"), Gate("ok"))));
+        var root = await StartAsync();
+        var mid = await _cell.NextAsync(ChildOf(root), "first", Step());
+        await _cell.NextAsync(ChildOf(mid), "look", Step());
+
+        (await ActiveAsync(root.ElsaInstanceId)).ChildStates!.Single().Should()
+            .BeEquivalentTo(new { ChildRunId = mid.ElsaInstanceId, State = ChildRunState.WaitingForPerson });
+        using var scope = _cell.Services.CreateScope();
+        var bridge = (ElsaBrainCellBridgeService)scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
+        (await bridge.ExpireParkedRunAsync(root.ElsaInstanceId, DateTimeOffset.UtcNow.AddDays(1), default)).Should().BeFalse();
+        (await LiveAsync()).Should().Be(3);
+    }
+
+    // ── a crash between the spawn and the saved parent ──────────────────
+
+    private static Task Crash() => throw new InvalidOperationException("the cell went down");
+
+    [Test]
+    public async Task A_crash_after_the_child_started_neither_loses_it_nor_starts_another()
+    {
+        await CellAsync(Parent(), Child());
+        (await TryStartAsync("plan", "run-crash", Crash)).Error.Should().Be("fan_out_failed");
+        var before = (await InstancesAsync()).Single(i => i.ParentWorkflowInstanceId is not null);
+        before.Status.Should().Be(WorkflowStatus.Running, "the client may already have been told about it");
+
+        var parent = await StartAsync(runId: "run-crash");
+        ChildOf(parent).ElsaInstanceId.Should().Be(before.Id);
+        ChildOf(await StartAsync(runId: "run-crash")).Should().BeEquivalentTo(ChildOf(parent), "a start sent again says the same");
+        (await InstancesAsync()).Should().HaveCount(2);
+
+        await _cell.NextAsync(ChildOf(parent), "look", Step("found"));
+        StageOf((await JoinAsync(parent, before.Id, ChildOutcome.Completed)).Value!).Should().Be("after");
+    }
+
+    [Test]
+    public async Task A_run_left_between_the_two_is_listed_and_can_be_picked_up_or_closed()
+    {
+        await CellAsync(Parent(), Child());
+        await TryStartAsync("plan", "run-crash", Crash);
+        var root = (await InstancesAsync()).Single(i => i.ParentWorkflowInstanceId is null);
+        var active = await ActiveAsync(root.Id);
+        active.WaitingFor.Should().Be("children");
+        InternalCellDirectiveResponse at = new()
+        {
+            ElsaInstanceId = root.Id, BookmarkToken = active.BookmarkToken, WorkflowVersion = "x", PackVersion = "x", Decision = new InternalCellDecision.NotDelivered(),
+        };
+        Spawned((await ResumeAsync(at)).Value!).Children.Should().ContainSingle();
+
+        await TryStartAsync("plan", "run-crash-2", Crash);
+        var second = (await InstancesAsync()).Single(i => i.ParentWorkflowInstanceId is null && i.Id != root.Id);
+        at = new()
+        {
+            ElsaInstanceId = second.Id, BookmarkToken = (await ActiveAsync(second.Id)).BookmarkToken, WorkflowVersion = "x", PackVersion = "x", Decision = new InternalCellDecision.NotDelivered(),
+        };
+        (await ResumeAsync(at, expired: true)).Value!.Decision.Should().BeOfType<InternalCellDecision.Halt>().Which.Reason.Code.Should().Be(HaltCode.RunExpired);
+        (await InstancesAsync()).Where(i => i.Id == second.Id || i.ParentWorkflowInstanceId == second.Id).Should().OnlyContain(i => i.Status == WorkflowStatus.Finished);
+    }
+
+    [Test]
+    public async Task A_child_that_never_got_to_a_step_is_started_afresh_under_the_same_id()
+    {
+        await CellAsync(Parent(), Child());
+        await TryStartAsync("plan", "run-crash", Crash);
+        var half = (await InstancesAsync()).Single(i => i.ParentWorkflowInstanceId is not null);
+        half.WorkflowState.Properties.Remove(DesktopStepMailbox.DirectiveProperty);
+        using (var scope = _cell.Services.CreateScope())
+            await scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>().SaveAsync(half);
+
+        var child = ChildOf(await StartAsync(runId: "run-crash"));
+        child.ElsaInstanceId.Should().Be(half.Id);
+        (await _cell.NextAsync(child, "look", Step("found"))).Decision.Should().BeOfType<InternalCellDecision.Complete>();
+    }
+
+    [Test]
+    public async Task A_crash_after_the_wait_was_claimed_is_repaired_too()
+    {
+        await CellAsync(Parent(), Child());
+        await TryStartAsync("plan", "run-crash", Crash);
+        var root = (await InstancesAsync()).Single(i => i.ParentWorkflowInstanceId is null);
+        using (var scope = _cell.Services.CreateScope())
+            await scope.ServiceProvider.GetRequiredService<IBookmarkStore>().DeleteAsync(new BookmarkFilter { WorkflowInstanceId = root.Id });
+        ChildOf(await StartAsync(runId: "run-crash")).Should().NotBeNull();
+        (await InstancesAsync()).Should().HaveCount(2);
+    }
+
+    // ── versions ────────────────────────────────────────────────────────
+
+    [Test]
+    public async Task Flows_that_cannot_be_started_together_are_refused_at_load()
+    {
+        await CellAsync(Leaf());
+        await FluentActions.Awaiting(() => BuildCellAsync(Pool, new[] { Parent() })).Should().ThrowAsync<InvalidOperationException>().WithMessage("*plan@1.0.0*");
+    }
+}

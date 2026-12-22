@@ -493,6 +493,41 @@ public class BrainFlowStoreTests
         (await StartAsync("desktop-triage")).Reason.Should().Be(BrainFlowReasons.NotInStore);
     }
 
+    // ── flows that start other flows ────────────────────────────────────
+
+    private static BrainFlowFile PlanCaller(string version, string child = "^1.0.0")
+        => SampleSubFlows.File("plan", BrainCellRoutesTests.Flow("", SampleSubFlows.Sub("run", "sample-child", version: child)), version: version);
+
+    private static Published Six(BrainFlowFile file, string? calls = null)
+        => Entry(file, """{"engine":">=6"}""") with { Calls = calls };
+
+    [Test]
+    public async Task A_child_runs_on_the_version_pinned_in_the_index_not_the_newest()
+    {
+        Publish(1, Six(PlanCaller("1.0.0"), """{"sample-child": "1.0.0"}"""), Entry(SampleSubFlows.Leaf(), """{"engine":">=2"}"""),
+            Entry(SampleSubFlows.Leaf(version: "1.1.0"), """{"engine":">=2"}"""));
+        await BootAsync();
+
+        var body = (await StartAsync("plan")).Value!.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>().Subject.Body;
+        (await RunPropertyAsync(body.Children.Single().ElsaInstanceId, DesktopStepMailbox.FlowVersionProperty)).Should().Be("1.0.0");
+    }
+
+    [TestCase(null)]
+    [TestCase("""{"sample-child": "1.2.0"}""")]
+    [TestCase("""{"sample-child": "newest"}""")]
+    [TestCase("""{"other": "1.0.0"}""")]
+    [TestCase("[]")]
+    public async Task A_caller_without_a_usable_pin_is_skipped_for_the_version_before(string? calls)
+    {
+        Publish(1, Entry(SampleSubFlows.File("plan", BrainCellRoutesTests.Flow("", BrainCellRoutesTests.S("a"))), """{"engine":">=2"}"""),
+            Six(PlanCaller("1.1.0"), calls), Entry(SampleSubFlows.Leaf(), """{"engine":">=2"}"""));
+        await BootAsync();
+
+        Failure().Should().BeNull("the index is good");
+        (await StartAsync("plan")).Value!.FlowVersion.Should().Be("1.0.0");
+        _logs.Text.Should().Contain("plan@1.1.0").And.Contain(BrainFlowValidator.InvalidSubFlow);
+    }
+
     private Published Unloadable(string version)
         => Entry(Flow, version, Changed(version, d => d["root"]!["activities"]![1]!["type"] = "Elsa.NoSuchActivity"));
 
@@ -819,7 +854,7 @@ public class BrainFlowStoreTests
 
     // ── flows and the store ─────────────────────────────────────────────
 
-    private sealed record Published(string FlowId, string Version, string Json, string Requires);
+    private sealed record Published(string FlowId, string Version, string Json, string Requires, string? Calls = null);
 
     private static BrainFlowFile Sample(string id, string version) => BrainFlowFiles.In("samples").Single(f => f.Key == $"{id}@{version}");
 
@@ -872,6 +907,7 @@ public class BrainFlowStoreTests
                     ["path"] = $"flows/{f.FlowId}/{f.Version}.json", ["sha256"] = BrainFlowCatalog.Sha256Of(bytes), ["size"] = bytes.Length,
                     ["requires"] = JsonNode.Parse(f.Requires),
                 };
+                if (f.Calls is not null) versions[f.Version]!["calls"] = JsonNode.Parse(f.Calls);
             }
             flows[flow.Key] = new JsonObject { ["source"] = "brain", ["active"] = active ?? flow.Last().Version, ["versions"] = versions };
         }
