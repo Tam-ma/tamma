@@ -77,6 +77,7 @@ public class InitCatalogFlow : CodeActivity
 
         StateJson.Set(context, CatalogFlowPolicy.Serialize(initial));
         RunContextRules.RecordStart(context, initial.CurrentStageId);
+        DesktopFileIssue.RecordFollowUpStart(context, workflowId);
         if (!initial.IsTerminal)
             DesktopEventLedger.Append(context, DesktopRunEventKinds.StageChanged, stageId: initial.CurrentStageId, toStage: initial.CurrentStageId);
     }

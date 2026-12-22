@@ -117,7 +117,7 @@ public static class BrainCellEndpoints
     public static IServiceCollection AddBrainFlowStore(this IServiceCollection services, BrainFlowStoreOptions flows)
     {
         services.AddBrainFlowState(flows);
-        if (flows.Missing.Count == 0) services.TryAddSingleton<IBrainFlowObjectStore, S3BrainFlowObjectStore>();
+        if (flows.Missing.Count == 0) services.TryAddSingleton<IBrainFlowObjectStore>(_ => new RelayBrainFlowObjectStore(flows));
         services.AddSingleton<BrainFlowStoreReader>();
         return services;
     }
