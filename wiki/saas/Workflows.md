@@ -20,8 +20,8 @@ Each page below was checked against the C# source. A page says who starts the wo
 | 8 | **Branch Creation** | `branch-creation` | Creates the feature branch | [Details](Workflow-Branch-Creation) |
 | 9 | **Pull Request** | `pull-request` | Opens or reuses the issue's pull request | [Details](Workflow-Pull-Request) |
 | 10 | **Test Case Creation** | `test-case-creation` | Writes a test specification through the document lifecycle | [Details](Workflow-Test-Case-Creation) |
-| 11 | **TDD Cycle** | `tdd-cycle` | Red-green-refactor for one task | [Details](Workflow-TDD-Cycle) |
-| 12 | **TDD With Debug Retry** | `tdd-with-debug-retry` | TDD Cycle with up to 3 debug rounds | [Details](Workflow-TDD-With-Debug-Retry) |
+| 11 | **TDD Cycle** | `tdd-cycle` | One task as one agent run, then CI on the pushed commit | [Details](Workflow-TDD-Cycle) |
+| 12 | **TDD With Debug Retry** | `tdd-with-debug-retry` | A failed task again, with a diagnosis, up to 3 times | [Details](Workflow-TDD-With-Debug-Retry) |
 | 13 | **Testing Pipeline** | `testing-pipeline` | Triggers CI, waits, runs the quality gate and an auto-fix loop | [Details](Workflow-Testing-Pipeline) |
 | 14 | **CI With Debug Retry** | `ci-with-debug-retry` | Testing Pipeline with up to 3 debug rounds | [Details](Workflow-CI-With-Debug-Retry) |
 | 15 | **Debugging** | `debugging` | Diagnose, try a fix per hypothesis, re-test | [Details](Workflow-Debugging) |
@@ -144,7 +144,7 @@ ADL Orchestrator (restarts itself)
     ├── Branch Sync
     ├── Test Case Creation → Document Lifecycle
     ├── coding agent run per task; on failure TDD With Debug Retry
-    │   └── TDD Cycle, Debugging → Debug Diagnosis, Testing Pipeline
+    │   └── Debug Diagnosis, TDD Cycle → agent run, Testing Pipeline
     ├── CI With Debug Retry → Testing Pipeline, Debugging
     ├── Security Scan → Code Review Panel
     ├── Final Acceptance → Update Issue Status; gaps go back to a coding agent run

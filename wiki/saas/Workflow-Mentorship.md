@@ -38,6 +38,10 @@ An earlier version of this page had a hand-drawn diagram of all 28 states here. 
 ### Review Iteration (max 5)
 `REVIEW -> [ChangesRequested] -> GUIDE_FIXES -> RE_REQUEST -> REVIEW`
 
+### Before the implementation
+
+The story's repository, default branch and text come from the story lookup. The workflow makes the branch `feature/<story id>` (or reuses it), and [TDD Cycle](Workflow-TDD-Cycle) runs the story as one agent run on it. The quality gate tests the same branch. A story without a repository ends the cycle with `no-branch`; it never counts as done.
+
 ## How each step decides
 
 Every routing step decides from the result of the step before it. A missing or unreadable result takes the failing or escalating route; nothing is decided at random.

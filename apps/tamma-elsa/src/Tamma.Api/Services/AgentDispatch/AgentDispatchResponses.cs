@@ -90,6 +90,11 @@ public sealed record AgentRunResultsResult : IAgentDispatchResult
     public int? PrNumber { get; init; }
     public string? PrUrl { get; init; }
     public string CommitSha { get; init; } = string.Empty;
+
+    /// <summary>True when <see cref="CommitSha"/> is the one this run's own result names; false when
+    /// it is the live branch head read in its place, which anyone may have pushed.</summary>
+    public bool CommitShaFromResult { get; init; }
+
     public IReadOnlyList<string> FilesChanged { get; init; } = Array.Empty<string>();
     public int CommitsCount { get; init; }
     public bool? ChecksPassed { get; init; }

@@ -206,6 +206,9 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
     [Output(Description = "HEAD commit SHA")]
     public Output<string> CommitSha { get; set; } = default!;
 
+    [Output(Description = "True when the commit SHA is the one the run's own result names; false when it is the live branch head read in its place")]
+    public Output<bool> CommitShaFromResult { get; set; } = default!;
+
     [Output(Description = "JSON-serialized array of changed file paths")]
     public Output<string> FilesChangedJson { get; set; } = default!;
 
@@ -1369,6 +1372,7 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
         PrNumber.Set(context, r.PrNumber);
         PrUrl.Set(context, r.PrUrl);
         CommitSha.Set(context, r.CommitSha);
+        CommitShaFromResult.Set(context, r.CommitShaFromResult);
         FilesChangedJson.Set(context, System.Text.Json.JsonSerializer.Serialize(r.FilesChanged));
         CommitsCount.Set(context, r.CommitsCount);
         ChecksPassed.Set(context, r.ChecksPassed);

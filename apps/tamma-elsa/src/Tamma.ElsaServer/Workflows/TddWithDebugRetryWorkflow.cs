@@ -8,6 +8,8 @@ using Elsa.Workflows.Memory;
 using Elsa.Workflows.Models;
 using Elsa.Workflows.Runtime.Activities;
 using Tamma.Activities.ADL;
+using Tamma.Core.Debugging;
+using Tamma.ElsaServer.Workflows.Helpers;
 using FlowEndpoint = Elsa.Workflows.Activities.Flowchart.Models.Endpoint;
 using FlowConnection = Elsa.Workflows.Activities.Flowchart.Models.Connection;
 
@@ -16,41 +18,26 @@ using static Tamma.ElsaServer.Workflows.ActivityDisplayTextExtensions;
 namespace Tamma.ElsaServer.Workflows;
 
 /// <summary>
-/// TDD with Debug Retry sub-workflow — a pivot-clean orchestrator that wraps the
-/// <c>tdd-cycle</c> red-green-refactor workflow in a graph-enforced, bounded
-/// debug-retry loop. On a TDD failure it dispatches the <c>debugging</c> workflow and
-/// re-runs the cycle, up to <c>maxRetries</c> (default 3), then emits a
-/// <c>success</c>/<c>errorMessage</c> contract. Holds no provider key — all LLM work
-/// is inside the dispatched sub-workflows (mediated through <c>llm-call</c>).
+/// TDD with debug retry: brings one failed task to a tested commit, in a bounded loop. Each round
+/// diagnoses the last failure (<c>debug-diagnosis</c>, senior_developer / debug-rootcause) and runs
+/// <c>tdd-cycle</c> again with the failure and the diagnosis: one agent run on the task's branch,
+/// a check that the branch head moved, and CI on that commit. The next round gets the new failure.
 ///
-/// <para>Build-out (completeness audit 2026-06-22, <c>TddWithDebugRetry.md</c>): the
-/// thin extraction grew an explicit <b>exhaustion terminal</b> (a loud
-/// <c>TDD_DEBUG.RETRY.EXHAUSTED</c> event + <c>success=false</c> with the REAL
-/// underlying failure surfaced, never a silent success or a generic "limit reached"
-/// string), run-level <c>TDD_DEBUG.*</c> DCB events via the durable engine drain, a
-/// reset-on-entry attempt counter exposed as output (sibling parity with
-/// <c>CiWithDebugRetryWorkflow</c>), a stable per-issue session id so retries correlate
-/// into one TDD session, and — critically for an orchestrator — routing of EVERY
-/// dispatched sub-workflow outcome to a terminal: the <c>debugging</c> result is now
-/// inspected, so a debugger escalation short-circuits to a loud failure instead of
-/// looping back and burning a retry on a known-unfixable failure. No dangling /
-/// silent-failure edge; the bound is enforced by the <c>TddDebugGuard</c> FlowDecision.</para>
+/// <para>A caller whose run already failed passes <c>failure</c>, so the loop starts with a
+/// diagnosis. A diagnosis that could not be made does not stop the loop: the agent still gets the
+/// failure, and only a tested commit ends it with success. A failure another run cannot fix (a
+/// person stopped the run, no branch, no CI) ends it at once with its reason.</para>
 ///
 /// Flow:
-///   init (reset attempt, derive sessionId)
-///     → EmitCycleStarted → DispatchTddCycle → TddSuccess?
-///       True  → EmitCyclePassed → EmitCompletedSuccess → FinishSuccess → Finish
-///       False → EmitCycleFailed → TddDebugGuard?
-///         False (exhausted) → EmitRetryExhausted → FinishFailure → Finish
-///         True  (budget left) → IncrTddDebug → EmitDebugAttempted → DispatchTddDebugging
-///                               → DebuggerEscalated?
-///                                 True  (debugger escalated) → EmitDebuggerEscalated → FinishFailure → Finish
-///                                 False (debugger fixed)     → EmitCycleStarted (loop)
+///   init → failure known? —False→ STARTED → tdd-cycle → passed? —True→ success
+///            │True                    ↑                     └False→ FAILED → another run can help?
+///            ↓                        │                                        True → failure known?
+///          budget left? —True→ diagnose                                        False → stopped, failure
+///            └False→ exhausted, failure
 ///
-/// Inputs:  storyId, planJson, repositoryUrl, branchName, skillLevel, issueNumber,
-///          tenantId, maxRetries (optional)
-/// Outputs: success (bool), errorMessage (string), finishReason (string),
-///          tddDebugAttempt (int)
+/// Inputs:  storyId, planJson (the task), repositoryUrl, branchName, failure, workItemJson,
+///          conventions, role, action, skillLevel, issueNumber, tenantId, maxRetries (default 3)
+/// Outputs: success, errorMessage, finishReason, tddDebugAttempt, commitSha
 /// </summary>
 public class TddWithDebugRetryWorkflow : WorkflowBase
 {
@@ -75,21 +62,32 @@ public class TddWithDebugRetryWorkflow : WorkflowBase
         // invocation — including a re-dispatch from a parent re-run — gets the full
         // retry budget regardless of any stale counter (sibling parity with
         // CiWithDebugRetryWorkflow's ciRetryCount reset).
+        var workItemJson = builder.WithVariable<string>("WorkItemJson", "").Persisted();
+        var conventions = builder.WithVariable<string>("Conventions", "").Persisted();
+        var role = builder.WithVariable<string>("Role", "").Persisted();
+        var action = builder.WithVariable<string>("Action", "").Persisted();
         var tddDebugAttempt = builder.WithVariable<int>("TddDebugAttempt", 0).Persisted();
         var maxRetries = builder.WithVariable<int>("MaxRetries", 3).Persisted();
         // Stable per-issue/story TDD session id, derived once in init and shared by the
         // tdd-cycle and debugging dispatches so retries correlate into ONE TDD session
         // (instead of a fresh Guid per dispatch). Lets resumed runs dedupe.
         var sessionId = builder.WithVariable<string>("SessionId", "").Persisted();
-        // Real underlying failure detail captured from the failing tdd-cycle result so
-        // the failure terminal can surface the actual cause (not a generic string).
-        var lastTddError = builder.WithVariable<string>("LastTddError", "TDD cycle failed").Persisted();
-        // The terminal failure reason: tdd-not-converged (exhausted) vs debugger-escalated.
+        // What failed last, with what the agent and CI said. Empty until something failed. Only the
+        // next run and the diagnosis get it; events and the caller get lastReason in fixed words.
+        var lastTddError = builder.WithVariable<string>("LastTddError", "").Persisted();
+        var lastReason = builder.WithVariable<string>("LastReason", "").Persisted();
+        // tdd-not-converged (budget used up), or the cycle's own reason when no other run can help.
         var finishReason = builder.WithVariable<string>("FinishReason", TddDebugEvents.ReasonNotConverged).Persisted();
+        // The last diagnosis: its hypotheses (JSON array) and its document id.
+        var diagnosis = builder.WithVariable<string>("Diagnosis", "").Persisted();
+        var diagnosisDocumentId = builder.WithVariable<string>("DiagnosisDocumentId", "").Persisted();
+        // Its own id per attempt: a diagnosis is a document of its session, and an accepted
+        // document of the same session is returned again instead of a new diagnosis.
+        var diagnosisSessionId = builder.WithVariable<string>("DiagnosisSessionId", "").Persisted();
 
         // DispatchWorkflow result capture
         var tddResult = builder.WithVariable<IDictionary<string, object>?>().Persisted();
-        var debugResult = builder.WithVariable<IDictionary<string, object>?>().Persisted();
+        var diagnosisResult = builder.WithVariable<IDictionary<string, object>?>().Persisted();
 
         // ================================================================
         // INIT: Capture inputs, reset counter, derive a stable session id
@@ -118,6 +116,13 @@ public class TddWithDebugRetryWorkflow : WorkflowBase
 
                 var resolvedStory = ctx.GetInput<string>("storyId") ?? "";
 
+                workItemJson.Set(ctx, ctx.GetInput<string>("workItemJson") ?? "");
+                conventions.Set(ctx, ctx.GetInput<string>("conventions") ?? "");
+                role.Set(ctx, ctx.GetInput<string>("role") ?? "");
+                action.Set(ctx, ctx.GetInput<string>("action") ?? "");
+                lastTddError.Set(ctx, ctx.GetInput<string>("failure") ?? "");
+                lastReason.Set(ctx, string.IsNullOrWhiteSpace(ctx.GetInput<string>("failure")) ? "" : TddTaskRun.Reason.EarlierFailure);
+
                 // Reset the retry counter on every entry (full budget per invocation).
                 tddDebugAttempt.Set(ctx, 0);
 
@@ -134,6 +139,12 @@ public class TddWithDebugRetryWorkflow : WorkflowBase
             })
         };
         initInputs.SetDisplayText("Init Inputs");
+
+        // The one entry of the loop. A failure to work from (the caller's, or the last cycle's)
+        // goes to the budget check and the diagnosis; without one the first cycle starts.
+        var failureKnown = new FlowDecision(ctx => !string.IsNullOrWhiteSpace(lastTddError.Get(ctx)))
+        { Id = "FailureKnown", Name = "Failure Known?" };
+        failureKnown.SetDisplayText("Failure Known?");
 
         // ================================================================
         // DCB: TDD_DEBUG.CYCLE.STARTED — emitted before EACH cycle dispatch
@@ -165,7 +176,13 @@ public class TddWithDebugRetryWorkflow : WorkflowBase
                 ["sessionId"] = sessionId.Get(ctx),
                 ["storyId"] = storyId.Get(ctx),
                 ["taskDescription"] = planJson.Get(ctx),
-                ["taskFiles"] = new List<string>(),
+                ["failure"] = lastTddError.Get(ctx) ?? "",
+                ["diagnosis"] = diagnosis.Get(ctx) ?? "",
+                ["issueNumber"] = issueNumber.Get(ctx),
+                ["workItemJson"] = workItemJson.Get(ctx) ?? "",
+                ["conventions"] = conventions.Get(ctx) ?? "",
+                ["role"] = role.Get(ctx) ?? "",
+                ["action"] = action.Get(ctx) ?? "",
                 ["repositoryUrl"] = repositoryUrl.Get(ctx),
                 ["branchName"] = branchName.Get(ctx),
                 ["skillLevel"] = skillLevel.Get(ctx),
@@ -219,14 +236,19 @@ public class TddWithDebugRetryWorkflow : WorkflowBase
         emitCompletedSuccess.SetDisplayText("Emit TDD_DEBUG.COMPLETED.SUCCESS");
 
         // ================================================================
-        // DCB: TDD_DEBUG.CYCLE.FAILED (failure path) — also captures the REAL error
-        //      detail so the eventual failure terminal can surface the cause.
+        // DCB: TDD_DEBUG.CYCLE.FAILED (failure path) — also captures the reason
+        //      and the full evidence for the next round.
         // ================================================================
         var captureTddError = new SetVariable
         {
             Id = "CaptureTddError", Name = "Capture TDD Error",
             Variable = lastTddError,
-            Value = new Input<object?>(ctx => (object)GetTddErrorOutput(tddResult.Get(ctx)))
+            Value = new Input<object?>(ctx =>
+            {
+                var (reason, failure) = ReadFailure(tddResult.Get(ctx));
+                lastReason.Set(ctx, reason);
+                return (object)failure;
+            })
         };
         captureTddError.SetDisplayText("Capture TDD Error");
 
@@ -240,9 +262,15 @@ public class TddWithDebugRetryWorkflow : WorkflowBase
             TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
             Attempt = new Input<int>(ctx => tddDebugAttempt.Get(ctx)),
             MaxRetries = new Input<int>(ctx => maxRetries.Get(ctx)),
-            ErrorDetail = new Input<string?>(ctx => lastTddError.Get(ctx)),
+            FailureReason = new Input<string?>(ctx => lastReason.Get(ctx)),
         };
         emitCycleFailed.SetDisplayText("Emit TDD_DEBUG.CYCLE.FAILED");
+
+        // A person's stop, a missing branch or a platform without CI is not fixed by another run.
+        var canRetry = new FlowDecision(ctx =>
+            tddResult.Get(ctx)?.TryGetValue("retryable", out var r) == true && Tamma.Activities.ResumeInput.AsBool(r))
+        { Id = "CanRetry", Name = "Can Another Run Help?" };
+        canRetry.SetDisplayText("Can Another Run Help?");
 
         // ================================================================
         // TDD Debug retry guard (graph-enforced bound: < maxRetries)
@@ -259,7 +287,12 @@ public class TddWithDebugRetryWorkflow : WorkflowBase
             Id = "IncrTddDebug",
             Name = "Increment TDD Debug",
             Variable = tddDebugAttempt,
-            Value = new Input<object?>(ctx => (object)(tddDebugAttempt.Get(ctx) + 1))
+            Value = new Input<object?>(ctx =>
+            {
+                var attempt = tddDebugAttempt.Get(ctx) + 1;
+                diagnosisSessionId.Set(ctx, $"{sessionId.Get(ctx)}-{ctx.GetWorkflowExecutionContext().Id}-{attempt}");
+                return (object)attempt;
+            })
         };
         incrementTddDebug.SetDisplayText("Increment TDD Debug");
 
@@ -276,80 +309,75 @@ public class TddWithDebugRetryWorkflow : WorkflowBase
             TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
             Attempt = new Input<int>(ctx => tddDebugAttempt.Get(ctx)),
             MaxRetries = new Input<int>(ctx => maxRetries.Get(ctx)),
-            ErrorDetail = new Input<string?>(ctx => lastTddError.Get(ctx)),
+            FailureReason = new Input<string?>(ctx => lastReason.Get(ctx)),
         };
         emitDebugAttempted.SetDisplayText("Emit TDD_DEBUG.DEBUG.ATTEMPTED");
 
         // ================================================================
-        // Dispatch debugging for TDD failure (shares the stable session id)
+        // Diagnose the last failure (the stored senior_developer / debug-rootcause prompt)
         // ================================================================
-        var dispatchTddDebugging = new DispatchWorkflow
+        var dispatchDiagnosis = new DispatchWorkflow
         {
-            Id = "DispatchTddDebugging",
-            Name = "Debug TDD Failure",
-            WorkflowDefinitionId = new("debugging"),
+            Id = "DispatchTddDiagnosis",
+            Name = "Diagnose The Failure",
+            WorkflowDefinitionId = new(DebugDiagnosisWorkflow.DebugDiagnosisDefinitionId),
             Input = new(ctx => new Dictionary<string, object>
             {
-                ["sessionId"] = sessionId.Get(ctx),
-                ["storyId"] = storyId.Get(ctx),
-                ["debugContextMode"] = "TddFailure",
-                ["errorOutput"] = lastTddError.Get(ctx),
-                ["repositoryUrl"] = repositoryUrl.Get(ctx),
-                ["branchName"] = branchName.Get(ctx),
-                ["skillLevel"] = skillLevel.Get(ctx),
-                ["tenantId"] = tenantId.Get(ctx),
-                // The fix is an agent run on the branch, filed against this issue.
-                ["issueNumber"] = issueNumber.Get(ctx),
-                // Story 39-15 (D4) — capture the prior attempt's typed diagnosis id (additive
-                // debugging output) so attempt N's Diagnosis supersedes N-1's (the time-travel
-                // lineage). Empty on the first attempt; carried from the previous debugResult after.
-                ["priorDiagnosisDocumentId"] = ReadDiagnosisDocumentId(debugResult.Get(ctx)),
+                ["sessionId"] = diagnosisSessionId.Get(ctx) ?? "",
+                ["storyId"] = storyId.Get(ctx) ?? "",
+                ["mode"] = "TddFailure",
+                ["errorContext"] = lastTddError.Get(ctx) ?? "",
+                ["testContext"] = planJson.Get(ctx) ?? "",
+                // The last diagnosis did not lead to a passing commit: the new one replaces it.
+                ["previousContext"] = diagnosis.Get(ctx) ?? "",
+                ["supersedesDocumentId"] = diagnosisDocumentId.Get(ctx) ?? "",
+                ["tenantId"] = tenantId.Get(ctx) ?? "",
+                ["repository"] = repositoryUrl.Get(ctx) ?? "",
             }),
             WaitForCompletion = new(true),
-            Result = new(debugResult)
+            Result = new(diagnosisResult)
         };
-        dispatchTddDebugging.SetDisplayText("Debug TDD Failure");
+        dispatchDiagnosis.SetDisplayText("Diagnose The Failure");
 
-        // ================================================================
-        // Debugger escalation gate — INSPECT the dispatched debugging result.
-        // The debugging workflow returns success=false when it ESCALATED (could not
-        // fix). True here => escalated => short-circuit to a loud failure instead of
-        // looping back and burning a retry on a known-unfixable failure (cap. 9).
-        // ================================================================
-        // Resolved only when the debugger reported success=true, which it sets only after CI
-        // passed on the commit its fix pushed. Anything else (including no result) escalates.
-        var debuggerEscalated = new FlowDecision(ctx => !DebuggingWorkflow.IsResolved(debugResult.Get(ctx)))
-        { Id = "DebuggerEscalated", Name = "Debugger Escalated?" };
-        debuggerEscalated.SetDisplayText("Debugger Escalated?");
-
-        var setReasonEscalated = new SetVariable
+        // Only an accepted diagnosis is passed on; without one the agent works from the failure.
+        var readDiagnosis = new SetVariable
         {
-            Id = "SetReasonEscalated", Name = "Set Reason Escalated",
-            Variable = finishReason,
+            Id = "ReadDiagnosis", Name = "Read Diagnosis",
+            Variable = diagnosis,
             Value = new Input<object?>(ctx =>
             {
-                // The caller sees why the debugger did not resolve it (no commit, CI on another
-                // commit, missing evidence...), not only the TDD error that started it.
-                lastTddError.Set(ctx, BuildEscalationDetail(debugResult.Get(ctx), lastTddError.Get(ctx)));
-                return (object)TddDebugEvents.ReasonDebuggerEscalated;
+                var (hypotheses, documentId) = ReadAcceptedDiagnosis(diagnosisResult.Get(ctx));
+                if (documentId.Length > 0) diagnosisDocumentId.Set(ctx, documentId);
+                return (object)hypotheses;
             })
         };
-        setReasonEscalated.SetDisplayText("Set Reason Escalated");
+        readDiagnosis.SetDisplayText("Read Diagnosis");
 
-        var emitDebuggerEscalated = new EmitTddDebugEventActivity
+        // ================================================================
+        // Stopped: another run cannot help.
+        // ================================================================
+        var setReasonStopped = new SetVariable
         {
-            Id = "EmitDebuggerEscalated", Name = "Emit TDD_DEBUG.DEBUGGER.ESCALATED",
-            EventType = new Input<string>(_ => TddDebugEvents.DebuggerEscalated),
+            Id = "SetReasonStopped", Name = "Set Reason Stopped",
+            Variable = finishReason,
+            Value = new Input<object?>(ctx => (object)(lastReason.Get(ctx) ?? TddDebugEvents.ReasonNoResult))
+        };
+        setReasonStopped.SetDisplayText("Set Reason Stopped");
+
+        var emitRetryStopped = new EmitTddDebugEventActivity
+        {
+            Id = "EmitRetryStopped", Name = "Emit TDD_DEBUG.RETRY.STOPPED",
+            EventType = new Input<string>(_ => TddDebugEvents.RetryStopped),
             StoryId = new Input<string?>(ctx => storyId.Get(ctx)),
             IssueNumber = new Input<int>(ctx => issueNumber.Get(ctx)),
             Repository = new Input<string?>(ctx => repositoryUrl.Get(ctx)),
             TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
             Attempt = new Input<int>(ctx => tddDebugAttempt.Get(ctx)),
             MaxRetries = new Input<int>(ctx => maxRetries.Get(ctx)),
-            FinishReason = new Input<string?>(_ => TddDebugEvents.ReasonDebuggerEscalated),
-            ErrorDetail = new Input<string?>(ctx => lastTddError.Get(ctx)),
+            FinishReason = new Input<string?>(ctx => finishReason.Get(ctx)),
+            FailureReason = new Input<string?>(ctx => lastReason.Get(ctx)),
         };
-        emitDebuggerEscalated.SetDisplayText("Emit TDD_DEBUG.DEBUGGER.ESCALATED");
+        emitRetryStopped.SetDisplayText("Emit TDD_DEBUG.RETRY.STOPPED");
 
         // ================================================================
         // Retry exhaustion terminal — LOUD, never a silent success.
@@ -373,7 +401,7 @@ public class TddWithDebugRetryWorkflow : WorkflowBase
             Attempt = new Input<int>(ctx => tddDebugAttempt.Get(ctx)),
             MaxRetries = new Input<int>(ctx => maxRetries.Get(ctx)),
             FinishReason = new Input<string?>(_ => TddDebugEvents.ReasonNotConverged),
-            ErrorDetail = new Input<string?>(ctx => lastTddError.Get(ctx)),
+            FailureReason = new Input<string?>(ctx => lastReason.Get(ctx)),
         };
         emitRetryExhausted.SetDisplayText("Emit TDD_DEBUG.RETRY.EXHAUSTED");
 
@@ -389,13 +417,14 @@ public class TddWithDebugRetryWorkflow : WorkflowBase
                 WithLabel(new SetOutput { Id = "SetTddRetrySuccess", Name = "Set Success", OutputName = new("success"), OutputValue = new(_ => (object)true) }, "Set Success"),
                 WithLabel(new SetOutput { Id = "SetTddRetryErrorEmpty", Name = "Set Error Empty", OutputName = new("errorMessage"), OutputValue = new(_ => (object)"") }, "Set Error Empty"),
                 WithLabel(new SetOutput { Id = "SetTddRetryReasonEmpty", Name = "Set Reason Empty", OutputName = new("finishReason"), OutputValue = new(_ => (object)"") }, "Set Reason Empty"),
-                WithLabel(new SetOutput { Id = "SetTddRetryAttemptsPass", Name = "Set Attempts", OutputName = new("tddDebugAttempt"), OutputValue = new(ctx => (object)tddDebugAttempt.Get(ctx)) }, "Set Attempts")
+                WithLabel(new SetOutput { Id = "SetTddRetryAttemptsPass", Name = "Set Attempts", OutputName = new("tddDebugAttempt"), OutputValue = new(ctx => (object)tddDebugAttempt.Get(ctx)) }, "Set Attempts"),
+                WithLabel(new SetOutput { Id = "SetTddRetryCommit", Name = "Set Commit", OutputName = new("commitSha"), OutputValue = new(ctx => (object)(tddResult.Get(ctx)?.TryGetValue("commitSha", out var c) == true ? c?.ToString() ?? "" : "")) }, "Set Commit")
             }
         };
         finishSuccessOutputs.SetDisplayText("Finish Success");
 
         // ================================================================
-        // Finish: Failure outputs — surfaces the REAL failure detail + finishReason +
+        // Finish: Failure outputs — surfaces the last reason in fixed words + finishReason +
         // attempts. No generic "limit reached" string; no false success.
         // ================================================================
         var finishFailureOutputs = new Sequence
@@ -405,7 +434,7 @@ public class TddWithDebugRetryWorkflow : WorkflowBase
             Activities =
             {
                 WithLabel(new SetOutput { Id = "SetTddRetryFailed", Name = "Set Failed", OutputName = new("success"), OutputValue = new(_ => (object)false) }, "Set Failed"),
-                WithLabel(new SetOutput { Id = "SetTddRetryErrorMsg", Name = "Set Error Message", OutputName = new("errorMessage"), OutputValue = new(ctx => (object)BuildFailureMessage(finishReason.Get(ctx), tddDebugAttempt.Get(ctx), maxRetries.Get(ctx), lastTddError.Get(ctx))) }, "Set Error Message"),
+                WithLabel(new SetOutput { Id = "SetTddRetryErrorMsg", Name = "Set Error Message", OutputName = new("errorMessage"), OutputValue = new(ctx => (object)BuildFailureMessage(finishReason.Get(ctx), tddDebugAttempt.Get(ctx), maxRetries.Get(ctx), lastReason.Get(ctx))) }, "Set Error Message"),
                 WithLabel(new SetOutput { Id = "SetTddRetryReason", Name = "Set Finish Reason", OutputName = new("finishReason"), OutputValue = new(ctx => (object)finishReason.Get(ctx)) }, "Set Finish Reason"),
                 WithLabel(new SetOutput { Id = "SetTddRetryAttemptsFail", Name = "Set Attempts", OutputName = new("tddDebugAttempt"), OutputValue = new(ctx => (object)tddDebugAttempt.Get(ctx)) }, "Set Attempts")
             }
@@ -425,19 +454,21 @@ public class TddWithDebugRetryWorkflow : WorkflowBase
             Start = initInputs,
             Activities =
             {
-                initInputs,
+                initInputs, failureKnown,
                 emitCycleStarted, tddCycle, tddSuccess,
                 emitCyclePassed, emitCompletedSuccess,
-                captureTddError, emitCycleFailed, tddDebugGuard,
+                captureTddError, emitCycleFailed, canRetry, tddDebugGuard,
                 setReasonNotConverged, emitRetryExhausted,
-                incrementTddDebug, emitDebugAttempted, dispatchTddDebugging,
-                debuggerEscalated, setReasonEscalated, emitDebuggerEscalated,
+                incrementTddDebug, emitDebugAttempted, dispatchDiagnosis, readDiagnosis,
+                setReasonStopped, emitRetryStopped,
                 finishSuccessOutputs, finishFailureOutputs, finish
             },
             Connections =
             {
-                // Init -> STARTED -> TDD Cycle
-                Connect(initInputs, emitCycleStarted),
+                // Init -> failure known? -> (budget and diagnosis, or straight) STARTED -> TDD Cycle
+                Connect(initInputs, failureKnown),
+                ConnectOutcome(failureKnown, "True", tddDebugGuard),
+                ConnectOutcome(failureKnown, "False", emitCycleStarted),
                 Connect(emitCycleStarted, tddCycle),
 
                 // TDD Cycle -> Success gate
@@ -449,31 +480,26 @@ public class TddWithDebugRetryWorkflow : WorkflowBase
                 Connect(emitCompletedSuccess, finishSuccessOutputs),
                 Connect(finishSuccessOutputs, finish),
 
-                // TDD failed -> capture cause -> FAILED -> retry guard (the bound)
+                // TDD failed -> capture cause -> FAILED -> can another run help? -> loop entry
                 ConnectOutcome(tddSuccess, "False", captureTddError),
                 Connect(captureTddError, emitCycleFailed),
-                Connect(emitCycleFailed, tddDebugGuard),
+                Connect(emitCycleFailed, canRetry),
+                ConnectOutcome(canRetry, "True", failureKnown),
+                ConnectOutcome(canRetry, "False", setReasonStopped),
+                Connect(setReasonStopped, emitRetryStopped),
+                Connect(emitRetryStopped, finishFailureOutputs),
 
                 // Guard False (exhausted) -> reason -> EXHAUSTED -> failure terminal (LOUD)
                 ConnectOutcome(tddDebugGuard, "False", setReasonNotConverged),
                 Connect(setReasonNotConverged, emitRetryExhausted),
                 Connect(emitRetryExhausted, finishFailureOutputs),
 
-                // Guard True (budget left) -> increment -> ATTEMPTED -> dispatch debugging
+                // Guard True (budget left) -> increment -> ATTEMPTED -> diagnose -> next cycle
                 ConnectOutcome(tddDebugGuard, "True", incrementTddDebug),
                 Connect(incrementTddDebug, emitDebugAttempted),
-                Connect(emitDebugAttempted, dispatchTddDebugging),
-
-                // Debugging result -> escalation gate (every sub-workflow outcome routed)
-                Connect(dispatchTddDebugging, debuggerEscalated),
-
-                // Debugger escalated -> reason -> ESCALATED -> failure terminal (LOUD)
-                ConnectOutcome(debuggerEscalated, "True", setReasonEscalated),
-                Connect(setReasonEscalated, emitDebuggerEscalated),
-                Connect(emitDebuggerEscalated, finishFailureOutputs),
-
-                // Debugger fixed (soft) -> loop back to re-test (via STARTED, audited)
-                ConnectOutcome(debuggerEscalated, "False", emitCycleStarted),
+                Connect(emitDebugAttempted, dispatchDiagnosis),
+                Connect(dispatchDiagnosis, readDiagnosis),
+                Connect(readDiagnosis, emitCycleStarted),
 
                 // Failure terminal -> finish
                 Connect(finishFailureOutputs, finish)
@@ -492,52 +518,42 @@ public class TddWithDebugRetryWorkflow : WorkflowBase
         => new(new FlowEndpoint(source, outcome), new FlowEndpoint(target));
 
     /// <summary>
-    /// Extract the real underlying TDD failure detail from the dispatched
-    /// <c>tdd-cycle</c> result (its <c>errorMessage</c> / <c>finishReason</c> output),
-    /// so the orchestrator can surface the cause instead of a generic string. Never
-    /// returns empty (no silent failure).
+    /// The reason code and the full evidence of a failed <c>tdd-cycle</c> result. Neither is ever
+    /// empty, so a failure is never silent. Pure.
     /// </summary>
-    private static string GetTddErrorOutput(IDictionary<string, object>? result)
+    public static (string Reason, string Failure) ReadFailure(IDictionary<string, object>? result)
     {
-        if (result == null) return "TDD cycle failed with no result (sub-workflow did not complete)";
-        if (result.TryGetValue("errorMessage", out var err) && !string.IsNullOrWhiteSpace(err?.ToString()))
-            return err!.ToString()!;
-        if (result.TryGetValue("finishReason", out var reason) && !string.IsNullOrWhiteSpace(reason?.ToString()))
-            return $"TDD cycle failed ({reason})";
-        return "TDD cycle failed with unknown error";
+        result ??= new Dictionary<string, object>();
+        var reason = LifecycleBindingHelper.ReadString(result, "finishReason");
+        if (string.IsNullOrWhiteSpace(reason)) reason = TddTaskRun.Reason.NoResult;
+        var failure = LifecycleBindingHelper.ReadString(result, "failure");
+        return (reason, string.IsNullOrWhiteSpace(failure) ? TddTaskRun.Describe(reason) : failure);
     }
 
     /// <summary>
-    /// Build the failure <c>errorMessage</c> from the real cause + the finish reason +
-    /// the retry budget — distinguishing a genuine non-convergence (exhausted) from a
-    /// debugger escalation, and ALWAYS surfacing the underlying detail. Exposed for
-    /// unit testing.
+    /// The failure message: how far the loop got and the last reason in fixed words. Never text an
+    /// agent, a provider or CI wrote. Pure.
     /// </summary>
-    /// <summary>
-    /// The error a debugger escalation reports: the debugger's reason and detail, then the TDD
-    /// error that started it. Pure; exposed for unit testing.
-    /// </summary>
-    public static string BuildEscalationDetail(IDictionary<string, object>? debugResult, string? lastTddError)
+    public static string BuildFailureMessage(string finishReason, int attempts, int maxRetries, string? lastReason)
     {
-        var why = DebuggingWorkflow.DescribeEscalation(debugResult);
-        return string.IsNullOrWhiteSpace(lastTddError) ? why : $"{why}. Last TDD error: {lastTddError}";
-    }
-
-    public static string BuildFailureMessage(string finishReason, int attempts, int maxRetries, string lastError)
-    {
-        var detail = string.IsNullOrWhiteSpace(lastError) ? "TDD cycle failed" : lastError;
-        return finishReason == TddDebugEvents.ReasonDebuggerEscalated
-            ? $"TDD debugging escalated after {attempts}/{maxRetries} attempt(s): {detail}"
-            : $"TDD did not converge after {attempts}/{maxRetries} debug attempt(s): {detail}";
+        var detail = TddTaskRun.Describe(lastReason);
+        return finishReason == TddDebugEvents.ReasonNotConverged
+            ? $"TDD did not converge after {attempts}/{maxRetries} debug attempt(s): {detail}"
+            : $"TDD stopped after {attempts}/{maxRetries} debug attempt(s) ({finishReason}): {detail}";
     }
 
     /// <summary>
-    /// Story 39-15 (D4) — read the additive <c>diagnosisDocumentId</c> from a prior debugging
-    /// dispatch result (the typed diagnosis id). Empty on the first attempt / a null result, so
-    /// the next attempt supersedes the prior diagnosis. Pure; exposed for unit testing.
+    /// The hypotheses and document id of an accepted <c>debug-diagnosis</c> result; both empty
+    /// when it was not accepted or has no usable hypothesis. Pure.
     /// </summary>
-    public static string ReadDiagnosisDocumentId(IDictionary<string, object>? debugResult)
-        => debugResult != null && debugResult.TryGetValue("diagnosisDocumentId", out var d)
-            ? d?.ToString() ?? ""
-            : "";
+    public static (string Hypotheses, string DocumentId) ReadAcceptedDiagnosis(IDictionary<string, object>? result)
+    {
+        if (result is null
+            || !string.Equals(LifecycleBindingHelper.ReadString(result, "accepted"), "True", StringComparison.OrdinalIgnoreCase))
+            return ("", "");
+        var hypotheses = LifecycleBindingHelper.ReadString(result, "hypothesesJson") ?? "";
+        return DiagnosisBindingHelper.HasUsableHypotheses(hypotheses)
+            ? (hypotheses, LifecycleBindingHelper.ReadString(result, "diagnosisDocumentId") ?? "")
+            : ("", "");
+    }
 }

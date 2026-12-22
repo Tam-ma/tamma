@@ -116,8 +116,8 @@ public class ActionPerformerCoverageSweepTests
 
             // ── Agent actions owned by drafted Epic 41 stories (31; audit-secrets and monitor-health are now performed by the logging flows) ──
             // Note: 41-2 (define-acceptance-criteria), 41-3 (prioritize-backlog),
-            // 41-9 (write-adr) already shipped; write-regression-test, plan-refactor,
-            // refactor, and implement-feature are live via MediatedLlmText.CompleteAsync.
+            // 41-9 (write-adr) already shipped; write-regression-test is live via
+            // MediatedLlmText.CompleteAsync and implement-feature via tdd-cycle's agent run.
             ["agent-action:address-review-comments"] = new("No dispatch site: pr-review-feedback fixes review threads through the coding-agent run (task review-fix).", "pr-review-feedback"),
             ["agent-action:analyze-security-incident"] = new("Awaiting security incident response workflow.", "41-21"),
             ["agent-action:assess-capacity"] = new("Awaiting capacity/SLO monitoring workflow.", "41-23"),
@@ -154,12 +154,12 @@ public class ActionPerformerCoverageSweepTests
             // ── Unowned reserved agent actions (AC8 — owner: "none") ────────
             // Surfaced explicitly for product-owner decision: assign an owning
             // story or retire from ActionCatalog via a 43-11 amendment.
-            // (Re-derived from the live tree: agent-action:refactor is performed
-            // by ApplyRefactoringActivity.cs:95; review-feasibility and
+            // (Re-derived from the live tree: review-feasibility and
             // review-testability are performed through review-single-reviewer by
             // TaskReviewWorkflow (reserved above, owner task-review); review-acceptance by
             // FinalAcceptanceWorkflow.ReviewAcceptance; plan-debugging by DebugWithoutDataWorkflow — leaving 17 unowned rows;
-            // implement-infrastructure is now performed by prod-logging-setup — 16; plan-deployment by HostingWorkflow — 15.)
+            // implement-infrastructure is now performed by prod-logging-setup — 16; plan-deployment by HostingWorkflow — 15;
+            // plan-refactor and refactor lost their dispatcher with the TDD cycle's own LLM steps — 18 with debug.)
             ["agent-action:configure-cicd"] = new("No dispatcher and no owning story.", "none"),
             ["agent-action:debug"] = new("No dispatcher: DebuggingWorkflow applies fixes with implement-fix and diagnoses through debug-diagnosis (prompt audit 2026-12).", "none"),
             ["agent-action:design-api-contract"] = new("No dispatcher and no owning story.", "none"),
@@ -167,8 +167,10 @@ public class ActionPerformerCoverageSweepTests
             ["agent-action:design-integration"] = new("No dispatcher and no owning story.", "none"),
             ["agent-action:plan-fix"] = new("No dispatcher and no owning story.", "none"),
             ["agent-action:plan-implementation"] = new("No dispatcher and no owning story.", "none"),
+            ["agent-action:plan-refactor"] = new("No dispatcher: the TDD cycle is one agent run, which refactors as part of its task.", "none"),
             ["agent-action:plan-review-security"] = new("No dispatcher and no owning story.", "none"),
             ["agent-action:plan-scope"] = new("No dispatcher and no owning story.", "none"),
+            ["agent-action:refactor"] = new("No dispatcher: the TDD cycle is one agent run, which refactors as part of its task.", "none"),
             ["agent-action:review-compliance"] = new("No dispatcher and no owning story.", "none"),
             ["agent-action:review-scope"] = new("No dispatcher and no owning story.", "none"),
             ["agent-action:self-review"] = new("No dispatcher and no owning story.", "none"),
@@ -388,8 +390,7 @@ public class ActionPerformerCoverageSweepTests
         }
 
         // 4b. Direct MediatedLlmText.CompleteAsync(..., action: "<wire>") call sites
-        //     in Tamma.Activities (captures WriteImplementationActivity → implement-feature,
-        //     AnalyzeCodeActivity, ApplyRefactoringActivity, etc.).
+        //     in Tamma.Activities.
         var activitiesDir = Path.Combine(root, "src", "Tamma.Activities");
         var mediatedRegex = new Regex(
             @"MediatedLlmText\.CompleteAsync\s*\([^;]*?action\s*:\s*""([^""]+)""",
@@ -624,6 +625,19 @@ public class ActionPerformerCoverageSweepTests
                 PlaneDispatch,
                 $"agent-action:{wire}",
                 "Hosting flow runner run (hosting)"));
+        }
+
+        //        - tdd-cycle's agent run: developer implement-feature (task implement) unless the
+        //          caller names another coding agent.
+        var tddCycleSource = File.ReadAllText(Path.Combine(root, "src", "Tamma.ElsaServer", "Workflows", "TddWorkflow.cs"));
+        if (tddCycleSource.Contains("AgentAction.ImplementFeature.ToWire()", StringComparison.Ordinal))
+        {
+            var wire = AgentAction.ImplementFeature.ToWire();
+            dispatchedActionWires.Add(wire);
+            performers.Add(new DerivedPerformer(
+                PlaneDispatch,
+                $"agent-action:{wire}",
+                "TddWorkflow agent run (WaitForAgentRunActivity)"));
         }
 
         // 4d. In-process non-HTTP effects verified directly against live code.
@@ -993,15 +1007,14 @@ public class ActionPerformerCoverageSweepTests
     // ====================================================================
 
     [Test]
-    public void Ac6_ImplementFeature_IsLivePerformedByWriteImplementationActivity()
+    public void Ac6_ImplementFeature_IsLivePerformedByTheTddCycle()
     {
         var performersByKey = GroupByActionKey(DeriveAllPerformers());
 
         performersByKey.Should().ContainKey("agent-action:implement-feature",
-            "Story 43-17 AC6 settled: WriteImplementationActivity dispatches agent-action:implement-feature "
-            + "live via MediatedLlmText.CompleteAsync");
+            "Story 43-17 AC6 settled: the TDD cycle runs agent-action:implement-feature on the task's branch");
         performersByKey["agent-action:implement-feature"]
-            .Should().Contain(p => p.Site.Contains("WriteImplementationActivity.cs", StringComparison.Ordinal));
+            .Should().Contain(p => p.Site.Contains("TddWorkflow", StringComparison.Ordinal));
         ReservedActions.Should().NotContainKey("agent-action:implement-feature");
     }
 
@@ -1027,9 +1040,8 @@ public class ActionPerformerCoverageSweepTests
         }
 
         // Exact pin of the unowned list so product-owner retirement or assignment is
-        // always a visible, reviewed diff (16 rows — debug lost its only dispatcher, 15 → 16; plan-deployment graduated via HostingWorkflow; plan-debugging graduated via DebugWithoutDataWorkflow; review-acceptance graduated via
-        // FinalAcceptanceWorkflow.ReviewAcceptance; refactor graduated via
-        // ApplyRefactoringActivity.cs:95; review-feasibility and review-testability
+        // always a visible, reviewed diff (18 rows — plan-refactor and refactor lost their dispatcher with the TDD cycle's own LLM steps, 16 → 18; debug lost its only dispatcher, 15 → 16; plan-deployment graduated via HostingWorkflow; plan-debugging graduated via DebugWithoutDataWorkflow; review-acceptance graduated via
+        // FinalAcceptanceWorkflow.ReviewAcceptance; review-feasibility and review-testability
         // graduated via TaskReviewWorkflow.DevReview / TesterReview; 17 → 16:
         // implement-infrastructure graduated via ProdLoggingSetupWorkflow).
         unowned.Should().Equal(
@@ -1040,8 +1052,10 @@ public class ActionPerformerCoverageSweepTests
             "agent-action:design-integration",
             "agent-action:plan-fix",
             "agent-action:plan-implementation",
+            "agent-action:plan-refactor",
             "agent-action:plan-review-security",
             "agent-action:plan-scope",
+            "agent-action:refactor",
             "agent-action:review-compliance",
             "agent-action:review-scope",
             "agent-action:self-review",

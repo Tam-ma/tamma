@@ -92,10 +92,7 @@ Common tags (not every event sets every tag):
 | `agentId` / `agentVersion` | Which agent + config version ran | `AgentTrailTags.Build` |
 | `promptRef` | **Reference** to the prompt (never the prompt body — AC6 of Story 32-6) | Agent trail |
 | `iteration` | Loop iteration counter | Agent trail |
-| `sessionId` | Unguessable per-run session id of an assessment/TDD sub-workflow run | Research / Ambiguity / Clarify / Design / Decomposition emit activities, TDD `CodeEvents`/`CommitEvents` |
-| `storyId` | Story being implemented by the TDD cycle | TDD `CodeEvents`/`CommitEvents` builders |
-| `operation` | Code-change discriminator: `implementation` / `testing` / `refactoring` | `CodeEvents` (Story 4-5) |
-| `branch` / `sha` | Git branch / commit SHA of an atomic TDD commit (`sha` on success only) | `CommitEvents.BuildCreated` |
+| `sessionId` | Unguessable per-run session id of an assessment sub-workflow run | Research / Ambiguity / Clarify / Design / Decomposition emit activities |
 | `channel` | Delivery channel for questions / design proposals (e.g. the issue) | Clarify / Design emit activities |
 | `credentialSource` | Which credential plane served the call (platform vs BYOK) | Agent trail |
 | `billing_mode` | `platform` vs `byok` — lets metering split billable from non-billable with no join | `BillingModeEvents` (Story 35-2) |
@@ -213,7 +210,7 @@ Grouped by domain. Each group cites its catalog class; the listed strings are th
 | `IssueStatusEvents` | `ISSUE_STATUS.UPDATED.SUCCESS`, `ISSUE_STATUS.UPDATED.FAILED` |
 | `DeployEvents` | `DEPLOY.STAGE.STARTED/SUCCESS/FAILED`, `DEPLOY.PIPELINE.SUCCESS/FAILED`, `DEPLOY.PRODUCTION.APPROVAL_REQUESTED/APPROVED/REJECTED`, `DEPLOY.ROLLBACK.STARTED/SUCCESS/FAILED`, `RELEASE.CREATED.SUCCESS/FAILED` |
 | `ReviewFixEvents` | `REVIEW_FIX.ANALYZED.SUCCESS/FAILED`, `REVIEW_FIX.GENERATED.SUCCESS/FAILED`, `REVIEW_FIX.APPLIED.SUCCESS/FAILED`, `REVIEW_FIX.ESCALATED` |
-| `TddDebugEvents` | `TDD_DEBUG.CYCLE.STARTED/PASSED/FAILED`, `TDD_DEBUG.DEBUG.ATTEMPTED`, `TDD_DEBUG.DEBUGGER.ESCALATED`, `TDD_DEBUG.RETRY.EXHAUSTED`, `TDD_DEBUG.COMPLETED.SUCCESS` |
+| `TddDebugEvents` | `TDD_DEBUG.CYCLE.STARTED/PASSED/FAILED`, `TDD_DEBUG.DEBUG.ATTEMPTED`, `TDD_DEBUG.RETRY.STOPPED`, `TDD_DEBUG.RETRY.EXHAUSTED`, `TDD_DEBUG.COMPLETED.SUCCESS` |
 | `TriageContextEvents` | `TRIAGE.CONTEXT.STARTED/COMPLETED/EMPTY/FAILED` |
 | `TriageCycleEvents` | `TRIAGE.ISSUE.STARTED/COMPLETED/SKIPPED/FAILED`, `TRIAGE.LABELS.INVALID` |
 | `TriageEvents` | `TRIAGE.PANEL.STARTED/COMPLETED/PARTIAL/FAILED` |
@@ -246,7 +243,7 @@ The generic document lifecycle (`produce → validate → review → revise → 
 
 **Planned / not yet emitted.** Two event families are specified but not landed as of this writing: **`TOOL.*`** (orchestrator/agent tool-call audit — **Epic 42**) and **`ROUTE.*`** (acceptance routing decisions — **Story 41-29**). They are noted here as future additions so the catalog's forward shape is visible; do not treat them as currently emitted.
 
-### 10.3 Quality gates, testing, debugging & TDD code/commit audit (`Tamma.Activities/{Testing,Review,Blocker,Debug,TDD}`)
+### 10.3 Quality gates, testing & debugging (`Tamma.Activities/{Testing,Review,Blocker,Debug}`)
 
 | Catalog | Event types |
 |---|---|
@@ -254,10 +251,8 @@ The generic document lifecycle (`produce → validate → review → revise → 
 | `CodeReviewEvents` | `CODE_REVIEW.PR_CREATED.SUCCESS/FAILED`, `CODE_REVIEW.GUIDANCE_DELIVERED.SUCCESS/FAILED`, `CODE_REVIEW.ITERATION.STARTED`, `CODE_REVIEW.MERGED.SUCCESS/FAILED`, `CODE_REVIEW.ESCALATED`, `CODE_REVIEW.FAILED` |
 | `BlockerEvents` | `BLOCKER.DIAGNOSED.SUCCESS/FAILED`, `BLOCKER.RESOLUTION_ATTEMPTED`, `BLOCKER.PROGRESS_DETECTED`, `BLOCKER.PROGRESS_TIMED_OUT`, `BLOCKER.ESCALATED`, `BLOCKER.RESOLVED`, `BLOCKER.TIMED_OUT` |
 | `DebugEvents` | `DEBUG.SESSION.STARTED`, `DEBUG.DIAGNOSIS.SUCCESS/FAILED`, `DEBUG.HYPOTHESIS.SELECTED`, `DEBUG.FIX.ATTEMPTED`, `DEBUG.TESTS.PASSED/FAILED`, `DEBUG.REGRESSION_TEST.INVALID`, `DEBUG.RESOLVED.SUCCESS`, `DEBUG.ESCALATED.FAILED` |
-| `CodeEvents` (Story 4-5 AC1, `Tamma.Activities/TDD`) | `CODE.GENERATED.SUCCESS/FAILED` (RED test authoring + GREEN implementation, told apart by the `operation` tag: `testing` / `implementation`), `CODE.REFACTORED.SUCCESS/FAILED` (REFACTOR phase, `operation=refactoring`). Tags: `storyId`, `sessionId`, `operation`; data: `operation`, `source: "ai_generated"`, `files`, `fileCount`, optional `testCount`, failure `reason`. Emitted by `WriteTestsActivity` / `WriteImplementationActivity` / `ApplyRefactoringActivity`; `IsFailureType` classifies the loud FAILED types. |
-| `CommitEvents` (Story 4-5 AC2, `Tamma.Activities/TDD`) | `COMMIT.CREATED.SUCCESS/FAILED` — the atomic TDD commit (`CommitChangesActivity`), fired on all three edges (no-files, engine-callback result, exception). Tags: `storyId`, `sessionId`, `branch`, `repository` (+ `sha` on success); data: `sha`, `message`, `branch`, `fileCount`, `files`, failure `reason`. |
 
-> Story 4-5's coverage pass confirmed branch / PR / merge / release git operations were **already** covered (`BranchEvents`, `PrEvents`, `MergeEvents`, `DeployEvents` + the server-side `GitEventTypes` `GIT.*` family in [§10.5](#105-integrations-tammaapiservicesgitcijiraemailnotifications)) — `CODE.*` and `COMMIT.*` fill the two gaps so every code change and git operation the loop makes is a DCB event. `CODE.GENERATED.FAILED` is the emitter that fulfils the `SensitiveActionCatalog` code of the same name.
+> Code changes and commits are made by agent runs on the customer's runner. Their record is the run's `AGENT_RUN.*` / `AGENT.EXECUTION.*` events and the platform's `GIT.*` events; the engine no longer emits `CODE.*` or `COMMIT.*` events.
 
 ### 10.4 Agents, LLM & tools (`Tamma.Api/Services/{Agents,AgentDispatch}`, `Billing/BillingModeEvents`)
 

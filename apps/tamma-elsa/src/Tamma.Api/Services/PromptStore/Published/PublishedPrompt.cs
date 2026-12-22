@@ -15,6 +15,9 @@ public sealed partial record PublishedPrompt(
 {
     public const string SystemName = "_system";
 
+    /// <summary>The variables a caller must fill (front matter <c>required</c>, a part of <c>variables</c>). The others may be left out.</summary>
+    public IReadOnlyList<string> Required { get; init; } = Array.Empty<string>();
+
     [GeneratedRegex(@"\A[a-z]+(?:_[a-z]+)*/(?:_system|[a-z]+(?:-[a-z]+)*)\z", RegexOptions.CultureInvariant)]
     private static partial Regex NameShape();
 
@@ -41,6 +44,7 @@ public sealed partial record PublishedPrompt(
         var maxTokens = DefaultAgentConfig.DefaultMaxTokens;
         var enableTools = false;
         var variables = Array.Empty<string>();
+        var required = Array.Empty<string>();
         foreach (var (key, value) in keys)
         {
             var valid = key switch
@@ -48,13 +52,17 @@ public sealed partial record PublishedPrompt(
                 "version" => IsCount(value, out version),
                 "maxTokens" => IsCount(value, out maxTokens),
                 "enableTools" => (enableTools = value == "true") || value == "false",
-                "variables" => (variables = value.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)).All(v => VariableShape().IsMatch(v)),
+                "variables" => (variables = Names(value)).All(v => VariableShape().IsMatch(v)),
+                "required" => (required = Names(value)).Length > 0,
                 _ => false,
             };
             if (!valid) return null;
         }
-        return version == 0 ? null : new PublishedPrompt(name, sha256, parts.Body, version, variables, enableTools, maxTokens);
+        if (version == 0 || required.Except(variables, StringComparer.Ordinal).Any()) return null;
+        return new PublishedPrompt(name, sha256, parts.Body, version, variables, enableTools, maxTokens) { Required = required };
     }
+
+    private static string[] Names(string value) => value.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
 
     private static bool IsCount(string value, out int count)
         => int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out count) && count > 0;

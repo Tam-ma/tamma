@@ -89,6 +89,12 @@ public class ValidateStoryActivity : Activity
     [Input(Description = "ID of the story to validate")]
     public Input<string> StoryId { get; set; } = default!;
 
+    [Output(Description = "The story's repository (empty when it has none)")]
+    public Output<string> Repository { get; set; } = default!;
+
+    [Output(Description = "The story as the task of an agent run (JSON)")]
+    public Output<string> TaskJson { get; set; } = default!;
+
     protected override async ValueTask ExecuteAsync(ActivityExecutionContext context)
     {
         var logger = context.GetRequiredService<ILogger<ValidateStoryActivity>>();
@@ -109,6 +115,9 @@ public class ValidateStoryActivity : Activity
                 await context.CompleteActivityWithOutcomesAsync("Invalid");
                 return;
             }
+
+            Repository?.Set(context, story.RepositoryUrl ?? "");
+            TaskJson?.Set(context, BuildTaskJson(story));
 
             await repository.LogEventAsync(new Tamma.Core.Entities.MentorshipEvent
             {
@@ -144,6 +153,17 @@ public class ValidateStoryActivity : Activity
             await context.CompleteActivityWithOutcomesAsync("Error");
         }
     }
+
+    /// <summary>The story's own fields, for the run that implements it. Pure.</summary>
+    public static string BuildTaskJson(Tamma.Core.Entities.Story story) =>
+        System.Text.Json.JsonSerializer.Serialize(new
+        {
+            id = story.Id,
+            title = story.Title,
+            description = story.Description,
+            acceptanceCriteria = story.AcceptanceCriteria,
+            technicalRequirements = story.TechnicalRequirements,
+        });
 
     private static bool IsBugIssue(Tamma.Core.Entities.Story story)
     {

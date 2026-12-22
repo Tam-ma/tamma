@@ -291,6 +291,27 @@ public class PromptEndpointsTenantAdminTests
         body.Should().Contain("INVALID_ROLE_ACTION");
     }
 
+    [TestCase("null", 422)]
+    [TestCase("\"\"", 422)]
+    [TestCase("7", 200)]
+    public async Task RenderPrompt_ANullValue_IsAMissingOne(string value, int expected)
+    {
+        var tenantId = Guid.NewGuid();
+        _tenantContext.SetTenantId(tenantId);
+        var files = MadeUpPrompts.Files();
+        files["developer/implement-feature"] = SignedPromptStore.File("Made-up {{job}}.", extra: "variables: job\nrequired: job\n");
+        var state = MadeUpPrompts.State(files);
+        var store = new PromptStoreService(new PromptRepository(_fx.Factory, _tenantContext), state);
+        var req = System.Text.Json.JsonSerializer.Deserialize<RenderPromptRequest>(
+            "{\"Variables\":{\"job\":" + value + "}}", new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web))!;
+
+        var (status, body) = await RunAsync(await PromptEndpoints.RenderPrompt("developer", "implement-feature", req, store,
+            PrincipalWithUserId(Guid.NewGuid(), "admin"), _tenantContext, state));
+
+        status.Should().Be(expected, body);
+        if (expected == 422) body.Should().Contain("MISSING_VARIABLE").And.Contain("job");
+    }
+
     [Test]
     public async Task RenderPrompt_IneligiblePair_Returns400()
     {

@@ -1475,6 +1475,23 @@ public class AgentDispatchMediationServiceTests
     }
 
     [Test]
+    public async Task PromptRenderer_RendersAndChecksTheAgentsOwnSystemPrompt()
+    {
+        var repo = new Mock<IPromptRepository>();
+        PromptStoreAgentRunPromptRenderer Renderer(string systemPrompt) => new(
+            new PromptStoreService(repo.Object, MadeUpPrompts.State()), AgentWithSystemPrompt(systemPrompt).Object);
+        var variables = AgentRunRolePrompt.Variables("developer", null, null);
+
+        var prompt = await Renderer("Made-up agent for {{role}}.").RenderAsync(_tenant, "developer", "implement-feature", variables, default);
+        prompt.Should().StartWith("Made-up agent for developer.\n\n");
+
+        var act = () => Renderer("Made-up agent for {{teamName}}.").RenderAsync(_tenant, "developer", "implement-feature", variables, default);
+        var error = (await act.Should().ThrowAsync<Tamma.Core.TammaError>()).Which;
+        error.Code.Should().Be(PromptStoreService.MissingVariableCode);
+        error.Message.Should().Contain("teamName").And.NotContain("Made-up agent");
+    }
+
+    [Test]
     public async Task PromptRenderer_FailsWhenTheTenantHasNoAgentForTheRole()
     {
         var agents = new Mock<IAgentResolverService>(MockBehavior.Strict);
