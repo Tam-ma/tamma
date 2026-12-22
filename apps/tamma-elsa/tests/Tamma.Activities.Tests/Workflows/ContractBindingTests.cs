@@ -208,6 +208,13 @@ public class ContractBindingTests
                 One("\"affectedFiles\""),
             ]),
 
+            // CiHealthWorkflow asks (devops, diagnose-ci-failure) why the default branch is red.
+            [("devops", "diagnose-ci-failure")] = new("CiHealthPlan.ParseDiagnosis",
+            [
+                One("\"summary\""), One("\"data\""), One("\"class\""), One("\"suspect_change\""),
+                One("\"ref\""), One("\"intermittent\""),
+            ]),
+
             // AssessmentWorkflow inline ParseQuestionsResult (AssessmentWorkflow.cs
             // ~l.194-245): bare JSON array of strings, or {"questions":[...]}.
             [("product_owner", "generate-assessment-questions")] = new("AssessmentWorkflow.ParseQuestionsResult",
