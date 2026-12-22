@@ -21,7 +21,8 @@ overrides:
   ajv@^8: ^8.18.0
   mdast-util-to-hast@^13: ^13.2.1
   qs@^6: ^6.16.1
-  parse5@>=7.0.0 <8.1.1: ^8.1.1
+  parse5@^8: ^8.1.1
+  hast-util-raw@^9: ^9.2.2
   ajv@<6.14.0: '>=6.14.0'
   diff@<8.0.3: '>=8.0.3'
   esbuild@<0.25.0: '>=0.25.0'
@@ -187,7 +188,7 @@ importers:
         specifier: 4.0.0
         version: 4.0.0
       parse5:
-        specifier: 8.1.1
+        specifier: ^8.1.1
         version: 8.1.1
       remark-parse:
         specifier: 11.0.0
@@ -2942,8 +2943,8 @@ packages:
   hast-util-parse-selector@4.0.0:
     resolution: {integrity: sha512-wkQCkSYoOGCRKERFWcxMVMOcYE2K1AaNLU8DXS9arxnLOUEWbOXKXiJUNzEpqZ3JOKpnha3jkFrumEjVliDe7A==}
 
-  hast-util-raw@9.1.0:
-    resolution: {integrity: sha512-Y8/SBAHkZGoNkpzqqfCldijcuUKh7/su31kEBp67cFY09Wy0mTRgtsLYsiIxMJxlu0f6AA5SUTbDR8K0rxnbUw==}
+  hast-util-raw@9.2.2:
+    resolution: {integrity: sha512-JAT3l8Hv/HxrKo/6IyR5kz/5HYgrBHgT7NNTqFEQS+zngD8qVprN746bvWw2CdfIArPQBqJzCxMuJ5W7uCNd/g==}
 
   hast-util-to-jsx-runtime@2.3.6:
     resolution: {integrity: sha512-zl6s8LwNyo1P9uw+XJGvZtdFF1GdAkOg8ujOw+4Pyb76874fLps4ueHXDhXWdk6YHQ6OgUtinliG7RsYvCbbBg==}
@@ -6771,7 +6772,7 @@ snapshots:
     dependencies:
       '@types/hast': 3.0.4
 
-  hast-util-raw@9.1.0:
+  hast-util-raw@9.2.2:
     dependencies:
       '@types/hast': 3.0.4
       '@types/unist': 3.0.3
@@ -7908,7 +7909,7 @@ snapshots:
   rehype-raw@7.0.0:
     dependencies:
       '@types/hast': 3.0.4
-      hast-util-raw: 9.1.0
+      hast-util-raw: 9.2.2
       vfile: 6.0.3
 
   remark-gfm@4.0.1:
