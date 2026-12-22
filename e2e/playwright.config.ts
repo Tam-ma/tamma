@@ -2,7 +2,8 @@
  * Playwright E2E configuration for Tamma production services.
  *
  * Targets:
- *   - app.tamma.dev  (Dashboard)
+ *   - admin.tamma.dev (Admin console, behind GitHub sign-in)
+ *   - app.tamma.dev  (Customer app)
  *   - api.tamma.dev  (Fastify API)
  *   - elsa.tamma.dev (ELSA Studio / Blazor WASM)
  *
@@ -12,11 +13,12 @@
 
 import { defineConfig, devices } from '@playwright/test';
 
-const APP_URL = process.env['E2E_BASE_URL'] ?? 'https://app.tamma.dev';
+const APP_URL = process.env['E2E_BASE_URL'] ?? 'https://admin.tamma.dev';
+const CUSTOMER_APP_URL = process.env['E2E_CUSTOMER_APP_URL'] ?? 'https://app.tamma.dev';
 const API_URL = process.env['E2E_API_URL'] ?? 'https://api.tamma.dev';
 const ELSA_URL = process.env['E2E_ELSA_URL'] ?? 'https://elsa.tamma.dev';
 
-export { APP_URL, API_URL, ELSA_URL };
+export { APP_URL, API_URL, CUSTOMER_APP_URL, ELSA_URL };
 
 export default defineConfig({
   testDir: './tests',
@@ -41,8 +43,8 @@ export default defineConfig({
     /* Base URL for navigation — dashboard */
     baseURL: APP_URL,
 
-    /* Collect trace on first retry for debugging */
-    trace: 'on-first-retry',
+    /* No traces: they record OAuth cookies and state, and this repo's artifacts are public */
+    trace: 'off',
 
     /* Screenshot on failure */
     screenshot: 'only-on-failure',

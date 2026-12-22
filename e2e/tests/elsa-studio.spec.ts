@@ -151,7 +151,7 @@ test.describe('ELSA Studio Tests', () => {
       `ELSA Studio at ${ELSA_URL} shows neither login page nor studio UI. ` +
         `Login elements: ${hasLoginElements}, Studio elements: ${hasStudioElements}, ` +
         `Blazor loading: ${hasBlazorLoading}, Body text length: ${bodyText.trim().length}. ` +
-        `Final URL: ${finalUrl}`,
+        `Final URL: ${finalUrl.split('?')[0]}`,
     ).toBeTruthy();
   });
 
