@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.Json.Serialization;
 using Elsa.Extensions;
 using Elsa.Workflows;
@@ -124,12 +125,14 @@ public class PrepareCatalogStep : Activity
         {
             StepJson.Set(context, (string?)null);
             WaitId.Set(context, wait.WaitId);
-            WaitKind.Set(context, "action_approval");
-            WaitReasonCode.Set(context, "human_approval_required");
+            WaitKind.Set(context, wait.WaitKind);
+            WaitReasonCode.Set(context, wait.ReasonCode);
             WaitQuestion.Set(context, wait.Question);
             WaitOptionsJson.Set(context, wait.OptionsJson);
             WaitActionKey.Set(context, wait.ActionKey);
             WaitTimeoutSeconds.Set(context, wait.TimeoutSeconds);
+            context.WorkflowExecutionContext.Properties[CatalogAnswerRules.Property] =
+                JsonSerializer.Serialize(new CatalogAnswerRule(wait.WaitId, wait.Answers));
             await context.CompleteActivityWithOutcomesAsync(OutcomeAwaitHuman);
             return;
         }
