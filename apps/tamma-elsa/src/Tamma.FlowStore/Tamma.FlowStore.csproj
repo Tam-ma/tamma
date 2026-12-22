@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RootNamespace>Tamma.FlowStore</RootNamespace>
+    <AssemblyName>Tamma.FlowStore</AssemblyName>
+    <Version>1.0.0</Version>
+    <Authors>Tamma Team</Authors>
+    <Description>Reads and verifies the signed flow store: shared by the Brain cells (flows) and the API (prompts)</Description>
+  </PropertyGroup>
+
+  <!-- A test build only (BrainFlowStoreOptions.TestStoreKey): the public key of the test's own flow store. -->
+  <ItemGroup Condition="'$(BrainFlowsTestStoreKey)' != ''">
+    <AssemblyMetadata Include="BrainFlowsTestStoreKey" Value="$(BrainFlowsTestStoreKey)" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Tamma.Activities.Tests" />
+    <InternalsVisibleTo Include="Tamma.Api.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Ed25519 index signatures -->
+    <PackageReference Include="BouncyCastle.Cryptography" Version="2.6.2" />
+    <PackageReference Include="Microsoft.Extensions.Configuration.Abstractions" Version="8.0.0" />
+  </ItemGroup>
+
+</Project>

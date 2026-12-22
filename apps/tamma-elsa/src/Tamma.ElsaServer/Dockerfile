@@ -9,6 +9,7 @@ WORKDIR /src
 # Copy project files for restore
 COPY ["src/Tamma.ElsaServer/Tamma.ElsaServer.csproj", "Tamma.ElsaServer/"]
 COPY ["src/Tamma.Activities/Tamma.Activities.csproj", "Tamma.Activities/"]
+COPY ["src/Tamma.FlowStore/Tamma.FlowStore.csproj", "Tamma.FlowStore/"]
 COPY ["src/Tamma.Core/Tamma.Core.csproj", "Tamma.Core/"]
 COPY ["src/Tamma.Data/Tamma.Data.csproj", "Tamma.Data/"]
 

@@ -8,19 +8,6 @@ using Tamma.ElsaServer.BrainCell;
 
 namespace Tamma.ElsaServer.BrainFlows.Store;
 
-/// <summary>One prompt the index lists, under <c>&lt;role&gt;/&lt;action&gt;</c> or <c>&lt;role&gt;/_system</c>.</summary>
-public sealed partial record BrainPromptIndexEntry(string Path, string Sha256, int Size)
-{
-    [GeneratedRegex(@"\A[0-9a-f]{64}\z", RegexOptions.CultureInvariant)]
-    private static partial Regex Sha256Hex();
-
-    /// <summary>The one path the text of <paramref name="name"/> with this hash can have.</summary>
-    public static string PathOf(string name, string sha256) => $"prompts/{name}/{sha256}.md";
-
-    /// <summary>The entry is one for <paramref name="name"/>, of an allowed size. Nothing is read for any other.</summary>
-    public bool IsFor(string name) => Size is >= 1 and <= BrainPrompts.MaxTextBytes && Sha256Hex().IsMatch(Sha256) && Path == PathOf(name, Sha256);
-}
-
 /// <summary>
 /// The prompt texts of the flow store. The store never changes or deletes one, so each is kept in the cell's
 /// database under its hash: a run that names a hash finds its text after a restart, a new index, or on another
@@ -28,10 +15,9 @@ public sealed partial record BrainPromptIndexEntry(string Path, string Sha256, i
 /// </summary>
 public sealed partial class BrainPrompts(IServiceScopeFactory scopes, ILogger<BrainPrompts> logger)
 {
-    public const int MaxTextBytes = 64 * 1024;
+    public const int MaxTextBytes = BrainPromptIndexEntry.MaxTextBytes;
     /// <summary>The most a step's prompt may have, all parts together.</summary>
     public const int MaxStepBytes = 128 * 1024;
-    private const string FrontMatter = "---\n";
 
     private readonly ConcurrentDictionary<string, string> _read = new(StringComparer.Ordinal);
 
@@ -51,11 +37,7 @@ public sealed partial class BrainPrompts(IServiceScopeFactory scopes, ILogger<Br
     /// </summary>
     internal static string? BodyOf(string file)
     {
-        file = file.Replace("\r\n", "\n");
-        if (!file.StartsWith(FrontMatter, StringComparison.Ordinal)) return null;
-        var end = file.IndexOf("\n" + FrontMatter, FrontMatter.Length - 1, StringComparison.Ordinal);
-        if (end < 0) return null;
-        var body = file[(end + 1 + FrontMatter.Length)..];
+        if (PromptFileParts.Split(file)?.Body is not { } body) return null;
         if (StandalonePart().Match(body) is { Success: true } standalone) body = body[..standalone.Index];
         return body.Trim() is { Length: > 0 } text ? text : null;
     }
@@ -107,7 +89,7 @@ public sealed partial class BrainPrompts(IServiceScopeFactory scopes, ILogger<Br
             if (text is null)
             {
                 var bytes = fetch is null ? null : await fetch(entry).ConfigureAwait(false);
-                if (bytes is null || bytes.Length != entry.Size || BrainFlowCatalog.Sha256Of(bytes) != entry.Sha256)
+                if (bytes is null || !entry.Lists(bytes))
                 {
                     complete = false;
                     return null;

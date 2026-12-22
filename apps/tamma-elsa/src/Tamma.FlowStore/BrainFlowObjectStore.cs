@@ -4,7 +4,7 @@ using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 
-namespace Tamma.ElsaServer.BrainFlows.Store;
+namespace Tamma.FlowStore;
 
 /// <summary>Reads objects from the flow store. Tests use a fake.</summary>
 public interface IBrainFlowObjectStore

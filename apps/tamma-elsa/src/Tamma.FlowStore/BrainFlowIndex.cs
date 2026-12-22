@@ -1,10 +1,10 @@
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Org.BouncyCastle.Crypto.Parameters;
 using Org.BouncyCastle.Crypto.Signers;
-using Tamma.ElsaServer.BrainCell;
 
-namespace Tamma.ElsaServer.BrainFlows.Store;
+namespace Tamma.FlowStore;
 
 /// <summary>One flow version the index lists.</summary>
 public sealed record BrainFlowIndexEntry(
@@ -22,8 +22,35 @@ public sealed record BrainFlowIndexEntry(
         {
             if (Requires.Keys.Any(k => k != "engine")) return null;
             if (!Requires.TryGetValue("engine", out var need)) return 1;
-            return BrainFlowCatalog.ParseEngineRequirement(need) is > 0 and var n ? n : null;
+            return ParseEngineRequirement(need) is > 0 and var n ? n : null;
         }
+    }
+
+    /// <summary>The pins of one version. One that is not an exact version is left out, so its caller has no pin.</summary>
+    public static IReadOnlyDictionary<string, FlowSemVer> ReadCalls(JsonNode? node)
+    {
+        var calls = new Dictionary<string, FlowSemVer>(StringComparer.Ordinal);
+        foreach (var (id, value) in node as JsonObject ?? new JsonObject())
+            if (value is JsonValue v && v.TryGetValue<string>(out var text) && FlowSemVer.TryParse(text, out var version))
+                calls[id] = version;
+        return calls;
+    }
+
+    /// <summary>
+    /// The lowest engine that meets a <c>requires.engine</c> value (<c>"&gt;=N"</c> or <c>"&gt;=N.M"</c>), or 0 when
+    /// it is not one. Engines are whole numbers and a missing part counts as 0: 1 meets <c>&gt;=1.0</c>, and
+    /// <c>&gt;=1.1</c> needs 2.
+    /// </summary>
+    public static int ParseEngineRequirement(string? text)
+    {
+        if (text is null || !text.StartsWith(">=", StringComparison.Ordinal)) return 0;
+        var parts = new List<int>();
+        foreach (var part in text[2..].Split('.'))
+        {
+            if (!int.TryParse(part, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var n)) return 0;
+            parts.Add(n);
+        }
+        return parts.Skip(1).Any(p => p > 0) && parts[0] < int.MaxValue ? parts[0] + 1 : parts[0];
     }
 }
 
@@ -57,11 +84,11 @@ public sealed record BrainFlowIndex
     {
         try
         {
-            var text = BrainFlowCatalog.DecodeUtf8(envelope);
+            var text = StoreText.DecodeUtf8(envelope);
             using var signed = JsonDocument.Parse(text);
             if (signed.RootElement.GetProperty("schema").GetString() != EnvelopeSchema)
                 throw new BrainFlowRefusedException(BrainFlowReasons.BadIndex, "envelope schema");
-            var payload = BrainCellOptions.DecodeBase64Url(signed.RootElement.GetProperty("payload").GetString())
+            var payload = StoreText.DecodeBase64Url(signed.RootElement.GetProperty("payload").GetString())
                           ?? throw new BrainFlowRefusedException(BrainFlowReasons.BadIndex, "payload");
             if (keys is not null && !signed.RootElement.GetProperty("signatures").EnumerateArray().Any(s => Verifies(s, payload, keys)))
                 throw new BrainFlowRefusedException(BrainFlowReasons.BadSignature);
@@ -89,7 +116,7 @@ public sealed record BrainFlowIndex
             {
                 Seq = root.GetProperty("seq").GetInt64(),
                 Commit = root.GetProperty("commit").GetString() ?? string.Empty,
-                PayloadSha256 = BrainFlowCatalog.Sha256Of(payload),
+                PayloadSha256 = StoreText.Sha256Of(payload),
                 Envelope = text,
                 Versions = versions.OrderBy(v => v.FlowId, StringComparer.Ordinal).ThenBy(v => v.Version).ToList(),
                 FlowIds = ids,
@@ -103,6 +130,16 @@ public sealed record BrainFlowIndex
             throw new BrainFlowRefusedException(BrainFlowReasons.BadIndex, ex.GetType().Name);
         }
     }
+
+    /// <summary>
+    /// Whether this is the index already kept with that number and hash. Refuses one with a lower number, and
+    /// another one with the same number.
+    /// </summary>
+    public bool IsKept(long seq, string payloadSha256)
+        => Seq > seq ? false
+            : Seq < seq ? throw new BrainFlowRefusedException(BrainFlowReasons.IndexWentBack, $"{Seq} after {seq}")
+            : PayloadSha256 == payloadSha256 ? true
+            : throw new BrainFlowRefusedException(BrainFlowReasons.IndexChanged, Seq.ToString());
 
     /// <summary>An entry that cannot be read is left out: only the flows that name it are unavailable.</summary>
     private static Dictionary<string, BrainPromptIndexEntry> PromptsIn(JsonElement root)
@@ -127,7 +164,7 @@ public sealed record BrainFlowIndex
             v.GetProperty("sha256").GetString()!, v.GetProperty("size").GetInt32(), requires)
         {
             Calls = v.TryGetProperty("calls", out var calls) && calls.ValueKind == JsonValueKind.Object
-                ? BrainFlowCatalog.ReadCalls(System.Text.Json.Nodes.JsonObject.Create(calls))
+                ? BrainFlowIndexEntry.ReadCalls(JsonObject.Create(calls))
                 : new Dictionary<string, FlowSemVer>(),
         };
     }
@@ -135,8 +172,8 @@ public sealed record BrainFlowIndex
     private static bool Verifies(JsonElement signature, byte[] payload, IReadOnlyDictionary<string, string> keys)
     {
         if (!keys.TryGetValue(signature.GetProperty("key_id").GetString() ?? string.Empty, out var key)) return false;
-        var publicKey = BrainCellOptions.DecodeBase64Url(key);
-        var sig = BrainCellOptions.DecodeBase64Url(signature.GetProperty("sig").GetString());
+        var publicKey = StoreText.DecodeBase64Url(key);
+        var sig = StoreText.DecodeBase64Url(signature.GetProperty("sig").GetString());
         if (publicKey is not { Length: 32 } || sig is not { Length: 64 }) return false;
         var verifier = new Ed25519Signer();
         verifier.Init(forSigning: false, new Ed25519PublicKeyParameters(publicKey, 0));

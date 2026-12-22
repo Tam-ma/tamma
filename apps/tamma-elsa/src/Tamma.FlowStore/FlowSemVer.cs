@@ -1,7 +1,7 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
 
-namespace Tamma.ElsaServer.BrainFlows;
+namespace Tamma.FlowStore;
 
 /// <summary>A Brain flow version: <c>major.minor.patch</c>, no pre-release or build parts.</summary>
 public readonly partial record struct FlowSemVer(int Major, int Minor, int Patch) : IComparable<FlowSemVer>

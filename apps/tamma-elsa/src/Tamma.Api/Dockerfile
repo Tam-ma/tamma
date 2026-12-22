@@ -29,6 +29,7 @@ COPY ["src/Tamma.Api/Tamma.Api.csproj", "Tamma.Api/"]
 COPY ["src/Tamma.Core/Tamma.Core.csproj", "Tamma.Core/"]
 COPY ["src/Tamma.Data/Tamma.Data.csproj", "Tamma.Data/"]
 COPY ["src/Tamma.Activities/Tamma.Activities.csproj", "Tamma.Activities/"]
+COPY ["src/Tamma.FlowStore/Tamma.FlowStore.csproj", "Tamma.FlowStore/"]
 
 # Restore dependencies
 RUN dotnet restore "Tamma.Api/Tamma.Api.csproj"

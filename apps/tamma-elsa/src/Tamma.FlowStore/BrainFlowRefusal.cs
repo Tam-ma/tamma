@@ -1,4 +1,4 @@
-namespace Tamma.ElsaServer.BrainFlows.Store;
+namespace Tamma.FlowStore;
 
 /// <summary>
 /// Why the cell refused what the store holds, or has no version of a flow to start: the
