@@ -74,20 +74,3 @@ export const diagnosticsApi = {
     return fetchJSON<DiagnosticsEvent[]>(`/providers/diagnostics?${params}`);
   },
 };
-
-// === Prompt Templates ===
-
-export interface PromptTemplateEntry {
-  systemPrompt?: string;
-  providerPrompts?: Record<string, string>;
-}
-
-export const promptsApi = {
-  getTemplates: () => fetchJSON<Record<string, PromptTemplateEntry>>('/config/prompts'),
-
-  updateTemplate: (role: string, template: PromptTemplateEntry) =>
-    fetchJSON<{ message: string }>(`/config/prompts/${role}`, {
-      method: 'PUT',
-      body: JSON.stringify(template),
-    }),
-};

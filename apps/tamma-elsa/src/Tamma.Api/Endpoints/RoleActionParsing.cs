@@ -101,4 +101,23 @@ internal static class RoleActionParsing
             : Results.BadRequest(new { error = $"Unknown role or action: '{role}', '{action}'.", code = "INVALID_ROLE_ACTION" });
         return false;
     }
+
+    /// <summary>
+    /// An override is saved and deleted only under the role's own name: resolution reads it by that name, so one saved
+    /// under an old name would never be used.
+    /// </summary>
+    internal static bool TryCanonicalRole(string role, out IResult error)
+    {
+        error = Results.Empty;
+        if (RolePhaseMap.ValidRoles.Contains(role)) return true;
+        var canonical = RolePhaseMap.NormalizeRole(role.ToLowerInvariant());
+        error = Results.BadRequest(new
+        {
+            error = RolePhaseMap.ValidRoles.Contains(canonical)
+                ? $"Prompts of role '{role}' are kept under '{canonical}'. Use '{canonical}'."
+                : $"Unknown role '{role}'. Roles: {string.Join(", ", RolePhaseMap.ValidRoles.Order())}.",
+            code = "INVALID_ROLE",
+        });
+        return false;
+    }
 }

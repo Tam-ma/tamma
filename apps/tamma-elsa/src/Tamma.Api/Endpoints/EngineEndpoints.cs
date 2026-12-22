@@ -962,14 +962,32 @@ public static class EngineEndpoints
         var input = new ExecuteTaskInput(
             Prompt: req.Prompt,
             Role: req.Role,
-            AnalysisType: req.AnalysisType,
             Repository: req.Repository,
             EnableTools: req.EnableTools,
             Model: req.Model,
             MaxBudgetUsd: req.MaxBudgetUsd,
             Cwd: req.Cwd);
 
-        var result = await taskService.ExecuteAsync(input, tc.TenantId);
+        Services.Engine.ExecuteTaskResult result;
+        try
+        {
+            result = await taskService.ExecuteAsync(input, tc.TenantId);
+        }
+        catch (Tamma.Core.TammaError ex)
+        {
+            // No system prompt for the role: the documented shape, with the code.
+            return Results.Json(new
+            {
+                success = false,
+                output = string.Empty,
+                tokensUsed = 0,
+                costUsd = 0,
+                durationMs = 0,
+                toolCalls = 0,
+                error = ex.Message,
+                code = ex.Code
+            }, statusCode: PromptEndpoints.StatusOf(ex));
+        }
 
         if (!result.Success)
         {

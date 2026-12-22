@@ -29,12 +29,6 @@ export type {
   ProviderChainEntry,
 } from './agent-provider-factory.js';
 
-export { AgentPromptRegistry } from './agent-prompt-registry.js';
-export type {
-  IAgentPromptRegistry,
-  AgentPromptRegistryOptions,
-} from './agent-prompt-registry.js';
-
 export { SecureAgentProvider } from './secure-agent-provider.js';
 
 export { InstrumentedAgentProvider } from './instrumented-agent-provider.js';

@@ -340,6 +340,30 @@ public class LlmProxyServiceTests
     }
 
     [Test]
+    public async Task ChatAsync_UpstreamErrorBody_IsNotLoggedRecordedOrReturned()
+    {
+        const string echoed = "made-up-prompt-echo";
+        SetupHttp(HttpStatusCode.BadRequest, "{\"error\":\"" + echoed + "\"}", requestId: "req_made_up");
+        var diagnostics = new List<ProviderDiagnostic>();
+        _diagnostics.Setup(d => d.RecordEventAsync(It.IsAny<ProviderDiagnostic>(), It.IsAny<CancellationToken>()))
+            .Callback((ProviderDiagnostic d, CancellationToken _) => diagnostics.Add(d));
+        var events = new List<DomainEvent>();
+        _events.Setup(e => e.AppendAsync(It.IsAny<DomainEvent>()))
+            .ReturnsAsync((DomainEvent d) => { events.Add(d); return d; });
+
+        var resp = await CreateService().ChatAsync(
+            new ChatRequest("m", new[] { new ChatMessage("system", echoed), new ChatMessage("user", "x") }, 50, null), Guid.NewGuid());
+
+        var logged = _logger.Invocations.Where(i => i.Method.Name == nameof(ILogger.Log))
+            .Select(i => i.Arguments[2]!.ToString()!).ToList();
+        logged.Should().ContainSingle(l => l.Contains("400") && l.Contains("anthropic-claude") && l.Contains("req_made_up"));
+        diagnostics.Should().ContainSingle();
+        events.Should().ContainSingle();
+        string.Join('\n', [.. logged, JsonSerializer.Serialize(diagnostics), JsonSerializer.Serialize(events), JsonSerializer.Serialize(resp)])
+            .Should().NotContain(echoed);
+    }
+
+    [Test]
     public async Task ChatAsync_UpstreamThrows_ReturnsFailureAndRecordsFailureDiagnostic()
     {
         var tenantId = Guid.NewGuid();
@@ -384,17 +408,19 @@ public class LlmProxyServiceTests
 
     // ─── Helpers ────────────────────────────────────────────────────────────
 
-    private void SetupHttp(HttpStatusCode status, string body)
+    private void SetupHttp(HttpStatusCode status, string body, string? requestId = null)
     {
+        var response = new HttpResponseMessage(status)
+        {
+            Content = new StringContent(body, Encoding.UTF8, "application/json")
+        };
+        if (requestId is not null) response.Headers.Add("request-id", requestId);
         _handler.Protected()
             .Setup<Task<HttpResponseMessage>>(
                 "SendAsync",
                 ItExpr.IsAny<HttpRequestMessage>(),
                 ItExpr.IsAny<CancellationToken>())
-            .ReturnsAsync(new HttpResponseMessage(status)
-            {
-                Content = new StringContent(body, Encoding.UTF8, "application/json")
-            });
+            .ReturnsAsync(response);
     }
 
     private static BudgetStatus Budget(decimal spent, decimal limit, bool over) => new(

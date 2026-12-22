@@ -80,6 +80,9 @@ public class PromptEndpointsTenantAdminTests
     /// <c>Ok&lt;T&gt;</c>).
     /// </summary>
     private static async Task AssertOkAsync(IResult result)
+        => (await RunAsync(result)).Status.Should().Be(StatusCodes.Status200OK);
+
+    private static async Task<(int Status, string Body)> RunAsync(IResult result)
     {
         var services = new ServiceCollection()
             .AddLogging()
@@ -91,7 +94,9 @@ public class PromptEndpointsTenantAdminTests
             Response = { Body = new MemoryStream() },
         };
         await result.ExecuteAsync(ctx);
-        ctx.Response.StatusCode.Should().Be(StatusCodes.Status200OK);
+        ctx.Response.Body.Position = 0;
+        return (ctx.Response.StatusCode, System.Text.RegularExpressions.Regex.Unescape(
+            await new StreamReader(ctx.Response.Body).ReadToEndAsync()));
     }
 
     // ------------------------------------------------------------------
@@ -131,6 +136,50 @@ public class PromptEndpointsTenantAdminTests
         // The same admin user should NOT have a user-scoped row written.
         var userRows = await _store.ListUserOverridesAsync(adminUserId);
         userRows.Should().BeEmpty();
+    }
+
+    [TestCase("implementer", "developer")]
+    [TestCase("Developer", "developer")]
+    [TestCase("documenter", "tech_writer")]
+    [TestCase("made-up-role", null)]
+    public async Task Overrides_UnderANameThatIsNotTheRolesOwn_AreRejected(string role, string? canonical)
+    {
+        var tenantId = Guid.NewGuid();
+        _tenantContext.SetTenantId(tenantId);
+        var principal = PrincipalWithUserId(Guid.NewGuid(), "admin");
+        var req = new UpsertPromptRequest("Made-up text.", null, null, null, null);
+        var action = canonical == "tech_writer" ? "write-runbook" : "plan-implementation";
+        // A row from before this rule must not be reachable by delete under its old name either.
+        await _store.UpsertRoleSystemForTenantAsync(tenantId, null, role, new UpsertPromptInput("Made-up text."));
+
+        IResult[] results =
+        [
+            await PromptEndpoints.UpsertPrompt(role, action, req, _store, principal, _tenantContext, MadeUpPrompts.State()),
+            await PromptEndpoints.DeletePrompt(role, action, _store, principal, _tenantContext, MadeUpPrompts.State()),
+            await PromptEndpoints.UpsertSystemPrompt(role, req, _store, principal, _tenantContext),
+            await PromptEndpoints.DeleteSystemPrompt(role, _store, principal, _tenantContext),
+        ];
+
+        foreach (var result in results)
+        {
+            var (status, body) = await RunAsync(result);
+            status.Should().Be(StatusCodes.Status400BadRequest);
+            body.Should().Contain("INVALID_ROLE");
+            if (canonical is not null) body.Should().Contain($"'{canonical}'");
+        }
+        (await _store.ListTenantOverridesAsync(tenantId)).Should().ContainSingle();
+    }
+
+    [Test]
+    public async Task SystemPromptOverride_UnderTheRolesOwnName_IsUsedForTheOldNameToo()
+    {
+        var tenantId = Guid.NewGuid();
+        _tenantContext.SetTenantId(tenantId);
+        await AssertOkAsync(await PromptEndpoints.UpsertSystemPrompt("developer",
+            new UpsertPromptRequest("Made-up tenant text.", null, null, null, null),
+            _store, PrincipalWithUserId(Guid.NewGuid(), "admin"), _tenantContext));
+
+        (await _store.RequireRoleSystemAsync(tenantId, "implementer")).Should().Be("Made-up tenant text.");
     }
 
     [Test]

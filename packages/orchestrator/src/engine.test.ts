@@ -1171,7 +1171,6 @@ describe('TammaEngine', () => {
           permissionMode: 'default' as const,
           model: 'claude-sonnet-4-5',
         }),
-        getPrompt: vi.fn().mockReturnValue('test prompt'),
         getRoleForPhase: vi.fn().mockReturnValue('architect'),
         dispose: vi.fn().mockResolvedValue(undefined),
       };

@@ -21,8 +21,6 @@
 
   <ItemGroup>
     <PackageReference Include="Elsa" Version="3.5.3" />
-    <PackageReference Include="Elsa.Agents.Core" Version="3.5.3" />
-    <PackageReference Include="Elsa.Agents.Persistence" Version="3.5.3" />
     <PackageReference Include="Elsa.Http" Version="3.5.3" />
     <!-- WaitForCIResultsActivity (TestingWorkflow) and BlockerDiagnosis
          DetectProgress/EscalateToSenior use DelayActivityExecutionContextExtensions.DelayFor

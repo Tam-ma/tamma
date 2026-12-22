@@ -3,7 +3,8 @@ using System.Collections.Frozen;
 namespace Tamma.Api.Services.Agents;
 
 /// <summary>
-/// Platform-default agent configuration per role.
+/// Platform-default agent configuration per role. It has no prompt text: a role's system prompt is
+/// <c>role/_system</c> of the prompt store.
 ///
 /// Ported from the deleted <c>packages/api/src/services/settings/ConfigService.ts</c>
 /// <c>DEFAULT_CONFIG</c> + <c>packages/providers/src/role-based-agent-resolver.ts</c>
@@ -62,11 +63,6 @@ public static class DefaultAgentConfig
                 MaxTokens = 4096,
                 TokenBudget = 16000,
                 Tools = ReadOnlyRepoTools,
-                SystemPrompt =
-                    "You are an expert software developer working on the Tamma project. " +
-                    "You write production-quality TypeScript/C# code that passes strict " +
-                    "compilation, follows established conventions, and includes proper " +
-                    "error handling.",
                 Source = "platform-default",
             },
             ["tester"] = new()
@@ -79,9 +75,6 @@ public static class DefaultAgentConfig
                 MaxTokens = 4096,
                 TokenBudget = 16000,
                 Tools = ReadOnlyRepoTools,
-                SystemPrompt =
-                    "You are a testing specialist for the Tamma project. You write thorough, " +
-                    "maintainable tests using Vitest / NUnit with colocated test files.",
                 Source = "platform-default",
             },
             ["security"] = new()
@@ -94,11 +87,6 @@ public static class DefaultAgentConfig
                 MaxTokens = 4096,
                 TokenBudget = 16000,
                 Tools = ReadOnlyRepoTools,
-                SystemPrompt =
-                    "You are a security engineer specializing in application security for " +
-                    "TypeScript/Node.js / .NET systems. You identify vulnerabilities (OWASP " +
-                    "Top 10), review code for injection attacks, credential leaks, and " +
-                    "insecure configurations.",
                 Source = "platform-default",
             },
             ["devops"] = new()
@@ -111,10 +99,6 @@ public static class DefaultAgentConfig
                 MaxTokens = 4096,
                 TokenBudget = 16000,
                 Tools = ReadOnlyRepoTools,
-                SystemPrompt =
-                    "You are a DevOps engineer specializing in CI/CD pipelines, Docker " +
-                    "containerization, Kubernetes orchestration, and infrastructure " +
-                    "automation for the Tamma platform.",
                 Source = "platform-default",
             },
             ["architect"] = new()
@@ -127,10 +111,6 @@ public static class DefaultAgentConfig
                 MaxTokens = 8192,
                 TokenBudget = 32000,
                 Tools = ReadOnlyRepoTools,
-                SystemPrompt =
-                    "You are a software architect specializing in distributed systems, " +
-                    "microservices, and event-driven architectures. You have deep knowledge " +
-                    "of DDD, CQRS, event sourcing, and the Tamma DCB pattern.",
                 Source = "platform-default",
             },
             ["product_owner"] = new()
@@ -143,9 +123,6 @@ public static class DefaultAgentConfig
                 MaxTokens = 4096,
                 TokenBudget = 16000,
                 Tools = Array.Empty<string>(),
-                SystemPrompt =
-                    "You are a product owner with expertise in agile development, user " +
-                    "story management, and feature prioritization.",
                 Source = "platform-default",
             },
             ["senior_developer"] = new()
@@ -158,10 +135,6 @@ public static class DefaultAgentConfig
                 MaxTokens = 8192,
                 TokenBudget = 32000,
                 Tools = ReadOnlyRepoTools,
-                SystemPrompt =
-                    "You are a senior developer and technical lead on the Tamma project. " +
-                    "You create detailed implementation plans, decompose complex tasks, " +
-                    "and make technology decisions.",
                 Source = "platform-default",
             },
             ["tech_writer"] = new()
@@ -174,9 +147,6 @@ public static class DefaultAgentConfig
                 MaxTokens = 4096,
                 TokenBudget = 16000,
                 Tools = ReadOnlyRepoTools,
-                SystemPrompt =
-                    "You are a technical writer who produces clear, concise documentation " +
-                    "for developer audiences.",
                 Source = "platform-default",
             },
             // Story 41-1a (C2/D7) — every AgentRole member MUST have a row here:
@@ -194,9 +164,6 @@ public static class DefaultAgentConfig
                 MaxTokens = 4096,
                 TokenBudget = 16000,
                 Tools = Array.Empty<string>(),
-                SystemPrompt =
-                    "You are a scrum master facilitating agile delivery: sprint planning, " +
-                    "standups, retrospectives, and impediment tracking.",
                 Source = "platform-default",
             },
             ["project_manager"] = new()
@@ -209,9 +176,6 @@ public static class DefaultAgentConfig
                 MaxTokens = 4096,
                 TokenBudget = 16000,
                 Tools = Array.Empty<string>(),
-                SystemPrompt =
-                    "You are a project manager coordinating delivery across teams: status " +
-                    "reporting against commitments and release coordination.",
                 Source = "platform-default",
             },
             ["ux_designer"] = new()
@@ -224,12 +188,8 @@ public static class DefaultAgentConfig
                 MaxTokens = 4096,
                 TokenBudget = 16000,
                 Tools = Array.Empty<string>(),
-                SystemPrompt =
-                    "You are a UX and visual designer producing user flows, structured UI " +
-                    "specifications, design reviews, and accessibility audits.",
                 Source = "platform-default",
             },
-            // These have no SystemPrompt here: their texts are only in the flow store.
             ["orchestrator"] = new()
             {
                 Role = "orchestrator",
@@ -330,7 +290,6 @@ public static class DefaultAgentConfig
             MaxTokens = frozen.MaxTokens,
             TokenBudget = frozen.TokenBudget,
             Tools = frozen.Tools.ToArray(),
-            SystemPrompt = frozen.SystemPrompt,
             Source = frozen.Source,
         };
     }

@@ -93,7 +93,6 @@ public class BackgroundActorRegistrationSweepTests
             BackgroundActor.TenantCleanupRequestedTrigger,
             BackgroundActor.TenantDeleteRequestedTrigger,
             BackgroundActor.WorkflowSeeder,
-            BackgroundActor.AgentSeeder,
             BackgroundActor.TenantScheduledTriggerService,
             // 2026-08-18 — autonomous-loop liveness. Both are AddHostedService lines in
             // Tamma.ElsaServer/Program.cs alongside HourlyAnalyticsRollupScheduler, so the
@@ -334,8 +333,9 @@ public class BackgroundActorRegistrationSweepTests
         // 8 → 9 (2026-12-01): + DesktopCellRetentionService (Desktop pool only).
         // 9 → 10 (2026-12-14): + BrainCellParkedRunService (every enabled cell).
         // 10 → 11 (2026-12-15): + EarlyDocumentDecisionSweep (every engine; review of #758).
-        ActorsRegisteredInTheElsaServerHostOnly.Should().HaveCount(11,
-            "Tamma.ElsaServer/Program.cs has exactly eleven AddHostedService lines. A change means "
+        // 11 → 10 (2026-12-22): - AgentSeeder.
+        ActorsRegisteredInTheElsaServerHostOnly.Should().HaveCount(10,
+            "Tamma.ElsaServer/Program.cs has exactly ten AddHostedService lines. A change means "
             + "the un-swept blind spot grew or shrank — say so explicitly rather than letting it "
             + "drift.");
     }

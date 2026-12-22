@@ -15,7 +15,6 @@ import { DEFAULT_PHASE_ROLE_MAP } from '@tamma/shared';
 import type { IProviderHealthTracker } from './types.js';
 import type { IAgentProviderFactory } from './agent-provider-factory.js';
 import type { IAgentProvider, AgentTaskConfig } from './agent-types.js';
-import type { IAgentPromptRegistry } from './agent-prompt-registry.js';
 import type { DiagnosticsQueue } from '@tamma/shared/telemetry';
 import {
   RoleBasedAgentResolver,
@@ -54,14 +53,6 @@ function createMockHealth(): IProviderHealthTracker {
     getStatus: vi.fn().mockReturnValue({}),
     reset: vi.fn(),
     clear: vi.fn(),
-  };
-}
-
-function createMockPromptRegistry(): IAgentPromptRegistry {
-  return {
-    render: vi.fn().mockReturnValue('rendered prompt'),
-    resolveTemplate: vi.fn().mockReturnValue('template'),
-    registerBuiltin: vi.fn(),
   };
 }
 
@@ -118,7 +109,6 @@ function createOptions(
     config: createDefaultConfig(),
     factory: createMockFactory(),
     health: createMockHealth(),
-    promptRegistry: createMockPromptRegistry(),
     diagnostics: createMockDiagnostics(),
     ...overrides,
   };
@@ -468,62 +458,6 @@ describe('RoleBasedAgentResolver', () => {
       expect(config.cwd).toBe('/workspace');
       expect(config.model).toBe('claude-sonnet-4');
       expect(config.sessionId).toBe('sess-123');
-    });
-  });
-
-  // ---- getPrompt ----
-
-  describe('getPrompt', () => {
-    it('delegates to promptRegistry.render', () => {
-      const promptRegistry = createMockPromptRegistry();
-      const resolver = new RoleBasedAgentResolver(
-        createOptions({ promptRegistry }),
-      );
-
-      const result = resolver.getPrompt('implementer', 'claude-code');
-      expect(promptRegistry.render).toHaveBeenCalledWith(
-        'implementer',
-        'claude-code',
-        {},
-      );
-      expect(result).toBe('rendered prompt');
-    });
-
-    it('sanitizes vars by stripping {{ and }}', () => {
-      const promptRegistry = createMockPromptRegistry();
-      const resolver = new RoleBasedAgentResolver(
-        createOptions({ promptRegistry }),
-      );
-
-      resolver.getPrompt('implementer', 'claude-code', {
-        context: 'safe value',
-        injected: '{{malicious}}',
-        nested: 'before {{inner}} after',
-      });
-
-      expect(promptRegistry.render).toHaveBeenCalledWith(
-        'implementer',
-        'claude-code',
-        {
-          context: 'safe value',
-          injected: 'malicious',
-          nested: 'before inner after',
-        },
-      );
-    });
-
-    it('passes empty vars by default', () => {
-      const promptRegistry = createMockPromptRegistry();
-      const resolver = new RoleBasedAgentResolver(
-        createOptions({ promptRegistry }),
-      );
-
-      resolver.getPrompt('implementer', 'claude-code');
-      expect(promptRegistry.render).toHaveBeenCalledWith(
-        'implementer',
-        'claude-code',
-        {},
-      );
     });
   });
 

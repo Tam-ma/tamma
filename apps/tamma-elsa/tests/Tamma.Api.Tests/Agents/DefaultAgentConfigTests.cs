@@ -35,17 +35,16 @@ public class DefaultAgentConfigTests
     public void ForRole_NewEpic41Roles_Have_Their_Own_Handles(string role, string handle)
     {
         // D7: planning/prose roles cloned from the product_owner row's shape — no
-        // code tools, own handle, own system prompt.
+        // code tools, own handle.
         var config = DefaultAgentConfig.ForRole(role);
         config.Handle.Should().Be(handle);
         config.Tools.Should().BeEmpty("planning/prose roles ship no code tools by default");
-        config.SystemPrompt.Should().NotBeNullOrEmpty();
     }
 
     [Test]
-    public void A_Role_Of_The_Prompt_Store_Has_No_Prompt_Text_In_The_Code()
+    public void No_Role_Has_Prompt_Text_In_The_Code()
     {
-        foreach (var role in RolePhaseMap.ValidRoles.Except(RolePhaseMap.EligibleActions.Keys.Select(r => r.ToWire())))
+        foreach (var role in RolePhaseMap.ValidRoles)
             DefaultAgentConfig.ForRole(role).SystemPrompt.Should().BeEmpty(role);
     }
 }
