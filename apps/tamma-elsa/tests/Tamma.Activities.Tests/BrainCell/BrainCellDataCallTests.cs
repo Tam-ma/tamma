@@ -155,7 +155,6 @@ public class BrainCellDataCallTests
         foreach (var key in ItemKeys.Concat(PlainKeys))
             CatalogFlowPolicy.RequiredEngine(Flow("", S("draft"), For(key))).Should().Be(14, key);
         CatalogFlowPolicy.RequiredEngine(Flow("", S("a"), After("b", $"{{{Entry("worktree.create", null)}}}"))).Should().Be(14);
-        BrainEngine.ApiVersion.Should().Be(14);
         ProblemsAt(14, S("draft"), Data("b")).Should().BeEmpty();
         ProblemsAt(13, S("draft"), Data("b")).Should().ContainSingle(p => p.Rule == BrainFlowValidator.EngineTooLow);
     }

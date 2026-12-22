@@ -128,9 +128,11 @@ public static class DesktopDirectiveKinds
 }
 
 /// <summary>One selectable choice offered by an <c>await_human</c> wait.</summary>
+/// <param name="Orchestrator">True when the client's Orchestrator may pick it too. Left out means only a person may.</param>
 public sealed record DesktopWaitOption(
     [property: JsonPropertyName("id")] string Id,
-    [property: JsonPropertyName("label")] string Label);
+    [property: JsonPropertyName("label")] string Label,
+    [property: JsonPropertyName("orchestrator"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Orchestrator = false);
 
 /// <summary>One open question on an <c>await_human</c> wait, with suggested answers.</summary>
 public sealed record DesktopWaitQuestion(

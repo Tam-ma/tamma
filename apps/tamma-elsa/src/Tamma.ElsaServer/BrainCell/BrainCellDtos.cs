@@ -1930,6 +1930,11 @@ public sealed class WaitOption
 {
     [JsonPropertyName("id")] public required string Id { get; init; }
     [JsonPropertyName("label")] public required string Label { get; init; }
+
+    /// <summary>True when the client's Orchestrator may pick it with <c>answered_by: auto</c>. Left out means only a person may.</summary>
+    [JsonPropertyName("orchestrator")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Orchestrator { get; init; }
 }
 
 public sealed class InternalAwaitHuman

@@ -57,6 +57,9 @@ public sealed record CatalogAsk
 
     /// <summary>The client shows these questions from its own output, of this stage or one it reads.</summary>
     public CatalogQuestionsFrom? QuestionsFrom { get; init; }
+
+    /// <summary><c>"answers": "orchestrator"</c>: the client's Orchestrator may pick a choice that keeps the run going. Left out, only a person answers.</summary>
+    public bool Orchestrator { get; init; }
 }
 
 /// <summary>Where a run goes next. See the README's routing section for the JSON forms.</summary>
@@ -155,11 +158,13 @@ public sealed class CatalogRouteConverter : JsonConverter<CatalogRoute>
         if (fields.TryGetValue("ask", out var ask))
         {
             Only(fields, "ask");
-            if (ask.ValueKind != JsonValueKind.Object) throw new FormatException("ask is an object with choices, reason, timeout and questions_from");
+            if (ask.ValueKind != JsonValueKind.Object) throw new FormatException("ask is an object with choices, reason, timeout, answers and questions_from");
             var inner = Fields(ask);
-            Only(inner, "choices", "reason", "timeout", "questions_from");
+            Only(inner, "choices", "reason", "timeout", "answers", "questions_from");
             if (inner.ContainsKey("timeout") && Text(inner, "timeout") != CatalogFlowPolicy.NoTimeout)
                 throw new FormatException("timeout is none, or left out");
+            if (inner.ContainsKey("answers") && Text(inner, "answers") != CatalogAnswerRules.Orchestrator)
+                throw new FormatException("answers is orchestrator, or left out");
             return new CatalogRoute
             {
                 Kind = CatalogRouteKind.Ask,
@@ -170,6 +175,7 @@ public sealed class CatalogRouteConverter : JsonConverter<CatalogRoute>
                         : null,
                     Reason = inner.ContainsKey("reason") ? Text(inner, "reason") : null,
                     NoTimeout = inner.ContainsKey("timeout"),
+                    Orchestrator = inner.ContainsKey("answers"),
                     QuestionsFrom = inner.TryGetValue("questions_from", out var from) ? Questions(from) : null,
                 },
             };
@@ -223,7 +229,7 @@ public sealed class CatalogRouteConverter : JsonConverter<CatalogRoute>
             case CatalogRouteKind.Escalate: writer.WriteStringValue("escalate"); return;
             case CatalogRouteKind.Halt: writer.WriteStringValue("halt"); return;
             case CatalogRouteKind.Retry when value.Attempts is null: writer.WriteStringValue("retry"); return;
-            case CatalogRouteKind.Ask when value.Ask is null or { Choices: null, Reason: null, NoTimeout: false, QuestionsFrom: null }: writer.WriteStringValue("ask"); return;
+            case CatalogRouteKind.Ask when value.Ask is null or { Choices: null, Reason: null, NoTimeout: false, Orchestrator: false, QuestionsFrom: null }: writer.WriteStringValue("ask"); return;
             case CatalogRouteKind.Invalid:
                 if (value.Raw is { } raw) raw.WriteTo(writer);
                 else writer.WriteNullValue();
@@ -271,6 +277,7 @@ public sealed class CatalogRouteConverter : JsonConverter<CatalogRoute>
                 }
                 if (value.Ask.Reason is not null) writer.WriteString("reason", value.Ask.Reason);
                 if (value.Ask.NoTimeout) writer.WriteString("timeout", CatalogFlowPolicy.NoTimeout);
+                if (value.Ask.Orchestrator) writer.WriteString("answers", CatalogAnswerRules.Orchestrator);
                 if (value.Ask.QuestionsFrom is { } from)
                 {
                     writer.WritePropertyName("questions_from");
@@ -306,6 +313,10 @@ public sealed record CatalogPendingAsk
     /// <summary>It waits until a person answers or cancels the run.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool NoTimeout { get; init; }
+
+    /// <summary>The Orchestrator may pick a choice that keeps the run going.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Orchestrator { get; init; }
 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public CatalogQuestionsFrom? QuestionsFrom { get; init; }
