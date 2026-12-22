@@ -87,6 +87,19 @@ public class BrainFlowStoreTests
     }
 
     [Test]
+    public async Task What_a_normal_build_kept_is_not_read_by_a_test_build()
+    {
+        Publish(1, Loop("1.0.0"));
+        await BootAsync();
+        BrainFlowStoreReader Reader(BrainFlowStoreOptions options) => new(options, new BrainFlowStoreState(options),
+            _cell.GetRequiredService<IServiceScopeFactory>(), _cell.GetRequiredService<ILogger<BrainFlowStoreReader>>(), _store);
+
+        (await Reader(StoreOptions()).LoadKeptAsync(default)).Should().NotBeNull();
+        (await Reader(new() { PublicKeys = new Dictionary<string, string> { [BrainFlowStoreOptions.TestKeyId] = _key.PublicKey } })
+            .LoadKeptAsync(default)).Should().BeNull("each kind of build keeps its own copy, also in one database");
+    }
+
+    [Test]
     public async Task A_new_version_is_used_by_new_runs_and_a_run_in_flight_keeps_its_own()
     {
         Publish(1, Loop("1.0.0"));
@@ -1007,6 +1020,28 @@ public class BrainFlowStoreClientTests
         ("TAMMA_BRAIN_FLOWS_RELAY_URL", "https://relay.example/v1/lite/flow-store"),
         ("TAMMA_BRAIN_FLOWS_RELAY_KEY_ID", "r-test"), ("TAMMA_BRAIN_FLOWS_RELAY_KEY", TestKey),
     };
+
+    [Test]
+    public void A_normal_build_trusts_only_the_stores_own_keys()
+    {
+        BrainFlowStoreOptions.TestStoreKey.Should().BeNull("only a build with the property BrainFlowsTestStoreKey has one");
+        Options(s_store).PublicKeys.Should().BeSameAs(BrainFlowStoreOptions.BuiltInKeys);
+        Options(s_store.Append(("BrainFlowsTestStoreKey", TestKey)).Append(("BrainFlows:TestStoreKey", TestKey)).ToArray())
+            .PublicKeys.Should().BeSameAs(BrainFlowStoreOptions.BuiltInKeys, "no setting changes which keys are trusted");
+    }
+
+    [Test]
+    public void A_test_build_trusts_only_its_own_key_and_may_read_over_http()
+    {
+        BrainFlowStoreOptions Build(string key) => BrainFlowStoreOptions.FromConfiguration(new ConfigurationBuilder()
+            .AddInMemoryCollection(s_store.Skip(1).Append(("TAMMA_BRAIN_FLOWS_RELAY_URL", "http://relay:8080/v1/lite/flow-store")).ToDictionary(s => s.Item1, s => s.Item2)).Build(), key);
+
+        var options = Build(TestKey);
+
+        options.PublicKeys.Should().Equal(new Dictionary<string, string> { [BrainFlowStoreOptions.TestKeyId] = TestKey });
+        options.RelayUrl!.Scheme.Should().Be("http");
+        FluentActions.Invoking(() => Build("short")).Should().Throw<InvalidOperationException>().WithMessage("*store key*");
+    }
 
     [Test]
     public void The_last_good_flows_are_kept_in_the_cells_postgres()

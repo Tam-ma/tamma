@@ -46,7 +46,8 @@ public sealed class BrainFlowStoreReader
 
     private sealed record Trusted(long Seq, string PayloadSha256);
 
-    private string Key(string name) => $"tamma:brain-flows:{_options.Channel}:{name}";
+    /// <summary>A kept copy is not verified again, so a test build keeps its own apart from the real store's.</summary>
+    private string Key(string name) => $"tamma:brain-flows:{(_options.PublicKeys.ContainsKey(BrainFlowStoreOptions.TestKeyId) ? "test-store:" : "")}{_options.Channel}:{name}";
     private string FileKey(string sha256) => Key($"file:{sha256}");
 
     /// <summary>
