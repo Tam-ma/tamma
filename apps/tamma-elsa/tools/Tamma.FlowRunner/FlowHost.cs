@@ -110,18 +110,37 @@ public sealed class FlowHost : IAsyncDisposable
             NullLogger<WorkflowSeeder>.Instance,
             provider.GetRequiredService<BrainCellOptions>(),
             provider.GetRequiredService<WorkflowSeedReadiness>());
-        var files = FilesOf(flow, library);
-        await seeder.SeedLocalFlowsAsync(files, provider.GetRequiredService<BrainFlowStoreState>(), ct).ConfigureAwait(false);
+        var state = provider.GetRequiredService<BrainFlowStoreState>();
+        var files = FilesOf(flow, library, new[] { flow });
+        await seeder.SeedLocalFlowsAsync(files, state, ct).ConfigureAwait(false);
+        // As in a live cell: an offered flow that cannot run is not offered, and this run goes on without it.
+        foreach (var (id, pin) in BrainFlowSubflows.NextFlowsOf(flow))
+        {
+            if (library.FirstOrDefault(f => f.FlowId == id && f.Version == pin && f.FlowId != flow.FlowId) is not { } offered) continue;
+            var more = FilesOf(flow, library, files.Append(offered));
+            using (var scope = provider.CreateScope())
+                if (more.Except(files).Any(f => BrainFlowValidator.Validate(f, scope.ServiceProvider).Count > 0)) continue;
+            try
+            {
+                await seeder.SeedLocalFlowsAsync(more, state, ct).ConfigureAwait(false);
+                files = more;
+            }
+            catch (Exception e) when (e is not OperationCanceledException)
+            {
+                await seeder.SeedLocalFlowsAsync(files, state, ct).ConfigureAwait(false);
+            }
+        }
         provider.GetRequiredService<WorkflowSeedReadiness>().MarkReady();
     }
 
-    /// <summary>The flow and every version a run of it may start: the pinned one of a <c>sub_flow</c>, else all in the declared range.</summary>
-    private static List<BrainFlowFile> FilesOf(BrainFlowFile flow, IReadOnlyList<BrainFlowFile> library)
+    /// <summary>These versions and every one a run of them may start: the pinned one of a <c>sub_flow</c>, else all in the declared range.</summary>
+    private static List<BrainFlowFile> FilesOf(BrainFlowFile flow, IReadOnlyList<BrainFlowFile> library, IEnumerable<BrainFlowFile> from)
     {
-        var files = new List<BrainFlowFile> { flow };
+        var files = from.DistinctBy(f => f.Key).ToList();
         for (var i = 0; i < files.Count; i++)
             foreach (var (id, range) in files[i].Subflows)
             {
+                if (BrainFlowSubflows.IsOnlyOffered(files[i], id)) continue;
                 var pin = BrainFlowSubflows.PinOf(files[i], id);
                 files.AddRange(library.Where(f => f.FlowId == id && f.FlowId != flow.FlowId
                     && (pin is { } exact ? f.Version == exact : range.Matches(f.Version)) && files.All(have => have.Key != f.Key)).ToList());

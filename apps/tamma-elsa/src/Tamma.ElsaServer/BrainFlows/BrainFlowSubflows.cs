@@ -34,6 +34,23 @@ public static class BrainFlowSubflows
         return range.Operator == '=' ? range.Floor : null;
     }
 
+    /// <summary>
+    /// The flows a version may offer at its end (<c>next_flow</c>), each with its one pinned version. One
+    /// without a pin is left out, and <see cref="Check"/> refuses it.
+    /// </summary>
+    public static IReadOnlyDictionary<string, FlowSemVer> NextFlowsOf(BrainFlowFile file)
+        => CatalogFlowPolicy.NextFlowsOf(CatalogFlowPolicy.EffectiveSpecOf(file))
+            .Select(id => (Id: id, Pin: NextPinOf(file, id))).Where(n => n.Pin is not null)
+            .ToDictionary(n => n.Id, n => n.Pin!.Value, StringComparer.Ordinal);
+
+    private static FlowSemVer? NextPinOf(BrainFlowFile file, string id)
+        => file.Subflows.TryGetValue(id, out var range) ? PinOf(file, new CatalogSubFlow { WorkflowId = id, Version = range.ToString()! }) : null;
+
+    /// <summary>True for a flow in <c>requires.flows</c> that this one only offers at its end and never starts.</summary>
+    public static bool IsOnlyOffered(BrainFlowFile file, string id)
+        => file.Subflows.ContainsKey(id) && CatalogFlowPolicy.EffectiveSpecOf(file) is { } spec && SubFlowsOf(spec).All(s => s.WorkflowId != id)
+           && CatalogFlowPolicy.NextFlowsOf(spec).Contains(id, StringComparer.Ordinal);
+
     private static IEnumerable<CatalogSubFlow> SubFlowsOf(CatalogFlowSpec? spec)
         => spec?.Stages.Select(s => s.SubFlow).OfType<CatalogSubFlow>() ?? Enumerable.Empty<CatalogSubFlow>();
 
@@ -48,9 +65,15 @@ public static class BrainFlowSubflows
             .Where(r => r.Problems.Count > 0).ToList();
         return (files.Except(refused.Select(r => r.File)).ToList(), refused);
 
+        // Whether the flow is here is looked up when the run ends: without it, nothing is offered.
+        IEnumerable<string> OfferProblems(BrainFlowFile file)
+            => CatalogFlowPolicy.NextFlowsOf(specs[file.Key]).Where(id => NextPinOf(file, id) is null)
+                .Select(id => $"{file.Key}: no pinned version of {id} for its next_flow");
+
         // The whole tree below a version, so a child that cannot run takes its callers with it.
         IEnumerable<string> Problems(BrainFlowFile file, string[] path)
         {
+            foreach (var problem in OfferProblems(file)) yield return problem;
             foreach (var stage in specs[file.Key]?.Stages ?? new())
             {
                 if (stage.SubFlow is not { } sub) continue;
@@ -96,7 +119,8 @@ public static class BrainFlowSubflows
             }
 
             var inputs = sub.Inputs ?? new();
-            foreach (var (name, _) in contract.Inputs.Where(i => i.Value && !inputs.ContainsKey(i.Key)))
+            var perTarget = CatalogFlowPolicy.RunsFlowPerTarget(stage);
+            foreach (var (name, _) in contract.Inputs.Where(i => i.Value && !inputs.ContainsKey(i.Key) && !(perTarget && CatalogFlowPolicy.TargetInputs.Contains(i.Key))))
                 yield return $"{child.Key} needs input '{name}'";
             foreach (var name in inputs.Keys.Where(n => !contract.Inputs.ContainsKey(n)))
                 yield return $"{child.Key} does not declare input '{name}'";
@@ -109,14 +133,19 @@ public static class BrainFlowSubflows
             if (!MayComeFirst(spec).All(s => s is { RequiresApproval: false, SubFlow: null }))
                 yield return $"{child.Key} must start with a step of its own, not with an approval or another flow";
 
+            if (perTarget && spec.Stages.Any(CatalogFlowPolicy.RunsFlowPerTarget))
+                yield return $"{child.Key} runs a flow per target itself, so it cannot be run once per target";
+
             var own = spec.Outcomes?.Keys.ToList() ?? new List<string>();
             foreach (var taken in own.Where(o => o is CatalogFlowPolicy.OutcomeEscalated or CatalogFlowPolicy.OutcomeHalted))
                 yield return $"{child.Key} declares the outcome '{taken}', which already means that a flow did not finish";
-            if (!contract.GivesData && caller.Stages.Any(s => s.ForEach?.FromStage == stage.StageId))
+            if (!contract.GivesData && !perTarget && caller.Stages.Any(s => s.ForEach?.FromStage == stage.StageId))
                 yield return $"a for_each takes its targets from {child.Key}, which declares no output but its codes";
             if (!caller.UsesRoutes) yield break;
             if (CatalogFlowPolicy.RunsAgainByItself(caller, stage) && Anywhere(child, CatalogFlowPolicy.HasRepeatedChanges))
                 yield return $"only a person's choice may run {child.Key} again: it has a stage whose for_each, call or after changes something";
+            // Such a stage has one result for all its flows, so an outcome of one of them has no route.
+            if (perTarget) yield break;
             own.Add(CatalogFlowPolicy.OutcomeCompleted);
             var routed = stage.Routes?.Keys.Where(k => !CatalogRouteKeys.IsReserved(k)).ToList() ?? new List<string>();
             foreach (var missing in own.Except(routed))
@@ -150,7 +179,13 @@ public static class BrainFlowSubflows
         foreach (var sub in SubFlowsOf(CatalogFlowPolicy.EffectiveSpecOf(file)))
             if (!file.Subflows.TryGetValue(sub.WorkflowId, out var listed) || listed.ToString() != sub.Version)
                 yield return new BrainFlowProblem(BrainFlowValidator.InvalidSubFlow, $"requires.flows must list {sub.WorkflowId} as {sub.Version}");
+        foreach (var id in CatalogFlowPolicy.NextFlowsOf(CatalogFlowPolicy.EffectiveSpecOf(file)).Where(id => !file.Subflows.ContainsKey(id)))
+            yield return new BrainFlowProblem(BrainFlowValidator.InvalidSubFlow, $"requires.flows must list {id}, the next_flow of an end");
     }
+
+    /// <summary>Which of <see cref="CatalogFlowPolicy.TargetInputs"/> the flow declares.</summary>
+    public static List<string> TargetInputsOf(BrainFlowFile file)
+        => ReadContract(file).Contract is { } contract ? CatalogFlowPolicy.TargetInputs.Where(contract.Inputs.ContainsKey).ToList() : new();
 
     /// <summary>The schema checks the shape; this checks what it cannot say.</summary>
     private static (Contract? Contract, string? Problem) ReadContract(BrainFlowFile file)

@@ -294,6 +294,81 @@ public class CatalogFlowRunnerTests
             .Should().HaveCount(2, "the undo reports the same list");
     }
 
+    [TestCase("", "", "list,look,look,look,check", "complete")]
+    [TestCase(""", "mode": "parallel" """, "", "list,look,look,look,check", "complete")]
+    // A child that fails stops the others, and the undo reports the whole list.
+    [TestCase("", """ "look": [{}, {"receipt": {"status": "failed"}}], """, "list,look,look,undo", "escalate:failed_and_undone")]
+    [TestCase(""", "on_error": "continue" """, """ "look": [{}, {"receipt": {"status": "failed"}}], """, "list,look,look,look,undo", "escalate:failed_and_undone")]
+    public async Task Dry_run_starts_a_flow_per_target(string each, string stub, string stages, string ending)
+    {
+        var spec = System.Text.Json.JsonSerializer.Deserialize<CatalogFlowSpec>($$"""
+            { "stages": [
+                { "stage_id": "list", "title": "List", "role": "developer", "kind": "work" },
+                { "stage_id": "parts", "title": "Parts", "role": "developer", "kind": "work", "sub_flow": {"workflow_id": "sample-part", "version": "1.0.0"},
+                  "for_each": {"from_stage": "list", "max": 4 {{each}} }, "on_fail": {"goto": "undo"} },
+                { "stage_id": "check", "title": "Check", "role": "developer", "kind": "work" },
+                { "stage_id": "undo", "title": "Undo", "role": "developer", "kind": "work", "allowed_tools": ["bash"],
+                  "for_each": {"from_stage": "parts"}, "only_on_fail": true } ] }
+            """)!;
+        var child = WriteFlow("sample-part", "Part", new[] { "desktop", "saas" }, System.Text.Json.JsonSerializer.Deserialize<CatalogFlowSpec>(
+            """{ "stages": [ { "stage_id": "look", "title": "Look", "role": "developer", "kind": "work", "max_retries": 0 } ] }""")!);
+        var json = JsonNode.Parse(File.ReadAllText(child))!;
+        json["customProperties"]!["tamma:subflow"] = JsonNode.Parse("""{"inputs": [], "outputs": [{"name": "status", "meaning": "How it went", "codes": ["found"]}]}""");
+        File.WriteAllText(child, json.ToJsonString());
+        var file = WriteFlow("plan", "Plan", new[] { "desktop", "saas" }, spec);
+        var stubs = Path.Combine(_tmp, "targets.json");
+        await File.WriteAllTextAsync(stubs, $$"""{"steps": { {{stub}} "list": {"receipt": {"targets": 3} } } }""");
+
+        var (code, output, err) = await RunAsync("dry-run", "--definition", file, "--stubs", stubs);
+        code.Should().Be(0, err + output);
+        string.Join(",", Lines(output).Where(e => e["type"]!.GetValue<string>() == "client.reply").Select(e => e["stage_id"]!.GetValue<string>())).Should().Be(stages);
+        if (stages.EndsWith("undo", StringComparison.Ordinal))
+            Lines(output).Last(e => e["type"]!.GetValue<string>() == "client.reply")["receipt"]!["items"]!.AsArray().Should().HaveCount(3);
+        Lines(output).Last()["detail"]!.GetValue<string>().Should().Be(ending);
+    }
+
+    [TestCase(null, 1)]
+    [TestCase(3, 3)]
+    public async Task A_list_a_child_flow_makes_has_as_many_targets_as_the_stub_says(int? targets, int flows)
+    {
+        string Write(string id, string stages, string? outputs)
+        {
+            var path = WriteFlow(id, id, new[] { "desktop", "saas" }, System.Text.Json.JsonSerializer.Deserialize<CatalogFlowSpec>($$"""{ "stages": [{{stages}}] }""")!);
+            if (outputs is null) return path;
+            var json = JsonNode.Parse(File.ReadAllText(path))!;
+            json["customProperties"]!["tamma:subflow"] = JsonNode.Parse($$"""{"inputs": [], "outputs": [{"name": "status", "meaning": "How it went", "codes": ["found"]}{{outputs}}]}""");
+            File.WriteAllText(path, json.ToJsonString());
+            return path;
+        }
+        const string work = """ "title": "x", "role": "developer", "kind": "work", "max_retries": 0 """;
+        Write("sample-lister", $$"""{ "stage_id": "find", {{work}} }""", """, {"name": "parts", "meaning": "What it found"}""");
+        Write("sample-part", $$"""{ "stage_id": "look", {{work}} }""", "");
+        var file = Write("plan", $$"""
+            { "stage_id": "first", {{work}} },
+            { "stage_id": "list", {{work}}, "sub_flow": {"workflow_id": "sample-lister", "version": "1.0.0"} },
+            { "stage_id": "parts", {{work}}, "sub_flow": {"workflow_id": "sample-part", "version": "1.0.0"}, "for_each": {"from_stage": "list", "max": 4} },
+            { "stage_id": "break", {{work}}, "on_fail": {"goto": "undo"} },
+            { "stage_id": "undo", {{work}}, "allowed_tools": ["bash"], "for_each": {"from_stage": "parts"}, "only_on_fail": true }
+            """, null);
+        var stubs = Path.Combine(_tmp, "listed.json");
+        var listed = targets is null ? "" : $$""", "list": {"receipt": {"targets": {{targets}} } }""";
+        await File.WriteAllTextAsync(stubs, $$"""{"steps": {"break": {"receipt": {"status": "failed"} } {{listed}} } }""");
+
+        var (code, output, err) = await RunAsync("dry-run", "--definition", file, "--stubs", stubs);
+        code.Should().Be(0, err + output);
+        err.Should().NotContain("never used");
+        string[] Steps(string text) => Lines(text).Where(e => e["type"]!.GetValue<string>() == "client.reply").Select(e => e["stage_id"]!.GetValue<string>()).ToArray();
+        Steps(output).Should().Equal(new[] { "first", "find" }.Concat(Enumerable.Repeat("look", flows)).Concat(new[] { "break", "undo" }));
+        Lines(output).Last()["detail"]!.GetValue<string>().Should().Be("escalate:failed_and_undone");
+
+        // The number is in the recording, so a replay starts as many.
+        var recording = Path.Combine(_tmp, "listed.jsonl");
+        await File.WriteAllTextAsync(recording, output);
+        var (again, replayed, replayErr) = await RunAsync("replay", "--definition", file, "--recording", recording);
+        again.Should().Be(0, replayErr + replayed);
+        Steps(replayed).Should().Equal(Steps(output));
+    }
+
     [Test]
     public async Task Dry_run_answers_calls_and_leaves_every_text_unfilled()
     {
@@ -324,6 +399,87 @@ public class CatalogFlowRunnerTests
         (code, output, err) = await RunAsync("dry-run", "--definition", file, "--stubs", stubs);
         code.Should().Be(0, err + output);
         Lines(output).Last()["detail"]!.GetValue<string>().Should().Be("escalate:calls_incomplete");
+    }
+
+    [Test]
+    public async Task Dry_run_votes_for_every_seat_and_shows_the_offered_flow()
+    {
+        var spec = System.Text.Json.JsonSerializer.Deserialize<CatalogFlowSpec>("""
+            { "stages": [
+                { "stage_id": "vote", "title": "Vote", "role": "reviewer", "kind": "review_vote", "seats": ["architect", "tester", "sre"], "pass": "majority",
+                  "routes": {"pass": {"end": "completed", "next_flow": "release"}, "revise": "escalate"} } ] }
+            """)!;
+        var file = WriteFlow("plan", "Plan", new[] { "saas" }, spec);
+        var json = JsonNode.Parse(File.ReadAllText(file))!;
+        json["requires"]!["flows"] = new JsonObject { ["release"] = "1.0.0" };
+        File.WriteAllText(file, json.ToJsonString());
+        JsonNode? Offer(string output) => Lines(output).Last(e => e["type"]!.GetValue<string>() == "bridge.directive")["decision"]!["body"]?["next_flow"];
+
+        // The offered flow need not be there, not even a folder to look in.
+        var alone = Path.Combine(_tmp, "alone.json");
+        File.Copy(file, alone);
+        var (code, output, err) = await RunAsync("dry-run", "--definition", alone);
+        code.Should().Be(0, err + output);
+        Offer(output).Should().BeNull();
+
+        WriteFlow("release", "Release", new[] { "saas" }, System.Text.Json.JsonSerializer.Deserialize<CatalogFlowSpec>(
+            """{ "stages": [ { "stage_id": "ship", "title": "Ship", "role": "developer", "kind": "work" } ] }""")!);
+        (code, output, err) = await RunAsync("dry-run", "--definition", file);
+        code.Should().Be(0, err + output);
+        Offer(output)!.ToJsonString().Should().Be("""{"workflow_id":"release","version":"1.0.0"}""");
+        var replies = Lines(output).Where(e => e["type"]!.GetValue<string>() == "client.reply").ToList();
+        replies.Should().ContainSingle("the offered flow is not started")
+            .Which["receipt"]!["votes"]!.ToJsonString().Should().Be("""{"approved":3,"rejected":0,"undecided":0}""");
+
+        var stubs = Path.Combine(_tmp, "rejected.json");
+        await File.WriteAllTextAsync(stubs, """{"steps": {"vote": {"receipt": {"result": "rejected", "votes": {"approved": 1, "rejected": 2, "undecided": 0}}}}}""");
+        (code, output, err) = await RunAsync("dry-run", "--definition", file, "--stubs", stubs);
+        code.Should().Be(0, err + output);
+        Lines(output).Last()["detail"]!.GetValue<string>().Should().StartWith("escalate");
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task An_offered_flow_that_cannot_run_is_left_out_but_a_needed_one_is_not(bool needed)
+    {
+        CatalogFlowSpec Spec(string stages) => System.Text.Json.JsonSerializer.Deserialize<CatalogFlowSpec>($$"""{ "stages": [{{stages}}] }""")!;
+        void Change(string path, Action<JsonNode> change)
+        {
+            var json = JsonNode.Parse(File.ReadAllText(path))!;
+            change(json);
+            File.WriteAllText(path, json.ToJsonString());
+        }
+        const string first = """{ "stage_id": "first", "title": "First", "role": "developer", "kind": "work" }""";
+        const string starts = """{ "stage_id": "run", "title": "Run", "role": "developer", "kind": "work", "sub_flow": {"workflow_id": "TARGET", "version": "1.0.0"} }""";
+        const string contract = """{ "inputs": [], "outputs": [ { "name": "status", "meaning": "How it ended.", "codes": ["done"] } ] }""";
+        var file = WriteFlow("plan", "Plan", new[] { "saas" }, Spec(first + "," + (needed
+            ? starts.Replace("TARGET", "release")
+            : """{ "stage_id": "end", "title": "End", "role": "developer", "kind": "work", "routes": {"pass": {"end": "completed", "next_flow": "release"}} }""")));
+        Change(file, j => j["requires"]!["flows"] = new JsonObject { ["release"] = "1.0.0" });
+
+        async Task RunsOnlyWithoutNeedingIt(string why)
+        {
+            var (code, output, err) = await RunAsync("dry-run", "--definition", file);
+            if (needed)
+            {
+                code.Should().NotBe(0, why);
+                return;
+            }
+            code.Should().Be(0, why + err + output);
+            Lines(output).Last()["detail"]!.GetValue<string>().Should().Be("complete");
+            Lines(output).Last(e => e["type"]!.GetValue<string>() == "bridge.directive")["decision"]!.ToJsonString().Should().Be("""{"kind":"complete"}""", why);
+        }
+
+        // It starts a flow that is not here.
+        var release = WriteFlow("release", "Release", new[] { "saas" }, Spec(first + "," + starts.Replace("TARGET", "sample-gone")));
+        Change(release, j => j["customProperties"]!["tamma:subflow"] = JsonNode.Parse(contract));
+        await RunsOnlyWithoutNeedingIt("its own child is missing");
+
+        // Elsa cannot load it.
+        WriteFlow("release", "Release", new[] { "saas" }, Spec(first));
+        Change(release, j => j["customProperties"]!["tamma:subflow"] = JsonNode.Parse(contract));
+        File.WriteAllText(release, File.ReadAllText(release).Replace(CatalogFlowActivities.FinishTypeName, "Tamma.BrainCell.NoSuchActivity"));
+        await RunsOnlyWithoutNeedingIt("it does not load");
     }
 
     private string WriteFlow(string definitionId, string name, IReadOnlyList<string> pools, CatalogFlowSpec spec)

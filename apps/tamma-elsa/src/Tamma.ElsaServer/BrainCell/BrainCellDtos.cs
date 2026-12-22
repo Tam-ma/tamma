@@ -463,7 +463,7 @@ public sealed class StepReceiptItem
     /// <summary><c>succeeded</c> | <c>failed</c> | <c>skipped</c> | <c>unknown</c>.</summary>
     [JsonPropertyName("status")] public string? Status { get; init; }
 
-    /// <summary>Why it did not succeed; left out on <c>succeeded</c>.</summary>
+    /// <summary>Why it did not succeed; left out on <c>succeeded</c>. <c>merge_conflict</c> is only for a child flow that completed.</summary>
     [JsonPropertyName("reason_code")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ReasonCode { get; init; }
@@ -526,10 +526,23 @@ public sealed class StepReceipt
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<StepReceiptItem>? Items { get; init; }
 
+    /// <summary>
+    /// Of a step or child with <c>count_targets</c>, and only there: how many targets its output lists. The cell
+    /// needs the number before it can start a flow for each of them.
+    /// </summary>
+    [JsonPropertyName("targets")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? Targets { get; init; }
+
     /// <summary>Of a step with <c>after_calls</c>, and only there: how each of those calls ended.</summary>
     [JsonPropertyName("calls")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<StepReceiptCall>? Calls { get; init; }
+
+    /// <summary>Of a step with <c>seats</c>, and only there: how many seats approved, rejected or did not decide.</summary>
+    [JsonPropertyName("votes")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public StepVotes? Votes { get; init; }
 
     /// <summary>
     /// Of a stage with <c>output</c>, and only there: the values it declares. Each is an id from a declared
@@ -1157,7 +1170,7 @@ public sealed class ActiveRunDto
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<ActiveRunDto>? Children { get; init; }
 
-    /// <summary>While a <c>sub_flow</c> stage runs its child: where that child stands, until it ends.</summary>
+    /// <summary>While a <c>sub_flow</c> stage runs its child: where that child stands, until it ends. With <c>for_each</c>: every child of the round, ended ones too.</summary>
     [JsonPropertyName("child_states")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<ChildStateDto>? ChildStates { get; init; }
@@ -1732,6 +1745,19 @@ public sealed class InternalStep
     public bool? ReviewVote { get; init; }
 
     /// <summary>
+    /// The client runs this review once per role, each on its own, and sends one receipt with <c>result</c>
+    /// (<c>approved</c> or <c>rejected</c>) and <c>votes</c>. None of them may be the agent that did the work.
+    /// </summary>
+    [JsonPropertyName("seats")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<BrainRole>? Seats { get; init; }
+
+    /// <summary>With <see cref="Seats"/>: <c>majority</c> or <c>all</c> of the seats must approve.</summary>
+    [JsonPropertyName("pass")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Pass { get; init; }
+
+    /// <summary>
     /// Earlier stages whose output the client adds to this step. Only stage names cross the wire;
     /// the outputs stay on the client's computer.
     /// </summary>
@@ -1743,6 +1769,11 @@ public sealed class InternalStep
     [JsonPropertyName("for_each")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public CatalogForEach? ForEach { get; init; }
+
+    /// <summary>A later stage starts a flow for each target this step lists: the receipt says how many in <c>targets</c>.</summary>
+    [JsonPropertyName("count_targets")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? CountTargets { get; init; }
 
     /// <summary>What the receipt's <c>report</c> must hold, and the caps the client checks on the output it keeps.</summary>
     [JsonPropertyName("output")]
@@ -1779,11 +1810,16 @@ public sealed class InternalChildSpawn
     [JsonPropertyName("reads_stages")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<string>? ReadsStages { get; init; }
+
+    /// <summary>Of a <c>sub_flow</c> with <c>for_each</c>: the target this child is for, <c>target-0</c> up.</summary>
+    [JsonPropertyName("target")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Target { get; init; }
 }
 
-/// <summary>What an unfinished child of a <c>sub_flow</c> stage is doing.</summary>
+/// <summary>What a child of a <c>sub_flow</c> stage is doing. <c>ended</c> only in a stage with <c>for_each</c>.</summary>
 [JsonConverter(typeof(SnakeCaseEnumConverter<ChildRunState>))]
-public enum ChildRunState { Running, WaitingForPerson }
+public enum ChildRunState { Running, WaitingForPerson, Ended }
 
 public sealed class ChildStateDto
 {
@@ -1792,6 +1828,11 @@ public sealed class ChildStateDto
 
     /// <summary><c>waiting_for_person</c> also when a flow the child started waits for one.</summary>
     [JsonPropertyName("state")] public required ChildRunState State { get; init; }
+
+    /// <summary>Of a <c>sub_flow</c> with <c>for_each</c>: the target this child is for.</summary>
+    [JsonPropertyName("target")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Target { get; init; }
 }
 
 public sealed class EscalationDirective
@@ -1818,12 +1859,27 @@ public sealed class SpawnSubWorkflowsBody
     [JsonPropertyName("children")] public required List<InternalChildSpawn> Children { get; init; }
 
     /// <summary>
-    /// Of a <c>sub_flow</c>: every unfinished child. <see cref="Children"/> then holds only those at a step,
+    /// Of a <c>sub_flow</c>: every unfinished child, and with <c>for_each</c> the ended ones too. <see cref="Children"/> then holds only those at a step,
     /// because asking again for where the parent is answers this body again.
     /// </summary>
     [JsonPropertyName("child_states")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<ChildStateDto>? ChildStates { get; init; }
+
+    /// <summary>One child per target. The receipt at the end has <c>items</c>, one for each child of this answer.</summary>
+    [JsonPropertyName("for_each")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public CatalogForEach? ForEach { get; init; }
+
+    /// <summary>With <see cref="ForEach"/>: caps on the output that stays on the computer. Only the client checks them.</summary>
+    [JsonPropertyName("output")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public CatalogOutput? Output { get; init; }
+
+    /// <summary>A later stage starts a flow for each target this child lists: the receipt says how many in <c>targets</c>.</summary>
+    [JsonPropertyName("count_targets")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? CountTargets { get; init; }
 }
 
 public sealed class WaitOption
@@ -1912,6 +1968,13 @@ public sealed class InternalAwaitHuman
     public ulong? PollIntervalMs { get; init; }
 }
 
+/// <summary>The flow a finished run offers, and the version the run pinned for it.</summary>
+public sealed class NextFlow
+{
+    [JsonPropertyName("workflow_id")] public required string WorkflowId { get; init; }
+    [JsonPropertyName("version")] public required string Version { get; init; }
+}
+
 /// <summary>
 /// The optional body of a <c>complete</c> decision. <c>desktop-requirements</c> sends the accepted
 /// requirements document; <c>desktop-debug</c> sends the root-cause document, the fix and the
@@ -1967,6 +2030,14 @@ public sealed class CompleteBody
     [JsonPropertyName("narration")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public NarrationCue? Narration { get; init; }
+
+    /// <summary>
+    /// A flow the client may offer the person as the next one (engine 10). The cell never starts it. Not
+    /// <see cref="NextWorkflowId"/>, which a client may act on by itself.
+    /// </summary>
+    [JsonPropertyName("next_flow")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public NextFlow? NextFlow { get; init; }
 }
 
 /// <summary>Sent with <c>not_delivered</c> only when the undo after a refused push, pull request or merge failed.</summary>
@@ -2217,6 +2288,18 @@ public static class BrainCellCapabilities
     /// template, so the cell does not start such a flow for it.
     /// </summary>
     public const string CallsAndFill = "calls_and_fill";
+
+    /// <summary>
+    /// The client runs a review with <c>seats</c> once per role and reports <c>votes</c>. One without it would
+    /// ask a single reviewer, so the cell does not start such a flow for it.
+    /// </summary>
+    public const string Seats = "seats";
+
+    /// <summary>
+    /// The client runs several children of one stage, also at the same time, each for its own target, and reports
+    /// <c>targets</c> and one item per child. One without it would run them all on the same target.
+    /// </summary>
+    public const string ForEachFlows = "for_each_flows";
 
     public static bool Has(IEnumerable<string>? capabilities, string capability)
         => capabilities?.Any(c => string.Equals(c?.Trim(), capability, StringComparison.OrdinalIgnoreCase)) == true;

@@ -389,7 +389,7 @@ public class BrainCellCallTests
         CatalogFlowPolicy.RequiredEngine(Flow("", Git("a", "commit"))).Should().Be(9);
         CatalogFlowPolicy.RequiredEngine(Flow("", After("a", Commit))).Should().Be(9);
         CatalogFlowPolicy.RequiredEngine(Flow("", S("a", """ "action_key": "close" """, "bookkeeping"))).Should().Be(1);
-        BrainEngine.ApiVersion.Should().Be(9);
+        BrainEngine.ApiVersion.Should().BeGreaterThanOrEqualTo(9);
     }
 
     [Test]

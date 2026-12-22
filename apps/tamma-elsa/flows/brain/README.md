@@ -111,7 +111,7 @@ stages takes the exact versions the index pins for it instead. Directives, event
 
 ## Engine versions
 
-`BrainEngine.ApiVersion` (now 9) rises when the activities, their inputs, the catalog spec fields, the
+`BrainEngine.ApiVersion` (now 11) rises when the activities, their inputs, the catalog spec fields, the
 bridge protocol or the event shapes change. `BrainEngine.Introduced` and `SpecFieldsIntroduced` record
 which engine added each activity, input or spec field; the
 catalog's `engines` table lists them, with the bridge protocols each engine speaks. A test fails
@@ -210,7 +210,7 @@ Ids match `^[a-z][a-z0-9_-]{0,31}$`.
 | `timed_out` | the wait of a gate, or of a stage's own approval, ran out | on a gate `failed`; else `halt` |
 
 `depth_limit` is for stages that run another flow, and `hash_changed` for stages that match a hash (both
-below). `next_flow` is reserved and refused for now.
+below). An end can also name a `next_flow` (engine 10).
 
 What the checker also refuses:
 
@@ -326,7 +326,7 @@ A `work` stage can repeat its step once for each target an earlier stage listed:
 |---|---|
 | `from_stage` | The earlier stage whose output lists the targets. |
 | `max` | The most targets, 1 to 32. Default 32. |
-| `mode`, `on_error` | `sequential` and `stop`, which are the defaults. Nothing else is supported. |
+| `mode`, `on_error` | `sequential` and `stop`, which are the defaults. Only a stage with `sub_flow` has others (engine 11). |
 
 The client must declare the capability `for_each` when it starts such a flow, or a flow with such a child
 flow at any level. Without it the start is refused with `422 client_update_required` and no run is made:
@@ -381,7 +381,7 @@ sends one receipt with `items`:
 
 The checker also refuses a `from_stage` that is a gate, that is not earlier, or that the run can skip on the
 way; a child flow as `from_stage` when it declares no output besides its codes; `for_each` on any other kind
-of stage, with `sub_flow` or on a `finally` stage; `on_revise_stage` going back over a `for_each` stage that
+of stage or on a `finally` stage; `on_revise_stage` going back over a `for_each` stage that
 changes something; and every other way back over such a stage without a person: its own route, a later
 stage's, a loop's `else`, or a caller that starts the same child flow again. Only a person's own choice may go back.
 
@@ -421,7 +421,7 @@ Everything here is a closed id, a count, a bool or a SHA-256. Text stays on the 
 | `local` | Caps the client checks on its own files: `{"max_items": n, "max_chars": n}` per field, or `sections` and `documents` lists. The cell passes it on. |
 
 A value that is missing, not declared or of the wrong type is a failed attempt with `output_invalid`. A rule
-never stands in for a result the step did not report. Not on a gate or with `sub_flow`.
+never stands in for a result the step did not report. Not on a gate, and with `sub_flow` only `local` next to `for_each` (engine 11).
 
 ### `inputs` and `when`: stages that may not run
 
@@ -551,10 +551,138 @@ The client does not start the step or show the question, and gives a `reason_cod
 - A receipt's `reason_code` must be one of these two as well, and only a catalog flow takes one. Anything else is
   `400 invalid_reason_code`, and nothing of it is stored.
 
+## Panels, offered flows and the end event (engine 10)
+
+```json
+{
+  "stages": [
+    { "stage_id": "draft", "title": "Draft", "role": "architect", "kind": "work" },
+    { "stage_id": "vote", "title": "Vote", "role": "reviewer", "kind": "review_vote",
+      "seats": ["tester", "devops", "sre"], "pass": "majority",
+      "routes": { "pass": { "end": "completed", "next_flow": "sample-next" }, "revise": { "goto": "draft", "loop": "redo" } } }
+  ],
+  "loops": { "redo": { "max": 2 } }
+}
+```
+
+### `seats` and `pass`: a review by several roles
+
+- On a `review_vote` stage: 1 to 6 different canonical roles, always together with `pass`. Not with `result`,
+  `for_each`, `on_revise_stage`, `sub_flow` or `proof_kind: review_approved`.
+- It is one step. The step carries `seats` and `pass`, and the client asks each seat. The receipt has `result`
+  (`approved` or `rejected`) and one number per vote, never a name or a text:
+
+  ```json
+  "result": "approved", "votes": { "approved": 2, "rejected": 1, "undecided": 0 }
+  ```
+
+- **The cell decides.** `majority` needs more than half of all seats, `all` needs every seat. A seat that is
+  undecided, failed or left out never helps to pass, and a tie is not a majority.
+- Passed takes `pass`, not passed takes `revise`. A receipt without `votes` or `result`, or with a `result` the
+  votes do not add up to, is a failed attempt (`votes_invalid`).
+- Votes on another step are `400 unexpected_votes`. Negative numbers, or more votes than seats, are `400 invalid_votes`.
+- The client must declare the capability `seats` at the start, also when only a child flow has such a stage.
+  Without it: `422 client_update_required`, and no run is made.
+
+### `next_flow`: what the client may offer next
+
+- On an `{"end": O}` route whose outcome is `complete`. The flow must be in `requires.flows`, and it is pinned to one
+  exact version by the same rules as a `sub_flow`.
+- When the run ends there, the answer names it: `{"kind": "complete", "body": {"stage_id": "vote", "assumed": false,
+  "next_flow": {"workflow_id": "sample-next", "version": "1.0.0"}}}`. **The cell never starts it.** The client asks the
+  person, and a start is a new run like any other, on the newest version the cell has.
+- It is left out when the client was gone before the run's `finally` stages were done.
+- It is left out, and the run ends as always, when that version is not here, is switched off (`"enabled": false`), or
+  cannot be started in this pool. So a missing next flow never stops this one from running.
+- It is not a child: no level, no fan-in, and no approval goes along. A run that is itself a child offers nothing.
+
+### The end event
+
+Every catalog run that ends writes one `BRAIN.RUN.FINISHED` to the tenant's event stream. Besides `flowId`,
+`flowVersion`, `stageId`, `outcome` and `reasonCode` it has:
+
+| Field | Meaning |
+|---|---|
+| `flowOutcome` | The outcome the flow declared, or `completed`. Left out when the run ended another way. |
+| `lastReport` | `stageId`, `counts` and `votes` of the last stage that reported any numbers. |
+
+Its id follows from the run, so a repeated receipt, cancel or start adds no second one. When it could not be delivered,
+the next request about the finished run (also a read of its events) sends it again, with those of its child runs. The run events a client reads are unchanged. A Desktop
+cell sends no events.
+
+## A flow per target (`for_each` with `sub_flow`, engine 11)
+
+A `work` stage with both fields runs the child flow once for each target an earlier stage listed:
+
+```json
+{ "stage_id": "list", "title": "List the parts", "role": "architect", "kind": "work" },
+{ "stage_id": "parts", "title": "Do the parts", "role": "developer", "kind": "work",
+  "for_each": { "from_stage": "list", "max": 4, "mode": "parallel", "on_error": "continue" },
+  "sub_flow": { "workflow_id": "sample-part", "version": "1.0.0", "reads_stages": ["list"] },
+  "output": { "local": { "notes": { "max_items": 20 } } },
+  "routes": { "completed": "next", "escalated": "ask", "halted": "ask" } }
+```
+
+| Field | Meaning |
+|---|---|
+| `max` | 1 to 8. It must be given. |
+| `mode` | `sequential` (default): the next child starts when the one before it has ended. `parallel`: all start at once. |
+| `on_error` | `stop` (default): after a child that did not complete, no further one starts. `continue`: the others still start. |
+| `output` | Only with `local`. `report`, `rules` and `result_from` are refused. |
+| `inputs` | As for `sub_flow`. When the child's contract declares `index` (from 0) or `count`, the cell gives them, so the flow may not set them. |
+
+Worktrees, branches and merging are the client's work; the cell knows nothing about them.
+
+**How many.** The cell needs the number of targets before it can start them. The step that lists them has
+`count_targets: true`, and its receipt answers with `targets`, a number. When a child flow makes the list,
+`count_targets` is on the `spawn_sub_workflows` answer and `targets` on the receipt that reports the child. No
+number (`items_missing`), zero (`no_targets`) or more than `max` (`too_many_items`) fails the stage before any child
+starts. That costs one step and takes the `failed` route. Items that another `for_each` stage reports for the same
+list never stand in for `targets`.
+
+**The answer** is `spawn_sub_workflows` with `for_each`, `output` and one child for each target that starts now. Every
+child and every `child_states` entry has its `target` (`target-0`, `target-1`, …). `child_states` lists every child of the answer:
+`running`, `waiting_for_person` or `ended`. So a client that restarts can still report the ended ones. In `sequential` mode there is one
+child per answer, and the report on it gets the next one. A child that waits for a person holds up no other in
+`parallel` mode.
+
+**The report** has `children`, and `items` with one entry for each child of that answer:
+
+```json
+"items": [ { "id": "target-1", "status": "succeeded" },
+           { "id": "target-2", "status": "failed", "reason_code": "merge_conflict" } ]
+```
+
+- The cell judges each child by its own record. The one thing the client may add is `merge_conflict`: the child
+  completed, but its part does not fit together with the others. Any other difference is `409 child_outcome_mismatch`.
+- A child that did not complete has `failed` or `unknown`, with a reason of engine 7. `skipped` is refused.
+- A missing, repeated or unknown item is `400 invalid_items`, and so is a receipt that is not `succeeded` while all
+  its items are. The run stays where it is.
+
+**One result for the stage:** `completed` when every child completed and none has a merge conflict, else `escalated`
+when one of them escalated or has a conflict, else `halted`. Only these have a route, never an outcome of the child.
+A refused delivery in any child ends the run as `not_delivered` before any route, once the children that run have ended.
+A part that is already running finishes its own work, including child flows it starts itself, and every push still
+asks a person; only the stage itself starts no further part after a refusal. When the parent expires before the report,
+the refusal still counts: it ends as `not_delivered`, not `run_expired` (so does every `sub_flow` parent). A cancel stays `cancelled`.
+
+**Again.** Only a person starts anything again. `retry`, or a choice that goes back to the stage, starts only the
+parts that did not complete or had a conflict. When none is left the stage passes without starting one. When
+`from_stage` lists its targets again, every part starts from the beginning.
+
+**Undo.** An `only_on_fail` stage with `for_each` over this stage works as in engine 7. Every child that was started
+counts as one that may have changed something.
+
+**Limits.** At most 3 levels, as before. The child may not have such a stage itself. The stage costs one step of
+`max_steps`, however many children it has. Each child and the parent write their own end event.
+
+The client must declare the capability `for_each_flows`, also when only a child flow has such a stage. Without it:
+`422 client_update_required`, and no run is made. `for_each` is needed only for a stage that repeats a step of its own.
+
 ## Callers
 
 - **Sub-workflows**: a flow lists the flows it starts in `requires.flows`, by id with a version
-  range. The manifest lists, for every version, what it `calls` and which versions it is
+  range. A flow it only offers (`next_flow`) is listed there too, but is not a call. The manifest lists, for every version, what it `calls` and which versions it is
   `called_by`.
 - **Desktop shared flows** (repo discovery, worktrees, delivery) run on the Desktop. Brain flows
   do not call them by id yet. A step asks the Desktop for an exact call (`git_action`,
