@@ -139,6 +139,12 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     /// <summary>SHA-256 of the definition file the run started on.</summary>
     public const string PropFlowSha256 = "Tamma:BrainCell:FlowSha256";
 
+    /// <summary>
+    /// "true" when the version the run started on declares a catalog spec, so <see cref="CatalogFlowPolicy"/>
+    /// drives it whatever its id. An older version of the same id keeps its own C# policy.
+    /// </summary>
+    public const string PropCatalogFlow = "Tamma:BrainCell:CatalogFlow";
+
     /// <summary>Sub-flow versions resolved at start from the flow's pinned ranges: <c>{ id: { version, definition_version_id, requires_engine, sha256 } }</c>.</summary>
     public const string PropSubflows = "Tamma:BrainCell:Subflows";
 
@@ -306,12 +312,26 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             // on and the client declared full_v3; otherwise a v3 request runs exactly as v2, so the
             // gate off means no v3 behaviour anywhere (roles, review votes, split panel, waits).
             var (protocolVersion, fullV3Active) = ProtocolOf(_options, request.ProtocolVersion, request.Capabilities);
+            // The flow version this run keeps: the newest this cell's engine can run. Its sub-flows
+            // are pinned now, to the newest version in each declared range.
+            // One set for the whole start: a refresh meanwhile must not mix two indexes.
+            var flows = _flowStore.Active;
+            var flow = await ResolveFlowAsync(flows, definitionId, range: null, ct).ConfigureAwait(false);
+            if (flow is { Row: null })
+                return BrainCellResult<InternalCellDirectiveResponse>.NeedsNewerCell(flow.RequiresEngine);
+            if (flow is not { Row: { } flowRow })
+            {
+                var reason = _flowStore.ReasonFor(definitionId);
+                _logger.LogWarning("Brain cell cannot start {Flow}: {Reason}", definitionId, reason);
+                return BrainCellResult<InternalCellDirectiveResponse>.FlowUnavailable(reason);
+            }
+            var isCatalog = _registry.IsCatalogDeclarativeFlow(request.WorkflowId) || DeclaresCatalogSpec(flowRow);
             var issueJson = request.WorkflowId switch
             {
+                _ when isCatalog => CatalogFlowPolicy.SafeIssueJson(),
                 DesktopTriagePolicy.WorkflowId => DesktopTriagePolicy.SafeIssueJson(request.Issue),
                 DesktopRequirementsPolicy.WorkflowId => DesktopRequirementsPolicy.SafeIssueJson(),
                 DesktopDebugPolicy.WorkflowId => DesktopDebugPolicy.SafeIssueJson(),
-                var id when _registry.IsCatalogDeclarativeFlow(id) => CatalogFlowPolicy.SafeIssueJson(),
                 _ => BrainCellWire.Serialize(request.Issue),
             };
             var input = new Dictionary<string, object>
@@ -338,6 +358,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             }
             if (fullV3Active)
                 properties[PropFullV3] = "true";
+            if (isCatalog)
+                properties[PropCatalogFlow] = "true";
             if (BrainCellCapabilities.Has(request.Capabilities, BrainCellCapabilities.Acceptance))
                 input[DesktopStepMailbox.InputAcceptanceSupported] = true;
             // file_issue is a v2+ directive: a v1 run never gets it, whatever the client declared.
@@ -350,19 +372,6 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 input[DesktopFileIssue.InputFollowUpOf] = BrainCellWire.Serialize(of);
             if (request.WorkflowId == RepoGitPolicy.GitCommitPushId)
                 input[RepoGitPolicy.TriggerInput] = request.Trigger ?? RepoGitPolicy.AgentCommitTrigger;
-            // The flow version this run keeps: the newest this cell's engine can run. Its sub-flows
-            // are pinned now, to the newest version in each declared range.
-            // One set for the whole start: a refresh meanwhile must not mix two indexes.
-            var flows = _flowStore.Active;
-            var flow = await ResolveFlowAsync(flows, definitionId, range: null, ct).ConfigureAwait(false);
-            if (flow is { Row: null })
-                return BrainCellResult<InternalCellDirectiveResponse>.NeedsNewerCell(flow.RequiresEngine);
-            if (flow is not { Row: { } flowRow })
-            {
-                var reason = _flowStore.ReasonFor(definitionId);
-                _logger.LogWarning("Brain cell cannot start {Flow}: {Reason}", definitionId, reason);
-                return BrainCellResult<InternalCellDirectiveResponse>.FlowUnavailable(reason);
-            }
             properties[DesktopStepMailbox.FlowIdProperty] = definitionId;
             var handle = WorkflowDefinitionHandle.ByDefinitionVersionId(flowRow.Id);
             if (flow.Version is { } flowVersion) properties[DesktopStepMailbox.FlowVersionProperty] = flowVersion;
@@ -381,7 +390,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                         : BrainCellResult<InternalCellDirectiveResponse>.Fail(503, "subflow_unavailable");
                 }
                 subflows[subId] = new PinnedSubflow(sub.Version, subRow.Id, sub.RequiresEngine,
-                    WorkflowSeeder.ReadCustomString(subRow.CustomProperties, BrainFlowKeys.FileSha256));
+                    WorkflowSeeder.ReadCustomString(subRow.CustomProperties, BrainFlowKeys.FileSha256),
+                    DeclaresCatalogSpec(subRow));
             }
             if (subflows.Count > 0)
             {
@@ -410,7 +420,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 || response.Value!.Decision is InternalCellDecision.Execute
                 || (request.WorkflowId == DesktopTriagePolicy.WorkflowId
                     && response.Value.Decision is InternalCellDecision.Complete)
-                || (_registry.IsCatalogDeclarativeFlow(request.WorkflowId)
+                || (isCatalog
                     && response.Value.Decision is InternalCellDecision.AwaitHuman or InternalCellDecision.Complete)
                 || (fullV3Active && response.Value.Decision is InternalCellDecision.AwaitHuman
                     or InternalCellDecision.Halt or InternalCellDecision.Complete);
@@ -463,11 +473,11 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             var workflowId = PropString(state, PropWorkflowId);
             var receiptJson = workflowId switch
             {
+                // First: the version decides, not the id. A catalog flow may also name any stage "accept".
+                _ when IsCatalogRun(state) => CatalogFlowPolicy.ReceiptJsonFor(request.Receipt),
                 DesktopRequirementsPolicy.WorkflowId => DesktopRequirementsPolicy.ReceiptJsonFor(request.Receipt),
                 DesktopCodingPolicy.WorkflowId => DesktopCodingPolicy.ReceiptJsonFor(directive.StageId, request.Receipt),
                 DesktopDebugPolicy.WorkflowId => DesktopDebugPolicy.ReceiptJsonFor(request.Receipt, directive.StageId),
-                // Before the acceptance rule: a catalog flow may name any stage "accept".
-                var id when id is not null && _registry.IsCatalogDeclarativeFlow(id) => CatalogFlowPolicy.ReceiptJsonFor(request.Receipt),
                 _ when directive.StageId == DesktopCyclePolicy.Accept => DesktopCyclePolicy.AcceptanceReceiptJson(request.Receipt),
                 DesktopTriagePolicy.WorkflowId => DesktopTriagePolicy.ReceiptJsonFor(request.Receipt, directive.StageId),
                 var id when RepoGitPolicy.IsRepoWorkflow(id) => RepoGitPolicy.ReceiptJsonFor(directive.StageId!, request.Receipt),
@@ -615,12 +625,13 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "accept_requires_user");
 
             var workflowId = PropString(state, PropWorkflowId) ?? string.Empty;
-            if (workflowId == DesktopRequirementsPolicy.WorkflowId
+            var isCatalog = IsCatalogRun(state);
+            if (!isCatalog && workflowId == DesktopRequirementsPolicy.WorkflowId
                 && choice == DesktopRequirementsPolicy.ChoiceProceed
                 && request.AnsweredBy == AnsweredBy.Auto)
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "proceed_requires_user");
 
-            if (_registry.IsCatalogDeclarativeFlow(workflowId)
+            if (isCatalog
                 && !CatalogAnswerRules.Allows(
                     CatalogAnswerRules.For(PropString(state, CatalogAnswerRules.Property), directive.WaitId), request.AnsweredBy, choice))
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "approval_requires_user");
@@ -635,7 +646,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             // keep free-text answers on the computer; the cell keeps only the choice.
             if (directive.StageId != DesktopCyclePolicy.Accept && request.Answer is not null
                 && !directive.AnswerStaysLocal && !_registry.IsRequestOnDevice(workflowId)
-                && !_registry.IsCatalogDeclarativeFlow(workflowId))
+                && !isCatalog)
                 input[DesktopStepMailbox.InputHumanAnswer] = request.Answer;
 
             var resumed = await ResumeAsync(client!, state, directive.BookmarkId, input, ct).ConfigureAwait(false);
@@ -1422,6 +1433,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 {
                     if (pin.Version is { } pv) childFlow[DesktopStepMailbox.FlowVersionProperty] = pv;
                     if (pin.Sha256 is { } sha256) childFlow[PropFlowSha256] = sha256;
+                    if (pin.Catalog) childFlow[PropCatalogFlow] = "true";
                     childFlow[PropRequiresEngine] = pin.RequiresEngine.ToString(CultureInfo.InvariantCulture);
                 }
                 await childClient.CreateAndRunInstanceAsync(new CreateAndRunWorkflowInstanceRequest
@@ -1663,7 +1675,16 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         [property: JsonPropertyName("version")] string? Version,
         [property: JsonPropertyName("definition_version_id")] string DefinitionVersionId,
         [property: JsonPropertyName("requires_engine")] int RequiresEngine,
-        [property: JsonPropertyName("sha256")] string? Sha256 = null);
+        [property: JsonPropertyName("sha256")] string? Sha256 = null,
+        [property: JsonPropertyName("catalog")] bool Catalog = false);
+
+    private static bool DeclaresCatalogSpec(WorkflowDefinition row)
+        => row.CustomProperties.ContainsKey(BrainFlowKeys.CatalogSpec);
+
+    /// <summary>A run from before the stamp is a catalog run exactly when its id is.</summary>
+    private bool IsCatalogRun(WorkflowState state)
+        => PropString(state, PropCatalogFlow) == "true"
+           || _registry.IsCatalogDeclarativeFlow(PropString(state, PropWorkflowId) ?? string.Empty);
 
     /// <summary>
     /// The definition row a run of <paramref name="definitionId"/> starts on. <c>Row</c> is null
