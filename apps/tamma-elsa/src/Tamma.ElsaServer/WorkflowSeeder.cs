@@ -160,8 +160,9 @@ public class WorkflowSeeder : BackgroundService
         foreach (var (name, text) in prompts)
         {
             var bytes = System.Text.Encoding.UTF8.GetBytes(text);
-            entries[name] = new BrainPromptIndexEntry(name, BrainFlowCatalog.Sha256Of(bytes), bytes.Length);
-            await store.KeepAsync(entries[name].Sha256, text, ct).ConfigureAwait(false);
+            var sha256 = BrainFlowCatalog.Sha256Of(bytes);
+            entries[name] = new BrainPromptIndexEntry(BrainPromptIndexEntry.PathOf(name, sha256), sha256, bytes.Length);
+            await store.KeepAsync(sha256, text, ct).ConfigureAwait(false);
         }
         var index = set.Index with { Prompts = entries };
         var resolved = await store.ResolveAsync(index, set.Files, fetch: null, ct).ConfigureAwait(false);

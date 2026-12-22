@@ -254,7 +254,7 @@ public class BrainCellStagePromptTests
         started.Ok.Should().BeTrue(started.Error);
         ((InternalCellDecision.Execute)started.Value!.Decision).Step.Should().Match<InternalStep>(step => HasTexts(step));
         BrainCellWire.Serialize(((InternalCellDecision.Execute)started.Value.Decision).Step.Prompt!).Should().Be(
-            """{"parts":[{"source":"role","role":"security","text":"Made-up text of security/_system for {{target}}.\n"},{"source":"action","role":"security","action":"threat-model","text":"Made-up text of security/threat-model for {{target}}.\n"},{"source":"step","text":"Look at the sample."}]}""");
+            """{"parts":[{"source":"role","role":"security","text":"Made-up text of security/_system for {{target}}."},{"source":"action","role":"security","action":"threat-model","text":"Made-up text of security/threat-model for {{target}}."},{"source":"step","text":"Look at the sample."}]}""");
         NeedsUpdate(await StartAsync("run-1"));
         (await RunsAsync()).Should().Be(1);
         var again = (await StartAsync("run-1", "stage_prompts")).Value!;

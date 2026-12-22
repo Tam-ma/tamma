@@ -161,7 +161,7 @@ public sealed class BrainFlowStoreReader
         async Task<byte[]?> FetchPromptAsync(BrainPromptIndexEntry entry)
         {
             try { return await _store!.GetAsync($"{_options.Channel}/{entry.Path}", entry.Size, ct).ConfigureAwait(false); }
-            // Larger than listed: a bad prompt, not a bad store.
+            // Larger than listed, or than the relay passes on: a bad prompt, not a bad store.
             catch (BrainFlowRefusedException ex) when (ex.Reason == BrainFlowReasons.WrongHash) { return null; }
         }
     }

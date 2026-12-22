@@ -74,6 +74,24 @@ public static partial class CatalogFlowPolicy
         }
     }
 
+    /// <summary>The brief a step is sent with after <paramref name="reviseRounds"/> revise rounds of the run.</summary>
+    private static string BriefOf(CatalogStageSpec stage, int reviseRounds)
+    {
+        var brief = !string.IsNullOrWhiteSpace(stage.Brief?.Plain) ? stage.Brief!.Plain! : stage.Title;
+        return reviseRounds > 0 && stage.IsAiStage ? $"{brief} (Revision round {reviseRounds}.)" : brief;
+    }
+
+    /// <summary>
+    /// The longest brief the stage can be sent with. After a revise round the run goes on from the stage it went
+    /// back to, so those before the first of these never carry the round; an undo can follow any round.
+    /// </summary>
+    internal static string LongestBriefOf(CatalogFlowSpec spec, CatalogStageSpec stage)
+    {
+        var first = spec.Stages.Where(s => !s.IsGate).Select(s => IndexOf(spec.Stages, s.OnReviseStage)).Where(i => i >= 0).DefaultIfEmpty(int.MaxValue).Min();
+        var again = first < int.MaxValue && (stage.OnlyOnFail || spec.Stages.IndexOf(stage) >= first);
+        return BriefOf(stage, again ? Math.Clamp(spec.MaxReviseRounds ?? DefaultMaxReviseRounds, 0, MaxReviseRounds) : 0);
+    }
+
     /// <summary>The client did not start the step, since it could not complete its prompt. Not believed once something was done.</summary>
     private static bool PromptFailed(CatalogStageSpec stage, StepReceipt receipt)
         => receipt is { Status: ReceiptStatus.Failed, ActionOutcome: null, ReasonCode: ReasonPromptInvalid } && stage.Prompt is not null

@@ -996,9 +996,7 @@ public static partial class CatalogFlowPolicy
             ? stage.OutputSchema
             : isReviewVote ? ReviewVoteOutputSchema : null;
 
-        var brief = !string.IsNullOrWhiteSpace(stage.Brief?.Plain) ? stage.Brief!.Plain! : stage.Title;
-        if (state.ReviseRounds > 0 && stage.IsAiStage)
-            brief = $"{brief} (Revision round {state.ReviseRounds}.)";
+        var brief = BriefOf(stage, state.ReviseRounds);
 
         return new InternalStep
         {

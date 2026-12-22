@@ -766,9 +766,10 @@ The receipt is then `failed` with the `reason_code` `prompt.template_invalid`, s
     "variables": ["planJson"] } }
 ```
 
-- A step needs both: `<role>/_system` and `<role>/<action>`. The cell checks the size and the hash of each it loads.
+- A step needs both: `<role>/_system` and `<role>/<action>`. The path is always `prompts/<name>/<sha256>.md`. The cell
+  reads no other, and checks the size and the hash of each it uses.
 - A file is its front matter, then the text. The cell sends the text up to the first line that is exactly
-  `## Standalone input and reply`, or all of it when there is no such line.
+  `## Standalone input and reply`, or all of it when there is no such line, with `\n` line endings and no space around it.
 - A prompt that is missing, wrong or empty makes only the flows that name it unavailable, and those that start them: they are
   not in the catalog and cannot start. The log names the prompt, never its text.
 - A run keeps the hashes of its start, for its child flows too, and the texts are in the cell's database by hash. So it uses

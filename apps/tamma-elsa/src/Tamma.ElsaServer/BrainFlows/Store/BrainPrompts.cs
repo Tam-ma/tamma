@@ -9,7 +9,17 @@ using Tamma.ElsaServer.BrainCell;
 namespace Tamma.ElsaServer.BrainFlows.Store;
 
 /// <summary>One prompt the index lists, under <c>&lt;role&gt;/&lt;action&gt;</c> or <c>&lt;role&gt;/_system</c>.</summary>
-public sealed record BrainPromptIndexEntry(string Path, string Sha256, int Size);
+public sealed partial record BrainPromptIndexEntry(string Path, string Sha256, int Size)
+{
+    [GeneratedRegex(@"\A[0-9a-f]{64}\z", RegexOptions.CultureInvariant)]
+    private static partial Regex Sha256Hex();
+
+    /// <summary>The one path the text of <paramref name="name"/> with this hash can have.</summary>
+    public static string PathOf(string name, string sha256) => $"prompts/{name}/{sha256}.md";
+
+    /// <summary>The entry is one for <paramref name="name"/>, of an allowed size. Nothing is read for any other.</summary>
+    public bool IsFor(string name) => Size is >= 1 and <= BrainPrompts.MaxTextBytes && Sha256Hex().IsMatch(Sha256) && Path == PathOf(name, Sha256);
+}
 
 /// <summary>
 /// The prompt texts of the flow store. The store never changes or deletes one, so each is kept in the cell's
@@ -35,15 +45,19 @@ public sealed partial class BrainPrompts(IServiceScopeFactory scopes, ILogger<Br
     public static IEnumerable<string> NamesIn(CatalogFlowSpec? spec)
         => (spec?.Stages ?? new()).Select(s => s.Prompt).OfType<CatalogStagePrompt>().SelectMany(p => new[] { SystemOf(p), ActionOf(p) }).Distinct(StringComparer.Ordinal);
 
-    /// <summary>What a step sends of a prompt file: no front matter, and nothing from the part for use without a flow on. Null when nothing is left.</summary>
+    /// <summary>
+    /// What a step sends of a prompt file: no front matter, nothing from the part for use without a flow on, and no
+    /// space around it. Null when nothing is left.
+    /// </summary>
     internal static string? BodyOf(string file)
     {
+        file = file.Replace("\r\n", "\n");
         if (!file.StartsWith(FrontMatter, StringComparison.Ordinal)) return null;
         var end = file.IndexOf("\n" + FrontMatter, FrontMatter.Length - 1, StringComparison.Ordinal);
         if (end < 0) return null;
         var body = file[(end + 1 + FrontMatter.Length)..];
-        if (StandalonePart().Match(body) is { Success: true } standalone) body = body[..standalone.Index].TrimEnd();
-        return string.IsNullOrWhiteSpace(body) ? null : body;
+        if (StandalonePart().Match(body) is { Success: true } standalone) body = body[..standalone.Index];
+        return body.Trim() is { Length: > 0 } text ? text : null;
     }
 
     /// <summary>The text a run pinned by its hash.</summary>
@@ -73,23 +87,22 @@ public sealed partial class BrainPrompts(IServiceScopeFactory scopes, ILogger<Br
                 if (!sizes.ContainsKey(name)) sizes[name] = await SizeOfAsync(name).ConfigureAwait(false);
             if (NamesIn(spec).FirstOrDefault(n => sizes[n] is null) is { } missing)
                 logger.LogWarning("Brain flow {Flow} skipped: prompt {Prompt} is not available", file.Key, missing);
-            else if (spec?.Stages.FirstOrDefault(TooLarge) is { } stage)
+            else if (spec?.Stages.FirstOrDefault(s => TooLarge(spec, s)) is { } stage)
                 logger.LogWarning("Brain flow {Flow} skipped: the prompt of stage {Stage} is too large", file.Key, stage.StageId);
             else usable.Add(file);
         }
         return new Resolved(usable, sizes.Where(s => s.Value is not null).ToDictionary(s => s.Key, s => index.Prompts[s.Key].Sha256, StringComparer.Ordinal), complete);
 
-        bool TooLarge(CatalogStageSpec stage)
+        bool TooLarge(CatalogFlowSpec spec, CatalogStageSpec stage)
         {
             if (stage.Prompt is not { } prompt) return false;
-            // A revise round adds a few words to the brief.
-            var brief = Encoding.UTF8.GetByteCount(stage.Brief?.Plain ?? stage.Title) + 64;
+            var brief = Encoding.UTF8.GetByteCount(CatalogFlowPolicy.LongestBriefOf(spec, stage));
             return brief > MaxTextBytes || brief + sizes[SystemOf(prompt)] + sizes[ActionOf(prompt)] > MaxStepBytes;
         }
 
         async Task<int?> SizeOfAsync(string name)
         {
-            if (!index.Prompts.TryGetValue(name, out var entry) || entry.Size is < 1 or > MaxTextBytes) return null;
+            if (!index.Prompts.TryGetValue(name, out var entry) || !entry.IsFor(name)) return null;
             var text = await FindAsync(entry.Sha256, ct).ConfigureAwait(false);
             if (text is null)
             {
@@ -103,6 +116,8 @@ public sealed partial class BrainPrompts(IServiceScopeFactory scopes, ILogger<Br
                 catch (ArgumentException) { return null; }
                 await KeepAsync(entry.Sha256, text, ct).ConfigureAwait(false);
             }
+            // The cell may have it from an index with another size.
+            else if (Encoding.UTF8.GetByteCount(text) != entry.Size) return null;
             return BodyOf(text) is { } body ? Encoding.UTF8.GetByteCount(body) : null;
         }
     }
