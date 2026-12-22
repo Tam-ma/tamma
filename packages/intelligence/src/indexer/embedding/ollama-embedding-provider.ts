@@ -27,13 +27,6 @@ interface OllamaEmbedResponse {
 }
 
 /**
- * Ollama API error response type
- */
-interface OllamaErrorResponse {
-  error: string;
-}
-
-/**
  * Ollama embedding provider implementation for local models
  */
 export class OllamaEmbeddingProvider extends BaseEmbeddingProvider {
@@ -131,7 +124,7 @@ export class OllamaEmbeddingProvider extends BaseEmbeddingProvider {
       clearTimeout(timeoutId);
 
       if (!response.ok) {
-        const errorData = (await response.json().catch(() => null)) as OllamaErrorResponse | null;
+        await this.discard(response);
 
         // Retry on server errors
         if (response.status >= 500 && retries > 0) {
@@ -140,11 +133,11 @@ export class OllamaEmbeddingProvider extends BaseEmbeddingProvider {
         }
 
         throw new EmbeddingError(
-          `Ollama API error: ${errorData?.error || response.statusText}`,
+          // Never the body: it can repeat the text it was sent.
+          `Ollama API error: ${this.statusText(response.status)}${response.status === 404 ? `. Is the model '${this.model}' installed?` : ''}`,
           {
             context: {
               status: response.status,
-              error: errorData?.error,
             },
             retryable: response.status >= 500,
           },
@@ -179,9 +172,8 @@ export class OllamaEmbeddingProvider extends BaseEmbeddingProvider {
       }
 
       throw new EmbeddingError(
-        `Ollama API request failed: ${(error as Error).message}. Is Ollama running?`,
+        `Ollama API request failed: ${this.failureText(error)}. Is Ollama running?`,
         {
-          cause: error instanceof Error ? error : new Error(String(error)),
           retryable: true,
         },
       );

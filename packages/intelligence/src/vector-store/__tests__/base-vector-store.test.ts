@@ -117,6 +117,33 @@ class TestVectorStore extends BaseVectorStore {
 }
 
 describe('BaseVectorStore', () => {
+  describe('database errors', () => {
+    const query = { embedding: [0.1, 0.2], topK: 1 };
+    const doc = { id: 'a', embedding: [0.1, 0.2], content: 'x', metadata: {} };
+
+    it.each([
+      ['doUpsert', (s: BaseVectorStore) => s.upsert('c', [doc])],
+      ['doDelete', (s: BaseVectorStore) => s.delete('c', ['a'])],
+      ['doGet', (s: BaseVectorStore) => s.get('c', ['a'])],
+      ['doCount', (s: BaseVectorStore) => s.count('c')],
+      ['doSearch', (s: BaseVectorStore) => s.search('c', query)],
+      ['doHybridSearch', (s: BaseVectorStore) => s.hybridSearch('c', { ...query, text: 'x' })],
+      ['doMMRSearch', (s: BaseVectorStore) => s.mmrSearch('c', query)],
+    ] as const)('%s keeps the row or query of a failure out of the error', async (method, run) => {
+      const failing = new TestVectorStore({ provider: 'chromadb', dimensions: 2, metric: 'cosine', chromadb: { persistPath: './test' } } as unknown as VectorStoreConfig);
+      await failing.initialize();
+      vi.spyOn(failing as unknown as Record<string, () => Promise<unknown>>, method).mockRejectedValue(
+        Object.assign(new Error('failing row: private-text-marker'), { code: '23502', detail: 'private-text-marker' }),
+      );
+
+      const error = await run(failing).then(() => undefined, (e: unknown) => e);
+      expect(error).toBeInstanceOf(VectorStoreError);
+      expect((error as VectorStoreError).message).toContain('23502');
+      expect(JSON.stringify(error)).not.toContain('private-text-marker');
+      expect((error as VectorStoreError).cause).toBeUndefined();
+    });
+  });
+
   let store: TestVectorStore;
   let config: VectorStoreConfig;
 

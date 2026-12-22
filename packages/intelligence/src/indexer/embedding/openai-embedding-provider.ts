@@ -37,15 +37,6 @@ interface OpenAIEmbeddingResponse {
   };
 }
 
-interface OpenAIErrorResponse {
-  error: {
-    message: string;
-    type: string;
-    param?: string;
-    code?: string;
-  };
-}
-
 /**
  * OpenAI embedding provider implementation
  */
@@ -155,7 +146,7 @@ export class OpenAIEmbeddingProvider extends BaseEmbeddingProvider {
       clearTimeout(timeoutId);
 
       if (!response.ok) {
-        const errorData = (await response.json().catch(() => null)) as OpenAIErrorResponse | null;
+        await this.discard(response);
 
         // Handle rate limiting
         if (response.status === 429) {
@@ -171,11 +162,11 @@ export class OpenAIEmbeddingProvider extends BaseEmbeddingProvider {
         }
 
         throw new EmbeddingError(
-          `OpenAI API error: ${errorData?.error?.message || response.statusText}`,
+          // Never the body: it can repeat the text it was sent.
+          `OpenAI API error: ${this.statusText(response.status)}`,
           {
             context: {
               status: response.status,
-              error: errorData?.error,
             },
             retryable: response.status >= 500,
           },
@@ -207,9 +198,8 @@ export class OpenAIEmbeddingProvider extends BaseEmbeddingProvider {
       }
 
       throw new EmbeddingError(
-        `OpenAI API request failed: ${(error as Error).message}`,
+        `OpenAI API request failed: ${this.failureText(error)}`,
         {
-          cause: error instanceof Error ? error : new Error(String(error)),
           retryable: true,
         },
       );
