@@ -115,14 +115,14 @@ public sealed class FlowHost : IAsyncDisposable
         provider.GetRequiredService<WorkflowSeedReadiness>().MarkReady();
     }
 
-    /// <summary>The flow and every version a run of it may start: the pinned one of a <c>sub_flow</c>, else all in the declared range.</summary>
+    /// <summary>The flow and every version a run of it may start or offer: the pinned one of a <c>sub_flow</c> or <c>next_flow</c>, else all in the declared range.</summary>
     private static List<BrainFlowFile> FilesOf(BrainFlowFile flow, IReadOnlyList<BrainFlowFile> library)
     {
         var files = new List<BrainFlowFile> { flow };
         for (var i = 0; i < files.Count; i++)
             foreach (var (id, range) in files[i].Subflows)
             {
-                var pin = BrainFlowSubflows.PinOf(files[i], id);
+                var pin = BrainFlowSubflows.PinOf(files[i], id) ?? (BrainFlowSubflows.NextFlowsOf(files[i]).TryGetValue(id, out var next) ? next : null);
                 files.AddRange(library.Where(f => f.FlowId == id && f.FlowId != flow.FlowId
                     && (pin is { } exact ? f.Version == exact : range.Matches(f.Version)) && files.All(have => have.Key != f.Key)).ToList());
             }

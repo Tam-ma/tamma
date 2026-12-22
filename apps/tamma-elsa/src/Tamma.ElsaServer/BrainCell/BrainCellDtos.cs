@@ -531,6 +531,11 @@ public sealed class StepReceipt
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<StepReceiptCall>? Calls { get; init; }
 
+    /// <summary>Of a step with <c>seats</c>, and only there: how many seats approved, rejected or did not decide.</summary>
+    [JsonPropertyName("votes")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public StepVotes? Votes { get; init; }
+
     /// <summary>
     /// Of a stage with <c>output</c>, and only there: the values it declares. Each is an id from a declared
     /// list, a count, a bool or a sha256. Never free text.
@@ -1732,6 +1737,19 @@ public sealed class InternalStep
     public bool? ReviewVote { get; init; }
 
     /// <summary>
+    /// The client runs this review once per role, each on its own, and sends one receipt with <c>result</c>
+    /// (<c>approved</c> or <c>rejected</c>) and <c>votes</c>. None of them may be the agent that did the work.
+    /// </summary>
+    [JsonPropertyName("seats")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<BrainRole>? Seats { get; init; }
+
+    /// <summary>With <see cref="Seats"/>: <c>majority</c> or <c>all</c> of the seats must approve.</summary>
+    [JsonPropertyName("pass")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Pass { get; init; }
+
+    /// <summary>
     /// Earlier stages whose output the client adds to this step. Only stage names cross the wire;
     /// the outputs stay on the client's computer.
     /// </summary>
@@ -1912,6 +1930,13 @@ public sealed class InternalAwaitHuman
     public ulong? PollIntervalMs { get; init; }
 }
 
+/// <summary>The flow a finished run offers, and the version the run pinned for it.</summary>
+public sealed class NextFlow
+{
+    [JsonPropertyName("workflow_id")] public required string WorkflowId { get; init; }
+    [JsonPropertyName("version")] public required string Version { get; init; }
+}
+
 /// <summary>
 /// The optional body of a <c>complete</c> decision. <c>desktop-requirements</c> sends the accepted
 /// requirements document; <c>desktop-debug</c> sends the root-cause document, the fix and the
@@ -1967,6 +1992,14 @@ public sealed class CompleteBody
     [JsonPropertyName("narration")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public NarrationCue? Narration { get; init; }
+
+    /// <summary>
+    /// A flow the client may offer the person as the next one (engine 10). The cell never starts it. Not
+    /// <see cref="NextWorkflowId"/>, which a client may act on by itself.
+    /// </summary>
+    [JsonPropertyName("next_flow")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public NextFlow? NextFlow { get; init; }
 }
 
 /// <summary>Sent with <c>not_delivered</c> only when the undo after a refused push, pull request or merge failed.</summary>
@@ -2217,6 +2250,12 @@ public static class BrainCellCapabilities
     /// template, so the cell does not start such a flow for it.
     /// </summary>
     public const string CallsAndFill = "calls_and_fill";
+
+    /// <summary>
+    /// The client runs a review with <c>seats</c> once per role and reports <c>votes</c>. One without it would
+    /// ask a single reviewer, so the cell does not start such a flow for it.
+    /// </summary>
+    public const string Seats = "seats";
 
     public static bool Has(IEnumerable<string>? capabilities, string capability)
         => capabilities?.Any(c => string.Equals(c?.Trim(), capability, StringComparison.OrdinalIgnoreCase)) == true;

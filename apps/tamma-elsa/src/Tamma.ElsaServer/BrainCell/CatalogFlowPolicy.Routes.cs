@@ -144,9 +144,9 @@ public static partial class CatalogFlowPolicy
                 return FollowGoto(state, stage, cause, route);
 
             case CatalogRouteKind.End:
-                if (route.Target == OutcomeCompleted) return End(state, DesktopDirectiveKinds.Complete, null, null);
+                if (route.Target == OutcomeCompleted) return End(state, DesktopDirectiveKinds.Complete, null, null, nextFlow: route.NextFlow);
                 return End(state, IsCompleteOutcome(state.Spec, route.Target) ? DesktopDirectiveKinds.Complete : DesktopDirectiveKinds.Escalate,
-                    route.Target, $"The run ended as '{route.Target}'.", route.Target);
+                    route.Target, $"The run ended as '{route.Target}'.", route.Target, route.NextFlow);
 
             case CatalogRouteKind.Halt:
                 return End(state, DesktopDirectiveKinds.Halt, ReasonHalted,
@@ -276,10 +276,10 @@ public static partial class CatalogFlowPolicy
     }
 
     /// <summary>Ends the run, after its finally stages when it has any.</summary>
-    private static CatalogFlowState End(CatalogFlowState state, string kind, string? reason, string? message, string? outcome = null)
+    private static CatalogFlowState End(CatalogFlowState state, string kind, string? reason, string? message, string? outcome = null, string? nextFlow = null)
     {
         var first = NextFinally(state.Spec.Stages, -1);
-        var end = new CatalogPendingEnd(kind, state.CurrentStageId, reason, message, outcome);
+        var end = new CatalogPendingEnd(kind, state.CurrentStageId, reason, message, outcome, nextFlow);
         return first == TheEnd ? Close(state, end) : MoveTo(state, first) with { PendingEnd = end };
     }
 
@@ -312,6 +312,7 @@ public static partial class CatalogFlowPolicy
         return state with
         {
             TerminalKind = end.Kind, TerminalStageId = end.StageId, ReasonCode = end.ReasonCode, Message = end.Message, EndOutcome = end.Outcome,
+            EndNextFlow = end.Kind == DesktopDirectiveKinds.Complete ? end.NextFlow : null,
         };
     }
 
@@ -664,6 +665,9 @@ public static partial class CatalogFlowPolicy
                 case CatalogRouteKind.End:
                     if (route.Target != OutcomeCompleted && spec.Outcomes?.ContainsKey(route.Target!) != true)
                         Error($"{at}: end does not name a declared outcome");
+                    if (route.NextFlow is null) break;
+                    if (!IsFlowId(route.NextFlow)) Error($"{at}: next_flow is not a flow id");
+                    if (!IsCompleteOutcome(spec, route.Target)) Error($"{at}: only an outcome that is complete offers a next_flow");
                     break;
                 case CatalogRouteKind.Retry when !byPerson:
                     Error($"{at}: retry is only for a person's choice; use max_retries");
@@ -761,6 +765,17 @@ public static partial class CatalogFlowPolicy
     private static bool HasOpenEndedAsk(CatalogRoute? route)
         => route is not null
            && (route.Ask?.NoTimeout == true || HasOpenEndedAsk(route.Else) || route.Ask?.Choices?.Values.Any(HasOpenEndedAsk) == true);
+
+    /// <summary>The flows a version may offer at its end.</summary>
+    public static IReadOnlyList<string> NextFlowsOf(CatalogFlowSpec? spec)
+        => spec?.Stages.SelectMany(s => s.Routes?.Values.SelectMany(NextFlowsIn) ?? Enumerable.Empty<string>())
+            .Distinct(StringComparer.Ordinal).ToList() ?? new List<string>();
+
+    private static IEnumerable<string> NextFlowsIn(CatalogRoute? route)
+        => route is null ? Enumerable.Empty<string>()
+            : (route.NextFlow is { } next ? new[] { next } : Array.Empty<string>())
+                .Concat(NextFlowsIn(route.Else))
+                .Concat(route.Ask?.Choices?.Values.SelectMany(NextFlowsIn) ?? Enumerable.Empty<string>());
 
     /// <summary>Every way a run can take through the stages.</summary>
     private sealed class StageGraph

@@ -12,6 +12,8 @@ using Elsa.Workflows.Runtime.Messages;
 using Elsa.Workflows.State;
 using Medallion.Threading;
 using Tamma.Activities.BrainCell;
+using Tamma.Activities.Core;
+using Tamma.Activities.LlmCall;
 using Tamma.ElsaServer.BrainFlows;
 using Tamma.ElsaServer.BrainFlows.Store;
 using Tamma.ElsaServer.Endpoints;
@@ -156,6 +158,10 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     public const string PropDeliveryRefused = "Tamma:BrainCell:DeliveryRefused";
     /// <summary>"true" when the flow, or a pinned child flow, has calls, text to fill or questions that only a newer client knows.</summary>
     public const string PropCallsAndFill = "Tamma:BrainCell:CallsAndFill";
+    /// <summary>"true" when the flow, or a pinned child flow, has a review with <c>seats</c>: only a client that knows them gets the run's steps.</summary>
+    public const string PropSeats = "Tamma:BrainCell:Seats";
+    /// <summary>The flows a run a client started may offer at its end, each with the version pinned at start: <c>{ id: version }</c>.</summary>
+    public const string PropNextFlows = "Tamma:BrainCell:NextFlows";
     /// <summary>Set when the run started as protocol v3 with <c>full_v3</c> granted (intervene needs it).</summary>
     public const string PropFullV3 = "Tamma:BrainCell:FullV3";
 
@@ -230,6 +236,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     private readonly IWorkflowDefinitionStore _definitions;
     private readonly BrainFlowStoreState _flowStore;
     private readonly BrainCellFlowRegistry _registry;
+    private readonly TammaApiClient? _events;
+    private readonly ICellCapabilityPolicy? _capabilities;
 
     public ElsaBrainCellBridgeService(
         IWorkflowRuntime runtime,
@@ -243,8 +251,12 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         IDistributedLockProvider? distributedLocks = null,
         Microsoft.Extensions.Options.IOptions<Elsa.Common.DistributedHosting.DistributedLockingOptions>? lockingOptions = null,
         TimeProvider? time = null,
-        BrainCellFlowRegistry? flowRegistry = null)
+        BrainCellFlowRegistry? flowRegistry = null,
+        TammaApiClient? events = null,
+        ICellCapabilityPolicy? capabilities = null)
     {
+        _events = events;
+        _capabilities = capabilities;
         _flowStore = flowStore;
         _registry = flowRegistry ?? BrainCellFlowRegistry.Default;
         _time = time ?? TimeProvider.System;
@@ -337,6 +349,9 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                     return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required");
                 if (PropString(existingState, PropCallsAndFill) is not null && !BrainCellCapabilities.Has(request.Capabilities, BrainCellCapabilities.CallsAndFill))
                     return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required");
+                if (PropString(existingState, PropSeats) is not null && !BrainCellCapabilities.Has(request.Capabilities, BrainCellCapabilities.Seats))
+                    return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required");
+                await SendEndEventAsync(existingState).ConfigureAwait(false);
                 _logger.LogDebug("Brain cell start replay for run {RunId} -> instance {InstanceId}",
                     request.RunId, existingState.Id);
                 return await RespondToStartAsync(existingClient, existingState, ct).ConfigureAwait(false);
@@ -440,6 +455,15 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                     return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required");
                 properties[PropCallsAndFill] = "true";
             }
+            if (HasSeats(flow) || subflows.Values.Any(s => s.Seats))
+            {
+                if (!BrainCellCapabilities.Has(request.Capabilities, BrainCellCapabilities.Seats))
+                    return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required");
+                properties[PropSeats] = "true";
+            }
+            // Only here: a child's offer is not for the client.
+            if (flow.File is { } offering && BrainFlowSubflows.NextFlowsOf(offering) is { Count: > 0 } next)
+                properties[PropNextFlows] = JsonSerializer.Serialize(next.ToDictionary(n => n.Key, n => n.Value.ToString()));
             var client = await _runtime.CreateClientAsync(ct).ConfigureAwait(false);
             await client.CreateAndRunInstanceAsync(new CreateAndRunWorkflowInstanceRequest
             {
@@ -512,7 +536,10 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             if (error is not null) return BrainCellResult<InternalCellDirectiveResponse>.Fail(error.Value.Status, error.Value.Code);
 
             if (state!.Status == WorkflowStatus.Finished)
+            {
+                await SendEndEventAsync(state).ConfigureAwait(false);
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "instance_finished");
+            }
 
             var directive = DesktopStepMailbox.Read(Prop(state, DesktopStepMailbox.DirectiveProperty));
             if (directive?.BookmarkId is null)
@@ -583,7 +610,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     /// </summary>
     private static string? UnaskedField(DesktopStepDirective directive, StepReceipt receipt)
     {
-        if (receipt is { Items: null, Report: null, Hashes: null, Calls: null }) return null;
+        if (receipt is { Items: null, Report: null, Hashes: null, Calls: null, Votes: null }) return null;
         var step = directive is { Kind: DesktopDirectiveKinds.Execute, StepJson: { } json } ? BrainCellWire.Deserialize<InternalStep>(json) : null;
         if (receipt.Items is { } items)
         {
@@ -594,6 +621,11 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         {
             if (step?.AfterCalls is not { } count) return "unexpected_calls";
             if (!CatalogCalls.AreValid(calls, count)) return "invalid_calls";
+        }
+        if (receipt.Votes is { } votes)
+        {
+            if (step?.Seats is not { } seats) return "unexpected_votes";
+            if (!votes.Fits(seats.Count)) return "invalid_votes";
         }
         if (receipt.Report is not null && step?.Output is null) return "unexpected_report";
         return receipt.Hashes is not null && step?.Hash is null ? "unexpected_hashes" : null;
@@ -636,6 +668,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             {
                 if (state!.Status == WorkflowStatus.Finished)
                 {
+                    await SendEndEventAsync(state).ConfigureAwait(false);
                     if (IsReplayableEnding(directive))
                         return await RespondAsync(client!, state, ct).ConfigureAwait(false);
                     return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "instance_finished");
@@ -693,6 +726,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             // surface that clear terminal outcome to the caller instead of an opaque 409.
             if (state!.Status == WorkflowStatus.Finished)
             {
+                await SendEndEventAsync(state).ConfigureAwait(false);
                 if (IsReplayableEnding(directive))
                     return await RespondAsync(client!, state, ct).ConfigureAwait(false);
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "instance_finished");
@@ -1049,6 +1083,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             if (IsCancelledRun(state!))
             {
                 _logger.LogDebug("Brain cell cancel replay for instance {InstanceId}", state!.Id);
+                await SendEndEventAsync(state).ConfigureAwait(false);
                 return CancelledEnvelope(state!);
             }
             // An earlier cancel that stopped after Elsa cancelled the instance is finished here.
@@ -1059,6 +1094,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             {
                 // Finished another way (complete, escalate, halt): nothing to end. Answer how it ended.
                 _logger.LogInformation("Brain cell cancel of finished instance {InstanceId} answered its final state", state.Id);
+                await SendEndEventAsync(state).ConfigureAwait(false);
                 return await RespondAsync(client!, state, ct).ConfigureAwait(false);
             }
 
@@ -1271,8 +1307,58 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             AtMs = atMs, Kind = DesktopRunEventKinds.RunFinished, StageId = stageId, Outcome = ending.FinishedOutcome, ReasonCode = ending.HaltCode,
         });
         state.Output[DesktopStepMailbox.OutcomeOutput] = "halted";
+        // Before it is saved: if that is cut off, the next try ends the run again and sends the same event.
+        if (IsCatalogRun(state)) state.Properties[BrainRunEndEvent.EndProperty] = string.Empty;
+        await SendEndEventAsync(state).ConfigureAwait(false);
         await client.ImportStateAsync(state, ct).ConfigureAwait(false);
     }
+
+    private static readonly TimeSpan EndEventTimeout = TimeSpan.FromSeconds(5);
+
+    /// <summary>
+    /// Sends the end event of a finished catalog run from outside its workflow: for an ending the cell made
+    /// itself, and again when a client asks about a finished run, in case the first try did not arrive. The
+    /// event's id is fixed, so it is kept once. Never fails the request.
+    /// </summary>
+    private async Task SendEndEventAsync(WorkflowState state)
+    {
+        if (_events is null || _capabilities is { AllowsRemoteEventDrain: false }
+            || BrainRunEndEvent.From(state.Id, state.Properties) is not { } end) return;
+        var sent = false;
+        try
+        {
+            using var timeout = new CancellationTokenSource(EndEventTimeout);
+            sent = await _events.AppendEventsAsync(new[] { EventPersistenceMiddleware.ToWireRecord(end) },
+                EventPersistenceMiddleware.CellTenant(state.Properties), timeout.Token).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning("Brain cell end event of instance {InstanceId} failed ({Error})", state.Id, ex.GetType().Name);
+            return;
+        }
+        if (!sent) _logger.LogWarning("Brain cell end event of instance {InstanceId} was not saved", state.Id);
+    }
+
+    /// <summary>
+    /// The end event of a child that Elsa cancelled because its parent expired. Its saved state gets no
+    /// ending, so the event is built from a copy.
+    /// </summary>
+    private Task SendExpiredChildEndAsync(WorkflowState child)
+    {
+        if (!IsCatalogRun(child)) return Task.CompletedTask;
+        var directive = DesktopStepMailbox.Read(Prop(child, DesktopStepMailbox.DirectiveProperty));
+        var props = new Dictionary<string, object>(child.Properties) { [BrainRunEndEvent.EndProperty] = string.Empty };
+        DesktopEventLedger.AppendTo(props, new DesktopRunEvent
+        {
+            AtMs = _time.GetUtcNow().ToUnixTimeMilliseconds(), Kind = DesktopRunEventKinds.RunFinished,
+            StageId = directive?.StageId ?? "done", Outcome = Ending.ParentExpired.FinishedOutcome, ReasonCode = Ending.ParentExpired.HaltCode,
+        });
+        return SendEndEventAsync(new WorkflowState { Id = child.Id, Properties = props });
+    }
+
+    private static bool IsCancelledWithoutEnding(WorkflowState state)
+        => state is { Status: WorkflowStatus.Finished, SubStatus: WorkflowSubStatus.Cancelled }
+           && DesktopStepMailbox.Read(Prop(state, DesktopStepMailbox.DirectiveProperty)) is { } directive && !DesktopDirectiveKinds.IsTerminal(directive.Kind);
 
     private const string CancelledCode = "cancelled";
     private const string ParentCancelledCode = "parent_cancelled";
@@ -1419,6 +1505,9 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         if (state.Status == WorkflowStatus.Finished)
         {
             if (!DesktopDirectiveKinds.IsTerminal(directive.Kind)) return Faulted(state);
+            if (directive is { Kind: DesktopDirectiveKinds.Complete, NextFlowId: { } nextId }
+                && await NextFlowOfAsync(state, nextId, ct).ConfigureAwait(false) is { } next)
+                return Envelope(state, TerminalToken(state), new InternalCellDecision.Complete(new CompleteBody { StageId = directive.StageId, NextFlow = next }));
             return Envelope(state, TerminalToken(state), directive.Kind switch
             {
                 DesktopDirectiveKinds.Complete => new InternalCellDecision.Complete(CompleteBodyOf(directive)),
@@ -1526,6 +1615,22 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             Deferral = deferral,
             ChildDeferrals = childDeferrals,
         };
+    }
+
+    /// <summary>
+    /// The flow a finished run offers, on the version pinned at start. Nothing when a client could not start
+    /// that version here now, and nothing for a child. The cell itself never starts it.
+    /// </summary>
+    private async Task<NextFlow?> NextFlowOfAsync(WorkflowState state, string id, CancellationToken ct)
+    {
+        if (PropString(state, PropParentInstance) is { Length: > 0 } || PropString(state, PropNextFlows) is not { Length: > 0 } json
+            || JsonSerializer.Deserialize<Dictionary<string, string>>(json)?.GetValueOrDefault(id) is not { } version
+            || !_registry.IsAllowedInPool(id, _options.Pool)) return null;
+        var flows = _flowStore.Active;
+        if (flows is null || flows.Index.Disabled.Contains(id)) return null;
+        return await ResolveFlowAsync(flows, id, FlowVersionRange.Parse(version), ct).ConfigureAwait(false) is { Row: not null }
+            ? new NextFlow { WorkflowId = id, Version = version }
+            : null;
     }
 
     private static DocumentSummary? SummaryOf(DesktopDocumentRef? doc)
@@ -1918,7 +2023,11 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 if (!string.Equals(PropString(childState, PropParentInstance), parent.Id, StringComparison.Ordinal))
                     return;
                 if (childState.Status == WorkflowStatus.Finished)
+                {
+                    // An earlier try stopped after Elsa cancelled the child.
+                    if (IsCancelledWithoutEnding(childState)) await SendExpiredChildEndAsync(childState).ConfigureAwait(false);
                     return;
+                }
 
                 var childDirective = DesktopStepMailbox.Read(Prop(childState, DesktopStepMailbox.DirectiveProperty));
                 await CloseExpiredChildrenAsync(childState, OpenChildIds(childState, childDirective), held, ct).ConfigureAwait(false);
@@ -1943,6 +2052,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                     await childClient.CancelAsync(ct).ConfigureAwait(false);
                     await _bookmarks.DeleteAsync(new BookmarkFilter { WorkflowInstanceId = childId }, ct)
                         .ConfigureAwait(false);
+                    await SendExpiredChildEndAsync(childState).ConfigureAwait(false);
                 }
 
                 _logger.LogDebug(
@@ -2005,7 +2115,9 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         // The flow, or one below it, has a for_each stage.
         [property: JsonPropertyName("for_each"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool ForEach = false,
         // The same for call, after, fill and questions_from.
-        [property: JsonPropertyName("calls_and_fill"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool CallsAndFill = false);
+        [property: JsonPropertyName("calls_and_fill"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool CallsAndFill = false,
+        // The same for a review with seats.
+        [property: JsonPropertyName("seats"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Seats = false);
 
     /// <summary>
     /// The versions a run of <paramref name="flow"/> starts its children on, fixed for the whole run: the
@@ -2018,6 +2130,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         var pins = new Dictionary<string, PinnedSubflow>(StringComparer.Ordinal);
         foreach (var (subId, declared) in DeclaredSubflows(flow.Row!))
         {
+            // Only offered at the end, never started: what it needs is not this run's to have.
+            if (flow.File is { } own && BrainFlowSubflows.IsOnlyOffered(own, subId)) continue;
             var exact = flow.File is { } file ? BrainFlowSubflows.PinOf(file, subId) : null;
             var range = exact is null ? declared : FlowVersionRange.Parse(exact.ToString()!);
             var allowed = exact is null || depth < BrainFlowSubflows.MaxDepth
@@ -2040,7 +2154,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 below.Count > 0 ? below : null,
                 DeclaresCatalogSpec(subRow),
                 RepeatsPerTarget(sub) || below.Values.Any(s => s.ForEach),
-                NeedsCallsAndFill(sub) || below.Values.Any(s => s.CallsAndFill));
+                NeedsCallsAndFill(sub) || below.Values.Any(s => s.CallsAndFill),
+                HasSeats(sub) || below.Values.Any(s => s.Seats));
         }
         return (pins, null);
     }
@@ -2050,6 +2165,9 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
 
     private static bool NeedsCallsAndFill(ResolvedFlow flow)
         => flow.File is { } file && CatalogFlowPolicy.EffectiveSpecOf(file) is { } spec && CatalogFlowPolicy.NeedsCallsAndFill(spec);
+
+    private static bool HasSeats(ResolvedFlow flow)
+        => flow.File is { } file && CatalogFlowPolicy.EffectiveSpecOf(file) is { } spec && CatalogFlowPolicy.NeedsSeats(spec);
 
     private static bool DeclaresCatalogSpec(WorkflowDefinition row)
         => row.CustomProperties.ContainsKey(BrainFlowKeys.CatalogSpec);

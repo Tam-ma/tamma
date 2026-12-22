@@ -67,6 +67,9 @@ public sealed record CatalogRoute
 
     /// <summary>The stage of a <c>goto</c>, or the outcome of an <c>end</c>.</summary>
     public string? Target { get; init; }
+
+    /// <summary>On an <c>end</c>: the flow the client offers the person after the run. The cell never starts it.</summary>
+    public string? NextFlow { get; init; }
     public string? Loop { get; init; }
     public CatalogRoute? Else { get; init; }
     public List<string>? Reset { get; init; }
@@ -90,6 +93,7 @@ public sealed record CatalogRoute
 public sealed class CatalogRouteConverter : JsonConverter<CatalogRoute>
 {
     private const string End = "end";
+    private const string NextFlow = "next_flow";
 
     public override bool HandleNull => true;
 
@@ -127,7 +131,6 @@ public sealed class CatalogRouteConverter : JsonConverter<CatalogRoute>
     private static CatalogRoute ParseObject(JsonElement e)
     {
         var fields = Fields(e);
-        if (fields.ContainsKey("next_flow")) throw new FormatException("next_flow is not supported by this engine yet");
         if (fields.ContainsKey("goto"))
         {
             Only(fields, "goto", "loop", "else", "reset");
@@ -142,8 +145,12 @@ public sealed class CatalogRouteConverter : JsonConverter<CatalogRoute>
         }
         if (fields.ContainsKey(End))
         {
-            Only(fields, End);
-            return new CatalogRoute { Kind = CatalogRouteKind.End, Target = Text(fields, End) };
+            Only(fields, End, NextFlow);
+            return new CatalogRoute
+            {
+                Kind = CatalogRouteKind.End, Target = Text(fields, End),
+                NextFlow = fields.ContainsKey(NextFlow) ? Text(fields, NextFlow) : null,
+            };
         }
         if (fields.TryGetValue("ask", out var ask))
         {
@@ -243,6 +250,7 @@ public sealed class CatalogRouteConverter : JsonConverter<CatalogRoute>
                 break;
             case CatalogRouteKind.End:
                 writer.WriteString(End, value.Target);
+                if (value.NextFlow is not null) writer.WriteString(NextFlow, value.NextFlow);
                 break;
             case CatalogRouteKind.Retry:
                 writer.WriteStartObject("retry");
@@ -305,4 +313,5 @@ public sealed record CatalogPendingAsk
 
 /// <summary>How a run ends once its <c>finally</c> stages have run. They never change it.</summary>
 /// <param name="Outcome">The declared outcome, when a route named one.</param>
-public sealed record CatalogPendingEnd(string Kind, string StageId, string? ReasonCode, string? Message, string? Outcome = null);
+/// <param name="NextFlow">The flow to offer then, when the route named one.</param>
+public sealed record CatalogPendingEnd(string Kind, string StageId, string? ReasonCode, string? Message, string? Outcome = null, string? NextFlow = null);

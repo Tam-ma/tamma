@@ -111,7 +111,7 @@ stages takes the exact versions the index pins for it instead. Directives, event
 
 ## Engine versions
 
-`BrainEngine.ApiVersion` (now 9) rises when the activities, their inputs, the catalog spec fields, the
+`BrainEngine.ApiVersion` (now 10) rises when the activities, their inputs, the catalog spec fields, the
 bridge protocol or the event shapes change. `BrainEngine.Introduced` and `SpecFieldsIntroduced` record
 which engine added each activity, input or spec field; the
 catalog's `engines` table lists them, with the bridge protocols each engine speaks. A test fails
@@ -210,7 +210,7 @@ Ids match `^[a-z][a-z0-9_-]{0,31}$`.
 | `timed_out` | the wait of a gate, or of a stage's own approval, ran out | on a gate `failed`; else `halt` |
 
 `depth_limit` is for stages that run another flow, and `hash_changed` for stages that match a hash (both
-below). `next_flow` is reserved and refused for now.
+below). An end can also name a `next_flow` (engine 10).
 
 What the checker also refuses:
 
@@ -551,10 +551,68 @@ The client does not start the step or show the question, and gives a `reason_cod
 - A receipt's `reason_code` must be one of these two as well, and only a catalog flow takes one. Anything else is
   `400 invalid_reason_code`, and nothing of it is stored.
 
+## Panels, offered flows and the end event (engine 10)
+
+```json
+{
+  "stages": [
+    { "stage_id": "draft", "title": "Draft", "role": "architect", "kind": "work" },
+    { "stage_id": "vote", "title": "Vote", "role": "reviewer", "kind": "review_vote",
+      "seats": ["tester", "devops", "sre"], "pass": "majority",
+      "routes": { "pass": { "end": "completed", "next_flow": "sample-next" }, "revise": { "goto": "draft", "loop": "redo" } } }
+  ],
+  "loops": { "redo": { "max": 2 } }
+}
+```
+
+### `seats` and `pass`: a review by several roles
+
+- On a `review_vote` stage: 1 to 6 different canonical roles, always together with `pass`. Not with `result`,
+  `for_each`, `on_revise_stage`, `sub_flow` or `proof_kind: review_approved`.
+- It is one step. The step carries `seats` and `pass`, and the client asks each seat. The receipt has `result`
+  (`approved` or `rejected`) and one number per vote, never a name or a text:
+
+  ```json
+  "result": "approved", "votes": { "approved": 2, "rejected": 1, "undecided": 0 }
+  ```
+
+- **The cell decides.** `majority` needs more than half of all seats, `all` needs every seat. A seat that is
+  undecided, failed or left out never helps to pass, and a tie is not a majority.
+- Passed takes `pass`, not passed takes `revise`. A receipt without `votes` or `result`, or with a `result` the
+  votes do not add up to, is a failed attempt (`votes_invalid`).
+- Votes on another step are `400 unexpected_votes`. Negative numbers, or more votes than seats, are `400 invalid_votes`.
+- The client must declare the capability `seats` at the start, also when only a child flow has such a stage.
+  Without it: `422 client_update_required`, and no run is made.
+
+### `next_flow`: what the client may offer next
+
+- On an `{"end": O}` route whose outcome is `complete`. The flow must be in `requires.flows`, and it is pinned to one
+  exact version by the same rules as a `sub_flow`.
+- When the run ends there, the answer names it: `{"kind": "complete", "body": {"stage_id": "vote", "assumed": false,
+  "next_flow": {"workflow_id": "sample-next", "version": "1.0.0"}}}`. **The cell never starts it.** The client asks the
+  person, and a start is a new run like any other, on the newest version the cell has.
+- It is left out, and the run ends as always, when that version is not here, is switched off (`"enabled": false`), or
+  cannot be started in this pool. So a missing next flow never stops this one from running.
+- It is not a child: no level, no fan-in, and no approval goes along. A run that is itself a child offers nothing.
+
+### The end event
+
+Every catalog run that ends writes one `BRAIN.RUN.FINISHED` to the tenant's event stream. Besides `flowId`,
+`flowVersion`, `stageId`, `outcome` and `reasonCode` it has:
+
+| Field | Meaning |
+|---|---|
+| `flowOutcome` | The outcome the flow declared, or `completed`. Left out when the run ended another way. |
+| `lastReport` | `stageId`, `counts` and `votes` of the last stage that reported any numbers. |
+
+Its id follows from the run, so a repeated receipt, cancel or start adds no second one. When it could not be saved,
+the next request about the finished run sends it again. The run events a client reads are unchanged. A Desktop
+cell sends no events.
+
 ## Callers
 
 - **Sub-workflows**: a flow lists the flows it starts in `requires.flows`, by id with a version
-  range. The manifest lists, for every version, what it `calls` and which versions it is
+  range. A flow it only offers (`next_flow`) is listed there too, but is not a call. The manifest lists, for every version, what it `calls` and which versions it is
   `called_by`.
 - **Desktop shared flows** (repo discovery, worktrees, delivery) run on the Desktop. Brain flows
   do not call them by id yet. A step asks the Desktop for an exact call (`git_action`,

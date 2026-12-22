@@ -34,6 +34,23 @@ public static class BrainFlowSubflows
         return range.Operator == '=' ? range.Floor : null;
     }
 
+    /// <summary>
+    /// The flows a version may offer at its end (<c>next_flow</c>), each with its one pinned version. One
+    /// without a pin is left out, and <see cref="Check"/> refuses it.
+    /// </summary>
+    public static IReadOnlyDictionary<string, FlowSemVer> NextFlowsOf(BrainFlowFile file)
+        => CatalogFlowPolicy.NextFlowsOf(CatalogFlowPolicy.EffectiveSpecOf(file))
+            .Select(id => (Id: id, Pin: NextPinOf(file, id))).Where(n => n.Pin is not null)
+            .ToDictionary(n => n.Id, n => n.Pin!.Value, StringComparer.Ordinal);
+
+    private static FlowSemVer? NextPinOf(BrainFlowFile file, string id)
+        => file.Subflows.TryGetValue(id, out var range) ? PinOf(file, new CatalogSubFlow { WorkflowId = id, Version = range.ToString()! }) : null;
+
+    /// <summary>True for a flow in <c>requires.flows</c> that this one only offers at its end and never starts.</summary>
+    public static bool IsOnlyOffered(BrainFlowFile file, string id)
+        => file.Subflows.ContainsKey(id) && CatalogFlowPolicy.EffectiveSpecOf(file) is { } spec && SubFlowsOf(spec).All(s => s.WorkflowId != id)
+           && CatalogFlowPolicy.NextFlowsOf(spec).Contains(id, StringComparer.Ordinal);
+
     private static IEnumerable<CatalogSubFlow> SubFlowsOf(CatalogFlowSpec? spec)
         => spec?.Stages.Select(s => s.SubFlow).OfType<CatalogSubFlow>() ?? Enumerable.Empty<CatalogSubFlow>();
 
@@ -43,10 +60,15 @@ public static class BrainFlowSubflows
         var byKey = files.ToDictionary(f => f.Key, StringComparer.Ordinal);
         var specs = files.ToDictionary(f => f.Key, CatalogFlowPolicy.EffectiveSpecOf, StringComparer.Ordinal);
         var refused = files
-            .Select(f => new RefusedFlow(f, StartProblems(f.Key, specs[f.Key]).Concat(Problems(f, new[] { f.FlowId })).Distinct()
+            .Select(f => new RefusedFlow(f, StartProblems(f.Key, specs[f.Key]).Concat(OfferProblems(f)).Concat(Problems(f, new[] { f.FlowId })).Distinct()
                 .Select(detail => new BrainFlowProblem(BrainFlowValidator.InvalidSubFlow, detail)).ToList()))
             .Where(r => r.Problems.Count > 0).ToList();
         return (files.Except(refused.Select(r => r.File)).ToList(), refused);
+
+        // Whether the flow is here is looked up when the run ends: without it, nothing is offered.
+        IEnumerable<string> OfferProblems(BrainFlowFile file)
+            => CatalogFlowPolicy.NextFlowsOf(specs[file.Key]).Where(id => NextPinOf(file, id) is null)
+                .Select(id => $"{file.Key}: no pinned version of {id} for its next_flow");
 
         // The whole tree below a version, so a child that cannot run takes its callers with it.
         IEnumerable<string> Problems(BrainFlowFile file, string[] path)
@@ -150,6 +172,8 @@ public static class BrainFlowSubflows
         foreach (var sub in SubFlowsOf(CatalogFlowPolicy.EffectiveSpecOf(file)))
             if (!file.Subflows.TryGetValue(sub.WorkflowId, out var listed) || listed.ToString() != sub.Version)
                 yield return new BrainFlowProblem(BrainFlowValidator.InvalidSubFlow, $"requires.flows must list {sub.WorkflowId} as {sub.Version}");
+        foreach (var id in CatalogFlowPolicy.NextFlowsOf(CatalogFlowPolicy.EffectiveSpecOf(file)).Where(id => !file.Subflows.ContainsKey(id)))
+            yield return new BrainFlowProblem(BrainFlowValidator.InvalidSubFlow, $"requires.flows must list {id}, the next_flow of an end");
     }
 
     /// <summary>The schema checks the shape; this checks what it cannot say.</summary>

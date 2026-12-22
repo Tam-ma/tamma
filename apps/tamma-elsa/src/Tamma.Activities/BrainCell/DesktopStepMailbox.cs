@@ -207,6 +207,10 @@ public sealed record DesktopStepDirective
     /// <summary>Complete: the workflow the client should start next with the document.</summary>
     public string? NextWorkflowId { get; init; }
 
+    /// <summary>Complete of a catalog flow: the flow the client may offer the person next. The bridge looks up whether it can start.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? NextFlowId { get; init; }
+
     /// <summary>Complete: the wire <c>CodingResult</c> JSON (<c>desktop-coding</c>).</summary>
     public string? CodingResultJson { get; init; }
 
@@ -458,6 +462,26 @@ public static class DesktopEventLedger
         AddToEventStream(context, eventType, status, time.GetUtcNow(), stageId, new Dictionary<string, object?>(data));
     }
 
+    /// <summary>
+    /// Ends a catalog run: <c>run.finished</c> in the ledger as ever, and the run's one end event in the
+    /// tenant's stream (<see cref="BrainRunEndEvent"/>).
+    /// </summary>
+    public static void AppendRunEnd(ActivityExecutionContext context, string stageId, string outcome, string? reasonCode, string? flowOutcome)
+    {
+        var time = context.GetService<TimeProvider>() ?? TimeProvider.System;
+        var props = context.WorkflowExecutionContext.Properties;
+        AppendTo(props, new DesktopRunEvent
+        {
+            AtMs = time.GetUtcNow().ToUnixTimeMilliseconds(), Kind = DesktopRunEventKinds.RunFinished,
+            StageId = stageId, Outcome = outcome, ReasonCode = reasonCode,
+        });
+        props[BrainRunEndEvent.EndProperty] = flowOutcome ?? string.Empty;
+        var end = BrainRunEndEvent.From(context.WorkflowExecutionContext.Id, props)!;
+        end.ActivityId = context.Activity.Id;
+        end.ActivityName = context.Activity.Name ?? context.Activity.Type;
+        AddToEventStream(context, end);
+    }
+
     /// <summary>Milliseconds since <paramref name="startedAtMs"/> (0 or less = not known → null).</summary>
     public static long? WaitedMs(ActivityExecutionContext context, long startedAtMs)
     {
@@ -470,7 +494,7 @@ public static class DesktopEventLedger
         ActivityExecutionContext context, string eventType, string status, DateTimeOffset now, string? stage,
         Dictionary<string, object?> data)
     {
-        var tammaEvent = new TammaEvent
+        AddToEventStream(context, new TammaEvent
         {
             EventType = eventType,
             Status = status,
@@ -484,8 +508,11 @@ public static class DesktopEventLedger
                 ["component"] = "brain-cell",
                 ["stage"] = stage ?? string.Empty,
             },
-        };
+        });
+    }
 
+    private static void AddToEventStream(ActivityExecutionContext context, TammaEvent tammaEvent)
+    {
         var transient = context.WorkflowExecutionContext.TransientProperties;
         if (!transient.TryGetValue(EventDrain.EventsKey, out var existing) || existing is not List<TammaEvent> events)
         {
@@ -520,10 +547,12 @@ public static class DesktopEventLedger
 
     public static List<DesktopRunEvent> ReadEvents(WorkflowState state, uint afterSeq = 0)
     {
-        var raw = state.Properties.TryGetValue(DesktopStepMailbox.EventsProperty, out var v) ? v : null;
-        var all = ReadFromProperty(raw);
+        var all = ReadEvents(state.Properties);
         return afterSeq == 0 ? all : all.Where(e => e.Seq > afterSeq).ToList();
     }
+
+    internal static List<DesktopRunEvent> ReadEvents(IDictionary<string, object> props)
+        => ReadFromProperty(props.TryGetValue(DesktopStepMailbox.EventsProperty, out var raw) ? raw : null);
 
     private static List<DesktopRunEvent> ReadFromProperty(object? value)
     {

@@ -23,6 +23,8 @@ public static partial class CatalogFlowPolicy
     [GeneratedRegex(@"\A[a-z][a-z0-9]*(-[a-z0-9]+)*\z", RegexOptions.CultureInvariant)]
     private static partial Regex FlowIdPattern();
 
+    private static bool IsFlowId(string? id) => id is { Length: <= 64 } && FlowIdPattern().IsMatch(id);
+
     /// <summary>The names in <c>tamma:subflow</c>: inputs, outputs and codes.</summary>
     [GeneratedRegex(@"\A[a-z][a-z0-9_]{0,63}\z", RegexOptions.CultureInvariant)]
     internal static partial Regex SubFlowNamePattern();
@@ -34,7 +36,7 @@ public static partial class CatalogFlowPolicy
             if (stage.SubFlow is not { } sub) continue;
             void Error(string text) => errors.Add($"stage '{stage.StageId}': {text}");
 
-            if (sub.WorkflowId is not { Length: <= 64 } id || !FlowIdPattern().IsMatch(id)) Error("sub_flow.workflow_id is not a flow id");
+            if (!IsFlowId(sub.WorkflowId)) Error("sub_flow.workflow_id is not a flow id");
             if (!FlowVersionRange.TryParse(sub.Version, out var range) || range.ToString() != sub.Version)
                 Error("sub_flow.version is x.y.z, ^x.y.z or ~x.y.z");
             if (sub.Inputs is { } inputs)
@@ -64,6 +66,7 @@ public static partial class CatalogFlowPolicy
                          ("on_revise_stage", stage.OnReviseStage is not null), ("result", stage.Result is not null), ("choices", stage.Choices is not null),
                          ("output", stage.Output is not null), ("hash", stage.Hash is not null),
                          ("call", stage.Call is not null), ("after", stage.After is not null), ("questions_from", stage.QuestionsFrom is not null),
+                         ("seats", stage.Seats is not null), ("pass", stage.Pass is not null),
                      })
                 if (set) Error($"{field} cannot be used with sub_flow: the stage runs no step of its own");
             if (stage.ReadsStages is not null) Error("reads_stages cannot be used with sub_flow; use sub_flow.reads_stages");

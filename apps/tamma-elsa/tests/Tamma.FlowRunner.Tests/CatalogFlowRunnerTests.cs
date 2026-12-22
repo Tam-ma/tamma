@@ -326,6 +326,43 @@ public class CatalogFlowRunnerTests
         Lines(output).Last()["detail"]!.GetValue<string>().Should().Be("escalate:calls_incomplete");
     }
 
+    [Test]
+    public async Task Dry_run_votes_for_every_seat_and_shows_the_offered_flow()
+    {
+        var spec = System.Text.Json.JsonSerializer.Deserialize<CatalogFlowSpec>("""
+            { "stages": [
+                { "stage_id": "vote", "title": "Vote", "role": "reviewer", "kind": "review_vote", "seats": ["architect", "tester", "sre"], "pass": "majority",
+                  "routes": {"pass": {"end": "completed", "next_flow": "release"}, "revise": "escalate"} } ] }
+            """)!;
+        var file = WriteFlow("plan", "Plan", new[] { "saas" }, spec);
+        var json = JsonNode.Parse(File.ReadAllText(file))!;
+        json["requires"]!["flows"] = new JsonObject { ["release"] = "1.0.0" };
+        File.WriteAllText(file, json.ToJsonString());
+        JsonNode? Offer(string output) => Lines(output).Last(e => e["type"]!.GetValue<string>() == "bridge.directive")["decision"]!["body"]?["next_flow"];
+
+        // The offered flow need not be there, not even a folder to look in.
+        var alone = Path.Combine(_tmp, "alone.json");
+        File.Copy(file, alone);
+        var (code, output, err) = await RunAsync("dry-run", "--definition", alone);
+        code.Should().Be(0, err + output);
+        Offer(output).Should().BeNull();
+
+        WriteFlow("release", "Release", new[] { "saas" }, System.Text.Json.JsonSerializer.Deserialize<CatalogFlowSpec>(
+            """{ "stages": [ { "stage_id": "ship", "title": "Ship", "role": "developer", "kind": "work" } ] }""")!);
+        (code, output, err) = await RunAsync("dry-run", "--definition", file);
+        code.Should().Be(0, err + output);
+        Offer(output)!.ToJsonString().Should().Be("""{"workflow_id":"release","version":"1.0.0"}""");
+        var replies = Lines(output).Where(e => e["type"]!.GetValue<string>() == "client.reply").ToList();
+        replies.Should().ContainSingle("the offered flow is not started")
+            .Which["receipt"]!["votes"]!.ToJsonString().Should().Be("""{"approved":3,"rejected":0,"undecided":0}""");
+
+        var stubs = Path.Combine(_tmp, "rejected.json");
+        await File.WriteAllTextAsync(stubs, """{"steps": {"vote": {"receipt": {"result": "rejected", "votes": {"approved": 1, "rejected": 2, "undecided": 0}}}}}""");
+        (code, output, err) = await RunAsync("dry-run", "--definition", file, "--stubs", stubs);
+        code.Should().Be(0, err + output);
+        Lines(output).Last()["detail"]!.GetValue<string>().Should().StartWith("escalate");
+    }
+
     private string WriteFlow(string definitionId, string name, IReadOnlyList<string> pools, CatalogFlowSpec spec)
     {
         var dir = Directory.CreateDirectory(Path.Combine(_tmp, "definitions", definitionId));

@@ -353,7 +353,7 @@ public static class EventPersistenceMiddleware
     internal static Guid? ResolveTenantIdFor(ActivityExecutionContext context) => ResolveTenantId(context);
 
     /// <summary>The brain cell's tenant (<see cref="BrainCellTenantProperty"/>), when the run is a cell run.</summary>
-    internal static Guid? CellTenant(IDictionary<string, object> properties)
+    public static Guid? CellTenant(IDictionary<string, object> properties)
         => properties.TryGetValue(BrainCellTenantProperty, out var raw) ? CoerceTenantId(raw) : null;
 
     /// <summary>
