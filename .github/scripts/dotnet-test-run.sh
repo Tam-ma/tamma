@@ -88,7 +88,8 @@ run_shard() {
     exit 1
   fi
   if [ -n "$category" ]; then filter="TestCategory=$category&($filter)"; fi
-  run_project "tests/$name/" --filter "$filter"
+  # Without this, a filter that matches nothing passes: vstest exits 0.
+  run_project "tests/$name/" --filter "$filter" -- RunConfiguration.TreatNoTestsAsError=true
 }
 
 case "$mode" in
