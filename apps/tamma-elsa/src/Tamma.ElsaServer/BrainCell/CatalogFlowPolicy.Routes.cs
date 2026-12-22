@@ -49,7 +49,7 @@ public static partial class CatalogFlowPolicy
     /// <summary>What sends the run on: the route key that fired, and why.</summary>
     /// <param name="CanUndo">False when the stage's action never happened.</param>
     /// <param name="ByPerson">True when a person picked this route.</param>
-    /// <param name="Stops">True when what the person picked is itself <c>halt</c>, not a loop that then ran out.</param>
+    /// <param name="Stops">True when a person stopped the run: what they picked is itself <c>halt</c>, not a loop that then ran out, or they stopped the flow this one started.</param>
     /// <param name="NeverStarted">Why the step did not even start, if so: then only the undo of earlier work may run.</param>
     private sealed record Cause(string Key, string? Reason, string Message, bool CanUndo = true, bool ByPerson = false, bool Stops = false, string? NeverStarted = null);
 

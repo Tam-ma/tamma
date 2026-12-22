@@ -89,14 +89,15 @@ public static partial class CatalogFlowPolicy
         {
             Status = taken ? ReceiptStatus.Succeeded : ReceiptStatus.Failed,
             Result = taken || child.Outcome != OutcomeCompleted ? child.FlowOutcome ?? child.Outcome : OutcomeEscalated,
-            ReasonCode = child.Refusal,
+            ReasonCode = child.Refusal ?? (child.Stopped ? ReasonCancelled : null),
             Targets = taken && child.Outcome == OutcomeCompleted ? receipt.Targets : null,
         });
     }
 
     /// <summary>The child ended. It may have changed something already, so the stage never runs again by itself.</summary>
     private static CatalogFlowState ApplyChildResult(CatalogFlowState state, CatalogStageSpec stage, string outcome, StepReceipt? receipt)
-        => Refused(state, stage, receipt) ?? AfterChildren(state, stage, receipt?.Result, completed: outcome == WaitForDesktopStepActivity.OutcomeSucceeded);
+        => Refused(state, stage, receipt) ?? AfterChildren(state, stage, receipt?.Result, completed: outcome == WaitForDesktopStepActivity.OutcomeSucceeded,
+            stopped: receipt?.ReasonCode == ReasonCancelled);
 
     /// <summary>
     /// The end of the run when a person refused a push, a pull request or a merge somewhere below; else null. No route
@@ -123,11 +124,13 @@ public static partial class CatalogFlowPolicy
             ? BrainCellWire.Serialize(new StepReceipt { Status = ReceiptStatus.Failed, ReasonCode = reason })
             : null;
 
-    private static CatalogFlowState AfterChildren(CatalogFlowState state, CatalogStageSpec stage, string? result, bool completed)
+    /// <param name="stopped">Nothing but a person stopped what was started. A <c>halted</c> route that is <c>halt</c> then passes that on.</param>
+    private static CatalogFlowState AfterChildren(CatalogFlowState state, CatalogStageSpec stage, string? result, bool completed, bool stopped)
     {
         var halted = result == OutcomeHalted;
         var notFinished = new Cause(halted ? OutcomeHalted : OutcomeEscalated, halted ? ReasonChildHalted : ReasonChildEscalated,
-            $"The flow started by stage '{stage.StageId}' did not finish.");
+            $"The flow started by stage '{stage.StageId}' did not finish.",
+            Stops: halted && stopped && RouteFor(stage, OutcomeHalted)?.Kind == CatalogRouteKind.Halt);
         if (state.Spec.UsesRoutes)
         {
             var known = result is not (null or OutcomeEscalated or OutcomeHalted) && !CatalogRouteKeys.IsReserved(result)

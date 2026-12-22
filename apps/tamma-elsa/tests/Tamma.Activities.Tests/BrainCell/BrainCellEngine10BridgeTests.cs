@@ -340,6 +340,48 @@ public class BrainCellEngine10BridgeTests
         Wire(next.Value!).Should().Contain("\"stage_id\":\"after\"");
     }
 
+    /// <summary>A run three levels deep whose lowest flow ended; <paramref name="stop"/> says who ended it.</summary>
+    private async Task<InternalCellDirectiveResponse> EndedBelowAsync(string stop, string rootRoutes)
+    {
+        await CellAsync(
+            SampleSubFlows.File("plan", Flow("", S("first"), SampleSubFlows.Sub("run", "sample-mid", rootRoutes), S("after"))),
+            SampleSubFlows.File("sample-mid", Flow("", S("look"), SampleSubFlows.Sub("run", "sample-child", SampleSubFlows.Plain))),
+            SampleSubFlows.File("sample-child", Flow("", S("a", AskOrStop))));
+        var root = await _cell.NextAsync(await StartAsync(), "first", Done());
+        var mid = await _cell.NextAsync(ChildOf(root), "look", Done());
+        var low = ChildOf(mid);
+        if (stop == "cancel") (await CancelAsync(low.ElsaInstanceId)).Ok.Should().BeTrue();
+        else
+        {
+            var at = await _cell.NextAsync(low, "a", Done(status: stop == "flow" ? ReceiptStatus.Blocked : ReceiptStatus.Failed));
+            if (stop == "choice") await _cell.RespondAsync(at, ((InternalCellDecision.AwaitHuman)at.Decision).Wait.WaitId, "stop");
+        }
+        var midEnd = await SendAsync(mid, "run", Done(), Halted(low.ElsaInstanceId));
+        midEnd.Ok.Should().BeTrue(midEnd.Error);
+        var end = await SendAsync(root, "run", Done(), Halted(mid.ElsaInstanceId));
+        end.Ok.Should().BeTrue(end.Error);
+        return end.Value!;
+
+        static List<InternalChildResult> Halted(string id) => new() { new InternalChildResult { ElsaInstanceId = id, Outcome = ChildOutcome.Halted } };
+    }
+
+    [TestCase("choice", "cancelled")]
+    [TestCase("cancel", "cancelled")]
+    [TestCase("flow", "policy_violation")]
+    public async Task A_flow_that_halts_because_a_person_stopped_one_below_says_cancelled_at_every_level(string stop, string code)
+    {
+        var end = await EndedBelowAsync(stop, SampleSubFlows.Plain);
+        Wire(end).Should().Contain($"\"code\":\"{code}\"");
+        EndOf(end).GetProperty("data").GetProperty("reasonCode").GetString().Should().Be(code == "cancelled" ? code : "halted_by_flow");
+    }
+
+    [Test]
+    public async Task A_parent_that_asks_after_a_stopped_child_asks_as_before()
+    {
+        var end = await EndedBelowAsync("choice", """ "routes": {"completed": "next", "escalated": "escalate", "halted": "ask"} """);
+        ((InternalCellDecision.AwaitHuman)end.Decision).Wait.ReasonCode.Should().Be("child_halted");
+    }
+
     [Test]
     public async Task A_run_whose_client_is_gone_has_one_event_at_every_level()
     {

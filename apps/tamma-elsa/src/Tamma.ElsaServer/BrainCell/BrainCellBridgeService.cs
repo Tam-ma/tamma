@@ -1957,13 +1957,15 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     private static DesktopChildResult SubFlowResultOf(WorkflowState child)
     {
         var final = DesktopStepMailbox.Read(Prop(child, DesktopStepMailbox.DirectiveProperty));
+        // Also true of a run the person cancelled from outside its flow.
+        var stopped = final is { Kind: DesktopDirectiveKinds.Halt, ReasonCode: CatalogFlowPolicy.ReasonCancelled };
         if (child.SubStatus != WorkflowSubStatus.Finished) final = null;
         return new DesktopChildResult(child.Id, final?.Kind switch
         {
             DesktopDirectiveKinds.Complete => CatalogFlowPolicy.OutcomeCompleted,
             DesktopDirectiveKinds.Escalate or DesktopDirectiveKinds.NotDelivered => CatalogFlowPolicy.OutcomeEscalated,
             _ => CatalogFlowPolicy.OutcomeHalted,
-        }, FlowOutcome: final?.FlowOutcome, Refusal: PropString(child, PropDeliveryRefused));
+        }, FlowOutcome: final?.FlowOutcome, Refusal: PropString(child, PropDeliveryRefused), Stopped: stopped);
     }
 
     // ── fan-in verification ─────────────────────────────────────────────

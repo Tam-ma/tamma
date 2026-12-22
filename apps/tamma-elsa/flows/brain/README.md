@@ -236,6 +236,8 @@ At run time:
   run with the halt code `cancelled`: the person stopped it. Any other `halt` is the flow's and stays
   `policy_violation`, also when the person's choice was a `loop` that ran out and its `else` is `halt`. A plain
   "no" to an approval is a declined approval, not a stop. Either way a flow above sees `halted`.
+  When its own `halted` route is `halt`, it ends as `cancelled` too if a person stopped or cancelled the child. With a
+  child per target, that holds only when every child that did not complete was stopped by a person. The cell reads this from its own record.
 - Only a person can answer: `answered_by` must be `user`, and leaving it out is refused with
   `400 approval_requires_user`. The one exception is `decline` on a plain approval, which may be `auto`.
 - Once a receipt says `action_outcome: done`, the engine does not run the stage again by itself. A result
