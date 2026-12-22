@@ -253,7 +253,7 @@ public class ScriptedCycleScriptValidityTests
     // ── chain resolution: config-driven provider selection ──
 
     [Test]
-    public void ChainHelper_Precedence_CallerThenDbThenConfigThenDefault()
+    public void ChainHelper_Precedence_CallerThenConfigThenDefault()
     {
         var allowAll = new Tamma.Activities.Security.ProviderAllowlist(
             Microsoft.Extensions.Options.Options.Create(
@@ -263,16 +263,13 @@ public class ScriptedCycleScriptValidityTests
                 }));
 
         LlmProviderChainHelper.Resolve(
-                new[] { "openai" }, new[] { "anthropic" }, new[] { "scripted" }, allowAll)
+                new[] { "openai" }, new[] { "scripted" }, allowAll)
             .Should().Equal("openai");
-        LlmProviderChainHelper.Resolve(
-                null, new[] { "anthropic" }, new[] { "scripted" }, allowAll)
-            .Should().Equal("anthropic");
         // Llm:DefaultProviderChain is the deployment-tier selection knob the
         // engine-driven E2E uses.
-        LlmProviderChainHelper.Resolve(null, null, new[] { "scripted" }, allowAll)
+        LlmProviderChainHelper.Resolve(null, new[] { "scripted" }, allowAll)
             .Should().Equal("scripted");
-        LlmProviderChainHelper.Resolve(null, null, null, allowAll)
+        LlmProviderChainHelper.Resolve(null, null, allowAll)
             .Should().Equal("anthropic", "openai", "openrouter");
     }
 
@@ -283,12 +280,12 @@ public class ScriptedCycleScriptValidityTests
 
         // "scripted" is filtered OUT by the default allowlist (opt-in only)…
         LlmProviderChainHelper.Resolve(
-                new[] { "scripted", "anthropic" }, null, null, defaults)
+                new[] { "scripted", "anthropic" }, null, defaults)
             .Should().Equal("anthropic");
 
         // …and an all-rejected chain fails loud, naming the config key.
         var act = () => LlmProviderChainHelper.Resolve(
-            new[] { "scripted" }, null, null, defaults);
+            new[] { "scripted" }, null, defaults);
         act.Should().Throw<InvalidOperationException>()
             .WithMessage("*Security:ProviderAllowlist:AdditionalProviders*");
     }

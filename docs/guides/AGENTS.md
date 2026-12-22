@@ -75,11 +75,7 @@ The `agents` block is an optional top-level key in `tamma.config.json`. When abs
       ],
       "allowedTools": ["Read", "Write", "Edit", "Bash", "Glob", "Grep"],
       "maxBudgetUsd": 2.0,
-      "permissionMode": "default",
-      "systemPrompt": "You are an autonomous development assistant.",
-      "providerPrompts": {
-        "openrouter": "You are a coding assistant using OpenRouter. Be concise."
-      }
+      "permissionMode": "default"
     },
     "roles": {
       "implementer": {
@@ -94,11 +90,7 @@ The `agents` block is an optional top-level key in `tamma.config.json`. When abs
         "providerChain": [
           { "provider": "openrouter", "model": "openai/o3-mini", "apiKeyRef": "OPENROUTER_API_KEY" }
         ],
-        "maxBudgetUsd": 1.0,
-        "systemPrompt": "You are a strict code reviewer. Flag any security issues immediately."
-      },
-      "architect": {
-        "systemPrompt": "You are a senior software architect. Design for maintainability and scale."
+        "maxBudgetUsd": 1.0
       }
     },
     "phaseRoleMap": {
@@ -119,8 +111,6 @@ The `defaults` object applies to every agent role unless a role-specific overrid
 | `allowedTools` | `string[]` | No | Tools the agent is permitted to use. |
 | `maxBudgetUsd` | `number` | No | Maximum spend in USD (0 to 100). |
 | `permissionMode` | `'default' \| 'bypassPermissions'` | No | `bypassPermissions` requires `TAMMA_ALLOW_BYPASS_PERMISSIONS=true`. |
-| `systemPrompt` | `string` | No | Global default system prompt (level 4 in resolution chain). |
-| `providerPrompts` | `Record<string, string>` | No | Per-provider system prompt overrides (level 3 in resolution chain). |
 
 #### `roles` (optional)
 
@@ -234,7 +224,7 @@ API key resolution always goes through `resolveApiKey(entry)`. This function rea
 
 ### Role-Based Agent Resolver
 
-`RoleBasedAgentResolver` (in `packages/providers/src/role-based-agent-resolver.ts`) is the object the engine calls to get a provider for any workflow step. It wraps `ProviderChain`, `AgentPromptRegistry`, and optional security components into a single interface.
+`RoleBasedAgentResolver` (in `packages/providers/src/role-based-agent-resolver.ts`) is the object the engine calls to get a provider for any workflow step. It wraps `ProviderChain` and optional security components into a single interface.
 
 Methods available on `IRoleBasedAgentResolver`:
 
@@ -248,9 +238,6 @@ interface IRoleBasedAgentResolver {
 
   // 3-level merged task config with budget/permission/tool clamping
   getTaskConfig(role: AgentType, taskOverrides?: Partial<AgentTaskConfig>): Partial<AgentTaskConfig>;
-
-  // Rendered prompt for a role+provider, with sanitized variable interpolation
-  getPrompt(role: AgentType, providerName: string, vars?: Record<string, string>): string;
 
   // Synchronous phase-to-role lookup
   getRoleForPhase(phase: WorkflowPhase): AgentType;
@@ -272,45 +259,6 @@ interface IRoleBasedAgentResolver {
    - `maxBudgetUsd`: clamped to `Math.min(override, ceiling)` where the ceiling is the merged value from layers 1 and 2
    - `permissionMode: 'bypassPermissions'`: only allowed when `TAMMA_ALLOW_BYPASS_PERMISSIONS=true` in the environment; silently ignored otherwise
    - `allowedTools`: intersection only — task overrides can restrict but never expand the tool set
-
-### Prompt Template System
-
-`AgentPromptRegistry` (in `packages/providers/src/agent-prompt-registry.ts`) resolves and renders system prompts via a 6-level fallback chain. The first non-undefined value wins:
-
-| Level | Source |
-|-------|--------|
-| 1 | `config.roles[role].providerPrompts[providerName]` |
-| 2 | `config.roles[role].systemPrompt` |
-| 3 | `config.defaults.providerPrompts[providerName]` |
-| 4 | `config.defaults.systemPrompt` |
-| 5 | Built-in template for the role (see below) |
-| 6 | Generic fallback: `"You are an AI assistant working on a software development task."` |
-
-#### Built-in Templates
-
-Each role has a built-in template that ships with the platform:
-
-| Role | Built-in Template |
-|------|------------------|
-| `architect` | `"You are analyzing a GitHub issue to create a development plan.\n\n{{context}}"` |
-| `implementer` | `"You are an autonomous coding agent. Implement the following plan for issue #{{issueNumber}}."` |
-| `reviewer` | `"You are a code reviewer. Review the changes for correctness, style, and security."` |
-| `tester` | `"You are a testing agent. Write and run tests for the described changes."` |
-| `analyst` | `"You are analyzing project context to understand codebase structure and conventions."` |
-| `scrum_master` | `"You are a project coordinator. Select the most appropriate issue to work on next."` |
-| `researcher` | `"You are a research agent. Investigate and gather information about the topic at hand."` |
-| `planner` | `"You are a planning agent. Create structured plans and organize work breakdown."` |
-| `documenter` | `"You are a documentation agent. Write clear, comprehensive documentation for the codebase."` |
-
-#### Variable Interpolation
-
-Templates support `{{variableName}}` placeholders. The engine passes a `vars` map to `registry.render(role, providerName, vars)`, which replaces each `{{key}}` with the corresponding value in a single pass.
-
-Single-pass replacement prevents recursive template injection: if variable `A`'s value contains `{{B}}`, `B` is not expanded. Variable values exceeding 100 000 characters are silently skipped. Rendered templates are truncated at 1 000 000 characters.
-
-The `RoleBasedAgentResolver.getPrompt()` method additionally sanitizes variable values by stripping `{{` and `}}` characters before passing them to the registry. This prevents template injection from user-controlled content.
-
-Custom or plugin-provided templates can be registered via `registry.registerBuiltin(role, template)`. Overriding built-in templates logs a warning. Specific roles can be marked immutable by passing an `immutableRoles` set to the registry constructor.
 
 ### Security Features
 
@@ -567,8 +515,7 @@ The following example shows a production-like `agents` configuration with multip
             "apiKeyRef": "OPENROUTER_API_KEY"
           }
         ],
-        "maxBudgetUsd": 1.0,
-        "systemPrompt": "You are a strict code reviewer. Flag any security issues, performance regressions, or breaking changes immediately."
+        "maxBudgetUsd": 1.0
       },
       "architect": {
         "maxBudgetUsd": 1.5

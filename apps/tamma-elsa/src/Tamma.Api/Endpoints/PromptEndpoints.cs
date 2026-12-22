@@ -81,6 +81,11 @@ public static class PromptEndpoints
     private static IResult Unavailable() => Results.Json(
         new { error = "The prompt store's prompts are not available", code = PromptStoreService.UnavailableCode }, statusCode: StatusCodes.Status503ServiceUnavailable);
 
+    /// <summary>503 while the prompts cannot be used, 404 when there is none for the role.</summary>
+    internal static int StatusOf(TammaError error) => error.Code == PromptStoreService.UnavailableCode
+        ? StatusCodes.Status503ServiceUnavailable
+        : StatusCodes.Status404NotFound;
+
     private static IResult NotResolved(TammaError error) => error.Code == PromptStoreService.UnavailableCode
         ? Unavailable()
         : Results.NotFound(new { error = "No prompt available for this role/action" });
@@ -145,6 +150,8 @@ public static class PromptEndpoints
         ITenantContext tenantContext,
         PublishedPromptState published)
     {
+        if (!RoleActionParsing.TryCanonicalRole(role, out var roleError)) return roleError;
+
         if (!RoleActionParsing.TryParsePrompt(role, action, published, out var parseError))
         {
             return parseError;
@@ -201,6 +208,8 @@ public static class PromptEndpoints
         ITenantContext tenantContext,
         PublishedPromptState published)
     {
+        if (!RoleActionParsing.TryCanonicalRole(role, out var roleError)) return roleError;
+
         if (!RoleActionParsing.TryParsePrompt(role, action, published, out var parseError))
         {
             return parseError;
@@ -237,6 +246,8 @@ public static class PromptEndpoints
         ClaimsPrincipal principal,
         ITenantContext tenantContext)
     {
+        if (!RoleActionParsing.TryCanonicalRole(role, out var roleError)) return roleError;
+
         var userId = TryGetUserId(principal);
         var input = new UpsertPromptInput(
             Template: req.Template,
@@ -266,6 +277,8 @@ public static class PromptEndpoints
         ClaimsPrincipal principal,
         ITenantContext tenantContext)
     {
+        if (!RoleActionParsing.TryCanonicalRole(role, out var roleError)) return roleError;
+
         var userId = TryGetUserId(principal);
         // IMP-2: DCB RESET event is emitted inside the store method.
         if (tenantContext.TenantId is not Guid tenantId || tenantId == Guid.Empty)

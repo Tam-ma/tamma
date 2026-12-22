@@ -29,7 +29,7 @@ describe('validateRepoConfig', () => {
   it('rejects config with embedded GitHub token (ghp_)', () => {
     const config: IRepoConfig = {
       roles: {
-        implementer: { provider: 'anthropic', systemPrompt: 'Use token ghp_abcdef123456' },
+        implementer: { provider: 'anthropic', model: 'Use token ghp_abcdef123456' },
       },
     };
     expect(() => validateRepoConfig(config)).toThrow('secrets');
@@ -45,7 +45,7 @@ describe('validateRepoConfig', () => {
   it('rejects secret embedded after a slash in a URL', () => {
     const config: IRepoConfig = {
       roles: {
-        implementer: { provider: 'anthropic', systemPrompt: 'proxy at https://proxy.io/sk-ant-abc123' },
+        implementer: { provider: 'anthropic', model: 'proxy at https://proxy.io/sk-ant-abc123' },
       },
     };
     expect(() => validateRepoConfig(config)).toThrow('secrets');
@@ -54,7 +54,7 @@ describe('validateRepoConfig', () => {
   it('rejects secret embedded after a colon', () => {
     const config: IRepoConfig = {
       roles: {
-        implementer: { provider: 'anthropic', systemPrompt: 'key:ghp_abc123def456' },
+        implementer: { provider: 'anthropic', model: 'key:ghp_abc123def456' },
       },
     };
     expect(() => validateRepoConfig(config)).toThrow('secrets');
@@ -63,7 +63,7 @@ describe('validateRepoConfig', () => {
   it('rejects secret embedded after a double-quote', () => {
     const config = {
       roles: {
-        implementer: { provider: 'anthropic', systemPrompt: 'token="sk-ant-secret"' },
+        implementer: { provider: 'anthropic', model: 'token="sk-ant-secret"' },
       },
     };
     expect(() => validateRepoConfig(config)).toThrow('secrets');
@@ -72,7 +72,7 @@ describe('validateRepoConfig', () => {
   it('rejects AWS access key embedded in text', () => {
     const config: IRepoConfig = {
       roles: {
-        implementer: { provider: 'anthropic', systemPrompt: 'aws key AKIAxxxxxxxxxxxxxxxx' },
+        implementer: { provider: 'anthropic', model: 'aws key AKIAxxxxxxxxxxxxxxxx' },
       },
     };
     expect(() => validateRepoConfig(config)).toThrow('secrets');
@@ -81,7 +81,7 @@ describe('validateRepoConfig', () => {
   it('does not false-positive on words containing secret prefixes', () => {
     const config: IRepoConfig = {
       roles: {
-        implementer: { provider: 'anthropic', systemPrompt: 'Use the skill-set for tasking' },
+        implementer: { provider: 'anthropic', model: 'Use the skill-set for tasking' },
       },
     };
     expect(() => validateRepoConfig(config)).not.toThrow();

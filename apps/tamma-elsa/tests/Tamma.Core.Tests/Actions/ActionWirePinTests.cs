@@ -183,7 +183,7 @@ public class ActionWirePinTests
     {
         Enum.GetValues<BackgroundActor>().Select(b => b.ToWire()).Should().Equal(
             "hourly-analytics-rollup-scheduler", "tenant-cleanup-requested-trigger",
-            "tenant-delete-requested-trigger", "workflow-seeder", "agent-seeder",
+            "tenant-delete-requested-trigger", "workflow-seeder",
             // 41-30 — the tenant-aware scheduler seam (tree-truth reconcile).
             "tenant-scheduled-trigger-service",
             // 2026-08-18 — the autonomous-loop watchdog and the orphaned-cycle

@@ -544,6 +544,9 @@ For a given `(tenantId, role, action)`:
 For the system prompt `(tenantId, role)`:
 1. Tenant's role system prompt override
 2. The published `role/_system`
+3. Otherwise an error that names the role. There is no built-in text. A caller that sends only a role uses `PromptStoreService.RequireRoleSystemAsync`, which also reads old role names through `RolePhaseMap`.
+
+Overrides live only in `prompt_overrides`, under the role's own name; PUT, DELETE and reset answer 400 for an old or unknown role name. The agent config has no `systemPrompt` field.
 
 **No per-user override layer in SaaS.** Member users see the tenant_admin's resolved prompt without edit access. Per-user personalization on top of tenant prompts is intentionally NOT a feature — keeps audit/compliance simple and avoids "one user's customization broke an agent run" support cases.
 
@@ -559,7 +562,7 @@ In SaaS, the upsert/delete endpoints reject member-role users with 403.
 
 ### Storage
 
-**No prompt text is written in this repo.** The sources are in [Tam-ma/flows](https://github.com/Tam-ma/flows), folder `prompts/`; its CI publishes them to the signed flow store the Brain cells read.
+**No prompt text is written in this repo.** `NoPromptTextInSourceTests` fails when system prompt text is added under `apps/tamma-elsa/src`; its two exceptions (the conversation summarizer and the Orchestrator Agent) wait for their stored prompts. The sources are in [Tam-ma/flows](https://github.com/Tam-ma/flows), folder `prompts/`; its CI publishes them to the signed flow store the Brain cells read.
 
 - `Tamma.Api` checks the store on an interval (`Services/PromptStore/Published/`): the index's signature, then each file's path, size and SHA-256. The code shared with the engine is `Tamma.FlowStore`.
 - The last good set is kept in `kept_prompt_sets`, `kept_system_prompts` and `kept_prompts` (control plane), so a restart works while the store is offline. A new set is used without a restart.

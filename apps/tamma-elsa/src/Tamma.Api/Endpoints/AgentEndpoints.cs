@@ -158,6 +158,10 @@ public static class AgentEndpoints
         {
             return Results.BadRequest(new { error = ex.Message });
         }
+        catch (TammaError ex)
+        {
+            return Results.Json(new { error = ex.Message, code = ex.Code }, statusCode: PromptEndpoints.StatusOf(ex));
+        }
         catch (InvalidOperationException ex)
         {
             return Results.Problem(ex.Message, statusCode: 500);
@@ -186,6 +190,10 @@ public static class AgentEndpoints
         catch (ArgumentException ex)
         {
             return Results.BadRequest(new { error = ex.Message });
+        }
+        catch (TammaError ex)
+        {
+            return Results.Json(new { error = ex.Message, code = ex.Code }, statusCode: PromptEndpoints.StatusOf(ex));
         }
         catch (InvalidOperationException ex)
         {

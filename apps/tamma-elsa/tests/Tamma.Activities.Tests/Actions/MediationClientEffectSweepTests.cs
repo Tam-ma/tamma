@@ -492,8 +492,6 @@ public class MediationClientEffectSweepTests
     private static readonly IReadOnlyDictionary<string, string> KnownNonEffectClientMethods =
         new Dictionary<string, string>(StringComparer.Ordinal)
         {
-            ["ResolveAgentAsync"] = "read-only: resolves the agent config for a role",
-            ["ResolveForPhaseAsync"] = "read-only: resolves the agent config for a phase",
             ["GetPullRequestCommentsAsync"] = "read-only: reads PR review comments",
             ["GetCommitsAsync"] = "read-only: reads commits",
             ["GetFileChangesAsync"] = "read-only: reads a diff",
@@ -1070,8 +1068,10 @@ public class MediationClientEffectSweepTests
         // step. Accounted for by a tenth D17 reviewed exception.
         // 56 → 57 (PR #752, 2026-12-15): + GetTenantAcceptanceRulesAsync, a document lifecycle's
         // tenant-rules check step. Accounted for by an eleventh D17 reviewed exception.
-        discovered.Should().HaveCount(58,
-            "the mediation surface is pinned exactly: 28 effect-performing (+ PostAcceptanceRequestAsync, review of #758) + 19 baselined "
+        // 58 → 56 (2026-12-22): - ResolveAgentAsync and ResolveForPhaseAsync, which nothing calls: the API
+        // resolves the agent and its prompt inside the model call.
+        discovered.Should().HaveCount(56,
+            "the mediation surface is pinned exactly: 28 effect-performing (+ PostAcceptanceRequestAsync, review of #758) + 17 baselined "
             + "non-effect + 11 reviewed-exception methods. A change here is a new (or removed) "
             + "mediation method — decide whether it is a governed effect, then move this number "
             + "in the same commit.");
@@ -1182,11 +1182,11 @@ public class MediationClientEffectSweepTests
     /// history, oldest first; every element must be strictly LESS than its
     /// predecessor (asserted by
     /// <see cref="TheRatchetPin_IsMechanicallyShrinkOnly"/>). Seeded at 19 on
-    /// 2026-07-29 and unmoved since — applying the 17 <c>[PerformsEffect]</c>
+    /// 2026-07-29; 19 → 17 on 2026-12-22, when the two agent-resolve reads were deleted. Applying the 17 <c>[PerformsEffect]</c>
     /// attributes on 2026-07-30 reclassified nothing, because the table already
     /// mapped exactly those 17 methods.
     /// </summary>
-    internal static readonly int[] NonEffectPinHistory = [19];
+    internal static readonly int[] NonEffectPinHistory = [19, 17];
 
     [Test]
     public void TheRatchetPin_IsMechanicallyShrinkOnly()
@@ -1195,7 +1195,7 @@ public class MediationClientEffectSweepTests
         // ratchets: a bare const compared with HaveCount makes "shrink-only" prose an
         // author can defeat by editing one literal.
         NonEffectPinHistory.Should().NotBeEmpty();
-        NonEffectPinHistory[^1].Should().Be(19,
+        NonEffectPinHistory[^1].Should().Be(17,
             "the pin IS the last recorded high-water value; changing one without the other is the "
             + "shape of an undeclared re-widening");
 
@@ -1218,9 +1218,9 @@ public class MediationClientEffectSweepTests
         // INSTANCE method (any return type), not just the Task-returning ones. It is
         // still 36, because TammaApiClient happens to expose no non-Task method today —
         // see The_sweep_actually_sees_the_client_surface for the measurement.
-        KnownNonEffectClientMethods.Should().HaveCount(19,
-            "44 public instance mediation methods − 24 effect-performing − 1 D17 reviewed "
-            + "exception = 19. If this fails because a new mediation method was added, that is the "
+        KnownNonEffectClientMethods.Should().HaveCount(17,
+            "56 public instance mediation methods − 28 effect-performing − 11 D17 reviewed "
+            + "exceptions = 17. If this fails because a new mediation method was added, that is the "
             + "ratchet working: decide whether it is a governed effect. Do NOT bump this number — "
             + "it is shrink-only. A genuinely non-effect new method goes in "
             + "ReviewedNonEffectExceptions, named and dated.");

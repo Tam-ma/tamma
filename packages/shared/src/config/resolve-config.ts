@@ -90,8 +90,6 @@ function resolveRoleConfig(
       };
       if (roleConfig.allowedTools !== undefined) result.allowedTools = roleConfig.allowedTools;
       if (roleConfig.maxBudgetUsd !== undefined) result.maxBudgetUsd = roleConfig.maxBudgetUsd;
-      if (roleConfig.systemPrompt !== undefined) result.systemPrompt = roleConfig.systemPrompt;
-      if (roleConfig.providerPrompts !== undefined) result.providerPrompts = roleConfig.providerPrompts;
       return result;
     }
   }
@@ -101,8 +99,6 @@ function resolveRoleConfig(
   };
   if (roleConfig.allowedTools !== undefined) result.allowedTools = roleConfig.allowedTools;
   if (roleConfig.maxBudgetUsd !== undefined) result.maxBudgetUsd = roleConfig.maxBudgetUsd;
-  if (roleConfig.systemPrompt !== undefined) result.systemPrompt = roleConfig.systemPrompt;
-  if (roleConfig.providerPrompts !== undefined) result.providerPrompts = roleConfig.providerPrompts;
   return result;
 }
 

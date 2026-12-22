@@ -4,6 +4,8 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using NUnit.Framework;
 using Tamma.Api.Services.Agents;
+using Tamma.Api.Services.PromptStore;
+using Tamma.Api.Tests.PromptStore.Published;
 using Tamma.Data.Repositories;
 
 namespace Tamma.Api.Tests.Agents;
@@ -32,7 +34,8 @@ public class AgentAliasMigrationTests
         _repoMock = new Mock<IAgentConfigRepository>(MockBehavior.Strict);
         _service = new AgentResolverService(
             _repoMock.Object,
-            NullLogger<AgentResolverService>.Instance);
+            NullLogger<AgentResolverService>.Instance,
+            new PromptStoreService(Mock.Of<IPromptRepository>(), MadeUpPrompts.State()));
     }
 
     [Test]

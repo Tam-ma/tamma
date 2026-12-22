@@ -30,7 +30,7 @@ import type { AgentTaskResult, ILogger, IContentSanitizer } from '@tamma/shared'
  * Accepts {@link IContentSanitizer} (interface, not concrete class) for
  * Dependency Inversion Principle (DIP) consistency with other Epic 9
  * interfaces (IProviderHealthTracker, IAgentProviderFactory,
- * IProviderChain, IAgentPromptRegistry).
+ * IProviderChain).
  */
 export class SecureAgentProvider implements IAgentProvider {
   constructor(

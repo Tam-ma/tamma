@@ -172,7 +172,8 @@ public class ActionVocabularyCountTests
         // 38 → 39 (2026-12-14: + automation:brain-cell-parked-run-service, ends runs parked at a client step past the deadline — machinery).
         // 39 → 40 (2026-12-15, review of #758: + automation:early-document-decision-sweep, re-queues saved document decisions after a restart — machinery).
         // 40 → 41 (2026-12-22: + automation:published-prompt-refresher — machinery).
-        Enum.GetValues<BackgroundActor>().Should().HaveCount(41);
+        // 41 → 40 (2026-12-22: - automation:agent-seeder, prompts live in the prompt store).
+        Enum.GetValues<BackgroundActor>().Should().HaveCount(40);
     }
 
     [Test]
@@ -283,7 +284,8 @@ public class ActionVocabularyCountTests
         // 333 → 334 (review of #758: + effect:engine.channel-outbox.acceptance-request).
         // 334 → 335 (review of #758 round 3: + automation:early-document-decision-sweep).
         // 335 → 336 (2026-12-22: + automation:published-prompt-refresher).
-        ActionCatalog.All.Should().HaveCount(336);
-        ActionCatalog.ByKey.Should().HaveCount(336);
+        // 336 → 335 (2026-12-22: - automation:agent-seeder).
+        ActionCatalog.All.Should().HaveCount(335);
+        ActionCatalog.ByKey.Should().HaveCount(335);
     }
 }
