@@ -488,6 +488,8 @@ public static partial class CatalogFlowPolicy
                 if (!CatalogIds.IsValid(name)) errors.Add("outcomes: a name is lower-case letters, digits, _ and -, at most 32, starting with a letter");
                 if (end is not ("complete" or "escalate")) errors.Add("outcomes: each is complete or escalate");
                 if (name == OutcomeCompleted && end != "complete") errors.Add($"outcomes: {OutcomeCompleted} is always complete");
+                // The gateway reads these as an ending the cell made on its own timer.
+                if (name is "wait_expired" or "run_expired") errors.Add($"outcomes: {name} is the cell's own ending");
             }
         }
 
