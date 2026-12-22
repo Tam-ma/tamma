@@ -25,7 +25,7 @@ Tamma adds:
 | `requires.flows` | Sub-workflows this flow starts, each pinned to a range: `{"desktop-subtask": "^1.0.0"}`. A sub-workflow not listed here is not started. |
 | `customProperties["tamma:flowVersion"]` | This version, `major.minor.patch`. Must match the file name. |
 | `customProperties["tamma:pools"]` | `["desktop"]`, `["saas"]` or both: which cells may run it (see [Who may start a flow](#who-may-start-a-flow)). |
-| `customProperties["tamma:subflow"]` | Set when other flows may start this one with `sub_flow`: its inputs and outputs. |
+| `customProperties["tamma:subflow"]` | Set when only other flows start this one, with `sub_flow`: its inputs and outputs. |
 | `customProperties["tamma:rollbackOf"]` | Set on a rollback: the earlier version it republishes. |
 | `version` | Elsa's integer version: the file's place in the flow's history (1, 2, 3 …). |
 
@@ -71,7 +71,8 @@ The cell has no list of flows. A flow in the index can be started where its newe
 - A version for `["desktop"]` only needs a `run_context` and protocol v2 or later.
 - For another pool, or an id that is not in the index, the answer is `422 CELL.UNSUPPORTED_IN_POOL` on a Desktop
   cell and `404 unknown_workflow` on a SaaS cell.
-- A flow made only for other flows can be started by a client too, unless its `enabled` is `false`. Its callers still start it.
+- A version with `tamma:subflow` is only for other flows: a client can't start it (the same answers), and the flow list leaves it out.
+- Until the cell has loaded its flows it can't tell, so a start answers `503 flow_unavailable`.
 
 The seven coded flows (`RootWorkflows`) and `desktop-subtask`, which only a fan-out starts, keep their lists in code. A file
 under one of these ids can't change who may start it.

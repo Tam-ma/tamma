@@ -24,10 +24,15 @@ internal static class SampleSubFlows
     /// <summary>Routes for a child without outcomes of its own.</summary>
     public const string Plain = """ "routes": {"completed": "next", "escalated": "escalate", "halted": "halt"} """;
 
-    public static BrainFlowFile File(string id, string spec, string? contract = NoInputs, string version = "1.0.0", Action<JsonObject>? change = null)
+    /// <summary>In these tests an id that starts with <c>sample-</c> is a flow that only other flows start.</summary>
+    internal const string ById = "by id";
+
+    /// <param name="contract">Its <c>tamma:subflow</c>; null for none.</param>
+    public static BrainFlowFile File(string id, string spec, string? contract = ById, string version = "1.0.0", Action<JsonObject>? change = null)
     {
         var json = JsonNode.Parse(CatalogFlowPolicy.BuildFlowDefinitionJson(
             id, id, new[] { "desktop", "saas" }, JsonSerializer.Deserialize<CatalogFlowSpec>(spec)!, version))!.AsObject();
+        if (contract == ById) contract = id.StartsWith("sample-", StringComparison.Ordinal) ? NoInputs : null;
         if (contract is not null) json["customProperties"]!["tamma:subflow"] = JsonNode.Parse(contract);
         change?.Invoke(json);
         return BrainFlowCatalog.Parse(json.ToJsonString());

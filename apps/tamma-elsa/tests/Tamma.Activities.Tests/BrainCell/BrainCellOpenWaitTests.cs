@@ -124,7 +124,7 @@ public class BrainCellOpenWaitTests
     {
         DesktopRunRetention.IsExpired(new[] { Old() }, Cutoffs).Should().BeTrue();
         DesktopRunRetention.IsExpired(new[] { Old(waits: true) }, Cutoffs).Should().BeFalse();
-        DesktopRunRetention.IsExpired(new[] { Old() }, Cutoffs, new[] { Old(waits: true) }).Should().BeFalse("a flow below it waits");
+        DesktopRunRetention.IsExpired(new[] { Old(), Old(waits: true) with { Id = "b" } }, Cutoffs).Should().BeFalse("a flow below it waits");
         DesktopRunRetention.IsExpired(new[] { Old(answeredHoursAgo: 40) }, Cutoffs).Should().BeFalse();
         DesktopRunRetention.IsExpired(new[] { Old(answeredHoursAgo: 48) }, Cutoffs).Should().BeTrue("nobody came back after the answer");
         DesktopRunRetention.IsExpired(new[] { Old(answeredHoursAgo: 169) with { LastUpdated = Now } }, Cutoffs).Should().BeTrue();

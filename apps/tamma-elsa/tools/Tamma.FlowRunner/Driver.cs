@@ -167,7 +167,7 @@ public sealed class Driver(FlowHost host, EventSink sink, IStepClient client, bo
 
     public async Task<Result> RunAsync(StartSpec start, CancellationToken ct)
     {
-        var workflowId = RootWorkflowIdFor(host.Flow.FlowId);
+        var workflowId = BrainCellFlowRegistry.IsOnlyForFlows(host.Flow) ? null : RootWorkflowIdFor(host.Flow.FlowId);
         if (workflowId is null)
             return Finish(new Result("not_a_root", $"{host.Flow.FlowId} is only started by another flow; run that flow", 0));
 

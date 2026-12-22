@@ -23,8 +23,8 @@ public class BrainCellFlowPoolTests
     private const string Id = "sample-new";
     private static readonly StepReceipt Done = new() { Status = ReceiptStatus.Succeeded, ExecutedRole = BrainRole.Developer };
 
-    private static BrainFlowFile In(string pools, string id = Id, string version = "1.0.0", string? spec = null)
-        => SampleSubFlows.File(id, spec ?? Flow("", S("a"), S("b")), version: version, change: d =>
+    private static BrainFlowFile In(string pools, string id = Id, string version = "1.0.0", string? spec = null, string? contract = null)
+        => SampleSubFlows.File(id, spec ?? Flow("", S("a"), S("b")), contract, version, change: d =>
         {
             d["version"] = FlowSemVer.Parse(version).Minor + 1;
             d["customProperties"]![BrainFlowKeys.Pools] = new JsonArray(pools.Split('+').Select(p => (JsonNode)p).ToArray());
@@ -107,7 +107,7 @@ public class BrainCellFlowPoolTests
     public async Task A_child_that_is_not_for_this_pool_is_not_started()
     {
         var parent = In("desktop+saas", spec: Flow("", S("first"), Sub("run", "sample-child", Plain)));
-        await using var cell = await BuildCellAsync(CellPool.Desktop, new[] { parent, In("saas", "sample-child") });
+        await using var cell = await BuildCellAsync(CellPool.Desktop, new[] { parent, In("saas", "sample-child", contract: NoInputs) });
         var start = await StartAsync(cell, CellPool.Desktop);
         (start.StatusCode, start.Error).Should().Be((503, "subflow_unavailable"));
         (await ListedAsync(cell, CellPool.Desktop)).Should().BeEmpty();
@@ -119,15 +119,50 @@ public class BrainCellFlowPoolTests
         var parent = In("desktop+saas", spec: Flow("", S("list"), Sub("parts", "sample-child", """
             "for_each": {"from_stage": "list", "max": 2}, "routes": {"completed": "next", "escalated": "escalate", "halted": "halt"}
             """)));
-        await using var cell = await BuildCellAsync(CellPool.Desktop, new[] { parent, In("saas", "sample-child") });
+        await using var cell = await BuildCellAsync(CellPool.Desktop, new[] { parent, In("saas", "sample-child", contract: NoInputs) });
         (await StartAsync(cell, CellPool.Desktop)).Error.Should().Be("subflow_unavailable");
+    }
+
+    [Test]
+    public async Task A_flow_for_other_flows_is_started_by_its_callers_and_by_no_client([Values] CellPool pool)
+    {
+        var parent = In("desktop+saas", spec: Flow("", S("first"), Sub("run", "sample-child", Plain)));
+        await using var cell = await BuildCellAsync(pool, new[] { parent, In("desktop+saas", "sample-child", contract: NoInputs) });
+        ShouldBeRefused(await StartAsync(cell, pool, "sample-child"), pool);
+        (await ListedAsync(cell, pool)).Should().Equal(Id);
+
+        var next = await cell.NextAsync((await StartAsync(cell, pool, runId: "run-2")).Value!, "first", Done);
+        next.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>()
+            .Which.Body.Children.Should().ContainSingle();
+    }
+
+    [Test]
+    public async Task A_flow_for_other_flows_is_not_offered_next()
+    {
+        var parent = BrainCellNextFlowTests.Offering(Id, Flow("", S("a", $"\"routes\": {{\"pass\": {BrainCellNextFlowTests.Offer}}}")), contract: null);
+        await using var cell = await BuildCellAsync(CellPool.Desktop, new[] { parent, In("desktop+saas", "sample-next", contract: NoInputs) });
+        var end = await cell.NextAsync((await StartAsync(cell, CellPool.Desktop)).Value!, "a", Done);
+        BrainCellWire.Serialize(end).Should().Contain("complete").And.NotContain("sample-next");
+    }
+
+    [Test]
+    public async Task An_unknown_id_is_only_unknown_once_the_flows_are_loaded([Values] CellPool pool)
+    {
+        await using var cell = await BuildCellAsync(pool, new[] { In("desktop+saas") });
+        var state = cell.Services.GetRequiredService<BrainFlowStoreState>();
+        var loaded = state.Active!;
+        state.Activate(null!);
+        var early = await StartAsync(cell, pool, "no-such-flow");
+        (early.StatusCode, early.Error).Should().Be((503, "flow_unavailable"));
+        state.Activate(loaded);
+        ShouldBeRefused(await StartAsync(cell, pool, "no-such-flow"), pool);
     }
 
     [TestCase("saas", false)]
     [TestCase("desktop+saas", true)]
     public async Task A_flow_is_offered_next_only_where_it_may_start(string pools, bool offered)
     {
-        var parent = BrainCellNextFlowTests.Offering(Id, Flow("", S("a", $"\"routes\": {{\"pass\": {BrainCellNextFlowTests.Offer}}}")));
+        var parent = BrainCellNextFlowTests.Offering(Id, Flow("", S("a", $"\"routes\": {{\"pass\": {BrainCellNextFlowTests.Offer}}}")), contract: null);
         await using var cell = await BuildCellAsync(CellPool.Desktop, new[] { parent, In(pools, "sample-next") });
         var end = await cell.NextAsync((await StartAsync(cell, CellPool.Desktop)).Value!, "a", Done);
         end.Decision.Should().BeOfType<InternalCellDecision.Complete>();
@@ -177,12 +212,42 @@ public class BrainCellFlowPoolTests
         BrainCellFlowRegistry.MayStart(null, DesktopCyclePolicy.ChildWorkflowId, CellPool.Desktop).Should().BeFalse("only a fan-out starts it");
     }
 
+    /// <summary>The issue cycle is for both pools and starts coding itself; only a client can't start coding on SaaS.</summary>
     [Test]
-    public void The_sweeps_see_every_flow_of_the_index_and_the_coded_ones()
+    public async Task A_saas_issue_cycle_still_fans_out_to_coding()
     {
-        BrainCellFlowRegistry.RunDefinitionIds(null).Should().OnlyHaveUniqueItems()
-            .And.BeEquivalentTo(ElsaBrainCellBridgeService.RootWorkflows.Values.Append(DesktopCyclePolicy.ChildWorkflowId));
-        BrainCellFlowRegistry.RunDefinitionIds(BrainFlowSet.Local(new[] { In("saas"), In("desktop", "desktop-debug") })).Should().OnlyHaveUniqueItems()
-            .And.Contain(Id);
+        await using var cell = await BuildCellAsync(CellPool.Saas, BrainFlows.SampleFlowCell.Flows);
+        ShouldBeRefused(await StartAsync(cell, CellPool.Saas, DesktopCodingPolicy.WorkflowId), CellPool.Saas);
+        var start = await StartAsync(cell, CellPool.Saas, DesktopCyclePolicy.RootWorkflowId, runId: "run-2", protocol: "v2");
+        start.Ok.Should().BeTrue(start.Error);
+        (await cell.NextAsync(start.Value!, "plan", Done)).Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>()
+            .Which.Body.Children.Should().OnlyContain(c => c.WorkflowId == DesktopCodingPolicy.WorkflowId);
+    }
+
+    // ── runs that are open ──────────────────────────────────────────────
+
+    [Test]
+    public async Task An_open_run_is_found_when_its_flow_left_the_index_and_before_the_flows_are_loaded([Values] CellPool pool, [Values] bool loaded)
+    {
+        await using var cell = await BuildCellAsync(pool, new[] { In("desktop+saas"), In("desktop+saas", "sample-other") });
+        var run = (await StartAsync(cell, pool)).Value!;
+        var state = cell.Services.GetRequiredService<BrainFlowStoreState>();
+        state.Activate(loaded ? BrainFlowSet.Local(new[] { In("desktop+saas", "sample-other") }) : null!);
+
+        InternalCaller Of(string tenant, string seat) => new() { TenantId = tenant, SeatId = seat, SeatTier = SeatTier.Pro, Pool = pool };
+        async Task<IEnumerable<string>> ActiveAsync(InternalCaller caller)
+            => (await cell.Bridge(b => b.ActiveAsync(new InternalCellActiveRequest { Caller = caller }, default))).Value!.Runs.Select(r => r.ElsaInstanceId);
+        (await ActiveAsync(Caller(pool))).Should().Equal(run.ElsaInstanceId);
+        (await ActiveAsync(Of(Caller(pool).TenantId, "seat-of-another"))).Should().BeEmpty();
+        (await ActiveAsync(Of("tenant-of-another", Caller(pool).SeatId))).Should().BeEmpty();
+
+        var options = cell.Services.GetRequiredService<BrainCellOptions>();
+        using (var scope = cell.Services.CreateScope())
+            await scope.ServiceProvider.GetRequiredService<Elsa.Workflows.Management.IWorkflowInstanceStore>()
+                .UpdateUpdatedTimestampAsync(run.ElsaInstanceId, DateTimeOffset.UtcNow.AddHours(-options.ParkedRunHours - 1));
+        var sweep = new BrainCellParkedRunService(cell.Services.GetRequiredService<IServiceScopeFactory>(), options, TimeProvider.System,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<BrainCellParkedRunService>.Instance);
+        (await sweep.SweepOnceAsync(default)).Should().Be(1);
+        (await ActiveAsync(Caller(pool))).Should().BeEmpty();
     }
 }

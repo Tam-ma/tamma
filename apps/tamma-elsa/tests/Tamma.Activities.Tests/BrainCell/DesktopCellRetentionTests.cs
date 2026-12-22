@@ -106,10 +106,6 @@ public class DesktopRunRetentionTests
     }
 
     [Test]
-    public void DefinitionIds_AreTheDesktopWorkflows()
-        => DesktopRunRetention.DefinitionIds.Should().BeEquivalentTo("desktop-issue-cycle", "desktop-subtask", "desktop-triage", "desktop-requirements", "desktop-coding", "desktop-debug");
-
-    [Test]
     public void EffectiveBounds_WithTheDefaults_KeepThePolicyWithHeadroom()
     {
         var o = new BrainCellOptions();
@@ -360,6 +356,35 @@ public class DesktopCellRetentionExecutionTests
         (await InstanceExistsAsync(young.ElsaInstanceId)).Should().BeTrue();
     }
 
+    /// <summary>No index here has <c>sample-gone</c>: a run is known by who owns it, not by its flow.</summary>
+    [TestCase(false, 50, 50, TestName = "Idle")]
+    [TestCase(true, 50, 50, TestName = "Finished")]
+    [TestCase(false, 167, 1, TestName = "Past the maximum age")]
+    public async Task Sweep_DeletesARunOfAnyFlow_WithEveryLevelBelowIt_AndNothingElse(bool finished, int createdHoursAgo, int updatedHoursAgo)
+    {
+        DateTimeOffset now = _clock.GetUtcNow(), created = now.AddHours(-createdHoursAgo), updated = now.AddHours(-updatedHoursAgo);
+        await SaveInstanceAsync("root", "sample-gone", null, created, updated, finished: finished);
+        await SaveInstanceAsync("child", "sample-gone-child", "root", created, updated, finished: finished);
+        await SaveInstanceAsync("grandchild", "sample-gone-leaf", "child", created, updated, finished: finished);
+        await SaveInstanceAsync("not-a-brain-run", "other-workflow", null, created, updated, pool: null, finished: finished);
+        await SaveInstanceAsync("other-pool", "sample-gone", null, created, updated, pool: "saas", finished: finished);
+
+        (await Sweep()).Should().Be(3);
+        foreach (var id in new[] { "root", "child", "grandchild" }) (await InstanceExistsAsync(id)).Should().BeFalse(id);
+        foreach (var id in new[] { "not-a-brain-run", "other-pool" }) (await InstanceExistsAsync(id)).Should().BeTrue(id);
+    }
+
+    [Test]
+    public async Task Sweep_KeepsTheWholeRunWhileAGrandchildIsRecent()
+    {
+        var now = _clock.GetUtcNow();
+        await SaveInstanceAsync("root", "sample-gone", null, now.AddHours(-60), now.AddHours(-60));
+        await SaveInstanceAsync("child", "sample-gone-child", "root", now.AddHours(-60), now.AddHours(-60));
+        await SaveInstanceAsync("grandchild", "sample-gone-leaf", "child", now.AddHours(-60), now.AddHours(-1));
+        (await Sweep()).Should().Be(0);
+        (await InstanceExistsAsync("root")).Should().BeTrue();
+    }
+
     [Test]
     public async Task Sweep_MoreThanOneBatchOfCandidates_WithKeptRuns_DeletesEveryExpiredRun()
     {
@@ -372,11 +397,11 @@ public class DesktopCellRetentionExecutionTests
         for (var i = 0; i < roots; i++)
         {
             var rootId = $"r{i:000}";
-            await SaveInstanceAsync(rootId, DesktopRunRetention.DefinitionIds[0], parentId: null, idle, idle);
+            await SaveInstanceAsync(rootId, DesktopCyclePolicy.RootWorkflowId, parentId: null, idle, idle);
             if (i % 4 == 0)
             {
                 var childId = $"c{i:000}";
-                await SaveInstanceAsync(childId, DesktopRunRetention.DefinitionIds[1], rootId, idle, _clock.GetUtcNow().AddHours(-1));
+                await SaveInstanceAsync(childId, DesktopCyclePolicy.ChildWorkflowId, rootId, idle, _clock.GetUtcNow().AddHours(-1));
                 kept.Add(rootId);
                 kept.Add(childId);
             }
@@ -398,8 +423,8 @@ public class DesktopCellRetentionExecutionTests
     {
         var now = _clock.GetUtcNow();
         // The poisoned run is the oldest, so it comes first in every sweep.
-        await SaveInstanceAsync("poison", DesktopRunRetention.DefinitionIds[0], parentId: null, now.AddHours(-60), now.AddHours(-60));
-        await SaveInstanceAsync("later", DesktopRunRetention.DefinitionIds[0], parentId: null, now.AddHours(-50), now.AddHours(-50));
+        await SaveInstanceAsync("poison", DesktopCyclePolicy.RootWorkflowId, parentId: null, now.AddHours(-60), now.AddHours(-60));
+        await SaveInstanceAsync("later", DesktopCyclePolicy.RootWorkflowId, parentId: null, now.AddHours(-50), now.AddHours(-50));
 
         var real = _provider.GetRequiredService<IServiceScopeFactory>();
         var failing = new FailingDeleteScopeFactory(real, "poison");
@@ -419,8 +444,8 @@ public class DesktopCellRetentionExecutionTests
     public async Task Sweep_ARunThatCannotBeRead_DoesNotBlockTheRunsInItsBatch()
     {
         var now = _clock.GetUtcNow();
-        await SaveInstanceAsync("poison", DesktopRunRetention.DefinitionIds[0], parentId: null, now.AddHours(-60), now.AddHours(-60));
-        await SaveInstanceAsync("later", DesktopRunRetention.DefinitionIds[0], parentId: null, now.AddHours(-50), now.AddHours(-50));
+        await SaveInstanceAsync("poison", DesktopCyclePolicy.RootWorkflowId, parentId: null, now.AddHours(-60), now.AddHours(-60));
+        await SaveInstanceAsync("later", DesktopCyclePolicy.RootWorkflowId, parentId: null, now.AddHours(-50), now.AddHours(-50));
 
         var reads = 0;
         var service = WithFailingReads(f =>
@@ -441,8 +466,8 @@ public class DesktopCellRetentionExecutionTests
         var size = DesktopCellRetentionService.BatchSize;
         // The oldest full batch cannot be read; the run behind it can.
         for (var i = 0; i < size; i++)
-            await SaveInstanceAsync($"bad-{i:D4}", DesktopRunRetention.DefinitionIds[0], parentId: null, now.AddHours(-90), now.AddHours(-90));
-        await SaveInstanceAsync("good", DesktopRunRetention.DefinitionIds[0], parentId: null, now.AddHours(-50), now.AddHours(-50));
+            await SaveInstanceAsync($"bad-{i:D4}", DesktopCyclePolicy.RootWorkflowId, parentId: null, now.AddHours(-90), now.AddHours(-90));
+        await SaveInstanceAsync("good", DesktopCyclePolicy.RootWorkflowId, parentId: null, now.AddHours(-50), now.AddHours(-50));
 
         var service = WithFailingReads(f =>
             (f.Ids?.Any(id => id.StartsWith("bad-", StringComparison.Ordinal)) ?? false)
@@ -459,7 +484,7 @@ public class DesktopCellRetentionExecutionTests
         var size = DesktopCellRetentionService.BatchSize;
         var batches = DesktopCellRetentionService.MaxUnreadableBatchesInARow + 1;
         for (var i = 0; i < size * batches; i++)
-            await SaveInstanceAsync($"run-{i:D4}", DesktopRunRetention.DefinitionIds[0], parentId: null, now.AddHours(-60), now.AddHours(-60));
+            await SaveInstanceAsync($"run-{i:D4}", DesktopCyclePolicy.RootWorkflowId, parentId: null, now.AddHours(-60), now.AddHours(-60));
 
         var reads = 0;
         var service = WithFailingReads(_ =>
@@ -587,7 +612,8 @@ public class DesktopCellRetentionExecutionTests
         await store.SaveAsync(instance);
     }
 
-    private async Task SaveInstanceAsync(string id, string definitionId, string? parentId, DateTimeOffset created, DateTimeOffset updated)
+    private async Task SaveInstanceAsync(string id, string definitionId, string? parentId, DateTimeOffset created, DateTimeOffset updated,
+        string? pool = "desktop", bool finished = false)
     {
         using var scope = _provider.CreateScope();
         await scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>().SaveAsync(new WorkflowInstance
@@ -598,9 +624,16 @@ public class DesktopCellRetentionExecutionTests
             Version = 1,
             ParentWorkflowInstanceId = parentId,
             CorrelationId = "run-" + id,
-            Status = Elsa.Workflows.WorkflowStatus.Running,
-            SubStatus = Elsa.Workflows.WorkflowSubStatus.Suspended,
-            WorkflowState = new Elsa.Workflows.State.WorkflowState { Id = id, DefinitionId = definitionId, DefinitionVersionId = definitionId + ":1", DefinitionVersion = 1 },
+            Status = finished ? Elsa.Workflows.WorkflowStatus.Finished : Elsa.Workflows.WorkflowStatus.Running,
+            SubStatus = finished ? Elsa.Workflows.WorkflowSubStatus.Finished : Elsa.Workflows.WorkflowSubStatus.Suspended,
+            WorkflowState = new Elsa.Workflows.State.WorkflowState
+            {
+                Id = id, DefinitionId = definitionId, DefinitionVersionId = definitionId + ":1", DefinitionVersion = 1,
+                Properties = pool is null ? new Dictionary<string, object>() : new Dictionary<string, object>
+                {
+                    [ElsaBrainCellBridgeService.PropTenant] = "tenant-a", [ElsaBrainCellBridgeService.PropPool] = pool,
+                },
+            },
             CreatedAt = created,
             UpdatedAt = updated,
         });

@@ -117,7 +117,6 @@ public sealed class BrainCellParkedRunService(
             var store = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
             var filter = new WorkflowInstanceFilter
             {
-                DefinitionIds = BrainCellFlowRegistry.RunDefinitionIds(scope.ServiceProvider.GetRequiredService<BrainFlows.Store.BrainFlowStoreState>().Active),
                 WorkflowStatus = WorkflowStatus.Running,
                 BeforeLastUpdated = idleBefore,
             };
@@ -134,7 +133,7 @@ public sealed class BrainCellParkedRunService(
                 var found = await store.FindManyAsync(new WorkflowInstanceFilter { Ids = page }, ct).ConfigureAwait(false);
                 foreach (var instance in found.OrderBy(i => i.UpdatedAt))
                 {
-                    if (!IsParkedAtClientStep(instance)) continue;
+                    if (!ElsaBrainCellBridgeService.IsRunOf(instance.WorkflowState, options.Pool) || !IsParkedAtClientStep(instance)) continue;
                     // A run pinned to a flow version this cell cannot run waits for a newer cell, untouched.
                     if (ElsaBrainCellBridgeService.RequiresEngineOf(instance.WorkflowState) > BrainFlows.BrainEngine.ApiVersion) continue;
                     var rootId = string.IsNullOrEmpty(instance.ParentWorkflowInstanceId) ? instance.Id : instance.ParentWorkflowInstanceId;

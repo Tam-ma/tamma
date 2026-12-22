@@ -13,8 +13,12 @@ public sealed record BrainFlowSet(
     /// <summary>The hash of every prompt that <see cref="Files"/> name.</summary>
     public IReadOnlyDictionary<string, string> Prompts { get; init; } = new Dictionary<string, string>();
 
-    /// <summary>The flows whose newest valid version leaves out this cell's pool: no new run starts one, also not on an older version.</summary>
-    public IReadOnlySet<string> ClosedHere { get; init; } = new HashSet<string>();
+    /// <summary>Verified and valid versions that are not for this cell's pool. They never run here.</summary>
+    public IReadOnlyList<BrainFlowFile> OtherPool { get; init; } = Array.Empty<BrainFlowFile>();
+
+    /// <summary>The flow's newest version leaves out this cell's pool: no new run starts it, also not on an older version.</summary>
+    public bool IsClosedHere(string flowId)
+        => OtherPool.Any(o => o.FlowId == flowId && VersionsOf(flowId).All(f => f.Version.CompareTo(o.Version) < 0));
 
     /// <summary>The versions of a flow a run may start on, newest first.</summary>
     public IEnumerable<BrainFlowFile> VersionsOf(string flowId)

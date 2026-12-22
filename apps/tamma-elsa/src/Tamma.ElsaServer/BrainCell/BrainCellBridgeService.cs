@@ -304,7 +304,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         // The pools of a catalog flow are in its file, so they are checked below: a start sent again must still
         // find its run after a newer version left this pool.
         if (!BrainCellFlowRegistry.IsCatalogFlow(request.WorkflowId) && !BrainCellFlowRegistry.CodedRootRunsIn(request.WorkflowId, _options.Pool))
-            return NotForThisPool();
+            return NotStartableHere();
         if (!IsValidIssue(request.Issue))
             return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "invalid_issue");
         if (!BrainCellValidation.IsValidAutonomyDial(request.ClientFacts?.AutonomyDial))
@@ -360,7 +360,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             // are pinned now, to the newest version in each declared range.
             // One set for the whole start: a refresh meanwhile must not mix two indexes.
             var flows = _flowStore.Active;
-            if (!BrainCellFlowRegistry.MayStart(flows, request.WorkflowId, _options.Pool)) return NotForThisPool();
+            if (!BrainCellFlowRegistry.MayStart(flows, request.WorkflowId, _options.Pool)) return NotStartableHere();
             if (IsSwitchedOff(flows, definitionId))
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "WORKFLOW.NOT_AVAILABLE");
             var flow = await ResolveFlowAsync(flows, definitionId, range: null, ct).ConfigureAwait(false);
@@ -497,7 +497,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
 
     // ── what a client may start: shared by a start and the catalog ──────
 
-    private BrainCellResult<InternalCellDirectiveResponse> NotForThisPool()
+    private BrainCellResult<InternalCellDirectiveResponse> NotStartableHere()
         => _options.Pool == CellPool.Desktop
             ? BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "CELL.UNSUPPORTED_IN_POOL")
             : BrainCellResult<InternalCellDirectiveResponse>.Fail(404, "unknown_workflow");
@@ -973,6 +973,14 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             directive.StageId, role, tier, request.Providers, request.Budget, request.PreviousProvider, reviewVote));
     }
 
+    /// <summary>
+    /// The instance is a brain run (or a child in one) of this pool. Told by what the bridge stores on every
+    /// instance it creates, so it also holds for a flow the index no longer has, and before the flows are loaded.
+    /// </summary>
+    internal static bool IsRunOf(WorkflowState state, CellPool pool)
+        => PropString(state, PropTenant) is { Length: > 0 }
+           && string.Equals(PropString(state, PropPool), pool.ToWire(), StringComparison.Ordinal);
+
     // ── active runs (resume after a client restart) ─────────────────────
 
     /// <summary>
@@ -990,7 +998,6 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
 
         var instances = await _instances.FindManyAsync(new WorkflowInstanceFilter
         {
-            DefinitionIds = BrainCellFlowRegistry.RunDefinitionIds(_flowStore.Active),
             WorkflowStatus = WorkflowStatus.Running,
         }, ct).ConfigureAwait(false);
 
@@ -1001,7 +1008,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             if (!string.IsNullOrEmpty(instance.ParentWorkflowInstanceId)
                 || !string.Equals(PropString(state, PropTenant), request.Caller.TenantId, StringComparison.Ordinal)
                 || !string.Equals(PropString(state, PropSeat), request.Caller.SeatId, StringComparison.Ordinal)
-                || !string.Equals(PropString(state, PropPool), _options.Pool.ToWire(), StringComparison.Ordinal))
+                || !IsRunOf(state, _options.Pool))
                 continue;
 
             var context = RunContextOf(state);

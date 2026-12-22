@@ -87,8 +87,7 @@ public class BrainCellWorkflowCatalogTests
                 S("check", """ "role": "reviewer" """, "review_vote"), S("again"))),
             Leaf());
         var listed = await CatalogAsync();
-        listed.Keys.Should().Equal("plan", "sample-child");
-        var plan = listed["plan"];
+        var plan = listed.Should().ContainSingle("sample-child is only for other flows").Subject.Value;
         plan.Title.Should().Be("plan");
         plan.Available.Should().BeTrue();
         plan.DeliversChanges.Should().BeFalse();
@@ -172,16 +171,16 @@ public class BrainCellWorkflowCatalogTests
             SampleSubFlows.File("split-work", Flow("", S("first"), Sub("run", "sample-seats", Plain))),
             SampleSubFlows.File("sample-seats", Flow("", S("a"), S("vote", """ "seats": ["tester", "devops", "sre"], "pass": "majority" """, "review_vote"))),
             Leaf());
-        (await CatalogAsync()).Keys.Should().Equal("adr", "plan", "research", "sample-child", "sample-seats", "spec", "spike", "split-work");
-        (await CatalogAsync(capabilities: Array.Empty<string>())).Keys.Should().Equal("adr", "sample-child");
+        (await CatalogAsync()).Keys.Should().Equal("adr", "plan", "research", "spec", "spike", "split-work");
+        (await CatalogAsync(capabilities: Array.Empty<string>())).Keys.Should().Equal("adr");
         foreach (var (missing, without) in new[]
                  {
                      ("for_each", new[] { "plan" }), ("calls_and_fill", new[] { "research" }),
-                     ("seats", new[] { "sample-seats", "spec", "split-work" }), ("for_each_flows", new[] { "spike" }),
+                     ("seats", new[] { "spec", "split-work" }), ("for_each_flows", new[] { "spike" }),
                  })
         {
             (await CatalogAsync(capabilities: AllCapabilities.Where(c => c != missing).ToArray())).Keys
-                .Should().Equal(new[] { "adr", "plan", "research", "sample-child", "sample-seats", "spec", "spike", "split-work" }.Except(without), $"without {missing}");
+                .Should().Equal(new[] { "adr", "plan", "research", "spec", "spike", "split-work" }.Except(without), $"without {missing}");
         }
     }
 
@@ -194,7 +193,7 @@ public class BrainCellWorkflowCatalogTests
             SampleSubFlows.File("plan", Flow("", S("a", prompt))),
             SampleSubFlows.File("research", Flow("", S("first"), Sub("run", "sample-child", Plain))),
             SampleSubFlows.File("sample-child", Flow("", S("look", prompt))));
-        (await CatalogAsync()).Keys.Should().Equal("adr", "plan", "research", "sample-child");
+        (await CatalogAsync()).Keys.Should().Equal("adr", "plan", "research");
         (await CatalogAsync(capabilities: AllCapabilities.Where(c => c != "stage_prompts").ToArray())).Keys.Should().Equal("adr");
     }
 

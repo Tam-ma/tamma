@@ -86,6 +86,20 @@ public class FlowRunnerTests
         JsonNode.Parse(output)!["roots"]!.AsArray().Where(r => r!["flow_id"]!.GetValue<string>().StartsWith("sample-", StringComparison.Ordinal))
             .Select(r => (r!["workflow_id"]!.GetValue<string>(), r["desktop_only"]!.GetValue<bool>()))
             .Should().Equal(("sample-new", true), ("sample-other", false));
+
+        // One for other flows only is a child, and does not run alone.
+        var path = Path.Combine(_tmp, "flows", "sample-other", "1.0.0.json");
+        var json = JsonNode.Parse(File.ReadAllText(path))!;
+        json["customProperties"]!["tamma:subflow"] = JsonNode.Parse("""{"inputs": [], "outputs": [{"name": "status", "meaning": "How it went", "codes": ["done"]}]}""");
+        File.WriteAllText(path, json.ToJsonString());
+        (code, output, err) = await RunAsync("manifest", "--flows", Path.Combine(_tmp, "flows"));
+        code.Should().Be(0, err);
+        var ids = (string list) => JsonNode.Parse(output)![list]!.AsArray().Select(r => r!["flow_id"]!.GetValue<string>()).Where(id => id.StartsWith("sample-", StringComparison.Ordinal));
+        ids("roots").Should().Equal("sample-new");
+        ids("children").Should().Equal("sample-other");
+        (code, output, _) = await RunAsync("dry-run", "--definition", path);
+        code.Should().Be(2);
+        output.Should().Contain("not_a_root");
     }
 
     [Test]

@@ -545,7 +545,7 @@ public class BrainFlowStoreTests
 
     private static Published InPools(string version, params string[]? pools)
     {
-        var json = JsonNode.Parse(SampleSubFlows.File("sample-new", BrainCellRoutesTests.Flow("", BrainCellRoutesTests.S("a")), version: version).Json)!;
+        var json = JsonNode.Parse(SampleSubFlows.File("sample-new", BrainCellRoutesTests.Flow("", BrainCellRoutesTests.S("a")), contract: null, version: version).Json)!;
         if (pools is null) json["customProperties"]!.AsObject().Remove(BrainFlowKeys.Pools);
         else json["customProperties"]![BrainFlowKeys.Pools] = new JsonArray(pools.Select(p => (JsonNode)p).ToArray());
         return new Published("sample-new", version, json.ToJsonString(), """{"engine":">=2"}""");
@@ -572,6 +572,21 @@ public class BrainFlowStoreTests
         await CheckAsync();
         (await StartAsync("sample-new")).Error.Should().Be("CELL.UNSUPPORTED_IN_POOL", "an older version does not keep the pool open");
         (await NextAsync(run, BrainRole.Developer)).Value!.Decision.Should().BeOfType<InternalCellDecision.Complete>();
+    }
+
+    [Test]
+    public async Task A_restart_without_network_keeps_a_closed_pool_closed()
+    {
+        Publish(1, Entry(Loop("1.0.0")), InPools("1.0.0", "desktop", "saas"), InPools("1.1.0", "saas"));
+        await BootAsync();
+        (await StartAsync("sample-new")).Error.Should().Be("CELL.UNSUPPORTED_IN_POOL");
+
+        _store.Down = true;
+        using var restarted = new Restarted(this);
+        await restarted.Seeder.RunSeedLoopAsync(1, TimeSpan.Zero, default);
+        restarted.State.Active!.Complete.Should().BeTrue();
+        restarted.State.Active.VersionsOf("sample-new").Should().ContainSingle("1.0.0 is kept too");
+        BrainCellFlowRegistry.MayStart(restarted.State.Active, "sample-new", CellPool.Desktop).Should().BeFalse();
     }
 
     [Test]

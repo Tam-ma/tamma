@@ -41,7 +41,8 @@ dotnet run --project apps/tamma-elsa/tools/Tamma.FlowRunner -- <command> [option
   With `--against <file>`, it runs both versions on the same recording and compares them.
 - **manifest**: prints the release manifest of the definitions in `--flows <dir>`, plus what the
   bridge starts: `roots` (`workflow_id`, `flow_id`, `desktop_only`) and `children` (`workflow_id`, `flow_id`).
-  The roots are the coded flows and every other flow in the folder; `desktop_only` is of its newest version.
+  The roots are the coded flows and every other flow in the folder. A flow with `tamma:subflow` is one of the
+  `children` instead: a dry run of it alone ends as `not_a_root`; `desktop_only` is of its newest version.
 - **batch**: many dry runs in one process, which is about twice as fast as a process for each. Stdin
   has one run per line, `{"id": "a", "args": ["dry-run", "--definition", "…"]}`. Each run writes its
   events to `<out>/<id>.jsonl`, the same events as on its own. As it ends, one line goes to stdout:
