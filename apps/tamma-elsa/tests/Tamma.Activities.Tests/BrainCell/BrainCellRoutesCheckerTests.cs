@@ -168,7 +168,75 @@ public class BrainCellRoutesCheckerTests
         Refused("reads_stages 'c' can be skipped", Loops, S("a"), S("b", """ "reads_stages": ["c"] """ + edits), R("c", """ "revise": {"goto": "b", "loop": "l"} """));
         Refused("'b' always runs later", "", R("a", """ "pass": "next" """, """ "reads_stages": ["b"] """), S("b"));
         Refused("'t' runs only at the end", "", S("t", """ "finally": true """), S("a", """ "reads_stages": ["t"] """));
-        Accepted("", R("a", """ "failed": {"goto": "u"} """), S("u", Undo + """, "reads_stages": ["a"] """ + edits), S("t", """ "finally": true, "reads_stages": ["a", "u"] """ + edits));
+        Accepted("", R("a", """ "failed": {"goto": "u"} """), S("u", Undo + """, "reads_stages": ["a"] """ + edits), S("t", """ "finally": true, "reads_stages": ["a"] """ + edits));
+    }
+
+    private const string Edits = """, "allowed_tools": ["read", "edit"] """;
+    private const string Asks = """ "human_approval_action": "sample.apply" """;
+
+    [TestCase(""" "denied": "next" """)]
+    [TestCase(""" "timed_out": "next" """)]
+    [TestCase(""" "denied": {"ask": {"choices": {"skip": "next"}}} """)]
+    [TestCase(""" "failed": "next", "denied": {"goto": "b", "loop": "l"} """)]
+    public void A_refused_or_unanswered_approval_leaves_no_output(string routes)
+    {
+        Refused("reads_stages 'b' can be skipped", Loops, S("a"), R("b", routes, Asks), S("c", """ "reads_stages": ["b"] """ + Edits));
+        Refused("reads_stages 'b' can be skipped", Loops, R("b", routes, Asks), S("c", """ "reads_stages": ["b"] """ + Edits));
+        Accepted(Loops, S("a"), R("b", routes, Asks), S("c", """ "reads_stages": ["b"] """));
+    }
+
+    [Test]
+    public void An_approved_step_that_always_ran_can_be_read()
+        => Accepted("", S("a"), R("b", """ "failed": "next" """, Asks), S("c", """ "reads_stages": ["b"] """ + Edits));
+
+    [Test]
+    public void An_undo_that_changes_something_reads_only_what_always_ran()
+    {
+        string Reads(string id) => Undo + $", \"reads_stages\": [\"{id}\"]";
+        const string undo = """ "failed": {"goto": "u"} """;
+        Accepted("", S("a"), R("b", undo), S("u", Reads("b") + Edits));
+        Accepted("", S("a"), R("b", undo, Asks), S("u", Reads("b") + Edits));
+        Accepted("", R("a", undo), R("b", undo), S("u", Reads("a") + Edits));
+        Accepted("", R("a", undo), R("b", undo), S("u", Reads("b")));
+        Refused("reads_stages 'b' can be skipped", "", R("a", undo), R("b", undo), S("u", Reads("b") + Edits));
+        Refused("reads_stages 'b' can be skipped", "", S("a"), R("b", undo + """, "denied": {"goto": "u"} """, Asks), S("u", Reads("b") + Edits));
+        Refused("reads_stages 'u' can be skipped", "", R("a", undo), R("b", """ "failed": {"goto": "v"} """), S("u", Undo), S("v", Reads("u") + Edits));
+    }
+
+    [Test]
+    public void A_finally_stage_that_changes_something_reads_only_what_always_ran()
+    {
+        string Reads(string id) => $"\"finally\": true, \"reads_stages\": [\"{id}\"]";
+        Accepted("", S("a"), S("b"), S("t", Reads("a") + Edits));
+        Accepted("", S("a"), S("b"), S("t", Reads("b")));
+        Accepted("", S("a"), S("s", """ "finally": true """), S("t", Reads("s") + Edits));
+        Refused("reads_stages 'b' can be skipped", "", S("a"), S("b"), S("t", Reads("b") + Edits));
+        Refused("reads_stages 'a' can be skipped", "", S("a", Asks), S("t", Reads("a") + Edits));
+        Refused("reads_stages 'u' can be skipped", "", R("a", """ "failed": {"goto": "u"} """), S("u", Undo), S("t", Reads("u") + Edits));
+        Refused("reads_stages 's' can be skipped", "", S("a"), S("s", """ "finally": true, "human_approval_action": "sample.apply" """), S("t", Reads("s") + Edits));
+    }
+
+    [Test]
+    public void A_gate_fails_only_where_something_falls_back_on_failed()
+    {
+        const string one = """ "choices": {"x": "X"}, "routes": {"x": "complete", "failed": {"goto": "b"} """;
+        Refused("stage 'b': no route leads to it", "", Gate("g", one + """, "timed_out": "halt"} """), S("b"));
+        Accepted("", Gate("g", one + "}"), S("b"));
+        Accepted(Loops, S("a"), Gate("g", """ "choices": {"x": "X", "y": "Y"}, "routes": {"x": "complete", "y": {"goto": "a", "loop": "l"}, "failed": {"goto": "b"}, "timed_out": "halt"} """), S("b"));
+
+        const string plain = """ "routes": {"pass": "complete", "failed": {"goto": "b"}, "timed_out": "halt" """;
+        Accepted("", Gate("g", plain + "}"), S("b"));
+        Refused("stage 'b': no route leads to it", "", Gate("g", plain + """, "denied": "halt"} """), S("b"));
+        Accepted("", Gate("g", """ "routes": {"denied": "ask", "timed_out": "halt", "failed": {"goto": "u"}} """), S("u", Undo));
+        Refused("only_on_fail, but no failed", "", Gate("g", """ "routes": {"denied": "halt", "timed_out": "halt", "failed": {"goto": "u"}} """), S("u", Undo));
+    }
+
+    [Test]
+    public void An_undo_gate_has_no_choices_of_its_own()
+    {
+        Accepted("", R("a", """ "failed": {"goto": "u"} """), Gate("u", Undo));
+        Refused("an only_on_fail gate has no choices", "", R("a", """ "failed": {"goto": "u"} """),
+            Gate("u", Undo + """, "choices": {"x": "X"}, "routes": {"x": "next"} """));
     }
 
     [Test]

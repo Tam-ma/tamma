@@ -476,6 +476,77 @@ public class BrainCellRoutesTests
         Ended(Gone(Pass(Pass(Tidying()))), DesktopDirectiveKinds.Complete, null);
     }
 
+    // ── Central rules no handler may skip ───────────────────────────────
+
+    /// <summary>The checker refuses choices on an undo gate, so they are added to a run that is already there.</summary>
+    [TestCase("\"next\"", CatalogFlowPolicy.ReasonFailedAndUndone)]
+    [TestCase("\"complete\"", CatalogFlowPolicy.ReasonUndoFailed)]
+    public void A_choice_inside_an_undo_never_completes_a_failed_run(string route, string reason)
+    {
+        var state = Break(Start("", S("a", """ "routes": {"failed": {"goto": "u"}} """), Gate("u", """ "only_on_fail": true """)));
+        var gate = state.CurrentStage! with { Choices = new() { ["done"] = "Done" }, Routes = new() { ["done"] = JsonSerializer.Deserialize<CatalogRoute>(route)! } };
+        state = Stored(state with { Spec = state.Spec with { Stages = new() { state.Spec.Stages[0], gate } } });
+        Ended(Answer(state, "done"), DesktopDirectiveKinds.Escalate, reason);
+    }
+
+    [Test]
+    public void A_run_with_a_failed_stage_cannot_finish_as_complete()
+    {
+        var state = Pass(Start("", S("a"), S("t", """ "finally": true """)));
+        state.PendingEnd!.Kind.Should().Be(DesktopDirectiveKinds.Complete);
+        Ended(Pass(state with { FailedStageId = "a", FailedReasonCode = "stage_failed" }), DesktopDirectiveKinds.Escalate, "stage_failed");
+    }
+
+    private static CatalogFlowState Acting(string fields = "") => Start("",
+        S("act", """ "action_key": "sample.apply", "max_retries": 3, "result": ["ok"], "routes": {"ok": "next", "failed": {"goto": "fix"}} """ + fields, "bookkeeping"), S("fix"));
+
+    /// <summary>Sends a succeeded receipt with the action done and result "ok", changed by the given JSON fields.</summary>
+    private static CatalogFlowState Report(CatalogFlowState s, string fields, string outcome = WaitForDesktopStepActivity.OutcomeSucceeded)
+    {
+        var receipt = JsonNode.Parse(BrainCellWire.Serialize(new StepReceipt { Status = ReceiptStatus.Succeeded, ActionOutcome = ActionOutcome.Done, Result = "ok" }))!.AsObject();
+        foreach (var (key, value) in JsonNode.Parse("{" + fields + "}")!.AsObject()) receipt[key] = value?.DeepClone();
+        return Stored(CatalogFlowPolicy.Advance(s, outcome, receipt.ToJsonString()));
+    }
+
+    [TestCase("", WaitForDesktopStepActivity.OutcomeSucceeded, """ "result": "other" """)]
+    [TestCase("", WaitForDesktopStepActivity.OutcomeSucceeded, """ "result": null """)]
+    [TestCase("", WaitForDesktopStepActivity.OutcomeSucceeded, """ "executed_role": "developer" """)]
+    [TestCase("", WaitForDesktopStepActivity.OutcomeFailed, """ "status": "failed" """)]
+    [TestCase("", WaitForDesktopStepActivity.OutcomeNeedsRevision, """ "status": "needs_revision" """)]
+    [TestCase(""", "proof_kind": "document" """, WaitForDesktopStepActivity.OutcomeSucceeded, "")]
+    [TestCase(""", "proof_kind": "tests_passed" """, WaitForDesktopStepActivity.OutcomeSucceeded, """ "tests_passed": false """)]
+    public void A_confirmed_action_is_never_sent_again_by_the_engine(string stage, string outcome, string receipt)
+    {
+        Report(Acting(stage), receipt, outcome).CurrentStageId.Should().Be("fix", "the action was done, so no retry may repeat it");
+        var unconfirmed = receipt + (receipt.Length > 0 ? "," : "") + """ "action_outcome": null """;
+        Report(Acting(stage), unconfirmed, outcome).CurrentStageId.Should().Be("act", "nothing says the action was done, so a retry is left");
+    }
+
+    [Test]
+    public void An_undeclared_result_after_a_confirmed_action_says_so()
+    {
+        var end = Report(Start("", S("act", """ "action_key": "sample.apply", "max_retries": 3, "result": ["ok"], "routes": {"ok": "next"} """, "bookkeeping")), """ "result": "other" """);
+        Ended(end, DesktopDirectiveKinds.Escalate, CatalogFlowPolicy.ReasonResultNotDeclared);
+    }
+
+    [Test]
+    public void An_ask_after_an_unanswered_approval_has_nothing_to_undo()
+    {
+        var state = Expire(Start("", S("a", """ "human_approval_action": "sample.apply", "routes": {"failed": {"goto": "u"}, "timed_out": "ask"} """),
+            S("u", """ "only_on_fail": true """)));
+        state.PendingAsk.Should().NotBeNull();
+        Ended(Expire(state), DesktopDirectiveKinds.Halt, "wait_expired");
+    }
+
+    [Test]
+    public void The_budget_does_not_undo_a_step_whose_action_was_refused()
+    {
+        CatalogFlowState Refused(string denied) => Deny(Start(""" "max_steps": 1 """, S("a", $$""" "routes": {"failed": {"goto": "u"}, "denied": {{denied}} } """), S("b"),
+            S("u", """ "only_on_fail": true """)));
+        Ended(Refused("\"next\""), DesktopDirectiveKinds.Halt, "step_budget_exhausted");
+        Ended(Answer(Refused(""" {"ask": {"choices": {"go-on": "next"}}} """), "go-on"), DesktopDirectiveKinds.Halt, "step_budget_exhausted");
+    }
+
     // ── Wire, state and dry runs ────────────────────────────────────────
 
     [Test]

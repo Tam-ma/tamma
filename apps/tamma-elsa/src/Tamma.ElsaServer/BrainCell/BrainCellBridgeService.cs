@@ -620,10 +620,9 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 && request.AnsweredBy == AnsweredBy.Auto)
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "proceed_requires_user");
 
-            // Only a person approves or picks a flow's own choice. Declining a plain approval is always safe.
             if (_registry.IsCatalogDeclarativeFlow(workflowId)
-                && request.AnsweredBy == AnsweredBy.Auto
-                && !CatalogFlowPolicy.IsPlainDecline(directive.Options, choice))
+                && !CatalogAnswerRules.Allows(
+                    CatalogAnswerRules.For(PropString(state, CatalogAnswerRules.Property), directive.WaitId), request.AnsweredBy, choice))
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "approval_requires_user");
 
             var input = new Dictionary<string, object>

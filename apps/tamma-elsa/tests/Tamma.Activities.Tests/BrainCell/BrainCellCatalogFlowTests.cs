@@ -680,7 +680,7 @@ public class BrainCellCatalogFlowTests
         => new() { Status = status, ExecutedRole = BrainRole.Devops, Result = result };
 
     private static async Task<BrainCellResult<InternalCellDirectiveResponse>> TryRespondAsync(
-        TestCell cell, InternalCellDirectiveResponse at, string waitId, string choice, AnsweredBy by = AnsweredBy.User)
+        TestCell cell, InternalCellDirectiveResponse at, string waitId, string choice, AnsweredBy? by = AnsweredBy.User)
         => await cell.Bridge(b => b.RespondAsync(new InternalCellRespondRequest
         {
             RunId = "run-catalog", Caller = Caller(CellPool.Saas), ElsaInstanceId = at.ElsaInstanceId, BookmarkToken = at.BookmarkToken,
@@ -733,6 +733,85 @@ public class BrainCellCatalogFlowTests
 
         var state = JsonSerializer.Serialize(await saas.ExportStateAsync(start.ElsaInstanceId));
         state.Should().NotContain("private text").And.NotContain("\"other\"");
+    }
+
+    private static BrainFlowFile AnswerFlow(string stages) => BrainFlowCatalog.Parse(
+        CatalogFlowPolicy.BuildFlowDefinitionJson("emergency-rollback", "Emergency Rollback", new[] { "saas" },
+            JsonSerializer.Deserialize<CatalogFlowSpec>("""{"loops": {"redo": {"max": 1}}, "stages": [""" + stages + "]}")!), "emergency-rollback/1.0.0.json");
+
+    /// <summary>An answer as it comes over the wire: <paramref name="answeredBy"/> is the field itself, or empty when it is left out.</summary>
+    private static Task<BrainCellResult<InternalCellDirectiveResponse>> WireRespondAsync(
+        TestCell cell, InternalCellDirectiveResponse at, string choice, string answeredBy)
+    {
+        var request = JsonSerializer.SerializeToNode(new InternalCellRespondRequest
+        {
+            RunId = "run-catalog", Caller = Caller(CellPool.Saas), ElsaInstanceId = at.ElsaInstanceId, BookmarkToken = at.BookmarkToken,
+            WaitId = WaitOf(at).WaitId, Choice = choice,
+        })!.AsObject();
+        request.ContainsKey("answered_by").Should().BeFalse();
+        if (answeredBy.Length > 0) request["answered_by"] = System.Text.Json.Nodes.JsonNode.Parse(answeredBy);
+        return cell.Bridge(b => b.RespondAsync(BrainCellWire.Deserialize<InternalCellRespondRequest>(request.ToJsonString()), default));
+    }
+
+    [TestCase("")]
+    [TestCase("null")]
+    [TestCase("\"auto\"")]
+    [Category(ElsaRuntimeHarness.Category)]
+    public async Task Only_an_explicit_person_answers_an_ask_or_picks_a_choice(string answeredBy)
+    {
+        await using var saas = await BuildCellAsync(CellPool.Saas, new[] { AnswerFlow("""
+            { "stage_id": "sort", "title": "Sort", "role": "devops", "kind": "work", "max_retries": 0, "routes": {"failed": "ask"} },
+            { "stage_id": "confirm", "title": "Confirm", "role": "devops", "kind": "gate", "choices": {"back": "Back", "yes": "Yes"},
+              "routes": {"back": {"goto": "sort", "loop": "redo", "reset": ["redo"]}, "yes": "next"} },
+            { "stage_id": "plain", "title": "Plain", "role": "devops", "kind": "gate" }
+            """) });
+        async Task RefusedAsync(InternalCellDirectiveResponse at, string choice)
+        {
+            var answer = await WireRespondAsync(saas, at, choice, answeredBy);
+            (answer.StatusCode, answer.Error).Should().Be((400, "approval_requires_user"), $"'{choice}' is for a person");
+        }
+
+        var start = (await saas.Bridge(b => b.StartAsync(StartRequest("emergency-rollback", CellPool.Saas), default))).Value!;
+        var asked = await saas.NextAsync(start, "sort", Devops(status: ReceiptStatus.Failed));
+        await RefusedAsync(asked, "retry");
+        await RefusedAsync(asked, "abort");
+
+        var retried = (await WireRespondAsync(saas, asked, "retry", "\"user\"")).Value!;
+        var gate = await saas.NextAsync(retried, "sort", Devops());
+        await RefusedAsync(gate, "back");
+        await RefusedAsync(gate, "yes");
+
+        var plain = (await WireRespondAsync(saas, gate, "yes", "\"user\"")).Value!;
+        await RefusedAsync(plain, "approve");
+        if (answeredBy != "\"auto\"") await RefusedAsync(plain, "decline");
+        else (await WireRespondAsync(saas, plain, "decline", answeredBy)).Value!.Decision.Should().BeOfType<InternalCellDecision.NotDelivered>();
+    }
+
+    [Test]
+    [Category(ElsaRuntimeHarness.Category)]
+    public async Task An_own_choice_called_decline_is_not_a_plain_no()
+    {
+        await using var saas = await BuildCellAsync(CellPool.Saas, new[] { AnswerFlow("""
+            { "stage_id": "confirm", "title": "Confirm", "role": "devops", "kind": "gate", "choices": {"approve": "Approve", "decline": "Decline"},
+              "routes": {"approve": "halt", "decline": "next"} },
+            { "stage_id": "apply", "title": "Apply", "role": "devops", "kind": "work", "max_retries": 0 }
+            """) });
+        var gate = (await saas.Bridge(b => b.StartAsync(StartRequest("emergency-rollback", CellPool.Saas), default))).Value!;
+        (await WireRespondAsync(saas, gate, "decline", "\"auto\"")).Error.Should().Be("approval_requires_user");
+        (await WireRespondAsync(saas, gate, "decline", "\"user\"")).Value!.Decision.Should().BeOfType<InternalCellDecision.Execute>();
+    }
+
+    [TestCase("", "approve", true)]
+    [TestCase("null", "decline", true)]
+    [TestCase("\"auto\"", "decline", true)]
+    [TestCase("\"auto\"", "approve", false)]
+    [Category(ElsaRuntimeHarness.Category)]
+    public async Task A_flow_without_routes_takes_the_answers_it_always_took(string answeredBy, string choice, bool taken)
+    {
+        await using var saas = await BuildCellAsync(CellPool.Saas, new[] { UndoFlow("emergency.undo") });
+        var start = (await saas.Bridge(b => b.StartAsync(StartRequest("emergency-rollback", CellPool.Saas), default))).Value!;
+        var gate = await saas.NextAsync(start, "accept", Devops(status: ReceiptStatus.Failed));
+        (await WireRespondAsync(saas, gate, choice, answeredBy)).Ok.Should().Be(taken);
     }
 
     [Test]

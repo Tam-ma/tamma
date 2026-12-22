@@ -176,7 +176,7 @@ Without routes a run goes straight down the list. With them, each stage says whe
 | Field | Meaning |
 |---|---|
 | `result` (stage) | The values the step can report in its receipt's `result`, up to 16. A missing or undeclared one is a failed attempt (`result_not_declared`). A malformed one is refused with `400 invalid_result`. |
-| `choices` (gate) | What the person can pick instead of approve and decline: up to 6 ids, each with a label of up to 40 characters. |
+| `choices` (gate) | What the person can pick instead of approve and decline: up to 6 ids, each with a label of up to 40 characters. Not on an `only_on_fail` gate. |
 | `routes` (stage) | A route for every result and choice, and for any reserved key below. |
 | `loops` (flow) | Up to 8 named counters, `max` 1 to 10. Routes that name the same loop share it. |
 | `outcomes` (flow) | Up to 16 ways to end, each `complete` or `escalate`. `completed` always exists. An outcome shows as the `reason_code` of `run.finished`. |
@@ -212,7 +212,8 @@ What the checker also refuses:
 - `only_on_fail` as a target of anything but `failed`, `denied` or `timed_out`. Inside an undo, routes are
   `next`, `escalate` or `halt`; a failure there always ends as `undo_failed`.
 - A stage that changes something (it has a tool other than `read`, `grep` and `glob`) and reads a stage
-  the run can skip on the way. A stage that only reads may do that.
+  the run can skip on the way. That includes undo and `finally` stages, and a stage whose own approval can
+  be declined or run out, since it then never ran. A stage that only reads may do that.
 - `failed`, `blocked` and the like completing the run, unless a person picked it. An action that still
   needs approval cannot go to `next` either.
 - `on_revise_stage` and `max_revise_rounds`. `on_fail` still works in place of `routes.failed`, but not
@@ -223,7 +224,12 @@ At run time:
 
 - A pause waits as long as an approval does (`timeout_seconds`, else an hour) and survives a restart.
   Unanswered, it ends the run with `wait_expired`, after the undo the stage's `failed` route has.
-  An answer that comes late or twice gets the run's ending. Only a person can answer.
+  An answer that comes late or twice gets the run's ending.
+- Only a person can answer: `answered_by` must be `user`, and leaving it out is refused with
+  `400 approval_requires_user`. The one exception is `decline` on a plain approval, which may be `auto`.
+- Once a receipt says `action_outcome: done`, the engine does not run the stage again by itself. A result
+  that was not declared, a missing proof or a needed revision then fails the stage at once. A `loop` or a
+  person's `retry` still can.
 - `max_steps` caps the whole run. Pauses and gates cost nothing. An undo and `finally` still run.
 - Whatever a `finally` stage reports, the ending and its reason stay. It is skipped only when the run
   is cancelled or the client never comes back.
