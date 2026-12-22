@@ -709,6 +709,34 @@ counts as one that may have changed something.
 The client must declare the capability `for_each_flows`, also when only a child flow has such a stage. Without it:
 `422 client_update_required`, and no run is made. `for_each` is needed only for a stage that repeats a step of its own.
 
+## The workflow catalog
+
+`POST /internal/brain/v1/workflows/catalog`, signed like the other routes, lists the flows this client may start.
+The request says what a start would say:
+
+```json
+{ "caller": { "tenant_id": "tenant-1", "seat_id": "seat-1", "seat_tier": "pro", "pool": "desktop" },
+  "protocol_version": "v2", "capabilities": ["for_each", "calls_and_fill"] }
+```
+
+```json
+{ "pack_version": "tamma-elsa@1.0.0",
+  "workflows": [ { "id": "sample-tidy", "title": "Tidy up", "workflow_version": "sample-tidy@3",
+                   "delivers_changes": true, "roles": ["architect", "developer"], "available": true } ] }
+```
+
+- The list is sorted by `id`. The cell decides with the code a start uses, so a flow this client could not start is left
+  out: one that only other flows start, one for the other pool, one without a version this engine can run, and one that
+  needs a protocol version or a capability the client did not send, also when only a child flow needs it.
+- A flow with `"enabled": false` in the index is listed with `"available": false`. Its start answers `409 WORKFLOW.NOT_AVAILABLE`.
+- `workflow_version` and `pack_version` are what the answer to a start says. `roles` has each role once, in stage order.
+- `delivers_changes` is `true` when a stage of the flow, or of a flow it starts, can change something outside the run's own
+  worktree: a call with `changes_something` in the activity catalog, an `action_key`, a `human_approval_action` (not on a gate),
+  the proof `action_done`, or a tool other than `read`, `grep`, `glob`, `edit` and `write`. A shell counts, since nobody can say
+  what it does. A `next_flow` does not count.
+- Nothing about stages, briefs, limits, routes or reasons is in the answer. A cell without flows answers `503 flow_unavailable`.
+- The answer to a start has the same `delivers_changes`, also when the start is sent again. Other answers do not have it.
+
 ## Callers
 
 - **Sub-workflows**: a flow lists the flows it starts in `requires.flows`, by id with a version
