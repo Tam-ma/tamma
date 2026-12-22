@@ -8,7 +8,7 @@ namespace Tamma.Api.Services.Agents;
 /// All required fields must be non-null/non-empty after resolution —
 /// <see cref="AgentResolverService"/> validates this before returning.
 /// </summary>
-public class ResolvedAgentConfig
+public record ResolvedAgentConfig
 {
     /// <summary>Role identifier (e.g. "developer"). Always set.</summary>
     public required string Role { get; init; }

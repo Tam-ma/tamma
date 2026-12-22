@@ -40,7 +40,7 @@ namespace Tamma.ElsaServer.Workflows;
 /// Design: Flowchart with visible nodes for each phase in ELSA Studio.
 ///
 /// Flow:
-///   InitInputs → ResolvePrompt → SetupBudget → ResolveAgentConfig → ResolveChain
+///   InitInputs → ResolvePrompt → SetupBudget → ResolveChain
 ///     → CheckConcurrency → [OK?]
 ///       OK      → ForEachProviderChain → FailureCheck → [success?]
 ///                   Yes → SetOutputs
@@ -54,7 +54,7 @@ public class LlmCallWorkflow : WorkflowBase
         builder.Name = "LLM Call Sub-Workflow";
         builder.DefinitionId = "llm-call";
         builder.Version = WorkflowVersions.ComputedVersion;
-        builder.Description = "Universal LLM call with provider chain, circuit breaker, retry, and 6-level prompt resolution";
+        builder.Description = "Universal LLM call with provider chain, circuit breaker, retry, and the prompt store's prompts";
 
         // ============================================================
         // Variables
@@ -100,7 +100,6 @@ public class LlmCallWorkflow : WorkflowBase
         var attemptNumberVar = builder.WithVariable<int>("AttemptNumber", 1).Persisted();
         var maxRetriesVar = builder.WithVariable<int>("MaxRetries", 3).Persisted();
         var providerChainVar = builder.WithVariable<object>("ProviderChain", new List<string>()).Persisted();
-        var systemPromptOverrideVar = builder.WithVariable<string>("SystemPromptOverride", "").Persisted();
         var resolvedSystemPromptVar = builder.WithVariable<string>("ResolvedSystemPrompt", "").Persisted();
         var systemPromptSha256Var = builder.WithVariable<string>("SystemPromptSha256", "").Persisted();
         var resolvedToolsJsonVar = builder.WithVariable<string>("ResolvedToolsJson", "").Persisted();
@@ -181,7 +180,6 @@ public class LlmCallWorkflow : WorkflowBase
                     taskPromptVar.Set(context, context.GetInput<string>("taskPrompt") ?? context.GetInput<string>("prompt") ?? "");
                     contextVar.Set(context, context.GetInput<string>("context") ?? "");
                     sessionIdVar.Set(context, context.GetInput<string>("sessionId") ?? "");
-                    systemPromptOverrideVar.Set(context, context.GetInput<string>("systemPromptOverride") ?? "");
 
                     // Tool loop config from typed inputs
                     var loopConfigJson = context.GetInput<string>("toolLoopConfig") ?? "";
@@ -197,7 +195,6 @@ public class LlmCallWorkflow : WorkflowBase
                 taskPromptVar.Set(context, input.UserPrompt);
                 contextVar.Set(context, "");
                 sessionIdVar.Set(context, input.CorrelationId ?? "");
-                systemPromptOverrideVar.Set(context, input.SystemPromptOverride ?? "");
 
                 // Tool loop config from legacy input. Its enableToolLoop is the caller's say, so it
                 // is recorded as the caller's value too: a prompt with tools on cannot overrule a
@@ -346,16 +343,7 @@ public class LlmCallWorkflow : WorkflowBase
         };
         setupBudget.SetDisplayText("Setup Budget");
 
-        // 3. Resolve agent config from ELSA Agents DB (prompt, provider chain, settings)
-        var resolveAgentConfig = WithLabel(new ResolveAgentConfigActivity
-        {
-            Id = "ResolveAgentConfig",
-            Name = "Resolve Agent Config",
-            AgentRoleProp = new(context => agentRoleVar.Get(context) ?? "assistant"),
-            SystemPromptOverrideProp = new(context => systemPromptOverrideVar.Get(context))
-        }, "Resolve Agent Config");
-
-        // 4. Resolve provider chain — prefers: caller input > DB agent config >
+        // 4. Resolve provider chain — prefers: caller input > the API's chain >
         //    Llm:DefaultProviderChain config > hardcoded default. Precedence +
         //    filtering live in LlmProviderChainHelper (pure, unit-tested).
         //    2026-08-13: the filter now runs against the DI-configured
@@ -400,16 +388,14 @@ public class LlmCallWorkflow : WorkflowBase
                 var raw = inputVar.Get(context);
                 var input = ParseInput(raw);
 
-                var dbChain = providerChainVar.Get(context) as ICollection<string>;
-
                 var configuration = context.GetRequiredService<Microsoft.Extensions.Configuration.IConfiguration>();
                 var configChain = Microsoft.Extensions.Configuration.ConfigurationBinder
                     .Get<string[]>(configuration.GetSection(Helpers.LlmProviderChainHelper.DefaultChainConfigKey));
 
                 var allowlist = context.GetRequiredService<ProviderAllowlist>();
 
-                // Precedence: caller chain > API-ranked chain (#135) > Elsa agent chain > config.
-                // An API chain the allowlist rejects entirely falls back to the agent/config chain
+                // Precedence: caller chain > API-ranked chain (#135) > config.
+                // An API chain the allowlist rejects entirely falls back to the config chain
                 // rather than faulting the call; only an explicit caller chain fails loud.
                 var rankedRaw = Helpers.LlmProviderChainHelper.AsNames(rankedProvidersVar.Get(context));
                 IReadOnlyList<string>? ranked = rankedRaw is { Count: > 0 } ? allowlist.FilterAllowed(rankedRaw) : null;
@@ -418,7 +404,7 @@ public class LlmCallWorkflow : WorkflowBase
                     : ranked;
 
                 var filtered = Helpers.LlmProviderChainHelper.Resolve(
-                    callerOrRanked, dbChain?.ToList(), configChain, allowlist);
+                    callerOrRanked, configChain, allowlist);
 
                 // A reviewer tries the role's other providers, then the tenant's other usable ones,
                 // before the author's.
@@ -585,7 +571,6 @@ public class LlmCallWorkflow : WorkflowBase
                                                     }
                                                 }, "Record Budget Skip"),
                                                 // Budget OK → resolve tools and call
-                                                // (System prompt is already resolved by ResolveAgentConfigActivity)
                                                 Else = WithLabel(new Sequence
                                                 {
                                                     Id = "BudgetOk",
@@ -827,7 +812,7 @@ public class LlmCallWorkflow : WorkflowBase
             Activities =
             {
                 initInputs, resolveConventions, mergeConventionsIntoVariables,
-                resolvePrompt, setupBudget, resolveAgentConfig, readUsableProviders, readProviderChain, resolveChain,
+                resolvePrompt, setupBudget, readUsableProviders, readProviderChain, resolveChain,
                 checkConcurrency, concurrencyDelay,
                 forEachProviders, failureCheck, buildFailureOutput, setOutputs
             },
@@ -839,11 +824,8 @@ public class LlmCallWorkflow : WorkflowBase
                 Connect(mergeConventionsIntoVariables, resolvePrompt),
                 Connect(resolvePrompt, setupBudget),
 
-                // Setup Budget → Resolve Agent Config (DB lookup)
-                Connect(setupBudget, resolveAgentConfig),
-
-                // Resolve Agent Config → Resolve Provider Chain
-                Connect(resolveAgentConfig, readUsableProviders),
+                // Setup Budget → Resolve Provider Chain
+                Connect(setupBudget, readUsableProviders),
                 Connect(readUsableProviders, readProviderChain),
                 Connect(readProviderChain, resolveChain),
 

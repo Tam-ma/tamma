@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using Tamma.Api.Services.PromptStore;
 using Tamma.Api.Services.SaaS;
 
 namespace Tamma.Api.Services.Engine;
@@ -10,8 +11,8 @@ namespace Tamma.Api.Services.Engine;
 /// <para>Audit finding 001 — the deleted TS endpoint resolved a per-role
 /// agent via <c>IRoleBasedAgentResolver</c> with the full provider-chain
 /// fallback. That layer is not yet ported. This implementation is the
-/// short-term bridge: it builds a single Anthropic chat call with a
-/// system prompt derived from the role, delegates to the existing LLM
+/// short-term bridge: it builds a single Anthropic chat call with the
+/// role's system prompt from the prompt store, delegates to the existing LLM
 /// proxy (already wired with diagnostics + per-tenant budget enforcement),
 /// and returns the documented response shape so the deployed Elsa
 /// activities can read <c>output</c> without crashing.</para>
@@ -38,13 +39,16 @@ namespace Tamma.Api.Services.Engine;
 public sealed class ExecuteTaskService : IExecuteTaskService
 {
     private readonly ILlmProxyService _llmProxy;
+    private readonly PromptStoreService _prompts;
     private readonly ILogger<ExecuteTaskService> _logger;
 
     public ExecuteTaskService(
         ILlmProxyService llmProxy,
+        PromptStoreService prompts,
         ILogger<ExecuteTaskService> logger)
     {
         _llmProxy = llmProxy;
+        _prompts = prompts;
         _logger = logger;
     }
 
@@ -66,11 +70,9 @@ public sealed class ExecuteTaskService : IExecuteTaskService
                 Error: "prompt is required");
         }
 
-        var systemPrompt = BuildSystemPromptForRole(input.Role, input.AnalysisType);
-
         var messages = new List<ChatMessage>();
-        if (!string.IsNullOrEmpty(systemPrompt))
-            messages.Add(new ChatMessage("system", systemPrompt));
+        if (!string.IsNullOrWhiteSpace(input.Role))
+            messages.Add(new ChatMessage("system", await _prompts.RequireRoleSystemAsync(tenantId, input.Role)));
         messages.Add(new ChatMessage("user", input.Prompt));
 
         var sw = Stopwatch.StartNew();
@@ -106,35 +108,5 @@ public sealed class ExecuteTaskService : IExecuteTaskService
             DurationMs: sw.ElapsedMilliseconds,
             ToolCalls: 0,
             Error: null);
-    }
-
-    /// <summary>
-    /// Build a minimal role-aware system prompt. This is a placeholder until
-    /// the <c>PromptStore</c> per-role/per-action lookup is wired into the
-    /// execute-task path. Each role currently maps to a one-line behaviour
-    /// guide; <c>analysisType</c> further specialises tester/debugger roles.
-    /// </summary>
-    private static string? BuildSystemPromptForRole(string? role, string? analysisType)
-    {
-        if (string.IsNullOrWhiteSpace(role)) return null;
-
-        var basePrompt = role.ToLowerInvariant() switch
-        {
-            "implementer" => "You are an implementer agent. Generate production-quality code that satisfies the user's task.",
-            "tester" => "You are a tester agent. Write thorough, well-named tests that exercise the described behaviour.",
-            "debugger" => "You are a debugger agent. Analyse the failure, refine hypotheses, and propose targeted diagnostics.",
-            "reviewer" => "You are a reviewer agent. Surface correctness, security, and maintainability concerns.",
-            "scrum-master" or "scrum_master" or "scrummaster" =>
-                "You are a scrum-master agent. Triage the work item and decide next steps.",
-            "mentor" => "You are a mentor agent. Provide pedagogical guidance, not direct answers.",
-            _ => $"You are a {role} agent."
-        };
-
-        if (!string.IsNullOrWhiteSpace(analysisType))
-        {
-            basePrompt += $" Analysis type: {analysisType}.";
-        }
-
-        return basePrompt;
     }
 }

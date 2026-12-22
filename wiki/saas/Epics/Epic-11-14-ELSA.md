@@ -17,7 +17,7 @@ These four epics collectively harden, extend, and refine the ELSA workflow engin
 | 11-1 | ContentSanitizer C# Port | C# sanitizer with null byte removal, HTML stripping, zero-width char removal, NFKD normalization, 40+ injection pattern detection |
 | 11-2 | LLM Input Sanitization | Sanitization wired into `ResolveLlmPromptActivity` -- all prompts sanitized before LLM call |
 | 11-3 | Tool Call Validation | Tool name allowlist, argument schema validation, size cap enforcement in `ToolExecutorRegistry` |
-| 11-4 | Output Sanitization & Prompt Hardening | LLM output sanitized before storage/display; system prompts hardened against extraction attacks |
+| 11-4 | Output Sanitization & Prompt Hardening | LLM output sanitized before storage/display. System prompt rules live in the prompt store |
 | 11-5 | Fail-Closed Guards & Provider Allowlist | Circuit breaker and budget check errors deny (not allow); provider names validated against known list; error bodies redacted |
 
 ### Security Properties

@@ -26,9 +26,6 @@ public class LlmCallWorkflowInput
     /// <summary>User-supplied prompt content (the "user message").</summary>
     public string UserPrompt { get; set; } = string.Empty;
 
-    /// <summary>Optional system prompt override. When blank the 6-level resolver fills it.</summary>
-    public string? SystemPromptOverride { get; set; }
-
     /// <summary>Ordered list of provider keys to try (e.g. ["anthropic", "openai", "openrouter"]).</summary>
     public List<string> ProviderChain { get; set; } = new();
 
@@ -369,23 +366,6 @@ public class BudgetState
 
     /// <summary>Remaining budget in USD (negative means over-budget).</summary>
     public decimal RemainingUsd => CapUsd > 0 ? CapUsd - SpentUsd : decimal.MaxValue;
-}
-
-// ============================================================
-// Agent Custom Settings (stored in ExecutionSettings.ResponseFormat)
-// ============================================================
-
-/// <summary>
-/// Custom settings stored as JSON in the ELSA Agent's ExecutionSettings.ResponseFormat field.
-/// Contains Tamma-specific configuration that doesn't map to standard Semantic Kernel settings.
-/// </summary>
-public class AgentCustomSettings
-{
-    /// <summary>Ordered provider chain for this agent (e.g. ["anthropic", "openai", "openrouter"]).</summary>
-    public List<string>? ProviderChain { get; set; }
-
-    /// <summary>Maximum budget in USD for a single LLM call by this agent.</summary>
-    public decimal MaxBudgetUsd { get; set; }
 }
 
 // ============================================================

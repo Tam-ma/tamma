@@ -689,10 +689,6 @@ builder.Services.AddHealthChecks();
 // Seed workflow definitions from code / JSON at startup (serialized across pool cells via Postgres advisory lock)
 builder.Services.AddHostedService<Tamma.ElsaServer.WorkflowSeeder>();
 
-// Seed default agent definitions (prompts, settings) into ELSA Agents store on SaaS/standalone hosts
-if (!desktopCell)
-    builder.Services.AddHostedService<Tamma.ElsaServer.AgentSeeder>();
-
 var app = builder.Build();
 
 // NB: the DCB-event drain is wired at AddElsa build time via

@@ -224,26 +224,6 @@ public class TammaApiClient
         return true;
     }
 
-    // ----- Agent Resolution --------------------------------------------
-
-    public Task<AgentResolveResult?> ResolveAgentAsync(
-        string role,
-        string? tenantId = null,
-        CancellationToken ct = default)
-    {
-        var url = $"{_baseUrl}/api/v1/agents/{Uri.EscapeDataString(role)}/resolve";
-        return GetAsync<AgentResolveResult>(url, tenantId, ct);
-    }
-
-    public Task<AgentResolveResult?> ResolveForPhaseAsync(
-        ResolveForPhaseRequest request,
-        string? tenantId = null,
-        CancellationToken ct = default)
-    {
-        var url = $"{_baseUrl}/api/v1/agents/resolve-for-phase";
-        return PostAsync<AgentResolveResult>(url, request, tenantId, ct);
-    }
-
     // ----- Managed LLM Call (Story 32-5 — the mediation endpoint) ------
 
     /// <summary>

@@ -16,7 +16,6 @@ import {
   RoleBasedAgentResolver,
   AgentProviderFactory,
   ProviderHealthTracker,
-  AgentPromptRegistry,
   createDiagnosticsProcessor,
 } from '@tamma/providers';
 import { FileStore, createCostTracker } from '@tamma/cost-monitor';
@@ -62,7 +61,6 @@ export async function createRuntime(dispatched = false, signal?: AbortSignal) {
     config: agents,
     factory: new AgentProviderFactory(),
     health: new ProviderHealthTracker(),
-    promptRegistry: new AgentPromptRegistry({ config: agents }),
     diagnostics,
     costTracker,
     logger,

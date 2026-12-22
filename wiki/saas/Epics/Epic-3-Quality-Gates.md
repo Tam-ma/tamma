@@ -36,7 +36,6 @@ Intelligence gates (ambiguity detection, clarifying questions, complexity assess
 | `ContentSanitizer` | Sanitize LLM-facing content (prompt-injection defence) | `Tamma.Activities/Security/ContentSanitizer.cs` | Done |
 | `ToolCallValidator` | Validate structured tool arguments against schema | `Tamma.Activities/Security/ToolCallValidator.cs` | Done |
 | `ErrorRedactor` | Redact secrets from error messages before logging/emission | `Tamma.Activities/Security/ErrorRedactor.cs` | Done |
-| `PromptHardening` | Apply defensive-prompt framing | `Tamma.Activities/Security/PromptHardening.cs` | Done |
 | `ProviderAllowlist` | Whitelist which providers may be used per tenant | `Tamma.Activities/Security/ProviderAllowlist.cs` | Done |
 | `PermissionEnforcer` | Per-agent / per-project tool + command policy evaluation | `packages/gates/src/permissions/permission-enforcer.ts` | Done |
 | `PermissionResolver` | Merge global → project → agent policies | `packages/gates/src/permissions/permission-resolver.ts` | Done |
@@ -90,7 +89,7 @@ Intelligence gates (ambiguity detection, clarifying questions, complexity assess
   - IContentSanitizer  <<interface>>            - IToolCallValidator <<interface>>
   - ContentSanitizer                            - ToolCallValidator
   - ActionGate                                  - ProviderAllowlist
-  - IErrorRedactor <<interface>>                - PromptHardening
+  - IErrorRedactor <<interface>>
   - ErrorRedactor                               - SanitizationResult
 
   Permission system  (packages/gates)
@@ -179,7 +178,7 @@ SingleIssueCycle  CiWithDebugRetry   DebuggingWorkflow   AI Agent   GitHub      
 
 - **Retry + escalation** (3-1, 3-2, 3-3) — `CiWithDebugRetryWorkflow`, `TddWithDebugRetryWorkflow`, `BlockerDiagnosisWorkflow` running in production. Retry cap of 3 enforced.
 - **Static analysis + security** (3-8, 3-9) — ESLint + TypeScript strict on all TS packages; `CheckSecurityActivity` invokes CodeQL / Semgrep paths; `.github/workflows/codeql.yml` runs on PRs.
-- **Security runtime** — `ActionGate`, `ContentSanitizer`, `ToolCallValidator`, `ProviderAllowlist`, `ErrorRedactor`, `PromptHardening` under `Tamma.Activities/Security/`.
+- **Security runtime** — `ActionGate`, `ContentSanitizer`, `ToolCallValidator`, `ProviderAllowlist`, `ErrorRedactor` under `Tamma.Activities/Security/`.
 - **Agent performance monitoring** (3-10) — `provider-health.ts` tracks success / latency / cost per provider.
 - **Cost-aware usage** (3-11) — `@tamma/cost-monitor` package with tracker, limit manager, alert manager, pricing config, budget reports.
 - **Task complexity assessment** (3-12) — `Tamma.Activities/Assessment/*` (skill profile, complexity classification, question generation).
