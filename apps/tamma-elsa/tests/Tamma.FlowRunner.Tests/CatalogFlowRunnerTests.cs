@@ -214,6 +214,34 @@ public class CatalogFlowRunnerTests
             .Select(e => e["stage_id"]!.GetValue<string>()).Should().Equal("sort", "look", "deep", "run", "write");
     }
 
+    [Test]
+    public async Task Dry_run_reports_targets_and_can_be_told_how_each_ended()
+    {
+        var spec = System.Text.Json.JsonSerializer.Deserialize<CatalogFlowSpec>("""
+            { "stages": [
+                { "stage_id": "list", "title": "List", "role": "developer", "kind": "work" },
+                { "stage_id": "each", "title": "Each", "role": "developer", "kind": "work", "allowed_tools": ["bash"],
+                  "for_each": {"from_stage": "list"}, "on_fail": {"goto": "undo"} },
+                { "stage_id": "undo", "title": "Undo", "role": "developer", "kind": "work", "allowed_tools": ["bash"],
+                  "for_each": {"from_stage": "each"}, "only_on_fail": true } ] }
+            """)!;
+        var file = WriteFlow("plan", "Plan", new[] { "desktop", "saas" }, spec);
+
+        var (code, output, err) = await RunAsync("dry-run", "--definition", file);
+        code.Should().Be(0, err + output);
+        Lines(output).Last()["detail"]!.GetValue<string>().Should().Be("complete");
+
+        var stubs = Path.Combine(_tmp, "partial.json");
+        await File.WriteAllTextAsync(stubs, """
+            {"steps": {"each": {"receipt": {"items": [{"id": "target-0", "status": "succeeded"}, {"id": "target-1", "status": "unknown", "reason_code": "interrupted"}]}}}}
+            """);
+        (code, output, err) = await RunAsync("dry-run", "--definition", file, "--stubs", stubs);
+        code.Should().Be(0, err + output);
+        Lines(output).Where(e => e["type"]!.GetValue<string>() == "client.reply").Select(e => e["stage_id"]!.GetValue<string>())
+            .Should().Equal("list", "each", "undo");
+        Lines(output).Last()["detail"]!.GetValue<string>().Should().Be("escalate:failed_and_undone");
+    }
+
     private string WriteFlow(string definitionId, string name, IReadOnlyList<string> pools, CatalogFlowSpec spec)
     {
         var dir = Directory.CreateDirectory(Path.Combine(_tmp, "definitions", definitionId));

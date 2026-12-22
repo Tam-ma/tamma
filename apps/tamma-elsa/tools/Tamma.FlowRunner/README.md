@@ -123,6 +123,9 @@ The `client.reply` events of a plain dry run show what each step normally report
 `StepReceipt` field may be set too, such as `review_issues`. A stage that
 repeats an earlier value, such as `coding.red_tests_sha256`, needs the same override on both stages.
 
+A stage with `for_each` normally reports one target that succeeded. Set `items` to try another ending:
+`{"receipt": {"items": [{"id": "target-0", "status": "failed", "reason_code": "unreachable"}]}}`.
+
 ## Adding a stage or a policy
 
 Add the stage to its policy's `OutputsOf`. A new policy also gets a line in

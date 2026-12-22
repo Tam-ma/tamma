@@ -16,7 +16,8 @@ public static class BrainFlowSubflows
     public sealed record RefusedFlow(BrainFlowFile File, IReadOnlyList<BrainFlowProblem> Problems);
 
     /// <summary>What a flow that may be called says about itself (<see cref="BrainFlowKeys.Subflow"/>): its inputs, and which are required.</summary>
-    private sealed record Contract(IReadOnlyDictionary<string, bool> Inputs);
+    /// <param name="GivesData">It has an output besides the codes that say how it ended.</param>
+    private sealed record Contract(IReadOnlyDictionary<string, bool> Inputs, bool GivesData);
 
     /// <summary>
     /// The exact version of <paramref name="childId"/> a caller runs: the version its <c>sub_flow</c>
@@ -74,12 +75,12 @@ public static class BrainFlowSubflows
                     yield return $"{at}: {sub.WorkflowId}@{pin} is not here";
                     continue;
                 }
-                foreach (var problem in CallProblems(stage, sub, child, specs[file.Key]!.UsesRoutes)) yield return $"{at}: {problem}";
+                foreach (var problem in CallProblems(stage, sub, child, specs[file.Key]!)) yield return $"{at}: {problem}";
                 foreach (var problem in Problems(child, path.Append(sub.WorkflowId).ToArray())) yield return problem;
             }
         }
 
-        IEnumerable<string> CallProblems(CatalogStageSpec stage, CatalogSubFlow sub, BrainFlowFile child, bool routes)
+        IEnumerable<string> CallProblems(CatalogStageSpec stage, CatalogSubFlow sub, BrainFlowFile child, CatalogFlowSpec caller)
         {
             var (contract, wrong) = ReadContract(child);
             if (specs[child.Key] is not { } spec || contract is null || wrong is not null)
@@ -101,7 +102,9 @@ public static class BrainFlowSubflows
             var own = spec.Outcomes?.Keys.ToList() ?? new List<string>();
             foreach (var taken in own.Where(o => o is CatalogFlowPolicy.OutcomeEscalated or CatalogFlowPolicy.OutcomeHalted))
                 yield return $"{child.Key} declares the outcome '{taken}', which already means that a flow did not finish";
-            if (!routes) yield break;
+            if (!contract.GivesData && caller.Stages.Any(s => s.ForEach?.FromStage == stage.StageId))
+                yield return $"a for_each takes its targets from {child.Key}, which declares no output but its codes";
+            if (!caller.UsesRoutes) yield break;
             own.Add(CatalogFlowPolicy.OutcomeCompleted);
             var routed = stage.Routes?.Keys.Where(k => !CatalogRouteKeys.IsReserved(k)).ToList() ?? new List<string>();
             foreach (var missing in own.Except(routed))
@@ -133,7 +136,7 @@ public static class BrainFlowSubflows
             var outputs = node["outputs"]!.AsArray();
             if (outputs.Select(o => o!["name"]!.GetValue<string>()).Distinct(StringComparer.Ordinal).Count() != outputs.Count)
                 return (null, "an output is listed twice");
-            return outputs.Any(o => o!["codes"] is not null) ? (new Contract(inputs), null) : (null, "one output lists its codes");
+            return outputs.Any(o => o!["codes"] is not null) ? (new Contract(inputs, outputs.Any(o => o!["codes"] is null)), null) : (null, "one output lists its codes");
         }
         catch (Exception ex) when (ex is InvalidOperationException or NullReferenceException)
         {

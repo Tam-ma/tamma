@@ -1,6 +1,6 @@
 {
   "catalog_version": 1,
-  "engine_version": 6,
+  "engine_version": 7,
   "engines": [
     {
       "engine": 1,
@@ -119,6 +119,19 @@
       "inputs_added": [],
       "spec_fields_added": [
         "stages.sub_flow"
+      ]
+    },
+    {
+      "engine": 7,
+      "protocol_versions": [
+        "v1",
+        "v2",
+        "v3"
+      ],
+      "activities_added": [],
+      "inputs_added": [],
+      "spec_fields_added": [
+        "stages.for_each"
       ]
     }
   ],

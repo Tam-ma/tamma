@@ -449,6 +449,25 @@ public sealed class ChildRunSummary
     public string? SummaryId { get; init; }
 }
 
+/// <summary>
+/// How one target of a <c>for_each</c> step ended. Closed values only (<see cref="CatalogTargets"/>): the
+/// target's name stays on the client's computer. Nullable, so a wrong list is answered with its own code.
+/// </summary>
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed class StepReceiptItem
+{
+    /// <summary><c>target-0</c>, <c>target-1</c>, …</summary>
+    [JsonPropertyName("id")] public string? Id { get; init; }
+
+    /// <summary><c>succeeded</c> | <c>failed</c> | <c>skipped</c> | <c>unknown</c>.</summary>
+    [JsonPropertyName("status")] public string? Status { get; init; }
+
+    /// <summary>Why it did not succeed; left out on <c>succeeded</c>.</summary>
+    [JsonPropertyName("reason_code")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ReasonCode { get; init; }
+}
+
 public sealed class StepReceipt
 {
     [JsonPropertyName("status")] public required ReceiptStatus Status { get; init; }
@@ -492,6 +511,11 @@ public sealed class StepReceipt
     [JsonPropertyName("result")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Result { get; init; }
+
+    /// <summary>Of a <c>for_each</c> stage, and only there: how each target ended. An empty list is sent as <c>[]</c>; left out means not reported.</summary>
+    [JsonPropertyName("items")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<StepReceiptItem>? Items { get; init; }
 
     /// <summary>Repo-hygiene contract v1: the step outcome (e.g. <c>staged</c>, <c>secret-staged</c>).</summary>
     [JsonPropertyName("outcome")]
@@ -1618,6 +1642,11 @@ public sealed class InternalStep
     [JsonPropertyName("reads_stages")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<string>? ReadsStages { get; init; }
+
+    /// <summary>The client repeats this step once per target that an earlier stage listed, and sends one receipt with <c>items</c>.</summary>
+    [JsonPropertyName("for_each")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public CatalogForEach? ForEach { get; init; }
 
     /// <summary>
     /// D15-2b: exact final <c>tamma:</c> labels supplied by Brain on <c>labels.write</c>

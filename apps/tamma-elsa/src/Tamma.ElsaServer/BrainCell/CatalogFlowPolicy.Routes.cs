@@ -614,6 +614,8 @@ public static partial class CatalogFlowPolicy
                 else if (target <= index) Error($"{at}: an only_on_fail stage must come later than the stage it undoes");
             }
             else if (target <= index && route.Loop is null) Error($"{at}: going back needs a loop");
+            if (target >= 0 && target <= index && !byPerson && RepeatsChanges(stage) && CatalogRouteKeys.IsReserved(key) && key != CatalogRouteKeys.Pass)
+                Error($"{at}: only a person's choice may run a for_each stage that changes something again");
 
             if (route.Loop is not null && spec.Loops?.ContainsKey(route.Loop) != true) Error($"{at}: loop is not declared");
             if (route.Reset is { } reset)
@@ -632,10 +634,8 @@ public static partial class CatalogFlowPolicy
     private static void ValidateGraph(CatalogFlowSpec spec, List<string> errors)
     {
         var stages = spec.Stages;
-        var split = stages.Select((_, i) => EdgesOf(spec, i)).ToList();
-        var edges = split.Select(e => e.Ran.Union(e.NotRan).ToHashSet()).ToList();
-        var entry = NextNormal(stages, -1);
-        var reached = Reach(entry);
+        var graph = new StageGraph(spec);
+        var reached = graph.Reach(graph.Entry);
 
         for (var i = 0; i < stages.Count; i++)
         {
@@ -648,42 +648,60 @@ public static partial class CatalogFlowPolicy
         var ends = new HashSet<int> { TheEnd };
         while (true)
         {
-            var more = Enumerable.Range(0, stages.Count).Where(i => !ends.Contains(i) && edges[i].Overlaps(ends)).ToList();
+            var more = Enumerable.Range(0, stages.Count).Where(i => !ends.Contains(i) && graph.Edges[i].Overlaps(ends)).ToList();
             if (more.Count == 0) break;
             ends.UnionWith(more);
         }
         foreach (var stuck in reached.Where(i => i != TheEnd && !ends.Contains(i)))
             errors.Add($"stage '{stages[stuck].StageId}': none of its routes ever ends the run");
 
-        ValidateReadsStages(spec, errors, canRunBefore: (from, to) => stages[to].Finally || edges[from].Any(e => e != TheEnd && Reach(e).Contains(to)));
+        ValidateReadsStages(spec, errors, canRunBefore: (from, to) => stages[to].Finally || graph.Edges[from].Any(e => e != TheEnd && graph.Reach(e).Contains(to)));
         for (var i = 0; i < stages.Count; i++)
         {
             if (!ChangesSomething(stages[i])) continue;
             foreach (var read in stages[i].Reads ?? new())
             {
                 var from = IndexOf(stages, read);
-                if (from >= 0 && from != i && CanSkip(from, i))
+                if (from >= 0 && from != i && graph.CanSkip(from, i))
                     errors.Add($"stage '{stages[i].StageId}': reads_stages '{read}' can be skipped on the way here, and this stage changes something");
             }
         }
+    }
 
-        HashSet<int> Reach(int start) => Walk(start, at => edges[at]);
+    /// <summary>Every way a run can take through the stages.</summary>
+    private sealed class StageGraph
+    {
+        private readonly List<CatalogStageSpec> _stages;
+        private readonly List<StageEdges> _split;
 
-        // True when some way to the reader has no output of the stage it reads.
-        bool CanSkip(int read, int reader)
+        public StageGraph(CatalogFlowSpec spec)
+        {
+            _stages = spec.Stages;
+            _split = _stages.Select((_, i) => EdgesOf(spec, i)).ToList();
+            Edges = _split.Select(e => e.Ran.Union(e.NotRan).ToHashSet()).ToList();
+            Entry = NextNormal(_stages, -1);
+        }
+
+        public List<HashSet<int>> Edges { get; }
+        public int Entry { get; }
+
+        public HashSet<int> Reach(int start) => Walk(start, at => Edges[at]);
+
+        /// <summary>True when some way to the reader has no output of the stage it reads.</summary>
+        public bool CanSkip(int read, int reader)
         {
             // Finally stages all run, one after the other, so only an approval of its own can stop one.
-            if (stages[read].Finally) return stages[read].RequiresApproval;
-            var seen = Walk(entry, at => at == read ? split[at].NotRan
+            if (_stages[read].Finally) return _stages[read].RequiresApproval;
+            var seen = Walk(Entry, at => at == read ? _split[at].NotRan
                 // The budget can send a run from a gate to the undo of its failed route.
-                : stages[at].IsGate ? edges[at].Append(UndoOf(stages, stages[at])) : edges[at]);
+                : _stages[at].IsGate ? Edges[at].Append(UndoOf(_stages, _stages[at])) : Edges[at]);
             // The budget can end a run after any step, and then the finally stages come next.
-            return stages[reader].Finally
-                ? seen.Any(at => at == TheEnd || (at != read && !stages[at].IsGate))
+            return _stages[reader].Finally
+                ? seen.Any(at => at == TheEnd || (at != read && !_stages[at].IsGate))
                 : seen.Contains(reader);
         }
 
-        HashSet<int> Walk(int start, Func<int, IEnumerable<int>> next)
+        private static HashSet<int> Walk(int start, Func<int, IEnumerable<int>> next)
         {
             var seen = new HashSet<int> { start };
             var queue = new Queue<int>(seen);
@@ -729,6 +747,8 @@ public static partial class CatalogFlowPolicy
             Fire(key, ran: key != CatalogRouteKeys.DepthLimit);
             if (!stage.IsGate && stage.RequiresApproval && key is CatalogRouteKeys.Denied or CatalogRouteKeys.TimedOut) Fire(key, ran: false);
         }
+        // Only versions without routes have it.
+        if (!stage.IsGate && IndexOf(stages, stage.OnReviseStage) is var revise and >= 0) To(revise, ran: true);
         return edges;
 
         void To(int target, bool ran) => (ran ? edges.Ran : edges.NotRan).Add(target);

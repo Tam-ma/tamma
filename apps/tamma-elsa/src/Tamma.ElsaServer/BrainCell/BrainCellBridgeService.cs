@@ -469,6 +469,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "stale_bookmark");
             if (!string.Equals(directive.StageId, request.StageId, StringComparison.Ordinal))
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "stage_mismatch");
+            if (ItemsProblem(directive, request.Receipt.Items) is { } itemsErr)
+                return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, itemsErr);
 
             var workflowId = PropString(state, PropWorkflowId);
             var receiptJson = workflowId switch
@@ -516,6 +518,15 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             var next = await client!.ExportStateAsync(ct).ConfigureAwait(false);
             return await RespondAsync(client, next, ct).ConfigureAwait(false);
         }).ConfigureAwait(false);
+    }
+
+    /// <summary>Only a step with <c>for_each</c> reports items, and only a well-formed list. A list left out is the policy's to judge.</summary>
+    private static string? ItemsProblem(DesktopStepDirective directive, List<StepReceiptItem>? items)
+    {
+        if (items is null) return null;
+        var each = directive is { Kind: DesktopDirectiveKinds.Execute, StepJson: { } step } ? BrainCellWire.Deserialize<InternalStep>(step).ForEach : null;
+        if (each is null) return "unexpected_items";
+        return CatalogTargets.AreValid(items, each.Max) ? null : "invalid_items";
     }
 
     // ── respond (human / orchestrator decision wait) ────────────────────

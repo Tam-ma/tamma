@@ -107,7 +107,7 @@ stages takes the exact versions the index pins for it instead. Directives, event
 
 ## Engine versions
 
-`BrainEngine.ApiVersion` (now 6) rises when the activities, their inputs, the catalog spec fields, the
+`BrainEngine.ApiVersion` (now 7) rises when the activities, their inputs, the catalog spec fields, the
 bridge protocol or the event shapes change. `BrainEngine.Introduced` and `SpecFieldsIntroduced` record
 which engine added each activity, input or spec field; the
 catalog's `engines` table lists them, with the bridge protocols each engine speaks. A test fails
@@ -303,6 +303,66 @@ answers `500 fan_out_failed`: send the start again, or find the run in `/workflo
 `respond` with `resume_state`. That also answers the waiting stage again: `children` holds the child only
 while it is at a step. A child that ended while the client was away is still in `child_instance_ids`, and
 a cancel of it answers how it ended without changing it.
+
+## Repeating a step per target (`for_each`, engine 7)
+
+A `work` stage can repeat its step once for each target an earlier stage listed:
+
+```json
+{ "stage_id": "find", "title": "Find", "role": "developer", "kind": "work" },
+{ "stage_id": "tidy", "title": "Tidy", "role": "developer", "kind": "work", "allowed_tools": ["read", "bash"],
+  "for_each": { "from_stage": "find", "max": 10 }, "on_fail": { "goto": "undo" }, "max_retries": 0 },
+{ "stage_id": "undo", "title": "Undo", "role": "developer", "kind": "work", "allowed_tools": ["bash"],
+  "for_each": { "from_stage": "tidy" }, "only_on_fail": true }
+```
+
+| Field | Meaning |
+|---|---|
+| `from_stage` | The earlier stage whose output lists the targets. |
+| `max` | The most targets, 1 to 32. Default 32. |
+| `mode`, `on_error` | `sequential` and `stop`, which are the defaults. Nothing else is supported. |
+
+For the cell it stays one step: the step carries the same `for_each` object, with the defaults filled in. The client reads the
+list from its own output of `from_stage`, repeats the step, stops at the first target that fails, and
+sends one receipt with `items`:
+
+```json
+"items": [ { "id": "target-0", "status": "succeeded" },
+           { "id": "target-1", "status": "failed", "reason_code": "unreachable" },
+           { "id": "target-2", "status": "skipped", "reason_code": "skipped_after_failure" } ]
+```
+
+- `id` is `target-0`, `target-1` and so on, without a gap. Target names never leave the computer.
+- `status` is `succeeded`, `failed`, `skipped` or `unknown`. A target that was cancelled or interrupted is `unknown`.
+- `reason_code` is left out on `succeeded` and required otherwise: `failed`, `skipped_after_failure`,
+  `approval_denied`, `plan_changed`, `missing_stage_output`, `truncated_stage_output`, `cancelled`,
+  `interrupted`, `timed_out`, `unreachable`, `governance_denied`, `unknown_state` or `too_many_items`.
+- A wrong list is refused with `400 invalid_items`, and `items` on any other stage with
+  `400 unexpected_items`. An item with any other field is `400 invalid_body`. The run stays where it was.
+
+**The items decide**, whatever `status` the receipt has. The stage passes only when every target succeeded.
+
+| Items | Reason |
+|---|---|
+| one or more `unknown` | `targets_unknown` |
+| otherwise one or more `failed` or `skipped` | `targets_failed` |
+| left out | `items_missing` |
+| an empty list, `[]` | `no_targets` |
+
+- **Nothing is changed twice by itself.** Once a target succeeded or is unknown, or when `items` is left
+  out, there is no retry: the stage goes to `failed` or `on_fail`. A person's `retry` still runs it again.
+  Items with the reason `cancelled`, `interrupted`, `timed_out`, `unreachable` or `unknown_state` count as
+  unknown, whatever their status. When every target failed or was skipped, retries work as usual.
+- **An empty list is not a success.** Where finding nothing is fine, let the listing stage say so with a
+  `result` and route around this stage.
+- **A refusal halfway** (`denied` or `needs_approval` after a target was changed) is a failure, so its undo runs.
+- An `only_on_fail` stage may have `for_each`. `from_stage` then names the `for_each` stage it undoes, or the
+  stage that listed the targets. An empty list is fine there when no target was changed; otherwise the undo failed.
+
+The checker also refuses a `from_stage` that is a gate, that is not earlier, or that the run can skip on the
+way; a child flow as `from_stage` when it declares no output besides its codes; `for_each` on any other kind
+of stage, with `sub_flow` or on a `finally` stage; `on_revise_stage` going back over a `for_each` stage that
+changes something; and a route on which the failure of such a stage goes back without a person.
 
 ## Callers
 

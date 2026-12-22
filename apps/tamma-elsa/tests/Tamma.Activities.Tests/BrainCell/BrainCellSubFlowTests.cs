@@ -107,7 +107,6 @@ public class BrainCellSubFlowTests
     public void The_field_needs_engine_6()
     {
         CatalogFlowPolicy.RequiredEngine(Flow("", Sub("run", "sample-child"))).Should().Be(6);
-        BrainEngine.ApiVersion.Should().Be(6);
 
         var file = SampleSubFlows.File("sample", Flow("", Sub("run", "sample-child")));
         file.RequiresEngine.Should().Be(6);

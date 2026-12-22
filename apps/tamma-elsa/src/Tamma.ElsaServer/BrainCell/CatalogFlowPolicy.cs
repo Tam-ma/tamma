@@ -156,6 +156,11 @@ public sealed record CatalogStageSpec
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public CatalogSubFlow? SubFlow { get; init; }
 
+    /// <summary>Repeats the step once per target that an earlier stage listed. For the cell it stays one step.</summary>
+    [JsonPropertyName("for_each")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public CatalogForEach? ForEach { get; init; }
+
     [JsonPropertyName("max_retries")] public int MaxRetries { get; init; } = CatalogFlowPolicy.DefaultMaxRetries;
 
     [JsonPropertyName("brief")]
@@ -249,6 +254,9 @@ public sealed record CatalogFlowState
     public string? FailedReasonCode { get; init; }
 
     public Dictionary<string, int> Attempts { get; init; } = new(StringComparer.Ordinal);
+
+    /// <summary>The <c>for_each</c> stages that changed a target, or may have. Null while there is none.</summary>
+    public List<string>? ChangedStages { get; init; }
 
     // Set only by versions that use routes.
 
@@ -439,13 +447,17 @@ public static partial class CatalogFlowPolicy
         }
 
         ValidateSubFlows(spec.Stages, errors);
+        ValidateForEach(spec.Stages, errors);
         if (spec.UsesRoutes)
         {
             ValidateRoutes(spec, specJson, errors);
-            return errors;
         }
-        ValidateOnFail(spec.Stages, errors);
-        ValidateReadsStages(spec, errors);
+        else
+        {
+            ValidateOnFail(spec.Stages, errors);
+            ValidateReadsStages(spec, errors);
+        }
+        if (errors.Count == 0) ValidateTargetsAreListed(spec, errors);
         return errors;
     }
 
@@ -470,6 +482,7 @@ public static partial class CatalogFlowPolicy
                 if (stage?.Choices is not null) Need(BrainEngine.SpecChoices);
                 if (stage?.Finally == true) Need(BrainEngine.SpecFinally);
                 if (stage?.SubFlow is not null) Need(BrainEngine.SpecSubFlow);
+                if (stage?.ForEach is not null) Need(BrainEngine.SpecForEach);
             }
             return needed;
 
@@ -508,6 +521,9 @@ public static partial class CatalogFlowPolicy
             // Going back over it would run the child a second time without anyone asking for it.
             if (revise >= 0 && stages.Skip(revise).Take(i - revise).Any(s => s.SubFlow is not null))
                 errors.Add($"stage '{stage.StageId}': on_revise_stage cannot go back over a stage with sub_flow");
+            // The stage itself counts too: its own revision would run it again.
+            if (revise >= 0 && stages.Skip(revise).Take(i - revise + 1).Any(RepeatsChanges))
+                errors.Add($"stage '{stage.StageId}': on_revise_stage cannot go back over a stage with for_each that changes something");
         }
 
         for (var i = 0; i < stages.Count; i++)
@@ -724,6 +740,7 @@ public static partial class CatalogFlowPolicy
             ActionKey = SanitizeIdentifier(receipt.ActionKey),
             ExecutedRole = receipt.ExecutedRole,
             Result = CatalogIds.IsValid(receipt.Result) ? receipt.Result : null,
+            Items = receipt.Items is { } items && CatalogTargets.AreValid(items, CatalogForEach.MaxTargets) ? items : null,
         });
     }
 
@@ -834,6 +851,7 @@ public static partial class CatalogFlowPolicy
             OutputSchema = outputSchema,
             ReviewVote = isReviewVote ? true : null,
             ReadsStages = ReadsStagesFor(state, stage),
+            ForEach = stage.ForEach,
         };
     }
 
@@ -935,14 +953,23 @@ public static partial class CatalogFlowPolicy
         if (stage.SubFlow is not null) return ApplyChildResult(progressed, stage, outcome, receipt?.Result);
 
         if (receipt is null)
-            return FailOrRetry(progressed, stage, "invalid_receipt", $"Stage '{stage.StageId}' returned an unreadable receipt.");
+            return FailOrRetry(progressed, stage, "invalid_receipt", $"Stage '{stage.StageId}' returned an unreadable receipt.", mayRetry: stage.ForEach is null);
+
+        var targets = stage.ForEach is null ? null : CatalogTargets.CountOf(receipt.Items);
+        if (targets is not null)
+        {
+            var refused = UnfinishedKey(outcome, receipt) is CatalogRouteKeys.Denied or CatalogRouteKeys.NeedsApproval;
+            if (targets.MayHaveChanged && (targets.Reported || !refused)) progressed = WithChanges(progressed, stage);
+            // Refused halfway: earlier targets were changed, so this is a failure with something to undo.
+            if (refused && targets is { Reported: true, MayHaveChanged: true }) return FailTargets(progressed, stage, targets);
+        }
 
         // A refused or unapproved action did not happen, so a spent budget has nothing of this stage to undo.
         if (routed && UnfinishedKey(outcome, receipt) is { } unfinished)
             return RouteBudget(Take(progressed, stage, unfinished), unfinished == CatalogRouteKeys.Blocked ? stage : null);
 
         // Running the stage again would do a confirmed action twice, so what is wrong with it is final.
-        var mayRetry = !routed || receipt.ActionOutcome != ActionOutcome.Done;
+        var mayRetry = (!routed || receipt.ActionOutcome != ActionOutcome.Done) && targets?.MayHaveChanged != true;
 
         if (outcome is WaitForDesktopStepActivity.OutcomeBlocked or WaitForDesktopStepActivity.OutcomeDenied
             || receipt.Status == ReceiptStatus.Blocked
@@ -976,6 +1003,17 @@ public static partial class CatalogFlowPolicy
         {
             return FailOrRetry(progressed, stage, "unexpected_executed_role",
                 $"Bookkeeping stage '{stage.StageId}' must not report an executed_role.", mayRetry);
+        }
+
+        // The items decide, whatever the receipt says about itself.
+        if (targets is { AllSucceeded: false } && (!targets.IsEmpty || receipt.Status != ReceiptStatus.Failed))
+        {
+            if (targets.IsEmpty && receipt.Status == ReceiptStatus.Succeeded && NothingToUndo(progressed, stage))
+                return routed ? Take(progressed, stage, CatalogRouteKeys.Pass) : AdvanceToNextStage(progressed);
+            // Without a target another attempt finds the same empty list.
+            return mayRetry && !targets.IsEmpty
+                ? FailOrRetry(progressed, stage, targets.Reason, targets.Describe(stage.StageId))
+                : FailTargets(progressed, stage, targets);
         }
 
         if (outcome == WaitForDesktopStepActivity.OutcomeFailed || receipt.Status == ReceiptStatus.Failed)
@@ -1230,6 +1268,8 @@ public static partial class CatalogFlowPolicy
             outputs.Add(StageOutputs.Of("result", results.FirstOrDefault(r => stage.Routes?.GetValueOrDefault(r)?.Kind == CatalogRouteKind.Next) ?? results[0]));
         if (stage.IsAiStage)
             outputs.Add(StageOutputs.Of("executed_role", stage.Role));
+        if (stage.ForEach is not null)
+            outputs.Add(StageOutputs.Of("items", new JsonArray(new JsonObject { ["id"] = "target-0", ["status"] = CatalogTargets.Succeeded })));
 
         if (stage.Kind == CatalogStageKinds.ReviewVote || stage.ProofKind == CatalogProofKinds.ReviewApproved)
             outputs.Add(StageOutputs.ReviewApproved);
