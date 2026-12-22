@@ -326,6 +326,10 @@ A `work` stage can repeat its step once for each target an earlier stage listed:
 | `max` | The most targets, 1 to 32. Default 32. |
 | `mode`, `on_error` | `sequential` and `stop`, which are the defaults. Nothing else is supported. |
 
+The client must declare the capability `for_each` when it starts such a flow, or a flow with such a child
+flow at any level. Without it the start is refused with `422 client_update_required` and no run is made:
+an older client would ignore the field and run the step once.
+
 For the cell it stays one step: the step carries the same `for_each` object, with the defaults filled in. The client reads the
 list from its own output of `from_stage`, repeats the step, stops at the first target that fails, and
 sends one receipt with `items`:
@@ -342,7 +346,8 @@ sends one receipt with `items`:
   `approval_denied`, `plan_changed`, `missing_stage_output`, `truncated_stage_output`, `cancelled`,
   `interrupted`, `timed_out`, `unreachable`, `governance_denied`, `unknown_state` or `too_many_items`.
 - A wrong list is refused with `400 invalid_items`, and `items` on any other stage with
-  `400 unexpected_items`. An item with any other field is `400 invalid_body`. The run stays where it was.
+  `400 unexpected_items`. An item with any other field, or a field or `items` written twice, is
+  `400 invalid_body`. The run stays where it was.
 
 **The items decide**, whatever `status` the receipt has. The stage passes only when every target succeeded.
 
@@ -352,21 +357,31 @@ sends one receipt with `items`:
 | otherwise one or more `failed` or `skipped` | `targets_failed` |
 | left out | `items_missing` |
 | an empty list, `[]` | `no_targets` |
+| another number of targets than before for the same list | `plan_changed` |
 
 - **Nothing is changed twice by itself.** Once a target succeeded or is unknown, or when `items` is left
-  out, there is no retry: the stage goes to `failed` or `on_fail`. A person's `retry` still runs it again.
+  out, there is no retry: the stage goes to `failed` or `on_fail`. A person's `retry` still runs it again,
+  and does not bring the automatic retries back.
   Items with the reason `cancelled`, `interrupted`, `timed_out`, `unreachable` or `unknown_state` count as
   unknown, whatever their status. When every target failed or was skipped, retries work as usual.
 - **An empty list is not a success.** Where finding nothing is fine, let the listing stage say so with a
   `result` and route around this stage.
 - **A refusal halfway** (`denied` or `needs_approval` after a target was changed) is a failure, so its undo runs.
+- **One list, one count.** Target numbers always follow the original list, also when `from_stage` names
+  another `for_each` stage. Every stage over that list must report the same number of targets, until the
+  listing stage runs again. The first count comes from the client, and the cell cannot check it.
 - An `only_on_fail` stage may have `for_each`. `from_stage` then names the `for_each` stage it undoes, or the
-  stage that listed the targets. An empty list is fine there when no target was changed; otherwise the undo failed.
+  stage that listed the targets. It reports the whole list. The undo succeeds only when every target that was
+  changed, or is unknown, is `succeeded`; one that is known to be unchanged may be `skipped`.
+- An undo is not sent at all when no target was changed. The run goes on as if it had succeeded.
+- When the listing stage ran again after a target was changed, the old numbers no longer fit the list, so the
+  undo runs but the run ends as `undo_failed`, for a person to look at.
 
 The checker also refuses a `from_stage` that is a gate, that is not earlier, or that the run can skip on the
 way; a child flow as `from_stage` when it declares no output besides its codes; `for_each` on any other kind
 of stage, with `sub_flow` or on a `finally` stage; `on_revise_stage` going back over a `for_each` stage that
-changes something; and a route on which the failure of such a stage goes back without a person.
+changes something; and every other way back over such a stage without a person: its own route, a later
+stage's, a loop's `else`, or a caller that starts the same child flow again. Only a person's own choice may go back.
 
 ## Values, conditions, locks and open waits (engine 8)
 
@@ -438,9 +453,8 @@ never stands in for a result the step did not report. Not on a gate or with `sub
 
 - On a gate, or inside `{"ask": {...}}`: the run waits until the person answers or cancels. An automatic
   `decline` is refused here. `expires_at_ms` is 0. It has no `timed_out` route, and `timeout_seconds` cannot be set with it.
-- **Retention**: such a run is kept until the person answers or cancels, however long that takes. Its data is
-  closed ids, counts and hashes only.
-  Its age counts again from the answer. An `expired` from the client on a parent gets `409 awaiting_human`.
+- **Retention**: such a run is kept until the person answers or cancels, however long that takes. It holds
+  only ids, counts and hashes, never text. Its age counts again from the answer. An `expired` from the client on a parent gets `409 awaiting_human`.
 - A loop without `max` is only for routes a person picks: a gate's `choices`, or a choice of an `ask`. It
   has no `else`. `max_steps` still caps the run.
 

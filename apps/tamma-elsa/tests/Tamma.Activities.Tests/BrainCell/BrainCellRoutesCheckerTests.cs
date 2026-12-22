@@ -104,7 +104,7 @@ public class BrainCellRoutesCheckerTests
     public void Else_chains_are_short_and_change_the_loop()
     {
         static string Chain(params string[] loops)
-            => loops.Reverse().Aggregate("\"ask\"", (rest, loop) => $"{{\"goto\": \"a\", \"loop\": \"{loop}\", \"else\": {rest}}}");
+            => loops.AsEnumerable().Reverse().Aggregate("\"ask\"", (rest, loop) => $"{{\"goto\": \"a\", \"loop\": \"{loop}\", \"else\": {rest}}}");
         Accepted(Loops, R("a", $"\"failed\": {Chain("l", "m", "n")}"));
         Refused("at most 3 elses", Loops, R("a", $"\"failed\": {Chain("l", "m", "n", "o")}"));
         Refused("must not use the same loop", Loops, R("a", $"\"failed\": {Chain("l", "l")}"));

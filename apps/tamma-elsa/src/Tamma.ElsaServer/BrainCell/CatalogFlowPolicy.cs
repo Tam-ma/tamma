@@ -291,8 +291,8 @@ public sealed record CatalogFlowState
 
     public Dictionary<string, int> Attempts { get; init; } = new(StringComparer.Ordinal);
 
-    /// <summary>The <c>for_each</c> stages that changed a target, or may have. Null while there is none.</summary>
-    public List<string>? ChangedStages { get; init; }
+    /// <summary>What the <c>for_each</c> stages reported. Null while none has.</summary>
+    public CatalogTargetState? Targets { get; init; }
 
     // Set only by versions that use routes.
 
@@ -854,7 +854,7 @@ public static partial class CatalogFlowPolicy
             ProtocolVersion = BrainCellProtocolVersion.Normalize(protocolVersion ?? BrainCellProtocolVersion.V3),
             StageIndex = spec.UsesRoutes ? NextNormal(spec.Stages, -1) : 0,
         };
-        return AtDepthLimit(spec.UsesRoutes ? Arrive(state, state.StageIndex) : state);
+        return Settled(spec.UsesRoutes ? Arrive(state, state.StageIndex) : state);
     }
 
     // ── Stage preparation (ExecuteStep / AwaitHuman / Terminal) ─────────
@@ -965,8 +965,11 @@ public static partial class CatalogFlowPolicy
 
     // ── Transitions ─────────────────────────────────────────────────────
 
+    /// <summary>Goes past every stage the cell does not hand out. An undo is the last thing the depth limit can lead to.</summary>
+    private static CatalogFlowState Settled(CatalogFlowState state) => PastEmptyUndos(AtDepthLimit(state));
+
     public static CatalogFlowState ApplyHumanResponse(CatalogFlowState state, bool timedOut, string? choice)
-        => AtDepthLimit(ApplyAnswer(state, timedOut, choice));
+        => Settled(ApplyAnswer(state, timedOut, choice));
 
     private static CatalogFlowState ApplyAnswer(CatalogFlowState state, bool timedOut, string? choice)
     {
@@ -998,7 +1001,7 @@ public static partial class CatalogFlowPolicy
     }
 
     public static CatalogFlowState Advance(CatalogFlowState state, string outcome, string? receiptJson)
-        => AtDepthLimit(Budgeted(ApplyReceipt(state, outcome, receiptJson), state.CurrentStage));
+        => Settled(Budgeted(ApplyReceipt(state, outcome, receiptJson), state.CurrentStage));
 
     private static CatalogFlowState Budgeted(CatalogFlowState state, CatalogStageSpec? last)
         => state.Spec.UsesRoutes ? RouteBudget(state, last) : WithinBudget(state, last);
@@ -1044,16 +1047,18 @@ public static partial class CatalogFlowPolicy
             catch (JsonException) { receipt = null; }
         }
 
+        var refused = receipt is not null && UnfinishedKey(outcome, receipt) is CatalogRouteKeys.Denied or CatalogRouteKeys.NeedsApproval;
+        if (!refused) progressed = WithNewList(progressed, stage);
+
         if (stage.SubFlow is not null) return ApplyChildResult(progressed, stage, outcome, receipt?.Result);
 
         if (receipt is null)
-            return FailOrRetry(progressed, stage, "invalid_receipt", $"Stage '{stage.StageId}' returned an unreadable receipt.", mayRetry: stage.ForEach is null);
+            return FailOrRetry(stage.ForEach is null ? progressed : WithTargets(progressed, stage, items: null), stage, "invalid_receipt", $"Stage '{stage.StageId}' returned an unreadable receipt.", mayRetry: stage.ForEach is null);
 
         var targets = stage.ForEach is null ? null : CatalogTargets.CountOf(receipt.Items);
         if (targets is not null)
         {
-            var refused = UnfinishedKey(outcome, receipt) is CatalogRouteKeys.Denied or CatalogRouteKeys.NeedsApproval;
-            if (targets.MayHaveChanged && (targets.Reported || !refused)) progressed = WithChanges(progressed, stage);
+            if (targets.Reported || !refused) progressed = WithTargets(progressed, stage, receipt.Items);
             // Refused halfway: earlier targets were changed, so this is a failure with something to undo.
             if (refused && targets is { Reported: true, MayHaveChanged: true }) return FailTargets(progressed, stage, targets);
         }
@@ -1062,8 +1067,15 @@ public static partial class CatalogFlowPolicy
         if (routed && UnfinishedKey(outcome, receipt) is { } unfinished)
             return RouteBudget(Take(progressed, stage, unfinished), unfinished == CatalogRouteKeys.Blocked ? stage : null);
 
-        // Running the stage again would do a confirmed action twice, so what is wrong with it is final.
-        var mayRetry = (!routed || receipt.ActionOutcome != ActionOutcome.Done) && targets?.MayHaveChanged != true;
+        if (targets is not null && IsOtherCount(progressed, stage, receipt.Items))
+        {
+            return Fail(progressed, stage, ReasonPlanChanged,
+                $"Stage '{stage.StageId}' did not report the same number of targets as before for the same list.");
+        }
+
+        // Running the stage again would do a confirmed action twice, so what is wrong with it is final. That
+        // holds for a target changed by any attempt: only a person may start another one.
+        var mayRetry = (!routed || receipt.ActionOutcome != ActionOutcome.Done) && !MayHaveChanged(progressed, stage);
 
         if (outcome is WaitForDesktopStepActivity.OutcomeBlocked or WaitForDesktopStepActivity.OutcomeDenied
             || receipt.Status == ReceiptStatus.Blocked
@@ -1100,10 +1112,8 @@ public static partial class CatalogFlowPolicy
         }
 
         // The items decide, whatever the receipt says about itself.
-        if (targets is { AllSucceeded: false } && (!targets.IsEmpty || receipt.Status != ReceiptStatus.Failed))
+        if (targets is not null && !AllDone(progressed, stage, targets, receipt.Items) && (!targets.IsEmpty || receipt.Status != ReceiptStatus.Failed))
         {
-            if (targets.IsEmpty && receipt.Status == ReceiptStatus.Succeeded && NothingToUndo(progressed, stage))
-                return routed ? Take(progressed, stage, CatalogRouteKeys.Pass) : AdvanceToNextStage(progressed);
             // Without a target another attempt finds the same empty list.
             return mayRetry && !targets.IsEmpty
                 ? FailOrRetry(progressed, stage, targets.Reason, targets.Describe(stage.StageId))
@@ -1121,7 +1131,7 @@ public static partial class CatalogFlowPolicy
 
         // An undo action counts only when the client says it was done.
         if (stage.OnlyOnFail && !string.IsNullOrWhiteSpace(stage.ActionKey) && receipt.ActionOutcome != ActionOutcome.Done)
-            return FailOrRetry(progressed, stage, "missing_action_done", $"Undo stage '{stage.StageId}' did not confirm its action.");
+            return FailOrRetry(progressed, stage, "missing_action_done", $"Undo stage '{stage.StageId}' did not confirm its action.", mayRetry);
 
         // Check review_vote / proof fields.
         var (proofState, proofReason) = EvaluateProof(stage, receipt);

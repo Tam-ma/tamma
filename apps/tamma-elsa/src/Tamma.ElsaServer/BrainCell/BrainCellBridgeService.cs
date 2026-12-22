@@ -150,6 +150,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
 
     /// <summary>"true" when the client declared <c>file_issue</c>; fan-out children inherit it.</summary>
     public const string PropFileIssue = "Tamma:BrainCell:FileIssue";
+    /// <summary>"true" when the flow, or a pinned child flow, has a <c>for_each</c> stage: only a client that knows it gets the run's steps.</summary>
+    public const string PropForEach = "Tamma:BrainCell:ForEach";
     /// <summary>Set when the run started as protocol v3 with <c>full_v3</c> granted (intervene needs it).</summary>
     public const string PropFullV3 = "Tamma:BrainCell:FullV3";
 
@@ -327,6 +329,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 var existingClient = await _runtime.CreateClientAsync(existing.Id, ct).ConfigureAwait(false);
                 var existingState = await existingClient.ExportStateAsync(ct).ConfigureAwait(false);
                 if (NeedsNewerCell(existingState) is { } tooOld) return tooOld;
+                if (PropString(existingState, PropForEach) is not null && !BrainCellCapabilities.Has(request.Capabilities, BrainCellCapabilities.ForEach))
+                    return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required");
                 _logger.LogDebug("Brain cell start replay for run {RunId} -> instance {InstanceId}",
                     request.RunId, existingState.Id);
                 return await RespondToStartAsync(existingClient, existingState, ct).ConfigureAwait(false);
@@ -417,6 +421,12 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 // drive the parent into spawning a child it cannot run.
                 properties[PropRequiresEngine] = Math.Max(flow.RequiresEngine, subflows.Values.Max(s => s.RequiresEngine))
                     .ToString(CultureInfo.InvariantCulture);
+            }
+            if (RepeatsPerTarget(flow) || subflows.Values.Any(s => s.ForEach))
+            {
+                if (!BrainCellCapabilities.Has(request.Capabilities, BrainCellCapabilities.ForEach))
+                    return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required");
+                properties[PropForEach] = "true";
             }
             var client = await _runtime.CreateClientAsync(ct).ConfigureAwait(false);
             await client.CreateAndRunInstanceAsync(new CreateAndRunWorkflowInstanceRequest
@@ -1954,7 +1964,9 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         [property: JsonPropertyName("sha256")] string? Sha256 = null,
         [property: JsonPropertyName("subflows"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         Dictionary<string, PinnedSubflow>? Subflows = null,
-        [property: JsonPropertyName("catalog")] bool Catalog = false);
+        [property: JsonPropertyName("catalog")] bool Catalog = false,
+        // The flow, or one below it, has a for_each stage.
+        [property: JsonPropertyName("for_each"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool ForEach = false);
 
     /// <summary>
     /// The versions a run of <paramref name="flow"/> starts its children on, fixed for the whole run: the
@@ -1987,10 +1999,14 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 below.Values.Select(s => s.RequiresEngine).Append(sub.RequiresEngine).Max(),
                 WorkflowSeeder.ReadCustomString(subRow.CustomProperties, BrainFlowKeys.FileSha256),
                 below.Count > 0 ? below : null,
-                DeclaresCatalogSpec(subRow));
+                DeclaresCatalogSpec(subRow),
+                RepeatsPerTarget(sub) || below.Values.Any(s => s.ForEach));
         }
         return (pins, null);
     }
+
+    private static bool RepeatsPerTarget(ResolvedFlow flow)
+        => flow.File is { } file && CatalogFlowPolicy.EffectiveSpecOf(file)?.Stages.Any(s => s.ForEach is not null) == true;
 
     private static bool DeclaresCatalogSpec(WorkflowDefinition row)
         => row.CustomProperties.ContainsKey(BrainFlowKeys.CatalogSpec);

@@ -80,6 +80,11 @@ public static class BrainFlowSubflows
             }
         }
 
+        bool RepeatsChanges(BrainFlowFile file, int level)
+            => specs[file.Key] is { } spec && (CatalogFlowPolicy.HasRepeatedChanges(spec)
+                || (level < MaxDepth && SubFlowsOf(spec).Any(s => PinOf(file, s) is { } pin
+                    && byKey.TryGetValue($"{s.WorkflowId}@{pin}", out var below) && RepeatsChanges(below, level + 1))));
+
         IEnumerable<string> CallProblems(CatalogStageSpec stage, CatalogSubFlow sub, BrainFlowFile child, CatalogFlowSpec caller)
         {
             var (contract, wrong) = ReadContract(child);
@@ -110,6 +115,8 @@ public static class BrainFlowSubflows
             if (!contract.GivesData && caller.Stages.Any(s => s.ForEach?.FromStage == stage.StageId))
                 yield return $"a for_each takes its targets from {child.Key}, which declares no output but its codes";
             if (!caller.UsesRoutes) yield break;
+            if (CatalogFlowPolicy.RunsAgainByItself(caller, stage) && RepeatsChanges(child, level: 1))
+                yield return $"only a person's choice may run {child.Key} again: it has a for_each stage that changes something";
             own.Add(CatalogFlowPolicy.OutcomeCompleted);
             var routed = stage.Routes?.Keys.Where(k => !CatalogRouteKeys.IsReserved(k)).ToList() ?? new List<string>();
             foreach (var missing in own.Except(routed))

@@ -272,7 +272,7 @@ public class BrainCellForEachTests
 
     private static CatalogFlowState Undoing(string from, params string[] targets)
     {
-        var state = Send(At(""" "on_fail": {"goto": "undo"} """, Each("undo", from, UndoFields)), Items(targets));
+        var state = Send(At(Writes + """, "on_fail": {"goto": "undo"} """, Each("undo", from, UndoFields)), Items(targets));
         state.CurrentStageId.Should().Be("undo");
         CatalogFlowPolicy.StepFor(state).ForEach!.FromStage.Should().Be(from);
         return state;
@@ -282,7 +282,7 @@ public class BrainCellForEachTests
     [TestCase("list")]
     public void An_undo_counts_only_when_every_target_was_undone(string from)
     {
-        Ended(Send(Undoing(from, "ok", "ok", "failed"), Items("ok", "ok")), "failed_and_undone");
+        Ended(Send(Undoing(from, "ok", "ok", "failed"), Items("ok", "ok", "skipped")), "failed_and_undone");
         Ended(Send(Undoing(from, "ok", "unknown"), Items("ok", "failed")), "undo_failed");
         Ended(Send(Undoing(from, "ok", "unknown"), Items("ok", "unknown")), "undo_failed");
         Ended(Send(Undoing(from, "ok", "failed"), null), "undo_failed");
@@ -290,11 +290,171 @@ public class BrainCellForEachTests
 
     [TestCase("each")]
     [TestCase("list")]
-    public void An_undo_of_nothing_is_done_only_when_nothing_was_changed(string from)
+    public void An_undo_that_leaves_out_or_skips_a_changed_target_failed(string from)
     {
-        Ended(Send(Undoing(from, "failed", "skipped"), Items()), "failed_and_undone");
+        Ended(Send(Undoing(from, "ok", "unknown", "skipped"), Items("ok", "skipped", "skipped")), "undo_failed");
+        Ended(Send(Undoing(from, "ok", "unknown", "skipped"), Items("ok", "ok")), "undo_failed");
+        Ended(Send(Undoing(from, "ok", "unknown", "skipped"), Items("ok", "ok", "ok")), "failed_and_undone");
         Ended(Send(Undoing(from, "ok", "failed"), Items()), "undo_failed");
         Ended(Send(Undoing(from, "unknown"), Items()), "undo_failed");
+    }
+
+    [Test]
+    public void After_a_stage_without_items_the_undo_skips_nothing()
+    {
+        CatalogFlowState Undo() => Send(At(Writes + """, "on_fail": {"goto": "undo"} """, Each("undo", "each", UndoFields)), null);
+        Ended(Send(Undo(), Items("ok", "skipped")), "undo_failed");
+        Ended(Send(Undo(), Items("ok", "ok")), "failed_and_undone");
+    }
+
+    [TestCase("each")]
+    [TestCase("list")]
+    public void An_undo_is_not_sent_when_no_target_was_changed(string from)
+    {
+        CatalogFlowState Fail(string undo, params string[] rest) => Send(At(Writes + """, "on_fail": {"goto": "undo"} """, rest.Prepend(undo).ToArray()), Items("failed", "skipped"));
+        var end = Fail(Each("undo", from, UndoFields));
+        Ended(end, "failed_and_undone");
+        end.Steps.Should().Be(2);
+        Ended(Fail(Each("undo", from, UndoFields + """, "human_approval_action": "sample.undo" """)), "failed_and_undone");
+        // The undo stages after it still run, and are not told of an output it never had.
+        var report = Fail(Each("undo", from, UndoFields), S("report", """ "only_on_fail": true, "reads_stages": ["undo"] """));
+        report.CurrentStageId.Should().Be("report");
+        CatalogFlowPolicy.StepFor(report).ReadsStages.Should().BeNull();
+        // A refusal before the first target changed nothing either.
+        Ended(Send(At(Writes + """, "routes": {"denied": {"goto": "undo"}} """, Each("undo", from, UndoFields)), Items(), action: ActionOutcome.Denied), "failed_and_undone");
+    }
+
+    [Test]
+    public void A_stage_that_changes_something_cannot_read_an_undo_that_may_be_skipped()
+        => Refused("can be skipped on the way here", "", S("list"), Each("each", "list", Writes + """, "routes": {"failed": {"goto": "undo"}} """),
+            Each("undo", "each", UndoFields), S("more", UndoFields + """, "reads_stages": ["undo"] """));
+
+    [Test]
+    public void A_successful_undo_never_runs_again()
+    {
+        var state = Send(At(Writes + """, "on_fail": {"goto": "undo"} """, Each("undo", "each", UndoFields + """, "action_key": "sample.undo", "max_retries": 3 """)), Items("ok", "failed"));
+        // Every target is undone, but the action is not confirmed.
+        Ended(Send(state, Items("ok", "ok")), "undo_failed");
+    }
+
+    // ── one list, one count ─────────────────────────────────────────────
+
+    [Test]
+    public void A_second_stage_over_the_same_list_needs_the_same_number_of_targets()
+    {
+        foreach (var from in new[] { "list", "each" })
+        {
+            CatalogFlowState Second() => Send(At("", Each("second", from, """ "max_retries": 3 """)), Items("ok", "ok", "ok"));
+            Ended(Send(Second(), Items("ok", "ok")), "plan_changed");
+            Ended(Send(Second(), Items("ok", "ok", "ok", "ok")), "plan_changed");
+            Ended(Send(Second(), Items("ok", "ok", "ok")), null, DesktopDirectiveKinds.Complete);
+        }
+        // Another list has its own number.
+        var other = Send(Send(At("", S("more"), Each("second", "more")), Items("ok", "ok")), null);
+        Ended(Send(other, Items("ok")), null, DesktopDirectiveKinds.Complete);
+    }
+
+    private const string AskAgain = """ "routes": {"failed": {"ask": {"choices": {"again": {"goto": "list", "loop": "l"}, "retry": "retry"}}}} """;
+
+    private static CatalogFlowState Asked(string choice, string fields = "", string undo = "")
+    {
+        var state = CatalogFlowPolicy.Initial("sample", Flow(""" "loops": {"l": {"max": 3}} """,
+            new[] { S("list"), Each("each", "list", AskAgain + fields) }.Concat(undo.Length > 0 ? new[] { undo } : Array.Empty<string>()).ToArray()));
+        return Stored(CatalogFlowPolicy.ApplyHumanResponse(Send(Send(state, null), Items("ok", "failed")), false, choice));
+    }
+
+    [Test]
+    public void A_retry_keeps_the_number_until_the_list_is_made_again()
+    {
+        Send(Asked("retry"), Items("ok")).PendingAsk!.ReasonCode.Should().Be("plan_changed");
+        Ended(Send(Asked("retry"), Items("ok", "ok")), null, DesktopDirectiveKinds.Complete);
+        var again = Asked("again");
+        again.CurrentStageId.Should().Be("list");
+        Ended(Send(Send(again, null), Items("ok")), null, DesktopDirectiveKinds.Complete);
+    }
+
+    [Test]
+    public void A_list_that_could_not_be_read_sets_no_number()
+    {
+        var state = Send(At(""" "routes": {"failed": "ask"} """), Items("failed:truncated_stage_output"));
+        state = Stored(CatalogFlowPolicy.ApplyHumanResponse(state, false, "retry"));
+        Ended(Send(state, Items("ok", "ok")), null, DesktopDirectiveKinds.Complete);
+    }
+
+    [TestCase("retry")]
+    [TestCase("again")]
+    public void A_persons_retry_does_not_bring_automatic_ones_back(string choice)
+    {
+        var state = Asked(choice, """, "max_retries": 3 """);
+        if (choice == "again") state = Send(state, null);
+        // This attempt changed nothing, but the one before it did.
+        var after = Send(state, Items("failed", "skipped"));
+        after.PendingAsk!.ReasonCode.Should().Be("targets_failed");
+        Stored(CatalogFlowPolicy.ApplyHumanResponse(after, false, "retry")).CurrentStageId.Should().Be("each", "a person may still go on");
+    }
+
+    [Test]
+    public void Changes_made_from_an_earlier_list_cannot_be_called_undone()
+    {
+        const string flow = """ "loops": {"l": {"max": 3}} """;
+        var routes = """ "routes": {"failed": {"goto": "undo"}, "blocked": {"ask": {"choices": {"again": {"goto": "list", "loop": "l"}}}}} """;
+        var state = Send(CatalogFlowPolicy.Initial("sample", Flow(flow, S("list"), Each("each", "list", routes), Each("undo", "each", UndoFields))), null);
+        state = Stored(CatalogFlowPolicy.ApplyHumanResponse(Send(state, Items("ok", "failed"), ReceiptStatus.Blocked), false, "again"));
+        state = Send(Send(state, null), Items("ok", "failed"));
+        state.CurrentStageId.Should().Be("undo");
+        Ended(Send(state, Items("ok", "ok")), "undo_failed");
+    }
+
+    // ── no way back without a person ────────────────────────────────────
+
+    private const string Again = "only a person's choice may run a for_each stage that changes something again";
+
+    [Test]
+    public void No_later_stage_goes_back_over_changed_targets_by_itself()
+    {
+        const string loops = """ "loops": {"l": {"max": 2}, "m": {"max": 2}} """;
+        const string back = """{"goto": "each", "loop": "l"}""";
+        string R(string id, string routes, string more = "") => S(id, $"\"routes\": {{{routes}}}{more}");
+        void No(params string[] rest) => Refused(Again, loops, new[] { S("list"), Each("each", "list", Writes) }.Concat(rest).ToArray());
+        void Yes(params string[] rest) => Accepted(loops, new[] { S("list"), Each("each", "list", Writes) }.Concat(rest).ToArray());
+
+        No(R("verify", $"\"failed\": {back}"));
+        No(R("verify", """ "failed": {"goto": "list", "loop": "l"} """));
+        No(R("verify", $"\"pass\": {back}"));
+        No(R("verify", $"\"choice\": {back}, \"y\": \"next\"", """, "result": ["choice", "y"] """));
+        // Through another stage, and through an else.
+        No(R("verify", """ "failed": {"goto": "fix"} """), R("fix", """ "pass": {"goto": "list", "loop": "l"} """));
+        No(S("a"), R("verify", $"\"failed\": {{\"goto\": \"a\", \"loop\": \"m\", \"else\": {back}}}"));
+        // A person who only let the run go on, and a wait nobody answered.
+        No(Gate("ok", """ "choices": {"go": "Go"}, "routes": {"go": "next"} """), R("verify", $"\"failed\": {back}"));
+        No(Gate("ok", $"\"routes\": {{\"timed_out\": {back}}}"));
+
+        Yes(R("verify", $"\"failed\": {{\"ask\": {{\"choices\": {{\"again\": {back}, \"stop\": \"halt\"}}}}}}"));
+        Yes(Gate("ok", $"\"choices\": {{\"again\": \"Again\", \"go\": \"Go\"}}, \"routes\": {{\"again\": {back}, \"go\": \"next\"}}"));
+        Yes(S("a"), R("verify", """ "failed": {"goto": "a", "loop": "l"} """));
+        Accepted(loops, S("list"), Each("each", "list"), R("verify", $"\"failed\": {back}"));
+    }
+
+    [Test]
+    public void Its_own_pass_or_result_does_not_go_back_either()
+    {
+        const string loops = """ "loops": {"l": {"max": 2}} """;
+        Refused(Again, loops, S("list"), Each("each", "list", Writes + """, "routes": {"pass": {"goto": "each", "loop": "l", "else": "next"}} """));
+        Refused(Again, loops, S("list"), Each("each", "list", Writes + """, "result": ["more", "done"], "routes": {"more": {"goto": "list", "loop": "l"}, "done": "next"} """));
+    }
+
+    [Test]
+    public void A_caller_does_not_repeat_a_child_that_changes_targets_by_itself()
+    {
+        BrainFlowFile Caller(string failed) => SampleSubFlows.File("plan", Flow(""" "loops": {"l": {"max": 2}} """,
+            Sub("run", "sample-child", Plain), S("verify", $"\"routes\": {{\"failed\": {failed}}}")));
+        BrainFlowFile Child(string fields) => SampleSubFlows.File("sample-child", Flow("", S("list"), Each("each", "list", fields)));
+        const string back = """{"goto": "run", "loop": "l"}""";
+        IReadOnlyList<BrainFlowSubflows.RefusedFlow> Check(string failed, string fields) => BrainFlowSubflows.Check(new[] { Caller(failed), Child(fields) }).Refused;
+
+        Check(back, Writes).Single().Problems.Single().Detail.Should().Contain("only a person's choice may run");
+        Check(back, "").Should().BeEmpty();
+        Check($"{{\"ask\": {{\"choices\": {{\"again\": {back}}}}}}}", Writes).Should().BeEmpty();
     }
 
     // ── saved state and old flows ───────────────────────────────────────
@@ -304,10 +464,10 @@ public class BrainCellForEachTests
     {
         var state = Start(S("a"), S("b"));
         var json = CatalogFlowPolicy.Serialize(state);
-        json.Should().NotContain("for_each").And.NotContain("changedStages");
+        json.Should().NotContain("for_each").And.NotContain("\"targets\"");
         var next = Send(CatalogFlowPolicy.Deserialize(json), null);
         next.CurrentStageId.Should().Be("b");
-        CatalogFlowPolicy.Serialize(next).Should().NotContain("changedStages");
+        CatalogFlowPolicy.Serialize(next).Should().NotContain("\"targets\"");
     }
 
     [Test]
@@ -358,6 +518,18 @@ public class BrainCellForEachTests
                      "cancelled", "interrupted", "timed_out", "unreachable", "governance_denied", "unknown_state", "too_many_items" })
             Valid($$"""[{"id": "target-0", "status": "failed", "reason_code": "{{code}}"}]""").Should().BeTrue(code);
     }
+
+    [TestCase("""{"id": "target-0", "status": "failed", "reason_code": "failed", "status": "succeeded"}""")]
+    [TestCase("""{"id": "target-0", "id": "target-0", "status": "succeeded"}""")]
+    [TestCase("""{"id": "target-0", "status": "failed", "reason_code": null, "reason_code": "failed"}""")]
+    public void A_field_written_twice_cannot_be_read(string item)
+        => FluentActions.Invoking(() => BrainCellWire.Deserialize<StepReceipt>($$"""{"status": "succeeded", "items": [{{item}}]}""")).Should().Throw<JsonException>();
+
+    [TestCase("""[{"id": "target-0", "status": "failed", "reason_code": "failed"}]""")]
+    [TestCase("null")]
+    public void Items_written_twice_cannot_be_read(string first)
+        => FluentActions.Invoking(() => BrainCellWire.Deserialize<StepReceipt>(
+            $$"""{"status": "succeeded", "items": {{first}}, "items": [{"id": "target-0", "status": "succeeded"}]}""")).Should().Throw<JsonException>();
 
     [Test]
     public void An_item_with_any_other_field_cannot_be_read()

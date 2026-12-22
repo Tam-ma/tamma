@@ -2122,6 +2122,12 @@ public static class BrainCellCapabilities
     /// </summary>
     public const string FileIssue = "file_issue";
 
+    /// <summary>
+    /// The client repeats a step that carries <c>for_each</c>. One without it would ignore the field and
+    /// run the step once, so it cannot start a flow that uses it, itself or in a child flow.
+    /// </summary>
+    public const string ForEach = "for_each";
+
     public static bool Has(IEnumerable<string>? capabilities, string capability)
         => capabilities?.Any(c => string.Equals(c?.Trim(), capability, StringComparison.OrdinalIgnoreCase)) == true;
 }
@@ -2175,10 +2181,9 @@ public static class BrainCellWire
 
     public static string Serialize<T>(T value) => JsonSerializer.Serialize(value, Options);
 
-    public static T Deserialize<T>(string json)
-        => JsonSerializer.Deserialize<T>(json, Options) ?? throw new JsonException("null payload");
+    public static T Deserialize<T>(string json) => Deserialize<T>(System.Text.Encoding.UTF8.GetBytes(json).AsSpan());
 
-    /// <summary>Reads a request body. A name that an object has twice is refused before anything is used.</summary>
+    /// <summary>Reads a message, such as a request body. A name that an object has twice is refused before anything is used (<see cref="JsonNames"/>).</summary>
     public static T Deserialize<T>(ReadOnlySpan<byte> json)
     {
         JsonNames.RequireUnique(json);
