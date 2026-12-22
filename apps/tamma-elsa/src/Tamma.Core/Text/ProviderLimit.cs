@@ -98,30 +98,43 @@ public static class ProviderLimit
 
     /// <summary>A retry time of an hour or less ("retry in 36.5s", "7m12s"). A wait of
     /// days, or "retry after 86400 seconds", is not short.</summary>
-    private static bool HasShortRetry(string text)
+    private static bool HasShortRetry(string text) => RetrySeconds(text).Any(s => s <= ShortWindowSeconds);
+
+    /// <summary>The first retry time an error text gives ("try again in 1.5s"), or null.</summary>
+    public static TimeSpan? RetryWait(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return null;
+        try
+        {
+            foreach (var seconds in RetrySeconds(text))
+                return seconds <= TimeSpan.FromDays(366).TotalSeconds ? TimeSpan.FromSeconds(seconds) : null;
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            // Too odd to read quickly: no time.
+        }
+        return null;
+    }
+
+    private static IEnumerable<double> RetrySeconds(string text)
     {
         foreach (Match m in RetryIn.Matches(text))
         {
-            double seconds;
             if (m.Groups["m"].Success)
             {
-                seconds = double.Parse(m.Groups["m"].Value, System.Globalization.CultureInfo.InvariantCulture) * 60
+                yield return double.Parse(m.Groups["m"].Value, System.Globalization.CultureInfo.InvariantCulture) * 60
                     + double.Parse(m.Groups["s"].Value, System.Globalization.CultureInfo.InvariantCulture);
+                continue;
             }
-            else
+            var n = double.Parse(m.Groups["n"].Value, System.Globalization.CultureInfo.InvariantCulture);
+            var unit = m.Groups["u"].Value.ToLowerInvariant();
+            yield return unit switch
             {
-                var n = double.Parse(m.Groups["n"].Value, System.Globalization.CultureInfo.InvariantCulture);
-                var unit = m.Groups["u"].Value.ToLowerInvariant();
-                seconds = unit switch
-                {
-                    "ms" => n / 1000,
-                    "h" or "hour" or "hours" => n * 3600,
-                    _ when unit.StartsWith('m') => n * 60,
-                    _ => n,
-                };
-            }
-            if (seconds <= ShortWindowSeconds) return true;
+                "ms" => n / 1000,
+                "h" or "hour" or "hours" => n * 3600,
+                _ when unit.StartsWith('m') => n * 60,
+                _ => n,
+            };
         }
-        return false;
     }
 }

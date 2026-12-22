@@ -51,6 +51,10 @@ public sealed class LlmCallResponseMapper : ILlmCallResponseMapper
             FailureCode = run.FailureCode,
             FailureReason = run.FailureReason,
             HttpStatusCode = run.HttpStatusCode,
+            ProviderFailure = run.Success
+                ? null
+                : Tamma.Core.Text.ProviderFailureReasons.From(run.FailureCode, run.ProviderError),
+            ProviderResetsAt = run.Success ? null : run.ProviderError?.ResetsAt,
             NoFailover = run.NoFailover,
             ChangedTools = run.ChangedTools,
             Handover = run.Handover,

@@ -142,13 +142,11 @@ public class RecordDiagnosticsInlineActivity : CodeActivity
     }
 
     /// <summary>
-    /// The provider refused the account itself (a billing or sign-in refusal, or its key: HTTP
-    /// 401/403), read from its own error message and status only; the API reads the same rule
-    /// (<see cref="Tamma.Core.Text.ProviderWire.RefusesAccount"/>).
+    /// The provider refused the account itself (a billing or sign-in refusal, or its key), as
+    /// the API said (<see cref="Tamma.Core.Text.ProviderFailureReasons"/>).
     /// </summary>
     internal static bool IsAccountRefusal(ProviderAttemptDiagnostic d) =>
-        !d.Succeeded && DiagnosticFailureCodes.CountsAsProviderFailure(d) && d.FailureCode != DiagnosticFailureCodes.Budget
-        && Tamma.Core.Text.ProviderWire.RefusesAccount(d.ErrorMessage, d.HttpStatusCode);
+        !d.Succeeded && Tamma.Core.Text.ProviderFailureReasons.RefusesAccount(d.ProviderFailure);
 
     /// <summary>How often a provider's ordinary successes are reported, per tenant.</summary>
     internal static readonly TimeSpan SuccessReportInterval = TimeSpan.FromMinutes(1);
@@ -177,15 +175,12 @@ public class RecordDiagnosticsInlineActivity : CodeActivity
 
     /// <summary>
     /// A failure that is the provider's own (port of tamma-desktop #630): not one Tamma decided
-    /// itself (entitlement, spend cap, config, loop limit, empty or invalid output). The API's
-    /// reporter reads the same rule (<see cref="Tamma.Core.Text.ProviderWire.IsProvidersOwn"/>).
+    /// itself (entitlement, spend cap, config, loop limit, empty or invalid output).
     /// </summary>
-    internal static bool IsProvidersOwnFailure(ProviderAttemptDiagnostic d)
-    {
-        if (d.Succeeded || !DiagnosticFailureCodes.CountsAsProviderFailure(d)) return false;
-        if (d.FailureCode == DiagnosticFailureCodes.Budget) return false;
-        return Tamma.Core.Text.ProviderWire.IsProvidersOwn(d.ErrorMessage);
-    }
+    internal static bool IsProvidersOwnFailure(ProviderAttemptDiagnostic d) =>
+        DiagnosticFailureCodes.CountsAsProviderFailure(d)
+        && d.FailureCode != DiagnosticFailureCodes.Budget
+        && d.ProviderFailure != Tamma.Core.Text.ProviderFailureReasons.TammaDecided;
 
     private async Task ReportProviderHealthAsync(
         ActivityExecutionContext context, string providerName, ProviderAttemptDiagnostic diagnostic,
@@ -213,8 +208,8 @@ public class RecordDiagnosticsInlineActivity : CodeActivity
             var chain = ChainNames(ProviderChainProp.GetOrDefault(context));
             var fallback = diagnostic.NoFailover ? null : NextProvider(chain, providerName, cbStates);
             await api.RecordProviderFailureAsync(
-                providerName, diagnostic.ErrorMessage, tenantId, context.CancellationToken,
-                diagnostic.FailureCode, diagnostic.HttpStatusCode, fallback,
+                providerName, diagnostic.ProviderFailure, tenantId, context.CancellationToken,
+                diagnostic.ProviderResetsAt, fallback,
                 held: diagnostic.NoFailover, chain: chain).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)

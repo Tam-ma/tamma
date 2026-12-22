@@ -102,6 +102,10 @@ public sealed record AgentRunResult
     /// was made.</summary>
     public int? HttpStatusCode { get; init; }
 
+    /// <summary>What the provider's error said, as values (status, known code, request id, limit
+    /// kind, reset time). <c>null</c> when no provider answered with an error.</summary>
+    public Tamma.Core.Text.ProviderCallError? ProviderError { get; init; }
+
     /// <summary>The provider's own status when <see cref="HttpStatusCode"/> was remapped: a
     /// refused account that came with a status the engine retries (0, 429, 5xx) carries 403
     /// instead (tamma-desktop #897). <c>null</c> when nothing was remapped.</summary>

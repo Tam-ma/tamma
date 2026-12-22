@@ -53,7 +53,9 @@ public class DocumentEngineWriteSeamTests
         var act = async () => await client.PersistDocumentAsync(
             new PersistDocumentRequest("{}", null), "tenant");
 
-        await act.Should().ThrowAsync<HttpRequestException>();
+        // The status only: an error body can repeat the document.
+        (await act.Should().ThrowAsync<HttpRequestException>())
+            .Which.Message.Should().Contain("400").And.NotContain("INVALID_BODY");
     }
 
     [Test]

@@ -106,10 +106,10 @@ public class UpdateCodeIndexActivity : CodeActivity
             }
             else
             {
-                var body = await response.Content.ReadAsStringAsync();
+                // The body can carry an embedding provider's error, so only the status is logged.
                 _logger?.LogWarning(
-                    "UpdateCodeIndex: Index trigger returned HTTP {StatusCode}: {Body}",
-                    (int)response.StatusCode, body);
+                    "UpdateCodeIndex: Index trigger returned HTTP {StatusCode}",
+                    (int)response.StatusCode);
             }
         }
         catch (Exception ex)
