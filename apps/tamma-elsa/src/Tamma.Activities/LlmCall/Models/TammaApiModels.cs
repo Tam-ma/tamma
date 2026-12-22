@@ -12,37 +12,6 @@ namespace Tamma.Activities.LlmCall.Models;
 // ============================================================
 
 /// <summary>
-/// Response shape for <c>GET /api/v1/agents/{role}/resolve</c>.
-/// Matches <c>Tamma.Api.Services.Agents.ResolvedAgentConfig</c>.
-/// </summary>
-public record AgentResolveResult(
-    [property: JsonPropertyName("role")] string Role,
-    [property: JsonPropertyName("handle")] string Handle,
-    [property: JsonPropertyName("provider")] string Provider,
-    [property: JsonPropertyName("model")] string Model,
-    [property: JsonPropertyName("temperature")] double Temperature,
-    [property: JsonPropertyName("maxTokens")] int MaxTokens,
-    [property: JsonPropertyName("tokenBudget")] int TokenBudget,
-    [property: JsonPropertyName("tools")] string[]? Tools,
-    [property: JsonPropertyName("systemPrompt")] string? SystemPrompt,
-    [property: JsonPropertyName("source")] string? Source,
-    [property: JsonPropertyName("phase")] string? Phase,
-    [property: JsonPropertyName("maxBudgetUsd")] decimal? MaxBudgetUsd,
-    [property: JsonPropertyName("permissionMode")] string? PermissionMode,
-    [property: JsonPropertyName("allowedTools")] string[]? AllowedTools
-);
-
-/// <summary>
-/// Request body for <c>POST /api/v1/agents/resolve-for-phase</c>.
-/// </summary>
-public record ResolveForPhaseRequest(
-    [property: JsonPropertyName("phase")] string Phase,
-    [property: JsonPropertyName("role")] string? Role,
-    [property: JsonPropertyName("taskType")] string? TaskType,
-    [property: JsonPropertyName("taskOverrides")] object? TaskOverrides
-);
-
-/// <summary>
 /// Response for <c>GET /api/providers/health/providers/{key}</c>. Matches
 /// <c>ProviderHealthDto</c> semantically — the fields here are those the
 /// simplified activities need.

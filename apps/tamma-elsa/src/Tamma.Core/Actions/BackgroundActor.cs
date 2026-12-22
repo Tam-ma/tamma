@@ -42,9 +42,6 @@ public enum BackgroundActor
     /// <summary><c>Tamma.ElsaServer.WorkflowSeeder</c>.</summary>
     [Wire("workflow-seeder")] WorkflowSeeder,
 
-    /// <summary><c>Tamma.ElsaServer.AgentSeeder</c>.</summary>
-    [Wire("agent-seeder")] AgentSeeder,
-
     /// <summary><c>Tamma.ElsaServer.Workflows.TenantScheduledTriggerService</c>
     /// — Story 41-30, the tenant-aware scheduled-trigger seam: dispatches any
     /// registered workflow definition per tenant per cron window, at most once

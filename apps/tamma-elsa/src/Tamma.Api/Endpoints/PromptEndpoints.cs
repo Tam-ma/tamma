@@ -81,6 +81,11 @@ public static class PromptEndpoints
     private static IResult Unavailable() => Results.Json(
         new { error = "The prompt store's prompts are not available", code = PromptStoreService.UnavailableCode }, statusCode: StatusCodes.Status503ServiceUnavailable);
 
+    /// <summary>503 while the prompts cannot be used, 404 when there is none for the role.</summary>
+    internal static int StatusOf(TammaError error) => error.Code == PromptStoreService.UnavailableCode
+        ? StatusCodes.Status503ServiceUnavailable
+        : StatusCodes.Status404NotFound;
+
     private static IResult NotResolved(TammaError error) => error.Code == PromptStoreService.UnavailableCode
         ? Unavailable()
         : Results.NotFound(new { error = "No prompt available for this role/action" });

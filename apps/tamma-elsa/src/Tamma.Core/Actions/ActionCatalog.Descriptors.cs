@@ -990,8 +990,6 @@ public static partial class ActionCatalog
             "Tamma.ElsaServer.Workflows.TenantDeleteRequestedTrigger", reversible: false),
         Automation(BackgroundActor.WorkflowSeeder, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Workflow seeder", "Seeds Elsa workflow definitions at startup.",
             "Tamma.ElsaServer.WorkflowSeeder"),
-        Automation(BackgroundActor.AgentSeeder, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Agent seeder", "Seeds agent definitions at startup.",
-            "Tamma.ElsaServer.AgentSeeder"),
         // Story 41-30 — the tenant-aware scheduled-trigger seam. Mutating at
         // Min (the ProviderSettingsStorePrimingService precedent for risk
         // honesty + the behaviour-preserving default rule): the service

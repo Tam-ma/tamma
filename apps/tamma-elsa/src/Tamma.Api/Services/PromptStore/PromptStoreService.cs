@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using Tamma.Api.Services.Agents;
 using Tamma.Api.Services.PromptStore.Published;
 using Tamma.Core;
 using Tamma.Core.Text;
@@ -456,6 +457,31 @@ public sealed class PromptStoreService
         }
 
         return (await FindPublishedSystemAsync(role))?.Body;
+    }
+
+    /// <summary>
+    /// The role's system prompt for a caller that cannot go on without one: the tenant's own, else the published
+    /// <c>role/_system</c>. An old role name is read as the role it stands for (<see cref="RolePhaseMap.NormalizeRole"/>).
+    /// </summary>
+    /// <exception cref="TammaError">
+    /// The store has none for this role (<c>PROMPT.RESOLVE.NO_DEFAULT</c>) or cannot be used now
+    /// (<see cref="UnavailableCode"/>). The message names the role.
+    /// </exception>
+    public async Task<string> RequireRoleSystemAsync(Guid? tenantId, string role)
+    {
+        role = RolePhaseMap.NormalizeRole(role);
+        string? text;
+        try
+        {
+            text = tenantId is { } tenant
+                ? await ResolveRoleSystemForTenantAsync(tenant, role)
+                : (await FindPublishedSystemAsync(role))?.Body;
+        }
+        catch (TammaError ex) when (ex.Code == UnavailableCode)
+        {
+            throw Unavailable($"No system prompt for role '{role}': {ex.Message}", null);
+        }
+        return string.IsNullOrWhiteSpace(text) ? throw NoPromptError(role, PublishedPrompt.SystemName, userId: null, tenantId) : text;
     }
 
     /// <summary>

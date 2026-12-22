@@ -68,14 +68,13 @@ public record TriggerCiRequest(
 
 /// <summary>
 /// Audit finding 001 — restored the TS shape that all 11 deployed Elsa
-/// activities POST: <c>{prompt, role?, analysisType?, repository?,
+/// activities POST: <c>{prompt, role?, repository?,
 /// enableTools?, model?, maxBudgetUsd?, cwd?}</c>. The original
 /// <c>{TaskType, Context}</c> bound nothing useful.
 /// </summary>
 public record ExecuteTaskRequest(
     string Prompt,
     string? Role,
-    string? AnalysisType,
     string? Repository,
     bool? EnableTools,
     string? Model,

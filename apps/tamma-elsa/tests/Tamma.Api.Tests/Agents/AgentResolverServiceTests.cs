@@ -4,6 +4,9 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using NUnit.Framework;
 using Tamma.Api.Services.Agents;
+using Tamma.Api.Services.PromptStore;
+using Tamma.Api.Tests.PromptStore.Published;
+using Tamma.Core;
 using Tamma.Data.Entities;
 using Tamma.Data.Repositories;
 
@@ -17,15 +20,44 @@ namespace Tamma.Api.Tests.Agents;
 public class AgentResolverServiceTests
 {
     private Mock<IAgentConfigRepository> _repoMock = null!;
+    private Mock<IPromptRepository> _overrides = null!;
     private AgentResolverService _service = null!;
 
     [SetUp]
     public void SetUp()
     {
         _repoMock = new Mock<IAgentConfigRepository>(MockBehavior.Strict);
+        _overrides = new Mock<IPromptRepository>();
         _service = new AgentResolverService(
             _repoMock.Object,
-            NullLogger<AgentResolverService>.Instance);
+            NullLogger<AgentResolverService>.Instance,
+            new PromptStoreService(_overrides.Object, MadeUpPrompts.State(RolePhaseMap.ValidRoles
+                .Where(role => role != "support")
+                .ToDictionary(role => $"{role}/_system", role => SignedPromptStore.File(MadeUpPrompts.System(role))))));
+    }
+
+    [Test]
+    public async Task ResolveAsync_SystemPrompt_IsTheStoresRolePrompt()
+        => (await _service.ResolveAsync(null, "implementer")).SystemPrompt.Should().Be(MadeUpPrompts.System("developer"));
+
+    [Test]
+    public async Task ResolveAsync_SystemPrompt_TheTenantsOwnRolePromptWins()
+    {
+        var tenantId = Guid.NewGuid();
+        _repoMock.Setup(r => r.GetTenantConfigAsync(tenantId)).ReturnsAsync((JsonDocument?)null);
+        _overrides.Setup(r => r.GetByTenantAsync(tenantId, "role-system", "developer", null))
+            .ReturnsAsync(new PromptOverride { Template = "Made-up tenant text." });
+
+        (await _service.ResolveAsync(tenantId, "developer")).SystemPrompt.Should().Be("Made-up tenant text.");
+    }
+
+    [Test]
+    public async Task ResolveAsync_RoleWithoutAPromptInTheStore_FailsNamingTheRole()
+    {
+        var act = () => _service.ResolveAsync(null, "support");
+        var error = (await act.Should().ThrowAsync<TammaError>()).Which;
+        error.Code.Should().Be("PROMPT.RESOLVE.NO_DEFAULT");
+        error.Message.Should().Contain("support");
     }
 
     // -----------------------------------------------------------------------
@@ -71,7 +103,7 @@ public class AgentResolverServiceTests
         _repoMock.Setup(r => r.GetTenantConfigAsync(It.IsAny<Guid?>()))
             .ReturnsAsync((JsonDocument?)null);
 
-        foreach (var role in RolePhaseMap.ValidRoles)
+        foreach (var role in RolePhaseMap.ValidRoles.Where(r => r != "support"))
         {
             var result = await _service.ResolveAsync(null, role);
             result.Role.Should().Be(role);

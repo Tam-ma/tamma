@@ -26,12 +26,11 @@ public sealed record ExecuteTaskResult(
 
 /// <summary>
 /// Inputs for <see cref="IExecuteTaskService.ExecuteAsync"/>. Maps the
-/// deployed Elsa activity payloads <c>{prompt, role, analysisType?}</c>.
+/// deployed Elsa activity payloads <c>{prompt, role}</c>.
 /// </summary>
 public sealed record ExecuteTaskInput(
     string Prompt,
     string? Role,
-    string? AnalysisType,
     string? Repository,
     bool? EnableTools,
     string? Model,
@@ -60,6 +59,7 @@ public sealed record ExecuteTaskInput(
 /// </summary>
 public interface IExecuteTaskService
 {
+    /// <exception cref="Tamma.Core.TammaError">The prompt store has no system prompt for the role, or cannot be used now.</exception>
     Task<ExecuteTaskResult> ExecuteAsync(
         ExecuteTaskInput input,
         Guid? tenantId,

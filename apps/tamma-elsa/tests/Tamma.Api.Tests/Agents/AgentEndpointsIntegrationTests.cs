@@ -106,6 +106,7 @@ public class AgentEndpointsIntegrationTests
         // Exercise the service directly to prove merge end-to-end via the
         // service DI container, which the endpoint also uses.
         using var scope2 = ApiTestFixture.Factory.Services.CreateScope();
+        scope2.ServiceProvider.GetRequiredService<Tamma.Data.ITenantContext>().SetTenantId(tenantId);
         var resolver = scope2.ServiceProvider
             .GetRequiredService<Tamma.Api.Services.Agents.IAgentResolverService>();
         var resolved = await resolver.ResolveAsync(tenantId, "developer");

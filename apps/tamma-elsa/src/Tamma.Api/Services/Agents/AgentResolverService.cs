@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Tamma.Api.Services.PromptStore;
 using Tamma.Api.Services.PromptStore.Published;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
@@ -44,6 +45,9 @@ public sealed class AgentResolverService : IAgentResolverService
     private readonly IPersonaPromptResolver? _personaPrompts;
     private readonly PublishedPromptState _prompts = new();
 
+    // The system prompt of ResolveAsync, when the tenant's agent config sets none.
+    private readonly PromptStoreService? _promptStore;
+
     // Story 32-17 — the custom/private prompt seam (reads the agent's OWN
     // embedded ConfigJson.prompts, fail-loud). The CUSTOM branch of
     // MaterialiseAsync calls this when a private agent carries a non-empty
@@ -54,14 +58,17 @@ public sealed class AgentResolverService : IAgentResolverService
 
     public AgentResolverService(
         IAgentConfigRepository repo,
-        ILogger<AgentResolverService> logger)
-        : this(repo, null, logger) { }
+        ILogger<AgentResolverService> logger,
+        PromptStoreService? promptStore = null)
+        : this(repo, null, logger, promptStore) { }
 
     public AgentResolverService(
         IAgentConfigRepository repo,
         IConfiguration? configuration,
-        ILogger<AgentResolverService> logger)
+        ILogger<AgentResolverService> logger,
+        PromptStoreService? promptStore = null)
     {
+        _promptStore = promptStore;
         _repo = repo;
         _configuration = configuration;
         _logger = logger;
@@ -84,8 +91,9 @@ public sealed class AgentResolverService : IAgentResolverService
         IMissingConfigRecorder? missingConfig = null,
         IPersonaPromptResolver? personaPrompts = null,
         ICustomAgentPromptResolver? customAgentPrompts = null,
-        PublishedPromptState? prompts = null)
-        : this(repo, configuration, logger)
+        PublishedPromptState? prompts = null,
+        PromptStoreService? promptStore = null)
+        : this(repo, configuration, logger, promptStore)
     {
         _registry = registry;
         _agents = agents;
@@ -121,7 +129,15 @@ public sealed class AgentResolverService : IAgentResolverService
             }
         }
 
-        // 3) Validate
+        // 3) The system prompt, when the tenant's agent config sets none
+        if (string.IsNullOrWhiteSpace(resolved.SystemPrompt))
+        {
+            if (_promptStore is null)
+                throw new InvalidOperationException("Agent resolution needs the prompt store for the role's system prompt.");
+            resolved = resolved with { SystemPrompt = await _promptStore.RequireRoleSystemAsync(tenantId, role) };
+        }
+
+        // 4) Validate
         ValidateResolved(resolved);
         return resolved;
     }
