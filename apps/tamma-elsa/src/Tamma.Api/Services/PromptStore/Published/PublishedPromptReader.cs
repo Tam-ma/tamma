@@ -12,7 +12,7 @@ public sealed class PublishedPromptReader(
 {
     private const int MaxIndexBytes = 1024 * 1024;
 
-    /// <summary>A kept copy's signature is not checked again, so a test build keeps its own apart from the real store's.</summary>
+    /// <summary>A kept copy is used without its key once that key is retired, so a test build keeps its own apart from the real store's.</summary>
     private readonly string _name = (options.PublicKeys.ContainsKey(BrainFlowStoreOptions.TestKeyId) ? "test-store:" : "") + options.Channel;
 
     public PublishedPromptState State { get; } = state;
@@ -20,11 +20,16 @@ public sealed class PublishedPromptReader(
     /// <summary>The unset settings that keep the store from being read; empty when it can be.</summary>
     public IReadOnlyList<string> Missing => options.Missing;
 
-    /// <summary>Puts the kept copy in use, when there is one.</summary>
+    /// <summary>
+    /// Puts the kept copy in use, when there is one. Throws <see cref="BrainFlowRefusedException"/> when its envelope is not
+    /// the one of the kept number and hash, or its signature is wrong while the key is still trusted.
+    /// </summary>
     public async Task LoadKeptAsync(CancellationToken ct)
     {
         if (await kept.FindSetAsync(_name, ct).ConfigureAwait(false) is not { } set) return;
         var index = BrainFlowIndex.Open(Encoding.UTF8.GetBytes(set.Envelope), options.Channel, keys: null);
+        if (!index.IsKept(set.Seq, set.PayloadSha256)) throw new BrainFlowRefusedException(BrainFlowReasons.IndexChanged, $"kept {set.Seq}");
+        if (index.NamesKeyOf(options.PublicKeys)) BrainFlowIndex.Open(Encoding.UTF8.GetBytes(set.Envelope), options.Channel, options.PublicKeys);
         Use((await BuildAsync(index, fetch: false, ct).ConfigureAwait(false)).Set);
     }
 
@@ -41,7 +46,7 @@ public sealed class PublishedPromptReader(
         if (await kept.FindSetAsync(_name, ct).ConfigureAwait(false) is { } last) index.IsKept(last.Seq, last.PayloadSha256);
 
         var (set, texts) = await BuildAsync(index, fetch: true, ct).ConfigureAwait(false);
-        // Not kept: another API process has a newer one. The next check reads it.
+        // Not kept: another API process has a newer one, or another one with this number. The next check reads it.
         if (await kept.KeepAsync(_name, new KeptPromptSet(index.Seq, index.PayloadSha256, index.Envelope), texts, ct).ConfigureAwait(false)) Use(set);
     }
 

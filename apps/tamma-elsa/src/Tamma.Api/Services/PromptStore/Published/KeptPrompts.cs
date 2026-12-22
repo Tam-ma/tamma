@@ -14,7 +14,7 @@ public interface IKeptPrompts
     /// <summary>The kept files with these hashes, by hash.</summary>
     Task<IReadOnlyDictionary<string, byte[]>> FindTextsAsync(IReadOnlyCollection<string> sha256s, CancellationToken ct);
 
-    /// <summary>Keeps the files and the set together. False, and the set is left as it was, when a higher number is kept.</summary>
+    /// <summary>Keeps the files and the set together. False, and the set is left as it was, when a higher number, or another set with the same number, is kept.</summary>
     Task<bool> KeepAsync(string store, KeptPromptSet set, IReadOnlyDictionary<string, byte[]> texts, CancellationToken ct);
 }
 
@@ -50,7 +50,8 @@ public sealed class PostgresKeptPrompts(IDbContextFactory<ControlPlaneDbContext>
             VALUES ({store}, {set.Seq}, {set.PayloadSha256}, {set.Envelope})
             ON CONFLICT ("Store") DO UPDATE
             SET "Seq" = EXCLUDED."Seq", "PayloadSha256" = EXCLUDED."PayloadSha256", "Envelope" = EXCLUDED."Envelope"
-            WHERE kept_prompt_sets."Seq" <= EXCLUDED."Seq"
+            WHERE kept_prompt_sets."Seq" < EXCLUDED."Seq"
+               OR (kept_prompt_sets."Seq" = EXCLUDED."Seq" AND kept_prompt_sets."PayloadSha256" = EXCLUDED."PayloadSha256")
             """, ct).ConfigureAwait(false);
         await transaction.CommitAsync(ct).ConfigureAwait(false);
         return kept == 1;

@@ -191,6 +191,66 @@ public class PublishedPromptReaderTests
         (await act.Should().ThrowAsync<BrainFlowRefusedException>()).Which.Reason.Should().Be(BrainFlowReasons.IndexChanged);
     }
 
+    private static IEnumerable<TestCaseData> DamagedSets()
+    {
+        TestCaseData Case(string name, string reason, Func<KeptPromptSet, KeptPromptSet, KeptPromptSet> damage)
+            => new TestCaseData(reason, damage).SetArgDisplayNames(name);
+        yield return Case("an older envelope", BrainFlowReasons.IndexWentBack, (older, last) => last with { Envelope = older.Envelope });
+        yield return Case("an older number", BrainFlowReasons.IndexChanged, (older, last) => last with { Seq = older.Seq, Envelope = older.Envelope });
+        yield return Case("another signature", BrainFlowReasons.BadSignature, (older, last) => last with { Envelope = WithSignatureOf(older.Envelope, last.Envelope) });
+        yield return Case("not an envelope", BrainFlowReasons.BadIndex, (_, last) => last with { Envelope = last.Envelope[..40] });
+    }
+
+    private static string WithSignatureOf(string other, string envelope)
+    {
+        var changed = JsonNode.Parse(envelope)!;
+        changed["signatures"] = JsonNode.Parse(other)!["signatures"]!.DeepClone();
+        return changed.ToJsonString();
+    }
+
+    [TestCaseSource(nameof(DamagedSets))]
+    public async Task A_restart_on_a_damaged_kept_envelope_uses_nothing_until_the_store_is_read(
+        string reason, Func<KeptPromptSet, KeptPromptSet, KeptPromptSet> damage)
+    {
+        _store.Publish(1, Files(look: "Secret old look"));
+        await Reader().RefreshAsync(default);
+        var older = _kept.Sets["production"];
+        _store.Publish(2, Files());
+        await Reader().RefreshAsync(default);
+        var last = _kept.Sets["production"];
+        var damaged = damage(older, last);
+        _kept.Sets["production"] = damaged;
+
+        _state = new PublishedPromptState();
+        var act = () => Reader().LoadKeptAsync(default);
+        (await act.Should().ThrowAsync<BrainFlowRefusedException>()).Which.Reason.Should().Be(reason);
+        _state.Active.Should().BeNull();
+
+        await Reader().RefreshAsync(default);
+        Body(Look).Should().Be("Secret look");
+        _kept.Sets["production"].Should().Be(last, "reading the store repairs the row");
+    }
+
+    [Test]
+    public async Task A_kept_copy_whose_key_was_retired_is_still_used()
+    {
+        _store.Publish(1, Files());
+        await Reader().RefreshAsync(default);
+        _state = new PublishedPromptState();
+        await Reader(options: new BrainFlowStoreOptions()).LoadKeptAsync(default);
+        Body(Look).Should().Be("Secret look");
+    }
+
+    [Test]
+    public async Task Another_index_with_the_same_number_is_not_used_when_another_process_kept_its_own_first()
+    {
+        _store.Publish(1, Files());
+        _kept.BeforeKeep = () => _kept.Sets["production"] = new KeptPromptSet(1, "another", "x");
+        await Reader().RefreshAsync(default);
+        _state.Active.Should().BeNull();
+        _kept.Sets["production"].PayloadSha256.Should().Be("another");
+    }
+
     [Test]
     public async Task A_damaged_kept_text_is_not_used_and_is_read_again()
     {

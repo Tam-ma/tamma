@@ -70,11 +70,14 @@ internal sealed class SignedPromptStore : IBrainFlowObjectStore
     private static string Base64Url(byte[] bytes) => Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_');
 }
 
-/// <summary>The kept copy in memory, with the same rule as the database: a lower number never replaces a higher one.</summary>
+/// <summary>The kept copy in memory, with the same rule as the database: only a higher number, or the same set, replaces the kept one.</summary>
 internal sealed class InMemoryKeptPrompts : IKeptPrompts
 {
     public Dictionary<string, KeptPromptSet> Sets { get; } = new();
     public Dictionary<string, byte[]> Texts { get; } = new();
+
+    /// <summary>What another API process does between this one's check and its write.</summary>
+    public Action? BeforeKeep { get; set; }
 
     public Task<KeptPromptSet?> FindSetAsync(string store, CancellationToken ct) => Task.FromResult(Sets.GetValueOrDefault(store));
 
@@ -83,8 +86,9 @@ internal sealed class InMemoryKeptPrompts : IKeptPrompts
 
     public Task<bool> KeepAsync(string store, KeptPromptSet set, IReadOnlyDictionary<string, byte[]> texts, CancellationToken ct)
     {
+        BeforeKeep?.Invoke();
         foreach (var (sha256, content) in texts) Texts[sha256] = content;
-        if (Sets.TryGetValue(store, out var kept) && kept.Seq > set.Seq) return Task.FromResult(false);
+        if (Sets.TryGetValue(store, out var kept) && (kept.Seq > set.Seq || (kept.Seq == set.Seq && kept.PayloadSha256 != set.PayloadSha256))) return Task.FromResult(false);
         Sets[store] = set;
         return Task.FromResult(true);
     }

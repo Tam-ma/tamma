@@ -135,6 +135,11 @@ public sealed record BrainFlowIndex
         }
     }
 
+    /// <summary>Whether the envelope names one of these keys as a signer. It does not check the signature.</summary>
+    public bool NamesKeyOf(IReadOnlyDictionary<string, string> keys)
+        => JsonNode.Parse(Envelope)?["signatures"] is JsonArray signatures
+           && signatures.OfType<JsonObject>().Any(s => s["key_id"] is JsonValue id && id.TryGetValue<string>(out var key) && keys.ContainsKey(key));
+
     /// <summary>
     /// Whether this is the index already kept with that number and hash. Refuses one with a lower number, and
     /// another one with the same number.

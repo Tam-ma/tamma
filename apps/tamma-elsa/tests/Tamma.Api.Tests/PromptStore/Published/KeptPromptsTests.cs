@@ -47,6 +47,16 @@ public class KeptPromptsTests
         (await _kept.KeepAsync("production", Set(6), Texts("a", 3), default)).Should().BeTrue();
         (await _kept.FindSetAsync("production", default)).Should().Be(Set(6));
     }
+
+    [Test]
+    public async Task Two_writers_cannot_both_keep_a_different_set_with_the_same_number()
+    {
+        var kept = await Task.WhenAll(Enumerable.Range(0, 8).Select(i =>
+            Task.Run(() => _kept.KeepAsync("production", new KeptPromptSet(5, $"hash-{i}", $"envelope-{i}"), Texts("a", 1), default))));
+        kept.Count(k => k).Should().Be(1);
+        var winner = Array.IndexOf(kept, true);
+        (await _kept.FindSetAsync("production", default)).Should().Be(new KeptPromptSet(5, $"hash-{winner}", $"envelope-{winner}"));
+    }
 }
 
 [TestFixture]
