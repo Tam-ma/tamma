@@ -24,8 +24,8 @@ namespace Tamma.Activities.ADL;
 /// use the emitter rather than a direct <c>IEventRepository</c>).
 ///
 /// <para>The orchestrator emits a <c>STARTED</c> before each cycle dispatch and a
-/// loud terminal (<c>RETRY.EXHAUSTED</c> / <c>DEBUGGER.ESCALATED</c> are error-status)
-/// so an exhausted retry loop or a debugger escalation is a LOUD audit row, never a
+/// loud terminal (<c>RETRY.EXHAUSTED</c> / <c>RETRY.STOPPED</c> are error-status)
+/// so an exhausted retry loop or a stopped one is a LOUD audit row, never a
 /// silent false success.</para>
 /// </summary>
 [Activity(
@@ -38,7 +38,7 @@ public class EmitTddDebugEventActivity : Activity
 {
     private readonly ILogger<EmitTddDebugEventActivity>? _logger;
 
-    [Input(Description = "Event type — TDD_DEBUG.CYCLE.STARTED / .PASSED / .FAILED / .DEBUG.ATTEMPTED / .DEBUGGER.ESCALATED / .RETRY.EXHAUSTED / .COMPLETED.SUCCESS")]
+    [Input(Description = "Event type — TDD_DEBUG.CYCLE.STARTED / .PASSED / .FAILED / .DEBUG.ATTEMPTED / .RETRY.STOPPED / .RETRY.EXHAUSTED / .COMPLETED.SUCCESS")]
     public Input<string> EventType { get; set; } = default!;
 
     [Input(Description = "Story id this TDD cycle implements")]
@@ -59,7 +59,7 @@ public class EmitTddDebugEventActivity : Activity
     [Input(Description = "Max debug-retry budget for the loop")]
     public Input<int> MaxRetries { get; set; } = new(0);
 
-    [Input(Description = "Terminal failure reason (tdd-not-converged / debugger-escalated; empty on non-terminal events)")]
+    [Input(Description = "Terminal failure reason (tdd-not-converged / stopped; empty on non-terminal events)")]
     public Input<string?> FinishReason { get; set; } = new((string?)null);
 
     [Input(Description = "Underlying TDD failure detail surfaced on a terminal failure (empty otherwise; never the raw planJson)")]
@@ -102,7 +102,7 @@ public class EmitTddDebugEventActivity : Activity
     /// queryable DCB index keys (<c>storyId</c>/<c>issueId</c>/<c>issueNumber</c>/
     /// <c>repository</c>/<c>attempt</c>/<c>tenantId</c>); <c>Data</c> carries the loop
     /// payload (<c>attempt</c>/<c>maxRetries</c>/<c>finishReason</c>/<c>errorDetail</c>).
-    /// Status is driven off the event type (retry-exhausted / debugger-escalated →
+    /// Status is driven off the event type (retry-exhausted / stopped →
     /// error) so a degraded/failed terminal is never recorded as a false success.
     /// Pure (no Elsa context); exposed for unit testing the mapping.
     /// </summary>

@@ -118,6 +118,52 @@ public class PromptStoreServiceTests
         rendered.Unresolved.Should().BeEquivalentTo(new[] { "contextFindings", "conventions" });
     }
 
+    [TestCase(null)]
+    [TestCase("  ")]
+    public async Task RenderRoleActionAsync_ARequiredVariableWithoutAValue_FailsAndNamesIt(string? value)
+    {
+        var files = MadeUpPrompts.Files();
+        files[$"{Role}/{Action}"] = SignedPromptStore.File(MadeUpPrompts.Task(Role, Action),
+            extra: "variables: workItemJson, contextFindings, conventions\nrequired: workItemJson\n");
+        var service = new PromptStoreService(_repo, MadeUpPrompts.State(files));
+        var variables = new Dictionary<string, string> { ["conventions"] = "private value" };
+        if (value is not null) variables["workItemJson"] = value;
+
+        var error = (await service.Invoking(s => s.RenderRoleActionAsync(null, Guid.NewGuid(), Role, Action, variables))
+            .Should().ThrowAsync<TammaError>()).Which;
+
+        error.Code.Should().Be(PromptStoreService.MissingVariableCode);
+        error.Retryable.Should().BeFalse();
+        error.Message.Should().Contain("workItemJson").And.NotContain("private value").And.NotContain("Made-up");
+        variables["workItemJson"] = "{}";
+        await service.Invoking(s => s.RenderRoleActionAsync(null, Guid.NewGuid(), Role, Action, variables)).Should().NotThrowAsync();
+    }
+
+    [Test]
+    public async Task RenderRoleActionAsync_AnUndeclaredPlaceholderNobodyFilled_FailsAndNamesIt()
+    {
+        var tenantId = Guid.NewGuid();
+        await _service.UpsertRoleActionForTenantAsync(tenantId, null, Role, Action,
+            new UpsertPromptInput(Template: "Do {{workItemJson}} with {{typo}}", SystemPrompt: null, Variables: new[] { "workItemJson" }, EnableTools: null, MaxTokens: null));
+
+        var error = (await _service.Invoking(s => s.RenderRoleActionAsync(null, tenantId, Role, Action,
+            new Dictionary<string, string> { ["workItemJson"] = "x" })).Should().ThrowAsync<TammaError>()).Which;
+        error.Code.Should().Be(PromptStoreService.MissingVariableCode);
+        error.Message.Should().EndWith("called without: typo.");
+    }
+
+    [Test]
+    public void APromptFile_ThatRequiresAVariableItDoesNotDeclare_IsBad()
+    {
+        PublishedPrompt? Read(string extra) => PublishedPrompt.Read($"{Role}/{Action}", "x",
+            System.Text.Encoding.UTF8.GetBytes(SignedPromptStore.File("Made-up {{a}}", extra: extra)));
+
+        Read("variables: a, b\nrequired: a\n")!.Required.Should().Equal("a");
+        Read("variables: a\n")!.Required.Should().BeEmpty();
+        Read("variables: a\nrequired: b\n").Should().BeNull();
+        Read("variables: a\nrequired:\n").Should().BeNull();
+    }
+
     // ------------------------------------------------------------------
     // Fail-loud terminal: no override + no system default → TammaError.
     // This is the core Story 27-18 mandate — NO null, NO empty/plain fallback.

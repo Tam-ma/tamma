@@ -64,6 +64,9 @@ public class CreateBranchActivity : Activity
     [Input(Description = "Issue title for branch naming")]
     public Input<string> IssueTitle { get; set; } = default!;
 
+    [Input(Description = "The exact branch name; empty = built from the issue number and title")]
+    public Input<string?> ExactName { get; set; } = new((string?)null);
+
     [Input(Description = "Base branch to cut from (default main)")]
     public Input<string> BaseBranch { get; set; } = new(DefaultBaseBranch);
 
@@ -116,7 +119,8 @@ public class CreateBranchActivity : Activity
 
         // The candidate branch name is generated engine-side (pure, token-free);
         // the API performs the idempotent conflict-resolution + create + validate.
-        var candidate = GenerateBranchName(issueNumber, issueTitle);
+        var exactName = ExactName.GetOrDefault(context);
+        var candidate = string.IsNullOrWhiteSpace(exactName) ? GenerateBranchName(issueNumber, issueTitle) : exactName.Trim();
         var request = new GitCreateBranchRequest
         {
             BranchName = candidate,

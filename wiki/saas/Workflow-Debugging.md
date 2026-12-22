@@ -5,7 +5,7 @@
 | **Definition ID** | `debugging` |
 | **Class** | `DebuggingWorkflow` |
 | **Source** | `apps/tamma-elsa/src/Tamma.ElsaServer/Workflows/DebuggingWorkflow.cs` |
-| **Started by** | [TDD With Debug Retry](Workflow-TDD-With-Debug-Retry) (`TddWithDebugRetryWorkflow.cs:290`, mode `TddFailure`), [CI With Debug Retry](Workflow-CI-With-Debug-Retry) (`CiWithDebugRetryWorkflow.cs:202`, mode `RuntimeError`), [Mentorship](Workflow-Mentorship) (`MentorshipWorkflow.cs:666`, mode `BugInvestigation`) and [Debug By Environment](Workflow-Debug-By-Environment) (`DebugByEnvironmentWorkflow.cs:433`, mode `BugInvestigation`, with the redacted evidence and the reproduction in `errorOutput`, and the failing test it already committed). All wait for completion. |
+| **Started by** | [CI With Debug Retry](Workflow-CI-With-Debug-Retry) (`CiWithDebugRetryWorkflow.cs:202`, mode `RuntimeError`), [Mentorship](Workflow-Mentorship) (`MentorshipWorkflow.cs:666`, mode `BugInvestigation`) and [Debug By Environment](Workflow-Debug-By-Environment) (`DebugByEnvironmentWorkflow.cs:433`, mode `BugInvestigation`, with the redacted evidence and the reproduction in `errorOutput`, and the failing test it already committed). All wait for completion. |
 | **Waits** | On its children, on the agent runs in the customer's runner, and up to 15 seconds for context collection |
 
 Line references without a path point into the source file above.
@@ -20,7 +20,7 @@ Code changes go the same way as every other code change in the SaaS: an agent ru
 
 1. **Read Inputs** (line 207). Mode defaults to `RuntimeError`. The issue number comes from `issueNumber`, else from a story id such as `adl-123`. **Compute Re-Entry Position** (line 214). Max iterations from `Debugging:MaxIterations`, default 5 (line 236).
 2. **Repository And Branch Given?** (line 612). No → escalate `no-branch` at once: a fix cannot be committed anywhere.
-3. **Classify Debug Context** (line 263): `TddFailure`, `RuntimeError` or `BugInvestigation`. Only the log line differs. `DEBUG.SESSION.STARTED` (line 286).
+3. **Classify Debug Context** (line 263): `TddFailure` (no caller sends it now), `RuntimeError` or `BugInvestigation`. Only the log line differs. `DEBUG.SESSION.STARTED` (line 286).
 4. **Collect context in parallel** (fork, line 364): error messages, relevant code, git history, test results, reproduction steps. A timer (line 381, `Debugging:ContextCollectionTimeoutSeconds`, default 15) lets the run go on with partial context. Whichever finishes first wins (line 405).
 5. **Diagnose** (line 468): [Debug Diagnosis](Workflow-Debug-Diagnosis), passing the context, the previous iteration context and the diagnosis it supersedes. Emits `DEBUG.DIAGNOSIS.SUCCESS` or `.FAILED`. Either way it goes on to step 6.
 6. **Select Hypothesis** (line 551). None → escalate `no-hypothesis-selected`. Otherwise `DEBUG.HYPOTHESIS.SELECTED`.
@@ -96,8 +96,8 @@ Convergence points behind a suspend proceed on the first branch that arrives (`F
 - CI checks are matched by exact commit. A platform whose CI run reports no commit (`headSha`) cannot resolve a session.
 - Mentorship sends no repository or branch, so its debugging sessions escalate `no-branch`.
 - The re-entry position (line 214) is computed but never read.
-- Callers send `sessionId` as a string or a fresh Guid; see [TDD With Debug Retry](Workflow-TDD-With-Debug-Retry).
+- Callers send `sessionId` as a string or a fresh Guid.
 
 ---
 
-_See also: [Debug Diagnosis](Workflow-Debug-Diagnosis) · [CI With Debug Retry](Workflow-CI-With-Debug-Retry) · [TDD With Debug Retry](Workflow-TDD-With-Debug-Retry) · [Workflows](Workflows)_
+_See also: [Debug Diagnosis](Workflow-Debug-Diagnosis) · [CI With Debug Retry](Workflow-CI-With-Debug-Retry) · [Workflows](Workflows)_

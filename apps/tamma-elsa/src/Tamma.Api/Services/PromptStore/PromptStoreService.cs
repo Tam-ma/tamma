@@ -756,10 +756,18 @@ public sealed class PromptStoreService
             throw new InvalidOperationException("Rendering a prompt requires a tenant.");
         var resolved = await ResolveRoleActionForTenantAsync(tid, role, action);
 
-        // A variable the template declares but this caller did not send renders as
-        // an empty string, not as a literal {{name}}: one cell can have several
-        // callers and not every caller has every input. It still counts as
-        // unresolved, so the audit event and the response keep reporting it.
+        // A required variable without a value fails here, before any model call. The published
+        // prompt names them, also when the tenant replaced its text; the server's own prompts
+        // are in RequiredVariables.
+        var required = _published.Active?.Find(role, action)?.Required ?? Array.Empty<string>();
+        if (RequiredVariables.TryGetValue((role, action), out var own)) required = required.Append(own).ToArray();
+        var unfilled = required.Where(name => !variables.TryGetValue(name, out var v) || string.IsNullOrWhiteSpace(v))
+            .Distinct(StringComparer.Ordinal).ToList();
+        if (unfilled.Count > 0) throw MissingVariables(role, action, tenantId, unfilled);
+
+        // An optional variable the template declares but this caller did not send renders as
+        // an empty string: one prompt can have several callers and not every caller has every
+        // input. It still counts as unresolved, so the audit event and the response report it.
         var missing = resolved.Variables.Where(name => !variables.ContainsKey(name)).ToList();
         var effective = variables;
         if (missing.Count > 0)
@@ -773,6 +781,8 @@ public sealed class PromptStoreService
             systemTemplate: resolved.SystemPrompt,
             userTemplate:   resolved.Template,
             variables:      effective);
+        // A placeholder nobody declared or filled would reach the model as a literal {{name}}.
+        if (rendered.Unresolved.Count > 0) throw MissingVariables(role, action, tenantId, rendered.Unresolved);
         var problem = WhyUnusable(role, action, resolved.Template)
             ?? (string.IsNullOrWhiteSpace(rendered.UserPrompt) || string.IsNullOrWhiteSpace(rendered.SystemPrompt) ? "The rendered prompt is blank." : null);
         if (problem is not null) throw NoPromptError(role, action, userId, tenantId, problem);
@@ -822,6 +832,21 @@ public sealed class PromptStoreService
                 ["userId"] = userId,
                 ["tenantId"] = tenantId,
             },
+            retryable: false,
+            severity: TammaErrorSeverity.High);
+
+    /// <summary>The error code of a prompt that was called without a value it needs.</summary>
+    public const string MissingVariableCode = "PROMPT.RENDER.MISSING_VARIABLE";
+
+    /// <summary>The context key that carries the names of the missing variables.</summary>
+    public const string MissingVariablesKey = "missing";
+
+    // Names only: never a value or the prompt's text.
+    private static TammaError MissingVariables(string role, string action, Guid? tenantId, IReadOnlyList<string> names)
+        => new(
+            MissingVariableCode,
+            $"The prompt for (role='{role}', action='{action}') was called without: {string.Join(", ", names)}.",
+            new Dictionary<string, object?> { ["role"] = role, ["action"] = action, ["tenantId"] = tenantId, [MissingVariablesKey] = names },
             retryable: false,
             severity: TammaErrorSeverity.High);
 

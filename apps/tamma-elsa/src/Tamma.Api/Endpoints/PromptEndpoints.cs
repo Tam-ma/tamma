@@ -88,6 +88,8 @@ public static class PromptEndpoints
 
     private static IResult NotResolved(TammaError error) => error.Code == PromptStoreService.UnavailableCode
         ? Unavailable()
+        : error.Code == PromptStoreService.MissingVariableCode
+        ? Results.UnprocessableEntity(new { error = error.Message, code = error.Code })
         : Results.NotFound(new { error = "No prompt available for this role/action" });
 
     // =======================================================================

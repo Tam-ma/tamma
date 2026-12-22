@@ -30,7 +30,7 @@ public class TddDebugEventTests
         TddDebugEvents.CyclePassed.Should().Be("TDD_DEBUG.CYCLE.PASSED");
         TddDebugEvents.CycleFailed.Should().Be("TDD_DEBUG.CYCLE.FAILED");
         TddDebugEvents.DebugAttempted.Should().Be("TDD_DEBUG.DEBUG.ATTEMPTED");
-        TddDebugEvents.DebuggerEscalated.Should().Be("TDD_DEBUG.DEBUGGER.ESCALATED");
+        TddDebugEvents.RetryStopped.Should().Be("TDD_DEBUG.RETRY.STOPPED");
         TddDebugEvents.RetryExhausted.Should().Be("TDD_DEBUG.RETRY.EXHAUSTED");
         TddDebugEvents.CompletedSuccess.Should().Be("TDD_DEBUG.COMPLETED.SUCCESS");
     }
@@ -39,7 +39,7 @@ public class TddDebugEventTests
     public void StatusForEvent_ExhaustionAndEscalationAreError_RestAreSuccess()
     {
         TddDebugEvents.StatusForEvent(TddDebugEvents.RetryExhausted).Should().Be("error");
-        TddDebugEvents.StatusForEvent(TddDebugEvents.DebuggerEscalated).Should().Be("error");
+        TddDebugEvents.StatusForEvent(TddDebugEvents.RetryStopped).Should().Be("error");
 
         TddDebugEvents.StatusForEvent(TddDebugEvents.CycleStarted).Should().Be("success");
         TddDebugEvents.StatusForEvent(TddDebugEvents.CyclePassed).Should().Be("success");
@@ -54,8 +54,8 @@ public class TddDebugEventTests
     public void FinishReasons_DistinguishNonConvergenceFromDebuggerCrash()
     {
         TddDebugEvents.ReasonNotConverged.Should().Be("tdd-not-converged");
-        TddDebugEvents.ReasonDebuggerEscalated.Should().Be("debugger-escalated");
-        TddDebugEvents.ReasonNotConverged.Should().NotBe(TddDebugEvents.ReasonDebuggerEscalated);
+        TddDebugEvents.ReasonNoResult.Should().Be("tdd-no-result");
+        TddDebugEvents.ReasonNotConverged.Should().NotBe(TddDebugEvents.ReasonNoResult);
     }
 
     [Test]
@@ -125,21 +125,21 @@ public class TddDebugEventTests
     }
 
     [Test]
-    public void BuildTammaEvent_DebuggerEscalated_HasErrorStatus_AndReason()
+    public void BuildTammaEvent_RetryStopped_HasErrorStatus_AndReason()
     {
         var evt = EmitTddDebugEventActivity.BuildTammaEvent(
-            TddDebugEvents.DebuggerEscalated,
+            TddDebugEvents.RetryStopped,
             storyId: "story-9",
             issueNumber: 9,
             repository: "owner/repo",
             tenantId: null,
             attempt: 1,
             maxRetries: 3,
-            finishReason: TddDebugEvents.ReasonDebuggerEscalated,
+            finishReason: "stopped-by-person",
             errorDetail: "debugger could not produce a fix");
 
         evt.Status.Should().Be("error");
-        evt.Data["finishReason"].Should().Be("debugger-escalated");
+        evt.Data["finishReason"].Should().Be("stopped-by-person");
     }
 
     [Test]

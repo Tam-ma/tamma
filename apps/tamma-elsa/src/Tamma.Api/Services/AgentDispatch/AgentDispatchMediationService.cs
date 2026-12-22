@@ -1,6 +1,8 @@
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
 using Tamma.Api.Services.Git;
+using Tamma.Api.Services.PromptStore;
+using Tamma.Core;
 using Tamma.Core.Logging;
 using Tamma.Data.Entities;
 using Tamma.Data.Repositories;
@@ -613,6 +615,11 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
             prompt = await _promptRenderer.RenderAsync(
                 tid, role, action, AgentRunRolePrompt.Variables(role, body.WorkItemJson, body.Inputs), ct)
                 .ConfigureAwait(false);
+        }
+        catch (TammaError ex) when (ex.Code == PromptStoreService.MissingVariableCode)
+        {
+            _logger.LogWarning("The {Role}/{Action} prompt of an agent run lacks a value it needs", role, action);
+            return (null, ex.Message);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

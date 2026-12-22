@@ -56,6 +56,11 @@ public class MentorshipWorkflow : WorkflowBase
         var sessionId = builder.WithVariable<Guid>("SessionId", default(Guid)).Persisted();
         var storyId = builder.WithVariable<string>("StoryId", "").Persisted();
         var juniorId = builder.WithVariable<string>("JuniorId", "").Persisted();
+        // Where the story is implemented: its repository, and the feature/<story> branch every
+        // mentorship step already reads.
+        var repository = builder.WithVariable<string>("Repository", "").Persisted();
+        var baseBranch = builder.WithVariable<string>("BaseBranch", "main").Persisted();
+        var storyTaskJson = builder.WithVariable<string>("StoryTaskJson", "").Persisted();
         var skillLevel = builder.WithVariable<int>("SkillLevel", 3).Persisted();
         var assessmentAttempt = builder.WithVariable<int>("AssessmentAttempt", 0).Persisted();
         var planIteration = builder.WithVariable<int>("PlanIteration", 0).Persisted();
@@ -97,6 +102,8 @@ public class MentorshipWorkflow : WorkflowBase
                 sessionId.Set(ctx, Guid.TryParse(sid, out var parsedSession) ? parsedSession : Guid.Empty);
                 storyId.Set(ctx, ctx.GetInput<string>("storyId") ?? "");
                 juniorId.Set(ctx, ctx.GetInput<string>("juniorId") ?? "");
+                var inputBase = ctx.GetInput<string>("baseBranch");
+                if (!string.IsNullOrWhiteSpace(inputBase)) baseBranch.Set(ctx, inputBase);
                 var inputBasic = ctx.GetInput<int?>("maxBasicRetries");
                 if (inputBasic.HasValue) maxBasicRetries.Set(ctx, inputBasic.Value);
                 var inputDebug = ctx.GetInput<int?>("maxDebugRetries");
@@ -122,6 +129,8 @@ public class MentorshipWorkflow : WorkflowBase
             Name = "Validate Story",
             SessionId = new(ctx => sessionId.Get(ctx)),
             StoryId = new(ctx => storyId.Get(ctx) ?? ""),
+            Repository = new Output<string>(repository),
+            TaskJson = new Output<string>(storyTaskJson),
         };
         validateStory.SetDisplayText("Validate Story");
 
@@ -469,6 +478,9 @@ public class MentorshipWorkflow : WorkflowBase
             Input = new(context => new Dictionary<string, object>
             {
                 ["SessionId"] = sessionId.Get(context),
+                ["Repository"] = StoryRepository(repository.Get(context)),
+                ["Branch"] = StoryBranch(storyId.Get(context)),
+                ["tenantId"] = tenantId.Get(context) ?? "",
                 ["SkillLevel"] = skillLevel.Get(context)
             }),
             WaitForCompletion = new(true),
@@ -640,6 +652,22 @@ public class MentorshipWorkflow : WorkflowBase
         };
         blockerDiagnosisWorkflow.SetDisplayText("Dispatch Blocker Diagnosis (7-1G)");
 
+        // The agent run commits to the story's branch, so it must exist; an existing one is reused.
+        // When it cannot be made, the TDD cycle reports that it cannot read the branch.
+        var ensureStoryBranch = new Tamma.Activities.ADL.CreateBranchActivity
+        {
+            Id = "EnsureStoryBranch",
+            Name = "Make Sure The Story Branch Exists",
+            Repository = new(ctx => StoryRepository(repository.Get(ctx))),
+            IssueNumber = new(0),
+            IssueTitle = new(""),
+            ExactName = new(ctx => (string?)StoryBranch(storyId.Get(ctx))),
+            BaseBranch = new(ctx => baseBranch.Get(ctx) ?? "main"),
+            ConflictStrategy = new("reuse"),
+            TenantId = new(ctx => tenantId.Get(ctx)),
+        };
+        ensureStoryBranch.SetDisplayText("Make Sure The Story Branch Exists");
+
         // 7-1H: TDD Workflow — used during implementation (invoked from START_IMPLEMENTATION)
         var tddWorkflow = new DispatchWorkflow
         {
@@ -650,7 +678,10 @@ public class MentorshipWorkflow : WorkflowBase
             {
                 ["sessionId"] = sessionId.Get(context),
                 ["storyId"] = storyId.Get(context) ?? "",
-                ["taskDescription"] = "",
+                ["taskDescription"] = storyTaskJson.Get(context) ?? "",
+                ["repositoryUrl"] = StoryRepository(repository.Get(context)),
+                ["branchName"] = StoryBranch(storyId.Get(context)),
+                ["tenantId"] = tenantId.Get(context) ?? "",
                 ["skillLevel"] = skillLevel.Get(context)
             }),
             WaitForCompletion = new(true),
@@ -888,6 +919,7 @@ public class MentorshipWorkflow : WorkflowBase
                 adjustSkillOnPartial,
                 adjustSkillOnIncorrect,
                 blockerDiagnosisWorkflow,
+                ensureStoryBranch,
                 tddWorkflow,
                 debuggingWorkflow,
 
@@ -1111,7 +1143,9 @@ public class MentorshipWorkflow : WorkflowBase
 
                 // 36. START_IMPLEMENTATION -> TDD sub-workflow -> MONITOR_PROGRESS
                 new(new FlowEndpoint(startImplementation, "Started"),
-                    new FlowEndpoint(tddWorkflow)),
+                    new FlowEndpoint(ensureStoryBranch)),
+                new(new FlowEndpoint(ensureStoryBranch, "Created"), new FlowEndpoint(tddWorkflow)),
+                new(new FlowEndpoint(ensureStoryBranch, "Error"), new FlowEndpoint(tddWorkflow)),
 
                 // 36b. TDD sub-workflow -> MONITOR_PROGRESS
                 new(tddWorkflow, checkAfterTdd),
@@ -1388,4 +1422,10 @@ public class MentorshipWorkflow : WorkflowBase
         FlowJoins.WaitAny(flowchart, convergencePoints);
         builder.Root = flowchart;
     }
+
+    /// <summary>The branch a story is implemented on. Pure.</summary>
+    internal static string StoryBranch(string? storyId) => string.IsNullOrWhiteSpace(storyId) ? "" : $"feature/{storyId.Trim()}";
+
+    private static string StoryRepository(string? repositoryUrl)
+        => Tamma.Activities.Testing.TriggerCIActivity.NormalizeRepository(repositoryUrl ?? "");
 }
