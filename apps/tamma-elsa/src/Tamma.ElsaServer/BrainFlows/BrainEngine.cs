@@ -9,7 +9,7 @@ namespace Tamma.ElsaServer.BrainFlows;
 public static class BrainEngine
 {
     /// <summary>This cell's engine API version.</summary>
-    public const int ApiVersion = 6;
+    public const int ApiVersion = 8;
 
     /// <summary>Bridge protocol versions this cell speaks (<c>/internal/brain/v1/*</c>).</summary>
     public static readonly IReadOnlyList<string> ProtocolVersions = new[]
@@ -62,6 +62,20 @@ public static class BrainEngine
     /// <summary>A catalog spec stage that runs another flow.</summary>
     public const string SpecSubFlow = "stages.sub_flow";
 
+    /// <summary>A catalog spec stage whose step repeats once per target.</summary>
+    public const string SpecForEach = "stages.for_each";
+
+    /// <summary>Flow inputs, conditional stages, output contracts, hash locks, waits without a deadline and loops without a cap.</summary>
+    public const string SpecInputs = "inputs";
+    public const string SpecHashes = "hashes";
+    public const string SpecLoopWithoutMax = "loops without max";
+    public const string SpecWhen = "stages.when";
+    public const string SpecOutput = "stages.output";
+    public const string SpecHash = "stages.hash";
+    public const string SpecBinds = "stages.binds";
+    public const string SpecTimeout = "stages.timeout";
+    public const string SpecAskTimeout = "stages.routes.ask.timeout";
+
     /// <summary>
     /// The engine version that introduced a field of the declarative catalog spec. An older cell
     /// drops a field it does not know without saying so, so a definition must declare the engine.
@@ -78,6 +92,16 @@ public static class BrainEngine
         [SpecChoices] = 5,
         [SpecFinally] = 5,
         [SpecSubFlow] = 6,
+        [SpecForEach] = 7,
+        [SpecInputs] = 8,
+        [SpecHashes] = 8,
+        [SpecLoopWithoutMax] = 8,
+        [SpecWhen] = 8,
+        [SpecOutput] = 8,
+        [SpecHash] = 8,
+        [SpecBinds] = 8,
+        [SpecTimeout] = 8,
+        [SpecAskTimeout] = 8,
     };
 
     /// <summary>The engine version a definition needs to use <paramref name="activityType"/> (and the input, when given).</summary>

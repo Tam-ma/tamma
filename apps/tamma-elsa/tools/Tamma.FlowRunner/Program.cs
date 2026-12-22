@@ -9,7 +9,7 @@ namespace Tamma.FlowRunner;
 /// <code>
 /// dotnet run --project apps/tamma-elsa/tools/Tamma.FlowRunner -- &lt;command&gt; [options]
 ///
-///   dry-run  --definition &lt;file&gt; [--engine N] [--break &lt;activity&gt;…|--step] [--title t] [--label l]… [--protocol v1|v2|v3] [--stubs <stubs.json>] [--capability <name>]… [--views]
+///   dry-run  --definition &lt;file&gt; [--engine N] [--break &lt;activity&gt;…|--step] [--title t] [--label l]… [--protocol v1|v2|v3] [--stubs <stubs.json>] [--capability <name>]… [--input <name=value>]… [--views]
 ///   sandbox  --definition &lt;file&gt; --script &lt;replies.json&gt; [--engine N] [--break …|--step] [--store memory]
 ///   replay   --definition &lt;file&gt; --recording &lt;run.jsonl&gt; [--against &lt;file&gt;] [--engine N]
 ///   manifest --flows &lt;dir&gt;
@@ -112,7 +112,10 @@ public static class Program
                     await stderr.WriteLineAsync($"cannot read the stubs: {e.Message}").ConfigureAwait(false);
                     return ExitUsage;
                 }
-                var start = new StartSpec(options.Title, options.Labels, options.Protocol, options.Capabilities, null);
+                // The stub repeats a step per target, so a flow that needs that can start.
+                var repeats = library.Prepend(flow).Any(f => CatalogFlowPolicy.EffectiveSpecOf(f)?.Stages.Any(s => s.ForEach is not null) == true);
+                var start = new StartSpec(options.Title, options.Labels, options.Protocol,
+                    repeats ? options.Capabilities.Union(new[] { BrainCellCapabilities.ForEach }).ToList() : options.Capabilities, null, options.Inputs);
                 var client = new StubClient(library.Prepend(flow).ToList(), stubs, sink);
                 Driver.Result result;
                 try
@@ -345,7 +348,7 @@ public sealed record Options
 
           dry-run   --definition <file> [--engine N] [--break <activity>]... [--step]
                     [--title <text>] [--label <label>]... [--protocol v1|v2|v3] [--flows <dir>]
-                    [--stubs <stubs.json>] [--capability <name>]... [--views]
+                    [--stubs <stubs.json>] [--capability <name>]... [--input <name=value>]... [--views]
           sandbox   --definition <file> --script <replies.json> [--engine N] [--break <activity>]... [--step]
                     [--store memory] [--flows <dir>]
           replay    --definition <file> --recording <run.jsonl> [--against <file>] [--engine N] [--flows <dir>]
@@ -369,6 +372,7 @@ public sealed record Options
     public string Title { get; init; } = StartSpec.Default.Title;
     public IReadOnlyList<string> Labels { get; init; } = Array.Empty<string>();
     public IReadOnlyList<string> Capabilities { get; init; } = Array.Empty<string>();
+    public IReadOnlyDictionary<string, string>? Inputs { get; init; }
     public bool Views { get; init; }
     public string Protocol { get; init; } = StartSpec.Default.ProtocolVersion;
 
@@ -384,6 +388,7 @@ public sealed record Options
         var breaks = new List<string>();
         var labels = new List<string>();
         var capabilities = new List<string>();
+        var inputs = new Dictionary<string, string>(StringComparer.Ordinal);
         var step = false;
         var views = false;
         for (var i = 1; i < args.Length; i++)
@@ -402,6 +407,10 @@ public sealed record Options
                 case "--protocol": protocol = Value(); break;
                 case "--store": store = Value(); break;
                 case "--capability": capabilities.Add(Value()); break;
+                case "--input":
+                    var pair = Value().Split('=', 2);
+                    if (pair.Length != 2 || !inputs.TryAdd(pair[0], pair[1])) throw new UsageException("--input takes name=value, each name once");
+                    break;
                 case "--views": views = true; break;
                 case "--step": step = true; break;
                 case "--break":
@@ -427,6 +436,7 @@ public sealed record Options
         if (command == "replay" && (step || breaks.Count > 0)) throw new UsageException("replay runs without breakpoints");
         if (stubs is not null && command != "dry-run") throw new UsageException("--stubs goes with dry-run; a sandbox script or a recording has its own replies");
         if (capabilities.Count > 0 && command != "dry-run") throw new UsageException("--capability goes with dry-run; a sandbox script or a recording has its own start");
+        if (inputs.Count > 0 && command != "dry-run") throw new UsageException("--input goes with dry-run; a sandbox script or a recording has its own start");
         if (views && command != "dry-run") throw new UsageException("--views goes with dry-run");
         if (store is not null && store != "memory")
             throw new UsageException($"--store {store}: only 'memory' is available (no database, no Docker)");
@@ -448,6 +458,7 @@ public sealed record Options
             Title = title ?? StartSpec.Default.Title,
             Labels = labels,
             Capabilities = capabilities,
+            Inputs = inputs.Count > 0 ? inputs : null,
             Views = views,
             Protocol = protocol ?? StartSpec.Default.ProtocolVersion,
         };

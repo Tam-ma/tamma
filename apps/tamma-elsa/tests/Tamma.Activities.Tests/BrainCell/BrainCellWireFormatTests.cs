@@ -128,6 +128,21 @@ public class BrainCellWireFormatTests
             .Should().Be("{\"child_run_id\":\"c1\",\"state\":\"waiting_for_person\"}");
         BrainCellWire.Serialize(new ChildRunSummary { ChildRunId = "c1", Outcome = ChildOutcome.Completed, CompletionProof = "p", SummaryId = "s1" })
             .Should().Be("{\"child_run_id\":\"c1\",\"outcome\":\"completed\",\"completion_proof\":\"p\",\"summary_id\":\"s1\"}");
+        BrainCellWire.Serialize(new CatalogForEach { FromStage = "list" })
+            .Should().Be("{\"from_stage\":\"list\",\"max\":32,\"mode\":\"sequential\",\"on_error\":\"stop\"}");
+        BrainCellWire.Serialize(new StepReceiptItem { Id = "target-0", Status = "unknown", ReasonCode = "interrupted" })
+            .Should().Be("{\"id\":\"target-0\",\"status\":\"unknown\",\"reason_code\":\"interrupted\"}");
+        BrainCellWire.Serialize(new StepReceiptItem { Id = "target-1", Status = "succeeded" })
+            .Should().Be("{\"id\":\"target-1\",\"status\":\"succeeded\"}");
+        BrainCellWire.Serialize(new InternalStepHash { Match = "plan", Sha256 = "s" }).Should().Be("{\"match\":\"plan\",\"sha256\":\"s\"}");
+        BrainCellWire.Serialize(new InternalStepHash { Lock = "plan" }).Should().Be("{\"lock\":\"plan\"}");
+        BrainCellWire.Serialize(new HashBinding { Name = "plan", Sha256 = "s" }).Should().Be("{\"name\":\"plan\",\"sha256\":\"s\"}");
+        BrainCellWire.Serialize(new StepReceipt
+        {
+            Status = ReceiptStatus.Succeeded, Hashes = new() { ["plan"] = "s" },
+            Report = new() { ["met"] = System.Text.Json.JsonSerializer.SerializeToElement(2) },
+        }).Should().Be("{\"status\":\"succeeded\",\"documents\":[],\"report\":{\"met\":2},\"hashes\":{\"plan\":\"s\"}}");
+        BrainCellWire.Serialize(new StepReceipt { Status = ReceiptStatus.Succeeded }).Should().Be("{\"status\":\"succeeded\",\"documents\":[]}");
 
         BrainCellWire.Serialize<InternalCellDecision>(new InternalCellDecision.Halt(new HaltReason
         {
