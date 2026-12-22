@@ -98,6 +98,19 @@ public sealed class BrainCellOptions
     public override string ToString() => $"BrainCellOptions(Enabled={Enabled}, Pool={Pool.ToWire()}, CellId={CellId}, EnableFullV3={EnableFullV3})";
 
     /// <summary>
+    /// The control-plane database this host reads tenants and platform events from; null when it has none.
+    /// A Brain cell's own database never holds those tables, so a cell has one only when
+    /// <c>ConnectionStrings:ControlPlane</c> names it, and a Desktop cell never does. Any other host
+    /// falls back to its own database when the name is not set; a blank one switches the control plane off.
+    /// </summary>
+    public string? ControlPlaneConnection(IConfiguration configuration, string? ownDatabase)
+    {
+        if (Enabled && Pool == CellPool.Desktop) return null;
+        var connection = configuration.GetConnectionString("ControlPlane") ?? (Enabled ? null : ownDatabase);
+        return string.IsNullOrWhiteSpace(connection) ? null : connection;
+    }
+
+    /// <summary>
     /// Builds the options from configuration. Throws <see cref="InvalidOperationException"/>
     /// when the cell is enabled but any of pool / id / key / skew / pack version is invalid.
     /// The exception text never contains the key.

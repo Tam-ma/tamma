@@ -404,10 +404,9 @@ Tamma.Activities.AgentDispatch.TaskReEntryRegistration.AddTaskLoopReEntry<
 // if ConnectionStrings:ControlPlane is unset (dev / single-process
 // composition) the registration short-circuits and the bridge logs a
 // disabled message at startup. ConnectionStrings:DefaultConnection is
-// the fallback so a single-DB dev composition still wires the bridge.
-var cpConnection = builder.Configuration.GetConnectionString("ControlPlane")
-    ?? connectionString;
-if (!desktopCell && !string.IsNullOrWhiteSpace(cpConnection))
+// the fallback so a single-DB dev composition still wires the bridge,
+// but never on a Brain cell: its database has no control-plane tables.
+if (brainCell.ControlPlaneConnection(builder.Configuration, connectionString) is { } cpConnection)
 {
     builder.Services.AddDbContextFactory<Tamma.Data.ControlPlaneDbContext>(opts =>
         opts.UseNpgsql(cpConnection, npgsql =>
