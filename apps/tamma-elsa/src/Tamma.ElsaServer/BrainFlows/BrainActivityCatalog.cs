@@ -112,6 +112,8 @@ public static class BrainActivityCatalog
                 ["protocol_versions"] = new JsonArray(BrainEngine.ProtocolsFor(e).Select(p => (JsonNode)p).ToArray()),
                 ["activities_added"] = new JsonArray(added),
                 ["inputs_added"] = new JsonArray(inputs),
+                ["spec_fields_added"] = new JsonArray(BrainEngine.SpecFieldsIntroduced
+                    .Where(f => f.Value == e).Select(f => (JsonNode)f.Key).ToArray()),
             });
         }
         return table;

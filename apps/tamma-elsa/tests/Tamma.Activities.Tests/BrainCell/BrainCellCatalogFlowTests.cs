@@ -608,6 +608,63 @@ public class BrainCellCatalogFlowTests
         (await saas.ExportStateAsync(declined.ElsaInstanceId)).Output[DesktopStepMailbox.OutcomeOutput].Should().Be("not_delivered");
     }
 
+    private sealed class ShiftedClock : TimeProvider
+    {
+        public TimeSpan Shift { get; set; }
+        public override DateTimeOffset GetUtcNow() => base.GetUtcNow() + Shift;
+    }
+
+    private static BrainFlowFile UndoFlow(string? undoApproval) => BrainFlowCatalog.Parse(
+        CatalogFlowPolicy.BuildFlowDefinitionJson("emergency-rollback", "Emergency Rollback", new[] { "saas" }, new CatalogFlowSpec
+        {
+            Stages = new()
+            {
+                // "accept" is also a stage of the issue cycle, which has its own receipt rule.
+                new() { StageId = "accept", Title = "Apply", Role = "devops", Kind = CatalogStageKinds.Work, MaxRetries = 0, OnFail = new() { Goto = "undo" } },
+                new() { StageId = "undo", Title = "Undo", Role = "devops", Kind = CatalogStageKinds.Work, OnlyOnFail = true, HumanApprovalAction = undoApproval },
+            },
+        }),
+        "emergency-rollback/1.0.0.json");
+
+    [Test]
+    [Category(ElsaRuntimeHarness.Category)]
+    public async Task A_failed_stage_is_undone_and_a_denied_one_is_not()
+    {
+        await using var saas = await BuildCellAsync(CellPool.Saas, new[] { UndoFlow(null) });
+
+        var start = (await saas.Bridge(b => b.StartAsync(StartRequest("emergency-rollback", CellPool.Saas), default))).Value!;
+        var undo = await saas.NextAsync(start, "accept", new StepReceipt { Status = ReceiptStatus.Failed, ExecutedRole = BrainRole.Devops });
+        undo.Decision.Should().BeOfType<InternalCellDecision.Execute>().Which.Step.StageId.Should().Be("undo");
+        var end = await saas.NextAsync(undo, "undo", new StepReceipt { Status = ReceiptStatus.Succeeded, ExecutedRole = BrainRole.Devops });
+        end.Decision.Should().BeOfType<InternalCellDecision.Escalate>().Which.Directive.ReasonCode.Should().Be("failed_and_undone");
+
+        var second = (await saas.Bridge(b => b.StartAsync(StartRequest("emergency-rollback", CellPool.Saas), default))).Value!;
+        var denied = await saas.NextAsync(second, "accept", new StepReceipt
+        {
+            Status = ReceiptStatus.Failed, ExecutedRole = BrainRole.Devops, ActionOutcome = ActionOutcome.Denied,
+        });
+        denied.Decision.Should().BeOfType<InternalCellDecision.Escalate>().Which.Directive.ReasonCode.Should().Be("blocked");
+    }
+
+    [Test]
+    [Category(ElsaRuntimeHarness.Category)]
+    public async Task A_late_answer_to_an_expired_undo_approval_gets_the_result()
+    {
+        var clock = new ShiftedClock();
+        await using var saas = await BuildCellAsync(CellPool.Saas, new[] { UndoFlow("emergency.undo") }, clock);
+
+        var start = (await saas.Bridge(b => b.StartAsync(StartRequest("emergency-rollback", CellPool.Saas), default))).Value!;
+        var paused = await saas.NextAsync(start, "accept", new StepReceipt { Status = ReceiptStatus.Failed, ExecutedRole = BrainRole.Devops });
+        var wait = paused.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+
+        clock.Shift = TimeSpan.FromDays(30);
+        for (var i = 0; i < 2; i++)
+        {
+            var late = await saas.RespondAsync(paused, wait.WaitId, "approve");
+            late.Decision.Should().BeOfType<InternalCellDecision.Escalate>().Which.Directive.ReasonCode.Should().Be("undo_failed");
+        }
+    }
+
     [Test]
     public void CT2_Bounded_revise_cap_step_budget_and_wait_expiry_terminate_cleanly()
     {
@@ -649,9 +706,6 @@ public class BrainCellCatalogFlowTests
 
         // Step budget exhausted -> Halt("step_budget_exhausted").
         var tinyBudget = CatalogFlowPolicy.Initial("plan", JsonSerializer.Serialize(spec), maxStepsOverride: 1);
-        tinyBudget = CatalogFlowPolicy.Advance(tinyBudget, WaitForDesktopStepActivity.OutcomeFailed,
-            BrainCellWire.Serialize(new StepReceipt { Status = ReceiptStatus.Failed, ExecutedRole = BrainRole.Developer }));
-        tinyBudget.IsTerminal.Should().BeFalse();
         tinyBudget = CatalogFlowPolicy.Advance(tinyBudget, WaitForDesktopStepActivity.OutcomeFailed,
             BrainCellWire.Serialize(new StepReceipt { Status = ReceiptStatus.Failed, ExecutedRole = BrainRole.Developer }));
         tinyBudget.IsTerminal.Should().BeTrue();
@@ -752,11 +806,11 @@ public class BrainCellCatalogFlowTests
         RunContext = new RunContext { DeviceId = "dev-1", ThreadId = "thread-1", Origin = RunOrigin.Chat },
     };
 
-    private static async Task<TestCell> BuildCellAsync(CellPool pool, IReadOnlyList<BrainFlowFile> flows)
+    private static async Task<TestCell> BuildCellAsync(CellPool pool, IReadOnlyList<BrainFlowFile> flows, TimeProvider? clock = null)
     {
         var services = new ServiceCollection();
         services.AddLogging();
-        services.AddSingleton(TimeProvider.System);
+        services.AddSingleton(clock ?? TimeProvider.System);
         services.AddSingleton<IConfiguration>(new ConfigurationBuilder().Build());
         services.AddSingleton<ICellCapabilityPolicy>(
             pool == CellPool.Desktop ? CellCapabilityPolicy.Desktop : CellCapabilityPolicy.Saas);

@@ -464,10 +464,11 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 DesktopRequirementsPolicy.WorkflowId => DesktopRequirementsPolicy.ReceiptJsonFor(request.Receipt),
                 DesktopCodingPolicy.WorkflowId => DesktopCodingPolicy.ReceiptJsonFor(directive.StageId, request.Receipt),
                 DesktopDebugPolicy.WorkflowId => DesktopDebugPolicy.ReceiptJsonFor(request.Receipt, directive.StageId),
+                // Before the acceptance rule: a catalog flow may name any stage "accept".
+                var id when id is not null && _registry.IsCatalogDeclarativeFlow(id) => CatalogFlowPolicy.ReceiptJsonFor(request.Receipt),
                 _ when directive.StageId == DesktopCyclePolicy.Accept => DesktopCyclePolicy.AcceptanceReceiptJson(request.Receipt),
                 DesktopTriagePolicy.WorkflowId => DesktopTriagePolicy.ReceiptJsonFor(request.Receipt, directive.StageId),
                 var id when RepoGitPolicy.IsRepoWorkflow(id) => RepoGitPolicy.ReceiptJsonFor(directive.StageId!, request.Receipt),
-                var id when id is not null && _registry.IsCatalogDeclarativeFlow(id) => CatalogFlowPolicy.ReceiptJsonFor(request.Receipt),
                 _ => BrainCellWire.Serialize(request.Receipt),
             };
             if (receiptJson is null)
@@ -539,7 +540,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             {
                 if (state!.Status == WorkflowStatus.Finished)
                 {
-                    if (directive is { Kind: DesktopDirectiveKinds.Halt, ReasonCode: "wait_expired" or "run_expired" })
+                    if (IsReplayableEnding(directive))
                         return await RespondAsync(client!, state, ct).ConfigureAwait(false);
                     return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "instance_finished");
                 }
@@ -591,7 +592,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             // surface that clear terminal outcome to the caller instead of an opaque 409.
             if (state!.Status == WorkflowStatus.Finished)
             {
-                if (directive is { Kind: DesktopDirectiveKinds.Halt, ReasonCode: "wait_expired" or "run_expired" })
+                if (IsReplayableEnding(directive))
                     return await RespondAsync(client!, state, ct).ConfigureAwait(false);
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "instance_finished");
             }
@@ -643,6 +644,14 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             return await RespondAsync(client, next, ct).ConfigureAwait(false);
         }).ConfigureAwait(false);
     }
+
+    /// <summary>
+    /// An ending the cell can reach on its own timer, so a late caller gets the result and not a bare 409.
+    /// An unanswered undo approval ends as <see cref="CatalogFlowPolicy.ReasonUndoFailed"/>.
+    /// </summary>
+    private static bool IsReplayableEnding(DesktopStepDirective? directive)
+        => directive is { Kind: DesktopDirectiveKinds.Halt, ReasonCode: "wait_expired" or "run_expired" }
+            or { Kind: DesktopDirectiveKinds.Escalate, ReasonCode: CatalogFlowPolicy.ReasonUndoFailed };
 
     // ── run / stage events (owning seat only) ───────────────────────────
 
