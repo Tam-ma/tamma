@@ -148,9 +148,12 @@ public sealed class BrainFlowStoreReader
                 continue;
             }
             // Keep the exact signed bytes: Parse normalizes line endings, which would change the hash.
-            if (file!.RunsIn(_pool)) files.Add(file with { Json = text, Sha256 = entry.Sha256 });
+            if (file!.RunsIn(_pool)) files.Add(file with { Json = text, Sha256 = entry.Sha256, Calls = entry.Calls });
         }
-        return new BrainFlowSet(index, files, needNewer, complete);
+        var (usable, refused) = BrainFlowSubflows.Check(files);
+        foreach (var caller in refused)
+            _logger.LogWarning("Brain flow {Flow} ({Sha256}) skipped: {Problems}", caller.File.Key, caller.File.Sha256, BrainFlowValidator.InvalidSubFlow);
+        return new BrainFlowSet(index, usable, needNewer, complete);
     }
 
     private async Task<string?> KeptFileAsync(BrainFlowIndexEntry entry, CancellationToken ct)

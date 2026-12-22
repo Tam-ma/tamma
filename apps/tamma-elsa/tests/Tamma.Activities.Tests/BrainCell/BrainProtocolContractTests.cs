@@ -19,7 +19,7 @@ namespace Tamma.Activities.Tests.BrainCell;
 public class BrainProtocolContractTests
 {
     /// <summary>SHA-256 of the file at the tamma-brain commit named in the README.</summary>
-    private const string PinnedSha256 = "2ff58dcd3da6ea44121062d3d1ef62c2bb68bd9d189e22b24aee7fb5a835e2ad";
+    private const string PinnedSha256 = "070c78d0cdcd44531244b2a9143283b338fb72aa7db8314176426d0ce3d4da1a";
 
     private static readonly string FilePath = Path.Combine(
         AppContext.BaseDirectory, "BrainCell", "Fixtures", "contract", "brain-protocol-contract.v1.json");
@@ -51,11 +51,6 @@ public class BrainProtocolContractTests
             var items = Contract()[section]!.AsArray();
             for (var i = 0; i < items.Count; i++)
             {
-                // The gateway also takes a finished run that names no stage; this cell always names it.
-                if ((string?)items[i]!["kind"] == "complete") items[i]!["body"]!.AsObject().TryAdd("stage_id", "done");
-                // The gateway passes coding on unread, and its example has text here. Desktop sends a list.
-                if (items[i]!["coding"]?["checks"] is JsonValue)
-                    items[i]!["coding"]!["checks"] = JsonNode.Parse("""[{"id": "acceptance", "status": "done", "evidence": "sha256:sample"}]""");
                 yield return new TestCaseData(items[i]!.ToJsonString(), type).SetName($"Contract_{section}_{i}_round_trips");
             }
         }

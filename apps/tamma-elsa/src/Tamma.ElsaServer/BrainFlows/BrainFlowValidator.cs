@@ -23,6 +23,7 @@ public static class BrainFlowValidator
     public const string NeedsNewerEngine = "needs_newer_engine";
     public const string EngineMismatch = "requires_engine_mismatch";
     public const string InvalidCatalogSpec = "invalid_catalog_spec";
+    public const string InvalidSubFlow = "invalid_sub_flow";
     public const string DoesNotLoad = "does_not_load";
 
     private const string SchemaResource = "brainflow-schema.json";
@@ -85,6 +86,7 @@ public static class BrainFlowValidator
             foreach (var err in BrainCell.CatalogFlowPolicy.ValidateSpec(file.CatalogSpecJson))
                 problems.Add(new BrainFlowProblem(InvalidCatalogSpec, err));
         }
+        if (problems.Count == 0) problems.AddRange(BrainFlowSubflows.ProblemsIn(file));
         if (problems.Count > 0) return problems;
 
         try

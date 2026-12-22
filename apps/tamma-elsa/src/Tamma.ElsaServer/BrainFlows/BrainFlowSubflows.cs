@@ -1,0 +1,143 @@
+using System.Text.Json.Nodes;
+using Tamma.ElsaServer.BrainCell;
+
+namespace Tamma.ElsaServer.BrainFlows;
+
+/// <summary>
+/// What must hold across flows before the cell runs one that starts others (<c>sub_flow</c>): every
+/// child is here at its pinned version, takes the inputs it is given, ends in ways the caller handles,
+/// and the tree has no cycle and at most <see cref="MaxDepth"/> levels.
+/// </summary>
+public static class BrainFlowSubflows
+{
+    /// <summary>A run a client started, its child, and the child's child.</summary>
+    public const int MaxDepth = 3;
+
+    public sealed record RefusedFlow(BrainFlowFile File, IReadOnlyList<BrainFlowProblem> Problems);
+
+    /// <summary>What a flow that may be called says about itself (<see cref="BrainFlowKeys.Subflow"/>): its inputs, and which are required.</summary>
+    private sealed record Contract(IReadOnlyDictionary<string, bool> Inputs);
+
+    /// <summary>
+    /// The exact version of <paramref name="childId"/> a caller runs: the version its <c>sub_flow</c>
+    /// names, or the one the index pins for its range. Null when there is none, never "the newest".
+    /// Also null when the file has no <c>sub_flow</c> for that child.
+    /// </summary>
+    public static FlowSemVer? PinOf(BrainFlowFile file, string childId)
+        => SubFlowsOf(CatalogFlowPolicy.EffectiveSpecOf(file)).FirstOrDefault(s => s.WorkflowId == childId) is { } sub ? PinOf(file, sub) : null;
+
+    private static FlowSemVer? PinOf(BrainFlowFile file, CatalogSubFlow sub)
+    {
+        if (!FlowVersionRange.TryParse(sub.Version, out var range)) return null;
+        if (file.Calls.TryGetValue(sub.WorkflowId, out var pin)) return range.Matches(pin) ? pin : null;
+        return range.Operator == '=' ? range.Floor : null;
+    }
+
+    private static IEnumerable<CatalogSubFlow> SubFlowsOf(CatalogFlowSpec? spec)
+        => spec?.Stages.Select(s => s.SubFlow).OfType<CatalogSubFlow>() ?? Enumerable.Empty<CatalogSubFlow>();
+
+    /// <summary>Splits a set into the versions that can run and the ones whose children cannot be started.</summary>
+    public static (IReadOnlyList<BrainFlowFile> Usable, IReadOnlyList<RefusedFlow> Refused) Check(IReadOnlyList<BrainFlowFile> files)
+    {
+        var byKey = files.ToDictionary(f => f.Key, StringComparer.Ordinal);
+        var specs = files.ToDictionary(f => f.Key, CatalogFlowPolicy.EffectiveSpecOf, StringComparer.Ordinal);
+        var refused = files
+            .Select(f => new RefusedFlow(f, Problems(f, new[] { f.FlowId }).Distinct()
+                .Select(detail => new BrainFlowProblem(BrainFlowValidator.InvalidSubFlow, detail)).ToList()))
+            .Where(r => r.Problems.Count > 0).ToList();
+        return (files.Except(refused.Select(r => r.File)).ToList(), refused);
+
+        // The whole tree below a version, so a child that cannot run takes its callers with it.
+        IEnumerable<string> Problems(BrainFlowFile file, string[] path)
+        {
+            foreach (var stage in specs[file.Key]?.Stages ?? new())
+            {
+                if (stage.SubFlow is not { } sub) continue;
+                var at = $"{file.Key}, stage '{stage.StageId}'";
+                if (PinOf(file, sub) is not { } pin)
+                {
+                    yield return $"{at}: no pinned version of {sub.WorkflowId} for {sub.Version}";
+                    continue;
+                }
+                if (path.Contains(sub.WorkflowId, StringComparer.Ordinal))
+                {
+                    yield return $"{at}: a cycle back to {sub.WorkflowId}";
+                    continue;
+                }
+                if (path.Length >= MaxDepth)
+                {
+                    yield return $"{at}: a run has at most {MaxDepth} levels";
+                    continue;
+                }
+                if (!byKey.TryGetValue($"{sub.WorkflowId}@{pin}", out var child))
+                {
+                    yield return $"{at}: {sub.WorkflowId}@{pin} is not here";
+                    continue;
+                }
+                foreach (var problem in CallProblems(stage, sub, child, specs[file.Key]!.UsesRoutes)) yield return $"{at}: {problem}";
+                foreach (var problem in Problems(child, path.Append(sub.WorkflowId).ToArray())) yield return problem;
+            }
+        }
+
+        IEnumerable<string> CallProblems(CatalogStageSpec stage, CatalogSubFlow sub, BrainFlowFile child, bool routes)
+        {
+            var (contract, wrong) = ReadContract(child);
+            if (specs[child.Key] is not { } spec || contract is null || wrong is not null)
+            {
+                yield return $"{child.Key} is not made to be called ({BrainFlowKeys.Subflow})";
+                yield break;
+            }
+
+            var inputs = sub.Inputs ?? new();
+            foreach (var (name, _) in contract.Inputs.Where(i => i.Value && !inputs.ContainsKey(i.Key)))
+                yield return $"{child.Key} needs input '{name}'";
+            foreach (var name in inputs.Keys.Where(n => !contract.Inputs.ContainsKey(n)))
+                yield return $"{child.Key} does not declare input '{name}'";
+
+            // The message that starts a child carries its first step.
+            if (spec.Stages.FirstOrDefault(s => !s.OnlyOnFail && !s.Finally) is not { RequiresApproval: false, SubFlow: null })
+                yield return $"{child.Key} must start with a step of its own, not with an approval or another flow";
+
+            var own = spec.Outcomes?.Keys.ToList() ?? new List<string>();
+            foreach (var taken in own.Where(o => o is CatalogFlowPolicy.OutcomeEscalated or CatalogFlowPolicy.OutcomeHalted))
+                yield return $"{child.Key} declares the outcome '{taken}', which already means that a flow did not finish";
+            if (!routes) yield break;
+            own.Add(CatalogFlowPolicy.OutcomeCompleted);
+            var routed = stage.Routes?.Keys.Where(k => !CatalogRouteKeys.IsReserved(k)).ToList() ?? new List<string>();
+            foreach (var missing in own.Except(routed))
+                yield return $"no route for the outcome '{missing}' of {child.Key}";
+            foreach (var extra in routed.Except(own).Where(k => k is not (CatalogFlowPolicy.OutcomeEscalated or CatalogFlowPolicy.OutcomeHalted)))
+                yield return $"a route for '{extra}', but {child.Key} has no such outcome";
+        }
+    }
+
+    /// <summary>What one file can get wrong by itself: its own contract, and children it does not list.</summary>
+    public static IEnumerable<BrainFlowProblem> ProblemsIn(BrainFlowFile file)
+    {
+        if (ReadContract(file).Problem is { } wrong)
+            yield return new BrainFlowProblem(BrainFlowValidator.InvalidSubFlow, $"{BrainFlowKeys.Subflow}: {wrong}");
+        foreach (var sub in SubFlowsOf(CatalogFlowPolicy.EffectiveSpecOf(file)))
+            if (!file.Subflows.TryGetValue(sub.WorkflowId, out var listed) || listed.ToString() != sub.Version)
+                yield return new BrainFlowProblem(BrainFlowValidator.InvalidSubFlow, $"requires.flows must list {sub.WorkflowId} as {sub.Version}");
+    }
+
+    /// <summary>The schema checks the shape; this checks what it cannot say.</summary>
+    private static (Contract? Contract, string? Problem) ReadContract(BrainFlowFile file)
+    {
+        if (JsonNode.Parse(file.Json)?["customProperties"]?[BrainFlowKeys.Subflow] is not { } node) return (null, null);
+        try
+        {
+            var inputs = new Dictionary<string, bool>(StringComparer.Ordinal);
+            foreach (var row in node["inputs"]!.AsArray())
+                if (!inputs.TryAdd(row!["name"]!.GetValue<string>(), row["required"]!.GetValue<bool>())) return (null, "an input is listed twice");
+            var outputs = node["outputs"]!.AsArray();
+            if (outputs.Select(o => o!["name"]!.GetValue<string>()).Distinct(StringComparer.Ordinal).Count() != outputs.Count)
+                return (null, "an output is listed twice");
+            return outputs.Any(o => o!["codes"] is not null) ? (new Contract(inputs), null) : (null, "one output lists its codes");
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or NullReferenceException)
+        {
+            return (null, "it does not have the shape the schema asks for");
+        }
+    }
+}

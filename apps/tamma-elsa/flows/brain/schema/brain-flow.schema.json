@@ -85,6 +85,45 @@
             ]
           }
         },
+        "tamma:subflow": {
+          "description": "Set when other flows may start this one with sub_flow: the inputs it takes and the outputs it gives. At least one output lists its codes.",
+          "type": "object",
+          "required": ["inputs", "outputs"],
+          "additionalProperties": false,
+          "properties": {
+            "inputs": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["name", "meaning", "required"],
+                "additionalProperties": false,
+                "properties": {
+                  "name": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$" },
+                  "meaning": { "type": "string", "minLength": 1 },
+                  "required": { "type": "boolean" }
+                }
+              }
+            },
+            "outputs": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["name", "meaning"],
+                "additionalProperties": false,
+                "properties": {
+                  "name": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$" },
+                  "meaning": { "type": "string", "minLength": 1 },
+                  "codes": {
+                    "type": "array",
+                    "minItems": 1,
+                    "uniqueItems": true,
+                    "items": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$" }
+                  }
+                }
+              }
+            }
+          }
+        },
         "tamma:rollbackOf": {
           "description": "Set on a rollback: the earlier version whose content this version republishes (a patch bump is then enough).",
           "type": "string",

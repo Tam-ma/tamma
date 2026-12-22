@@ -109,7 +109,7 @@ public sealed class BrainCellParkedRunService(
     /// </summary>
     private static bool IsParkedAtClientStep(WorkflowInstance instance)
         => instance.WorkflowState.Properties.TryGetValue(DesktopStepMailbox.DirectiveProperty, out var raw)
-           && DesktopStepMailbox.Read(raw) is { Kind: DesktopDirectiveKinds.Execute or DesktopDirectiveKinds.AwaitChildren };
+           && ElsaBrainCellBridgeService.IsAtClientStep(DesktopStepMailbox.Read(raw));
 
     /// <summary>Runs one bounded sweep and returns how many runs were closed (0 when off).</summary>
     public async Task<int> SweepOnceAsync(CancellationToken ct)

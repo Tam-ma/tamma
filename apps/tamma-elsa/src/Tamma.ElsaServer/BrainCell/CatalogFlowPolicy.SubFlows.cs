@@ -1,0 +1,121 @@
+using System.Text.RegularExpressions;
+using Tamma.Activities.BrainCell;
+using Tamma.ElsaServer.BrainFlows;
+
+namespace Tamma.ElsaServer.BrainCell;
+
+/// <summary>Stages that run another flow as a child (<c>sub_flow</c>, engine 6).</summary>
+public static partial class CatalogFlowPolicy
+{
+    public const int MaxSubFlowInputs = 16;
+    public const int MaxSubFlowInputLength = 500;
+
+    /// <summary>How a child without a declared outcome ended, next to <see cref="OutcomeCompleted"/>.</summary>
+    public const string OutcomeEscalated = "escalated";
+    public const string OutcomeHalted = "halted";
+
+    public const string ReasonChildEscalated = "child_escalated";
+    public const string ReasonChildHalted = "child_halted";
+    public const string ReasonDepthLimit = "depth_limit";
+
+    private static readonly string[] s_childEndings = { OutcomeCompleted, OutcomeEscalated, OutcomeHalted };
+
+    [GeneratedRegex(@"\A[a-z][a-z0-9]*(-[a-z0-9]+)*\z", RegexOptions.CultureInvariant)]
+    private static partial Regex FlowIdPattern();
+
+    /// <summary>The names in <c>tamma:subflow</c>: inputs, outputs and codes.</summary>
+    [GeneratedRegex(@"\A[a-z][a-z0-9_]{0,63}\z", RegexOptions.CultureInvariant)]
+    internal static partial Regex SubFlowNamePattern();
+
+    private static void ValidateSubFlows(List<CatalogStageSpec> stages, List<string> errors)
+    {
+        foreach (var stage in stages)
+        {
+            if (stage.SubFlow is not { } sub) continue;
+            void Error(string text) => errors.Add($"stage '{stage.StageId}': {text}");
+
+            if (sub.WorkflowId is not { Length: <= 64 } id || !FlowIdPattern().IsMatch(id)) Error("sub_flow.workflow_id is not a flow id");
+            if (!FlowVersionRange.TryParse(sub.Version, out var range) || range.ToString() != sub.Version)
+                Error("sub_flow.version is x.y.z, ^x.y.z or ~x.y.z");
+            if (sub.Inputs is { } inputs)
+            {
+                if (inputs.Count > MaxSubFlowInputs) Error($"sub_flow.inputs holds at most {MaxSubFlowInputs}");
+                foreach (var (name, value) in inputs)
+                {
+                    if (!SubFlowNamePattern().IsMatch(name)) Error("sub_flow.inputs: an input name is lower-case letters, digits and _, at most 64, starting with a letter");
+                    if (value is not { Length: <= MaxSubFlowInputLength } || value.Any(char.IsControl))
+                        Error($"sub_flow.inputs: a value is fixed text of one line, at most {MaxSubFlowInputLength} characters");
+                    else if (value.AsSpan().IndexOfAny('{', '}') >= 0)
+                        Error("sub_flow.inputs: a value may not hold { or }; the cell passes no run-time data to a child");
+                }
+            }
+
+            if (stage.OnlyOnFail) Error("an only_on_fail stage cannot run another flow yet");
+            if (stage.Finally) Error("a finally stage cannot run another flow yet");
+            if (stage.Kind is not (CatalogStageKinds.Work or CatalogStageKinds.Bookkeeping)) Error("with sub_flow, kind must be work or bookkeeping");
+            foreach (var (field, set) in new (string, bool)[]
+                     {
+                         ("skill", stage.Skill is not null), ("allowed_tools", stage.AllowedTools is not null),
+                         ("recommended_tier", stage.RecommendedTier is not null), ("brief", stage.Brief is not null),
+                         ("acceptance_checks", stage.AcceptanceChecks is not null), ("output_schema", stage.OutputSchema is not null),
+                         ("proof_kind", stage.ProofKind is not null), ("action_key", stage.ActionKey is not null),
+                         ("human_approval_action", stage.HumanApprovalAction is not null),
+                         ("human_approval_question", stage.HumanApprovalQuestion is not null),
+                         ("on_revise_stage", stage.OnReviseStage is not null), ("result", stage.Result is not null), ("choices", stage.Choices is not null),
+                     })
+                if (set) Error($"{field} cannot be used with sub_flow: the stage runs no step of its own");
+            if (stage.ReadsStages is not null) Error("reads_stages cannot be used with sub_flow; use sub_flow.reads_stages");
+        }
+    }
+
+    /// <summary>
+    /// The receipt a fan-in resumes the parent with. <paramref name="child"/> comes from the cell's own
+    /// record, and replaces whatever the client put in <c>result</c>. A child that finished counts only
+    /// when the client could take its result.
+    /// </summary>
+    public static string ChildReceiptJson(StepReceipt receipt, DesktopChildResult child)
+    {
+        var taken = WaitForDesktopStepActivity.OutcomeForReceipt(ReceiptJsonFor(receipt)) == WaitForDesktopStepActivity.OutcomeSucceeded;
+        return BrainCellWire.Serialize(new StepReceipt
+        {
+            Status = taken ? ReceiptStatus.Succeeded : ReceiptStatus.Failed,
+            Result = taken || child.Outcome != OutcomeCompleted ? child.FlowOutcome ?? child.Outcome : OutcomeEscalated,
+        });
+    }
+
+    /// <summary>The child ended. It may have changed something already, so the stage never runs again by itself.</summary>
+    private static CatalogFlowState ApplyChildResult(CatalogFlowState state, CatalogStageSpec stage, string outcome, string? result)
+    {
+        var halted = result == OutcomeHalted;
+        var notFinished = new Cause(halted ? OutcomeHalted : OutcomeEscalated, halted ? ReasonChildHalted : ReasonChildEscalated,
+            $"The flow started by stage '{stage.StageId}' did not finish.");
+        if (state.Spec.UsesRoutes)
+        {
+            var known = result is not (null or OutcomeEscalated or OutcomeHalted) && !CatalogRouteKeys.IsReserved(result)
+                && stage.Routes?.ContainsKey(result) == true;
+            return known ? Take(state, stage, result!) : Take(state, stage, notFinished);
+        }
+        return outcome == WaitForDesktopStepActivity.OutcomeSucceeded
+            ? AdvanceToNextStage(state)
+            : Fail(state, stage, notFinished.Reason!, notFinished.Message);
+    }
+
+    /// <summary>
+    /// A run at the deepest level starts no child: the stage takes its <c>depth_limit</c> route instead,
+    /// and costs a step. The checker refuses such flows, so this only stops one that got past it.
+    /// </summary>
+    private static CatalogFlowState AtDepthLimit(CatalogFlowState state)
+    {
+        while (state is { IsTerminal: false, PendingAsk: null } && state.Depth >= BrainFlowSubflows.MaxDepth
+               && state.CurrentStage is { SubFlow: not null } stage)
+        {
+            var message = $"Stage '{stage.StageId}' would start a flow below level {BrainFlowSubflows.MaxDepth}.";
+            var counted = state with { Steps = state.Steps + 1 };
+            state = Budgeted(state.Spec.UsesRoutes
+                // The child never ran, so there is nothing of this stage to undo.
+                ? Take(counted, stage, new Cause(CatalogRouteKeys.DepthLimit, ReasonDepthLimit, message, CanUndo: false))
+                : Terminal(counted, DesktopDirectiveKinds.Halt, ReasonDepthLimit, message), last: null);
+        }
+        return state;
+    }
+}

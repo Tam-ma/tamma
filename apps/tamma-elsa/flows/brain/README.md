@@ -25,6 +25,7 @@ Tamma adds:
 | `requires.flows` | Sub-workflows this flow starts, each pinned to a range: `{"desktop-subtask": "^1.0.0"}`. A sub-workflow not listed here is not started. |
 | `customProperties["tamma:flowVersion"]` | This version, `major.minor.patch`. Must match the file name. |
 | `customProperties["tamma:pools"]` | `["desktop"]` or `["desktop", "saas"]`: which cells load it. |
+| `customProperties["tamma:subflow"]` | Set when other flows may start this one with `sub_flow`: its inputs and outputs. |
 | `customProperties["tamma:rollbackOf"]` | Set on a rollback: the earlier version it republishes. |
 | `version` | Elsa's integer version: the file's place in the flow's history (1, 2, 3 …). |
 
@@ -104,12 +105,13 @@ version that names `tamma:rollbackOf` and has exactly that version's content (a 
 
 The cell seeds every version it has, oldest first. Each run stays on the version it started on
 (the newest this cell's engine can run). Its sub-flows are resolved when it
-starts, to the newest version in each pinned range, and recorded on the run. Directives, events and
+starts, to the newest version in each pinned range, and recorded on the run. A flow with `sub_flow`
+stages takes the exact versions the index pins for it instead. Directives, events and
 `/workflows/active` carry `flow_id` and `flow_version`.
 
 ## Engine versions
 
-`BrainEngine.ApiVersion` (now 5) rises when the activities, their inputs, the catalog spec fields, the
+`BrainEngine.ApiVersion` (now 6) rises when the activities, their inputs, the catalog spec fields, the
 bridge protocol or the event shapes change. `BrainEngine.Introduced` and `SpecFieldsIntroduced` record
 which engine added each activity, input or spec field; the
 catalog's `engines` table lists them, with the bridge protocols each engine speaks. A test fails
@@ -207,7 +209,8 @@ Ids match `^[a-z][a-z0-9_-]{0,31}$`.
 | `needs_approval` | the action still needs approval | ask: approve runs the stage again, deny is `denied` |
 | `timed_out` | the wait of a gate, or of a stage's own approval, ran out | on a gate `failed`; else `halt` |
 
-`hash_changed`, `depth_limit` and `next_flow` are reserved and refused for now.
+`depth_limit` is for stages that run another flow (see below). `hash_changed` and `next_flow` are
+reserved and refused for now.
 
 What the checker also refuses:
 
@@ -237,6 +240,73 @@ At run time:
 - `max_steps` caps the whole run. Pauses and gates cost nothing. An undo and `finally` still run.
 - Whatever a `finally` stage reports, the ending and its reason stay. It is skipped only when the run
   is cancelled or the client never comes back.
+
+## Running another flow (`sub_flow`, engine 6)
+
+A stage can run another catalog flow as a child and route on how it ended:
+
+```json
+{ "stage_id": "check", "title": "Check", "role": "developer", "kind": "work",
+  "sub_flow": { "workflow_id": "sample-check", "version": "^1.0.0", "inputs": { "target": "docs" }, "reads_stages": ["draft"] },
+  "routes": { "found": "next", "completed": "next", "escalated": "escalate", "halted": "halt" } }
+```
+
+| Field | Meaning |
+|---|---|
+| `workflow_id`, `version` | The child, at `x.y.z`, `^x.y.z` or `~x.y.z`. `requires.flows` lists it with the same text. |
+| `inputs` | Up to 16 fixed texts of one line, at most 500 characters. `{` and `}` are refused: no run-time data goes through the cell. |
+| `reads_stages` | Earlier stages whose outputs the client hands to the child. The rules for `reads_stages` above apply. |
+
+The stage has no step of its own, so fields such as `skill`, `allowed_tools`, `result`, `proof_kind` and
+`action_key` are refused on it. A later stage can name it in `reads_stages`. It cannot be an
+`only_on_fail` or `finally` stage yet.
+
+**The child** says what it takes and gives in `customProperties["tamma:subflow"]`, and starts with a step
+of its own (not a gate, an approval or another `sub_flow`):
+
+```json
+{ "inputs":  [{ "name": "target", "meaning": "What to look at", "required": true }],
+  "outputs": [{ "name": "status", "meaning": "How it went", "codes": ["found", "missing"] }] }
+```
+
+**Versions.** The cell runs one exact version. For a range that is the version the store index pins under
+the caller's `calls` (`{"sample-check": "1.2.0"}`); in a folder of definitions it is
+`../subflows/lock.json`. Without a pin, or when the cell does not have the pinned version, the caller is
+refused at load. The cell never picks the newest one instead. A caller is refused as well for a cycle,
+more than 3 levels, a wrong input, or a route missing for an outcome of the child.
+
+**Results.** In a flow with routes the result is the child's declared outcome (or `completed`),
+`escalated` or `halted`, and each needs a route. Without routes a completed child passes the stage, and
+anything else fails it for good.
+
+| The child ended | Result |
+|---|---|
+| with a declared outcome, `complete` or `escalate` | that outcome |
+| complete | `completed` |
+| escalated, not delivered, failed and undone, undo failed, or complete but the client could not use it | `escalated` |
+| halted, cancelled, expired or broken | `halted` |
+
+The result comes from the cell's own record. The client's claim only has to agree on whether the child
+completed (else `409 child_outcome_mismatch`). A child is never started again by itself, since it may
+already have changed something; a `loop` or a person's `retry` starts a new one.
+`escalated`, `halted`, `failed` and `depth_limit` may go to an `only_on_fail` stage, and none of them may
+complete the run by itself.
+
+`depth_limit` fires if a run at level 3 would still start a child; without a route it halts. The checker
+refuses such flows, so this is a second guard.
+
+**On the wire** the stage answers `spawn_sub_workflows` with one child, which the client drives like a
+fan-out child and then reports in `children`. New fields: `inputs` and `reads_stages` on the child, and
+`child_states` (`running` or `waiting_for_person`) on the answer and on `/workflows/active`.
+`child_run_id` is the child's `elsa_instance_id`. The child has its own `max_steps`; the parent counts the
+stage as one step. Cancelling or expiring a run ends every level below it, and a child belongs to its
+parent's tenant, seat and pool.
+
+**After a crash** nothing is lost or started twice. If the cell fails while it starts the child, it
+answers `500 fan_out_failed`: send the start again, or find the run in `/workflows/active` and call
+`respond` with `resume_state`. That also answers the waiting stage again: `children` holds the child only
+while it is at a step. A child that ended while the client was away is still in `child_instance_ids`, and
+a cancel of it answers how it ended without changing it.
 
 ## Callers
 
