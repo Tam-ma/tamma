@@ -6,6 +6,7 @@
 
 import type { IEmbeddingProvider, EmbeddingProviderConfig } from '../types.js';
 import { EmbeddingError, EmbeddingNotInitializedError } from '../errors.js';
+import { errorCode } from '../../error-code.js';
 
 /**
  * Abstract base class for embedding providers
@@ -64,6 +65,32 @@ export abstract class BaseEmbeddingProvider implements IEmbeddingProvider {
         `Invalid embedding dimensions: expected ${this.dimensions}, got ${embedding.length}`,
         { context: { expected: this.dimensions, actual: embedding.length } },
       );
+    }
+  }
+
+  /**
+   * Why a call failed, for an error message. The original message is not copied: a JSON parse
+   * error quotes the answer, and a refused header quotes the API key.
+   */
+  protected failureText(error: unknown): string {
+    if (error instanceof SyntaxError) return 'the answer was not valid JSON';
+    const code = errorCode(error);
+    return code === undefined ? 'no answer' : `no answer (${code})`;
+  }
+
+  /** What an HTTP status usually means here. The answer's own text can repeat what was sent. */
+  protected statusText(status: number): string {
+    if (status === 400) return 'HTTP 400. The input may be too long, or the model setting wrong';
+    if (status === 401 || status === 403) return `HTTP ${status}. The API key was refused`;
+    return `HTTP ${status}`;
+  }
+
+  /** Frees the connection of an answer nobody reads. */
+  protected async discard(response: Response): Promise<void> {
+    try {
+      await response.body?.cancel();
+    } catch {
+      // The status is what counts.
     }
   }
 
