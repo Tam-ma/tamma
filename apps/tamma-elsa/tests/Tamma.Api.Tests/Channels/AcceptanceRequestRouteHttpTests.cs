@@ -129,7 +129,7 @@ public class AcceptanceRequestRouteHttpTests
             DocumentJson.Options),
     };
 
-    private static GuidanceQuery Guidance() => new(Guid.NewGuid(), "acme/shop#7", "Which store?", null);
+    private static EscalationRaised Escalated() => new(Guid.NewGuid(), "acme/shop#7", "Which store?", null);
 
     [Test]
     public async Task AnAcceptanceRequest_IsStored_AtTheDefaultPolicy()
@@ -148,7 +148,7 @@ public class AcceptanceRequestRouteHttpTests
     {
         using var client = EngineClient();
 
-        var response = await client.PostAsJsonAsync(AcceptanceRoute, Body(Guidance()));
+        var response = await client.PostAsJsonAsync(AcceptanceRoute, Body(Escalated()));
 
         response.StatusCode.Should().Be(HttpStatusCode.BadRequest, await response.Content.ReadAsStringAsync());
         _outbox.RowsFor(_tenantId).Should().BeEmpty();
@@ -161,7 +161,7 @@ public class AcceptanceRequestRouteHttpTests
     private object RelabelledBody()
     {
         var envelope = System.Text.Json.Nodes.JsonNode.Parse(JsonSerializer.Serialize(
-            new ChannelEnvelope(Guid.NewGuid(), _tenantId, ChannelAudience.Orchestrator, null, Guidance(), DateTimeOffset.UtcNow),
+            new ChannelEnvelope(Guid.NewGuid(), _tenantId, ChannelAudience.Orchestrator, null, Escalated(), DateTimeOffset.UtcNow),
             DocumentJson.Options))!.AsObject();
         var key = envelope.Select(p => p.Key).Single(k => string.Equals(k, "message", StringComparison.OrdinalIgnoreCase));
         envelope[key] = new System.Text.Json.Nodes.JsonObject { ["kind"] = ChannelMessageKinds.AcceptanceRequest };
@@ -199,7 +199,7 @@ public class AcceptanceRequestRouteHttpTests
     {
         using var client = EngineClient();
 
-        var response = await client.PostAsJsonAsync(OutboxRoute, Body(Guidance()));
+        var response = await client.PostAsJsonAsync(OutboxRoute, Body(Escalated()));
 
         response.StatusCode.Should().Be(HttpStatusCode.Conflict, await response.Content.ReadAsStringAsync());
         _outbox.RowsFor(_tenantId).Should().BeEmpty();

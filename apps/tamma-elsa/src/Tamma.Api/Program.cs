@@ -3666,7 +3666,7 @@ engine.MapPost("/documents/{documentId:guid}/status", DocumentEndpoints.SetStatu
     .EnforcesGovernance();
 
 // ── Story 39-18: engine→API channel enqueue seam (D2) ──
-// The lifecycle engine publishes AcceptanceRequest / escalation / guidance messages
+// The lifecycle engine publishes AcceptanceRequest / escalation messages
 // here; the API mints the durable channel_outbox row(s) + best-effort SignalR fan-out.
 // Gated EngineServiceOnly (same rationale as /events): the service principal only, so
 // a user JWT can never forge a channel message into another tenant's stream.
@@ -3676,7 +3676,7 @@ engine.MapPost("/channel/outbox", ChannelEndpoints.EnqueueFromEngine)
     .EnforcesGovernance();
 // Review of #758: an acceptance request has its own route and action. It asks the Orchestrator
 // for a decision and takes no action, so no autonomy level blocks it (machinery); the handler
-// refuses every other message kind, so this route cannot carry a task, guidance or a question
+// refuses every other message kind, so this route cannot carry a task or a question
 // past the general outbox's level.
 engine.MapPost("/channel/outbox/acceptance-request", ChannelEndpoints.EnqueueAcceptanceRequestFromEngine)
     .RequireAuthorization("EngineServiceOnly")

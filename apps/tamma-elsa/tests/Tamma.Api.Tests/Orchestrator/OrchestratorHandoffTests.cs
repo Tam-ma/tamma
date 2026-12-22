@@ -34,11 +34,11 @@ public class OrchestratorHandoffTests
         rig.Runner.Enqueue(r => { seen.Add(Text(r)); return new ScriptedTurnRunner.ScriptedTurn("first answer"); });
         rig.Runner.Enqueue(r => { seen.Add(Text(r)); return new ScriptedTurnRunner.ScriptedTurn("second answer"); });
 
-        await rig.Instance.HandleGuidanceAsync(Query("Which task is next?"));
+        await rig.Instance.HandleEscalationAsync(Raised("Which task is next?"));
         seen[0].Should().NotContain(OrchestratorHandoff.Marker, "the first turn has nothing to hand over");
 
         config.Set(config.Current with { Provider = "openai", Model = "model-b" });
-        await rig.Instance.HandleGuidanceAsync(Query("Status?"));
+        await rig.Instance.HandleEscalationAsync(Raised("Status?"));
 
         var input = seen[1];
         input.Should().Contain(OrchestratorHandoff.Marker).And.Contain("anthropic/model-a").And.Contain("openai/model-b");
@@ -63,10 +63,10 @@ public class OrchestratorHandoffTests
         for (var i = 0; i < 3; i++)
             rig.Runner.Enqueue(r => { seen.Add(Text(r)); return new ScriptedTurnRunner.ScriptedTurn("ok"); });
 
-        await rig.Instance.HandleGuidanceAsync(Query("one"));
+        await rig.Instance.HandleEscalationAsync(Raised("one"));
         config.Set(config.Current with { Model = "model-b" });
-        await rig.Instance.HandleGuidanceAsync(Query("two"));
-        await rig.Instance.HandleGuidanceAsync(Query("three"));
+        await rig.Instance.HandleEscalationAsync(Raised("two"));
+        await rig.Instance.HandleEscalationAsync(Raised("three"));
 
         seen[1].Should().Contain("Open dispatched workflows (0)").And.NotContain("wf-done");
         rig.EmittedEvents.Count(e => e.Type == OrchestratorEvents.SessionHandedOff).Should().Be(1);
@@ -111,9 +111,9 @@ public class OrchestratorHandoffTests
             rig.Runner.Enqueue(r => { sent.Add([.. r.Messages]); return new ScriptedTurnRunner.ScriptedTurn("ok"); });
 
         await rig.Instance.StartOrRehydrateAsync();
-        await rig.Instance.HandleGuidanceAsync(Query("one"));
+        await rig.Instance.HandleEscalationAsync(Raised("one"));
         config.Set(config.Current with { Model = "model-b" });
-        for (var i = 0; i < 7; i++) await rig.Instance.HandleGuidanceAsync(Query($"more {i}"));
+        for (var i = 0; i < 7; i++) await rig.Instance.HandleEscalationAsync(Raised($"more {i}"));
         await rig.Instance.HandleConversationAsync(user, new AgentConversationMessage(Guid.NewGuid(), user, "user->agent", "hi"));
 
         rig.Instance.Session.CompactionCount.Should().BePositive();
@@ -156,9 +156,9 @@ public class OrchestratorHandoffTests
         for (var i = 0; i < 3; i++)
             rig.Runner.Enqueue(r => { seen.Add(Text(r)); return new ScriptedTurnRunner.ScriptedTurn("ok"); });
 
-        await rig.Instance.HandleGuidanceAsync(Query("one"));
+        await rig.Instance.HandleEscalationAsync(Raised("one"));
         config.Set(config.Current with { Model = "model-b" });
-        await rig.Instance.HandleGuidanceAsync(Query("two"));
+        await rig.Instance.HandleEscalationAsync(Raised("two"));
         await rig.Instance.HandleConversationAsync(user, new AgentConversationMessage(Guid.NewGuid(), user, "user->agent", "status?"));
 
         var chat = seen[2];
@@ -243,7 +243,7 @@ public class OrchestratorHandoffTests
         rig.Runner.Enqueue(r => { seen.Add(Text(r)); return new ScriptedTurnRunner.ScriptedTurn("ok"); });
 
         await rig.Instance.StartOrRehydrateAsync();
-        await rig.Instance.HandleGuidanceAsync(Query("Where are we?"));
+        await rig.Instance.HandleEscalationAsync(Raised("Where are we?"));
 
         seen[0].Should().Contain(OrchestratorHandoff.Marker).And.Contain("anthropic/model-a").And.Contain("wf-open").And.Contain("Add export");
         var started = rig.EmittedEvents.First(e => e.Type is OrchestratorEvents.SessionStarted or OrchestratorEvents.SessionRehydrated);
@@ -321,11 +321,11 @@ public class OrchestratorHandoffTests
         for (var i = 0; i < 3; i++)
             rig.Runner.Enqueue(r => { seen.Add(Text(r)); return new ScriptedTurnRunner.ScriptedTurn("ok"); });
 
-        await rig.Instance.HandleGuidanceAsync(Query("one"));
+        await rig.Instance.HandleEscalationAsync(Raised("one"));
         config.Set(config.Current with { Model = "model-b" });
-        await rig.Instance.HandleGuidanceAsync(Query("two"));
+        await rig.Instance.HandleEscalationAsync(Raised("two"));
         fail = false;
-        await rig.Instance.HandleGuidanceAsync(Query("three"));
+        await rig.Instance.HandleEscalationAsync(Raised("three"));
 
         rig.EmittedEvents.Should().ContainSingle(e => e.Type == OrchestratorEvents.SessionHandoffFailed);
         seen[1].Should().NotContain(OrchestratorHandoff.Marker);
@@ -367,7 +367,8 @@ public class OrchestratorHandoffTests
     private static OrchestratorInboxItem Item(OrchestratorTestHarness.Rig rig, ChannelMessage message)
         => new(Guid.NewGuid(), rig.TenantId, message, DateTimeOffset.UtcNow);
 
-    private static GuidanceQuery Query(string question) => new(Guid.NewGuid(), "corr-1", question, null);
+    /// <summary>A turn of the Orchestrator's own session; a reply that is not JSON goes to the admins.</summary>
+    private static EscalationRaised Raised(string lineage) => new("esc-1", "rounds_exhausted", lineage, "issue-4", null);
 
     private static string Text(OrchestratorTurnRequest request) => string.Join("\n---\n", request.Messages.Select(m => $"{m.Role}: {m.Content}"));
 

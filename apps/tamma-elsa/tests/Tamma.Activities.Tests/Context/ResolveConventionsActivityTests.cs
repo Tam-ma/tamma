@@ -279,23 +279,10 @@ public class ResolveConventionsActivityTests
         ex.Retryable.Should().BeFalse();
     }
 
-    // ============================================================
-    // Empty-action legacy passthrough
-    // ============================================================
-
     [Test]
-    public void ValidateTaxonomy_EmptyAction_ShouldNotBeCalledOnLegacyPath()
-    {
-        // When action is empty the activity short-circuits BEFORE calling
-        // ValidateTaxonomy — the legacy conventions string is passed through
-        // directly without any HTTP call or taxonomy parse. This test documents
-        // the contract: ValidateTaxonomy itself rejects empty action (ParseAction
-        // would throw), confirming that the RunAsync guard is load-bearing.
-        var act = () => ResolveConventionsActivity.ValidateTaxonomy("developer", "");
-
-        act.Should().Throw<ArgumentException>(
-            "an empty action is not a taxonomy token; RunAsync guards it before this call");
-    }
+    public void ValidateTaxonomy_EmptyAction_Throws()
+        => FluentActions.Invoking(() => ResolveConventionsActivity.ValidateTaxonomy("developer", ""))
+            .Should().Throw<ArgumentException>();
 
     // ============================================================
     // Test helpers

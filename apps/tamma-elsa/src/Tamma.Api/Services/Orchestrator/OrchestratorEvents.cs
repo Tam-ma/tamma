@@ -19,7 +19,7 @@ public static class OrchestratorEvents
     /// <summary>Emitted by <c>AuditedToolRegistry</c> around every orchestrator tool execution (with SHA-256 args digest, never raw args).</summary>
     public const string ToolInvoked = "ORCHESTRATOR.TOOL.INVOKED";
 
-    /// <summary>Emitted after every orchestrator decision, role assignment, escalation disposition, guidance reply, or conversation reply.</summary>
+    /// <summary>Emitted after every orchestrator decision, role assignment, escalation disposition, or conversation reply.</summary>
     public const string DecisionMade = "ORCHESTRATOR.DECISION.MADE";
 
     /// <summary>Emitted when a per-tenant orchestrator agent instance starts fresh.</summary>

@@ -36,18 +36,6 @@ namespace Tamma.Activities.Context;
 /// </para>
 ///
 /// <para>
-/// <b>Empty-action legacy path.</b> Dispatch sites that still emit a raw
-/// prompt with no registry action (e.g. BlockerDiagnosis-style dict inputs
-/// — SPEC §3.5 / §6 transitional) skip the convention store entirely and
-/// pass <see cref="LegacyConventions"/> straight through. That path is the
-/// ONLY case where the legacy <see cref="ReadRepoConventionsActivity"/>
-/// <c>.tamma/config.json</c> string is honoured; once Story 27-19 fully
-/// specialises every dispatch site, this branch can be deleted.
-/// TODO(27-19): remove the empty-action opt-out when no raw-prompt dispatch
-/// sites remain.
-/// </para>
-///
-/// <para>
 /// <b>Intentional two-exception-type boundary</b> (mirrors the prompt activity):
 /// <list type="bullet">
 ///   <item><term><see cref="ArgumentException"/></term><description>
@@ -81,14 +69,11 @@ public class ResolveConventionsActivity : TammaAsyncActivity
     [Input(Description = "LLM role (developer, tester, architect, etc.)")]
     public Input<string> Role { get; set; } = default!;
 
-    [Input(Description = "Action (context-scan, plan-implementation, implement-feature, etc.) — empty triggers the legacy passthrough path")]
+    [Input(Description = "Action (context-scan, plan-implementation, implement-feature, etc.)")]
     public Input<string> Action { get; set; } = new("");
 
     [Input(Description = "Tenant ID for tenant-scoped convention resolution (empty = system defaults)")]
     public Input<string> TenantId { get; set; } = new("");
-
-    [Input(Description = "Legacy conventions string (from .tamma/config.json via ReadRepoConventionsActivity) — used ONLY for the empty-action passthrough path")]
-    public Input<string> LegacyConventions { get; set; } = new("");
 
     [Output(Description = "Resolved conventions string for {{conventions}} template variable")]
     public Output<string> ResolvedConventions { get; set; } = default!;
@@ -111,24 +96,6 @@ public class ResolveConventionsActivity : TammaAsyncActivity
         var role = Role.Get(context);
         var action = Action.Get(context);
         var tenantId = TenantId.Get(context);
-        var legacyConventions = LegacyConventions.Get(context) ?? "";
-
-        // Empty-action legacy path: a dispatch site that supplies a raw prompt
-        // with no registry action keeps using the legacy conventions string
-        // from .tamma/config.json (via ReadRepoConventionsActivity). No HTTP
-        // call to the convention store. Distinct from registry-miss fallback
-        // — see XML doc.
-        // TODO(27-19): dispatch specialisation — every site should emit a specific action; remove this opt-out when no raw-prompt dispatch sites remain.
-        if (string.IsNullOrEmpty(action))
-        {
-            ResolvedConventions.Set(context, legacyConventions);
-            context.TransientProperties["resolvedConventionsLength"] = legacyConventions.Length;
-            context.TransientProperties["conventionsSource"] = "legacy";
-            Logger?.LogInformation(
-                "No action specified, using legacy conventions string for role {Role} ({Length} chars)",
-                role, legacyConventions.Length);
-            return;
-        }
 
         // Boundary validation: a taxonomy-invalid role/action is a hard
         // fail-fast (caller bug — same contract as the prompt activity).

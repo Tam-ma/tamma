@@ -192,7 +192,7 @@ public class TriggerCIActivity : CodeActivity<CITriggerResult>
     public static string NormalizeRepository(string repository)
         => Tamma.Core.Git.RepositoryName.Normalize(repository);
 
-    /// <summary>Ambient tenant scope — the MediatedLlmText convention (a Guid or
+    /// <summary>Ambient tenant scope (a Guid or
     /// string workflow variable; anything else ⇒ platform scope).</summary>
     private static string? ResolveTenantId(ActivityExecutionContext context)
     {

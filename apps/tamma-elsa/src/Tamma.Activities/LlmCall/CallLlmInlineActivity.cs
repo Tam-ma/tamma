@@ -94,7 +94,7 @@ public class CallLlmInlineActivity : CodeActivity
     [Input(Description = "Registry action (typed dispatch); empty = derive from InputJson OperationName")]
     public Input<string?> ActionProp { get; set; } = new((string?)null);
 
-    [Input(Description = "Registry-rendered prompt (typed dispatch); empty = InputJson UserPrompt")]
+    [Input(Description = "The rendered stored prompt")]
     public Input<string?> RenderedPromptProp { get; set; } = new((string?)null);
 
     /// <summary>Port of tamma-desktop #621 — the records of earlier attempts that changed the
@@ -264,17 +264,8 @@ public class CallLlmInlineActivity : CodeActivity
     /// <para><b>Typed dispatch fix.</b> The trailing optional parameters carry the
     /// workflow's TYPED values (agentRoleVar / actionVar / the registry-rendered
     /// taskPromptVar / merged variablesJsonVar / the registry MaxTokens output).
-    /// When present they win over the legacy <paramref name="input"/> mapping —
-    /// this is what makes the registry-rendered prompt actually reach the
-    /// provider on typed dispatches (where InputJson is empty). When absent
-    /// (null/empty/0) the legacy InputJson mapping is byte-identical to before.</para>
-    ///
-    /// <para><b>Registry-path gating.</b> The merged template variables and the
-    /// registry-resolved MaxTokens apply ONLY when a non-empty typed
-    /// <paramref name="action"/> is present (the registry path). The empty-action
-    /// fallback path writes a hard-coded 4096 MaxTokens and a placeholder
-    /// variables bag ({"conventions": …}); letting those through would override a
-    /// legacy caller's explicit <c>input.MaxTokens</c> / empty variables.</para>
+    /// <paramref name="renderedPrompt"/> is the only source of the prompt text;
+    /// <paramref name="input"/> gives the call's settings.</para>
     /// </summary>
     public static LlmCallApiRequest BuildLlmCallRequest(
         LlmCallWorkflowInput input,
@@ -314,7 +305,6 @@ public class CallLlmInlineActivity : CodeActivity
         var wireAction = !string.IsNullOrWhiteSpace(action)
             ? action
             : (string.IsNullOrWhiteSpace(input.OperationName) ? null : input.OperationName);
-        var prompt = !string.IsNullOrWhiteSpace(renderedPrompt) ? renderedPrompt! : input.UserPrompt;
 
         // Registry path only (see XML doc): variables + registry MaxTokens are
         // gated on a non-empty TYPED action.
@@ -330,7 +320,7 @@ public class CallLlmInlineActivity : CodeActivity
             Provider = string.IsNullOrWhiteSpace(providerName) ? null : providerName,
             Role = role,
             Action = wireAction,
-            Prompt = prompt,
+            Prompt = renderedPrompt ?? "",
             Variables = variables,
             Model = model,
             Tools = tools is { Count: > 0 } ? tools : null,

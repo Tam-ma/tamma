@@ -23,11 +23,10 @@ namespace Tamma.ElsaServer.Workflows;
 /// LLM Call Sub-Workflow — the universal building block for all AI operations in Tamma.
 ///
 /// Inputs (via DispatchWorkflow.Input dictionary):
-///   - agentRole (string): Agent role for provider chain resolution (e.g. "analyst", "implementer")
-///   - taskPrompt (string): User prompt content
-///   - context (string): Serialized context object
+///   - agentRole or role, and action (string): the stored prompt to use; a call without both is refused
+///   - variables (dictionary): the values for the prompt's placeholders
 ///   - sessionId (string): Session ID for tracking
-///   - InputJson (string): Legacy single-JSON input (fallback)
+///   - InputJson (string): Optional call settings (provider chain, budget, tokens, tool loop)
 ///
 /// Outputs (via SetOutput, readable from DispatchWorkflow.Result):
 ///   - llmResponse (string): LLM response text
@@ -65,7 +64,6 @@ public class LlmCallWorkflow : WorkflowBase
         var actionVar = builder.WithVariable<string>("Action", "").Persisted();
         var variablesJsonVar = builder.WithVariable<string>("VariablesJson", "{}").Persisted();
         var taskPromptVar = builder.WithVariable<string>("TaskPrompt", "").Persisted();
-        var contextVar = builder.WithVariable<string>("Context", "").Persisted();
         var sessionIdVar = builder.WithVariable<string>("SessionId", "").Persisted();
         var tenantIdVar = builder.WithVariable<string>("TenantId", "").Persisted();
         // Reviews on another provider than the author (Desktop #503): the provider to try last.
@@ -85,7 +83,7 @@ public class LlmCallWorkflow : WorkflowBase
         var repositoryVar = builder.WithVariable<string>("Repository", "").Persisted();
         var contentValidationVar = builder.WithVariable<string>("ContentValidationJson", "").Persisted();
 
-        // Legacy input support
+        // The call's optional settings (LlmCallWorkflowInput as JSON)
         var inputVar = builder.WithVariable<string>("InputJson", "").Persisted();
 
         // State variables
@@ -113,7 +111,6 @@ public class LlmCallWorkflow : WorkflowBase
         // Story 27-13 — conventions resolved from the convention store (or the
         // legacy `.tamma/config.json` string for the empty-action passthrough
         // path). Feeds {{conventions}} in the prompt-render variables.
-        var legacyConventionsVar = builder.WithVariable<string>("LegacyConventions", "").Persisted();
         var resolvedConventionsVar = builder.WithVariable<string>("ResolvedConventions", "").Persisted();
 
         // Tool loop variables
@@ -131,7 +128,7 @@ public class LlmCallWorkflow : WorkflowBase
         // Activities
         // ============================================================
 
-        // 1. Initialize from input — supports both new typed inputs and legacy InputJson
+        // 1. Initialize from input
         var initInputs = new SetVariable
         {
             Id = "InitInputs",
@@ -144,19 +141,12 @@ public class LlmCallWorkflow : WorkflowBase
                 actionVar.Set(context, action);
                 avoidProviderVar.Set(context, context.GetInput<string>("avoidProvider") ?? "");
 
-                // Capture the legacy `.tamma/config.json` conventions string so
-                // ResolveConventionsActivity can use it for the empty-action
-                // passthrough path (Story 27-13). When Action is non-empty the
-                // store result takes precedence and this is ignored.
-                var legacyConv = context.GetInput<string>("conventions") ?? "";
-                legacyConventionsVar.Set(context, legacyConv);
-
                 // Serialize variables dict if provided, injecting defaults for common template vars
                 var inputVariables = context.GetInput<IDictionary<string, object>>("variables");
                 if (inputVariables != null)
                 {
                     var defaultRole = context.GetInput<string>("agentRole") ?? context.GetInput<string>("role") ?? "assistant";
-                    variablesJsonVar.Set(context, BuildVariablesJson(inputVariables, defaultRole, legacyConv));
+                    variablesJsonVar.Set(context, BuildVariablesJson(inputVariables, defaultRole));
                 }
 
                 // Enable tools from input
@@ -174,58 +164,46 @@ public class LlmCallWorkflow : WorkflowBase
                 issueIdVar.Set(context, context.GetInput<string>("issueId") ?? "");
                 repositoryVar.Set(context, context.GetInput<string>("repository") ?? "");
 
+                // Every call names a stored prompt by role and action. A prompt written by the
+                // caller is not read.
                 var role = context.GetInput<string>("agentRole") ?? context.GetInput<string>("role");
-                if (!string.IsNullOrWhiteSpace(role))
-                {
-                    taskPromptVar.Set(context, context.GetInput<string>("taskPrompt") ?? context.GetInput<string>("prompt") ?? "");
-                    contextVar.Set(context, context.GetInput<string>("context") ?? "");
-                    sessionIdVar.Set(context, context.GetInput<string>("sessionId") ?? "");
+                if (string.IsNullOrWhiteSpace(role) || string.IsNullOrWhiteSpace(action))
+                    throw new Tamma.Core.TammaError(
+                        "LLM.PROMPT.NOT_NAMED",
+                        "An LLM call must name a stored prompt by role and action.",
+                        new Dictionary<string, object?> { ["role"] = role ?? "", ["action"] = action },
+                        retryable: false,
+                        severity: Tamma.Core.TammaErrorSeverity.High);
 
-                    // Tool loop config from typed inputs
-                    var loopConfigJson = context.GetInput<string>("toolLoopConfig") ?? "";
-                    toolLoopConfigJsonVar.Set(context, loopConfigJson);
+                sessionIdVar.Set(context, context.GetInput<string>("sessionId") ?? "");
+                toolLoopConfigJsonVar.Set(context, context.GetInput<string>("toolLoopConfig") ?? "");
 
-                    return role;
-                }
-
-                // Fall back to legacy InputJson
-                var raw = context.GetInput<string>("InputJson") ?? "{}";
+                // Optional settings of the call: provider chain, budget, tokens, tool loop.
+                var raw = context.GetInput<string>("InputJson") ?? "";
                 inputVar.Set(context, raw);
-                var input = ParseInput(raw);
-                taskPromptVar.Set(context, input.UserPrompt);
-                contextVar.Set(context, "");
-                sessionIdVar.Set(context, input.CorrelationId ?? "");
-
-                // Tool loop config from legacy input. Its enableToolLoop is the caller's say, so it
-                // is recorded as the caller's value too: a prompt with tools on cannot overrule a
-                // no. A top-level enableTools: false still wins over the InputJson's true.
-                var legacyCallerTools = callerEnableTools != false && input.EnableToolLoop;
-                callerEnableToolsVar.Set(context, legacyCallerTools ? "true" : "false");
-                enableToolLoopVar.Set(context, legacyCallerTools);
-                if (input.ToolLoopConfig != null)
-                    toolLoopConfigJsonVar.Set(context, JsonSerializer.Serialize(input.ToolLoopConfig));
-
-                // Also check dict-style inputs (from BlockerDiagnosis etc.)
-                var dictRole = context.GetInput<string>("role");
-                if (!string.IsNullOrWhiteSpace(dictRole))
+                if (!string.IsNullOrWhiteSpace(raw))
                 {
-                    var content = context.GetInput<string>("content") ?? "";
-                    taskPromptVar.Set(context, content);
-                    return dictRole;
+                    var input = ParseInput(raw);
+                    if (!string.IsNullOrWhiteSpace(input.CorrelationId)) sessionIdVar.Set(context, input.CorrelationId);
+
+                    // Its enableToolLoop is the caller's say, so it is recorded as the caller's value
+                    // too: a prompt with tools on cannot overrule a no. A top-level enableTools: false
+                    // still wins over the InputJson's true.
+                    var callerTools = callerEnableTools != false && input.EnableToolLoop;
+                    callerEnableToolsVar.Set(context, callerTools ? "true" : "false");
+                    enableToolLoopVar.Set(context, callerTools);
+                    if (input.ToolLoopConfig != null)
+                        toolLoopConfigJsonVar.Set(context, JsonSerializer.Serialize(input.ToolLoopConfig));
                 }
 
-                // Default to a canonical AgentRole wire — the call-LLM endpoint
-                // 422s on a non-canonical/unaliased role. (Empty-safe, not just
-                // null-safe: input.Role is non-nullable and may be "".)
-                return string.IsNullOrWhiteSpace(input.Role) ? "developer" : input.Role;
+                return role;
             })
         };
         initInputs.SetDisplayText("Initialize Inputs");
 
         // 1a. Resolve conventions from the convention store (Story 27-13).
         // Output feeds {{conventions}} in the prompt-render variables (the
-        // store result takes precedence over any legacy passthrough value).
-        // Empty-action callers bypass the store; see ResolveConventionsActivity.
+        // store result takes precedence over the caller's value).
         var resolveConventions = new ResolveConventionsActivity
         {
             Id = "ResolveConventions",
@@ -233,15 +211,12 @@ public class LlmCallWorkflow : WorkflowBase
             Role = new Input<string>(ctx => agentRoleVar.Get(ctx)),
             Action = new Input<string>(ctx => actionVar.Get(ctx)),
             TenantId = new Input<string>(ctx => tenantIdVar.Get(ctx)),
-            LegacyConventions = new Input<string>(ctx => legacyConventionsVar.Get(ctx)),
             ResolvedConventions = new Output<string>(resolvedConventionsVar),
         };
         resolveConventions.SetDisplayText("Resolve Conventions");
 
         // 1a'. Merge the resolved conventions back into the variables JSON
-        // so {{conventions}} renders the convention-store body (or the legacy
-        // passthrough, when Action was empty). This runs unconditionally —
-        // the resolve activity already chose the correct value.
+        // so {{conventions}} renders the convention-store body.
         //
         // IMP-1 fix (post-review): the prior catch-all silently swallowed a
         // malformed variablesJsonVar by resetting the dict to empty — which
@@ -300,9 +275,8 @@ public class LlmCallWorkflow : WorkflowBase
             Role = new Input<string>(ctx => agentRoleVar.Get(ctx)),
             Action = new Input<string>(ctx => actionVar.Get(ctx)),
             VariablesJson = new Input<string>(ctx => variablesJsonVar.Get(ctx)),
-            FallbackPrompt = new Input<string>(ctx => taskPromptVar.Get(ctx)),
             TenantId = new Input<string>(ctx => tenantIdVar.Get(ctx)),
-            ResolvedPrompt = new Output<string>(taskPromptVar), // overrides taskPrompt with rendered template
+            ResolvedPrompt = new Output<string>(taskPromptVar), // the rendered template
             ResolvedSystemPrompt = new Output<string>(resolvedSystemPromptVar),
             SystemPromptSha256 = new Output<string?>(systemPromptSha256Var),
             CallerEnableTools = new Input<bool?>(ctx => callerEnableToolsVar.Get(ctx) switch
@@ -1113,8 +1087,7 @@ public class LlmCallWorkflow : WorkflowBase
     /// Serialize the caller's template <paramref name="inputVariables"/>, injecting
     /// <c>role</c> (every template uses <c>{{role}}</c>) and a <c>conventions</c>
     /// placeholder when absent. <c>conventions</c> is overwritten downstream by the
-    /// ResolveConventionsActivity result; the placeholder serves callers that bypass
-    /// that activity (or use the empty-action path).
+    /// ResolveConventionsActivity result.
     /// <para>
     /// Never mutates <paramref name="inputVariables"/>: an in-process DispatchWorkflow
     /// hands this child the caller's own dictionary instance, which the parent still
@@ -1125,11 +1098,11 @@ public class LlmCallWorkflow : WorkflowBase
     /// </para>
     /// </summary>
     internal static string BuildVariablesJson(
-        IDictionary<string, object> inputVariables, string defaultRole, string legacyConventions)
+        IDictionary<string, object> inputVariables, string defaultRole)
     {
         var variables = new Dictionary<string, object>(inputVariables);
         variables.TryAdd("role", defaultRole);
-        variables.TryAdd("conventions", legacyConventions);
+        variables.TryAdd("conventions", "");
         return JsonSerializer.Serialize(variables);
     }
 

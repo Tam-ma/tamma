@@ -439,16 +439,33 @@ public class LlmCallWorkflowExecutionTests
         var input = Inputs(JsonSerializer.Serialize(new LlmCallWorkflowInput
         {
             Role = "developer",
-            UserPrompt = "say hi",
             CorrelationId = "test-correlation",
             EnableToolLoop = legacyEnableToolLoop,
         }), avoidProvider: null, tenantId: Tenant);
-        input["action"] = "implement-feature";
 
         await RunWithInputsAsync(api, input);
 
         api.EnableToolLoopSent.Should().Equal(new[] { expected },
             "an InputJson's enableToolLoop is the caller's say, and the prompt cannot overrule a no");
+    }
+
+    // A call must name a stored prompt: text the caller wrote never reaches a model.
+    [TestCase("taskPrompt")]
+    [TestCase("prompt")]
+    [TestCase("content")]
+    [TestCase("InputJson")]
+    public async Task ACallThatNamesNoStoredPrompt_IsRefused_AndNoModelRuns(string key)
+    {
+        var api = new FakeLlmApi { Ranked = ["anthropic"] }.Script("anthropic", Ok("done"));
+
+        var act = () => RunWithInputsAsync(api, new Dictionary<string, object>
+        {
+            ["role"] = "developer",
+            [key] = key == "InputJson" ? "{\"UserPrompt\":\"say hi\"}" : "say hi",
+        });
+
+        await act.Should().ThrowAsync<Exception>();
+        api.CallsTo("anthropic").Should().Be(0);
     }
 
     private static async Task<IDictionary<string, object>> RunTypedAsync(FakeLlmApi api, bool? enableTools)
@@ -504,7 +521,7 @@ public class LlmCallWorkflowExecutionTests
 
     private static Dictionary<string, object> Inputs(string inputJson, string? avoidProvider, string? tenantId)
     {
-        var input = new Dictionary<string, object> { ["InputJson"] = inputJson };
+        var input = new Dictionary<string, object> { ["agentRole"] = "developer", ["action"] = "implement-feature", ["InputJson"] = inputJson };
         if (avoidProvider is not null) input["avoidProvider"] = avoidProvider;
         if (tenantId is not null) input["tenantId"] = tenantId;
         return input;
@@ -539,7 +556,6 @@ public class LlmCallWorkflowExecutionTests
         return await RunWithInputsAsync(api, Inputs(JsonSerializer.Serialize(new LlmCallWorkflowInput
         {
             Role = "developer",
-            UserPrompt = "say hi",
             ProviderChain = chain.ToList(),
             CorrelationId = "test-correlation",
             BudgetCapUsd = budgetCapUsd,

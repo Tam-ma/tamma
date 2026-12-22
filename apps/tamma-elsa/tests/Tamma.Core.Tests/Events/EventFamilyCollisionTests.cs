@@ -15,7 +15,7 @@ public class EventFamilyCollisionTests
     [
         ("CYCLE.", "apps/tamma-elsa/src/Tamma.Activities/ADL/CycleEvents.cs"),
         ("SPRINT.", "docs/stories/epic-41 (Story 41-6 SprintPlan document lifecycle)"),
-        ("TASK.", "apps/tamma-elsa/src/Tamma.Activities/Documents/ChannelEvents.cs (reserved for Story 39-20)"),
+        ("TASK.", "reserved for Story 39-20"),
         ("ISSUE.", "apps/tamma-elsa/src/Tamma.Activities/ADL/MergeEvents.cs"),
         ("ISSUE_STATUS.", "apps/tamma-elsa/src/Tamma.Activities/ADL/IssueStatusEvents.cs"),
     ];

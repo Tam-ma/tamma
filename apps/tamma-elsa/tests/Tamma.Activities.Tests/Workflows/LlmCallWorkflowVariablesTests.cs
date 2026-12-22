@@ -20,7 +20,7 @@ public class LlmCallWorkflowVariablesTests
     {
         var callerVariables = new Dictionary<string, object> { ["workItemJson"] = "{}" };
 
-        LlmCallWorkflow.BuildVariablesJson(callerVariables, "developer", "legacy conventions");
+        LlmCallWorkflow.BuildVariablesJson(callerVariables, "developer");
 
         callerVariables.Should().HaveCount(1);
         callerVariables.Should().ContainKey("workItemJson");
@@ -32,11 +32,11 @@ public class LlmCallWorkflowVariablesTests
     public void BuildVariablesJson_InjectsRoleAndConventionsWhenAbsent()
     {
         var json = LlmCallWorkflow.BuildVariablesJson(
-            new Dictionary<string, object> { ["workItemJson"] = "{}" }, "developer", "legacy conventions");
+            new Dictionary<string, object> { ["workItemJson"] = "{}" }, "developer");
 
         var result = JsonSerializer.Deserialize<Dictionary<string, string>>(json)!;
         result.Should().Contain("role", "developer");
-        result.Should().Contain("conventions", "legacy conventions");
+        result["conventions"].Should().BeEmpty();
         result.Should().Contain("workItemJson", "{}");
     }
 
@@ -45,7 +45,7 @@ public class LlmCallWorkflowVariablesTests
     {
         var json = LlmCallWorkflow.BuildVariablesJson(
             new Dictionary<string, object> { ["role"] = "tester", ["conventions"] = "caller conventions" },
-            "developer", "legacy conventions");
+            "developer");
 
         var result = JsonSerializer.Deserialize<Dictionary<string, string>>(json)!;
         result.Should().Contain("role", "tester");

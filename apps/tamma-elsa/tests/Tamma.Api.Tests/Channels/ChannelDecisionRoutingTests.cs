@@ -40,15 +40,8 @@ public class ChannelDecisionRoutingTests
         var decisions = new DocumentDecisionSubmissionService(_elsa.Object);
         var escalations = new EscalationDispositionService(_events.Object, NullLogger<EscalationDispositionService>.Instance);
         // ChannelOutboxService is not exercised by the decision methods; a stub is fine.
-        var channels = new ChannelOutboxService(
-            _outbox.Object, _events.Object,
-            new Api.Services.Access.InitiatorOnlyTaskAudienceResolver(),
-            Mock.Of<IHubContext<OrchestratorChannelHub, IOrchestratorChannelClient>>(),
-            Mock.Of<IHubContext<UserChannelHub, IUserChannelClient>>(),
-            NullLogger<ChannelOutboxService>.Instance);
-
         var hub = new OrchestratorChannelHub(
-            _outbox.Object, decisions, escalations, channels,
+            _outbox.Object, decisions, escalations,
             new AgentOfflineChatRelay(), NullLogger<OrchestratorChannelHub>.Instance);
 
         var ctx = new Mock<HubCallerContext>();
