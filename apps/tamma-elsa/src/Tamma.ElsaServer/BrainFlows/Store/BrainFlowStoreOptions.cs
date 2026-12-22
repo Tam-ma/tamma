@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Text.RegularExpressions;
 using Tamma.ElsaServer.BrainCell;
 
@@ -12,7 +13,7 @@ namespace Tamma.ElsaServer.BrainFlows.Store;
 ///   <item><term><c>TAMMA_BRAIN_FLOWS_RELAY_KEY_ID</c>, <c>TAMMA_BRAIN_FLOWS_RELAY_KEY</c></term><description>The key that signs requests to the relay (32 bytes, base64url) and its id. Needed.</description></item>
 ///   <item><term><c>TAMMA_BRAIN_FLOWS_REFRESH_MINUTES</c></term><description>Minutes between index checks (default 5, 1–1440).</description></item>
 /// </list>
-/// The public keys are built in, never configured. When the relay's address or key is missing, the
+/// The public keys are built in, never configured: a test build has one of its own (<see cref="TestStoreKey"/>). When the relay's address or key is missing, the
 /// cell runs on its last good flows. With none, it starts, is not ready, and refuses every run.
 /// </summary>
 public sealed class BrainFlowStoreOptions
@@ -27,6 +28,16 @@ public sealed class BrainFlowStoreOptions
         ["flows-2026-12-a"] = "TQg9y1XYHoBiKWKuxum9g3ovFEMS80cTDcwdbcf9MSs",
         ["flows-2026-12-b"] = "7-QwBtdhQY_d6PTLmHY9NhNA62BAFLf7vkT6wJKbD7U",
     };
+
+    /// <summary>The key id a test build expects in the index.</summary>
+    public const string TestKeyId = "test-store";
+
+    /// <summary>
+    /// The public key a test build was compiled with (the <c>BrainFlowsTestStoreKey</c> build property), else null.
+    /// Such a build trusts this key instead of <see cref="BuiltInKeys"/>, and its relay may be plain http.
+    /// </summary>
+    public static readonly string? TestStoreKey = typeof(BrainFlowStoreOptions).Assembly
+        .GetCustomAttributes<AssemblyMetadataAttribute>().FirstOrDefault(a => a.Key == "BrainFlowsTestStoreKey")?.Value;
 
     public string Channel { get; init; } = DefaultChannel;
     public Uri? RelayUrl { get; init; }
@@ -43,8 +54,12 @@ public sealed class BrainFlowStoreOptions
     public override string ToString() => $"BrainFlowStoreOptions(Channel={Channel}, RelayKeyId={RelayKeyId})";
 
     /// <summary>Throws <see cref="InvalidOperationException"/> naming a setting whose value is not valid.</summary>
-    public static BrainFlowStoreOptions FromConfiguration(IConfiguration configuration)
+    public static BrainFlowStoreOptions FromConfiguration(IConfiguration configuration) => FromConfiguration(configuration, TestStoreKey);
+
+    internal static BrainFlowStoreOptions FromConfiguration(IConfiguration configuration, string? testStoreKey)
     {
+        if (testStoreKey is not null && BrainCellOptions.DecodeBase64Url(testStoreKey) is not { Length: 32 })
+            throw new InvalidOperationException("This test build's store key is not 32 bytes in base64url.");
         var section = configuration.GetSection(SectionName);
         string? Pick(string env, string key)
         {
@@ -66,7 +81,7 @@ public sealed class BrainFlowStoreOptions
         Uri? relay = null;
         if (Need("TAMMA_BRAIN_FLOWS_RELAY_URL", "RelayUrl") is { } url
             && (!Uri.TryCreate(url, UriKind.Absolute, out relay) || relay.Query.Length > 0 || relay.Fragment.Length > 0 || relay.UserInfo.Length > 0
-                || !(relay.Scheme == Uri.UriSchemeHttps || (relay.Scheme == Uri.UriSchemeHttp && relay.IsLoopback))))
+                || !(relay.Scheme == Uri.UriSchemeHttps || (relay.Scheme == Uri.UriSchemeHttp && (relay.IsLoopback || testStoreKey is not null)))))
             throw new InvalidOperationException("TAMMA_BRAIN_FLOWS_RELAY_URL must be an https URL without a query.");
         var keyId = Need("TAMMA_BRAIN_FLOWS_RELAY_KEY_ID", "RelayKeyId");
         if (keyId is not null && !Regex.IsMatch(keyId, @"\A[a-z0-9-]{1,32}\z"))
@@ -88,6 +103,7 @@ public sealed class BrainFlowStoreOptions
             RelayKey = key ?? Array.Empty<byte>(),
             Refresh = TimeSpan.FromMinutes(minutes),
             Missing = missing,
+            PublicKeys = testStoreKey is null ? BuiltInKeys : new Dictionary<string, string>(StringComparer.Ordinal) { [TestKeyId] = testStoreKey },
         };
     }
 }

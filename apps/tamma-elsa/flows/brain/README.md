@@ -55,6 +55,11 @@ checks the hash of each new definition, and runs `BrainFlowValidator` on it. The
 versions. The last good index and definitions are kept in the cell's own Postgres (Elsa's key-value
 table), so a restart needs no network, and starting a run never waits for it.
 
+**Testing against a store of your own.** Build the image with
+`--build-arg BRAIN_FLOWS_TEST_STORE_KEY=<Ed25519 public key, base64url>` and sign the index with key id
+`test-store`. That image trusts this key and no other, and its relay may be plain http. It is a build
+argument, not a setting, so a published image can't be switched to it.
+
 A flow whose index entry says `"enabled": false` can't be started (`409 WORKFLOW.NOT_AVAILABLE`); runs already going
 carry on. Without the flag it is on.
 A new run takes the newest version, up to the flow's active one, that this cell's engine supports and

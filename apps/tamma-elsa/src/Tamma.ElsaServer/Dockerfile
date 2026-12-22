@@ -19,13 +19,17 @@ RUN dotnet restore "Tamma.ElsaServer/Tamma.ElsaServer.csproj"
 COPY src/ .
 COPY flows/ /flows/
 
+# A test image only: the public key of a throwaway flow store. The image then trusts that store and no other.
+# Published images never set it.
+ARG BRAIN_FLOWS_TEST_STORE_KEY=
+
 # Build the project
 WORKDIR "/src/Tamma.ElsaServer"
-RUN dotnet build "Tamma.ElsaServer.csproj" -c Release -o /app/build
+RUN dotnet build "Tamma.ElsaServer.csproj" -c Release -o /app/build "/p:BrainFlowsTestStoreKey=${BRAIN_FLOWS_TEST_STORE_KEY}"
 
 # Publish stage
 FROM build AS publish
-RUN dotnet publish "Tamma.ElsaServer.csproj" -c Release -o /app/publish /p:UseAppHost=false
+RUN dotnet publish "Tamma.ElsaServer.csproj" -c Release -o /app/publish /p:UseAppHost=false "/p:BrainFlowsTestStoreKey=${BRAIN_FLOWS_TEST_STORE_KEY}"
 
 # Runtime stage
 FROM mcr.microsoft.com/dotnet/aspnet:8.0 AS final
