@@ -61,12 +61,31 @@ public class FlowRunnerTests
 
         Dictionary<string, string> Named(string list) => manifest[list]!.AsArray()
             .ToDictionary(w => w!["workflow_id"]!.GetValue<string>(), w => w!["flow_id"]!.GetValue<string>());
-        var registry = BrainCellFlowRegistry.Default;
-        Named("roots").Values.Should().BeEquivalentTo(registry.AllRootDefinitionIds, "the runner starts every one of them alone");
+        var startable = BrainFlowCatalog.LoadDirectory(SampleFlows.Folder).Select(f => f.FlowId).Where(BrainCellFlowRegistry.IsCatalogFlow);
+        Named("roots").Values.Should().BeEquivalentTo(ElsaBrainCellBridgeService.RootWorkflows.Values.Union(startable), "the runner starts every one of them alone");
         Named("roots").Should().OnlyContain(w => Driver.RootWorkflowIdFor(w.Value) == w.Key).And.Contain(ElsaBrainCellBridgeService.RootWorkflows);
         Named("children").Should().Equal(ElsaBrainCellBridgeService.ChildWorkflows);
         manifest["roots"]!.AsArray().Where(w => w!["desktop_only"]!.GetValue<bool>()).Select(w => w!["workflow_id"]!.GetValue<string>())
-            .Should().BeEquivalentTo(Named("roots").Keys.Where(registry.IsDesktopOnly)).And.Contain(ElsaBrainCellBridgeService.DesktopOnlyRoots);
+            .Should().BeEquivalentTo(ElsaBrainCellBridgeService.DesktopOnlyRoots);
+    }
+
+    [Test]
+    public async Task Manifest_takes_the_roots_and_their_pools_from_the_files()
+    {
+        void Put(string id, string version, params string[] pools)
+        {
+            Directory.CreateDirectory(Path.Combine(_tmp, "flows", id));
+            File.WriteAllText(Path.Combine(_tmp, "flows", id, $"{version}.json"), CatalogFlowPolicy.BuildFlowDefinitionJson(id, id, pools,
+                new CatalogFlowSpec { Stages = new() { new() { StageId = "a", Title = "A", Role = "developer", Kind = CatalogStageKinds.Work } } }, version));
+        }
+        Put("sample-new", "1.0.0", "desktop", "saas");
+        Put("sample-new", "1.1.0", "desktop");
+        Put("sample-other", "1.0.0", "saas");
+        var (code, output, err) = await RunAsync("manifest", "--flows", Path.Combine(_tmp, "flows"));
+        code.Should().Be(0, err);
+        JsonNode.Parse(output)!["roots"]!.AsArray().Where(r => r!["flow_id"]!.GetValue<string>().StartsWith("sample-", StringComparison.Ordinal))
+            .Select(r => (r!["workflow_id"]!.GetValue<string>(), r["desktop_only"]!.GetValue<bool>()))
+            .Should().Equal(("sample-new", true), ("sample-other", false));
     }
 
     [Test]

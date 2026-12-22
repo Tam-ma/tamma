@@ -116,6 +116,7 @@ public sealed class BrainFlowStoreReader
         using var scope = _scopes.CreateScope();
         var files = new List<BrainFlowFile>();
         var needNewer = new List<BrainFlowIndexEntry>();
+        var closed = new HashSet<string>(StringComparer.Ordinal);
         var complete = true;
         foreach (var entry in index.Versions)
         {
@@ -148,15 +149,22 @@ public sealed class BrainFlowStoreReader
                     entry.Key, entry.Sha256, string.Join(", ", problems.Select(p => p.Rule).Distinct()));
                 continue;
             }
+            // Oldest first, so the newest version of a flow decides.
+            if (!file!.RunsIn(_pool))
+            {
+                closed.Add(entry.FlowId);
+                continue;
+            }
+            closed.Remove(entry.FlowId);
             // Keep the exact signed bytes: Parse normalizes line endings, which would change the hash.
-            if (file!.RunsIn(_pool)) files.Add(file with { Json = text, Sha256 = entry.Sha256, Calls = entry.Calls });
+            files.Add(file with { Json = text, Sha256 = entry.Sha256, Calls = entry.Calls });
         }
         // First: a flow that starts one without its prompts cannot start either.
         var prompts = await scope.ServiceProvider.GetRequiredService<BrainPrompts>().ResolveAsync(index, files, fetch ? FetchPromptAsync : null, ct).ConfigureAwait(false);
         var (usable, refused) = BrainFlowSubflows.Check(prompts.Files);
         foreach (var caller in refused)
             _logger.LogWarning("Brain flow {Flow} ({Sha256}) skipped: {Problems}", caller.File.Key, caller.File.Sha256, BrainFlowValidator.InvalidSubFlow);
-        return new BrainFlowSet(index, usable, needNewer, complete && prompts.Complete) { Prompts = prompts.Hashes };
+        return new BrainFlowSet(index, usable, needNewer, complete && prompts.Complete) { Prompts = prompts.Hashes, ClosedHere = closed };
 
         async Task<byte[]?> FetchPromptAsync(BrainPromptIndexEntry entry)
         {

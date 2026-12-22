@@ -54,12 +54,6 @@ public sealed class BrainCellParkedRunService(
     /// <summary>Most idle instances read per sweep, eligible or not.</summary>
     public int MaxScannedPerSweep { get; init; } = DefaultMaxScannedPerSweep;
 
-    /// <summary>Elsa definitions of every instance a bridge run can hold (roots and children).</summary>
-    public static readonly IReadOnlyList<string> DefinitionIds = BrainCellFlowRegistry.Default.AllRootDefinitionIds
-        .Append(DesktopCyclePolicy.ChildWorkflowId)
-        .Distinct(StringComparer.Ordinal)
-        .ToList();
-
     /// <summary>Every enabled cell, whatever its pool.</summary>
     public static bool AppliesTo(BrainCellOptions options) => options.Enabled;
 
@@ -123,7 +117,7 @@ public sealed class BrainCellParkedRunService(
             var store = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
             var filter = new WorkflowInstanceFilter
             {
-                DefinitionIds = DefinitionIds.ToList(),
+                DefinitionIds = BrainCellFlowRegistry.RunDefinitionIds(scope.ServiceProvider.GetRequiredService<BrainFlows.Store.BrainFlowStoreState>().Active),
                 WorkflowStatus = WorkflowStatus.Running,
                 BeforeLastUpdated = idleBefore,
             };

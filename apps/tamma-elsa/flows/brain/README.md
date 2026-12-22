@@ -24,7 +24,7 @@ Tamma adds:
 | `requires.engine` | `">=N"`: the lowest cell engine API version that can run this version (`">=N.0"` means the same). |
 | `requires.flows` | Sub-workflows this flow starts, each pinned to a range: `{"desktop-subtask": "^1.0.0"}`. A sub-workflow not listed here is not started. |
 | `customProperties["tamma:flowVersion"]` | This version, `major.minor.patch`. Must match the file name. |
-| `customProperties["tamma:pools"]` | `["desktop"]` or `["desktop", "saas"]`: which cells load it. |
+| `customProperties["tamma:pools"]` | `["desktop"]`, `["saas"]` or both: which cells may run it (see [Who may start a flow](#who-may-start-a-flow)). |
 | `customProperties["tamma:subflow"]` | Set when other flows may start this one with `sub_flow`: its inputs and outputs. |
 | `customProperties["tamma:rollbackOf"]` | Set on a rollback: the earlier version it republishes. |
 | `version` | Elsa's integer version: the file's place in the flow's history (1, 2, 3 …). |
@@ -60,6 +60,22 @@ table), so a restart needs no network, and starting a run never waits for it.
 `test-store`. That image trusts this key and no other, and its relay may be plain http. It is a build
 argument, not a setting, so a published image can't be switched to it.
 
+### Who may start a flow
+
+The cell has no list of flows. A flow in the index can be started where its newest valid version allows it:
+
+- `tamma:pools` names the pools. A new version can open a pool or close it; an older version does not keep a pool open.
+  A run in progress keeps its version, and so its pools.
+- A version without `tamma:pools`, or with a name that is no pool, is not valid and runs nowhere.
+- A child flow (`sub_flow`) needs this pool too, in the version that is pinned. Otherwise its caller can't start.
+- A version for `["desktop"]` only needs a `run_context` and protocol v2 or later.
+- For another pool, or an id that is not in the index, the answer is `422 CELL.UNSUPPORTED_IN_POOL` on a Desktop
+  cell and `404 unknown_workflow` on a SaaS cell.
+- A flow made only for other flows can be started by a client too, unless its `enabled` is `false`. Its callers still start it.
+
+The seven coded flows (`RootWorkflows`) and `desktop-subtask`, which only a fan-out starts, keep their lists in code. A file
+under one of these ids can't change who may start it.
+
 A flow whose index entry says `"enabled": false` can't be started (`409 WORKFLOW.NOT_AVAILABLE`); runs already going
 carry on. Without the flag it is on.
 A new run takes the newest version, up to the flow's active one, that this cell's engine supports and
@@ -92,7 +108,7 @@ turns ready once it has a set. While the definitions are being seeded the `reaso
 `seeding_failed` when that gave up.
 
 A ready cell with no valid version of one flow refuses that flow only, with `503 flow_unavailable` and
-a `reason` of `not_in_store` or `no_valid_version`. If every version needs a newer engine, the answer is
+a `reason` of `no_valid_version`, or `not_in_store` for a coded flow the index does not have. If every version needs a newer engine, the answer is
 `409 needs_newer_cell`.
 
 ## Versions

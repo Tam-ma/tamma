@@ -33,6 +33,10 @@ internal static class SampleSubFlows
         return BrainFlowCatalog.Parse(json.ToJsonString());
     }
 
+    /// <summary>For <see cref="File"/>: the flow is for SaaS cells only.</summary>
+    public static void SaasOnly(JsonObject definition)
+        => definition["customProperties"]![BrainFlowKeys.Pools] = new JsonArray("saas");
+
     /// <summary>One step, no outcomes of its own.</summary>
     public static BrainFlowFile Leaf(string id = "sample-child", string version = "1.0.0") => File(id, Flow("", S("look")), version: version);
 }
