@@ -222,6 +222,14 @@ public class BrainCellRoutesTests
         CatalogFlowPolicy.ValidateSpec(Flow(Redo, SentBack())).Should().BeEmpty();
         CatalogFlowPolicy.ValidateSpec(Flow(Redo, SentBack(""", "brief": {"fill": "Fix {review.issues} issues"} """)))
             .Should().ContainSingle(e => e.Contains(because)).Which.Should().Contain("'review'");
+        CatalogFlowPolicy.ValidateSpec(Flow(Redo,
+                S("fix", """ "allowed_tools": ["read", "bash"], "reads_stages": ["review"], "routes": {"pass": {"ask": {"questions_from": {"stage": "review", "field": "questions"}, "choices": {"go": "next"}}}} """),
+                S("review", """ "output": {"local": {"questions": {"max_items": 5}}}, "routes": {"revise": {"goto": "fix", "loop": "redo"}} """)))
+            .Should().ContainSingle().Which.Should().Contain(because);
+        // The end of a run may come before the later stage.
+        CatalogFlowPolicy.ValidateSpec(Flow("",
+                S("cleanup", """ "finally": true, "allowed_tools": ["read", "bash"], "reads_stages": ["review"] """), S("work"), S("review")))
+            .Should().ContainSingle().Which.Should().Contain(because);
         CatalogFlowPolicy.ValidateSpec(Flow(Redo, SentBack(""", "after": [{"type": "git_action", "key": "push"}] """)))
             .Should().Contain(e => e.Contains(because));
     }

@@ -771,7 +771,8 @@ public static partial class CatalogFlowPolicy
                 var from = IndexOf(stages, read);
                 // A step a model works on may read why it was sent back. The first time round that later stage has
                 // not run, and ReadsStagesFor leaves it out.
-                if (from > i && !needed.Contains(read) && stages[i] is { IsAiStage: true, SubFlow: null, ForEach: null } && !CallsChange(stages[i])) continue;
+                if (from > i && !needed.Contains(read) && stages[i] is { IsAiStage: true, SubFlow: null, ForEach: null, OnlyOnFail: false, Finally: false }
+                    && !CallsChange(stages[i]) && stages[i].Routes?.Values.Any(r => AsksFrom(r, read)) != true) continue;
                 if (from >= 0 && from != i && graph.CanSkip(from, i))
                     errors.Add($"stage '{stages[i].StageId}': reads_stages '{read}' can be skipped on the way here, and {(changes ? "this stage changes something" : "a text of this stage needs it")}");
             }
