@@ -313,6 +313,15 @@ public class IntelligenceHttpClientTests
         status.Should().NotBeNull();
     }
 
+    // The sidecar's error text can repeat an embedding provider's, and with it the indexed text.
+    [Test]
+    public async Task AnyEndpoint_On4xx_PassesOnTheStatusOnly()
+    {
+        _handler.RespondWith(HttpStatusCode.Conflict, new { error = "embedding failed for: MARKER-7f3a" });
+        var answer = JsonSerializer.Serialize(await _client.QueryRagAsync(new RagQueryRequest("q", null, null, null)));
+        answer.Should().NotContain("MARKER-7f3a").And.Contain("409");
+    }
+
     [Test]
     public async Task AnyEndpoint_OnTimeout_ReturnsFallback()
     {

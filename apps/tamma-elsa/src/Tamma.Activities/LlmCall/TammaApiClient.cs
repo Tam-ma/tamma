@@ -1146,12 +1146,11 @@ public class TammaApiClient
             // F5 — record the denial before the fail-loud throw, so a caller that
             // catches the HttpRequestException can still tell policy from outage.
             await TryRecordGovernanceDenialAsync(response, ct).ConfigureAwait(false);
-            var body = await SafeReadBodyAsync(response, ct).ConfigureAwait(false);
+            // The body can repeat the document, so only the status is logged and thrown.
             _logger.LogWarning(
-                "Tamma API POST /api/engine/documents returned {Status}: {Body}",
-                (int)response.StatusCode, body);
+                "Tamma API POST /api/engine/documents returned {Status}", (int)response.StatusCode);
             throw new HttpRequestException(
-                $"Persist document failed: HTTP {(int)response.StatusCode}. {body}");
+                $"Persist document failed: HTTP {(int)response.StatusCode}.");
         }
     }
 
@@ -1184,24 +1183,11 @@ public class TammaApiClient
         {
             // F5 — see PersistDocumentAsync.
             await TryRecordGovernanceDenialAsync(response, ct).ConfigureAwait(false);
-            var responseBody = await SafeReadBodyAsync(response, ct).ConfigureAwait(false);
             _logger.LogWarning(
-                "Tamma API POST /api/engine/documents/{Id}/status returned {Status}: {Body}",
-                documentId, (int)response.StatusCode, responseBody);
+                "Tamma API POST /api/engine/documents/{Id}/status returned {Status}",
+                documentId, (int)response.StatusCode);
             throw new HttpRequestException(
-                $"Set document status failed: HTTP {(int)response.StatusCode}. {responseBody}");
-        }
-    }
-
-    private static async Task<string> SafeReadBodyAsync(HttpResponseMessage response, CancellationToken ct)
-    {
-        try
-        {
-            return await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-        }
-        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or IOException)
-        {
-            return "(response body unavailable)";
+                $"Set document status failed: HTTP {(int)response.StatusCode}.");
         }
     }
 

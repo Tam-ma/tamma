@@ -280,10 +280,11 @@ public sealed class ProviderModelCatalogService : IProviderModelCatalog
             return StaleOrEmpty(cacheKey, ErrorCodes.FetchFailed);
         }
         catch (OperationCanceledException) { throw; }
-        catch (JsonException ex)
+        catch (JsonException)
         {
+            // The exception quotes the body it stopped at, so it is not logged.
             sw.Stop();
-            _logger.LogWarning(ex,
+            _logger.LogWarning(
                 "Models fetch for {Provider} returned an unparseable body ({Elapsed}ms).",
                 descriptor.Key, sw.ElapsedMilliseconds);
             return StaleOrEmpty(cacheKey, ErrorCodes.ParseFailed);

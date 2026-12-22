@@ -676,7 +676,7 @@ public class ManagedAgentTests
                 It.IsAny<AgentTrailContext?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new InlineToolLoopResult
             {
-                Response = new NormalizedLlmResponse { Success = false, HttpStatusCode = status, ErrorMessage = message },
+                Response = ProviderRefused(status, message),
                 Turns = 1,
             });
 
@@ -706,7 +706,7 @@ public class ManagedAgentTests
                 It.IsAny<AgentTrailContext?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new InlineToolLoopResult
             {
-                Response = new NormalizedLlmResponse { Success = false, HttpStatusCode = status, ErrorMessage = message },
+                Response = ProviderRefused(status, message),
                 Turns = 1,
                 ChangedTools = new[] { "file_write", "shell_execute" },
             });
@@ -743,7 +743,17 @@ public class ManagedAgentTests
         return a;
     }
 
+    /// <summary>What the runner returns for a provider's error: the values read from its body.</summary>
+    private static NormalizedLlmResponse ProviderRefused(int status, string body)
+    {
+        var error = Tamma.Core.Text.ProviderCallError.Read("anthropic", status, body);
+        return new() { Success = false, HttpStatusCode = status, ErrorMessage = error.Message, ProviderError = error };
+    }
+
     private void SetupRunnerReturns(int status, string message, ToolAttempt? attempt) =>
+        SetupRunnerReturns(ProviderRefused(status, message), attempt);
+
+    private void SetupRunnerReturns(NormalizedLlmResponse response, ToolAttempt? attempt) =>
         _runner
             .Setup(r => r.RunAsync(It.IsAny<string>(), It.IsAny<LlmProviderConfig>(),
                 It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<int>(),
@@ -752,7 +762,7 @@ public class ManagedAgentTests
                 It.IsAny<AgentTrailContext?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new InlineToolLoopResult
             {
-                Response = new NormalizedLlmResponse { Success = false, HttpStatusCode = status, ErrorMessage = message },
+                Response = response,
                 Turns = 3,
                 ChangedTools = attempt?.ChangedTools ?? new[] { "file_write" },
                 Attempt = attempt,
@@ -823,7 +833,7 @@ public class ManagedAgentTests
         SetupGateAllow();
         SetupBudgetWithin();
         SetupCredential(CredentialSource.Platform);
-        SetupRunnerReturns(0, message, WorkspaceOnly());
+        SetupRunnerReturns(new NormalizedLlmResponse { Success = false, ErrorMessage = message }, WorkspaceOnly());
 
         var run = await _sut.RunAsync(Req(Guid.NewGuid(), "developer"));
 

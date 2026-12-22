@@ -109,7 +109,7 @@ public sealed class HttpProviderClient : IProviderClient
         {
             using var response = await client.PostAsJsonAsync(requestUri, payload, ct);
             response.EnsureSuccessStatusCode();
-            var body = await response.Content.ReadFromJsonAsync<JsonElement>(cancellationToken: ct);
+            var body = await Tamma.Core.Text.ProviderReply.ReadJsonAsync(response, ct);
             stopwatch.Stop();
             return ParseResponse(descriptor, provider, model, body, stopwatch.ElapsedMilliseconds);
         }
