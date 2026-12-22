@@ -87,6 +87,19 @@ public class BrainFlowStoreTests
     }
 
     [Test]
+    public async Task What_a_normal_build_kept_is_not_read_by_a_test_build()
+    {
+        Publish(1, Loop("1.0.0"));
+        await BootAsync();
+        BrainFlowStoreReader Reader(BrainFlowStoreOptions options) => new(options, new BrainFlowStoreState(options),
+            _cell.GetRequiredService<IServiceScopeFactory>(), _cell.GetRequiredService<ILogger<BrainFlowStoreReader>>(), _store);
+
+        (await Reader(StoreOptions()).LoadKeptAsync(default)).Should().NotBeNull();
+        (await Reader(new() { PublicKeys = new Dictionary<string, string> { [BrainFlowStoreOptions.TestKeyId] = _key.PublicKey } })
+            .LoadKeptAsync(default)).Should().BeNull("each kind of build keeps its own copy, also in one database");
+    }
+
+    [Test]
     public async Task A_new_version_is_used_by_new_runs_and_a_run_in_flight_keeps_its_own()
     {
         Publish(1, Loop("1.0.0"));
