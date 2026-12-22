@@ -64,6 +64,32 @@ public class PromptEndpointsUpsertConflictTests
         await AssertIsConflict(result);
     }
 
+    [TestCase("developer", "implement-feature", " \n")]
+    [TestCase("developer", null, "")]
+    [TestCase("developer", null, null)]
+    [TestCase("orchestrator", "decide-acceptance", "Decide. {{reviewFacts}}")]
+    [TestCase("orchestrator", "summarize-conversation", "Summarize.")]
+    public async Task AnUnusableTemplate_IsRefused_AndNotSaved(string role, string? action, string? template)
+    {
+        var published = MadeUpPrompts.State(new Dictionary<string, string>(MadeUpPrompts.Files())
+        {
+            ["orchestrator/summarize-conversation"] = SignedPromptStore.File("Sum up. {{messages}}", extra: "variables: messages\nenableTools: false\nmaxTokens: 1000\n"),
+            ["orchestrator/decide-acceptance"] = SignedPromptStore.File("Decide. {{request}}", extra: "variables: request\nenableTools: false\nmaxTokens: 1000\n"),
+        });
+        var store = new PromptStoreService(new Mock<IPromptRepository>(MockBehavior.Strict).Object, published);
+        var tenantContext = new TenantContext();
+        tenantContext.SetTenantId(Guid.NewGuid());
+        var request = new UpsertPromptRequest(template!, null, null, null, null);
+        var principal = PrincipalWith(Guid.NewGuid());
+
+        var result = action is null
+            ? await PromptEndpoints.UpsertSystemPrompt(role, request, store, principal, tenantContext)
+            : await PromptEndpoints.UpsertPrompt(role, action, request, store, principal, tenantContext, published);
+
+        ((Microsoft.AspNetCore.Http.IStatusCodeHttpResult)result).StatusCode.Should().Be(400);
+        System.Text.Json.JsonSerializer.Serialize(((Microsoft.AspNetCore.Http.IValueHttpResult)result).Value).Should().Contain("The template");
+    }
+
     [Test]
     public async Task UpsertSystemPrompt_OnUniqueViolation_Returns409Conflict()
     {

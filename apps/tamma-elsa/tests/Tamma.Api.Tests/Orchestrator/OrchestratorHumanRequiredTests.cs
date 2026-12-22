@@ -12,7 +12,7 @@ namespace Tamma.Api.Tests.Orchestrator;
 /// The Orchestrator may never accept a document whose type says only a person may: a threat
 /// model with a threat that is not mitigated (residual risk high or critical), or whose body
 /// cannot be read for that rule. The autonomy dial does not change this. The decision goes to
-/// the security role and <c>DOCUMENT.ACCEPTANCE.HUMAN_REQUIRED</c> records why.
+/// the tenant's admins and owners (the server knows no "security" people), and <c>DOCUMENT.ACCEPTANCE.HUMAN_REQUIRED</c> records why.
 /// </summary>
 [TestFixture]
 public class OrchestratorHumanRequiredTests
@@ -49,16 +49,16 @@ public class OrchestratorHumanRequiredTests
         var res = await rig.Instance.HandleAcceptanceRequestAsync(req);
 
         res.Routing.Should().Be("assign-to-role");
-        res.AssignedRole.Should().Be("security");
+        res.AssignedRole.Should().Be("admin");
         res.Decision.Should().BeNull("the Orchestrator does not decide it");
         rig.Runner.CallCount.Should().Be(0);
         rig.ResumeCalls.Should().BeEmpty("nothing was accepted");
-        rig.TaskAssignment.Verify(t => t.AssignAsync(rig.TenantId, It.IsAny<TaskRef>(), "security",
+        rig.TaskAssignment.Verify(t => t.AssignAsync(rig.TenantId, It.IsAny<TaskRef>(), "admin",
             It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()), Times.Once);
 
         var evt = rig.EmittedEvents.Should().ContainSingle(e => e.Type == "DOCUMENT.ACCEPTANCE.HUMAN_REQUIRED").Subject;
         evt.TenantId.Should().Be(rig.TenantId);
-        evt.Data.Should().Contain("human-required").And.Contain("T2").And.Contain(req.Document.Id.ToString());
+        evt.Data.Should().Contain("human-required").And.Contain("security").And.Contain("T2").And.Contain(req.Document.Id.ToString());
     }
 
     [Test]
@@ -83,7 +83,7 @@ public class OrchestratorHumanRequiredTests
 
         var res = await rig.Instance.HandleAcceptanceRequestAsync(ThreatModelRequest("""{"summary":"no threats here"}"""));
 
-        res.AssignedRole.Should().Be("security");
+        res.AssignedRole.Should().Be("admin");
         rig.Runner.CallCount.Should().Be(0);
         rig.ResumeCalls.Should().BeEmpty();
     }

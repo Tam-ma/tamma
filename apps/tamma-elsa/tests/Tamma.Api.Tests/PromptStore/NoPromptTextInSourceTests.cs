@@ -11,13 +11,6 @@ namespace Tamma.Api.Tests.PromptStore;
 [TestFixture]
 public class NoPromptTextInSourceTests
 {
-    /// <summary>Still here until their prompts are published. Remove the line together with the text.</summary>
-    private static readonly string[] NotMovedYet =
-    [
-        "Tamma.Api/Services/Agents/InlineToolLoopRunner.cs",
-        "Tamma.Api/Services/Orchestrator/OrchestratorSession.cs",
-    ];
-
     private static readonly string[] Extensions = [".cs", ".json", ".md", ".txt", ".yml", ".yaml"];
 
     private const string Text = @"[$@]*(?:""""""+\s*|"")[^""\s]";
@@ -46,7 +39,7 @@ public class NoPromptTextInSourceTests
             .Where(f => HasPromptText(File.ReadAllText(f.Path)))
             .Select(f => f.Name);
 
-        found.Should().BeEquivalentTo(NotMovedYet);
+        found.Should().BeEmpty();
     }
 
     [TestCase("Text = \"You are a made-up helper.\"")]

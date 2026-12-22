@@ -237,6 +237,10 @@ public sealed record InlineToolLoopResult
     /// (the loop tracks a count only); populated by a follow-on.</summary>
     public IReadOnlyList<ToolCallSummary> ToolCalls { get; init; } = Array.Empty<ToolCallSummary>();
 
+    /// <summary>Every message <see cref="IInlineToolLoopRunner.RunConversationAsync"/> added, whole, also those a later step
+    /// of the loop summarized away. Not the summaries.</summary>
+    public IReadOnlyList<ConversationMessage> NewMessages { get; init; } = [];
+
     // --- Story 39-9 (D1) — deterministic repair-ring outcome (additive) --------
 
     /// <summary>Story 39-9 — the final content-validation verdict: <c>true</c> when

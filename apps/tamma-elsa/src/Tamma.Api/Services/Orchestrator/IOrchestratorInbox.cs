@@ -43,6 +43,12 @@ public interface IOrchestratorInbox
     Task AckAsync(Guid tenantId, Guid itemId, CancellationToken ct = default);
 
     /// <summary>
+    /// The handling of <paramref name="itemId"/> failed: the running subscriber gets it again after a delay. Until this is
+    /// called, an item a subscriber has is not delivered to it a second time.
+    /// </summary>
+    void RetryLater(Guid tenantId, Guid itemId);
+
+    /// <summary>
     /// Return tenants that currently have pending (unacked) items waiting.
     /// Used by <c>OrchestratorAgentHost</c> on startup to bootstrap active tenants.
     /// </summary>

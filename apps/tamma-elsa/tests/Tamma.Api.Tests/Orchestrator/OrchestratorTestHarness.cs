@@ -7,6 +7,7 @@ using Tamma.Api.Services.Access;
 using Tamma.Api.Services.Documents;
 using Tamma.Api.Services.Orchestrator;
 using Tamma.Api.Services.Orchestrator.Tools;
+using Tamma.Api.Tests.PromptStore.Published;
 using Tamma.Core.Documents;
 using Tamma.Core.Documents.Channels;
 using Tamma.Core.Documents.Policy;
@@ -90,8 +91,9 @@ internal static class OrchestratorTestHarness
     {
         public Guid TenantId { get; init; } = Guid.NewGuid();
         public Guid? OwnerUserId { get; init; }
-        public InMemoryOrchestratorInbox Inbox { get; } = new();
+        public InMemoryOrchestratorInbox Inbox { get; } = new(retryDelay: TimeSpan.FromMilliseconds(100));
         public ScriptedTurnRunner Runner { get; } = new();
+        public MadeUpStoredPrompts Prompts { get; } = new();
         public List<DomainEvent> EmittedEvents { get; } = new();
         public List<(Guid SessionId, string DecisionJson, string Channel)> ResumeCalls { get; } = new();
 
@@ -192,6 +194,7 @@ internal static class OrchestratorTestHarness
                 new EscalationDispositionService(Events.Object, NullLogger<EscalationDispositionService>.Instance),
                 TaskAssignment.Object,
                 Events.Object,
+                Prompts.Reader,
                 NullLogger<OrchestratorAgentInstance>.Instance,
                 timeProvider: null,
                 onGuidanceReply: (tid, reply, _) =>

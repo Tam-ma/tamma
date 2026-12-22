@@ -144,6 +144,7 @@ public sealed class OrchestratorAgentRegistry : IOrchestratorAgentRegistry, IAsy
                 new EscalationDispositionService(events, _loggerFactory.CreateLogger<EscalationDispositionService>()),
                 taskAssignment,
                 events,
+                sp.GetRequiredService<Tamma.Api.Services.PromptStore.IStoredPromptReader>(),
                 _loggerFactory.CreateLogger<OrchestratorAgentInstance>(),
                 _timeProvider,
                 onGuidanceReply: null,

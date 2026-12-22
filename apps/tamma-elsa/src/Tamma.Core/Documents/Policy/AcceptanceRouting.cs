@@ -19,8 +19,8 @@ public abstract record AcceptanceRouting
     public sealed record DecideSelf : AcceptanceRouting;
 
     /// <summary>
-    /// Address the decision to a tenant role. <see cref="RoleWire"/> is an
-    /// <see cref="AgentRole"/> wire string; <see cref="Basis"/> records the
+    /// Address the decision to a tenant role. <see cref="RoleWire"/> is
+    /// owner, admin or member; <see cref="Basis"/> records the
     /// visibility rule 39-20 intersects the role-holders with.
     /// </summary>
     public sealed record AssignToRole(

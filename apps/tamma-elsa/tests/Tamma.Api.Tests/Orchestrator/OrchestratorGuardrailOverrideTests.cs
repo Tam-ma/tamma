@@ -45,7 +45,7 @@ public class OrchestratorGuardrailOverrideTests
     }
 
     [Test]
-    public async Task Scripted_Reject_is_clamped_to_Escalate_RejectRequiresHuman()
+    public async Task A_reject_is_not_a_reply_the_agent_may_give_and_goes_to_a_person()
     {
         var rig = new OrchestratorTestHarness.Rig();
         var req = OrchestratorTestHarness.MakeRequest(docType: DocumentTypeKey.Findings, autonomyLevel: 100);
@@ -55,9 +55,8 @@ public class OrchestratorGuardrailOverrideTests
 
         var res = await rig.Instance.HandleAcceptanceRequestAsync(req);
 
-        res.Clamped.Should().BeTrue();
         res.Decision.Should().BeOfType<AcceptanceDecision.Escalate>()
-            .Which.Reason.Should().Be(AcceptanceEscalationReason.RejectRequiresHuman);
+            .Which.Reason.Should().Be(AcceptanceEscalationReason.AcceptorJudgment);
     }
 
     [Test]
