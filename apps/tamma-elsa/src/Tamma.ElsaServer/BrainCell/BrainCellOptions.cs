@@ -101,13 +101,12 @@ public sealed class BrainCellOptions
     /// The control-plane database this host reads tenants and platform events from; null when it has none.
     /// A Brain cell's own database never holds those tables, so a cell has one only when
     /// <c>ConnectionStrings:ControlPlane</c> names it, and a Desktop cell never does. Any other host
-    /// falls back to its own database.
+    /// falls back to its own database when the name is not set; a blank one switches the control plane off.
     /// </summary>
     public string? ControlPlaneConnection(IConfiguration configuration, string? ownDatabase)
     {
         if (Enabled && Pool == CellPool.Desktop) return null;
-        var named = configuration.GetConnectionString("ControlPlane");
-        var connection = string.IsNullOrWhiteSpace(named) && !Enabled ? ownDatabase : named;
+        var connection = configuration.GetConnectionString("ControlPlane") ?? (Enabled ? null : ownDatabase);
         return string.IsNullOrWhiteSpace(connection) ? null : connection;
     }
 

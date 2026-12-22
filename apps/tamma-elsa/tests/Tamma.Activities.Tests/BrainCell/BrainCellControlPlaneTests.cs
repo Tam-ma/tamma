@@ -17,6 +17,8 @@ public class BrainCellControlPlaneTests
 
     [TestCase(false, CellPool.Saas, null, Own, TestName = "Any other host falls back to its own database")]
     [TestCase(false, CellPool.Saas, Named, Named, TestName = "Any other host uses the named control plane")]
+    [TestCase(false, CellPool.Saas, "", null, TestName = "An empty name on any other host is no control plane")]
+    [TestCase(false, CellPool.Saas, " ", null, TestName = "A blank name on any other host is no control plane")]
     [TestCase(true, CellPool.Saas, null, null, TestName = "A SaaS cell without a named control plane has none")]
     [TestCase(true, CellPool.Saas, " ", null, TestName = "A blank name on a SaaS cell is no control plane")]
     [TestCase(true, CellPool.Saas, Named, Named, TestName = "A SaaS cell uses the named control plane")]
