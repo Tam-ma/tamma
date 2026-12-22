@@ -93,7 +93,7 @@ public class TrackerTimelineTests
         _projects,
         _workItems,
         _preferences,
-        new InitiatorOnlyTaskAudienceResolver(),
+        WorkItemVisibilityTests.Unlimited(_projects, _tenantContext),
         _tenantContext,
         new TrackerEventsService(_eventRepo, _tenantContext));
 
@@ -123,13 +123,13 @@ public class TrackerTimelineTests
                 ProjectId: project.Id, Title: "Payoff item", Kind: "task",
                 Status: null, Priority: null, IssueType: null, Description: null,
                 ParentId: null, IterationId: null, AssigneeUserId: null, Estimate: null, ExternalRef: null),
-            null);
+            null, null);
         var unrelated = await tracker.CreateWorkItemAsync(
             new CreateWorkItemRequest(
                 ProjectId: project.Id, Title: "Other item", Kind: "task",
                 Status: null, Priority: null, IssueType: null, Description: null,
                 ParentId: null, IterationId: null, AssigneeUserId: null, Estimate: null, ExternalRef: null),
-            null);
+            null, null);
 
         // Seed foreign Epic 39 workflow events carrying the SAME tags.issueId join key.
         var tagsJson = JsonSerializer.Serialize(new { issueId = item.Key, tenantId = _tenantId.ToString() });
@@ -158,7 +158,7 @@ public class TrackerTimelineTests
             Data = """{"reason":"timeout"}""",
         });
         // Followed by another tracker mutation on the same work item.
-        await tracker.SetWorkItemStatusAsync(item.Id, "in_progress", null);
+        await tracker.SetWorkItemStatusAsync(item.Id, null, "in_progress", null);
 
         var (status, body) = await ExecGetTimeline(item.Id, cursor: null, limit: 50, tracker);
         status.Should().Be(StatusCodes.Status200OK);

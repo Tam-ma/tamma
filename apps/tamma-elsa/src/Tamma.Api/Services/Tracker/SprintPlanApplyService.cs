@@ -23,6 +23,7 @@ namespace Tamma.Api.Services.Tracker;
 public sealed class SprintPlanApplyService(
     IIterationRepository iterations,
     IWorkItemRepository workItems,
+    WorkItemVisibility visibility,
     ISprintPlanReader sprintPlanReader,
     ITenantContext tenantContext,
     ITrackerEventsService? events = null,
@@ -31,7 +32,7 @@ public sealed class SprintPlanApplyService(
     private readonly ITrackerEventsService _events = events ?? NullTrackerEventsService.Instance;
 
     public async Task<ApplySprintPlanResponse> ApplyAsync(
-        Guid iterationId, Guid documentId, CancellationToken ct = default)
+        Guid iterationId, Guid? viewerUserId, Guid documentId, CancellationToken ct = default)
     {
         var tenantId = tenantContext.TenantId;
         if (tenantId is not Guid tid || tid == Guid.Empty)
@@ -102,7 +103,7 @@ public sealed class SprintPlanApplyService(
             var issueId = entry.IssueId ?? string.Empty;
             var item = await workItems.GetByKeyAsync(issueId);
 
-            if (item is null)
+            if (item is null || !await visibility.CanSeeAsync(item, viewerUserId))
             {
                 notFoundCount++;
                 outcomes.Add(new ApplyOutcome(

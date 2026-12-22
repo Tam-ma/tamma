@@ -1,53 +1,349 @@
+using System.Security.Claims;
+using System.Text.Json;
 using FluentAssertions;
+using Microsoft.AspNetCore.Http;
 using Moq;
 using NUnit.Framework;
+using Tamma.Api.Dtos.Tracker;
+using Tamma.Api.Endpoints;
 using Tamma.Api.Services.Access;
 using Tamma.Api.Services.Tracker;
+using Tamma.Core;
 using Tamma.Data;
 using Tamma.Data.Entities;
 using Tamma.Data.Repositories;
 
 namespace Tamma.Api.Tests.Tracker;
 
-/// <summary>Who may see a work item. No Docker: the repositories are mocks.</summary>
+/// <summary>
+/// Who may see a work item, decided by the real <see cref="TaskAudienceResolver"/> over a made-up
+/// organization. No Docker: the repositories are mocks. <c>WorkItemVisibilityPostgresTests</c>
+/// covers the same people against the real queries.
+/// </summary>
 [TestFixture]
 public class WorkItemVisibilityTests
 {
-    private static readonly Guid Tenant = Guid.NewGuid();
-    private static readonly Guid Viewer = Guid.NewGuid();
-    private static readonly Guid Other = Guid.NewGuid();
+    /// <summary>No per-person rule, for tests about something else.</summary>
+    internal static WorkItemVisibility Unlimited(IProjectRepository projects, ITenantContext tenant) =>
+        new(projects, new InitiatorOnlyTaskAudienceResolver(), new UserRepoScopeCache(TimeProvider.System), tenant);
 
-    [TestCase(true, true)]
-    [TestCase(false, false)]
-    public async Task An_assignee_sees_an_item_someone_else_created(bool assigned, bool seen)
+    /// <summary>An organization with a restricted repository that only <see cref="Reader"/> was given.</summary>
+    internal sealed class Organization
     {
-        var item = new WorkItemEntity
+        public Guid Tenant { get; init; } = Guid.NewGuid();
+        public Guid Owner { get; } = Guid.NewGuid();
+        public Guid Admin { get; } = Guid.NewGuid();
+        public Guid Reader { get; } = Guid.NewGuid();
+        public Guid Creator { get; } = Guid.NewGuid();
+        public Guid Assignee { get; } = Guid.NewGuid();
+        public Guid Unrelated { get; } = Guid.NewGuid();
+        public Guid Repository { get; } = Guid.NewGuid();
+        public Mock<IRepoAccessRepository> Repositories { get; } = new();
+        public Mock<ITenantContext> TenantContext { get; } = new();
+        /// <summary>Shared by all requests, as in the running API.</summary>
+        public UserRepoScopeCache Scopes { get; } = new(TimeProvider.System);
+        public bool Unregistered { get; set; }
+
+        public Organization()
         {
-            Id = Guid.NewGuid(), Key = "TAM-1", Kind = "task", Status = "in_progress", Title = "Fix it", Rank = "a",
-            CreatedByUserId = Other, AssigneeUserId = assigned ? Viewer : Other,
+            TenantContext.SetupGet(t => t.TenantId).Returns(() => Tenant);
+            List<RegisteredRepo> Catalogue() => Unregistered ? [] :
+                [new() { Id = Repository, TenantId = Tenant, RepoFullName = "acme/private", Visibility = "restricted" }];
+            Repositories.Setup(r => r.GetUserRepoScopeAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync((Guid _, Guid user, CancellationToken _) => new UserRepoScopeSnapshotData(
+                    Catalogue(), user == Reader ? [new RepoGrantEntry(Repository, "read")] : []));
+        }
+
+        public WorkItemVisibility Visibility(IProjectRepository projects, ITenantContext? tenant = null)
+        {
+            var members = new Mock<ITenantMembershipRepository>();
+            members.Setup(m => m.GetRoleAsync(It.IsAny<Guid>(), It.IsAny<Guid>())).ReturnsAsync((Guid _, Guid user) =>
+                user == Owner ? "owner" : user == Admin ? "admin" : "member");
+            var resolver = new TaskAudienceResolver(Repositories.Object, members.Object, Scopes);
+            return new WorkItemVisibility(projects, resolver, Scopes, tenant ?? TenantContext.Object);
+        }
+
+        public Guid Person(string who) => who switch
+        {
+            "owner" => Owner, "admin" => Admin, "reader" => Reader, "creator" => Creator, "assignee" => Assignee, _ => Unrelated,
         };
-        var items = new Mock<IWorkItemRepository>();
-        items.Setup(r => r.GetAsync(item.Id)).ReturnsAsync(item);
-        items.Setup(r => r.GetByKeyAsync(item.Key)).ReturnsAsync(item);
-        items.Setup(r => r.ListWithRollupsAsync(It.IsAny<WorkItemQuery>()))
-            .ReturnsAsync([new WorkItemWithRollup(item, 0, new Dictionary<string, int>())]);
-        items.Setup(r => r.GetTimelineAsync(item.Key, null, 50, It.IsAny<IReadOnlyList<string>>()))
+    }
+
+    private Organization _org = null!;
+    private Mock<IProjectRepository> _projects = null!;
+    private Mock<IWorkItemRepository> _items = null!;
+    private ProjectEntity _project = null!;
+    private WorkItemEntity _item = null!;
+
+    [SetUp]
+    public void SetUp()
+    {
+        _org = new Organization();
+        _project = new ProjectEntity { Id = Guid.NewGuid(), Key = "TAM", Name = "Tam", EstimateScale = "not_used", RepositoryId = _org.Repository };
+        _item = Item("TAM-1", _org.Creator, _org.Assignee);
+        _projects = new Mock<IProjectRepository>();
+        _projects.Setup(p => p.GetAsync(_project.Id)).ReturnsAsync(() => _project);
+        _projects.Setup(p => p.ListAsync(true)).ReturnsAsync(() => [_project]);
+        _items = new Mock<IWorkItemRepository>();
+        Store(_item);
+        _items.Setup(r => r.GetTimelineAsync(It.IsAny<string>(), null, 50, It.IsAny<IReadOnlyList<string>>()))
             .ReturnsAsync((Array.Empty<DomainEvent>(), false));
-        var resolver = new Mock<ITaskAudienceResolver>();
-        resolver.Setup(r => r.CanSeeAsync(It.IsAny<Guid>(), It.IsAny<TaskRef>()))
-            .ReturnsAsync((Guid user, TaskRef task) => task.InitiatorUserId == user);
-        var tenant = new Mock<ITenantContext>();
-        tenant.SetupGet(t => t.TenantId).Returns(Tenant);
-        var tracker = new TrackerService(
-            Mock.Of<IProjectRepository>(), items.Object, Mock.Of<ITrackerPreferenceRepository>(), resolver.Object, tenant.Object);
+        _items.Setup(r => r.ListAsync(It.IsAny<WorkItemQuery>())).ReturnsAsync([]);
+        _items.Setup(r => r.DeleteAsync(It.IsAny<Guid>(), It.IsAny<int?>(), It.IsAny<Func<TenantDbContext, Task>>())).ReturnsAsync(true);
+    }
 
-        (await tracker.ListWorkItemsAsync(new WorkItemListQuery(), Viewer)).Items.Any().Should().Be(seen, "list");
-        (await tracker.GetWorkItemAsync(item.Id, Viewer) is not null).Should().Be(seen, "by id");
-        (await tracker.GetWorkItemByKeyAsync(item.Key, Viewer) is not null).Should().Be(seen, "by key");
-        (await tracker.GetWorkItemTimelineAsync(item.Id, Viewer, null, 50) is not null).Should().Be(seen, "timeline");
+    private WorkItemEntity Item(string key, Guid createdBy, Guid? assignee = null) => new()
+    {
+        Id = Guid.NewGuid(), ProjectId = _project.Id, Key = key, Kind = "task", Status = "backlog", Title = $"Secret {key}",
+        Rank = "a", SiblingRank = "a", Version = 3, CreatedByUserId = createdBy, AssigneeUserId = assignee,
+    };
 
-        // The resolver is never told that an assignee started the work.
-        resolver.Verify(r => r.CanSeeAsync(
-            It.IsAny<Guid>(), It.Is<TaskRef>(t => t.InitiatorUserId != Other)), Times.Never);
+    private void Store(WorkItemEntity item)
+    {
+        _items.Setup(r => r.GetAsync(item.Id)).ReturnsAsync(item);
+        _items.Setup(r => r.GetByKeyAsync(item.Key)).ReturnsAsync(item);
+        _items.Setup(r => r.UpdateAsync(item, It.IsAny<int?>(), It.IsAny<Func<TenantDbContext, Task>>())).ReturnsAsync(item);
+        _items.Setup(r => r.SetStatusAsync(item.Id, It.IsAny<string>(), It.IsAny<int?>(), It.IsAny<Func<TenantDbContext, Task>>())).ReturnsAsync(item);
+        _items.Setup(r => r.SetRanksAsync(item.Id, It.IsAny<string>(), It.IsAny<string>(), It.IsAny<int?>())).ReturnsAsync(item);
+        _items.Setup(r => r.ReparentTransactionalAsync(item.Id, It.IsAny<Guid?>(), It.IsAny<int?>())).ReturnsAsync(item);
+    }
+
+    private TrackerService Tracker() => new(
+        _projects.Object, _items.Object, Mock.Of<ITrackerPreferenceRepository>(), _org.Visibility(_projects.Object), _org.TenantContext.Object);
+
+    private TrackerHierarchyService Hierarchy() => new(_items.Object, _org.Visibility(_projects.Object), _org.TenantContext.Object);
+
+    private static DefaultHttpContext As(Guid user, string? ifMatch = null)
+    {
+        var http = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity([new Claim("sub", user.ToString())], "test")) };
+        if (ifMatch is not null) http.Request.Headers.IfMatch = ifMatch;
+        return http;
+    }
+
+    private static T Body<T>(string json) => JsonSerializer.Deserialize<T>(json, new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+
+    private static (int? Status, string Body) Answer(IResult result) =>
+        (((IStatusCodeHttpResult)result).StatusCode, JsonSerializer.Serialize((result as IValueHttpResult)?.Value));
+
+    /// <summary>Every read and write by id or key, through the endpoints.</summary>
+    private IEnumerable<(string Name, Func<Guid, string, HttpContext, Task<IResult>> Call)> Calls()
+    {
+        yield return ("by id", (id, _, http) => TrackerEndpoints.GetWorkItem(id, Tracker(), http));
+        yield return ("by key", (_, key, http) => TrackerEndpoints.GetWorkItemByKey(key, Tracker(), http));
+        yield return ("timeline", (id, _, http) => TrackerEndpoints.GetTimeline(id, null, null, Tracker(), http.User));
+        yield return ("patch", (id, _, http) => TrackerEndpoints.PatchWorkItem(id, Body<PatchWorkItemRequest>("""{"title":"new"}"""), Tracker(), http));
+        yield return ("status", (id, _, http) => TrackerEndpoints.SetWorkItemStatus(id, Body<SetStatusRequest>("""{"status":"done"}"""), Tracker(), http));
+        yield return ("move", (id, _, http) => TrackerEndpoints.MoveWorkItem(id, null, Hierarchy(), http));
+        yield return ("parent", (id, _, http) => TrackerEndpoints.SetParent(id, Body<SetParentRequest>("""{"parentId":null}"""), Hierarchy(), http));
+        yield return ("delete", (id, _, http) => TrackerEndpoints.DeleteWorkItem(id, Tracker(), http));
+        // Last: it takes the item away from its assignee.
+        yield return ("assign", (id, _, http) => TrackerEndpoints.AssignWorkItem(id, Body<AssignRequest>("""{"assigneeUserId":null}"""), Tracker(), http));
+    }
+
+    private async Task ExpectAsync(Guid person, bool sees)
+    {
+        foreach (var (name, call) in Calls())
+        {
+            var (status, body) = Answer(await call(_item.Id, _item.Key, As(person)));
+            if (sees)
+            {
+                status.Should().BeOneOf([200, 204], name);
+                continue;
+            }
+            status.Should().Be(404, name);
+            // Word for word the answer for an item that does not exist, even with an outdated version.
+            var missing = Guid.NewGuid();
+            Answer(await call(_item.Id, _item.Key, As(person, ifMatch: "1"))).Body.Should().Be(body, name);
+            Answer(await call(missing, "TAM-999", As(person, ifMatch: "1"))).Body
+                .Replace(missing.ToString(), _item.Id.ToString()).Replace("TAM-999", _item.Key).Should().Be(body, name);
+        }
+    }
+
+    [TestCase("owner", true)]
+    [TestCase("admin", true)]
+    [TestCase("reader", true)]
+    [TestCase("creator", true)]
+    [TestCase("assignee", true)]
+    [TestCase("unrelated", false)]
+    public Task An_item_of_a_restricted_repository_follows_repository_access(string who, bool sees) =>
+        ExpectAsync(_org.Person(who), sees);
+
+    [TestCase("owner")]
+    [TestCase("reader")]
+    [TestCase("unrelated")]
+    public async Task An_item_of_a_project_without_a_repository_is_open_to_the_organization(string who)
+    {
+        _project.RepositoryId = null;
+        await ExpectAsync(_org.Person(who), sees: true);
+    }
+
+    [TestCase("creator", true)]
+    [TestCase("assignee", true)]
+    [TestCase("reader", false)]
+    [TestCase("owner", false)]
+    public async Task An_unknown_repository_hides_the_item_from_all_but_its_creator_and_assignee(string who, bool sees)
+    {
+        _project.RepositoryId = Guid.NewGuid();
+        await ExpectAsync(_org.Person(who), sees);
+    }
+
+    [TestCase("creator", true)]
+    [TestCase("assignee", true)]
+    [TestCase("reader", false)]
+    [TestCase("owner", false)]
+    public async Task A_failing_access_check_hides_the_item_from_all_but_its_creator_and_assignee(string who, bool sees)
+    {
+        _org.Repositories.Setup(r => r.GetUserRepoScopeAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("database unavailable"));
+        await ExpectAsync(_org.Person(who), sees);
+    }
+
+    [Test]
+    public async Task A_repository_registered_after_the_access_copy_was_made_is_not_open()
+    {
+        // Another API process registered the restricted repository; this one still has the older copy.
+        _org.Unregistered = true;
+        _project.RepositoryId = null;
+        (await Tracker().GetWorkItemAsync(_item.Id, _org.Unrelated)).Should().NotBeNull("this fills the copy");
+        (await Tracker().GetWorkItemAsync(_item.Id, _org.Reader)).Should().NotBeNull();
+        _org.Unregistered = false;
+        _project.RepositoryId = _org.Repository;
+
+        await ExpectAsync(_org.Unrelated, sees: false);
+        (await Tracker().GetWorkItemAsync(_item.Id, _org.Reader)).Should().NotBeNull("the copy is refreshed, not just refused");
+    }
+
+    [Test]
+    public async Task A_failed_check_is_not_repeated_for_every_project()
+    {
+        _projects.Setup(p => p.ListAsync(true)).ReturnsAsync(
+            [_project, new ProjectEntity { Id = Guid.NewGuid(), Key = "TWO", Name = "Two", RepositoryId = _org.Repository }]);
+        _org.Repositories.Setup(r => r.GetUserRepoScopeAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("database unavailable"));
+        (await _org.Visibility(_projects.Object).ForAsync(_org.Owner, null))!.ProjectIds.Should().BeEmpty();
+        _org.Repositories.Verify(r => r.GetUserRepoScopeAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Once);
+
+        _projects.Setup(p => p.ListAsync(true)).ThrowsAsync(new InvalidOperationException("database unavailable"));
+        (await _org.Visibility(_projects.Object).ForAsync(_org.Owner, null))!.ProjectIds.Should().BeEmpty();
+    }
+
+    [TestCase("service", true)]
+    [TestCase("installation", false)]
+    public async Task Creating_under_a_parent_uses_the_same_identity_as_reading_it(string scope, bool allowed)
+    {
+        // An installation key's owner can be a plain number; a service key's name can look like an id.
+        var owner = scope == "service" ? Guid.NewGuid().ToString() : "12345";
+        var http = new DefaultHttpContext
+        {
+            User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, owner), new Claim("scope", scope)], "ApiKey")),
+        };
+        _items.Setup(r => r.CreateAsync(It.IsAny<WorkItemEntity>())).ReturnsAsync((WorkItemEntity i) => i);
+        var result = await TrackerEndpoints.CreateWorkItem(
+            Body<CreateWorkItemRequest>($$"""{"projectId":"{{_project.Id}}","title":"t","kind":"task","parentId":"{{_item.Id}}"}"""),
+            Tracker(), http.User, http);
+        Answer(result).Status.Should().Be(allowed ? 201 : 404);
+    }
+
+    [Test]
+    public async Task The_engine_sees_everything()
+    {
+        _project.RepositoryId = Guid.NewGuid();
+        (await Tracker().GetWorkItemAsync(_item.Id, null)).Should().NotBeNull();
+        (await _org.Visibility(_projects.Object).ForAsync(null, null)).Should().BeNull("no filter reaches the queries");
+    }
+
+    [TestCase("service", 200)]
+    [TestCase("user", 404)]
+    [TestCase(null, 404)]
+    public async Task Only_a_service_key_is_the_engine(string? scope, int status)
+    {
+        // Neither has a readable person id; that alone must not open every item.
+        var claims = new List<Claim> { new(ClaimTypes.NameIdentifier, "tamma-engine") };
+        if (scope is not null) claims.Add(new Claim("scope", scope));
+        var http = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity(claims, "ApiKey")) };
+        foreach (var (name, call) in Calls().Take(4))
+            Answer(await call(_item.Id, _item.Key, http)).Status.Should().Be(status, name);
+    }
+
+    [Test]
+    public async Task Repositories_are_looked_up_once_per_request_and_not_per_item()
+    {
+        var visibility = _org.Visibility(_projects.Object);
+        for (var i = 0; i < 20; i++)
+            (await visibility.CanSeeAsync(Item($"TAM-{i}", _org.Creator), _org.Reader)).Should().BeTrue();
+        await visibility.ForAsync(_org.Reader, null);
+
+        _projects.Verify(p => p.GetAsync(It.IsAny<Guid>()), Times.Once);
+        _org.Repositories.Verify(r => r.GetUserRepoScopeAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Test]
+    public async Task A_hidden_parent_or_neighbour_is_refused_like_a_missing_one()
+    {
+        var person = _org.Assignee; // sees _item, not the other one
+        var hidden = Item("TAM-2", _org.Creator);
+        Store(hidden);
+        async Task<string> Error(Func<Guid, Task> act, Guid id)
+        {
+            var error = (await FluentActions.Awaiting(() => act(id)).Should().ThrowAsync<TammaError>()).Which;
+            return $"{error.Code} {error.Message}".Replace(id.ToString(), "ID");
+        }
+        foreach (var act in new Func<Guid, Task>[]
+                 {
+                     id => Hierarchy().ReparentAsync(_item.Id, person, id, ifMatchVersion: 1),
+                     id => Hierarchy().MoveAsync(_item.Id, person, id, null, null),
+                     id => Hierarchy().MoveAsync(_item.Id, person, null, id, null),
+                     id => Tracker().CreateWorkItemAsync(
+                         Body<CreateWorkItemRequest>($$"""{"projectId":"{{_project.Id}}","title":"t","kind":"task","parentId":"{{id}}"}"""), person, person),
+                 })
+        {
+            (await Error(act, hidden.Id)).Should().Be(await Error(act, Guid.NewGuid()));
+        }
+    }
+
+    [Test]
+    public async Task A_refused_kind_change_does_not_name_or_count_hidden_items()
+    {
+        var hiddenParent = Item("TAM-2", _org.Creator);
+        Store(hiddenParent);
+        _item.ParentId = hiddenParent.Id;
+        Func<Task> change = () => Tracker().PatchWorkItemAsync(_item.Id, _org.Assignee, Body<PatchWorkItemRequest>("""{"kind":"epic"}"""), null);
+
+        var error = (await change.Should().ThrowAsync<TammaError>()).Which;
+        error.Code.Should().Be("KIND_NOT_PERMITTED");
+        (error.Message + JsonSerializer.Serialize(error.Context)).Should().NotContain("TAM-2").And.NotContain(hiddenParent.Id.ToString()).And.NotContain("0 hier");
+    }
+
+    [Test]
+    public async Task Committing_a_hidden_item_reports_it_as_missing()
+    {
+        var iteration = new IterationEntity { Id = Guid.NewGuid(), ProjectId = _project.Id, Name = "One", Status = "planned" };
+        _item.IterationId = iteration.Id;
+        var iterations = new Mock<IIterationRepository>();
+        iterations.Setup(i => i.GetAsync(iteration.Id)).ReturnsAsync(iteration);
+        _items.Setup(r => r.GetByIdsAsync(It.IsAny<IReadOnlyCollection<Guid>>())).ReturnsAsync([_item]);
+        var service = new IterationService(
+            _projects.Object, iterations.Object, _items.Object, _org.Visibility(_projects.Object), _org.TenantContext.Object);
+
+        var commit = () => service.CommitItemsAsync(iteration.Id, _org.Unrelated, [_item.Id]);
+        (await commit.Should().ThrowAsync<TammaError>()).Which.Code.Should().Be("TRACKER.NOT_FOUND");
+        (await service.UncommitItemAsync(iteration.Id, _org.Unrelated, _item.Id)).Should().BeFalse();
+        _items.Verify(r => r.BulkSetIterationAsync(
+            It.IsAny<Guid>(), It.IsAny<IReadOnlyList<Guid>>(), It.IsAny<Guid?>(), It.IsAny<Func<TenantDbContext, Task>>()), Times.Never);
+        (await service.CommitItemsAsync(iteration.Id, _org.Reader, [_item.Id])).CommittedCount.Should().Be(1);
+    }
+
+    [Test]
+    public async Task The_engine_reads_an_iteration_summary_without_a_lookup()
+    {
+        // Strict: any call but the summary itself fails.
+        var iteration = new IterationEntity { Id = Guid.NewGuid(), ProjectId = _project.Id, Name = "One", Status = "active" };
+        var iterations = new Mock<IIterationRepository>(MockBehavior.Strict);
+        iterations.Setup(i => i.GetSummaryAsync(iteration.Id, null)).ReturnsAsync(new IterationSummaryData(iteration, "not_used", []));
+        var service = new IterationService(
+            _projects.Object, iterations.Object, _items.Object, _org.Visibility(_projects.Object), _org.TenantContext.Object);
+
+        (await service.GetSummaryAsync(iteration.Id, null)).Should().NotBeNull();
+        _projects.VerifyNoOtherCalls();
     }
 }

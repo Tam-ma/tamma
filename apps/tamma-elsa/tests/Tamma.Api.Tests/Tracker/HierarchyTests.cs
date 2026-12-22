@@ -94,11 +94,11 @@ public class HierarchyTests
     private string CsFor(string schema) =>
         new NpgsqlConnectionStringBuilder(_baseConnectionString) { SearchPath = schema }.ConnectionString;
 
-    private TrackerHierarchyService Hierarchy() => new(_workItems, _tenantContext);
+    private TrackerHierarchyService Hierarchy() => new(_workItems, WorkItemVisibilityTests.Unlimited(_projects, _tenantContext), _tenantContext);
 
     private TrackerService Service() => new(
         _projects, _workItems, _preferences,
-        new InitiatorOnlyTaskAudienceResolver(), _tenantContext);
+        WorkItemVisibilityTests.Unlimited(_projects, _tenantContext), _tenantContext);
 
     private static DefaultHttpContext Context(string? ifMatch = null)
     {
@@ -188,7 +188,7 @@ public class HierarchyTests
         var epic = await NewItemAsync(project.Id, "epic", "root epic");
         var task = await NewItemAsync(project.Id, "task", "direct task under epic");
 
-        var updated = await Hierarchy().ReparentAsync(task.Id, epic.Id, ifMatchVersion: null);
+        var updated = await Hierarchy().ReparentAsync(task.Id, null, epic.Id, ifMatchVersion: null);
         updated.Should().NotBeNull();
         updated!.ParentId.Should().Be(epic.Id,
             "44-0 deleted the old parenting matrix — Task directly under Epic MUST stay permitted");
@@ -204,7 +204,7 @@ public class HierarchyTests
         {
             var node = await NewItemAsync(project.Id, "task", $"level-{i + 1}");
             if (i > 0)
-                await Hierarchy().ReparentAsync(node.Id, chain[i - 1].Id, null);
+                await Hierarchy().ReparentAsync(node.Id, null, chain[i - 1].Id, null);
             chain.Add(node);
         }
 
@@ -225,9 +225,9 @@ public class HierarchyTests
         // Attaching a 2-node subtree under depth (MaxDepth - 1) would also reach MaxDepth + 1 -> rejected.
         var subRoot = await NewItemAsync(project.Id, "task", "sub-root");
         var subLeaf = await NewItemAsync(project.Id, "task", "sub-leaf");
-        await Hierarchy().ReparentAsync(subLeaf.Id, subRoot.Id, null);
+        await Hierarchy().ReparentAsync(subLeaf.Id, null, subRoot.Id, null);
 
-        var act = () => Hierarchy().ReparentAsync(subRoot.Id, chain[^2].Id, null);
+        var act = () => Hierarchy().ReparentAsync(subRoot.Id, null, chain[^2].Id, null);
         (await act.Should().ThrowAsync<TammaError>())
             .Which.Code.Should().Be("MAX_DEPTH_EXCEEDED");
     }
@@ -239,26 +239,26 @@ public class HierarchyTests
         var a = await NewItemAsync(project.Id, "task", "A");
         var b = await NewItemAsync(project.Id, "task", "B");
         var c = await NewItemAsync(project.Id, "task", "C");
-        await Hierarchy().ReparentAsync(b.Id, a.Id, null);
-        await Hierarchy().ReparentAsync(c.Id, b.Id, null);
+        await Hierarchy().ReparentAsync(b.Id, null, a.Id, null);
+        await Hierarchy().ReparentAsync(c.Id, null, b.Id, null);
 
         // Self-parent
-        var selfAct = () => Hierarchy().ReparentAsync(a.Id, a.Id, null);
+        var selfAct = () => Hierarchy().ReparentAsync(a.Id, null, a.Id, null);
         (await selfAct.Should().ThrowAsync<TammaError>())
             .Which.Code.Should().Be("WOULD_CREATE_CYCLE");
 
         // Direct child as parent
-        var childAct = () => Hierarchy().ReparentAsync(a.Id, b.Id, null);
+        var childAct = () => Hierarchy().ReparentAsync(a.Id, null, b.Id, null);
         (await childAct.Should().ThrowAsync<TammaError>())
             .Which.Code.Should().Be("WOULD_CREATE_CYCLE");
 
         // Grandchild as parent
-        var grandAct = () => Hierarchy().ReparentAsync(a.Id, c.Id, null);
+        var grandAct = () => Hierarchy().ReparentAsync(a.Id, null, c.Id, null);
         (await grandAct.Should().ThrowAsync<TammaError>())
             .Which.Code.Should().Be("WOULD_CREATE_CYCLE");
 
         // Detaching to top-level (null) succeeds.
-        var detached = await Hierarchy().ReparentAsync(c.Id, null, null);
+        var detached = await Hierarchy().ReparentAsync(c.Id, null, null, null);
         detached!.ParentId.Should().BeNull();
     }
 
@@ -300,7 +300,7 @@ public class HierarchyTests
             await gate.Task;
             try
             {
-                await Hierarchy().ReparentAsync(childId, parentId, null);
+                await Hierarchy().ReparentAsync(childId, null, parentId, null);
                 return (true, null);
             }
             catch (TammaError te)
@@ -337,8 +337,8 @@ public class HierarchyTests
         var rootEpic = await NewItemAsync(project.Id, "epic", "root epic");
         var subEpic1 = await NewItemAsync(project.Id, "epic", "sub-epic 1");
         var subEpic2 = await NewItemAsync(project.Id, "epic", "sub-epic 2");
-        await Hierarchy().ReparentAsync(subEpic1.Id, rootEpic.Id, null);
-        await Hierarchy().ReparentAsync(subEpic2.Id, rootEpic.Id, null);
+        await Hierarchy().ReparentAsync(subEpic1.Id, null, rootEpic.Id, null);
+        await Hierarchy().ReparentAsync(subEpic2.Id, null, rootEpic.Id, null);
 
         var httpChildren = Context();
         var (childStatus, childBody, _) = await Exec(
@@ -359,7 +359,7 @@ public class HierarchyTests
         // Direction 2 (parent): Task under a Story cannot become an Epic.
         var story = await NewItemAsync(project.Id, "story", "parent story");
         var task = await NewItemAsync(project.Id, "task", "child task");
-        await Hierarchy().ReparentAsync(task.Id, story.Id, null);
+        await Hierarchy().ReparentAsync(task.Id, null, story.Id, null);
 
         var httpParent = Context();
         var (parentStatus, parentBody, _) = await Exec(

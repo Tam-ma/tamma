@@ -88,7 +88,7 @@ public class RankMoveTests
     private string CsFor(string schema) =>
         new NpgsqlConnectionStringBuilder(_baseConnectionString) { SearchPath = schema }.ConnectionString;
 
-    private TrackerHierarchyService Hierarchy() => new(_workItems, _tenantContext);
+    private TrackerHierarchyService Hierarchy() => new(_workItems, WorkItemVisibilityTests.Unlimited(_projects, _tenantContext), _tenantContext);
 
     private Task<ProjectEntity> NewProjectAsync(string key = "TAM") =>
         _projects.CreateAsync(new ProjectEntity { Key = key, Name = key, EstimateScale = "not_used" });
@@ -151,27 +151,27 @@ public class RankMoveTests
         var c = await NewItemAsync(project.Id, "C");
 
         // (null, a) — move C before A -> [C, A, B]
-        await Hierarchy().MoveAsync(c.Id, afterId: null, beforeId: a.Id, ifMatchVersion: null);
+        await Hierarchy().MoveAsync(c.Id, null, afterId: null, beforeId: a.Id, ifMatchVersion: null);
         (await _workItems.ListAsync(new WorkItemQuery { ProjectId = project.Id, Limit = 10 }))
             .Select(w => w.Id).Should().Equal(c.Id, a.Id, b.Id);
 
         // (b, null) — move C after B -> [A, B, C]
-        await Hierarchy().MoveAsync(c.Id, afterId: b.Id, beforeId: null, ifMatchVersion: null);
+        await Hierarchy().MoveAsync(c.Id, null, afterId: b.Id, beforeId: null, ifMatchVersion: null);
         (await _workItems.ListAsync(new WorkItemQuery { ProjectId = project.Id, Limit = 10 }))
             .Select(w => w.Id).Should().Equal(a.Id, b.Id, c.Id);
 
         // (null, null) — move A to the end -> [B, C, A]
-        await Hierarchy().MoveAsync(a.Id, afterId: null, beforeId: null, ifMatchVersion: null);
+        await Hierarchy().MoveAsync(a.Id, null, afterId: null, beforeId: null, ifMatchVersion: null);
         (await _workItems.ListAsync(new WorkItemQuery { ProjectId = project.Id, Limit = 10 }))
             .Select(w => w.Id).Should().Equal(b.Id, c.Id, a.Id);
 
         // (b, c) — move A between B and C -> [B, A, C]
-        await Hierarchy().MoveAsync(a.Id, afterId: b.Id, beforeId: c.Id, ifMatchVersion: null);
+        await Hierarchy().MoveAsync(a.Id, null, afterId: b.Id, beforeId: c.Id, ifMatchVersion: null);
         (await _workItems.ListAsync(new WorkItemQuery { ProjectId = project.Id, Limit = 10 }))
             .Select(w => w.Id).Should().Equal(b.Id, a.Id, c.Id);
 
         // Stale If-Match returns TRACKER.CONCURRENCY_CONFLICT.
-        var stale = () => Hierarchy().MoveAsync(a.Id, afterId: null, beforeId: null, ifMatchVersion: 1);
+        var stale = () => Hierarchy().MoveAsync(a.Id, null, afterId: null, beforeId: null, ifMatchVersion: 1);
         (await stale.Should().ThrowAsync<TammaError>())
             .Which.Code.Should().Be("TRACKER.CONCURRENCY_CONFLICT");
     }
@@ -201,7 +201,7 @@ public class RankMoveTests
             Guid? afterId = toIdx > 0 ? expectedOrder[toIdx - 1] : null;
             Guid? beforeId = toIdx < expectedOrder.Count ? expectedOrder[toIdx] : null;
 
-            await hierarchy.MoveAsync(itemId, afterId, beforeId, ifMatchVersion: null);
+            await hierarchy.MoveAsync(itemId, null, afterId, beforeId, ifMatchVersion: null);
             expectedOrder.Insert(toIdx, itemId);
         }
 

@@ -86,7 +86,7 @@ public class IterationTests
     private string CsFor(string schema) =>
         new NpgsqlConnectionStringBuilder(_baseConnectionString) { SearchPath = schema }.ConnectionString;
 
-    private IterationService Service() => new(_projects, _iterations, _workItems, _tenantContext);
+    private IterationService Service() => new(_projects, _iterations, _workItems, WorkItemVisibilityTests.Unlimited(_projects, _tenantContext), _tenantContext);
 
     private static DefaultHttpContext Context(string? ifMatch = null)
     {
@@ -181,7 +181,7 @@ public class IterationTests
             try
             {
                 await Service().PatchAsync(
-                    id,
+                    id, null,
                     JsonSerializer.Deserialize<PatchIterationRequest>("""{"status":"active"}""", Json)!,
                     ifMatchVersion: null);
                 return (true, null);
@@ -211,7 +211,7 @@ public class IterationTests
         var project = await NewProjectAsync();
         var iter = await Service().CreateAsync(project.Id, new CreateIterationRequest("Iter 1", null, null, "active", null));
         await Service().PatchAsync(
-            iter.Id,
+            iter.Id, null,
             JsonSerializer.Deserialize<PatchIterationRequest>("""{"status":"closed"}""", Json)!,
             null);
 
@@ -267,7 +267,7 @@ public class IterationTests
         var project = await NewProjectAsync();
         var closedTarget = await Service().CreateAsync(project.Id, new CreateIterationRequest("Iter 0", null, null, "active", null));
         await Service().PatchAsync(
-            closedTarget.Id,
+            closedTarget.Id, null,
             JsonSerializer.Deserialize<PatchIterationRequest>("""{"status":"closed"}""", Json)!,
             null);
 
@@ -315,7 +315,7 @@ public class IterationTests
         var doneItem = await NewItemAsync(project.Id, "done", "finished", active.Id);
 
         var result = await Service().PatchAsync(
-            active.Id,
+            active.Id, null,
             JsonSerializer.Deserialize<PatchIterationRequest>("""{"status":"closed","carryOver":"leave"}""", Json)!,
             null);
 
@@ -352,24 +352,24 @@ public class IterationTests
         var b1 = await NewItemAsync(projectB.Id, "ready", "B1");
 
         // Cross-project bulk commit is rejected without mutating any item.
-        var crossCommit = () => Service().CommitItemsAsync(iterA.Id, [a1.Id, b1.Id]);
+        var crossCommit = () => Service().CommitItemsAsync(iterA.Id, null, [a1.Id, b1.Id]);
         (await crossCommit.Should().ThrowAsync<TammaError>())
             .Which.Code.Should().Be("TRACKER.CROSS_PROJECT_ITERATION_COMMIT");
         (await _workItems.GetAsync(a1.Id))!.IterationId.Should().BeNull();
 
         // Same-project bulk commit sets IterationId on all requested items.
-        var committed = await Service().CommitItemsAsync(iterA.Id, [a1.Id, a2.Id]);
+        var committed = await Service().CommitItemsAsync(iterA.Id, null, [a1.Id, a2.Id]);
         committed.CommittedCount.Should().Be(2);
         (await _workItems.GetAsync(a1.Id))!.IterationId.Should().Be(iterA.Id);
         (await _workItems.GetAsync(a2.Id))!.IterationId.Should().Be(iterA.Id);
 
         // Cross-project uncommit is rejected.
-        var crossUncommit = () => Service().UncommitItemAsync(iterA.Id, b1.Id);
+        var crossUncommit = () => Service().UncommitItemAsync(iterA.Id, null, b1.Id);
         (await crossUncommit.Should().ThrowAsync<TammaError>())
             .Which.Code.Should().Be("TRACKER.CROSS_PROJECT_ITERATION_COMMIT");
 
         // Same-project uncommit returns item to backlog.
-        (await Service().UncommitItemAsync(iterA.Id, a1.Id)).Should().BeTrue();
+        (await Service().UncommitItemAsync(iterA.Id, null, a1.Id)).Should().BeTrue();
         (await _workItems.GetAsync(a1.Id))!.IterationId.Should().BeNull();
         (await _workItems.GetAsync(a2.Id))!.IterationId.Should().Be(iterA.Id);
     }

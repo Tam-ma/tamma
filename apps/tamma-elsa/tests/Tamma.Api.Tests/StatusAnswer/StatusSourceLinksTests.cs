@@ -304,12 +304,15 @@ public sealed class StatusSourceLinksTests
         var repository = new Mock<IWorkItemRepository>();
         repository.Setup(r => r.GetAsync(item.Id)).ReturnsAsync(item);
         repository.Setup(r => r.GetByKeyAsync("TAM-42")).ReturnsAsync(item);
-        _audience.Setup(a => a.CanSeeAsync(It.IsAny<Guid>(), It.Is<TaskRef>(t => t.IssueId == "TAM-42" && t.DocumentId == null)))
-            .ReturnsAsync((Guid user, TaskRef t) => t.InitiatorUserId == user);
+        _audience.Setup(a => a.CanSeeAsync(It.IsAny<Guid>(), It.Is<TaskRef>(t => t.IssueId == null && t.RepoKey == null)))
+            .ReturnsAsync(false);
         var tenant = new Mock<ITenantContext>();
         tenant.SetupGet(c => c.TenantId).Returns(TenantId);
+        var projects = new Mock<IProjectRepository>();
+        projects.Setup(p => p.GetAsync(It.IsAny<Guid>())).ReturnsAsync(new ProjectEntity { Key = "TAM", Name = "Tam" });
         ITrackerService service = new TrackerService(
-            Mock.Of<IProjectRepository>(), repository.Object, Mock.Of<ITrackerPreferenceRepository>(), _audience.Object, tenant.Object);
+            projects.Object, repository.Object, Mock.Of<ITrackerPreferenceRepository>(),
+            new WorkItemVisibility(projects.Object, _audience.Object, new UserRepoScopeCache(TimeProvider.System), tenant.Object), tenant.Object);
         _tracker.Setup(t => t.GetWorkItemAsync(It.IsAny<Guid>(), It.IsAny<Guid?>())).Returns((Guid id, Guid? viewer) => service.GetWorkItemAsync(id, viewer));
         _tracker.Setup(t => t.GetWorkItemByKeyAsync(It.IsAny<string>(), It.IsAny<Guid?>())).Returns((string key, Guid? viewer) => service.GetWorkItemByKeyAsync(key, viewer));
         var doc = AddDocument("TAM-42");

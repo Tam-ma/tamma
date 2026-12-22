@@ -99,7 +99,8 @@ public class TrackerEndpointsTests
     private TrackerService Service(
         ITaskAudienceResolver? resolver = null) =>
         new(_projects, _workItems, _preferences,
-            resolver ?? new InitiatorOnlyTaskAudienceResolver(), _tenantContext);
+            new WorkItemVisibility(_projects, resolver ?? new InitiatorOnlyTaskAudienceResolver(), new UserRepoScopeCache(TimeProvider.System), _tenantContext),
+            _tenantContext);
 
     private static ClaimsPrincipal Principal(Guid userId) =>
         new(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, userId.ToString())], "Test"));
@@ -166,7 +167,7 @@ public class TrackerEndpointsTests
               "estimate": 5,
               "externalRef": { "platformKind": "github", "number": 7 }
             }
-            """, Json)!, Guid.NewGuid());
+            """, Json)!, Guid.NewGuid(), null);
 
         var before = await _workItems.GetAsync(created.Id);
 
@@ -211,7 +212,7 @@ public class TrackerEndpointsTests
               "projectId": "{{project.Id}}", "title": "t", "kind": "task",
               "priority": "high", "issueType": "bug", "description": "d", "estimate": 3
             }
-            """, Json)!, null);
+            """, Json)!, null, null);
 
         // Explicit nulls CLEAR; the untouched fields survive.
         var http = Context();
@@ -377,15 +378,15 @@ public class TrackerEndpointsTests
         var service = Service();
 
         var critical = await service.CreateWorkItemAsync(
-            new CreateWorkItemRequest(project.Id, "a", "task", null, "critical", null, null, null, null, null, null, null), null);
+            new CreateWorkItemRequest(project.Id, "a", "task", null, "critical", null, null, null, null, null, null, null), null, null);
         critical.Priority.Should().Be("urgent", "critical is a documented alias (TriageVocabulary)");
 
         var medium = await service.CreateWorkItemAsync(
-            new CreateWorkItemRequest(project.Id, "b", "task", null, "medium", null, null, null, null, null, null, null), null);
+            new CreateWorkItemRequest(project.Id, "b", "task", null, "medium", null, null, null, null, null, null, null), null, null);
         medium.Priority.Should().Be("normal");
 
         var unset = await service.CreateWorkItemAsync(
-            new CreateWorkItemRequest(project.Id, "c", "task", null, null, null, null, null, null, null, null, null), null);
+            new CreateWorkItemRequest(project.Id, "c", "task", null, null, null, null, null, null, null, null, null), null, null);
         unset.Priority.Should().BeNull(
             "absent priority stores null — 'nobody prioritised this' is a different fact from 'normal' (44-0 AC11)");
     }
@@ -407,7 +408,7 @@ public class TrackerEndpointsTests
 
         // …and the same rule on the PATCH path.
         var ok = await Service().CreateWorkItemAsync(
-            new CreateWorkItemRequest(project.Id, "t2", "task", null, null, null, null, null, null, null, null, null), null);
+            new CreateWorkItemRequest(project.Id, "t2", "task", null, null, null, null, null, null, null, null, null), null, null);
         var patch = Context();
         var (patchStatus, _, _) = await Exec(
             await TrackerEndpoints.PatchWorkItem(
@@ -438,7 +439,7 @@ public class TrackerEndpointsTests
         var project = await NewProjectAsync();
         var assignee = Guid.NewGuid();
         var item = await Service().CreateWorkItemAsync(
-            new CreateWorkItemRequest(project.Id, "t", "task", null, null, null, null, null, null, assignee, null, null), null);
+            new CreateWorkItemRequest(project.Id, "t", "task", null, null, null, null, null, null, assignee, null, null), null, null);
 
         var missing = Context();
         var (missingStatus, missingBody, _) = await Exec(
@@ -1283,7 +1284,7 @@ public class TrackerEndpointsTests
         await Service().CreateWorkItemAsync(
             JsonSerializer.Deserialize<CreateWorkItemRequest>($$"""
             {"projectId":"{{project.Id}}","title":"estimated","kind":"task","estimate":5}
-            """, Json)!, null);
+            """, Json)!, null, null);
 
         var http = Context();
         var (status, body, _) = await Exec(
@@ -1334,18 +1335,18 @@ public class TrackerEndpointsTests
         var minecreated = await Service().CreateWorkItemAsync(
             JsonSerializer.Deserialize<CreateWorkItemRequest>($$"""
             {"projectId":"{{project.Id}}","title":"I filed this","kind":"task"}
-            """, Json)!, viewer);
+            """, Json)!, viewer, null);
 
         var assignedToMe = await Service().CreateWorkItemAsync(
             JsonSerializer.Deserialize<CreateWorkItemRequest>($$"""
             {"projectId":"{{project.Id}}","title":"assigned to me","kind":"task",
              "assigneeUserId":"{{viewer}}"}
-            """, Json)!, someoneElse);
+            """, Json)!, someoneElse, null);
 
         var unrelated = await Service().CreateWorkItemAsync(
             JsonSerializer.Deserialize<CreateWorkItemRequest>($$"""
             {"projectId":"{{project.Id}}","title":"nothing to do with me","kind":"task"}
-            """, Json)!, someoneElse);
+            """, Json)!, someoneElse, null);
 
         var tracker = Service(new FakeAudienceResolver([]));
         var page = await tracker
@@ -1372,25 +1373,25 @@ public class TrackerEndpointsTests
     /// </summary>
     private sealed class BlindPreCheckTrackerService(ITrackerService inner) : ITrackerService
     {
-        public Task<IReadOnlyList<WorkItemEntity>> ProjectWorkItemsAsync(Guid projectId, int limit) =>
+        public Task<IReadOnlyList<WorkItemEntity>> ProjectWorkItemsAsync(Guid projectId, Guid? viewerUserId, int limit) =>
             Task.FromResult<IReadOnlyList<WorkItemEntity>>([]);
 
-        public Task<IReadOnlyList<WorkItemEntity>> ChildrenAsync(Guid id, int limit) =>
+        public Task<IReadOnlyList<WorkItemEntity>> ChildrenAsync(Guid id, Guid? viewerUserId, int limit) =>
             Task.FromResult<IReadOnlyList<WorkItemEntity>>([]);
 
         public Task<IReadOnlyList<ProjectEntity>> ListProjectsAsync(bool includeArchived) => inner.ListProjectsAsync(includeArchived);
         public Task<ProjectEntity?> GetProjectAsync(Guid projectId) => inner.GetProjectAsync(projectId);
         public Task<ProjectEntity> CreateProjectAsync(CreateProjectRequest request, Guid? createdByUserId) => inner.CreateProjectAsync(request, createdByUserId);
-        public Task<ProjectEntity?> PatchProjectAsync(Guid projectId, PatchProjectRequest request, int? ifMatchVersion) => inner.PatchProjectAsync(projectId, request, ifMatchVersion);
+        public Task<ProjectEntity?> PatchProjectAsync(Guid projectId, Guid? viewerUserId, PatchProjectRequest request, int? ifMatchVersion) => inner.PatchProjectAsync(projectId, viewerUserId, request, ifMatchVersion);
         public Task<bool> DeleteProjectAsync(Guid projectId, int? ifMatchVersion) => inner.DeleteProjectAsync(projectId, ifMatchVersion);
         public Task<WorkItemEntity?> GetWorkItemAsync(Guid id, Guid? viewerUserId) => inner.GetWorkItemAsync(id, viewerUserId);
         public Task<WorkItemEntity?> GetWorkItemByKeyAsync(string key, Guid? viewerUserId) => inner.GetWorkItemByKeyAsync(key, viewerUserId);
         public Task<WorkItemPage> ListWorkItemsAsync(WorkItemListQuery query, Guid? viewerUserId) => inner.ListWorkItemsAsync(query, viewerUserId);
-        public Task<WorkItemEntity> CreateWorkItemAsync(CreateWorkItemRequest request, Guid? createdByUserId) => inner.CreateWorkItemAsync(request, createdByUserId);
-        public Task<WorkItemEntity?> PatchWorkItemAsync(Guid id, PatchWorkItemRequest request, int? ifMatchVersion) => inner.PatchWorkItemAsync(id, request, ifMatchVersion);
-        public Task<WorkItemEntity?> SetWorkItemStatusAsync(Guid id, string statusWire, int? ifMatchVersion, string? actor = null) => inner.SetWorkItemStatusAsync(id, statusWire, ifMatchVersion, actor);
-        public Task<WorkItemEntity?> AssignWorkItemAsync(Guid id, Guid? assigneeUserId, int? ifMatchVersion) => inner.AssignWorkItemAsync(id, assigneeUserId, ifMatchVersion);
-        public Task<bool> DeleteWorkItemAsync(Guid id, int? ifMatchVersion) => inner.DeleteWorkItemAsync(id, ifMatchVersion);
+        public Task<WorkItemEntity> CreateWorkItemAsync(CreateWorkItemRequest request, Guid? createdByUserId, Guid? viewerUserId) => inner.CreateWorkItemAsync(request, createdByUserId, viewerUserId);
+        public Task<WorkItemEntity?> PatchWorkItemAsync(Guid id, Guid? viewerUserId, PatchWorkItemRequest request, int? ifMatchVersion) => inner.PatchWorkItemAsync(id, viewerUserId, request, ifMatchVersion);
+        public Task<WorkItemEntity?> SetWorkItemStatusAsync(Guid id, Guid? viewerUserId, string statusWire, int? ifMatchVersion, string? actor = null) => inner.SetWorkItemStatusAsync(id, viewerUserId, statusWire, ifMatchVersion, actor);
+        public Task<WorkItemEntity?> AssignWorkItemAsync(Guid id, Guid? viewerUserId, Guid? assigneeUserId, int? ifMatchVersion) => inner.AssignWorkItemAsync(id, viewerUserId, assigneeUserId, ifMatchVersion);
+        public Task<bool> DeleteWorkItemAsync(Guid id, Guid? viewerUserId, int? ifMatchVersion) => inner.DeleteWorkItemAsync(id, viewerUserId, ifMatchVersion);
         public Task<WorkItemTimelinePage?> GetWorkItemTimelineAsync(Guid id, Guid? viewerUserId, long? cursor, int limit) => inner.GetWorkItemTimelineAsync(id, viewerUserId, cursor, limit);
         public Task<ResolvedTrackerPreferences> GetPreferencesAsync(Guid? userId) => inner.GetPreferencesAsync(userId);
         public Task<ResolvedTrackerPreferences> GetPreferencesForTenantAsync(Guid tenantId) => inner.GetPreferencesForTenantAsync(tenantId);
