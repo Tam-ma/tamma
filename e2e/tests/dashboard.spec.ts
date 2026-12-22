@@ -167,7 +167,7 @@ test.describe('Dashboard UI Tests', () => {
       expect(
         hasContent || hasAuthPrompt,
         `Dashboard at ${APP_URL} rendered an empty page with no auth prompt. ` +
-          `The application may be broken. Final URL: ${finalUrl}`,
+          `The application may be broken. Final URL: ${finalUrl.split('?')[0]}`,
       ).toBeTruthy();
     } catch (error) {
       const err = error as Error;

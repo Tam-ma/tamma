@@ -43,8 +43,8 @@ export default defineConfig({
     /* Base URL for navigation — dashboard */
     baseURL: APP_URL,
 
-    /* Collect trace on first retry for debugging */
-    trace: 'on-first-retry',
+    /* No traces: they record OAuth cookies and state, and this repo's artifacts are public */
+    trace: 'off',
 
     /* Screenshot on failure */
     screenshot: 'only-on-failure',

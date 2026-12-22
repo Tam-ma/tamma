@@ -35,7 +35,7 @@ test.describe('Smoke Tests — Service Reachability', () => {
     ).toBe('ok');
   });
 
-  test('admin console loads or sends the visitor to its GitHub sign-in', async ({ page }) => {
+  test('admin console sends a visitor to its GitHub sign-in', async ({ page }) => {
     const url = APP_URL;
     let loadError: Error | undefined;
 
@@ -70,29 +70,31 @@ test.describe('Smoke Tests — Service Reachability', () => {
       throw loadError;
     }
 
-    const title = (await page.title()).toLowerCase();
-    const finalUrl = page.url();
-
     // The admin console sits behind oauth2-proxy (GitHub OAuth). Landing on
     // GitHub's sign-in page with a callback to this same host proves that the
-    // proxy is up and protects it. The dashboard HTML is accepted too.
-    const servedDashboard = title.includes('tamma');
+    // proxy is up and protects the console. Opening the console itself without
+    // signing in is a failure. This cannot
+    // see a dead console behind a healthy proxy.
+    const signIn = new URL(page.url());
     const callback = `${new URL(url).origin}/oauth2/callback`;
-    const redirectedToOAuth =
-      new URL(finalUrl).hostname === 'github.com' &&
-      /^\/(login|sessions)/.test(new URL(finalUrl).pathname) &&
-      // GitHub nests the callback in return_to, so it is encoded twice.
-      decodeURIComponent(decodeURIComponent(finalUrl)).includes(`redirect_uri=${callback}`);
+    // Signed out, GitHub moves the authorize request into return_to.
+    const returnTo = signIn.searchParams.get('return_to');
+    const authorize = returnTo ? new URL(returnTo, signIn.origin) : signIn;
 
+    // Print no query string: it carries the OAuth state.
+    const where = `Ended at ${signIn.origin}${signIn.pathname}.`;
     expect(
-      servedDashboard || redirectedToOAuth,
-      `${url} neither served Tamma content nor redirected to GitHub sign-in ` +
-        `with the callback ${callback}. Final URL: "${finalUrl}", ` +
-        `title: "${title}". The dashboard may be down or serving an error page.`
+      signIn.origin === 'https://github.com' && /^\/(login|sessions)(\/|$)/.test(signIn.pathname),
+      `${url} did not send the visitor to GitHub sign-in. ${where} ` +
+        `The console may be down, or open without signing in.`
     ).toBe(true);
+    expect(
+      authorize.searchParams.get('redirect_uri'),
+      `GitHub sign-in for ${url} returns to the wrong address. ${where}`
+    ).toBe(callback);
   });
 
-  test('customer app loads without the admin sign-in', async ({ page }) => {
+  test('customer app shows its own sign-in form', async ({ page }) => {
     const response = await page.goto(CUSTOMER_APP_URL, {
       waitUntil: 'domcontentloaded',
       timeout: 20_000,
@@ -101,10 +103,12 @@ test.describe('Smoke Tests — Service Reachability', () => {
     expect(response?.status(), `Customer app at ${CUSTOMER_APP_URL} did not return HTTP 200.`).toBe(
       200
     );
-    expect(new URL(page.url()).origin, `Customer app sent the visitor to ${page.url()}.`).toBe(
+    expect(new URL(page.url()).origin, `Customer app sent the visitor to another site.`).toBe(
       new URL(CUSTOMER_APP_URL).origin
     );
     await expect(page).toHaveTitle(/tamma/i);
+    // An error page has no sign-in form.
+    await expect(page.locator('input[type="password"]')).toBeVisible();
   });
 
   test('elsa.tamma.dev loads HTML (Blazor WASM app)', async ({ page }) => {
