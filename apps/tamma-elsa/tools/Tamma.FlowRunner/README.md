@@ -145,7 +145,7 @@ The runner never fills a text: it prints the template.
 
 A stage with `seats` normally reports that every seat approved. Set `result` and `votes` together to try
 another ending: `{"receipt": {"result": "rejected", "votes": {"approved": 1, "rejected": 2, "undecided": 0}}}`.
-A `next_flow` shows in the last `bridge.directive`, when its pinned version is in the folder. The runner does not start it.
+A `next_flow` shows in the last `bridge.directive`, when its pinned version is in the folder and can run. The runner does not start it.
 
 ## Adding a stage or a policy
 

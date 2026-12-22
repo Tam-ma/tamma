@@ -69,6 +69,17 @@ public class BrainCellNextFlowTests
     }
 
     [Test]
+    public void A_bad_offer_in_a_child_refuses_its_callers_too()
+    {
+        var child = Offering("sample-child", Flow("", R("a", $"\"pass\": {Offer}")), "^1.0.0");
+        var mid = SampleSubFlows.File("sample-mid", Flow("", S("first"), SampleSubFlows.Sub("run", "sample-child")));
+        var top = SampleSubFlows.File("sample-top", Flow("", S("first"), SampleSubFlows.Sub("run", "sample-mid")));
+        var (usable, refused) = BrainFlowSubflows.Check(new[] { child, mid, top });
+        usable.Should().BeEmpty();
+        refused.Should().HaveCount(3).And.OnlyContain(r => r.Problems.Any(p => p.Detail.Contains("no pinned version of sample-next")));
+    }
+
+    [Test]
     public void An_offered_flow_is_no_child()
     {
         // It may go round in a circle, be as deep as it likes and need no contract.
@@ -91,6 +102,17 @@ public class BrainCellNextFlowTests
         Ended(s, DesktopDirectiveKinds.Complete, null);
         OfferOf(s).Should().Be("sample-next");
         OfferOf(Send(Begin(null, Outcomes, R("a", """ "pass": {"end": "found", "next_flow": "sample-next"} """)))).Should().Be("sample-next");
+    }
+
+    [Test]
+    public void A_client_that_is_gone_while_the_run_tidies_up_is_offered_nothing()
+    {
+        var s = Send(Begin(null, Outcomes, R("a", """ "pass": {"end": "found", "next_flow": "sample-next"} """), S("tidy", """ "finally": true """)));
+        s.CurrentStageId.Should().Be("tidy");
+        s = Stored(CatalogFlowPolicy.Advance(s, WaitForDesktopStepActivity.OutcomeExpired, null));
+        s.TerminalKind.Should().Be(DesktopDirectiveKinds.Complete);
+        s.EndOutcome.Should().Be("found", "the run had already ended that way");
+        OfferOf(s).Should().BeNull();
     }
 
     [Test]

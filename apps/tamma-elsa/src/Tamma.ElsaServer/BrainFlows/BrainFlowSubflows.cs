@@ -60,7 +60,7 @@ public static class BrainFlowSubflows
         var byKey = files.ToDictionary(f => f.Key, StringComparer.Ordinal);
         var specs = files.ToDictionary(f => f.Key, CatalogFlowPolicy.EffectiveSpecOf, StringComparer.Ordinal);
         var refused = files
-            .Select(f => new RefusedFlow(f, StartProblems(f.Key, specs[f.Key]).Concat(OfferProblems(f)).Concat(Problems(f, new[] { f.FlowId })).Distinct()
+            .Select(f => new RefusedFlow(f, StartProblems(f.Key, specs[f.Key]).Concat(Problems(f, new[] { f.FlowId })).Distinct()
                 .Select(detail => new BrainFlowProblem(BrainFlowValidator.InvalidSubFlow, detail)).ToList()))
             .Where(r => r.Problems.Count > 0).ToList();
         return (files.Except(refused.Select(r => r.File)).ToList(), refused);
@@ -73,6 +73,7 @@ public static class BrainFlowSubflows
         // The whole tree below a version, so a child that cannot run takes its callers with it.
         IEnumerable<string> Problems(BrainFlowFile file, string[] path)
         {
+            foreach (var problem in OfferProblems(file)) yield return problem;
             foreach (var stage in specs[file.Key]?.Stages ?? new())
             {
                 if (stage.SubFlow is not { } sub) continue;

@@ -1020,7 +1020,7 @@ public class BrainCellCatalogFlowTests
         RunContext = new RunContext { DeviceId = "dev-1", ThreadId = "thread-1", Origin = RunOrigin.Chat },
     };
 
-    internal static async Task<TestCell> BuildCellAsync(CellPool pool, IReadOnlyList<BrainFlowFile> flows, TimeProvider? clock = null, HttpMessageHandler? eventApi = null)
+    internal static async Task<TestCell> BuildCellAsync(CellPool pool, IReadOnlyList<BrainFlowFile> flows, TimeProvider? clock = null, HttpMessageHandler? eventApi = null, Action<IServiceCollection>? change = null)
     {
         var services = new ServiceCollection();
         services.AddLogging();
@@ -1056,6 +1056,7 @@ public class BrainCellCatalogFlowTests
         services.AddBrainFlowState(new BrainFlowStoreOptions());
         services.AddSingleton<BrainCellInstanceLocks>();
         services.AddScoped<IBrainCellBridgeService, ElsaBrainCellBridgeService>();
+        change?.Invoke(services);
 
         var provider = services.BuildServiceProvider();
         await ElsaRuntimeHarness.StartAsync(provider);

@@ -1,7 +1,9 @@
 using System.Net;
 using System.Text.Json;
 using Elsa.Workflows.Management;
+using Elsa.Workflows.Management.Entities;
 using Elsa.Workflows.Management.Filters;
+using Elsa.Workflows.State;
 using FluentAssertions;
 using Microsoft.Extensions.DependencyInjection;
 using NUnit.Framework;
@@ -25,9 +27,14 @@ public class BrainCellEngine10BridgeTests
     private TestCell _cell = null!;
     private EventApi _api = null!;
     private CellPool _pool = CellPool.Saas;
+    private readonly HashSet<string> _savedEnds = new();
 
     [SetUp]
-    public void SetUp() => (_api, _pool) = (new EventApi(), CellPool.Saas);
+    public void SetUp()
+    {
+        (_api, _pool) = (new EventApi(), CellPool.Saas);
+        _savedEnds.Clear();
+    }
 
     [TearDown]
     public async Task TearDown()
@@ -36,7 +43,7 @@ public class BrainCellEngine10BridgeTests
         _api.Dispose();
     }
 
-    private async Task CellAsync(params BrainFlowFile[] flows) => _cell = await BuildCellAsync(_pool, flows, eventApi: _api);
+    private async Task CellAsync(params BrainFlowFile[] flows) => _cell = await BuildCellAsync(_pool, flows, eventApi: _api, change: s => WatchedStore.Add(s, _savedEnds));
     private Task PlanAsync(params string[] stages) => CellAsync(SampleSubFlows.File("plan", Flow("", stages)));
 
     private Task<BrainCellResult<InternalCellDirectiveResponse>> TryStartAsync(bool declare = true, string? runId = null)
@@ -220,6 +227,14 @@ public class BrainCellEngine10BridgeTests
     }
 
     [Test]
+    public async Task A_run_cancelled_while_it_tidies_up_offers_nothing()
+    {
+        await CellAsync(Offering("plan", Flow("", S("a", Ends), S("tidy", "\"finally\": true")), "1.0.0", "release"), Release());
+        var at = await _cell.NextAsync(await StartAsync(), "a", Done());
+        Wire((await CancelAsync(at.ElsaInstanceId)).Value!).Should().Contain("cancelled").And.NotContain("release");
+    }
+
+    [Test]
     public async Task What_the_offered_flow_needs_does_not_hold_up_this_one()
     {
         await CellAsync(Offers(), SampleSubFlows.File("release", Flow("", Panel())));
@@ -326,6 +341,112 @@ public class BrainCellEngine10BridgeTests
         EndOf(at).GetProperty("data").GetProperty("outcome").GetString().Should().Be(cancel ? "cancelled" : "completed");
     }
 
+    private async Task<WorkflowState> SavedAsync(string id)
+    {
+        using var scope = _cell.Services.CreateScope();
+        return (await scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>().FindAsync(new WorkflowInstanceFilter { Id = id }))!.WorkflowState;
+    }
+
+    private async Task<bool> DeadlineAsync(string id)
+    {
+        using var scope = _cell.Services.CreateScope();
+        var bridge = (ElsaBrainCellBridgeService)scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
+        return await bridge.ExpireParkedRunAsync(id, DateTimeOffset.UtcNow.AddDays(1), default);
+    }
+
+    private Task<BrainCellResult<RunEventsResponse>> ReadAsync(string id)
+        => _cell.Bridge(b => b.EventsAsync(new InternalCellEventsRequest { RunId = "run", Caller = Caller(_pool), ElsaInstanceId = id }, default));
+
+    /// <summary>A parent whose child waits for a person, with a deadline.</summary>
+    private async Task<InternalCellDirectiveResponse> AskingAsync()
+    {
+        await CellAsync(SampleSubFlows.File("plan", Flow("", S("first"), SampleSubFlows.Sub("run", "sample-child"))), SampleSubFlows.File("sample-child", Flow("", S("look"), Gate("g"))));
+        var root = await _cell.NextAsync(await StartAsync(), "first", Done());
+        await _cell.NextAsync(ChildOf(root), "look", Done());
+        return root;
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task The_end_of_a_child_that_waited_for_a_person_is_saved_and_sent_later(bool askTheParent)
+    {
+        var root = await AskingAsync();
+        var child = ChildOf(root).ElsaInstanceId;
+        _api.Down = true;
+        (await ExpireAsync(root)).Ok.Should().BeTrue();
+        _api.Down = false;
+        _api.Ends(child).Should().BeEmpty();
+
+        (await ReadAsync(askTheParent ? root.ElsaInstanceId : child)).Ok.Should().BeTrue();
+        var data = _api.Ends(child).Should().ContainSingle().Subject.GetProperty("data");
+        (data.GetProperty("outcome").GetString(), data.GetProperty("reasonCode").GetString()).Should().Be(("halted", "run_expired"));
+        DesktopStepMailbox.Read((await SavedAsync(child)).Properties[DesktopStepMailbox.DirectiveProperty])!.ReasonCode.Should().Be("run_expired");
+    }
+
+    [TestCase("deadline")]
+    [TestCase("cancel")]
+    [TestCase("child")]
+    public async Task An_ending_is_saved_before_it_is_sent(string how)
+    {
+        string id;
+        Func<Task> end;
+        if (how == "child")
+        {
+            var root = await AskingAsync();
+            id = ChildOf(root).ElsaInstanceId;
+            end = () => ExpireAsync(root);
+        }
+        else
+        {
+            await PlanAsync(S("a"));
+            id = (await StartAsync()).ElsaInstanceId;
+            end = how == "cancel" ? () => CancelAsync(id) : () => DeadlineAsync(id);
+        }
+
+        var savedFirst = new List<bool>();
+        _api.OnEnd = instance =>
+        {
+            if (instance == id) savedFirst.Add(_savedEnds.Contains(id));
+        };
+        await end();
+        savedFirst.Should().Equal(true);
+    }
+
+    [Test]
+    public async Task What_the_stream_says_is_what_was_saved()
+    {
+        await PlanAsync(S("a"));
+        var id = (await StartAsync()).ElsaInstanceId;
+        _api.Down = true;
+        (await DeadlineAsync(id)).Should().BeTrue();
+        _api.Down = false;
+        Wire((await CancelAsync(id)).Value!).Should().Contain("run_expired");
+        _api.Ends(id).Should().ContainSingle().Which.GetProperty("data").GetProperty("reasonCode").GetString().Should().Be("run_expired");
+    }
+
+    [Test]
+    public async Task Reading_the_events_of_a_finished_run_sends_its_end_again()
+    {
+        await PlanAsync(S("a"));
+        var at = await StartAsync();
+        _api.Down = true;
+        await _cell.NextAsync(at, "a", Done());
+        (await ReadAsync(at.ElsaInstanceId)).Ok.Should().BeTrue("a read does not depend on the event API");
+        _api.Down = false;
+        var other = await _cell.Bridge(b => b.EventsAsync(new InternalCellEventsRequest { RunId = "run", Caller = OtherSeat(), ElsaInstanceId = at.ElsaInstanceId }, default));
+        other.StatusCode.Should().Be(404);
+        _api.Ends(at.ElsaInstanceId).Should().BeEmpty("only the owner's read counts");
+        (await ReadAsync(at.ElsaInstanceId)).Ok.Should().BeTrue();
+        await ReadAsync(at.ElsaInstanceId);
+        EndOf(at);
+    }
+
+    private InternalCaller OtherSeat()
+    {
+        var c = Caller(_pool);
+        return new InternalCaller { TenantId = c.TenantId, SeatId = "seat-x", SeatTier = c.SeatTier, Pool = c.Pool };
+    }
+
     [Test]
     public async Task A_cell_that_sends_no_events_sends_none_at_the_end()
     {
@@ -346,12 +467,46 @@ public class BrainCellEngine10BridgeTests
         BrainCellWire.Serialize(events.Value!).Should().NotContain("flowOutcome").And.NotContain("lastReport").And.NotContain("flow_outcome");
     }
 
+    /// <summary>
+    /// Notes which runs were saved with their ending. The in-memory store hands out the objects it holds, so
+    /// reading a run back also shows what was changed and never saved.
+    /// </summary>
+    public class WatchedStore : System.Reflection.DispatchProxy
+    {
+        private IWorkflowInstanceStore _inner = null!;
+        private HashSet<string> _ends = null!;
+
+        public static void Add(IServiceCollection services, HashSet<string> ends)
+        {
+            var real = services.Last(d => d.ServiceType == typeof(IWorkflowInstanceStore));
+            services.Remove(real);
+            services.Add(new ServiceDescriptor(typeof(IWorkflowInstanceStore), sp =>
+            {
+                var proxy = Create<IWorkflowInstanceStore, WatchedStore>();
+                var watched = (WatchedStore)(object)proxy;
+                watched._inner = (IWorkflowInstanceStore)(real.ImplementationFactory?.Invoke(sp) ?? ActivatorUtilities.CreateInstance(sp, real.ImplementationType!));
+                watched._ends = ends;
+                return proxy;
+            }, real.Lifetime));
+        }
+
+        protected override object? Invoke(System.Reflection.MethodInfo? method, object?[]? args)
+        {
+            foreach (var saved in args!.OfType<WorkflowInstance>())
+                if (DesktopEventLedger.ReadEvents(saved.WorkflowState).Any(e => e.Kind == DesktopRunEventKinds.RunFinished)) _ends.Add(saved.Id);
+            return method!.Invoke(_inner, args);
+        }
+    }
+
     /// <summary>The event API: like the real one, it keeps the first event with an id and ignores the others.</summary>
     private sealed class EventApi : HttpMessageHandler
     {
         private readonly Dictionary<Guid, JsonElement> _saved = new();
         public bool Down { get; set; }
         public int Requests { get; private set; }
+
+        /// <summary>Runs before an end event is taken in, with its instance id.</summary>
+        public Action<string>? OnEnd { get; set; }
 
         public List<JsonElement> Ends(string instanceId)
         {
@@ -361,6 +516,9 @@ public class BrainCellEngine10BridgeTests
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             var body = await request.Content!.ReadAsStringAsync(ct);
+            if (OnEnd is { } hook)
+                foreach (var e in JsonDocument.Parse(body).RootElement.GetProperty("events").EnumerateArray().Where(e => e.GetProperty("eventType").GetString() == "BRAIN.RUN.FINISHED"))
+                    hook(e.GetProperty("workflowInstanceId").GetString()!);
             lock (_saved)
             {
                 Requests++;

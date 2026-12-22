@@ -363,6 +363,50 @@ public class CatalogFlowRunnerTests
         Lines(output).Last()["detail"]!.GetValue<string>().Should().StartWith("escalate");
     }
 
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task An_offered_flow_that_cannot_run_is_left_out_but_a_needed_one_is_not(bool needed)
+    {
+        CatalogFlowSpec Spec(string stages) => System.Text.Json.JsonSerializer.Deserialize<CatalogFlowSpec>($$"""{ "stages": [{{stages}}] }""")!;
+        void Change(string path, Action<JsonNode> change)
+        {
+            var json = JsonNode.Parse(File.ReadAllText(path))!;
+            change(json);
+            File.WriteAllText(path, json.ToJsonString());
+        }
+        const string first = """{ "stage_id": "first", "title": "First", "role": "developer", "kind": "work" }""";
+        const string starts = """{ "stage_id": "run", "title": "Run", "role": "developer", "kind": "work", "sub_flow": {"workflow_id": "TARGET", "version": "1.0.0"} }""";
+        const string contract = """{ "inputs": [], "outputs": [ { "name": "status", "meaning": "How it ended.", "codes": ["done"] } ] }""";
+        var file = WriteFlow("plan", "Plan", new[] { "saas" }, Spec(first + "," + (needed
+            ? starts.Replace("TARGET", "release")
+            : """{ "stage_id": "end", "title": "End", "role": "developer", "kind": "work", "routes": {"pass": {"end": "completed", "next_flow": "release"}} }""")));
+        Change(file, j => j["requires"]!["flows"] = new JsonObject { ["release"] = "1.0.0" });
+
+        async Task RunsOnlyWithoutNeedingIt(string why)
+        {
+            var (code, output, err) = await RunAsync("dry-run", "--definition", file);
+            if (needed)
+            {
+                code.Should().NotBe(0, why);
+                return;
+            }
+            code.Should().Be(0, why + err + output);
+            Lines(output).Last()["detail"]!.GetValue<string>().Should().Be("complete");
+            Lines(output).Last(e => e["type"]!.GetValue<string>() == "bridge.directive")["decision"]!.ToJsonString().Should().Be("""{"kind":"complete"}""", why);
+        }
+
+        // It starts a flow that is not here.
+        var release = WriteFlow("release", "Release", new[] { "saas" }, Spec(first + "," + starts.Replace("TARGET", "sample-gone")));
+        Change(release, j => j["customProperties"]!["tamma:subflow"] = JsonNode.Parse(contract));
+        await RunsOnlyWithoutNeedingIt("its own child is missing");
+
+        // Elsa cannot load it.
+        WriteFlow("release", "Release", new[] { "saas" }, Spec(first));
+        Change(release, j => j["customProperties"]!["tamma:subflow"] = JsonNode.Parse(contract));
+        File.WriteAllText(release, File.ReadAllText(release).Replace(CatalogFlowActivities.FinishTypeName, "Tamma.BrainCell.NoSuchActivity"));
+        await RunsOnlyWithoutNeedingIt("it does not load");
+    }
+
     private string WriteFlow(string definitionId, string name, IReadOnlyList<string> pools, CatalogFlowSpec spec)
     {
         var dir = Directory.CreateDirectory(Path.Combine(_tmp, "definitions", definitionId));

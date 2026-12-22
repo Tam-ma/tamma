@@ -591,6 +591,7 @@ The client does not start the step or show the question, and gives a `reason_cod
 - When the run ends there, the answer names it: `{"kind": "complete", "body": {"stage_id": "vote", "assumed": false,
   "next_flow": {"workflow_id": "sample-next", "version": "1.0.0"}}}`. **The cell never starts it.** The client asks the
   person, and a start is a new run like any other, on the newest version the cell has.
+- It is left out when the client was gone before the run's `finally` stages were done.
 - It is left out, and the run ends as always, when that version is not here, is switched off (`"enabled": false`), or
   cannot be started in this pool. So a missing next flow never stops this one from running.
 - It is not a child: no level, no fan-in, and no approval goes along. A run that is itself a child offers nothing.
@@ -605,8 +606,8 @@ Every catalog run that ends writes one `BRAIN.RUN.FINISHED` to the tenant's even
 | `flowOutcome` | The outcome the flow declared, or `completed`. Left out when the run ended another way. |
 | `lastReport` | `stageId`, `counts` and `votes` of the last stage that reported any numbers. |
 
-Its id follows from the run, so a repeated receipt, cancel or start adds no second one. When it could not be saved,
-the next request about the finished run sends it again. The run events a client reads are unchanged. A Desktop
+Its id follows from the run, so a repeated receipt, cancel or start adds no second one. When it could not be delivered,
+the next request about the finished run (also a read of its events) sends it again, with those of its child runs. The run events a client reads are unchanged. A Desktop
 cell sends no events.
 
 ## Callers

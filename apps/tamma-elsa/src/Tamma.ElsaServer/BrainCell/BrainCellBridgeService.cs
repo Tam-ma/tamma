@@ -351,7 +351,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                     return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required");
                 if (PropString(existingState, PropSeats) is not null && !BrainCellCapabilities.Has(request.Capabilities, BrainCellCapabilities.Seats))
                     return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required");
-                await SendEndEventAsync(existingState).ConfigureAwait(false);
+                await ResendEndEventsAsync(existingState, ct).ConfigureAwait(false);
                 _logger.LogDebug("Brain cell start replay for run {RunId} -> instance {InstanceId}",
                     request.RunId, existingState.Id);
                 return await RespondToStartAsync(existingClient, existingState, ct).ConfigureAwait(false);
@@ -537,7 +537,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
 
             if (state!.Status == WorkflowStatus.Finished)
             {
-                await SendEndEventAsync(state).ConfigureAwait(false);
+                await ResendEndEventsAsync(state, ct).ConfigureAwait(false);
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "instance_finished");
             }
 
@@ -668,7 +668,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             {
                 if (state!.Status == WorkflowStatus.Finished)
                 {
-                    await SendEndEventAsync(state).ConfigureAwait(false);
+                    await ResendEndEventsAsync(state, ct).ConfigureAwait(false);
                     if (IsReplayableEnding(directive))
                         return await RespondAsync(client!, state, ct).ConfigureAwait(false);
                     return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "instance_finished");
@@ -726,7 +726,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             // surface that clear terminal outcome to the caller instead of an opaque 409.
             if (state!.Status == WorkflowStatus.Finished)
             {
-                await SendEndEventAsync(state).ConfigureAwait(false);
+                await ResendEndEventsAsync(state, ct).ConfigureAwait(false);
                 if (IsReplayableEnding(directive))
                     return await RespondAsync(client!, state, ct).ConfigureAwait(false);
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "instance_finished");
@@ -808,6 +808,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 request.ElsaInstanceId, request.Caller.TenantId, request.Caller.SeatId, ct)
             .ConfigureAwait(false);
         if (error is not null) return BrainCellResult<RunEventsResponse>.Fail(error.Value.Status, error.Value.Code);
+        await ResendEndEventsAsync(state!, ct).ConfigureAwait(false);
 
         var events = DesktopEventLedger.ReadEvents(state!, request.AfterSeq)
             .Select(e => new RunEventDto
@@ -1083,7 +1084,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             if (IsCancelledRun(state!))
             {
                 _logger.LogDebug("Brain cell cancel replay for instance {InstanceId}", state!.Id);
-                await SendEndEventAsync(state).ConfigureAwait(false);
+                await ResendEndEventsAsync(state, ct).ConfigureAwait(false);
                 return CancelledEnvelope(state!);
             }
             // An earlier cancel that stopped after Elsa cancelled the instance is finished here.
@@ -1094,7 +1095,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             {
                 // Finished another way (complete, escalate, halt): nothing to end. Answer how it ended.
                 _logger.LogInformation("Brain cell cancel of finished instance {InstanceId} answered its final state", state.Id);
-                await SendEndEventAsync(state).ConfigureAwait(false);
+                await ResendEndEventsAsync(state, ct).ConfigureAwait(false);
                 return await RespondAsync(client!, state, ct).ConfigureAwait(false);
             }
 
@@ -1242,7 +1243,12 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             || !string.Equals(PropString(childState, PropTenant), PropString(parent, PropTenant), StringComparison.Ordinal)
             || !string.Equals(PropString(childState, PropPool), PropString(parent, PropPool), StringComparison.Ordinal))
             return;
-        if (IsCancelledRun(childState) || IsParkedExpiredRun(childState)) return;
+        if (IsCancelledRun(childState) || IsParkedExpiredRun(childState))
+        {
+            // An earlier try may have stopped between saving this and sending it.
+            await SendEndEventsAsync(childState).ConfigureAwait(false);
+            return;
+        }
         // An earlier cancel that stopped after Elsa cancelled the child is finished here.
         var halfCancelled = childState.Status == WorkflowStatus.Finished && childState.SubStatus == WorkflowSubStatus.Cancelled;
         if (childState.Status == WorkflowStatus.Finished && !halfCancelled) return;
@@ -1307,54 +1313,59 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             AtMs = atMs, Kind = DesktopRunEventKinds.RunFinished, StageId = stageId, Outcome = ending.FinishedOutcome, ReasonCode = ending.HaltCode,
         });
         state.Output[DesktopStepMailbox.OutcomeOutput] = "halted";
-        // Before it is saved: if that is cut off, the next try ends the run again and sends the same event.
         if (IsCatalogRun(state)) state.Properties[BrainRunEndEvent.EndProperty] = string.Empty;
-        await SendEndEventAsync(state).ConfigureAwait(false);
+        // Saved first: the event says what the run keeps, and can go out again from there.
         await client.ImportStateAsync(state, ct).ConfigureAwait(false);
+        await SendEndEventsAsync(state).ConfigureAwait(false);
     }
 
     private static readonly TimeSpan EndEventTimeout = TimeSpan.FromSeconds(5);
 
     /// <summary>
-    /// Sends the end event of a finished catalog run from outside its workflow: for an ending the cell made
-    /// itself, and again when a client asks about a finished run, in case the first try did not arrive. The
-    /// event's id is fixed, so it is kept once. Never fails the request.
+    /// Sends the end events of finished catalog runs from outside their workflow. An event is built from what
+    /// was saved, and its id is fixed, so sending it again adds nothing. Never fails the request.
     /// </summary>
-    private async Task SendEndEventAsync(WorkflowState state)
+    private async Task SendEndEventsAsync(params WorkflowState[] states)
     {
-        if (_events is null || _capabilities is { AllowsRemoteEventDrain: false }
-            || BrainRunEndEvent.From(state.Id, state.Properties) is not { } end) return;
-        var sent = false;
+        if (!SendsEvents) return;
         try
         {
+            var ends = states.Select(s => BrainRunEndEvent.From(s.Id, s.Properties)).OfType<TammaEvent>().Select(EventPersistenceMiddleware.ToWireRecord).ToList();
+            if (ends.Count == 0) return;
             using var timeout = new CancellationTokenSource(EndEventTimeout);
-            sent = await _events.AppendEventsAsync(new[] { EventPersistenceMiddleware.ToWireRecord(end) },
-                EventPersistenceMiddleware.CellTenant(state.Properties), timeout.Token).ConfigureAwait(false);
+            if (await _events!.AppendEventsAsync(ends, EventPersistenceMiddleware.CellTenant(states[0].Properties), timeout.Token).ConfigureAwait(false)) return;
+            _logger.LogWarning("Brain cell end event of instance {InstanceId} was not saved", states[0].Id);
         }
         catch (Exception ex)
         {
-            _logger.LogWarning("Brain cell end event of instance {InstanceId} failed ({Error})", state.Id, ex.GetType().Name);
-            return;
+            _logger.LogWarning("Brain cell end event of instance {InstanceId} failed ({Error})", states[0].Id, ex.GetType().Name);
         }
-        if (!sent) _logger.LogWarning("Brain cell end event of instance {InstanceId} was not saved", state.Id);
     }
 
+    private bool SendsEvents => _events is not null && _capabilities is not { AllowsRemoteEventDrain: false };
+
     /// <summary>
-    /// The end event of a child that Elsa cancelled because its parent expired. Its saved state gets no
-    /// ending, so the event is built from a copy.
+    /// A client asks about a finished run: its end event goes out again, with those of the runs below it, in
+    /// case the first try did not arrive. Nobody asks about a child once its parent has ended.
     /// </summary>
-    private Task SendExpiredChildEndAsync(WorkflowState child)
+    private async Task ResendEndEventsAsync(WorkflowState state, CancellationToken ct)
     {
-        if (!IsCatalogRun(child)) return Task.CompletedTask;
-        var directive = DesktopStepMailbox.Read(Prop(child, DesktopStepMailbox.DirectiveProperty));
-        var props = new Dictionary<string, object>(child.Properties) { [BrainRunEndEvent.EndProperty] = string.Empty };
-        DesktopEventLedger.AppendTo(props, new DesktopRunEvent
+        if (!SendsEvents || state.Status != WorkflowStatus.Finished || !state.Properties.ContainsKey(BrainRunEndEvent.EndProperty)) return;
+        var states = new List<WorkflowState> { state };
+        try
         {
-            AtMs = _time.GetUtcNow().ToUnixTimeMilliseconds(), Kind = DesktopRunEventKinds.RunFinished,
-            StageId = directive?.StageId ?? "done", Outcome = Ending.ParentExpired.FinishedOutcome, ReasonCode = Ending.ParentExpired.HaltCode,
-        });
-        return SendEndEventAsync(new WorkflowState { Id = child.Id, Properties = props });
+            for (var level = await ChildrenOfAsync(new[] { state.Id }, ct).ConfigureAwait(false); level.Count > 0;
+                 level = await ChildrenOfAsync(level.Select(c => c.Id), ct).ConfigureAwait(false))
+                states.AddRange(level.Select(c => c.WorkflowState));
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning("Brain cell could not read the runs below {InstanceId} ({Error})", state.Id, ex.GetType().Name);
+        }
+        await SendEndEventsAsync(states.ToArray()).ConfigureAwait(false);
     }
+
+    private static string StageOf(WorkflowState state) => DesktopStepMailbox.Read(Prop(state, DesktopStepMailbox.DirectiveProperty))?.StageId ?? "done";
 
     private static bool IsCancelledWithoutEnding(WorkflowState state)
         => state is { Status: WorkflowStatus.Finished, SubStatus: WorkflowSubStatus.Cancelled }
@@ -2024,8 +2035,11 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                     return;
                 if (childState.Status == WorkflowStatus.Finished)
                 {
-                    // An earlier try stopped after Elsa cancelled the child.
-                    if (IsCancelledWithoutEnding(childState)) await SendExpiredChildEndAsync(childState).ConfigureAwait(false);
+                    // An earlier try may have stopped after Elsa cancelled the child, or before its end was sent.
+                    if (IsCatalogRun(childState) && IsCancelledWithoutEnding(childState))
+                        await EndAndMarkAsync(childClient, StageOf(childState), alreadyCancelled: true, Ending.ParentExpired, ct).ConfigureAwait(false);
+                    else
+                        await SendEndEventsAsync(childState).ConfigureAwait(false);
                     return;
                 }
 
@@ -2047,12 +2061,15 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                     }
                 }
 
-                if (!closedViaResume)
+                if (!closedViaResume && IsCatalogRun(childState))
+                {
+                    await EndAndMarkAsync(childClient, StageOf(childState), alreadyCancelled: false, Ending.ParentExpired, ct).ConfigureAwait(false);
+                }
+                else if (!closedViaResume)
                 {
                     await childClient.CancelAsync(ct).ConfigureAwait(false);
                     await _bookmarks.DeleteAsync(new BookmarkFilter { WorkflowInstanceId = childId }, ct)
                         .ConfigureAwait(false);
-                    await SendExpiredChildEndAsync(childState).ConfigureAwait(false);
                 }
 
                 _logger.LogDebug(

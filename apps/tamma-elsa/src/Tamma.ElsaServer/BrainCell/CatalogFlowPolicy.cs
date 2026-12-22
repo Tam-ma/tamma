@@ -1101,8 +1101,9 @@ public static partial class CatalogFlowPolicy
                 return Close(state with { UndoFailedStageId = state.UndoFailedStageId ?? stage.StageId, UndoFailedReasonCode = state.UndoFailedReasonCode ?? "run_expired" },
                     new CatalogPendingEnd(DesktopDirectiveKinds.NotDelivered, stage.StageId, null, null));
             }
-            return state.PendingEnd is not null
-                ? Finish(state)
+            // It ends as it would have, but there is no client left to offer the next flow to.
+            return state.PendingEnd is { } end
+                ? Close(state, end with { NextFlow = null })
                 : Terminal(state, DesktopDirectiveKinds.Halt, "run_expired", "Step suspension window expired.");
         }
 
