@@ -316,6 +316,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             // are pinned now, to the newest version in each declared range.
             // One set for the whole start: a refresh meanwhile must not mix two indexes.
             var flows = _flowStore.Active;
+            if (flows?.Index.Disabled.Contains(definitionId) == true)
+                return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "WORKFLOW.NOT_AVAILABLE");
             var flow = await ResolveFlowAsync(flows, definitionId, range: null, ct).ConfigureAwait(false);
             if (flow is { Row: null })
                 return BrainCellResult<InternalCellDirectiveResponse>.NeedsNewerCell(flow.RequiresEngine);
