@@ -102,6 +102,7 @@ public class LlmCallWorkflow : WorkflowBase
         var providerChainVar = builder.WithVariable<object>("ProviderChain", new List<string>()).Persisted();
         var systemPromptOverrideVar = builder.WithVariable<string>("SystemPromptOverride", "").Persisted();
         var resolvedSystemPromptVar = builder.WithVariable<string>("ResolvedSystemPrompt", "").Persisted();
+        var systemPromptSha256Var = builder.WithVariable<string>("SystemPromptSha256", "").Persisted();
         var resolvedToolsJsonVar = builder.WithVariable<string>("ResolvedToolsJson", "").Persisted();
 
         // Registry-resolved MaxTokens (ResolvePromptFromRegistryActivity output).
@@ -306,6 +307,7 @@ public class LlmCallWorkflow : WorkflowBase
             TenantId = new Input<string>(ctx => tenantIdVar.Get(ctx)),
             ResolvedPrompt = new Output<string>(taskPromptVar), // overrides taskPrompt with rendered template
             ResolvedSystemPrompt = new Output<string>(resolvedSystemPromptVar),
+            SystemPromptSha256 = new Output<string?>(systemPromptSha256Var),
             CallerEnableTools = new Input<bool?>(ctx => callerEnableToolsVar.Get(ctx) switch
             {
                 "true" => true,
@@ -615,6 +617,7 @@ public class LlmCallWorkflow : WorkflowBase
                                                             registryMaxTokensVar,
                                                             currentProviderVar,
                                                             resolvedSystemPromptVar,
+                                                            systemPromptSha256Var,
                                                             resolvedToolsJsonVar,
                                                             attemptNumberVar,
                                                             maxRetriesVar,
@@ -880,6 +883,7 @@ public class LlmCallWorkflow : WorkflowBase
         Variable<int> registryMaxTokensVar,
         Variable<string> currentProviderVar,
         Variable<string> resolvedSystemPromptVar,
+        Variable<string> systemPromptSha256Var,
         Variable<string> resolvedToolsJsonVar,
         Variable<int> attemptNumberVar,
         Variable<int> maxRetriesVar,
@@ -1034,6 +1038,8 @@ public class LlmCallWorkflow : WorkflowBase
                     InputJsonProp = new(context => inputVar.Get(context)),
                     ProviderNameProp = new(context => currentProviderVar.Get(context)),
                     SystemPromptProp = new(context => resolvedSystemPromptVar.Get(context)),
+                    // The API uses the text the prompt was rendered with, also after a prompt store refresh.
+                    SystemPromptSha256Prop = new(context => systemPromptSha256Var.Get(context)),
                     ToolsJsonProp = new(context => resolvedToolsJsonVar.Get(context)),
                     AttemptNumberProp = new(context => attemptNumberVar.Get(context)),
                     EnableToolLoopProp = new(context => enableToolLoopVar.Get(context)),

@@ -1,5 +1,5 @@
 using System.Text.RegularExpressions;
-using Tamma.Api.Auth;
+using Tamma.Api.Services.PromptStore.Published;
 using Tamma.Core;
 using Tamma.Core.Text;
 using Tamma.Data;
@@ -29,9 +29,10 @@ public enum PromptSource
 /// <summary>
 /// A resolved prompt template bundled with its source layer.
 /// </summary>
-/// <param name="Version">Override version (from <c>prompt_overrides.Version</c>) when the
-/// resolution layer is user-scoped; defaults to 1 for system-shipped templates which are
-/// unversioned in the in-memory registry.</param>
+/// <param name="Version">The override's version, or the published prompt's.</param>
+/// <param name="SystemPromptSha256">The hash of the published role system prompt, when <paramref name="SystemPrompt"/>
+/// is that text. A second request of the same LLM call passes it back to get the same text
+/// (<see cref="PromptStoreService.UseSystemPrompt"/>).</param>
 public sealed record ResolvedPrompt(
     string Role,
     string Action,
@@ -41,7 +42,8 @@ public sealed record ResolvedPrompt(
     bool EnableTools,
     int MaxTokens,
     PromptSource Source,
-    int Version = 1);
+    int Version = 1,
+    string? SystemPromptSha256 = null);
 
 /// <summary>
 /// Rendering result for a template — the substituted text and any variables
@@ -113,30 +115,83 @@ public sealed class PromptStoreService
         @"\{\{([^}]{1,64})\}\}",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
+    /// <summary>The published prompts cannot be used now: none were read yet, or the file of this one is missing or bad.</summary>
+    public const string UnavailableCode = "PROMPT.STORE.UNAVAILABLE";
+
     private readonly IPromptRepository _repository;
     private readonly PromptEventsService? _events;
+    private readonly PublishedPromptState _published;
+    private readonly IKeptPrompts? _kept;
+    private PublishedPromptSet? _set;
+    private (string Role, string Sha256)? _systemPrompt;
 
     /// <summary>
-    /// IMP-2 (Wave B): primary constructor — inject <see cref="PromptEventsService"/> so
-    /// all DCB audit events are emitted from the service layer, not from endpoint handlers.
-    /// Any future non-HTTP caller (CLI tool, Elsa activity, admin script) therefore gets
-    /// a full audit trail automatically, mirroring the 27-14 convention-store pattern.
+    /// All DCB audit events are emitted from here, not from the endpoint handlers, so a caller
+    /// that is not HTTP gets the same audit trail.
     /// </summary>
-    public PromptStoreService(IPromptRepository repository, PromptEventsService events)
+    public PromptStoreService(IPromptRepository repository, PromptEventsService events, PublishedPromptState published, IKeptPrompts kept)
+        : this(repository, published, events, kept) { }
+
+    /// <summary>For unit tests without an event repository.</summary>
+    internal PromptStoreService(IPromptRepository repository, PublishedPromptState published, PromptEventsService? events = null, IKeptPrompts? kept = null)
     {
         _repository = repository;
+        _published = published;
         _events = events;
+        _kept = kept;
     }
 
+    // -----------------------------------------------------------------------
+    // The published prompts
+    // -----------------------------------------------------------------------
+
+    /// <summary>The set this request uses: the one that was active when it first needed it. A refresh does not change it.</summary>
+    private PublishedPromptSet PublishedSet => _set ??= _published.Active ?? throw Unavailable("No prompts were read from the prompt store yet.", null);
+
     /// <summary>
-    /// Backward-compat constructor used by unit tests that construct the service
-    /// without an event repository. Production DI always uses the two-argument
-    /// overload.
+    /// This request belongs to an LLM call that already uses this role system prompt. When a refresh came in
+    /// between, the earlier text is read from the kept prompts.
     /// </summary>
-    internal PromptStoreService(IPromptRepository repository)
+    public void UseSystemPrompt(string role, string sha256) => _systemPrompt = (role, sha256);
+
+    /// <summary>Null when the store has no such prompt.</summary>
+    private PublishedPrompt? FindPublished(string role, string action)
+        => PublishedSet.Find(role, action)
+           ?? (PublishedSet.Lists(role, action) ? throw Unavailable("The prompt's file in the prompt store is missing or bad.", $"{role}/{action}") : null);
+
+    private async Task<PublishedPrompt?> FindPublishedSystemAsync(string role)
     {
-        _repository = repository;
-        _events = null;
+        if (_systemPrompt is not { } earlier || earlier.Role != role || (_set ??= _published.Active)?.FindSystem(role)?.Sha256 == earlier.Sha256)
+            return FindPublished(role, PublishedPrompt.SystemName);
+        var name = $"{role}/{PublishedPrompt.SystemName}";
+        var texts = _kept is null ? null : await _kept.FindTextsAsync(new[] { earlier.Sha256 }, CancellationToken.None);
+        return texts?.GetValueOrDefault(earlier.Sha256) is { } bytes && Tamma.FlowStore.StoreText.Sha256Of(bytes) == earlier.Sha256
+               && PublishedPrompt.Read(name, earlier.Sha256, bytes) is { } prompt
+            ? prompt
+            : throw Unavailable("The role system prompt this call started with is not kept.", name);
+    }
+
+    private static TammaError Unavailable(string message, string? prompt) => new(
+        UnavailableCode, prompt is null ? message : $"{message} ({prompt})",
+        new Dictionary<string, object?> { ["prompt"] = prompt }, retryable: true, severity: TammaErrorSeverity.High);
+
+    /// <summary>The published prompt with its role's system prompt, or the hard error when the store has none.</summary>
+    private async Task<ResolvedPrompt> ResolvePublishedAsync(string role, string action, Guid? userId, Guid? tenantId, string? systemOverride)
+    {
+        // No fallback tier: fail loud (Story 27-18 / SPEC §7).
+        var prompt = FindPublished(role, action) ?? throw NoPromptError(role, action, userId, tenantId);
+        var system = string.IsNullOrWhiteSpace(systemOverride) ? await FindPublishedSystemAsync(role) : null;
+        return new ResolvedPrompt(
+            Role: role,
+            Action: action,
+            Template: prompt.Body,
+            SystemPrompt: system?.Body ?? systemOverride ?? string.Empty,
+            Variables: prompt.Variables,
+            EnableTools: prompt.EnableTools,
+            MaxTokens: prompt.MaxTokens,
+            Source: PromptSource.SystemRoleAction,
+            Version: prompt.Version,
+            SystemPromptSha256: system?.Sha256);
     }
 
     // -----------------------------------------------------------------------
@@ -165,23 +220,8 @@ public sealed class PromptStoreService
             }
         }
 
-        // Layer 2: system default role+action
-        var systemRoleAction = SystemPrompts.GetRoleAction(role, action);
-        if (systemRoleAction is not null)
-        {
-            return new ResolvedPrompt(
-                Role: role,
-                Action: action,
-                Template: systemRoleAction.Template,
-                SystemPrompt: systemRoleAction.SystemPrompt,
-                Variables: systemRoleAction.Variables,
-                EnableTools: systemRoleAction.EnableTools,
-                MaxTokens: systemRoleAction.MaxTokens,
-                Source: PromptSource.SystemRoleAction);
-        }
-
-        // No fallback tier — fail loud (Story 27-18 / SPEC §7).
-        throw NoPromptError(role, action, userId: userId, tenantId: null);
+        // Layer 2: the published prompt
+        return await ResolvePublishedAsync(role, action, userId, tenantId: null, systemOverride: null);
     }
 
     /// <summary>
@@ -199,7 +239,7 @@ public sealed class PromptStoreService
             }
         }
 
-        return SystemPrompts.RoleSystemPrompts.TryGetValue(role, out var prompt) ? prompt : null;
+        return (await FindPublishedSystemAsync(role))?.Body;
     }
 
     // -----------------------------------------------------------------------
@@ -378,30 +418,17 @@ public sealed class PromptStoreService
             // (the tenant's own, else the shipped one). The shared input and output
             // rules live there, so an override of the task text must not drop them.
             var resolved = ToResolved(role, action, tenantOverride, PromptSource.TenantOverride);
-            return string.IsNullOrWhiteSpace(resolved.SystemPrompt)
-                ? resolved with { SystemPrompt = await ResolveRoleSystemForTenantAsync(tenantId, role) ?? string.Empty }
-                : resolved;
+            if (!string.IsNullOrWhiteSpace(resolved.SystemPrompt)) return resolved;
+            var tenantRole = await _repository.GetByTenantAsync(tenantId, "role-system", role, null);
+            if (tenantRole is not null) return resolved with { SystemPrompt = tenantRole.Template };
+            var published = await FindPublishedSystemAsync(role);
+            return resolved with { SystemPrompt = published?.Body ?? string.Empty, SystemPromptSha256 = published?.Sha256 };
         }
 
         // Layer 2: system default role+action. The system prompt follows its own
         // resolution order: the tenant's role system prompt override, else the shipped one.
-        var systemRoleAction = SystemPrompts.GetRoleAction(role, action);
-        if (systemRoleAction is not null)
-        {
-            var tenantSystem = await _repository.GetByTenantAsync(tenantId, "role-system", role, null);
-            return new ResolvedPrompt(
-                Role: role,
-                Action: action,
-                Template: systemRoleAction.Template,
-                SystemPrompt: string.IsNullOrWhiteSpace(tenantSystem?.Template) ? systemRoleAction.SystemPrompt : tenantSystem.Template,
-                Variables: systemRoleAction.Variables,
-                EnableTools: systemRoleAction.EnableTools,
-                MaxTokens: systemRoleAction.MaxTokens,
-                Source: PromptSource.SystemRoleAction);
-        }
-
-        // No fallback tier — fail loud (Story 27-18 / SPEC §7).
-        throw NoPromptError(role, action, userId: null, tenantId: tenantId);
+        var tenantSystem = await _repository.GetByTenantAsync(tenantId, "role-system", role, null);
+        return await ResolvePublishedAsync(role, action, userId: null, tenantId, tenantSystem?.Template);
     }
 
     /// <summary>
@@ -423,7 +450,7 @@ public sealed class PromptStoreService
             return tenantOverride.Template;
         }
 
-        return SystemPrompts.RoleSystemPrompts.TryGetValue(role, out var prompt) ? prompt : null;
+        return (await FindPublishedSystemAsync(role))?.Body;
     }
 
     /// <summary>
@@ -731,10 +758,8 @@ public sealed class PromptStoreService
     /// <summary>
     /// Build the fail-loud <see cref="TammaError"/> for a <c>(role, action)</c>
     /// that resolved past every override layer with no system default. Carries
-    /// the scope keys in <see cref="TammaError.Context"/> for diagnostics. This
-    /// path should only be reachable for a taxonomy-INVALID action (a valid
-    /// action always ships a system default seed — Story 27-18) or a genuinely
-    /// missing seed, both of which are bugs worth failing loud on.
+    /// the scope keys in <see cref="TammaError.Context"/> for diagnostics. The
+    /// prompt store does not list the pair.
     /// </summary>
     private static TammaError NoPromptError(string role, string action, Guid? userId, Guid? tenantId)
         => new(

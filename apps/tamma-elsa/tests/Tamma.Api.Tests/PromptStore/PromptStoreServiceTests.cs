@@ -2,6 +2,7 @@ using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
 using NUnit.Framework;
 using Tamma.Api.Services.PromptStore;
+using Tamma.Api.Tests.PromptStore.Published;
 using Tamma.Api.Tests.Infrastructure;
 using Tamma.Core;
 using Tamma.Data;
@@ -20,8 +21,7 @@ namespace Tamma.Api.Tests.PromptStore;
 public class PromptStoreServiceTests
 {
     // Canonical taxonomy cell used as "the plan cell" in tests: developer owns
-    // plan-implementation (Plan body family). Its Plan body contains the phrase
-    // "implementation plan".
+    // plan-implementation.
     private const string Role = "developer";
     private const string Action = "plan-implementation";
 
@@ -40,7 +40,7 @@ public class PromptStoreServiceTests
         var tc = new TenantContext();
         tc.SetTenantId(Guid.Parse("11111111-2222-3333-4444-555555555555"));
         _repo = new PromptRepository(_fx.Factory, tc);
-        _service = new PromptStoreService(_repo);
+        _service = new PromptStoreService(_repo, MadeUpPrompts.State());
     }
 
     [TearDown]
@@ -83,8 +83,7 @@ public class PromptStoreServiceTests
 
         result.Should().NotBeNull();
         result.Source.Should().Be(PromptSource.SystemRoleAction);
-        // The Plan body (mapped from plan-implementation) mentions "implementation plan".
-        result.Template.Should().Contain("implementation plan");
+        result.Template.Should().Be(MadeUpPrompts.Task(Role, Action));
     }
 
     [Test]

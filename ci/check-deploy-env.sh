@@ -73,15 +73,6 @@ for kv in "${ON_IN_PRODUCTION[@]}"; do
   fi
 done
 
-# The API reads its prompts from the signed flow store. A setting the deploy writes
-# and no compose file reads would leave it without them.
-for k in TAMMA_BRAIN_FLOWS_RELAY_URL TAMMA_BRAIN_FLOWS_RELAY_KEY_ID TAMMA_BRAIN_FLOWS_RELAY_KEY; do
-  if ! grep -qx "$k" <<<"$inputs" || ! grep -qE "\\\$\{${k}[:}?-]" "${COMPOSE_FILES[@]}"; then
-    echo "::error::$k must be written by $RENDER and read by a compose file"
-    fail=1
-  fi
-done
-
 # docker-publish runs on every push and PR; only qa-* tags may deploy.
 if ! grep -qF "if: startsWith(github.ref, 'refs/tags/qa-')" .github/workflows/docker-publish.yml; then
   echo "::error::docker-publish.yml's deploy job must stay gated to qa-* tags"
@@ -98,6 +89,7 @@ if env -i PATH="$PATH" POSTGRES_PASSWORD=x GITHUB_APP_ID=1 GITHUB_WEBHOOK_SECRET
     ELSA_ADMIN_PASSWORD=dummy-password-x ELSA_ADMIN_API_KEY=dummy-admin-api-key-0123456789 \
     TAMMA_CONTROL_PLANE_CONNECTION_STRING=x CRANL_ENCRYPTION_KEY="$b64" \
     TAMMA_SECRET_STORE_KEK_PRIMARY="1:$b64" TAMMA_APP_DB_PASSWORD=x \
+    TAMMA_BRAIN_FLOWS_RELAY_URL=x TAMMA_BRAIN_FLOWS_RELAY_KEY_ID=x TAMMA_BRAIN_FLOWS_RELAY_KEY=x \
     bash "$RENDER" "$dry/prod.env" >/dev/null; then
   if ! grep -qE '^INTELLIGENCE_SERVICE_TOKEN=[0-9a-f]{64}$' "$dry/prod.env"; then
     echo "::error::$RENDER did not derive a 64-hex INTELLIGENCE_SERVICE_TOKEN"

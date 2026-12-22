@@ -168,6 +168,9 @@ public sealed record LlmCallApiRequest
     [JsonPropertyName("action")] public string? Action { get; init; }
     [JsonPropertyName("phase")] public string? Phase { get; init; }
     [JsonPropertyName("prompt")] public string Prompt { get; init; } = string.Empty;
+
+    /// <summary>The role system prompt <see cref="Prompt"/> was rendered with, by hash: the API uses that text for the call.</summary>
+    [JsonPropertyName("systemPromptSha256")] public string? SystemPromptSha256 { get; init; }
     [JsonPropertyName("variables")] public Dictionary<string, object?> Variables { get; init; } = new();
     [JsonPropertyName("model")] public string? Model { get; init; }
     [JsonPropertyName("tools")] public IReadOnlyList<string>? Tools { get; init; }

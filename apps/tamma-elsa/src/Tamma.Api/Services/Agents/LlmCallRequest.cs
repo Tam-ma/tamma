@@ -69,6 +69,10 @@ public sealed record LlmCallRequest
     /// context that refines which agent serves the role for this step.</summary>
     public string? Phase { get; init; }
 
+    /// <summary>The published role system prompt the user prompt was rendered with, by hash, as the render endpoint
+    /// returned it. The call uses that text even when the prompt store was refreshed since.</summary>
+    public string? SystemPromptSha256 { get; init; }
+
     /// <summary>The task / user prompt (the "user message"). Required.</summary>
     public required string Prompt { get; init; }
 

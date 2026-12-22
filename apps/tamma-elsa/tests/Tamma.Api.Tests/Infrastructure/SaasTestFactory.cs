@@ -1,7 +1,9 @@
 using System.Security.Cryptography;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Tamma.Api.Tests.PromptStore.Published;
 
 namespace Tamma.Api.Tests;
 
@@ -36,6 +38,8 @@ internal sealed class SaasTestFactory(bool authenticatedClient = false, string? 
             ["Cranl:EncryptionKey"] = Environment.GetEnvironmentVariable("Cranl__EncryptionKey") ?? TestEncryptionKey,
             ["TAMMA_SECRET_STORE_KEK_PRIMARY"] = "1:" + CabinetKey
         }));
+        // Test hosts have no prompt store; they start with a made-up set in use.
+        builder.ConfigureServices(services => services.AddSingleton(_ => MadeUpPrompts.State()));
         return base.CreateHost(builder);
     }
 

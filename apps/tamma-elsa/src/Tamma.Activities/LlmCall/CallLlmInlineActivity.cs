@@ -51,6 +51,9 @@ public class CallLlmInlineActivity : CodeActivity
     [Input(Description = "Resolved system prompt")]
     public Input<string> SystemPromptProp { get; set; } = default!;
 
+    [Input(Description = "Hash of the role system prompt the prompt was rendered with; empty = the API's current one")]
+    public Input<string?> SystemPromptSha256Prop { get; set; } = new((string?)null);
+
     [Input(Description = "Resolved tools JSON")]
     public Input<string?> ToolsJsonProp { get; set; } = default!;
 
@@ -208,6 +211,8 @@ public class CallLlmInlineActivity : CodeActivity
             enableToolLoop, toolLoopConfig, tenantIdRaw, correlationId,
             agentRole, action, renderedPrompt, variablesJson, registryMaxTokens,
             documentType, issueId, repository);
+        if (SystemPromptSha256Prop.GetOrDefault(context) is { Length: > 0 } systemPromptSha256)
+            request = request with { SystemPromptSha256 = systemPromptSha256 };
         if (HandoverProp.GetOrDefault(context) is { Length: > 0 } handover)
             request = request with { Prompt = WithHandover(request.Prompt, handover) };
 

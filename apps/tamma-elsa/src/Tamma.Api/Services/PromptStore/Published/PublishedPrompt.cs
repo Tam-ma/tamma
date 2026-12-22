@@ -72,6 +72,11 @@ public sealed class PublishedPromptSet(long seq, string payloadSha256, IEnumerab
     public IReadOnlyList<string> Unavailable { get; } = unavailable.Order(StringComparer.Ordinal).ToList();
 
     public PublishedPrompt? Find(string name) => _prompts.GetValueOrDefault(name);
+    public PublishedPrompt? Find(string role, string action) => Find($"{role}/{action}");
+    public PublishedPrompt? FindSystem(string role) => Find(role, PublishedPrompt.SystemName);
+
+    /// <summary>The index has this prompt, also when its file is missing or bad.</summary>
+    public bool Lists(string role, string action) => $"{role}/{action}" is var name && (_prompts.ContainsKey(name) || Unavailable.Contains(name));
 }
 
 /// <summary>The prompts in use now. A caller that needs more than one takes <see cref="Active"/> once.</summary>
@@ -82,6 +87,13 @@ public sealed class PublishedPromptState
 
     /// <summary>Null until a set was read from the store or its kept copy.</summary>
     public PublishedPromptSet? Active { get => _active; internal set => _active = value; }
+    /// <summary>
+    /// A role may do an action when the store lists a prompt for the two. Before a set was read, the typed table
+    /// of <see cref="RolePhaseMap"/> answers, so that a tenant's overrides keep working.
+    /// </summary>
+    public bool MayDo(string role, string action)
+        => action != PublishedPrompt.SystemName && (Active?.Lists(role, action) ?? RolePhaseMap.IsRoleEligibleForPhase(action, role));
+
     /// <summary>Why the last check of the store failed (a <c>BrainFlowReasons</c> value), or null.</summary>
     public string? LastFailure { get => _lastFailure; internal set => _lastFailure = value; }
 }

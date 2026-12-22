@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Tamma.Api.Services.PromptStore.Published;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Tamma.Api.Dtos.Agents;
@@ -41,6 +42,7 @@ public sealed class AgentResolverService : IAgentResolverService
     // store resolve). Null only on the legacy constructors that never reach the
     // public branch.
     private readonly IPersonaPromptResolver? _personaPrompts;
+    private readonly PublishedPromptState _prompts = new();
 
     // Story 32-17 — the custom/private prompt seam (reads the agent's OWN
     // embedded ConfigJson.prompts, fail-loud). The CUSTOM branch of
@@ -81,7 +83,8 @@ public sealed class AgentResolverService : IAgentResolverService
         IEventRepository events,
         IMissingConfigRecorder? missingConfig = null,
         IPersonaPromptResolver? personaPrompts = null,
-        ICustomAgentPromptResolver? customAgentPrompts = null)
+        ICustomAgentPromptResolver? customAgentPrompts = null,
+        PublishedPromptState? prompts = null)
         : this(repo, configuration, logger)
     {
         _registry = registry;
@@ -90,6 +93,7 @@ public sealed class AgentResolverService : IAgentResolverService
         _missingConfig = missingConfig;
         _personaPrompts = personaPrompts;
         _customAgentPrompts = customAgentPrompts;
+        _prompts = prompts ?? _prompts;
     }
 
     // -----------------------------------------------------------------------
@@ -136,16 +140,7 @@ public sealed class AgentResolverService : IAgentResolverService
         // through the migration window. Finding 001.
         phase = RolePhaseMap.NormalizePhase(phase);
         role = RolePhaseMap.NormalizeRole(role);
-        RolePhaseMap.AssertValidPhase(phase);
-        RolePhaseMap.AssertValidRole(role);
-
-        if (!RolePhaseMap.IsRoleEligibleForPhase(phase, role))
-        {
-            throw new ArgumentException(
-                $"Role '{role}' is not eligible for phase '{phase}'. Eligible roles: " +
-                string.Join(", ", RolePhaseMap.GetEligibleRolesForPhase(phase)) + ".",
-                nameof(role));
-        }
+        AssertMayDo(phase, role);
 
         var resolved = await ResolveAsync(tenantId, role);
 
@@ -259,19 +254,21 @@ public sealed class AgentResolverService : IAgentResolverService
     {
         phase = RolePhaseMap.NormalizePhase(phase);
         role = RolePhaseMap.NormalizeRole(role);
-        RolePhaseMap.AssertValidPhase(phase);
-        RolePhaseMap.AssertValidRole(role);
-
-        if (!RolePhaseMap.IsRoleEligibleForPhase(phase, role))
-        {
-            throw new ArgumentException(
-                $"Role '{role}' is not eligible for phase '{phase}'. Eligible roles: " +
-                string.Join(", ", RolePhaseMap.GetEligibleRolesForPhase(phase)) + ".",
-                nameof(role));
-        }
+        AssertMayDo(phase, role);
 
         // The phase doubles as the Epic-27 action key for the prompt source.
         return await ResolveEntityAsync(role, phase, ct);
+    }
+
+    /// <summary>The role may do what the prompt store lists for it (see <see cref="PublishedPromptState.MayDo"/>).</summary>
+    private void AssertMayDo(string phase, string role)
+    {
+        RolePhaseMap.AssertValidRole(role);
+        if (_prompts.MayDo(role, phase)) return;
+        var eligible = RolePhaseMap.ValidRoles.Where(r => _prompts.MayDo(r, phase)).Order(StringComparer.Ordinal).ToList();
+        if (eligible.Count == 0) RolePhaseMap.AssertValidPhase(phase);
+        throw new ArgumentException(
+            $"Role '{role}' is not eligible for phase '{phase}'. Eligible roles: {string.Join(", ", eligible)}.", nameof(role));
     }
 
     /// <summary>

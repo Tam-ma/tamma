@@ -373,9 +373,9 @@ public static class RolePhaseMap
     /// source of which <c>(role, action)</c> pairs are valid. A role of the prompt
     /// store without typed actions (<see cref="AgentRole.Orchestrator"/> and the ones
     /// after it) has no entry. Exposed read-only
-    /// so structure-building consumers (e.g. the prompt-store jagged taxonomy in
-    /// <c>SystemPrompts</c>, Story 27-18) iterate the SAME source the resolver
-    /// validates against, rather than maintaining a parallel copy.
+    /// so structure-building consumers (e.g. the convention seed) iterate the SAME
+    /// source the typed engine code validates against. What the API lets a role do is
+    /// the prompt store's list, not this table.
     /// </summary>
     public static IReadOnlyDictionary<AgentRole, FrozenSet<AgentAction>> EligibleActions
         => s_eligibleActions;

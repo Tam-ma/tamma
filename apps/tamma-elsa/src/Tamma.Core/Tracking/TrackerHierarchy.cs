@@ -59,7 +59,7 @@ public static class TrackerHierarchy
     /// <summary>
     /// Pure core: validate + index a rule set. Split from the static
     /// initializer so tests can drive it with a synthetic (incomplete) rule set
-    /// — the <c>PromptFileLoader.Build</c> shape.
+    /// — a pure function over its input.
     /// </summary>
     /// <exception cref="TrackerVocabularyException">
     /// A <see cref="WorkItemKind"/> has no rule row, or a kind has two rows.

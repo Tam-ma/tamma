@@ -526,27 +526,24 @@ Tenant-owned settings require verified membership. Preserve the GitHub App worke
 ### Data Model
 
 ```
-System Defaults (immutable, shipped with Tamma):
-  ├── SYSTEM_PROMPTS[role]           — 8 role identity prompts
-  ├── ACTION_DEFAULTS[action]        — 10 action base templates (safety net)
-  └── ROLE_ACTION_DEFAULTS[role][action] — 80 role+action templates (good defaults)
+Defaults (published by Tam-ma/flows, read from the signed flow store):
+  ├── role/_system   — the role's system prompt
+  └── role/action    — the task prompt of a role and an action
 
 Overrides (stored in Postgres `prompt_overrides`):
-  └── SaaS mode:        keyed by tenant_id (tenant_admin owns the team's overrides;
-                                            member users don't have edit permission)
+  └── keyed by tenant_id (tenant_admin owns the team's overrides; member users can't edit)
 ```
 
 ### Tenant resolution order
 
 For a given `(tenantId, role, action)`:
-1. Tenant's role+action override → if exists, use it
-2. System default role+action → if exists, use it
-3. Tenant's action default override → if exists, use it
-4. System default action template → safety net
+1. Tenant's role+action override
+2. The published prompt
+3. Otherwise an error: `PROMPT.RESOLVE.NO_DEFAULT` (404) when the store does not list it, `PROMPT.STORE.UNAVAILABLE` (503) when no prompts were read yet or this file is missing or bad
 
-For system prompt `(tenantId, role)`:
-1. Tenant's role system prompt override → if exists, use it
-2. System default role system prompt
+For the system prompt `(tenantId, role)`:
+1. Tenant's role system prompt override
+2. The published `role/_system`
 
 **No per-user override layer in SaaS.** Member users see the tenant_admin's resolved prompt without edit access. Per-user personalization on top of tenant prompts is intentionally NOT a feature — keeps audit/compliance simple and avoids "one user's customization broke an agent run" support cases.
 
@@ -562,7 +559,16 @@ In SaaS, the upsert/delete endpoints reject member-role users with 403.
 
 ### Storage
 
-System defaults live as repo files — `apps/tamma-elsa/src/Tamma.Api/Prompts/{role}/{action}.md` (one per taxonomy cell) plus `Prompts/{role}/_system.md` (role identity preambles), front matter carrying variables/enableTools/maxTokens/version — embedded in the binary and loaded at startup by `PromptFileLoader` (fail-loud: a taxonomy cell without a file, or a file outside the taxonomy, refuses to start). `SystemPrompts` is a facade over the loaded set. Overrides in Postgres. The Prompt Store reads tenant overrides and applies the resolution order above.
+**No prompt text is written in this repo.** The sources are in [Tam-ma/flows](https://github.com/Tam-ma/flows), folder `prompts/`; its CI publishes them to the signed flow store the Brain cells read.
+
+- `Tamma.Api` checks the store on an interval (`Services/PromptStore/Published/`): the index's signature, then each file's path, size and SHA-256. The code shared with the engine is `Tamma.FlowStore`.
+- The last good set is kept in `kept_prompt_sets` and `kept_prompts` (control plane), so a restart works while the store is offline. A new set is used without a restart.
+- A request uses one set. An LLM call is two requests (render, then call); the render returns `systemPromptSha256` and the engine sends it back, so both use the same system prompt.
+- Without any set the API starts, `/health/ready` is unhealthy (check `prompts`), and calls that need a prompt fail. A missing or bad file affects only its role and action; the check and the log name it.
+- Which role may do which action comes from the store's list. `AgentAction` and `RolePhaseMap` stay typed for the engine's workflows, and answer in the API until a set was read.
+- Roles `orchestrator`, `sre`, `reviewer`, `researcher`, `dba` and `support` have no typed actions: the store's list is all they have.
+- Settings: `TAMMA_BRAIN_FLOWS_RELAY_URL`, `TAMMA_BRAIN_FLOWS_RELAY_KEY_ID`, `TAMMA_BRAIN_FLOWS_RELAY_KEY` (required in production), and optionally `TAMMA_BRAIN_FLOWS_CHANNEL` and `TAMMA_BRAIN_FLOWS_REFRESH_MINUTES`.
+- Tests use a made-up set signed with a test key (`MadeUpPrompts`), never real prompt text.
 
 ### API
 
@@ -573,9 +579,8 @@ System defaults live as repo files — `apps/tamma-elsa/src/Tamma.Api/Prompts/{r
 | `PUT /api/prompts/:role/:action` | create/update tenant override (owner/admin only) |
 | `DELETE /api/prompts/:role/:action` | delete tenant override → fall back to system (owner/admin only) |
 | `POST /api/prompts/:role/:action/reset` | alias for DELETE |
-| `GET /api/prompts/defaults` | list system defaults |
-| `GET /api/prompts/defaults/:action` | get action default |
-| `GET /api/prompts/defaults/:role/:action` | get role+action default |
+| `GET /api/prompts/defaults` | list the published prompts |
+| `GET /api/prompts/defaults/:role/:action` | get one published prompt |
 
 Mutating tenant overrides requires an authorized tenant role.
 

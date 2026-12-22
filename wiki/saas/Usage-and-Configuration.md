@@ -32,7 +32,7 @@ All fields are optional.
 
 ### The `conventions` field and `{{conventions}}`
 
-Prompts render conventions through the `{{conventions}}` template variable (the per-cell prompt files under `Tamma.Api/Prompts/` embed a `## Conventions\n{{conventions}}` block; `LlmCallWorkflow` supplies the resolved value). When a step has an action, the value comes from the convention store (below) (tenant override → system default); the repo's `conventions` string is used only when no action is given (`ResolveConventionsActivity`). You typically start from a **convention template** (below), customise it, and save it as a tenant override or in the repo file.
+Prompts render conventions through the `{{conventions}}` template variable (the published prompts have a `## Conventions\n{{conventions}}` block; `LlmCallWorkflow` supplies the resolved value). When a step has an action, the value comes from the convention store (below) (tenant override → system default); the repo's `conventions` string is used only when no action is given (`ResolveConventionsActivity`). You typically start from a **convention template** (below), customise it, and save it as a tenant override or in the repo file.
 
 ## Convention templates
 
@@ -70,29 +70,36 @@ POST       /api/admin/conventions/{role}/{action}/reset
 
 ## Prompt-override store
 
-Tamma ships immutable **system default** prompts as repo files — `apps/tamma-elsa/src/Tamma.Api/Prompts/{role}/{action}.md` (one per taxonomy cell, front matter carrying variables/enableTools/maxTokens/version) plus `Prompts/{role}/_system.md` role identity preambles — embedded in the binary and loaded at startup (fail-loud on any drift between files and the taxonomy). Tenants override them.
+The default prompts are written in `Tam-ma/flows` (`prompts/`) and published to the signed flow store. The API reads them from there, checks the signature and each file's hash, and keeps the last good set in Postgres, so it also works while the store is offline. A new version is used without a restart. Tenants override the defaults.
 
-The API also reads the prompts published in the signed flow store and keeps the last good set in Postgres; the embedded files are still what it uses. Settings (the same names as the Brain cells): `TAMMA_BRAIN_FLOWS_RELAY_URL`, `TAMMA_BRAIN_FLOWS_RELAY_KEY_ID`, `TAMMA_BRAIN_FLOWS_RELAY_KEY`, and optionally `TAMMA_BRAIN_FLOWS_CHANNEL` and `TAMMA_BRAIN_FLOWS_REFRESH_MINUTES`. Without them the store is not read and the log says which are missing.
+Settings (the same names as the Brain cells):
+
+| Variable | |
+|---|---|
+| `TAMMA_BRAIN_FLOWS_RELAY_URL` | required: the gateway's read-only relay of the store |
+| `TAMMA_BRAIN_FLOWS_RELAY_KEY_ID` | required: the id of the key that signs requests |
+| `TAMMA_BRAIN_FLOWS_RELAY_KEY` | required, secret: that key |
+| `TAMMA_BRAIN_FLOWS_CHANNEL` | optional: the store's channel |
+| `TAMMA_BRAIN_FLOWS_REFRESH_MINUTES` | optional: how often the store is checked |
+
+Without a set, from the store or kept, the API starts but `/health/ready` is unhealthy and calls that need a prompt fail with 503 `PROMPT.STORE.UNAVAILABLE`. A missing or bad file makes only its role and action unavailable.
 
 Data model:
 
 ```
-System defaults (shipped, immutable):
-  ├── role identity prompts        (8 roles)
-  ├── action base templates        (safety-net defaults)
-  └── role+action templates        (good defaults per eligible cell)
+Defaults (published, read-only):
+  ├── role/_system    (the role's system prompt)
+  └── role/action     (the task prompt)
 
 Overrides (Postgres `prompt_overrides`):
   └── keyed by tenant_id (owner/admin edit; members read-only)
 ```
 
-**Roles (8, from `AgentRole`):** `developer`, `tester`, `security`, `devops`, `architect`, `product_owner`, `senior_developer`, `tech_writer`.
-
-**Actions:** the action vocabulary is the **72-token `AgentAction` enum** (not a flat 8×10 grid). `RolePhaseMap` holds the per-role eligibility (jagged) — e.g. developer 14 actions, product_owner 12, architect 11, senior_developer 11, devops 12, tester 10, security 9, tech_writer 8 — for roughly **72** non-empty role+action prompt cells.
+**Roles** are the `AgentRole` values. **Which role may do which action** is the store's list of prompts; `RolePhaseMap` has the same for the actions the engine's workflows dispatch.
 
 ### Resolution order
 
-For `(tenantId, role, action)`: tenant override → system role+action default → error. No per-user layer — members see the tenant admin's resolved prompt without edit access.
+For `(tenantId, role, action)`: tenant override → published prompt → error. No per-user layer — members see the tenant admin's resolved prompt without edit access.
 
 ### Endpoints
 

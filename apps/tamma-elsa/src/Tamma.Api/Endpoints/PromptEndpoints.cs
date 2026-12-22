@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore;
 using Tamma.Api.Auth;
 using Tamma.Api.Dtos.Prompts;
 using Tamma.Api.Services.PromptStore;
+using Tamma.Api.Services.PromptStore.Published;
 using Tamma.Core;
 using Tamma.Data;
 using Tamma.Data.Entities;
@@ -48,53 +49,41 @@ public static class PromptEndpoints
     // System defaults (read-only)
     // =======================================================================
 
-    public static Task<IResult> ListSystemDefaults()
+    public static IResult ListSystemDefaults(PublishedPromptState published)
     {
-        var roleAction = SystemPrompts.RoleActionTemplates
-            .Select(t => new PromptResponse(
-                t.Role,
-                t.Action,
-                t.Template,
-                t.SystemPrompt,
-                t.Variables.ToArray(),
-                t.EnableTools,
-                t.MaxTokens,
-                "system"))
-            .ToList();
-
-        // Story 27-18 — the generic action-default tier is gone; the payload now
-        // exposes only the jagged (role, action) templates + the role identity
-        // preambles.
-        var response = new SystemDefaultsResponse(
-            RoleActionTemplates: roleAction,
-            SystemPrompts: SystemPrompts.RoleSystemPrompts);
-
-        return Task.FromResult(Results.Ok(response));
+        if (published.Active is not { } set) return Unavailable();
+        return Results.Ok(new SystemDefaultsResponse(
+            RoleActionTemplates: set.Prompts.Where(p => !IsSystem(p)).OrderBy(p => p.Name, StringComparer.Ordinal).Select(p => Default(set, p)).ToList(),
+            SystemPrompts: set.Prompts.Where(IsSystem).ToDictionary(p => p.Name.Split('/')[0], p => p.Body)));
     }
 
-    public static Task<IResult> GetSystemDefault(string role, string action)
+    public static IResult GetSystemDefault(string role, string action, PublishedPromptState published)
     {
-        if (!RoleActionParsing.TryParsePair(role, action, out _, out _, out var parseError))
+        if (!RoleActionParsing.TryParsePrompt(role, action, published, out var parseError))
         {
-            return Task.FromResult(parseError);
+            return parseError;
         }
 
-        var template = SystemPrompts.GetRoleAction(role, action);
-        if (template is null)
-        {
-            return Task.FromResult(Results.NotFound(new { error = "No system default for this role/action" }));
-        }
-
-        return Task.FromResult(Results.Ok(new PromptResponse(
-            template.Role,
-            template.Action,
-            template.Template,
-            template.SystemPrompt,
-            template.Variables.ToArray(),
-            template.EnableTools,
-            template.MaxTokens,
-            "system")));
+        if (published.Active is not { } set) return Unavailable();
+        if (set.Find(role, action) is { } prompt) return Results.Ok(Default(set, prompt));
+        return set.Lists(role, action) ? Unavailable() : Results.NotFound(new { error = "No system default for this role/action" });
     }
+
+    private static bool IsSystem(PublishedPrompt prompt) => prompt.Name.EndsWith("/" + PublishedPrompt.SystemName, StringComparison.Ordinal);
+
+    private static PromptResponse Default(PublishedPromptSet set, PublishedPrompt prompt)
+    {
+        var name = prompt.Name.Split('/');
+        return new PromptResponse(name[0], name[1], prompt.Body, set.FindSystem(name[0])?.Body, prompt.Variables.ToArray(), prompt.EnableTools, prompt.MaxTokens, "system");
+    }
+
+    /// <summary>503: the published prompts, or this one, cannot be used now. The engine tries again.</summary>
+    private static IResult Unavailable() => Results.Json(
+        new { error = "The prompt store's prompts are not available", code = PromptStoreService.UnavailableCode }, statusCode: StatusCodes.Status503ServiceUnavailable);
+
+    private static IResult NotResolved(TammaError error) => error.Code == PromptStoreService.UnavailableCode
+        ? Unavailable()
+        : Results.NotFound(new { error = "No prompt available for this role/action" });
 
     // =======================================================================
     // User role+action overrides
@@ -105,9 +94,10 @@ public static class PromptEndpoints
         string action,
         PromptStoreService store,
         ClaimsPrincipal principal,
-        ITenantContext tenantContext)
+        ITenantContext tenantContext,
+        PublishedPromptState published)
     {
-        if (!RoleActionParsing.TryParsePair(role, action, out _, out _, out var parseError))
+        if (!RoleActionParsing.TryParsePrompt(role, action, published, out var parseError))
         {
             return parseError;
         }
@@ -123,9 +113,9 @@ public static class PromptEndpoints
                 return Results.NotFound(new { error = "no_active_tenant" });
             resolved = await store.ResolveRoleActionForTenantAsync(tenantId, role, action);
         }
-        catch (TammaError)
+        catch (TammaError ex)
         {
-            return Results.NotFound(new { error = "No prompt available for this role/action" });
+            return NotResolved(ex);
         }
 
         var sourceLabel = resolved.Source switch
@@ -152,9 +142,10 @@ public static class PromptEndpoints
         UpsertPromptRequest req,
         PromptStoreService store,
         ClaimsPrincipal principal,
-        ITenantContext tenantContext)
+        ITenantContext tenantContext,
+        PublishedPromptState published)
     {
-        if (!RoleActionParsing.TryParsePair(role, action, out _, out _, out var parseError))
+        if (!RoleActionParsing.TryParsePrompt(role, action, published, out var parseError))
         {
             return parseError;
         }
@@ -207,9 +198,10 @@ public static class PromptEndpoints
         string action,
         PromptStoreService store,
         ClaimsPrincipal principal,
-        ITenantContext tenantContext)
+        ITenantContext tenantContext,
+        PublishedPromptState published)
     {
-        if (!RoleActionParsing.TryParsePair(role, action, out _, out _, out var parseError))
+        if (!RoleActionParsing.TryParsePrompt(role, action, published, out var parseError))
         {
             return parseError;
         }
@@ -300,9 +292,10 @@ public static class PromptEndpoints
         RenderPromptRequest req,
         PromptStoreService store,
         ClaimsPrincipal principal,
-        ITenantContext tenantContext)
+        ITenantContext tenantContext,
+        PublishedPromptState published)
     {
-        if (!RoleActionParsing.TryParsePair(role, action, out _, out _, out var parseError))
+        if (!RoleActionParsing.TryParsePrompt(role, action, published, out var parseError))
         {
             return parseError;
         }
@@ -335,13 +328,12 @@ public static class PromptEndpoints
             (resolved, rendered) = await store.RenderRoleActionAsync(
                 userId, tenantId, role, action, variables);
         }
-        catch (TammaError)
+        catch (TammaError ex)
         {
-            return Results.NotFound(new { error = "No prompt available for this role/action" });
+            return NotResolved(ex);
         }
 
-        // Version is sourced from the resolved override row when present, else 1
-        // (system-shipped templates are unversioned in the SystemPrompts registry).
+        // Version is the override row's, else the published prompt's.
         // Field names match the TS RenderedPrompt contract (audit prompts/003).
         return Results.Ok(new RenderedPromptResponse(
             Role: resolved.Role,
@@ -351,7 +343,8 @@ public static class PromptEndpoints
             RenderedSystemPrompt: rendered.SystemPrompt,
             EnableTools: resolved.EnableTools,
             MaxTokens: resolved.MaxTokens,
-            UnresolvedVariables: rendered.Unresolved.ToArray()));
+            UnresolvedVariables: rendered.Unresolved.ToArray(),
+            SystemPromptSha256: resolved.SystemPromptSha256));
     }
 
     // =======================================================================

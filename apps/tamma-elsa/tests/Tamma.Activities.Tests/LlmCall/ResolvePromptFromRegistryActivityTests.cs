@@ -116,6 +116,7 @@ public class ResolvePromptFromRegistryActivityTests
             renderedSystemPrompt = "You are a developer.",
             enableTools = true,
             maxTokens = 8192,
+            systemPromptSha256 = "abc",
         });
         var handler = new StubHandler(req =>
         {
@@ -128,7 +129,7 @@ public class ResolvePromptFromRegistryActivityTests
         });
 
         using var client = new HttpClient(handler);
-        var (rendered, systemPrompt, enableTools, maxTokens) = await ResolvePromptFromRegistryActivity.CallResolveAsync(
+        var (rendered, systemPrompt, enableTools, maxTokens, systemPromptSha256) = await ResolvePromptFromRegistryActivity.CallResolveAsync(
             client, "http://test", "developer", "implement-feature", tenantId: "t-1",
             variables: new Dictionary<string, object>());
 
@@ -136,6 +137,7 @@ public class ResolvePromptFromRegistryActivityTests
         systemPrompt.Should().Be("You are a developer.");
         enableTools.Should().BeTrue();
         maxTokens.Should().Be(8192);
+        systemPromptSha256.Should().Be("abc");
     }
 
     [Test]

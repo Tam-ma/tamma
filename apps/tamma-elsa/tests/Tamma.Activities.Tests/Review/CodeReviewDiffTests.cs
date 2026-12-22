@@ -4,7 +4,6 @@ using NUnit.Framework;
 using Tamma.Activities.LlmCall.Models;
 using Tamma.Activities.Review;
 using Tamma.Activities.Tests.Workflows;
-using Tamma.Api.Auth;
 using Tamma.ElsaServer.Workflows;
 
 namespace Tamma.Activities.Tests.Review;
@@ -70,15 +69,6 @@ public class CodeReviewDiffTests
         vars["diff"].Should().Be("diff --git a/x b/x\n+1\n");
         vars["reviewCommentsJson"].Should().Be("[{\"body\":\"nit\"}]");
         vars["prDescription"].ToString().Should().Contain("PR #42").And.Contain("feature/x into main");
-    }
-
-    [Test]
-    public void AnalyzeVariables_CoverEveryVariableTheTemplateDeclaresExceptConventions()
-    {
-        var cell = SystemPrompts.GetRoleAction("senior_developer", "code-review")!;
-        var vars = CodeReviewWorkflow.BuildAnalyzeVariables(1, null, null, null, null, null);
-
-        cell.Variables.Except(new[] { "conventions" }).Should().BeSubsetOf(vars.Keys);
     }
 
     [Test]

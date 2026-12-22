@@ -97,6 +97,9 @@ public class ResolvePromptFromRegistryActivity : TammaAsyncActivity
     [Output(Description = "Resolved system prompt")]
     public Output<string> ResolvedSystemPrompt { get; set; } = default!;
 
+    [Output(Description = "Hash of the published role system prompt this prompt goes with; empty for a tenant's own")]
+    public Output<string?> SystemPromptSha256 { get; set; } = default!;
+
     /// <summary>
     /// The caller's word on tools: <c>false</c> = no tools, whatever the prompt says; <c>true</c> or
     /// null = the prompt decides. A caller can turn tools off but never on: a prompt (or a tenant's
@@ -150,6 +153,7 @@ public class ResolvePromptFromRegistryActivity : TammaAsyncActivity
             // A raw prompt carries no builder feedback: mark any heading-like line as input (#726).
             ResolvedPrompt.Set(context, fallback is null ? null : PromptFeedbackHeading.Neutralise(fallback, PromptFeedbackHeading.NoTrustedIds));
             ResolvedSystemPrompt.Set(context, "");
+            SystemPromptSha256?.Set(context, "");
             EnableTools.Set(context, false);
             MaxTokens.Set(context, 4096);
             context.TransientProperties["resolvedPromptLength"] = fallback?.Length ?? 0;
@@ -196,12 +200,13 @@ public class ResolvePromptFromRegistryActivity : TammaAsyncActivity
             variables = JsonSerializer.Deserialize<Dictionary<string, object>>(variablesJson);
         }
 
-        var (rendered, systemPrompt, enableTools, maxTokens) = await CallResolveAsync(
+        var (rendered, systemPrompt, enableTools, maxTokens, systemPromptSha256) = await CallResolveAsync(
             httpClient, callbackUrl!, role, action, tenantId,
             variables ?? new Dictionary<string, object>(), Logger);
 
         ResolvedPrompt.Set(context, rendered);
         ResolvedSystemPrompt.Set(context, systemPrompt);
+        SystemPromptSha256?.Set(context, systemPromptSha256);
         var callerEnableTools = CallerEnableTools.GetOrDefault(context);
         var effectiveTools = EffectiveEnableTools(enableTools, callerEnableTools);
         if (enableTools && !effectiveTools)
@@ -240,7 +245,7 @@ public class ResolvePromptFromRegistryActivity : TammaAsyncActivity
     ///     (auth/policy — retrying won't help).</item>
     /// </list>
     /// </exception>
-    public static async Task<(string Rendered, string SystemPrompt, bool EnableTools, int MaxTokens)> CallResolveAsync(
+    public static async Task<(string Rendered, string SystemPrompt, bool EnableTools, int MaxTokens, string? SystemPromptSha256)> CallResolveAsync(
         HttpClient httpClient,
         string callbackUrl,
         string role,
@@ -336,7 +341,9 @@ public class ResolvePromptFromRegistryActivity : TammaAsyncActivity
         var enableTools = result.TryGetProperty("enableTools", out var et) && et.GetBoolean();
         var maxTokens = result.TryGetProperty("maxTokens", out var mt) ? mt.GetInt32() : 4096;
 
-        return (rendered, systemPrompt, enableTools, maxTokens);
+        var systemPromptSha256 = result.TryGetProperty("systemPromptSha256", out var sha) ? sha.GetString() : null;
+
+        return (rendered, systemPrompt, enableTools, maxTokens, systemPromptSha256);
     }
 
     /// <summary>

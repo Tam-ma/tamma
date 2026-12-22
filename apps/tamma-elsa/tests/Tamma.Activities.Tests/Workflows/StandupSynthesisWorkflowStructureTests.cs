@@ -90,21 +90,6 @@ public class StandupSynthesisWorkflowStructureTests
     }
 
     [Test]
-    public void TheTemplate_DeclaresEveryVariableTheBindingSends()
-    {
-        var template = Tamma.Api.Auth.SystemPrompts.GetRoleAction(
-            AgentRole.ScrumMaster.ToWire(), AgentAction.SynthesizeStandup.ToWire());
-
-        template.Should().NotBeNull();
-        template!.EnableTools.Should().BeFalse("the digest is written from the events it is given");
-        template.Variables.Should().Contain(new[] { "eventWindowJson", "sprintPlanJson", "previousDigest", "repairNotes" });
-        template.Template.Should().Contain("{{repairNotes}}")
-            .And.Contain("eventId")
-            .And.Contain("owningRole")
-            .And.NotContain("cites the window", "a finding must cite an event, not the window as a whole");
-    }
-
-    [Test]
     public void Workflow_RoutesOnlyTypedValues()
         => AllActivities().OfType<FlowDecision>().Select(d => d.Id).Should().BeEquivalentTo(new[]
         {

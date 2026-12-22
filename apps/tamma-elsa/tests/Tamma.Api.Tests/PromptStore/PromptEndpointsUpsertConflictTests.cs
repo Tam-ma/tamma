@@ -11,6 +11,7 @@ using Tamma.Api.Auth;
 using Tamma.Api.Dtos.Prompts;
 using Tamma.Api.Endpoints;
 using Tamma.Api.Services.PromptStore;
+using Tamma.Api.Tests.PromptStore.Published;
 using Tamma.Data;
 using Tamma.Data.Entities;
 using Tamma.Data.Repositories;
@@ -43,7 +44,7 @@ public class PromptEndpointsUpsertConflictTests
         // IMP-2: PromptStoreService constructor takes events; internal ctor used for
         // tests that mock the repo (no events needed — the mock throws before the
         // emit path is reached).
-        var store = new PromptStoreService(repo.Object);
+        var store = new PromptStoreService(repo.Object, MadeUpPrompts.State());
         var tenantContext = new TenantContext();
         tenantContext.SetTenantId(Guid.NewGuid());
 
@@ -58,7 +59,7 @@ public class PromptEndpointsUpsertConflictTests
                 MaxTokens: 4096),
             store: store,
             principal: PrincipalWith(Guid.Parse("11111111-1111-1111-1111-111111111111")),
-            tenantContext: tenantContext);
+            tenantContext: tenantContext, published: MadeUpPrompts.State());
 
         await AssertIsConflict(result);
     }
@@ -70,7 +71,7 @@ public class PromptEndpointsUpsertConflictTests
         repo.Setup(r => r.UpsertAsync(It.IsAny<PromptOverride>(), It.IsAny<Guid?>()))
             .ThrowsAsync(MakeUniqueViolation());
 
-        var store = new PromptStoreService(repo.Object);
+        var store = new PromptStoreService(repo.Object, MadeUpPrompts.State());
         var tenantContext = new TenantContext();
         tenantContext.SetTenantId(Guid.NewGuid());
 

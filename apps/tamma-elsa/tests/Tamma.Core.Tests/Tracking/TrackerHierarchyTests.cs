@@ -62,7 +62,7 @@ public class TrackerHierarchyTests
     public void Missing_rule_fails_loud()
     {
         // The pure Build core driven with a synthetic rule set missing a
-        // member — the PromptFileLoader.Build assertion shape (AC16).
+        // member (AC16).
         var missingSpike = new[]
         {
             (WorkItemKind.Epic, true),

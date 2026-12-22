@@ -417,6 +417,18 @@ public class LlmCallWorkflowExecutionTests
         api.EnableToolLoopSent.Should().Equal(new[] { false });
     }
 
+    [Test]
+    public async Task EveryModelCall_NamesTheSystemPromptItsPromptWasRenderedWith()
+    {
+        // The prompt store may be refreshed between the render and the calls, retries included.
+        var api = new FakeLlmApi { Ranked = ["anthropic"], RenderEnableTools = false, RenderSystemPromptSha256 = "abc" }
+            .Script("anthropic", Fail(503), Ok("done"));
+
+        await RunTypedAsync(api, enableTools: null);
+
+        api.SystemPromptSha256Sent.Should().Equal("abc", "abc");
+    }
+
     // Review of #742: the legacy InputJson path set the loop flag but not the caller's value,
     // so a prompt with tools on overruled an InputJson that said enableToolLoop: false.
     [TestCase(false, false)]
@@ -629,6 +641,12 @@ public class LlmCallWorkflowExecutionTests
         /// <summary>The tenant the prompt was rendered for; null when never rendered.</summary>
         public string? RenderTenant { get; private set; }
 
+        /// <summary>The system prompt's hash the render answers with.</summary>
+        public string? RenderSystemPromptSha256 { get; set; }
+
+        /// <summary>The system prompt's hash each model call was sent with, in order.</summary>
+        public List<string?> SystemPromptSha256Sent { get; } = new();
+
         /// <summary>The enableToolLoop each model call was sent with, in order.</summary>
         public List<bool> EnableToolLoopSent { get; } = new();
 
@@ -657,7 +675,7 @@ public class LlmCallWorkflowExecutionTests
                 var tools = !string.IsNullOrEmpty(RenderTenant) && TenantOverrideEnableTools is bool o ? o : RenderEnableTools;
                 return tools is null
                     ? new HttpResponseMessage(HttpStatusCode.NotFound)
-                    : Json(new { renderedTemplate = "write it", renderedSystemPrompt = "", enableTools = tools.Value, maxTokens = 4096 });
+                    : Json(new { renderedTemplate = "write it", renderedSystemPrompt = "", enableTools = tools.Value, maxTokens = 4096, systemPromptSha256 = RenderSystemPromptSha256 });
             }
             if (request.Method == HttpMethod.Post && request.RequestUri?.AbsolutePath == "/api/engine/events")
             {
@@ -672,6 +690,7 @@ public class LlmCallWorkflowExecutionTests
             var provider = body["provider"]?.GetValue<string>() ?? "";
             _calls.AddOrUpdate(provider, 1, (_, n) => n + 1);
             Prompts[provider] = body["prompt"]?.GetValue<string>() ?? "";
+            lock (SystemPromptSha256Sent) SystemPromptSha256Sent.Add(body["systemPromptSha256"]?.GetValue<string>());
             lock (EnableToolLoopSent) EnableToolLoopSent.Add(body["enableToolLoop"]?.GetValue<bool>() ?? false);
 
             if (!_scripts.TryGetValue(provider, out var queue) || queue.Count == 0)

@@ -4,6 +4,7 @@ using Moq;
 using NUnit.Framework;
 using Tamma.Api.Services.Agents;
 using Tamma.Api.Services.PromptStore;
+using Tamma.Api.Tests.PromptStore.Published;
 using Tamma.Core;
 using Tamma.Data.Entities;
 using Tamma.Data.Repositories;
@@ -28,7 +29,7 @@ public class PersonaPromptResolverTests
     public void SetUp()
     {
         _repo = new Mock<IPromptRepository>(MockBehavior.Loose);
-        _store = new PromptStoreService(_repo.Object);
+        _store = new PromptStoreService(_repo.Object, MadeUpPrompts.State());
         _resolver = new PersonaPromptResolver(_store, NullLogger<PersonaPromptResolver>.Instance);
     }
 
@@ -48,11 +49,11 @@ public class PersonaPromptResolverTests
         _repo.Setup(r => r.GetByTenantAsync(tenantId, "role-system", "developer", null))
             .ReturnsAsync((PromptOverride?)null);
 
-        // No override → shipped SystemPrompts.RoleSystemPrompts["developer"].
+        // No override → the published text.
         var text = await _resolver.ResolveAsync(
             Principal.ForTenant(tenantId), "developer", action: null);
 
-        text.Should().NotBeNullOrWhiteSpace();
+        text.Should().Be(MadeUpPrompts.System("developer"));
     }
 
     [Test]

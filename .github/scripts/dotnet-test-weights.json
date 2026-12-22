@@ -464,7 +464,6 @@
   "Tamma.Api.Tests.PromptStore.PromptEndpointsTenantAdminTests": 0.13,
   "Tamma.Api.Tests.PromptStore.PromptEndpointsUpsertConflictTests": 0.01,
   "Tamma.Api.Tests.PromptStore.PromptEventsServiceTests": 0.02,
-  "Tamma.Api.Tests.PromptStore.PromptFileLoaderTests": 0.1,
   "Tamma.Api.Tests.PromptStore.PromptManagePermissionTests": 0.0,
   "Tamma.Api.Tests.PromptStore.PromptOverridesPrincipalXorMigrationTests": 0.05,
   "Tamma.Api.Tests.PromptStore.PromptRenderTests": 0.0,

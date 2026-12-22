@@ -50,7 +50,7 @@ internal static class MediatedLlmText
         // This path passed no action, which (a) hid the call's identity from the
         // audit tags and (b) left the scripted provider's role/action key empty —
         // every TDD/debug single-shot missed its cell ("[tester/, *]"). Callers
-        // pass their canonical wire action (a real Prompts/{role}/{action}.md cell).
+        // pass their canonical wire action (a real cell of the taxonomy).
         string? action = null)
     {
         var apiClient = context.GetRequiredService<TammaApiClient>();

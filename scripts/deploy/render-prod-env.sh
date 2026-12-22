@@ -33,6 +33,10 @@ REQUIRED=(
   CRANL_ENCRYPTION_KEY
   TAMMA_SECRET_STORE_KEK_PRIMARY
   TAMMA_APP_DB_PASSWORD
+  # The signed flow store the API reads its prompts from (the Brain cells' settings).
+  TAMMA_BRAIN_FLOWS_RELAY_URL
+  TAMMA_BRAIN_FLOWS_RELAY_KEY_ID
+  TAMMA_BRAIN_FLOWS_RELAY_KEY
 )
 
 # May be empty (the compose files default them).
@@ -42,10 +46,6 @@ OPTIONAL=(
   TAMMA_GITHUB_REPO
   ANTHROPIC_API_KEY
   TAMMA_SERVICE_API_KEY
-  # The signed flow store the API reads its prompts from (the Brain cells' settings).
-  TAMMA_BRAIN_FLOWS_RELAY_URL
-  TAMMA_BRAIN_FLOWS_RELAY_KEY_ID
-  TAMMA_BRAIN_FLOWS_RELAY_KEY
 )
 
 # Same for every production deploy.

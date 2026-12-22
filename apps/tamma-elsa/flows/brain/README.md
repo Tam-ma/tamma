@@ -47,7 +47,7 @@ The store is a cell's only source of flows.
 | `TAMMA_BRAIN_FLOWS_REFRESH_MINUTES` | `RefreshMinutes` | minutes between checks, 1–1440, default 5 |
 
 `Tamma.Api` reads the prompts of the same store with the same variables. It keeps its last good set in the
-control-plane tables `kept_prompt_sets` and `kept_prompts`.
+control-plane tables `kept_prompt_sets` and `kept_prompts`. It has no prompts of its own.
 
 The cell holds no storage credential. It asks the gateway's relay for one object at a time and signs each
 request (HMAC-SHA256 over the path, the time and the key id); the relay refuses anything unsigned.
