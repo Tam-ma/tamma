@@ -126,7 +126,10 @@ public static class Program
                 var calls = library.Prepend(flow).Any(f => CatalogFlowPolicy.EffectiveSpecOf(f) is { } spec && CatalogFlowPolicy.NeedsCallsAndFill(spec));
                 // And for a panel: every seat approves, unless a stub says otherwise.
                 var seats = library.Prepend(flow).Any(f => CatalogFlowPolicy.EffectiveSpecOf(f) is { } spec && CatalogFlowPolicy.NeedsSeats(spec));
+                // It runs no model, so it needs no prompt either.
+                var prompts = library.Prepend(flow).Any(f => CatalogFlowPolicy.EffectiveSpecOf(f) is { } spec && CatalogFlowPolicy.NeedsStagePrompts(spec));
                 var capabilities = options.Capabilities
+                    .Union(prompts ? new[] { BrainCellCapabilities.StagePrompts } : Array.Empty<string>())
                     .Union(seats ? new[] { BrainCellCapabilities.Seats } : Array.Empty<string>())
                     .Union(perTarget ? new[] { BrainCellCapabilities.ForEachFlows } : Array.Empty<string>())
                     .Union(repeats ? new[] { BrainCellCapabilities.ForEach } : Array.Empty<string>())

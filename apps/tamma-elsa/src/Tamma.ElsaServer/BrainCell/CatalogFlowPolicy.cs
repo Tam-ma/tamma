@@ -207,6 +207,11 @@ public sealed record CatalogStageSpec
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public CatalogText? Brief { get; init; }
 
+    /// <summary>The stored prompt the step works with. The brief comes after it, with what is specific to this step.</summary>
+    [JsonPropertyName("prompt")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public CatalogStagePrompt? Prompt { get; init; }
+
     [JsonPropertyName("output_schema")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? OutputSchema { get; init; }
@@ -560,6 +565,7 @@ public static partial class CatalogFlowPolicy
         ValidateSubFlows(spec.Stages, errors);
         ValidateForEach(spec.Stages, errors);
         ValidateSeats(spec.Stages, errors);
+        ValidatePrompts(spec.Stages, errors);
         if (spec.UsesRoutes)
         {
             ValidateRoutes(spec, specJson, errors);
@@ -614,6 +620,7 @@ public static partial class CatalogFlowPolicy
                 if (stage?.Routes?.Values.Any(HasQuestions) == true) Need(BrainEngine.SpecAskQuestionsFrom);
                 if (stage?.Seats is not null) Need(BrainEngine.SpecSeats);
                 if (stage?.Pass is not null) Need(BrainEngine.SpecPass);
+                if (stage?.Prompt is not null) Need(BrainEngine.SpecPrompt);
                 if (stage?.Routes?.Values.SelectMany(NextFlowsIn).Any() == true) Need(BrainEngine.SpecNextFlow);
             }
             return needed;
@@ -878,7 +885,7 @@ public static partial class CatalogFlowPolicy
             Targets = receipt.Targets is >= 0 and <= CatalogReport.MaxCount ? receipt.Targets : null,
             Calls = receipt.Calls is { } calls && CatalogCalls.AreWellFormed(calls) ? calls : null,
             Votes = receipt.Votes is { } votes && votes.Fits(MaxSeats) ? votes : null,
-            ReasonCode = CatalogFillReasons.IsKnown(receipt.ReasonCode) ? receipt.ReasonCode : null,
+            ReasonCode = CatalogFillReasons.IsKnown(receipt.ReasonCode) || CatalogPromptReasons.IsKnown(receipt.ReasonCode) ? receipt.ReasonCode : null,
         });
     }
 
@@ -1000,6 +1007,7 @@ public static partial class CatalogFlowPolicy
             RecommendedTier = tier,
             Brief = brief,
             BriefFill = stage.Brief?.Template,
+            Prompt = stage.Prompt,
             AfterCalls = stage.After?.Count,
             AcceptanceChecks = stage.AcceptanceChecks?.ToList() ?? new List<string>(),
             ExactCalls = calls,
@@ -1151,6 +1159,15 @@ public static partial class CatalogFlowPolicy
             var message = $"Stage '{stage.StageId}' did not start: a text could not be filled ({notFilled}).";
             // It returned nothing, so what it did in an earlier attempt, if any, is all there is.
             return RouteBudget(Fail(progressed with { StagesWithResult = state.StagesWithResult }, stage, notFilled, message, canUndo: false), stage, neverStarted: true);
+        }
+
+        // Trying again finds the same prompt, so this takes no retry. Earlier work, also of this stage, is still undone.
+        if (PromptProblem(stage, receipt) is { } promptProblem)
+        {
+            var ranBefore = state.StagesWithResult.Count > 0 || state.Attempts.ContainsKey(stage.StageId);
+            var failed = Fail(progressed with { StagesWithResult = state.StagesWithResult }, stage, promptProblem,
+                $"Stage '{stage.StageId}' did not start: its prompt could not be used ({promptProblem}).", canUndo: !routed && ranBefore);
+            return routed ? RouteBudget(failed, stage, neverStarted: true) : failed with { StagesWithResult = state.StagesWithResult };
         }
 
         var targets = stage.ForEach is null ? null : CatalogTargets.CountOf(receipt.Items);

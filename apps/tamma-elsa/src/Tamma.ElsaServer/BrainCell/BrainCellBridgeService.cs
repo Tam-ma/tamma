@@ -163,6 +163,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     public const string PropSeats = "Tamma:BrainCell:Seats";
     /// <summary>"true" when the flow, or a pinned child flow, has a stage that runs a flow per target.</summary>
     public const string PropForEachFlows = "Tamma:BrainCell:ForEachFlows";
+    /// <summary>"true" when the flow, or a pinned child flow, has a stage that names a stored prompt.</summary>
+    public const string PropStagePrompts = "Tamma:BrainCell:StagePrompts";
     /// <summary>The flows a run a client started may offer at its end, each with the version pinned at start: <c>{ id: version }</c>.</summary>
     public const string PropNextFlows = "Tamma:BrainCell:NextFlows";
     /// <summary><c>true</c> or <c>false</c>, fixed at start: the flow, or one it starts, can change something outside the run's worktree.</summary>
@@ -354,6 +356,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                     return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required");
                 if (PropString(existingState, PropForEachFlows) is not null && !BrainCellCapabilities.Has(request.Capabilities, BrainCellCapabilities.ForEachFlows))
                     return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required");
+                if (PropString(existingState, PropStagePrompts) is not null && !BrainCellCapabilities.Has(request.Capabilities, BrainCellCapabilities.StagePrompts))
+                    return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required");
                 await ResendEndEventsAsync(existingState, ct).ConfigureAwait(false);
                 _logger.LogDebug("Brain cell start replay for run {RunId} -> instance {InstanceId}",
                     request.RunId, existingState.Id);
@@ -525,6 +529,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             (NeedsCallsAndFill(flow) || below.Any(s => s.CallsAndFill), PropCallsAndFill, BrainCellCapabilities.CallsAndFill),
             (HasSeats(flow) || below.Any(s => s.Seats), PropSeats, BrainCellCapabilities.Seats),
             (RunsFlowPerTarget(flow) || below.Any(s => s.ForEachFlows), PropForEachFlows, BrainCellCapabilities.ForEachFlows),
+            (HasStagePrompts(flow) || below.Any(s => s.StagePrompts), PropStagePrompts, BrainCellCapabilities.StagePrompts),
         }.Where(n => n.Needed).ToList();
         if (needed.Any(n => !BrainCellCapabilities.Has(capabilities, n.Capability)))
             return (null, BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "client_update_required"));
@@ -606,7 +611,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             if (!string.Equals(directive.StageId, request.StageId, StringComparison.Ordinal))
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "stage_mismatch");
             // Every workflow but a catalog flow would keep it as it is, so it must be a closed code, where it means something.
-            if (request.Receipt.ReasonCode is { } reasonCode && !(CatalogFillReasons.IsKnown(reasonCode) && IsCatalogRun(state)))
+            if (request.Receipt.ReasonCode is { } reasonCode && !((CatalogFillReasons.IsKnown(reasonCode) || CatalogPromptReasons.IsKnown(reasonCode)) && IsCatalogRun(state)))
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "invalid_reason_code");
             if (UnaskedField(directive, request.Receipt) is { } unasked)
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, unasked);
@@ -677,8 +682,10 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             if (ended.All(i => i.Status == CatalogTargets.Succeeded)
                 && WaitForDesktopStepActivity.OutcomeForReceipt(BrainCellWire.Serialize(receipt)) != WaitForDesktopStepActivity.OutcomeSucceeded) return "invalid_items";
         }
-        if (receipt is { Items: null, Report: null, Hashes: null, Calls: null, Votes: null, Targets: null }) return null;
+        var promptReason = CatalogPromptReasons.IsKnown(receipt.ReasonCode);
+        if (!promptReason && receipt is { Items: null, Report: null, Hashes: null, Calls: null, Votes: null, Targets: null }) return null;
         var step = directive is { Kind: DesktopDirectiveKinds.Execute, StepJson: { } json } ? BrainCellWire.Deserialize<InternalStep>(json) : null;
+        if (promptReason && (receipt.Status != ReceiptStatus.Failed || step?.Prompt is null)) return "unexpected_reason_code";
         if (receipt.Targets is { } targets)
         {
             if ((step?.CountTargets ?? directive.CountTargets) != true) return "unexpected_targets";
@@ -2287,7 +2294,9 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         // Of a flow the parent runs per target: which of index and count its contract declares.
         [property: JsonPropertyName("target_inputs"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] List<string>? TargetInputs = null,
         // The flow, or one below it, can change something outside the run's worktree.
-        [property: JsonPropertyName("delivers_changes"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool DeliversChanges = false);
+        [property: JsonPropertyName("delivers_changes"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool DeliversChanges = false,
+        // The same for a stage that names a stored prompt.
+        [property: JsonPropertyName("stage_prompts"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool StagePrompts = false);
 
     /// <summary>
     /// The versions a run of <paramref name="flow"/> starts its children on, fixed for the whole run: the
@@ -2329,7 +2338,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 HasSeats(sub) || below.Values.Any(s => s.Seats),
                 RunsFlowPerTarget(sub) || below.Values.Any(s => s.ForEachFlows),
                 RunsFlowPerTarget(flow, subId) ? FactsOf(sub)?.TargetInputs : null,
-                Delivers(sub) || below.Values.Any(s => s.DeliversChanges));
+                Delivers(sub) || below.Values.Any(s => s.DeliversChanges),
+                HasStagePrompts(sub) || below.Values.Any(s => s.StagePrompts));
         }
         return (pins, null);
     }
@@ -2349,6 +2359,9 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
 
     private bool HasSeats(ResolvedFlow flow)
         => FactsOf(flow)?.Spec is { } spec && CatalogFlowPolicy.NeedsSeats(spec);
+
+    private bool HasStagePrompts(ResolvedFlow flow)
+        => FactsOf(flow)?.Spec is { } spec && CatalogFlowPolicy.NeedsStagePrompts(spec);
 
     private bool Delivers(ResolvedFlow flow) => FactsOf(flow)?.DeliversChanges ?? true;
 

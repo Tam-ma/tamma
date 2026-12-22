@@ -116,7 +116,7 @@ stages takes the exact versions the index pins for it instead. Directives, event
 
 ## Engine versions
 
-`BrainEngine.ApiVersion` (now 11) rises when the activities, their inputs, the catalog spec fields, the
+`BrainEngine.ApiVersion` (now 13) rises when the activities, their inputs, the catalog spec fields, the
 bridge protocol or the event shapes change. `BrainEngine.Introduced` and `SpecFieldsIntroduced` record
 which engine added each activity, input or spec field; the
 catalog's `engines` table lists them, with the bridge protocols each engine speaks. A test fails
@@ -578,7 +578,7 @@ The client does not start the step or show the question, and gives a `reason_cod
 - For a question it is in the respond request, instead of `choice`. The gate fails, and nothing is approved. Its
   `failed` route may not go on, and neither may a choice or fallback of an `ask` on that route. Anything else is
   refused with `400`: `invalid_reason_code`, or `unexpected_reason_code` on a wait without such a text.
-- A receipt's `reason_code` must be one of these two as well, and only a catalog flow takes one. Anything else is
+- A receipt's `reason_code` must be one of these two as well, or one of the two for a `prompt` (engine 13), and only a catalog flow takes one. Anything else is
   `400 invalid_reason_code`, and nothing of it is stored.
 
 ## Panels, offered flows and the end event (engine 10)
@@ -708,6 +708,47 @@ counts as one that may have changed something.
 
 The client must declare the capability `for_each_flows`, also when only a child flow has such a stage. Without it:
 `422 client_update_required`, and no run is made. `for_each` is needed only for a stage that repeats a step of its own.
+
+## A stored prompt for a step (`prompt`, engine 13)
+
+A stage can name a prompt of the prompt store (`src/Tamma.Api/Prompts/<role>/<action>.md`) instead of repeating its
+guidance in the brief:
+
+```json
+{ "stage_id": "threats", "title": "Threat model", "role": "security", "kind": "work", "reads_stages": ["design"],
+  "prompt": { "role": "security", "action": "threat-model" },
+  "brief": "Input: the design. Output: one entry per threat. Done when every asset in the design has one." }
+```
+
+- Only on `work` and `review_vote` stages, also with `seats` or `for_each`, and not with `sub_flow`. It has `role` and
+  `action` and no other field, and the pair must be in the prompt store's list (`RolePhaseMap.EligibleActions`).
+- `prompt.role` only finds the prompt. The stage's `role` still says who does the work.
+- The `brief` is required next to it. It says what is specific to this step: its inputs, its outputs, and when it is done.
+
+**On the wire** the step has the same `prompt`, next to `stage_id`, `brief` and `reads_stages`, each time it is sent. It is
+left out on a step without one. The cell never sends the prompt's text or its variables.
+
+**The client** finds the text and fills in its variables:
+
+1. The project's edit of the prompt, else the person's, else the built-in one.
+2. The step's brief comes after it. Where the two differ on the output format, the brief wins.
+3. With `seats`, every seat gets it. With `for_each`, every target does.
+4. A prompt that is missing or cannot be filled is a failed step. The client never leaves it out and works from the brief alone.
+
+The receipt is then `failed` with one of these codes, spelled with the dot:
+
+| `reason_code` | Meaning |
+|---|---|
+| `prompt.not_found` | there is no such prompt on this client |
+| `prompt.template_invalid` | the prompt is there but could not be filled |
+
+- The stage fails at once with that reason and takes its `failed` route or `on_fail`. No retry is spent, since trying again
+  finds the same prompt; a person's `retry` still runs it again. Only earlier work is undone.
+- On a receipt that is not `failed`, or for a step without `prompt`, the codes are `400 unexpected_reason_code`, and the run
+  stays where it is.
+
+The client must declare the capability `stage_prompts`, also when only a child flow has such a stage. Without it:
+`422 client_update_required`, no run is made, and the catalog leaves the flow out.
 
 ## The workflow catalog
 
