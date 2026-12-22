@@ -1,6 +1,6 @@
 {
   "catalog_version": 1,
-  "engine_version": 2,
+  "engine_version": 4,
   "engines": [
     {
       "engine": 1,
@@ -44,7 +44,8 @@
         "Tamma.BrainCell.WaitForDesktopStepActivity",
         "Tamma.BrainCell.WaitForHumanResponseActivity"
       ],
-      "inputs_added": []
+      "inputs_added": [],
+      "spec_fields_added": []
     },
     {
       "engine": 2,
@@ -59,7 +60,35 @@
         "Tamma.BrainCell.InitCatalogFlow",
         "Tamma.BrainCell.PrepareCatalogStep"
       ],
-      "inputs_added": []
+      "inputs_added": [],
+      "spec_fields_added": []
+    },
+    {
+      "engine": 3,
+      "protocol_versions": [
+        "v1",
+        "v2",
+        "v3"
+      ],
+      "activities_added": [],
+      "inputs_added": [],
+      "spec_fields_added": [
+        "stages.reads_stages"
+      ]
+    },
+    {
+      "engine": 4,
+      "protocol_versions": [
+        "v1",
+        "v2",
+        "v3"
+      ],
+      "activities_added": [],
+      "inputs_added": [],
+      "spec_fields_added": [
+        "stages.on_fail",
+        "stages.only_on_fail"
+      ]
     }
   ],
   "activities": [

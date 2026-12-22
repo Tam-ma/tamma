@@ -105,8 +105,9 @@ starts, to the newest version in each pinned range, and recorded on the run. Dir
 
 ## Engine versions
 
-`BrainEngine.ApiVersion` (now 1) rises when the activities, their inputs, the bridge protocol or the
-event shapes change. `BrainEngine.Introduced` records which engine added each activity or input; the
+`BrainEngine.ApiVersion` (now 4) rises when the activities, their inputs, the catalog spec fields, the
+bridge protocol or the event shapes change. `BrainEngine.Introduced` and `SpecFieldsIntroduced` record
+which engine added each activity, input or spec field; the
 catalog's `engines` table lists them, with the bridge protocols each engine speaks. A test fails
 when a file's `requires.engine` is lower than what it uses.
 
@@ -117,6 +118,41 @@ newer cell picks them up where they stopped.
 
 `GET /internal/brain/v1/manifest` on a running cell lists the cell version, engine version, protocol
 versions and every flow version it has, with its hash. It is generated on request.
+
+## Reading earlier steps (`reads_stages`, engine 3)
+
+A `work` or `review_vote` stage in a catalog spec can list the stages whose output it needs:
+
+```json
+{ "stage_id": "apply", "title": "Apply", "role": "devops", "kind": "work", "reads_stages": ["inspect", "plan"] }
+```
+
+- At most 8 stage ids, each once. Not the stage itself, and not a gate.
+- A later stage is allowed only when the flow can loop back from it within `max_revise_rounds`, such as
+  a rework stage that reads the review.
+- The step sent to the client names the listed stages. The outputs stay on the client's computer; the
+  client adds them to the step, and stops a step that changes something when an output is missing.
+- A stage without a result is left out only where that is expected: a later stage before the run has
+  looped back from it, and any stage an undo reads.
+
+## Undoing after a failure (`on_fail`, engine 4)
+
+```json
+{ "stage_id": "apply",  "title": "Apply",  "role": "devops", "kind": "work", "on_fail": { "goto": "undo" } },
+{ "stage_id": "undo",   "title": "Undo",   "role": "devops", "kind": "work", "only_on_fail": true, "reads_stages": ["apply"] }
+```
+
+- When a stage has used its retries, the run goes to `on_fail.goto`: a later stage marked `only_on_fail`.
+- `only_on_fail` stages that follow each other run in order, then the run ends. Put a failure report
+  there too. A run without a failure skips them.
+- The run then ends as `escalate` with the reason `failed_and_undone`, never as `complete`. If an undo
+  stage fails or its approval is refused, the run stops with `undo_failed` and names both stages.
+- A refused action, or a "no" to a stage's own approval, ends the run without undo: that stage changed
+  nothing. After an earlier change, use a gate stage with its own `on_fail`; it covers a "no" and an
+  expired wait.
+- The step budget does not cut an undo short. When it runs out after a stage with `on_fail`, the run
+  cannot finish, so it goes to that undo.
+- An undo stage with an `action_key` counts only when the client reports the action as done.
 
 ## Callers
 

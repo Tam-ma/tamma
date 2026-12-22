@@ -1597,6 +1597,14 @@ public sealed class InternalStep
     public bool? ReviewVote { get; init; }
 
     /// <summary>
+    /// Earlier stages whose output the client adds to this step. Only stage names cross the wire;
+    /// the outputs stay on the client's computer.
+    /// </summary>
+    [JsonPropertyName("reads_stages")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? ReadsStages { get; init; }
+
+    /// <summary>
     /// D15-2b: exact final <c>tamma:</c> labels supplied by Brain on <c>labels.write</c>
     /// (validated against <c>TriageLabels.AllowedFinalLabels</c>; omitted when null).
     /// </summary>

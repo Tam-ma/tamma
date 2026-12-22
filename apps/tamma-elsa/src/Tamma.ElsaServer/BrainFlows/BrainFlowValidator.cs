@@ -57,7 +57,7 @@ public static class BrainFlowValidator
             .ToList();
 
         var registry = services.GetRequiredService<IActivityRegistry>();
-        var needed = 1;
+        var needed = BrainCell.CatalogFlowPolicy.RequiredEngine(file.CatalogSpecJson);
         foreach (var activity in ActivitiesIn(JsonNode.Parse(file.Json)?["root"]))
         {
             var type = activity["type"]!.GetValue<string>();
@@ -70,9 +70,14 @@ public static class BrainFlowValidator
                 needed = Math.Max(needed, BrainEngine.Since(type, name));
             }
             problems.AddRange(FloorProblems(type, activity));
+            if (type == BrainCell.CatalogFlowActivities.InitTypeName && LiteralSpec(activity) is { } spec)
+            {
+                needed = Math.Max(needed, BrainCell.CatalogFlowPolicy.RequiredEngine(spec));
+                problems.AddRange(BrainCell.CatalogFlowPolicy.ValidateSpec(spec).Select(e => new BrainFlowProblem(InvalidCatalogSpec, e)));
+            }
         }
         if (needed > file.RequiresEngine)
-            problems.Add(new BrainFlowProblem(EngineTooLow, $"uses activities or inputs from engine {needed}"));
+            problems.Add(new BrainFlowProblem(EngineTooLow, $"uses activities, inputs or spec fields from engine {needed}"));
         if (file.RequiresEngine > BrainEngine.ApiVersion)
             problems.Add(new BrainFlowProblem(NeedsNewerEngine, $"needs engine {file.RequiresEngine}; this is engine {BrainEngine.ApiVersion}"));
         if (file.CatalogSpecJson is not null)
@@ -94,6 +99,14 @@ public static class BrainFlowValidator
         }
         return problems;
     }
+
+    /// <summary>A catalog spec written on the init activity itself, which overrides the one on the workflow.</summary>
+    private static string? LiteralSpec(JsonObject activity)
+        => (activity["specJson"] as JsonObject)?["expression"] is JsonObject expression
+           && expression["type"]?.ToString() == "Literal"
+           && expression["value"]?.ToString() is { } spec && !string.IsNullOrWhiteSpace(spec)
+            ? spec
+            : null;
 
     /// <summary>
     /// A policy value outside its safety bounds. The policies clamp these values anyway; refusing the
