@@ -38,7 +38,7 @@ dotnet run --project apps/tamma-elsa/tools/Tamma.FlowRunner -- <command> [option
   has one run per line, `{"id": "a", "args": ["dry-run", "--definition", "…"]}`. Each run writes its
   events to `<out>/<id>.jsonl`, the same events as on its own. As it ends, one line goes to stdout:
   `{"id": "a", "exit": 0, "stderr": "…"}`, with the last 2,048 characters of its errors. A run that
-  throws gets exit 1 and the others carry on. `--parallel` defaults to the number of cores. The batch
+  throws, or whose events file is already there, gets exit 1 and the others carry on. `--parallel` defaults to the number of cores. The batch
   itself exits 0 once every run has a line, or 2, with nothing started, when a line cannot be used.
 - `--engine N` checks the definition against engine `N`: its `requires.engine` and the engine
   each activity it uses came with. N must be at most the engine this runner implements.

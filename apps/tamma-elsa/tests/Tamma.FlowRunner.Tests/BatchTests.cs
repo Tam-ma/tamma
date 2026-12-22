@@ -52,7 +52,7 @@ public class BatchTests
         var runs = new Dictionary<string, string[]>
         {
             ["one"] = new[] { "dry-run", "--definition", Flow("plan", "a", "b") },
-            ["two"] = new[] { "dry-run", "--definition", Flow("adr", "c"), "--title", "other" },
+            ["two"] = new[] { "dry-run", "--definition", Flow("adr", "c"), "--title", "--step" },
             ["again@1"] = new[] { "dry-run", "--definition", Flow("plan", "a", "b"), "--protocol", "v2" },
             ["usage"] = new[] { "dry-run", "--nope" },
             ["stubs"] = new[] { "dry-run", "--definition", Flow("adr", "c"), "--stubs", stubs },
@@ -77,13 +77,17 @@ public class BatchTests
     [Test]
     public async Task A_run_that_throws_fails_alone()
     {
-        Directory.CreateDirectory(Path.Combine(Out, "broken.jsonl")); // its events cannot be written
+        Directory.CreateDirectory(Out);
+        var kept = Path.Combine(_tmp, "kept.txt");
+        await File.WriteAllTextAsync(kept, "mine");
+        File.CreateSymbolicLink(Path.Combine(Out, "broken.jsonl"), kept);
         var flow = Flow("plan", "a");
         var (code, output, _) = await BatchAsync(Line("broken", "dry-run", "--definition", flow), Line("fine", "dry-run", "--definition", flow));
         code.Should().Be(Program.ExitOk);
         var ended = Lines(output).ToDictionary(l => (string)l["id"]!);
         ((int)ended["broken"]["exit"]!, (int)ended["fine"]["exit"]!).Should().Be((Program.ExitFailed, Program.ExitOk), output);
-        ((string)ended["broken"]["stderr"]!).Should().NotBeEmpty();
+        ((string)ended["broken"]["stderr"]!).Should().Contain("exists");
+        (await File.ReadAllTextAsync(kept)).Should().Be("mine");
     }
 
     [TestCase("""{"id": "../x", "args": ["dry-run"]}""", "id must be")]
@@ -91,7 +95,8 @@ public class BatchTests
     [TestCase("""{"id": "A", "args": ["dry-run"]}""", "used twice")]
     [TestCase("""{"id": "b", "args": ["batch"]}""", "only dry-run")]
     [TestCase("""{"id": "b", "args": ["replay"]}""", "only dry-run")]
-    [TestCase("""{"id": "b", "args": ["dry-run", "--step"]}""", "without breakpoints")]
+    [TestCase("""{"id": "b", "args": ["dry-run", "--definition", "x", "--step"]}""", "without breakpoints")]
+    [TestCase("""{"id": "b", "args": ["dry-run", "--definition", "x", "--break", "a"]}""", "without breakpoints")]
     [TestCase("""{"id": "b"}""", "only dry-run")]
     [TestCase("not json", "line 2 is not")]
     [TestCase("null", "line 2 is not")]
@@ -105,6 +110,7 @@ public class BatchTests
     }
 
     [TestCase("batch")]
+    [TestCase("batch", "--out", "")]
     [TestCase("batch", "--out", "x", "--parallel", "0")]
     [TestCase("batch", "--out", "x", "--definition", "y")]
     [TestCase("dry-run", "--definition", "y", "--out", "x")]

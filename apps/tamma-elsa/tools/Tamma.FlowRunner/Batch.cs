@@ -62,7 +62,8 @@ public static partial class Batch
         var errors = new StringWriter();
         try
         {
-            await using var events = new StreamWriter(file);
+            // Never over a file, or through a link, that is already there.
+            await using var events = new StreamWriter(new FileStream(file, FileMode.CreateNew));
             var code = await Program.RunAsync(item.Args, TextReader.Null, events, errors, ct).ConfigureAwait(false);
             return (code, errors.ToString());
         }
@@ -100,10 +101,24 @@ public static partial class Batch
                 throw new FormatException($"line {number}: id must be letters, digits, '.', '_', '-' or '@', start with a letter or digit, and be at most 200 long");
             if (!ids.Add(id)) throw new FormatException($"line {number}: id '{id}' is used twice");
             if (args is not ["dry-run", ..]) throw new FormatException($"line {number}: a batch runs only dry-run");
-            if (args.Any(a => a is "--break" or "--step")) throw new FormatException($"line {number}: a batch runs without breakpoints");
+            if (Pauses(args)) throw new FormatException($"line {number}: a batch runs without breakpoints");
             items.Add(new Item(id, args));
         }
         return items;
+    }
+
+    /// <summary>Nobody can answer a pause here. Arguments that do not parse fail as that run, with its own message.</summary>
+    private static bool Pauses(string[] args)
+    {
+        try
+        {
+            var options = Options.Parse(args);
+            return options.Step || options.Breakpoints.Count > 0;
+        }
+        catch (UsageException)
+        {
+            return false;
+        }
     }
 
     [GeneratedRegex(@"\A[A-Za-z0-9][A-Za-z0-9._@-]{0,199}\z")]

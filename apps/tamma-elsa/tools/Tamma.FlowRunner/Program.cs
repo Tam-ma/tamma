@@ -433,7 +433,7 @@ public sealed record Options
 
         if (command == "batch")
         {
-            if (outDir is null) throw new UsageException("batch needs --out <dir>");
+            if (string.IsNullOrWhiteSpace(outDir)) throw new UsageException("batch needs --out <dir>");
             for (var i = 1; i < args.Length; i += 2)
                 if (args[i] is not ("--out" or "--parallel")) throw new UsageException($"{args[i]} goes into the args of a run, not of the batch");
         }
