@@ -267,7 +267,8 @@ At run time:
   When its own `halted` route is `halt`, it ends as `cancelled` too if a person stopped or cancelled the child. With a
   child per target, that holds only when every child that did not complete was stopped by a person. The cell reads this from its own record.
 - Only a person can answer: `answered_by` must be `user`, and leaving it out is refused with
-  `400 approval_requires_user`. The one exception is `decline` on a plain approval, which may be `auto`.
+  `400 approval_requires_user`. The exceptions, which may be `auto`, are `decline` on a plain approval and,
+  from engine 15, a marked option of an ask with `"answers": "orchestrator"` (below).
 - Once a receipt says `action_outcome: done`, the engine does not run the stage again by itself. A result
   that was not declared, a missing proof or a needed revision then fails the stage at once. A `loop` or a
   person's `retry` still can.
@@ -497,6 +498,25 @@ never stands in for a result the step did not report. Not on a gate, and with `s
 Refused with `400`, and the run stays where it was: `invalid_body` for a body in which any object has a name
 twice (a spec with one is refused too), `missing_inputs`, `invalid_inputs`, `unexpected_inputs`,
 `invalid_report`, `unexpected_report`, `invalid_hashes`, `unexpected_hashes`.
+
+## Asks the Orchestrator may answer (`answers`, engine 15)
+
+`{"ask": {"answers": "orchestrator", "timeout": "none", "choices": {...}}}` lets the client's Orchestrator answer a
+pause before the person is asked.
+
+- It may only pick a choice that keeps the run going. These stay the person's: `escalate`, `halt` and `end`; a `next`
+  or `goto` with no stage from there on that always runs (none is left, or each has a `when`); a `goto` to an
+  `only_on_fail` stage; and a `goto` whose `loop` has a `max` and no `else`, or an `else` that is one of these.
+- On the wait, each option it may pick has `"orchestrator": true`; the others do not have the field. The cell takes
+  `answered_by: "auto"` for a marked option only, and refuses any other with `400 approval_requires_user`.
+- A person may still pick every option. Without `answers`, only a person answers, as before.
+- Refused on a `needs_approval` route and together with `questions_from`: those are for the person.
+- After a person declined an approval, the ask on the `denied` (or a gate's `failed`) route is the person's alone.
+- When a person stopped or cancelled the child flow, such an ask on `halted` is not asked: the run ends as `cancelled`.
+- A `retry` of a step whose locked hash has no approval is the person's too.
+- Otherwise its answer counts as a person's choice does: it may use a loop without `max` and `reset`, and a
+  `retry` may repeat a call that may already have happened. Leave the field out where a repeat does harm.
+  `max_steps` caps how often it can send the run round.
 
 ## Calls, filled text and local questions (engine 9)
 

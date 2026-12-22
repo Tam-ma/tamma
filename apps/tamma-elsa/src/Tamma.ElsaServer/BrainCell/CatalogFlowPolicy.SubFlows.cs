@@ -124,13 +124,13 @@ public static partial class CatalogFlowPolicy
             ? BrainCellWire.Serialize(new StepReceipt { Status = ReceiptStatus.Failed, ReasonCode = reason })
             : null;
 
-    /// <param name="stopped">Nothing but a person stopped what was started. A <c>halted</c> route that is <c>halt</c> then passes that on.</param>
+    /// <param name="stopped">Nothing but a person stopped what was started. A <c>halted</c> route that is <c>halt</c>, or leads to an ask the Orchestrator may answer, then passes that on.</param>
     private static CatalogFlowState AfterChildren(CatalogFlowState state, CatalogStageSpec stage, string? result, bool completed, bool stopped)
     {
         var halted = result == OutcomeHalted;
         var notFinished = new Cause(halted ? OutcomeHalted : OutcomeEscalated, halted ? ReasonChildHalted : ReasonChildEscalated,
             $"The flow started by stage '{stage.StageId}' did not finish.",
-            Stops: halted && stopped && RouteFor(stage, OutcomeHalted)?.Kind == CatalogRouteKind.Halt);
+            Stops: halted && stopped && RouteFor(stage, OutcomeHalted)?.Kind == CatalogRouteKind.Halt, ChildStopped: halted && stopped);
         if (state.Spec.UsesRoutes)
         {
             var known = result is not (null or OutcomeEscalated or OutcomeHalted) && !CatalogRouteKeys.IsReserved(result)

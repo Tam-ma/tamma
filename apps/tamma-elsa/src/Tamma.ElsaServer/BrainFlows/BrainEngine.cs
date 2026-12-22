@@ -9,7 +9,7 @@ namespace Tamma.ElsaServer.BrainFlows;
 public static class BrainEngine
 {
     /// <summary>This cell's engine API version.</summary>
-    public const int ApiVersion = 14;
+    public const int ApiVersion = 15;
 
     /// <summary>Bridge protocol versions this cell speaks (<c>/internal/brain/v1/*</c>).</summary>
     public static readonly IReadOnlyList<string> ProtocolVersions = new[]
@@ -101,6 +101,9 @@ public static class BrainEngine
     /// <summary>The calls that work on a list from a stage's reply, and the worktree calls (<see cref="BrainCell.CatalogCalls"/>).</summary>
     public const string SpecDataCalls = "tracker_action data_calls";
 
+    /// <summary>An ask the client's Orchestrator may answer.</summary>
+    public const string SpecAskAnswers = "stages.routes.ask.answers";
+
     /// <summary>
     /// The engine version that introduced a field of the declarative catalog spec. An older cell
     /// drops a field it does not know without saying so, so a definition must declare the engine.
@@ -140,6 +143,7 @@ public static class BrainEngine
         [SpecFileIssue] = 12,
         [SpecPrompt] = 13,
         [SpecDataCalls] = 14,
+        [SpecAskAnswers] = 15,
     };
 
     /// <summary>The engine version a definition needs to use <paramref name="activityType"/> (and the input, when given).</summary>
