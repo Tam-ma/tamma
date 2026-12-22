@@ -284,6 +284,8 @@ public sealed class Driver(FlowHost host, EventSink sink, IStepClient client, bo
                     BookmarkToken = next.BookmarkToken,
                     WaitId = a.WaitId,
                     Choice = a.Choice,
+                    // The stub stands in for the person.
+                    AnsweredBy = AnsweredBy.User,
                     Answer = a.Text,
                 }, ct)).ConfigureAwait(false),
                 _ => throw new InvalidOperationException(),
