@@ -706,6 +706,10 @@ public class BrainCellCatalogFlowTests
         var wait = WaitOf(gate);
         wait.Options.Select(o => o.Id).Should().Equal("yes", "stop");
 
+        // Its stages are its own, so the coded labels of the id do not show.
+        var active = await cell.Bridge(b => b.ActiveAsync(new InternalCellActiveRequest { Caller = Caller(CellPool.Desktop), ThreadId = "thread-1" }, default));
+        active.Value!.Runs.Should().ContainSingle().Which.StageLabel.Should().Be("Waiting for you");
+
         // The catalog's own answer rules hold too.
         (await cell.Bridge(b => b.RespondAsync(new InternalCellRespondRequest
         {

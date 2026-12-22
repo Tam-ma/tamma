@@ -11,6 +11,7 @@ using Tamma.Activities.Tests.BrainCell.BrainFlows;
 using Tamma.Activities.Tests.Workflows;
 using Tamma.ElsaServer;
 using Tamma.ElsaServer.BrainCell;
+using Tamma.ElsaServer.BrainFlows;
 using Tamma.ElsaServer.Workflows;
 using C = Tamma.ElsaServer.BrainCell.DesktopCyclePolicy;
 using P = Tamma.ElsaServer.BrainCell.DesktopCodingPolicy;
@@ -248,6 +249,34 @@ public class DesktopCodingBridgeTests
             with { Stage = C.Implement, FannedOut = true, IsRevision = true, LastNotes = "Handle empty orders" };
         var revision = System.Text.Json.JsonSerializer.Deserialize<List<DesktopChildRequest>>(C.FanOutJsonFor(state)!, DesktopStepMailbox.Json)!;
         revision.Should().ContainSingle().Which.IssueJson.Should().Contain("Handle empty orders").And.Contain(P.RevisionLabel);
+    }
+
+    /// <summary>A sub-flow written as a catalog spec keeps the request on the computer, as a root one does.</summary>
+    [Test]
+    public async Task A_catalog_version_of_the_coding_child_never_stores_the_request()
+    {
+        var coding = BrainFlowCatalog.Parse(CatalogFlowPolicy.BuildFlowDefinitionJson(P.WorkflowId, "Coding", new[] { "desktop" }, new CatalogFlowSpec
+        {
+            Stages = new List<CatalogStageSpec> { new() { StageId = "write", Title = "Write it", Role = "developer", Kind = CatalogStageKinds.Work } },
+        }), $"{P.WorkflowId}/1.0.0.json");
+        await SampleFlowCell.SeedAsync(_provider, SampleFlowCell.Flows.Where(f => f.FlowId != P.WorkflowId).Append(coding).ToArray());
+
+        var start = await Bridge(b => b.StartAsync(Start(C.RootWorkflowId, labels: new() { "private-label" }), default));
+        var r = await NextAsync(start.Value!, C.Plan, new StepReceipt { Status = ReceiptStatus.Succeeded });
+        var child = r.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>().Subject.Body.Children.Single();
+        child.Step.StageId.Should().Be("write");
+
+        async Task<string> StoredAsync(string instanceId)
+        {
+            using var scope = _provider.CreateScope();
+            var client = await scope.ServiceProvider.GetRequiredService<IWorkflowRuntime>().CreateClientAsync(instanceId);
+            return System.Text.Json.JsonSerializer.Serialize(await client.ExportStateAsync());
+        }
+        (await StoredAsync(start.Value!.ElsaInstanceId)).Should().Contain("private-label", "the coded parent still keeps its request");
+        (await StoredAsync(child.ElsaInstanceId)).Should().NotContain("private-label");
+
+        var end = await NextAsync(Child(child), "write", new StepReceipt { Status = ReceiptStatus.Succeeded, ExecutedRole = BrainRole.Developer });
+        end.Decision.Should().BeOfType<InternalCellDecision.Complete>();
     }
 
     [Test]

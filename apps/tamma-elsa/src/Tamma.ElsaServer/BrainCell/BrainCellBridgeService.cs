@@ -851,7 +851,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             FlowVersion = PropString(state, DesktopStepMailbox.FlowVersionProperty) is { Length: > 0 } flowVersion ? flowVersion : null,
             WorkflowVersion = WorkflowVersionOf(state),
             StageId = directive.StageId,
-            StageLabel = StageLabelOf(workflowId, directive.StageId, waitingFor == "human"),
+            // A catalog version has its own stages, so the coded labels of its id do not apply.
+            StageLabel = StageLabelOf(IsCatalogRun(state) ? string.Empty : workflowId, directive.StageId, waitingFor == "human"),
             WaitingFor = waitingFor,
             Decision = decision,
             ChildInstanceIds = waitingFor == "children" ? directive.ChildInstanceIds?.ToList() : null,
@@ -1412,19 +1413,21 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                     || !BrainRoles.TryParseWire(child.Role, out var role))
                     throw new InvalidOperationException("fan-out names an unknown child workflow or role");
 
+                // The child runs the sub-flow version the parent pinned at start; a parent from before
+                // flow versions (no pin) keeps the published one.
+                var pin = PinnedSubflowsOf(parentState).TryGetValue(definitionId, out var p) ? p : null;
                 var parentProtocol = PropString(parentState, PropProtocolVersion) ?? BrainCellWire.ProtocolVersion;
+                // The request's text stays on the computer in a catalog flow, as a child too.
+                var childIssueJson = pin is { Catalog: true } ? CatalogFlowPolicy.SafeIssueJson() : child.IssueJson;
                 var childInput = new Dictionary<string, object>
                 {
-                    [DesktopStepMailbox.InputIssueJson] = child.IssueJson,
+                    [DesktopStepMailbox.InputIssueJson] = childIssueJson,
                     [DesktopStepMailbox.InputProtocolVersion] = parentProtocol,
                 };
                 var fileIssue = PropString(parentState, PropFileIssue) == "true";
                 if (fileIssue) childInput[DesktopFileIssue.InputSupported] = true;
                 var childClient = await _runtime.CreateClientAsync(ct).ConfigureAwait(false);
                 started.Add(childClient);
-                // The child runs the sub-flow version the parent pinned at start; a parent from before
-                // flow versions (no pin) keeps the published one.
-                var pin = PinnedSubflowsOf(parentState).TryGetValue(definitionId, out var p) ? p : null;
                 // The published row can be anything (a Studio edit, another version): never start a new run's child on it.
                 if (pin is null && PropString(parentState, PropFlowSha256) is not null)
                     throw new InvalidOperationException($"the flow starts {definitionId} but does not list it in requires.flows");
@@ -1458,7 +1461,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                         [PropWorkflowVersion] = WorkflowVersionOf(parentState),
                         [PropPackVersion] = PackVersionOf(parentState),
                         [PropParentInstance] = parentState.Id,
-                        [PropIssueJson] = child.IssueJson,
+                        [PropIssueJson] = childIssueJson,
                         [PropProtocolVersion] = parentProtocol,
                         [PropRunContext] = PropString(parentState, PropRunContext) ?? string.Empty,
                     },
