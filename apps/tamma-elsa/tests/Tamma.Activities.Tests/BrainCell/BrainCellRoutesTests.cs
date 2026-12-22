@@ -181,6 +181,59 @@ public class BrainCellRoutesTests
         Ended(Revise(Pass(again)), DesktopDirectiveKinds.Escalate, CatalogFlowPolicy.ReasonLoopCap);
     }
 
+    /// <summary>A step that edits is sent back by the checks or by the review, and reads both.</summary>
+    private static string[] SentBack(string fix = "") => new[]
+    {
+        S("fix", """ "allowed_tools": ["read", "bash"], "reads_stages": ["checks", "review"] """ + fix),
+        S("checks", """ "routes": {"revise": {"goto": "fix", "loop": "redo"}} """),
+        S("review", """ "output": {"report": {"issues": {"count": true}}}, "routes": {"revise": {"goto": "fix", "loop": "redo"}} """),
+    };
+    private const string Redo = """ "loops": {"redo": {"max": 3}} """;
+
+    [Test]
+    public void A_step_that_edits_reads_why_it_was_sent_back()
+    {
+        var state = Start(Redo, SentBack());
+        CatalogFlowPolicy.StepFor(state).ReadsStages.Should().BeNull("nothing has sent it back yet");
+
+        state = Revise(Pass(state));
+        state.CurrentStageId.Should().Be("fix");
+        CatalogFlowPolicy.StepFor(state).ReadsStages.Should().Equal(new[] { "checks" }, "the review has not run");
+
+        state = Revise(Pass(Pass(state)));
+        state.CurrentStageId.Should().Be("fix");
+        CatalogFlowPolicy.StepFor(state).ReadsStages.Should().Equal("checks", "review");
+    }
+
+    [Test]
+    public void A_failed_check_that_sends_the_run_back_can_be_read()
+    {
+        var state = Break(Pass(Start(Redo,
+            S("fix", """ "allowed_tools": ["read", "bash"], "reads_stages": ["checks"] """),
+            S("checks", """ "routes": {"failed": {"goto": "fix", "loop": "redo"}} """))));
+        state.CurrentStageId.Should().Be("fix");
+        CatalogFlowPolicy.StepFor(state).ReadsStages.Should().Equal("checks");
+    }
+
+    [Test]
+    public void What_a_step_cannot_do_without_must_still_always_be_there()
+    {
+        const string because = "can be skipped on the way here";
+        CatalogFlowPolicy.ValidateSpec(Flow(Redo, SentBack())).Should().BeEmpty();
+        CatalogFlowPolicy.ValidateSpec(Flow(Redo, SentBack(""", "brief": {"fill": "Fix {review.issues} issues"} """)))
+            .Should().ContainSingle(e => e.Contains(because)).Which.Should().Contain("'review'");
+        CatalogFlowPolicy.ValidateSpec(Flow(Redo,
+                S("fix", """ "allowed_tools": ["read", "bash"], "reads_stages": ["review"], "routes": {"pass": {"ask": {"questions_from": {"stage": "review", "field": "questions"}, "choices": {"go": "next"}}}} """),
+                S("review", """ "output": {"local": {"questions": {"max_items": 5}}}, "routes": {"revise": {"goto": "fix", "loop": "redo"}} """)))
+            .Should().ContainSingle().Which.Should().Contain(because);
+        // The end of a run may come before the later stage.
+        CatalogFlowPolicy.ValidateSpec(Flow("",
+                S("cleanup", """ "finally": true, "allowed_tools": ["read", "bash"], "reads_stages": ["review"] """), S("work"), S("review")))
+            .Should().ContainSingle().Which.Should().Contain(because);
+        CatalogFlowPolicy.ValidateSpec(Flow(Redo, SentBack(""", "after": [{"type": "git_action", "key": "push"}] """)))
+            .Should().Contain(e => e.Contains(because));
+    }
+
     [Test]
     public void A_refused_action_ends_without_undo_unless_the_flow_routes_it()
     {
