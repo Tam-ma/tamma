@@ -6,24 +6,40 @@ namespace Tamma.ElsaServer.BrainCell;
 /// What a client may know of a flow version before it runs: whether it delivers changes, and its roles. A
 /// catalog flow says it in its spec. A coded flow says it with the steps its own policy hands out.
 /// </summary>
-public static class BrainFlowFacts
+public sealed class BrainFlowFacts
 {
+    private readonly IReadOnlyDictionary<string, IReadOnlyList<BrainRole>> _roles;
+
+    /// <summary>Everything that needs the file's JSON, read once. The pins of its children are not here: they come from the index.</summary>
+    public BrainFlowFacts(BrainFlowFile file)
+    {
+        Spec = CatalogFlowPolicy.EffectiveSpecOf(file);
+        TargetInputs = BrainFlowSubflows.TargetInputsOf(file);
+        var coded = CodedStepsOf(file.FlowId, protocolVersion: null);
+        DeliversChanges = (Spec is null && coded is null) || Spec?.Stages.Any(CatalogFlowPolicy.ReachesOutside) == true || coded?.Any(ReachesOutside) == true;
+        _roles = new[] { BrainCellProtocolVersion.V1, BrainCellProtocolVersion.V2, BrainCellProtocolVersion.V3 }
+            .ToDictionary(v => v, v => RolesOf(Spec, file.FlowId, v), StringComparer.Ordinal);
+    }
+
+    /// <summary>The spec a run uses; null for a coded flow. Shared between requests, so never changed.</summary>
+    public CatalogFlowSpec? Spec { get; }
+
+    /// <summary>Of the inputs a caller with a flow per target gives: the ones this flow declares.</summary>
+    public List<string> TargetInputs { get; }
+
     /// <summary>
     /// A stage of this version can change something outside the run's own worktree (a commit, a push, a pull
     /// request, a merge, a tracker or production change). True when nobody can say. The flows it starts are not looked at.
     /// </summary>
-    public static bool DeliversChanges(BrainFlowFile file)
-    {
-        var spec = CatalogFlowPolicy.EffectiveSpecOf(file);
-        var coded = CodedStepsOf(file.FlowId, protocolVersion: null);
-        return (spec is null && coded is null) || spec?.Stages.Any(CatalogFlowPolicy.ReachesOutside) == true || coded?.Any(ReachesOutside) == true;
-    }
+    public bool DeliversChanges { get; }
 
     /// <summary>Each role once, in stage order.</summary>
-    public static IReadOnlyList<BrainRole> RolesOf(BrainFlowFile file, string? protocolVersion)
-        => (CatalogFlowPolicy.EffectiveSpecOf(file) is { } spec
+    public IReadOnlyList<BrainRole> RolesFor(string? protocolVersion) => _roles[BrainCellProtocolVersion.Normalize(protocolVersion)];
+
+    private static IReadOnlyList<BrainRole> RolesOf(CatalogFlowSpec? spec, string flowId, string protocolVersion)
+        => (spec is not null
                 ? spec.Stages.Select(s => BrainCellFlowRegistry.TryParseCanonicalRole(s.Role, out var role) ? role : (BrainRole?)null).OfType<BrainRole>()
-                : CodedStepsOf(file.FlowId, protocolVersion)?.Select(s => s.Role) ?? Enumerable.Empty<BrainRole>())
+                : CodedStepsOf(flowId, protocolVersion)?.Select(s => s.Role) ?? Enumerable.Empty<BrainRole>())
             .Distinct().ToList();
 
     /// <summary>A step without a call has its action in its brief (the tracker steps of triage).</summary>

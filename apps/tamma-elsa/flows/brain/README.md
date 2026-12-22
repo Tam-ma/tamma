@@ -734,7 +734,8 @@ The request says what a start would say:
   worktree: a call with `changes_something` in the activity catalog, an `action_key`, a `human_approval_action` (not on a gate),
   the proof `action_done`, or a tool other than `read`, `grep`, `glob`, `edit` and `write`. A shell counts, since nobody can say
   what it does. A `next_flow` does not count.
-- Nothing about stages, briefs, limits, routes or reasons is in the answer. A cell without flows answers `503 flow_unavailable`.
+- Nothing about stages, briefs, limits, routes or reasons is in the answer. A cell without flows answers `503`
+  with `{"error": "flow_unavailable"}` and nothing more.
 - The answer to a start has the same `delivers_changes`, also when the start is sent again. Other answers do not have it.
 
 ## Callers

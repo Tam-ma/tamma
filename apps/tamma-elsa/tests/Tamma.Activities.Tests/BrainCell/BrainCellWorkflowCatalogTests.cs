@@ -1,5 +1,7 @@
 using System.Text.Json;
+using Elsa.Workflows.Management;
 using FluentAssertions;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using NUnit.Framework;
 using Tamma.Activities.Tests.BrainCell.BrainFlows;
@@ -7,6 +9,7 @@ using Tamma.Activities.Tests.Workflows;
 using Tamma.ElsaServer.BrainCell;
 using Tamma.ElsaServer.BrainFlows;
 using Tamma.ElsaServer.BrainFlows.Store;
+using Tamma.ElsaServer.Endpoints;
 using static Tamma.Activities.Tests.BrainCell.BrainCellCatalogFlowTests;
 using static Tamma.Activities.Tests.BrainCell.BrainCellRoutesTests;
 using static Tamma.Activities.Tests.BrainCell.SampleSubFlows;
@@ -243,6 +246,67 @@ public class BrainCellWorkflowCatalogTests
         (catalog.StatusCode, catalog.Error).Should().Be((503, "flow_unavailable"));
     }
 
+    [Test]
+    public async Task Without_flows_the_answer_does_not_say_why()
+    {
+        await CellAsync(Leaf());
+        var state = _cell.Services.GetRequiredService<BrainFlowStoreState>();
+        state.Activate(state.Active! with { Files = Array.Empty<BrainFlowFile>() });
+        state.Record(DateTimeOffset.UtcNow, BrainFlowReasons.CellError);
+        var http = new DefaultHttpContext { RequestServices = _cell.Services };
+        http.Items[BrainCellAuthFilter.BodyItem] = System.Text.Encoding.UTF8.GetBytes(BrainCellWire.Serialize(new InternalCellCatalogRequest { Caller = Caller(_pool) }));
+        http.Items[BrainCellAuthFilter.TenantItem] = Caller(_pool).TenantId;
+        http.Response.Body = new MemoryStream();
+        using var scope = _cell.Services.CreateScope();
+        await (await BrainCellEndpoints.Catalog(http, scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>(),
+            _cell.Services.GetRequiredService<BrainCellOptions>(), default)).ExecuteAsync(http);
+        http.Response.Body.Position = 0;
+        (http.Response.StatusCode, await new StreamReader(http.Response.Body).ReadToEndAsync())
+            .Should().Be((503, "{\"error\":\"flow_unavailable\"}"));
+    }
+
+    [Test]
+    public async Task A_second_call_reads_no_flow_again_and_the_queries_do_not_grow_with_the_flows()
+    {
+        var queries = 0;
+        async Task<string> ListAsync()
+        {
+            queries = 0;
+            var answer = await _cell.Bridge(b => b.CatalogAsync(new InternalCellCatalogRequest
+            {
+                Caller = Caller(_pool), ProtocolVersion = "v3", Capabilities = AllCapabilities.ToList(),
+            }, default));
+            queries.Should().Be(1);
+            return BrainCellWire.Serialize(answer.Value);
+        }
+
+        _pool = CellPool.Desktop;
+        var many = SampleFlowCell.Flows.Concat(new[]
+        {
+            SampleSubFlows.File("plan", Flow("", S("first"), Sub("run", "sample-mid", Plain))),
+            SampleSubFlows.File("research", Flow("", S("list"), Sub("parts", "sample-child", """
+                "for_each": {"from_stage": "list", "max": 2}, "routes": {"completed": "next", "escalated": "escalate", "halted": "halt"}
+                """))),
+            SampleSubFlows.File("sample-mid", Flow("", S("first"), Sub("run", "sample-child", Plain))),
+            Leaf(),
+        }).ToArray();
+        foreach (var flows in new[] { new[] { SampleSubFlows.File("plan", Flow("", S("a"))) }, many })
+        {
+            if (_cell is not null) await _cell.DisposeAsync();
+            _cell = await BuildCellAsync(_pool, flows, change: services => BrainFlowStoreTests.Intercept<IWorkflowDefinitionStore>(services, (_, _, next) =>
+            {
+                queries++;
+                return next();
+            }));
+            var first = await ListAsync();
+            first.Should().Contain("\"plan\"");
+            // The same hashes on files nobody can read: reading one again would fail or change the answer.
+            var state = _cell.Services.GetRequiredService<BrainFlowStoreState>();
+            state.Activate(state.Active! with { Files = state.Active!.Files.Select(f => f with { Json = "not JSON", CatalogSpecJson = null }).ToList() });
+            (await ListAsync()).Should().Be(first);
+        }
+    }
+
     // ── one stage ───────────────────────────────────────────────────────
 
     [TestCase("", "work", false)]
@@ -258,16 +322,16 @@ public class BrainCellWorkflowCatalogTests
     [TestCase(""" "human_approval_action": "sample.act" """, "work", true, TestName = "An action a person approves counts")]
     [TestCase(""" "human_approval_action": "sample.act" """, "gate", false, TestName = "A gate only asks")]
     public void What_a_stage_changes(string fields, string kind, bool delivers)
-        => BrainFlowFacts.DeliversChanges(SampleSubFlows.File("sample", Flow("", S("first"), S("a", fields, kind)))).Should().Be(delivers);
+        => new BrainFlowFacts(SampleSubFlows.File("sample", Flow("", S("first"), S("a", fields, kind)))).DeliversChanges.Should().Be(delivers);
 
     [Test]
     public void A_flow_nobody_can_read_counts_as_one_that_delivers()
     {
-        BrainFlowFacts.DeliversChanges(SampleSubFlows.File("sample", Flow("", S("a")), change: d =>
+        new BrainFlowFacts(SampleSubFlows.File("sample", Flow("", S("a")), change: d =>
         {
             d["customProperties"]!.AsObject().Remove("tamma:catalogSpec");
             d["root"]!["activities"]!.AsArray().Clear();
-        })).Should().BeTrue();
-        BrainFlowFacts.DeliversChanges(SampleFlowCell.Flow(DesktopCyclePolicy.ChildWorkflowId)).Should().BeTrue();
+        })).DeliversChanges.Should().BeTrue();
+        new BrainFlowFacts(SampleFlowCell.Flow(DesktopCyclePolicy.ChildWorkflowId)).DeliversChanges.Should().BeTrue();
     }
 }

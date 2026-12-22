@@ -24,8 +24,11 @@ public static class BrainFlowSubflows
     /// names, or the one the index pins for its range. Null when there is none, never "the newest".
     /// Also null when the file has no <c>sub_flow</c> for that child.
     /// </summary>
-    public static FlowSemVer? PinOf(BrainFlowFile file, string childId)
-        => SubFlowsOf(CatalogFlowPolicy.EffectiveSpecOf(file)).FirstOrDefault(s => s.WorkflowId == childId) is { } sub ? PinOf(file, sub) : null;
+    public static FlowSemVer? PinOf(BrainFlowFile file, string childId) => PinOf(file, CatalogFlowPolicy.EffectiveSpecOf(file), childId);
+
+    /// <param name="spec">The file's spec, already read.</param>
+    internal static FlowSemVer? PinOf(BrainFlowFile file, CatalogFlowSpec? spec, string childId)
+        => SubFlowsOf(spec).FirstOrDefault(s => s.WorkflowId == childId) is { } sub ? PinOf(file, sub) : null;
 
     private static FlowSemVer? PinOf(BrainFlowFile file, CatalogSubFlow sub)
     {
@@ -47,8 +50,11 @@ public static class BrainFlowSubflows
         => file.Subflows.TryGetValue(id, out var range) ? PinOf(file, new CatalogSubFlow { WorkflowId = id, Version = range.ToString()! }) : null;
 
     /// <summary>True for a flow in <c>requires.flows</c> that this one only offers at its end and never starts.</summary>
-    public static bool IsOnlyOffered(BrainFlowFile file, string id)
-        => file.Subflows.ContainsKey(id) && CatalogFlowPolicy.EffectiveSpecOf(file) is { } spec && SubFlowsOf(spec).All(s => s.WorkflowId != id)
+    public static bool IsOnlyOffered(BrainFlowFile file, string id) => IsOnlyOffered(file, CatalogFlowPolicy.EffectiveSpecOf(file), id);
+
+    /// <param name="spec">The file's spec, already read.</param>
+    internal static bool IsOnlyOffered(BrainFlowFile file, CatalogFlowSpec? spec, string id)
+        => file.Subflows.ContainsKey(id) && spec is not null && SubFlowsOf(spec).All(s => s.WorkflowId != id)
            && CatalogFlowPolicy.NextFlowsOf(spec).Contains(id, StringComparer.Ordinal);
 
     private static IEnumerable<CatalogSubFlow> SubFlowsOf(CatalogFlowSpec? spec)
