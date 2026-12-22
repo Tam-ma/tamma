@@ -240,6 +240,8 @@ public class CatalogFlowRunnerTests
         Lines(output).Where(e => e["type"]!.GetValue<string>() == "client.reply").Select(e => e["stage_id"]!.GetValue<string>())
             .Should().Equal("list", "each", "undo");
         Lines(output).Last()["detail"]!.GetValue<string>().Should().Be("escalate:failed_and_undone");
+        Lines(output).Last(e => e["type"]!.GetValue<string>() == "client.reply")["receipt"]!["items"]!.AsArray()
+            .Should().HaveCount(2, "the undo reports the same list");
     }
 
     private string WriteFlow(string definitionId, string name, IReadOnlyList<string> pools, CatalogFlowSpec spec)

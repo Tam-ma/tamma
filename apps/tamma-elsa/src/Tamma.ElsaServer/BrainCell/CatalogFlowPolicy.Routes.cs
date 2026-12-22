@@ -614,8 +614,6 @@ public static partial class CatalogFlowPolicy
                 else if (target <= index) Error($"{at}: an only_on_fail stage must come later than the stage it undoes");
             }
             else if (target <= index && route.Loop is null) Error($"{at}: going back needs a loop");
-            if (target >= 0 && target <= index && !byPerson && RepeatsChanges(stage) && CatalogRouteKeys.IsReserved(key) && key != CatalogRouteKeys.Pass)
-                Error($"{at}: only a person's choice may run a for_each stage that changes something again");
 
             if (route.Loop is not null && spec.Loops?.ContainsKey(route.Loop) != true) Error($"{at}: loop is not declared");
             if (route.Reset is { } reset)
@@ -644,6 +642,10 @@ public static partial class CatalogFlowPolicy
                 ? $"stage '{stages[i].StageId}': only_on_fail, but no failed, denied or timed_out route leads to it"
                 : $"stage '{stages[i].StageId}': no route leads to it");
         }
+
+        for (var i = 0; i < stages.Count; i++)
+            if (RepeatsChanges(stages[i]) && graph.RunsAgainByItself(i))
+                errors.Add($"stage '{stages[i].StageId}': only a person's choice may run a for_each stage that changes something again");
 
         var ends = new HashSet<int> { TheEnd };
         while (true)
@@ -687,6 +689,9 @@ public static partial class CatalogFlowPolicy
 
         public HashSet<int> Reach(int start) => Walk(start, at => Edges[at]);
 
+        /// <summary>True when the stage can come up a second time without a person who chose to go back.</summary>
+        public bool RunsAgainByItself(int index) => _split[index].Unasked.Any(to => Walk(to, at => _split[at].Unasked).Contains(index));
+
         /// <summary>True when some way to the reader has no output of the stage it reads.</summary>
         public bool CanSkip(int read, int reader)
         {
@@ -722,7 +727,8 @@ public static partial class CatalogFlowPolicy
            || !string.IsNullOrWhiteSpace(stage.ActionKey) || !string.IsNullOrWhiteSpace(stage.HumanApprovalAction);
 
     /// <summary>Where a run can go from a stage: after a step that ran, and after an approval that kept it from starting.</summary>
-    private sealed record StageEdges(HashSet<int> Ran, HashSet<int> NotRan);
+    /// <param name="Unasked">All of them but the ways back that a person picks.</param>
+    private sealed record StageEdges(HashSet<int> Ran, HashSet<int> NotRan, HashSet<int> Unasked);
 
     /// <summary>
     /// Every stage the run can go to from this one, the defaults included, and <see cref="TheEnd"/>. It
@@ -732,7 +738,7 @@ public static partial class CatalogFlowPolicy
     {
         var stages = spec.Stages;
         var stage = stages[index];
-        var edges = new StageEdges(new(), new());
+        var edges = new StageEdges(new(), new(), new());
         if (stage.Finally)
         {
             edges.Ran.Add(TheEnd);
@@ -747,17 +753,23 @@ public static partial class CatalogFlowPolicy
             Fire(key, ran: key != CatalogRouteKeys.DepthLimit);
             if (!stage.IsGate && stage.RequiresApproval && key is CatalogRouteKeys.Denied or CatalogRouteKeys.TimedOut) Fire(key, ran: false);
         }
+        // The cell skips an undo that repeats over targets when none was changed.
+        if (stage.OnlyOnFail && stage.ForEach is not null) Fire(CatalogRouteKeys.Pass, ran: false);
         // Only versions without routes have it.
         if (!stage.IsGate && IndexOf(stages, stage.OnReviseStage) is var revise and >= 0) To(revise, ran: true);
         return edges;
 
-        void To(int target, bool ran) => (ran ? edges.Ran : edges.NotRan).Add(target);
+        void To(int target, bool ran, bool byPerson = false)
+        {
+            (ran ? edges.Ran : edges.NotRan).Add(target);
+            if (!byPerson || target > index) edges.Unasked.Add(target);
+        }
 
         void Fire(string key, bool ran)
         {
             if (!fired.Add((key, ran))) return;
-            if (RouteFor(stage, key) is { } route) Add(route, key, ran);
-            else if (key == CatalogRouteKeys.Pass) Add(CatalogRoute.Of(CatalogRouteKind.Next), key, ran);
+            if (RouteFor(stage, key) is { } route) Add(route, key, ran, byPerson: stage.Choices?.ContainsKey(key) == true);
+            else if (key == CatalogRouteKeys.Pass) Add(CatalogRoute.Of(CatalogRouteKind.Next), key, ran, byPerson: false);
             else if (key == CatalogRouteKeys.NeedsApproval && !stage.OnlyOnFail) Fire(CatalogRouteKeys.Denied, ran);
             else if (FallsBackOnFailed(key)) Fire(CatalogRouteKeys.Failed, ran);
             else To(TheEnd, ran);
@@ -768,7 +780,7 @@ public static partial class CatalogFlowPolicy
                || (stage.IsGate && (key == CatalogRouteKeys.TimedOut
                    || (key == CatalogRouteKeys.Denied && RouteFor(stage, CatalogRouteKeys.Failed) is not null)));
 
-        void Add(CatalogRoute route, string key, bool ran)
+        void Add(CatalogRoute route, string key, bool ran, bool byPerson)
         {
             switch (route.Kind)
             {
@@ -776,15 +788,15 @@ public static partial class CatalogFlowPolicy
                     To(stage.OnlyOnFail ? NextInUndo(stages, index) : NextNormal(stages, index), ran);
                     break;
                 case CatalogRouteKind.Goto:
-                    To(IndexOf(stages, route.Target), ran);
-                    if (route.Else is not null) Add(route.Else, key, ran);
+                    To(IndexOf(stages, route.Target), ran, byPerson);
+                    if (route.Else is not null) Add(route.Else, key, ran, byPerson);
                     else if (route.Loop is null) break;
                     else if (key == CatalogRouteKeys.Failed) To(TheEnd, ran);
                     else Fire(CatalogRouteKeys.Failed, ran);
                     break;
                 case CatalogRouteKind.Ask:
                     if (route.Ask?.Choices is { } choices)
-                        foreach (var choice in choices.Values) Add(choice, ChoiceKey, ran);
+                        foreach (var choice in choices.Values) Add(choice, ChoiceKey, ran, byPerson: true);
                     else To(TheEnd, ran);
                     // Unanswered, it leads to the undo of the failed route.
                     if (ran && UndoOf(stages, stage) is var undo and not TheEnd) To(undo, ran);

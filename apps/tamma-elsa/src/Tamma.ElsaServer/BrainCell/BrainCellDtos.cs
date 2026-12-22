@@ -457,15 +457,26 @@ public sealed class ChildRunSummary
 public sealed class StepReceiptItem
 {
     /// <summary><c>target-0</c>, <c>target-1</c>, …</summary>
-    [JsonPropertyName("id")] public string? Id { get; init; }
+    [JsonPropertyName("id")] public string? Id { get => _id.Value; init => _id = _id.Set(value); }
 
     /// <summary><c>succeeded</c> | <c>failed</c> | <c>skipped</c> | <c>unknown</c>.</summary>
-    [JsonPropertyName("status")] public string? Status { get; init; }
+    [JsonPropertyName("status")] public string? Status { get => _status.Value; init => _status = _status.Set(value); }
 
     /// <summary>Why it did not succeed; left out on <c>succeeded</c>.</summary>
     [JsonPropertyName("reason_code")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public string? ReasonCode { get; init; }
+    public string? ReasonCode { get => _reasonCode.Value; init => _reasonCode = _reasonCode.Set(value); }
+
+    private readonly SetOnce<string?> _id, _status, _reasonCode;
+}
+
+/// <summary>
+/// A JSON field that may be there once. The serializer keeps the last of two fields with the same name,
+/// so a second <c>status</c> would hide the first.
+/// </summary>
+internal readonly record struct SetOnce<T>(T Value, bool IsSet)
+{
+    public SetOnce<T> Set(T value) => IsSet ? throw new JsonException("a field is there twice") : new(value, true);
 }
 
 public sealed class StepReceipt
@@ -515,7 +526,9 @@ public sealed class StepReceipt
     /// <summary>Of a <c>for_each</c> stage, and only there: how each target ended. An empty list is sent as <c>[]</c>; left out means not reported.</summary>
     [JsonPropertyName("items")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public List<StepReceiptItem>? Items { get; init; }
+    public List<StepReceiptItem>? Items { get => _items.Value; init => _items = _items.Set(value); }
+
+    private readonly SetOnce<List<StepReceiptItem>?> _items;
 
     /// <summary>Repo-hygiene contract v1: the step outcome (e.g. <c>staged</c>, <c>secret-staged</c>).</summary>
     [JsonPropertyName("outcome")]
@@ -2064,6 +2077,12 @@ public static class BrainCellCapabilities
     /// deferral is recorded as "deferred, not filed (unsupported)".
     /// </summary>
     public const string FileIssue = "file_issue";
+
+    /// <summary>
+    /// The client repeats a step that carries <c>for_each</c>. One without it would ignore the field and
+    /// run the step once, so it cannot start a flow that uses it, itself or in a child flow.
+    /// </summary>
+    public const string ForEach = "for_each";
 
     public static bool Has(IEnumerable<string>? capabilities, string capability)
         => capabilities?.Any(c => string.Equals(c?.Trim(), capability, StringComparison.OrdinalIgnoreCase)) == true;

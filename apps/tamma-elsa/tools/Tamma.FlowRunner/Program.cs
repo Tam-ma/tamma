@@ -112,7 +112,10 @@ public static class Program
                     await stderr.WriteLineAsync($"cannot read the stubs: {e.Message}").ConfigureAwait(false);
                     return ExitUsage;
                 }
-                var start = new StartSpec(options.Title, options.Labels, options.Protocol, options.Capabilities, null);
+                // The stub repeats a step per target, so a flow that needs that can start.
+                var repeats = library.Prepend(flow).Any(f => CatalogFlowPolicy.EffectiveSpecOf(f)?.Stages.Any(s => s.ForEach is not null) == true);
+                var start = new StartSpec(options.Title, options.Labels, options.Protocol,
+                    repeats ? options.Capabilities.Union(new[] { BrainCellCapabilities.ForEach }).ToList() : options.Capabilities, null);
                 var client = new StubClient(library.Prepend(flow).ToList(), stubs, sink);
                 Driver.Result result;
                 try
