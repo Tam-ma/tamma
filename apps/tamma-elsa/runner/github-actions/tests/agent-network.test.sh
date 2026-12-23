@@ -2,7 +2,7 @@
 # Tests for agent-network.sh: the list of addresses and the gate's name look-ups
 # anywhere; and, on Linux with passwordless sudo (CI), what the agent's user can
 # reach, against github.com, registry.npmjs.org and example.com.
-set -euo pipefail
+set -Eeuo pipefail  # -E: a failure inside a function names its line too
 runner="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 work="$(mktemp -d)"
 trap 'rm -rf "$work" 2>/dev/null || true' EXIT
@@ -110,7 +110,7 @@ refused get -6 https://github.com/
 refused get telnet://github.com:22
 # Name look-ups never leave the machine, however they are asked.
 python3 - <<'PY'
-import socket
+import socket, struct
 s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.settimeout(5)
 q = b"\0\1\1\0\0\1\0\0\0\0\0\0\6secret\7example\3com\0\0\1\0\1"
 s.sendto(q, ("8.8.8.8", 53)); assert s.recv(512)[-4:-2] == b"\xc6\x12"
@@ -119,15 +119,20 @@ for port in (123, 443, 5353):
         s.sendto(b"x", ("8.8.8.8", port)); s.recv(10); raise SystemExit("UDP went out")
     except OSError:
         pass
+# The gate takes the connection and ends it: nothing ever comes back.
 try:
-    socket.create_connection(("8.8.8.8", 53), 5); raise SystemExit("TCP 53 went out")
+    link = socket.create_connection(("8.8.8.8", 53), 5)
+    link.sendall(struct.pack("!H", len(q)) + q)
+    answer = link.recv(10)
 except OSError:
-    pass
+    answer = b""
+if answer:
+    raise SystemExit("TCP 53 went out")
 PY
 if command -v resolvectl >/dev/null; then refused timeout 10 resolvectl query example.org; fi
 # This machine stays open: a dev server.
-python3 -m http.server 18765 --bind 127.0.0.1 >/dev/null 2>&1 & sleep 1
-get http://127.0.0.1:18765/; get http://localhost:18765/; kill %1
+python3 -m http.server 18765 --bind 127.0.0.1 >/dev/null 2>&1 & server=$!; sleep 1
+get http://127.0.0.1:18765/; get http://localhost:18765/; kill "$server"
 refused sudo -n iptables -F
 refused iptables -F
 S
