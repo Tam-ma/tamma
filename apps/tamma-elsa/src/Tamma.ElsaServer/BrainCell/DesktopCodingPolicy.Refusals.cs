@@ -499,7 +499,8 @@ public static partial class DesktopCodingPolicy
         s = s with { Steps = s.Steps + 1 };
         if (outcome == WaitForDesktopStepActivity.OutcomeExpired) return Terminal(s, Halt, "wait_expired", "The step was not finished in time.");
         if (s.Refusal is not { Flow: { } flow, Outcome: { } settled } r) return Terminal(s, Escalate, "unknown_stage", "No refusal started a flow.");
-        var result = receipt?.Result;
+        // Also when the client went on without the support and the flow was not cancelled: what it brings no longer counts.
+        var result = s.DisputesOn && s.RefusalFlowsSupported ? receipt?.Result : null;
         var note = (flow, result) switch
         {
             (DesktopRefusals.RequirementQuestion, DesktopRefusals.Answered) => "The question about the requirement was answered (answered). Go on with that answer.",
@@ -508,8 +509,8 @@ public static partial class DesktopCodingPolicy
             (DesktopRefusals.ToolAvailability, DesktopRefusals.ProceedWithout) => "The missing tool was looked into (proceed_without): go on without the checks that need it.",
             _ => null,
         };
-        // The flow alone cannot say that a person stopped it: the cell has to have their answer on record.
-        if (flow == DesktopRefusals.ToolAvailability && result == DesktopRefusals.StoppedByPerson && AnsweredByPerson(childResultsJson))
+        // The flow alone cannot say that a person stopped it: the cell has to have it on record that their choice ended it.
+        if (flow == DesktopRefusals.ToolAvailability && result == DesktopRefusals.StoppedByPerson && EndedByPerson(childResultsJson))
             return Terminal(Went(DesktopRefusals.Person), Escalate, RefusalDisputed, $"The {DesktopAuthors.Name(DesktopLoopSettle.ByPerson)} stopped this work.");
         if (flow == DesktopRefusals.ToolAvailability && result == DesktopRefusals.NotAvailable)
             return RefusalWait(Went(DesktopRefusals.Person) with { Refusal = r with { PersonOnly = true } });
@@ -520,9 +521,9 @@ public static partial class DesktopCodingPolicy
             => Say(s, RefusalEvent.Routed, r.Stage, settled, target, ("outcome", settled), ("target", target), ("flow", flow), ("result", result ?? "none"));
     }
 
-    private static bool AnsweredByPerson(string? childResultsJson)
+    private static bool EndedByPerson(string? childResultsJson)
         => !string.IsNullOrWhiteSpace(childResultsJson)
-           && JsonSerializer.Deserialize<List<DesktopChildResult>>(childResultsJson, DesktopStepMailbox.Json) is [{ AnsweredByPerson: true }];
+           && JsonSerializer.Deserialize<List<DesktopChildResult>>(childResultsJson, DesktopStepMailbox.Json) is [{ EndedByPerson: true }];
 
     // ── a refusal that was wrong ────────────────────────────────────────
 

@@ -303,7 +303,7 @@ public sealed record DesktopChildRequest(
 /// <param name="FlowOutcome">Of a <c>sub_flow</c> child: the outcome its flow declared, from the cell's record.</param>
 /// <param name="Refusal">Of a <c>sub_flow</c> child: a push, a pull request or a merge in it, or below it, was refused. A closed code.</param>
 /// <param name="Stopped">Of a <c>sub_flow</c> child: a person stopped it, or one below it, from the cell's record.</param>
-/// <param name="AnsweredByPerson">Of a <c>sub_flow</c> child: a person gave the last answer to a question of its own, from the cell's record.</param>
+/// <param name="EndedByPerson">Of a <c>sub_flow</c> child: a person's choice ended it, with no step or expiry in between, from the cell's record.</param>
 /// <param name="AssumptionsJson">Of a completed child: the wire list of what it assumed, from the cell's record.</param>
 public sealed record DesktopChildResult(
     string InstanceId,
@@ -316,7 +316,7 @@ public sealed record DesktopChildResult(
     string? Refusal = null,
     bool Stopped = false,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? AssumptionsJson = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool AnsweredByPerson = false);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool EndedByPerson = false);
 
 /// <summary>
 /// One lifecycle or stage event persisted inside the cell's workflow instance state

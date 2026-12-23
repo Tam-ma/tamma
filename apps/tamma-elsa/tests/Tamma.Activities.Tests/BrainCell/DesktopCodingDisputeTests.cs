@@ -928,7 +928,7 @@ public class DesktopCodingDisputeTests
     private static DesktopCodingState Ended(DesktopCodingState s, string? result, bool person = false)
         => P.Advance(P.Deserialize(P.Serialize(s)), result is null ? W.OutcomeFailed : W.OutcomeSucceeded,
             result is null ? null : BrainCellWire.Serialize(new StepReceipt { Status = ReceiptStatus.Succeeded, Result = result }),
-            JsonSerializer.Serialize(new[] { new DesktopChildResult("child", "completed", FlowOutcome: result, AnsweredByPerson: person) }, DesktopStepMailbox.Json));
+            JsonSerializer.Serialize(new[] { new DesktopChildResult("child", "completed", FlowOutcome: result, EndedByPerson: person) }, DesktopStepMailbox.Json));
 
     private static readonly string[] All =
     {

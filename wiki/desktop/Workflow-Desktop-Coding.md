@@ -107,7 +107,7 @@ the real problem is somewhere else. What counts is what the computer measures ag
 | None of these | The person decides. |
 
 - The two flows start only for a client that declares `refusal_flows`, on a flow version that has routes to them, and each once for the same thing. Otherwise the person decides. A child run of the issue cycle can start them too.
-- After an answer, or when the tool is available, has an alternative or can be left out, the work goes back to the same stage. When the tool is not available, the person decides. When the person stops the work in that flow, the run ends. When the flow fails, runs out of time or gives no answer, the refusal stands and the stage runs again.
+- After an answer, or when the tool is available, has an alternative or can be left out, the work goes back to the same stage. When the tool is not available, the person decides. When the person's choice in that flow stops the work, the run ends. When the flow fails, runs out of time or gives no answer, the refusal stands and the stage runs again.
 - A dispute costs no attempt. The same thing can be disputed again only with new evidence and a newer measurement.
 - Once the person is asked `red_tests_edited`, that change can no longer be disputed.
 - The claim stays on the computer. Events hold ids, codes, counts and hashes.

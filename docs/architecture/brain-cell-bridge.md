@@ -515,7 +515,7 @@ outcome to them. Otherwise the outcome is the person's, and the coding run still
 | | | `declined` | The refusal stands. |
 | `tool-availability` | `needed_for` (the refused stage), `missing_code` (`exit_127`, `unavailable_check`), `from_run_id` | `available`, `alternative`, `proceed_without` | Back to the same stage, with the code in the note. |
 | | | `not_available` | `refusal_disputed` again, and only the person answers. |
-| | | `stopped_by_person` | The run escalates with `refusal_disputed`, but only when the cell recorded that the person gave the last answer in that child. Otherwise the refusal stands. |
+| | | `stopped_by_person` | The run escalates with `refusal_disputed`, but only when the person's choice itself ended that child, by the cell's own record. After a step or an expired question in between, or an answer by the Orchestrator, the refusal stands. |
 
 - The inputs are codes. The client adds the question, the tool and the reason from its own store.
 - A child that fails, runs out of time, is cancelled or ends with another result leaves the refusal standing: a normal retry of the stage. None of this costs another attempt. The coding run's own deadline still ends it with `wait_expired`.
@@ -552,6 +552,9 @@ Limits:
 `next-step` and `respond` can carry `capabilities` too. When `refusal_dispute` is missing there, or on a `start` sent again, disputes are off for the
 rest of the run and its child runs. An open one ends: the refusal stands and the stage runs again as a normal retry. The request is answered with that step.
 When only `refusal_flows` is missing, disputes stay on and the two outcomes go to the person. In both cases a flow that is running for a refusal is cancelled and the refusal stands.
+That also holds when the request names the flow's run, or one below it, and not the coding run. The coding run then goes on at its stage; ask `/workflows/active` for its step.
+The request itself is answered as for any cancelled child: `next-step` gets `409 instance_finished`, `respond` gets the ending (`halt` with `cancelled`).
+What a flow brings after the support was taken off never counts, also when the request that took it off was cut off. The next request without the support finishes it.
 
 `measured_failure` on the wait has `measured_seq`, `stage`, `tests_total`, `tests_failed`, `failed_checks`, `red_tests_sha256` and `change_sha256`.
 A start of `desktop-debug` can carry the same object. A start without it works as before.

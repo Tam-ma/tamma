@@ -193,6 +193,9 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     /// has what they need; <c>false</c> once it said no longer. On a child also only while another level fits below it.
     /// </summary>
     public const string PropRefusalFlows = "Tamma:BrainCell:RefusalFlows";
+    /// <summary>Set on a catalog run when a person's choice ended it directly.</summary>
+    public const string PropEndedByPerson = "Tamma:BrainCell:EndedByPerson";
+
     /// <summary>The flows a run a client started may offer at its end, each with the version pinned at start: <c>{ id: version }</c>.</summary>
     public const string PropNextFlows = "Tamma:BrainCell:NextFlows";
     /// <summary><c>true</c> or <c>false</c>, fixed at start: the flow, or one it starts, can change something outside the run's worktree.</summary>
@@ -733,16 +736,56 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
 
     // ── disputed refusals of a client that stops supporting them ────────
 
+    /// <summary>Test seam: runs after the support was taken off a run and before what was open is ended.</summary>
+    internal Action? AfterSupportTakenOffForTesting { get; set; }
+
     private enum LostSupport { Nothing, Flows, Disputes }
 
+    /// <summary>What the client stopped supporting. Also when an earlier request took it off and was cut off before it ended what was open.</summary>
     /// <param name="capabilities">Null when the client did not say.</param>
     private static LostSupport LostBy(WorkflowState state, IReadOnlyList<string>? capabilities)
     {
-        return Lost(PropRefusalDispute, BrainCellCapabilities.RefusalDispute) ? LostSupport.Disputes
-            : Lost(PropRefusalFlows, BrainCellCapabilities.RefusalFlows) ? LostSupport.Flows : LostSupport.Nothing;
+        if (capabilities is null) return LostSupport.Nothing;
+        var directive = DesktopStepMailbox.Read(Prop(state, DesktopStepMailbox.DirectiveProperty));
+        return Lost(PropRefusalDispute, BrainCellCapabilities.RefusalDispute, IsAtRefusalFlow(directive) || IsAboutADispute(directive)) ? LostSupport.Disputes
+            : Lost(PropRefusalFlows, BrainCellCapabilities.RefusalFlows, IsAtRefusalFlow(directive)) ? LostSupport.Flows : LostSupport.Nothing;
 
-        bool Lost(string property, string capability)
-            => capabilities is not null && PropString(state, property) == "true" && !BrainCellCapabilities.Has(capabilities, capability);
+        bool Lost(string property, string capability, bool open)
+            => !BrainCellCapabilities.Has(capabilities, capability) && PropString(state, property) is var on && (on == "true" || (on == "false" && open));
+    }
+
+    /// <summary>
+    /// While a flow of a disputed refusal runs, the client names that flow's run, or one below it. Without the support the coding run
+    /// above it goes on without the flow, which is cancelled. The caller holds no lock: this takes the coding run's first and those
+    /// below it after, the order every other request has.
+    /// </summary>
+    private async Task<(int Status, string Code)?> EndRefusalFlowAboveAsync(string instanceId, InternalCaller caller, IReadOnlyList<string>? capabilities, CancellationToken ct)
+    {
+        if (capabilities is null || (BrainCellCapabilities.Has(capabilities, BrainCellCapabilities.RefusalDispute) && BrainCellCapabilities.Has(capabilities, BrainCellCapabilities.RefusalFlows)))
+            return null;
+        var (_, below, error) = await LoadOwnedAsync(instanceId, caller.TenantId, caller.SeatId, ct).ConfigureAwait(false);
+        while (error is null && PropString(below!, PropParentInstance) is { Length: > 0 } parentId)
+        {
+            var childId = below!.Id;
+            (_, below, error) = await LoadOwnedAsync(parentId, caller.TenantId, caller.SeatId, ct).ConfigureAwait(false);
+            if (error is not null || !IsAtFlow(below!, childId)) continue;
+            return await WithInstanceLockAsync(parentId, ct, async () =>
+            {
+                var (_, parent, gone) = await LoadOwnedAsync(parentId, caller.TenantId, caller.SeatId, ct).ConfigureAwait(false);
+                // It may have moved on before the lock. A run for a newer cell stays as it is.
+                if (gone is null && IsAtFlow(parent!, childId) && NeedsNewerCell(parent!) is null && LostBy(parent!, capabilities) is var lost and not LostSupport.Nothing)
+                    await EndDisputesAsync(parentId, lost, ct).ConfigureAwait(false);
+                return Unavailable(gone);
+            }).ConfigureAwait(false);
+        }
+        return Unavailable(error);
+
+        static (int Status, string Code)? Unavailable((int Status, string Code)? e) => e is { Status: 503 } ? e : null;
+
+        bool IsAtFlow(WorkflowState parent, string childId)
+            => parent.Status != WorkflowStatus.Finished && PropString(parent, PropWorkflowId) == DesktopCodingPolicy.WorkflowId && !IsCatalogRun(parent)
+               && DesktopStepMailbox.Read(Prop(parent, DesktopStepMailbox.DirectiveProperty)) is var directive
+               && IsAtRefusalFlow(directive) && OpenChildIds(parent, directive).Contains(childId, StringComparer.Ordinal);
     }
 
     /// <summary>The run waits for the flow a disputed refusal started, or is about to start it.</summary>
@@ -774,6 +817,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         if (lost == LostSupport.Disputes) state.Properties[PropRefusalDispute] = "false";
         await client.ImportStateAsync(state, ct).ConfigureAwait(false);
         if (!moves) return (state, false);
+        AfterSupportTakenOffForTesting?.Invoke();
         _logger.LogInformation("Brain cell ends the disputed refusal of instance {InstanceId}: its client no longer supports it", instanceId);
         if (IsAtRefusalFlow(directive))
             foreach (var childId in OpenChildIds(state, directive))
@@ -815,6 +859,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         if (request.Receipt.Hashes is { } hashes && !CatalogFlowPolicy.AreWellFormedHashes(hashes))
             return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "invalid_hashes");
 
+        if (await EndRefusalFlowAboveAsync(request.ElsaInstanceId, request.Caller, request.Capabilities, ct).ConfigureAwait(false) is { } unavailable)
+            return BrainCellResult<InternalCellDirectiveResponse>.Fail(unavailable.Status, unavailable.Code);
         return await WithInstanceLockAsync(request.ElsaInstanceId, ct, async () =>
         {
             var (client, state, error) = await LoadOwnedAsync(
@@ -964,6 +1010,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "invalid_response");
         }
 
+        if (await EndRefusalFlowAboveAsync(request.ElsaInstanceId, request.Caller, request.Capabilities, ct).ConfigureAwait(false) is { } unavailable)
+            return BrainCellResult<InternalCellDirectiveResponse>.Fail(unavailable.Status, unavailable.Code);
         return await WithInstanceLockAsync(request.ElsaInstanceId, ct, async () =>
         {
             var (client, state, error) = await LoadOwnedAsync(
@@ -2327,7 +2375,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             DesktopDirectiveKinds.Escalate or DesktopDirectiveKinds.NotDelivered => CatalogFlowPolicy.OutcomeEscalated,
             _ => CatalogFlowPolicy.OutcomeHalted,
         }, FlowOutcome: final?.FlowOutcome, Refusal: PropString(child, PropDeliveryRefused), Stopped: stopped,
-            AnsweredByPerson: DesktopEventLedger.TryReadEvents(child)?.LastOrDefault(e => e.Kind == DesktopRunEventKinds.Resumed)?.AnsweredBy == "user");
+            EndedByPerson: PropString(child, PropEndedByPerson) == "true");
     }
 
     // ── fan-in verification ─────────────────────────────────────────────
