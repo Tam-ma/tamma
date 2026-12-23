@@ -340,7 +340,8 @@
         "forge_action"
       ],
       "coded_rules_added": [
-        "desktop-coding red_change_repeat"
+        "desktop-coding red_change_repeat",
+        "desktop-coding refusals are not debugged"
       ]
     }
   ],

@@ -71,6 +71,9 @@ public static class DesktopStepMailbox
     /// <summary>Workflow input: the client declared the <c>acceptance</c> capability (bool).</summary>
     public const string InputAcceptanceSupported = "acceptanceSupported";
 
+    /// <summary>Workflow input: true when the client declared <c>red_tests_edited</c> (absent otherwise).</summary>
+    public const string InputRedTestsEditedSupported = "redTestsEditedSupported";
+
     /// <summary>Resume input for human wait: selected option id.</summary>
     public const string InputHumanChoice = "brainCellHumanChoice";
 

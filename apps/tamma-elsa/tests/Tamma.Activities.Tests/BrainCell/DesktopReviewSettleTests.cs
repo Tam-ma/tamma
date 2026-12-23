@@ -500,7 +500,7 @@ public class DesktopReviewSettleTests
         var v1 = AtRedReviewOnLastGreenAttempt(protocol: "v1");
         var s = C.Advance(v1, W.OutcomeNeedsRevision, ReviewRejected(r => C.ReceiptJsonFor(C.RedReview, r)));
         s.Stage.Should().Be(C.Escalate);
-        s.ReasonCode.Should().Be("needs_debug");
+        s.ReasonCode.Should().Be("retries_exhausted", "a rejected change is a refusal, not a failure to debug");
     }
 
     // ── a red-test change refused twice (coding.red_change_repeat) ──────

@@ -52,7 +52,7 @@ At `red` the cell drops the top-level `tests_passed`, because failing red tests 
 
 `green` and `refactor` report `coding.red_tests_sha256` again.
 
-- A different hash with no `red_change_reason`: sent back to restore the tests.
+- A different hash with no `red_change_reason`: sent back to restore the tests. When the tests pass that way and green is out of attempts or `blocked`, the person decides. See [A refusal is not debugged](#a-refusal-is-not-debugged).
 - A different hash with a reason: goes to `red_review`. The reviewer's brief carries the reason and both hashes. If the reviewer accepts, the new hash becomes the red tests and `red_tests_changed` is set. If the reviewer rejects, it goes back to green to restore them.
 - A rejected change the client had already refused and put back, now offered again with a reason that names an acceptance criterion: the client says so with `coding.red_change_repeat: criterion_backed`, and a v2 root run asks the person at once (engine 21). See [A test change that was refused twice](#a-test-change-that-was-refused-twice).
 - `refactor` may never change them.
@@ -64,18 +64,34 @@ The run pauses with `await_human`, kind `escalation`, reason `red_tests_edited`,
 | Option | What happens |
 |---|---|
 | `restore_red_tests` | The tests go back to how red wrote them, and green runs again with its attempts started over. |
-| `approve_red_edit` | The change is accepted without a second review: its hash becomes the red tests and `red_tests_changed` is set. The run goes on to refactor, or to verify when the refactor is done. Any other hash is treated as a new change and is reviewed again. |
+| `approve_red_edit` | The change is accepted without a second review: its hash becomes the red tests and `red_tests_changed` is set. The run goes on to refactor, or to verify when the refactor is done. Any other hash is treated as a new change and is reviewed again. The refusals before it no longer count; measured failures still do. |
 | `abort` | The run stops (`red_tests_edited`). |
 
 A child run, a v1 run and a client that does not send the value keep the usual path: back to green, and a settle on the last attempt.
+
+### A refusal is not debugged
+
+From engine 21 a bug leads to debugging and a refusal does not. The two have a count each, both limited by `MaxGreenAttempts` (default 3).
+
+- **Measured failure:** the client's own run shows it. `tests_passed` is `false` at green or verify, or verify reports a checklist item other than `lint` as `failed`. The debug run and the `needs_debug` question get only these.
+- **Refusal:** every other result of green, verify or `red_review` that is not accepted. Changed red tests, missing evidence, a missing hash, a rejected change to the red tests, only lint failing, or a `failed` reply with no measured failure.
+
+When the refusals are used up:
+
+- **The tests pass, but the red tests were changed and no reason was given.** A v2 root run asks `red_tests_edited` with the three options above, about exactly the change in the last result, and only the person may answer. When green reports `blocked` like that, it asks at once. Approving accepts the change, not the reply: when green had not succeeded or its evidence was incomplete, it runs again with the approved tests and is told what is still open.
+- **Anything else.** A v2 root run asks `retries_exhausted`. The question says that the last test run passed when it did.
+- **A client that does not declare `red_tests_edited`** cannot answer the first question. It is asked `retries_exhausted` or `blocked` instead, with the same facts. `retry` sends green back to restore the tests, with the answer in the brief; it approves nothing.
+- **A child or a v1 run** cannot ask. It ends with `red_tests_edited`, `retries_exhausted` or `blocked`, and none of them says that the tests failed.
+
+A run from before engine 21 had one count for both. What it counted stays with the refusals, so it starts no debug run.
 
 ### Failures and the debug hand-off
 
 The Desktop version of `tdd-with-debug-retry`:
 
-- Green failures, verify failures (which go back to green) and rejected red-test changes share one green budget: `MaxGreenAttempts`, default 3 (the third failure ends it), set by the flow definition. After a verify failure, green goes straight back to verify, because the refactor already ran.
-- When the green budget runs out:
-  - **Root run, with `desktop-debug` registered as a child workflow in the cell:** a `desktop-debug` child runs. When it completes, green runs again with the root cause, and its budget resets. A debug child that does not complete spends a debug round and runs again (v1: the run escalates with `debug_failed`). Today [Desktop Debug](Workflow-Desktop-Debug) runs only as a root, so this path is off.
+- Measured failures at green and verify (which goes back to green) share one budget: `MaxGreenAttempts`, default 3 (the third failure ends it), set by the flow definition. Refusals have [their own](#a-refusal-is-not-debugged). After a verify failure, green goes straight back to verify, because the refactor already ran.
+- When the measured failures use it up:
+  - **Root run, with `desktop-debug` registered as a child workflow in the cell:** a `desktop-debug` child runs. When it completes, green runs again with the root cause, and both counts start over. A debug child that does not complete spends a debug round and runs again (v1: the run escalates with `debug_failed`). Today [Desktop Debug](Workflow-Desktop-Debug) runs only as a root, so this path is off.
   - **Root run on v2, without `desktop-debug`:** the run pauses with `await_human`, kind `escalation`, reason `needs_debug`, and the options `retry` and `abort`. Desktop can run [Desktop Debug](Workflow-Desktop-Debug) as a root for the failing task. A `retry` answer carries the root cause, which goes into the next green brief. A `retry` with an empty answer asks again.
   - **A child run, or v1:** the run escalates with `needs_debug`.
 - At most 2 debug rounds. After that see [When a run is stuck](#when-a-run-is-stuck).
@@ -132,7 +148,7 @@ When a review runs out of rounds and the reviewer still asks for changes, the st
 - **Event:** `DOCUMENT.REVIEW.SETTLED` with ids, counts, votes by slot, red-flag slots and `decidedBy`, and no free text. The run ledger gets `review.settled`.
 - Review stages may report `review_issues` (`{id, severity, category}`) for this.
 
-In `desktop-coding` the settled reviews are `self_review` (stuck or at its guard, above; settled by the Orchestrator) and `red_review`. For `red_review`: its rejections spend the green budget, and a rejection on the last green attempt (v2 runs) is settled. Accept keeps the red-test change; revise grants one more green attempt. A green that fails its own tests is not a review and still goes to debugging. A change that was refused twice goes to the person before any settle.
+In `desktop-coding` the settled reviews are `self_review` (stuck or at its guard, above; settled by the Orchestrator) and `red_review`. For `red_review`: its rejections count as refusals, and one on the last attempt (v2 runs) is settled. Accept keeps the red-test change; revise grants one more green attempt. A green that fails its own tests is not a review and still goes to debugging. A change that was refused twice goes to the person before any settle.
 
 ## Who may answer
 

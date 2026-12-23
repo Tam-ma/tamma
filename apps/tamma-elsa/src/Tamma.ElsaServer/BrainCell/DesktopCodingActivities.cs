@@ -54,7 +54,8 @@ public class DesktopCodingInitActivity : CodeActivity
             MaxReviewRounds.GetOrDefault(context),
             DesktopFileIssue.IsSupported(context),
             MaxSteps.GetOrDefault(context),
-            MaxDebugRounds.GetOrDefault(context));
+            MaxDebugRounds.GetOrDefault(context),
+            context.TryGetWorkflowInput<bool>(DesktopStepMailbox.InputRedTestsEditedSupported, out var redEdit) && redEdit);
         CodingStateJson.Set(context, DesktopCodingPolicy.Serialize(initial));
         RunContextRules.RecordStart(context, initial.Stage);
         DesktopFileIssue.RecordFollowUpStart(context, DesktopCodingPolicy.WorkflowId);

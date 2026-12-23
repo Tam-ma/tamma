@@ -194,6 +194,9 @@ public static class BrainEngine
     /// <summary>A test change that was refused twice is the person's to decide (<c>coding.red_change_repeat</c>).</summary>
     public const string RuleRedChangeRepeat = "desktop-coding red_change_repeat";
 
+    /// <summary>Only a measured failure leads to debugging; a refusal has its own count and question.</summary>
+    public const string RuleRefusals = "desktop-coding refusals are not debugged";
+
     /// <summary>
     /// The engine version that introduced a rule of a coded flow. No definition names it, so nothing checks it:
     /// a version of the flow that counts on the rule declares the engine.
@@ -204,6 +207,7 @@ public static class BrainEngine
         [RuleAssumptions] = 20,
         [RuleMarkedAnswers] = 20,
         [RuleRedChangeRepeat] = 21,
+        [RuleRefusals] = 21,
     };
 
     /// <summary>The engine version a definition needs to use <paramref name="activityType"/> (and the input, when given).</summary>

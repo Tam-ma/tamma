@@ -223,6 +223,7 @@ unreadable list aside as it is, logs an error without its content, and goes on i
 | `next-step` | `409 instance_finished`. Ask with a resume. |
 
 A run that faulted, or whose cancel stopped half way, has no ending to tell and stays `409 instance_finished`.
+So does a child of a coded flow that was not at a client step when its parent's window expired: the cell cancels it without recording an ending.
 
 With an ending, `"ended_by_cell": true` beside `decision` says that the cell ended the run: a cancel of the run or its
 parent, a question or step that ran out of time, or the cell's deadline. Then no receipt or answer with that ending is
@@ -453,12 +454,33 @@ With `review_approved: false` and `red_change_repeat` a v2 root pauses with `awa
 The options are `restore_red_tests`, `approve_red_edit` and `abort`, for the person only. An approval holds for the
 `red_tests_sha256` that was reviewed; a different change is reviewed again. A child or v1 run goes back to green as before.
 
+#### A refusal is not debugged (engine 21)
+
+Only a measured failure leads to the debug child or `needs_debug`: `tests_passed: false` at `green` or `verify`, or a
+`failed` item other than `lint` in `coding.checks` at `verify`. Report `tests_passed` only from a run the client measured.
+
+Every other result of `green`, `verify` or `red_review` that is not accepted is a refusal: changed red tests, missing evidence, a
+missing hash, a rejected change to the red tests, or `failed` with no measured failure. Refusals have a count of their own, with the same limit (3).
+
+| | v2 root | Child or v1 |
+|---|---|---|
+| 3 measured failures, with or without refusals in between | debug child or `needs_debug` | escalates with `needs_debug` |
+| 3 refusals, and in the last one the tests pass with the red tests changed and no reason | `red_tests_edited`, about the hash in that result | escalates with `red_tests_edited` |
+| 3 refusals, any other last one | `retries_exhausted` | escalates with `retries_exhausted` |
+| `green` is `blocked` and the tests pass with the red tests changed and no reason | `red_tests_edited`, at once | escalates with `blocked` |
+
+A client gets `red_tests_edited` here only when it lists `red_tests_edited` in `capabilities` on `start`: the person can answer
+that question in it. Another client is asked `retries_exhausted` or `blocked` (`retry`, `abort`). The question names the
+changed tests, and `retry` sends `green` back to restore them; it approves nothing. A run that started before engine 21 counts as one
+without the capability. Approving accepts the change and clears the refusals, not the reply: unless that `green` succeeded with all its evidence, it runs again,
+held to the approved hash. The question after `red_change_repeat` needs no capability, since only a client that knows it sends that value.
+
 `red` also needs a non-empty `test_report` document (the run output). Desktop should take the
 counts and the hash from the test process and the files on disk, not from the model's text. At
 `red` the cell drops the top-level `tests_passed`. A revision child (label `tamma:revision`) may
 report `tests_written: 0` when the findings change no behaviour. A `null` document entry is
 refused (`400`). The `action_outcome` of a commit is kept: `needs_approval` or `denied` escalates
-the run (`action_needs_approval`, `action_denied`). When green fails 3 times, a v2 root pauses with `await_human` reason
+the run (`action_needs_approval`, `action_denied`). When green or verify measures 3 failures, a v2 root pauses with `await_human` reason
 `needs_debug` (`retry` with the root cause as `answer`, or `abort`; an empty answer is asked again); a child or v1 run escalates
 with `needs_debug`. `desktop-debug` runs only as a root today, so Desktop can start it for the
 failing task and answer `retry` with the root cause it documents. Once `desktop-debug` runs as a

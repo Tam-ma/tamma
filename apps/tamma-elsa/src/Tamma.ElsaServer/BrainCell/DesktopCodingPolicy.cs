@@ -60,8 +60,23 @@ public sealed record DesktopCodingState
     /// <summary>A green receipt changed the red tests and stated why; the reviewer decides at <c>red_review</c>.</summary>
     public string? ProposedRedTestsSha256 { get; init; }
     public string? ProposedRedChangeReason { get; init; }
+
+    /// <summary>
+    /// Why the green result behind an open question about an unexplained change does not count, whatever is decided about
+    /// the change; null when it does. Approving the change accepts the change, not the result.
+    /// </summary>
+    public string? RedEditMissing { get; init; }
     public bool IsRevisionRun { get; init; }
     public bool RedTestsChanged { get; init; }
+
+    /// <summary>Whether the tests passed in the last green or verify result; null when it reported no run.</summary>
+    public bool? LastTestsPassed { get; init; }
+
+    /// <summary>What the last measured failure (<see cref="DesktopCodingPolicy.IsMeasuredFailure"/>) reported; debugging gets this and no refusal.</summary>
+    public string? FailureNotes { get; init; }
+
+    /// <summary>The client declared <see cref="BrainCellCapabilities.RedTestsEdited"/>: it can answer <c>red_tests_edited</c> about a change without a reason.</summary>
+    public bool RedTestsEditedSupported { get; init; }
 
     public bool RefactorDone { get; init; }
 
@@ -171,7 +186,7 @@ public sealed record DesktopCodingState
 /// self_review (developer/self-review)         the checklist: error handling, logging, traces, data, tests, docs, config
 /// → @complete with the tests, the checks and the documents
 ///
-/// green, or a verify failure sent back to green, fails MaxGreenAttempts (default 3) times
+/// green or verify measures a failure (<see cref="IsMeasuredFailure"/>) MaxGreenAttempts (default 3) times
 ///   → root + desktop-debug registered: debug (child desktop-debug) → green with the root cause
 ///     (a debug child that did not complete spends a debug round and is run again)
 ///   → root v2 otherwise:  await_human escalation reason needs_debug; retry carries the root cause → green
@@ -206,6 +221,11 @@ public sealed record DesktopCodingState
 /// red_review rejects a change the client says was refused before, with a reason that names a criterion
 ///   (coding.red_change_repeat, root v2) → ask the person at once (red_tests_edited): approve exactly that
 ///   change (its hash) → go on without a second review | put the tests back → green, attempts start over | stop.
+/// green passes with the red tests changed and no reason, and is out of attempts or blocked → root v2: the same
+///   question (a client without red_tests_edited gets retries_exhausted or blocked; retry puts the tests back).
+///   Child or v1, out of attempts: @escalate red_tests_edited.
+/// Every other result of green, verify or red_review that is not accepted is a refusal: it has its own count of
+///   MaxGreenAttempts and never leads to debug. Out of it → ask the person, or @escalate, retries_exhausted.
 /// Every succeeded receipt needs evidence for each checklist item of its stage, or it is sent back.
 /// </code>
 /// </summary>
@@ -417,7 +437,8 @@ public static partial class DesktopCodingPolicy
         int maxReviewRounds = DesktopReviewProgress.DefaultMaxRounds,
         bool fileIssueSupported = false,
         int stepBudget = MaxSteps,
-        int debugRoundLimit = MaxDebugRounds)
+        int debugRoundLimit = MaxDebugRounds,
+        bool redTestsEditedSupported = false)
     {
         var issue = DesktopCyclePolicy.ParseIssue(issueJson);
         return new DesktopCodingState
@@ -430,6 +451,7 @@ public static partial class DesktopCodingPolicy
             IsRevisionRun = issue.Labels.Any(l => string.Equals(l.Trim(), RevisionLabel, StringComparison.OrdinalIgnoreCase)),
             DebugAvailable = debugAvailable,
             FileIssueSupported = fileIssueSupported,
+            RedTestsEditedSupported = redTestsEditedSupported,
             MaxGreenAttempts = Math.Clamp(maxGreenAttempts <= 0 ? DefaultMaxGreenAttempts : maxGreenAttempts, 1, 10),
             MaxReviewRounds = DesktopReviewProgress.ClampMaxRounds(maxReviewRounds),
             StepBudget = Math.Clamp(stepBudget, 1, MaxStepBudget),
@@ -602,7 +624,8 @@ public static partial class DesktopCodingPolicy
         var prefix =
             $"The implementation of this task failed {s.MaxGreenAttempts.ToString(CultureInfo.InvariantCulture)} times against its red tests. "
             + "Find the root cause from the failing runs, write it to the run folder, and do not change the red tests.\n\n"
-            + (s.LastNotes is { Length: > 0 } notes ? (s.LastNotesBy is { } by ? $"Answer from the {DesktopAuthors.Name(by)}:\n" : "Last failure notes:\n") + notes + "\n\n" : string.Empty);
+            + (s.FailureNotes is { Length: > 0 } failure ? "Last failure notes:\n" + failure + "\n\n" : string.Empty)
+            + ((s.FailureNotes is null || s.LastNotesBy is not null) && s.LastNotes is { Length: > 0 } notes ? (s.LastNotesBy is { } by ? $"Answer from the {DesktopAuthors.Name(by)}:\n" : "Last failure notes:\n") + notes + "\n\n" : string.Empty);
         var child = new IssueContext
         {
             Title = Truncate($"Debug: {issue.Title}", 256),
@@ -741,12 +764,28 @@ public static partial class DesktopCodingPolicy
         _ => 3,
     };
 
-    /// <summary>verify failures and rejected red-test changes spend the green budget; self_review has its own.</summary>
+    /// <summary>
+    /// The count of a result that is not accepted. verify and red_review share green's; self_review has its own. A measured
+    /// failure is counted under <see cref="GreenFailures"/> instead. A run from before engine 21 has both under green, so
+    /// what it counted never starts a debug run.
+    /// </summary>
     public static string BudgetKey(string stage) => stage switch
     {
         Verify or RedReview => Green,
         _ => stage,
     };
+
+    /// <summary>The count of measured failures at green and verify: the only one that leads to debugging.</summary>
+    public const string GreenFailures = "green_failures";
+
+    /// <summary>
+    /// The client's own run shows that something is broken: failing tests, or at verify also a failed checklist item. Lint is
+    /// left out, since there is no bug to find. Anything else that is not accepted is a refusal.
+    /// </summary>
+    public static bool IsMeasuredFailure(string stage, StepReceipt? receipt)
+        => stage is Green or Verify && receipt is not null
+           && (receipt.TestsPassed == false
+               || (stage == Verify && receipt.Coding?.Checks?.Any(c => c.Status == StatusFailed && c.Id != "lint") == true));
 
     // ── Where a receipt leads ───────────────────────────────────────────
 
@@ -765,7 +804,10 @@ public static partial class DesktopCodingPolicy
             IssueJson = DesktopAssumptions.Add(s.IssueJson, receiptJson, childResultsJson),
             TestsTotal = receipt?.Coding?.TestsTotal ?? s.TestsTotal,
             ChangeSha256 = receipt?.Coding?.ChangeSha256 ?? s.ChangeSha256,
+            LastTestsPassed = s.Stage is Green or Verify ? receipt?.TestsPassed : s.LastTestsPassed,
         };
+        var redEdit = UnexplainedRedChange(s, receipt);
+        var failed = IsMeasuredFailure(s.Stage, receipt);
 
         // The file_issue step decides only whether the deferral was filed: the change is done either way.
         if (s.Stage == FileIssue && s.Filing is { } filing)
@@ -788,7 +830,9 @@ public static partial class DesktopCodingPolicy
         }
 
         if (outcome == WaitForDesktopStepActivity.OutcomeBlocked)
-            return CanAsk(s)
+            return CanAsk(s) && redEdit is not null
+                ? AskAboutRedEdit(next, redEdit, "blocked", NotCounted("The step reported that it is blocked.", receipt))
+                : CanAsk(s)
                 ? AskPerson(next, s.Stage, "blocked", $"The {s.Stage} step is blocked.{LastResult(next)} What should Tamma do to get past it?")
                 : Terminal(next, Escalate, "blocked", $"The {s.Stage} step reported it is blocked.");
         if (outcome == WaitForDesktopStepActivity.OutcomeNeedsApproval)
@@ -801,16 +845,21 @@ public static partial class DesktopCodingPolicy
         if (outcome != WaitForDesktopStepActivity.OutcomeSucceeded)
             return s.Stage switch
             {
-                Green or Verify => Revise(next, s.Stage, Green, s.Stage == Verify ? VerifyFailedNote : null),
+                Green when redEdit is not null => ReviseRedEdit(next, redEdit, NotCounted(
+                    outcome == WaitForDesktopStepActivity.OutcomeNeedsRevision ? "The step reported that it needs a revision." : "The step reported that it failed.", receipt)),
+                Green or Verify => Revise(next, s.Stage, Green, s.Stage == Verify ? VerifyFailedNote : null, failure: failed ? receipt : null),
                 RedReview => RejectRedChange(next, receipt),
                 SelfReview => JudgeSelfReview(s, next, receipt, outcome),
                 _ => Revise(next, s.Stage, s.Stage, null),
             };
 
         var gaps = EvidenceGaps(s.Stage, receipt?.Coding);
+        if (gaps.Count > 0 && redEdit is not null)
+            return ReviseRedEdit(next, redEdit, $"The evidence is missing for: {string.Join(", ", gaps)}.");
         if (gaps.Count > 0)
             return Revise(next, s.Stage, s.Stage,
-                $"The receipt is missing evidence for: {string.Join(", ", gaps)}. Report each checklist item with the commands run and a summary of their output.");
+                $"The receipt is missing evidence for: {string.Join(", ", gaps)}. Report each checklist item with the commands run and a summary of their output.",
+                failure: failed ? receipt : null);
 
         next = next with
         {
@@ -863,7 +912,7 @@ public static partial class DesktopCodingPolicy
             case Green:
             {
                 if (receipt?.TestsPassed != true)
-                    return Revise(next, Green, Green, "The red tests do not pass yet.");
+                    return Revise(next, Green, Green, "The red tests do not pass yet.", failure: failed ? receipt : null);
                 if (s.RedTestsSha256 is null)
                     return AfterGreen(next);
                 var sha = receipt.Coding?.RedTestsSha256;
@@ -871,8 +920,8 @@ public static partial class DesktopCodingPolicy
                     return Revise(next, Green, Green, "Report coding.red_tests_sha256 so the cell can check the red tests were not edited.");
                 if (string.Equals(sha, s.RedTestsSha256, StringComparison.Ordinal))
                     return AfterGreen(next);
-                if (string.IsNullOrWhiteSpace(receipt.Coding?.RedChangeReason))
-                    return Revise(next, Green, Green, RedTestsEditedNote);
+                if (redEdit is not null)
+                    return ReviseRedEdit(next, redEdit, missing: null);
                 return Go(next with
                 {
                     ProposedRedTestsSha256 = sha,
@@ -907,7 +956,7 @@ public static partial class DesktopCodingPolicy
 
             case Verify:
                 if (receipt?.TestsPassed != true)
-                    return Revise(next, Verify, Green, VerifyFailedNote);
+                    return Revise(next, Verify, Green, VerifyFailedNote, failure: failed ? receipt : null);
                 return Go(next, SelfReview);
 
             case SelfReview:
@@ -943,6 +992,10 @@ public static partial class DesktopCodingPolicy
         if (s.PendingWait is null)
             return Terminal(cleared, Escalate, "unexpected_response", "The run was not waiting for an answer.");
         var c = (choice ?? string.Empty).Trim().ToLowerInvariant();
+        // A client that cannot answer red_tests_edited was asked the general question. Going on puts the red tests back.
+        if (c == "retry" && s.PendingWait.ReasonCode != RedTestsEdited && s is { Stage: Green, ProposedRedTestsSha256: not null, ProposedRedChangeReason: null })
+            return ApplyHumanResponse(s with { ProposedRedTestsSha256 = null, RedEditMissing = null }, timedOut, choice, answer, by, keepCounters)
+                with { LastNotes = RedTestsEditedNote, LastNotesBy = null };
         if (DesktopReviewSettle.IsSettleStage(s.Stage) && s.Settle is { Trigger: not null } loopSettle
             && DesktopLoopSettle.IsLoopWait(loopSettle, s.PendingWait))
             return AfterLoopSettleAnswer(cleared, loopSettle, s.PendingWait, c, answer, by);
@@ -1048,6 +1101,7 @@ public static partial class DesktopCodingPolicy
         FileIssue when waitingForHuman => "Filing the deferred issue: waiting for you",
         FileIssue => "Filing the deferred issue",
         Settle or SettleOrchestrator when waitingForHuman => "Settling the review: waiting for you",
+        _ when waitingForHuman && waitReason == "retries_exhausted" => "Out of attempts: waiting for you",
         _ when waitingForHuman => "Waiting for a root cause",
         Settle => "Settling the review: team vote",
         SettleOrchestrator => "Settling the review",
@@ -1106,7 +1160,7 @@ public static partial class DesktopCodingPolicy
     {
         if (receipt is { Status: not ReceiptStatus.Failed, ReviewApproved: false, Coding.RedChangeRepeat: RedChangeCriterionBacked }
             && CanAsk(s) && s.ProposedRedTestsSha256 is not null)
-            return RedChangeWait(s);
+            return RedChangeWait(s with { RedEditMissing = null });
         var reviewerAsked = receipt is { Status: ReceiptStatus.Succeeded, ReviewApproved: false };
         var used = (s.Attempts.TryGetValue(Green, out var a) ? a : 0) + 1;
         if (!reviewerAsked || !s.IsAtLeastV2 || used < MaxRetriesFor(s, RedReview))
@@ -1120,7 +1174,55 @@ public static partial class DesktopCodingPolicy
         return Go(next, DesktopReviewSettle.NextStage(settle));
     }
 
-    /// <summary>Pause for the person: they decide about the exact change that was reviewed (<see cref="DesktopCodingState.ProposedRedTestsSha256"/>).</summary>
+    /// <summary>
+    /// The hash of the red tests in a green result whose tests pass only with a change to them that nobody explained; null
+    /// otherwise. The change is then what to decide, whatever else the step reported.
+    /// </summary>
+    private static string? UnexplainedRedChange(DesktopCodingState s, StepReceipt? receipt)
+        => s is { Stage: Green, RedTestsSha256: { } red } && receipt is { TestsPassed: true, Coding.RedTestsSha256: { } sha }
+           && !string.Equals(sha, red, StringComparison.Ordinal) && string.IsNullOrWhiteSpace(receipt.Coding.RedChangeReason)
+            ? sha : null;
+
+    /// <summary>What is still open in a green result that did not succeed: its status and its own notes.</summary>
+    private static string NotCounted(string status, StepReceipt? receipt)
+        => receipt?.Notes is { Length: > 0 } notes ? $"{status} Its notes: \"{Truncate(notes.Trim(), 1_000)}\"" : status;
+
+    /// <summary>Spends a green attempt on an unexplained change. Out of attempts, it is asked about and not debugged.</summary>
+    /// <param name="missing">See <see cref="DesktopCodingState.RedEditMissing"/>.</param>
+    private static DesktopCodingState ReviseRedEdit(DesktopCodingState s, string sha, string? missing)
+    {
+        var used = (s.Attempts.TryGetValue(Green, out var a) ? a : 0) + 1;
+        var result = $"{Green}|{Green}|{RedTestsEditedNote}";
+        var spent = used >= MaxRetriesFor(s, Green);
+        if (!spent && !(CanAsk(s) && s.AnsweredResultCode == result))
+            return Revise(s, Green, Green, RedTestsEditedNote);
+        var next = s with
+        {
+            Attempts = new Dictionary<string, int>(s.Attempts) { [Green] = used },
+            LastResultCode = result,
+            AnsweredResultCode = null,
+        };
+        return CanAsk(s)
+            ? AskAboutRedEdit(next, sha, "retries_exhausted", missing)
+            : Terminal(next, Escalate, RedTestsEdited, RedEditFact);
+    }
+
+    private const string RedEditFact = "The tests pass, but the tests written first were changed and no reason was given.";
+
+    /// <summary>Asks about the change in <paramref name="sha"/>. A client that cannot answer that question gets the one for <paramref name="olderReason"/>.</summary>
+    private static DesktopCodingState AskAboutRedEdit(DesktopCodingState s, string sha, string olderReason, string? missing)
+    {
+        var open = s with { ProposedRedTestsSha256 = sha, ProposedRedChangeReason = null, RedEditMissing = missing };
+        return s.RedTestsEditedSupported
+            ? RedChangeWait(open)
+            : AskPerson(open, Green, olderReason,
+                RedEditFact + " If you continue, they are put back and the step runs again. What should Tamma do differently?");
+    }
+
+    /// <summary>
+    /// Pause for the person: they decide about exactly <see cref="DesktopCodingState.ProposedRedTestsSha256"/>, a change that
+    /// was reviewed, or one that came without a reason.
+    /// </summary>
     private static DesktopCodingState RedChangeWait(DesktopCodingState s)
     {
         var seq = s.WaitSeq + 1;
@@ -1135,8 +1237,10 @@ public static partial class DesktopCodingPolicy
                 WaitId = $"wait-{Green}-{seq}",
                 Kind = "escalation",
                 ReasonCode = RedTestsEdited,
-                Question = "The same change to the tests was refused again, although its reason names an acceptance criterion. "
-                           + "Restore the tests and try again, approve the change, or stop?",
+                Question = (s.ProposedRedChangeReason is null
+                               ? RedEditFact
+                               : "The same change to the tests was refused again, although its reason names an acceptance criterion.")
+                           + " Restore the tests and try again, approve the change, or stop?",
                 Options = new[]
                 {
                     new DesktopWaitOption(ChoiceRestoreRedTests, "Restore the tests and try again"),
@@ -1151,7 +1255,8 @@ public static partial class DesktopCodingPolicy
 
     /// <summary>
     /// The person's answer to <see cref="RedChangeWait"/>. Anyone else's asks again. An approved change becomes the red
-    /// tests with no second review, and every later step is held to its hash. Restored tests start the attempts over.
+    /// tests with no second review, and every later step is held to its hash. The refusals before it no longer count. When the
+    /// result it came with did not count, green runs again for the rest. Restored tests start the attempts over.
     /// </summary>
     private static DesktopCodingState AfterRedChangeAnswer(DesktopCodingState s, string choice, string by)
     {
@@ -1159,7 +1264,7 @@ public static partial class DesktopCodingPolicy
         return choice switch
         {
             // The last notes are the refusal: not for the steps that go on with the approved change.
-            ChoiceApproveRedEdit => AcceptRedChange(s with { LastNotes = null, LastNotesBy = null }),
+            ChoiceApproveRedEdit => AfterApprovedRedChange(s),
             ChoiceRestoreRedTests => s with
             {
                 IsRevision = true,
@@ -1168,10 +1273,29 @@ public static partial class DesktopCodingPolicy
                 Attempts = new Dictionary<string, int>(),
                 ProposedRedTestsSha256 = null,
                 ProposedRedChangeReason = null,
+                RedEditMissing = null,
                 LastNotes = RedTestsKeptNote,
                 LastNotesBy = null,
             },
             _ => Terminal(s, Escalate, RedTestsEdited, "The person stopped this work."),
+        };
+    }
+
+    private static DesktopCodingState AfterApprovedRedChange(DesktopCodingState s)
+    {
+        var accepted = AcceptRedChange(s with
+        {
+            RedEditMissing = null,
+            LastNotes = null,
+            LastNotesBy = null,
+            // Measured failures keep their count: the approval says nothing about them.
+            Attempts = s.Attempts.Where(a => a.Key != Green).ToDictionary(a => a.Key, a => a.Value, StringComparer.Ordinal),
+        });
+        return s.RedEditMissing is null ? accepted : accepted with
+        {
+            Stage = Green,
+            IsRevision = true,
+            LastNotes = "The person approved the change to the red tests. Keep them as they are now. Still open: " + s.RedEditMissing,
         };
     }
 
@@ -1478,12 +1602,13 @@ public static partial class DesktopCodingPolicy
 
     /// <summary>
     /// Spends one attempt of <paramref name="from"/>'s budget and goes to <paramref name="to"/> as a
-    /// revision. When the green budget runs out the task goes to debugging.
+    /// revision. A measured failure spends the budget that ends in debugging, a refusal the one that ends in a question.
     /// </summary>
+    /// <param name="failure">The result when it is a measured failure; null for a refusal.</param>
     private static DesktopCodingState Revise(
-        DesktopCodingState s, string from, string to, string? note, bool keepProposal = true, string? resultCode = null)
+        DesktopCodingState s, string from, string to, string? note, bool keepProposal = true, string? resultCode = null, StepReceipt? failure = null)
     {
-        var key = BudgetKey(from);
+        var key = failure is null ? BudgetKey(from) : GreenFailures;
         var used = (s.Attempts.TryGetValue(key, out var a) ? a : 0) + 1;
         // Tamma's own notes are fixed text (or closed codes); a note holding the agent's words
         // passes resultCode instead, so the result is the same however the reply is worded.
@@ -1493,6 +1618,8 @@ public static partial class DesktopCodingPolicy
             Attempts = new Dictionary<string, int>(s.Attempts) { [key] = used },
             LastNotes = note ?? s.LastNotes,
             LastNotesBy = note is null ? s.LastNotesBy : null,
+            FailureNotes = failure is null ? s.FailureNotes
+                : failure.Notes is { Length: > 0 } own ? Truncate(own, 2_000) : from == Verify ? VerifyFailedNote : "The red tests do not pass.",
             ProposedRedTestsSha256 = keepProposal ? s.ProposedRedTestsSha256 : null,
             ProposedRedChangeReason = keepProposal ? s.ProposedRedChangeReason : null,
             LastResultCode = result,
@@ -1502,8 +1629,8 @@ public static partial class DesktopCodingPolicy
             return AskPerson(next, to, SameResultAfterAnswer,
                 $"The {from} stage came back the same right after your answer.{LastResult(next)} What should Tamma do differently?");
         if (used >= MaxRetriesFor(s, from))
-            return key == Green
-                ? DebugHandoff(next)
+            return key == GreenFailures ? DebugHandoff(next)
+                : key == Green ? OutOfRefusals(next, to, used)
                 : OutOfAttempts(next, from, to, $"The {from} stage did not succeed after {used} attempts.");
         return next with { Stage = to, IsRevision = true };
     }
@@ -1572,7 +1699,18 @@ public static partial class DesktopCodingPolicy
         => string.IsNullOrWhiteSpace(s.LastNotes) ? string.Empty
             : $" {(s.LastNotesBy is null ? "Last result" : $"Last answer from the {DesktopAuthors.Name(s.LastNotesBy)}")}: \"{Truncate(s.LastNotes.Trim(), 500)}\".";
 
-    /// <summary>The green budget is spent: hand off to debugging, or report needs_debug.</summary>
+    /// <summary>Too many results were refused for something other than a measured failure. There is nothing to debug: the person decides.</summary>
+    private static DesktopCodingState OutOfRefusals(DesktopCodingState s, string resumeAt, int used)
+    {
+        // A run from before engine 21 may have failing tests in this count, so the text does not say why.
+        var message = $"The implementation was not accepted {used.ToString(CultureInfo.InvariantCulture)} times, so it is out of attempts."
+                      + (s.LastTestsPassed == true ? " Its last test run passed." : string.Empty);
+        return CanAsk(s)
+            ? AskPerson(s, resumeAt, "retries_exhausted", message + LastResult(s) + " What should Tamma do differently?")
+            : Terminal(s, Escalate, "retries_exhausted", message);
+    }
+
+    /// <summary>The budget of measured failures is spent: hand off to debugging, or report needs_debug.</summary>
     private static DesktopCodingState DebugHandoff(DesktopCodingState s)
     {
         if (s.DebugRounds >= s.DebugRoundLimit)
@@ -1620,7 +1758,7 @@ public static partial class DesktopCodingPolicy
             LastNotes = note,
             LastNotesBy = by,
             DebugRounds = s.DebugRounds + 1,
-            Attempts = new Dictionary<string, int>(s.Attempts) { [Green] = 0 },
+            Attempts = new Dictionary<string, int>(s.Attempts) { [Green] = 0, [GreenFailures] = 0 },
         };
 
     private static IReadOnlyList<DesktopCodingCheck> MergeChecks(
@@ -1694,7 +1832,9 @@ public static partial class DesktopCodingPolicy
 
         if (s.IsRevision)
         {
-            var attempt = s.Attempts.TryGetValue(BudgetKey(s.Stage), out var a) ? a : 0;
+            var budget = BudgetKey(s.Stage);
+            var attempt = (s.Attempts.TryGetValue(budget, out var a) ? a : 0)
+                          + (budget == Green && s.Attempts.TryGetValue(GreenFailures, out var f) ? f : 0);
             sb.Append("\n## Revision ").Append(Math.Max(1, attempt).ToString(CultureInfo.InvariantCulture)).Append("\n\n");
             sb.Append("The previous attempt was not accepted. Address this before anything else.\n");
             if (!string.IsNullOrWhiteSpace(s.LastNotes))
