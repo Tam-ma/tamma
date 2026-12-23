@@ -220,6 +220,36 @@ public interface IEventRepository
             "tenant-scoped EventRepository, which routes via ITenantDbContextFactory.");
 
     /// <summary>
+    /// Every event of one organization and one type whose tag <paramref name="tag"/> is
+    /// <paramref name="value"/>, newest first. The default implementation pages through
+    /// <see cref="QueryEventsAsync"/>; <c>EventRepository</c> asks the database for exactly these rows.
+    /// </summary>
+    async Task<IReadOnlyList<DomainEvent>> ListByTagAsync(Guid tenantId, string type, string tag, string value)
+    {
+        const int pageSize = 200;
+        const int maxPages = 25;
+        var kept = new List<DomainEvent>();
+        long? cursor = null;
+        for (var page = 0; page < maxPages; page++)
+        {
+            var (rows, _) = await QueryEventsAsync(
+                tenantId, type, false, null, null, null, null, cursor, pageSize, false).ConfigureAwait(false);
+            kept.AddRange(rows.Where(r => TagIs(r.Tags, tag, value)));
+            if (rows.Count < pageSize) break;
+            cursor = rows[^1].SequenceNumber;
+        }
+        return kept;
+
+        static bool TagIs(string? tags, string tag, string value)
+        {
+            if (string.IsNullOrWhiteSpace(tags)) return false;
+            using var doc = System.Text.Json.JsonDocument.Parse(tags);
+            return doc.RootElement.ValueKind == System.Text.Json.JsonValueKind.Object
+                && doc.RootElement.TryGetProperty(tag, out var found) && found.ToString() == value;
+        }
+    }
+
+    /// <summary>
     /// D15-26 — the newest <paramref name="limit"/> events of ONE tenant whose
     /// <see cref="DomainEvent.Type"/> starts with NONE of <paramref name="excludedTypePrefixes"/>,
     /// newest first (<see cref="DomainEvent.SequenceNumber"/> descending). The exclusion happens in

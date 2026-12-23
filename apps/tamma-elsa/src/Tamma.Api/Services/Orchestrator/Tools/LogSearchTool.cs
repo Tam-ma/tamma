@@ -2,8 +2,10 @@ using System.Diagnostics;
 using System.Text.Json;
 using Tamma.Activities.LlmCall.Models;
 using Tamma.Activities.LlmCall.Tools;
+using Tamma.Api.Services.Access;
 using Tamma.Api.Services.Diagnostics;
 using Tamma.Api.Services.Diagnostics.Models;
+using Tamma.Data.Entities;
 using Tamma.Data.Repositories;
 
 namespace Tamma.Api.Services.Orchestrator.Tools;
@@ -18,21 +20,27 @@ namespace Tamma.Api.Services.Orchestrator.Tools;
 /// (<see cref="IEventRepository.QueryEventsAsync"/>) and its
 /// <see cref="IDiagnosticsService"/> <c>ProviderDiagnostic</c> rows. Both reads
 /// are structurally hard-scoped to <see cref="OrchestratorToolContext.TenantId"/>.</para>
+///
+/// <para>In a person's chat, only the events they may read (<see cref="EventAccess"/>). Provider
+/// diagnostics name no repository, so they are for admins and owners.</para>
 /// </summary>
 public sealed class LogSearchTool : IPrincipalScopedToolExecutor
 {
     private readonly OrchestratorToolContext _ctx;
     private readonly IEventRepository _events;
     private readonly IDiagnosticsService? _diagnostics;
+    private readonly EventAccess? _access;
 
     public LogSearchTool(
         OrchestratorToolContext ctx,
         IEventRepository events,
-        IDiagnosticsService? diagnostics = null)
+        IDiagnosticsService? diagnostics = null,
+        EventAccess? access = null)
     {
         _ctx = ctx ?? throw new ArgumentNullException(nameof(ctx));
         _events = events ?? throw new ArgumentNullException(nameof(events));
         _diagnostics = diagnostics;
+        _access = access;
     }
 
     public string ToolName => "log_search";
@@ -91,17 +99,13 @@ public sealed class LogSearchTool : IPrincipalScopedToolExecutor
             }
 
             var from = DateTimeOffset.UtcNow.AddMinutes(-sinceMinutes);
-            var (eventRows, _) = await _events.QueryEventsAsync(
-                _ctx.TenantId.Value,
-                type: typePrefix,
-                typeIsPrefix: !string.IsNullOrWhiteSpace(typePrefix),
-                correlationId: null,
-                actor: actor,
-                from: from,
-                to: null,
-                cursor: null,
-                limit: limit,
-                includeTotal: false).ConfigureAwait(false);
+            async Task<IReadOnlyList<DomainEvent>> Page(long? before, int take) => (await _events.QueryEventsAsync(
+                _ctx.TenantId.Value, type: typePrefix, typeIsPrefix: !string.IsNullOrWhiteSpace(typePrefix),
+                correlationId: null, actor: actor, from: from, to: null, cursor: before, limit: take,
+                includeTotal: false).ConfigureAwait(false)).Events;
+            var eventRows = _ctx.ActingUserId is not { } person ? await Page(null, limit).ConfigureAwait(false)
+                : _access is null ? []
+                : await _access.NewestReadableAsync(person, _ctx.TenantId.Value, null, limit, Page, cancellationToken).ConfigureAwait(false);
 
             var eventsSummary = eventRows.Select(e => new
             {
@@ -113,7 +117,9 @@ public sealed class LogSearchTool : IPrincipalScopedToolExecutor
             }).ToList();
 
             var diagnosticsSummary = new List<object>();
-            if (_diagnostics is not null)
+            if (_diagnostics is not null
+                && (_ctx.ActingUserId is not { } reader
+                    || _access is not null && await _access.CanReadUnnamedAsync(reader, _ctx.TenantId.Value, cancellationToken).ConfigureAwait(false)))
             {
                 var (diagRows, _) = await _diagnostics.QueryAsync(new DiagnosticsFilter
                 {

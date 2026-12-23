@@ -33,7 +33,7 @@ public class DocumentEndpointsGuardTests
     {
         var repo = new RecordingRepo();
         var result = await DocumentEndpoints.GetIssueLineage(
-            "i", repo, new DocumentTestData.FakeTenantContext(null), CancellationToken.None);
+            "i", repo, new DocumentTestData.FakeTenantContext(null), DocumentTestData.EngineAccess(), DocumentTestData.Engine, CancellationToken.None);
 
         StatusOf(result).Should().Be(404);
         ErrorOf(result).Should().Be("no_active_tenant");
@@ -45,7 +45,7 @@ public class DocumentEndpointsGuardTests
     {
         var repo = new RecordingRepo();
         var result = await DocumentEndpoints.GetIssueLineage(
-            "i", repo, new DocumentTestData.FakeTenantContext(Guid.Empty), CancellationToken.None);
+            "i", repo, new DocumentTestData.FakeTenantContext(Guid.Empty), DocumentTestData.EngineAccess(), DocumentTestData.Engine, CancellationToken.None);
 
         StatusOf(result).Should().Be(404);
         ErrorOf(result).Should().Be("no_active_tenant");
@@ -57,7 +57,7 @@ public class DocumentEndpointsGuardTests
     {
         var repo = new RecordingRepo();
         var result = await DocumentEndpoints.GetLatestAccepted(
-            "i", repo, new DocumentTestData.FakeTenantContext(null), CancellationToken.None);
+            "i", repo, new DocumentTestData.FakeTenantContext(null), DocumentTestData.EngineAccess(), DocumentTestData.Engine, CancellationToken.None);
 
         StatusOf(result).Should().Be(404);
         ErrorOf(result).Should().Be("no_active_tenant");
@@ -69,7 +69,7 @@ public class DocumentEndpointsGuardTests
     {
         var repo = new RecordingRepo();
         var result = await DocumentEndpoints.GetDocument(
-            Guid.NewGuid(), repo, new DocumentTestData.FakeTenantContext(Guid.Empty), CancellationToken.None);
+            Guid.NewGuid(), repo, new DocumentTestData.FakeTenantContext(Guid.Empty), DocumentTestData.EngineAccess(), DocumentTestData.Engine, CancellationToken.None);
 
         StatusOf(result).Should().Be(404);
         ErrorOf(result).Should().Be("no_active_tenant");
@@ -92,7 +92,7 @@ public class DocumentEndpointsGuardTests
         };
 
         var result = await DocumentEndpoints.GetDocument(
-            docId, repo, new DocumentTestData.FakeTenantContext(_tenant), CancellationToken.None);
+            docId, repo, new DocumentTestData.FakeTenantContext(_tenant), DocumentTestData.EngineAccess(), DocumentTestData.Engine, CancellationToken.None);
 
         StatusOf(result).Should().Be(404);
         ErrorOf(result).Should().Be("document_not_found");
@@ -103,7 +103,7 @@ public class DocumentEndpointsGuardTests
     {
         var repo = new RecordingRepo { RowById = null };
         var result = await DocumentEndpoints.GetDocument(
-            Guid.NewGuid(), repo, new DocumentTestData.FakeTenantContext(_tenant), CancellationToken.None);
+            Guid.NewGuid(), repo, new DocumentTestData.FakeTenantContext(_tenant), DocumentTestData.EngineAccess(), DocumentTestData.Engine, CancellationToken.None);
 
         StatusOf(result).Should().Be(404);
         ErrorOf(result).Should().Be("document_not_found");
@@ -119,7 +119,7 @@ public class DocumentEndpointsGuardTests
         // "no such audience".
         var repo = new RecordingRepo();
         var result = await DocumentEndpoints.GetIssueLineage(
-            "i", repo, new DocumentTestData.FakeTenantContext(_tenant), CancellationToken.None,
+            "i", repo, new DocumentTestData.FakeTenantContext(_tenant), DocumentTestData.EngineAccess(), DocumentTestData.Engine, CancellationToken.None,
             audience: "marketing");
 
         StatusOf(result).Should().Be(400);
@@ -132,7 +132,7 @@ public class DocumentEndpointsGuardTests
     {
         var repo = new RecordingRepo();
         var result = await DocumentEndpoints.GetIssueLineage(
-            "i", repo, new DocumentTestData.FakeTenantContext(_tenant), CancellationToken.None,
+            "i", repo, new DocumentTestData.FakeTenantContext(_tenant), DocumentTestData.EngineAccess(), DocumentTestData.Engine, CancellationToken.None,
             audience: "stakeholder");
 
         StatusOf(result).Should().Be(200);
@@ -145,7 +145,7 @@ public class DocumentEndpointsGuardTests
     {
         var repo = new RecordingRepo();
         await DocumentEndpoints.GetIssueLineage(
-            "i", repo, new DocumentTestData.FakeTenantContext(_tenant), CancellationToken.None);
+            "i", repo, new DocumentTestData.FakeTenantContext(_tenant), DocumentTestData.EngineAccess(), DocumentTestData.Engine, CancellationToken.None);
 
         repo.ListByIssueCalled.Should().BeTrue();
         repo.RequestedAudience.Should().BeNull("no filter means the pre-41-1c unfiltered read");
@@ -166,7 +166,7 @@ public class DocumentEndpointsGuardTests
         };
 
         var result = await DocumentEndpoints.GetIssueLineage(
-            "issue-9", repo, new DocumentTestData.FakeTenantContext(_tenant), CancellationToken.None);
+            "issue-9", repo, new DocumentTestData.FakeTenantContext(_tenant), DocumentTestData.EngineAccess(), DocumentTestData.Engine, CancellationToken.None);
 
         StatusOf(result).Should().Be(200);
         repo.RequestedTenant.Should().Be(_tenant);
@@ -189,7 +189,7 @@ public class DocumentEndpointsGuardTests
         };
 
         var result = await DocumentEndpoints.GetDocument(
-            docId, repo, new DocumentTestData.FakeTenantContext(_tenant), CancellationToken.None);
+            docId, repo, new DocumentTestData.FakeTenantContext(_tenant), DocumentTestData.EngineAccess(), DocumentTestData.Engine, CancellationToken.None);
 
         StatusOf(result).Should().Be(200);
         var root = await CaptureJson(result);

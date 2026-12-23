@@ -154,7 +154,7 @@ public sealed class ChannelOutboxService
         if (envelope.Message is not TaskAssigned task)
             return new[] { await PersistSingleAsync(envelope, kind, envelope.RecipientUserId, ct) };
 
-        var repoKey = ExtractRepoKey(task.IssueId);
+        var repoKey = RepositoryNames.InIssue(task.IssueId);
         var taskRef = new TaskRef(
             envelope.TenantId,
             InitiatorUserId: null,
@@ -253,15 +253,6 @@ public sealed class ChannelOutboxService
         TaskAssigned t => t.DecisionSessionId,
         _ => null,
     };
-
-    private static string? ExtractRepoKey(string? issueId)
-    {
-        if (string.IsNullOrWhiteSpace(issueId)) return null;
-        var hashIdx = issueId.IndexOf('#');
-        if (hashIdx > 0 && issueId[..hashIdx].Contains('/'))
-            return issueId[..hashIdx];
-        return null;
-    }
 
     private static TammaError Invalid(string field, string message) =>
         new(

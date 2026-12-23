@@ -623,6 +623,22 @@ public class EventRepository(
     }
 
     /// <inheritdoc />
+    public async Task<IReadOnlyList<DomainEvent>> ListByTagAsync(Guid tenantId, string type, string tag, string value)
+    {
+        // Same hard tenant guard as QueryEventsAsync: no cross-tenant read path.
+        if (tenantId == Guid.Empty)
+            throw new NotSupportedException("ListByTagAsync requires a non-empty tenant id.");
+
+        await using var db = await tenantDbFactory.CreateAsync(tenantId);
+        return await db.DomainEvents
+            .FromSqlInterpolated($@"SELECT * FROM domain_events WHERE ""Tags""->>{tag}::text = {value}")
+            .Where(e => e.TenantId == tenantId && e.Type == type)
+            .AsNoTracking()
+            .OrderByDescending(e => e.SequenceNumber)
+            .ToListAsync();
+    }
+
+    /// <inheritdoc />
     public async Task<IReadOnlyList<DomainEvent>> QueryRecentExcludingTypePrefixesAsync(
         Guid tenantId, IReadOnlyList<string> excludedTypePrefixes, int limit)
     {

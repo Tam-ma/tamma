@@ -32,7 +32,9 @@ namespace Tamma.Api.Services.Orchestrator.Tools;
 ///   <item><c>resume</c> routes document decisions ONLY through Story 39-8's
 ///     <see cref="DocumentDecisionSubmissionService"/> with server-derived decider
 ///     (= acting user id) and channel (<c>user</c>), ignoring any caller-supplied
-///     identity fields (no chat backdoor, AC5).</item>
+///     identity fields (no chat backdoor, AC5). What it decides on, and whether the person may
+///     read that, comes from the session's own stored request (<see cref="DocumentAccess"/>).</item>
+///   <item><c>inspect</c> reads only runs the person may read (<see cref="EventAccess"/>).</item>
 /// </list></para>
 /// </summary>
 public sealed class WorkflowControlTool : IPrincipalScopedToolExecutor
@@ -52,6 +54,9 @@ public sealed class WorkflowControlTool : IPrincipalScopedToolExecutor
     private readonly ITaskAssignmentService? _taskAssignment;
     private readonly IEventRepository? _events;
     private readonly Microsoft.Extensions.Logging.ILogger? _logger;
+    private readonly EventAccess? _eventAccess;
+    private readonly DocumentAccess? _documentAccess;
+    private readonly IDocumentInstanceRepository? _documents;
 
     public WorkflowControlTool(
         OrchestratorToolContext ctx,
@@ -62,8 +67,14 @@ public sealed class WorkflowControlTool : IPrincipalScopedToolExecutor
         ITaskAssignmentService? taskAssignment = null,
         IGitRepoAuthorizer? repoAuthorizer = null,
         IEventRepository? events = null,
-        Microsoft.Extensions.Logging.ILogger? logger = null)
+        Microsoft.Extensions.Logging.ILogger? logger = null,
+        EventAccess? eventAccess = null,
+        DocumentAccess? documentAccess = null,
+        IDocumentInstanceRepository? documents = null)
     {
+        _eventAccess = eventAccess;
+        _documentAccess = documentAccess;
+        _documents = documents;
         _logger = logger;
         _ctx = ctx ?? throw new ArgumentNullException(nameof(ctx));
         _elsa = elsa ?? throw new ArgumentNullException(nameof(elsa));
@@ -91,7 +102,7 @@ public sealed class WorkflowControlTool : IPrincipalScopedToolExecutor
             ["verb"] = new Dictionary<string, object> { ["type"] = "string", ["enum"] = new[] { "inspect", "dispatch", "resume", "cancel" } },
             ["instanceId"] = new Dictionary<string, object> { ["type"] = "string", ["description"] = "Workflow instance id (for inspect/resume/cancel)." },
             ["workflowName"] = new Dictionary<string, object> { ["type"] = "string", ["description"] = "Workflow definition name (for dispatch)." },
-            ["repo"] = new Dictionary<string, object> { ["type"] = "string", ["description"] = "Target repository full name owner/repo (required for chat dispatch)." },
+            ["repo"] = new Dictionary<string, object> { ["type"] = "string", ["description"] = "Target repository full name owner/repo (required for dispatch)." },
             ["input"] = new Dictionary<string, object> { ["type"] = "object", ["description"] = "Optional workflow input dictionary (for dispatch)." },
             ["sessionId"] = new Dictionary<string, object> { ["type"] = "string", ["description"] = "Document decision session id (for chat decision resume)." },
             ["decisionKind"] = new Dictionary<string, object> { ["type"] = "string", ["description"] = "Decision kind: accept | request-revision | reject | escalate." },
@@ -149,6 +160,11 @@ public sealed class WorkflowControlTool : IPrincipalScopedToolExecutor
                     var instanceId = GetString(root, "instanceId");
                     if (string.IsNullOrWhiteSpace(instanceId))
                         return Fail(toolCallId, sw, "instanceId is required for verb 'inspect'.");
+                    // A run the person may not read is answered as one that does not exist.
+                    if (_ctx.ActingUserId is { } reader
+                        && (_eventAccess is null || _ctx.TenantId is not { } readerTenant
+                            || !await _eventAccess.CanReadRunAsync(reader, readerTenant, instanceId, cancellationToken).ConfigureAwait(false)))
+                        return Fail(toolCallId, sw, $"Workflow run '{instanceId}' not found in tenant scope.");
                     var status = await _elsa.GetWorkflowStatusAsync(instanceId).ConfigureAwait(false);
                     return Ok(toolCallId, sw, JsonSerializer.Serialize(status));
                 }
@@ -256,18 +272,12 @@ public sealed class WorkflowControlTool : IPrincipalScopedToolExecutor
                         if (string.IsNullOrWhiteSpace(decisionKind) || !DocumentDecisionSubmissionService.IsAllowedKind(decisionKind))
                             return Fail(toolCallId, sw, "decisionKind must be one of: accept, request-revision, reject, escalate.");
 
-                        // Optional scope check when repo/issue context is provided and resolver is available.
-                        if (_audienceResolver is not null && _ctx.TenantId is { } tenantId && tenantId != Guid.Empty)
-                        {
-                            var repo = GetString(root, "repo");
-                            var issueId = GetString(root, "issueId") ?? _ctx.IssueId;
-                            if (!string.IsNullOrWhiteSpace(repo) || !string.IsNullOrWhiteSpace(issueId))
-                            {
-                                var taskRef = new TaskRef(tenantId, InitiatorUserId: null, RepoKey: repo, IssueId: issueId);
-                                if (!await _audienceResolver.CanSeeAsync(actingUserId, taskRef).ConfigureAwait(false))
-                                    return Fail(toolCallId, sw, "Acting user is not authorized to complete this task.");
-                            }
-                        }
+                        // The repository is the stored request's, never one the model gives. A session the
+                        // person may not read is answered as one that does not wait.
+                        if (_documentAccess is null || _documents is null || _ctx.TenantId is not { } tenantId
+                            || await _documentAccess.DecisionAsync(actingUserId, tenantId, sessionId, _documents, cancellationToken)
+                                .ConfigureAwait(false) is not { } subject)
+                            return Fail(toolCallId, sw, GateNotWaiting);
 
                         // An accept typed by the chat agent is the model's words, not the person's
                         // action, and a prompt-injected model could send it on the user channel. No
@@ -302,14 +312,12 @@ public sealed class WorkflowControlTool : IPrincipalScopedToolExecutor
                             channel: ApprovalChannel.User).ConfigureAwait(false);
 
                         if (res.GateNotFound)
-                            return Fail(toolCallId, sw, "gate_not_waiting: no document decision is currently suspended for this session.");
+                            return Fail(toolCallId, sw, GateNotWaiting);
 
                         // AC5: emit TASK.COMPLETED.SUCCESS (surface: "chat") so every role-holder's inbox clears.
                         if (res.Resumed && _taskAssignment is not null && _ctx.TenantId is { } compTid && compTid != Guid.Empty)
                         {
-                            var compRepo = GetString(root, "repo");
-                            var compIssue = GetString(root, "issueId") ?? _ctx.IssueId;
-                            var compTask = new TaskRef(compTid, InitiatorUserId: null, RepoKey: compRepo, IssueId: compIssue);
+                            var compTask = new TaskRef(compTid, InitiatorUserId: null, subject.Repository, subject.IssueId, DocumentId: subject.DocumentId);
                             await _taskAssignment.CompleteAsync(
                                 compTid, compTask, actingUserId, TaskEvents.SurfaceChat, cancellationToken).ConfigureAwait(false);
                         }
@@ -350,6 +358,8 @@ public sealed class WorkflowControlTool : IPrincipalScopedToolExecutor
             return Fail(toolCallId, sw, $"workflow_control failed: {ex.Message}");
         }
     }
+
+    private const string GateNotWaiting = "gate_not_waiting: no document decision is currently suspended for this session.";
 
     /// <summary>
     /// The answers the agent's question takes from chat. A missing program's skip and

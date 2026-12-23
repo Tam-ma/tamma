@@ -133,9 +133,9 @@ public sealed class GitReadTool : IPrincipalScopedToolExecutor
                 return Fail(toolCallId, sw,
                     $"Refused: this run may read only '{_pin.FullName}', not '{repoFullName}'.");
             }
-            if (_ctx.ActingUserId is { } actingUser && _repoAccess is not null)
+            if (_ctx.ActingUserId is { } actingUser)
             {
-                var accessLevel = await _repoAccess.GetEffectiveAccessLevelAsync(
+                var accessLevel = _repoAccess is null ? null : await _repoAccess.GetEffectiveAccessLevelAsync(
                     actingUser, _ctx.TenantId.Value, repositoryId: null, repoFullName,
                     cancellationToken).ConfigureAwait(false);
                 if (string.IsNullOrEmpty(accessLevel))

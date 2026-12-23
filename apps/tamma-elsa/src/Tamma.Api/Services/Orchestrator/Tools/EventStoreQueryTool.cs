@@ -2,6 +2,8 @@ using System.Diagnostics;
 using System.Text.Json;
 using Tamma.Activities.LlmCall.Models;
 using Tamma.Activities.LlmCall.Tools;
+using Tamma.Api.Services.Access;
+using Tamma.Data.Entities;
 using Tamma.Data.Repositories;
 
 namespace Tamma.Api.Services.Orchestrator.Tools;
@@ -10,17 +12,20 @@ namespace Tamma.Api.Services.Orchestrator.Tools;
 /// Story 39-17 (AC1 / AC2 / D6) — read-only DCB event-store query tool wrapping
 /// Story 4-7's <see cref="IEventRepository.QueryEventsAsync"/>. Hard-scoped to
 /// the bound <see cref="OrchestratorToolContext.TenantId"/> at construction — a
-/// cross-tenant query is structurally impossible.
+/// cross-tenant query is structurally impossible. In a person's chat, only the
+/// events they may read (<see cref="EventAccess"/>).
 /// </summary>
 public sealed class EventStoreQueryTool : IPrincipalScopedToolExecutor
 {
     private readonly OrchestratorToolContext _ctx;
     private readonly IEventRepository _events;
+    private readonly EventAccess? _access;
 
-    public EventStoreQueryTool(OrchestratorToolContext ctx, IEventRepository events)
+    public EventStoreQueryTool(OrchestratorToolContext ctx, IEventRepository events, EventAccess? access = null)
     {
         _ctx = ctx ?? throw new ArgumentNullException(nameof(ctx));
         _events = events ?? throw new ArgumentNullException(nameof(events));
+        _access = access;
     }
 
     public string ToolName => "event_store_query";
@@ -80,17 +85,12 @@ public sealed class EventStoreQueryTool : IPrincipalScopedToolExecutor
             var typeIsPrefix = explicitTypeIsPrefix ?? (!string.IsNullOrEmpty(type) && type.EndsWith('.'));
 
             // Structural tenant scoping: always pass _ctx.TenantId (ignoring any tenantId in args).
-            var (rows, _) = await _events.QueryEventsAsync(
-                _ctx.TenantId.Value,
-                type,
-                typeIsPrefix,
-                correlationId,
-                actor,
-                from: null,
-                to: null,
-                cursor: cursor,
-                limit: limit,
-                includeTotal: false).ConfigureAwait(false);
+            async Task<IReadOnlyList<DomainEvent>> Page(long? before, int take) => (await _events.QueryEventsAsync(
+                _ctx.TenantId.Value, type, typeIsPrefix, correlationId, actor, from: null, to: null,
+                cursor: before, limit: take, includeTotal: false).ConfigureAwait(false)).Events;
+            var rows = _ctx.ActingUserId is not { } person ? await Page(cursor, limit).ConfigureAwait(false)
+                : _access is null ? []
+                : await _access.NewestReadableAsync(person, _ctx.TenantId.Value, cursor, limit, Page, cancellationToken).ConfigureAwait(false);
 
             var projected = rows.Select(e => new
             {

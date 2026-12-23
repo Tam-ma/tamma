@@ -14,24 +14,23 @@ namespace Tamma.Api.Services.Orchestrator.Tools;
 /// Story 39-11's <see cref="IDocumentInstanceRepository.GetByIdAsync"/> and
 /// <see cref="LineageAssembler.AssembleDocument"/>.
 ///
-/// <para>When <see cref="OrchestratorToolContext.ActingUserId"/> is set (39-19
-/// chat attenuation), verifies the acting user can view the document's issue/repo
-/// via Story 39-20's <see cref="ITaskAudienceResolver"/> before returning it.</para>
+/// <para>In a person's chat (<see cref="OrchestratorToolContext.ActingUserId"/> is set), a document they
+/// may not read (<see cref="DocumentAccess"/>) is answered as one that does not exist.</para>
 /// </summary>
 public sealed class DocumentGetTool : IPrincipalScopedToolExecutor
 {
     private readonly OrchestratorToolContext _ctx;
     private readonly IDocumentInstanceRepository _documents;
-    private readonly ITaskAudienceResolver? _audience;
+    private readonly DocumentAccess? _access;
 
     public DocumentGetTool(
         OrchestratorToolContext ctx,
         IDocumentInstanceRepository documents,
-        ITaskAudienceResolver? audience = null)
+        DocumentAccess? access = null)
     {
         _ctx = ctx ?? throw new ArgumentNullException(nameof(ctx));
         _documents = documents ?? throw new ArgumentNullException(nameof(documents));
-        _audience = audience;
+        _access = access;
     }
 
     public string ToolName => "document_get";
@@ -45,7 +44,6 @@ public sealed class DocumentGetTool : IPrincipalScopedToolExecutor
         ["properties"] = new Dictionary<string, object>
         {
             ["documentId"] = new Dictionary<string, object> { ["type"] = "string", ["description"] = "UUID of the document instance." },
-            ["repoKey"] = new Dictionary<string, object> { ["type"] = "string", ["description"] = "Optional repository full name (owner/repo) for user-scope check." },
         },
         ["required"] = new[] { "documentId" },
     };
@@ -73,23 +71,11 @@ public sealed class DocumentGetTool : IPrincipalScopedToolExecutor
                 return Fail(toolCallId, sw, "Valid UUID 'documentId' is required.");
             }
 
-            string? repoKey = null;
-            if (doc.RootElement.TryGetProperty("repoKey", out var rEl) && rEl.ValueKind == JsonValueKind.String)
-                repoKey = rEl.GetString();
-
             var row = await _documents.GetByIdAsync(_ctx.TenantId.Value, documentId, cancellationToken)
                 .ConfigureAwait(false);
-            if (row is null)
+            if (row is null || _ctx.ActingUserId is { } person
+                && (_access is null || !await _access.CanReadAsync(person, row).ConfigureAwait(false)))
                 return Fail(toolCallId, sw, $"Document '{documentId}' not found in tenant scope.");
-
-            if (_ctx.ActingUserId is { } actingUser && _audience is not null)
-            {
-                var taskRef = new TaskRef(_ctx.TenantId.Value, InitiatorUserId: null, RepoKey: repoKey, IssueId: row.IssueId, DocumentId: documentId);
-                var canSee = await _audience.CanSeeAsync(actingUser, taskRef)
-                    .ConfigureAwait(false);
-                if (!canSee)
-                    return Fail(toolCallId, sw, $"Access denied: acting user is not authorized to read document '{documentId}'.");
-            }
 
             var entry = LineageAssembler.AssembleDocument(row);
             var output = JsonSerializer.Serialize(entry, DocumentJson.Options);
@@ -108,22 +94,22 @@ public sealed class DocumentGetTool : IPrincipalScopedToolExecutor
 /// <summary>
 /// Story 39-17 (AC2 / AC4 / D6) — read-only issue document lineage assembly backed
 /// by Story 39-11's <see cref="IDocumentInstanceRepository.ListByIssueAsync"/> and
-/// <see cref="LineageAssembler.Assemble"/>.
+/// <see cref="LineageAssembler.Assemble"/>. In a person's chat, only the documents they may read.
 /// </summary>
 public sealed class DocumentLineageTool : IPrincipalScopedToolExecutor
 {
     private readonly OrchestratorToolContext _ctx;
     private readonly IDocumentInstanceRepository _documents;
-    private readonly ITaskAudienceResolver? _audience;
+    private readonly DocumentAccess? _access;
 
     public DocumentLineageTool(
         OrchestratorToolContext ctx,
         IDocumentInstanceRepository documents,
-        ITaskAudienceResolver? audience = null)
+        DocumentAccess? access = null)
     {
         _ctx = ctx ?? throw new ArgumentNullException(nameof(ctx));
         _documents = documents ?? throw new ArgumentNullException(nameof(documents));
-        _audience = audience;
+        _access = access;
     }
 
     public string ToolName => "document_lineage";
@@ -138,7 +124,6 @@ public sealed class DocumentLineageTool : IPrincipalScopedToolExecutor
         {
             ["issueId"] = new Dictionary<string, object> { ["type"] = "string", ["description"] = "Issue identifier (e.g. 'owner/repo#42' or tracker key)." },
             ["audience"] = new Dictionary<string, object> { ["type"] = "string", ["description"] = "Optional audience filter." },
-            ["repoKey"] = new Dictionary<string, object> { ["type"] = "string", ["description"] = "Optional repository full name (owner/repo) for user-scope check." },
         },
         ["required"] = new[] { "issueId" },
     };
@@ -169,21 +154,11 @@ public sealed class DocumentLineageTool : IPrincipalScopedToolExecutor
             string? audience = null;
             if (doc.RootElement.TryGetProperty("audience", out var audEl) && audEl.ValueKind == JsonValueKind.String)
                 audience = audEl.GetString();
-            string? repoKey = null;
-            if (doc.RootElement.TryGetProperty("repoKey", out var rEl) && rEl.ValueKind == JsonValueKind.String)
-                repoKey = rEl.GetString();
-
-            if (_ctx.ActingUserId is { } actingUser && _audience is not null)
-            {
-                var taskRef = new TaskRef(_ctx.TenantId.Value, InitiatorUserId: null, RepoKey: repoKey, IssueId: issueId);
-                var canSee = await _audience.CanSeeAsync(actingUser, taskRef)
-                    .ConfigureAwait(false);
-                if (!canSee)
-                    return Fail(toolCallId, sw, $"Access denied: acting user is not authorized to read lineage for issue '{issueId}'.");
-            }
 
             var rows = await _documents.ListByIssueAsync(_ctx.TenantId.Value, issueId, audience, cancellationToken)
                 .ConfigureAwait(false);
+            if (_ctx.ActingUserId is { } person)
+                rows = _access is null ? [] : await _access.ReadableAsync(person, rows).ConfigureAwait(false);
             var lineage = LineageAssembler.Assemble(issueId, rows);
             var output = JsonSerializer.Serialize(lineage, DocumentJson.Options);
             return new ToolExecutionResult(toolCallId, ToolName, true, output, sw.ElapsedMilliseconds);

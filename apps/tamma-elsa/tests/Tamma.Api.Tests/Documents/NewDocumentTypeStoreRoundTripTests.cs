@@ -135,7 +135,7 @@ public class NewDocumentTypeStoreRoundTripTests
 
         // ── read-back #2: the 39-11 lineage path ──────────────────────────────
         var result = await DocumentEndpoints.GetIssueLineage(
-            issueId, _repo, _tenantContext, CancellationToken.None);
+            issueId, _repo, _tenantContext, DocumentTestData.EngineAccess(), DocumentTestData.Engine, CancellationToken.None);
         (result as IStatusCodeHttpResult)!.StatusCode.Should().Be(200);
 
         var lineage = await CaptureJson(result);
@@ -176,7 +176,7 @@ public class NewDocumentTypeStoreRoundTripTests
 
         // Both revisions are reachable through the lineage read, bodies intact.
         var lineage = await CaptureJson(await DocumentEndpoints.GetIssueLineage(
-            issueId, _repo, _tenantContext, CancellationToken.None));
+            issueId, _repo, _tenantContext, DocumentTestData.EngineAccess(), DocumentTestData.Engine, CancellationToken.None));
         foreach (var (id, revision) in new[] { (r1.Id, 1), (r2.Id, 2) })
         {
             var entry = FindEntry(lineage, id);
@@ -222,7 +222,7 @@ public class NewDocumentTypeStoreRoundTripTests
         listed.Select(r => r.DocumentType).Should().BeEquivalentTo(expected.Keys);
 
         var lineage = await CaptureJson(await DocumentEndpoints.GetIssueLineage(
-            issueId, _repo, _tenantContext, CancellationToken.None));
+            issueId, _repo, _tenantContext, DocumentTestData.EngineAccess(), DocumentTestData.Engine, CancellationToken.None));
 
         var trails = lineage.GetProperty("types").EnumerateArray().ToList();
         trails.Select(t => t.GetProperty("documentType").GetString()).Should().BeEquivalentTo(expected.Keys,
@@ -285,7 +285,7 @@ public class NewDocumentTypeStoreRoundTripTests
                 "a lineage edge that does not survive the read-back is not lineage");
 
         var lineage = await CaptureJson(await DocumentEndpoints.GetIssueLineage(
-            issueId, _repo, _tenantContext, CancellationToken.None));
+            issueId, _repo, _tenantContext, DocumentTestData.EngineAccess(), DocumentTestData.Engine, CancellationToken.None));
         var entry = FindEntry(lineage, written.Id);
         entry.Should().NotBeNull();
         entry!.Value.GetProperty("parentDocumentId").GetGuid().Should().Be(clarification.Id,

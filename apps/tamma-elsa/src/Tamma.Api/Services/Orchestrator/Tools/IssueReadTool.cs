@@ -73,9 +73,9 @@ public sealed class IssueReadTool : IPrincipalScopedToolExecutor
                 return Fail(toolCallId, sw, "Both 'owner' and 'repo' are required.");
 
             var repoFullName = $"{owner}/{repo}";
-            if (_ctx.ActingUserId is { } actingUser && _repoAccess is not null)
+            if (_ctx.ActingUserId is { } actingUser)
             {
-                var accessLevel = await _repoAccess.GetEffectiveAccessLevelAsync(
+                var accessLevel = _repoAccess is null ? null : await _repoAccess.GetEffectiveAccessLevelAsync(
                     actingUser, _ctx.TenantId.Value, repositoryId: null, repoFullName,
                     cancellationToken).ConfigureAwait(false);
                 if (string.IsNullOrEmpty(accessLevel))

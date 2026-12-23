@@ -163,8 +163,8 @@ public class OrchestratorHandoffTests
 
         var chat = seen[2];
         chat.Should().Contain("wf-mine").And.Contain("Add search to acme", "the user can read acme/app");
-        chat.Should().Contain("wf-theirs").And.NotContain("Rotate the vault", "the user cannot read acme/secret");
-        chat.Should().Contain("wf-nowhere").And.NotContain("No repository named", "an item with no known repository shows only its line");
+        chat.Should().NotContain("wf-theirs").And.NotContain("Rotate the vault", "the user cannot read acme/secret");
+        chat.Should().NotContain("wf-nowhere").And.NotContain("No repository named", "an item with no known repository is left out");
         seen[1].Should().Contain("Rotate the vault", "the Orchestrator's own session gets everything");
     }
 

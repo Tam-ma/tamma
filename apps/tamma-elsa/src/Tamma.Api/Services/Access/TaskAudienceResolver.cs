@@ -40,7 +40,7 @@ public sealed class TaskAudienceResolver(
 
         // Visibility predicate (b): user has any access level on the task's repo
         // (or the task is tenant-wide / uncatalogued repo grandfathered per D2).
-        var level = scope.GetEffectiveLevel(task.RepositoryId, task.RepoKey);
+        var level = scope.GetEffectiveLevel(task.RepositoryId, RepositoryOf(task));
         return level is not null;
     }
 
@@ -60,9 +60,9 @@ public sealed class TaskAudienceResolver(
         {
             repo = await repoAccess.GetRepoByIdAsync(task.TenantId, repoId);
         }
-        else if (!string.IsNullOrWhiteSpace(task.RepoKey))
+        else if (RepositoryOf(task) is { } repoName)
         {
-            repo = await repoAccess.GetByFullNameAsync(task.TenantId, task.RepoKey.Trim());
+            repo = await repoAccess.GetByFullNameAsync(task.TenantId, repoName);
         }
 
         // Inverse query for repo-specific grants (direct + team-transitive) when repo is catalogued.
@@ -131,6 +131,10 @@ public sealed class TaskAudienceResolver(
         return candidates;
     }
 
+    /// <summary>The task's repository: the one it names, else the one in its issue id.</summary>
+    private static string? RepositoryOf(TaskRef task) =>
+        string.IsNullOrWhiteSpace(task.RepoKey) ? RepositoryNames.InIssue(task.IssueId) : task.RepoKey.Trim();
+
     public async Task<string?> GetEffectiveAccessLevelAsync(
         Guid userId,
         Guid tenantId,
@@ -175,7 +179,9 @@ public sealed class TaskAudienceResolver(
         foreach (var r in snapshot.TenantRepos)
         {
             visById[r.Id] = r.Visibility;
-            idByName[r.RepoFullName] = r.Id;
+            // Two rows whose names differ only in case are one repository: the restricted one decides.
+            if (!idByName.TryAdd(r.RepoFullName, r.Id) && r.Visibility == RepoVisibilities.Restricted)
+                idByName[r.RepoFullName] = r.Id;
         }
 
         var maxByRepo = new Dictionary<Guid, string>();

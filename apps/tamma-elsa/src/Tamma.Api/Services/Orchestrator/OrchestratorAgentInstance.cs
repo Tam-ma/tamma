@@ -461,7 +461,7 @@ public sealed class OrchestratorAgentInstance
                 var taskRef = new TaskRef(
                     _tenantId,
                     InitiatorUserId: _ownerUserId,
-                    RepoKey: ExtractRepoKey(request.IssueId),
+                    RepoKey: RepositoryNames.InIssue(request.IssueId),
                     IssueId: request.IssueId,
                     DocumentId: request.Document.Id,
                     DecisionReference: IdOf(requestId));
@@ -708,7 +708,7 @@ public sealed class OrchestratorAgentInstance
             if (roleAssign.RefusedReply is { } refused)
                 _logger.LogWarning("The orchestrator's reply to escalation {EscalationId} of tenant {TenantId} was refused: {Reason}",
                     escalation.EscalationId, _tenantId, refused);
-            var taskRef = new TaskRef(_tenantId, _ownerUserId, ExtractRepoKey(escalation.IssueId), escalation.IssueId,
+            var taskRef = new TaskRef(_tenantId, _ownerUserId, RepositoryNames.InIssue(escalation.IssueId), escalation.IssueId,
                 DecisionReference: IdOf(requestId));
             if (!await SaveDecisionAsync(requestId, AssignToRole, roleAssign.ReasoningSummary, ct).ConfigureAwait(false))
                 return new OrchestratorEscalationResult(AssignToRole, null, null, roleAssign.ReasoningSummary);
@@ -843,8 +843,9 @@ public sealed class OrchestratorAgentInstance
             var tools = OrchestratorToolCatalog.ToResolvedTools(registry);
 
             // Isolated per-user conversation transcript (never shared with another user's session).
-            // A new chat starts with the same stream bootstrap (and any handoff) as the session.
-            var userMessages = _userChatSessions.GetOrAdd(userId, _ => NewUserChat());
+            // A new chat starts with the recent events (and any handoff) this person may read.
+            if (!_userChatSessions.TryGetValue(userId, out var userMessages))
+                _userChatSessions[userId] = userMessages = await NewUserChatAsync(userId, ct).ConfigureAwait(false);
             await ApplyChatHandoffAsync(userId, userMessages, ct).ConfigureAwait(false);
             // The open questions ride on this turn only: the transcript keeps the person's own
             // words, so an answered question, and the agents' text, never stay in the chat.
@@ -1275,17 +1276,30 @@ public sealed class OrchestratorAgentInstance
     /// <summary>The Orchestrator's own system prompt for this tenant, read again for every turn.</summary>
     private Task<string> SystemPromptAsync() => _prompts.RoleSystemAsync(_tenantId, PromptRole);
 
-    private List<ConversationMessage> NewUserChat()
+    private async Task<List<ConversationMessage>> NewUserChatAsync(Guid userId, CancellationToken ct)
     {
         // The first message is the system prompt's place; each turn fills it.
         var chat = new List<ConversationMessage> { new() { Role = "system", Content = string.Empty } };
-        if (Session.BootstrapMessage() is { } recentEvents) chat.Add(recentEvents);
+        if (Session.BootstrapContext is null || _toolDeps.RepoAccessEvaluator is not { } evaluator) return chat;
+        var access = new EventAccess(evaluator, _events);
+        try
+        {
+            var recent = await OrchestratorSession.RecentEventsAsync((prefix, limit) => access.NewestReadableAsync(
+                userId, _tenantId, null, limit, async (before, take) => (await _events.QueryEventsAsync(
+                    _tenantId, type: prefix, typeIsPrefix: true, correlationId: null, actor: null, from: null, to: null,
+                    cursor: before, limit: take, includeTotal: false).ConfigureAwait(false)).Events, ct)).ConfigureAwait(false);
+            if (OrchestratorSession.RecentEventsMessage(recent) is { } message) chat.Add(message);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex, "The recent events of a chat in tenant {TenantId} could not be read; it starts without them", _tenantId);
+        }
         return chat;
     }
 
     /// <summary>
-    /// Gives a user's chat the latest handoff once, built for that user: full entries only for open items
-    /// in repositories the user can read (the same check the chat's tools make). No evaluator: lines only.
+    /// Gives a user's chat the latest handoff once, built for that user: only the open items in
+    /// repositories the user can read (the same check the chat's tools make). No evaluator: none.
     /// </summary>
     private async Task ApplyChatHandoffAsync(Guid userId, List<ConversationMessage> chat, CancellationToken ct)
     {
@@ -1512,7 +1526,7 @@ public sealed class OrchestratorAgentInstance
             new TaskRef(
                 _tenantId,
                 InitiatorUserId: _ownerUserId,
-                RepoKey: ExtractRepoKey(request.IssueId),
+                RepoKey: RepositoryNames.InIssue(request.IssueId),
                 IssueId: request.IssueId,
                 DocumentId: request.Document.Id,
                 DecisionReference: IdOf(requestId)),
@@ -1581,7 +1595,7 @@ public sealed class OrchestratorAgentInstance
         if (!string.IsNullOrWhiteSpace(issueId)) tags["issueId"] = issueId;
         if (actingUserId is { } uid && uid != Guid.Empty) tags["userId"] = uid.ToString("D");
         // Whoever may read the repository may read the decision; a chat turn stays its person's.
-        else if (ExtractRepoKey(issueId) is { } repository) tags["repository"] = repository;
+        else if (RepositoryNames.InIssue(issueId) is { } repository) tags["repository"] = repository;
 
         var data = new Dictionary<string, object?>
         {
@@ -1732,15 +1746,7 @@ public sealed class OrchestratorAgentInstance
         _ => "escalate",
     };
 
-    private static string? ExtractRepoKey(string? issueId)
-    {
-        if (string.IsNullOrWhiteSpace(issueId)) return null;
-        var hashIdx = issueId.IndexOf('#');
-        if (hashIdx > 0 && issueId[..hashIdx].Contains('/'))
-            return issueId[..hashIdx];
-        return null;
-    }
-
+    
     private static string Bounded(string? text, int max) =>
         string.IsNullOrEmpty(text) ? string.Empty : (text.Length <= max ? text : text[..max]);
 }

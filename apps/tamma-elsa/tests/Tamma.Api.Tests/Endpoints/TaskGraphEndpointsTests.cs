@@ -34,7 +34,7 @@ public class TaskGraphEndpointsTests
     {
         var repo = new Mock<IDocumentInstanceRepository>(MockBehavior.Strict);
         var result = await TaskGraphEndpoints.GetForIssue(
-            "acme/web", 7, repo.Object, new DocumentTestData.FakeTenantContext(null), CancellationToken.None);
+            "acme/web", 7, repo.Object, new DocumentTestData.FakeTenantContext(null), DocumentTestData.EngineAccess(), DocumentTestData.Engine, CancellationToken.None);
 
         StatusOf(result).Should().Be(404);
         ErrorOf(result).Should().Be("no_active_tenant");
@@ -45,7 +45,7 @@ public class TaskGraphEndpointsTests
     {
         var repo = new Mock<IDocumentInstanceRepository>(MockBehavior.Strict);
         var result = await TaskGraphEndpoints.GetForIssue(
-            "", 7, repo.Object, new DocumentTestData.FakeTenantContext(_tenant), CancellationToken.None);
+            "", 7, repo.Object, new DocumentTestData.FakeTenantContext(_tenant), DocumentTestData.EngineAccess(), DocumentTestData.Engine, CancellationToken.None);
         StatusOf(result).Should().Be(400);
     }
 
@@ -54,7 +54,7 @@ public class TaskGraphEndpointsTests
     {
         var row = Row(Plan("""[{"id":"A"},{"id":"B","dependsOn":["A"]}]"""));
         var result = await TaskGraphEndpoints.GetForIssue(
-            "acme/web", 7, Repo(row).Object, new DocumentTestData.FakeTenantContext(_tenant), CancellationToken.None);
+            "acme/web", 7, Repo(row).Object, new DocumentTestData.FakeTenantContext(_tenant), DocumentTestData.EngineAccess(), DocumentTestData.Engine, CancellationToken.None);
 
         StatusOf(result).Should().Be(200);
         var graph = (TaskGraph)Value(result).GetType().GetProperty("graph")!.GetValue(Value(result))!;
@@ -67,7 +67,7 @@ public class TaskGraphEndpointsTests
     {
         var row = Row(Plan("""[{"id":"A"}]"""), tenant: Guid.NewGuid());
         var result = await TaskGraphEndpoints.GetForIssue(
-            "acme/web", 7, Repo(row).Object, new DocumentTestData.FakeTenantContext(_tenant), CancellationToken.None);
+            "acme/web", 7, Repo(row).Object, new DocumentTestData.FakeTenantContext(_tenant), DocumentTestData.EngineAccess(), DocumentTestData.Engine, CancellationToken.None);
 
         StatusOf(result).Should().Be(404);
         ErrorOf(result).Should().Be("task_list_not_found");
@@ -78,7 +78,7 @@ public class TaskGraphEndpointsTests
     {
         var row = Row(Plan("""[{"id":"A","dependsOn":["B"]},{"id":"B","dependsOn":["A"]}]"""));
         var result = await TaskGraphEndpoints.GetForIssue(
-            "acme/web", 7, Repo(row).Object, new DocumentTestData.FakeTenantContext(_tenant), CancellationToken.None);
+            "acme/web", 7, Repo(row).Object, new DocumentTestData.FakeTenantContext(_tenant), DocumentTestData.EngineAccess(), DocumentTestData.Engine, CancellationToken.None);
 
         StatusOf(result).Should().Be(422);
         ErrorOf(result).Should().Be("invalid_task_graph");
@@ -90,7 +90,7 @@ public class TaskGraphEndpointsTests
     {
         var row = Row(Plan("""[{"id":"A"}]"""), type: "test-spec");
         var result = await TaskGraphEndpoints.GetForIssue(
-            " acme/web ", 7, Repo(row).Object, new DocumentTestData.FakeTenantContext(_tenant), CancellationToken.None);
+            " acme/web ", 7, Repo(row).Object, new DocumentTestData.FakeTenantContext(_tenant), DocumentTestData.EngineAccess(), DocumentTestData.Engine, CancellationToken.None);
 
         StatusOf(result).Should().Be(404);
     }
@@ -101,7 +101,7 @@ public class TaskGraphEndpointsTests
     {
         var repo = new Mock<IDocumentInstanceRepository>(MockBehavior.Strict);
         var result = await TaskGraphEndpoints.GetForIssue(
-            "acme/web", issue, repo.Object, new DocumentTestData.FakeTenantContext(_tenant), CancellationToken.None);
+            "acme/web", issue, repo.Object, new DocumentTestData.FakeTenantContext(_tenant), DocumentTestData.EngineAccess(), DocumentTestData.Engine, CancellationToken.None);
         StatusOf(result).Should().Be(400);
     }
 

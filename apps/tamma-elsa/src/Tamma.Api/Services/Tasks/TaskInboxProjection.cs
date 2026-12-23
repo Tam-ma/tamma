@@ -112,7 +112,7 @@ public sealed class TaskInboxProjection
         var taskRef = new TaskRef(
             TenantId: tenantId.Value,
             InitiatorUserId: state.InitiatorUserId,
-            RepoKey: state.RepoKey ?? ExtractRepoKey(state.IssueId),
+            RepoKey: state.RepoKey ?? RepositoryNames.InIssue(state.IssueId),
             IssueId: state.IssueId,
             RepositoryId: state.RepositoryId,
             DocumentId: state.DocumentId,
@@ -198,7 +198,7 @@ public sealed class TaskInboxProjection
                     state.IssueId ??= TryGetString(tags, "issueId") ?? TryGetString(data, "issueId");
                     state.CorrelationId ??= TryGetString(tags, "correlationId") ?? TryGetString(data, "correlationId");
                     state.RulesReference ??= TryGetString(data, "rulesReference");
-                    state.RepoKey ??= TryGetString(tags, "repo") ?? TryGetString(data, "repoKey") ?? ExtractRepoKey(state.IssueId);
+                    state.RepoKey ??= TryGetString(tags, "repo") ?? TryGetString(data, "repoKey") ?? RepositoryNames.InIssue(state.IssueId);
                     state.InitiatorUserId ??= TryGetGuid(tags, "initiatedBy") ?? TryGetGuid(data, "initiatedBy");
                     if (TryParseTimestamp(TryGetString(data, "requestedAtUtc")) is { } reqAt)
                         state.RequestedAt ??= reqAt;
@@ -301,7 +301,7 @@ public sealed class TaskInboxProjection
         state.RepoKey = TryGetString(tags, "repo")
             ?? TryGetString(data, "repoKey")
             ?? state.RepoKey
-            ?? ExtractRepoKey(state.IssueId);
+            ?? RepositoryNames.InIssue(state.IssueId);
         state.RepositoryId ??= TryGetGuid(tags, "repositoryId") ?? TryGetGuid(data, "repositoryId");
         state.InitiatorUserId = TryGetGuid(tags, "initiatedBy")
             ?? TryGetGuid(data, "initiatedBy")
@@ -407,17 +407,6 @@ public sealed class TaskInboxProjection
             Status: state.Completed ? "completed" : "pending",
             LineageUrl: lineageUrl,
             OrchestratorReason: orchestratorReason);
-    }
-
-    internal static string? ExtractRepoKey(string? issueId)
-    {
-        if (string.IsNullOrWhiteSpace(issueId))
-            return null;
-        var hashIndex = issueId.IndexOf('#', StringComparison.Ordinal);
-        if (hashIndex <= 0)
-            return null;
-        var prefix = issueId[..hashIndex].Trim();
-        return prefix.Contains('/', StringComparison.Ordinal) ? prefix : null;
     }
 
     private static DateTimeOffset ToUtcOffset(DateTime dt) =>

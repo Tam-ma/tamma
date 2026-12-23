@@ -68,7 +68,7 @@ public class OrchestratorChatAttenuationTests
         replyX.Direction.Should().Be("agent->user");
         rig.Runner.ExecutedToolResults.Should().ContainSingle();
         rig.Runner.ExecutedToolResults[0].Success.Should().BeFalse("user X lacks scope on org/secret-repo");
-        rig.Runner.ExecutedToolResults[0].Output.Should().Contain("Access denied");
+        rig.Runner.ExecutedToolResults[0].Output.Should().Contain("not found", "the answer is the one for a document that does not exist");
 
         // Tool invocation audit event carries userX's userId tag
         var toolEvent = rig.EmittedEvents.Single(e => e.Type == OrchestratorEvents.ToolInvoked);
