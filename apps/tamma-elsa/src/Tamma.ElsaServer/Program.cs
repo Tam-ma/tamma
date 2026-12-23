@@ -471,7 +471,7 @@ builder.Services.AddCors(options =>
             .WithExposedHeaders("x-elsa-workflow-instance-id"));
 });
 
-// HttpClientFactory — used by activities that call external APIs (e.g. UpdateCodeIndexActivity, CallLlmInlineActivity)
+// HttpClientFactory — used by activities that call external APIs (e.g. CallLlmInlineActivity)
 builder.Services.AddHttpClient();
 // Tenant purge → intelligence sidecar collection delete: bounded wait.
 builder.Services.AddHttpClient(
