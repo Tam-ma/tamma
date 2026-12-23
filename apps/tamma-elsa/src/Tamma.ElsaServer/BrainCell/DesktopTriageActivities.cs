@@ -143,7 +143,7 @@ public class DesktopTriageApplyHumanResponseActivity : CodeActivity
     {
         var current = DesktopTriagePolicy.Deserialize(TriageStateJson.Get(context));
         var next = DesktopTriagePolicy.ApplyHumanResponse(
-            current, TimedOut.GetOrDefault(context), Choice.GetOrDefault(context));
+            current, TimedOut.GetOrDefault(context), Choice.GetOrDefault(context), DesktopAuthors.Of(context));
         NextTriageStateJson.Set(context, DesktopTriagePolicy.Serialize(next));
         DesktopTriageAdvanceActivity.StageChanged(context, current.Stage, next);
     }

@@ -28,6 +28,10 @@ The cell holds the stages, the counters, the check statuses and document hashes.
 
 \* Must be `done`. Any other item may be `n/a`, with the reason as its evidence.
 
+### The original request and the assumptions
+
+What Tamma chose where nobody stated a preference is kept apart from what the person said (see [Desktop Requirements](Workflow-Desktop-Requirements#assumptions-and-answers-stay-apart)). The list comes with the task; `design` and `green` can add to it, and `complete` carries it up to the issue cycle. Every brief shows the task and the list. `red_review`, `verify` and `self_review` compare the change with the original request and the existing behaviour as well as the criteria; a criterion that rests on an assumption and conflicts with either is a finding (category `acceptance` at self-review). An answer or a direction is shown with its author, the person or the Orchestrator.
+
 ### Evidence
 
 Every receipt reports `coding.checks`: one entry per checklist item, each `{"id", "status": "done" | "n/a" | "failed", "evidence"}`. Evidence is the commands that ran and a short summary of their output. If an item is missing, has no evidence, is `failed`, or is `n/a` where it must be `done`, the step is sent back with the missing items named. Each send-back spends that stage's retry budget.
@@ -119,7 +123,7 @@ In `desktop-coding` the settled reviews are `self_review` (stuck or at its guard
 
 ## Complete
 
-`complete` carries a body with the result. The evidence stays in the receipts and the run folder.
+`complete` carries a body with the result, and `assumptions` when the run has any. The evidence stays in the receipts and the run folder.
 
 ```json
 {

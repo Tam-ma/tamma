@@ -182,7 +182,7 @@ The three filters are optional and only narrow the list. Response (newest first,
 - `waiting_for` is `human` (`decision` is `await_human`), `step` (`decision` is `execute`, the
   step to run) or `children` (no `decision`; the three fields below).
 - The wait in `decision` is the one `next-step` answered, with every field it had there:
-  also `binds`, `question_fill`, `questions_from`, `reads_stages`, `action_key`, `assumed`,
+  also `binds`, `question_fill`, `questions_from`, `reads_stages`, `action_key`, `assumed`, `assumptions`,
   `allow_auto_answer` and `answer_stays_local`. `expires_at_ms` is 0 when the wait has no deadline.
 - A run that waits for children has:
   - `child_instance_ids`: every child of the open stage.
@@ -244,7 +244,7 @@ and `parent_cancelled` on a child its parent's cancel ended.
 
 `desktop-requirements` and `desktop-debug` finish with a body on `complete`. `desktop-triage`
 sends one only to name `desktop-debug`. Every other workflow still sends the unit form
-`{"kind":"complete"}`. Requirements:
+`{"kind":"complete"}`. A run that assumed something always has a body (see `assumptions` below). Requirements:
 
 ```json
 {
@@ -283,6 +283,33 @@ The document stays on the computer; the cell keeps its hash. The client starts
 
 `document` is the reviewed root-cause document. `regression_test` is the reproduction's test
 report; it is absent when the user chose to go on without a reproduction.
+
+### `assumptions` (coded Desktop flows, engine 20)
+
+What Tamma chose where nobody stated a preference. Never part of the person's answers.
+
+```json
+"assumptions": [
+  {
+    "description": "Exports get a header row.",
+    "about": "header row", "ask_id": "r1q2", "chose": "add one",
+    "keeps_existing": false, "changes": "exports had no header", "why": "the importer needs it"
+  }
+]
+```
+
+| Where | Meaning |
+|---|---|
+| `issue.assumptions` on `start` | What was assumed before this run. |
+| `receipt.assumptions` on `next-step` | What this step assumed. In `desktop-requirements` the full list; elsewhere added to the run's list. |
+| `assumptions` on an `await_human` body | On the approval of `desktop-requirements` only. At the level of the wait, beside `question` and `questions`. **Never inside a question object**: a client that allows only `id`, `text` and `options` there cannot read the whole reply. |
+| `assumptions` on a `complete` body | The run's list, for the next workflow. |
+
+The cell always sends `description` and `keeps_existing`; the other keys are there when known. It reads the
+list without ever refusing the message: unknown keys are ignored, a plain string is a description, and
+an entry without `keeps_existing: true` counts as one that may change existing behaviour. At most 16 are
+kept. The field is left out when there is nothing in it, so an older client sees no change. The text is
+in no log and no event. The gateway has to pass the field on in both directions.
 
 ### The `debug` receipt (`desktop-debug`)
 

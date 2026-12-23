@@ -30,6 +30,10 @@ The cell holds the steps, the counters, the hypothesis ids and the document hash
 | `verify` | tester / `verify-acceptance` | Runs the reproduction in the target runtime and the full suite. Checks the logs again (error gone, no new noise, no secrets), the data (no corrupted records left) and the traces (the fixed path shows). Reads the diff against the root-cause document. |
 | `review` | senior_developer / `code-review` | Reviews the fix against the root-cause document and the regression test. |
 
+### The bug report and the assumptions
+
+What Tamma chose where nobody stated a preference is kept apart from what the person said (see [Desktop Requirements](Workflow-Desktop-Requirements#assumptions-and-answers-stay-apart)). `intake` and `fix` can report `assumptions`; the cell keeps the list, shows it in every brief and sends it on `complete`. `verify` and `review` compare the fix with the original report, which they read on the computer, and with existing behaviour. Briefs say whether the person or the Orchestrator answered.
+
 ### Evidence on every receipt
 
 The `intake`, `gather`, `instrument`, `reproduce`, `hypothesize`, `experiment`, `root_cause`, `fix` and `verify` receipts must carry a non-empty evidence document: the commands that ran and a summary of their output. A reproduction also needs a `test_report` document. A fix needs a `patch` document and a separate evidence document, its own checks must not be `failed`, and its tests must pass. Every experiment receipt reports `instrumentation_added`. The document stays on the computer; the cell keeps its hash. These stages must also report their checks as `debug.checks`, each with a status and the number of commands:
@@ -87,7 +91,7 @@ Set by the flow definition, within the bounds the cell enforces:
 
 | End | Directive | When |
 |---|---|---|
-| Complete | `complete` with a body | Review approved. The body carries the root-cause document (`document`), the fix (`fix`) and the regression test (`regression_test`, absent without a reproduction), each as kind, sha256 and size. |
+| Complete | `complete` with a body | Review approved. The body carries the root-cause document (`document`), the fix (`fix`) and the regression test (`regression_test`, absent without a reproduction), each as kind, sha256 and size, and `assumptions` when the run has any. |
 | Escalate | `escalate` (`needs_person`) | The user chose escalate. |
 | Escalate | `escalate` (`fix_masks_symptom`, `fix_rejected`, `step_failed`, `evidence_missing`, `blocked`) | The user chose `abort` at the question for that reason. |
 | Halt | `halt` (`wait_expired`) | The gateway closed a run whose client was away for the whole suspension window, or a wait with a set timeout ran out. |

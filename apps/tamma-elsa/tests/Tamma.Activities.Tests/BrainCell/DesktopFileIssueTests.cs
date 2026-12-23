@@ -323,7 +323,7 @@ public class DesktopFileIssueTests
     {
         var stuck = O.StuckDebug() with { FileIssueSupported = true };
         var s = O.DebugDecide(stuck, "tech_debt", Assess("leak", "degraded", "rare", "minor"), when: "fix_next", fix: "Pool the handles.");
-        s = Approve(s, D.ApplyHumanResponse);
+        s = Approve(s, (x, timedOut, choice, answer) => D.ApplyHumanResponse(x, timedOut, choice, answer));
         s.Stage.Should().Be(D.FileIssue);
         var call = (ExactCall.FileIssue)D.StepFor(s).ExactCalls.Single();
         call.Title.Should().StartWith("Tech debt: fix review findings leak");
@@ -345,7 +345,7 @@ public class DesktopFileIssueTests
     public void Debug_without_the_capability_completes_as_deferred_not_filed()
     {
         var s = O.DebugDecide(O.StuckDebug(), "tech_debt", Assess("leak", "degraded", "rare", "minor"), when: "backlog", fix: "Pool the handles.");
-        s = Approve(s, D.ApplyHumanResponse);
+        s = Approve(s, (x, timedOut, choice, answer) => D.ApplyHumanResponse(x, timedOut, choice, answer));
         s.Stage.Should().Be(D.Complete);
         s.Filing!.Reason.Should().Be(F.Unsupported);
         s.Message.Should().Contain("not filed (unsupported)");
@@ -355,7 +355,7 @@ public class DesktopFileIssueTests
     public void Debug_denied_completes_as_deferred_not_filed()
     {
         var stuck = O.StuckDebug() with { FileIssueSupported = true };
-        var s = Approve(O.DebugDecide(stuck, "tech_debt", Assess("leak", "degraded", "rare", "minor"), when: "backlog", fix: "Pool the handles."), D.ApplyHumanResponse);
+        var s = Approve(O.DebugDecide(stuck, "tech_debt", Assess("leak", "degraded", "rare", "minor"), when: "backlog", fix: "Pool the handles."), (x, timedOut, choice, answer) => D.ApplyHumanResponse(x, timedOut, choice, answer));
         s = D.Advance(s, W.OutcomeDenied, null);
         s.Stage.Should().Be(D.Complete);
         s.Filing!.Reason.Should().Be(F.Denied);
@@ -368,7 +368,7 @@ public class DesktopFileIssueTests
         ElsaBrainCellBridgeService.ChildWorkflows.Should().NotContainKey(D.WorkflowId);
         var stuck = O.StuckDebug() with { FileIssueSupported = true };
         var s = Approve(O.DebugDecide(stuck, "tech_debt", Assess("leak", "degraded", "rare", "minor"), when: "backlog", fix: "Pool the handles."),
-            D.ApplyHumanResponse);
+            (x, timedOut, choice, answer) => D.ApplyHumanResponse(x, timedOut, choice, answer));
         s = D.Advance(s, W.OutcomeNeedsApproval, null);
         s.Stage.Should().Be(D.FileIssue);
         s.PendingWait!.ActionKey.Should().Be(F.ActionKey);

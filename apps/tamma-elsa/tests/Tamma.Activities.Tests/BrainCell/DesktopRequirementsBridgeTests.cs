@@ -394,6 +394,93 @@ public class DesktopRequirementsBridgeTests
             (await StoredStateAsync(child.ElsaInstanceId)).Status.Should().Be(WorkflowStatus.Finished);
     }
 
+    /// <summary>
+    /// The person says "no preference" to a question: Tamma's choice is an assumption from there to the
+    /// reviewer, never an answer. JSON on the wire, as a client sends it.
+    /// </summary>
+    [Test]
+    public async Task A_no_preference_answer_is_an_assumption_from_the_requirements_to_the_reviewer()
+    {
+        var r = await StartAsync(Context(thread: "thread-np"));
+        r = await NextAsync(r, P.Assess, Verdict(P.VerdictClarify));
+        r = await NextAsync(r, P.Ask, Questions(("Which separator?", new[] { "Comma", "No preference" })));
+        var asked = r.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        BrainCellWire.Serialize(r).Should().NotContain("\"assumptions\"", "nothing was assumed yet");
+        System.Text.Json.Nodes.JsonNode.Parse(BrainCellWire.Serialize(r))!["decision"]!["body"]!["questions"]!.AsArray().Single()!.AsObject()
+            .Select(k => k.Key).Should().BeEquivalentTo("id", "text", "options");
+        r = await RespondAsync(r, asked.WaitId, P.ChoiceAnswer);
+        r = await NextAsync(r, P.Incorporate, Wire("""
+            {"status":"succeeded","requirements":{"new_questions":false},"assumptions":[
+              {"about":"separator","ask_id":"r1q1","chose":"comma","keeps_existing":true,"why":"today's exports use it"},
+              {"about":"header row","chose":"add one","keeps_existing":false,"changes":"exports had no header","why":"the importer needs it"}]}
+            """));
+        r = await NextAsync(r, P.Assess, Verdict(P.VerdictProceed));
+        r = await NextAsync(r, P.Write, Document());
+
+        var approve = System.Text.Json.Nodes.JsonNode.Parse(BrainCellWire.Serialize(r))!["decision"]!["body"]!;
+        approve["stage_id"]!.GetValue<string>().Should().Be(P.Approve);
+        approve["assumptions"]!.AsArray().Select(a => a!["about"]!.GetValue<string>()).Should().Equal("separator", "header row");
+        approve["question"]!.GetValue<string>().Should().Contain("header row").And.NotContain("separator", "only a change of existing behaviour is called out");
+        approve["questions"].Should().BeNull("an assumption is not an answer to a question");
+
+        // A restarted client gets the same approval.
+        var active = (await ActiveAsync(Caller(), threadId: "thread-np")).Runs.Should().ContainSingle().Subject;
+        BrainCellWire.Serialize(active.Decision!).Should().Contain("\"about\":\"header row\"");
+
+        r = await RespondAsync(r, approve["wait_id"]!.GetValue<string>(), P.ChoiceApprove);
+        var accepted = System.Text.Json.Nodes.JsonNode.Parse(BrainCellWire.Serialize(r))!["decision"]!["body"]!["assumptions"]!;
+        accepted.AsArray().Should().HaveCount(2);
+
+        // The client starts the work with the request and what was assumed.
+        var issue = new System.Text.Json.Nodes.JsonObject
+        {
+            ["title"] = "CSV export", ["summary"] = "ORIGINAL-REQUEST export orders as CSV",
+            ["labels"] = new System.Text.Json.Nodes.JsonArray("tamma:docs"), ["assumptions"] = accepted.DeepClone(),
+        };
+        var start = Start(DesktopCyclePolicy.RootWorkflowId, Context(thread: "thread-np"));
+        var cycle = await Bridge(b => b.StartAsync(new InternalCellStartRequest
+        {
+            RunId = start.RunId, Caller = start.Caller, WorkflowId = start.WorkflowId, ProtocolVersion = "v2", RunContext = start.RunContext,
+            Issue = BrainCellWire.Deserialize<IssueContext>(issue.ToJsonString()),
+        }, default));
+        cycle.Ok.Should().BeTrue(cycle.Error);
+        r = await NextAsync(cycle.Value!, DesktopCyclePolicy.Plan, new StepReceipt { Status = ReceiptStatus.Succeeded });
+        r = await NextAsync(r, DesktopCyclePolicy.Implement, new StepReceipt { Status = ReceiptStatus.Succeeded });
+        Execute(r, DesktopCyclePolicy.Verify).Brief.Should().Contain("ORIGINAL-REQUEST").And.Contain("header row").And.Contain("exports had no header");
+        r = await NextAsync(r, DesktopCyclePolicy.Verify, new StepReceipt { Status = ReceiptStatus.Succeeded, TestsPassed = true, LintPassed = true });
+        r = await NextAsync(r, DesktopCyclePolicy.Sync, new StepReceipt { Status = ReceiptStatus.Succeeded, Changed = false });
+        Execute(r, DesktopCyclePolicy.Review).Brief.Should().Contain("ORIGINAL-REQUEST").And.Contain("separator").And.Contain("header row")
+            .And.Contain("Tamma chose these").And.Contain("is a finding");
+
+        // Assumption text is work content: it is in no event.
+        var events = await Bridge(b => b.EventsAsync(new InternalCellEventsRequest { RunId = "run", Caller = Caller(), ElsaInstanceId = r.ElsaInstanceId }, default));
+        BrainCellWire.Serialize(events.Value!).Should().NotContain("header row");
+    }
+
+    /// <summary>The Orchestrator answering for the person is not the person: the next step is told who it was.</summary>
+    [Test]
+    public async Task The_author_of_an_answer_and_of_a_requested_change_reaches_the_next_steps()
+    {
+        var r = await StartAsync(Context(thread: "thread-who"));
+        r = await NextAsync(r, P.Assess, Verdict(P.VerdictClarify));
+        r = await NextAsync(r, P.Ask, Questions(("Which separator?", new[] { "Comma" })));
+        r = await RespondAsync(r, r.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait.WaitId, P.ChoiceAnswer, AnsweredBy.Auto);
+        Execute(r, P.Incorporate).Brief.Should().Contain("answers to r1q1: the Orchestrator");
+        r = await NextAsync(r, P.Incorporate, NewQuestions(false));
+        r = await NextAsync(r, P.Assess, Verdict(P.VerdictProceed));
+        r = await NextAsync(r, P.Write, Document());
+        r = await RespondAsync(r, r.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait.WaitId, P.ChoiceChange);
+        Execute(r, P.Incorporate).Brief.Should().Contain("answers to r1q1: the Orchestrator").And.Contain("requested change 1: the person");
+    }
+
+    private static StepReceipt Wire(string json) => BrainCellWire.Deserialize<StepReceipt>(json);
+
+    private static StepReceipt Document() => new()
+    {
+        Status = ReceiptStatus.Succeeded,
+        Documents = new() { new DocumentSummary { Kind = DocumentKind.Plan, Sha256 = new string('c', 64), ByteLen = 99 } },
+    };
+
     // ── helpers ─────────────────────────────────────────────────────────
 
     private static RunContext Context(string thread = "thread-1", string? project = "prj-1", RunOrigin origin = RunOrigin.Chat)

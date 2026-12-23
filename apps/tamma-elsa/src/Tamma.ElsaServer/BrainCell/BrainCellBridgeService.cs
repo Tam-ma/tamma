@@ -434,13 +434,14 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             var isCatalog = BrainCellFlowRegistry.IsCatalogFlow(request.WorkflowId) || DeclaresCatalogSpec(flowRow);
             var inputsError = CatalogFlowPolicy.InputsProblem(isCatalog && flow.File is { } flowFile ? CatalogFlowPolicy.EffectiveSpecOf(flowFile) : null, request.Inputs);
             if (inputsError is not null) return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, inputsError);
+            var issue = DesktopAssumptions.On(request.Issue, request.Issue.Assumptions);
             var issueJson = request.WorkflowId switch
             {
                 _ when isCatalog => CatalogFlowPolicy.SafeIssueJson(),
-                DesktopTriagePolicy.WorkflowId => DesktopTriagePolicy.SafeIssueJson(request.Issue),
-                DesktopRequirementsPolicy.WorkflowId => DesktopRequirementsPolicy.SafeIssueJson(),
-                DesktopDebugPolicy.WorkflowId => DesktopDebugPolicy.SafeIssueJson(),
-                _ => BrainCellWire.Serialize(request.Issue),
+                DesktopTriagePolicy.WorkflowId => DesktopTriagePolicy.SafeIssueJson(issue),
+                DesktopRequirementsPolicy.WorkflowId => DesktopRequirementsPolicy.SafeIssueJson(issue),
+                DesktopDebugPolicy.WorkflowId => DesktopDebugPolicy.SafeIssueJson(issue),
+                _ => BrainCellWire.Serialize(issue),
             };
             var input = new Dictionary<string, object>
             {
@@ -1760,6 +1761,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             ActionKey = directive.ActionKey,
             Assumed = directive.Assumed == true ? true : null,
             AssumptionReason = directive.Assumed == true ? directive.AssumptionReason : null,
+            Assumptions = DesktopAssumptions.Read(PropString(state, DesktopAssumptions.WaitProperty)),
             ExpiresAtMs = directive.ExpiresAtMs ?? 0,
             Binds = CatalogAnswerRules.BindingFor(PropString(state, CatalogAnswerRules.Property), directive.WaitId),
             Questions = directive.Questions is { Count: > 0 } qs
@@ -1780,22 +1782,24 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     {
         var deferral = directive.DeferralJson is { } d ? BrainCellWire.Deserialize<DeferralResult>(d) : null;
         var childDeferrals = directive.ChildDeferralsJson is { } cd ? BrainCellWire.Deserialize<List<DeferralResult>>(cd) : null;
+        var assumptions = DesktopAssumptions.Read(directive.AssumptionsJson);
         if (directive.CodingResultJson is { } coding)
             return new CompleteBody
             {
                 StageId = directive.StageId, Coding = BrainCellWire.Deserialize<CodingResult>(coding),
-                Deferral = deferral, ChildDeferrals = childDeferrals,
+                Deferral = deferral, ChildDeferrals = childDeferrals, Assumptions = assumptions,
             };
         if (directive.Document is null && directive.NextWorkflowId is null)
-            // The issue cycle has no body, unless it or its children deferred review findings.
-            return deferral is null && childDeferrals is null
+            // The issue cycle has no body, unless it or its children deferred review findings or assumed something.
+            return deferral is null && childDeferrals is null && assumptions is null
                 ? null
-                : new CompleteBody { StageId = directive.StageId, Deferral = deferral, ChildDeferrals = childDeferrals };
+                : new CompleteBody { StageId = directive.StageId, Deferral = deferral, ChildDeferrals = childDeferrals, Assumptions = assumptions };
         return new CompleteBody
         {
             StageId = directive.StageId,
             Document = SummaryOf(directive.Document),
             Assumed = directive.Assumed == true,
+            Assumptions = assumptions,
             NextWorkflowId = directive.NextWorkflowId,
             Fix = SummaryOf(directive.Fix),
             RegressionTest = SummaryOf(directive.RegressionTest),
@@ -2176,7 +2180,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             var deferralsJson = deferrals.Count == 0 ? null : BrainCellWire.Serialize(deferrals);
             results.Add(final is { Kind: DesktopDirectiveKinds.Escalate }
                 ? new DesktopChildResult(child.ElsaInstanceId, claimed, final.ReasonCode, final.Message, final.StageId)
-                : new DesktopChildResult(child.ElsaInstanceId, claimed, DeferralsJson: deferralsJson));
+                : new DesktopChildResult(child.ElsaInstanceId, claimed, DeferralsJson: deferralsJson,
+                    AssumptionsJson: actual == "completed" ? final?.AssumptionsJson : null));
         }
 
         if (!directive.AwaitAll)

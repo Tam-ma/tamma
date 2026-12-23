@@ -18,6 +18,8 @@ There is no `plan` and no `review`; `verify` success completes the child. Attemp
 
 A child cannot ask the person. When it is out of attempts or blocked it ends as `escalated`, and its parent carries on: the parent implements again with what the child left ([Work does not end unfinished](Workflow-Desktop-Issue-Cycle#work-does-not-end-unfinished)).
 
+The part gets the parent's `assumptions` (what Tamma chose, never the person's answers) and `verify` compares the result with the original request and the existing behaviour too. What a part assumes goes up to the parent at fan-in. See [Desktop Issue Cycle](Workflow-Desktop-Issue-Cycle#the-original-request-and-the-assumptions).
+
 ## How it is started
 
 When the parent's implement stage fans out, the bridge starts each child with the parent as Elsa parent, the same correlation id, and the parent's tenant, pool, run id and versions. Each child runs until its first step. The parent is then resumed onto its fan-in bookmark, and the client receives all child first steps in one `spawn_sub_workflows` response. If any child fails to start, all started children are cancelled and the call returns `fan_out_failed`.
@@ -28,7 +30,7 @@ The client posts the parent's `next-step` with the children's results. The bridg
 
 ## Inputs
 
-`issueJson`: the part's `IssueContext` ("Part k/N: ..." title, the parent summary, labels without fan-out labels).
+`issueJson`: the part's `IssueContext` ("Part k/N: ..." title, the parent summary, labels without fan-out labels, the parent's `assumptions`, and the whole request when it did not fit in the summary).
 
 ## Outputs
 

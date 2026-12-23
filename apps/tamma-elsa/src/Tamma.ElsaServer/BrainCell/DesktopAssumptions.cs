@@ -1,0 +1,343 @@
+using System.Globalization;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
+using Elsa.Extensions;
+using Elsa.Workflows;
+using Tamma.Activities.BrainCell;
+
+namespace Tamma.ElsaServer.BrainCell;
+
+/// <summary>
+/// One thing Tamma chose because nobody stated a preference. It is never an answer of the person.
+/// What the cell sends always has <c>description</c> and <c>keeps_existing</c>; the rest is there when it is known.
+/// </summary>
+public sealed record Assumption
+{
+    /// <summary>One plain sentence saying what was chosen. Desktop 0.1.70 drops an assumption without it.</summary>
+    [JsonPropertyName("description")] public required string Description { get; init; }
+
+    [JsonPropertyName("about")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? About { get; init; }
+
+    /// <summary>The question it stands in for, when one was asked.</summary>
+    [JsonPropertyName("ask_id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? AskId { get; init; }
+
+    [JsonPropertyName("chose")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Chose { get; init; }
+
+    /// <summary>False when the choice changes behaviour the project already has, or when nobody said that it does not.</summary>
+    [JsonPropertyName("keeps_existing")] public bool KeepsExisting { get; init; }
+
+    /// <summary>What it changes.</summary>
+    [JsonPropertyName("changes")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Changes { get; init; }
+
+    [JsonPropertyName("why")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Why { get; init; }
+}
+
+/// <summary>
+/// Reads a list of assumptions without ever refusing the message it is in: unknown keys are ignored, a missing
+/// or wrong field is left out, a plain string is a description, and anything that is not a list counts as none.
+/// </summary>
+public sealed class AssumptionListConverter : JsonConverter<List<Assumption>?>
+{
+    public override List<Assumption>? Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        using var doc = JsonDocument.ParseValue(ref reader);
+        return DesktopAssumptions.ReadList(doc.RootElement);
+    }
+
+    public override void Write(Utf8JsonWriter writer, List<Assumption>? value, JsonSerializerOptions options)
+        => JsonSerializer.Serialize(writer, value, options);
+}
+
+/// <summary>
+/// The assumptions a Desktop run carries, from requirements to review and acceptance: how they are read,
+/// merged, handed on and shown in a brief, and the rules every brief states about them. The text is work
+/// content: it goes into the run's state and briefs, never into a log or an event.
+/// </summary>
+public static partial class DesktopAssumptions
+{
+    public const int MaxCount = 16;
+    public const int MaxAboutChars = 120;
+    public const int MaxTextChars = 300;
+
+    /// <summary>The longest a brief's assumptions section may get before its texts are shortened.</summary>
+    private const int MaxSectionChars = 11_000;
+    private const int ShortTextChars = 120;
+    private const int MaxNamedChars = 700;
+
+    /// <summary>Workflow property: the list the open approval question carries. Absent on every other wait.</summary>
+    public const string WaitProperty = "Tamma:BrainCell:WaitAssumptions";
+
+    // ── The words of the briefs ─────────────────────────────────────────
+
+    /// <summary>Where an acceptance criterion comes from: the key and its values.</summary>
+    public const string CriterionSourceKey = "source";
+    public const string SourceRequest = "request";
+    public const string SourceAnswer = "answer";
+    public const string SourceExisting = "existing";
+    public const string SourceAssumption = "assumption";
+
+    /// <summary>For a step that may have to choose something.</summary>
+    public const string RecordRule =
+        " When nobody stated a preference (an answer such as \"no preference\" or \"use your judgment\", or a skipped question), "
+        + "existing behaviour the request does not ask to change stays as it is. Report what Tamma chose in `assumptions`, a list at "
+        + "the top level of the result, never as an answer of the person: [{\"description\" (one plain sentence saying what was chosen), "
+        + "\"about\", \"chose\", \"keeps_existing\": true | false, \"why\"}], at most 16, with \"ask_id\" (the question's id) and \"changes\" (the existing behaviour it changes) where they apply.";
+
+    /// <summary>For a step that owns the list: what it reports replaces what was there.</summary>
+    public const string FullListRule = " Report the full list each time, without the ones an answer or a requested change has settled.";
+
+    /// <summary>For a step that may ask the person something.</summary>
+    public const string AskRule = " Do not ask what the request or the repository already answers, and do not repeat a question that was answered.";
+
+    /// <summary>For a step that writes acceptance criteria.</summary>
+    public const string CriteriaRule =
+        " Give each acceptance criterion a `" + CriterionSourceKey + "`: `" + SourceRequest + "`, `" + SourceAnswer + "`, `" + SourceExisting
+        + "` (behaviour the project already has) or `" + SourceAssumption + "`.";
+
+    /// <summary>For a step that judges the work.</summary>
+    public const string CheckRule =
+        " Compare the result with the original request and the existing behaviour, as well as with the acceptance criteria. An assumption is "
+        + "Tamma's own choice, not something the person said: a criterion that rests on one (`" + CriterionSourceKey + "`: `" + SourceAssumption
+        + "`) and conflicts with the request or with existing behaviour is a finding.";
+
+    /// <summary>For the steps of a flow whose request never leaves the computer.</summary>
+    public const string RequestOnComputer = " The original request is on this computer: read it, not only what was written from it.";
+
+    // ── Reading ─────────────────────────────────────────────────────────
+
+    [GeneratedRegex("^[A-Za-z0-9_-]{1,64}$")]
+    private static partial Regex AskIdPattern();
+
+    [GeneratedRegex(@"\s+")]
+    private static partial Regex Space();
+
+    /// <summary>
+    /// The list in <paramref name="json"/>, one line per text, cut to size, one entry per question or subject.
+    /// Null when it is not a list. An entry with no text at all is left out. One that does not say it keeps
+    /// existing behaviour counts as one that may change it.
+    /// </summary>
+    internal static List<Assumption>? ReadList(JsonElement json)
+    {
+        if (json.ValueKind != JsonValueKind.Array) return null;
+        var list = new List<Assumption>();
+        foreach (var e in json.EnumerateArray())
+        {
+            string? Field(string name, int max)
+                => e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String
+                    ? Text(v.GetString(), max) : null;
+            var (about, chose, askId) = (Field("about", MaxAboutChars), Field("chose", MaxTextChars), Field("ask_id", MaxTextChars));
+            var description = (e.ValueKind == JsonValueKind.String ? Text(e.GetString(), MaxTextChars) : Field("description", MaxTextChars))
+                ?? Text(string.Join(": ", new[] { about, chose }.Where(t => t is not null)), MaxTextChars);
+            if (description is null) continue;
+            list.Add(new Assumption
+            {
+                Description = description,
+                About = about,
+                AskId = askId is not null && AskIdPattern().IsMatch(askId) ? askId : null,
+                Chose = chose,
+                KeepsExisting = e.ValueKind == JsonValueKind.Object && e.TryGetProperty("keeps_existing", out var keeps) && keeps.ValueKind == JsonValueKind.True,
+                Changes = Field("changes", MaxTextChars),
+                Why = Field("why", MaxTextChars),
+            });
+        }
+        return Merge(null, list);
+    }
+
+    /// <summary><paramref name="reported"/> added to <paramref name="known"/>; the same question or subject is updated in place.</summary>
+    public static List<Assumption> Merge(IReadOnlyList<Assumption>? known, IReadOnlyList<Assumption>? reported)
+    {
+        var all = known?.ToList() ?? new List<Assumption>();
+        foreach (var a in reported ?? Array.Empty<Assumption>())
+        {
+            var at = all.FindIndex(x => Same(x, a));
+            if (at >= 0) all[at] = a;
+            else all.Add(a);
+        }
+        // Over the limit, the ones that may change existing behaviour are kept first.
+        return all.Count <= MaxCount ? all : all.OrderBy(a => a.KeepsExisting).Take(MaxCount).ToList();
+    }
+
+    private static bool Same(Assumption a, Assumption b)
+        => a.AskId is not null && b.AskId is not null
+            ? a.AskId == b.AskId
+            : DesktopRequirementsPolicy.QuestionKey(Subject(a)) == DesktopRequirementsPolicy.QuestionKey(Subject(b));
+
+    private static string Subject(Assumption a) => a.About ?? a.Description;
+
+    internal static string? Text(string? text, int max)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return null;
+        var line = Space().Replace(text, " ").Trim();
+        return line.Length <= max ? line : line[..(max - 1)] + "…";
+    }
+
+    /// <summary>The list a receipt reports; null when it reports none.</summary>
+    public static List<Assumption>? Of(string? receiptJson)
+    {
+        if (string.IsNullOrWhiteSpace(receiptJson)) return null;
+        try
+        {
+            using var doc = JsonDocument.Parse(receiptJson);
+            return doc.RootElement.ValueKind == JsonValueKind.Object && doc.RootElement.TryGetProperty("assumptions", out var list)
+                ? ReadList(list)
+                : null;
+        }
+        catch (JsonException) { return null; }
+    }
+
+    private static List<Assumption>? ReadList(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return null;
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            return ReadList(doc.RootElement);
+        }
+        catch (JsonException) { return null; }
+    }
+
+    // ── Handing on ──────────────────────────────────────────────────────
+
+    /// <summary>The issue with <paramref name="list"/> in place of its own (left out when empty).</summary>
+    public static IssueContext On(IssueContext issue, IReadOnlyList<Assumption>? list, string? originalRequest = null) => new()
+    {
+        Title = issue.Title,
+        Summary = issue.Summary,
+        Labels = issue.Labels,
+        Language = issue.Language,
+        Assumptions = list is { Count: > 0 } ? list.ToList() : null,
+        OriginalRequest = originalRequest,
+    };
+
+    /// <summary>
+    /// The run's issue with what a step (<paramref name="receiptJson"/>) and its finished children
+    /// (<paramref name="childResultsJson"/>) assumed added to it. Unchanged when they assumed nothing.
+    /// </summary>
+    public static string Add(string issueJson, string? receiptJson, string? childResultsJson = null)
+    {
+        var added = (Of(receiptJson) ?? new()).Concat(OfChildren(childResultsJson)).ToList();
+        if (added.Count == 0) return issueJson;
+        var issue = DesktopCyclePolicy.ParseIssue(issueJson);
+        return BrainCellWire.Serialize(On(issue, Merge(issue.Assumptions, added), issue.OriginalRequest));
+    }
+
+    private static IEnumerable<Assumption> OfChildren(string? childResultsJson)
+    {
+        if (string.IsNullOrWhiteSpace(childResultsJson)) return Array.Empty<Assumption>();
+        try
+        {
+            return (JsonSerializer.Deserialize<List<DesktopChildResult>>(childResultsJson, DesktopStepMailbox.Json) ?? new())
+                .SelectMany(r => ReadList(r.AssumptionsJson) ?? new());
+        }
+        catch (JsonException) { return Array.Empty<Assumption>(); }
+    }
+
+    /// <summary>The assumptions of the issue a run was started with; null when there are none.</summary>
+    public static List<Assumption>? OfIssue(ActivityExecutionContext context)
+        => context.TryGetWorkflowInput<string>(DesktopStepMailbox.InputIssueJson, out var json) && !string.IsNullOrWhiteSpace(json)
+            ? DesktopCyclePolicy.ParseIssue(json).Assumptions
+            : null;
+
+    /// <summary>The list as JSON for a directive; null when it is empty.</summary>
+    public static string? Json(IReadOnlyList<Assumption>? list) => list is { Count: > 0 } ? BrainCellWire.Serialize(list) : null;
+
+    /// <summary>The list of a directive or a property; null when there is none.</summary>
+    public static List<Assumption>? Read(string? json) => ReadList(json) is { Count: > 0 } list ? list : null;
+
+    // ── Showing ─────────────────────────────────────────────────────────
+
+    /// <summary>What the approval question adds: the assumptions that change existing behaviour, by subject. Empty when none does.</summary>
+    public static string ChangesNote(IReadOnlyList<Assumption>? list)
+    {
+        var changes = (list ?? Array.Empty<Assumption>()).Where(a => !a.KeepsExisting).Select(Subject).ToList();
+        if (changes.Count == 0) return string.Empty;
+        // The gateway refuses a question over 1,000 characters; the wait's own list has every one.
+        var named = new List<string>();
+        foreach (var change in changes.Select(c => Text(c, MaxAboutChars)!))
+        {
+            if (named.Sum(n => n.Length + 2) + change.Length > MaxNamedChars) break;
+            named.Add(change);
+        }
+        var more = changes.Count - named.Count;
+        return " Tamma assumed these, and they change existing behaviour or may do so: " + string.Join("; ", named)
+            + (more > 0 ? $"; and {more.ToString(CultureInfo.InvariantCulture)} more" : string.Empty) + ".";
+    }
+
+    /// <summary>The brief's section on the assumptions; empty when there are none.</summary>
+    public static string Section(IReadOnlyList<Assumption>? list)
+    {
+        if (list is not { Count: > 0 }) return string.Empty;
+        var full = Render(list, MaxTextChars);
+        return full.Length <= MaxSectionChars ? full : Render(list, ShortTextChars);
+    }
+
+    private static string Render(IReadOnlyList<Assumption> list, int max)
+    {
+        var sb = new StringBuilder("\n## Assumptions\n\nTamma chose these. The person did not say them.\n\n");
+        foreach (var a in list)
+        {
+            sb.Append("- ").Append(Text(a.Description, max));
+            if (a.AskId is { } id) sb.Append(" (question ").Append(id).Append(')');
+            if (a.About is { } about) sb.Append(" About: ").Append(about).Append('.');
+            if (a.Chose is { } chose) sb.Append(" Chose: ").Append(Text(chose, max)).Append('.');
+            sb.Append(a.KeepsExisting ? " Keeps existing behaviour." : " MAY CHANGE existing behaviour" + (a.Changes is { } changes ? ": " + Text(changes, max) + "." : "."));
+            if (a.Why is { } why) sb.Append(" Why: ").Append(Text(why, max));
+            sb.Append('\n');
+        }
+        return sb.ToString();
+    }
+}
+
+/// <summary>One thing somebody told the run at a wait: what it was and who said it.</summary>
+/// <param name="What">For example <c>answers to r1q1, r1q2</c> or <c>requested change 1</c>.</param>
+/// <param name="By"><see cref="DesktopLoopSettle.ByPerson"/> or <see cref="DesktopLoopSettle.ByOrchestrator"/>.</param>
+/// <param name="Text">What they said, only in the flows whose request reaches the cell. Where the request stays on the computer, so does this.</param>
+public sealed record SaidAtWait(string What, string By, string? Text = null);
+
+/// <summary>Who gave an answer or asked for a change, kept so that no later step takes the Orchestrator for the person.</summary>
+public static class DesktopAuthors
+{
+    private const int MaxKept = 32;
+    private const int MaxKeptTexts = 8;
+    private const int MaxTextChars = 300;
+
+    /// <summary>The author of the response that resumed the run. Only <c>auto</c> is the Orchestrator.</summary>
+    public static string Of(ActivityExecutionContext context)
+        => context.WorkflowInput.TryGetValue(DesktopStepMailbox.InputHumanAnsweredBy, out var by) && DesktopStepMailbox.ExtractString(by) == "auto"
+            ? DesktopLoopSettle.ByOrchestrator
+            : DesktopLoopSettle.ByPerson;
+
+    public static string Name(string? by) => by == DesktopLoopSettle.ByOrchestrator ? "Orchestrator" : "person";
+
+    public static IReadOnlyList<SaidAtWait> Add(IReadOnlyList<SaidAtWait> said, string what, string by)
+        => said.Append(new SaidAtWait(what, by)).TakeLast(MaxKept).ToList();
+
+    /// <summary>As above, with the text of the answer. Nothing is added when there is none.</summary>
+    public static IReadOnlyList<SaidAtWait> Add(IReadOnlyList<SaidAtWait> said, string what, string by, string? text)
+        => string.IsNullOrWhiteSpace(text)
+            ? said
+            : said.Append(new SaidAtWait(what, by, DesktopAssumptions.Text(text, MaxTextChars)))
+                .TakeLast(MaxKeptTexts).ToList();
+
+    /// <summary>The brief's section on who said what; empty when nobody was asked.</summary>
+    public static string Section(IReadOnlyList<SaidAtWait> said)
+    {
+        if (said.Count == 0) return string.Empty;
+        var sb = new StringBuilder("\n## Who said what\n\n");
+        foreach (var s in said) sb.Append("- ").Append(s.What).Append(": the ").Append(Name(s.By)).Append(s.Text is null ? "" : $": \"{s.Text}\"").Append('\n');
+        return sb.Append("\nKeep the author with each answer and each requested change in what you write. ")
+            .Append("What the Orchestrator said is Tamma's own choice, not the person's.\n").ToString();
+    }
+}

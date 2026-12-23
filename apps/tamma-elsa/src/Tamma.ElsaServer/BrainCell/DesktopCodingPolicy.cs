@@ -31,6 +31,12 @@ public sealed record DesktopCodingState
     public int MaxGreenAttempts { get; init; } = DesktopCodingPolicy.DefaultMaxGreenAttempts;
 
     public string? LastNotes { get; init; }
+
+    /// <summary>Who wrote <see cref="LastNotes"/>, when they are an answer; null when they come from a step or from Tamma.</summary>
+    public string? LastNotesBy { get; init; }
+
+    /// <summary>The answers and directions given at this run's questions, each with its author.</summary>
+    public IReadOnlyList<SaidAtWait> Said { get; init; } = Array.Empty<SaidAtWait>();
     public bool IsRevision { get; init; }
 
     /// <summary>The last result that was not accepted, as closed codes (stage, where it goes, why),
@@ -121,6 +127,9 @@ public sealed record DesktopCodingState
     /// <summary>The direction the self-review loop carries on with (the Orchestrator's or the person's),
     /// shown to the coder and to the reviewer.</summary>
     public string? LoopDirection { get; init; }
+
+    /// <summary>Who gave <see cref="LoopDirection"/>.</summary>
+    public string? LoopDirectionBy { get; init; }
 
     /// <summary>Self-review findings that did not block. They go to the parent and the PR as notes.</summary>
     public IReadOnlyList<SettleIssue> ReviewNotes { get; init; } = Array.Empty<SettleIssue>();
@@ -460,6 +469,7 @@ public static partial class DesktopCodingPolicy
             LintPassed = receipt.LintPassed,
             ReviewApproved = receipt.ReviewApproved,
             Notes = receipt.Notes is { } n ? Truncate(n, 2_000) : null,
+            Assumptions = receipt.Assumptions,
             FiledIssue = stageId == FileIssue ? receipt.FiledIssue : null,
             Coding = c is null ? null : new CodingReceipt
             {
@@ -573,16 +583,17 @@ public static partial class DesktopCodingPolicy
     {
         if (!IsDebugFanOut(s)) return null;
         var issue = DesktopCyclePolicy.ParseIssue(s.IssueJson);
+        var prefix =
+            $"The implementation of this task failed {s.MaxGreenAttempts.ToString(CultureInfo.InvariantCulture)} times against its red tests. "
+            + "Find the root cause from the failing runs, write it to the run folder, and do not change the red tests.\n\n"
+            + (s.LastNotes is { Length: > 0 } notes ? (s.LastNotesBy is { } by ? $"Answer from the {DesktopAuthors.Name(by)}:\n" : "Last failure notes:\n") + notes + "\n\n" : string.Empty);
         var child = new IssueContext
         {
             Title = Truncate($"Debug: {issue.Title}", 256),
-            Summary = Truncate(
-                $"The implementation of this task failed {s.MaxGreenAttempts.ToString(CultureInfo.InvariantCulture)} times against its red tests. "
-                + "Find the root cause from the failing runs, write it to the run folder, and do not change the red tests.\n\n"
-                + (s.LastNotes is { Length: > 0 } notes ? "Last failure notes:\n" + notes + "\n\n" : string.Empty)
-                + issue.Summary, 4_000),
+            Summary = Truncate(prefix + issue.Summary, 4_000),
             Labels = issue.Labels,
             Language = issue.Language,
+            Assumptions = issue.Assumptions,
         };
         return JsonSerializer.Serialize(
             new[] { new DesktopChildRequest(DebugWorkflowId, "repairer", BrainCellWire.Serialize(child)) },
@@ -602,7 +613,7 @@ public static partial class DesktopCodingPolicy
             Design => (BrainRole.Planner, ModelTier.Frontier, "developer", "plan-implementation",
                 "Write the design notes for this task before any code: read the surrounding code and the project's conventions, then decide "
                 + "the error handling, the logging, the observability and the data handling. Keep the notes in the run folder (design.md) "
-                + "and report them as a plan document with its sha256. Change no files.",
+                + "and report them as a plan document with its sha256. Change no files." + DesktopAssumptions.RecordRule,
                 new List<ExactCall> { new ExactCall.ProviderTurn(BrainRole.Planner, ModelTier.Frontier, read) }),
             Red => (BrainRole.Tester, ModelTier.Balanced, "tester", "write-tests",
                 "Write the failing tests for this task from the design notes: the acceptance tests, the edge cases, invalid input, "
@@ -625,7 +636,7 @@ public static partial class DesktopCodingPolicy
             Green => (BrainRole.Implementer, GreenTier(s), "developer", s.IsBug ? "implement-fix" : "implement-feature",
                 "Make the red tests pass by implementing the task against the design notes. Do not edit the red tests: report "
                 + "coding.red_tests_sha256 computed the same way as at red. If a red test is wrong and must change, change it, and "
-                + "say why in coding.red_change_reason; a reviewer decides. Report tests_passed from the run.",
+                + "say why in coding.red_change_reason; a reviewer decides. Report tests_passed from the run." + DesktopAssumptions.RecordRule,
                 new List<ExactCall>
                 {
                     new ExactCall.ProviderTurn(BrainRole.Implementer, GreenTier(s), write),
@@ -634,7 +645,7 @@ public static partial class DesktopCodingPolicy
             RedReview => (BrainRole.Reviewer, ModelTier.Frontier, "senior_developer", "code-review",
                 $"The implementation changed the red tests (sha256 {s.RedTestsSha256} → {s.ProposedRedTestsSha256}) and gave this reason: \"{s.ProposedRedChangeReason}\". Review only that change: "
                 + "accept it (review_approved: true) when the test was wrong and the change keeps testing the acceptance criteria; "
-                + "otherwise reject it (review_approved: false). Change no files.",
+                + "otherwise reject it (review_approved: false). Change no files." + DesktopAssumptions.CheckRule,
                 new List<ExactCall> { new ExactCall.ProviderTurn(BrainRole.Reviewer, ModelTier.Frontier, read) }),
             Refactor => (BrainRole.Implementer, ModelTier.Balanced, "developer", "refactor",
                 "Refactor the new code for clarity without changing behaviour. Keep every test green and leave the red tests "
@@ -647,7 +658,7 @@ public static partial class DesktopCodingPolicy
             Verify => (BrainRole.Tester, ModelTier.Balanced, "tester", "verify-change",
                 "Run the project's own build, full test suite and linter, then run the change itself and check the real output: "
                 + "read the logs it produces, confirm its traces or metrics show up, and read back the data it writes (apply and revert "
-                + "a migration where there is one). Report tests_passed and lint_passed. Change no files.",
+                + "a migration where there is one). Report tests_passed and lint_passed. Change no files." + DesktopAssumptions.CheckRule,
                 new List<ExactCall>
                 {
                     new ExactCall.VerifyGate("verify", new[] { "build", "test", "lint" }),
@@ -656,7 +667,8 @@ public static partial class DesktopCodingPolicy
             SelfReview => (BrainRole.Implementer, ModelTier.Frontier, "developer", "self-review",
                 "Review the whole change (`git diff base...HEAD`) as its author against the design notes and the checklist. "
                 + "Write the diff summary and the test list to the run folder and report them as summary and test_report documents. "
-                + SelfReviewRules + RecheckOnly(s) + DirectionForReview(s),
+                + SelfReviewRules + RecheckOnly(s) + DirectionForReview(s)
+                + DesktopAssumptions.CheckRule + " Report it in category acceptance.",
                 new List<ExactCall> { new ExactCall.ProviderTurn(BrainRole.Implementer, ModelTier.Frontier, readRun) }),
             _ => throw new InvalidOperationException($"Stage '{s.Stage}' has no step."),
         };
@@ -699,7 +711,7 @@ public static partial class DesktopCodingPolicy
     private static string DirectionForReview(DesktopCodingState s)
         => string.IsNullOrWhiteSpace(s.LoopDirection)
             ? string.Empty
-            : " The work carries on under this direction; judge it by it (a finding it drops as out of scope does not block): \""
+            : $" The work carries on under this direction from the {DesktopAuthors.Name(s.LoopDirectionBy)}; judge it by it (a finding it drops as out of scope does not block): \""
               + s.LoopDirection + "\".";
 
     /// <summary>A different approach after a round without progress runs on the frontier tier.</summary>
@@ -721,7 +733,7 @@ public static partial class DesktopCodingPolicy
 
     // ── Where a receipt leads ───────────────────────────────────────────
 
-    public static DesktopCodingState Advance(DesktopCodingState s, string outcome, string? receiptJson)
+    public static DesktopCodingState Advance(DesktopCodingState s, string outcome, string? receiptJson, string? childResultsJson = null)
     {
         if (s.IsTerminal) return s;
         var wasDebug = IsDebugFanOut(s);
@@ -731,6 +743,8 @@ public static partial class DesktopCodingPolicy
             Steps = s.Steps + 1,
             PendingWait = null,
             LastNotes = receipt?.Notes is { Length: > 0 } n ? Truncate(n, 2_000) : s.LastNotes,
+            LastNotesBy = receipt?.Notes is { Length: > 0 } ? null : s.LastNotesBy,
+            IssueJson = DesktopAssumptions.Add(s.IssueJson, receiptJson, childResultsJson),
             TestsTotal = receipt?.Coding?.TestsTotal ?? s.TestsTotal,
             ChangeSha256 = receipt?.Coding?.ChangeSha256 ?? s.ChangeSha256,
         };
@@ -757,7 +771,7 @@ public static partial class DesktopCodingPolicy
 
         if (outcome == WaitForDesktopStepActivity.OutcomeBlocked)
             return CanAsk(s)
-                ? AskPerson(next, s.Stage, "blocked", $"The {s.Stage} step is blocked.{LastResult(next.LastNotes)} What should Tamma do to get past it?")
+                ? AskPerson(next, s.Stage, "blocked", $"The {s.Stage} step is blocked.{LastResult(next)} What should Tamma do to get past it?")
                 : Terminal(next, Escalate, "blocked", $"The {s.Stage} step reported it is blocked.");
         if (outcome == WaitForDesktopStepActivity.OutcomeNeedsApproval)
             return CanAsk(s)
@@ -886,8 +900,9 @@ public static partial class DesktopCodingPolicy
         }
     }
 
-    /// <summary>The answer to a <c>needs_debug</c> wait: retry (with the root cause) or abort; or its expiry.</summary>
-    public static DesktopCodingState ApplyHumanResponse(DesktopCodingState s, bool timedOut, string? choice, string? answer)
+    /// <summary>The answer to a <c>needs_debug</c> wait: retry (with the root cause) or abort, given by <paramref name="by"/>; or its expiry.</summary>
+    public static DesktopCodingState ApplyHumanResponse(
+        DesktopCodingState s, bool timedOut, string? choice, string? answer, string by = DesktopLoopSettle.ByPerson)
     {
         if (s.IsTerminal) return s;
         if (s.Stage == FileIssue && s.Filing is { } filing && DesktopFileIssue.IsApprovalWait(s.PendingWait))
@@ -911,7 +926,8 @@ public static partial class DesktopCodingPolicy
         var c = (choice ?? string.Empty).Trim().ToLowerInvariant();
         if (DesktopReviewSettle.IsSettleStage(s.Stage) && s.Settle is { Trigger: not null } loopSettle
             && DesktopLoopSettle.IsLoopWait(loopSettle, s.PendingWait))
-            return AfterLoopSettleAnswer(cleared, loopSettle, s.PendingWait, c, answer);
+            return AfterLoopSettleAnswer(cleared, loopSettle, s.PendingWait, c, answer, by);
+        cleared = cleared with { Said = DesktopAuthors.Add(s.Said, $"answer at {s.Stage}", by, answer) };
         if (c == "retry" && s.PendingWait.ReasonCode != "needs_debug")
             // The person answered a "not done" question: the counters start over and the run carries on.
             return cleared with
@@ -923,6 +939,7 @@ public static partial class DesktopCodingPolicy
                 SelfReviewLoop = null,
                 AlternativeAttempt = false,
                 LastNotes = string.IsNullOrWhiteSpace(answer) ? s.LastNotes : Truncate(answer.Trim(), 2_000),
+                LastNotesBy = string.IsNullOrWhiteSpace(answer) ? s.LastNotesBy : by,
                 // The answered result is kept, so the same result straight after it asks again at once.
                 AnsweredResultCode = s.PendingWait.ReasonCode is "retries_exhausted" or SameResultAfterAnswer
                     ? s.LastResultCode : null,
@@ -933,8 +950,8 @@ public static partial class DesktopCodingPolicy
         return c switch
         {
             "retry" when string.IsNullOrWhiteSpace(answer) => NeedsDebugWait(cleared, "A retry needs the root cause as its answer. "),
-            "retry" => RetryGreenWithRootCause(cleared, "Root cause: " + Truncate(answer!.Trim(), 2_000)),
-            _ => Terminal(cleared, Escalate, s.PendingWait.OriginalReasonCode ?? "needs_debug", "The person stopped this work."),
+            "retry" => RetryGreenWithRootCause(cleared, "Root cause: " + Truncate(answer!.Trim(), 2_000), by),
+            _ => Terminal(cleared, Escalate, s.PendingWait.OriginalReasonCode ?? "needs_debug", $"The {DesktopAuthors.Name(by)} stopped this work."),
         };
     }
 
@@ -947,6 +964,7 @@ public static partial class DesktopCodingPolicy
             Kind = DesktopDirectiveKinds.Complete,
             StageId = "complete",
             CodingResultJson = BrainCellWire.Serialize(ResultOf(s)),
+            AssumptionsJson = DesktopAssumptions.Json(DesktopCyclePolicy.ParseIssue(s.IssueJson).Assumptions),
         },
         Halt => new DesktopStepDirective
         {
@@ -1103,6 +1121,7 @@ public static partial class DesktopCodingPolicy
                     ProposedRedTestsSha256 = null,
                     ProposedRedChangeReason = null,
                     LastNotes = RedChangeRejectedNote,
+                    LastNotesBy = null,
                     Stage = Green,
                     IsRevision = true,
                 };
@@ -1183,12 +1202,13 @@ public static partial class DesktopCodingPolicy
         var note = (verdict == ReviewRoundVerdict.TryDifferent ? DesktopReviewProgress.DifferentApproachNote(loop) + " " : string.Empty)
                    + findings
                    + (notes.Count > 0 ? " Noted, not required now: " + Describe(notes) + "." : string.Empty)
-                   + (string.IsNullOrWhiteSpace(s.LoopDirection) ? string.Empty : " Keep to this direction: " + s.LoopDirection);
+                   + (string.IsNullOrWhiteSpace(s.LoopDirection) ? string.Empty : $" Keep to this direction from the {DesktopAuthors.Name(s.LoopDirectionBy)}: " + s.LoopDirection);
         return looped with
         {
             Stage = Green,
             IsRevision = true,
             LastNotes = Truncate(note, 2_000),
+            LastNotesBy = null,
             LastResultCode = $"{SelfReview}|{Green}|self_review_" + (loop.LastReason ?? "blocking"),
             AnsweredResultCode = null,
         };
@@ -1236,14 +1256,14 @@ public static partial class DesktopCodingPolicy
     /// <summary>The answer to a loop settle's wait: the Orchestrator's choice approved, the person's own
     /// direction, a known issue or tech debt (backlog or fix next), or cancel.</summary>
     private static DesktopCodingState AfterLoopSettleAnswer(
-        DesktopCodingState s, ReviewSettle settle, PendingHumanWait wait, string choice, string? answer)
-        => DesktopLoopSettle.Answer(settle, wait, choice, answer) switch
+        DesktopCodingState s, ReviewSettle settle, PendingHumanWait wait, string choice, string? answer, string by)
+        => DesktopLoopSettle.Answer(settle, wait, choice, answer, by) switch
         {
             LoopAnswer.Continue c => ContinueWithDirection(s, c),
             LoopAnswer.Defer d => Defer(s, d),
             LoopAnswer.AskAgain a => LoopSettleWait(s, a.Settle, a.Prefix),
             LoopAnswer.Cancel x => Terminal(s with { Settle = x.Settle },
-                Halt, "cancelled", "The person cancelled the run when the self-review loop could not go on by itself."),
+                Halt, "cancelled", $"The {DesktopAuthors.Name(by)} cancelled the run when the self-review loop could not go on by itself."),
             _ => throw new InvalidOperationException("unknown loop answer"),
         };
 
@@ -1253,7 +1273,7 @@ public static partial class DesktopCodingPolicy
     {
         var settle = c.Settle;
         var open = settle.Issues is { Count: > 0 } issues ? " Open findings: " + Describe(issues) + "." : string.Empty;
-        var who = c.By == DesktopLoopSettle.ByOrchestrator ? "Orchestrator" : "person";
+        var who = DesktopAuthors.Name(c.By);
         return s with
         {
             Settle = DesktopLoopSettle.Resolved(c),
@@ -1263,6 +1283,9 @@ public static partial class DesktopCodingPolicy
             SelfReviewLoop = DesktopReviewProgress.AfterDirection(s.SelfReviewLoop),
             AlternativeAttempt = false,
             LoopDirection = c.Direction,
+            LoopDirectionBy = c.By,
+            LastNotesBy = null,
+            Said = DesktopAuthors.Add(s.Said, "direction for the self-review loop", c.By, c.Direction),
             Stage = c.Replan ? Design : Green,
             IsRevision = true,
             LastNotes = Truncate(
@@ -1378,6 +1401,7 @@ public static partial class DesktopCodingPolicy
         {
             Attempts = new Dictionary<string, int>(s.Attempts) { [key] = used },
             LastNotes = note ?? s.LastNotes,
+            LastNotesBy = note is null ? s.LastNotesBy : null,
             ProposedRedTestsSha256 = keepProposal ? s.ProposedRedTestsSha256 : null,
             ProposedRedChangeReason = keepProposal ? s.ProposedRedChangeReason : null,
             LastResultCode = result,
@@ -1385,7 +1409,7 @@ public static partial class DesktopCodingPolicy
         };
         if (CanAsk(s) && s.AnsweredResultCode == result)
             return AskPerson(next, to, SameResultAfterAnswer,
-                $"The {from} stage came back the same right after your answer.{LastResult(next.LastNotes)} What should Tamma do differently?");
+                $"The {from} stage came back the same right after your answer.{LastResult(next)} What should Tamma do differently?");
         if (used >= MaxRetriesFor(s, from))
             return key == Green
                 ? DebugHandoff(next)
@@ -1419,10 +1443,11 @@ public static partial class DesktopCodingPolicy
                 ProposedRedChangeReason = null,
                 LastNotes = Truncate(
                     message + " The design has to change. Write new design notes that avoid this failure; keep the red tests."
-                    + LastResult(s.LastNotes), 2_000),
+                    + LastResult(s), 2_000),
+                LastNotesBy = null,
             };
         return AskPerson(s, resumeAt, "retries_exhausted",
-            message + (from == Design ? string.Empty : " A new design did not fix it.") + LastResult(s.LastNotes) + " What should Tamma do differently?");
+            message + (from == Design ? string.Empty : " A new design did not fix it.") + LastResult(s) + " What should Tamma do differently?");
     }
 
     /// <summary>Pause for the person's answer; the run carries on at <paramref name="resumeAt"/> with it.</summary>
@@ -1450,8 +1475,10 @@ public static partial class DesktopCodingPolicy
         };
     }
 
-    private static string LastResult(string? notes)
-        => string.IsNullOrWhiteSpace(notes) ? string.Empty : $" Last result: \"{Truncate(notes.Trim(), 500)}\".";
+    /// <summary>The run's latest notes, named for what they are: a step's result, or somebody's answer.</summary>
+    private static string LastResult(DesktopCodingState s)
+        => string.IsNullOrWhiteSpace(s.LastNotes) ? string.Empty
+            : $" {(s.LastNotesBy is null ? "Last result" : $"Last answer from the {DesktopAuthors.Name(s.LastNotesBy)}")}: \"{Truncate(s.LastNotes.Trim(), 500)}\".";
 
     /// <summary>The green budget is spent: hand off to debugging, or report needs_debug.</summary>
     private static DesktopCodingState DebugHandoff(DesktopCodingState s)
@@ -1493,12 +1520,13 @@ public static partial class DesktopCodingPolicy
         };
     }
 
-    private static DesktopCodingState RetryGreenWithRootCause(DesktopCodingState s, string note)
+    private static DesktopCodingState RetryGreenWithRootCause(DesktopCodingState s, string note, string? by = null)
         => s with
         {
             Stage = Green,
             IsRevision = true,
             LastNotes = note,
+            LastNotesBy = by,
             DebugRounds = s.DebugRounds + 1,
             Attempts = new Dictionary<string, int>(s.Attempts) { [Green] = 0 },
         };
@@ -1569,13 +1597,16 @@ public static partial class DesktopCodingPolicy
         if (issue.Labels.Count > 0) sb.Append("Labels: ").Append(string.Join(", ", issue.Labels.Take(16))).Append('\n');
         if (!string.IsNullOrWhiteSpace(issue.Language)) sb.Append("Language: ").Append(issue.Language).Append('\n');
 
+        if (issue.OriginalRequest is { } request) sb.Append("\n## Original request\n\n").Append(Truncate(request, 4_000)).Append('\n');
+        sb.Append(DesktopAuthors.Section(s.Said)).Append(DesktopAssumptions.Section(issue.Assumptions));
+
         if (s.IsRevision)
         {
             var attempt = s.Attempts.TryGetValue(BudgetKey(s.Stage), out var a) ? a : 0;
             sb.Append("\n## Revision ").Append(Math.Max(1, attempt).ToString(CultureInfo.InvariantCulture)).Append("\n\n");
             sb.Append("The previous attempt was not accepted. Address this before anything else.\n");
             if (!string.IsNullOrWhiteSpace(s.LastNotes))
-                sb.Append("\n> ").Append(s.LastNotes.Replace("\n", "\n> ")).Append('\n');
+                sb.Append(s.LastNotesBy is { } by ? $"\nAnswer from the {DesktopAuthors.Name(by)}:\n" : string.Empty).Append("\n> ").Append(s.LastNotes.Replace("\n", "\n> ")).Append('\n');
         }
         return sb.ToString();
     }
