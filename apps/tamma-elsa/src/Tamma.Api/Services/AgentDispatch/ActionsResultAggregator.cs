@@ -74,24 +74,39 @@ public sealed class ActionsResultAggregator : IActionsResultAggregator
         var branch = request.BranchName;
 
         // 1. Result artifact — authoritative token counts / error.
+        // Where the platform has named artifacts, a run without a readable result is not a
+        // success. Where it has none (GitLab), only the run's conclusion can say.
         AgentResultArtifact? artifact = null;
-        if (driver.Actions is not null)
+        string? resultProblem = null;
+        var canHaveResult = true;
+        if (driver.Actions is null || !driver.Capabilities.Contains(PlatformCapability.NamedRunArtifacts))
         {
-            try
-            {
-                artifact = await DownloadResultArtifactAsync(
-                    driver.Actions, tenantId, owner, repo, runId, ct).ConfigureAwait(false);
-            }
-            catch (Exception ex)
-            {
-                _logger?.LogWarning(ex,
-                    "Failed to download result artifact for run {RunId}; will fall back to git state", runId);
-            }
+            canHaveResult = false;
+            await EmitSkippedAsync(tenantId, $"{owner}/{repo}", runId, "result_artifact",
+                driver.Actions is null
+                    ? "the resolved driver has no Actions surface"
+                    : "this platform does not list a run's artifacts by name", ct).ConfigureAwait(false);
         }
         else
         {
-            await EmitSkippedAsync(tenantId, $"{owner}/{repo}", runId, "result_artifact",
-                "the resolved driver has no Actions surface", ct).ConfigureAwait(false);
+            try
+            {
+                var read = await DownloadArtifactJsonAsync(driver.Actions, tenantId, owner, repo, runId,
+                    ResultArtifactName, ResultArtifactFileName, "result_artifact", ct).ConfigureAwait(false);
+                canHaveResult = !read.Unsupported;
+                resultProblem = read.Problem;
+                if (read.Json is not null)
+                {
+                    artifact = AgentResultArtifactParser.ParseResultJson(read.Json);
+                    if (artifact is null) resultProblem = "it is not a result Tamma can read";
+                }
+            }
+            catch (Exception ex)
+            {
+                resultProblem = "it could not be downloaded or opened";
+                _logger?.LogWarning(ex,
+                    "Failed to download result artifact for run {RunId}; will fall back to git state", runId);
+            }
         }
 
         // 1b. A review's exact-string check: its own artifact (runner 1.16.0+).
@@ -114,7 +129,7 @@ public sealed class ActionsResultAggregator : IActionsResultAggregator
             ?? (judgesACommit ? null : await TryReadHeadShaAsync(driver.Client, owner, repo, branch, ct).ConfigureAwait(false));
 
         // 5. Merge sources into a unified result.
-        var agentSuccess = DetermineSuccess(request.Conclusion, artifact);
+        var agentSuccess = DetermineSuccess(request.Conclusion, artifact, canHaveResult);
         var filesChanged = artifact?.FilesChanged
             ?? files?.Select(f => f.Path).ToArray()
             ?? Array.Empty<string>();
@@ -130,6 +145,10 @@ public sealed class ActionsResultAggregator : IActionsResultAggregator
                 errorMessage = artifact is null
                     ? $"Agent workflow completed with conclusion: {request.Conclusion}; no result artifact found"
                     : $"Agent workflow completed with conclusion: {request.Conclusion}";
+            }
+            else if (artifact is null)
+            {
+                errorMessage = $"The run ended as a success, but its result cannot be used: {resultProblem}. So it does not count as one.";
             }
         }
 
@@ -245,14 +264,6 @@ public sealed class ActionsResultAggregator : IActionsResultAggregator
 
     private static string Short(string sha) => sha.Trim().Length > 12 ? sha.Trim()[..12] : sha.Trim();
 
-    private async Task<AgentResultArtifact?> DownloadResultArtifactAsync(
-        IGitPlatformActionsClient actions, Guid? tenantId, string owner, string repo, long runId, CancellationToken ct)
-    {
-        var json = await DownloadArtifactJsonAsync(
-            actions, tenantId, owner, repo, runId, ResultArtifactName, ResultArtifactFileName, "result_artifact", ct).ConfigureAwait(false);
-        return json is null ? null : AgentResultArtifactParser.ParseResultJson(json);
-    }
-
     /// <summary>
     /// The exact-string check of a review run (runner 1.16.0+): its own artifact, uploaded
     /// after the result, because the check runs the branch's code. Null when the run has none.
@@ -262,7 +273,7 @@ public sealed class ActionsResultAggregator : IActionsResultAggregator
     {
         try
         {
-            var json = await DownloadArtifactJsonAsync(
+            var (json, _, _) = await DownloadArtifactJsonAsync(
                 actions, tenantId, owner, repo, runId, AgentResultArtifactParser.ExactCheckArtifactName,
                 AgentResultArtifactParser.ExactCheckFileName, source: null, ct).ConfigureAwait(false);
             return json is null ? null : AgentResultArtifactParser.ParseExactCheckJson(json);
@@ -274,11 +285,15 @@ public sealed class ActionsResultAggregator : IActionsResultAggregator
         }
     }
 
+    /// <summary>A file read from an artifact, or why there is none. Unsupported: the platform cannot have one.</summary>
+    private readonly record struct ArtifactFile(string? Json, string? Problem, bool Unsupported = false);
+
     /// <summary>
-    /// One JSON file from a run's artifact, capped. <paramref name="source"/> names the
+    /// One JSON file from a run's artifact, capped. The artifact and the file must have exactly
+    /// these names, and there must be exactly one of each. <paramref name="source"/> names the
     /// collect source for a capability-skipped event; null emits none.
     /// </summary>
-    private async Task<string?> DownloadArtifactJsonAsync(
+    private async Task<ArtifactFile> DownloadArtifactJsonAsync(
         IGitPlatformActionsClient actions, Guid? tenantId, string owner, string repo, long runId,
         string artifactName, string fileName, string? source, CancellationToken ct)
     {
@@ -291,24 +306,29 @@ public sealed class ActionsResultAggregator : IActionsResultAggregator
             {
                 await EmitSkippedAsync(tenantId, $"{owner}/{repo}", runId, source,
                     "artifact listing is capability_unsupported on this platform", ct).ConfigureAwait(false);
+                return new ArtifactFile(null, null, Unsupported: true);
             }
-            else
-            {
-                _logger?.LogInformation("Artifact listing failed for run {RunId}; falling back to git state", runId);
-            }
-            return null;
+            _logger?.LogInformation("Artifact listing failed for run {RunId}; falling back to git state", runId);
+            return new ArtifactFile(null, "the run's artifacts could not be listed");
         }
 
-        var result = listOk.Value.FirstOrDefault(a =>
-            string.Equals(a.Name, artifactName, StringComparison.OrdinalIgnoreCase));
+        var named = listOk.Value.Where(a => string.Equals(a.Name, artifactName, StringComparison.Ordinal)).ToList();
         // SizeBytes 0 + empty URL encodes "expired" in the platform model.
-        if (result is null || (result.SizeBytes == 0 && string.IsNullOrEmpty(result.DownloadUrl)))
+        var problem = named.Count switch
+        {
+            0 => $"the run has no artifact named '{artifactName}'",
+            > 1 => $"the run has {named.Count} artifacts named '{artifactName}'",
+            _ when named[0].SizeBytes == 0 && string.IsNullOrEmpty(named[0].DownloadUrl) => $"the artifact '{artifactName}' has expired",
+            _ => null,
+        };
+        if (problem is not null)
         {
             _logger?.LogInformation(
-                "Artifact {Artifact} not available for run {RunId} (count={Count})",
-                artifactName, runId, listOk.Value.Count);
-            return null;
+                "Artifact {Artifact} not used for run {RunId}: {Problem} (count={Count})",
+                artifactName, runId, problem, listOk.Value.Count);
+            return new ArtifactFile(null, problem);
         }
+        var result = named[0];
 
         var downloadRes = await actions.DownloadArtifactAsync(owner, repo, result.Id, ct).ConfigureAwait(false);
         if (downloadRes is not PlatformResult<Stream>.Ok streamOk)
@@ -318,8 +338,9 @@ public sealed class ActionsResultAggregator : IActionsResultAggregator
             {
                 await EmitSkippedAsync(tenantId, $"{owner}/{repo}", runId, source,
                     "artifact download is capability_unsupported on this platform", ct).ConfigureAwait(false);
+                return new ArtifactFile(null, null, Unsupported: true);
             }
-            return null;
+            return new ArtifactFile(null, $"the artifact '{artifactName}' could not be downloaded");
         }
 
         byte[] zipBytes;
@@ -334,22 +355,22 @@ public sealed class ActionsResultAggregator : IActionsResultAggregator
             {
                 _logger?.LogWarning(
                     "Result artifact for run {RunId} exceeded the driver byte cap; skipping", runId);
-                return null;
+                return new ArtifactFile(null, $"the artifact '{artifactName}' is too large");
             }
             zipBytes = buffer.ToArray();
         }
-        if (zipBytes.Length == 0) return null;
+        if (zipBytes.Length == 0) return new ArtifactFile(null, $"the artifact '{artifactName}' is empty");
 
         using var ms = new MemoryStream(zipBytes);
         using var archive = new ZipArchive(ms, ZipArchiveMode.Read);
 
-        var entry = archive.Entries.FirstOrDefault(e =>
-            e.FullName.EndsWith(fileName, StringComparison.OrdinalIgnoreCase));
-        if (entry is null)
+        var entries = archive.Entries.Where(e => string.Equals(e.FullName, fileName, StringComparison.Ordinal)).ToList();
+        if (entries.Count != 1)
         {
-            _logger?.LogWarning("Zip artifact for run {RunId} did not contain {FileName}", runId, fileName);
-            return null;
+            _logger?.LogWarning("Zip artifact for run {RunId} holds {Count} files named {FileName}, not one", runId, entries.Count, fileName);
+            return new ArtifactFile(null, $"the artifact '{artifactName}' holds {entries.Count} files named '{fileName}', not one");
         }
+        var entry = entries[0];
 
         // Review-session 2026-04-20 finding 6: cap the decompressed entry size.
         if (entry.Length > AgentResultArtifactParser.MaxResultJsonBytes)
@@ -357,7 +378,7 @@ public sealed class ActionsResultAggregator : IActionsResultAggregator
             _logger?.LogWarning(
                 "result.json entry for run {RunId} exceeds cap: declared length={Length} cap={Cap}",
                 runId, entry.Length, AgentResultArtifactParser.MaxResultJsonBytes);
-            return null;
+            return new ArtifactFile(null, $"'{fileName}' is too large");
         }
 
         using var entryStream = entry.Open();
@@ -372,9 +393,9 @@ public sealed class ActionsResultAggregator : IActionsResultAggregator
         {
             _logger?.LogWarning(
                 "result.json entry for run {RunId} exceeded decompressed cap {Limit}; rejecting", runId, ex.Limit);
-            return null;
+            return new ArtifactFile(null, $"'{fileName}' is too large");
         }
-        return json;
+        return new ArtifactFile(json, null);
     }
 
     private sealed record PrProjection(int Number, string Url);
@@ -478,9 +499,12 @@ public sealed class ActionsResultAggregator : IActionsResultAggregator
         }
     }
 
-    private static bool DetermineSuccess(string conclusion, AgentResultArtifact? artifact)
-    {
-        if (artifact is not null) return artifact.Success;
-        return string.Equals(conclusion, "success", StringComparison.OrdinalIgnoreCase);
-    }
+    /// <summary>
+    /// A run succeeded only when the platform and the run's result both say so. A missing or
+    /// unreadable result is not a success. Only where the platform cannot have a result
+    /// (<paramref name="canHaveResult"/> false) does the conclusion decide alone.
+    /// </summary>
+    internal static bool DetermineSuccess(string conclusion, AgentResultArtifact? artifact, bool canHaveResult) =>
+        string.Equals(conclusion, "success", StringComparison.OrdinalIgnoreCase)
+        && (canHaveResult ? artifact is { Success: true } : artifact is null or { Success: true });
 }

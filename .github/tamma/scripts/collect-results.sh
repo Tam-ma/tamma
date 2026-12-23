@@ -1,17 +1,19 @@
 #!/usr/bin/env bash
-# tamma-runner-version: 1.25.0
+# tamma-runner-version: 1.26.0
 #
-# Tamma runner — result collection (story 40-1, AC3/AC5).
+# Tamma runner — the agent's own report (story 40-1, AC3/AC5).
 #
-# Writes .tamma/result.json: the ONLY thing Tamma reads back from a run. The
-# workflow uploads it as the `tamma-result` artifact and
-# AgentResultArtifactParser.ParseResultJson decodes it. Every key below is read
-# by that parser; the key set is pinned from the C# side by RunnerContractTests,
-# so adding or renaming one here without changing the parser fails Tamma's build.
+# Runs at the end of the agent's job and writes .tamma/handover/agent-report.json:
+# what the agent says about itself (its verdict or report, log, tokens, error,
+# measured tests). The workflow hands it to the second job together with the
+# changes. deliver-changes.sh writes result.json there, from Git, GitHub and the
+# outcome of this job.
 #
-# This script must SUCCEED even when everything else failed — a run with no
-# result.json is indistinguishable, from Tamma's side, from a lost run. It never
-# calls `exit 1` on a missing input; it reports the gap in `error_message`.
+# Everything in this file was made on a machine the agent worked on, so the second
+# job reads it as the agent's word: it can make a run fail, never make it pass.
+#
+# This script must SUCCEED even when everything else failed. It never calls
+# `exit 1` on a missing input; it reports the gap in `error_message`.
 #
 # Metadata only. Never write repository source, secrets, or raw environment into
 # the artifact — it leaves the customer's security boundary. The redaction pass
@@ -19,46 +21,31 @@
 # variable from the verdict, the scan report, the log tail and the error text.
 
 set -uo pipefail
-# Files written here (agent output copies, result.json) are readable by the
+# Files written here (agent output copies, the report) are readable by the
 # runner user only.
 umask 077
 
 TAMMA_DIR="${TAMMA_DIR:-.tamma}"
-RESULT_PATH="${TAMMA_DIR}/result.json"
-mkdir -p "$TAMMA_DIR"
+HANDOVER_DIR="${TAMMA_DIR}/handover"
+RESULT_PATH="${HANDOVER_DIR}/agent-report.json"
+mkdir -p "$HANDOVER_DIR"
 
-# tamma-result-keys: the exact key set AgentResultArtifactParser reads. Keep in
-# lockstep with result.schema.json — RunnerContractTests asserts all three agree.
-TAMMA_RESULT_KEYS="success task issue_number branch_name tamma_session_id files_changed pr_number commit_sha error_message agent_log_summary tokens_used duration_seconds agent_provider agent_version review security_scan report hygiene failure_kind phases agent_model tests test_check"
+# The exact key set deliver-changes.sh reads. RunnerContractTests compares the two.
+TAMMA_REPORT_KEYS="success error_message agent_log_summary tokens_used agent_version review security_scan report hygiene failure_kind phases agent_model tests test_check conflicts"
 
 # Parser caps (AgentResultArtifactParser). Exceeding them is not an error on the
 # C# side — it silently truncates — but truncating here keeps the artifact small
 # and the reported values honest.
 MAX_LOG_CHARS=32000
-MAX_FILES=2000
 
 TASK="${TAMMA_TASK:-implement}"
-BRANCH="${TAMMA_BRANCH_NAME:-}"
-SESSION="${TAMMA_SESSION_ID:-}"
-PROVIDER="${TAMMA_AGENT_PROVIDER:-claude-code}"
 AGENT_OUTCOME="${TAMMA_AGENT_OUTCOME:-}"
-PUSH_OUTCOME="${TAMMA_PUSH_OUTCOME:-}"
-
-ISSUE_NUMBER="${TAMMA_ISSUE_NUMBER:-0}"
-case "$ISSUE_NUMBER" in (''|*[!0-9]*) ISSUE_NUMBER=0 ;; esac
-
-# ── Duration ───────────────────────────────────────────────────────────────
-NOW="$(date +%s)"
-START="$NOW"
-[ -f "${TAMMA_DIR}/start-epoch" ] && START="$(tr -dc '0-9' < "${TAMMA_DIR}/start-epoch")"
-[ -n "$START" ] || START="$NOW"
-DURATION=$(( NOW - START ))
-[ "$DURATION" -ge 0 ] || DURATION=0
+SAVE_OUTCOME="${TAMMA_SAVE_OUTCOME:-}"  # the step that writes changes.patch
 
 # ── Phase timing ───────────────────────────────────────────────────────────
 # Each workflow step writes "<phase> <epoch ms>" to $RUNNER_TEMP/tamma-phases
 # when it starts (tamma-agent.yml); this step adds "collect". A phase lasts until
-# the next mark; collect lasts until the result is written. Only the known phase
+# the next mark; collect lasts until the report is written. The second job adds "push". Only the known phase
 # names, in order, with growing times are reported; anything else is null. The
 # agent can write $RUNNER_TEMP, so the timings are advisory, never trusted.
 now_ms() {
@@ -76,7 +63,7 @@ phases_json() {
   head -c 4096 "$PHASES_FILE" | awk -v end="$1" '
     BEGIN { n = 0; ok = 1 }
     {
-      if ($0 !~ /^(setup|prepare|agent|scan|push|collect) [0-9]+$/ || length($2) < 10 || length($2) > 16) { ok = 0; next }
+      if ($0 !~ /^(setup|prepare|agent|scan|collect) [0-9]+$/ || length($2) < 10 || length($2) > 16) { ok = 0; next }
       n++; name[n] = $1; at[n] = $2 + 0
       if (n > 1 && at[n] < at[n - 1]) ok = 0
     }
@@ -108,7 +95,7 @@ AGENT_MODEL=""
 [[ "$AGENT_MODEL" =~ ^[A-Za-z0-9][A-Za-z0-9._:/-]{0,99}(\[[0-9A-Za-z]{1,16}\])?$ ]] || AGENT_MODEL=""
 
 # ── Hygiene check (repo-hygiene contract, git-commit-push) ───────────────
-# check-secret-paths.sh writes .tamma/hygiene.json in the commit step. It holds
+# check-secret-paths.sh writes .tamma/hygiene.json before the changes are saved. It holds
 # step ids, outcomes and counts only — never paths. Absent → the check never
 # ran (nothing to commit, a review/scan, or the agent failed first) and
 # `hygiene` is null.
@@ -121,42 +108,12 @@ if [ -f "${TAMMA_DIR}/hygiene.json" ] && command -v jq >/dev/null 2>&1; then
   case "$HYGIENE_OUTCOME" in (clean|secret-staged) : ;; (*) HYGIENE_OUTCOME=failed ;; esac
 fi
 
-# A blocked commit can leave a tracked secret in the worktree diff or in the
-# agent's log. Suppress both, including when the commit failed before a receipt.
+# Blocked changes can leave a tracked secret in the worktree diff or in the
+# agent's log. Suppress both, including when saving failed before a receipt.
 REPORT_WORKSPACE_DETAILS=true
 if [[ "$HYGIENE_OUTCOME" == "secret-staged" || "$HYGIENE_OUTCOME" == "failed" ]] ||
-   [[ -z "$HYGIENE_OUTCOME" && "$PUSH_OUTCOME" == "failure" ]]; then
+   [[ -z "$HYGIENE_OUTCOME" && "$SAVE_OUTCOME" == "failure" ]]; then
   REPORT_WORKSPACE_DETAILS=false
-fi
-
-# ── Git state ──────────────────────────────────────────────────────────────
-# files_changed is what THIS run added on top of the branch point, so a re-run
-# on an already-implemented task reports [] instead of the whole branch.
-COMMIT_SHA=""
-FILES_FILE="${TAMMA_DIR}/files-changed.txt"
-: > "$FILES_FILE"
-if command -v git >/dev/null 2>&1 && git rev-parse --git-dir >/dev/null 2>&1; then
-  COMMIT_SHA="$(git rev-parse HEAD 2>/dev/null || echo '')"
-  if [ "$REPORT_WORKSPACE_DETAILS" = true ]; then
-    BASE_SHA=""
-    [ -f "${TAMMA_DIR}/base-sha" ] && BASE_SHA="$(tr -dc '0-9a-f' < "${TAMMA_DIR}/base-sha")"
-    if [ -n "$BASE_SHA" ] && [ "$BASE_SHA" != "$COMMIT_SHA" ]; then
-      git diff --name-only "${BASE_SHA}" HEAD 2>/dev/null | head -n "$MAX_FILES" > "$FILES_FILE" || true
-    fi
-    # Uncommitted edits mean the agent ran but the push step did not (failure or
-    # cancellation) — still report them, they are what the agent touched.
-    git diff --name-only 2>/dev/null | head -n "$MAX_FILES" >> "$FILES_FILE" || true
-    sort -u -o "$FILES_FILE" "$FILES_FILE" 2>/dev/null || true
-  fi
-fi
-
-# ── PR number (optional) ───────────────────────────────────────────────────
-# The Tamma cycle opens the PR before the task loop, so this is a convenience:
-# null is a valid answer and the collector falls back to its own PR lookup.
-PR_NUMBER="null"
-if [ -n "$BRANCH" ] && command -v gh >/dev/null 2>&1 && [ -n "${GH_TOKEN:-}" ]; then
-  found="$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number' 2>/dev/null || echo '')"
-  case "$found" in (''|*[!0-9]*) : ;; (*) PR_NUMBER="$found" ;; esac
 fi
 
 # ── Verdict ────────────────────────────────────────────────────────────────
@@ -176,8 +133,8 @@ case "$AGENT_OUTCOME" in
       ERROR_MESSAGE="blocked-secret: ${HYGIENE_SECRETS} staged file(s) match the secret-file list, so nothing was committed or pushed."
     elif [ "$HYGIENE_OUTCOME" = "failed" ]; then
       ERROR_MESSAGE="hygiene-check failed, so nothing was committed or pushed."
-    elif [ "$PUSH_OUTCOME" = "failure" ]; then
-      ERROR_MESSAGE="${ERROR_MESSAGE:-Agent succeeded but pushing to ${BRANCH} failed.}"
+    elif [ "$SAVE_OUTCOME" = "failure" ]; then
+      ERROR_MESSAGE="${ERROR_MESSAGE:-The agent finished but its changes could not be saved, so nothing was pushed.}"
     else
       SUCCESS=true
       ERROR_MESSAGE=""
@@ -208,35 +165,16 @@ if [ "$AGENT_OUTCOME" != "success" ] && [ -f "${TAMMA_DIR}/failure-kind" ]; then
     (*) FAILURE_KIND="" ;;
   esac
 fi
-# A provider-limit stop or a question tries to push its work as partial; say when that push failed.
+# A provider-limit stop or a question hands its work over as partial; say when that failed.
 case "$FAILURE_KIND" in
   (quota_exhausted|rate_limited|model_unavailable|waiting_on_person)
     if [ "$HYGIENE_OUTCOME" = "secret-staged" ]; then
       ERROR_MESSAGE="blocked-secret: ${HYGIENE_SECRETS} staged file(s) match the secret-file list, so the partial work was not committed or pushed."
-    elif [ "$PUSH_OUTCOME" = "failure" ]; then
+    elif [ "$SAVE_OUTCOME" = "failure" ]; then
       ERROR_MESSAGE="${ERROR_MESSAGE:+${ERROR_MESSAGE} }The partial work was not pushed."
     fi
     ;;
 esac
-
-# remote_head_unchanged <what> <result-word>: a review's verdict and a scan's
-# report are for one commit. The branch head on the remote must still be the
-# commit this run checked out, or the result is for a branch that no longer
-# exists in that form. Unverifiable or moved → SUCCESS=false with the reason.
-remote_head_unchanged() {
-  local started="" remote=""
-  [ -f "${TAMMA_DIR}/base-sha" ] && started="$(tr -dc '0-9a-f' < "${TAMMA_DIR}/base-sha")"
-  if [ -n "$BRANCH" ] && [ -n "${GH_REPO:-}" ] && [ -n "${GH_TOKEN:-}" ] && command -v gh >/dev/null 2>&1; then
-    remote="$(gh api "repos/${GH_REPO}/git/ref/heads/${BRANCH}" --jq '.object.sha' 2>/dev/null | tr -dc '0-9a-f' || true)"
-  fi
-  if [ -z "$started" ] || [ -z "$remote" ]; then
-    SUCCESS=false
-    ERROR_MESSAGE="Could not confirm that ${BRANCH} is still at the commit the $1 ran on, so the $2 is not used."
-  elif [ "$remote" != "$started" ]; then
-    SUCCESS=false
-    ERROR_MESSAGE="${BRANCH} moved on the remote during the $1 (${started:0:12} → ${remote:0:12}); the $2 is not used."
-  fi
-}
 
 # ── Review verdict (task=review only) ────────────────────────────────────
 # run-claude-code.sh writes .tamma/review.json only for a valid verdict from a
@@ -248,11 +186,6 @@ if [ "$TASK" = "review" ]; then
   elif [ "$SUCCESS" = true ]; then
     SUCCESS=false
     ERROR_MESSAGE="The review run produced no verdict."
-  fi
-  # Read-only also means nothing reached the remote: the branch head must still
-  # be the commit the review started from. Unverifiable → failed, never passed.
-  if [ "$SUCCESS" = true ]; then
-    remote_head_unchanged "review" "verdict"
   fi
   [ "$SUCCESS" = true ] || REVIEW_JSON="null"
 fi
@@ -269,19 +202,6 @@ if [ "$TASK" = "security-scan" ]; then
   elif [ "$SUCCESS" = true ]; then
     SUCCESS=false
     ERROR_MESSAGE="The security scan produced no report."
-  fi
-  # The report is for one commit: the one this run checked out. It must name
-  # that commit, and the branch must still be there on the remote.
-  if [ "$SUCCESS" = true ]; then
-    SCAN_STARTED_SHA=""
-    [ -f "${TAMMA_DIR}/base-sha" ] && SCAN_STARTED_SHA="$(tr -dc '0-9a-f' < "${TAMMA_DIR}/base-sha")"
-    SCANNED_SHA="$(jq -r '.head_sha // ""' "${TAMMA_DIR}/security-scan.json" 2>/dev/null | tr -dc '0-9a-f')"
-    if [ -z "$SCANNED_SHA" ] || [ "$SCANNED_SHA" != "$SCAN_STARTED_SHA" ]; then
-      SUCCESS=false
-      ERROR_MESSAGE="The security scan report is not for the commit this run checked out, so the report is not used."
-    else
-      remote_head_unchanged "security scan" "report"
-    fi
   fi
   [ "$SUCCESS" = true ] || SECURITY_SCAN_JSON="null"
 fi
@@ -309,20 +229,22 @@ fi
 INPUT_DIR="${TAMMA_DIR}/collect-inputs"
 rm -rf "$INPUT_DIR"
 mkdir -p "$INPUT_DIR"
-printf '%s' "$TASK" > "${INPUT_DIR}/task"
-printf '%s' "$BRANCH" > "${INPUT_DIR}/branch_name"
-printf '%s' "$SESSION" > "${INPUT_DIR}/tamma_session_id"
-printf '%s' "$COMMIT_SHA" > "${INPUT_DIR}/commit_sha"
 printf '%s' "$ERROR_MESSAGE" > "${INPUT_DIR}/error_message"
-printf '%s' "$PROVIDER" > "${INPUT_DIR}/agent_provider"
 printf '%s' "$AGENT_VERSION" > "${INPUT_DIR}/agent_version"
 printf '%s' "$AGENT_MODEL" > "${INPUT_DIR}/agent_model"
 printf '%s' "$HYGIENE_OUTCOME" > "${INPUT_DIR}/hygiene_outcome"
-printf '%s' "$PUSH_OUTCOME" > "${INPUT_DIR}/push_outcome"
 printf '%s' "$FAILURE_KIND" > "${INPUT_DIR}/failure_kind"
 printf '%s' "$REVIEW_JSON" > "${INPUT_DIR}/review.json"
 printf '%s' "$SECURITY_SCAN_JSON" > "${INPUT_DIR}/security_scan.json"
 printf '%s' "$REPORT_JSON" > "${INPUT_DIR}/report.json"
+# What the agent says about each conflicted file. The second job works out itself
+# which files those are.
+printf '[]' > "${INPUT_DIR}/conflicts.json"
+if [ "$TASK" = "resolve-conflicts" ] && [ -f "${TAMMA_DIR}/conflicts.json" ] && [ ! -L "${TAMMA_DIR}/conflicts.json" ]; then
+  jq -c '[.files[]? | {path, status} | select((.path | type) == "string" and (.status | type) == "string")]' \
+    "${TAMMA_DIR}/conflicts.json" > "${INPUT_DIR}/conflicts.tmp" 2>/dev/null \
+    && [ -s "${INPUT_DIR}/conflicts.tmp" ] && mv "${INPUT_DIR}/conflicts.tmp" "${INPUT_DIR}/conflicts.json"
+fi
 # Log summary: the agent log's tail, straight from file to file.
 : > "${INPUT_DIR}/agent_log_summary"
 if [ "$REPORT_WORKSPACE_DETAILS" = true ] && [ -f "${TAMMA_DIR}/agent.log" ]; then
@@ -408,64 +330,40 @@ if command -v jq >/dev/null 2>&1; then
   # hence the [0] below.
   jq -n \
     --argjson success "$SUCCESS" \
-    --rawfile task "${INPUT_DIR}/task" \
-    --argjson issue_number "$ISSUE_NUMBER" \
-    --rawfile branch_name "${INPUT_DIR}/branch_name" \
-    --rawfile tamma_session_id "${INPUT_DIR}/tamma_session_id" \
-    --rawfile files_raw "$FILES_FILE" \
-    --argjson pr_number "$PR_NUMBER" \
-    --rawfile commit_sha "${INPUT_DIR}/commit_sha" \
     --rawfile error_message "${INPUT_DIR}/error_message" \
     --rawfile agent_log_summary "${INPUT_DIR}/agent_log_summary" \
     --argjson tokens_used "$TOKENS" \
-    --argjson duration_seconds "$DURATION" \
-    --rawfile agent_provider "${INPUT_DIR}/agent_provider" \
     --rawfile agent_version "${INPUT_DIR}/agent_version" \
     --slurpfile review "${INPUT_DIR}/review.json" \
     --slurpfile security_scan "${INPUT_DIR}/security_scan.json" \
     --slurpfile report "${INPUT_DIR}/report.json" \
     --rawfile hygiene_outcome "${INPUT_DIR}/hygiene_outcome" \
     --argjson hygiene_secrets "$HYGIENE_SECRETS" \
-    --rawfile push_outcome "${INPUT_DIR}/push_outcome" \
     --rawfile failure_kind "${INPUT_DIR}/failure_kind" \
     --argjson phases "$PHASES_JSON" \
     --slurpfile tests "${INPUT_DIR}/tests.json" \
     --slurpfile test_check "${INPUT_DIR}/test_check.json" \
     --rawfile agent_model "${INPUT_DIR}/agent_model" \
+    --slurpfile conflicts "${INPUT_DIR}/conflicts.json" \
     '{
       success: $success,
-      task: $task,
-      issue_number: $issue_number,
-      branch_name: $branch_name,
-      tamma_session_id: $tamma_session_id,
-      files_changed: ($files_raw | split("\n") | map(select(length > 0))),
-      pr_number: $pr_number,
-      commit_sha: $commit_sha,
       error_message: (if $error_message == "" then null else $error_message end),
       agent_log_summary: (if $agent_log_summary == "" then null else $agent_log_summary end),
       tokens_used: $tokens_used,
-      duration_seconds: $duration_seconds,
-      agent_provider: $agent_provider,
       agent_version: (if $agent_version == "" then null else $agent_version end),
       review: $review[0],
       security_scan: $security_scan[0],
       report: $report[0],
       hygiene: (if $hygiene_outcome == "" then null else {
-        workflow_id: "git-commit-push",
-        step_id: "hygiene-check",
         outcome: $hygiene_outcome,
-        workflow_outcome: (
-          if $hygiene_outcome == "secret-staged" then "blocked-secret"
-          elif $hygiene_outcome == "failed" then "failed"
-          elif $push_outcome == "success" then "pushed"
-          else "failed" end),
         counts: { secret: $hygiene_secrets }
       } end),
       failure_kind: (if $failure_kind == "" then null else $failure_kind end),
       phases: $phases,
       agent_model: (if $agent_model == "" then null else $agent_model end),
       tests: $tests[0],
-      test_check: $test_check[0]
+      test_check: $test_check[0],
+      conflicts: $conflicts[0]
     }' > "${RESULT_PATH}.raw"
 
   # ── Redaction ────────────────────────────────────────────────────────────
@@ -506,24 +404,18 @@ if command -v jq >/dev/null 2>&1; then
   fi
   rm -f "${RESULT_PATH}.raw"
 
-  # Self-check: the emitted key set must be exactly the contract. A drift here
-  # is caught in the customer's own run, not only in Tamma's build.
+  # Self-check: the emitted key set must be exactly what the second job reads.
   emitted="$(jq -r 'keys_unsorted | join(" ")' "$RESULT_PATH" | tr ' ' '\n' | sort | tr '\n' ' ')"
-  expected="$(printf '%s' "$TAMMA_RESULT_KEYS" | tr ' ' '\n' | sort | tr '\n' ' ')"
+  expected="$(printf '%s' "$TAMMA_REPORT_KEYS" | tr ' ' '\n' | sort | tr '\n' ' ')"
   if [ "$emitted" != "$expected" ]; then
-    echo "::error::result.json key set drifted from the Tamma contract."
+    echo "::error::agent-report.json key set drifted from what deliver-changes.sh reads."
     echo "  emitted:  ${emitted}"
     echo "  expected: ${expected}"
   fi
 else
   # jq is missing (an under-provisioned self-hosted runner). Emit a minimal but
-  # SCHEMA-COMPLETE artifact by hand — no arbitrary text is interpolated, so
+  # complete report by hand — no arbitrary text is interpolated, so
   # there is nothing to escape and nothing to get wrong.
-  safe_branch="$(printf '%s' "$BRANCH" | tr -cd 'A-Za-z0-9._/-')"
-  safe_session="$(printf '%s' "$SESSION" | tr -cd 'A-Za-z0-9._-')"
-  safe_task="$(printf '%s' "$TASK" | tr -cd 'A-Za-z0-9._-')"
-  safe_provider="$(printf '%s' "$PROVIDER" | tr -cd 'A-Za-z0-9._-')"
-  safe_sha="$(printf '%s' "$COMMIT_SHA" | tr -cd '0-9a-f')"
   # FAILURE_KIND is one of six fixed words or empty (checked above).
   failure_kind_json=null
   [ -z "$FAILURE_KIND" ] || failure_kind_json="\"${FAILURE_KIND}\""
@@ -533,18 +425,9 @@ else
   cat > "$RESULT_PATH" <<EOF
 {
   "success": false,
-  "task": "${safe_task}",
-  "issue_number": ${ISSUE_NUMBER},
-  "branch_name": "${safe_branch}",
-  "tamma_session_id": "${safe_session}",
-  "files_changed": [],
-  "pr_number": null,
-  "commit_sha": "${safe_sha}",
   "error_message": "jq is not installed on this runner, so Tamma could not assemble a full result. Install jq on the runner image.",
   "agent_log_summary": null,
   "tokens_used": ${TOKENS},
-  "duration_seconds": ${DURATION},
-  "agent_provider": "${safe_provider}",
   "agent_version": null,
   "review": null,
   "security_scan": null,
@@ -554,12 +437,13 @@ else
   "phases": ${PHASES_JSON},
   "agent_model": ${agent_model_json},
   "tests": null,
-  "test_check": null
+  "test_check": null,
+  "conflicts": []
 }
 EOF
 fi
 
-# The copies made for jq were only inputs; result.json is what ships.
+# The copies made for jq were only inputs; the report is what ships.
 rm -rf "$INPUT_DIR"
 
 echo "Wrote ${RESULT_PATH}."

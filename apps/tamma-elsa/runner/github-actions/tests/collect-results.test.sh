@@ -41,7 +41,6 @@ chmod +x "${WORK}/bin/jq"
 LOG_MARKER="LOG-TAIL-MARKER-7f3a"
 ERROR_MARKER="ERROR-REPORT-MARKER-91bc"
 REPORT_MARKER="TASK-REPORT-MARKER-c40e"
-SESSION_MARKER="SESSION-MARKER-55de"
 TAMMA_DIR="${WORK}/run/.tamma"
 printf 'line one\n%s\n' "$LOG_MARKER" > "${TAMMA_DIR}/agent.log"
 printf '%s' "$ERROR_MARKER" > "${TAMMA_DIR}/agent-error.txt"
@@ -49,15 +48,15 @@ printf '{"summary":"%s"}' "$REPORT_MARKER" > "${TAMMA_DIR}/report.json"
 
 # Run 1: a successful run, so the task report is collected.
 (cd "${WORK}/run" && env -u GH_TOKEN PATH="${WORK}/bin:${PATH}" TAMMA_DIR="$TAMMA_DIR" \
-  TAMMA_AGENT_OUTCOME=success TAMMA_SESSION_ID="$SESSION_MARKER" \
+  TAMMA_AGENT_OUTCOME=success \
   bash "$COLLECT" >/dev/null 2>&1) || fail "collect-results.sh exited non-zero (success run)"
-RESULT="${TAMMA_DIR}/result.json"
+RESULT="${TAMMA_DIR}/handover/agent-report.json"
 [ "$("$REAL_JQ" -r '.report.summary' "$RESULT")" = "$REPORT_MARKER" ] \
-  || fail "the task report did not reach result.json"
+  || fail "the task report did not reach the report"
 [ "$("$REAL_JQ" -r '.agent_log_summary' "$RESULT")" = "$(printf 'line one\n%s\n' "$LOG_MARKER")" ] \
-  || fail "the log tail did not reach result.json"
-[ "$("$REAL_JQ" -r '.tamma_session_id' "$RESULT")" = "$SESSION_MARKER" ] \
-  || fail "the session id did not reach result.json"
+  || fail "the log tail did not reach the report"
+"$REAL_JQ" -e 'has("commit_sha") or has("files_changed") or has("branch_name") or has("pr_number") | not' "$RESULT" >/dev/null \
+  || fail "the report must not carry the commit, branch, files or pull request: the delivery job works them out"
 [ "$("$REAL_JQ" -r '.review' "$RESULT")" = "null" ] || fail "review should be null for an implement run"
 
 # Run 2: a failed run, so the agent's error report is collected.
@@ -65,7 +64,7 @@ RESULT="${TAMMA_DIR}/result.json"
   TAMMA_AGENT_OUTCOME=failure bash "$COLLECT" >/dev/null 2>&1) \
   || fail "collect-results.sh exited non-zero (failed run)"
 [ "$("$REAL_JQ" -r '.error_message' "$RESULT")" = "$ERROR_MARKER" ] \
-  || fail "the error report did not reach result.json"
+  || fail "the error report did not reach the report"
 
 # failure_kind: null for a successful run; the word from .tamma/failure-kind for
 # a failed one; null for an unknown word.
@@ -81,7 +80,7 @@ printf 'quota_exhausted\n' > "${TAMMA_DIR}/failure-kind"
 [ "$("$REAL_JQ" -r '.failure_kind' "$RESULT")" = "null" ] \
   || fail "failure_kind must be null when the agent succeeded"
 (cd "${WORK}/run" && env -u GH_TOKEN PATH="${WORK}/bin:${PATH}" TAMMA_DIR="$TAMMA_DIR" \
-  TAMMA_AGENT_OUTCOME=failure TAMMA_PUSH_OUTCOME=failure bash "$COLLECT" >/dev/null 2>&1) || fail "collect-results.sh exited non-zero (quota + push failed)"
+  TAMMA_AGENT_OUTCOME=failure TAMMA_SAVE_OUTCOME=failure bash "$COLLECT" >/dev/null 2>&1) || fail "collect-results.sh exited non-zero (quota + push failed)"
 case "$("$REAL_JQ" -r '.error_message' "$RESULT")" in
   *"The partial work was not pushed.") : ;;
   *) fail "a failed partial push was not reported" ;;
@@ -94,7 +93,7 @@ printf 'missing_tool\n' > "${TAMMA_DIR}/failure-kind"
 # The agent asked the person (waiting_on_person): reported, and a failed push of its work is said.
 printf 'waiting_on_person\n' > "${TAMMA_DIR}/failure-kind"
 (cd "${WORK}/run" && env -u GH_TOKEN PATH="${WORK}/bin:${PATH}" TAMMA_DIR="$TAMMA_DIR" \
-  TAMMA_AGENT_OUTCOME=failure TAMMA_PUSH_OUTCOME=failure bash "$COLLECT" >/dev/null 2>&1) || fail "collect-results.sh exited non-zero (waiting_on_person)"
+  TAMMA_AGENT_OUTCOME=failure TAMMA_SAVE_OUTCOME=failure bash "$COLLECT" >/dev/null 2>&1) || fail "collect-results.sh exited non-zero (waiting_on_person)"
 [ "$("$REAL_JQ" -r '.failure_kind' "$RESULT")" = "waiting_on_person" ] \
   || fail "failure_kind did not report waiting_on_person"
 case "$("$REAL_JQ" -r '.error_message' "$RESULT")" in
@@ -104,7 +103,7 @@ esac
 # A secret staged with the work before a question: blocked-secret is said, not a bare push failure.
 printf '{"outcome":"secret-staged","counts":{"secret":1}}' > "${TAMMA_DIR}/hygiene.json"
 (cd "${WORK}/run" && env -u GH_TOKEN PATH="${WORK}/bin:${PATH}" TAMMA_DIR="$TAMMA_DIR" \
-  TAMMA_AGENT_OUTCOME=failure TAMMA_PUSH_OUTCOME=failure bash "$COLLECT" >/dev/null 2>&1) || fail "collect-results.sh exited non-zero (question + secret)"
+  TAMMA_AGENT_OUTCOME=failure TAMMA_SAVE_OUTCOME=failure bash "$COLLECT" >/dev/null 2>&1) || fail "collect-results.sh exited non-zero (question + secret)"
 case "$("$REAL_JQ" -r '.error_message' "$RESULT")" in
   "blocked-secret: 1 staged file(s)"*"partial work was not committed or pushed.") : ;;
   *) fail "a secret blocking the partial work was not reported as blocked-secret" ;;
@@ -127,7 +126,7 @@ printf 'something_else' > "${TAMMA_DIR}/failure-kind"
 rm -f "${TAMMA_DIR}/failure-kind"
 
 # phases: each step's start mark becomes a duration; collect is added and lasts
-# until the result is written. No marks file -> null; a bad line -> null.
+# until the report is written. No marks file -> null; a bad line -> null.
 # The script reads the clock twice: its collect mark, then the end. The test
 # fixes the clock with a date shim: the first millisecond reading is CLOCK_S
 # seconds, every later one is CLOCK_S seconds plus <step> ms. The durations are
@@ -149,16 +148,16 @@ CLOCK
 clock_shim "${WORK}/bin-clock" 250
 clock_shim "${WORK}/bin-clock-back" -1 # stepped back 1 ms between the two readings
 rm -f "${WORK}/clock-read"
-printf 'setup %s000\nprepare %s000\nagent %s000\npush %s000\n' \
-  "$((CLOCK_S - 100))" "$((CLOCK_S - 90))" "$((CLOCK_S - 60))" "$((CLOCK_S - 5))" > "$PHASES"
+printf 'setup %s000\nprepare %s000\nagent %s000\n' \
+  "$((CLOCK_S - 100))" "$((CLOCK_S - 90))" "$((CLOCK_S - 60))" > "$PHASES"
 (cd "${WORK}/run" && env -u GH_TOKEN PATH="${WORK}/bin-clock:${WORK}/bin:${PATH}" TAMMA_DIR="$TAMMA_DIR" TAMMA_PHASES_FILE="$PHASES" \
   TAMMA_AGENT_OUTCOME=success bash "$COLLECT" >/dev/null 2>&1) || fail "collect-results.sh exited non-zero (phases)"
-[ "$("$REAL_JQ" -c '[.phases[].phase]' "$RESULT")" = '["setup","prepare","agent","push","collect"]' ] \
-  || fail "phases did not list setup, prepare, agent, push, collect: $("$REAL_JQ" -c '.phases' "$RESULT")"
-[ "$("$REAL_JQ" -c '[.phases[].ms]' "$RESULT")" = '[10000,30000,55000,5000,250]' ] \
+[ "$("$REAL_JQ" -c '[.phases[].phase]' "$RESULT")" = '["setup","prepare","agent","collect"]' ] \
+  || fail "phases did not list setup, prepare, agent, collect: $("$REAL_JQ" -c '.phases' "$RESULT")"
+[ "$("$REAL_JQ" -c '[.phases[].ms]' "$RESULT")" = '[10000,30000,60000,250]' ] \
   || fail "phase durations are wrong: $("$REAL_JQ" -c '.phases' "$RESULT")"
 # The clock stepped back between the collect mark and the end: phases null, the result complete.
-printf 'setup %s000\npush %s000\n' "$((CLOCK_S - 100))" "$((CLOCK_S - 5))" > "$PHASES"
+printf 'setup %s000\nagent %s000\n' "$((CLOCK_S - 100))" "$((CLOCK_S - 5))" > "$PHASES"
 rm -f "${WORK}/clock-read"
 (cd "${WORK}/run" && env -u GH_TOKEN PATH="${WORK}/bin-clock-back:${WORK}/bin:${PATH}" TAMMA_DIR="$TAMMA_DIR" TAMMA_PHASES_FILE="$PHASES" \
   TAMMA_AGENT_OUTCOME=success bash "$COLLECT" >/dev/null 2>&1) || fail "collect-results.sh exited non-zero (clock back)"
@@ -267,7 +266,7 @@ rm -f "$CHECK"
 printf 'claude-opus-5-5[1m]\n' > "${TAMMA_DIR}/agent-model"
 (cd "${WORK}/run" && env -u GH_TOKEN PATH="${WORK}/bin:${PATH}" TAMMA_DIR="$TAMMA_DIR" \
   TAMMA_AGENT_OUTCOME=success bash "$COLLECT" >/dev/null 2>&1) || fail "collect-results.sh exited non-zero (model)"
-[ "$("$REAL_JQ" -r '.agent_model' "$RESULT")" = "claude-opus-5-5[1m]" ] || fail "the recorded model did not reach result.json"
+[ "$("$REAL_JQ" -r '.agent_model' "$RESULT")" = "claude-opus-5-5[1m]" ] || fail "the recorded model did not reach the report"
 printf 'opus", "success": true\n' > "${TAMMA_DIR}/agent-model"
 (cd "${WORK}/run" && env -u GH_TOKEN PATH="${WORK}/bin:${PATH}" TAMMA_DIR="$TAMMA_DIR" \
   TAMMA_AGENT_OUTCOME=success bash "$COLLECT" >/dev/null 2>&1) || fail "collect-results.sh exited non-zero (bad model)"
@@ -275,7 +274,7 @@ printf 'opus", "success": true\n' > "${TAMMA_DIR}/agent-model"
 rm -f "${TAMMA_DIR}/agent-model"
 
 # No agent output in any jq argv, and no text passed with --arg.
-for marker in "$LOG_MARKER" "$ERROR_MARKER" "$REPORT_MARKER" "$SESSION_MARKER" "$TESTS_MARKER"; do
+for marker in "$LOG_MARKER" "$ERROR_MARKER" "$REPORT_MARKER" "$TESTS_MARKER"; do
   grep -qF -- "$marker" "$ARGV_LOG" && fail "${marker} appeared in jq's argv"
 done
 grep -qxF -- "--arg" "$ARGV_LOG" && fail "a value was passed to jq with --arg"
@@ -283,7 +282,7 @@ grep -qxF -- "--arg" "$ARGV_LOG" && fail "a value was passed to jq with --arg"
 # The copies made for jq are gone, and the result is readable by its owner only.
 [ -e "${TAMMA_DIR}/collect-inputs" ] && fail "collect-inputs/ was left behind"
 mode="$(stat -c '%a' "$RESULT" 2>/dev/null || stat -f '%Lp' "$RESULT")"
-[ "$mode" = "600" ] || fail "result.json mode is ${mode}, expected 600 (umask 077)"
+[ "$mode" = "600" ] || fail "agent-report.json mode is ${mode}, expected 600 (umask 077)"
 
 if [ "$failures" -gt 0 ]; then
   echo "${failures} failure(s)"

@@ -53,13 +53,13 @@ The members run one after the other, not in parallel.
 | `unreadable` | No member requested changes, but a member is missing, its run failed, its prompt could not be resolved, or it gave anything other than an exact `approve` |
 | `approve` | Every member of the roster approved |
 | `skipped` | The platform's runner has no read-only review mode. The panel did not run |
-| `runner_outdated` | The base branch's Tamma runner is older than 1.2.0. The panel did not run |
+| `runner_outdated` | The base branch's Tamma runner is older than 1.26.0. The panel did not run |
 
 What the cycle does with each result is on the [Single Issue Cycle](Workflow-Single-Issue-Cycle) page. In short: only `approve` (or `skipped`) goes on toward the human merge gate.
 
 ## What a review run is
 
-- It is the runner's read-only review mode: the model gets only tools that read files, the job's token cannot write, and the run fails if the working tree or the branch changed.
+- It is the runner's read-only review mode: the model gets only tools that read files, the agent's job has a token that cannot write, and the run fails if the working tree or the branch changed.
 - It is dispatched on the pull request's **base branch**, so the workflow file and the runner scripts are the base branch's copies. The pull request branch is checked out only to be read.
 - The scripts run only when they match the SHA-256 hashes pinned in the workflow file. If one does not match, nothing runs and the review is unreadable. The base branch should also be protected so that `github-actions[bot]` cannot push to it; see [GitHub Integration](GitHub-Integration).
 - The model reads only the checkout: not `/proc`, not the home directory's settings, not the runner's temp directory.

@@ -53,19 +53,15 @@ public class RunnerChannelWorkflowTests
         channel.Should().Contain("ticket: ${{ steps.open.outputs.ticket }}");
 
         Job(yaml, "tamma-agent").Should().NotContain("id-token");
-        Job(yaml, "tamma-review").Should().NotContain("id-token");
+        Job(yaml, "tamma-deliver").Should().NotContain("id-token");
     }
 
     [Test]
-    public void TheAgentJobs_RunWhateverTheChannelJobDid()
+    public void TheAgentJob_RunsWhateverTheChannelJobDid()
     {
-        var yaml = Workflow();
-        foreach (var job in new[] { "tamma-agent", "tamma-review" })
-        {
-            var text = Job(yaml, job);
-            text.Should().Contain("needs: tamma-channel");
-            text.Should().Contain("if: ${{ !cancelled() && ", "a skipped or failed channel job never skips the run");
-        }
+        var text = Job(Workflow(), "tamma-agent");
+        text.Should().Contain("needs: tamma-channel");
+        text.Should().Contain("    if: ${{ !cancelled() }}\n", "a skipped or failed channel job never skips the run");
     }
 
     [Test]

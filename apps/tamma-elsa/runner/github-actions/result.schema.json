@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://tamma.dev/schemas/agent-result-1.0.0.json",
   "title": "Tamma agent result artifact",
-  "description": "The .tamma/result.json a Tamma runner uploads as the `tamma-result` artifact. Decoded by AgentResultArtifactParser.ParseResultJson and merged by ActionsResultAggregator. The key set is pinned three ways — this schema, collect-results.sh's TAMMA_RESULT_KEYS, and the AgentResultArtifact record — by RunnerContractTests; changing one without the others fails Tamma's build.",
+  "description": "The result.json a Tamma runner's delivery job uploads as the `tamma-result` artifact. Decoded by AgentResultArtifactParser.ParseResultJson and merged by ActionsResultAggregator. The key set is pinned three ways — this schema, deliver-changes.sh's TAMMA_RESULT_KEYS, and the AgentResultArtifact record — by RunnerContractTests; changing one without the others fails Tamma's build.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -33,7 +33,7 @@
   "properties": {
     "success": {
       "type": "boolean",
-      "description": "The agent's own verdict. Authoritative: the collector trusts this over the workflow run conclusion."
+      "description": "Set by the delivery job from the outcome of the agent's job and from what it applied and pushed itself. The agent's report can make it false, never true. Tamma counts a run as successful only when this and the workflow run's conclusion both say so."
     },
     "task": {
       "type": "string",
@@ -59,16 +59,16 @@
       "type": "array",
       "maxItems": 2000,
       "items": { "type": "string", "maxLength": 2048 },
-      "description": "Repository-relative paths this run changed. Capped at MaxFilesChangedCount; the collector falls back to a git diff when empty."
+      "description": "Repository-relative paths the pushed commit changes, read from Git by the delivery job. Capped at MaxFilesChangedCount."
     },
     "pr_number": {
       "type": ["integer", "null"],
-      "description": "Null in the per-task call — the Tamma cycle opens the PR before the task loop, and the collector looks it up from git."
+      "description": "The open pull request of the branch, read from GitHub by the delivery job. Null when there is none."
     },
     "commit_sha": {
       "type": "string",
       "maxLength": 2048,
-      "description": "HEAD after the run. Empty when nothing was committed."
+      "description": "The commit the delivery job pushed, or the commit the run started from when nothing was pushed. Empty when the run did not get that far."
     },
     "error_message": {
       "type": ["string", "null"],
@@ -78,18 +78,18 @@
     "agent_log_summary": {
       "type": ["string", "null"],
       "maxLength": 32768,
-      "description": "Tail of the agent log. Truncated to MaxAgentLogSummaryChars server-side."
+      "description": "The agent's own report: the tail of its log. Shown as such, never used to decide whether a step passed. Truncated to MaxAgentLogSummaryChars server-side."
     },
     "tokens_used": {
       "type": "integer",
       "minimum": 0,
       "maximum": 100000000,
-      "description": "Total agent tokens. 0 when the provider does not report usage."
+      "description": "The agent's own report of the tokens it used. 0 when the provider does not report usage."
     },
     "duration_seconds": {
       "type": "integer",
       "minimum": 0,
-      "description": "Wall-clock seconds from workspace prepare to collect."
+      "description": "Wall-clock seconds from the start of the agent's job to the delivery."
     },
     "agent_provider": {
       "type": "string",

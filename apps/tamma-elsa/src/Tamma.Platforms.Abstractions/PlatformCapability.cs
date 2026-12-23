@@ -163,4 +163,13 @@ public enum PlatformCapability
     /// (<see cref="IGitPlatformClient.UpdateBranchFromBaseAsync"/>). Used by branch-sync.
     /// </summary>
     UpdateBranch = 18,
+
+    /// <summary>
+    /// <see cref="IGitPlatformActionsClient.ListRunArtifactsAsync"/> names each artifact as the
+    /// workflow named it, and it can be downloaded by its id. Tamma then reads an agent run's
+    /// result from the <c>tamma-result</c> artifact, and a run without a readable one is not a
+    /// success. GitLab lists jobs, not named artifacts, so it does not have this
+    /// (<see cref="Artifacts"/> only says that the platform keeps artifacts).
+    /// </summary>
+    NamedRunArtifacts = 19,
 }

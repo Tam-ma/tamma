@@ -189,18 +189,19 @@ new_review "export const msg = \"${STRING}\";" "shows the move|${STRING}"
 run_review '{"baseBranch":"main"}' || fail "a review without exact strings should pass, got: $(error_text)"
 [ ! -e "${WORK}/tmp/tamma-exact-check.json" ] || fail "no exact strings should write no check"
 
-# 8. The workflow step runs the branch's code, so it holds no secret, and no
-#    step that holds one, or that writes the result, comes after it.
+# 8. The workflow step runs the branch's code, so it holds no secret, and in the
+#    agent's job no step that holds one, or that hands the report over, comes after
+#    it. The delivery job is another machine and never sees this checkout.
 YML="${HERE}/../tamma-agent.yml"
 STEP="$(awk '/- name: Check exact strings/ {on = 1; print; next} on && /^      - name:/ {exit} on {print}' "$YML")"
 printf '%s' "$STEP" | grep -q -- '--exact-check' || fail "tamma-agent.yml should run the check in its own step"
-printf '%s' "$STEP" | grep -q 'secrets\.' && fail "the exact-string step must hold no secret"
+printf '%s' "$STEP" | grep -qE 'secrets\.|github\.token' && fail "the exact-string step must hold no secret"
 at="$(grep -n -- '- name: Check exact strings' "$YML" | cut -d: -f1)"
-last_secret="$(awk '/^  tamma-review:/ {exit} /secrets\./ {n = NR} END {print n + 0}' "$YML")"
-upload="$(grep -n -- '- name: Upload result artifact' "$YML" | cut -d: -f1)"
+last_secret="$(awk '/^  tamma-deliver:/ {exit} /secrets\./ {n = NR} END {print n + 0}' "$YML")"
+upload="$(grep -n -- '- name: Hand over to the delivery job' "$YML" | cut -d: -f1)"
 [ -n "$at" ] && [ "$at" -gt "$last_secret" ] && [ "$at" -gt "$upload" ] \
-  || fail "the exact-string step must come after every secret and after the result upload (step ${at}, secret ${last_secret}, upload ${upload})"
-after="$(awk -v at="$at" 'NR > at && /^  tamma-review:/ {exit} NR > at && /^      - name:/ {print}' "$YML")"
+  || fail "the exact-string step must come after every secret and after the handover (step ${at}, secret ${last_secret}, handover ${upload})"
+after="$(awk -v at="$at" 'NR > at && /^  tamma-deliver:/ {exit} NR > at && /^      - name:/ {print}' "$YML")"
 [ "$after" = "      - name: Upload exact-string check" ] \
   || fail "only the exact-string upload may follow the check, got: ${after}"
 
