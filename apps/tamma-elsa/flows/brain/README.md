@@ -566,8 +566,9 @@ pause before the person is asked.
   whichever route led to the question.
 - A stage's `max_retries` is for the whole run, not for each question or each time the run comes to the stage. The retries the run does by itself
   after a failure and those of the Orchestrator count together, and a step that succeeds gives none back.
-- A stage with `max_retries: 0` has one automatic `retry` per question. It has it again only after a step succeeded and the run went on to
-  another stage.
+- A stage with `max_retries: 0` has one automatic `retry` per question. It has it again after a step succeeded and the run went on to
+  another stage, or after a person answered one of the stage's questions. An ask inside a choice or an `else` is a question of its own, so
+  nested asks can each give one automatic `retry`.
 - So the Orchestrator can send the run round only as often as the attempts and the `max` of the loops allow. `max_steps` caps the whole run,
   whoever answers.
 - Only a person's `retry` starts the stage's attempts over.

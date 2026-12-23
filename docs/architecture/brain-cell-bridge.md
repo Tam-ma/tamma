@@ -372,7 +372,7 @@ with or without `marked_answers`: any other automatic answer, and one without `a
 
 - An automatic `retry` keeps the stage's attempts and counts as one of them, also when an `else` leads to it. With none left, `retry` is the person's,
   whichever route led to the question. `max_retries` is for the whole run: retries after a failure and automatic ones count together.
-- A stage with `max_retries: 0` has one automatic `retry` per question, until a step succeeds and the run goes on.
+- A stage with `max_retries: 0` has one automatic `retry` per question, until a step succeeds and the run goes on, or a person answers one of the stage's questions. An ask inside a choice or an `else` is a question of its own.
 - `retry` with `attempts`, a `goto` with `reset`, and a loop without `max` are the person's, also when they are reached through `else`.
 - A `goto` with a `loop` is judged by what it does now: goes round while the loop has a round left, and takes its `else` once the loop is at its `max`.
 - A run that waits with an option an earlier cell marked asks again when an automatic answer picks it and it is the person's now.
