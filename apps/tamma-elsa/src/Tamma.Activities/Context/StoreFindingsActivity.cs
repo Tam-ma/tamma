@@ -91,7 +91,7 @@ public class StoreFindingsActivity : TammaAsyncActivity
 
         try
         {
-            var httpClient = httpClientFactory.CreateClient();
+            var httpClient = EngineApiClient.ForRun(httpClientFactory, context);
 
             var findings = new Dictionary<string, string>
             {

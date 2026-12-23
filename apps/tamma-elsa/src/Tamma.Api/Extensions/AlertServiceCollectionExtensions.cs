@@ -85,13 +85,14 @@ public static class AlertServiceCollectionExtensions
         services.TryAddScoped<IAlertChannelRegistry, AlertChannelRegistry>();
 
         // Shared HTTP client used by Slack / PagerDuty / webhook
-        // channels. 5-second timeout per Wave C.1 plan.
+        // channels. 5-second timeout per Wave C.1 plan. No HTTP loggers:
+        // they write the address, and a Slack webhook's address is its secret.
         services.AddHttpClient(AlertChannelHttpClientName, client =>
         {
             client.Timeout = TimeSpan.FromSeconds(5);
             client.DefaultRequestHeaders.UserAgent.TryParseAdd(
                 "tamma-alert-dispatcher/1.0");
-        });
+        }).RemoveAllLoggers();
 
         // Background service — hosted singleton. Dispatch work runs
         // in a scoped DI context spawned per tick.

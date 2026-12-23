@@ -122,6 +122,9 @@ public sealed class EventEndpointAccessTests
             .ReturnsAsync(GitHubCallbackResult<IssueListResult>.Ok(new IssueListResult([], 0)));
         var principals = new Mock<IGovernancePrincipalResolver>();
         principals.Setup(p => p.ResolveAsync(It.IsAny<ClaimsPrincipal?>(), It.IsAny<CancellationToken>())).ReturnsAsync(GovernancePrincipal.ForTenant(Tenant));
+        var memory = new Mock<IApprovalMemoryStore>();
+        memory.Setup(m => m.ListAsync(Tenant, null, It.IsAny<CancellationToken>())).ReturnsAsync([new ApprovalMemoryEntry
+            { Id = Guid.NewGuid(), TenantId = Tenant, ShapeKey = "k", ShapeDisplay = "remembered-shape", ActionKey = "made:up", Decision = "allow", DecidedByUserId = Guid.NewGuid() }]);
         var usage = new Mock<ITenantAnalyticsService>();
         usage.Setup(u => u.GetBreakdownAsync(Tenant, It.IsAny<AnalyticsWindow>(), AnalyticsDimension.Repo, It.IsAny<AnalyticsMetric>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync((Guid _, AnalyticsWindow w, AnalyticsDimension _, AnalyticsMetric _, int limit, CancellationToken _) => new BreakdownResponse(
@@ -137,7 +140,7 @@ public sealed class EventEndpointAccessTests
         var services = builder.Services;
         services.AddRouting().AddHttpContextAccessor();
         services.AddSingleton(tenant.Object).AddSingleton(_repos.Object).AddSingleton(members).AddSingleton((_store = Events()).Object).AddSingleton(Runs().Object)
-            .AddSingleton(_git.Object).AddSingleton(principals.Object).AddSingleton(usage.Object).AddSingleton(resume.Object).AddSingleton(runner.Object)
+            .AddSingleton(_git.Object).AddSingleton(principals.Object).AddSingleton(memory.Object).AddSingleton(usage.Object).AddSingleton(resume.Object).AddSingleton(runner.Object)
             .AddSingleton(Mock.Of<IInstallationRepository>()).AddSingleton<ILlmRunStreamBus, LlmRunStreamBus>().AddSingleton(TimeProvider.System)
             .AddSingleton<IEngineLifecycleBus>(_bus).AddSingleton<IContextStore, InMemoryContextStore>()
             .AddSingleton<ITenantDbContextFactory>(_db.Factory).AddSingleton<IEngineRegistry>(Mock.Of<IEngineRegistry>(r =>
@@ -184,6 +187,8 @@ public sealed class EventEndpointAccessTests
         app.MapGet("/org/{tenantId:guid}/repos/{repoId:guid}/grants", RepoAccessEndpoints.ListGrants);
         app.MapGet("/usage", TenantAnalyticsEndpoints.GetBreakdown);
         app.MapGet("/authorizations", ActionAuthorizationEndpoints.ListAuthorizations);
+        app.MapGet("/approval-memory", ActionAuthorizationEndpoints.ListApprovalMemory);
+        app.MapPost("/cycle", EngineEndpoints.PostCycleResult);
         app.MapGet("/unread-shell", UnreadShellEndpoints.List);
         app.MapGet("/issues", EngineEndpoints.GetIssues).RequireRepositoryRead("repo");
         app.MapGet("/resume/{issueNumber:int}", TaskResumeEndpoints.GetTaskResume).RequireRepositoryRead("repository");
@@ -546,6 +551,31 @@ public sealed class EventEndpointAccessTests
         foreach (var member in new[] { "outsider", "granted" })
             (await GetAsync(member, "/authorizations")).Body.Should().NotContain("no-run").And.Contain(Open);
         (await GetAsync("admin", "/authorizations")).Body.Should().Contain("no-run");
+    }
+
+    [Test]
+    public async Task Remembered_answers_are_for_admins_and_owners()
+    {
+        foreach (var member in new[] { "outsider", "granted" })
+            (await GetAsync(member, "/approval-memory")).Should().Be((200, """{"entries":[]}"""));
+        (await GetAsync("admin", "/approval-memory")).Body.Should().Contain("remembered-shape");
+    }
+
+    [TestCase(" acme/open ", "outsider", true)]
+    [TestCase("acme/vault", "outsider", false)]
+    [TestCase("acme/vault", "granted", true)]
+    [TestCase(null, "granted", false)]
+    [TestCase(null, "admin", true)]
+    public async Task A_cycle_result_is_for_the_people_who_may_read_its_repository(string? repository, string who, bool sees)
+    {
+        _store.Setup(s => s.AppendAsync(It.IsAny<DomainEvent>())).Callback((DomainEvent e) => { e.SequenceNumber = ++_sequence; _events.Add(e); }).ReturnsAsync((DomainEvent e) => e);
+        using var client = _app.GetTestClient();
+        client.DefaultRequestHeaders.Add("who", "engine");
+        (await client.PostAsJsonAsync("/cycle", new { exitReason = "made-up-reason", issueNumber = 7, repository })).StatusCode.Should().Be(HttpStatusCode.Created);
+
+        Json(_events[^1].Tags!).TryGetProperty("repository", out var tag).Should().Be(repository is not null);
+        if (repository is not null) tag.GetString().Should().Be(repository.Trim());
+        (await GetAsync(who, "/cycles")).Body.Contains("made-up-reason").Should().Be(sees);
     }
 
     [Test]

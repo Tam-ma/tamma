@@ -323,29 +323,36 @@ public static class ActionAuthorizationEndpoints
 
     /// <summary>
     /// <c>GET /api/actions/approval-memory</c> — the caller's principal's remembered answers
-    /// (port of tamma-desktop #581), newest first.
+    /// (port of tamma-desktop #581), newest first. An answer names no run, so only admins and owners see
+    /// it, as with an authorization without a run: its shape can say something about a repository.
     /// </summary>
     public static async Task<IResult> ListApprovalMemory(
         IGovernancePrincipalResolver principals,
         ClaimsPrincipal caller,
+        CallerAccess access,
         CancellationToken ct,
         [FromServices] IApprovalMemoryStore? memory = null)
     {
-        if (memory is null) return Results.Ok(new { entries = Array.Empty<object>() });
+        var none = Results.Ok(new { entries = Array.Empty<object>() });
+        if (memory is null) return none;
         var gp = await principals.ResolveAsync(caller, ct).ConfigureAwait(false);
-        var entries = await memory.ListAsync(gp.TenantId, gp.UserId, ct).ConfigureAwait(false);
-        return Results.Ok(new
+        return await DocumentAccess.AnswerAsync(async () =>
         {
-            entries = entries.Select(e => new
+            if (await access.LimitedToAsync(gp.TenantId ?? Guid.Empty, ct).ConfigureAwait(false) is not null) return none;
+            var entries = await memory.ListAsync(gp.TenantId, gp.UserId, ct).ConfigureAwait(false);
+            return Results.Ok(new
             {
-                id = e.Id,
-                shape = e.ShapeDisplay,
-                actionKey = e.ActionKey,
-                decision = e.Decision,
-                decidedByUserId = e.DecidedByUserId,
-                createdAtUtc = e.CreatedAtUtc,
-                fromAuthorizationId = e.FromAuthorizationId,
-            }),
+                entries = entries.Select(e => new
+                {
+                    id = e.Id,
+                    shape = e.ShapeDisplay,
+                    actionKey = e.ActionKey,
+                    decision = e.Decision,
+                    decidedByUserId = e.DecidedByUserId,
+                    createdAtUtc = e.CreatedAtUtc,
+                    fromAuthorizationId = e.FromAuthorizationId,
+                }),
+            });
         });
     }
 
