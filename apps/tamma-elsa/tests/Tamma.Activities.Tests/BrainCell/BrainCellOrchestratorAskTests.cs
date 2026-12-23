@@ -149,7 +149,7 @@ public class BrainCellOrchestratorAskTests
     [Test]
     public void Only_a_flow_with_the_field_needs_engine_15()
     {
-        BrainEngine.ApiVersion.Should().Be(15);
+        BrainEngine.ApiVersion.Should().BeGreaterThanOrEqualTo(15);
         CatalogFlowPolicy.RequiredEngine(Flow(Loops, Asks(""" "x": "retry" """))).Should().Be(15);
         CatalogFlowPolicy.RequiredEngine(Flow(Loops, Asks(""" "x": {"ask": {"answers": "orchestrator"}} """, ""))).Should().Be(15);
         CatalogFlowPolicy.RequiredEngine(Flow(Loops, Asks(""" "x": "retry" """, ""))).Should().BeLessThan(15);

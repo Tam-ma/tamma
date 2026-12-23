@@ -2296,7 +2296,7 @@
                 "commit": {
                   "type": "text",
                   "required": true,
-                  "max_chars": 40
+                  "pattern": "^[0-9a-f]{40}$"
                 },
                 "notes": {
                   "type": "text",

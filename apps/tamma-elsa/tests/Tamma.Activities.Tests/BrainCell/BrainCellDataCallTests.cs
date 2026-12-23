@@ -209,6 +209,7 @@ public class BrainCellDataCallTests
         Fields("forge.pr.review.comment").Should().Be("body, comments?, pr?, verdict");
         Fields("git.branch.delete.local").Should().Be("branch");
         Fields("git.release.publish").Should().Be("commit, notes?, tag, title?");
+        keys["git.release.publish"]["params"]!["items"]!["item"]!["commit"]!["pattern"]!.GetValue<string>().Should().Be("^[0-9a-f]{40}$");
         var review = keys["forge.pr.review.comment"]["params"]!["items"]!["item"]!;
         review["verdict"]!["values"]!.AsArray().Select(v => v!.GetValue<string>()).Should().Equal("approve", "request_changes", "comment");
         Names(review["comments"]!["item"]!.AsObject()).Should().Be("body, line, path");
