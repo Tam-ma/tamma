@@ -132,7 +132,10 @@ public static class Program
                 // It answers for every call alike, and has no lists to read.
                 var dataCalls = library.Prepend(flow).Any(f => CatalogFlowPolicy.EffectiveSpecOf(f) is { } spec && CatalogFlowPolicy.NeedsDataCalls(spec));
                 var releases = library.Prepend(flow).Any(f => CatalogFlowPolicy.EffectiveSpecOf(f) is { } spec && CatalogFlowPolicy.PublishesRelease(spec));
+                // It does nothing at all, so it also changes nothing.
+                var readOnly = library.Prepend(flow).Any(f => CatalogFlowPolicy.EffectiveSpecOf(f) is { } spec && CatalogFlowPolicy.NeedsReadOnly(spec));
                 var capabilities = options.Capabilities
+                    .Union(readOnly ? new[] { BrainCellCapabilities.ReadOnlySteps } : Array.Empty<string>())
                     .Union(releases ? new[] { BrainCellCapabilities.ReleasePublish } : Array.Empty<string>())
                     .Union(dataCalls ? new[] { BrainCellCapabilities.DataCalls } : Array.Empty<string>())
                     .Union(prompts ? new[] { BrainCellCapabilities.StagePrompts } : Array.Empty<string>())
