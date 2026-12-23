@@ -176,6 +176,14 @@ public class AgentResultCollectorServiceTests
     }
 
     [Test]
+    public void RefusedAddresses_TravelOnTheWire_AndReachTheResult()
+    {
+        var parsed = System.Text.Json.JsonSerializer.Deserialize<AgentRunResultsApiResponse>(
+            """{"success":true,"agentSuccess":true,"refusedAddresses":["a.test:443"]}""");
+        AgentResultCollectorService.MapResponse(parsed!, "claude-code").RefusedAddresses.Should().Equal("a.test:443");
+    }
+
+    [Test]
     public void Unavailable_TravelsOnTheWire_AndReachesTheResult()
     {
         var parsed = System.Text.Json.JsonSerializer.Deserialize<AgentRunResultsApiResponse>(

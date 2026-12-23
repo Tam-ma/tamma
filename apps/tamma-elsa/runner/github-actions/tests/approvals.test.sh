@@ -229,6 +229,8 @@ settings="$(arg_after --settings)"
 # Every Claude Code tool maps to a Tamma action and goes to the hook, the agent's question too.
 [ "$(jq -c '.permissions.deny' <<< "$settings")" = '[]' ] \
   && pass "no tool is turned off; every one goes to Tamma" || fail "deny: ${settings}"
+[ "$(jq -r '.skipWebFetchPreflight' <<< "$settings")" = true ] \
+  && pass "the agent's own web fetch does not need claude.ai" || fail "web fetch: ${settings}"
 [ "$(jq -r '.disableAllHooks' <<< "$settings")" = false ] \
   && pass "the repository's settings cannot switch the hook off" || fail "disableAllHooks: ${settings}"
 [ "$(jq -r '.hooks.PreToolUse[0].hooks[0].timeout' <<< "$settings")" = 60 ] \

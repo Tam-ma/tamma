@@ -77,15 +77,16 @@ runner, and its token may not push workflow files. On self-hosted runners read "
 
 ## The provider key stays outside the agent's reach (runner 1.27.0+)
 
-The agent's job uses three users on its machine:
+The agent's job uses these users on its machine:
 
 | User | Runs | Can read the key |
 |---|---|---|
 | the runner's | the steps that prepare the run and upload its output; no code of the branch | yes, in one step |
 | `tamma-proxy-<id>` | the key proxy, a small program in `agent-user.sh` | yes, in its memory |
 | `tamma-agent-<id>` | the agent, the project's tests, the scan, saving the changes, the report | no |
+| `tamma-net-<id>` | the gate that limits the agent's network (next section) | no |
 
-The step "Give the agent its own user" makes the last two, hands the checkout to
+The step "Give the agent its own user" makes the last three, hands the checkout to
 the agent's user and starts the proxy. The proxy listens on `127.0.0.1` and the
 agent gets that address (`TAMMA_PROVIDER_ADDRESS`), never the key. The proxy
 
@@ -116,8 +117,8 @@ the checkout or its home. The runner's own scripts find programs only in `/usr/s
 `/usr/bin`, `/sbin` and `/bin`.
 
 The agent's user has its own home and temp folder, no `sudo` and no Docker. The
-job's last step ends whatever it left running, removes both users and gives the
-checkout back. When a job was killed before that, the first step of the next job on
+job's last step ends whatever it left running, removes these users, their `cron` and `at`
+jobs and the firewall rules, and gives the checkout back. When a job was killed before that, the first step of the next job on
 the machine does it. **What changes for your project:** tests and setup that need
 `sudo`, `apt` or Docker (Testcontainers, for example) do not work in the agent's
 job. They still run in your CI on the pushed commit.
@@ -139,35 +140,58 @@ and the list says so too.
 ## The agent's job reaches only listed addresses (runner 1.28.0+)
 
 `agent-network.sh` limits what the agent's user can reach: the agent, the
-project's tests and the scan. The runner's own steps are not limited.
+project's tests and the scan. The runner's own steps are not limited. The limit is
+on before anything runs as that user; if it cannot be set, the run stops and says why.
 
 | Allowed | Which |
 |---|---|
 | The model provider | through the key proxy only |
 | GitHub | `github.com`, `api.github.com`, `codeload.github.com`, `*.githubusercontent.com`, `ghcr.io`, `*.pkg.github.com`, and your GitHub server if it is another one |
-| Package registries | npm always (the agent's CLI comes from there). NuGet, PyPI, crates.io, Go, Maven and Gradle, RubyGems, Packagist, pub.dev and Hex when the repository has their package files |
+| Package registries | Always npm, Yarn and `nodejs.org`. With a `package.json` also the browser downloads of Playwright and Cypress. NuGet, PyPI, crates.io, Go, Maven and Gradle, RubyGems, Packagist, pub.dev and Hex when the repository has their package files |
 | Tamma | the server of the run's live channel |
-| The machine itself | `127.0.0.1`: dev servers and test databases |
+| The machine itself | every address and name of its own: dev servers and test databases |
 | What you add | the repository or organization variable `TAMMA_ALLOWED_HOSTS` |
 
 `TAMMA_ALLOWED_HOSTS` is a list separated by spaces, commas or new lines. An entry
 is `name`, `name:port`, `*.name` (every name below it) or an IPv4 address. Without
-a port it means 443 and 80. An entry that cannot be read stops the run before the
+a port it means 443 and 80. An entry that cannot be read, or that is the runner
+machine itself (`localhost`, `127.x`, `0.0.0.0`), stops the run before the
 agent starts. **A `db-*` run needs its database here**, for example
-`db.example.com:5432`, and so does a private package registry.
+`db.example.com:5432`, and so does a private package registry. A name that the
+machine's `/etc/hosts` gives an address needs that address here.
 
-A working branch cannot change the list: it is a variable, and the fixed names are
-in the pinned script. The branch's package files only choose among the public
-registries above.
+The list is made once, at the start of the run: a package file the agent adds
+does not change it. A working branch cannot change it either: it is a variable, and
+the fixed names are in the pinned script. The branch's package files only choose
+among the public registries above.
 
 How it works: the machine's firewall (iptables) sends every connection of the
-agent's user to a small program, the gate, which a user of its own runs. The gate
-connects it when the name is on the list and otherwise ends it. Name look-ups are
-answered on the machine and never sent on. Everything that is not TCP, and IPv6,
-is refused. TLS is passed on unopened, so the gate sees names, not contents.
+agent's user to a small program, the gate, which a user of its own runs
+(`tamma-net-<id>`). The gate connects it when the name is on the list and otherwise
+ends it. Name look-ups are answered on the machine and never sent on. Everything that
+is not TCP, and IPv6, is refused, except to the machine itself.
 
-Each refused address is recorded with the number of tries, and shown as a warning
-in the run, in the run's summary, and in the issue comment.
+A connection must also ask for the name that was looked up: the server name of TLS on
+port 443, the `Host` of HTTP on port 80. On another port they are checked when TLS or
+HTTP is used there; any other protocol passes. An entry that is an IPv4 address is not
+checked this way. TLS is passed on unopened, so the gate sees names, not contents.
+
+- Plain HTTP gets one answer per connection, and no WebSocket. Use `https` and `wss`.
+- TLS with an encrypted server name (ECH) is refused, since the name cannot be read.
+  Chrome and Firefox send that part to every site, so a browser test of a site outside
+  the machine must run without it: `--ssl-version-max=tls1.2` for Chrome.
+
+Refused addresses are shown as a warning in the run, in the run's summary and in the
+issue comment, are in `result.json` as `refused_addresses`, and Tamma records them on
+the `AGENT_RUN.RECEIVED` event. The 20 most tried are kept. Of a longer name only the
+last three parts are shown, and at most 60 characters. An address that is on the
+list appears there when a connection to it named no site, or hid the name.
+
+**Go.** Go's module proxy sends large modules from `storage.googleapis.com`, where
+anybody can keep files, so it is not on the list. The agent's job sets `GOPROXY` to
+`https://proxy.golang.org|direct` unless you set it: Go then takes such a module from
+its source, still checked against `sum.golang.org`. A module whose source is on another
+host needs that host, or `storage.googleapis.com`, in `TAMMA_ALLOWED_HOSTS`.
 
 What it does not do: a listed address is allowed whatever is sent to it, GitHub and
 the public registries included.
@@ -268,7 +292,7 @@ beyond GitHub. If your organization cannot use GitHub's runners, set
 `TAMMA_PUSH_RUNNER_LABEL` to a label that only the delivery job's machines have,
 or to ephemeral runners, which take one job and are then thrown away.
 
-**The agent's machine needs Linux, `python3`, `iptables`, `setfacl` (package `acl`)
+**The agent's machine needs Linux, `python3`, `jq`, `git`, `iptables`, `setfacl` (package `acl`)
 and passwordless `sudo` for the runner's user** (runner 1.28.0+), to make the
 agent's own user and limit its network. Without them the
 run stops before the agent starts and says so. Docker's socket must not be open
@@ -276,6 +300,12 @@ to every user. Tools the project needs must be installed for every user of the
 machine, not in the runner user's home. The run takes other users' write access away
 from the machine's program folders (see above) and leaves it that way. The machine must
 reach the provider directly: the proxy does not use `HTTPS_PROXY`.
+
+**What the network limit does not cover on your machine.** The agent's job may use
+everything the machine itself offers. So a proxy on the machine that forwards for
+others, Docker listening on a TCP port, or a name service that looks names up for every
+user (`nscd`, `sssd`) is a way around the list: do not run them there. A machine that
+reaches the internet only through `HTTPS_PROXY` cannot run the agent's job.
 
 Set `TAMMA_RUNNER_LABEL`, and make sure the runner images have `git` (2.38 or
 newer for the delivery job), `jq`, `node` (22+, agent's job only), and ideally `gh`. Without `jq` the run still produces a schema-complete

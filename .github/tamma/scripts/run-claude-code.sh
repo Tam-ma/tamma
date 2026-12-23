@@ -2091,6 +2091,10 @@ if [ "$IS_REVIEW" = true ]; then
     --setting-sources user
     --settings '{"permissions":{"blockReadsOutsideWorkingDirectories":true}}'
     --disallowedTools "$REVIEW_DENY")
+else
+  # Before its own web fetch the CLI asks claude.ai whether the site is safe. The agent's
+  # job cannot reach claude.ai; which sites it can reach, agent-network.sh decides.
+  CLAUDE_ARGS+=(--settings '{"skipWebFetchPreflight":true}')
 fi
 
 # A database step or a migration review reads a branch Tamma did not write

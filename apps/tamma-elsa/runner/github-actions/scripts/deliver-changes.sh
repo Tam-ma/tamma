@@ -35,7 +35,7 @@ trap 'rm -rf "$WORK"' EXIT
 
 # tamma-result-keys: the exact key set AgentResultArtifactParser reads. Keep in
 # lockstep with result.schema.json — RunnerContractTests asserts all three agree.
-TAMMA_RESULT_KEYS="success task issue_number branch_name tamma_session_id files_changed pr_number commit_sha error_message agent_log_summary tokens_used duration_seconds agent_provider agent_version review security_scan report hygiene failure_kind phases agent_model tests test_check unavailable"
+TAMMA_RESULT_KEYS="success task issue_number branch_name tamma_session_id files_changed pr_number commit_sha error_message agent_log_summary tokens_used duration_seconds agent_provider agent_version review security_scan report hygiene failure_kind phases agent_model tests test_check unavailable refused_addresses"
 
 # Tamma reads at most this many changed files, and a result of at most 4 MB.
 MAX_FILES=2000
@@ -48,6 +48,8 @@ SESSION="${TAMMA_SESSION_ID:-}"
 PROVIDER="${TAMMA_AGENT_PROVIDER:-}"
 JOB_RESULT="${TAMMA_JOB_RESULT:-}"          # needs.tamma-agent.result
 JOB_PROBLEM="${TAMMA_JOB_PROBLEM:-}"        # why the agent's user could not be made
+# shellcheck disable=SC2034  # written out by name in write_result
+REFUSED="${TAMMA_REFUSED:-}"                # addresses the agent's job was not allowed to reach (agent-network.sh)
 AGENT_OUTCOME="${TAMMA_AGENT_OUTCOME:-}"    # the agent (or scan) step's outcome
 BASE_SHA="$(printf '%s' "${TAMMA_BASE_SHA:-}" | tr -dc '0-9a-f')"
 ISSUE_NUMBER="${TAMMA_ISSUE_NUMBER:-0}"
@@ -100,7 +102,7 @@ plain_result() { # <error: fixed text>
   "error_message": "$1",
   "agent_log_summary": null, "tokens_used": 0, "duration_seconds": ${DURATION}, "agent_provider": "$(safe "$PROVIDER")",
   "agent_version": null, "review": null, "security_scan": null, "report": null, "hygiene": null,
-  "failure_kind": null, "phases": null, "agent_model": null, "tests": null, "test_check": null, "unavailable": null
+  "failure_kind": null, "phases": null, "agent_model": null, "tests": null, "test_check": null, "unavailable": null, "refused_addresses": null
 }
 EOF
 }
@@ -517,7 +519,7 @@ PUSH_MS=$(( $(now_ms) - PUSH_STARTED ))
 ERROR="$(printf '%s' "$ERROR" | one_line 2000)"
 write_result() { # <report file>: a full result, or status 1
   local name
-  for name in TASK BRANCH SESSION PROVIDER COMMIT_SHA ERROR HYGIENE FAILURE_KIND; do
+  for name in TASK BRANCH SESSION PROVIDER COMMIT_SHA ERROR HYGIENE FAILURE_KIND REFUSED; do
     printf '%s' "${!name}" > "${WORK}/in.${name}"
   done
 jq -n \
@@ -527,7 +529,7 @@ jq -n \
   --argjson hygiene_secrets "$HYGIENE_SECRETS" --argjson max_files "$MAX_FILES" \
   --rawfile task "${WORK}/in.TASK" --rawfile branch "${WORK}/in.BRANCH" --rawfile session "${WORK}/in.SESSION" \
   --rawfile provider "${WORK}/in.PROVIDER" --rawfile commit "${WORK}/in.COMMIT_SHA" --rawfile error "${WORK}/in.ERROR" \
-  --rawfile hygiene "${WORK}/in.HYGIENE" --rawfile failure_kind "${WORK}/in.FAILURE_KIND" \
+  --rawfile hygiene "${WORK}/in.HYGIENE" --rawfile failure_kind "${WORK}/in.FAILURE_KIND" --rawfile refused "${WORK}/in.REFUSED" \
   --rawfile files "$FILES" --slurpfile said "$1" '
   def text($max): if type == "string" and length > 0 then .[0:$max] else null end;
   def object: if type == "object" then . else null end;
@@ -567,7 +569,11 @@ jq -n \
     agent_model: ($r.agent_model | text(120)),
     tests: (if $details then ($r.tests | if type == "array" then . else null end) else null end),
     test_check: (if $details then ($r.test_check | object) else null end),
-    unavailable: (if $details then ($r.unavailable | if type == "array" and length > 0 then .[0:100] else null end) else null end)
+    unavailable: (if $details then ($r.unavailable | if type == "array" and length > 0 then .[0:100] else null end) else null end),
+    refused_addresses: (if $details then
+        ([$refused | fromjson? | arrays[] | strings | select(test("\\A[A-Za-z0-9._?*-]{1,60}:[0-9]{1,5}\\z"))]
+          | if length > 0 then .[0:20] else null end)
+      else null end)
   }' > "${WORK}/result.json" || return 1
   # The key set must be exactly the contract, and Tamma must be able to read it.
   jq -e --arg keys "$TAMMA_RESULT_KEYS" '(keys_unsorted | sort) == ($keys | split(" ") | sort)' "${WORK}/result.json" >/dev/null \

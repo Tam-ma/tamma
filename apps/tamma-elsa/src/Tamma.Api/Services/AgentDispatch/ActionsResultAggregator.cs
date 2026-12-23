@@ -225,6 +225,7 @@ public sealed class ActionsResultAggregator : IActionsResultAggregator
             Tests = unusable is null ? artifact?.Tests : null,
             TestCheck = unusable is null ? artifact?.TestCheck : null,
             Unavailable = unusable is null ? artifact?.Unavailable : null,
+            RefusedAddresses = unusable is null ? artifact?.RefusedAddresses : null,
             ExactCheck = unusable is null ? exact?.Strings : null,
             CorrelationId = request.CorrelationId,
         };

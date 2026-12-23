@@ -128,6 +128,7 @@ public sealed class AgentResultCollectorService : IAgentResultCollectorService
             Tests: response.Tests,
             TestCheck: response.TestCheck,
             Unavailable: response.Unavailable,
+            RefusedAddresses: response.RefusedAddresses,
             ExactCheck: response.ExactCheck,
             CommitShaFromResult: response.CommitShaFromResult);
     }

@@ -91,7 +91,8 @@ public static class AgentResultArtifactParser
                 AgentModel: ReadModelId(root, "agent_model"),
                 Tests: ReadTests(root),
                 TestCheck: ReadTestCheck(root),
-                Unavailable: ReadUnavailable(root));
+                Unavailable: ReadUnavailable(root),
+                RefusedAddresses: ReadRefusedAddresses(root));
         }
         catch (JsonException)
         {
@@ -240,6 +241,22 @@ public static class AgentResultArtifactParser
         }
         return list.Count == 0 ? null : list;
     }
+
+    /// <summary>
+    /// The <c>refused_addresses</c> list: name:port, in the runner's own shape. Anything else is
+    /// dropped, since the names are text the agent chose. Null when nothing is left.
+    /// </summary>
+    internal static IReadOnlyList<string>? ReadRefusedAddresses(JsonElement root)
+    {
+        if (!root.TryGetProperty("refused_addresses", out var rs) || rs.ValueKind != JsonValueKind.Array) return null;
+        var list = rs.EnumerateArray()
+            .Where(r => r.ValueKind == JsonValueKind.String).Select(r => r.GetString()!)
+            .Where(r => RefusedAddress.IsMatch(r)).Take(20).ToList();
+        return list.Count == 0 ? null : list;
+    }
+
+    private static readonly System.Text.RegularExpressions.Regex RefusedAddress =
+        new(@"\A[A-Za-z0-9._?*-]{1,60}:[0-9]{1,5}\z", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
 
     /// <summary>
     /// The <c>exact_check</c> list: each entry with an id shaped like <c>ASK-2.1</c>, a known

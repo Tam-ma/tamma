@@ -102,14 +102,14 @@ env:
   TAMMA_ANTHROPIC_ADDRESS: 'https://api.anthropic.com'
   # SHA-256 of the runner files from the dispatched commit. If you customize
   # a file, update its hash here in the same commit.
-  TAMMA_SHA256_RUN_CLAUDE_CODE: '3c692b3ad55b1b0531d204ad924200f0714b7d367c7d67ca461f7ba228b14fd4'
+  TAMMA_SHA256_RUN_CLAUDE_CODE: '9984002dbfc6ecd701016d9d0d76480c29d13a6325e2cfaaf176a7c3f75d55f6'
   TAMMA_SHA256_RUN_SECURITY_SCAN: '135616177fe4e458a2846bb5dac77e2d6d2b29e0ef7d32996870ccf767e0a47a'
   TAMMA_SHA256_COLLECT_RESULTS: '8774efa8a34bf5ac3686b59351a943974dc873c0e2ffb628cb0f62620b13c0bd'
-  TAMMA_SHA256_DELIVER_CHANGES: 'f4f1dc7f266bb371092a395387b5f86718a2cdee4dd906444de3f0325beee830'
+  TAMMA_SHA256_DELIVER_CHANGES: '41f99560dcc100dfeadfc3627114d92a37d522591760cb3fcf95689ce277339d'
   TAMMA_SHA256_CHECK_SECRET_PATHS: '60bb205fd19f03c602c1870c65afa1018ccd25dd02aa885542e19d7276efed30'
   TAMMA_SHA256_SECRET_PATHS_SPEC: 'b22026bdcd9314fe343e23f017d43f00bda0e213680475abd05a1b8a916bf8e6'
-  TAMMA_SHA256_AGENT_NETWORK: '7cab2729e4444ccef4051d960bac549a23d731a38cb1306f6fe35d5c0c70b6d1'
-  TAMMA_SHA256_AGENT_USER: 'd6e4b8563f335d467899797ae7a3b5ca7c30bd5ae4b6a3969d474544e03c7426'
+  TAMMA_SHA256_AGENT_NETWORK: '1d5825f652375116ffa9b9a3b9a5bee2a430d424f8d4fd5791c78caeb50b5141'
+  TAMMA_SHA256_AGENT_USER: 'a5fce2bc5dc164fb189420aa2d04d144a05946fa36c598f76c46c6fb473b359f'
   TAMMA_SHA256_TAMMA_CHANNEL: 'f8bf4a1f75e7db28c88f21306ed4530949b43ad3b7dc4eaec026b5f956105177'
 
 jobs:
@@ -193,23 +193,24 @@ jobs:
       base_sha: ${{ steps.prepare.outputs.base_sha }}
       started_at: ${{ steps.prepare.outputs.started_at }}
       problem: ${{ steps.user.outputs.problem }}
-      blocked: ${{ steps.network.outputs.blocked }}
+      refused: ${{ steps.network.outputs.refused }}
 
     steps:
       # ── 0. Put a reused machine back in order. ──
-      # When an earlier job was killed before its last step, its two users and their
+      # When an earlier job was killed before its last step, its users and their
       # files are still there, and the checkout could not replace them. Nothing of the
       # repository is on the machine yet, so this is written out here. The user names and
-      # the mark are agent-user.sh's.
+      # the mark are agent-user.sh's; its firewall rules go when that starts.
       - name: Clean up after an ended run
         run: |
           export PATH=/usr/sbin:/usr/bin:/sbin:/bin
           root() { if [ "$(id -u)" = 0 ]; then "$@"; else sudo -n "$@"; fi; }
           id="$(printf '%s' "${RUNNER_NAME:-runner} ${GITHUB_WORKSPACE}" | cksum | cut -d' ' -f1)"
           left=""
-          for user in "tamma-agent-$id" "tamma-proxy-$id"; do
+          for user in "tamma-agent-$id" "tamma-proxy-$id" "tamma-net-$id"; do
             case "$(getent passwd "$user" 2>/dev/null)" in *":made by the Tamma runner:"*) ;; *) continue ;; esac
             left=yes
+            root find /var/spool/cron /var/spool/at -type f -user "$user" -delete 2>/dev/null || true
             for _ in 1 2 3 4 5; do root pkill -KILL -u "$user" || break; sleep 0.2; done
             root userdel "$user" || root userdel --force "$user" || true
             root rm -rf "/home/$user"
@@ -1036,6 +1037,7 @@ jobs:
           TAMMA_REMOTE_URL: ${{ github.server_url }}/${{ github.repository }}
           TAMMA_JOB_RESULT: ${{ needs.tamma-agent.result }}
           TAMMA_JOB_PROBLEM: ${{ needs.tamma-agent.outputs.problem }}
+          TAMMA_REFUSED: ${{ needs.tamma-agent.outputs.refused }}
           TAMMA_AGENT_OUTCOME: ${{ needs.tamma-agent.outputs.agent_outcome }}
           TAMMA_BASE_SHA: ${{ needs.tamma-agent.outputs.base_sha }}
           TAMMA_STARTED_AT: ${{ needs.tamma-agent.outputs.started_at }}
@@ -1069,7 +1071,7 @@ jobs:
               error_message: "The Tamma runner on the default branch does not match the one on this branch, so nothing was delivered. Install the same runner version on the default branch, then merge it into this branch.",
               agent_log_summary: null, tokens_used: 0, duration_seconds: 0, agent_provider: $provider,
               agent_version: null, review: null, security_scan: null, report: null, hygiene: null,
-              failure_kind: null, phases: null, agent_model: null, tests: null, test_check: null, unavailable: null
+              failure_kind: null, phases: null, agent_model: null, tests: null, test_check: null, unavailable: null, refused_addresses: null
             }' > "$TAMMA_OUT_DIR/result.json"
 
       # ── Hand the result to Tamma. This is the contract. ──
@@ -1099,7 +1101,6 @@ jobs:
           ISSUE_NUMBER: ${{ inputs.issue_number }}
           SESSION_ID: ${{ inputs.tamma_session_id }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          BLOCKED: ${{ needs.tamma-agent.outputs.blocked }}
         run: |
           set -euo pipefail
           result="${RUNNER_TEMP}/tamma-out/result.json"
@@ -1111,6 +1112,7 @@ jobs:
           err="$(jq -r '.error_message // "" | .[0:1000]' "$result" 2>/dev/null | tr '\r\n`' "  '" | sed 's/ *$//' || echo '')"
           elsewhere="$(jq -r '.unavailable // [] | (.[0:5][] | "- `\(.name[0:100] | gsub("[`[:cntrl:]]"; " "))` needs \(if .needs == "docker" then "Docker" else "sudo" end)"),
             (if length > 5 then "- and \(length - 5) more" else empty end)' "$result" 2>/dev/null || echo '')"
+          refused="$(jq -r '.refused_addresses // [] | (.[0:10] | map("`\(.)`") | join(", ")) + (if length > 10 then " and \(length - 10) more" else "" end)' "$result" 2>/dev/null || echo '')"
           if [ "$success" = "true" ]; then icon='OK'; else icon='FAILED'; fi
           {
             echo "**Tamma agent ${icon}** (session \`${SESSION_ID}\`) — success: \`${success}\`, files changed: \`${files}\`."
@@ -1119,6 +1121,10 @@ jobs:
               echo
               echo "Not run in the agent's job, which has no Docker and no sudo; your CI runs it:"
               printf '%s\n' "$elsewhere"
+            fi
+            if [ -n "$refused" ]; then
+              echo
+              echo "Addresses the agent's job was not allowed to reach: ${refused}. To allow one, add it to the repository variable \`TAMMA_ALLOWED_HOSTS\`."
             fi
             echo
             echo "[Run log](${RUN_URL}) · runner v${TAMMA_RUNNER_VERSION}"
