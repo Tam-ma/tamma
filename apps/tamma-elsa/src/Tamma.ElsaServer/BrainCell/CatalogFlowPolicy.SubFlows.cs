@@ -72,7 +72,7 @@ public static partial class CatalogFlowPolicy
                          ("read_only", stage.ReadOnly is not null),
                      })
                 if (set) Error($"{field} cannot be used with sub_flow: the stage runs no step of its own");
-            if (stage.ForEach is not null && stage.Output is { } output && output is not { Local: not null, Report: null, Rules: null, ResultFrom: null })
+            if (stage.ForEach is not null && stage.Output is { } output && output is not { Local: not null, Report: null, Rules: null, ResultFrom: null, RepairTurns: null })
                 Error("with sub_flow, output has only local");
             if (stage.ReadsStages is not null) Error("reads_stages cannot be used with sub_flow; use sub_flow.reads_stages");
         }

@@ -82,7 +82,7 @@ In `desktop-debug` the capped reviews are `root_cause_review` (when the rounds a
 | The clarifying questions | `answer`, `proceed` | `escalate` |
 | Not reproduced | `no_repro` | `more_info`, `escalate` |
 | No root cause | nothing | `more_info`, `escalate` |
-| A blocked step | `retry`, which keeps every counter as it is | `abort` |
+| A blocked step | `retry` once, which keeps every counter as it is | `abort`; `retry` when the same stage is blocked again and no step succeeded since |
 | A step that keeps failing, comes back without evidence or gives the same result after an answer; a fix that is rejected or hides the symptom | nothing | `retry`, `abort` |
 | A stuck fix review whose one extra round is not used up | `retry` with a direction | the rest |
 | A stuck fix review after that round, a capped review, and filing an issue | nothing | everything |

@@ -198,6 +198,22 @@ The three filters are optional and only narrow the list. Response (newest first,
   else gets `{"runs": []}`, never an error. Nothing is resumed: the client answers with the
   normal `respond` / `next-step` calls, using the `bookmark_token` from this list.
 
+### When a run cannot be loaded
+
+Next-step, respond, resume, events and cancel load the run first.
+
+| Answer | Meaning |
+|---|---|
+| `404 unknown_instance` | The run does not exist, or it is another tenant's, seat's or pool's. The client may let it go. |
+| `503 instance_unavailable` | The run could not be loaded right now, for example because the database did not answer. Nothing was changed; ask again. The cell logs why. |
+
+A child that cannot be loaded gives the same `503` when its parent takes in its result or expires.
+
+An event list that cannot be read is never overwritten. `/workflows/events` then answers `200` with no events and
+`"history_incomplete": true`, also for a run that has ended. When the run's next event comes, the cell sets the
+unreadable list aside as it is, logs an error without its content, and goes on in a new list. The answer keeps
+`"history_incomplete": true`, and the new list starts with the event `run.history_incomplete`. The event numbers go on from the last one that can still be seen.
+
 ### `POST /workflows/cancel`
 
 ```json
@@ -326,13 +342,14 @@ Then an `auto` answer for any other option, or an answer without `answered_by`, 
 | Flow | Options the Orchestrator may pick |
 |---|---|
 | `desktop-requirements` | `answer`; `change` until as many changes were asked for as the flow has question rounds (3 by default); `approve` only when no assumption may change existing behaviour |
-| `desktop-coding` | `retry` at `needs_debug`, at `blocked`, and in a stuck self-review whose one extra round is not used up |
-| `desktop-debug` | `answer`, `proceed`, `no_repro`, and `retry` at `blocked` and in a stuck fix review whose one extra round is not used up |
+| `desktop-coding` | `retry` at `needs_debug`, once at a `blocked` stage, and in a stuck self-review whose one extra round is not used up |
+| `desktop-debug` | `answer`, `proceed`, `no_repro`, and `retry` once at a `blocked` stage and in a stuck fix review whose one extra round is not used up |
 | `desktop-issue-cycle`, `desktop-subtask`, `desktop-triage` | none |
 
 Everywhere else `retry` and `more_info` start the attempts or rounds over, so they are the person's: `retries_exhausted`,
 `same_result_after_answer`, `step_failed`, `evidence_missing`, `fix_rejected`, `fix_masks_symptom`, `round_cap_reached`,
 `not_reproduced` and `no_root_cause`. At `blocked`, an automatic `retry` keeps every counter as it is.
+When the same stage is blocked again and no step succeeded since, `retry` there is the person's.
 
 So no automatic answer gets a run past its limits, stops it, approves or declines an action, or finishes work as done with open findings.
 A deadline changes none of this: when it passes, the wait takes its own expiry path.

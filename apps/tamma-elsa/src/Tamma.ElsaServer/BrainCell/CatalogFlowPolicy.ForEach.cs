@@ -158,10 +158,6 @@ public static partial class CatalogFlowPolicy
 
     internal static bool HasRepeatedChanges(CatalogFlowSpec spec) => spec.Stages.Any(RepeatsChanges);
 
-    /// <summary>True when the run can come back to a stage without a person who chose to.</summary>
-    internal static bool RunsAgainByItself(CatalogFlowSpec spec, CatalogStageSpec stage)
-        => new StageGraph(spec).RunsAgainByItself(IndexOf(spec.Stages, stage.StageId));
-
     private static void ValidateForEach(List<CatalogStageSpec> stages, List<string> errors)
     {
         for (var i = 0; i < stages.Count; i++)

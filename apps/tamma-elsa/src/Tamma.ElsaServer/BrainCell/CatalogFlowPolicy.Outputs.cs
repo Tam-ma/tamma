@@ -29,6 +29,11 @@ public sealed record CatalogOutput
     [JsonPropertyName("local")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public Dictionary<string, JsonElement>? Local { get; init; }
+
+    /// <summary>How often the client may ask the model to correct a result that does not fit, 0 to 3. Left out means 1. Only the client counts them.</summary>
+    [JsonPropertyName("repair_turns")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? RepairTurns { get; init; }
 }
 
 /// <summary>The type of one reported value: exactly one of these.</summary>
@@ -99,6 +104,7 @@ public static partial class CatalogFlowPolicy
     public const int MaxLocalFields = 16;
     public const int MaxLocalItems = 100;
     public const int MaxLocalChars = 10_000;
+    public const int MaxRepairTurns = 3;
 
     public const string ReasonOutputInvalid = "output_invalid";
 
@@ -157,6 +163,7 @@ public static partial class CatalogFlowPolicy
             if (stage.IsGate) Error("a gate has no output");
             if (stage.OnlyOnFail && stage.ForEach is not null) Error("output cannot be used on an only_on_fail stage with for_each, which may have nothing to do");
             if (output.Report is null && output.Local is null) Error("output has a report, a local part or both");
+            if (output.RepairTurns is < 0 or > MaxRepairTurns) Error($"output.repair_turns is 0 to {MaxRepairTurns}");
 
             var report = output.Report ?? new();
             if (output.Report is not null && report.Count is 0 or > CatalogReport.MaxFields) Error($"output.report has 1 to {CatalogReport.MaxFields} fields");

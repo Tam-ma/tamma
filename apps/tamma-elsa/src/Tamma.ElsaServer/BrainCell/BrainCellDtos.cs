@@ -1371,6 +1371,11 @@ public sealed class RunEventsResponse
     [JsonPropertyName("workflow_version")] public required string WorkflowVersion { get; init; }
     [JsonPropertyName("events")] public List<RunEventDto> Events { get; init; } = new();
 
+    /// <summary>True when earlier events of the run could not be read, so <see cref="Events"/> is not its whole history; absent otherwise.</summary>
+    [JsonPropertyName("history_incomplete")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? HistoryIncomplete { get; init; }
+
     [JsonPropertyName("run_context")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public RunContext? RunContext { get; init; }

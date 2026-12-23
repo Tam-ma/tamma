@@ -316,7 +316,10 @@
       ],
       "activities_added": [],
       "inputs_added": [],
-      "spec_fields_added": [],
+      "spec_fields_added": [
+        "stages.output.repair_turns",
+        "stages.routes.revise back from a delivery"
+      ],
       "coded_rules_added": [
         "desktop-issue-cycle unverified_change",
         "desktop cycles assumptions",

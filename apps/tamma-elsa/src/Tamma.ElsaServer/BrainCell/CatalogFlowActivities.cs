@@ -99,7 +99,8 @@ public class InitCatalogFlow : CodeActivity
             ElsaBrainCellBridgeService.DepthOf(context.WorkflowExecutionContext.Properties),
             context.TryGetWorkflowInput<string>(CatalogFlowPolicy.FlowInputs, out var inputs) && !string.IsNullOrWhiteSpace(inputs)
                 ? JsonSerializer.Deserialize<Dictionary<string, string>>(inputs)
-                : null);
+                : null)
+            with { RepeatableFlows = ElsaBrainCellBridgeService.RepeatableFlowsOf(context.WorkflowExecutionContext.Properties) };
 
         StateJson.Set(context, CatalogFlowPolicy.Serialize(initial));
         RunContextRules.RecordStart(context, initial.CurrentStageId);

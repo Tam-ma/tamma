@@ -80,6 +80,9 @@ public static class BrainFlowSubflows
         IEnumerable<string> Problems(BrainFlowFile file, string[] path)
         {
             foreach (var problem in OfferProblems(file)) yield return problem;
+            // What the flows below do can also decide it for a stage with a call of its own.
+            foreach (var stage in RunAgain(file).Where(s => s.SubFlow is null))
+                yield return $"{file.Key}, stage '{stage.StageId}': only a person's choice may run this stage again: it changes something";
             foreach (var stage in specs[file.Key]?.Stages ?? new())
             {
                 if (stage.SubFlow is not { } sub) continue;
@@ -102,20 +105,34 @@ public static class BrainFlowSubflows
                 if (!byKey.TryGetValue($"{sub.WorkflowId}@{pin}", out var child))
                 {
                     yield return $"{at}: {sub.WorkflowId}@{pin} is not here";
+                    if (RunsAgain(file, stage)) yield return $"{at}: only a person's choice may run {sub.WorkflowId}@{pin} again: what it changes is not known";
                     continue;
                 }
-                foreach (var problem in CallProblems(stage, sub, child, specs[file.Key]!)) yield return $"{at}: {problem}";
+                foreach (var problem in CallProblems(file, stage, sub, child, specs[file.Key]!)) yield return $"{at}: {problem}";
                 foreach (var problem in Problems(child, path.Append(sub.WorkflowId).ToArray())) yield return problem;
             }
         }
 
-        // The flow itself, or one below it.
-        bool Anywhere(BrainFlowFile file, Func<CatalogFlowSpec, bool> holds, int level = 1)
-            => specs[file.Key] is { } spec && (holds(spec)
-                || (level < MaxDepth && SubFlowsOf(spec).Any(s => PinOf(file, s) is { } pin
-                    && byKey.TryGetValue($"{s.WorkflowId}@{pin}", out var below) && Anywhere(below, holds, level + 1))));
+        // What the flow of a stage does again, or one below it. A flow that is not here can do anything.
+        CatalogFlowPolicy.StageChange ChangeOf(BrainFlowFile file, CatalogStageSpec stage, int level = 1)
+            => level < MaxDepth && PinOf(file, stage.SubFlow!) is { } pin && byKey.TryGetValue($"{stage.SubFlow!.WorkflowId}@{pin}", out var child) && specs[child.Key] is { } spec
+                ? CatalogFlowPolicy.ChangeOf(spec, s => ChangeOf(child, s, level + 1))
+                : CatalogFlowPolicy.StageChange.Other;
 
-        IEnumerable<string> CallProblems(CatalogStageSpec stage, CatalogSubFlow sub, BrainFlowFile child, CatalogFlowSpec caller)
+        bool Edits(BrainFlowFile file, CatalogStageSpec stage, int level = 1)
+            => level < MaxDepth && PinOf(file, stage.SubFlow!) is { } pin && byKey.TryGetValue($"{stage.SubFlow!.WorkflowId}@{pin}", out var child) && specs[child.Key] is { } spec
+                && spec.Stages.Any(s => CatalogFlowPolicy.Edits(s, below => Edits(child, below, level + 1)));
+
+        // The same rule as for a stage's own calls.
+        IReadOnlyList<CatalogStageSpec> RunAgain(BrainFlowFile file)
+            => specs[file.Key] is { UsesRoutes: true } spec
+                ? CatalogFlowPolicy.RepeatedChanges(spec, s => ChangeOf(file, s),
+                    orchestrator: file.RequiresEngine >= CatalogFlowPolicy.OrchestratorRepeatsRefusedSince, childEdits: s => Edits(file, s))
+                : Array.Empty<CatalogStageSpec>();
+
+        bool RunsAgain(BrainFlowFile file, CatalogStageSpec stage) => RunAgain(file).Contains(stage);
+
+        IEnumerable<string> CallProblems(BrainFlowFile file, CatalogStageSpec stage, CatalogSubFlow sub, BrainFlowFile child, CatalogFlowSpec caller)
         {
             var (contract, wrong) = ReadContract(child);
             if (specs[child.Key] is not { } spec || contract is null || wrong is not null)
@@ -151,8 +168,8 @@ public static class BrainFlowSubflows
             if (!contract.GivesData && !perTarget && caller.Stages.Any(s => s.ForEach?.FromStage == stage.StageId))
                 yield return $"a for_each takes its targets from {child.Key}, which declares no output but its codes";
             if (!caller.UsesRoutes) yield break;
-            if (CatalogFlowPolicy.RunsAgainByItself(caller, stage) && Anywhere(child, CatalogFlowPolicy.HasRepeatedChanges))
-                yield return $"only a person's choice may run {child.Key} again: it has a stage whose for_each, call or after changes something";
+            if (RunsAgain(file, stage))
+                yield return $"only a person's choice may run {child.Key} again: it, or a flow it starts, has a stage whose for_each, call or after changes something";
             // Such a stage has one result for all its flows, so an outcome of one of them has no route.
             if (perTarget) yield break;
             own.Add(CatalogFlowPolicy.OutcomeCompleted);

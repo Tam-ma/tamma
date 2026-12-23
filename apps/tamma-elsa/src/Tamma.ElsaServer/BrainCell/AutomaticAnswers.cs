@@ -55,10 +55,9 @@ public static class AutomaticAnswers
             _ => false,
         };
 
-    /// <summary>At a blocked step the counters stay (<see cref="KeepsCounters"/>); a stuck review has one extra round.</summary>
+    /// <summary>One each: past a blocked step, where the counters stay (<see cref="KeepsCounters"/>), until a step succeeds; and in a stuck review.</summary>
     private static bool MayRetry(DesktopStepDirective wait, bool roundLeft)
-        => wait.WaitReasonCode == "blocked"
-           || (roundLeft && wait.WaitReasonCode is (DesktopReviewProgress.StuckReason or DesktopReviewSettle.ReasonApproval));
+        => roundLeft && wait.WaitReasonCode is ("blocked" or DesktopReviewProgress.StuckReason or DesktopReviewSettle.ReasonApproval);
 
     /// <summary>Puts the open wait's round on the run, or takes it off. A property, so a flow version that knows nothing of it needs no change.</summary>
     public static void SetOnWait(ActivityExecutionContext context, PendingHumanWait? wait)

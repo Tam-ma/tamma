@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using Elsa.Workflows;
 using Elsa.Workflows.State;
+using Microsoft.Extensions.Logging;
 using Tamma.Activities.Core;
 
 namespace Tamma.Activities.BrainCell;
@@ -27,6 +28,9 @@ public static class DesktopStepMailbox
 
     /// <summary>Workflow-instance property holding the persisted run/stage event ledger (JSON array).</summary>
     public const string EventsProperty = "Tamma:BrainCell:Events";
+
+    /// <summary>An event list that could not be read, exactly as it was stored. A second one gets <c>:2</c>, and so on.</summary>
+    public const string UnreadableEventsProperty = "Tamma:BrainCell:EventsUnreadable";
 
     /// <summary>Instance property: the Brain flow (definition id) the run executes; stamped on every run event.</summary>
     public const string FlowIdProperty = "Tamma:BrainCell:FlowId";
@@ -404,6 +408,9 @@ public static class DesktopRunEventKinds
     public const string InsistAcknowledged = "insist.acknowledged";
     public const string RunInterrupted = "run.interrupted";
     public const string StepSkipped = "step.skipped";
+
+    /// <summary>The events before this one could not be read. The cell keeps them, and goes on in a new list that starts here.</summary>
+    public const string HistoryIncomplete = "run.history_incomplete";
 }
 
 /// <summary>
@@ -455,7 +462,7 @@ public static class DesktopEventLedger
             ReasonCode = reasonCode,
             Origin = origin,
             Acceptance = acceptance,
-        });
+        }, LoggerOf(context), context.WorkflowExecutionContext.Id);
 
         // Mirror into tamma:events so SaaS cells also drain to DCB via EventPersistenceMiddleware.
         var data = new Dictionary<string, object?> { ["seq"] = nextSeq, ["kind"] = kind };
@@ -504,7 +511,7 @@ public static class DesktopEventLedger
         {
             AtMs = time.GetUtcNow().ToUnixTimeMilliseconds(), Kind = DesktopRunEventKinds.RunFinished,
             StageId = stageId, Outcome = outcome, ReasonCode = reasonCode,
-        });
+        }, LoggerOf(context), context.WorkflowExecutionContext.Id);
         props[BrainRunEndEvent.EndProperty] = flowOutcome ?? string.Empty;
         var end = BrainRunEndEvent.From(context.WorkflowExecutionContext.Id, props)!;
         end.ActivityId = context.Activity.Id;
@@ -559,9 +566,19 @@ public static class DesktopEventLedger
     private static string? PropertyText(IDictionary<string, object> props, string key)
         => props.TryGetValue(key, out var raw) && DesktopStepMailbox.ExtractString(raw) is { Length: > 0 } text ? text : null;
 
-    public static uint AppendTo(IDictionary<string, object> props, DesktopRunEvent ev)
+    public static uint AppendTo(IDictionary<string, object> props, DesktopRunEvent ev, ILogger? logger = null, string? instanceId = null)
     {
-        var list = ReadFromProperty(props.TryGetValue(DesktopStepMailbox.EventsProperty, out var raw) ? raw : null);
+        var raw = props.TryGetValue(DesktopStepMailbox.EventsProperty, out var value) ? value : null;
+        var list = TryRead(raw);
+        if (list is null)
+        {
+            // Never overwritten: that would lose the run's history.
+            var kept = DesktopStepMailbox.UnreadableEventsProperty;
+            for (var n = 2; props.ContainsKey(kept); n++) kept = $"{DesktopStepMailbox.UnreadableEventsProperty}:{n}";
+            props[kept] = raw!;
+            logger?.LogError("The stored events of instance {InstanceId} cannot be read. They are kept in {Property}; a new list starts", instanceId, kept);
+            list = new() { new() { Seq = LastSeqIn(raw) + 1u, AtMs = ev.AtMs, Kind = DesktopRunEventKinds.HistoryIncomplete } };
+        }
         var nextSeq = list.Count == 0 ? 1u : list[^1].Seq + 1u;
         if (list.Count >= DesktopStepMailbox.MaxEventsPerRun)
             list.RemoveAt(0);
@@ -581,14 +598,33 @@ public static class DesktopEventLedger
         return afterSeq == 0 ? all : all.Where(e => e.Seq > afterSeq).ToList();
     }
 
-    internal static List<DesktopRunEvent> ReadEvents(IDictionary<string, object> props)
-        => ReadFromProperty(props.TryGetValue(DesktopStepMailbox.EventsProperty, out var raw) ? raw : null);
+    /// <summary>The same, or null when what is stored cannot be read.</summary>
+    public static List<DesktopRunEvent>? TryReadEvents(WorkflowState state, uint afterSeq = 0)
+    {
+        var all = TryRead(state.Properties.TryGetValue(DesktopStepMailbox.EventsProperty, out var raw) ? raw : null);
+        return afterSeq == 0 ? all : all?.Where(e => e.Seq > afterSeq).ToList();
+    }
 
-    private static List<DesktopRunEvent> ReadFromProperty(object? value)
+    /// <summary>True when an earlier part of the run's events could not be read and was set aside.</summary>
+    public static bool IsHistoryIncomplete(WorkflowState state) => state.Properties.ContainsKey(DesktopStepMailbox.UnreadableEventsProperty);
+
+    internal static List<DesktopRunEvent> ReadEvents(IDictionary<string, object> props)
+        => TryRead(props.TryGetValue(DesktopStepMailbox.EventsProperty, out var raw) ? raw : null) ?? new();
+
+    /// <summary>The stored list; empty when there is none, null when it cannot be read.</summary>
+    private static List<DesktopRunEvent>? TryRead(object? value)
     {
         var json = DesktopStepMailbox.ExtractString(value);
         if (string.IsNullOrWhiteSpace(json)) return new();
-        try { return JsonSerializer.Deserialize<List<DesktopRunEvent>>(json, WireJson) ?? new(); }
-        catch (JsonException) { return new(); }
+        try { return JsonSerializer.Deserialize<List<DesktopRunEvent>>(json, WireJson) is { } all && all.All(e => e is not null) ? all : null; }
+        catch (JsonException) { return null; }
     }
+
+    /// <summary>The highest event number that can still be seen in a list that cannot be read, so a client that asks for events after its last one gets the new ones. 0 when none can.</summary>
+    private static uint LastSeqIn(object? value)
+        => System.Text.RegularExpressions.Regex.Matches(DesktopStepMailbox.ExtractString(value) ?? string.Empty, "\"seq\":([0-9]{1,8})(?![0-9])")
+            .Select(m => uint.Parse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture)).DefaultIfEmpty().Max();
+
+    private static ILogger? LoggerOf(ActivityExecutionContext context)
+        => context.GetService<ILoggerFactory>()?.CreateLogger(typeof(DesktopEventLedger));
 }

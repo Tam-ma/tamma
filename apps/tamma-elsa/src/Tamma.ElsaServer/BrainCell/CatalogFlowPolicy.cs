@@ -367,6 +367,10 @@ public sealed record CatalogFlowState
     /// <summary>The answers for hashes that are still locked with the same value, the latest last.</summary>
     public List<CatalogBoundAnswer>? BoundAnswers { get; init; }
 
+    /// <summary>The flows it may start again without harm: neither they nor what they start changes something each time. A flow that is not here counts as one that does.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? RepeatableFlows { get; init; }
+
     /// <summary>What this one transition skipped, for the audit trail. Not saved.</summary>
     [JsonIgnore] public IReadOnlyList<string> JustSkipped { get; init; } = Array.Empty<string>();
 
@@ -586,6 +590,10 @@ public static partial class CatalogFlowPolicy
 
     /// <summary>The engine version a spec needs (<see cref="BrainEngine.SpecFieldsIntroduced"/>); 1 when it cannot be read.</summary>
     public static int RequiredEngine(string? specJson)
+        => Math.Max(EngineOfFields(specJson), RevisesADelivery(specJson) ? BrainEngine.SpecFieldsIntroduced[BrainEngine.SpecReviseDelivery] : 1);
+
+    /// <summary>The same for the fields alone. It does not look at the routes, so the checker can use it.</summary>
+    private static int EngineOfFields(string? specJson)
     {
         if (string.IsNullOrWhiteSpace(specJson)) return 1;
         try
@@ -612,6 +620,7 @@ public static partial class CatalogFlowPolicy
                 if (stage is not null && RunsFlowPerTarget(stage)) Need(BrainEngine.SpecForEachFlow);
                 if (stage?.When is not null) Need(BrainEngine.SpecWhen);
                 if (stage?.Output is not null) Need(BrainEngine.SpecOutput);
+                if (stage?.Output?.RepairTurns is not null) Need(BrainEngine.SpecRepairTurns);
                 if (stage?.Hash is not null) Need(BrainEngine.SpecHash);
                 if (stage?.Binds is not null) Need(BrainEngine.SpecBinds);
                 if (stage?.Timeout is not null) Need(BrainEngine.SpecTimeout);
@@ -1263,7 +1272,9 @@ public static partial class CatalogFlowPolicy
         if (proofState == ProofOutcome.Failed)
             return FailOrRetry(progressed, stage, proofReason!, $"Stage '{stage.StageId}' failed proof validation ({proofReason}).", mayRetry);
         progressed = progressed with { JustReported = CountsOf(stage, receipt) };
-        if (stage.Call is not null && proofState != ProofOutcome.NeedsRevision && receipt.ActionOutcome != ActionOutcome.Done)
+        // A call that asks for revision did nothing, so it does not say done. Its revise route decides, when it has one.
+        var asksRevision = receipt.Status == ReceiptStatus.NeedsRevision && receipt.ActionOutcome is null && stage.Routes?.ContainsKey(CatalogRouteKeys.Revise) == true;
+        if (stage.Call is not null && proofState != ProofOutcome.NeedsRevision && !asksRevision && receipt.ActionOutcome != ActionOutcome.Done)
             return FailOrRetry(progressed, stage, "missing_action_done", $"Stage '{stage.StageId}' did not confirm its call.", mayRetry);
 
         if (proofState == ProofOutcome.NeedsRevision
