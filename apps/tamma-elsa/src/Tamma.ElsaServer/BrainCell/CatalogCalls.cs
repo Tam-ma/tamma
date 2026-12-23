@@ -72,9 +72,11 @@ internal sealed record ItemField(string Type, bool Required = false, int? MaxCha
 /// <param name="Changes">Running it twice could do something twice.</param>
 /// <param name="SinceEngine">The engine that introduced the key, when it came after its type.</param>
 /// <param name="Results">What the call can find: the stage declares exactly these as its <c>result</c>. One with a param only counts when the call has it.</param>
+/// <param name="Capability">What a client declares when it makes this call, next to <c>calls_and_fill</c> and <c>data_calls</c>. Null for a call from before engine 21.</param>
+/// <param name="MovedTo">The type the key has from <see cref="CatalogCalls.MovedInEngine"/> on. A version that declares an older engine keeps this one.</param>
 /// <param name="Flows">The shared flows of the client that the call can run. Each has params of its own, next to <see cref="CatalogCalls.LocalFlow"/>.</param>
 internal sealed record CallKey(string Key, bool Changes = true, bool Delivers = false, IReadOnlyDictionary<string, CallParam>? Params = null, int? SinceEngine = null,
-    IReadOnlyList<CallResult>? Results = null, IReadOnlyList<LocalFlow>? Flows = null);
+    IReadOnlyList<CallResult>? Results = null, IReadOnlyList<LocalFlow>? Flows = null, string? Capability = null, string? MovedTo = null);
 
 /// <summary>A small flow that lives in the client. The cell knows what it takes and hands back, never how it works.</summary>
 /// <param name="Capability">What a client declares when it has this flow. Each flow has its own, so a new one never reaches a client without it.</param>
@@ -129,6 +131,10 @@ public static partial class CatalogCalls
     /// </summary>
     public const string PrepareWorktrees = "run.worktrees.prepare";
 
+    public const string BranchDeleteLocal = "git.branch.delete.local";
+    public const string PrComment = "forge.pr.comment";
+    public const string PrReviewComment = "forge.pr.review.comment";
+
     public const int MaxId = 100;
     internal const string DeadlineMinutes = "deadline_minutes";
 
@@ -137,6 +143,9 @@ public static partial class CatalogCalls
 
     public const string GitAction = "git_action";
     public const string TrackerAction = "tracker_action";
+
+    /// <summary>An action on the code host.</summary>
+    public const string ForgeAction = "forge_action";
     public const string HygieneAction = "hygiene_action";
     public const string ProjectProbe = "project_probe";
     public const string VerifyGate = "verify_gate";
@@ -186,6 +195,15 @@ public static partial class CatalogCalls
             new(RepoGitPolicy.Apply),
             new($"{RepoGitPolicy.GitCommitPushId}.{RepoGitPolicy.Commit}"),
             new($"{RepoGitPolicy.GitCommitPushId}.{RepoGitPolicy.Push}", Delivers: true),
+            OnItems(BranchDeleteLocal, BranchItem) with
+            {
+                SinceEngine = BrainFlows.BrainEngine.SpecFieldsIntroduced[BrainFlows.BrainEngine.SpecBranchDeleteLocal], Capability = BrainCellCapabilities.GitBranchDeleteLocal,
+            },
+        },
+        [ForgeAction] = new CallKey[]
+        {
+            OnItems(PrComment, PrCommentItem) with { SinceEngine = ForgeActionEngine, Capability = BrainCellCapabilities.ForgePrComment },
+            OnItems(PrReviewComment, PrReviewItem) with { SinceEngine = ForgeActionEngine, Capability = BrainCellCapabilities.ForgePrReviewComment },
         },
         [TrackerAction] = new CallKey[]
         {
@@ -210,10 +228,9 @@ public static partial class CatalogCalls
             OnItems("tracker.issue.comment", ("issue", new("id", true)), ("body", Body)),
             OnItems("tracker.issue.label", ("issue", new("id", true)), ("add", new("text_list")), ("remove", new("text_list"))),
             OnItems("tracker.doc.publish", ("title", new("text", true, MaxIssueTitle)), ("file", new("text", true))),
-            OnItems("forge.pr.comment", ("pr", new("id")), ("body", Body), ("reply_to", new("id"))),
-            OnItems("forge.pr.review.comment", ("pr", new("id")), ("verdict", new("text", true, Values: new[] { "approve", "request_changes", "comment" })), ("body", Body),
-                ("comments", new("list", Item: Fields(("path", new("text", true)), ("line", new("number", true)), ("body", Body))))),
-            OnItems("git.branch.delete.local", ("branch", new("text", true))),
+            OnItems(PrComment, PrCommentItem) with { MovedTo = ForgeAction },
+            OnItems(PrReviewComment, PrReviewItem) with { MovedTo = ForgeAction },
+            OnItems(BranchDeleteLocal, BranchItem) with { MovedTo = GitAction },
             // The exact commit is named, so a release never follows a branch that moved after the approval.
             OnItems(ReleasePublish, ("tag", new("text", true, MaxTag)), ("commit", new("text", true, Pattern: CommitPattern)), ("title", new("text", MaxChars: MaxIssueTitle)),
                 ("notes", new("text", MaxChars: MaxItemBody))) with { SinceEngine = ReleasePublishEngine },
@@ -246,6 +263,21 @@ public static partial class CatalogCalls
 
     private static int ReleasePublishEngine => BrainFlows.BrainEngine.SpecFieldsIntroduced[BrainFlows.BrainEngine.SpecReleasePublish];
 
+    private static int ForgeActionEngine => BrainFlows.BrainEngine.SpecFieldsIntroduced[BrainFlows.BrainEngine.SpecForgeAction];
+
+    /// <summary>The first engine whose versions may not have the old type of a key with <see cref="CallKey.MovedTo"/>.</summary>
+    internal static int MovedInEngine => ForgeActionEngine;
+
+    private static (string, ItemField)[] BranchItem => new (string, ItemField)[] { ("branch", new("text", true)) };
+
+    private static (string, ItemField)[] PrCommentItem => new (string, ItemField)[] { ("pr", new("id")), ("body", Body), ("reply_to", new("id")) };
+
+    private static (string, ItemField)[] PrReviewItem => new (string, ItemField)[]
+    {
+        ("pr", new("id")), ("verdict", new("text", true, Values: new[] { "approve", "request_changes", "comment" })), ("body", Body),
+        ("comments", new("list", Item: Fields(("path", new("text", true)), ("line", new("number", true)), ("body", Body)))),
+    };
+
     private static ItemField Body => new("text", true, MaxItemBody);
 
     /// <summary>A call for each entry of the one list it names.</summary>
@@ -277,7 +309,9 @@ public static partial class CatalogCalls
         VerifyGate => new ExactCall.VerifyGate(stageId, call.Checks!),
         GitAction => new ExactCall.GitAction(call.Key!,
             call.Params?.TryGetValue("base_ref", out var baseRef) == true ? baseRef.GetString() : null,
-            call.Params?.TryGetValue("allow_detached", out var detached) == true ? detached.GetBoolean() : null),
+            call.Params?.TryGetValue("allow_detached", out var detached) == true ? detached.GetBoolean() : null,
+            call.Params?.Where(p => p.Key is not ("base_ref" or "allow_detached")).ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal) is { Count: > 0 } rest ? rest : null),
+        ForgeAction => new ExactCall.ForgeAction(call.Key!, call.Params),
         TrackerAction => new ExactCall.TrackerAction(call.Key!, call.Params),
         HygieneAction => new ExactCall.HygieneAction(Enum.GetValues<HygieneOp>().Single(o => Wire(o) == call.Key)),
         ProjectProbe => new ExactCall.ProjectProbe(new[] { Enum.GetValues<ProjectProbeKind>().Single(p => Wire(p) == call.Key) }),
@@ -302,7 +336,7 @@ public static partial class CatalogCalls
         {
             types.Add(new JsonObject
             {
-                ["type"] = type, ["since_engine"] = sinceEngine,
+                ["type"] = type, ["since_engine"] = keys.Min(k => k.SinceEngine ?? sinceEngine),
                 ["keys"] = new JsonArray(keys.OrderBy(k => k.Key, StringComparer.Ordinal).Select(k => (JsonNode)DescribeKey(k)).ToArray()),
             });
         }
@@ -317,6 +351,8 @@ public static partial class CatalogCalls
         {
             var key = new JsonObject { ["key"] = k.Key };
             if (k.SinceEngine is { } since) key["since_engine"] = since;
+            if (k.MovedTo is { } moved) key["moved_to"] = new JsonObject { ["type"] = moved, ["engine"] = MovedInEngine };
+            if (k.Capability is { } capability) key["capability"] = capability;
             key["changes_something"] = k.Changes;
             key["delivers"] = k.Delivers;
             key["params"] = new JsonObject((k.Params ?? new Dictionary<string, CallParam>()).OrderBy(p => p.Key, StringComparer.Ordinal)
