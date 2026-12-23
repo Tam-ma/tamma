@@ -19,7 +19,7 @@ namespace Tamma.Activities.Tests.BrainCell;
 public class BrainProtocolContractTests
 {
     /// <summary>SHA-256 of the file at the tamma-brain commit named in the README.</summary>
-    private const string PinnedSha256 = "7afe532c2f193e79d8b2dc3a6333798a25125016bbac9c1508fa836ac5fe1c13";
+    private const string PinnedSha256 = "41ee54d42b515a72b515fe67e4323bb3316a89f358a901a7a509d6a651629635";
 
     private static readonly string FilePath = Path.Combine(
         AppContext.BaseDirectory, "BrainCell", "Fixtures", "contract", "brain-protocol-contract.v1.json");
@@ -76,7 +76,7 @@ public class BrainProtocolContractTests
             wait["expires_at_ms"] = 1800000000000;
             Example_round_trips_unchanged(wait.ToJsonString(), typeof(InternalAwaitHuman));
         }
-        foreach (var name in new[] { "answer", "answer_without_answered_by" })
+        foreach (var name in new[] { "answer", "answer_without_answered_by", "answer_by_orchestrator" })
         {
             var answer = waits[name]!.DeepClone();
             answer["run_id"] = "run-sample";

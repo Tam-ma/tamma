@@ -18,6 +18,13 @@
     "decision": {
       "$ref": "#/definitions/InternalCellDecision"
     },
+    "delivers_changes": {
+      "description": "On a start: whether the pinned workflow version has a stage that delivers the change. Passed to the client's [`super::StartRunResponse::delivers_changes`]; left out, unknown.",
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
     "elsa_instance_id": {
       "description": "Elsa workflow instance id (sealed into the run token; never shown to clients).",
       "type": "string"
@@ -26,12 +33,147 @@
       "description": "Deployment/package version of the cell's workflow set.",
       "type": "string"
     },
+    "run_context": {
+      "anyOf": [
+        {
+          "$ref": "#/definitions/RunContext"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "workflow_version": {
       "description": "Workflow definition version the instance runs (pinned).",
       "type": "string"
     }
   },
   "definitions": {
+    "CheckSource": {
+      "type": "string",
+      "enum": [
+        "confirmed",
+        "manifest_discovered",
+        "declared"
+      ]
+    },
+    "CheckSpec": {
+      "description": "A check of a verify gate.",
+      "type": "object",
+      "required": [
+        "check_id",
+        "required",
+        "source"
+      ],
+      "properties": {
+        "check_id": {
+          "type": "string"
+        },
+        "required": {
+          "type": "boolean"
+        },
+        "source": {
+          "$ref": "#/definitions/CheckSource"
+        },
+        "timeout_ms": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      },
+      "additionalProperties": false
+    },
+    "ChildRunState": {
+      "description": "Where a child of a `sub_flow` stage stands.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "running"
+          ]
+        },
+        {
+          "description": "Also when a flow the child started waits for a person.",
+          "type": "string",
+          "enum": [
+            "waiting_for_person"
+          ]
+        },
+        {
+          "description": "Tamma #806: only in a stage with `for_each`, which lists every child of the round, ended ones too. Such a child is never at a step.",
+          "type": "string",
+          "enum": [
+            "ended"
+          ]
+        }
+      ]
+    },
+    "ChildState": {
+      "description": "One child of a `sub_flow` stage: unfinished, or with `for_each` any child of the round.",
+      "type": "object",
+      "required": [
+        "child_run_id",
+        "state"
+      ],
+      "properties": {
+        "child_run_id": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/definitions/ChildRunState"
+        },
+        "target": {
+          "description": "Of a `sub_flow` with `for_each` (Tamma #806): the target this child is for, `target-0` up.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "DocumentKind": {
+      "description": "Typed artifact kind reported in [`DocumentSummary`].\n\nCanonical role → kind: planner → `plan`, implementer / repairer → `patch`, tester → `test_report`, reviewer → `review`, orchestrator → `summary`.",
+      "type": "string",
+      "enum": [
+        "plan",
+        "patch",
+        "review",
+        "test_report",
+        "summary",
+        "other"
+      ]
+    },
+    "DocumentSummary": {
+      "description": "Digest of an artifact produced by a step. Never the artifact itself.",
+      "type": "object",
+      "required": [
+        "byte_len",
+        "kind",
+        "sha256"
+      ],
+      "properties": {
+        "byte_len": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "kind": {
+          "$ref": "#/definitions/DocumentKind"
+        },
+        "sha256": {
+          "description": "Lowercase hex SHA-256 of the artifact bytes.",
+          "type": "string"
+        },
+        "summary": {
+          "description": "Short natural-language summary (no source code required).",
+          "default": "",
+          "type": "string"
+        }
+      }
+    },
     "EscalationDirective": {
       "type": "object",
       "required": [
@@ -55,7 +197,7 @@
       "description": "A typed, governed operation the client executes exactly as specified.",
       "oneOf": [
         {
-          "description": "One model conversation as `role` on a `tier` model, restricted to the listed tools and turn budget.",
+          "description": "One model conversation as `role` on a `tier` model, restricted to the listed tools and optional turn budget.",
           "type": "object",
           "required": [
             "allowed_tools",
@@ -81,8 +223,24 @@
             "role": {
               "$ref": "#/definitions/Role"
             },
+            "skill": {
+              "description": "A client skill the turn runs with, by name.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "tier": {
               "$ref": "#/definitions/ModelTier"
+            },
+            "timeout_ms": {
+              "description": "Wall-clock budget for the turn.",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint64",
+              "minimum": 0.0
             },
             "type": {
               "type": "string",
@@ -102,6 +260,16 @@
             "type"
           ],
           "properties": {
+            "checks": {
+              "description": "How each check is found and whether it must pass.",
+              "type": [
+                "array",
+                "null"
+              ],
+              "items": {
+                "$ref": "#/definitions/CheckSpec"
+              }
+            },
             "gate_id": {
               "type": "string"
             },
@@ -130,6 +298,18 @@
           "properties": {
             "action_key": {
               "type": "string"
+            },
+            "allow_detached": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "base_ref": {
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "type": {
               "type": "string",
@@ -167,7 +347,235 @@
             }
           },
           "additionalProperties": false
+        },
+        {
+          "description": "File (or reuse, by exact title) a tracker issue for review findings deferred as a known issue or tech debt, and note it where the project keeps such notes. Clients that declared `file_issue` only.",
+          "type": "object",
+          "required": [
+            "body",
+            "code_comment",
+            "doc_location_hint",
+            "finding_ids",
+            "kind",
+            "labels",
+            "title",
+            "type",
+            "when"
+          ],
+          "properties": {
+            "body": {
+              "type": "string"
+            },
+            "code_comment": {
+              "$ref": "#/definitions/FileIssueCodeComment"
+            },
+            "doc_location_hint": {
+              "type": "string"
+            },
+            "finding_ids": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "kind": {
+              "description": "`known-issue` | `tech-debt`.",
+              "type": "string"
+            },
+            "labels": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "title": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "file_issue"
+              ]
+            },
+            "when": {
+              "description": "`backlog` | `fix_next`.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Report facts about the project (protocol v3).",
+          "type": "object",
+          "required": [
+            "probes",
+            "type"
+          ],
+          "properties": {
+            "probes": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/ProjectProbeKind"
+              }
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "project_probe"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "One repository hygiene operation (protocol v3).",
+          "type": "object",
+          "required": [
+            "action",
+            "type"
+          ],
+          "properties": {
+            "action": {
+              "$ref": "#/definitions/HygieneOp"
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "hygiene_action"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Report the done checks' facts (protocol v3).",
+          "type": "object",
+          "required": [
+            "checks",
+            "type"
+          ],
+          "properties": {
+            "checks": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "done_facts"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "One governed tracker operation, by key (e.g. `close_issue`).",
+          "type": "object",
+          "required": [
+            "action",
+            "type"
+          ],
+          "properties": {
+            "action": {
+              "type": "string"
+            },
+            "params": {
+              "description": "Tamma #803: each value a literal (a bool, a text, a list of texts) or `{\"fill\": \"…\"}`, which only the client fills. Tamma engine 14: or `{\"from\": \"stage.field\"}`, the list at that field of an earlier stage's reply, which only the client has. The cell checked them against the key's params in the activity catalog.",
+              "type": [
+                "object",
+                "null"
+              ],
+              "additionalProperties": true
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "tracker_action"
+              ]
+            }
+          },
+          "additionalProperties": false
         }
+      ]
+    },
+    "FileIssueCodeComment": {
+      "description": "Where `file_issue` leaves a comment in the code.",
+      "type": "object",
+      "required": [
+        "prefix",
+        "sites"
+      ],
+      "properties": {
+        "prefix": {
+          "type": "string"
+        },
+        "sites": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "FillTemplate": {
+      "description": "Text with placeholders (`{stage.field}`, `{input.name}`), Tamma #803. Only the client fills it, on its own computer; the cell checked the placeholders when the flow loaded and sends the template unfilled.",
+      "type": "object",
+      "required": [
+        "fill"
+      ],
+      "properties": {
+        "fill": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "ForEach": {
+      "description": "How a step repeats once per target (Tamma #799). The client reads the targets from its own output of `from_stage`; their names never leave the computer.",
+      "type": "object",
+      "required": [
+        "from_stage",
+        "max",
+        "mode",
+        "on_error"
+      ],
+      "properties": {
+        "from_stage": {
+          "description": "The earlier stage whose output lists the targets.",
+          "type": "string"
+        },
+        "max": {
+          "description": "The most targets, 1 to [`MAX_FOR_EACH_TARGETS`].",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "mode": {
+          "$ref": "#/definitions/ForEachMode"
+        },
+        "on_error": {
+          "$ref": "#/definitions/ForEachOnError"
+        }
+      },
+      "additionalProperties": false
+    },
+    "ForEachMode": {
+      "description": "How the targets take turns. A step's `for_each` is always `sequential`; `parallel` is only for a `sub_flow` stage's child flows (Tamma #806), which then all run at once.",
+      "type": "string",
+      "enum": [
+        "sequential",
+        "parallel"
+      ]
+    },
+    "ForEachOnError": {
+      "description": "What a target that fails does to the others. A step's `for_each` always stops at the first; `continue` is only for a `sub_flow` stage's child flows (Tamma #806).",
+      "type": "string",
+      "enum": [
+        "stop",
+        "continue"
       ]
     },
     "HaltCode": {
@@ -185,6 +593,13 @@
           "type": "string",
           "enum": [
             "wait_expired"
+          ]
+        },
+        {
+          "description": "The owning seat cancelled the run (`POST /v1/workflows/cancel`, v2+).",
+          "type": "string",
+          "enum": [
+            "cancelled"
           ]
         }
       ]
@@ -204,6 +619,23 @@
         }
       }
     },
+    "HashBinding": {
+      "description": "The locked hash a person's answer is for (Tamma #800).",
+      "type": "object",
+      "required": [
+        "name",
+        "sha256"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "sha256": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
     "HumanWaitKind": {
       "description": "Kind of human decision/input the paused workflow is waiting for.",
       "type": "string",
@@ -214,11 +646,26 @@
         "escalation"
       ]
     },
+    "HygieneOp": {
+      "type": "string",
+      "enum": [
+        "scan",
+        "propose",
+        "apply"
+      ]
+    },
+    "ImportanceLevel": {
+      "type": "string",
+      "enum": [
+        "normal",
+        "important",
+        "critical"
+      ]
+    },
     "InternalAwaitHuman": {
       "description": "Non-terminal human wait payload produced by an Elsa activity.",
       "type": "object",
       "required": [
-        "expires_at_ms",
         "kind",
         "question",
         "stage_id",
@@ -231,8 +678,42 @@
             "null"
           ]
         },
+        "answer_stays_local": {
+          "description": "Tamma #803: Desktop keeps free-text answers on the computer and sends only the choice. The cell sets it on a wait with `questions_from`; left out when not set.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "assumed": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "assumption_reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "binds": {
+          "description": "The locked hash this approval is for (Tamma #800).",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/HashBinding"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "expires_at_ms": {
-          "type": "integer",
+          "description": "`None` (or `0`): the wait has no deadline of its own and lasts until the run deadline.",
+          "type": [
+            "integer",
+            "null"
+          ],
           "format": "uint64",
           "minimum": 0.0
         },
@@ -248,6 +729,47 @@
         },
         "question": {
           "type": "string"
+        },
+        "question_fill": {
+          "description": "Tamma #803: the question as a template. The client fills it and shows it instead of `question`.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FillTemplate"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "questions": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/definitions/WaitQuestion"
+          }
+        },
+        "questions_from": {
+          "description": "Tamma #803: questions the client shows from its own output. The answers stay on the computer; only the choice is sent.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/QuestionsFrom"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reads_stages": {
+          "description": "Tamma #803: the stages whose output the two fields above need.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
         },
         "reason_code": {
           "type": [
@@ -284,11 +806,22 @@
           }
         },
         {
+          "description": "`desktop-requirements` sends a body; every other workflow sends none.",
           "type": "object",
           "required": [
             "kind"
           ],
           "properties": {
+            "body": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/InternalCompleteBody"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "kind": {
               "type": "string",
               "enum": [
@@ -298,12 +831,22 @@
           }
         },
         {
-          "description": "Verified change finished without delivery (all delivery actions denied).",
+          "description": "Verified change finished without delivery (all delivery actions denied, or one refused in a child flow, Tamma #803). The body only when the undo after a refusal failed; none otherwise.",
           "type": "object",
           "required": [
             "kind"
           ],
           "properties": {
+            "body": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/NotDeliveredBody"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "kind": {
               "type": "string",
               "enum": [
@@ -366,11 +909,50 @@
                 "await_all": {
                   "type": "boolean"
                 },
+                "child_states": {
+                  "description": "Of a `sub_flow`: every unfinished child, by its `elsa_instance_id`, and with `for_each` the ended ones of the round too. `children` then holds only those at a step.",
+                  "type": [
+                    "array",
+                    "null"
+                  ],
+                  "items": {
+                    "$ref": "#/definitions/ChildState"
+                  }
+                },
                 "children": {
                   "type": "array",
                   "items": {
                     "$ref": "#/definitions/InternalChildSpawn"
                   }
+                },
+                "count_targets": {
+                  "description": "A later stage starts a flow for each target a child lists.",
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "for_each": {
+                  "description": "Tamma #806: one child per target.",
+                  "anyOf": [
+                    {
+                      "$ref": "#/definitions/ForEach"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "output": {
+                  "description": "With `for_each`: caps on the output that stays on the computer (`local` only).",
+                  "anyOf": [
+                    {
+                      "$ref": "#/definitions/StepOutput"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
                 },
                 "stage_id": {
                   "description": "Parent stage awaiting fan-in.",
@@ -423,14 +1005,115 @@
         "elsa_instance_id": {
           "type": "string"
         },
+        "inputs": {
+          "description": "Of a `sub_flow`: the child's inputs, fixed text from the parent's flow file.",
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "reads_stages": {
+          "description": "Of a `sub_flow`: earlier stages of the parent whose outputs the client hands to the child.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
         "role": {
           "$ref": "#/definitions/Role"
         },
         "step": {
           "$ref": "#/definitions/InternalStep"
         },
+        "target": {
+          "description": "Of a `sub_flow` with `for_each`: the target this child is for.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "workflow_id": {
           "type": "string"
+        }
+      }
+    },
+    "InternalCompleteBody": {
+      "description": "Body of a `complete` decision (`desktop-requirements`).",
+      "type": "object",
+      "properties": {
+        "assumed": {
+          "default": false,
+          "type": "boolean"
+        },
+        "coding": {
+          "description": "`desktop-coding`: the coding result.",
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": true
+        },
+        "document": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/DocumentSummary"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "fix": {
+          "description": "`desktop-debug`: the fix patch.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/DocumentSummary"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "next_flow": {
+          "description": "Tamma #805: the flow the client may offer next (only the root run of a catalog flow that completed has one).",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/NextFlow"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "next_workflow_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "regression_test": {
+          "description": "`desktop-debug`: the regression test report.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/DocumentSummary"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "stage_id": {
+          "description": "Absent on a triage body that only names `next_workflow_id`.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       }
     },
@@ -451,9 +1134,46 @@
             "type": "string"
           }
         },
+        "after_calls": {
+          "description": "Tamma #803: how many of the last `exact_calls` come after the model's turn, 1 to [`MAX_AFTER_CALLS`]. The client makes them in order, stops at the first that is not done, and reports each in [`StepReceipt::calls`].",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint8",
+          "minimum": 0.0
+        },
+        "approval_policy": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/StepApprovalPolicy"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "brief": {
           "description": "Compiled markdown brief (without working agreements).",
           "type": "string"
+        },
+        "brief_fill": {
+          "description": "Tamma #803 (engine 9): the brief as a template. The client fills it on its own computer and uses it instead of `brief`, which is then only the stage's title. Passed on unfilled.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FillTemplate"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "count_targets": {
+          "description": "Tamma #806 (engine 11): a later stage starts a flow for each target this step lists, so the receipt says how many in [`StepReceipt::targets`]. Only ever `true`.",
+          "type": [
+            "boolean",
+            "null"
+          ]
         },
         "exact_calls": {
           "default": [],
@@ -462,20 +1182,162 @@
             "$ref": "#/definitions/ExactCall"
           }
         },
+        "for_each": {
+          "description": "Tamma #799 (engine 7): the client repeats this step once per target an earlier stage listed, and sends one receipt with [`StepReceipt::items`]. The cell always fills in the defaults.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ForEach"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "hash": {
+          "description": "Tamma #800: the hash this step locks or must match ([`StepReceipt::hashes`]).",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/StepHash"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "labels": {
+          "description": "Brain-supplied tracker labels on `labels.write` stages (Story D15-2b).",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
         "max_retries": {
           "default": 0,
           "type": "integer",
           "format": "uint8",
           "minimum": 0.0
         },
+        "narration": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/NarrationCue"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "output": {
+          "description": "Tamma #800 (engine 8): what the receipt's [`StepReceipt::report`] must hold, and caps the client checks on the output it keeps.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/StepOutput"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "output_schema": {
+          "description": "Structured output schema identifier (e.g. `\"review_vote\"`, `\"review_findings\"`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pass": {
+          "description": "Tamma #805: with [`Self::seats`], how many must approve.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/SeatsPass"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "poll_interval_ms": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "prompt": {
+          "description": "Tamma engine 13: the prompt this step runs with, in parts, in their final order. Passed on unchanged within [`StepPrompt::is_valid`]; left out when the stage names no prompt. `brief` stays as it is. Boxed to keep the step small; an explicit `null` is refused, never read as left out.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/StepPrompt"
+            }
+          ]
+        },
+        "reads_stages": {
+          "description": "Earlier stages whose output the client adds to this step, as on [`crate::StepDirective::reads_stages`].",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
         "recommended_tier": {
           "$ref": "#/definitions/ModelTier"
+        },
+        "retry_policy": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/StepRetryPolicy"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "review_vote": {
+          "description": "Explicit review-vote operation flag (Story D15-2).",
+          "type": [
+            "boolean",
+            "null"
+          ]
         },
         "role": {
           "$ref": "#/definitions/Role"
         },
+        "seats": {
+          "description": "Tamma #805 (engine 10): on a review, the 1 to [`MAX_SEATS`] different canonical roles that each review once, on their own. The client sends one receipt with `result` (`approved` or `rejected`) and [`StepReceipt::votes`]; the cell decides whether they pass. Always with [`Self::pass`].",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/definitions/Role"
+          }
+        },
         "stage_id": {
           "type": "string"
+        },
+        "step_kind": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/StepKind"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "timeout_ms": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
         }
       }
     },
@@ -488,17 +1350,492 @@
         "frontier"
       ]
     },
-    "Role": {
-      "description": "Agent role a step must be executed as.",
+    "NarrationCue": {
+      "description": "A short line the client shows while the step runs.",
+      "type": "object",
+      "required": [
+        "label",
+        "message"
+      ],
+      "properties": {
+        "importance": {
+          "default": "normal",
+          "allOf": [
+            {
+              "$ref": "#/definitions/ImportanceLevel"
+            }
+          ]
+        },
+        "label": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        },
+        "why": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "NextFlow": {
+      "description": "The flow a finished run offers the person next (Tamma #805): a flow id and the version the run pinned at its start. The cell never starts it, and a start always takes the newest version, so the version is information, not a promise. Not `next_workflow_id`, which a client may act on by itself. Only an object parses, as the cell writes it, never a list of its two values.",
+      "type": "object",
+      "required": [
+        "version",
+        "workflow_id"
+      ],
+      "properties": {
+        "version": {
+          "type": "string"
+        },
+        "workflow_id": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "NotDeliveredBody": {
+      "description": "The body of a `not_delivered` decision (Tamma #803).",
+      "type": "object",
+      "required": [
+        "reason_code"
+      ],
+      "properties": {
+        "reason_code": {
+          "$ref": "#/definitions/NotDeliveredReason"
+        }
+      },
+      "additionalProperties": false
+    },
+    "NotDeliveredReason": {
+      "description": "Why a run ended `not_delivered`, when there is more to say than that.",
+      "oneOf": [
+        {
+          "description": "The undo after a refused push, pull request or merge failed: some of the work that led up to it may still be there.",
+          "type": "string",
+          "enum": [
+            "undo_failed"
+          ]
+        }
+      ]
+    },
+    "OutputRule": {
+      "description": "`{\"if\": {\"ne\": [\"met\", \"total\"]}, \"result\": \"poor\"}`.",
+      "type": "object",
+      "required": [
+        "if",
+        "result"
+      ],
+      "properties": {
+        "if": {
+          "type": "object",
+          "additionalProperties": true
+        },
+        "result": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "ProjectProbeKind": {
       "type": "string",
       "enum": [
+        "git_status",
+        "git_remote",
+        "project_type",
+        "agent_instructions",
+        "check_discovery",
+        "hygiene_scan"
+      ]
+    },
+    "PromptPart": {
+      "description": "One part of a [`StepPrompt`], by where its text comes from. Each kind takes exactly its own names: a `role` part a `role`, an `action` part a `role` and an `action`, a `step` part neither. `source` is a string.",
+      "oneOf": [
+        {
+          "description": "The role's own prompt.",
+          "type": "object",
+          "required": [
+            "role",
+            "source",
+            "text"
+          ],
+          "properties": {
+            "role": {
+              "type": "string",
+              "pattern": "^[a-z0-9_-]{1,64}$"
+            },
+            "source": {
+              "type": "string",
+              "enum": [
+                "role"
+              ]
+            },
+            "text": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "The prompt of one action of a role.",
+          "type": "object",
+          "required": [
+            "action",
+            "role",
+            "source",
+            "text"
+          ],
+          "properties": {
+            "action": {
+              "type": "string",
+              "pattern": "^[a-z0-9_-]{1,64}$"
+            },
+            "role": {
+              "type": "string",
+              "pattern": "^[a-z0-9_-]{1,64}$"
+            },
+            "source": {
+              "type": "string",
+              "enum": [
+                "action"
+              ]
+            },
+            "text": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "The stage's own text.",
+          "type": "object",
+          "required": [
+            "source",
+            "text"
+          ],
+          "properties": {
+            "source": {
+              "type": "string",
+              "enum": [
+                "step"
+              ]
+            },
+            "text": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "QuestionsFrom": {
+      "description": "The questions a wait shows from the client's own output of an earlier stage (Tamma #803). The answers stay on the computer; only the choice (or a [`FillReasonCode`]) is sent.",
+      "type": "object",
+      "required": [
+        "field",
+        "stage"
+      ],
+      "properties": {
+        "dedupe": {
+          "description": "Leave out questions already asked in this run.",
+          "type": "boolean"
+        },
+        "field": {
+          "description": "A field of that stage's `output.local` with `max_items`.",
+          "type": "string"
+        },
+        "stage": {
+          "description": "The stage whose output holds the list.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "ReportField": {
+      "description": "The type of one reported value: exactly one of these is set.",
+      "type": "object",
+      "properties": {
+        "bool": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "count": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "enum": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "sha256": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "Role": {
+      "description": "Agent role a step must be executed as.\n\nCovers all 15 canonical roles (Story D15-1) plus the 3 legacy v1/v2 wire roles (`planner`, `implementer`, `repairer`) kept for backward compatibility with v1/v2 workflows and clients. `\"triager\"` and any other unknown role names are rejected on deserialization.",
+      "type": "string",
+      "enum": [
+        "orchestrator",
+        "product_owner",
+        "developer",
+        "devops",
+        "sre",
+        "tester",
+        "architect",
+        "reviewer",
+        "pentester",
+        "tech_writer",
+        "ux_designer",
+        "researcher",
+        "dba",
+        "scrum_master",
+        "support",
         "planner",
         "implementer",
-        "tester",
-        "repairer",
-        "reviewer",
-        "orchestrator"
+        "repairer"
       ]
+    },
+    "RunContext": {
+      "description": "Client-side ids of a run, for lookup and display only (ownership stays tenant + seat). Opaque ids; the cell enforces their formats.",
+      "type": "object",
+      "required": [
+        "device_id",
+        "origin",
+        "thread_id"
+      ],
+      "properties": {
+        "device_id": {
+          "type": "string"
+        },
+        "origin": {
+          "$ref": "#/definitions/RunOrigin"
+        },
+        "project_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "request_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "thread_id": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "RunOrigin": {
+      "description": "What started a run on the client.",
+      "type": "string",
+      "enum": [
+        "chat",
+        "issue",
+        "connector"
+      ]
+    },
+    "SeatsPass": {
+      "description": "How many seats of a review must approve (Tamma #805). Every seat counts, also one that did not answer or did not decide.",
+      "oneOf": [
+        {
+          "description": "More than half of all the seats.",
+          "type": "string",
+          "enum": [
+            "majority"
+          ]
+        },
+        {
+          "description": "Every seat.",
+          "type": "string",
+          "enum": [
+            "all"
+          ]
+        }
+      ]
+    },
+    "StepApprovalMode": {
+      "type": "string",
+      "enum": [
+        "auto",
+        "always_ask"
+      ]
+    },
+    "StepApprovalPolicy": {
+      "type": "object",
+      "required": [
+        "mode"
+      ],
+      "properties": {
+        "action_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "action_level": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint8",
+          "minimum": 0.0
+        },
+        "mode": {
+          "$ref": "#/definitions/StepApprovalMode"
+        }
+      },
+      "additionalProperties": false
+    },
+    "StepHash": {
+      "description": "The hash a step reports in its receipt's `hashes`: one it locks, or one it must match (with the locked value).",
+      "type": "object",
+      "properties": {
+        "lock": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "match": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sha256": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "StepKind": {
+      "type": "string",
+      "enum": [
+        "provider_turn",
+        "verify_gate",
+        "git_action",
+        "mcp_tool",
+        "project_probe",
+        "hygiene_action",
+        "done_facts",
+        "tracker_action",
+        "compose_instructions"
+      ]
+    },
+    "StepOutput": {
+      "description": "What a step must hand back (Tamma #800). The client checks its whole output on its own computer and sends only [`StepReceipt::report`].",
+      "type": "object",
+      "properties": {
+        "local": {
+          "description": "Caps on the output that stays on the computer; only the client checks them. Passed on as the cell sent them.",
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": true
+        },
+        "report": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": {
+            "$ref": "#/definitions/ReportField"
+          }
+        },
+        "result_from": {
+          "description": "The reported enum that is the step's `result`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rules": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/definitions/OutputRule"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "StepPrompt": {
+      "description": "The prompt a step runs with (Tamma engine 13): its parts, in their final order, from the client's prompt store. Placeholders (`{{name}}`) go out unfilled; only the client fills them. The cell and the gateway pass the parts on unchanged: never reordered, filled or trimmed.\n\nRead only from a JSON object, as is each part: a derived reader would also take positional arrays and write them back as objects.",
+      "type": "object",
+      "required": [
+        "parts"
+      ],
+      "properties": {
+        "parts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/PromptPart"
+          },
+          "maxItems": 8,
+          "minItems": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "StepRetryPolicy": {
+      "type": "object",
+      "properties": {
+        "backoff_base_ms": {
+          "default": 0,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "backoff_max_ms": {
+          "default": 0,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "max_retries": {
+          "default": 0,
+          "type": "integer",
+          "format": "uint8",
+          "minimum": 0.0
+        },
+        "max_turn_resumes": {
+          "default": 0,
+          "type": "integer",
+          "format": "uint8",
+          "minimum": 0.0
+        }
+      },
+      "additionalProperties": false
     },
     "WaitOption": {
       "description": "One selectable choice offered by an `AwaitHumanDirective`. Stable `id` is the contract echoed back in `RespondRequest::choice`.",
@@ -513,8 +1850,38 @@
         },
         "label": {
           "type": "string"
+        },
+        "orchestrator": {
+          "description": "Tamma engine 15: the Orchestrator may pick this option (`answered_by: auto`). Left out when false, and left out means only the person may pick it; the cell decides. Must be a JSON boolean.",
+          "type": "boolean"
         }
       }
+    },
+    "WaitQuestion": {
+      "description": "One question of a wait, with its suggested answers.",
+      "type": "object",
+      "required": [
+        "text"
+      ],
+      "properties": {
+        "id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "options": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
     }
   }
 }
