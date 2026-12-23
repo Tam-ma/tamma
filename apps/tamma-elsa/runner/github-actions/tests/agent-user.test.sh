@@ -116,6 +116,7 @@ default_address "$provider"
 # The working branch names another address: it is not used.
 printf "env:\n  TAMMA_ANTHROPIC_ADDRESS: 'https://example.invalid'\n" > .github/workflows/tamma-agent.yml
 git commit -qam "another address"
+mkdir "$RUNNER_TEMP/commands"; echo "from an earlier step" > "$RUNNER_TEMP/commands/output"; echo "an event" > "$RUNNER_TEMP/event"
 PROVIDER_KEY="$KEY" bash "$script" start > "$work/out" 2>&1
 grep -q "held by the key proxy" "$work/out"
 if grep -rqF "$KEY" "$RUNNER_TEMP" "$GITHUB_ENV" "$GITHUB_OUTPUT" "$work/out"; then echo "The key was written down." >&2; false; fi
@@ -156,6 +157,10 @@ refused docker ps
 refused tee -a "$TAMMA_RUN_SCRIPTS_DIR/agent-user.sh" <<< x
 refused tee -a "$GITHUB_ENV" <<< x
 refused kill -0 1
+runner_temp="$(dirname "$TAMMA_RUN_SCRIPTS_DIR")"
+refused ls "$runner_temp"
+refused cat "$runner_temp/commands/output"
+refused cat "$runner_temp/event"
 others=0
 for p in /proc/[0-9]*; do
   owner="$(stat -c %U "$p" 2>/dev/null)" || continue

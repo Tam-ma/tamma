@@ -318,6 +318,10 @@ start() {
       dir="$(dirname "$dir")"
     done
   done
+  # What the runner and the steps so far left in the runner's temp folder (their outputs,
+  # the event) is not the agent's to read.
+  as_root find "$RUNNER_TEMP" -mindepth 1 -maxdepth 1 ! -path "$bin" ! -path "$TAMMA_RUN_SCRIPTS_DIR" -exec chmod o-rwx {} +
+  as_root chmod o-r "$RUNNER_TEMP"
   if [ -f "${RUNNER_TEMP}/tamma-phases" ]; then
     as_root install -m 600 -o "$AGENT_USER" -g "$AGENT_USER" "${RUNNER_TEMP}/tamma-phases" "${AGENT_DIR}/temp/tamma-phases"
   fi
