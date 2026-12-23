@@ -176,8 +176,10 @@ services:
       Elsa__Identity__AdminPassword: ${ELSA_ADMIN_PASSWORD:?ELSA_ADMIN_PASSWORD is required}
       Elsa__Identity__AdminApiKey: ${ELSA_ADMIN_API_KEY:?ELSA_ADMIN_API_KEY is required}
       ELSA_SEED_FORCE: ${ELSA_SEED_FORCE:-false}
-      TAMMA_SERVICE_API_KEY: ${TAMMA_SERVICE_API_KEY:-}
-      TammaApi__BaseUrl: http://tamma-api:3100
+      # The engine's calls to tamma-api: the address (two names are read) and its key.
+      Engine__CallbackUrl: http://tamma-api:3100
+      Tamma__ApiUrl: http://tamma-api:3100
+      Tamma__ApiToken: ${TAMMA_ENGINE_API_KEY:?TAMMA_ENGINE_API_KEY is required}
       OpenSearch__Url: ${OPENSEARCH_URL:-http://opensearch:9200}
       OpenSearch__Enabled: ${OPENSEARCH_ENABLED:-true}
       OpenSearch__IndexPrefix: tamma-elsa
@@ -249,7 +251,8 @@ services:
       # Elsa admin API key (Authorization: ApiKey ...). Must equal the key the
       # engine accepts (the same value nginx injects as ELSA_ADMIN_API_KEY).
       Elsa__ApiKey: ${ELSA_ADMIN_API_KEY:?ELSA_ADMIN_API_KEY is required}
-      TAMMA_SERVICE_API_KEY: ${TAMMA_SERVICE_API_KEY:-}
+      # The key elsa-server signs in with (its Tamma__ApiToken). Engine service scope only.
+      Tamma__EngineApiKey: ${TAMMA_ENGINE_API_KEY:?TAMMA_ENGINE_API_KEY is required}
       # The signed flow store the API reads its prompts from, through the gateway's
       # read-only relay. Without these it uses the copy it kept in Postgres.
       TAMMA_BRAIN_FLOWS_RELAY_URL: ${TAMMA_BRAIN_FLOWS_RELAY_URL:-}

@@ -125,6 +125,16 @@ public interface IEventRepository
             "tenant-scoped EventRepository.");
 
     /// <summary>
+    /// True when the tenant has an event of exactly this <paramref name="type"/> whose
+    /// <c>Tags.repo</c> is this repository (letter case ignored). Stops at the first match
+    /// and reads only events of that type.
+    /// </summary>
+    Task<bool> ExistsForRepoAsync(Guid tenantId, string type, string repository, CancellationToken ct = default)
+        => throw new NotSupportedException(
+            "ExistsForRepoAsync is not implemented by this IEventRepository. " +
+            "It reads only through the tenant-scoped EventRepository.");
+
+    /// <summary>
     /// Story 32-23 (review fix) — ALL tenant-scoped events carrying
     /// <paramref name="correlationId"/>, ordered oldest-first (by
     /// <see cref="DomainEvent.SequenceNumber"/>) for replay catch-up + early-terminal

@@ -343,7 +343,6 @@ public sealed class AdlLoopWatchdogService : BackgroundService
             {
                 ["reason"] = "rearm dispatch threw",
                 ["exception"] = ex.GetType().Name,
-                ["message"] = ex.Message,
             }, ct).ConfigureAwait(false);
         }
     }
@@ -401,12 +400,15 @@ public sealed class AdlLoopWatchdogService : BackgroundService
                 },
             };
 
-            await api.AppendEventsAsync(
-                new[] { EventPersistenceMiddleware.ToWireRecord(evt) }, null, ct).ConfigureAwait(false);
+            await AdlOperationalEvents.AppendAsync(api, evt, LoopTenant(), ct).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "AdlLoopWatchdog could not persist {EventType} — the Critical log stands.", eventType);
         }
     }
+
+    /// <summary>The organization the loop ran for last; null when none is known.</summary>
+    private Guid? LoopTenant()
+        => CycleEvents.ParseTenantId(_configCache?.LastTenantId ?? _options.Value.TenantId);
 }

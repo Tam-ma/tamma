@@ -30,6 +30,7 @@ public sealed class ElsaCiHealthWorkflowStarter : ICiHealthWorkflowStarter
 /// branch. It does the cheap, rule-based part itself and starts the <c>ci-health</c>
 /// workflow for the parts that need a model or an agent:
 /// <list type="bullet">
+///   <item>A repository Tamma has not run an agent on: nothing.</item>
 ///   <item>First failure: stand down if a person is on it, else rerun the failed jobs once.</item>
 ///   <item>The rerun passes: record one flake per job that failed. A job with 3 flakes in
 ///     14 days starts a quarantine (once per job, ever).</item>
@@ -69,16 +70,20 @@ public sealed class CiHealthService
     public async Task HandleAsync(
         Guid tenantId, CiRunCompleted run, string defaultBranch, IGitPlatformDriver driver, CancellationToken ct = default)
     {
+        var success = CiHealthDecider.IsSuccess(run.Conclusion);
+        if (!success && !CiHealthDecider.IsFailure(run.Conclusion)) return;
+
+        // A repository Tamma never ran on is left alone: no rerun, no issue, no record, no model call.
+        if (!await _store.HasTammaRunAsync(tenantId, run.Repository, ct).ConfigureAwait(false)) return;
+
         var ledger = await _store.LoadAsync(tenantId, run.Repository, ct).ConfigureAwait(false);
         var (owner, name) = SplitRepo(run.Repository);
 
-        if (CiHealthDecider.IsSuccess(run.Conclusion))
+        if (success)
         {
             await OnSuccessAsync(tenantId, run, defaultBranch, ledger, driver, owner, name, ct).ConfigureAwait(false);
             return;
         }
-
-        if (!CiHealthDecider.IsFailure(run.Conclusion)) return;
 
         var action = CiHealthDecider.OnFailure(run, ledger);
         switch (action)

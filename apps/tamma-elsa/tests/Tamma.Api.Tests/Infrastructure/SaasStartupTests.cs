@@ -15,7 +15,8 @@ public class SaasStartupTests
         ["ConnectionStrings__ControlPlane"] = "Host=localhost;Port=1;Database=control;Password=" + Canary,
         ["Jwt__Secret"] = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)),
         ["Cranl__EncryptionKey"] = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)),
-        ["TAMMA_SECRET_STORE_KEK_PRIMARY"] = "1:" + Convert.ToBase64String(RandomNumberGenerator.GetBytes(32))
+        ["TAMMA_SECRET_STORE_KEK_PRIMARY"] = "1:" + Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)),
+        ["Tamma__EngineApiKey"] = "tamma_sk_" + Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant()
     };
 
     public static IEnumerable<TestCaseData> Invalid()
@@ -24,7 +25,8 @@ public class SaasStartupTests
         {
             foreach (var key in Valid.Keys)
             foreach (var value in new string?[] { null, "   ", Canary })
-                yield return new TestCaseData(environment, key, value)
+                // Development starts without the engine's key.
+                if (environment == "Production" || key != "Tamma__EngineApiKey" || value == Canary) yield return new TestCaseData(environment, key, value)
                     .SetName($"{environment}_{key}_{(value is null ? "Missing" : value == Canary ? "Malformed" : "Blank")}");
             var shortKey = Convert.ToBase64String(new byte[16]);
             yield return new TestCaseData(environment, "Cranl__EncryptionKey", shortKey)
@@ -35,6 +37,8 @@ public class SaasStartupTests
                 .SetName($"{environment}_CabinetKey_InvalidBase64");
             yield return new TestCaseData(environment, "ConnectionStrings__ControlPlane", "Password=" + Canary)
                 .SetName($"{environment}_ControlPlane_MissingHost");
+            yield return new TestCaseData(environment, "Tamma__EngineApiKey", "tamma_sk_short")
+                .SetName($"{environment}_EngineKey_Short");
             yield return new TestCaseData(environment, "Tamma__Mode", "single-user");
             yield return new TestCaseData(environment, "Tamma__Mode", Canary);
         }

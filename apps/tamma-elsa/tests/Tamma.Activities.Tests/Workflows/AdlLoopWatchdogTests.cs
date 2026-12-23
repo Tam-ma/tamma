@@ -140,6 +140,33 @@ public class AdlLoopWatchdogTests
     }
 
     [Test]
+    public async Task ItsEvents_GoToTheLoopsOrganization()
+    {
+        var h = new Harness(live: 0, everRan: 4);
+        h.ConfigCache.Remember(LiveConfig);
+        h.Time.Advance(TimeSpan.FromMinutes(11));
+
+        await h.TickAsync();
+
+        h.EventSink.Emitted(AdlLoopEvents.LoopStalled).Should().BeTrue();
+        h.EventSink.Requests.Should().NotBeEmpty().And.OnlyContain(r =>
+            r.Path == "/api/engine/events" && r.Tenant == "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
+    }
+
+    [Test]
+    public async Task ItsEvents_GoToThePlatform_WhenTheLoopNamesNoOrganization()
+    {
+        var h = new Harness(live: 0, everRan: 4, tenantId: null);
+        h.Time.Advance(TimeSpan.FromMinutes(11));
+
+        await h.TickAsync();
+
+        h.EventSink.Emitted(AdlLoopEvents.LoopStalled).Should().BeTrue();
+        h.EventSink.Requests.Should().NotBeEmpty().And.OnlyContain(r =>
+            r.Path == "/api/engine/platform-events" && r.Tenant == null);
+    }
+
+    [Test]
     public async Task DoesNotReArm_WithoutAConfigSeed()
     {
         var h = new Harness(live: 0, everRan: 4); // nothing remembered, no configured seed
@@ -188,7 +215,8 @@ public class AdlLoopWatchdogTests
 
         public Harness(
             long live, long everRan, string? stopReason = null,
-            string? seedConfigJson = null, bool enabled = true)
+            string? seedConfigJson = null, bool enabled = true,
+            string? tenantId = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")
         {
             Time = new FakeTimeProvider(T0);
             Options = new AdlLoopWatchdogOptions
@@ -196,7 +224,7 @@ public class AdlLoopWatchdogTests
                 Enabled = enabled,
                 StallThreshold = TimeSpan.FromMinutes(10),
                 ConfigJson = seedConfigJson,
-                TenantId = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+                TenantId = tenantId,
             };
 
             var store = new Mock<IWorkflowInstanceStore>();
@@ -258,10 +286,14 @@ public class AdlLoopWatchdogTests
     private sealed class EventCapturingHandler : HttpMessageHandler
     {
         public List<string> Bodies { get; } = new();
+        public List<(string Path, string? Tenant)> Requests { get; } = new();
 
         protected override async Task<HttpResponseMessage> SendAsync(
             HttpRequestMessage request, CancellationToken cancellationToken)
         {
+            Requests.Add((
+                request.RequestUri!.AbsolutePath,
+                request.Headers.TryGetValues("X-Tenant-Id", out var tenant) ? tenant.Single() : null));
             if (request.Content is not null)
                 Bodies.Add(await request.Content.ReadAsStringAsync(cancellationToken));
             return new HttpResponseMessage(System.Net.HttpStatusCode.OK)

@@ -196,7 +196,7 @@ public sealed class OrphanedCycleRecoveryService : BackgroundService
         }
         catch (Exception ex)
         {
-            cancelError = ex.Message;
+            cancelError = ex.GetType().Name;
             _logger.LogError(ex, "Failed to terminate orphaned instance {InstanceId}", instance.Id);
         }
 
@@ -211,7 +211,7 @@ public sealed class OrphanedCycleRecoveryService : BackgroundService
             // Named so the operator knows what to look for: the agent run itself may
             // still be executing on the platform side; nothing here cancels it.
             ["reason"] = "host restart or crash inside the inline agent wait (no bookmark to resume from)",
-        }, instance.Id, ct).ConfigureAwait(false);
+        }, instance, ct).ConfigureAwait(false);
 
         if (cancelled && definitionId == CycleEndedNotificationHandler.CycleDefinitionId)
             await EmitCancelledOutcomeAsync(scope, instance, ct).ConfigureAwait(false);
@@ -246,7 +246,7 @@ public sealed class OrphanedCycleRecoveryService : BackgroundService
     }
 
     private async Task EmitAsync(
-        IServiceScope scope, Dictionary<string, object?> data, string instanceId, CancellationToken ct)
+        IServiceScope scope, Dictionary<string, object?> data, WorkflowInstance instance, CancellationToken ct)
     {
         try
         {
@@ -260,17 +260,23 @@ public sealed class OrphanedCycleRecoveryService : BackgroundService
                 Error = "cycle orphaned by a host restart inside the inline agent wait",
                 Timestamp = _timeProvider.GetUtcNow().UtcDateTime,
                 ActivityName = nameof(OrphanedCycleRecoveryService),
-                WorkflowInstanceId = instanceId,
+                WorkflowInstanceId = instance.Id,
                 Data = data,
                 Tags = new Dictionary<string, object?> { ["component"] = "single-issue-cycle" },
             };
 
-            await api.AppendEventsAsync(
-                new[] { EventPersistenceMiddleware.ToWireRecord(evt) }, null, ct).ConfigureAwait(false);
+            await AdlOperationalEvents.AppendAsync(api, evt, TenantOf(instance), ct).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "OrphanedCycleRecovery could not persist ADL.CYCLE.ORPHANED — the ERROR log stands.");
         }
     }
+
+    /// <summary>The organization the cycle ran for; null when the instance names none.</summary>
+    private static Guid? TenantOf(WorkflowInstance instance)
+        => instance.WorkflowState?.Properties is { } props
+            && CycleEndedNotificationHandler.TryReadCycle(props, out _, out _, out var tenantId)
+                ? CycleEvents.ParseTenantId(tenantId)
+                : null;
 }

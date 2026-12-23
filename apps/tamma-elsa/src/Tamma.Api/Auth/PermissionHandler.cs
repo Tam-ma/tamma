@@ -4,9 +4,11 @@ using Microsoft.AspNetCore.Http;
 
 namespace Tamma.Api.Auth;
 
-public class PermissionRequirement(string permission) : IAuthorizationRequirement
+/// <param name="keyPermission">Another permission an API key may hold instead. No user role grants it.</param>
+public class PermissionRequirement(string permission, string? keyPermission = null) : IAuthorizationRequirement
 {
     public string Permission { get; } = permission;
+    public string? KeyPermission { get; } = keyPermission;
 }
 
 public class PermissionHandler : AuthorizationHandler<PermissionRequirement>
@@ -32,7 +34,8 @@ public class PermissionHandler : AuthorizationHandler<PermissionRequirement>
 
         // Also check API key permissions
         var permClaims = context.User.FindAll("permission").Select(c => c.Value).ToList();
-        if (permClaims.Contains(requirement.Permission) || permClaims.Contains("*"))
+        if (permClaims.Contains(requirement.Permission) || permClaims.Contains("*")
+            || requirement.KeyPermission is { } keyPermission && permClaims.Contains(keyPermission))
         {
             context.Succeed(requirement);
         }

@@ -82,6 +82,9 @@ services:
     logging: *journald-logging
     environment:
       IntelligenceServer__ServiceToken: ${INTELLIGENCE_SERVICE_TOKEN:?INTELLIGENCE_SERVICE_TOKEN is required (render-prod-env.sh derives it)}
+      Tamma__ApiToken: ${TAMMA_ENGINE_API_KEY:?TAMMA_ENGINE_API_KEY is required (render-prod-env.sh derives it)}
+      # The autonomous loop starts nothing: SaaS has no users yet. Remove when SaaS opens.
+      Adl__Stopped: "true"
     restart: unless-stopped
     deploy:
       resources:
@@ -99,6 +102,7 @@ services:
           memory: 768M
     environment:
       IntelligenceServer__ServiceToken: ${INTELLIGENCE_SERVICE_TOKEN:?INTELLIGENCE_SERVICE_TOKEN is required (render-prod-env.sh derives it)}
+      Tamma__EngineApiKey: ${TAMMA_ENGINE_API_KEY:?TAMMA_ENGINE_API_KEY is required (render-prod-env.sh derives it)}
       # Without the prompt store the API has no prompts.
       TAMMA_BRAIN_FLOWS_RELAY_URL: ${TAMMA_BRAIN_FLOWS_RELAY_URL:?TAMMA_BRAIN_FLOWS_RELAY_URL is required}
       TAMMA_BRAIN_FLOWS_RELAY_KEY_ID: ${TAMMA_BRAIN_FLOWS_RELAY_KEY_ID:?TAMMA_BRAIN_FLOWS_RELAY_KEY_ID is required (flow-relay-api-key.yml makes it)}

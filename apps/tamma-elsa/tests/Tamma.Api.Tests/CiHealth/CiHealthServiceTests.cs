@@ -41,6 +41,10 @@ public sealed class CiHealthServiceTests
 
         public Task<IReadOnlyList<TammaMerge>> RecentTammaMergesAsync(Guid tenantId, string repository, CancellationToken ct = default)
             => Task.FromResult<IReadOnlyList<TammaMerge>>(Merges);
+
+        public bool HasTammaRun { get; set; } = true;
+        public Task<bool> HasTammaRunAsync(Guid tenantId, string repository, CancellationToken ct = default)
+            => Task.FromResult(HasTammaRun);
     }
 
     private sealed class FakeStarter : ICiHealthWorkflowStarter
@@ -95,6 +99,48 @@ public sealed class CiHealthServiceTests
 
     private Task Handle(int attempt, string conclusion) =>
         _service.HandleAsync(Tenant, Run(attempt, conclusion), "main", _driver.Object);
+
+    [Test]
+    public async Task A_repository_without_a_Tamma_run_is_left_alone()
+    {
+        _store.HasTammaRun = false;
+
+        await Handle(1, "failure");
+        await Handle(2, "failure");
+
+        _store.Appended.Should().BeEmpty();
+        _starter.Started.Should().BeEmpty();
+        _actions.VerifyNoOtherCalls();
+        _client.VerifyNoOtherCalls();
+    }
+
+    [Test]
+    public async Task Without_a_Tamma_run_a_green_run_changes_nothing_either()
+    {
+        _store.HasTammaRun = false;
+        _store.Records.Add(new CiHealthRecord(CiHealthEvents.MainBroken, DateTime.UtcNow.AddHours(-2), "99", "old"));
+        _store.Records.Add(new CiHealthRecord(CiHealthEvents.IssueFiled, DateTime.UtcNow.AddHours(-1), "99", "old",
+            IssueNumber: 42, Kind: CiHealthEvents.KindCiBroken));
+
+        await Handle(1, "success");
+
+        _store.Appended.Should().BeEmpty();
+        _starter.Started.Should().BeEmpty();
+        _actions.VerifyNoOtherCalls();
+        _client.VerifyNoOtherCalls();
+    }
+
+    [Test]
+    public async Task A_Tamma_run_is_an_agent_run_dispatched_on_that_repository()
+    {
+        var events = new Mock<Tamma.Data.Repositories.IEventRepository>();
+        events.Setup(e => e.ExistsForRepoAsync(
+            Tenant, "AGENT_DISPATCH.RUN_TRIGGERED.SUCCESS", "o/r", It.IsAny<CancellationToken>())).ReturnsAsync(true);
+        var store = new CiHealthStore(events.Object);
+
+        (await store.HasTammaRunAsync(Tenant, "o/r")).Should().BeTrue();
+        (await store.HasTammaRunAsync(Tenant, "o/other")).Should().BeFalse();
+    }
 
     [Test]
     public async Task First_failure_reruns_failed_jobs_once_and_keeps_the_log_tail()
