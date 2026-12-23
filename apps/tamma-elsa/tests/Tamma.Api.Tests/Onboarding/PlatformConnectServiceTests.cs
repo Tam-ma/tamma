@@ -119,6 +119,29 @@ public class PlatformConnectServiceTests
             .Which.TenantId.Should().Be(tenantId);
     }
 
+    [TestCase(true, true)]
+    [TestCase(false, false)]
+    public async Task A_GitHub_App_installation_can_only_be_named_by_the_organization_it_is_linked_to(bool own, bool connected)
+    {
+        var tenantId = Guid.NewGuid();
+        var app = new Moq.Mock<Tamma.Data.Repositories.IInstallationRepository>();
+        app.Setup(a => a.GetByInstallationIdAsync(77)).ReturnsAsync(new GitHubInstallation { InstallationId = 77, TenantId = own ? tenantId : Guid.NewGuid() });
+        var factory = new FakeDriverFactory(PlatformKind.GitHub);
+        var services = new ServiceCollection();
+        services.AddKeyedSingleton<IGitPlatformDriverFactory>(PlatformKind.GitHub, factory);
+        var service = new PlatformConnectService(
+            _installations, _reveal, services.BuildServiceProvider(), _emitter, _time, NullLogger<PlatformConnectService>.Instance, app.Object);
+
+        var result = await service.ConnectAsync(new PlatformConnectRequest(
+            tenantId, Guid.NewGuid(), PlatformKind.GitHub, "https://api.github.com", "77", "token"));
+
+        result.Succeeded.Should().Be(connected);
+        if (connected) return;
+        result.ErrorCode.Should().Be("installation_not_linked");
+        _installations.Created.Should().BeEmpty();
+        _reveal.LastInitialPlaintext.Should().BeNull();
+    }
+
     [Test]
     public async Task Connect_ReturnsDriverUnavailable_ForKindWithoutFactory()
     {

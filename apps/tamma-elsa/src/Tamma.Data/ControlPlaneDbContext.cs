@@ -445,6 +445,7 @@ public class ControlPlaneDbContext : DbContext
     public DbSet<UserInvite> UserInvites => Set<UserInvite>();
     public DbSet<ApiKey> ApiKeys => Set<ApiKey>();
     public DbSet<GitHubInstallation> GitHubInstallations => Set<GitHubInstallation>();
+    public DbSet<UsedInstallState> UsedInstallStates => Set<UsedInstallState>();
     public DbSet<GitHubInstallationRepo> GitHubInstallationRepos => Set<GitHubInstallationRepo>();
     public DbSet<GitHubWebhookDelivery> GitHubWebhookDeliveries => Set<GitHubWebhookDelivery>();
 

@@ -1090,7 +1090,8 @@ builder.Services.AddScoped<
         sp.GetRequiredService<Tamma.Platforms.IPlatformInstallationEventEmitter>(),
         sp.GetRequiredService<TimeProvider>(),
         sp.GetRequiredService<Microsoft.Extensions.Logging.ILogger<
-            Tamma.Api.Services.Onboarding.PlatformConnectService>>());
+            Tamma.Api.Services.Onboarding.PlatformConnectService>>(),
+        sp.GetRequiredService<Tamma.Data.Repositories.IInstallationRepository>());
 });
 
 // Story 31-4: register the Gitea driver factory under keyed DI for

@@ -4,6 +4,10 @@ namespace Tamma.Data.Repositories;
 
 public interface IInstallationRepository
 {
+    /// <summary>
+    /// Saves what GitHub says about an installation. A missing organization or installer keeps the stored one,
+    /// and an existing row keeps its suspension: that has its own webhooks (<see cref="SetSuspendedAsync"/>).
+    /// </summary>
     Task<GitHubInstallation> UpsertAsync(GitHubInstallation installation);
     Task<GitHubInstallation?> GetByInstallationIdAsync(long installationId);
 
@@ -22,6 +26,12 @@ public interface IInstallationRepository
     Task UnsuspendAsync(long installationId);
 
     // ── Router-service additions ────────────────────────────────────────────
+    /// <summary>GitHub's id of the person who installed it, read fresh; null until the signed webhook has told us.</summary>
+    Task<long?> GetInstalledByAsync(long installationId, CancellationToken ct = default);
+
+    /// <summary>Marks an install link as used. False when it was used before.</summary>
+    Task<bool> UseInstallStateAsync(string nonce, DateTime expiresAt);
+
     /// <summary>Create a new installation row. Throws on conflicting InstallationId.</summary>
     Task<GitHubInstallation> CreateAsync(GitHubInstallation install);
 

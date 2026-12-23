@@ -136,49 +136,34 @@ public static class OnboardingEndpoints
     }
 
     /// <summary>
-    /// Issues a 302 to GitHub's App install page with a signed
-    /// <c>state</c> param so the callback (audit-finding 020) can re-bind the
-    /// new install to the caller's active tenant. The state token is a
-    /// short-lived (10 min) HS256 JWT signed with the same Jwt:Secret used
-    /// for the session cookie — it carries (userId, tenantId, nonce) and is
-    /// validated + nonce-checked by <see cref="GitHubEndpoints.Callback"/>.
+    /// Sends an owner or admin to GitHub's install page with a signed <c>state</c>: ten minutes, one use, for
+    /// this person and organization. <see cref="GitHubEndpoints.Callback"/> links an installation only with it.
+    /// With <paramref name="installation_id"/>, for an installation that exists but is not linked yet, it goes
+    /// straight to the callback, which makes the same checks.
     /// </summary>
-    /// <remarks>
-    /// The GitHub App page is the "external" half of the OAuth-style hop;
-    /// we cannot lock it down beyond signing the state. The flow is the
-    /// same shape used by GitHub OAuth (<see cref="AuthEndpoints.GitHubAuth"/>).
-    /// When <c>GitHubApp:InstallUrl</c> is unset we fall back to the
-    /// canonical <c>tamma-dev</c> slug; ops can override per-environment.
-    /// </remarks>
-    public static IResult InstallGitHub(
+    public static async Task<IResult> InstallGitHub(
         ClaimsPrincipal principal,
-        [FromServices] IConfiguration config)
+        [FromServices] IConfiguration config,
+        [FromServices] ITenantMembershipRepository memberships,
+        long? installation_id = null)
     {
         var userId = ResolveUserId(principal);
         if (userId is null) return Results.Unauthorized();
 
-        var tenantClaim = principal.FindFirst("tenantId")?.Value
-            ?? principal.FindFirst("tid")?.Value;
-        Guid? tenantId = Guid.TryParse(tenantClaim, out var parsedTid) ? parsedTid : null;
+        var tenantId = ResolveTenantId(principal);
+        if (tenantId is null || !Tamma.Api.Auth.Permissions.HasPermission(
+                await memberships.GetRoleAsync(tenantId.Value, userId.Value), "platforms:manage"))
+            return Results.Redirect(
+                $"{DashboardUrls.CustomerBase(config)}/onboarding/error?reason={(tenantId is null ? "no_active_tenant" : "not_allowed")}");
+
+        var state = Uri.EscapeDataString(IssueStateToken(config, userId.Value, tenantId));
+        if (installation_id is long existing)
+            return Results.Redirect($"/api/github/callback?installation_id={existing}&state={state}");
 
         var installUrl = (config["GitHubApp:InstallUrl"]
             ?? config["GitHub:InstallUrl"]
             ?? DefaultInstallUrl).TrimEnd('/');
-
-        // Build the state token. We intentionally avoid persisting the nonce
-        // here — replay protection lives at the callback boundary (Step 3
-        // in the impl plan); the JWT's `exp` claim caps the abuse window
-        // to 10 minutes, which is short enough that the
-        // existing-installation upsert in the callback (router.HandleCallbackAsync)
-        // is the practical replay defence: re-running the same state simply
-        // re-links the same install to the same tenant — a no-op.
-        var state = IssueStateToken(config, userId.Value, tenantId);
-
-        var redirect = installUrl.Contains('?')
-            ? $"{installUrl}&state={Uri.EscapeDataString(state)}"
-            : $"{installUrl}?state={Uri.EscapeDataString(state)}";
-
-        return Results.Redirect(redirect);
+        return Results.Redirect($"{installUrl}{(installUrl.Contains('?') ? '&' : '?')}state={state}");
     }
 
     // ─── Repo activate / deactivate (Story 18-4 AC4) ─────────────────────────
@@ -481,7 +466,7 @@ public static class OnboardingEndpoints
                 ["nonce"] = nonce,
                 ["exp"] = exp,
                 ["iat"] = now.ToUnixTimeSeconds(),
-                ["typ"] = "github-install-state",
+                ["typ"] = StateTokenType,
             });
         var payload = Base64UrlEncode(System.Text.Encoding.UTF8.GetBytes(payloadJson));
 
@@ -493,12 +478,48 @@ public static class OnboardingEndpoints
         return $"{signingInput}.{signature}";
     }
 
+    /// <summary>Reads a state <see cref="IssueStateToken"/> made; null when it is missing, changed or expired.</summary>
+    public static InstallState? ReadStateToken(IConfiguration config, string? token)
+    {
+        if (config["Jwt:Secret"] is not { Length: >= 32 } secret || token?.Split('.') is not { Length: 3 } parts) return null;
+        try
+        {
+            var signature = Microsoft.AspNetCore.WebUtilities.WebEncoders.Base64UrlDecode(parts[2]);
+            var expected = HMACSHA256.HashData(
+                System.Text.Encoding.UTF8.GetBytes(secret), System.Text.Encoding.UTF8.GetBytes($"{parts[0]}.{parts[1]}"));
+            if (!CryptographicOperations.FixedTimeEquals(signature, expected)) return null;
+
+            using var body = JsonDocument.Parse(Microsoft.AspNetCore.WebUtilities.WebEncoders.Base64UrlDecode(parts[1]));
+            var root = body.RootElement;
+            var expiresAt = DateTimeOffset.FromUnixTimeSeconds(root.GetProperty("exp").GetInt64());
+            // Sessions are signed with the same key.
+            return root.GetProperty("typ").GetString() == StateTokenType && expiresAt > DateTimeOffset.UtcNow
+                && root.GetProperty("nonce").GetString() is { Length: > 0 and <= 64 } nonce
+                && Guid.TryParse(root.GetProperty("sub").GetString(), out var userId)
+                && Guid.TryParse(root.GetProperty("tid").GetString(), out var tenantId)
+                ? new InstallState(userId, tenantId, nonce, expiresAt.UtcDateTime)
+                : null;
+        }
+        catch (Exception ex) when (ex is FormatException or JsonException or KeyNotFoundException or InvalidOperationException or ArgumentException)
+        {
+            return null;
+        }
+    }
+
+    private const string StateTokenType = "github-install-state";
+
+    internal static Guid? ResolveTenantId(ClaimsPrincipal principal) =>
+        Guid.TryParse(principal.FindFirst("tenantId")?.Value ?? principal.FindFirst("tid")?.Value, out var id) ? id : null;
+
     private static string Base64UrlEncode(byte[] data)
         => Convert.ToBase64String(data)
             .TrimEnd('=')
             .Replace('+', '-')
             .Replace('/', '_');
 }
+
+/// <summary>Who an install link was made for, and until when it works.</summary>
+public sealed record InstallState(Guid UserId, Guid TenantId, string Nonce, DateTime ExpiresAt);
 
 /// <summary>
 /// DTO returned from <c>GET /api/v1/onboarding/status</c>. Field order +

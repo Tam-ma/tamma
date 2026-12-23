@@ -16,10 +16,10 @@ public class InstallationRepository(ControlPlaneDbContext db) : IInstallationRep
             existing.AppId = installation.AppId;
             existing.AppSlug = installation.AppSlug;
             existing.Permissions = installation.Permissions;
+            existing.InstalledByGitHubId = installation.InstalledByGitHubId ?? existing.InstalledByGitHubId;
             // A webhook does not know the organization; only the install callback links one.
             existing.TenantId = installation.TenantId ?? existing.TenantId;
             existing.UpdatedAt = DateTime.UtcNow;
-            existing.SuspendedAt = null;
             await db.SaveChangesAsync();
             return existing;
         }
@@ -128,6 +128,19 @@ public class InstallationRepository(ControlPlaneDbContext db) : IInstallationRep
     }
 
     // ── Router-service additions ────────────────────────────────────────────
+
+    public async Task<long?> GetInstalledByAsync(long installationId, CancellationToken ct = default)
+        => await db.GitHubInstallations.AsNoTracking()
+            .Where(i => i.InstallationId == installationId).Select(i => i.InstalledByGitHubId).FirstOrDefaultAsync(ct);
+
+    public async Task<bool> UseInstallStateAsync(string nonce, DateTime expiresAt)
+    {
+        var now = DateTime.UtcNow;
+        await db.UsedInstallStates.Where(s => s.ExpiresAt < now).ExecuteDeleteAsync();
+        // One statement, so of two requests with the same link one adds the row and the other finds it there.
+        return await db.Database.ExecuteSqlInterpolatedAsync(
+            $"""INSERT INTO used_install_states ("Nonce", "ExpiresAt") VALUES ({nonce}, {expiresAt}) ON CONFLICT ("Nonce") DO NOTHING""") == 1;
+    }
 
     public async Task<GitHubInstallation> CreateAsync(GitHubInstallation install)
     {

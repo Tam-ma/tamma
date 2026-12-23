@@ -6,8 +6,8 @@
  *   - no query params, when the installation was linked to the caller's
  *     tenant, or
  *   - `?orphan=1&installation_id=<id>` when the install completed without a
- *     Tamma session (Marketplace-first install): the row was persisted
- *     unlinked so the user can sign in and claim it.
+ *     Tamma session (Marketplace-first install): it is not linked yet, and
+ *     the person who installed it connects it from here.
  * That is the complete redirect contract — nothing else is appended.
  *
  * A linked install continues to the guided first run (Story 18-4 AC6).
@@ -16,11 +16,12 @@
 import type { JSX } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { FirstRunStep } from './FirstRunStep';
+import { connectInstallationPath } from './github-app';
 
 export function InstallSuccess(): JSX.Element {
   const [params] = useSearchParams();
   const orphan = params.get('orphan') === '1';
-  const installationId = params.get('installation_id');
+  const connect = orphan ? connectInstallationPath(params.get('installation_id')) : null;
 
   return (
     <div className="max-w-md mx-auto mt-16 p-6 bg-white rounded-lg shadow-sm border border-gray-200 text-center">
@@ -30,9 +31,8 @@ export function InstallSuccess(): JSX.Element {
       <h1 className="text-lg font-medium text-gray-900">GitHub App installed</h1>
       {orphan ? (
         <p className="mt-2 text-sm text-gray-500">
-          The installation{installationId ? ` (#${installationId})` : ''} was recorded but is not
-          yet linked to an organization. It will be connected to your account from the platforms
-          page.
+          It is not connected to an organization yet. If you installed it, connect it to your
+          organization now. You need to be an owner or admin there.
         </p>
       ) : (
         <p className="mt-2 text-sm text-gray-500">
@@ -40,12 +40,21 @@ export function InstallSuccess(): JSX.Element {
           repositories now.
         </p>
       )}
-      <Link
-        to="/settings/platforms"
-        className="mt-4 inline-block px-4 py-2 text-sm font-medium text-on-action bg-action rounded-md"
-      >
-        View connected platforms
-      </Link>
+      {connect !== null ? (
+        <a
+          href={connect}
+          className="mt-4 inline-block px-4 py-2 text-sm font-medium text-on-action bg-action rounded-md"
+        >
+          Connect to your organization
+        </a>
+      ) : (
+        <Link
+          to="/settings/platforms"
+          className="mt-4 inline-block px-4 py-2 text-sm font-medium text-on-action bg-action rounded-md"
+        >
+          View connected platforms
+        </Link>
+      )}
       {!orphan && <FirstRunStep />}
     </div>
   );
